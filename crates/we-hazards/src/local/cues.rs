@@ -101,7 +101,8 @@ pub fn scene_cues(ledger: &HazardLedger, window: (AbsMinute, AbsMinute), place: 
     use CueBearing::*;
     use CueLevel::*;
     let sees_out = !place.indoor || place.window;
-    let burning_here = place.place.is_some_and(|p| ledger.burning.contains_key(&p));
+    // A row whose fire ended before the window is not a fire here (BurningPlace::burning_at).
+    let burning_here = place.place.is_some_and(|p| ledger.burning.get(&p).is_some_and(|b| b.burning_at(window.0)));
     let mut out = Vec::new();
     for ev in events_between(ledger, window.0, window.1) {
         let id = Some(ev.id.as_str());

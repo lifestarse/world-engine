@@ -13,6 +13,12 @@ pub const LCC_SHARE: f64 = 0.2;
 /// Ground flash density per thunder hour, flashes/km2 (MacGorman et al. 1984; IEEE Std 1410, linearised
 /// per thunder hour, s10 9.4 calibration) [unverified].
 pub const FLASH_PER_THUNDER_HOUR: f64 = 0.054;
+/// \[NEW\] Lightning collection area of one modelled building, km2 (s10 9.4 calibration): IEC 62305-2
+/// Annex A, A_d = L·W + 6H(L + W) + 9πH² for a 10 x 7 m house 4 m high (~930 m2), times the
+/// location factor C_d = 0.5 of a structure among others of the same height \[unverified\].
+/// The roof-strike roll of a day uses the whole settlement disc; a strike lands on one given
+/// modelled building with probability ROOF_COLLECT_KM2 / disc, the rest fall on unmodelled roofs.
+pub const ROOF_COLLECT_KM2: f64 = 4.65e-4;
 /// Share of people struck by lightning who die (~90 % survive, Holle et al.).
 pub const STRIKE_DEATH: f64 = 0.1;
 /// mph to m/s.

@@ -10,9 +10,8 @@ use super::human_fire::{dark_awake_hours, house_fire_p_day, house_fires, Hearth,
 use super::site::Site;
 use super::tables::HazardTables;
 use super::types::*;
-use crate::physics::ground::BURIAL_DEATH;
 use crate::physics::quake::{COLLAPSE_LETHALITY, INJURED_PER_DEATH};
-use crate::physics::sky::{drown_share, strike_area_km2, wind_collapse_fragility, wind_collapse_legacy, Fuel, STRIKE_DEATH};
+use crate::physics::sky::{drown_share, strike_area_km2, wind_collapse_fragility, wind_collapse_legacy, Fuel, ROOF_COLLECT_KM2, STRIKE_DEATH};
 use crate::physics::G0;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +21,7 @@ use we_contracts::effect::WoundSpec;
 use we_contracts::genesis::TechTier;
 use we_contracts::scales::WoundKind;
 use we_core::id::{PersonId, PlaceId};
-use we_core::math::powf;
+use we_core::math::{powf, PI};
 
 /// Centre of mass height per stature (Winter 2009).
 pub const COM_PER_HEIGHT: f64 = 0.55;
@@ -62,9 +61,9 @@ pub struct BurningPlace {
     /// \[NEW\] End of the fire (the end of the event that set it), on the ledger's minute
     /// scale. A scene opened after this minute does not light the place again (a quake scene in
     /// a house struck by lightning weeks before used to start a fresh room fire and kill the
-    /// household by heatstroke). The row itself stays until the ledger forgets its day, so the
-    /// burnt place does not catch fire again from the same fuel. None in old saves: burning
-    /// until the ledger forgets the day.
+    /// household by heatstroke). `daily` drops the row once the fire is out, so `burning` lists
+    /// only places on fire and a burnt-out place can catch fire again (s10 3.10 has no
+    /// no-relight rule). None in old saves: burning until the ledger forgets the day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<AbsMinute>,
 }
@@ -271,11 +270,41 @@ fn collapse_share_of(ev: &HazardEvent, params: &HazardParams) -> f64 {
     }
 }
 
-fn impact_of(ev: &HazardEvent, places: &[PlaceInfo], dice: &DiceSource, params: &HazardParams, burning_now: &BTreeMap<PlaceId, BurningPlace>) -> Impact {
+/// \[NEW\] (s10 9.4 calibration) The place a lightning roof strike lands on, if any. The day's
+/// roll (`step_day`) is for a strike on any roof of the settlement disc (`settle_km`), while the
+/// graph holds only the modelled buildings (indoor places grouped by `home`). Building `i` of
+/// the sorted buildings is hit when `u01(eid,"place",0)` falls in `[i q, (i + 1) q)` with
+/// `q = min(ROOF_COLLECT_KM2 / disc, 1 / n)`; a uniform above `n q` lands on an unmodelled roof.
+/// So a modelled building burns at `flash * ROOF_COLLECT_KM2 * LCC_SHARE` whatever the disc, and
+/// a disc no larger than its modelled buildings keeps the old pick over the indoor places.
+fn roof_strike(ev: &HazardEvent, places: &[PlaceInfo], settle_km: f64, dice: &DiceSource) -> BTreeSet<PlaceId> {
+    let mut out = BTreeSet::new();
+    let mut bldgs: BTreeMap<PlaceId, Vec<PlaceId>> = BTreeMap::new();
+    for p in places.iter().filter(|p| p.indoor) {
+        bldgs.entry(p.home.unwrap_or(p.id)).or_default().push(p.id);
+    }
+    let n = bldgs.len();
+    if n == 0 {
+        return out;
+    }
+    let disc = PI * settle_km * settle_km;
+    let q = if disc.is_finite() && disc > 0.0 { (ROOF_COLLECT_KM2 / disc).min(1.0 / n as f64) } else { 1.0 / n as f64 };
+    let u = u01(dice, (ev.id.as_str(), "place", 0u32));
+    let i = (u / q).floor();
+    if !(i < n as f64) {
+        return out;
+    }
+    let Some(rooms) = bldgs.values().nth(i as usize) else { return out };
+    let k = if rooms.len() > 1 { ((u01(dice, (ev.id.as_str(), "room")) * rooms.len() as f64).floor() as usize).min(rooms.len() - 1) } else { 0 };
+    out.insert(rooms[k]);
+    out
+}
+
+fn impact_of(ev: &HazardEvent, places: &[PlaceInfo], settle_km: f64, dice: &DiceSource, params: &HazardParams, burning_now: &BTreeMap<PlaceId, BurningPlace>) -> Impact {
     let mut im = Impact::default();
     match &ev.data {
         HazardKind::Landslide { n, .. } | HazardKind::Mudflow { n, .. } | HazardKind::Avalanche { n, .. } => im.hit = pick_places(ev, places, *n, false, dice),
-        HazardKind::LightningFire { .. } => im.hit = pick_places(ev, places, 1, true, dice),
+        HazardKind::LightningFire { .. } => im.hit = roof_strike(ev, places, settle_km, dice),
         HazardKind::HouseFire { place } => {
             im.hit.insert(*place);
         }
@@ -300,8 +329,10 @@ fn impact_of(ev: &HazardEvent, places: &[PlaceInfo], dice: &DiceSource, params: 
         }
         _ => {}
     }
-    for p in burning_now.keys() {
-        if matches!(ev.data, HazardKind::WildfireReach { .. }) && places.iter().any(|q| q.id == *p) {
+    // A place still on fire when the front arrives burns on; a burnt-out row (its fire ended
+    // before this event) is not a burning place.
+    for (p, b) in burning_now {
+        if matches!(ev.data, HazardKind::WildfireReach { .. }) && b.burning_at(ev.start) && places.iter().any(|q| q.id == *p) {
             im.burning.insert(*p);
         }
     }
@@ -416,8 +447,9 @@ fn harm(ev: &HazardEvent, im: &Impact, who: PersonId, place: Option<&PlaceInfo>,
     }
 }
 
-/// Expected lethality of an event for a person (fear intensity in scenes).
-pub fn expected_lethality(ev: &HazardEvent, indoor: bool, collapsed: bool, height_m: f64) -> f64 {
+/// Expected lethality of an event for a person (fear intensity in scenes). Outdoor slides use the
+/// same `params.burial_death` as the harm roll (s10 3.10).
+pub fn expected_lethality(ev: &HazardEvent, indoor: bool, collapsed: bool, height_m: f64, params: &HazardParams) -> f64 {
     if collapsed {
         return COLLAPSE_LETHALITY;
     }
@@ -430,7 +462,7 @@ pub fn expected_lethality(ev: &HazardEvent, indoor: bool, collapsed: bool, heigh
             if indoor {
                 COLLAPSE_LETHALITY
             } else {
-                BURIAL_DEATH
+                params.burial_death
             }
         }
         HazardKind::Flood { depth_m, fast, .. } => drown_share(*depth_m, *fast),
@@ -498,7 +530,7 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, out: 
     }
     out.push(WorldEffect::Rumour { event: eid.clone(), cause, strength: strength_of(&ev.data) });
     let places = sorted_places(ctx.places);
-    let im = impact_of(ev, &places, ctx.dice, ctx.params, &ledger.burning);
+    let im = impact_of(ev, &places, ctx.settle_km, ctx.dice, ctx.params, &ledger.burning);
     for p in &places {
         let lvl = damage_level(ev, p, &im, ctx.site);
         if lvl > 0 {
@@ -509,7 +541,7 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, out: 
                 out.push(WorldEffect::PlaceDamaged { event: eid.clone(), place: p.id, damage: d });
             }
         }
-        if im.burning.contains(&p.id) && !ledger.burning.contains_key(&p.id) {
+        if im.burning.contains(&p.id) && !ledger.burning.get(&p.id).is_some_and(|b| b.burning_at(ev.start)) {
             let (fuel, area) = match &ev.data {
                 HazardKind::WildfireReach { fuel, .. } if !p.indoor => (*fuel, None),
                 _ => (Fuel::Timber, None),
@@ -593,9 +625,10 @@ pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> V
         ledger.done.remove(&g);
         ledger.applied.remove(&g);
     }
-    // A burnt-out place stays listed until the ledger forgets its day: it does not catch fire
-    // again from the same fuel, but `burning_at` says it no longer burns.
-    ledger.burning.retain(|_, b| b.day >= keep_from);
+    // `burning` lists places on fire: a fire that is out by the end of the day is dropped (so a
+    // later strike, house fire or front can set the place burning again), and an old-save row
+    // without an end is kept until the ledger forgets its day.
+    ledger.burning.retain(|_, b| b.day >= keep_from && b.burning_at(now));
     out
 }
 
@@ -647,11 +680,11 @@ pub fn scene_resolve(ledger: &mut HazardLedger, ctx: &SettlementCtx, window: (Ab
         if !ev.near || matches!(ev.data, HazardKind::Drought { .. } | HazardKind::DroughtEnd { .. } | HazardKind::Wildfire { .. } | HazardKind::VolcanoSigns { .. }) {
             continue;
         }
-        let im = impact_of(&ev, &places, ctx.dice, ctx.params, &ledger.burning);
+        let im = impact_of(&ev, &places, ctx.settle_km, ctx.dice, ctx.params, &ledger.burning);
         for a in actors.iter_mut().filter(|a| a.alive) {
             let place = a.place.and_then(|id| places.iter().find(|p| p.id == id));
             let collapsed = a.place.is_some_and(|p| im.collapsed.contains(&p));
-            a.threat = a.threat.max(expected_lethality(&ev, place.is_some_and(|p| p.indoor), collapsed, a.height_m));
+            a.threat = a.threat.max(expected_lethality(&ev, place.is_some_and(|p| p.indoor), collapsed, a.height_m, ctx.params));
             if ev.start < window.0 || ledger.applied.get(&ev.id).is_some_and(|s| s.contains(&a.person)) {
                 continue;
             }

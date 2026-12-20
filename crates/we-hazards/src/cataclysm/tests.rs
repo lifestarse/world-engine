@@ -330,12 +330,16 @@ fn historical_scales() {
     let pina = at(forced(Kind::Volcano).num("vei", 6.0));
     assert!(!pina.stages.contains(&NodeKind::Famine));
     assert!(pina.world_losses.deaths < 1e-4, "{}", pina.world_losses.deaths);
+    // Review fix (spec-body-env:SPEC5-01): Tambora and Mw 9 match the p5 3.9 references (0.00075,
+    // 0.00022) within 10 % with their p5 stage lists, not only an upper bound 7-9x the reference.
     let tamb = at(forced(Kind::Volcano).num("vei", 7.18));
-    assert!(tamb.world_losses.deaths < 0.005);
+    assert!((tamb.world_losses.deaths - 0.00075).abs() < 0.1 * 0.00075, "{}", tamb.world_losses.deaths);
+    assert_eq!(tamb.stages, vec![NodeKind::Volcano, NodeKind::DustVeil, NodeKind::CropFailure, NodeKind::Famine]);
     let flu = at(forced(Kind::Pandemic).num("mortality", 0.027).num("r0", 2.0));
     assert!((0.02..=0.04).contains(&flu.world_losses.deaths), "{}", flu.world_losses.deaths);
     let q = at(forced(Kind::Earthquake).num("mw", 9.0).flag("offshore", true).flag("thrust", true));
-    assert!(q.world_losses.deaths < 0.002, "{}", q.world_losses.deaths);
+    assert!((q.world_losses.deaths - 0.00022).abs() < 0.1 * 0.00022, "{}", q.world_losses.deaths);
+    assert_eq!(q.stages, vec![NodeKind::Earthquake, NodeKind::Tsunami, NodeKind::Refugees]);
     let r = at(forced(Kind::ReactorAccident).num("severity", 1.0));
     assert!(!r.stages.contains(&NodeKind::War) && !r.stages.contains(&NodeKind::StateCollapse));
     assert!(r.world_losses.deaths < 1e-4);
@@ -699,21 +703,53 @@ fn reference_chains() -> Vec<(&'static str, ForcedEventSpec)> {
 }
 
 /// p5 3.9 reference chains. DECISIONS #3: no Python bit-compatibility, so the exact values are Rust
-/// goldens regenerated here (Python reference in comments); a loose band keeps them near the reference.
+/// goldens regenerated here (Python reference in comments).
+///
+/// Review note (spec-body-env:SPEC5-01): under the Rust RNG, seed 11 misses the War roll (p5 3.9
+/// step 8) for Chicxulub, VEI 8 and the 3 pc supernova, so these goldens are the no-war branch and
+/// their stage lists below have no War (p5's seed-11 Chicxulub chain has it). That branch is why
+/// VEI 8 sits at 0.181 against the 0.248 reference; its band is 0.08 for that reason only. The
+/// war branch is checked against the references in `reference_chains_with_war_match_p5`.
 #[test]
 fn reference_chain_goldens() {
-    // (rust golden, python reference)
-    let want = [("chicxulub", 0.913309588796, 0.923), ("vei8", 0.181362444946, 0.248), ("nuclear", 0.822327512067, 0.796), ("sn3pc", 0.393860754550, 0.436)];
-    for ((name, s), (wn, gold, py)) in reference_chains().into_iter().zip(want) {
+    use NodeKind::*;
+    // (rust golden, python reference, band to the reference, seed-11 stages)
+    let want: [(&str, f64, f64, f64, Vec<NodeKind>); 4] = [
+        ("chicxulub", 0.913309588796, 0.923, 0.04, vec![Impact, Tsunami, DustVeil, CropFailure, Famine, Refugees, StateCollapse, KnowledgeLoss]),
+        ("vei8", 0.181362444946, 0.248, 0.08, vec![Volcano, DustVeil, CropFailure, Famine, Refugees, StateCollapse, KnowledgeLoss]),
+        ("nuclear", 0.822327512067, 0.796, 0.04, vec![NuclearWar, DustVeil, CropFailure, Famine, Refugees, StateCollapse, KnowledgeLoss]),
+        ("sn3pc", 0.393860754550, 0.436, 0.05, vec![Supernova, CropFailure, Famine, Refugees, StateCollapse, KnowledgeLoss]),
+    ];
+    for ((name, s), (wn, gold, py, band, stages)) in reference_chains().into_iter().zip(want) {
         assert_eq!(name, wn);
         let c = chain_for(s);
         let d = c.world_losses.deaths;
         assert!((d - gold).abs() < 1e-9, "{name}: {d} vs golden {gold}");
-        assert!((d - py).abs() < 0.08, "{name}: {d} far from reference {py}");
+        assert!((d - py).abs() < band, "{name}: {d} far from reference {py}");
+        assert_eq!(c.stages, stages, "{name}");
     }
-    let c = chain_for(reference_chains()[0].1.clone());
-    for k in [NodeKind::Impact, NodeKind::Tsunami, NodeKind::DustVeil, NodeKind::CropFailure, NodeKind::Famine, NodeKind::Refugees, NodeKind::StateCollapse, NodeKind::KnowledgeLoss] {
-        assert!(c.stages.contains(&k), "{k:?}");
+}
+
+/// Review fix (spec-body-env:SPEC5-01): when the War roll of p5 3.9 step 8 succeeds (most seeds),
+/// the Chicxulub, VEI 8 and supernova chains match the p5 3.9 references within 7 %; the nuclear
+/// war (war by kind, no War node) does for every seed.
+#[test]
+fn reference_chains_with_war_match_p5() {
+    let p = planet(11);
+    let refs = [("chicxulub", 0.923), ("vei8", 0.248), ("nuclear", 0.796), ("sn3pc", 0.436)];
+    for ((name, s), (rn, py)) in reference_chains().into_iter().zip(refs) {
+        assert_eq!(name, rn);
+        let kind = s.kind;
+        let mut war_runs = 0;
+        for seed in 0..40 {
+            let c = world(seed, &p, vec![], vec![s.clone()]).chain(&EventId::Forced { i: 0, kind }).unwrap();
+            if c.stages.contains(&NodeKind::War) || kind == Kind::NuclearWar {
+                war_runs += 1;
+                let d = c.world_losses.deaths;
+                assert!((d - py).abs() < 0.07 * py, "{name} seed {seed}: {d} vs reference {py}");
+            }
+        }
+        assert!(war_runs >= 20, "{name}: war in only {war_runs} of 40 seeds");
     }
 }
 

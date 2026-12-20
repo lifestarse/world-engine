@@ -507,13 +507,23 @@ fn house_fires_come_through_daily() {
     }).collect();
     assert_eq!(burning.len(), hearths.len(), "{fx:?}");
     // A house fire burns out: it burns while its event lasts (it used to count as burning for
-    // `ledger_days`, and a scene there lit it again); the row stays so it does not reignite.
-    let (pl, b) = l.burning.iter().min_by_key(|(_, b)| b.until).map(|(p, b)| (*p, *b)).expect("a burning place");
+    // `ledger_days`, and a scene there lit it again).
+    let (pl, b) = fx.iter().filter_map(|e| match e {
+        WorldEffect::PlaceBurning { place, burning, .. } => Some((*place, *burning)),
+        _ => None,
+    }).min_by_key(|(_, b)| b.until).expect("a burning place");
     let until = b.until.expect("the end of the fire");
     assert!(b.burning_at(until) && !b.burning_at(until + 1));
     assert!(until < 501 * 1440, "a house fire lasts its hour");
+    // Review fix (stubs:S7, spec-body-env:SPEC5-02): the burnt-out row is dropped by the end of
+    // its day, so no reader takes it for a fire, and the place can catch fire again (s10 3.10 has
+    // no no-relight rule; the row used to stay for `ledger_days` and block any new fire there).
+    assert!(!l.burning.contains_key(&pl), "a fire that ended on day 500 is dropped");
+    assert!(l.burning.values().all(|b| b.burning_at(501 * 1440)), "only fires burning past midnight stay");
     daily(&mut l, &ctx, 501);
-    assert!(l.burning.get(&pl).is_some_and(|b| !b.burning_at(501 * 1440)), "listed, but burnt out the next day");
+    l.events.extend(house_fires(502, &hearths, 1.0, 1440, &d));
+    let fx = daily(&mut l, &ctx, 502);
+    assert!(fx.iter().any(|e| matches!(e, WorldEffect::PlaceBurning { event, place, .. } if *place == pl && event.starts_with("house_fire.d502"))), "a burnt-out house catches fire again: {fx:?}");
     // Old saves (no end) keep the ledger-days rule.
     let old: BurningPlace = serde_json::from_str(r#"{"fuel":"timber","area_m2":null,"moisture_pct":10.0,"day":3}"#).expect("old row");
     assert_eq!(old.until, None);
@@ -582,4 +592,108 @@ fn arc_cells_are_land_cells() {
     assert!(!is_arc_cell(Boundary::IslandArc, true));
     assert!(!is_arc_cell(Boundary::Collision, false));
     assert!(!is_arc_cell(Boundary::Transform, false));
+}
+
+
+fn ev_at(id: &str, day: i64, minute: i64, dur_min: i64, data: HazardKind) -> HazardEvent {
+    HazardEvent { id: id.into(), day, minute, dur_min, near: true, start: day * 1440 + minute, data }
+}
+
+/// Review fix (stubs:S7, s10 9.4 calibration): the day's roof-strike roll covers the whole
+/// settlement disc, so a strike lands on a given modelled building only with probability
+/// ROOF_COLLECT_KM2 / disc; a disc no larger than the modelled buildings puts every strike on one.
+#[test]
+fn lightning_roof_strike_scales_with_modelled_buildings() {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let (places, people, _) = town();
+    let d = dice(21);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let days = 600i64;
+    let run = |settle_km: f64| {
+        let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km, tech: TechTier::Iron, places: &places, people: &people, hearths: &[], dice: &d, params: &params };
+        let mut l = HazardLedger::new();
+        let mut hits = 0usize;
+        for day in 0..days {
+            l.events.push(ev_at(&format!("lightning_fire.d{day}.h12"), day, 750, 60, HazardKind::LightningFire { roll: 0.5 }));
+            hits += daily(&mut l, &ctx, day).iter().filter(|e| matches!(e, WorldEffect::PlaceBurning { event, .. } if event.starts_with("lightning_fire."))).count();
+        }
+        hits
+    };
+    // 1 km disc, 40 modelled houses: 600 * 40 * ROOF_COLLECT_KM2 / pi ~ 3.6 expected hits (the
+    // old pick put all 600 strikes on the 40 houses, held down only by the no-relight rule).
+    let expect = days as f64 * 40.0 * ROOF_COLLECT_KM2 / core::f64::consts::PI;
+    let wide = run(1.0);
+    assert!((wide as f64) < 4.0 * expect + 4.0, "{wide} hits, ~{expect} expected");
+    // A disc smaller than the 40 houses' collection area: every strike hits a modelled house,
+    // and a house that burnt out days before can burn again.
+    assert_eq!(run(0.01), days as usize);
+}
+
+/// Review fix (spec-body-env:SPEC5-02): a ledger row whose fire ended before an event or a scene
+/// window is not a burning place for the wildfire impact, the harm roll or the cues.
+#[test]
+fn burnt_out_row_is_not_burning() {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let (places, people, hearths) = town();
+    let d = dice(5);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &hearths, dice: &d, params: &params };
+    let home = PlaceId(1000);
+    let front = HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p: 0.0 };
+    let row = |until: i64| BurningPlace { fuel: Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 5, until: Some(until) };
+    let reach_start = 5 * 1440 + 600;
+    let run = |until: i64| {
+        let mut l = HazardLedger::new();
+        l.state.day = Some(4);
+        l.burning.insert(home, row(until));
+        l.events.push(ev_at("wildfire_reach.d5.wf1", 5, 600, 1440, front.clone()));
+        let cues = scene_cues(&l, (reach_start, reach_start + 60), &PlaceView { place: Some(home), indoor: true, window: false }, &OutsideWeather { thunder: false, wind_ms: 2.0, wind_from_deg: 0.0, daylight: true });
+        (daily(&mut l, &ctx, 5), cues)
+    };
+    let hit_home = |fx: &[WorldEffect]| {
+        let fled = fx.iter().any(|e| matches!(e, WorldEffect::Fled { person, .. } if people.iter().any(|p| p.id == *person && p.place == Some(home))));
+        let lvl4 = fx.iter().any(|e| matches!(e, WorldEffect::PlaceDamaged { place, damage, .. } if *place == home && damage.level == 4));
+        (fled, lvl4)
+    };
+    // Burnt out at 01:00, the front arrives at 10:00: no level-4 damage, nobody flees, smoke is smelt.
+    let (fx, cues) = run(5 * 1440 + 60);
+    assert_eq!(hit_home(&fx), (false, false), "{fx:?}");
+    assert!(cues.iter().any(|c| c.cue == CueKind::SmokeSmell), "{cues:?}");
+    // Still burning at 10:00: the house burns on (level 4, residents flee) and its own fire hides the cue.
+    let (fx, cues) = run(reach_start + 120);
+    assert_eq!(hit_home(&fx), (true, true), "{fx:?}");
+    assert!(!cues.iter().any(|c| c.cue == CueKind::SmokeSmell), "{cues:?}");
+}
+
+/// Review fix (spec-body-env:SPEC5-04): the threat of an outdoor slide is the same tunable
+/// burial death share as its harm roll (s10 3.10).
+#[test]
+fn burial_death_param_drives_harm_and_threat() {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let d = dice(8);
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let field = PlaceId(1);
+    let places = [PlaceInfo { id: field, indoor: false, home: None }];
+    let slide = ev_at("landslide.d3.all", 3, 600, 10, HazardKind::Landslide { n: 1, roll: 0.5 });
+    let run = |burial_death: f64| {
+        let params = HazardParams { burial_death, ..HazardParams::default() };
+        let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &[], hearths: &[], dice: &d, params: &params };
+        let mut l = HazardLedger::new();
+        l.events.push(slide.clone());
+        let mut actors = vec![SceneActor { person: PersonId(7), place: Some(field), height_m: 1.7, mass_kg: 70.0, alive: true, threat: 0.0 }];
+        let fx = scene_resolve(&mut l, &ctx, (3 * 1440, 4 * 1440), &mut actors);
+        (fx[0].outcome.clone(), actors[0].threat, expected_lethality(&slide, false, false, 1.7, &params))
+    };
+    let (o, threat, e) = run(1.0);
+    assert_eq!(o, HarmOutcome::Death(DeathCause::Buried));
+    assert_eq!((threat, e), (1.0, 1.0));
+    let (o, threat, e) = run(0.0);
+    assert!(matches!(o, HarmOutcome::Wounds(_)), "{o:?}");
+    assert_eq!((threat, e), (0.0, 0.0));
+    assert_eq!(run(crate::physics::BURIAL_DEATH).2, crate::physics::BURIAL_DEATH);
 }
