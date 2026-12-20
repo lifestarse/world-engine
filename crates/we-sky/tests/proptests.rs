@@ -227,8 +227,9 @@ fn range_grows_as_a_flat_moon_approaches() {
 
 #[test]
 fn saturated_tide_keeps_high_and_low_water() {
-    // p3 6: the saturated tide (flat moon at 4 R) still has > 15 extrema in 2 days and swing <= 2 cap.
-    let sys = flat_moon_system(0.1, 4.0, None);
+    // p3 6: the saturated tide (the same flat moon: q 0.1, rotation 5 h, age 0, obliquity 0, at 4 R) still
+    // has > 15 extrema in 2 days and swing <= 2 cap.
+    let sys = flat_moon_system(0.1, 4.0, Some(0.0));
     let c = coast_response(&sys, &CoastPoint::default()).unwrap();
     let xs = tide_extrema(&sys, &c, 0.0, 2.0 * DAY).unwrap();
     assert!(xs.len() > 15, "{} extrema", xs.len());

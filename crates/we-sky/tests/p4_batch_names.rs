@@ -110,7 +110,7 @@ fn listing_carries_the_name() {
 /// is 100x faster: 30 ms and 50 ms. Wall-clock timing is only for this check, never for engine output.
 /// Run with: cargo test --release -p we-sky --test p4_batch_names -- --ignored
 #[test]
-#[ignore]
+#[ignore = "wall-clock perf target; run with: cargo test --release -p we-sky --test p4_batch_names -- --ignored"]
 fn performance_targets() {
     let (c, p) = fixtures::earth_like(1200);
     let e = WeatherEngine::new(c, p, seed(3)).unwrap();
