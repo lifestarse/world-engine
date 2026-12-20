@@ -51,7 +51,7 @@ pub fn room_barriers(room: Room, door: Option<Door>, wall_loss_db: f64) -> PResu
     Ok(RoomBarriers { room, door, wall_loss_db })
 }
 
-fn seg_hit(a: Xy, b: Xy, c: Xy, d: Xy) -> Option<f64> {
+pub(crate) fn seg_hit(a: Xy, b: Xy, c: Xy, d: Xy) -> Option<f64> {
     let r = (b.x - a.x, b.y - a.y);
     let s = (d.x - c.x, d.y - c.y);
     let den = r.0 * s.1 - r.1 * s.0;

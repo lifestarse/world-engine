@@ -10,6 +10,7 @@ pub mod handles;
 pub mod labels;
 pub mod light;
 pub mod observer;
+pub mod plain;
 pub mod recognize;
 pub mod rooms;
 pub mod sound;

@@ -628,7 +628,7 @@ mod port_trait {
 
 mod bridge {
     use super::*;
-    use crate::knowledge::bridge::learn_percepts;
+    use crate::knowledge::bridge::{learn_noticed, learn_percepts, SceneNoticed};
     use crate::senses::attention::Noticed;
     use we_contracts::perception::{Percept, PerceptSource, WhatKey};
     use we_contracts::scales::{BearingKey, PerceptFlag, PerceptLevel, SightLevel};
@@ -644,6 +644,48 @@ mod bridge {
         let b = l.belief(a(1), &f("about.n1.seen"), y(0.0)).unwrap();
         assert_eq!((b.value, b.record.conf), (Value::text("face"), 0.9));
         assert!(b.record.imp > 0.5, "threat is salient");
+    }
+
+    fn figure(n: u64, lvl: SightLevel, b: BearingKey) -> Percept {
+        Percept { src: PerceptSource::Actor(a(n)), level: PerceptLevel::Sight(lvl), bearing: b, what: vec![], traits: vec![], flags: vec![], strength: 1.0 }
+    }
+
+    #[test]
+    fn a_percept_flagged_stale_is_not_a_current_sighting() {
+        // attention returns plain percepts; a carried one carries PerceptFlag::Stale (s08 3.14, B12)
+        let mut l = led();
+        let mut p = figure(5, SightLevel::Figure, BearingKey::Ahead);
+        p.flags.push(PerceptFlag::Stale);
+        let keys = learn_percepts(&mut l, a(1), &[Noticed { percept: p.clone(), stale: false }], &mut |_| Some("n1".to_string()), y(0.0)).unwrap();
+        assert!(keys.is_empty(), "{keys:?}");
+        assert!(learn_noticed(&mut l, a(1), &[p], &mut |_| Some("n1".to_string()), y(0.0)).unwrap().is_empty());
+        assert!(l.belief(a(1), &f("about.n1.seen"), y(0.0)).is_none());
+    }
+
+    #[test]
+    fn a_scene_keeps_the_best_look_and_learns_it_once() {
+        let mut sc = SceneNoticed::default();
+        let t = |m: i64| Instant::at_minute(m);
+        sc.note(a(1), &[figure(5, SightLevel::Silhouette, BearingKey::Ahead)], t(0));
+        sc.note(a(1), &[figure(5, SightLevel::Figure, BearingKey::AheadLeft)], t(1));
+        sc.note(a(1), &[figure(5, SightLevel::Motion, BearingKey::Behind)], t(2));
+        let mut stale = figure(6, SightLevel::Face, BearingKey::Ahead);
+        stale.flags.push(PerceptFlag::Stale);
+        sc.note(a(1), &[stale], t(2));
+        sc.note(a(2), &[figure(5, SightLevel::Face, BearingKey::Ahead)], t(2));
+        let mut l = led();
+        let got = sc.learn_into(&mut l, &mut |obs, s| match s {
+            PerceptSource::Actor(x) if *x == a(5) => Some(if obs == a(1) { "n3".to_string() } else { "bob".to_string() }),
+            PerceptSource::Actor(x) if *x == a(6) => Some("n4".to_string()),
+            _ => None,
+        }).unwrap();
+        assert!(sc.is_empty());
+        assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![a(1), a(2)]);
+        let b = l.belief(a(1), &f("about.n3.seen"), t(3)).unwrap();
+        assert_eq!((b.value, b.record.conf, b.record.t), (Value::text("figure"), 0.7, t(1)));
+        assert_eq!(l.belief(a(1), &f("about.n3.where"), t(3)).unwrap().value, Value::text("ahead_left"));
+        assert!(l.belief(a(1), &f("about.n4.seen"), t(3)).is_none(), "stale is not a sighting");
+        assert_eq!(l.belief(a(2), &f("about.bob.seen"), t(3)).unwrap().record.conf, 0.9);
     }
 }
 
