@@ -83,3 +83,17 @@ Nothing here blocks the crate; each item is worked around locally as noted.
 - RESOLVED (we-world 8): the cataclysm record has a typed `From` into the hazards input (in we-hazards).
 - NOTE: item 5 - `LifeConfig` is documented in we-contracts as "REQUIRED, no default"; no Default was added.
 - OPEN: items 1-4, 6, 8-14.
+
+## Integration v2 status (2026-12-20, we-cosmos fixer)
+
+- CLOSED (NOTE): item 14 records an API change already made (`PlanetCosmosService::new` returns `CosmosResult`;
+  `CosmosConfig.habitat`). Nothing is requested.
+- OPEN (docs, outside this crate): item 13. ARCHITECTURE.md lines 79, 138 (row 8), 1888 (decision 18), 1935 and
+  1984 (porting table) still describe a `wanderer` feature of we-cosmos; DECISIONS.md 2 drops it with no feature
+  flag. The owner of ARCHITECTURE.md must edit those lines; this crate follows DECISIONS.md.
+- OPEN (low priority, performance only): item 9. `chain::judge` calls `we_planet::describe` once with the base
+  overrides and once per sky-judge iteration with the moon/spin overrides; the inputs differ, so the calls cannot
+  be merged inside this crate. Needs a we-planet entry point taking a moon/spin verdict callback.
+- Tests: `tests/chain.rs::default_genesis_models_build_at_subdivision_5` is no longer `#[ignore]`d (about 10 s
+  under the test profile). `tests/golden.rs::frozen_weather_output` is a NEW baseline golden of the hourly
+  weather output (the model fingerprint only hashes the weather engine's climate input); it is not a re-bless.

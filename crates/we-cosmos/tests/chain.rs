@@ -151,9 +151,9 @@ fn determinism_across_services() {
     }
 }
 
-/// The wave-2 gate at the production subdivision (5). Slow: run with `--ignored` in release.
+/// The wave-2 gate at the production subdivision (5). About 10 s under the workspace test profile
+/// (opt-level 1), so it runs in the default `cargo test` like every other gate.
 #[test]
-#[ignore = "slow: subdivision 5 for 30 seeds"]
 fn default_genesis_models_build_at_subdivision_5() {
     let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 5, planet_cache: 2, card_cache: 4096, ..CosmosConfig::default() }).unwrap();
     let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).expect("life service");
