@@ -1,98 +1,196 @@
-# Integration v2 audit
+# Integration v2 audit report
 
-Confirmed findings, grouped by crate, severity first. Evidence is raw command output or file:line, as checked by the audit agents. The earlier integration's own claims are not trusted.
+Source: confirmed findings of the integration v2 audit (previous single-agent integration claims not trusted). Grouped by crate, severity first (critical, major, minor). Each line: id, location, claim, fix direction. Full evidence is in the audit scratchpad logs (integ2/).
 
-## Critical
+Ground truth: build, test (0 failures), clippy and determinism checks are clean (truth:G1). Open items below are behavioural, spec, test-quality and API-gap findings.
 
-### we-body / we-sim: body mass grows without limit (T1, merged WB-01)
-- File: crates/we-sim/src/daily.rs:158 (ration), :265 (call); needs.rs:454; action.rs:761.
-- Adults reach 100-124 kg of fat after a simulated year and the toddler goes from 8.8 to 26-29 kg, on every seed, live and long-skip. phys.mass_kg stays at the birth value.
-- Cause 1: the ration is per local day (daily.rs:265) but needs.rs step_once burns BMR/EARTH_DAY_MIN per minute. At day_min 1130 the body is fed about 1.8x what it burns.
-- Cause 2: the ration assumes PAL 1.4, but mean_met is None when no met_min is reported, so the body burns 1.0 BMR. That gives about +34 kg/year even at day_min 1440. credit() (needs.rs:394-403) sends all surplus to fat. action.rs:761 hard-codes effort_kcal: 0.
-- Cause 3: body.rs:1082 mover_view uses profile.kg, which is never updated from needs.reserves.kg.
-- Reproduction: one standard year, male age 30: 72.2 -> 144.8 kg at day_min 1130, 105.9 kg at 1440, 86.9 kg at 1706. Age 2: 12.3 -> 40.5 kg at 1130.
-- Fix: use standard days at daily.rs:265. Make the ration match the applied MET. Fill effort_kcal. Sync profile.kg with reserves.kg. Add year-long regression tests at day_min 1130, 1440 and 1706 (adult within 2 kg, toddler under 3 kg/year).
+## we-body
+- MAJOR truth:T1 (we-sim daily.rs:153-166 ration): body mass runs away over a year (adults 100-124 kg fat, toddler 8.8 to 26.3 kg). Ration is per local day, burn per Earth day. Fix: ration per Earth day matched to expenditure; sync phys.mass_kg to reserves.kg; add 365-day weight test.
+- MAJOR life:WB-07 (needs.rs): physical ageing frozen; Body::grow_to has no caller. Fix: call from daily tick, update age, cm, BMR.
+- MAJOR life:WB-08 (needs.rs, body.rs): thirst miscalibrated; permanent dehydration despite 1.3-2x water norm; children get adult norm. Working tree has uncommitted partial fix (water_norm_for); needs verification and child food portions.
+- minor requests:REQ-BODY-DOC (body.rs:995): hold_in_water doc comment sits on faint_from_fight.
+- minor requests:REQ-SOC-6 (we-contracts ports.rs): no body timing port; timings stay [unverified] constants.
+- minor requests:REQ-RON-TOML (Cargo.toml): no ron/toml deps; toml_lite/ron_lite and embedded JSON used. Owner decision needed.
+- minor requests:REQ-MIND-3-4 (we-sim time.rs:29): no minutes-since-food/drink in AgentView; two calendar sources. p.ext.last_meal/last_drink exist but are unread.
+- minor requests:REQ-SIM-29-30 (we-sim daily.rs): no BodyEvent/DataGap for invalid wound row (29 open); 28 done; 30 refuted (HazardsLink applies scene hazards, but on a flat site).
 
-### we-world / we-sim / we-hazards: performance target missed (T6, merged REQ-WORLD-10, WB-09)
-- DECISIONS.md:10 targets about 2000 people for 1 year in under 60 s on one core.
-- Measured on release: 2000 persons, long skip, 30 days: killed at 417.8 s user (timeout 420), no result. Live, 1 day: 135.95 s, 1.01 GB. 200 persons long skip, 60 days: 25.3 s (about 154 s/year). 9 persons live, 30 days: 11.1 s (about 135 s/year). 9 persons long skip, 1 year: 20.2 s (under target).
-- Cost is superlinear. requests/we-world.md:126 says "partly done", which is wrong. Mark item 10 as unmet.
-- Fix: profile the long-skip path. Cache cataclysm chains. Keep minute LOD only for observed agents. Open inspect and serve from snapshots. Add a 60 s release benchmark.
-- The debug-suite timing and the replay-on-start claims were not re-timed.
+## we-society
+- MAJOR requests:REQ-WORLD-3 (we-world genesis.rs:252): MapPolity::facts hardcodes army 0, no wars, guard 0, law None; cause: try_polity_world errs for genesis biospheres (engine.rs:637). Fix: try_genesis_polity.
+- MAJOR spec-society:SOC-1 (engine.rs:677): genesis_world always uses CivMode::Fixed(spec.tech), ignoring configured TechConfig (latent under default).
+- minor truth:T3: society static over a year; 8 of 9 people have no occupation (genesis.rs:598-605 sets only head's).
+- minor tests:TW-10 (polity.rs:2152): probe test is #[ignore], asserts nothing; delete or make real.
+- minor requests:REQ-SIM-LAW-POLITY (we-sim law.rs:285): sentence_for/consequences are local interim rules; StateCard has no guard; no state_card_at.
+- minor requests:REQ-SOC-4-6-11: only KeyedPersuader, SyntheticTargets; manipulator/tech cap are keyed draws.
+- minor spec-society:SOC-4 (muster.rs:205): a muster of ~101 gets a Thousand-rank commander; rank should come from head count.
+- minor spec-society:SOC-6 (civ/mod.rs:59): Stores::UNKNOWN 0.5 used in all production worlds (attach_planet only in a test).
+- minor spec-society:SOC-8 (law.rs:356-372): LawCase classifies sentences by substring; fine_and_beating becomes 365-day custody (not reached in production yet).
 
-## Major
+## we-checks
+- minor requests:REQ-CHECKS-1-2 (we-world tests/workspace.rs): no RawId TAG uniqueness test nor USER-tag table; overlaps exist undocumented.
+- minor requests:REQ-CHECKS-4-LEDGER: AttackLedger/attack_logged unused; fights use unlogged path (we-fight kernel.rs:479-486).
+- minor requests:REQ-BODY-4 (actor.rs:160): Wound has no healed/tourniquet fields; caps::bake workaround stays (bake must be kept for other factors).
 
-### we-body: thirst and water balance (T2, merged WB-08)
-- File: crates/we-body/src/needs.rs:137, 283, 417-468, 567; body.rs:715; we-world observe.rs:127.
-- Water norm depends only on sex (needs.rs:137), so a 12 kg toddler starts at 4.18% dehydration.
-- A long Reserves::step throws water away (deficit floored at 0 per chunk, needs.rs:468). Drinking exactly the norm in one 1440-min step leaves a 2274 ml deficit. The same drinking in 144 ten-minute steps leaves 625 ml. This contradicts the needs.rs:3 header.
-- Pain uses water_level while observe uses felt_water_level (gut subtracted), so observe says thirst "none" while pain is 10-15.
-- The dehyd2 flag never clearing is by design. Child food portions live in we-mind verbs.rs:150-164, not in we-body.
-- Fix: scale the water norm by mass and age. Spread gut intake across a long step. Align pain with the felt level. Add the listed tests.
+## workspace
+- minor truth:T5: ignored/uncovered tests: bare #[ignore] at polity.rs:2152, p4_batch_names.rs:113, nbody.rs:864; we-astro nbody feature never enabled so its tests do not run. All six ignored tests pass when run explicitly.
+- minor truth:G1: ground truth clean (build, test, clippy exit 0; fingerprints reproducible; replay ok). Workarounds: dummy shim fns (process.rs:203, water.rs:371, engine.rs:846, scene.rs:2590, cataclysm/world.rs:857); 41 allow(unwrap_used), 19 allow(expect_used).
 
-### we-world / we-society / we-acts / we-sim: static society (T3, merged REQ-WORLD-3)
-- File: crates/we-world/src/genesis.rs:252-267 (MapPolity::facts hard-coded army 0, guard 0, law None), :612-625; we-society/src/household.rs:233; we-sim/src/law.rs:294-300.
-- Polity facts are stubbed, so stance is never Enemy and the guard step never runs. No gap is reported.
-- 8 of 9 people have no occupation because home.people never sets init.occupation.
-- Births are structurally impossible for seed 42: household.rs:233 picks 'husband'/'partner' without the head's sex, and the only fertile woman is an acquaintance.
-- Zero deaths in a year among people aged 63 or younger is statistically normal. There is no daily marriage system, which is v1 scope.
-- Fix: genesis polity from a society world, or emit a gap. Give working-age adults an occupation. Choose the partner relation from the head's sex. Record marriage as out of scope.
+## we-world
+Critical
+- CRITICAL life:WB-09 (DECISIONS.md:10/14): performance misses target (2000 persons, 1 year, 60 s) by 2-3 orders of magnitude; 9-person default 365 days takes 62 s.
+- CRITICAL spec-acts:ACTS-1 (dispatch.rs:237): family engines (food, craft, land, violence, exchange, talk) never run; no typed facts staged; every family act takes the generic path.
+- CRITICAL spec-world:WSPEC-01 (scene.rs:964): NPC fighters never choose moves in a live fight; DefaultController unused.
 
-### we-cli / we-world / we-sim: deleted sky tests (T4, merged TW-07)
-- File: crates/we-cli/tests/e2e.rs:796; crates/we-world/src/god.rs:67.
-- we-cli sky.rs was deleted along with 3 tests. The deletion itself was legitimate (requests/we-cli.md item 1). Coverage was lost: exact lux values (400, 0.001, 105000, 26250), the light-state boundaries, and any direct test of GodView::sky_at.
-- e2e.rs:796-799 only checks shapes.
-- Fix: restore the lux checks in we-sim sky.rs tests. Add a we-world god.rs test (bit-for-bit vs we_sky::sky::sun_at, ranges, None for bad input, bare lux).
-- Not verified: whether higher test counts in other crates hide merged or deleted tests.
+Major
+- MAJOR goldens:G1 (golden/genesis.json, scenes.json): after_30h and controlled_seed9 blessed in r4 with no justification; sole cause is the NPC commute (we-sim action.rs:666-672, :747); disabling it restores r3 values.
+- MAJOR goldens:G4 (tests/stage_env.rs:133): fight golden pins a fight where nothing happens (no movement, strikes or wounds); root cause WSPEC-01.
+- MAJOR goldens:G5 (engine.rs:269): fingerprint() silently returns ZERO on snapshot failure; scenes.json once held fight_seed5 = 0. Same in scene.rs:2587.
+- MAJOR goldens:G6 (tests/genesis_full.rs:69): goldens far narrower than ARCHITECTURE 11.6 matrix; several behaviour reverts move no golden.
+- MAJOR goldens:G7 (tests/stage_env.rs:208): WE_BLESS has no audit trail (any value blesses). Uncommitted check_golden/BLESS_LOG fix exists; CI guard and reviewed reasons still missing.
+- MAJOR stubs:S5 (persist.rs:132): replay on open skips undecodable rows and discards input errors.
+- MAJOR stubs:S6 (engine.rs:620): failed journal commit becomes a gap; advance/submit report success.
+- MAJOR requests:REQ-COSMOS-10 (genesis.rs:295): cataclysm planet built with zero-population regions; line not rustfmt-ed.
+- MAJOR life:WB-10: default world has 9 persons vs 300k statistical populations; --persons 2000 materialises everyone (no lazy residents).
+- MAJOR spec-acts:ACTS-3 (dispatch.rs:218): EntityFacts props empty, so Prop/Tool-needing primitives (cut, eat) refuse in the world.
+- MAJOR spec-acts:ACTS-4 (we-acts system.rs:482): long acts never advance or finish; no caller of advance_processes etc.
+- MAJOR spec-world:WSPEC-03 (scene.rs:1069): link errors swallowed into gaps; scene continues.
 
-### we-sky: bay_response and tide properties untested (TW-01, merged DEC18, F2, F3)
-- File: crates/we-sky/src/tides.rs:270.
-- No test calls bay_response. DECISIONS 18 requires 2.4396 (rel 1e-4) at g = 9.81.
-- The probe gives 2.439375, so the code meets the spec. Only the regression guard is missing.
-- Not ported: p3 §3.9 bay checks, swing_bound over random systems, 400 random moons with a Fundy bay, flat-moon monotonicity, the shallowest-depth cap.
-- Note: use the spec bay {300, 90->8 km, 110->22 m}. The 250/80/5/100/10 bay gives 1.99.
+Minor
+- minor truth:T6: slow tests (determinism 118 s) and CLI open/replay latency (persist.rs:125-150).
+- minor tests:TW-06 (determinism.rs:144): LIFE_SEED chosen by trial; working tree already replaces it with multi-seed band, uncommitted.
+- minor goldens:G3: BLESS reasons: fight-status reasons explain no value; proven causes: cataclysm adapter, drink_to_satiety, commute.
+- minor stubs:S16 (genesis.rs:295): cataclysm world built with empty tech epochs.
+- minor stubs:S19 (engine.rs:846 etc.): dead-code shims and dropped computed values (melt_day, day_min).
+- minor life:WB-12: skip and live runs diverge; jobless dependents frozen in skips (daily.rs:323-330).
+- minor spec-acts:ACTS-10 (dispatch.rs:259): act registry rebuilt every act (~2.8 ms), discarding family state.
+- minor spec-world:WSPEC-12 (engine.rs:692): links daily runs on UTC day, not site LocalDay.
 
-### we-sky: rain-moistening rule changed without a record (TW-02, merged F1)
-- File: crates/we-sky/src/weather/physics.rs:68, :238; engine.rs:996-1004; spec/p4-weather.md:436.
-- Spec: target 0.92*es. Code: cap at es(wet bulb of the pre-rain air), at every temperature. There is no DECISIONS entry.
-- The exact assert (1e-9) was widened to a 0.88-0.92 band (transcript Edit 16:36:31Z).
-- Rain-hour RH drops from 92% to about 68-70%. Even 12 C / RH 80 gives 0.8667 against the spec's 0.92.
-- The root cause (day-base vapour, engine.rs:806-808) is untouched, and the we-world genesis.rs:136 'livable' workaround remains.
-- Fix: restore the spec rule and the exact assert, or record a DECISIONS entry and make the cap physical. Replace the band with exact asserts.
+## we-cli
+- minor tests:TW-07 (tests/e2e.rs:796): sky.rs and its 3 unit tests deleted; GodView::sky_at only shape-tested.
+- minor life:WB-14 (commands.rs:237): `we run` summary reports died:[] even when people died (lists controller ids only).
 
-### we-world: golden re-blessing without an audit trail (TW-03, merged G7)
-- File: crates/we-world/tests/stage_env.rs:208-216; genesis_full.rs:72-80.
-- Any value of WE_BLESS blesses, including 0. The test writes the golden and then compares against what it just wrote. No old-to-new diff or reason is recorded, and no BLESS_LOG exists.
-- Blessed in every round (r1 to r4). The current goldens match the code, but nothing explains why they moved. The repo has a single commit, 149a8d6, so ARCHITECTURE.md:1844 cannot be enforced.
-- Fix: one helper requiring WE_BLESS=1 plus WE_BLESS_REASON, printing diffs and appending to BLESS_LOG.md. Re-bless once with a reviewed reason.
+## we-sky
+- MAJOR tests:TW-01 (tides.rs:270): bay_response untested (p3 checks, DECISIONS 18). Working tree adds tests/p3_bay.rs and proptests, uncommitted; pass obliquity 0 in saturated test.
+- MAJOR spec-physics:F1 (weather/engine.rs:995): rain-moistening rule replaced by cap at wet-bulb saturation, undocumented; RH in rain drops to ~68-70%. Working tree restores spec rule; commit it and update requests/we-sky.md (items 13, 17).
+- minor tests:TW-12 (tests/p4_batch_names.rs:113): perf targets #[ignore] without reason; they pass.
 
-### we-astro: N-body never runs by default (TW-04)
-- File: crates/we-astro/src/orbits/mod.rs:16; Cargo.toml:13; nbody.rs:862.
-- The 9 nbody tests sit behind the 'nbody' feature, which nothing enables. This is a coverage gap, not a test the integrator weakened. It was set up by the crate builder.
-- Run: 8 passed, 1 ignored in 1.50 s. verify_planets_full_spec passes in 77.72 s.
-- Fix: add --features nbody to the standard test command, and give the full-spec test a schedule.
+## we-astro
+- MAJOR tests:TW-04 (orbits/mod.rs:16): nbody feature never enabled; 9 tests never run under workspace.
+- minor spec-physics:F4 (stars/population.rs:720): census and rate tests use wide bands; code matches spec within 0.4%. Add 1% relative asserts.
 
-## Minor
+## we-acts-material
+- MAJOR spec-acts:ACTS-2 (family.rs:637): family traces and mishap wounds name PersonId(0) instead of the actor (also we-acts-social family.rs:316); wound n hardcoded 0.
+- minor tests:TW-05 (trades.rs:1310): embedded_pack test behind unused feature onet-embedded (passes).
+- minor requests:REQ-ACTS-MAT-ELEM (elements/ports.rs:477): element ports served only by stand-in LocalPorts; ResidueRouter unused by world.
+- minor spec-acts:ACTS-8 (land/mod.rs:967): unit 'h' classes skip skill/body/quality multipliers.
 
-### we-world: seed picked by trial (TW-06)
-- File: crates/we-world/tests/determinism.rs:108-109, :142-144.
-- LIFE_SEED was changed from 7 to 5 after a probe of seeds 1..=10, so the born >= 1 and died >= 1 asserts hold. Seed 7 gave born 0.
-- Fix: aggregate over several seeds and assert rate bands.
+## we-acts
+- MAJOR requests:REQ-ACTS-MAT-3 (system.rs:32): ActFamily has no daily hook; LandStore never ticks and is lost per act.
+- minor requests:REQ-ACTS-WIRE-3 (system.rs:363): ActsStore.log grows unbounded in snapshots; never drained.
 
-### workspace: ignored tests (T5, merged TW-10 to TW-13)
-- polity.rs:2152 probe has no asserts. we-planet tests.rs:1241 sweep, we-sky p4_batch_names.rs:113 perf, we-cosmos chain.rs:156 subdivision 5, and we-astro nbody.rs:862 are ignored, some without a reason.
-- All pass in release with --ignored. Nothing is hidden, but they run in no CI job.
-- Fix: delete or assert the probe. Un-ignore the 2.4 s sweep. Add reasons. Add a release script for the ignored set.
+## we-acts-social
+- minor requests:REQ-SOC-10 (motion.rs:1498): drag still uses local model; comment stale since we-body g-aware drag_plan.
+- minor spec-acts:ACTS-6 (motion.rs:1497): wade uses invented formula instead of locomotion depth_m.
+- minor spec-acts:ACTS-7 (violence.rs:1132): delegated verdicts also carry law quals (latent).
+- minor spec-acts:ACTS-9 (things.rs:1893): haggle auto-agrees at ask after refusals; grounds not passed.
 
-### workspace: warning suppression (G1, merged S19)
-- Shims exist at we-world engine.rs:846-851, scene.rs:2590, we-links process.rs:203, water.rs:371, hazards.rs:401-403, we-hazards cataclysm/world.rs:857, local/day.rs:323/367/404, and we-sim action.rs:685. They only keep unused imports alive.
-- The real count of allow attributes is 176, not 190. 79 are too_many_arguments and 8 are dead_code.
-- melt_day is redundant, not a bug. day_min in Travel is not a bug.
-- Build, test and clippy are clean, and the seed 42 fingerprint fe0109593fc0fcc6500bccda4a85ae6c reproduces.
-- Fix: delete the shims and their imports, then use #[expect].
+## we-hazards
+- MAJOR life:WB-06 (local/day.rs): collapses cause all violent deaths; damage rates implausibly high (9 of 200 in 60 days). Narrow fragility beta; calibration across we-sky winds and quake tables.
+- MAJOR spec-body-env:SPEC5-01 (cataclysm/tests.rs:706): p5 reference goldens loosened (VEI 8 0.181 vs 0.248, seed 11 skips War); Tambora/Mw9 only upper-bounded. Goldens fine, reasons undocumented.
+- minor stubs:S7 (local/consequence.rs:512): no-reignition ban masks roof-strike scale mismatch.
+- minor spec-body-env:SPEC5-02 (consequence.rs:303): burning_at used only by scene fire layer; other readers treat any row as burning.
+- minor spec-body-env:SPEC5-04 (consequence.rs:433): expected_lethality uses const BURIAL_DEATH, not params.
+- minor spec-body-env:SPEC5-05 (consequence.rs:268): one wind fragility curve for all buildings.
 
-### we-acts-material: onet-embedded never enabled (TW-05, merged REQ-ACTS-MAT-6-7)
-- File: crates/we-acts-material/src/trades.rs:1310.
-- embedded_pack_equals_the_data_files only runs with --features onet-embedded, and passes there (22 trades tests).
-- The claim that a deployed world depends on TradesPack::bundled_dir is false. Nothing outside the crate uses it, and v1 loads no data packs (DECISIONS 12).
-- Do not enable the feature from we-world (ARCHITECTURE 10.1 forbids embedding). Run it as a second test pass, or delete it.
+## we-sim
+Critical
+- CRITICAL life:WB-01 (daily.rs:158): weights climb unboundedly (same root as truth:T1); actions cost no energy (effort_kcal 0).
+- CRITICAL life:WB-02 (daily.rs:259): dependents run out of money and are kept alive only by offscreen_fed ration given to all NPCs; no starvation ever.
+
+Major
+- MAJOR life:WB-03: wages pile up, no household pooling or sinks.
+- MAJOR life:WB-04 (hazards.rs:108): hazard dice not keyed by site; same events at all sites.
+- MAJOR life:WB-05 (hazards.rs:116): lightning burns homes ~10^4x too often (catch area of full population on few homes).
+- MAJOR life:WB-11: ties saturate at 100/100 live and freeze in skips.
+- MAJOR spec-mind-perc:F2 (action.rs:200): no skill growth on sleep for active persons.
+- MAJOR spec-mind-perc:F3 (agents.rs:87): traits None and partner_close empty in AgentView.
+- MAJOR spec-mind-perc:F4 (agents.rs:92): fear never raised; raw anchor read; no flee verb.
+- MAJOR spec-mind-perc:F10 (vital.rs:48): single-word names; kin-aware person_name unused.
+- MAJOR spec-world:WSPEC-02 (action.rs:764): contest result discarded (let _ = won).
+- MAJOR spec-world:WSPEC-04 (law.rs:294): law consequence chain is local interim rule.
+- MAJOR spec-world:WSPEC-05 (action.rs:532): travel never refuses other landmass; instant move.
+- MAJOR spec-world:WSPEC-06 (agents.rs:61): NPCs spend no commute time (no road_minutes).
+- MAJOR spec-world:WSPEC-07 (sky.rs:131): invented indoor climate (HEARTH_C 14, auto clothing), not in DECISIONS.
+
+Minor
+- minor tests:TW-09 (sky.rs:223): room-at-rest clothing test loosened to <= 0.5 clo; model sends resting person naked at 21 C.
+- minor stubs:S8 (work.rs:51): fine capped at cash silently; Late/Absent/Deduction events dropped.
+- minor stubs:S11 (action.rs:796): talk tie deltas dropped; ties written before effects validated.
+- minor stubs:S12 (hazards.rs:112): skipped hazard days not caught up; everyone at home.
+- minor stubs:S13 (ports.rs:80): turn, knock, ring, look_out succeed with no effect.
+- minor stubs:S14 (daily.rs:343): econ mutated before effects validated, no rollback.
+- minor requests:REQ-LINKS-11 (state.rs:573): PopulationParams::default and no parents in make_profile.
+- minor requests:REQ-WORLD-5 (we-world places.rs:89): two Address types; graph rebuilt.
+- minor life:WB-13: no person-to-person trade; 10 NPC verbs only.
+- minor spec-mind-perc:F12 (kin.rs:1): kin tie bases inert; doc contradicts s07.
+- minor spec-world:WSPEC-08 (polity.rs:262): soldier kit hardcoded iron:spear.
+- minor spec-world:WSPEC-09 (daily.rs:271): body stepped over whole day with one env.
+- minor spec-world:WSPEC-10 (work.rs:29): no 'unknown' attendance branch.
+
+## we-mind
+- MAJOR spec-mind-perc:F1 (effects.rs:149): action stress dropped (MoodAxis has no Stress; dstress always 0).
+- minor spec-mind-perc:F6 (mind/mod.rs:128): decay_skills never called; default decay true contradicts spec (off by default).
+
+## we-links
+- MAJOR stubs:S4 (hazards.rs:238): scene hazard harm uses Site::flat grassland and NoWeather.
+- MAJOR spec-mind-perc:F5 (fight.rs:248): morale stress 0 and default MoraleConfig.
+- minor stubs:S18 (process.rs:90): swallowed errors (process stop reply, room fire step).
+- minor requests:REQ-LINKS-4-6-7-8-14: unknown weapons, deafness, wall losses constants, species_hands 2, air pressure.
+- minor requests:REQ-WORLD-4-7 (we-world dispatch.rs:131): no SceneActor/Facts builders, hold_in_water returns ().
+- minor spec-mind-perc:F7 (knowledge.rs:41): talk_share uses speech moments, not trait.
+- minor spec-mind-perc:F8 (knowledge.rs:72): RumorConfig/PerceptionConfig hardcoded defaults.
+- minor spec-mind-perc:F13 (attend.rs:63): no water medium_loss; 0.1 m clamp.
+
+## we-contracts
+- MAJOR requests:REQ-ACTS-2 (effect.rs:139): Effect enum lacks entity state, owner, goods obligations, etc.
+- MAJOR requests:REQ-FIGHT-5-12-13-15 (fight.rs:651): env_advance lacks statuses/posture/airway; physiology kept in memo conditions.
+- minor requests:REQ-CONTRACTS-1-FOLLOWUP: pairs adapters kept on ActorId maps; record decision.
+- minor requests:REQ-ACTS-1 (acts.rs:80): ActFacts missing fields.
+- minor requests:REQ-TRACEKEY (effect.rs:90): TraceKind coarse.
+- minor requests:REQ-ACTS-MAT-5 (acts.rs:99): EntityFacts lacks food/material/tool caps.
+- minor requests:REQ-BODY-2 (body.rs:238): BodyEnv lacks lux, slope, surface.
+- minor requests:REQ-BODY-5 (scales.rs:188): contract BodyEventKind incomplete.
+- minor requests:REQ-BODY-10 (fight.rs:644): aid takes sheets, not bodies.
+- minor requests:REQ-COSMOS-PORTS (ports.rs:37): PlanetCosmos/Life ports infallible; genesis_body history-dependent.
+- minor requests:REQ-COSMOS-3, REQ-COSMOS-4 (world.rs): SpeciesProfile lacks mass/sex; no vents field.
+- minor requests:REQ-FIGHT-2, REQ-FIGHT-4-6-7, REQ-FIGHT-8 (fight.rs): CombatantInfo, passive_attention signal, morale rng, WeaponRecord.
+- minor requests:REQ-SOC-PORT-1-2-9-12, REQ-SOC-3 (ports.rs, world.rs): Society port infallible, no lore/polity; CellInfo no resources.
+- minor requests:REQ-SPACE-2-5-7-8 (space.rs:18): Place key, Address, Percept distance.
+- minor spec-society:CON-1 (config.rs:673): defaults filled for owner-unset keys (mud_rain_mm Some(5.0) violates s01:608).
+
+## we-fight
+- minor requests:REQ-LINKS-3 (we-links fight.rs:204): kernel morale has no mods hook; we-links reimplements.
+- minor requests:REQ-DOCS-ROUND4: round-4 changes not recorded in requests/*.md (items still listed OPEN).
+- minor spec-body-env:SPEC5-03 (strike.rs:26): rear strike always unaware; signal size fixed 1.7 m.
+
+## we-names
+- minor requests:REQ-NAMES-DEC17 (spec/s05-names.md:14): says 65 meaning rows; should be 64.
+- minor requests:REQ-NAMES-1-2 (approx.rs:16): approx functions unreachable for we-perception; generator_hash not in snapshot.
+
+## we-perception
+- minor requests:REQ-SIM-7 (we-sim patch.rs:1186): patch perception is interim local rule.
+- minor spec-mind-perc:F9 (knowledge/bridge.rs:57): perception-to-knowledge bridge unwired.
+
+## we-space
+- minor requests:REQ-SIM-23-26-27 (we-sim hazards.rs:280): gear resync undoes ItemMoved; local grain factor; door overlays in marks not seen by observe.
+- minor spec-body-env:SPEC5-06 (graph.rs:1024): path() quadratic, allocation heavy.
+- minor spec-body-env:SPEC5-07 (transport.rs:12): hardcoded g 9.81, ignores planet gravity.
+- minor spec-body-env:SPEC5-08 (transport.rs:87): stale doc on bicycle travel mode.
+
+## we-planet
+- minor requests:REQ-COSMOS-8 (we-cosmos assembly.rs:536): keyed Euler poles instead of planet plate velocities.
+- minor requests:REQ-PLANET-6 (ARCHITECTURE.md): new Columns undocumented.
+
+## we-cosmos
+- minor tests:TW-13 (tests/chain.rs:156): subdivision-5 test ignored (passes in 6 s release).
+- minor goldens:G8 (tests/golden.rs): weather part is climate-input hash only; doesn't pin weather output.
+- minor requests:REQ-COSMOS-9-13-14: ARCHITECTURE still describes dropped wanderer feature; others open.

@@ -335,3 +335,32 @@ fn synchronous_rotation_without_the_flag_has_a_fixed_sun() {
     let e0 = hs[0].sun_elevation_deg;
     assert!(hs.iter().all(|h| (h.sun_elevation_deg - e0).abs() < 1e-6), "sun moves");
 }
+
+#[test]
+fn rain_hours_are_moistened_to_92_percent_at_their_own_temperature() {
+    // p4 3.12: an hour with precipitation has moist = 1, so on a wet map e becomes 0.92 es(Tc) when it was
+    // lower (and stays when higher); Tc is not changed. Rain hours therefore never have RH below 92 %, at
+    // any temperature, and hours that were drier land exactly on 92 %.
+    let (c, p) = fixtures::earth_like(600);
+    let w = WeatherEngine::new(c, p, seed(42)).unwrap();
+    let (mut rain_hours, mut raised, mut warm) = (0usize, 0usize, 0usize);
+    for (lat, lon) in [(10.0, 30.0), (45.0, 10.0), (-20.0, 140.0), (5.0, -60.0), (36.8, 20.0)] {
+        for h in w.hours(WeatherPoint::new(lat, lon), 0, 8760).unwrap() {
+            if h.precip_mm <= 0.0 || h.vapor_hpa >= 0.5 * h.pressure_hpa {
+                continue;
+            }
+            rain_hours += 1;
+            let target = 0.92 * ph::es_hpa(h.temp_c);
+            assert!(h.vapor_hpa >= target * (1.0 - 1e-12), "({lat}, {lon}) t {}: e {} < 0.92 es {target}", h.t_h, h.vapor_hpa);
+            assert!(h.rh_pct >= 92.0 - 1e-9, "({lat}, {lon}) t {}: rh {}", h.t_h, h.rh_pct);
+            if (h.vapor_hpa / target - 1.0).abs() < 1e-12 {
+                raised += 1;
+                if h.temp_c >= 20.0 {
+                    warm += 1;
+                }
+            }
+        }
+    }
+    assert!(rain_hours > 500, "{rain_hours} rain hours");
+    assert!(raised > rain_hours / 4 && warm > 0, "{raised} of {rain_hours} rain hours raised to 92 % ({warm} at 20 C or warmer)");
+}

@@ -712,7 +712,9 @@ impl Body {
         }
         // pain
         let nv = self.needs_view(ctx, p);
-        let st = PainStates { cold_hands: self.thermal.hand_exposure, hangover: self.intox.hangover(now_min), hunger_level: nv.food_level, thirst_level: nv.water_level, heat: self.thermal.heat_pain };
+        // Thirst hurts as it is felt (s06 3.26 "thirst levels from needs": the felt level, the one an
+        // observation reports): water drunk and still in the gut already quenches it.
+        let st = PainStates { cold_hands: self.thermal.hand_exposure, hangover: self.intox.hangover(now_min), hunger_level: nv.food_level, thirst_level: nv.felt_water_level, heat: self.thermal.heat_pain };
         let analgesia = 1.0 - (1.0 - bac_mods(self.intox.bac_g_l).analgesia) * (1.0 - self.pharma.effects.analgesia);
         self.pain = pain_level(&self.wounds, &st, analgesia, self.arousal.level);
         // s06 3.26 step 7: an alcohol/substance faint on land lies the body down

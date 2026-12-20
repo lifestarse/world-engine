@@ -1,9 +1,9 @@
 //! The full genesis chain (cosmos -> planet -> life -> society -> persons) on a coarse planet,
-//! with determinism goldens. Set WE_BLESS=1 to rewrite the golden file.
+//! with determinism goldens. Blessing the golden: see `check_golden` in tests/common
+//! (WE_BLESS=1, WE_BLESS_ONLY, WE_BLESS_REASON; logged in BLESS_LOG.md).
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
-use std::path::PathBuf;
 use we_core::id::WorldSeed;
 use we_core::record::MemStore;
 use we_core::sched::Lod;
@@ -14,10 +14,6 @@ use we_world::{Engine, WorldEvent};
 fn full(seed: u64, persons: u32) -> Engine<MemStore> {
     Engine::genesis(WorldSeed(seed), &spec(persons), full_cfg(), MemStore::new())
         .expect("full genesis")
-}
-
-fn golden_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/genesis.json")
 }
 
 #[test]
@@ -68,16 +64,12 @@ fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
 
     // Golden fingerprints: a change here is a determinism break or a deliberate model change.
     let got = serde_json::json!({ "seed": 1, "persons": 8, "subdiv": 2, "genesis": fp0.hex(), "after_30h": fp1.hex(), "year": info.year });
-    let path = golden_path();
-    if std::env::var("WE_BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
-    }
-    // A missing golden is a failure, never a silent pass.
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("golden {path:?} missing ({e}); run with WE_BLESS=1 once"));
-    let want: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(got, want, "golden mismatch (WE_BLESS=1 to accept)");
+    // A missing golden is a failure; a bless needs WE_BLESS=1, WE_BLESS_ONLY and a reason.
+    check_golden(
+        "full_genesis_builds_a_home_in_a_country_and_is_deterministic",
+        "genesis.json",
+        &got,
+    );
 
     // A save reopens against the re-derived planet.
     e.close().unwrap();

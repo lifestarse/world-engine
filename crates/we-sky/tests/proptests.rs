@@ -8,8 +8,9 @@ use we_core::id::WorldSeed;
 use we_core::rng::Stream;
 use we_sky::light::{lux_outdoor, sky_view};
 use we_sky::sky::*;
-use we_sky::system::{build_system, earth_spec, PlanetSystem};
-use we_sky::tides::{coast_response, height_m, tide_at, CoastPoint};
+use we_core::math;
+use we_sky::system::{build_system, earth_spec, LockMode, MoonSpec, PlanetSpec, PlanetSystem, StarSpec, SystemSpec};
+use we_sky::tides::{coarse_tide, coast_response, height_m, tide_at, tide_extrema, Bay, CoastPoint, CoastResponse};
 use we_sky::weather::engine::{WeatherEngine, WeatherPoint};
 use we_sky::weather::fixtures;
 
@@ -96,4 +97,151 @@ proptest! {
         let mx = hours.iter().map(|h| h.temp_c).fold(f64::MIN, f64::max);
         prop_assert_eq!(mx, day.temp_max_c);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// p3 6 tide-limit properties over generated systems (ported from test_clock_tides.py ReviewTideLimit and
+// BayAndLimits.test_legacy_space_is_bounded). Seeded loops with the spec's case counts: the inputs are
+// reproducible run to run.
+
+const DAY: f64 = 86_400.0;
+const FUNDY: Bay = Bay { length_km: 300.0, mouth_width_km: 90.0, head_width_km: 8.0, mouth_depth_m: 110.0, head_depth_m: 22.0 };
+
+fn flat_moon(q: f64, dist_r: f64) -> MoonSpec {
+    MoonSpec { mass_ratio: q, dist_r: Some(dist_r), eccentricity: Some(0.0), inclination_deg: Some(0.0), phase_deg: Some(0.0), ..MoonSpec::default() }
+}
+
+/// Python `earth(moons, rotation_h=5, age_gyr=0, ...)` with one flat moon.
+fn flat_moon_system(q: f64, dist_r: f64, obliquity_deg: Option<f64>) -> PlanetSystem {
+    let mut s = earth_spec();
+    s.moons = vec![flat_moon(q, dist_r)];
+    s.planet.rotation_h = Some(5.0);
+    s.planet.age_gyr = Some(0.0);
+    if obliquity_deg.is_some() {
+        s.planet.obliquity_deg = obliquity_deg;
+    }
+    build_system(&s, Stream::root(WorldSeed(1))).unwrap()
+}
+
+/// Python `swing(system, coast, days, n)`: max - min of n samples over `days`.
+fn swing(sys: &PlanetSystem, c: &CoastResponse, days: f64, n: usize) -> f64 {
+    let z: Vec<f64> = (0..n).map(|i| height_m(sys, c, i as f64 * days * DAY / n as f64)).collect();
+    z.iter().copied().fold(f64::NEG_INFINITY, f64::max) - z.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn swing_bound_holds_over_random_systems() {
+    // p3 6: 120 random systems x 40 times, |unlimited_swing| <= bound (1 + 1e-9) + 1e-9.
+    let rng = Stream::root(WorldSeed(21));
+    for k in 0..120u64 {
+        let r = rng.sub(k);
+        let count = r.range_i64("count", 1, 3) as u64;
+        let mut s = earth_spec();
+        s.moons = (0..count)
+            .map(|j| {
+                let m = r.sub(("moon", j));
+                MoonSpec {
+                    mass_ratio: math::powf(10.0, m.range_f64("q", -5.0, -1.0)),
+                    dist_r: Some(m.range_f64("dist", 4.0, 90.0)),
+                    eccentricity: Some(m.range_f64("e", 0.0, 0.4)),
+                    ..MoonSpec::default()
+                }
+            })
+            .collect();
+        s.planet.rotation_h = Some(r.range_f64("rot", 5.0, 60.0));
+        s.planet.age_gyr = Some(r.range_f64("age", 0.0, 5.0));
+        s.planet.obliquity_deg = Some(r.range_f64("obl", 0.0, 180.0));
+        s.planet.eccentricity = Some(r.range_f64("ecc", 0.0, 0.3));
+        let sys = build_system(&s, Stream::root(WorldSeed(k))).unwrap_or_else(|e| panic!("system {k}: {e:?} {s:?}"));
+        let c = coast_response(&sys, &CoastPoint { lat: r.range_f64("lat", -70.0, 70.0), lon: 10.0, ..CoastPoint::default() }).unwrap();
+        for i in 0..40 {
+            let st = tide_at(&sys, &c, i as f64 * 7777.0);
+            assert!(
+                st.unlimited_swing_m.abs() <= c.swing_bound_m * (1.0 + 1e-9) + 1e-9,
+                "system {k} t {}: swing {} bound {}",
+                i as f64 * 7777.0,
+                st.unlimited_swing_m,
+                c.swing_bound_m
+            );
+        }
+    }
+}
+
+#[test]
+fn random_moon_systems_with_a_fundy_bay_stay_bounded() {
+    // p3 6: 400 random 1-3 moon systems with the Fundy bay: coarse spring range <= 2 cap and < 22 m
+    // (the legacy formula gave > 100 m over the same moons).
+    let rng = Stream::root(WorldSeed(77));
+    let (mut legacy, mut worst): (f64, f64) = (0.0, 0.0);
+    for i in 0..400u64 {
+        let r = rng.sub(i);
+        let count = r.range_i64("count", 1, 3) as u64;
+        let moons: Vec<MoonSpec> = (0..count)
+            .map(|j| {
+                let m = r.sub(("moon", j));
+                let q = math::powf(10.0, -3.0 + 0.7 * m.normal("q")).clamp(1e-5, 0.03);
+                MoonSpec { mass_ratio: q, dist_r: Some(5.0 + 70.0 * m.unit("dist")), ..MoonSpec::default() }
+            })
+            .collect();
+        legacy = legacy.max(2.0 * moons.iter().map(|m| m.mass_ratio / math::powi(m.dist_r.unwrap(), 3) * 6.371e6).sum::<f64>());
+        // Python `spec(moons=..., rotation_h=...)`: Earth-sized planet at 1 AU, obliquity 23, lock off.
+        let s = SystemSpec {
+            star: StarSpec { mass_sun: Some(1.0), ..StarSpec::default() },
+            planet: PlanetSpec {
+                mass_earth: Some(1.0),
+                radius_earth: Some(1.0),
+                a_au: Some(1.0),
+                rotation_h: Some(6.0 + 60.0 * r.unit("rot")),
+                obliquity_deg: Some(23.0),
+                age_gyr: Some(4.5),
+                lock: LockMode::Disabled,
+                ..PlanetSpec::default()
+            },
+            moons,
+        };
+        let sys = build_system(&s, Stream::root(WorldSeed(i))).unwrap_or_else(|e| panic!("system {i}: {e:?} {s:?}"));
+        let p = CoastPoint { lat: r.range_f64("lat", -60.0, 60.0), lon: r.range_f64("lon", -180.0, 180.0), bay: Some(FUNDY), ..CoastPoint::default() };
+        let c = coast_response(&sys, &p).unwrap();
+        let spring = coarse_tide(&c).spring_range_m;
+        assert!(spring <= 2.0 * c.cap_m, "system {i}: spring {spring} cap {}", c.cap_m);
+        worst = worst.max(spring);
+    }
+    assert!(legacy > 100.0, "legacy {legacy}");
+    assert!(worst < 22.0, "worst spring range {worst}");
+}
+
+#[test]
+fn range_grows_as_a_flat_moon_approaches() {
+    // p3 6: a flat moon (q 0.1, rotation 5 h, age 0, obliquity 0) approaching 40 -> 4 R: the 2-day swing is
+    // monotone (within 0.1 %) and ends above 49 m.
+    let mut last: f64 = 0.0;
+    for dist in [40.0, 30.0, 25.0, 20.0, 16.0, 14.0, 12.0, 10.0, 8.0, 6.0, 5.0, 4.0] {
+        let sys = flat_moon_system(0.1, dist, Some(0.0));
+        let c = coast_response(&sys, &CoastPoint::default()).unwrap();
+        let v = swing(&sys, &c, 2.0, 1500);
+        assert!(v >= last * 0.999, "dist {dist} R: swing {v} after {last}");
+        last = v;
+    }
+    assert!(last > 49.0, "final swing {last}");
+}
+
+#[test]
+fn saturated_tide_keeps_high_and_low_water() {
+    // p3 6: the saturated tide (flat moon at 4 R) still has > 15 extrema in 2 days and swing <= 2 cap.
+    let sys = flat_moon_system(0.1, 4.0, None);
+    let c = coast_response(&sys, &CoastPoint::default()).unwrap();
+    let xs = tide_extrema(&sys, &c, 0.0, 2.0 * DAY).unwrap();
+    assert!(xs.len() > 15, "{} extrema", xs.len());
+    let v = swing(&sys, &c, 2.0, 1500);
+    assert!(v <= 2.0 * c.cap_m + 1e-9, "swing {v} cap {}", c.cap_m);
+}
+
+#[test]
+fn depth_cap_uses_the_shallowest_depth() {
+    // p3 6: ocean 100 m, shelf 5000 m -> cap 50 m, and the height never exceeds it.
+    let sys = flat_moon_system(0.1, 4.0, None);
+    let c = coast_response(&sys, &CoastPoint { ocean_depth_m: Some(100.0), shelf_depth_m: Some(5000.0), ..CoastPoint::default() }).unwrap();
+    assert_eq!(c.cap_m, 50.0);
+    let top = (0..800).map(|i| height_m(&sys, &c, i as f64 * 50.0).abs()).fold(0.0, f64::max);
+    assert!(top <= 50.0, "{top}");
 }

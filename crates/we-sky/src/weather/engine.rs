@@ -992,16 +992,9 @@ impl WeatherEngine {
             let mut e = Self::across(&fd, 0, x).min(es);
             let gaps = (0..=2 * reach).filter(|&k| line[h + k] > 0.0).map(|k| (k as i64 - reach as i64).unsigned_abs()).min();
             let moist = gaps.map_or(0.0, |g| 1.0 - g as f64 / (reach as f64 + 1.0));
-            if self.cmap.wet && moist > 0.0 {
-                // [NEW] Air near rain is moistened toward RAIN_RH of saturation, but never above the
-                // saturation vapour pressure at the temperature of the falling drops (the wet bulb of
-                // the air before it was moistened): evaporation cannot carry more vapour than that.
-                // The old rule raised hot air to 92 % of saturation at its own temperature, which
-                // gave wet-bulb temperatures above 35 C for days (requests/we-sky.md).
-                let target = ph::rain_vapor_target_hpa(tc, e, RAIN_RH);
-                if target > e {
-                    e += moist * (target - e);
-                }
+            // p4 3.12: air near rain is moistened toward RAIN_RH of saturation at its own temperature.
+            if self.cmap.wet && RAIN_RH * es > e {
+                e += moist * (RAIN_RH * es - e);
             }
             e = e.min(0.5 * p_h);
             let rh = 100.0 * (e / es.max(1e-9)).clamp(0.0, 1.0);

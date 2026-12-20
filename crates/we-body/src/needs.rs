@@ -1,6 +1,11 @@
 //! Slow needs (s06 3.2, 3.3, 8.2): two-process sleep pressure, the unified energy and water ledger,
 //! multi-day reserves (fat, lean mass, total body water), starvation, dehydration and their levels.
-//! Every formula here is a closed form or linear in time, so a calm step of any length is exact.
+//! Sleep pressure is in closed form. The energy and water ledger is integrated in pieces of at most
+//! `LEDGER_CHUNK_MIN` (kidney conservation depends on the deficit, and a surplus above a full water
+//! store is urine, so the deficit floors at 0 in every piece). Food and water put in the gut between
+//! two steps (`Reserves::eat`, `Reserves::drink`) count as intake that arrives evenly over the next
+//! step: the callers record intake between body steps, so its minute within the step is unknown. One
+//! long step with a day's drinks then gives the same balance as the same drinks spread over short steps.
 
 use crate::params::BodyParams;
 use crate::types::{by_sex, caps_one, BodyEventKind, Cause, DeathCause, Sex};
@@ -133,9 +138,30 @@ pub fn bmr_kcal_day(kg: f64, cm: f64, age: f64, sex: Option<Sex>) -> f64 {
 pub fn kleiber_kcal_day(kg: f64) -> f64 {
     70.0 * math::powf(kg.max(0.0), 0.75)
 }
-/// Water norm, ml/day (EFSA 2010). // [unverified]
+/// Adult water norm, ml/day (EFSA 2010). // [unverified]
 pub fn water_norm_ml_day(sex: Option<Sex>) -> f64 {
     by_sex(sex, 2000.0, 2500.0, 2250.0)
+}
+/// \[NEW\] Age from which the adult water norm applies, years (EFSA 2010 sets adolescents from 14
+/// years at the adult values).
+pub const ADULT_WATER_AGE_Y: f64 = 14.0;
+/// \[NEW\] Maintenance water, ml/day (Holliday & Segar 1957, Pediatrics 19:823): 100 ml/kg for the
+/// first 10 kg, 50 ml/kg for the next 10 kg, 20 ml/kg above 20 kg.
+pub fn holliday_segar_ml_day(kg: f64) -> f64 {
+    let kg = kg.max(0.0);
+    100.0 * kg.min(10.0) + 50.0 * (kg - 10.0).clamp(0.0, 10.0) + 20.0 * (kg - 20.0).max(0.0)
+}
+/// \[NEW\] Water norm of a person, ml/day: the adult norm (`water_norm_ml_day`) from
+/// `ADULT_WATER_AGE_Y`; below it the maintenance water of the body mass (`holliday_segar_ml_day`),
+/// never more than the adult norm of the sex. A child's water turnover per kg is two to three times
+/// an adult's, so the adult norm would leave a toddler drinking twice its need and still 4 % dry.
+pub fn water_norm_for(kg: f64, age: f64, sex: Option<Sex>) -> f64 {
+    let adult = water_norm_ml_day(sex);
+    if age >= ADULT_WATER_AGE_Y {
+        adult
+    } else {
+        holliday_segar_ml_day(kg).min(adult)
+    }
 }
 /// effort_kcal(met_min, kg) = round(max(0, met_min) kg / 600), met_min = MET*10*minutes.
 pub fn effort_kcal(met_min: f64, kg: f64) -> f64 {
@@ -212,7 +238,7 @@ pub struct Reserves {
     /// \[NEW\] 8.2 animals use Kleiber BMR and a water need scaled by BMR.
     #[serde(default)]
     pub kleiber: bool,
-    /// Water norm, ml/day.
+    /// Water norm, ml/day (`water_norm_for` the mass, age and sex at creation).
     pub water_norm_ml_day: f64,
     pub dead: Option<ReserveDeath>,
     pub flags: BTreeSet<ReserveFlag>,
@@ -256,7 +282,7 @@ impl Reserves {
             gut_kcal: 0.0,
             gut_ml: 0.0,
             kleiber: false,
-            water_norm_ml_day: water_norm_ml_day(sex),
+            water_norm_ml_day: water_norm_for(kg, age, sex),
             dead: None,
             flags: BTreeSet::new(),
         }
@@ -318,6 +344,18 @@ impl Reserves {
     /// The lethal dehydration, % mass.
     pub fn lethal_pct(&self) -> f64 {
         LETHAL_TBW_FRAC * self.tbw0_l / self.kg0 * 100.0
+    }
+    /// \[NEW\] Least urine per Earth day, ml: `MIN_URINE_ML_DAY` (an adult's solute load) scaled by
+    /// the water norm against the adult norm of the sex. The solute load follows the energy turnover,
+    /// and so does the maintenance water (Holliday & Segar: about 1 ml per kcal), so a child's least
+    /// urine is the same share of its norm as an adult's. Adults keep 500 ml exactly.
+    pub fn min_urine_ml_day(&self) -> f64 {
+        let adult = water_norm_ml_day(self.sex);
+        if self.water_norm_ml_day >= adult || adult <= 0.0 {
+            MIN_URINE_ML_DAY
+        } else {
+            MIN_URINE_ML_DAY * (self.water_norm_ml_day / adult).max(0.0)
+        }
     }
     /// BMR minutes owed.
     pub fn owed_min(&self) -> f64 {
@@ -411,16 +449,32 @@ impl Reserves {
     }
 
     /// step_reserves (s06 3.3 + 8.2) over 'minutes' world minutes. Returns once-only events and a death.
+    /// What is in the gut at the start is intake of this step: it arrives evenly over the step (see the
+    /// module header) and is absorbed as it arrives, at most at the gut rates of `BodyParams`.
     pub fn step(&mut self, minutes: f64, loss: &StepLosses, day_min: f64, p: &BodyParams) -> (Vec<BodyEventKind>, Option<DeathCause>) {
         // The conservation rule depends on the deficit, so long steps are cut into LEDGER_CHUNK_MIN
         // pieces (losses spread evenly; episode counts go to the first piece).
         let n = (minutes / LEDGER_CHUNK_MIN).ceil().max(1.0);
         if n <= 1.0 {
-            return self.step_once(minutes, loss, day_min, p);
+            let (kcal, ml) = (self.gut_kcal, self.gut_ml);
+            return self.step_once(minutes, loss, day_min, p, kcal, ml);
         }
         let k = 1.0 / n;
+        let (gut_kcal0, gut_ml0) = (self.gut_kcal, self.gut_ml);
         let mut ev = Vec::new();
+        let last = n as u64 - 1;
         for i in 0..(n as u64) {
+            // Intake arrived by the end of this piece and not yet absorbed (a backlog the gut rate
+            // left behind is absorbed in later pieces); the last piece may take the whole rest.
+            let (kcal, ml) = if i == last {
+                (self.gut_kcal, self.gut_ml)
+            } else {
+                let arrived = (i + 1) as f64 * k;
+                (
+                    (gut_kcal0 * arrived - (gut_kcal0 - self.gut_kcal)).clamp(0.0, self.gut_kcal),
+                    (gut_ml0 * arrived - (gut_ml0 - self.gut_ml)).clamp(0.0, self.gut_ml),
+                )
+            };
             let part = StepLosses {
                 met: loss.met,
                 sweat_ml: loss.sweat_ml * k,
@@ -430,7 +484,7 @@ impl Reserves {
                 insensible_ml: loss.insensible_ml.map(|x| x * k),
                 extra_kcal_day: loss.extra_kcal_day,
             };
-            let (e, d) = self.step_once(minutes * k, &part, day_min, p);
+            let (e, d) = self.step_once(minutes * k, &part, day_min, p, kcal, ml);
             ev.extend(e);
             if d.is_some() {
                 return (ev, d);
@@ -439,16 +493,17 @@ impl Reserves {
         (ev, None)
     }
 
-    fn step_once(&mut self, minutes: f64, loss: &StepLosses, day_min: f64, p: &BodyParams) -> (Vec<BodyEventKind>, Option<DeathCause>) {
+    /// One ledger piece; `kcal_in` and `ml_in` are the gut contents this piece may absorb (arrived).
+    fn step_once(&mut self, minutes: f64, loss: &StepLosses, day_min: f64, p: &BodyParams, kcal_in: f64, ml_in: f64) -> (Vec<BodyEventKind>, Option<DeathCause>) {
         let mut ev = Vec::new();
         if self.dead.is_some() || minutes <= 0.0 {
             return (ev, None);
         }
         let cap = self.food_cap(day_min, p);
-        // gut absorption (linear, so any step length gives the same result while the gut is not empty)
-        let k_abs = self.gut_kcal.min(p.gut_absorb_kcal_min * minutes);
+        // gut absorption of what has arrived, linear in time up to the gut rates
+        let k_abs = kcal_in.min(self.gut_kcal).min(p.gut_absorb_kcal_min * minutes).max(0.0);
         self.gut_kcal -= k_abs;
-        let ml_abs = self.gut_ml.min(p.gut_absorb_ml_min * minutes);
+        let ml_abs = ml_in.min(self.gut_ml).min(p.gut_absorb_ml_min * minutes).max(0.0);
         self.gut_ml -= ml_abs;
         let met = if loss.met > 0.0 { loss.met } else { 1.0 };
         let need = self.bmr() / EARTH_DAY_MIN * minutes + (met - 1.0).max(0.0) * self.kg * minutes / 60.0 + loss.extra_kcal_day / EARTH_DAY_MIN * minutes;
@@ -458,7 +513,7 @@ impl Reserves {
         let mut water = self.ml_per_min() * minutes;
         let pct = self.dehydration_pct();
         if let Some(ins) = loss.insensible_ml {
-            let low = ins + MIN_URINE_ML_DAY / EARTH_DAY_MIN * minutes;
+            let low = ins + self.min_urine_ml_day() / EARTH_DAY_MIN * minutes;
             water = water.max(low);
             if pct >= p.cfg.conserve_from_pct {
                 water -= (water - low) * (pct / 3.0).min(1.0);
@@ -549,8 +604,8 @@ pub struct NeedsView {
     /// min(5, max(sleep, food, water)).
     pub exhausted: u8,
     /// \[NEW\] Thirst level as felt (same thresholds as `water_level`, on
-    /// `Reserves::felt_dehydration_pct`): what an observation reports. `water_level` stays
-    /// the physiological level that drives harm and death.
+    /// `Reserves::felt_dehydration_pct`): what an observation reports and what thirst pain uses
+    /// (s06 3.16, 3.26). `water_level` stays the physiological level that drives harm and death.
     #[serde(default)]
     pub felt_water_level: u8,
 }

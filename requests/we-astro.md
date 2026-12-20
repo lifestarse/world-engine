@@ -43,3 +43,7 @@
 ## Integration round 3 status (2026-12-20)
 
 - RESOLVED (we-cosmos 7): `orbits::{key_to_hex, default_belts, secular_inputs}` are public and re-exported from `orbits`.
+
+## Integration v2
+
+- tests:TW-04 (reclassified: test-coverage gap, not weakened). The N-body module and its 9 tests are behind the optional `nbody` feature (spec p2-orbits.md 591/739), so `cargo test --workspace` never runs them. Request for the orchestrator (ARCHITECTURE.md ~lines 1825 and 1862 and any CI script, outside the we-astro lane): add `cargo test -p we-astro --features nbody` (about 1.5 s) to the standard test command, or use `cargo test --workspace --all-features`; run `cargo test -p we-astro --features nbody -- --ignored` (about 78 s) in the pre-release/nightly pass. Only the doc comment of verify_planets_full_spec was changed in we-astro.

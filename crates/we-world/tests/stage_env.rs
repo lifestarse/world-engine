@@ -1,9 +1,9 @@
 //! The scene environment on a real planet (w3 3.6.1, 3.16) and the scene goldens: a fought
-//! scene and a controller run in a bare world. Set WE_BLESS=1 to rewrite the golden file.
+//! scene and a controller run in a bare world. Blessing the golden: see `check_golden` in
+//! tests/common (WE_BLESS=1, WE_BLESS_ONLY, WE_BLESS_REASON; logged in BLESS_LOG.md).
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
-use std::path::PathBuf;
 use we_contracts::control::Intent;
 use we_contracts::keys::{SceneKey, SideId};
 use we_contracts::scales::{CastTier, PlaceMedium, SceneKind};
@@ -125,10 +125,6 @@ fn scenes_on_a_planet_have_an_environment() {
     assert!(e.open_scenes().iter().all(|s| e.god().scene(*s).is_some()));
 }
 
-fn golden_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/scenes.json")
-}
-
 /// A fought scene to its end: fingerprint and the scene events.
 fn fought(seed: u64) -> (String, usize) {
     let mut e = bare(seed, 4);
@@ -204,14 +200,6 @@ fn scene_goldens() {
     assert_eq!(controlled(9), ctl);
     let got =
         serde_json::json!({ "fight_seed5": fp, "fight_scene_events": n, "controlled_seed9": ctl });
-    let path = golden_path();
-    if std::env::var("WE_BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
-    }
-    // A missing golden is a failure, never a silent pass.
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("golden {path:?} missing ({e}); run with WE_BLESS=1 once"));
-    let want: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(got, want, "golden mismatch (WE_BLESS=1 to accept)");
+    // A missing golden is a failure; a bless needs WE_BLESS=1, WE_BLESS_ONLY and a reason.
+    check_golden("scene_goldens", "scenes.json", &got);
 }

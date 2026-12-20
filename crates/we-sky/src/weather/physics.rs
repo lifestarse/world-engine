@@ -62,16 +62,6 @@ pub fn wet_bulb_c(tc: f64, rh_pct: f64) -> f64 {
     tw.min(tc)
 }
 
-/// \[NEW\] Vapour pressure air of (tc, e) tends to near rain, hPa: `rh` (0..1) of saturation at tc,
-/// but at most the saturation vapour pressure at the drops' temperature, the air's wet bulb
-/// (evaporating rain cannot hold the air above saturation at its own temperature). Never below e.
-pub fn rain_vapor_target_hpa(tc: f64, e_hpa: f64, rh: f64) -> f64 {
-    let es = es_hpa(tc);
-    let rh0 = 100.0 * (e_hpa / es.max(1e-9)).clamp(0.0, 1.0);
-    let cap = es_hpa(wet_bulb_c(tc, rh0));
-    (rh * es).min(cap).max(e_hpa)
-}
-
 /// Snow share of precipitation by wet bulb: 50 % at +0.8 C.
 pub fn snow_fraction(tw_c: f64) -> f64 {
     1.0 / (1.0 + math::exp(((tw_c - 0.8) / 0.45).clamp(-30.0, 30.0)))
@@ -222,23 +212,6 @@ pub fn insolation_toa(s: f64, lat_deg: f64, decl_rad: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rain_moistens_hot_air_only_to_the_drops_saturation() {
-        // 38 C at 50 % RH: the old rule went to 92 % (wet bulb ~37 C); now the cap is es(wet bulb).
-        let tc = 38.0;
-        let e = 0.5 * es_hpa(tc);
-        let t = rain_vapor_target_hpa(tc, e, 0.92);
-        let tw0 = wet_bulb_c(tc, 50.0);
-        assert!((t - es_hpa(tw0)).abs() < 1e-9 && t > e, "{t}");
-        let rh = 100.0 * t / es_hpa(tc);
-        assert!(rh < 70.0 && wet_bulb_c(tc, rh) < 33.0, "rh {rh} tw {}", wet_bulb_c(tc, rh));
-        // Cool moist air is barely limited (its wet bulb is close to its temperature).
-        let cool = rain_vapor_target_hpa(5.0, 0.85 * es_hpa(5.0), 0.92) / es_hpa(5.0);
-        assert!((0.88..=0.92).contains(&cool), "{cool}");
-        // Already moister air is not dried.
-        assert_eq!(rain_vapor_target_hpa(20.0, 0.97 * es_hpa(20.0), 0.92), 0.97 * es_hpa(20.0));
-    }
 
     #[test]
     fn p4_physics_values() {

@@ -48,6 +48,7 @@ pub struct PainStates {
     pub cold_hands: f64,
     pub hangover: f64,
     pub hunger_level: u8,
+    /// Felt thirst level 0..5 (`NeedsView::felt_water_level`).
     pub thirst_level: u8,
     pub heat: f64,
 }
