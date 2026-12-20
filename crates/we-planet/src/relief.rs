@@ -40,10 +40,24 @@ pub struct Relief {
     pub volcano: Vec<f64>,
     /// 0 when there is no plate tectonics.
     pub n_plates: u32,
+    /// [NEW] The model's Euler rotation vector of each plate (dimensionless, |w| in 1..10), the
+    /// one the boundary kinds were classified from. Empty when there is no plate tectonics. Scaled
+    /// to rad/yr by `Planet::plate_euler`.
+    pub poles: Vec<[f64; 3]>,
 }
 
-fn grow_plates(g: &Grid, rng: &mut SeqRng, noise: &Noise, k: usize) -> Vec<u32> {
-    let n = g.n;
+/// Every draw of the "relief" stream that follows the plate count, in stream order: plate seed
+/// cells and growth weights (3.8), continental bias per plate, the continental target uniform and
+/// the Euler poles. Shared by `make_relief` and `plate_poles` so both read the same values.
+pub(crate) struct PlateDraws {
+    seeds: Vec<usize>,
+    weight: Vec<f64>,
+    bias: Vec<f64>,
+    target_u: f64,
+    poles: Vec<[f64; 3]>,
+}
+
+fn draw_plates(rng: &mut SeqRng, n: usize, k: usize) -> PlateDraws {
     let mut seeds: Vec<usize> = Vec::with_capacity(k);
     let mut guard = 0usize;
     while seeds.len() < k.min(n) {
@@ -59,6 +73,32 @@ fn grow_plates(g: &Grid, rng: &mut SeqRng, noise: &Noise, k: usize) -> Vec<u32> 
         }
     }
     let weight: Vec<f64> = (0..seeds.len()).map(|_| 1.0 + 0.6 * u(rng)).collect();
+    let bias: Vec<f64> = (0..k).map(|_| gauss(rng, 0.0, 0.22)).collect();
+    let target_u = u(rng);
+    let mut poles = Vec::with_capacity(k);
+    for _ in 0..k {
+        let (x, y, z) = (gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0));
+        let r = sqrt(x * x + y * y + z * z);
+        let r = if r > 0.0 { r } else { 1.0 };
+        let w = 1.0 + 9.0 * u(rng);
+        poles.push([x / r * w, y / r * w, z / r * w]);
+    }
+    PlateDraws { seeds, weight, bias, target_u, poles }
+}
+
+/// [NEW] The Euler poles of a planet's plates, replayed from its "relief" stream: the same values
+/// `make_relief` drew for `n_cells` cells and `n_plates` plates. Empty for `n_plates == 0`.
+pub(crate) fn plate_poles(seed: u64, planet_id: u64, n_cells: usize, n_plates: u32) -> Vec<[f64; 3]> {
+    if n_plates == 0 {
+        return Vec::new();
+    }
+    let mut rng = crate::rng::stream(seed, planet_id, crate::rng::names::RELIEF);
+    let _drawn = index(&mut rng, 13); // the plate count draw of make_relief
+    draw_plates(&mut rng, n_cells, n_plates as usize).poles
+}
+
+fn grow_plates(g: &Grid, noise: &Noise, seeds: &[usize], weight: &[f64]) -> Vec<u32> {
+    let n = g.n;
     let mut plate = vec![u32::MAX; n];
     let mut heap: BinaryHeap<Reverse<(Key, u32, u32)>> = BinaryHeap::new();
     for (c, &s) in seeds.iter().enumerate() {
@@ -107,11 +147,13 @@ pub fn make_relief(
     let mut dist = vec![99u8; n];
     let field: Vec<f64> = g.xyz.iter().map(|v| noise.fbm(v[0] + 3.1, v[1] - 1.7, v[2] + 0.4, 6, 1.6, 0.5)).collect();
     let rough: Vec<f64> = g.xyz.iter().map(|v| noise.fbm(v[0] - 5.3, v[1] + 2.2, v[2] + 8.1, 6, 3.4, 0.5)).collect();
+    let mut poles = Vec::new();
     if tect {
-        plate = grow_plates(g, rng, noise, k);
-        let bias: Vec<f64> = (0..k).map(|_| gauss(rng, 0.0, 0.22)).collect();
+        let d = draw_plates(rng, n, k);
+        plate = grow_plates(g, noise, &d.seeds, &d.weight);
+        let bias = d.bias;
         let score: Vec<f64> = (0..n).map(|i| field[i] + bias[plate[i] as usize]).collect();
-        let target_s = clamp(0.40 * 1.0f64.min(star.age_gyr / 3.0) * (0.6 + 0.8 * u(rng)), 0.08, 0.6);
+        let target_s = clamp(0.40 * 1.0f64.min(star.age_gyr / 3.0) * (0.6 + 0.8 * d.target_u), 0.08, 0.6);
         let target = ov.continental_fraction.unwrap_or(target_s);
         let mut order: Vec<usize> = (0..n).collect();
         order.sort_by(|&a, &b| score[b].total_cmp(&score[a]).then(a.cmp(&b)));
@@ -123,14 +165,7 @@ pub fn make_relief(
             cont[i] = true;
             acc += g.frac[i];
         }
-        let mut poles = Vec::with_capacity(k);
-        for _ in 0..k {
-            let (x, y, z) = (gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0));
-            let r = sqrt(x * x + y * y + z * z);
-            let r = if r > 0.0 { r } else { 1.0 };
-            let w = 1.0 + 9.0 * u(rng);
-            poles.push([x / r * w, y / r * w, z / r * w]);
-        }
+        poles = d.poles;
         let vel: Vec<[f64; 3]> = (0..n).map(|i| crate::grid::cross(poles[plate[i] as usize], g.xyz[i])).collect();
         let mut best = vec![0.0f64; n];
         for i in 0..n {
@@ -276,7 +311,7 @@ pub fn make_relief(
     for x in &mut h {
         *x *= gs;
     }
-    Relief { h, plate, continental: cont, kind, strength, dist, volcano, n_plates: if tect { k as u32 } else { 0 } }
+    Relief { h, plate, continental: cont, kind, strength, dist, volcano, n_plates: if tect { k as u32 } else { 0 }, poles }
 }
 
 /// Output of `apply_sea_level`.

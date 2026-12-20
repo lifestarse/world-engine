@@ -59,3 +59,21 @@ Notes for the architecture / downstream crates (no action needed from we-core):
 ## Integration round 3 status (2026-12-20)
 
 - NOTE: item 7 - `libm` is used by we-core; no change. Items 6 and 11 stay open.
+
+## Integration fixer (integration 2, attempt 1)
+
+- RESOLVED (we-planet side of we-cosmos request 8): **[NEW] API** `Planet::plate_eulers() -> &[[f64; 3]]`,
+  `Planet::plate_euler(plate) -> Option<[f64; 3]>` (rad/yr) and `Planet::volcanoes() -> Vec<Volcano>`
+  (`Volcano { cell, kind: VolcanoKind::{Caldera, Shield}, strength }`, strongest first). The Euler vectors
+  are the poles `make_relief` classified the boundary column from (the draws are factored into one
+  function, replayed from the "relief" stream on first use, so `PlanetData`, the fingerprint and every
+  generated value are unchanged), scaled by `PLATE_POLE_DEG_MYR = 0.12` [unverified] (0.12..1.2 deg/Myr).
+  Thresholds `VOLCANO_LISTED = 0.5`, `VOLCANO_CALDERA = 0.9` [unverified] equal the ones we-cosmos uses.
+  `Relief` gains a `poles` field. Tests: `plate_euler_is_the_relief_models_pole`,
+  `plate_euler_reproduces_the_boundary_column`, `plate_euler_without_tectonics_and_after_reload`,
+  `volcano_list_follows_the_column`.
+- REQUEST to we-cosmos: in `assembly.rs` `cataclysm_planet`, use `p.plate_euler(..)` instead of
+  `plate_euler(seed, planet_id, plate)` / `PLATE_DOMAIN`, and `p.volcanoes()` instead of the column scan
+  (then truncate to `MAX_VOLCANOES`). This changes cataclysm boundary rates, so the related goldens need
+  re-blessing with a BLESS_LOG.md entry, and a DECISIONS.md note.
+- OPEN: item 6 (ARCHITECTURE.md column list) - ARCHITECTURE.md is outside this crate's edit scope.

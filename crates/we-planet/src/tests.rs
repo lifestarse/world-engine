@@ -1494,3 +1494,132 @@ fn biome_thresholds_come_from_the_table() {
     assert_eq!(classify_biome(0.0, 800.0, true, false, false, false, false, b.alpine_elev_m + 1.0), Biome::Alpine);
     assert_eq!(classify_biome(10.0, 100.0, true, false, false, false, false, 0.0), Biome::Desert);
 }
+
+
+// ---- [NEW] plate Euler vectors and the volcano list (we-cosmos request 8) ----
+
+fn tect_planet(seed: u64, plates: Option<u32>) -> Planet {
+    generate(seed, 3, &PlanetOverrides { subdiv: Some(3), tectonics: Some(true), n_plates: plates, ..Default::default() }).unwrap()
+}
+
+#[test]
+fn plate_euler_is_the_relief_models_pole() {
+    for (seed, plates) in [(5u64, None), (11, Some(4)), (23, Some(17))] {
+        let ov = PlanetOverrides { subdiv: Some(3), tectonics: Some(true), n_plates: plates, ..Default::default() };
+        let p = generate(seed, 3, &ov).unwrap();
+        // the relief stage exactly as generate runs it
+        let (star, body, inner, _) = crate::planet::physics(seed, 3, &ov).unwrap();
+        let g = grid(3);
+        let noise = Noise::new(&mut crate::rng::stream(seed, 3, crate::rng::names::RELIEF_NOISE));
+        let rel = make_relief(&g, &mut crate::rng::stream(seed, 3, crate::rng::names::RELIEF), &noise, &body, &inner, &star, &ov);
+        assert_eq!(rel.plate, p.columns.plate.as_slice());
+        assert_eq!(rel.poles.len(), p.n_plates as usize);
+        let s = math::to_rad(PLATE_POLE_DEG_MYR) / 1.0e6;
+        for (k, w) in rel.poles.iter().enumerate() {
+            let e = p.plate_euler(k as u32).unwrap();
+            for a in 0..3 {
+                close!(e[a], w[a] * s, 1e-12);
+            }
+            // 1..10 model units: 0.12..1.2 deg/Myr
+            let deg_myr = math::to_deg(math::sqrt(dot(e, e))) * 1.0e6;
+            assert!((0.12 - 1e-9..=1.2 + 1e-9).contains(&deg_myr), "{deg_myr}");
+        }
+        assert_eq!(p.plate_euler(p.n_plates), None);
+    }
+}
+
+#[test]
+fn plate_euler_reproduces_the_boundary_column() {
+    // Transform / convergent / divergent class of every boundary cell from the exposed poles.
+    #[derive(PartialEq, Debug, Clone, Copy)]
+    enum Class {
+        Transform,
+        Converge,
+        Diverge,
+    }
+    let class = |b: Boundary| match b {
+        Boundary::None => None,
+        Boundary::Transform => Some(Class::Transform),
+        Boundary::Collision | Boundary::IslandArc | Boundary::Subduction => Some(Class::Converge),
+        Boundary::Ridge | Boundary::Rift => Some(Class::Diverge),
+    };
+    for seed in [5u64, 6, 7] {
+        let p = tect_planet(seed, None);
+        let g = p.grid();
+        let plate = p.columns.plate.as_slice();
+        let vel: Vec<[f64; 3]> = (0..g.n).map(|i| crate::grid::cross(p.plate_euler(plate[i]).unwrap(), g.xyz[i])).collect();
+        let mut checked = 0;
+        for i in 0..g.n {
+            let mut best: Option<(f64, Class)> = None;
+            for &jj in &g.nbr[i] {
+                let j = jj as usize;
+                if plate[j] == plate[i] {
+                    continue;
+                }
+                let d = [g.xyz[j][0] - g.xyz[i][0], g.xyz[j][1] - g.xyz[i][1], g.xyz[j][2] - g.xyz[i][2]];
+                let rv = [vel[i][0] - vel[j][0], vel[i][1] - vel[j][1], vel[i][2] - vel[j][2]];
+                let c = dot(rv, d) / math::sqrt(dot(d, d));
+                let sp = math::sqrt(dot(rv, rv));
+                if best.is_some_and(|(b, _)| c.abs() <= b.abs()) {
+                    continue;
+                }
+                let k = if c.abs() / sp < 0.3 {
+                    Class::Transform
+                } else if c > 0.0 {
+                    Class::Converge
+                } else {
+                    Class::Diverge
+                };
+                best = Some((c, k));
+            }
+            // the column copies the kind of the nearest boundary cell inland; compare the cells on it
+            assert_eq!(best.is_some(), p.columns.boundary_dist.as_slice()[i] == 0, "seed {seed} cell {i}");
+            if best.is_some() {
+                assert_eq!(best.map(|b| b.1), class(p.columns.boundary.as_slice()[i]), "seed {seed} cell {i}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
+}
+
+#[test]
+fn plate_euler_without_tectonics_and_after_reload() {
+    let p = generate(5, 3, &PlanetOverrides { subdiv: Some(3), tectonics: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(p.n_plates, 0);
+    assert!(p.plate_eulers().is_empty());
+    assert_eq!(p.plate_euler(0), None);
+    let t = tect_planet(9, Some(8));
+    assert_eq!(t.plate_eulers().len(), 8);
+    let back = Planet::from_full_bytes(&t.to_full_bytes().unwrap()).unwrap();
+    assert_eq!(back.plate_eulers(), t.plate_eulers());
+    assert_eq!(t.clone().plate_eulers(), t.plate_eulers());
+    // distinct plates move differently
+    assert_ne!(t.plate_euler(0), t.plate_euler(1));
+}
+
+#[test]
+fn volcano_list_follows_the_column() {
+    let mut seen = 0;
+    for seed in 1..=6u64 {
+        let p = tect_planet(seed, None);
+        let col = p.columns.volcano.as_slice();
+        let list = p.volcanoes();
+        let want = col.iter().filter(|&&v| v >= VOLCANO_LISTED).count();
+        assert_eq!(list.len(), want);
+        for w in list.windows(2) {
+            assert!(w[0].strength > w[1].strength || (w[0].strength == w[1].strength && w[0].cell < w[1].cell));
+        }
+        for v in &list {
+            assert_eq!(v.strength, col[v.cell as usize]);
+            assert_eq!(v.kind == VolcanoKind::Caldera, v.strength >= VOLCANO_CALDERA);
+            assert_eq!(p.cell(v.cell).unwrap().volcano, v.strength);
+        }
+        // every hotspot centre (column 1.0) is a caldera at the head of the list
+        if col.iter().any(|&v| v >= 1.0) {
+            assert_eq!(list[0].kind, VolcanoKind::Caldera);
+        }
+        seen += list.len();
+    }
+    assert!(seen > 0, "no volcano listed on six planets");
+}

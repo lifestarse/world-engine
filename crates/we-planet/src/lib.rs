@@ -48,7 +48,7 @@ pub use noise::Noise;
 pub use overrides::{MoonSpec, PlanetOverrides};
 pub use planet::{
     describe, generate, may_have_life, CellView, Col, Columns, FarCard, Planet, PlanetCard, PlanetData, Recipe,
-    SurfaceSummary,
+    SurfaceSummary, Volcano, VolcanoKind, PLATE_POLE_DEG_MYR, VOLCANO_CALDERA, VOLCANO_LISTED,
 };
 pub use records::*;
 pub use refine::{Gradient, RefinedPatch, RefinedSample, Sample};

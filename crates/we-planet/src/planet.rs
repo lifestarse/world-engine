@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 use we_core::canon::{self, Hash128};
+use we_core::math;
 use we_core::id::CellId;
 use we_core::math::round_to;
 use we_core::store::Dense;
@@ -135,6 +136,39 @@ pub struct Planet {
     grid: Arc<Grid>,
     pub(crate) caches: RefineCaches,
     fp: OnceLock<Hash128>,
+    /// Plate Euler vectors, rad/yr, replayed from the relief stream on first use.
+    euler: OnceLock<Vec<[f64; 3]>>,
+}
+
+/// [NEW] [unverified] Angular speed of a model plate pole of unit magnitude, degrees per million
+/// years. The relief model's poles have magnitudes 1..10, so plates turn at 0.12..1.2 deg/Myr
+/// (Earth's plates: about 0.1..1.3 deg/Myr).
+pub const PLATE_POLE_DEG_MYR: f64 = 0.12;
+/// [NEW] [unverified] Volcano column value from which a cell is listed by `Planet::volcanoes`
+/// (a hotspot centre is 1.0, older edifices along its track decay towards 0.29, flanks are 0.35 of
+/// their centre).
+pub const VOLCANO_LISTED: f64 = 0.5;
+/// [NEW] [unverified] Volcano column value from which a listed volcano is a caldera (an active
+/// hotspot centre).
+pub const VOLCANO_CALDERA: f64 = 0.9;
+
+/// [NEW] Kind of a listed volcano.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum VolcanoKind {
+    /// Volcano column at or above `VOLCANO_CALDERA`: an active hotspot centre.
+    Caldera,
+    /// Volcano column in `VOLCANO_LISTED..VOLCANO_CALDERA`: an older edifice of a hotspot track.
+    Shield,
+}
+
+/// [NEW] One volcano of `Planet::volcanoes`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Volcano {
+    pub cell: u32,
+    pub kind: VolcanoKind,
+    /// The volcano column value of the cell (0..1).
+    pub strength: f64,
 }
 
 impl Deref for Planet {
@@ -146,7 +180,7 @@ impl Deref for Planet {
 
 impl Clone for Planet {
     fn clone(&self) -> Planet {
-        Planet { data: self.data.clone(), grid: self.grid.clone(), caches: RefineCaches::new(self.caches.law), fp: OnceLock::new() }
+        Planet { data: self.data.clone(), grid: self.grid.clone(), caches: RefineCaches::new(self.caches.law), fp: OnceLock::new(), euler: OnceLock::new() }
     }
 }
 
@@ -586,7 +620,7 @@ impl Planet {
             return Err(PlanetError::Decode("record cell out of range".into()));
         }
         let law = ChannelLaw::for_year(data.body.year_days);
-        Ok(Planet { data, grid: g, caches: RefineCaches::new(law), fp: OnceLock::new() })
+        Ok(Planet { data, grid: g, caches: RefineCaches::new(law), fp: OnceLock::new(), euler: OnceLock::new() })
     }
 
     /// The stored data.
@@ -628,6 +662,47 @@ impl Planet {
     /// [NEW] (s03 8.10) Hydrothermal vents exist where plates move or volcanism is High or more.
     pub fn has_hydrothermal_vents(&self) -> bool {
         self.data.interior.plate_tectonics || self.data.interior.volcanism >= Volcanism::High
+    }
+
+    /// [NEW] Euler rotation vectors of all plates, rad/yr (right-handed: a cell at unit position
+    /// `r` of plate `p` moves at `w[p] x r * radius`). These are the poles the relief model
+    /// classified the boundary column from, scaled by `PLATE_POLE_DEG_MYR`. Empty when there is
+    /// no plate tectonics (`n_plates == 0`).
+    pub fn plate_eulers(&self) -> &[[f64; 3]] {
+        self.euler.get_or_init(|| {
+            let s = math::to_rad(PLATE_POLE_DEG_MYR) / 1.0e6;
+            crate::relief::plate_poles(self.data.seed, self.data.planet_id, self.grid.n, self.data.n_plates)
+                .into_iter()
+                .map(|w| [w[0] * s, w[1] * s, w[2] * s])
+                .collect()
+        })
+    }
+
+    /// [NEW] The Euler rotation vector of one plate, rad/yr; `None` for a plate index at or above
+    /// `n_plates` (always `None` without plate tectonics).
+    pub fn plate_euler(&self, plate: u32) -> Option<[f64; 3]> {
+        self.plate_eulers().get(plate as usize).copied()
+    }
+
+    /// [NEW] Every cell whose volcano column is at least `VOLCANO_LISTED`, strongest first (ties
+    /// by the lower cell); `VolcanoKind::Caldera` from `VOLCANO_CALDERA`.
+    pub fn volcanoes(&self) -> Vec<Volcano> {
+        let mut out: Vec<Volcano> = self
+            .data
+            .columns
+            .volcano
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter(|(_, &v)| v >= VOLCANO_LISTED)
+            .map(|(i, &v)| Volcano {
+                cell: i as u32,
+                kind: if v >= VOLCANO_CALDERA { VolcanoKind::Caldera } else { VolcanoKind::Shield },
+                strength: v,
+            })
+            .collect();
+        out.sort_by(|a, b| b.strength.total_cmp(&a.strength).then(a.cell.cmp(&b.cell)));
+        out
     }
 
     /// Any sea cell.
