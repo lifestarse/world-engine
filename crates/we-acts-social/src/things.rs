@@ -37,6 +37,15 @@ pub const ROUNDS: u32 = 3;
 /// Loan due, minutes (7 days).
 pub const LOAN_DUE_MIN: i64 = 10080;
 pub const SHARE_MIN_EACH: u32 = 1;
+/// The persuasion ground of haggle round `n` (0-based): benefit, weight round(0.3 + 0.2 n, 1)
+/// (s13 6.3.2; the same ground as we_mind person.exchange.haggle).
+pub fn haggle_ground(n: u32) -> we_checks::social::Ground {
+    we_checks::social::Ground {
+        kind: we_checks::social::GroundKind::Benefit,
+        id: we_checks::ids::GroundId::named(&format!("haggle.benefit.{n}")),
+        weight: we_core::math::round_to(0.3 + 0.2 * f64::from(n), 1),
+    }
+}
 /// Lock picking time, s.
 pub const PICK_S: f64 = 90.0;
 /// Mass of one coin and one counted good, kg [unverified].
@@ -1893,17 +1902,16 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             for r in 0..ROUNDS {
                 rounds = r + 1;
                 let ask_cost = we_core::math::round_half_even(100.0 * f64::from(ask.saturating_sub(want)) / f64::from(ask.saturating_sub(floor).max(1)));
-                match phys.persuade(me, other, trust, &format!("haggle:{}", good_key(f, x).unwrap_or_default()), ask_cost, &roll.key(&format!("haggle.{r}"))) {
+                // s13 6.3.2: grounds = one benefit of weight 0.3 + 0.2 n (as person.exchange.haggle).
+                let ground = haggle_ground(r);
+                match phys.persuade_with(me, other, trust, &format!("haggle:{}", good_key(f, x).unwrap_or_default()), ask_cost, &[ground], &roll.key(&format!("haggle.{r}"))) {
                     Some(true) => {
                         agreed = Some(want);
                         break;
                     }
-                    Some(false) => want += ask.saturating_sub(want).div_ceil(2).max(1).min(ask.saturating_sub(want)),
+                    // No automatic deal at the ask: only an agreement closes; three refusals are no deal.
+                    Some(false) => want += ask.saturating_sub(want).div_ceil(2),
                     None => break,
-                }
-                if want >= ask {
-                    agreed = Some(ask);
-                    break;
                 }
             }
             out.seconds = r2(c.base_s * f64::from(rounds.max(1)) * x.manual.max(1.0));

@@ -69,3 +69,20 @@ Pass 5 (review fixes):
 - RESOLVED: item 8 - the manifest lists neither indexmap nor we-society any more.
 - NOTE: item 7 - `transport::cart_speed_ms` needs no g: the draw force and the beast's pull both scale with g, so g cancels in the speed and in the overload test.
 - OPEN: items 1-3, 6, 10, 11.
+
+## Integration round 5 status (2026-12-21)
+
+- RESOLVED: item 10 - we-body `DragEnv::with_g` and `MoverView::light` exist. Motion drag now calls
+  `we_body::locomotion::drag_plan([Carrier{MoverView::light(30, height, mass), max_force_n}], kg, 0, DragEnv::land(ground, tan slope).with_g(g), metres or 1)`.
+  An impossible plan refuses with cant_move. Otherwise speed and MET come from the plan: `MCost.met_value` is passed
+  through `Staged::met_value` to `met_extra`. An unset g or max_force_n is still a Gap. The local friction model and
+  the walk*0.5 cap are removed (tests_spec round5_fixes::drag_*).
+- FIXED (s13 4.3.4 wade): the ford speed is now `we_body::locomotion::speed_ms(view, Walk, MoveEnv{depth_m, slope, ground, lux, load})`,
+  with the facts' walk speed as an upper bound. The invented [NEW] depth formula is removed.
+- FIXED (s13 3.3.4 step 3): a delegated violence verdict carries no quals.
+- FIXED (s13 6.3.2 haggle): the automatic deal at the ask is removed, so three refusals now give trade.no_deal. Each round
+  passes a Benefit ground of weight 0.3 + 0.2 n through the new defaulted port method `Physics::persuade_with`, and
+  JudgePhysics forwards the grounds to we_checks `Judge::persuade`.
+- NOTE: the light mover view has no age (MActor carries none), so it uses a reference adult of 30. A body port that
+  supplies the full MoverView (age, speed caps, effort) would make drag and wade exact for the young, the old and the injured.
+- OPEN: items 1-3, 6, 11.

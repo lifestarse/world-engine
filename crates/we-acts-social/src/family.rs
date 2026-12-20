@@ -367,8 +367,8 @@ impl ActFamily for SocialFamily {
         }
     }
     fn met_extra(&self, plan: &Plan, facts: &Facts, base: Option<f64>) -> Option<f64> {
-        if let Some((_, met)) = self.stage.get(actor_of(facts, &[]), &plan.frame.cls).and_then(|s| s.price()) {
-            return Some(met.value());
+        if let Some(met) = self.stage.get(actor_of(facts, &[]), &plan.frame.cls).and_then(|s| s.met_value()) {
+            return Some(met);
         }
         self.meta.get(&plan.frame.cls).and_then(|m| m.met).or(base)
     }

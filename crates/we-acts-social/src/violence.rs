@@ -1129,7 +1129,9 @@ pub fn judge(f: &VFrame, x: &VFacts) -> VVerdict {
         return VVerdict::refuse(VReason::ActorOut);
     }
     if let Some(d) = delegate_of(&c, x) {
-        return VVerdict { ok: true, refusal: None, delegate: Some(compile_delegate(f, d)), quals: law_event(f, x, false, false).into_iter().collect() };
+        // s13 3.3.4 step 3: a delegated act is ok with no further checks; the delegate's handler judges and
+        // qualifies it, so no quals here (only the native path, step 9, attaches them).
+        return VVerdict { ok: true, refusal: None, delegate: Some(compile_delegate(f, d)), quals: Vec::new() };
     }
     if !c.native {
         // Fix of PY bug 5: a fight-only delegate outside a fight is refused instead of handed to the fight engine.

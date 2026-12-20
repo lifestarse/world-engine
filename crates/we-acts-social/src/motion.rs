@@ -12,6 +12,8 @@ use we_contracts::scales::{Posture, RefuseReason, Role, TargetKind, WoundKind};
 use we_core::id::ActorId;
 use we_core::math;
 use we_core::scale::{Degree, Difficulty, SkillId};
+use we_body::locomotion::{self as loco, Carrier, DragEnv, Gait, Ground, MoveEnv, MoverView};
+use we_body::params::BodyParams;
 
 pub const FAMILY: &str = "motion";
 
@@ -1323,6 +1325,10 @@ pub struct MCost {
     #[serde(default)]
     pub up_m: f64,
     pub met: Option<Met>,
+    /// The MET a body model computed for this motion (drag: body.carry.drag_plan); when set it is the
+    /// motion's MET and `met` is only its catalogue key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub met_value: Option<f64>,
     #[serde(default)]
     pub process: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1371,6 +1377,47 @@ fn pace_move(f: &MFrame, x: &MFacts, c: &MClass, speed: f64, metres: Option<f64>
             out.process = c.process && s > x.step_s;
         }
     }
+}
+
+/// Age of the body crate's light mover view: MActor carries no age, so the view is a reference adult
+/// (Bohannon & Andrews walking-speed peak band, 20-50).
+pub const VIEW_AGE: f64 = 30.0;
+
+fn body_params() -> &'static BodyParams {
+    static P: std::sync::OnceLock<BodyParams> = std::sync::OnceLock::new();
+    P.get_or_init(BodyParams::default)
+}
+
+/// The body crate's ground of a rates-table surface.
+pub fn body_ground(s: MSurface) -> Ground {
+    match s {
+        MSurface::Floor => Ground::Floor,
+        MSurface::Asphalt => Ground::Paved,
+        MSurface::Road => Ground::Road,
+        MSurface::Soil => Ground::Dirt,
+        MSurface::Grass => Ground::Grass,
+        MSurface::Mud => Ground::Mud,
+        MSurface::Snow => Ground::Snow,
+        MSurface::Ice => Ground::Ice,
+        MSurface::Sand => Ground::Sand,
+        MSurface::Bottom => Ground::Riverbed,
+        MSurface::Stones => Ground::Rocks,
+    }
+}
+
+/// The body crate's light mover view of the actor: a reference-age adult of the actor's height and mass;
+/// a swimmer gets the towing swimmer's skill (body tow_swim_skill), else 0.
+pub fn mover_view(a: &MActor) -> MoverView {
+    let mut v = MoverView::light(VIEW_AGE, a.height_m, a.mass_kg);
+    if a.abilities.contains(&Ability::Swim) {
+        v.swim_skill = f64::from(body_params().cfg.tow_swim_skill);
+    }
+    v
+}
+
+/// Rise over run of the place slope (signed, uphill positive).
+fn slope_of(x: &MFacts) -> f64 {
+    math::tan(x.place.slope_deg.to_radians())
 }
 
 fn force_move(x: &MFacts, kg: f64, coef: f64, out: &mut MCost) -> Option<f64> {
@@ -1485,8 +1532,11 @@ pub fn cost(f: &MFrame, x: &MFacts) -> MCost {
                 return out;
             };
             let depth = z.depth_m.unwrap_or(0.0);
-            // [NEW] wading speed falls with depth: walk x max(0.2, 1 - depth / (0.75 x height)) [unverified].
-            let v = walk.map(|w| w * (1.0 - depth / (0.75 * a.height_m.max(0.1))).max(0.2));
+            // s13 4.3.4: speed = locomotion walk with depth_m (we_body speed_ms caps the walk by the wading
+            // drag speed, and switches to swimming from swim_depth_frac of height). The facts' own walk speed
+            // (lameness, load, place) stays an upper bound.
+            let env = MoveEnv { slope: slope_of(x), ground: body_ground(x.place.surface), depth_m: depth, lux: x.place.lux, load_kg: a.load_kg };
+            let v = walk.map(|w| w.min(loco::speed_ms(&mover_view(a), Gait::Walk, &env, body_params())));
             match v {
                 Some(v) => pace_move(f, x, &c, v, z.crossing_m.or(dist), &mut out),
                 None => out.gap = gap("speed_ms"),
@@ -1494,13 +1544,27 @@ pub fn cost(f: &MFrame, x: &MFacts) -> MCost {
         }
         PaceKind::Drag => {
             let kg = x.get(&f.patient).and_then(|p| p.mass_kg).unwrap_or(0.0);
-            // [NEW] drag plan: sliding friction of the surface (PY bug 7: sliding_mu now used); half walking speed at most.
-            // Deviation from s13 4.3.4 (body.carry.drag_plan): we_body::locomotion::drag_plan uses Earth's fixed G
-            // and needs a full MoverView per carrier, which MFacts does not carry; this local model uses the
-            // planet's g (a Gap when unset). See requests/we-acts-social.md item 10.
-            if let Some(v) = force_move(x, kg, x.place.surface.mu(), &mut out) {
-                pace_move(f, x, &c, v.min(walk.unwrap_or(1.4) * 0.5), Some(dist.unwrap_or(1.0)), &mut out);
+            // s13 4.3.4: body.carry.drag_plan([view], kg, 0, env + medium land, metres or 1); impossible ->
+            // cant_move; else speed and MET from the plan. Unset planet g or max force is a Gap (invariant 7).
+            let Some(g) = x.g else {
+                out.gap = Some(Gap::new("planet", &["g"]));
+                return out;
+            };
+            let Some(maxf) = a.max_force_n else {
+                out.gap = Some(Gap::new("body", &["max_force_n"]));
+                return out;
+            };
+            let metres = dist.unwrap_or(1.0);
+            let env = DragEnv::land(body_ground(x.place.surface), slope_of(x)).with_g(g);
+            let plan = loco::drag_plan(&[Carrier { view: mover_view(a), max_force_n: maxf }], kg, 0.0, &env, metres, body_params());
+            if !plan.possible {
+                out.refuse = Some(MReason::CantMove);
+                out.seconds = Some(x.step_s);
+                out.speed_ms = 0.0;
+                return out;
             }
+            out.met_value = Some(plan.met);
+            pace_move(f, x, &c, plan.speed_ms, Some(metres), &mut out);
         }
         PaceKind::Roll | PaceKind::Push => {
             let p = x.get(&f.patient);

@@ -521,6 +521,13 @@ pub trait Physics {
     fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, key: &RollKey) -> Option<(Degree, bool)>;
     /// Persuasion: agreed?
     fn persuade(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, key: &RollKey) -> Option<bool>;
+    /// Persuasion with grounds (p6 3.16): agreed? None = no answer (a missing sheet: a gap).
+    /// The default ignores the grounds; a port that can weigh them overrides it.
+    #[allow(clippy::too_many_arguments)]
+    fn persuade_with(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, grounds: &[we_checks::social::Ground], key: &RollKey) -> Option<bool> {
+        let _ = grounds;
+        self.persuade(actor, target, trust, topic, cost, key)
+    }
     /// A keyed die 1..=sides.
     fn die(&self, key: &RollKey, sides: u32) -> u32;
 }
@@ -575,10 +582,13 @@ impl Physics for JudgePhysics {
         self.judge.stealth_vs_attention(h, o, &self.dice, key, None, active, None, None).ok().map(|r| (r.hide.degree(), r.detected))
     }
     fn persuade(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, key: &RollKey) -> Option<bool> {
+        self.persuade_with(actor, target, trust, topic, cost, &[], key)
+    }
+    fn persuade_with(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, grounds: &[we_checks::social::Ground], key: &RollKey) -> Option<bool> {
         let (a, b) = (self.sheets.get(&actor)?, self.sheets.get(&target)?);
         let att = we_checks::social::Attitude::new(trust.clamp(-100, 100));
         let ask = we_checks::social::Ask { topic: we_checks::TopicId::named(topic), cost: cost.clamp(0.0, 100.0) };
-        self.judge.persuade(a, b, &att, &ask, &[], &self.dice, key).ok().map(|(r, _)| r.agreed())
+        self.judge.persuade(a, b, &att, &ask, grounds, &self.dice, key).ok().map(|(r, _)| r.agreed())
     }
     fn die(&self, key: &RollKey, sides: u32) -> u32 {
         self.dice.roll(key, sides.max(1))

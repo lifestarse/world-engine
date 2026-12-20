@@ -150,6 +150,18 @@ impl Staged {
         p.filter(|(s, _)| s.is_finite() && *s >= 0.0)
     }
 
+    /// The MET of the typed price: a body-model MET when the engine computed one (motion drag:
+    /// body.carry.drag_plan), else the value of the price's MET key. None = no typed price.
+    pub fn met_value(&self) -> Option<f64> {
+        let (_, met) = self.price()?;
+        if let Staged::Motion { f, x, .. } = self {
+            if let Some(v) = crate::motion::cost(f, x).met_value.filter(|v| v.is_finite()) {
+                return Some(v);
+            }
+        }
+        Some(met.value())
+    }
+
     fn roll(&self) -> &RollCtx {
         match self {
             Staged::Violence { roll, .. } | Staged::Motion { roll, .. } | Staged::Knowledge { roll, .. } | Staged::Things { roll, .. } | Staged::Talk { roll, .. } | Staged::Paf { roll, .. } => roll,
