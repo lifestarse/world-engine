@@ -67,3 +67,32 @@ the type or implement `Ord` by `value()` before other crates start sorting by de
 ## Integration round 3 status (2026-12-20)
 
 - RESOLVED (we-body 6, we-sim 22): `WoundId` is now `we_core::id::WoundId` re-exported; `of_attack`, `striker_of_attack` and `derived` moved to the `WoundIds` trait (same derivation, same ids).
+
+## Integration round 4 status (2026-12-20, we-checks fixer)
+
+- PARTIAL: item 1 - `we_checks::RAW_ID_TAGS` (`tp`, `gr`, `dz`, `at`; `WoundId` is we-core's) is exported next to `DOMAINS`
+  (unit test `tag_tests::raw_id_tags_are_unique_and_match_the_ids`). Named `RAW_ID_TAGS`, not `ID_TAGS`, because
+  `we_contracts::control::ID_TAGS` already means something else. OPEN for we-world: the workspace test
+  `raw_id_tags_are_unique_across_crates` in crates/we-world/tests/workspace.rs, which needs a `RAW_ID_TAGS` from every crate
+  that calls `define_id!` (we-core, we-contracts, we-perception, ...).
+- PARTIAL: item 2 - `we_checks::USER_KEY_TAGS` lists (offset, KeyPart type, encoding after the tag). Test
+  `tag_tests::user_key_tag_encodings_match_the_table` pins the encodings. OPEN: the per-crate table in ARCHITECTURE.md 6.1.
+  The USER tags that overlap today, and why none of them collide:
+  | offset | we-checks | other crate | encoding after the tag | verdict |
+  |---|---|---|---|---|
+  | +0 | `DiceScope`: uint, uint | we-contracts enum/key types: str(type name), ... | UINT (0x01) vs STR (0x07) as the next byte | never equal bytes |
+  | +0 | `DiceScope`: uint, uint | we-names `Phoneme`: uint | same first bytes | no crate puts a we-names part into a we-checks key (we-names does not depend on we-checks; we-society passes `LanguageId` only to `NameService`) |
+  | +1 | `RollKey`: 16 raw bytes | we-names `LanguageId`: uint, uint, uint | different | same as above |
+  | +2 | `SaveKind`: uint | we-names `FamilyId`: uint, uint | different | same as above |
+  The keys never meet today, so nothing needs to move. Moving we-checks tags would change every dice stream and every
+  golden, so if a range has to move, it should be we-names (for example to `USER + 0x20..`).
+- OPEN for we-fight / we-world: item 4, provenance. Nothing outside we-checks uses `AttackLedger`, `attack_logged` or
+  `resolve_damage_by_id`. we-fight `KernelPorts::strike` still calls `Judge::attack` / `Judge::resolve_damage` and drops the
+  record. we-checks already has the whole API, so this needs no change here.
+- NEW (we-body request 4): `actor::WoundCare { healed, tourniquet }` lives in `Actor::wound_care` (a map keyed by wound id, so
+  `Wound` literals downstream still compile; skipped in JSON when empty, so existing sheets keep their bytes).
+  `capacities` reads it through `actor::part_factors_of` (per wound `WF + (1 - WF) * healed`; a limb under a tourniquet is 0,
+  the same rule as `we_body::injury::part_factors`). `combat::stand_up` (working leg) uses it too, and
+  `combat::advance_bleeding` loses no blood from a limb wound under a tourniquet. `validate` refuses an entry with no
+  matching wound, or `healed` outside 0..=1. we-body can now fill `wound_care` in `actor_sheet` and stop baking healing and
+  tourniquets into the body. `caps::bake` is still needed for state, old wounds and shock.

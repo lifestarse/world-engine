@@ -29,8 +29,8 @@
 //! ```
 
 use crate::actor::{
-    add_condition, can_act, capacities, remove_condition, Actor, Condition, DamageKind, Wound, EXHAUSTED_MAX,
-    WOUND_FACTOR,
+    add_condition, can_act, capacities, is_limb, part_factors_of, remove_condition, Actor, Condition, DamageKind, Wound,
+    EXHAUSTED_MAX,
 };
 use crate::body_ref::{blood_volume_l, hit_shares, Body, REF_MASS_KG, REF_REACTION_MS, REF_SPRINT_M_S};
 use crate::dice::{DiceSource, RollKey};
@@ -1145,12 +1145,16 @@ pub fn wound_loss_ml(w: &Wound, dt_s: f64) -> f64 {
 }
 
 /// Bleeding over `dt_s` seconds (closed form, so two steps equal one step of their sum); wounds age.
+/// A limb wound under a tourniquet (`Actor::wound_care`, we-body request 4) loses no blood.
 pub fn advance_bleeding(actor: &Actor, dt_s: f64) -> Result<Actor, CheckError> {
     let dt = non_negative(dt_s, "seconds")?;
     let mut out = actor.clone();
     let mut lost = 0.0;
     for w in &mut out.wounds {
-        lost += wound_loss_ml(w, dt);
+        let stopped = is_limb(w.part) && actor.wound_care.get(&w.id).is_some_and(|c| c.tourniquet);
+        if !stopped {
+            lost += wound_loss_ml(w, dt);
+        }
         w.age_s += dt;
     }
     out.blood_lost_l = blood_volume_l(&out.body).min(out.blood_lost_l + lost / 1000.0);
@@ -1250,15 +1254,8 @@ pub fn spend(turn: &Turn, what: Budget, amount: f64) -> Result<Turn, CheckError>
 }
 
 fn has_working_leg(actor: &Actor) -> bool {
-    let mut legs = [1.0f64, 1.0];
-    for w in &actor.wounds {
-        match w.part {
-            BodyPart::LeftLeg => legs[0] *= WOUND_FACTOR[usize::from(w.severity.min(5))],
-            BodyPart::RightLeg => legs[1] *= WOUND_FACTOR[usize::from(w.severity.min(5))],
-            _ => {}
-        }
-    }
-    legs[0].max(legs[1]) > 0.0
+    let f = part_factors_of(actor);
+    f[BodyPart::LeftLeg as usize].max(f[BodyPart::RightLeg as usize]) > 0.0
 }
 
 /// Stand up: costs half the round's upright movement; movement already spent stays spent. The dead,
@@ -1525,6 +1522,29 @@ mod tests {
         assert_eq!(vital_status(&long), VitalStatus::Dead);
     }
 
+    /// we-body request 4: a tourniquet on a limb stops that wound's bleeding (the wound still ages);
+    /// on the trunk the flag changes nothing.
+    #[test]
+    fn tourniquet_stops_limb_bleeding() {
+        let care = crate::actor::WoundCare { healed: 0.0, tourniquet: true };
+        let mut a = adult(1);
+        let leg = <WoundId as crate::ids::WoundIds>::derived(1u64);
+        let chest = <WoundId as crate::ids::WoundIds>::derived(2u64);
+        a.wounds.push(Wound { id: leg, part: BodyPart::LeftLeg, kind: DamageKind::Cut, severity: 4, bleed_ml_min: 60.0, age_s: 0.0 });
+        a.wounds.push(Wound { id: chest, part: BodyPart::Chest, kind: DamageKind::Cut, severity: 3, bleed_ml_min: 40.0, age_s: 0.0 });
+        let free = advance_bleeding(&a, 300.0).unwrap();
+        let both = wound_loss_ml(&a.wounds[0], 300.0) + wound_loss_ml(&a.wounds[1], 300.0);
+        assert!((free.blood_lost_l - both / 1000.0).abs() < 1e-12);
+        a.wound_care.insert(leg, care);
+        let tq = advance_bleeding(&a, 300.0).unwrap();
+        assert!((tq.blood_lost_l - wound_loss_ml(&a.wounds[1], 300.0) / 1000.0).abs() < 1e-12);
+        assert!(tq.blood_lost_l < free.blood_lost_l);
+        assert_eq!(tq.wounds[0].age_s, 300.0);
+        a.wound_care.clear();
+        a.wound_care.insert(chest, care);
+        assert_eq!(advance_bleeding(&a, 300.0).unwrap().blood_lost_l, free.blood_lost_l);
+    }
+
     #[test]
     fn closed_bruise_and_split_skin() {
         // p6 6.34
@@ -1771,6 +1791,16 @@ mod tests {
         assert!(stand_up(&legless, &pt, 3.0).unwrap().0.has(Condition::Prone));
         legless.wounds.pop();
         assert!(!stand_up(&legless, &pt, 3.0).unwrap().0.has(Condition::Prone));
+        // we-body request 4: tourniquets on both legs (minor cuts) leave no working leg either.
+        let mut tq = prone.clone();
+        for part in [BodyPart::LeftLeg, BodyPart::RightLeg] {
+            let id = <WoundId as crate::ids::WoundIds>::derived((part, 9u8));
+            tq.wounds.push(Wound { id, part, kind: DamageKind::Cut, severity: 1, bleed_ml_min: 0.0, age_s: 0.0 });
+            tq.wound_care.insert(id, crate::actor::WoundCare { healed: 0.0, tourniquet: true });
+        }
+        assert!(stand_up(&tq, &pt, 3.0).unwrap().0.has(Condition::Prone));
+        tq.wound_care.clear();
+        assert!(!stand_up(&tq, &pt, 3.0).unwrap().0.has(Condition::Prone));
     }
 
     #[test]

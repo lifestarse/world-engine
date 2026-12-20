@@ -66,9 +66,9 @@ impl DiceScope {
 }
 
 /// Key tag of a dice scope (we-core leaves `tag::USER..` free for other crates).
-const TAG_SCOPE: u8 = tag::USER;
+pub(crate) const TAG_SCOPE: u8 = tag::USER;
 /// Key tag of a roll key used as a part.
-const TAG_ROLL_KEY: u8 = tag::USER + 1;
+pub(crate) const TAG_ROLL_KEY: u8 = tag::USER + 1;
 
 impl KeyPart for DiceScope {
     fn absorb(&self, h: &mut KeyHasher) {

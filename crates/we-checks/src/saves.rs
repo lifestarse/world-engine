@@ -27,9 +27,12 @@ pub enum SaveKind {
     Fear,
 }
 
+/// Key tag of a save kind.
+pub(crate) const TAG_SAVE_KIND: u8 = tag::USER + 2;
+
 impl KeyPart for SaveKind {
     fn absorb(&self, h: &mut KeyHasher) {
-        h.tag(tag::USER + 2);
+        h.tag(TAG_SAVE_KIND);
         h.uint(*self as u64);
     }
 }

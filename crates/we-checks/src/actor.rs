@@ -169,6 +169,38 @@ pub struct Wound {
     pub age_s: f64,
 }
 
+/// \[NEW\] Care state of one wound, kept by the body subsystem (we-body request 4): healing progress
+/// and a tourniquet. It lives in `Actor::wound_care` keyed by wound id, not on `Wound` itself, so that
+/// adding it does not break code that builds `Wound` literals; an actor with no care entries keeps its
+/// JSON bytes.
+///
+/// Effect on the part factor of the wound (`part_factors_of`): `WOUND_FACTOR[sev]` becomes
+/// `WF + (1 - WF) * healed`; a tourniquet on a limb (arm or leg) makes that limb's factor 0 (no effect
+/// on head, neck or trunk, where a tourniquet cannot go).
+#[derive(Copy, Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WoundCare {
+    /// Healing progress 0..=1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub healed: f64,
+    /// A tourniquet is on the limb of this wound.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tourniquet: bool,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Arms and legs: the parts a tourniquet can go on.
+pub fn is_limb(part: BodyPart) -> bool {
+    matches!(part, BodyPart::LeftArm | BodyPart::RightArm | BodyPart::LeftLeg | BodyPart::RightLeg)
+}
+
 /// Vital status (p6 3.5).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -224,6 +256,10 @@ pub struct Actor {
     /// \[NEW\] p6 8.7: continuous fatigue 0..1 from exertion (the body subsystem sets it).
     #[serde(default)]
     pub fatigue: f64,
+    /// \[NEW\] we-body request 4: healing and tourniquet state of wounds, by wound id. Every key must be
+    /// the id of a wound in `wounds` (`validate`); `capacities` reads it through `part_factors_of`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wound_care: BTreeMap<WoundId, WoundCare>,
 }
 
 /// Highest skill or knowledge level.
@@ -240,6 +276,7 @@ impl Actor {
             conditions: BTreeMap::new(),
             blood_lost_l: 0.0,
             fatigue: 0.0,
+            wound_care: BTreeMap::new(),
         }
     }
     /// Builder: set a skill level (0..=100).
@@ -290,6 +327,12 @@ impl Actor {
             }
             crate::error::non_negative(w.bleed_ml_min, "wound.bleed_ml_min")?;
             crate::error::non_negative(w.age_s, "wound.age_s")?;
+        }
+        for (id, care) in &self.wound_care {
+            if !self.wounds.iter().any(|w| w.id == *id) {
+                return Err(InvalidInput::new("wound_care", InvalidReason::Other("no wound with this id")).into());
+            }
+            crate::error::in_range(care.healed, 0.0, 1.0, "wound_care.healed")?;
         }
         Ok(())
     }
@@ -380,13 +423,39 @@ pub fn part_factors(wounds: &[Wound]) -> [f64; 8] {
     f
 }
 
-/// Capacities of an actor (p6 3.6): body, wounds by part, haemorrhagic shock, blindness, exhaustion.
+/// \[NEW\] Part factors of an actor's wounds with their care (`Actor::wound_care`, we-body request 4):
+/// per wound `WF[sev] + (1 - WF[sev]) * healed`; a limb with a tourniquet on any of its wounds is 0.
+/// Equals `part_factors(&actor.wounds)` when there is no care entry. A non-finite `healed` counts as 0.
+pub fn part_factors_of(actor: &Actor) -> [f64; 8] {
+    if actor.wound_care.is_empty() {
+        return part_factors(&actor.wounds);
+    }
+    let mut f = [1.0; 8];
+    let mut cut_off = [false; 8];
+    for w in &actor.wounds {
+        let wf = WOUND_FACTOR[usize::from(w.severity.min(5))];
+        let care = actor.wound_care.get(&w.id).copied().unwrap_or_default();
+        let healed = if care.healed.is_finite() { care.healed.clamp(0.0, 1.0) } else { 0.0 };
+        f[w.part as usize] *= wf + (1.0 - wf) * healed;
+        if care.tourniquet && is_limb(w.part) {
+            cut_off[w.part as usize] = true;
+        }
+    }
+    for (x, off) in f.iter_mut().zip(cut_off) {
+        if off {
+            *x = 0.0;
+        }
+    }
+    f
+}
+
+/// Capacities of an actor (p6 3.6): body, wounds by part (with their care, `part_factors_of`), haemorrhagic shock, blindness, exhaustion.
 /// Continuous fatigue (p6 8.7) is not a capacity loss: it acts through one channel only, the motor-skill
 /// modifier `FATIGUE_MOD_FULL`, gated by `Rules::fatigue` in `Judge::compute_target`.
 pub fn capacities(actor: &Actor) -> Capacities {
     let mut c = Capacities::of_body(&actor.body);
     if !actor.wounds.is_empty() {
-        let f = part_factors(&actor.wounds);
+        let f = part_factors_of(actor);
         let (la, ra) = (f[BodyPart::LeftArm as usize], f[BodyPart::RightArm as usize]);
         let (ll, rl) = (f[BodyPart::LeftLeg as usize], f[BodyPart::RightLeg as usize]);
         let head = f[BodyPart::Head as usize] * f[BodyPart::Neck as usize];
@@ -541,6 +610,76 @@ pub(crate) mod tests {
         assert!((c.strength - 41.6667 / 41.0).abs() < 1e-12);
         assert!((c.reaction - 240.0 / 245.0).abs() < 1e-12);
         assert!((c.hearing - (1.0 - 0.033333)).abs() < 1e-12);
+    }
+
+    /// we-body request 4: healing and tourniquets act on capacities through `Actor::wound_care`.
+    #[test]
+    fn wound_care_heals_and_tourniquet_cuts_off_limb() {
+        let base = capacities(&adult(1));
+        let mut a = adult(1);
+        let arm = wound(BodyPart::LeftArm, 3);
+        let arm2 = wound(BodyPart::RightArm, 3);
+        a.wounds.push(arm.clone());
+        a.wounds.push(arm2.clone());
+        let raw = capacities(&a);
+        assert!((raw.fine - base.fine * 0.55).abs() < 1e-12);
+        // Half healed: factor .55 + .45 * .5 = .775 on that arm.
+        a.wound_care.insert(arm.id, WoundCare { healed: 0.5, tourniquet: false });
+        a.wound_care.insert(arm2.id, WoundCare { healed: 0.5, tourniquet: false });
+        a.validate().unwrap();
+        let c = capacities(&a);
+        assert!((c.fine - base.fine * 0.775).abs() < 1e-12, "{} {}", c.fine, base.fine);
+        assert!((c.strength - base.strength * 0.775).abs() < 1e-12);
+        // Fully healed = no loss.
+        a.wound_care.insert(arm.id, WoundCare { healed: 1.0, tourniquet: false });
+        a.wound_care.insert(arm2.id, WoundCare { healed: 1.0, tourniquet: false });
+        assert!((capacities(&a).fine - base.fine).abs() < 1e-12);
+
+        // A tourniquet on a leg: that leg is 0, so speed (min of legs) is 0, agility halves.
+        let mut b = adult(2);
+        let leg = wound(BodyPart::LeftLeg, 1);
+        b.wounds.push(leg.clone());
+        b.wound_care.insert(leg.id, WoundCare { healed: 0.0, tourniquet: true });
+        let c = capacities(&b);
+        assert_eq!(c.speed, 0.0);
+        assert!((c.agility - base.agility * 0.5).abs() < 1e-12);
+        assert_eq!(part_factors_of(&b)[BodyPart::LeftLeg as usize], 0.0);
+        // Not on the head: a tourniquet flag there changes nothing.
+        let mut h = adult(3);
+        let head = wound(BodyPart::Head, 2);
+        h.wounds.push(head.clone());
+        let before = capacities(&h);
+        h.wound_care.insert(head.id, WoundCare { healed: 0.0, tourniquet: true });
+        assert_eq!(capacities(&h), before);
+        // No care entries: the same as part_factors.
+        assert_eq!(part_factors_of(&adult(4)), part_factors(&[]));
+    }
+
+    #[test]
+    fn wound_care_serde_and_validation() {
+        let mut a = adult(1);
+        let w = wound(BodyPart::LeftArm, 2);
+        a.wounds.push(w.clone());
+        // No care: the field is skipped, so existing sheets keep their bytes.
+        let plain = serde_json::to_string(&a).unwrap();
+        assert!(!plain.contains("wound_care"));
+        let back: Actor = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back, a);
+        a.wound_care.insert(w.id, WoundCare { healed: 0.25, tourniquet: true });
+        let s = serde_json::to_string(&a).unwrap();
+        let back: Actor = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, a);
+        // Default fields are skipped inside a care entry too.
+        a.wound_care.insert(w.id, WoundCare::default());
+        assert!(serde_json::to_string(&a).unwrap().contains("\"wound_care\":{"));
+        // Out-of-range healing and an entry without its wound are refused.
+        a.wound_care.insert(w.id, WoundCare { healed: 1.5, tourniquet: false });
+        assert!(a.validate().is_err());
+        a.wound_care.insert(w.id, WoundCare { healed: f64::NAN, tourniquet: false });
+        assert!(a.validate().is_err());
+        let mut o = adult(2);
+        o.wound_care.insert(w.id, WoundCare::default());
+        assert!(o.validate().is_err());
     }
 
     #[test]
