@@ -11,10 +11,12 @@ use crate::notice::{notices, signature, step_signature, NoticeRec, ObserverView}
 use crate::outcome::{lower, outcome, ActEffect, MadeKey, OutcomeCtx};
 use crate::plan::{decompose, frame_faults, Facts, Plan};
 use crate::process::{ProcState, Process};
+use crate::timeuse::{time_use, TimeUse};
 use crate::trace::{TraceEnv, TraceRec, TraceStore};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
+use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
 use we_contracts::effect::{Effect, ProcessOp, TraceKind};
 use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey};
@@ -62,6 +64,57 @@ pub trait ActFamily: Send + Sync {
     fn process_data(&self, _plan: &Plan, _facts: &Facts) -> SimpleValue {
         SimpleValue::NULL
     }
+    /// \[NEW\] Persistent state of the family (plots, herds, open contracts...) as simple data; None =
+    /// the family keeps no state. The world state owns it: 'ActsStore' keeps it in 'family_state',
+    /// hands it to the family ('load_state') before every hook call the store makes and takes it back
+    /// here after, so a family rebuilt per act, or a restored save, sees the same state. A family
+    /// returns 'SimpleValue::NULL' for an empty state (the store then keeps no entry).
+    fn state(&self) -> Option<SimpleValue> {
+        None
+    }
+    /// \[NEW\] Replace the family's state with the stored one ('SimpleValue::NULL' = empty).
+    fn load_state(&self, _state: &SimpleValue) {}
+    /// \[NEW\] Day upkeep (crops grow, herds graze, contracts fall due): run once per world day by
+    /// 'ActsStore::daily', with the family's state loaded.
+    fn daily(&self, _ctx: &DailyCtx<'_>) {}
+}
+
+// ----------------------------------------------------------------------------------------- day upkeep
+
+/// \[NEW\] Weather of one world day at one place, as the world's weather and fauna oracles give it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DayWeatherView {
+    /// Mean air temperature of the day, degrees C.
+    pub t_c: f64,
+    /// Rain of the day, mm.
+    pub rain_mm: f64,
+    /// Wild animals per km2 by species class (empty when the world has no fauna model).
+    pub density: BTreeMap<String, f64>,
+}
+
+/// \[NEW\] What the world supplies to a family's day upkeep.
+pub trait DailyWorld {
+    /// Weather of world day 'day' at 'place'.
+    fn weather(&self, place: &TargetRef, day: i64) -> DayWeatherView;
+}
+
+/// \[NEW\] Inputs of one day upkeep ('ActFamily::daily').
+pub struct DailyCtx<'a> {
+    /// The world day being run (whole days since the epoch).
+    pub day: i64,
+    /// The world instant of the upkeep (the start of 'day').
+    pub now: Instant,
+    pub world: &'a dyn DailyWorld,
+}
+
+/// \[NEW\] The acts of a closed world day ('ActsStore::close_day').
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DayActs {
+    pub day: i64,
+    /// Logged seconds of the taken rows by ATUS code (s11 8.9).
+    pub time_use: TimeUse,
+    /// The rows taken out of the store, in log order.
+    pub rows: Vec<ActLogEntry>,
 }
 
 /// The rows of a family as catalogue input.
@@ -239,6 +292,9 @@ pub struct ActsStore {
     pub met: BTreeMap<ActorId, MetRec>,
     /// Roll counter (sub-key of the deterministic dice).
     pub n: u64,
+    /// \[NEW\] State of the stateful families by family (see 'ActFamily::state'); absent = empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub family_state: BTreeMap<FamilyId, SimpleValue>,
 }
 
 /// What the actor's controller is told: keys and bands, no numbers.
@@ -399,6 +455,57 @@ impl ActsStore {
     /// success "with difficulty" takes 1.5 times longer (PY-BUG-9); in a scene an act longer than the
     /// step, or a durative class, becomes a process whose outcome is deferred (PY-BUG-7).
     pub fn attempt(&mut self, ctx: &AttemptCtx<'_>, ids: &mut IdAlloc, actor: ActorId, facts: &Facts, frame: &ActFrame) -> AttemptReport {
+        let fam = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family));
+        if let Some(f) = fam {
+            self.load_family(f);
+        }
+        let rep = self.attempt_inner(ctx, ids, actor, facts, frame);
+        if let Some(f) = fam {
+            self.keep_family(f);
+        }
+        rep
+    }
+
+    /// Hand the stored state of a family to it ('SimpleValue::NULL' when none is stored).
+    fn load_family(&self, f: &dyn ActFamily) {
+        f.load_state(self.family_state.get(&f.id()).unwrap_or(&SimpleValue::NULL));
+    }
+
+    /// Take the state of a stateful family back into the store (an empty state leaves no entry).
+    fn keep_family(&mut self, f: &dyn ActFamily) {
+        match f.state() {
+            None => {}
+            Some(s) if s.is_null() => {
+                self.family_state.remove(&f.id());
+            }
+            Some(s) => {
+                self.family_state.insert(f.id(), s);
+            }
+        }
+    }
+
+    /// As 'price', with the stored family state loaded into the family first (a family whose
+    /// preconditions read its state, such as a plot that must exist, prices against the world's state).
+    pub fn price_in(&self, ctx: &AttemptCtx<'_>, facts: &Facts, frame: &ActFrame) -> Option<f64> {
+        if let Some(f) = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family)) {
+            self.load_family(f);
+        }
+        ActsStore::price(ctx, facts, frame)
+    }
+
+    /// \[NEW\] Day upkeep of every registered family, in family id order, each with its stored state
+    /// loaded before and taken back after. The world calls it once per world day.
+    pub fn daily(&mut self, families: &Families<'_>, ctx: &DailyCtx<'_>) {
+        let ids: Vec<FamilyId> = families.ids().cloned().collect();
+        for id in ids {
+            let Some(f) = families.get(&id) else { continue };
+            self.load_family(f);
+            f.daily(ctx);
+            self.keep_family(f);
+        }
+    }
+
+    fn attempt_inner(&mut self, ctx: &AttemptCtx<'_>, ids: &mut IdAlloc, actor: ActorId, facts: &Facts, frame: &ActFrame) -> AttemptReport {
         let class = ctx.cat.class(&frame.cls);
         let family = class.map_or_else(FamilyId::core, |c| c.family.clone());
         let fam = ctx.families.get(&family);
@@ -531,8 +638,13 @@ impl ActsStore {
             if let Some(f) = &facts {
                 let mut ruling = judge_with(cat, &p.plan, f, rules);
                 if ruling.ok {
-                    if let Some(r) = families.and_then(|fs| fs.get(&p.family)).and_then(|fam| fam.judge_extra(&p.plan, f, &ruling)) {
-                        ruling = r;
+                    if let Some(fam) = families.and_then(|fs| fs.get(&p.family)) {
+                        self.load_family(fam);
+                        let extra = fam.judge_extra(&p.plan, f, &ruling);
+                        self.keep_family(fam);
+                        if let Some(r) = extra {
+                            ruling = r;
+                        }
                     }
                 }
                 if !ruling.ok {
@@ -654,9 +766,20 @@ impl ActsStore {
         (now <= r.at.saturating_add(hold)).then_some(r.met)
     }
 
-    /// Take the log rows (the world moves them into the event record so the store stays small).
+    /// Take every log row. The day boundary uses 'close_day', which keeps the rows of going processes.
     pub fn drain_log(&mut self) -> Vec<ActLogEntry> {
         std::mem::take(&mut self.log)
+    }
+
+    /// \[NEW\] Close the log at a world day boundary so the store (and every save) stays bounded: take
+    /// every row except those of processes still going (their finish fills the row's effects in) and
+    /// sum the taken rows by ATUS code (s11 8.9). The world calls it once per day and keeps the
+    /// summary, not the rows.
+    pub fn close_day(&mut self, cat: &ActsCatalog, day: i64) -> DayActs {
+        let going = |r: &ActLogEntry| r.process.is_some_and(|id| self.processes.get(&id).is_some_and(|p| p.state == ProcState::Going));
+        let (keep, rows): (Vec<ActLogEntry>, Vec<ActLogEntry>) = std::mem::take(&mut self.log).into_iter().partition(going);
+        self.log = keep;
+        DayActs { day, time_use: time_use(cat, &rows), rows }
     }
 
     /// Take the made-thing records (the items crate allocates real ids).

@@ -89,3 +89,19 @@ we-core that -4 is never rolled, would settle it.
 ## Integration round 3 status (2026-12-20)
 
 - No item of this file was resolved in round 3; the OPEN items of round 2 stand.
+
+
+## Integration v2
+
+we-acts now provides (additive API only; no existing signature changed, the save of a world with no stateful family is byte-identical because the new field is skipped when empty):
+
+* `ActFamily::state() -> Option<SimpleValue>`, `ActFamily::load_state(&SimpleValue)`, `ActFamily::daily(&DailyCtx)` (all default no-ops) and `ActsStore.family_state: BTreeMap<FamilyId, SimpleValue>` (serde default, skipped when empty). `ActsStore::attempt`, `advance_processes_with` (re-check) and the new `ActsStore::daily(&Families, &DailyCtx)` / `ActsStore::price_in` load the stored state into the family before its hooks and take it back after. So a family state lives in `WorldState.acts` and its snapshot even when the world rebuilds `FamilyRegistry::standard()` per act.
+* `DailyCtx { day, now, world: &dyn DailyWorld }`, `DailyWorld::weather(&TargetRef, day) -> DayWeatherView { t_c, rain_mm, density }`.
+* `ActsStore::close_day(&ActsCatalog, day) -> DayActs { day, time_use, rows }`: takes every log row except those of processes still going, and sums them with `time_use`. It is the day-boundary drain; `drain_log` still takes everything.
+
+Requests (REQ-ACTS-MAT-3, REQ-ACTS-WIRE-3):
+
+1. we-acts-material: implement `state` / `load_state` / `daily` on `MaterialFamily` for LAND_ANIMALS. `state` serializes the `LandStore` and returns `SimpleValue::NULL` when it equals `LandStore::default()`, so no golden changes until land is used. `load_state(NULL)` resets to the default. `daily` calls `daily_to(ctx.day, weather adapter over ctx.world, now_h from ctx.now)`. Callers of `set_land_store` / `land_store` must then go through `ActsStore.family_state`.
+2. we-world: in the day branch of `grid_hooks` (crates/we-world/src/engine.rs, next to the we-links daily), call `self.st.acts.daily(&families, &DailyCtx { day, now: at, world: <adapter over the weather oracle> })`. Also call `let day_acts = self.st.acts.close_day(&cat, day);` and keep only the bounded `day_acts.time_use` (a per-day rollup or a WorldEvent), optionally with `compare_bls`. Add a we-world test: plow, save and restore, advance 2 days, check that the plot state and `last_day` moved and that `st.acts.log` holds only going-process rows after a boundary.
+3. we-world / items owner: `ActsStore.made` (MadeRec) is still never drained (`drain_made` has no caller outside we-acts), so it grows with every made thing. Its consumer, the items crate allocating real ids, must call `drain_made`.
+4. Longer term (optional): keep one `FamilyRegistry` on the Engine instead of rebuilding it per act (crates/we-world/src/dispatch.rs:252). With the state in the store this affects cost only, not correctness.

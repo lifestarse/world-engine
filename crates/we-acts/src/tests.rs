@@ -1629,3 +1629,162 @@ fn mid_process_recheck_runs_family_judge_and_energy_is_wall_time() {
     assert_eq!((reps[0].id, reps[0].state), (pid2, ProcState::Stopped));
     assert_eq!(reps[0].refused.as_ref().unwrap().reason, RefuseReason::ThingNoMaterial);
 }
+
+
+// ------------------------------------------------------------------- integration v2: state and day
+
+/// A stateful family: every plow adds a plot; the day upkeep grows each plot by the day's rain.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct GardenState {
+    plots: u32,
+    growth_mm: f64,
+    last_day: Option<i64>,
+}
+struct Garden(Vec<ClassDef>, std::sync::Mutex<GardenState>);
+impl Garden {
+    fn new() -> Garden {
+        let fam = FamilyId::new("garden").unwrap();
+        Garden(vec![ClassDef::new("plow", &fam, "wait", 1.0).unwrap()], std::sync::Mutex::new(GardenState::default()))
+    }
+}
+impl ActFamily for Garden {
+    fn id(&self) -> FamilyId {
+        FamilyId::new("garden").unwrap()
+    }
+    fn classes(&self) -> &[ClassDef] {
+        &self.0
+    }
+    fn outcome_extra(&self, _: &Plan, _: Degree, _: &Facts, _: &mut Vec<ActEffect>) {
+        self.1.lock().unwrap().plots += 1;
+    }
+    fn state(&self) -> Option<SimpleValue> {
+        let s = self.1.lock().unwrap();
+        Some(if *s == GardenState::default() { SimpleValue::NULL } else { SimpleValue::of(&*s).unwrap() })
+    }
+    fn load_state(&self, state: &SimpleValue) {
+        *self.1.lock().unwrap() = if state.is_null() { GardenState::default() } else { serde_json::from_value(state.get().clone()).unwrap() };
+    }
+    fn daily(&self, ctx: &DailyCtx<'_>) {
+        let mut s = self.1.lock().unwrap();
+        if s.last_day.is_some_and(|d| d >= ctx.day) {
+            return;
+        }
+        let w = ctx.world.weather(&EntityId::Place(PlaceId(9)), ctx.day);
+        s.growth_mm += f64::from(s.plots) * w.rain_mm;
+        s.last_day = Some(ctx.day);
+    }
+}
+struct Rainy;
+impl DailyWorld for Rainy {
+    fn weather(&self, _: &EntityId, day: i64) -> DayWeatherView {
+        DayWeatherView { t_c: 12.0, rain_mm: if day % 2 == 0 { 3.0 } else { 1.0 }, density: BTreeMap::new() }
+    }
+}
+fn garden_of(store: &ActsStore) -> GardenState {
+    store.family_state.get(&FamilyId::new("garden").unwrap()).map_or_else(GardenState::default, |s| serde_json::from_value(s.get().clone()).unwrap())
+}
+
+#[test]
+fn family_state_lives_in_the_store_and_ticks_daily() {
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let f = kitchen();
+    let mut store = ActsStore::new();
+    let mut ids = IdAlloc::default();
+    // an empty state is not written: the save of a world without stateful families is unchanged.
+    let empty = serde_json::to_value(&store).unwrap();
+    assert!(empty.get("family_state").is_none(), "{empty}");
+    // each act gets a freshly built family (as the world rebuilds its registry per act): the state
+    // still accumulates, because it lives in the store.
+    for want in 1..=2u32 {
+        let g = Garden::new();
+        let mut fams = Families::new();
+        fams.register(&g).unwrap();
+        let c = fams.catalog().unwrap();
+        let rep = store.attempt(&ctx(&c, &fams, &roller, None, &[]), &mut ids, person(1), &f, &frame("plow", &[]));
+        assert!(rep.observation.done, "{:?}", rep.observation);
+        assert_eq!(garden_of(&store).plots, want);
+    }
+    // save and restore, then two world days with a new family instance.
+    let json = serde_json::to_string(&store).unwrap();
+    let mut back: ActsStore = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, store);
+    let g = Garden::new();
+    let mut fams = Families::new();
+    fams.register(&g).unwrap();
+    for day in [10, 11] {
+        back.daily(&fams, &DailyCtx { day, now: Instant::at_minute(day * 1440), world: &Rainy });
+    }
+    let st = garden_of(&back);
+    assert_eq!((st.plots, st.growth_mm, st.last_day), (2, 2.0 * 3.0 + 2.0 * 1.0, Some(11)));
+    // the same day again does nothing; the next one ticks.
+    back.daily(&fams, &DailyCtx { day: 11, now: Instant::at_minute(11 * 1440), world: &Rainy });
+    assert_eq!(garden_of(&back).growth_mm, 8.0);
+    // a family instance holding another world's state is reset to this store's state.
+    let stale = Garden::new();
+    *stale.1.lock().unwrap() = GardenState { plots: 7, growth_mm: 1.0, last_day: Some(99) };
+    let mut fams = Families::new();
+    fams.register(&stale).unwrap();
+    let c = fams.catalog().unwrap();
+    let mut fresh = ActsStore::new();
+    fresh.attempt(&ctx(&c, &fams, &roller, None, &[]), &mut ids, person(1), &f, &frame("plow", &[]));
+    assert_eq!(garden_of(&fresh), GardenState { plots: 1, growth_mm: 0.0, last_day: None });
+    // a stateless family leaves no entry.
+    let fam_id = FamilyId::new("craft").unwrap();
+    let smithy = Smithy { classes: vec![ClassDef::new("forge", &fam_id, "deform(patient,instrument)", 2.0).unwrap()] };
+    let mut fams = Families::new();
+    fams.register(&smithy).unwrap();
+    let c = fams.catalog().unwrap();
+    let mut plain = ActsStore::new();
+    let f4 = kitchen().with_entity(item(4), entity(EntityKind::Thing, &["deformable"]));
+    plain.attempt(&ctx(&c, &fams, &roller, None, &[]), &mut ids, person(1), &f4, &frame("forge", &[(Role::Patient, item(4)), (Role::Instrument, item(2))]));
+    plain.daily(&fams, &DailyCtx { day: 1, now: Instant::at_minute(1440), world: &Rainy });
+    assert!(plain.family_state.is_empty());
+}
+
+#[test]
+fn close_day_bounds_the_log_and_keeps_going_processes() {
+    let c = cat();
+    let fams = Families::new();
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let a = ctx(&c, &fams, &roller, Some(60.0), &[]);
+    let mut store = ActsStore::new();
+    let mut ids = IdAlloc::default();
+    let mut f = kitchen().with_entity(item(8), entity(EntityKind::Thing, &["heat_source"]));
+    f.act.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
+    let cook = store.attempt(&a, &mut ids, person(1), &f, &frame("cook", &[(Role::Patient, item(1))]));
+    let pid = cook.process.unwrap();
+    const N: usize = 20;
+    for _ in 0..N {
+        assert!(store.attempt(&a, &mut ids, person(1), &f, &frame("grasp", &[(Role::Patient, item(3))])).observation.done);
+    }
+    let d0 = store.close_day(&c, 0);
+    assert_eq!((d0.day, d0.rows.len(), d0.time_use.acts), (0, N, N as u64));
+    assert!(d0.rows.iter().all(|r| r.process.is_none()));
+    assert_eq!(store.log.len(), 1, "the row of the going process stays");
+    assert_eq!(store.log[0].process, Some(pid));
+    // the process finishes after the boundary and still fills its row in.
+    let world = World { facts: f.clone(), tempo: 1.0, obs: vec![] };
+    let reps = store.advance_processes(&c, &JudgeRules::default(), &world, a.now + Span::seconds(300), 300.0);
+    assert_eq!(reps[0].state, ProcState::Done);
+    assert!(!store.log[0].effects.is_empty());
+    store.sweep_processes();
+    let d1 = store.close_day(&c, 1);
+    assert_eq!(d1.rows.len(), 1);
+    assert_eq!(d1.rows[0].process, Some(pid));
+    assert!((d1.time_use.total_s - cook.ledger.seconds).abs() < 1e-9, "the process time is counted once, when it closes");
+    assert!(store.log.is_empty());
+    // the save does not grow with the number of acts across days.
+    let size = |s: &ActsStore| serde_json::to_string(s).unwrap().len();
+    for _ in 0..N {
+        store.attempt(&a, &mut ids, person(1), &f, &frame("grasp", &[(Role::Patient, item(3))]));
+    }
+    store.close_day(&c, 2);
+    let after_n = size(&store);
+    for _ in 0..(10 * N) {
+        store.attempt(&a, &mut ids, person(1), &f, &frame("grasp", &[(Role::Patient, item(3))]));
+    }
+    assert!(size(&store) > after_n + 1000, "the open day holds its rows");
+    store.close_day(&c, 3);
+    assert!(store.log.is_empty());
+    assert!(size(&store) <= after_n + 4, "only the roll counter may gain digits: {} vs {after_n}", size(&store));
+}
