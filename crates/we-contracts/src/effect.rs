@@ -4,6 +4,7 @@
 //! Money and goods are double-entry: every transfer has a from and a to party, so the sum of all
 //! flows is zero by construction ('net_flows').
 
+use crate::actions::EntityId;
 use crate::error::ContractError;
 use crate::keys::*;
 use crate::scales::*;
@@ -158,6 +159,9 @@ pub enum Effect {
     ItemMoved { item: ItemId, to: crate::items::ItemAt },
     /// Sets `Item.hidden` (an item tucked away where it lies; requests/we-sim.md 24).
     ItemHidden { item: ItemId, hidden: bool },
+    /// \[NEW\] Sets `Item.owner` (None = nobody's): a gift, a sale, a claim, an abandonment
+    /// (requests/we-acts-social.md 3 "Owner"). The goods side of a trade stays `Thing`/`Money`.
+    ItemOwner { item: ItemId, to: Option<ActorId> },
     ItemMade { spec: ThingSpec, by: ActorId, at: PlaceId },
     Move { who: ActorId, to: Location },
     Transit { who: ActorId, transit: crate::space::Transit },
@@ -174,6 +178,11 @@ pub enum Effect {
     Surrender { who: ActorId, to: ActorId },
     Forced { who: ActorId, cause: ForcedCause },
     PlaceState { place: PlaceId, from: Option<StateKey>, to: StateKey },
+    /// \[NEW\] An open state key of any entity the act pipeline sees (`EntityFacts.state`):
+    /// "tied", "lit", "dug", ... (requests/we-acts.md 2). `from` = the state the act expects (checked in
+    /// batch order like `PlaceState`); an item's closed `ItemState` scale stays `ItemState`, and a
+    /// place's state stays `PlaceState`.
+    EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey },
     Trace { place: PlaceId, kind: TraceKind, by: ActorId, life: Span },
     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },
@@ -188,9 +197,9 @@ impl Effect {
             Effect::Need { .. } | Effect::Wound { .. } | Effect::Aid { .. } | Effect::Intox { .. } | Effect::Posture { .. } | Effect::Forced { .. } => StoreOwner::Body,
             Effect::Mood { .. } | Effect::Skill { .. } | Effect::Money { .. } | Effect::Thing { .. } | Effect::Tie { .. } | Effect::Obligation { .. } => StoreOwner::Mind,
             Effect::Learn { .. } | Effect::Known { .. } | Effect::Lie { .. } | Effect::Hidden { .. } | Effect::Signal { .. } | Effect::Text { .. } => StoreOwner::Perception,
-            Effect::ItemState { .. } | Effect::ItemMoved { .. } | Effect::ItemHidden { .. } | Effect::ItemMade { .. } | Effect::Move { .. } | Effect::Transit { .. } | Effect::Door { .. } | Effect::Grab { .. } => StoreOwner::Space,
+            Effect::ItemState { .. } | Effect::ItemMoved { .. } | Effect::ItemHidden { .. } | Effect::ItemOwner { .. } | Effect::ItemMade { .. } | Effect::Move { .. } | Effect::Transit { .. } | Effect::Door { .. } | Effect::Grab { .. } => StoreOwner::Space,
             Effect::Surrender { .. } | Effect::Offence { .. } => StoreOwner::Society,
-            Effect::PlaceState { .. } | Effect::Trace { .. } | Effect::Process { .. } => StoreOwner::Acts,
+            Effect::PlaceState { .. } | Effect::EntityState { .. } | Effect::Trace { .. } | Effect::Process { .. } => StoreOwner::Acts,
             Effect::Time { .. } => StoreOwner::Clock,
         }
     }
@@ -210,6 +219,7 @@ impl Effect {
             Effect::ItemState { .. } => "item_state",
             Effect::ItemMoved { .. } => "item_moved",
             Effect::ItemHidden { .. } => "item_hidden",
+            Effect::ItemOwner { .. } => "item_owner",
             Effect::ItemMade { .. } => "item_made",
             Effect::Move { .. } => "move",
             Effect::Transit { .. } => "transit",
@@ -225,6 +235,7 @@ impl Effect {
             Effect::Surrender { .. } => "surrender",
             Effect::Forced { .. } => "forced",
             Effect::PlaceState { .. } => "place_state",
+            Effect::EntityState { .. } => "entity_state",
             Effect::Trace { .. } => "trace",
             Effect::Offence { .. } => "offence",
             Effect::Process { .. } => "process",
@@ -275,9 +286,56 @@ impl Record for Effect {
                 }
             }
             Effect::Process { op: ProcessOp::Progress { done, .. } } => e.rule(!(0..=1000).contains(&done.0), "effect.process.done", "0..=1000"),
+            Effect::EntityState { entity, .. } => e.rule(matches!(entity, EntityId::Place(_)), "effect.entity_state.entity", "a place state is PlaceState"),
             _ => {}
         }
         e.finish()
+    }
+}
+
+/// \[NEW\] Allocator of store ids handed to an effect lowering (requests/we-acts-social.md 3: one allocator
+/// shared by `we_acts::lower` and the families, so two lowerings of one batch never hand out the same id).
+/// The world implements it over its own counters; `SeqIds` is a deterministic counter for tests and replays.
+pub trait IdSource {
+    fn obligation(&mut self) -> ObligationId;
+    fn process(&mut self) -> ProcessId;
+    /// The open obligation a settlement closes (None = unknown; the caller keeps the settle row).
+    fn open_obligation(&self, _debtor: Party, _creditor: Party) -> Option<ObligationId> {
+        None
+    }
+}
+
+/// \[NEW\] Deterministic sequential ids from a caller-chosen base (no hashing, no time).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeqIds {
+    pub next_obligation: u64,
+    pub next_process: u64,
+    /// Open obligations known to the allocator: (debtor, creditor) -> ids, oldest first. Written as
+    /// pairs: a tuple is not a JSON map key.
+    #[serde(default, with = "crate::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    pub open: BTreeMap<(Party, Party), Vec<ObligationId>>,
+}
+
+impl SeqIds {
+    pub fn starting_at(obligation: u64, process: u64) -> SeqIds {
+        SeqIds { next_obligation: obligation, next_process: process, open: BTreeMap::new() }
+    }
+}
+
+impl IdSource for SeqIds {
+    fn obligation(&mut self) -> ObligationId {
+        let id = ObligationId(self.next_obligation);
+        self.next_obligation += 1;
+        id
+    }
+    fn process(&mut self) -> ProcessId {
+        let id = ProcessId(self.next_process);
+        self.next_process += 1;
+        id
+    }
+    fn open_obligation(&self, debtor: Party, creditor: Party) -> Option<ObligationId> {
+        self.open.get(&(debtor, creditor)).and_then(|v| v.first().copied())
     }
 }
 
@@ -357,5 +415,42 @@ mod tests {
         let learn = Effect::Learn { who: PersonId(1), fact: FactRef { fact: FactId::new("x.y").unwrap(), value: SimpleValue::int(1), topic: None }, source: KnowSource { kind: MemorySource::Heard, from: None } };
         assert!(learn.check().is_err());
         assert_eq!(learn.owner(), StoreOwner::Perception);
+    }
+
+    #[test]
+    fn entity_state_and_item_owner() {
+        let tied = StateKey::new("tied").unwrap();
+        let rope = Effect::EntityState { entity: EntityId::Item(ItemId(7)), from: None, to: tied.clone() };
+        assert_eq!((rope.owner(), rope.kind()), (StoreOwner::Acts, "entity_state"));
+        assert!(rope.check().is_ok());
+        let j = serde_json::to_string(&rope).unwrap();
+        assert_eq!(j, r#"{"entity_state":{"entity":{"item":7},"from":null,"to":"tied"}}"#);
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), rope);
+        // A place keeps its own effect.
+        assert!(Effect::EntityState { entity: EntityId::Place(PlaceId(1)), from: None, to: tied }.check().is_err());
+        let gift = Effect::ItemOwner { item: ItemId(7), to: Some(ActorId::Person(PersonId(2))) };
+        assert_eq!((gift.owner(), gift.kind()), (StoreOwner::Space, "item_owner"));
+        let j = serde_json::to_string(&gift).unwrap();
+        assert_eq!(j, r#"{"item_owner":{"item":7,"to":{"person":2}}}"#);
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), gift);
+    }
+
+    #[test]
+    fn seq_ids_are_sequential_and_round_trip() {
+        let a = Party::Person(PersonId(1));
+        let b = Party::Group(GroupId(4));
+        let mut ids = SeqIds::starting_at(10, 3);
+        assert_eq!((ids.obligation(), ids.obligation(), ids.process()), (ObligationId(10), ObligationId(11), ProcessId(3)));
+        assert_eq!(ids.open_obligation(a, b), None);
+        ids.open.insert((a, b), vec![ObligationId(5), ObligationId(9)]);
+        assert_eq!(ids.open_obligation(a, b), Some(ObligationId(5)));
+        assert_eq!(ids.open_obligation(b, a), None);
+        // Plain serde_json and canon both take the tuple-keyed map.
+        let j = serde_json::to_string(&ids).unwrap();
+        assert_eq!(serde_json::from_str::<SeqIds>(&j).unwrap(), ids);
+        assert!(we_core::canon::to_canon_string(&ids).is_ok());
+        let fresh = serde_json::to_string(&SeqIds::default()).unwrap();
+        assert_eq!(fresh, r#"{"next_obligation":0,"next_process":0}"#);
+        assert_eq!(serde_json::from_str::<SeqIds>(&fresh).unwrap(), SeqIds::default());
     }
 }

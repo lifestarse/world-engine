@@ -172,8 +172,16 @@ pub fn is_zero_f64(x: &f64) -> bool {
     *x == 0.0
 }
 
-/// Serde adapter: a map whose keys are not canonical map keys (ActorId, TargetRef) written as a sorted
-/// list of [key, value] pairs. Duplicate keys are rejected on read.
+/// Serde adapter: a map whose keys are not JSON string keys (ActorId, TargetRef, tuples) written as a
+/// sorted list of [key, value] pairs. Duplicate keys are rejected on read.
+///
+/// Integration v2 (requests/we-contracts.md 1 follow-up): this list form STAYS the wire form of every
+/// ActorId-keyed contract map even though ActorId is now a canon KEY_MARKER key. `parse`, `from_value`,
+/// the knowledge dump and every other plain `serde_json` path reject an ActorId map key (serde_json
+/// takes only string-like keys; the KEY_MARKER text form is understood by `we_core::canon` alone), and
+/// TargetRef keys are not KEY_MARKER types at all. Dropping the adapters would need every read and
+/// write of these records to go through canon and a snapshot format bump (test
+/// `pairs_stay_the_wire_form`).
 pub mod pairs {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
@@ -189,6 +197,32 @@ pub mod pairs {
             return Err(serde::de::Error::custom("duplicate key"));
         }
         Ok(m)
+    }
+}
+
+#[cfg(test)]
+mod pairs_tests {
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeMap;
+    use we_core::id::{ActorId, PersonId};
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Keyed {
+        #[serde(with = "super::pairs")]
+        m: BTreeMap<ActorId, u8>,
+    }
+
+    #[test]
+    fn pairs_stay_the_wire_form() {
+        let m: BTreeMap<ActorId, u8> = [(ActorId::Person(PersonId(2)), 7), (ActorId::Person(PersonId(1)), 3)].into_iter().collect();
+        // Plain serde_json cannot write an ActorId map key: this is why the adapter stays.
+        assert!(serde_json::to_string(&m).is_err());
+        let k = Keyed { m };
+        let j = serde_json::to_string(&k).unwrap();
+        assert_eq!(j, r#"{"m":[[{"person":1},3],[{"person":2},7]]}"#);
+        assert_eq!(serde_json::from_str::<Keyed>(&j).unwrap(), k);
+        assert_eq!(we_core::canon::to_canon_string(&k).unwrap(), j);
+        assert!(serde_json::from_str::<Keyed>(r#"{"m":[[{"person":1},3],[{"person":1},4]]}"#).is_err(), "duplicate key");
     }
 }
 

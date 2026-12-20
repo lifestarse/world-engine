@@ -59,3 +59,58 @@ change needed.
 ## Integration round 3 status (2026-12-20)
 
 - RESOLVED: requests we-sim 24 (`Effect::ItemHidden`), we-fight 1 (`FightStatus::Grabbed`), we-body 6 / we-sim 22 (`keys::WoundId` re-exports `we_core::id::WoundId`), we-mind 2 (units of `Effect::Need` documented).
+
+
+## Integration v2 status (fixer lane 0, we-contracts)
+
+Contract-side changes (all additive: new optional fields with serde default + skip when None, new Effect
+variants routed by we-sim's existing wildcard arm, appended scale names; HEAD downstream crates compile
+unchanged against them):
+
+- we-body 2 (contract part DONE): `BodyEnv.lux`, `BodyEnv.slope_deg` (0..90, as `GroundAt.slope_deg`) and
+  `BodyEnv.surface`; `EnvPoint::body_env` fills them from the point's light and ground (tests
+  `env_ground_and_light`, `body_env_carries_light_and_ground`). Still OPEN for we-body:
+  `MoveEnv::from_body_env(&BodyEnv)`; for we-environ / we-world: fill them where a BodyEnv is built by hand
+  (e.g. we-sim/src/sky.rs body_env).
+- we-body 5 (contract part DONE): `scales::BodyEventKind` now names every `we_body::types::BodyEventKind`
+  variant (appended after Hangover, so older scale indices are unchanged); `BodyEvent` gained `other`
+  (ReleasedHold) and `level` (Shock class, Dehydration pct, Fever/Sepsis add_c_x10) (test
+  `body_event_payloads`). Still OPEN for we-body: the total `impl From<&we_body::types::BodyEvent...>` must
+  live in we-body (orphan rule; we-contracts cannot depend on we-body). Not carried: the IllnessId of
+  FellIll/Recovered (a we-checks DiseaseId; we-contracts does not depend on we-checks).
+- we-acts 2 / we-acts-social 3 (PARTLY): new `Effect::EntityState{entity, from, to}` (open state keys of a
+  non-place entity; owner Acts) and `Effect::ItemOwner{item, to}` (owner Space); `effect::IdSource` and
+  `effect::SeqIds` (same API as we-acts-social/src/contract.rs:196, but SeqIds also round-trips through
+  plain serde_json: its tuple-keyed map uses `validate::pairs`). Tests `entity_state_and_item_owner`,
+  `seq_ids_are_sequential_and_round_trip`. Requests: we-sim, apply the two new effects (today they reach
+  the wildcard arm and are only Routed); we-acts-social, re-export `we_contracts::effect::{IdSource, SeqIds}`
+  instead of its own. Still OPEN (each needs a coordinated breaking change, see below): Signature kind
+  widening, goods obligations, Need by duration/source, Learn without a FactRef, estimates, stress mood,
+  records, fx.
+- s01 3.9 / 3.19 `env.mud_rain_mm`: default is now None (owner decision "no value"), so it is pending and
+  rain alone never makes mud until a world sets it. Still OPEN: `space.layout.*`, `space.residents.*`,
+  `space.places.*` keep the s09 [NEW] defaults; s01 3.19 says unset. Needs a DECISIONS.md entry (s09 vs s01).
+- item 1 follow-up (pairs adapters): KEPT. Plain serde_json cannot write an ActorId map key (the KEY_MARKER
+  text form is understood only by we_core::canon), and parse/from_value and the knowledge dump use plain
+  serde_json; TargetRef keys are not KEY_MARKER types. Test `pairs_stay_the_wire_form`. Needs a DECISIONS.md
+  entry from the orchestrator (we-contracts may not edit it).
+
+Not done here because they are breaking for downstream crates that build the record with a full struct
+literal or match the enum exhaustively (needs a coordinated change with those crates, in one commit):
+
+- Effect::Trace `key` (we-acts-material 4, we-acts-social 1): constructors in we-acts outcome.rs:421 and
+  we-acts-social contract.rs:143, pattern without `..` in we-sim effects.rs:352.
+- Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
+- ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
+- BodyCaps / ActFacts / EntityFacts / ActFrame fields (we-acts 1, we-acts-material 5): literals in we-acts
+  plan.rs:113-115, plan.rs:214, offer.rs:38, tests; we-world dispatch.rs:215/315/330; we-acts-material and
+  we-acts-social tests.
+- ActorSheet.body_state (we-fight 5/12/13/15): literals in we-links scene.rs:161, we-fight stub.rs:118.
+- CombatantInfo hungry/eats (we-fight 2): we-links fight.rs:311, we-fight tests.
+- WeaponRecord range/contact/skill (we-fight 8): we-fight kernel.rs:333, stub.rs:61/65, tests.
+- SpeciesProfile mass/sexes (we-cosmos 3), PlanetConditions.hydrothermal_vents (we-cosmos 4): literals in
+  we-cosmos species.rs:265/326/536, service.rs:411, we-society engine.rs:1008/1033.
+- Place.key / Address, Percept.dist_m / place (we-space 2-5, 7, 8): many literals in we-links, we-space,
+  we-perception, we-world, we-environ.
+- Port signatures (we-fight 4/6, we-body 10, we-cosmos 1/2/6, we-society 1/2/9/12): FightPorts, PlanetCosmos,
+  Life and Society are implemented in we-fight, we-links, we-cosmos and we-society; changing a method is breaking.

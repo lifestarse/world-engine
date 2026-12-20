@@ -185,7 +185,12 @@ scale!(
     PainBand { None => "none", Mild => "mild", Moderate => "moderate", Severe => "severe" });
 scale!(
     /// Body events; each has a kind and either at_s (second in the step) or at_min (world minute).
-    BodyEventKind { Faint => "faint", Death => "death", LimbThreat => "limb_threat", LimbLost => "limb_lost", Healed => "healed", Infected => "infected", Fever => "fever", Sepsis => "sepsis", FellIll => "fell_ill", Recovered => "recovered", Vomit => "vomit", Unconscious => "unconscious", Seizure => "seizure", Hit => "hit", Miss => "miss", Prone => "prone", BurnShock => "burn_shock", IllDeath => "ill_death", PoisonDeath => "poison_death", Panic => "panic", Shaken => "shaken", Shock => "shock", Hangover => "hangover" });
+    /// Payload-free names: the part, wound, other actor or level of an event go in `body::BodyEvent`
+    /// fields. Every `we_body::types::BodyEventKind` variant has a name here (requests/we-body.md 5);
+    /// the kinds from Woke on were appended in integration v2, so the scale index of the older kinds
+    /// (RNG keys) is unchanged.
+    BodyEventKind { Faint => "faint", Death => "death", LimbThreat => "limb_threat", LimbLost => "limb_lost", Healed => "healed", Infected => "infected", Fever => "fever", Sepsis => "sepsis", FellIll => "fell_ill", Recovered => "recovered", Vomit => "vomit", Unconscious => "unconscious", Seizure => "seizure", Hit => "hit", Miss => "miss", Prone => "prone", BurnShock => "burn_shock", IllDeath => "ill_death", PoisonDeath => "poison_death", Panic => "panic", Shaken => "shaken", Shock => "shock", Hangover => "hangover",
+        Woke => "woke", Drowned => "drowned", Hypothermia => "hypothermia", Heatstroke => "heatstroke", HeatExhaustion => "heat_exhaustion", HandsNumb => "hands_numb", ColdShock => "cold_shock", Gasp => "gasp", Aspirate => "aspirate", OutOfWater => "out_of_water", ReleasedGrip => "released_grip", ReleasedHold => "released_hold", InfectionCleared => "infection_cleared", FellAsleep => "fell_asleep", Dehydration => "dehydration", FatLow => "fat_low", Frostbite => "frostbite" });
 scale!(
     /// Treatment of a wound (0 none, 1 dressing, 2 surgical).
     Treatment { None => "none", Dressing => "dressing", Surgical => "surgical" });

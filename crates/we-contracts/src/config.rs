@@ -783,12 +783,15 @@ pub struct SpaceConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct EnvConfig {
-    /// Rain in the moist window that makes earth mud, mm (s09 2.10 \[NEW\] default 5 mm) [unverified].
+    /// Rain in the moist window that makes earth mud, mm. Unset by default: s01 3.9 records the owner
+    /// decision "no value" (it needs soil texture: clay/sand share, porosity, unsaturated K), so with None
+    /// `Surface::Mud` is never produced from rain and a gap is logged; s01 3.19 lists it as unset. The
+    /// s09 2.10 table's 5 mm is only a proposal and may be set per world.
     pub mud_rain_mm: Option<f64>,
 }
 impl Default for EnvConfig {
     fn default() -> Self {
-        EnvConfig { mud_rain_mm: Some(5.0) }
+        EnvConfig { mud_rain_mm: None }
     }
 }
 
@@ -1046,7 +1049,14 @@ mod tests {
         for k in ["body.substances", "fire.crackle_db_1m", "hazards.grain_demand_elasticity", "law.death_penalty", "law.fine_share"] {
             assert!(keys.contains(&k), "{k}");
         }
-        for k in ["env.mud_rain_mm", "space.places.cover", "space.places.hide_spots"] {
+        // s01 3.9 owner decision: no mud-from-rain threshold until a world sets one.
+        assert_eq!(c.env.mud_rain_mm, None);
+        assert!(keys.contains(&"env.mud_rain_mm"), "env.mud_rain_mm is an unset owner value");
+        let set = WorldConfig { env: EnvConfig { mud_rain_mm: Some(5.0) }, ..WorldConfig::default() };
+        assert!(set.validate().is_empty() && !set.pending().iter().any(|p| p.key == "env.mud_rain_mm"));
+        let bad = WorldConfig { env: EnvConfig { mud_rain_mm: Some(-1.0) }, ..WorldConfig::default() };
+        assert!(!bad.validate().is_empty());
+        for k in ["space.places.cover", "space.places.hide_spots"] {
             assert!(!keys.contains(&k), "{k} has a default");
         }
         assert_eq!(c.space.places.hide_spots[&PlaceKind::Market], 30);

@@ -259,6 +259,17 @@ pub struct BodyEnv {
     /// not known to be clean, so immersed wounds count as dirty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub water_clean: Option<bool>,
+    /// \[NEW\] Illuminance at the body, lux (requests/we-body.md 2: locomotion and sight read it). Missing =
+    /// unknown, never assumed daylight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lux: Option<f64>,
+    /// \[NEW\] Inclination of the ground under the body, degrees 0..90 (unsigned, as `GroundAt.slope_deg`).
+    /// A mover's signed rise/run along its heading is the locomotion model's business.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slope_deg: Option<f64>,
+    /// \[NEW\] Ground surface under the body (as `GroundAt.surface`). Missing = unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Surface>,
 }
 
 /// Python name of the same record.
@@ -299,6 +310,8 @@ impl Record for BodyEnv {
         e.opt_nonneg("env.flow_ms", self.flow_ms);
         e.opt_finite("env.heat_w_m2", self.heat_w_m2);
         e.opt_positive("env.water_density", self.water_density);
+        e.opt_nonneg("env.lux", self.lux);
+        e.opt_range("env.slope_deg", self.slope_deg, 0.0, 90.0);
         e.finish()
     }
 }
@@ -424,10 +437,19 @@ pub enum BodyEventAt {
 pub struct BodyEvent {
     pub kind: BodyEventKind,
     pub at: BodyEventAt,
+    /// LimbThreat, LimbLost, Frostbite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<BodyPart>,
+    /// Healed, Infected, InfectionCleared, Fever, Sepsis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wound: Option<WoundId>,
+    /// \[NEW\] ReleasedHold: the actor let go of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<ActorId>,
+    /// \[NEW\] The level a kind carries: Shock = haemorrhage class 0..=4, Dehydration = percent of body
+    /// water lost, Fever / Sepsis = core temperature added in tenths of a degree C.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
 }
 
 impl Record for BodyEvent {
@@ -436,6 +458,9 @@ impl Record for BodyEvent {
         if let BodyEventAt::Second(s) = self.at {
             e.nonneg("body_event.at_s", s);
         }
+        e.rule(self.kind == BodyEventKind::ReleasedHold && self.other.is_none(), "body_event.other", "released_hold names the actor let go of");
+        e.rule(self.kind == BodyEventKind::Shock && self.level.is_some_and(|l| l > 4), "body_event.level", "shock class 0..=4");
+        e.rule(self.kind == BodyEventKind::Dehydration && self.level.is_some_and(|l| l > 100), "body_event.level", "percent 0..=100");
         e.finish()
     }
 }
@@ -715,5 +740,42 @@ mod tests {
         assert!(BodyEnv { rh: Some(1.5), ..BodyEnv::default() }.check().is_err());
         assert_eq!(EffortState::new(0.0, 40.0, 0.6, 70.0).frac(), 0.0);
         assert_eq!(EffortState { w_bal_j: 2.0, ..EffortState::new(1.0, 40.0, 0.6, 70.0) }.frac(), 1.0);
+    }
+
+    #[test]
+    fn env_ground_and_light() {
+        // Unset new fields are not written, so an old environment serialises as before.
+        let old = serde_json::to_string(&BodyEnv::default()).unwrap();
+        assert!(!old.contains("lux") && !old.contains("slope_deg") && !old.contains("surface"), "{old}");
+        assert_eq!(parse::<BodyEnv>(&old).unwrap(), BodyEnv::default());
+        let e = BodyEnv { lux: Some(12.5), slope_deg: Some(8.0), surface: Some(Surface::Mud), ..BodyEnv::default() };
+        let j = serde_json::to_string(&e).unwrap();
+        assert!(j.contains(r#""lux":12.5"#) && j.contains(r#""slope_deg":8.0"#) && j.contains(r#""surface":"mud""#), "{j}");
+        assert_eq!(parse::<BodyEnv>(&j).unwrap(), e);
+        assert!(BodyEnv { lux: Some(-1.0), ..BodyEnv::default() }.check().is_err());
+        assert!(BodyEnv { slope_deg: Some(91.0), ..BodyEnv::default() }.check().is_err());
+        assert!(BodyEnv { slope_deg: Some(f64::NAN), ..BodyEnv::default() }.check().is_err());
+    }
+
+    #[test]
+    fn body_event_payloads() {
+        let ev = |kind| BodyEvent { kind, at: BodyEventAt::Second(1.0), part: None, wound: None, other: None, level: None };
+        assert!(ev(BodyEventKind::Faint).check().is_ok());
+        assert!(ev(BodyEventKind::ReleasedHold).check().is_err(), "released_hold needs the other actor");
+        let rel = BodyEvent { other: Some(ActorId::Person(PersonId(3))), ..ev(BodyEventKind::ReleasedHold) };
+        assert!(rel.check().is_ok());
+        let j = to_json(&rel).unwrap();
+        assert_eq!(j, r#"{"at":{"second":1.0},"kind":"released_hold","other":{"person":3}}"#);
+        assert_eq!(parse::<BodyEvent>(&j).unwrap(), rel);
+        assert!(BodyEvent { level: Some(5), ..ev(BodyEventKind::Shock) }.check().is_err());
+        assert!(BodyEvent { level: Some(4), ..ev(BodyEventKind::Shock) }.check().is_ok());
+        assert!(BodyEvent { level: Some(101), ..ev(BodyEventKind::Dehydration) }.check().is_err());
+        // Scale indices of the kinds that existed before integration v2 are unchanged (RNG keys).
+        assert_eq!(BodyEventKind::Faint.index(), 0);
+        assert_eq!(BodyEventKind::Hangover.index(), 22);
+        assert_eq!(BodyEventKind::ALL.len(), 40);
+        for k in ["heat_exhaustion", "infection_cleared", "frostbite", "released_hold", "woke", "drowned", "hypothermia", "heatstroke", "hands_numb", "cold_shock", "gasp", "aspirate", "out_of_water", "released_grip", "fell_asleep", "dehydration", "fat_low"] {
+            assert!(BodyEventKind::from_key(k).is_some(), "{k}");
+        }
     }
 }
