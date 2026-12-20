@@ -1001,7 +1001,150 @@ pub fn link_between(g: &PlaceGraph, a: PlaceId, b: PlaceId) -> Option<&Link> {
 
 /// Shortest path as link indices. Tie-break (s09 3.5, defined): total weight, then hop count, then the
 /// lexicographic sequence of place ids. a == b -> []; no path -> None.
+///
+/// Dijkstra over a binary heap keyed by (weight via total_cmp, hops) with lazy deletion. Each node keeps
+/// only a predecessor (place index, link index); the place sequence is rebuilt from the predecessor chain
+/// only when weight and hops tie, so the s09 3.5 order is exactly the one of a full-label search.
 pub fn path(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<usize>> {
+    use core::cmp::{Ordering, Reverse};
+    use std::collections::BinaryHeap;
+
+    if a == b {
+        return Some(vec![]);
+    }
+    let adj = adjacency(g, o);
+    let ids: Vec<PlaceId> = adj.keys().copied().collect();
+    let ix = |p: PlaceId| ids.binary_search(&p).ok();
+    let (ai, bi) = (ix(a)?, ix(b)?);
+    // Neighbours by index, in neighbour-id order: (place index, weight, link index).
+    let nbrs: Vec<Vec<(usize, f64, usize)>> = adj.values().map(|m| m.iter().filter_map(|(q, (w, li))| Some((ix(*q)?, *w, *li))).collect()).collect();
+
+    /// f64 ordered by total_cmp (the order the tie-break uses).
+    #[derive(Copy, Clone)]
+    struct W(f64);
+    impl PartialEq for W {
+        fn eq(&self, o: &Self) -> bool {
+            self.0.total_cmp(&o.0) == Ordering::Equal
+        }
+    }
+    impl Eq for W {}
+    impl PartialOrd for W {
+        fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl Ord for W {
+        fn cmp(&self, o: &Self) -> Ordering {
+            self.0.total_cmp(&o.0)
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    struct Lab {
+        w: f64,
+        hops: usize,
+        /// (predecessor place index, link index); None for the origin.
+        pred: Option<(usize, usize)>,
+        ver: u32,
+    }
+    let n = ids.len();
+    let mut lab: Vec<Option<Lab>> = vec![None; n];
+    let mut done = vec![false; n];
+    // Place-id sequence origin..=x from the predecessor chain.
+    let seq_of = |lab: &[Option<Lab>], x: usize| -> Vec<PlaceId> {
+        let mut v = vec![ids[x]];
+        let mut c = x;
+        while let Some((p, _)) = lab[c].and_then(|l| l.pred) {
+            v.push(ids[p]);
+            c = p;
+        }
+        v.reverse();
+        v
+    };
+    // Heap entry: Reverse((weight, hops)), place index, label version.
+    type Entry = (Reverse<(W, usize)>, Reverse<usize>, u32);
+    let mut heap: BinaryHeap<Entry> = BinaryHeap::new();
+    lab[ai] = Some(Lab { w: 0.0, hops: 0, pred: None, ver: 0 });
+    heap.push((Reverse((W(0.0), 0)), Reverse(ai), 0));
+    let live = |lab: &[Option<Lab>], done: &[bool], x: usize, ver: u32| !done[x] && lab[x].is_some_and(|l| l.ver == ver);
+    loop {
+        // The least live (weight, hops) group; within it the least place sequence.
+        let mut group: Vec<(usize, u32)> = Vec::new();
+        let mut key: Option<(W, usize)> = None;
+        while let Some(&(Reverse(k), Reverse(x), ver)) = heap.peek() {
+            if !live(&lab, &done, x, ver) {
+                heap.pop();
+                continue;
+            }
+            match key {
+                None => key = Some(k),
+                Some(k0) if k0 == k => {}
+                Some(_) => break,
+            }
+            heap.pop();
+            group.push((x, ver));
+        }
+        let mut pick = 0;
+        if group.len() > 1 {
+            let mut best_seq = seq_of(&lab, group[0].0);
+            for (i, (x, _)) in group.iter().enumerate().skip(1) {
+                let s = seq_of(&lab, *x);
+                if s < best_seq {
+                    best_seq = s;
+                    pick = i;
+                }
+            }
+        }
+        let k = key?;
+        for (i, (x, ver)) in group.iter().enumerate() {
+            if i != pick {
+                heap.push((Reverse(k), Reverse(*x), *ver));
+            }
+        }
+        let p = group[pick].0;
+        let cur = lab[p]?;
+        if p == bi {
+            let mut links = Vec::with_capacity(cur.hops);
+            let mut c = p;
+            while let Some((q, li)) = lab[c].and_then(|l| l.pred) {
+                links.push(li);
+                c = q;
+            }
+            links.reverse();
+            return Some(links);
+        }
+        done[p] = true;
+        for &(q, w, li) in &nbrs[p] {
+            if done[q] {
+                continue;
+            }
+            let cw = cur.w + w;
+            let ch = cur.hops + 1;
+            let better = match lab[q] {
+                None => true,
+                Some(old) => match cw.total_cmp(&old.w) {
+                    Ordering::Less => true,
+                    Ordering::Greater => false,
+                    Ordering::Equal => match ch.cmp(&old.hops) {
+                        Ordering::Less => true,
+                        Ordering::Greater => false,
+                        // Same length: both sequences end in q, so compare the predecessors' sequences.
+                        Ordering::Equal => old.pred.is_some_and(|(op, _)| seq_of(&lab, p) < seq_of(&lab, op)),
+                    },
+                },
+            };
+            if better {
+                let ver = lab[q].map_or(0, |l| l.ver.wrapping_add(1));
+                lab[q] = Some(Lab { w: cw, hops: ch, pred: Some((p, li)), ver });
+                heap.push((Reverse((W(cw), ch)), Reverse(q), ver));
+            }
+        }
+    }
+}
+
+/// The full-label reference search path() replaced (kept to prove the order is unchanged).
+#[cfg(test)]
+pub(crate) fn path_reference(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<usize>> {
     if a == b {
         return Some(vec![]);
     }
@@ -1145,6 +1288,81 @@ pub(crate) mod tests_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn graph_of(n: u64, links: &[(u64, u64, u8, Option<f64>)]) -> PlaceGraph {
+        let (mut g, ..) = super::tests_support::two_link_graph();
+        g.places = (1..=n).map(|i| super::tests_support::plain(i, PlaceKind::Street, Some(100.0))).collect();
+        g.doors.clear();
+        g.links = links
+            .iter()
+            .map(|&(a, b, k, len)| {
+                let kind = [LinkKind::Street, LinkKind::Door, LinkKind::Window, LinkKind::Road][k as usize % 4];
+                Link { a: PlaceId(a), b: PlaceId(b), kind, length_m: len, door_id: None }
+            })
+            .collect();
+        g
+    }
+
+    /// SPEC5-06: the heap search returns exactly what the full-label search returns, on a uniform grid
+    /// where nearly every route ties on weight and hops (the lexicographic rule decides).
+    #[test]
+    fn path_heap_matches_reference_on_tied_grid() {
+        let w = 9u64;
+        let mut links = vec![];
+        for y in 0..w {
+            for x in 0..w {
+                let i = y * w + x + 1;
+                if x + 1 < w {
+                    links.push((i, i + 1, 0u8, Some(1.0)));
+                }
+                if y + 1 < w {
+                    links.push((i, i + w, 0u8, Some(1.0)));
+                }
+            }
+        }
+        let g = graph_of(w * w, &links);
+        let o = PathOpts::default();
+        for a in 1..=w * w {
+            for b in [1, w, w * w / 2 + 1, w * w - w + 1, w * w] {
+                assert_eq!(path(&g, PlaceId(a), PlaceId(b), &o), path_reference(&g, PlaceId(a), PlaceId(b), &o), "{a} -> {b}");
+            }
+        }
+    }
+
+    /// SPEC5-06: a long route stays fast (the full-label search cloned the whole sequence on every
+    /// relaxation and scanned every label on every extraction: O(V^2 L)).
+    #[test]
+    fn path_long_line_is_linear_enough() {
+        let n = 20_000u64;
+        let links: Vec<_> = (1..n).map(|i| (i, i + 1, 0u8, Some(1.0))).collect();
+        let g = graph_of(n, &links);
+        let t0 = std::time::Instant::now();
+        let p = path(&g, PlaceId(1), PlaceId(n), &PathOpts::default()).unwrap();
+        // The heap search takes milliseconds here; the full-label search took ~27 s (measured).
+        assert!(t0.elapsed().as_secs_f64() < 10.0, "path() took {:?}", t0.elapsed());
+        assert_eq!(p.len() as u64, n - 1);
+        assert_eq!(p, (0..(n - 1) as usize).collect::<Vec<_>>());
+    }
+
+    proptest::proptest! {
+        /// SPEC5-06: random small graphs (parallel links, unknown lengths, windows, zero and tied weights,
+        /// non-integer sums): path() equals the reference search for every pair, windows on and off.
+        #[test]
+        fn path_heap_matches_reference(
+            n in 2u64..9,
+            raw in proptest::collection::vec((1u64..9, 1u64..9, 0u8..4, proptest::option::of(proptest::sample::select(vec![0.0f64, 0.1, 0.2, 0.3, 1.0, 2.0, 3.0]))), 0..24),
+            windows in proptest::bool::ANY,
+        ) {
+            let links: Vec<_> = raw.into_iter().map(|(a, b, k, l)| (1 + (a - 1) % n, 1 + (b - 1) % n, k, l)).collect();
+            let g = graph_of(n, &links);
+            let o = PathOpts { windows, street_unknown_m: 0.3, other_unknown_m: 0.1 };
+            for a in 1..=n + 1 {
+                for b in 1..=n + 1 {
+                    proptest::prop_assert_eq!(path(&g, PlaceId(a), PlaceId(b), &o), path_reference(&g, PlaceId(a), PlaceId(b), &o), "{} -> {}", a, b);
+                }
+            }
+        }
+    }
     use we_contracts::validate::Record;
     use we_core::id::CellId;
     use we_environ::dwelling::{build_dwelling, DwellingClimate};

@@ -8,8 +8,8 @@ use we_contracts::scales::TravelMode;
 use we_core::math;
 use we_core::units::Money;
 
-/// Standard gravity, m/s2.
-pub const G: f64 = 9.81;
+/// Standard gravity, m/s2 (we_core::units::G0); the default for callers that pass no planet gravity.
+pub const G: f64 = we_core::units::G0;
 /// Walking speed of service trips, km/h (service_place WALK_KMH).
 pub const WALK_KMH: f64 = 4.2;
 /// Train speed, km/h [unverified].
@@ -84,7 +84,8 @@ impl TransportMode {
             TransportMode::Ferry => "ferry",
         }
     }
-    /// Contract travel mode of a transit (bicycle has no own value: Mount, see requests/we-space.md).
+    /// Contract travel mode of a transit (Bicycle -> TravelMode::Bicycle; of_travel maps Bicycle and Mount back
+    /// to Bicycle).
     pub fn travel(self) -> TravelMode {
         match self {
             TransportMode::Walk => TravelMode::Foot,
@@ -136,31 +137,42 @@ pub fn modes_at(tech: TechTier, kind: Option<SettlementKind>, water: bool) -> Ve
 
 /// Cart speed, m/s (Baker 1903 *Treatise on Roads and Pavements* 24 [OCR]): F = (mu_r cos th + sin th) M g;
 /// F <= 0 -> step speed; F > 0.25 M_beast g -> None (cannot pull); else min(step, 0.1 M_beast g 1.12 / F).
+/// Standard gravity G0; see cart_speed_ms_g for a planet's own g.
 pub fn cart_speed_ms(mass_total_kg: f64, beast_kg: f64, mu_r: f64, slope_rad: f64, step_ms: f64) -> Option<f64> {
-    if ![mass_total_kg, beast_kg, mu_r, slope_rad, step_ms].iter().all(|x| x.is_finite()) || beast_kg <= 0.0 {
+    cart_speed_ms_g(mass_total_kg, beast_kg, mu_r, slope_rad, step_ms, G)
+}
+
+/// cart_speed_ms at surface gravity g_m_s2 (planet gravity_g * G0). Non-finite or non-positive g -> None.
+pub fn cart_speed_ms_g(mass_total_kg: f64, beast_kg: f64, mu_r: f64, slope_rad: f64, step_ms: f64, g_m_s2: f64) -> Option<f64> {
+    if ![mass_total_kg, beast_kg, mu_r, slope_rad, step_ms, g_m_s2].iter().all(|x| x.is_finite()) || beast_kg <= 0.0 || g_m_s2 <= 0.0 {
         return None;
     }
-    let f = (mu_r * math::cos(slope_rad) + math::sin(slope_rad)) * mass_total_kg * G;
+    let f = (mu_r * math::cos(slope_rad) + math::sin(slope_rad)) * mass_total_kg * g_m_s2;
     if f <= 0.0 {
         return Some(step_ms);
     }
-    if f > 0.25 * beast_kg * G {
+    if f > 0.25 * beast_kg * g_m_s2 {
         return None;
     }
-    Some(step_ms.min(0.1 * beast_kg * G * STEP_MS / f))
+    Some(step_ms.min(0.1 * beast_kg * g_m_s2 * STEP_MS / f))
 }
 
 /// Bicycle speed, m/s (Martin et al. 1998): solve P eff = a V^3 + b V^2 + c V by bisection, a = 0.5 rho
 /// (0.262 + 0.0044), b = 0.0087, c = 0.0032 m g + 0.091 + m g sin th, m = rider + 15 kg [unverified].
-/// 150 W, 70 kg, rho 1.2, flat -> 9.106 m/s.
+/// 150 W, 70 kg, rho 1.2, flat -> 9.106 m/s. Standard gravity G0; see bike_speed_ms_g for a planet's own g.
 pub fn bike_speed_ms(power_w: f64, rider_kg: f64, rho: f64, slope_rad: f64) -> f64 {
-    if ![power_w, rider_kg, rho, slope_rad].iter().all(|x| x.is_finite()) {
+    bike_speed_ms_g(power_w, rider_kg, rho, slope_rad, G)
+}
+
+/// bike_speed_ms at surface gravity g_m_s2 (planet gravity_g * G0). Non-finite or negative g -> 0.
+pub fn bike_speed_ms_g(power_w: f64, rider_kg: f64, rho: f64, slope_rad: f64, g_m_s2: f64) -> f64 {
+    if ![power_w, rider_kg, rho, slope_rad, g_m_s2].iter().all(|x| x.is_finite()) || g_m_s2 < 0.0 {
         return 0.0;
     }
     let m = rider_kg + BIKE_KG;
     let a = 0.5 * rho * (0.262 + 0.0044);
     let b = 0.0087;
-    let c = 0.0032 * m * G + 0.091 + m * G * math::sin(slope_rad);
+    let c = 0.0032 * m * g_m_s2 + 0.091 + m * g_m_s2 * math::sin(slope_rad);
     let p = power_w.max(0.0) * BIKE_EFF;
     if p <= 0.0 && c >= 0.0 {
         return 0.0;
@@ -285,6 +297,27 @@ pub fn personal<'a>(specs: impl IntoIterator<Item = &'a str>) -> Personal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SPEC5-07: cart and bicycle physics default to G0 and take a planet's own gravity.
+    #[test]
+    fn bike_and_cart_follow_planet_gravity() {
+        let g0 = we_core::units::G0;
+        assert_eq!(G, g0);
+        assert_eq!(bike_speed_ms(150.0, 70.0, 1.2, 0.0), bike_speed_ms_g(150.0, 70.0, 1.2, 0.0, g0));
+        assert_eq!(cart_speed_ms(1000.0, 500.0, 0.05, 0.1, STEP_MS), cart_speed_ms_g(1000.0, 500.0, 0.05, 0.1, STEP_MS, g0));
+        // Default gravity is G0: the rolling term c = 0.0032 m g + 0.091 solved by hand at G0.
+        let v = bike_speed_ms(150.0, 70.0, 1.2, 0.0);
+        let (a, b, c) = (0.5 * 1.2 * (0.262 + 0.0044), 0.0087, 0.0032 * 85.0 * g0 + 0.091);
+        assert!((a * v * v * v + b * v * v + c * v - 150.0 * BIKE_EFF).abs() < 1e-6, "{v}");
+        // Uphill on a low-gravity world a bicycle is faster (rolling and grade terms scale with g).
+        let moon = 0.1654 * g0;
+        assert!(bike_speed_ms_g(150.0, 70.0, 1.2, 0.05, moon) > bike_speed_ms(150.0, 70.0, 1.2, 0.05));
+        // Cart (Baker): the load F, the pull limit 0.25 M_beast g and the pull 0.1 M_beast g all scale
+        // linearly with g, so the speed itself is g-free; a non-positive or non-finite g is rejected.
+        assert_eq!(cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, 0.0), None);
+        assert_eq!(cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, f64::NAN), None);
+        assert_eq!(cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, moon), cart_speed_ms(1000.0, 500.0, 0.05, 0.0, STEP_MS));
+    }
 
     #[test]
     fn bike_and_cart() {

@@ -25,3 +25,11 @@ Each one has a local workaround in we-space; none of them blocks the build.
 ## Integration round 3 status (2026-12-20)
 
 - No item of this file was resolved in round 3; the OPEN items of round 2 stand.
+
+## Integration round 5 (we-space fixer) status (2026-12-21)
+
+- FIXED SPEC5-06: `graph::path` is now a binary-heap Dijkstra with lazy deletion and a predecessor per node; the s09 3.5 tie-break (weight via total_cmp, hops, lexicographic place sequence) is unchanged and is proven against the previous full-label search (`graph::path_reference`, test-only) by a proptest and a tied grid test. A 20 000-place line: ~27 s before, milliseconds now.
+- FIXED SPEC5-07 (we-space side): `transport::G` and the crowd gravity are `we_core::units::G0` (was 9.81). New `transport::cart_speed_ms_g`, `transport::bike_speed_ms_g`, `crowd::crush_force_g`, `crowd::crush_events_g` take a planet's own g; the old signatures are wrappers at G0.
+- REQUEST (we-acts-social): pass `planet.body.gravity_g * G0` to `cart_speed_ms_g` (motion.rs cart speed) and to any bicycle speed call.
+- REQUEST (we-links): pass the planet's g to `crowd::crush_events_g` in space.rs (crowd crush step).
+- FIXED SPEC5-08: `TransportMode::travel` doc no longer says Bicycle maps to Mount.
