@@ -1,0 +1,766 @@
+//! Assembly of the one consistent `PlanetModel` of a world (ARCHITECTURE.md 8.4, 12.4, 12.5):
+//! host star -> orbit system -> sky system (moon fate, lock, day, calendar) -> planet with
+//! overrides -> weather engine from the planet's climate columns. Also the plain-number adapters
+//! of critic C1 (climate cell -> weather engine, planet -> cataclysm planet input) and the audit
+//! fingerprints of s03 4.3.
+
+use crate::chain::{Origin, Resolved, SystemStar};
+use crate::error::{CosmosError, CosmosResult};
+use crate::habitat::LifeSpan;
+use crate::life::service::{BiosphereResolved, LifeEnv, LifeService};
+use crate::service::{PlanetCosmosService, SurfaceHandle};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use we_astro::orbits::{self, consts as oc, secular::Spin, SecularModel, StarSystem};
+use we_astro::stars::{cosmology::t_now, HostStar};
+use we_contracts::genesis::GenesisSpec;
+use we_contracts::world::{Biosphere, PlanetConditions, PlanetRef};
+use we_core::canon::{Fingerprint, Hash128};
+use we_core::event::{Audience, EventPayload};
+use we_core::id::WorldSeed;
+use we_core::math;
+use we_core::rng::{Domain, Stream};
+use we_planet::{Boundary, Planet, Volcanism};
+use we_sky::calendar::{Calendar, CalendarConfig};
+use we_sky::weather::climate::ClimateColumns;
+use we_sky::weather::engine::WeatherEngine;
+use we_sky::weather::planet::PlanetParams;
+use we_sky::PlanetSystem;
+
+/// The weather stream of a planet.
+pub const WEATHER_DOMAIN: Domain = Domain("cosmos.weather");
+/// Seeded angles of a mirrored single-planet orbit system.
+pub const ORBIT_DOMAIN: Domain = Domain("cosmos.orbit");
+
+/// Fingerprints of the parts of a model, logged at first materialization and compared on replay.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelFingerprints {
+    pub planet: Hash128,
+    pub sky: Hash128,
+    pub orbits: Hash128,
+    pub weather: Hash128,
+    /// Hash of the four above.
+    pub model: Hash128,
+}
+
+/// [NEW] (s03 4.3) Audit record of the first materialization of a planet model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanetMaterialized {
+    #[serde(rename = "ref")]
+    pub planet: PlanetRef,
+    pub model_version: u32,
+    pub fingerprints: ModelFingerprints,
+}
+
+impl EventPayload for PlanetMaterialized {
+    const KIND: &'static str = "cosmos.planet_materialized";
+    const AUDIENCE: Audience = Audience::Diagnostics;
+}
+
+/// Event kinds of this crate.
+pub const KIND_AUDIENCES: &[(&str, Audience)] =
+    &[(PlanetMaterialized::KIND, PlanetMaterialized::AUDIENCE), (BiosphereResolved::KIND, BiosphereResolved::AUDIENCE)];
+
+/// The read-only bundle of everything derived for a world's planet. Shared by `Arc`, never serialized.
+pub struct PlanetModel {
+    pub refs: PlanetRef,
+    pub origin: Origin,
+    pub star: SystemStar,
+    pub host: HostStar,
+    pub system: StarSystem,
+    pub surface: Arc<SurfaceHandle>,
+    pub planet: Arc<Planet>,
+    pub sky: Arc<PlanetSystem>,
+    /// The single calendar of the world.
+    pub calendar: Calendar,
+    pub weather: Arc<WeatherEngine>,
+    pub conditions: PlanetConditions,
+    pub window: LifeSpan,
+    pub env: LifeEnv,
+    /// Set by [`PlanetModel::with_life`].
+    pub biosphere: Option<Biosphere>,
+    pub fingerprints: ModelFingerprints,
+}
+
+impl std::fmt::Debug for PlanetModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanetModel").field("refs", &self.refs).field("origin", &self.origin).field("fingerprints", &self.fingerprints).finish()
+    }
+}
+
+/// Climate cell -> weather engine adapter: the planet's climate columns as the plain arrays the
+/// weather engine takes (values clamped into the engine's validated ranges).
+pub fn climate_columns(planet: &Planet) -> ClimateColumns {
+    let g = planet.grid();
+    let c = &planet.columns;
+    let k = |v: &[f64]| v.iter().map(|t| (t + 273.15).clamp(20.0, 1500.0)).collect::<Vec<f64>>();
+    let sea: Vec<bool> = c.sea.as_slice().to_vec();
+    ClimateColumns {
+        lat: g.lat.clone(),
+        lon: g.lon.clone(),
+        tm: k(c.t_mean_c.as_slice()),
+        tj: Some(k(c.t_north_summer_c.as_slice())),
+        td: Some(k(c.t_south_summer_c.as_slice())),
+        precip: c.precip_mm.as_slice().iter().map(|p| p.clamp(0.0, 1e6)).collect(),
+        h: Some(c.elev_m.as_slice().iter().zip(&sea).map(|(h, s)| if *s { 0.0 } else { h.clamp(-15000.0, 100_000.0) }).collect()),
+        sea: Some(sea),
+        wind_u: Some(c.wind_u.as_slice().iter().map(|w| w.clamp(-200.0, 200.0)).collect()),
+        wind_v: Some(c.wind_v.as_slice().iter().map(|w| w.clamp(-200.0, 200.0)).collect()),
+    }
+}
+
+/// Build the weather engine of a planet under its sky system and calendar.
+pub fn weather_engine(seed: WorldSeed, planet: &Planet, sky: &PlanetSystem, calendar: &Calendar) -> CosmosResult<WeatherEngine> {
+    let params = PlanetParams::from_system(sky, calendar, planet.atmosphere.pressure_bar);
+    let stream = Stream::root(seed).domain(WEATHER_DOMAIN).sub(planet.planet_id);
+    Ok(WeatherEngine::new(climate_columns(planet), params, stream)?)
+}
+
+/// A single-planet orbit system mirrored from a generic planet and its judged sky system, so
+/// every model carries a `StarSystem` (charted worlds carry their generated one).
+pub fn mirror_system(seed: WorldSeed, res: &Resolved, sky: &PlanetSystem) -> StarSystem {
+    let (st, b) = (&res.star.state, &res.far.body);
+    let name = "P1".to_string();
+    let s = Stream::root(seed).domain(ORBIT_DOMAIN).sub(res.far.planet_id);
+    let mass_kg = b.mass_earth * oc::MEARTH_KG;
+    let mass_msun = mass_kg / oc::MSUN_KG;
+    let star_mass = res.far.star.mass_sun;
+    let varpi = math::to_deg(sky.orbit.varpi).rem_euclid(360.0);
+    let planet = orbits::Planet {
+        name: name.clone(),
+        kind: orbits::PlanetKind::Rocky,
+        mass_msun,
+        mass_kg,
+        radius_km: b.radius_km,
+        a_au: b.a_au,
+        e: b.eccentricity,
+        i_deg: 0.0,
+        l_deg: 360.0 * s.unit("l"),
+        varpi_deg: varpi,
+        node_deg: 0.0,
+        n_deg_yr: 360.0 / orbits::period_years(b.a_au, oc::MU_SUN * (star_mass + mass_msun)),
+        rates_per_yr: None,
+        barycenter: false,
+        n_calibration_deg_yr: 0.0,
+    };
+    let moons: Vec<orbits::Moon> = sky
+        .moons
+        .iter()
+        .enumerate()
+        .map(|(k, m)| orbits::Moon {
+            name: format!("{name}-m{}", k + 1),
+            parent: name.clone(),
+            a_km: m.a_m / 1000.0,
+            e: m.eccentricity,
+            i_deg: math::to_deg(m.inclination_rad),
+            l_deg: math::to_deg(m.m0 + m.argp + m.node0).rem_euclid(360.0),
+            varpi_deg: math::to_deg(m.argp + m.node0).rem_euclid(360.0),
+            node_deg: math::to_deg(m.node0).rem_euclid(360.0),
+            mass_kg: m.mass_ratio * mass_kg,
+            radius_km: m.radius_m / 1000.0,
+            varpi_rate_deg_yr: 0.0,
+            node_rate_deg_yr: 0.0,
+            n_deg_yr: None,
+            born_yr: None,
+            phase_nominal: false,
+            a_dot_km_per_yr: 0.0,
+        })
+        .collect();
+    let rotation_h = sky.spin.sidereal_s / 3600.0;
+    let obliquity = math::to_deg(sky.planet.obliquity_rad);
+    let ellipticity = 0.0033 * (24.0 / rotation_h) * (24.0 / rotation_h);
+    let moon_rows: Vec<(f64, f64, f64)> = moons.iter().map(|m| (m.mass_kg, m.a_km, m.e)).collect();
+    let alpha = orbits::secular::precession_constant(star_mass, b.a_au, rotation_h, ellipticity, &moon_rows, mass_kg);
+    let hz = math::sqrt(res.far.star.luminosity_sun.max(1e-12));
+    let secular = SecularModel::build(
+        &orbits::secular_inputs(std::slice::from_ref(&planet)),
+        star_mass,
+        None,
+        0.0,
+    );
+    StarSystem {
+        schema: orbits::system::SCHEMA,
+        seed: None,
+        name: format!("S{:016x}", res.far.planet_id),
+        star: orbits::Star {
+            mass_msun: st.mass_msun,
+            radius_km: res.far.star.radius_sun * oc::RSUN_KM,
+            luminosity_lsun: res.far.star.luminosity_sun,
+            teff_k: Some(res.far.star.teff_k),
+            age_yr: Some(res.star.age_gyr * 1e9),
+            host: Some(res.star.host.clone()),
+            epoch_cosmic_yr: Some(res.star.snapshot_yr),
+        },
+        planets: vec![planet],
+        moons,
+        home: name.clone(),
+        spin: Spin { planet: name, obliquity_deg: obliquity, precession_arcsec_yr: alpha * math::cos(math::to_rad(obliquity)), pole_longitude_deg: 360.0 * s.unit("pole"), rotation_h },
+        belts: orbits::default_belts(2.06 * hz, 3.27 * hz, 5.2 * hz, b.a_au),
+        events: Vec::new(),
+        secular,
+        segments: Vec::new(),
+        generation_attempt: None,
+        stable_secular: None,
+        removed_small_bodies: Vec::new(),
+    }
+}
+
+/// Does the planet have hydrothermal vents (s03 8.10): plate tectonics or strong volcanism, and a sea.
+pub fn life_env(planet: &Planet) -> LifeEnv {
+    let i = &planet.interior;
+    // The planet model's own vent rule (s03 8.10), plus a sea for the vents to be under.
+    let own = planet.has_hydrothermal_vents();
+    debug_assert_eq!(own, i.plate_tectonics || matches!(i.volcanism, Volcanism::High | Volcanism::Extreme));
+    LifeEnv { vents: planet.has_sea() && own }
+}
+
+/// Assemble the model of a planet. Fails with `NoSky` for the rare planet whose star or orbit is
+/// outside the sky model's ranges.
+pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<PlanetModel> {
+    let res = cosmos.resolve(r)?;
+    let sky = res.sky.clone().ok_or_else(|| CosmosError::NoSky(res.sky_error.clone().unwrap_or_default()))?;
+    let surface = cosmos.try_planet(r)?;
+    let planet = surface.planet.clone();
+    let system = match &res.orbits {
+        Some(s) => s.clone(),
+        None => mirror_system(r.seed, &res, &sky),
+    };
+    let calendar = Calendar::new(&sky, CalendarConfig::default());
+    let weather = weather_engine(r.seed, &planet, &sky, &calendar)?;
+    let conditions = cosmos.try_conditions(r)?;
+    let window = cosmos.life_span(r)?;
+    let parts = (surface.fingerprint, sky.fingerprint(), system.fingerprint(), weather.climate_hash());
+    let fingerprints = ModelFingerprints { planet: parts.0, sky: parts.1, orbits: parts.2, weather: parts.3, model: parts.fingerprint() };
+    Ok(PlanetModel {
+        refs: r.clone(),
+        origin: res.origin,
+        star: res.star.clone(),
+        host: res.star.host.clone(),
+        system,
+        env: life_env(&planet),
+        surface,
+        planet,
+        sky,
+        calendar,
+        weather: Arc::new(weather),
+        conditions,
+        window,
+        biosphere: None,
+        fingerprints,
+    })
+}
+
+/// Genesis in one call: register the preset, pick the world, assemble its model and resolve the
+/// genesis biosphere at the planet's snapshot year.
+pub fn assemble_world(cosmos: &PlanetCosmosService, life: &LifeService, seed: WorldSeed, spec: &GenesisSpec) -> CosmosResult<PlanetModel> {
+    let r = cosmos.try_genesis_world(seed, spec)?;
+    let mut model = assemble(cosmos, &r)?;
+    let year = model.window.snapshot;
+    model.with_life(life, spec, year);
+    Ok(model)
+}
+
+/// Plain-number star input of the cataclysm model (p5 2.2).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CataclysmStar {
+    /// Flare activity relative to the present Sun.
+    pub activity: f64,
+    pub flux_w_m2: f64,
+    pub albedo: f64,
+}
+
+/// Kind of a plate boundary as the cataclysm model knows it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CataclysmBoundaryKind {
+    Subduction,
+    Collision,
+    Transform,
+    Ridge,
+}
+
+/// One boundary segment: the great-circle arc a -> b, (lat, lon) degrees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CataclysmBoundary {
+    pub id: String,
+    pub kind: CataclysmBoundaryKind,
+    pub a: (f64, f64),
+    pub b: (f64, f64),
+    pub rate_mm_yr: f64,
+}
+
+/// One volcano.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CataclysmVolcano {
+    pub id: String,
+    pub caldera: bool,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// One region of the cataclysm input (p5 2.2 `Region`): a planar disc of `radius_km`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CataclysmRegion {
+    pub id: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// Persons, >= 0. The planet alone knows no people: 0 until the society layer fills it.
+    pub population: f64,
+    pub radius_km: f64,
+    /// Typical (mean land) elevation, m.
+    pub elev_m: f64,
+    /// Typical distance to the coast, km.
+    pub coast_km: f64,
+    /// Food storage in years of consumption.
+    pub storage_years: f64,
+}
+
+/// p5 2.2 defaults of a region.
+pub const REGION_RADIUS_KM: f64 = 500.0;
+pub const REGION_ELEV_M: f64 = 100.0;
+pub const REGION_COAST_KM: f64 = 200.0;
+pub const REGION_STORAGE_YEARS: f64 = 0.25;
+/// [NEW] Most regions listed (the p5 example planet uses 48). \[unverified\]
+pub const MAX_REGIONS: usize = 48;
+/// [NEW] Clamp of a region disc radius, km. \[unverified\]
+pub const REGION_RADIUS_RANGE: (f64, f64) = (20.0, 3000.0);
+
+/// Planet -> cataclysm planet input (p5 2.2) as plain numbers. The regions are the planet's
+/// landmasses with zero population ([NEW]); the society-aware layer fills the population with
+/// [`CataclysmPlanet::set_population`] or replaces them with [`CataclysmPlanet::with_regions`].
+/// `we-hazards` consumes the result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CataclysmPlanet {
+    pub radius_km: f64,
+    /// m/s^2.
+    pub g: f64,
+    pub ocean_fraction: f64,
+    pub ocean_depth_m: f64,
+    pub star: CataclysmStar,
+    pub glacial_sensitivity: f64,
+    pub boundaries: Vec<CataclysmBoundary>,
+    pub volcanoes: Vec<CataclysmVolcano>,
+    /// At least one, unique ids (p5 2.2).
+    pub regions: Vec<CataclysmRegion>,
+}
+
+impl CataclysmPlanet {
+    /// Replace the regions (e.g. with the political map's regions).
+    pub fn with_regions(mut self, regions: Vec<CataclysmRegion>) -> Self {
+        self.regions = regions;
+        self
+    }
+
+    /// Set each region's population by id; regions not in the map keep theirs. Returns the ids of
+    /// the map that name no region (sorted).
+    pub fn set_population(&mut self, by_id: &std::collections::BTreeMap<String, f64>) -> Vec<String> {
+        for r in &mut self.regions {
+            if let Some(p) = by_id.get(&r.id) {
+                r.population = *p;
+            }
+        }
+        by_id.keys().filter(|k| !self.regions.iter().any(|r| &r.id == *k)).cloned().collect()
+    }
+
+    /// Total population of the regions.
+    pub fn population(&self) -> f64 {
+        self.regions.iter().map(|r| r.population).sum()
+    }
+
+    /// The p5 2.2 validation: every number finite, ranges, at least one region, unique ids.
+    /// Each error names its field; an empty list means valid.
+    pub fn validate(&self) -> Vec<String> {
+        let mut e = Vec::new();
+        let mut num = |name: String, v: f64, ok: bool| {
+            if !v.is_finite() {
+                e.push(format!("{name}: not finite"));
+            } else if !ok {
+                e.push(format!("{name}: out of range ({v})"));
+            }
+        };
+        num("radius_km".into(), self.radius_km, self.radius_km > 0.0);
+        num("g".into(), self.g, self.g > 0.0);
+        num("ocean_fraction".into(), self.ocean_fraction, (0.0..=1.0).contains(&self.ocean_fraction));
+        num("ocean_depth_m".into(), self.ocean_depth_m, self.ocean_depth_m >= 0.0);
+        num("star.activity".into(), self.star.activity, self.star.activity >= 0.0);
+        num("star.flux_w_m2".into(), self.star.flux_w_m2, self.star.flux_w_m2 >= 0.0);
+        num("star.albedo".into(), self.star.albedo, (0.0..=1.0).contains(&self.star.albedo));
+        num("glacial_sensitivity".into(), self.glacial_sensitivity, self.glacial_sensitivity >= 0.0);
+        for b in &self.boundaries {
+            for (k, v, ok) in [("a.lat", b.a.0, b.a.0.abs() <= 90.0), ("a.lon", b.a.1, true), ("b.lat", b.b.0, b.b.0.abs() <= 90.0), ("b.lon", b.b.1, true), ("rate_mm_yr", b.rate_mm_yr, b.rate_mm_yr >= 0.0)] {
+                num(format!("boundaries.{}.{k}", b.id), v, ok);
+            }
+        }
+        for v in &self.volcanoes {
+            num(format!("volcanoes.{}.lat", v.id), v.lat, v.lat.abs() <= 90.0);
+            num(format!("volcanoes.{}.lon", v.id), v.lon, true);
+        }
+        for r in &self.regions {
+            for (k, x, ok) in [
+                ("lat", r.lat, r.lat.abs() <= 90.0),
+                ("lon", r.lon, true),
+                ("population", r.population, r.population >= 0.0),
+                ("radius_km", r.radius_km, r.radius_km > 0.0),
+                ("elev_m", r.elev_m, true),
+                ("coast_km", r.coast_km, r.coast_km >= 0.0),
+                ("storage_years", r.storage_years, r.storage_years >= 0.0),
+            ] {
+                num(format!("regions.{}.{k}", r.id), x, ok);
+            }
+        }
+        if self.regions.is_empty() {
+            e.push("regions: at least one region".into());
+        }
+        let mut ids: Vec<&str> = self.regions.iter().map(|r| r.id.as_str()).collect();
+        ids.sort_unstable();
+        for w in ids.windows(2) {
+            if w[0] == w[1] {
+                e.push(format!("regions: duplicate id {}", w[0]));
+            }
+        }
+        e
+    }
+}
+
+/// [NEW] Hop distance of every cell to the nearest sea cell (multi-source BFS over the grid);
+/// `u32::MAX` when the planet has no sea.
+fn sea_hops(p: &Planet) -> Vec<u32> {
+    let sea = p.columns.sea.as_slice();
+    let n = sea.len();
+    let mut d = vec![u32::MAX; n];
+    let mut q = std::collections::VecDeque::new();
+    for (i, s) in sea.iter().enumerate() {
+        if *s {
+            d[i] = 0;
+            q.push_back(i as u32);
+        }
+    }
+    while let Some(i) = q.pop_front() {
+        let next = d[i as usize] + 1;
+        for j in p.neighbors(i) {
+            if d[*j as usize] == u32::MAX {
+                d[*j as usize] = next;
+                q.push_back(*j);
+            }
+        }
+    }
+    d
+}
+
+/// [NEW] Regions from the landmasses (largest first, at most [`MAX_REGIONS`], ids "r<landmass id>"):
+/// area-weighted centroid, disc radius sqrt(area / pi), mean land elevation, mean distance to the
+/// coast (BFS hops x mean cell spacing), population 0, default storage. A planet with no land
+/// gets one default region at (0, 0) so the input always validates.
+pub fn landmass_regions(p: &Planet) -> Vec<CataclysmRegion> {
+    let g = p.grid();
+    let c = &p.columns;
+    let spacing_km = math::sqrt(4.0 * std::f64::consts::PI * p.body.radius_km * p.body.radius_km / g.n.max(1) as f64);
+    let hops = sea_hops(p);
+    let mut lands: Vec<_> = p.continents.iter().filter(|l| !l.cells.is_empty()).collect();
+    lands.sort_by(|a, b| b.area_km2.total_cmp(&a.area_km2).then(a.id.cmp(&b.id)));
+    lands.truncate(MAX_REGIONS);
+    let mut out: Vec<CataclysmRegion> = lands
+        .into_iter()
+        .map(|l| {
+            let (mut v, mut w, mut elev, mut coast) = ([0.0f64; 3], 0.0, 0.0, 0.0);
+            for &i in &l.cells {
+                let (i, f) = (i as usize, g.frac[i as usize]);
+                for k in 0..3 {
+                    v[k] += f * g.xyz[i][k];
+                }
+                w += f;
+                elev += f * c.elev_m.as_slice()[i].max(0.0);
+                let h = hops[i];
+                coast += f * if h == u32::MAX { REGION_COAST_KM } else { (f64::from(h) - 0.5).max(0.0) * spacing_km };
+            }
+            let norm = math::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            let (lat, lon) = if norm > 1e-12 {
+                (math::to_deg(math::asin((v[2] / norm).clamp(-1.0, 1.0))), math::to_deg(math::atan2(v[1], v[0])))
+            } else {
+                let i = l.cells[0] as usize;
+                (g.lat[i], g.lon[i])
+            };
+            let w = w.max(1e-300);
+            CataclysmRegion {
+                id: format!("r{}", l.id),
+                lat,
+                lon,
+                population: 0.0,
+                radius_km: math::sqrt(l.area_km2.max(0.0) / std::f64::consts::PI).clamp(REGION_RADIUS_RANGE.0, REGION_RADIUS_RANGE.1),
+                elev_m: elev / w,
+                coast_km: coast / w,
+                storage_years: REGION_STORAGE_YEARS,
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        out.push(CataclysmRegion { id: "r0".into(), lat: 0.0, lon: 0.0, population: 0.0, radius_km: REGION_RADIUS_KM, elev_m: REGION_ELEV_M, coast_km: REGION_COAST_KM, storage_years: REGION_STORAGE_YEARS });
+    }
+    out
+}
+
+/// Most volcanoes listed.
+pub const MAX_VOLCANOES: usize = 64;
+/// Volcano column value from which a cell is listed, and from which it is a caldera. \[unverified\]
+pub const VOLCANO_LISTED: f64 = 0.5;
+pub const VOLCANO_CALDERA: f64 = 0.9;
+
+/// Typical slip or convergence rate by boundary kind, mm/yr. \[unverified\] [NEW]: the planet model
+/// stores boundary kinds but no plate velocities.
+pub fn boundary_rate_mm_yr(k: CataclysmBoundaryKind) -> f64 {
+    match k {
+        CataclysmBoundaryKind::Subduction => 60.0,
+        CataclysmBoundaryKind::Collision => 40.0,
+        CataclysmBoundaryKind::Transform => 30.0,
+        CataclysmBoundaryKind::Ridge => 40.0,
+    }
+}
+
+/// Seeded Euler poles of the plates of a planet.
+pub const PLATE_DOMAIN: Domain = Domain("cosmos.plates");
+/// Range of plate angular speeds, degrees per million years (Earth's plates move 0.1..1.3 deg/Myr). \[unverified\]
+pub const PLATE_SPEED_DEG_MYR: (f64, f64) = (0.2, 1.2);
+/// Clamp of a derived boundary rate, mm/yr. \[unverified\]
+pub const BOUNDARY_RATE_RANGE: (f64, f64) = (1.0, 200.0);
+
+/// [NEW] The Euler rotation vector of a plate, rad/yr: a uniform random axis and a speed drawn in
+/// `PLATE_SPEED_DEG_MYR`, keyed by the planet and the plate index (the planet model stores plate
+/// membership but no motion).
+pub fn plate_euler(seed: WorldSeed, planet_id: u64, plate: u32) -> [f64; 3] {
+    let s = Stream::root(seed).domain(PLATE_DOMAIN).sub(planet_id).sub(u64::from(plate));
+    let z = 2.0 * s.unit("z") - 1.0;
+    let phi = std::f64::consts::TAU * s.unit("phi");
+    let rho = math::sqrt((1.0 - z * z).max(0.0));
+    let (lo, hi) = PLATE_SPEED_DEG_MYR;
+    let w = math::to_rad(lo + (hi - lo) * s.unit("speed")) / 1.0e6;
+    [w * rho * math::cos(phi), w * rho * math::sin(phi), w * z]
+}
+
+/// [NEW] Relative speed of two plates at the unit point `r` of a planet of radius `radius_km`,
+/// mm/yr: |(w_a - w_b) x r| R.
+pub fn relative_rate_mm_yr(wa: [f64; 3], wb: [f64; 3], r: [f64; 3], radius_km: f64) -> f64 {
+    let d = [wa[0] - wb[0], wa[1] - wb[1], wa[2] - wb[2]];
+    let x = [d[1] * r[2] - d[2] * r[1], d[2] * r[0] - d[0] * r[2], d[0] * r[1] - d[1] * r[0]];
+    math::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) * radius_km * 1.0e6
+}
+
+fn boundary_kind(b: Boundary) -> Option<CataclysmBoundaryKind> {
+    match b {
+        Boundary::None => None,
+        Boundary::Collision => Some(CataclysmBoundaryKind::Collision),
+        Boundary::Subduction | Boundary::IslandArc => Some(CataclysmBoundaryKind::Subduction),
+        Boundary::Ridge | Boundary::Rift => Some(CataclysmBoundaryKind::Ridge),
+        Boundary::Transform => Some(CataclysmBoundaryKind::Transform),
+    }
+}
+
+impl PlanetModel {
+    /// Resolve the genesis biosphere (the model's vents are told to the life service first).
+    pub fn with_life(&mut self, life: &LifeService, spec: &GenesisSpec, year: f64) {
+        life.set_env(self.refs.planet_id, self.env);
+        self.biosphere = Some(life.genesis_biosphere(&self.conditions, spec, year));
+    }
+
+    /// The audit record to log at first materialization.
+    pub fn materialized(&self) -> PlanetMaterialized {
+        PlanetMaterialized { planet: self.refs.clone(), model_version: we_planet::MODEL_VERSION, fingerprints: self.fingerprints }
+    }
+
+    /// Compare a logged record with this model: a differing fingerprint is model drift, a hard error.
+    pub fn verify(&self, rec: &PlanetMaterialized) -> CosmosResult<()> {
+        let f = (&rec.fingerprints, &self.fingerprints);
+        if rec.planet != self.refs || rec.model_version != we_planet::MODEL_VERSION || f.0.planet != f.1.planet {
+            return Err(CosmosError::Drift { what: "planet" });
+        }
+        if f.0.sky != f.1.sky {
+            return Err(CosmosError::Drift { what: "sky" });
+        }
+        if f.0.orbits != f.1.orbits {
+            return Err(CosmosError::Drift { what: "orbits" });
+        }
+        if f.0.weather != f.1.weather {
+            return Err(CosmosError::Drift { what: "weather" });
+        }
+        if f.0.model != f.1.model {
+            return Err(CosmosError::Drift { what: "model" });
+        }
+        Ok(())
+    }
+
+    /// Cosmic year of a world year offset from the snapshot (stars and hazards take cosmic years).
+    pub fn cosmic_year(&self, years_since_snapshot: f64) -> f64 {
+        self.window.snapshot + years_since_snapshot
+    }
+
+    /// The cross-model numbers that must agree; an empty list means the model is consistent.
+    pub fn consistency(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        fn near(out: &mut Vec<String>, what: &str, a: f64, b: f64, tol: f64) {
+            if !(a.is_finite() && b.is_finite()) || (a - b).abs() > tol * a.abs().max(b.abs()).max(1e-12) {
+                out.push(format!("{what}: {a} vs {b}"));
+            }
+        }
+        let (star, body) = (&self.planet.star, &self.planet.body);
+        let spec = &self.sky.spec;
+        near(&mut out, "star mass (orbits, planet)", self.system.star.mass_msun, star.mass_sun, 1e-6);
+        near(&mut out, "star luminosity (orbits, planet)", self.system.star.luminosity_lsun, star.luminosity_sun, 1e-6);
+        near(&mut out, "star luminosity (host, planet)", self.star.state.luminosity_lsun, star.luminosity_sun, 1e-6);
+        if self.origin != Origin::Earth {
+            near(&mut out, "star mass (sky, planet)", spec.star.mass_sun.unwrap_or(f64::NAN), star.mass_sun, 1e-9);
+            near(&mut out, "star luminosity (sky, planet)", spec.star.luminosity_sun.unwrap_or(f64::NAN), star.luminosity_sun, 1e-9);
+            near(&mut out, "planet mass (sky, planet)", spec.planet.mass_earth.unwrap_or(f64::NAN), body.mass_earth, 1e-9);
+        }
+        near(&mut out, "orbit a (sky, planet)", self.sky.orbit.a_m / we_sky::consts::AU, body.a_au, 1e-4);
+        near(&mut out, "eccentricity (sky, planet)", self.sky.orbit.e + 1.0, body.eccentricity + 1.0, 1e-6);
+        near(&mut out, "year (sky, planet)", self.sky.orbit.period_s / 86_400.0, body.year_days, 2e-3);
+        near(&mut out, "gravity (sky, planet)", self.sky.planet.gravity, body.gravity_ms2, 2e-2);
+        if let Ok(home) = self.system.planet(&self.system.home) {
+            near(&mut out, "orbit a (orbits, planet)", home.a_au, body.a_au, 1e-4);
+            near(&mut out, "planet mass (orbits, planet)", home.mass_kg / oc::MEARTH_KG, body.mass_earth, 1e-3);
+        } else {
+            out.push("the orbit system has no home planet".to_string());
+        }
+        match (self.sky.spin.solar_day_s, body.solar_day_h) {
+            (Some(s), Some(h)) => near(&mut out, "solar day (sky, planet)", s / 3600.0, h, 5e-3),
+            (None, None) => {}
+            (s, h) => out.push(format!("lock state: sky day {s:?}, planet day {h:?}")),
+        }
+        near(&mut out, "obliquity (sky, planet)", math::to_deg(self.sky.planet.obliquity_rad) + 1.0, body.obliquity_deg + 1.0, 1e-6);
+        let home_moons = self.system.moons.iter().filter(|m| m.parent == self.system.home).count();
+        if body.moons.len() > self.sky.moons.len() || (self.origin != Origin::Earth && home_moons < body.moons.len()) {
+            out.push(format!("moons: planet {}, sky {}, orbits {home_moons}", body.moons.len(), self.sky.moons.len()));
+        }
+        for m in &body.moons {
+            if !self.sky.moons.iter().any(|s| (s.a_m / 1000.0 - m.distance_km).abs() <= 1e-6 * m.distance_km && (s.mass_ratio - m.mass_ratio).abs() <= 1e-9) {
+                out.push(format!("planet moon at {} km has no sky twin", m.distance_km));
+            }
+        }
+        let wp = self.weather.planet();
+        near(&mut out, "year (weather, sky)", wp.year_h, self.sky.orbit.period_s / 3600.0, 1e-9);
+        if wp.tidally_locked != self.sky.spin.solar_day_s.is_none() {
+            out.push("lock state: weather and sky differ".to_string());
+        }
+        near(&mut out, "pressure (weather, planet)", wp.pressure_bar + 1.0, self.planet.atmosphere.pressure_bar + 1.0, 1e-12);
+        near(&mut out, "day (conditions, planet)", self.conditions.solar_day_h, body.solar_day_h.unwrap_or(body.rotation_h), 1e-12);
+        if self.conditions.fingerprint != self.fingerprints.planet {
+            out.push("conditions carry another planet fingerprint".to_string());
+        }
+        out
+    }
+
+    /// Planet -> cataclysm planet input (critic C1). `years_since_snapshot` picks the star's
+    /// activity epoch.
+    pub fn cataclysm_planet(&self, years_since_snapshot: f64) -> CataclysmPlanet {
+        let p = &self.planet;
+        let g = p.grid();
+        let c = &p.columns;
+        let n = g.n;
+        let (mut sea_w, mut depth_w) = (0.0, 0.0);
+        for ((frac, sea), elev) in g.frac.iter().zip(c.sea.as_slice()).zip(c.elev_m.as_slice()).take(n) {
+            if *sea {
+                sea_w += frac;
+                depth_w += frac * (-elev).max(0.0);
+            }
+        }
+        let t = self.cosmic_year(years_since_snapshot);
+        let sun_rate = HostStar::sun().flare_rate_per_yr(t_now()).unwrap_or(0.0);
+        let rate = self.host.flare_rate_per_yr(t.max(self.host.birth_yr)).unwrap_or(0.0);
+        let activity = if sun_rate > 0.0 { (rate / sun_rate).clamp(0.0, 1.0e4) } else { 1.0 };
+        let mut boundaries = Vec::new();
+        for i in 0..n {
+            let Some(kind) = boundary_kind(c.boundary.as_slice()[i]) else { continue };
+            // One segment per boundary cell: to its first higher-indexed neighbour of the same kind.
+            let Some(j) = p.neighbors(i as u32).iter().copied().find(|j| *j as usize > i && boundary_kind(c.boundary.as_slice()[*j as usize]) == Some(kind)) else { continue };
+            // The rate from the Euler poles of this cell's plate and a neighbouring other plate;
+            // the per-kind typical rate when no other plate touches the cell.
+            let plates = c.plate.as_slice();
+            let rate = match p.neighbors(i as u32).iter().map(|k| plates[*k as usize]).find(|q| *q != plates[i]) {
+                Some(other) => {
+                    let (wa, wb) = (plate_euler(self.refs.seed, self.refs.planet_id.0, plates[i]), plate_euler(self.refs.seed, self.refs.planet_id.0, other));
+                    relative_rate_mm_yr(wa, wb, g.xyz[i], p.body.radius_km).clamp(BOUNDARY_RATE_RANGE.0, BOUNDARY_RATE_RANGE.1)
+                }
+                None => boundary_rate_mm_yr(kind),
+            };
+            boundaries.push(CataclysmBoundary { id: format!("b{i}"), kind, a: (g.lat[i], g.lon[i]), b: (g.lat[j as usize], g.lon[j as usize]), rate_mm_yr: rate });
+        }
+        let mut hot: Vec<(f64, usize)> = (0..n).map(|i| (c.volcano.as_slice()[i], i)).filter(|(v, _)| *v >= VOLCANO_LISTED).collect();
+        hot.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        hot.truncate(MAX_VOLCANOES);
+        let volcanoes = hot.into_iter().map(|(v, i)| CataclysmVolcano { id: format!("v{i}"), caldera: v >= VOLCANO_CALDERA, lat: g.lat[i], lon: g.lon[i] }).collect();
+        CataclysmPlanet {
+            radius_km: p.body.radius_km,
+            g: p.body.gravity_ms2,
+            ocean_fraction: sea_w.clamp(0.0, 1.0),
+            ocean_depth_m: if sea_w > 0.0 { depth_w / sea_w } else { 0.0 },
+            star: CataclysmStar { activity, flux_w_m2: self.sky.mean_flux_w_m2(), albedo: p.atmosphere.albedo },
+            glacial_sensitivity: 1.0,
+            boundaries,
+            volcanoes,
+            regions: landmass_regions(p),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plate_poles_are_keyed_and_in_range() {
+        let seed = WorldSeed(5);
+        for plate in 0..20u32 {
+            let w = plate_euler(seed, 77, plate);
+            assert_eq!(w, plate_euler(seed, 77, plate));
+            let deg_myr = math::to_deg(math::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2])) * 1.0e6;
+            assert!(deg_myr >= PLATE_SPEED_DEG_MYR.0 - 1e-9 && deg_myr <= PLATE_SPEED_DEG_MYR.1 + 1e-9, "{deg_myr}");
+            assert_ne!(w, plate_euler(seed, 78, plate));
+        }
+    }
+
+    #[test]
+    fn cataclysm_validation_catches_bad_inputs() {
+        let r = |id: &str| CataclysmRegion { id: id.into(), lat: 10.0, lon: 20.0, population: 5.0, radius_km: 500.0, elev_m: 100.0, coast_km: 200.0, storage_years: 0.25 };
+        let ok = CataclysmPlanet {
+            radius_km: 6371.0,
+            g: 9.80665,
+            ocean_fraction: 0.71,
+            ocean_depth_m: 3700.0,
+            star: CataclysmStar { activity: 1.0, flux_w_m2: 1361.0, albedo: 0.3 },
+            glacial_sensitivity: 1.0,
+            boundaries: vec![],
+            volcanoes: vec![],
+            regions: vec![r("a"), r("b")],
+        };
+        assert!(ok.validate().is_empty());
+        assert_eq!(ok.population(), 10.0);
+        assert!(!ok.clone().with_regions(vec![]).validate().is_empty());
+        assert!(ok.clone().with_regions(vec![r("a"), r("a")]).validate().iter().any(|e| e.contains("duplicate")));
+        let bad = CataclysmPlanet { ocean_fraction: f64::NAN, regions: vec![CataclysmRegion { population: -1.0, ..r("a") }], ..ok.clone() };
+        let e = bad.validate();
+        assert!(e.iter().any(|e| e.starts_with("ocean_fraction")) && e.iter().any(|e| e.starts_with("regions.a.population")), "{e:?}");
+        let mut m = ok.clone();
+        let mut pop = std::collections::BTreeMap::new();
+        pop.insert("a".to_string(), 100.0);
+        pop.insert("zz".to_string(), 1.0);
+        assert_eq!(m.set_population(&pop), vec!["zz".to_string()]);
+        assert_eq!(m.population(), 105.0);
+    }
+
+    #[test]
+    fn relative_rates_are_earth_like() {
+        // Same plate: no motion. Perpendicular 1 deg/Myr on Earth's radius: about 111 mm/yr.
+        let w = [0.0, 0.0, math::to_rad(1.0) / 1.0e6];
+        assert_eq!(relative_rate_mm_yr(w, w, [1.0, 0.0, 0.0], 6371.0), 0.0);
+        let r = relative_rate_mm_yr(w, [0.0; 3], [1.0, 0.0, 0.0], 6371.0);
+        assert!((r - 111.19).abs() < 0.1, "{r}");
+        // At the pole of rotation the speed vanishes.
+        assert!(relative_rate_mm_yr(w, [0.0; 3], [0.0, 0.0, 1.0], 6371.0) < 1e-9);
+    }
+}

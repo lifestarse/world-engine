@@ -1,0 +1,863 @@
+//! World-level action pipeline (w1 3.7, 8.7): static catalogue, typed refusal codes, pure
+//! `decide`, and `run` = judge -> number -> roll -> handler -> effects -> one event.
+//! Every action has a duration and an actor-local start time; nothing here moves the world
+//! clock (w1 8.1).
+use crate::effects::apply_effects;
+use crate::events::SimEvent;
+use crate::oracles::WorldOracles;
+use crate::state::{ControlKind, WorldState};
+use we_checks::{Actor, CheckCtx, Condition, DiceScope, DiceSource, RollKey};
+use we_contracts::actions::{ActionRequest, CheckSpec, CodeKey, Cost, Outcome, TargetRef, Verdict, KEY_REPEAT};
+use we_contracts::effect::{Effect, Party};
+use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::simple::SimpleValue;
+use we_contracts::world_acts::{ActTargetKind, HookResult};
+use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::scale::{Degree, Difficulty, SkillId};
+use we_core::time::{Instant, Span};
+use we_core::units::Money;
+use we_mind::person::ties::NoBases;
+use we_mind::person::verbs::{self, OpenCtx, ResourceLaw, VerbArgs, VerbPlan};
+use we_mind::EffectSource;
+
+/// Remembered idempotency keys (w1 3.7.1 `KEEP_KEYS`).
+pub const KEEP_KEYS: usize = 256;
+/// Walking speed on land for settlement-to-settlement travel, m/min (s10 `SPEED.land`).
+pub const TRAVEL_M_MIN: f64 = 70.0;
+/// Share of the day spent walking on a journey (w1 3.5.5 reference: eight hours a day).
+pub const TRAVEL_DAY_SHARE: f64 = 1.0 / 3.0;
+
+/// Typed refusal codes; `code()` gives the string codes of w1 3.7.3.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RefusalCode {
+    KeyRepeat,
+    ActorUnknown,
+    ActorDead,
+    VerbUnknown,
+    TargetUnknown,
+    ActorSheet,
+    ArgsSkill,
+    ArgsDifficulty,
+    VersusNone,
+    VersusSheet,
+    BodyNeeds,
+    BodyUsing,
+    BodyImpossible,
+    PlaceUnknown,
+    PlaceNoRoad,
+    /// \[NEW\] custody law (w1 7.8): a held person may only do restoring verbs.
+    LawCustody,
+    ActorEcon,
+    BodyExhausted,
+    ArgsValue,
+    PlaceClosed,
+    CostThings,
+    CostMoney,
+    /// A hidden law refused: reported only as "world".
+    Hidden,
+}
+
+impl RefusalCode {
+    pub const fn code(self) -> &'static str {
+        match self {
+            RefusalCode::KeyRepeat => KEY_REPEAT,
+            RefusalCode::ActorUnknown => "actor.unknown",
+            RefusalCode::ActorDead => "actor.dead",
+            RefusalCode::VerbUnknown => "verb.unknown",
+            RefusalCode::TargetUnknown => "target.unknown",
+            RefusalCode::ActorSheet => "actor.sheet",
+            RefusalCode::ArgsSkill => "args.skill",
+            RefusalCode::ArgsDifficulty => "args.difficulty",
+            RefusalCode::VersusNone => "versus.none",
+            RefusalCode::VersusSheet => "versus.sheet",
+            RefusalCode::BodyNeeds => "body.needs",
+            RefusalCode::BodyUsing => "body.using",
+            RefusalCode::BodyImpossible => "body.impossible",
+            RefusalCode::PlaceUnknown => "place.unknown",
+            RefusalCode::PlaceNoRoad => "place.no_road",
+            RefusalCode::LawCustody => "law.custody",
+            RefusalCode::ActorEcon => "actor.econ",
+            RefusalCode::BodyExhausted => "body.exhausted",
+            RefusalCode::ArgsValue => "args.value",
+            RefusalCode::PlaceClosed => "place.closed",
+            RefusalCode::CostThings => "cost.things",
+            RefusalCode::CostMoney => "cost.money",
+            RefusalCode::Hidden => "world",
+        }
+    }
+    /// Name of the law that produced the code (w1 3.7.3 order: integrity, body, place, custody, resources).
+    pub const fn law(self) -> &'static str {
+        match self {
+            RefusalCode::KeyRepeat => "key",
+            RefusalCode::ActorUnknown | RefusalCode::ActorDead | RefusalCode::VerbUnknown | RefusalCode::TargetUnknown | RefusalCode::ActorSheet | RefusalCode::ArgsSkill | RefusalCode::ArgsDifficulty | RefusalCode::VersusNone | RefusalCode::VersusSheet => "integrity",
+            RefusalCode::BodyNeeds | RefusalCode::BodyUsing | RefusalCode::BodyImpossible => "body",
+            RefusalCode::PlaceUnknown | RefusalCode::PlaceNoRoad => "place",
+            RefusalCode::LawCustody => "custody",
+            RefusalCode::Hidden => "world",
+            _ => "resources",
+        }
+    }
+    fn of(law: ResourceLaw) -> RefusalCode {
+        match law {
+            ResourceLaw::ActorEcon => RefusalCode::ActorEcon,
+            ResourceLaw::BodyExhausted => RefusalCode::BodyExhausted,
+            ResourceLaw::ArgsValue => RefusalCode::ArgsValue,
+            ResourceLaw::PlaceClosed => RefusalCode::PlaceClosed,
+            ResourceLaw::CostThings => RefusalCode::CostThings,
+            ResourceLaw::CostMoney => RefusalCode::CostMoney,
+        }
+    }
+    /// The refusing verdict.
+    pub fn verdict(self) -> Verdict {
+        Verdict { ok: false, code: CodeKey::new(self.code()).ok(), law: CodeKey::new(self.law()).ok(), reason: None, cost: None, check: None }
+    }
+}
+
+impl core::fmt::Display for RefusalCode {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// Which handler executes a verb (w1 8.7: enum dispatch).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Handler {
+    /// Pure check: the world is unchanged.
+    None,
+    Wait,
+    Travel,
+    GoPlace,
+    Meet,
+    /// The ten household verbs of we-mind.
+    Household,
+    /// gift | sell | buy
+    Exchange(&'static str),
+    /// A port owned by an upper crate: (port, fixed parameter). Executed through `ActExecutor`.
+    Port(&'static str, &'static str),
+}
+
+/// Where the skill of a check comes from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SkillSpec {
+    None,
+    Fixed(SkillId),
+    FromArgs,
+}
+
+/// Opposed checks (w1 3.7.4).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Contest {
+    StealthVsAttention,
+    LieVsInsight,
+    ForceVsForce,
+}
+
+/// One catalogue entry (w1 2.1).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CatalogEntry {
+    pub verb: &'static str,
+    pub handler: Handler,
+    pub skill: SkillSpec,
+    pub difficulty: Difficulty,
+    pub contest: Option<Contest>,
+    pub versus_skill: Option<SkillId>,
+    pub target_kind: Option<ActTargetKind>,
+    pub hands: u8,
+    pub duration_key: Option<&'static str>,
+    /// Allowed while in custody.
+    pub restore: bool,
+}
+
+const fn e(verb: &'static str, handler: Handler) -> CatalogEntry {
+    CatalogEntry { verb, handler, skill: SkillSpec::None, difficulty: Difficulty::Average, contest: None, versus_skill: None, target_kind: None, hands: 0, duration_key: None, restore: false }
+}
+const fn port(verb: &'static str, p: &'static str, fixed: &'static str, hands: u8, target: Option<ActTargetKind>, dur: Option<&'static str>) -> CatalogEntry {
+    CatalogEntry { hands, target_kind: target, duration_key: dur, ..e(verb, Handler::Port(p, fixed)) }
+}
+const fn contest(verb: &'static str, skill: SkillId, c: Contest, versus: SkillId) -> CatalogEntry {
+    CatalogEntry { skill: SkillSpec::Fixed(skill), contest: Some(c), versus_skill: Some(versus), ..e(verb, Handler::None) }
+}
+const fn house(verb: &'static str, restore: bool) -> CatalogEntry {
+    CatalogEntry { restore, ..e(verb, Handler::Household) }
+}
+const P: Option<ActTargetKind> = Some(ActTargetKind::Person);
+const D: Option<ActTargetKind> = Some(ActTargetKind::Door);
+
+/// The static catalogue (w1 3.7.4). Verb ids are English keys; rendering is a client concern.
+pub static CATALOG: &[CatalogEntry] = &[
+    // base
+    port("go", "patch.go", "walk", 0, None, None),
+    CatalogEntry { target_kind: P, ..e("meet", Handler::Meet) },
+    e("travel", Handler::Travel),
+    CatalogEntry { restore: true, ..e("wait", Handler::Wait) },
+    CatalogEntry { skill: SkillSpec::FromArgs, ..e("check", Handler::None) },
+    contest("hide", SkillId::STEALTH, Contest::StealthVsAttention, SkillId::ATTENTION),
+    contest("lie", SkillId::DECEPTION, Contest::LieVsInsight, SkillId::INSIGHT),
+    contest("wrestle", SkillId::WRESTLING, Contest::ForceVsForce, SkillId::WRESTLING),
+    // household (we-mind verbs)
+    house("eat", true),
+    house("drink", true),
+    house("sleep", true),
+    house("wash", true),
+    CatalogEntry { skill: SkillSpec::Fixed(SkillId::CRAFT), difficulty: Difficulty::Easy, ..house("cook", false) },
+    house("buy", false),
+    house("work", false),
+    house("rest", true),
+    CatalogEntry { restore: true, target_kind: P, ..house("talk", true) },
+    house("pay_rent", false),
+    // body and scene verbs
+    port("approach", "arena.move", "toward", 0, None, None),
+    port("step_away", "arena.move", "away", 0, None, None),
+    port("sidestep", "arena.move", "aside", 0, None, None),
+    port("turn", "arena.posture", "turn", 0, None, None),
+    port("kneel", "arena.posture", "kneel", 0, None, None),
+    port("sit", "arena.posture", "sit", 0, None, None),
+    port("stand", "arena.posture", "stand", 0, None, Some("stand")),
+    port("lie_down", "arena.posture", "lie", 0, None, None),
+    port("gesture", "signal", "gesture", 0, None, None),
+    port("nod", "signal", "nod", 0, None, None),
+    port("point", "signal", "point", 0, None, None),
+    port("sign", "signal", "sign", 0, None, None),
+    port("strike", "fight.strike", "", 0, P, Some("strike")),
+    port("grab", "fight.resolve", "grab", 1, P, None),
+    port("push", "fight.resolve", "push", 0, P, None),
+    port("hold", "fight.resolve", "hold", 1, P, None),
+    port("drag_out", "fight.resolve", "drag", 1, P, Some("drag_1m")),
+    port("carry", "carry", "", 1, None, None),
+    port("run", "arena.move", "run", 0, None, None),
+    port("swim", "arena.move", "swim", 0, None, None),
+    port("dive", "arena.move", "dive", 0, None, Some("dive")),
+    port("take_cover", "arena.move", "cover", 0, None, None),
+    port("pursue", "pursuit.chase", "", 0, P, None),
+    port("climb_over", "arena.move", "climb", 2, None, None),
+    port("break_door", "door_act", "break", 0, D, None),
+    port("bandage", "aid", "bandage", 1, None, Some("bandage")),
+    port("tourniquet", "aid", "tourniquet", 1, None, Some("tourniquet")),
+    port("drink_alcohol", "intox.drink", "", 1, None, None),
+    port("surrender", "fight.resolve", "surrender", 0, None, None),
+    port("read", "text.read", "", 0, None, None),
+    port("write", "text.write", "", 1, None, None),
+    // space verbs
+    port("open", "door_act", "open", 0, D, Some("open_door")),
+    port("close", "door_act", "close", 0, D, Some("close_door")),
+    port("lock", "door_act", "lock", 0, D, Some("key_in_lock")),
+    port("unlock", "door_act", "unlock", 0, D, Some("key_in_lock")),
+    port("knock", "door_act", "knock", 0, D, None),
+    port("ring", "door_act", "ring", 0, D, Some("ring_door")),
+    port("look_out", "door_act", "look_out", 0, D, None),
+    port("board", "transport.ride", "board", 0, None, None),
+    port("leave_transport", "transport.ride", "leave", 0, None, None),
+    port("wait_transport", "transport.wait", "", 0, None, None),
+    port("buy_ticket", "transport.ticket", "", 0, None, None),
+    CatalogEntry { target_kind: Some(ActTargetKind::Place), ..e("go_to_place", Handler::GoPlace) },
+    // items and exchange
+    port("take", "item_act", "take", 1, None, Some("take")),
+    port("put", "item_act", "put", 0, None, None),
+    port("hand_over", "item_act", "give", 1, None, Some("hand_over")),
+    port("throw", "item_act", "throw", 0, None, None),
+    port("pick_up", "item_act", "pick_up", 1, None, Some("take")),
+    port("hide_item", "item_act", "hide", 0, None, None),
+    port("put_on", "item_act", "wear", 1, None, None),
+    port("take_off", "item_act", "take_off", 0, None, None),
+    port("search", "item_act", "search", 0, None, None),
+    port("draw", "item_act", "draw", 1, None, Some("draw_weapon")),
+    port("stow", "item_act", "stow", 0, None, None),
+    CatalogEntry { target_kind: P, ..e("give", Handler::Exchange("gift")) },
+    CatalogEntry { target_kind: P, ..e("sell", Handler::Exchange("sell")) },
+    CatalogEntry { target_kind: P, ..e("buy_from", Handler::Exchange("buy")) },
+    port("lend", "obligations.add", "debt", 0, P, None),
+    port("promise", "obligations.add", "promise", 0, P, None),
+    port("repay", "obligations.pay", "", 0, P, None),
+    // generic acts (s11)
+    port("act", "acts.do", "", 0, None, None),
+    CatalogEntry { skill: SkillSpec::FromArgs, ..port("act_skilled", "acts.do", "", 0, None, None) },
+];
+
+/// Catalogue row of a verb.
+pub fn entry(verb: &str) -> Option<&'static CatalogEntry> {
+    CATALOG.iter().find(|c| c.verb == verb)
+}
+
+/// Catalogue validation (w1 3.7.4): duplicate verbs, contests without a skill, bad verb keys.
+pub fn catalog_errors() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for c in CATALOG {
+        if !seen.insert(c.verb) {
+            out.push(format!("duplicate verb {}", c.verb));
+        }
+        if c.contest.is_some() && (c.skill == SkillSpec::None || c.versus_skill.is_none()) {
+            out.push(format!("contest without skill {}", c.verb));
+        }
+        if !VerbKey::is_valid(c.verb) {
+            out.push(format!("bad verb key {}", c.verb));
+        }
+        if c.duration_key.is_some_and(|d| duration_s(d).is_none()) {
+            out.push(format!("unknown duration key {}", c.verb));
+        }
+    }
+    out
+}
+
+/// Reference durations of short actions in seconds (w1 3.7.5 `timing.action_seconds`) \[unverified\].
+pub fn duration_s(key: &str) -> Option<f64> {
+    Some(match key {
+        "stand" => 2.0,
+        "strike" => 1.5,
+        "drag_1m" => 4.0,
+        "dive" => 3.0,
+        "bandage" => 120.0,
+        "tourniquet" => 45.0,
+        "open_door" | "close_door" => 3.0,
+        "key_in_lock" => 5.0,
+        "ring_door" => 2.0,
+        "take" => 2.0,
+        "hand_over" => 3.0,
+        "draw_weapon" => 1.5,
+        _ => return None,
+    })
+}
+
+/// Read-only world answers for the judge (w1 3.7.2).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Facts {
+    pub actor_known: bool,
+    pub actor_alive: bool,
+    pub has_sheet: bool,
+    pub custody: bool,
+    pub forced: bool,
+    /// None = the entry asks for no target.
+    pub target_known: Option<bool>,
+    pub versus_named: bool,
+    pub versus_sheet: bool,
+    pub skill: Option<SkillId>,
+    pub difficulty: Option<Difficulty>,
+    /// Physics says the check is impossible.
+    pub impossible: bool,
+    pub hands_ok: bool,
+    pub using_ok: bool,
+    /// Travel pre-check: Some(code) when the place is unknown or unreachable.
+    pub trip: Option<RefusalCode>,
+    pub resource: Option<ResourceLaw>,
+    /// A hidden law of an upper layer refused.
+    pub hidden: bool,
+}
+
+/// The pure judge (w1 3.7.3): laws in fixed order, first refusal wins. Mutates nothing.
+pub fn decide(entry: Option<&CatalogEntry>, f: &Facts) -> Result<Option<CheckSpec>, RefusalCode> {
+    // integrity
+    if !f.actor_known {
+        return Err(RefusalCode::ActorUnknown);
+    }
+    if !f.actor_alive {
+        return Err(RefusalCode::ActorDead);
+    }
+    let Some(entry) = entry else { return Err(RefusalCode::VerbUnknown) };
+    if f.target_known == Some(false) {
+        return Err(RefusalCode::TargetUnknown);
+    }
+    if !f.has_sheet {
+        return Err(RefusalCode::ActorSheet);
+    }
+    if entry.skill == SkillSpec::FromArgs {
+        if f.skill.is_none() {
+            return Err(RefusalCode::ArgsSkill);
+        }
+        if f.difficulty.is_none() {
+            return Err(RefusalCode::ArgsDifficulty);
+        }
+    }
+    if entry.contest.is_some() {
+        if !f.versus_named {
+            return Err(RefusalCode::VersusNone);
+        }
+        if !f.versus_sheet {
+            return Err(RefusalCode::VersusSheet);
+        }
+    }
+    // body
+    if !f.hands_ok {
+        return Err(RefusalCode::BodyNeeds);
+    }
+    if !f.using_ok {
+        return Err(RefusalCode::BodyUsing);
+    }
+    if f.impossible {
+        return Err(RefusalCode::BodyImpossible);
+    }
+    // place
+    if let Some(c) = f.trip {
+        return Err(c);
+    }
+    // custody [NEW]: not a will law, so a forced move does not skip it.
+    if f.custody && !entry.restore {
+        return Err(RefusalCode::LawCustody);
+    }
+    // resources (household verbs)
+    if let Some(r) = f.resource {
+        return Err(RefusalCode::of(r));
+    }
+    if f.hidden && !f.forced {
+        return Err(RefusalCode::Hidden);
+    }
+    Ok(match (f.skill, f.difficulty) {
+        (Some(skill), Some(difficulty)) => Some(CheckSpec { difficulty, versus_skill: entry.versus_skill, ..CheckSpec::new(skill) }),
+        _ => None,
+    })
+}
+
+/// Executes verbs whose mechanics live above this crate (scene, fight, doors, items, acts).
+/// Implemented by we-links / we-world; `NoExecutor` answers "no_engine" (never "success without consequences").
+pub trait ActExecutor {
+    fn execute(&mut self, st: &mut WorldState, or: &WorldOracles, call: &PortCall<'_>) -> HookResult;
+}
+
+/// One call through a port.
+#[derive(Clone, Debug)]
+pub struct PortCall<'a> {
+    pub req: &'a ActionRequest,
+    pub entry: &'a CatalogEntry,
+    pub port: &'a str,
+    pub fixed: &'a str,
+    pub degree: Option<Degree>,
+    pub start: Instant,
+}
+
+/// The executor of a world without scenes.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct NoExecutor;
+
+impl ActExecutor for NoExecutor {
+    fn execute(&mut self, _st: &mut WorldState, _or: &WorldOracles, _call: &PortCall<'_>) -> HookResult {
+        HookResult::no_engine()
+    }
+}
+
+/// Character sheet of a person (w1 3.7.6): age, the 17 skill levels, exhaustion. None without a body.
+pub fn sheet_of(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Option<Actor> {
+    let p = st.people.get(pid)?;
+    let body = p.body.as_ref()?;
+    let years = p.econ.job.as_ref().and_then(|j| j.years);
+    let sheet = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned).ok()?;
+    let ctx = st.step_ctx(pid, at);
+    let lvl = body.exhausted_level(&ctx, &or.body);
+    let conds: Vec<(Condition, i32)> = if lvl > 0 { vec![(Condition::Exhausted, i32::from(lvl))] } else { Vec::new() };
+    we_checks::actor::sheet(ActorId::Person(pid), p.core.age_years(at).min(120.0), &sheet.pairs(), &conds).ok()
+}
+
+fn arg<'a>(req: &'a ActionRequest, key: &str) -> Option<&'a serde_json::Value> {
+    req.args.get().get(key)
+}
+
+fn person_of(a: Option<ActorId>) -> Option<PersonId> {
+    a.and_then(|x| x.person())
+}
+
+struct Judged {
+    facts: Facts,
+    plan: Option<VerbPlan>,
+    sheet: Option<Actor>,
+    start: Instant,
+}
+
+fn open_ctx<'a>(st: &WorldState, pid: PersonId, at: Instant, cal: &'a we_mind::person::work::WeekCalendar) -> OpenCtx<'a> {
+    let lt = st.clock_of(pid).local(at);
+    let ref_income = st.people.get(pid).and_then(|p| st.sites.get(p.core.site)).map(|s| s.ref_income).unwrap_or(Money::ZERO);
+    OpenCtx { minute: lt.minute, day_minutes: lt.day_minutes, day: lt.day, cal, ref_income }
+}
+
+/// Distance between two sites in km on the planet (Earth radius only when no model is attached).
+fn site_km(st: &WorldState, or: &WorldOracles, a: SiteId, b: SiteId) -> Option<f64> {
+    let (x, y) = (st.sites.get(a)?, st.sites.get(b)?);
+    let r = or.model.as_ref().map(|m| m.planet.card().body.radius_km * 1000.0).unwrap_or(we_core::units::R_EARTH_M);
+    let (p, q) = (we_core::geo::GeoPoint::new(x.lat, x.lon).ok()?, we_core::geo::GeoPoint::new(y.lat, y.lon).ok()?);
+    Some(p.distance_m(q, r) / 1000.0)
+}
+
+fn target_site(req: &ActionRequest) -> Option<SiteId> {
+    let cell = arg(req, "cell")?.as_u64()?;
+    let nth = arg(req, "nth")?.as_u64()?;
+    Some(SiteId { cell: we_core::id::CellId(cell as u32), nth: nth as u16 })
+}
+
+fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, entry: Option<&CatalogEntry>, at: Option<Instant>) -> Judged {
+    let mut f = Facts { hands_ok: true, using_ok: true, forced: req.forced, ..Facts::default() };
+    let pid = req.actor.person();
+    let person = pid.and_then(|p| st.people.get(p));
+    f.actor_known = person.is_some();
+    f.actor_alive = person.is_some_and(|p| p.core.alive);
+    let start = match (at, person) {
+        (Some(t), _) => t,
+        (None, Some(p)) => st.now.max(Instant::at_minute(p.plan.busy_until)),
+        (None, None) => st.now,
+    };
+    let (Some(pid), Some(person), Some(entry)) = (pid, person, entry) else { return Judged { facts: f, plan: None, sheet: None, start } };
+    if !f.actor_alive {
+        return Judged { facts: f, plan: None, sheet: None, start };
+    }
+    let sheet = sheet_of(st, or, pid, start);
+    f.has_sheet = sheet.is_some();
+    f.custody = crate::law::in_custody(st, pid);
+    f.target_known = entry.target_kind.map(|k| match (&req.target, k) {
+        (Some(TargetRef::Actor(ActorId::Person(t))), ActTargetKind::Person) => *t != pid && st.people.contains(*t),
+        (Some(TargetRef::Actor(ActorId::Creature(c))), ActTargetKind::Person) => st.creatures.get(*c).is_some_and(|c| c.alive),
+        (Some(TargetRef::Place(_)), ActTargetKind::Place) | (Some(TargetRef::Door(_)), ActTargetKind::Door) | (Some(TargetRef::Item(_)), ActTargetKind::Item) => true,
+        _ => false,
+    });
+    match entry.skill {
+        SkillSpec::None => {}
+        SkillSpec::Fixed(s) => {
+            f.skill = Some(s);
+            f.difficulty = Some(entry.difficulty);
+        }
+        SkillSpec::FromArgs => {
+            f.skill = arg(req, "skill").and_then(|v| v.as_str()).and_then(SkillId::builtin_by_name);
+            f.difficulty = match arg(req, "difficulty") {
+                None => Some(entry.difficulty),
+                Some(v) => serde_json::from_value::<Difficulty>(v.clone()).ok(),
+            };
+        }
+    }
+    if entry.contest.is_some() {
+        f.versus_named = req.versus.is_some() && req.versus != Some(req.actor);
+        f.versus_sheet = person_of(req.versus).is_some_and(|v| sheet_of(st, or, v, start).is_some());
+    }
+    if let (Some(skill), Some(difficulty), Some(sh)) = (f.skill, f.difficulty, sheet.as_ref()) {
+        let ctx = CheckCtx { difficulty, ..CheckCtx::default() };
+        f.impossible = or.judge.compute_target(sh, skill, &ctx).map(|p| !p.possible).unwrap_or(true);
+    }
+    if entry.hands > 0 {
+        f.hands_ok = crate::gear::hands_free(st, pid, 2) >= entry.hands.min(2) || entry.hands <= 2 && crate::gear::fight_gear(st, pid).hands.iter().all(|h| h.is_none());
+    }
+    if entry.handler == Handler::Travel {
+        f.trip = match target_site(req) {
+            Some(t) if st.sites.contains(t) => match site_km(st, or, person.core.site, t) {
+                Some(km) if km.is_finite() => None,
+                _ => Some(RefusalCode::PlaceNoRoad),
+            },
+            _ => Some(RefusalCode::PlaceUnknown),
+        };
+    }
+    let mut plan = None;
+    if entry.handler == Handler::Household {
+        let cal = crate::time::week_calendar(st.seed);
+        let ctx = open_ctx(st, pid, start, &cal);
+        let exhausted = person.body.as_ref().map(|b| b.exhausted_level(&st.step_ctx(pid, start), &or.body)).unwrap_or(0);
+        match VerbArgs::from_simple(&req.args) {
+            Err(_) => f.resource = Some(ResourceLaw::ArgsValue),
+            Ok(args) => match verbs::precheck(&verbs::vkey(entry.verb), &args, Some(&person.econ), exhausted, &ctx) {
+                Ok(p) => plan = Some(p),
+                Err(law) => f.resource = Some(law),
+            },
+        }
+    }
+    Judged { facts: f, plan, sheet, start }
+}
+
+fn verdict_of(j: &Judged, entry: Option<&CatalogEntry>) -> Verdict {
+    match decide(entry, &j.facts) {
+        Err(code) => code.verdict(),
+        Ok(check) => {
+            let cost = j.plan.as_ref().map(|p| Cost { minutes: p.minutes, money: p.money, things: p.uses.iter().map(|(g, _)| g.clone()).collect(), ..Cost::default() });
+            Verdict::accept(cost, check)
+        }
+    }
+}
+
+/// Pure probe (w1 3.7): never changes the world.
+pub fn judge(st: &WorldState, or: &WorldOracles, req: &ActionRequest) -> Verdict {
+    if !req.key.is_empty() && st.act.keys.contains_key(&req.key) {
+        return RefusalCode::KeyRepeat.verdict();
+    }
+    let entry = entry(req.verb.as_str());
+    verdict_of(&facts_of(st, or, req, entry, None), entry)
+}
+
+/// The judged catalogue for one actor (w1 4.1 `menu`): every verb with its verdict.
+pub fn menu(st: &WorldState, or: &WorldOracles, actor: PersonId) -> Vec<(&'static str, Verdict)> {
+    CATALOG
+        .iter()
+        .filter_map(|c| VerbKey::new(c.verb).ok().map(|v| (c.verb, judge(st, or, &ActionRequest::new(ActorId::Person(actor), v)))))
+        .collect()
+}
+
+struct Done {
+    ok: bool,
+    effects: Vec<Effect>,
+    time: Span,
+    reason: Option<String>,
+    things: Vec<GoodId>,
+    money: Money,
+}
+
+impl Done {
+    fn fail(reason: &str) -> Done {
+        Done { ok: false, effects: Vec::new(), time: Span::ZERO, reason: Some(reason.to_string()), things: Vec::new(), money: Money::ZERO }
+    }
+    fn ok(effects: Vec<Effect>, time: Span) -> Done {
+        Done { ok: true, effects, time, reason: None, things: Vec::new(), money: Money::ZERO }
+    }
+}
+
+fn roll_full(st: &WorldState, or: &WorldOracles, n: u64, sheet: &Actor, spec: &CheckSpec, tag: &str) -> Option<we_checks::resolve::CheckResult> {
+    let dice = DiceSource::new(st.seed, DiceScope::Act);
+    let key = RollKey::new("a").sub(n).sub(tag);
+    let ctx = CheckCtx { difficulty: spec.difficulty, advantage: spec.advantage, disadvantage: spec.disadvantage, modifier: f64::from(spec.modifier), ..CheckCtx::default() };
+    or.judge.check(sheet, spec.skill, &dice, &key, &ctx).ok()
+}
+
+/// Contest of two rolled checks (p6 3.12 via `we_checks::opposed`): the active side must succeed and
+/// beat the passive side on (degree, margin); a tie keeps the status quo (the defender).
+pub fn contest_won(active: &dyn we_checks::resolve::Rolled, passive: &dyn we_checks::resolve::Rolled) -> bool {
+    we_checks::resolve::opposed(active, passive, true).active_won
+}
+
+/// Runs one action (w1 3.7.1). `at` is the actor-local start minute given by the scheduler; None =
+/// `max(now, busy_until)`. Refusals are not logged and consume no number; a handler failure does
+/// consume the number and is logged with `done = false`.
+pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, req: &ActionRequest, at: Option<Instant>) -> (Outcome, Vec<SimEvent>) {
+    if !req.key.is_empty() {
+        if let Some(n) = st.act.keys.get(&req.key) {
+            return (Outcome::refused(*n, RefusalCode::KeyRepeat.verdict()), Vec::new());
+        }
+    }
+    let entry = entry(req.verb.as_str());
+    let j = facts_of(st, or, req, entry, at);
+    let verdict = verdict_of(&j, entry);
+    let (Some(entry), true, Some(pid)) = (entry, verdict.ok, req.actor.person()) else { return (Outcome::refused(0, verdict), Vec::new()) };
+    st.act.n += 1;
+    let n = st.act.n;
+    if !req.key.is_empty() {
+        st.act.keys.insert(req.key.clone(), n);
+        while st.act.keys.len() > KEEP_KEYS {
+            let oldest = st.act.keys.iter().min_by_key(|(_, v)| **v).map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => st.act.keys.remove(&k),
+                None => break,
+            };
+        }
+    }
+    let start = j.start;
+    // Roll. Contests receive the CheckSpec (fixes w1 7.10): both sides roll, the higher degree wins, ties go to the defender.
+    let mut degree = None;
+    let mut check = None;
+    let mut won = None;
+    if let (Some(spec), Some(sheet)) = (verdict.check.as_ref(), j.sheet.as_ref()) {
+        let mine = roll_full(st, or, n, sheet, spec, "a");
+        degree = mine.as_ref().map(|r| r.degree());
+        let mut m = we_contracts::simple::SimpleMap::new();
+        m.insert("skill".to_string(), SimpleValue::int(i64::from(spec.skill.0)));
+        if let Some(d) = degree {
+            m.insert("degree".to_string(), SimpleValue::int(i64::from(d.value())));
+        }
+        if let (Some(_), Some(vs), Some(other)) = (entry.contest, entry.versus_skill, person_of(req.versus).and_then(|v| sheet_of(st, or, v, start))) {
+            let theirs = roll_full(st, or, n, &other, &CheckSpec::new(vs), "b");
+            if let (Some(a), Some(b)) = (mine.as_ref(), theirs.as_ref()) {
+                won = Some(contest_won(a, b));
+                m.insert("versus_degree".to_string(), SimpleValue::int(i64::from(b.degree().value())));
+                m.insert("won".to_string(), SimpleValue::flag(won == Some(true)));
+            }
+        }
+        check = Some(m);
+    }
+    // Daily commute (w1 3.14): an NPC walks to its workplace for a shift of work and back home from it
+    // for any other verb but drink and talk; the road minutes are already in the agency's choice (the
+    // commute lead of `DailyWorld::road_minutes`). Arriving at the workplace is the attendance record.
+    let mut commute_events = Vec::new();
+    if let Some(to) = commute_target(st, pid, req.verb.as_str()) {
+        let mv = [Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: to, pos: None } }];
+        match apply_effects(st, or, &mv, None, start) {
+            Ok(ev) => commute_events = ev,
+            Err(e) => commute_events.extend(st.gap("sim.action.commute", format!("{pid:?}:{e}"))),
+        }
+    }
+    // Handler.
+    let target_person = req.target.as_ref().and_then(|t| t.actor()).and_then(|a| a.person());
+    let done = match entry.handler {
+        Handler::None => Done::ok(Vec::new(), Span::ZERO),
+        Handler::Wait => match arg(req, "minutes").and_then(|v| v.as_i64()) {
+            Some(m) if (0..=i64::from(u32::MAX)).contains(&m) => Done::ok(Vec::new(), Span::minutes(m)),
+            _ => Done::fail("args.minutes"),
+        },
+        Handler::Travel => match target_site(req).and_then(|t| site_km(st, or, st.people.get(pid).map(|p| p.core.site)?, t).map(|km| (t, km))) {
+            Some((t, km)) => {
+                let day_min = st.people.get(pid).and_then(|p| st.sites.get(p.core.site)).map(|s| s.day_min).unwrap_or(1440);
+                let _ = day_min;
+                let minutes = (km * 1000.0 / (TRAVEL_M_MIN * TRAVEL_DAY_SHARE)).ceil().min(9.0e15) as i64;
+                st.whereabouts.remove(ActorId::Person(pid));
+                if let Some(p) = st.people.get_mut(pid) {
+                    p.core.site = t;
+                    p.ext.address = None;
+                }
+                let lod = st.sites.get(t).map(|s| s.lod);
+                if let Some(l) = lod {
+                    st.lod.insert(pid, l);
+                }
+                Done::ok(Vec::new(), Span::minutes(minutes))
+            }
+            None => Done::fail("place.unknown"),
+        },
+        Handler::GoPlace => match &req.target {
+            Some(TargetRef::Place(place)) => {
+                if st.whereabouts.place_of(ActorId::Person(pid)) == Some(*place) {
+                    Done::fail("already_here")
+                } else {
+                    let road = arg(req, "road_min").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+                    Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: *place, pos: None } }], Span::minutes(road))
+                }
+            }
+            _ => Done::fail("no_such_place"),
+        },
+        Handler::Meet => match target_person {
+            Some(t) if st.people.get(t).is_some_and(|p| p.core.alive) => Done::ok(vec![Effect::Known { who: pid, whom: t }, Effect::Known { who: t, whom: pid }], Span::minutes(1)),
+            _ => Done::fail("no_such"),
+        },
+        Handler::Household => household(st, or, pid, req, &j, degree, target_person, start),
+        Handler::Exchange(deal) => exchange(st, pid, target_person, req, deal),
+        Handler::Port(p, fixed) => {
+            let r = exec.execute(st, or, &PortCall { req, entry, port: p, fixed, degree, start });
+            let time = r.time.or_else(|| entry.duration_key.and_then(duration_s).and_then(|s| Span::from_seconds_f64(s).ok())).unwrap_or(Span::ZERO);
+            Done { ok: r.ok, effects: r.effects, time, reason: r.reason.map(|c| c.as_str().to_string()), things: r.things, money: r.money }
+        }
+    };
+    let end = start.saturating_add(done.time);
+    let mut events = commute_events;
+    let mut ok = done.ok;
+    let mut reason = done.reason.clone();
+    let mut effects = done.effects;
+    if ok {
+        effects.push(Effect::Time { who: req.actor, spent: done.time });
+        let src = EffectSource { verb: req.verb.clone(), actor: pid, target: target_person };
+        match apply_effects(st, or, &effects, Some(&src), end) {
+            Ok(ev) => events.extend(ev),
+            Err(e) => {
+                ok = false;
+                reason = Some(e.to_string());
+                effects.clear();
+            }
+        }
+    } else {
+        effects.clear();
+    }
+    // [NEW] A job without a workplace in the site's place graph: a finished shift of work counts as the
+    // arrival (w1 7.14); with a workplace the commute above records it.
+    if ok && req.verb.as_str() == we_mind::person::verbs::verb::WORK {
+        let lt = st.clock_of(pid).local(start);
+        if let Some(p) = st.people.get_mut(pid) {
+            let no_place = p.econ.job.as_ref().is_none_or(|j| j.place.is_none());
+            if no_place && p.control == ControlKind::Npc && p.ext.arrived_work.map(|(d, _)| d) != Some(lt.day) {
+                p.ext.arrived_work = Some((lt.day, lt.minute));
+            }
+        }
+    }
+    // Personal clock: an externally driven person is busy until the end (w1 8.1); NPCs are advanced by the scheduler.
+    if let Some(p) = st.people.get_mut(pid) {
+        if matches!(p.control, ControlKind::External(_)) && ok {
+            let old = p.plan.busy_until;
+            p.plan.busy_until = old.max(start.saturating_add(Span::minutes(done.time.as_minutes_ceil())).minute().0);
+            st.schedule_wake(pid, Some(old));
+        }
+    }
+    let cost = Cost { minutes: done.time.as_minutes_ceil().clamp(0, i64::from(u32::MAX)) as u32, effort_kcal: 0, things: done.things, money: done.money, seconds: done.time.as_seconds_f64() };
+    let fail_verdict = || Verdict { ok: false, code: CodeKey::new(format!("handler.{}", req.verb.as_str())).ok(), law: None, reason: reason.as_deref().and_then(|r| CodeKey::new(r).ok()).or_else(|| CodeKey::new("failed").ok()), cost: None, check: None };
+    let out_verdict = if ok { verdict } else { fail_verdict() };
+    let _ = won;
+    events.push(SimEvent::Action { n, actor: req.actor, verb: req.verb.clone(), key: req.key.clone(), done: ok, code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()), cost: cost.clone(), degree, start, end, forced: req.forced });
+    (Outcome { done: ok, n, verdict: out_verdict, check, degree, cost, effects, event: SimpleValue::NULL, seq: None }, events)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn household(st: &mut WorldState, or: &WorldOracles, pid: PersonId, req: &ActionRequest, j: &Judged, degree: Option<Degree>, target: Option<PersonId>, start: Instant) -> Done {
+    let Some(plan) = j.plan.as_ref() else { return Done::fail("args.value") };
+    let Some(p) = st.people.get(pid) else { return Done::fail("no_such") };
+    if plan.needs_target {
+        match target {
+            Some(t) if t != pid && st.people.get(t).is_some_and(|x| x.core.alive) => {}
+            _ => return Done::fail("no_such"),
+        }
+    }
+    let out = match verbs::finish_verb(plan, degree.map(|d| d.value()), &p.econ.stock) {
+        Ok(o) => o,
+        Err(e) => return Done::fail(&e.to_string()),
+    };
+    let rent = req.verb.as_str() == verbs::verb::PAY_RENT;
+    let payee = if rent { p.econ.home.as_ref().map(|h| h.landlord).unwrap_or(Party::World) } else { Party::World };
+    let mut fx = verbs::outcome_effects(pid, plan, &out, Party::World, payee);
+    // The pipeline adds one Time effect for every action.
+    fx.retain(|e| !matches!(e, Effect::Time { .. }));
+    if req.verb.as_str() == verbs::verb::WASH {
+        fx.push(Effect::Need { who: pid, need: we_contracts::scales::NeedKey::Hygiene, delta: 1 });
+    }
+    if req.verb.as_str() == verbs::verb::TALK {
+        fx.push(Effect::Need { who: pid, need: we_contracts::scales::NeedKey::Social, delta: 1 });
+        if let Some(t) = target {
+            // Verb rule of ties (w1 3.13): both sides shift, rate-limited per gap; the actual deltas are logged.
+            let changes = st.ties.talk(pid, t, start.minute().0, &NoBases, &or.mind.ties);
+            let _ = changes;
+        }
+    }
+    if rent && out.money.0 > 0 {
+        let day = st.clock_of(pid).local(start).day;
+        if let Some(h) = st.people.get_mut(pid).and_then(|p| p.econ.home.as_mut()) {
+            h.paid_to = we_core::time::LocalDay(h.paid_to.0.max(day.0 - we_mind::person::money::MONTH_DAYS) + we_mind::person::money::MONTH_DAYS);
+        }
+    }
+    let mut d = Done::ok(fx, Span::minutes(i64::from(out.minutes)));
+    d.things = out.uses.iter().map(|(g, _)| g.clone()).collect();
+    d.money = out.money;
+    d
+}
+
+fn exchange(st: &WorldState, me: PersonId, other: Option<PersonId>, req: &ActionRequest, deal: &str) -> Done {
+    let Some(other) = other.filter(|o| *o != me && st.people.get(*o).is_some_and(|p| p.core.alive)) else { return Done::fail("no_such") };
+    // Both must stand in the same place when places are known (w1 3.29).
+    let (pa, pb) = (st.whereabouts.place_of(ActorId::Person(me)), st.whereabouts.place_of(ActorId::Person(other)));
+    if pa.is_some() && pb.is_some() && pa != pb {
+        return Done::fail("not_here");
+    }
+    let qty = arg(req, "amount").and_then(|v| v.as_i64()).unwrap_or(1);
+    if qty <= 0 || qty > i64::from(i32::MAX) {
+        return Done::fail("args.amount");
+    }
+    let what = arg(req, "what").and_then(|v| v.as_str()).unwrap_or("money");
+    let (a, b) = (Party::Person(me), Party::Person(other));
+    let thing = |from: Party, to: Party| -> Option<Effect> {
+        if what == "money" { Some(Effect::Money { from, to, amount: Money(qty) }) } else { GoodId::new(what).ok().map(|good| Effect::Thing { from, to, good, count: qty as i32 }) }
+    };
+    let fx = match deal {
+        "gift" => thing(a, b).map(|e| vec![e]),
+        "sell" | "buy" => match arg(req, "price").and_then(|v| v.as_i64()) {
+            Some(price) if price > 0 && what != "money" => {
+                let (seller, buyer) = if deal == "sell" { (a, b) } else { (b, a) };
+                thing(seller, buyer).map(|t| vec![Effect::Money { from: buyer, to: seller, amount: Money(price) }, t])
+            }
+            _ => return Done::fail("price_not_named"),
+        },
+        _ => None,
+    };
+    match fx {
+        Some(fx) => Done::ok(fx, Span::minutes(1)),
+        None => Done::fail("args.what"),
+    }
+}
+
+/// Where an NPC's daily verb takes it (w1 3.14 commute): its workplace for `work` when it is elsewhere;
+/// home from the workplace for any other verb but drink and talk. None = it stays where it is (or it is
+/// not an NPC, has no such place, or is not placed: travellers are not moved).
+pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str) -> Option<we_core::id::PlaceId> {
+    use we_mind::person::verbs::verb;
+    let p = st.people.get(pid)?;
+    if p.control != ControlKind::Npc || p.scene_held.is_some() || p.ext.squad.is_some() {
+        return None;
+    }
+    let here = st.whereabouts.place_of(ActorId::Person(pid))?;
+    let work = p.econ.job.as_ref().and_then(|j| j.place);
+    if verb == verb::WORK {
+        return work.filter(|w| *w != here);
+    }
+    if verb == verb::DRINK || verb == verb::TALK {
+        return None;
+    }
+    let home = p.ext.home?;
+    (work == Some(here) && home != here).then_some(home)
+}

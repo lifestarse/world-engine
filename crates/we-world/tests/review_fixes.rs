@@ -1,0 +1,198 @@
+//! Regression tests of the review pass: day-plan scenes replay, decisions of other scenes
+//! survive a close, repeated NPC lines, NPC-policy speech, text-less speech and the menu floor.
+#![allow(clippy::unwrap_used)]
+mod common;
+use common::*;
+use we_contracts::control::{EntityRef, Intent, Speech, SpeechTo};
+use we_contracts::keys::SceneKey;
+use we_contracts::perception::SpeechText;
+use we_contracts::scales::{CastTier, EntityKind, MoveClass, SceneKind, SpeechAct, Volume};
+use we_contracts::scene::{CastRole, SceneSpec, CAN_MIN};
+use we_core::id::{ActorId, PersonId, SceneId};
+use we_core::record::MemStore;
+use we_core::time::Span;
+use we_world::{BodyFilter, ControlMode, Engine, NpcPolicy, StopReason, WorldEvent};
+
+fn lead(p: PersonId) -> CastRole {
+    CastRole {
+        actor: ActorId::Person(p),
+        tier: CastTier::Lead,
+        side: None,
+        group: None,
+        at_m: None,
+        face_deg: None,
+    }
+}
+
+fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
+    e.candidates(&BodyFilter::default())
+        .into_iter()
+        .map(|c| c.person)
+        .collect()
+}
+
+fn open_talk(e: &mut Engine<MemStore>, key: &str, cast: &[PersonId], max: u32) -> SceneId {
+    let place = e
+        .god()
+        .state()
+        .whereabouts
+        .place_of(ActorId::Person(cast[0]))
+        .unwrap();
+    e.open_scene(SceneSpec {
+        key: SceneKey::new(key).unwrap(),
+        kind: SceneKind::Daily,
+        place,
+        start: e.now(),
+        step: Span::seconds(30),
+        cast: cast.iter().map(|p| lead(*p)).collect(),
+        ends: vec![],
+        max_moments: max,
+        beats: vec![],
+    })
+    .unwrap()
+}
+
+fn speech(act: SpeechAct, text: Option<&str>, to: Option<EntityRef>) -> Intent {
+    let mut i = Intent::wait();
+    i.speech = Some(Speech {
+        act,
+        text: text.map(|t| SpeechText(t.into())),
+        volume: Volume::Normal,
+        to: to.map(SpeechTo::One),
+        lang: None,
+        about: None,
+    });
+    i
+}
+
+fn utterances_of(e: &Engine<MemStore>, scene: SceneId, who: PersonId) -> usize {
+    e.god()
+        .events_of::<WorldEvent>()
+        .unwrap()
+        .iter()
+        .filter(|w| {
+            matches!(w, WorldEvent::Utterance { scene: s, speaker, .. }
+                if *s == scene && *speaker == ActorId::Person(who))
+        })
+        .count()
+}
+
+#[test]
+fn a_two_person_talk_menu_has_at_least_can_min_rows() {
+    let mut e = bare(71, 4);
+    e.run_until_decision(Span::hours(11));
+    let p = people(&e);
+    let c = e.attach(p[0], ControlMode::External).unwrap();
+    open_talk(&mut e, "t.menu", &[p[0], p[1]], 6);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    let obs = e.observe(c).unwrap();
+    assert!(obs.menu.len() >= CAN_MIN, "{:?}", obs.menu);
+    assert!(obs.menu.len() <= we_contracts::scene::CAN_MAX);
+    assert_eq!(obs.menu.last().map(|m| m.verb.as_str()), Some("wait"));
+    // A padding row is a safe verb and leaves the moment idle.
+    let pad = obs
+        .menu
+        .iter()
+        .find(|m| matches!(m.verb.as_str(), "look_around" | "listen" | "be_silent"));
+    assert!(pad.is_some(), "{:?}", obs.menu);
+    e.submit(c, Intent::pick(pad.unwrap().id)).unwrap();
+}
+
+#[test]
+fn an_npc_answers_every_question_even_with_the_same_line() {
+    let mut e = bare(71, 4);
+    e.run_until_decision(Span::hours(11));
+    let p = people(&e);
+    let c = e.attach(p[0], ControlMode::External).unwrap();
+    let id = open_talk(&mut e, "t.ask", &[p[0], p[1]], 20);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    let him = e
+        .observe(c)
+        .unwrap()
+        .seen
+        .iter()
+        .find(|s| s.kind == EntityKind::Person)
+        .map(|s| s.who)
+        .unwrap();
+    for q in ["Where is the well", "Who owns the mill", "When is the market"] {
+        e.submit(c, speech(SpeechAct::Question, Some(q), Some(him)))
+            .unwrap();
+        e.run_until_decision(Span::minutes(5));
+        e.submit(c, Intent::wait()).unwrap();
+        e.run_until_decision(Span::minutes(5));
+    }
+    // Three questions, three answers (all "I do not know."): a line said in another moment is
+    // not a simultaneous duplicate.
+    assert!(utterances_of(&e, id, p[1]) >= 3, "{}", utterances_of(&e, id, p[1]));
+}
+
+#[test]
+fn speech_without_words_is_voiced_by_the_act_line() {
+    let mut e = bare(71, 4);
+    e.run_until_decision(Span::hours(11));
+    let p = people(&e);
+    let c = e.attach(p[0], ControlMode::External).unwrap();
+    let id = open_talk(&mut e, "t.mute", &[p[0], p[1]], 6);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    e.submit(c, speech(SpeechAct::Greeting, None, None)).unwrap();
+    e.run_until_decision(Span::minutes(5));
+    assert_eq!(utterances_of(&e, id, p[0]), 1);
+}
+
+#[test]
+fn the_npc_policy_as_a_controller_speaks() {
+    let mut e = bare(71, 4);
+    e.run_until_decision(Span::hours(11));
+    let p = people(&e);
+    // A talker who speaks at any urge (this cold, uneasy body would otherwise keep quiet).
+    let mut pol = NpcPolicy::new(1.0);
+    pol.weights.speak_at = 0.0;
+    e.attach(p[0], ControlMode::Scripted(Box::new(pol))).unwrap();
+    let id = open_talk(&mut e, "t.policy", &[p[0], p[1]], 6);
+    e.run_until_decision(Span::minutes(10));
+    assert!(utterances_of(&e, id, p[0]) >= 1);
+    // The average talker is the default.
+    assert_eq!(NpcPolicy::default().talkative, 0.5);
+}
+
+#[test]
+fn closing_one_scene_keeps_the_decisions_given_in_another() {
+    let mut e = bare(75, 6);
+    e.run_until_decision(Span::hours(11));
+    let p = people(&e);
+    assert!(p.len() >= 4);
+    let c0 = e.attach(p[0], ControlMode::External).unwrap();
+    let c2 = e.attach(p[2], ControlMode::External).unwrap();
+    open_talk(&mut e, "t.a", &[p[0], p[1]], 10);
+    let b = open_talk(&mut e, "t.b", &[p[2], p[3]], 10);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    let w = e.waiting();
+    assert!(w.contains(&c0) && w.contains(&c2), "{w:?}");
+    e.submit(c2, Intent::wait()).unwrap();
+    assert!(!e.waiting().contains(&c2));
+    let leave = e
+        .observe(c0)
+        .unwrap()
+        .menu
+        .iter()
+        .find(|m| m.class == MoveClass::Leave && m.target.is_some())
+        .map(|m| m.id)
+        .expect("an exit");
+    e.submit(c0, Intent::pick(leave)).unwrap();
+    // Scene A closed with its lead gone; c2's decision for scene B still stands.
+    assert!(e.god().scene(b).is_some());
+    assert!(!e.waiting().contains(&c2), "{:?}", e.waiting());
+}
+
+#[test]
+fn a_day_plan_scene_replays_from_the_log() {
+    let mut e = bare(61, 5);
+    let who = e.info().head.unwrap();
+    e.run_until_decision(Span::hours(9));
+    assert!(e.open_planned(who).unwrap().is_some());
+    e.run_until_decision(Span::minutes(1));
+    let (open, fp) = (e.god().open_scenes(), e.fingerprint());
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!(again.god().open_scenes(), open);
+    assert_eq!(again.fingerprint(), fp);
+}

@@ -1,0 +1,1118 @@
+//! Spec test ports, pass 2 (s13 3.4, 4.4, 5.4, 7.4): the cases not covered by 'tests'.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp, clippy::field_reassign_with_default)]
+
+use crate::common::*;
+use we_core::id::{ActorId, ItemId, PersonId};
+use we_core::scale::Degree;
+
+fn p(n: u64) -> ActorId {
+    ActorId::Person(PersonId(n))
+}
+
+fn rc(fam: &str, cls: &str) -> RollCtx {
+    RollCtx::new(fam, cls, p(1), None, 1000, 7)
+}
+
+// =============================================================================================
+// violence (s13 3.4)
+// =============================================================================================
+mod violence_spec {
+    use super::*;
+    use crate::violence::*;
+    use we_contracts::keys::DoorId;
+    use we_contracts::scales::DoorState;
+
+    fn facts_with(patient: VPatient) -> VFacts {
+        let mut x = VFacts::new(VActor::person(p(1)));
+        x.patient = Some(patient);
+        x
+    }
+    fn fr(c: VCls) -> VFrame {
+        VFrame::new(c, p(1), Some(Ent::Actor(p(2))))
+    }
+
+    #[test]
+    fn captive_held_bind_delegates_to_bind_prisoner() {
+        let mut v = VPatient::person(p(2), 0.5);
+        v.captive = Captive::Held;
+        let mut x = facts_with(v);
+        x.actor.held.push(Thing::new(Ent::Item(ItemId(9))).with(ThingProp::Cordage));
+        let r = judge(&fr(VCls::Bind), &x);
+        assert!(r.ok, "{r:?}");
+        let d = r.delegate.expect("delegate");
+        assert_eq!(d.verb, "bind_prisoner");
+    }
+
+    #[test]
+    fn execute_free_victim_delegates_strike_bound_sentenced_no_quals() {
+        let x = facts_with(VPatient::person(p(2), 0.5));
+        let r = judge(&fr(VCls::Execute), &x);
+        assert_eq!(r.delegate.map(|d| d.verb), Some("strike".to_string()));
+        let mut v = VPatient::person(p(2), 0.5);
+        v.bound = true;
+        let mut y = facts_with(v);
+        y.sentence = true;
+        let r = judge(&fr(VCls::Execute), &y);
+        assert!(r.ok && r.delegate.is_none(), "{r:?}");
+        assert!(r.quals.is_empty(), "{:?}", r.quals);
+    }
+
+    #[test]
+    fn beast_can_choke_with_jaws_but_not_bind() {
+        let mut a = VActor::person(p(1));
+        a.beast = true;
+        a.hands = 0;
+        a.hands_free = Some(0);
+        a.jaws = true;
+        let mut x = VFacts::new(a);
+        let mut v = VPatient::person(p(2), 0.5);
+        v.asleep = true;
+        x.patient = Some(v);
+        let r = judge(&fr(VCls::Choke), &x);
+        assert!(r.ok, "{r:?}");
+        let r = judge(&fr(VCls::Bind), &x);
+        assert_eq!(r.refusal.map(|r| r.reason), Some(VReason::NoHandsKind));
+    }
+
+    #[test]
+    fn poison_with_toxin_and_bread_owned_by_b() {
+        let mut x = facts_with(VPatient::person(p(2), 0.5));
+        let mut tox = Thing::new(Ent::Item(ItemId(5))).with(ThingProp::Toxic);
+        tox.substance = Some("hemlock".into());
+        x.actor.held.push(tox);
+        let mut bread = Thing::new(Ent::Item(ItemId(6))).with(ThingProp::Edible);
+        bread.owner = Some(p(2));
+        x.material = Some(bread);
+        let mut f = VFrame::new(VCls::Poison, p(1), None);
+        f.material = Some(Ent::Item(ItemId(6)));
+        let r = judge(&f, &x);
+        assert!(r.ok, "{r:?}");
+        // The victim is the owner of the vehicle.
+        assert_eq!(r.quals.first().and_then(|q| q.victim.clone()), Some(Ent::Actor(p(2))));
+    }
+
+    fn door_place(x: &mut VFacts) {
+        x.place.door = Some(VDoor { id: Ent::Door(DoorId(3)), state: DoorState::Open, lockable: true, key_ok: Some(true), strength_n: None, strength_missing: Vec::new(), space: None });
+    }
+
+    #[test]
+    fn lock_in_seconds_is_close_door_plus_key_in_lock() {
+        let mut v = VPatient::person(p(2), 3.0);
+        v.beyond = true;
+        v.asleep = true;
+        let mut x = facts_with(v);
+        door_place(&mut x);
+        let c = cost(&fr(VCls::LockIn), &x).unwrap();
+        let t = &x.timing;
+        assert_eq!(c.seconds, t.close_door_s.unwrap() + t.key_in_lock_s.unwrap());
+        // Only lock_in uses the door unit.
+        for k in VCls::ALL {
+            if *k != VCls::LockIn {
+                assert_ne!(class(*k).work.0, WorkUnit::Door, "{}", k.key());
+            }
+        }
+        // Executes to a locked door.
+        let phys = FixedPhysics::degree(Degree::Success);
+        let blows = SimpleBlows { dice: None };
+        let kit = VKit { phys: &phys, body: &blows, roll: rc("violence", "lock_in") };
+        let (_, o) = run(&fr(VCls::LockIn), &x, &kit);
+        let o = o.unwrap();
+        assert!(o.effects.iter().any(|e| matches!(e, SocEffect::Door { to: DoorState::Locked, .. })), "{:?}", o.effects);
+    }
+
+    #[test]
+    fn lock_in_missing_timing_is_a_gap() {
+        let mut x = facts_with(VPatient::person(p(2), 3.0));
+        door_place(&mut x);
+        x.timing.key_in_lock_s = None;
+        let g = cost(&fr(VCls::LockIn), &x).unwrap_err();
+        assert_eq!(g.missing, vec!["key in lock".to_string()]);
+    }
+
+    #[test]
+    fn guard_is_a_process() {
+        let x = facts_with(VPatient::person(p(2), 3.0));
+        let c = cost(&fr(VCls::Guard), &x).unwrap();
+        assert!(c.process);
+        let phys = FixedPhysics::degree(Degree::Success);
+        let blows = SimpleBlows { dice: None };
+        let kit = VKit { phys: &phys, body: &blows, roll: rc("violence", "guard") };
+        let (_, o) = run(&fr(VCls::Guard), &x, &kit);
+        assert!(o.unwrap().process.is_some());
+    }
+
+    #[test]
+    fn disarm_asleep_armed_knife_took_knife() {
+        let mut v = VPatient::person(p(2), 0.5);
+        v.asleep = true;
+        let mut knife = Thing::new(Ent::Item(ItemId(7)));
+        knife.weapon = Some(WeaponClass::Knife);
+        v.armed.push(knife);
+        let x = facts_with(v);
+        let phys = FixedPhysics::degree(Degree::Success);
+        let blows = SimpleBlows { dice: None };
+        let kit = VKit { phys: &phys, body: &blows, roll: rc("violence", "disarm") };
+        let raw = execute(&fr(VCls::Disarm), &x, &kit).unwrap();
+        assert_eq!(raw.took, vec![Ent::Item(ItemId(7))]);
+        let o = outcome(&fr(VCls::Disarm), &x, &raw);
+        assert!(o.effects.iter().any(|e| matches!(e, SocEffect::Item { item: Ent::Item(ItemId(7)), .. })));
+    }
+
+    fn barrier(strength: Option<f64>) -> VFacts {
+        let mut v = VPatient::person(p(2), 0.5);
+        v.id = Ent::Door(DoorId(4));
+        v.kind = PKind::Door;
+        v.door = Some(VDoor { id: Ent::Door(DoorId(4)), state: DoorState::Closed, lockable: true, key_ok: None, strength_n: strength, strength_missing: if strength.is_none() { vec!["oak.mor_pa".into(), "door.thickness_m".into()] } else { Vec::new() }, space: None });
+        facts_with(v)
+    }
+
+    #[test]
+    fn break_barrier_threshold_099_101() {
+        let mut phys = FixedPhysics::degree(Degree::Success);
+        phys.force_n.insert(p(1), 500.0);
+        phys.dies.insert(1000, 500);
+        let fforce = break_force(500.0, 1.0, 500.0);
+        let blows = SimpleBlows { dice: None };
+        let f = VFrame::new(VCls::BreakBarrier, p(1), Some(Ent::Door(DoorId(4))));
+        let kit = VKit { phys: &phys, body: &blows, roll: rc("violence", "break_barrier") };
+        let raw = execute(&f, &barrier(Some(fforce * 0.99)), &kit).unwrap();
+        assert_eq!(raw.ok, Some(true));
+        assert_eq!(raw.door_to, Some(DoorState::Open));
+        let raw = execute(&f, &barrier(Some(fforce * 1.01)), &kit).unwrap();
+        assert_eq!(raw.ok, Some(false));
+        assert_eq!(raw.door_to, None);
+    }
+
+    #[test]
+    fn break_barrier_missing_strength_exact_gap() {
+        let mut phys = FixedPhysics::degree(Degree::Success);
+        phys.force_n.insert(p(1), 500.0);
+        let blows = SimpleBlows { dice: None };
+        let f = VFrame::new(VCls::BreakBarrier, p(1), Some(Ent::Door(DoorId(4))));
+        let kit = VKit { phys: &phys, body: &blows, roll: rc("violence", "break_barrier") };
+        let g = execute(&f, &barrier(None), &kit).unwrap_err();
+        assert_eq!(g, Gap { what: "strength_unset".into(), missing: vec!["oak.mor_pa".into(), "door.thickness_m".into()] });
+        let (_, o) = run(&f, &barrier(None), &kit);
+        assert_eq!(o.unwrap().result, "gap");
+    }
+
+    #[test]
+    fn shove_spread_mean_and_sd_exact() {
+        let eff = 750.0;
+        let xs: Vec<f64> = (1..=1000).map(|r| break_force(eff, 1.0, f64::from(r))).collect();
+        let n = xs.len() as f64;
+        let mean = xs.iter().sum::<f64>() / n;
+        let var = xs.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n;
+        let sd = var.sqrt();
+        assert!((mean - eff * 4.0).abs() < 1e-6, "mean {mean}");
+        let want = BREAK_SD_N / BREAK_MEAN_N * (1.0 - 1.0 / (1000.0f64 * 1000.0)).sqrt();
+        assert!((sd / mean - want).abs() < 1e-9, "sd/mean {} want {want}", sd / mean);
+    }
+
+    #[test]
+    fn self_wound_on_armour_is_actor_effect_not_wounded_offence() {
+        let mut v = VPatient::person(p(2), 0.5);
+        v.armour = true;
+        v.in_fight = false;
+        let x = facts_with(v.clone());
+        let mut phys = FixedPhysics::degree(Degree::Success);
+        phys.dies.insert(6, 1); // weak blow: no patient wound through armour
+        let blows = SimpleBlows { dice: Some(&phys) };
+        let kit = VKit { phys: &phys, body: &blows, roll: rc("violence", "beat") };
+        let (_, o) = run(&fr(VCls::Beat), &x, &kit);
+        let o = o.unwrap();
+        let actor_wounds = o.effects.iter().filter(|e| matches!(e, SocEffect::Wound { who: Ent::Actor(a), .. } if *a == p(1))).count();
+        assert_eq!(actor_wounds, 1, "{:?}", o.effects);
+        assert!(o.law.iter().all(|l| l.kind != Offence::Wounded), "{:?}", o.law);
+        // No armour: no self-wound.
+        v.armour = false;
+        let y = facts_with(v);
+        let (_, o) = run(&fr(VCls::Beat), &y, &kit);
+        let o = o.unwrap();
+        assert!(!o.effects.iter().any(|e| matches!(e, SocEffect::Wound { who: Ent::Actor(a), .. } if *a == p(1))));
+    }
+}
+
+// =============================================================================================
+// motion (s13 4.4)
+// =============================================================================================
+mod motion_spec {
+    use super::*;
+    use crate::motion::*;
+    use we_core::scale::Difficulty;
+
+    fn z(n: u64) -> Ent {
+        Ent::Item(ItemId(n))
+    }
+    fn me() -> MFacts {
+        MFacts::new(MActor::human(p(1)))
+    }
+    fn zone(id: u64, depth: f64, flow: f64) -> PEnt {
+        let mut e = PEnt::new(EntKind::Zone, z(id)).at(10.0);
+        e.depth_m = Some(depth);
+        e.flow_ms = Some(flow);
+        e.crossing_m = Some(20.0);
+        e
+    }
+
+    #[test]
+    fn ford_too_deep_and_no_ford() {
+        let x = me().with(zone(1, 2.0, 0.2));
+        let r = judge(&MFrame::new(MCls::Ford, p(1)).dest(z(1)), &x).unwrap_err();
+        assert_eq!(r.reason, MReason::TooDeep);
+        let y = me().with(PEnt::new(EntKind::Place, z(2)).at(10.0));
+        let r = judge(&MFrame::new(MCls::Ford, p(1)).dest(z(2)), &y).unwrap_err();
+        assert_eq!(r.reason, MReason::NoFord);
+    }
+
+    fn boat(sail: bool) -> PEnt {
+        let mut b = PEnt::new(EntKind::Thing, z(5)).tag("boat").at(1.0);
+        if sail {
+            b = b.tag("sail");
+        }
+        b.in_water = true;
+        b.boat_ms = Some(1.5);
+        b
+    }
+
+    #[test]
+    fn sail_needs_sail_and_wind() {
+        let mut x = me().with(boat(false));
+        x.actor.aboard = Some(z(5));
+        x.place.wind_ms = 5.0;
+        let r = judge(&MFrame::new(MCls::Sail, p(1)).inst(z(5)), &x).unwrap_err();
+        assert_eq!(r.reason, MReason::NoSail);
+        let mut y = me().with(boat(true));
+        y.actor.aboard = Some(z(5));
+        y.place.wind_ms = 0.2;
+        let r = judge(&MFrame::new(MCls::Sail, p(1)).inst(z(5)), &y).unwrap_err();
+        assert_eq!(r.reason, MReason::NoWind);
+    }
+
+    #[test]
+    fn wild_horse_is_extreme_not_refused() {
+        let mut h = PEnt::new(EntKind::Beast, z(7)).at(1.0).mass(500.0);
+        h.temper = Some(Temper::Wild);
+        let x = me().with(h);
+        let f = MFrame::new(MCls::Mount, p(1)).inst(z(7));
+        judge(&f, &x).unwrap();
+        assert_eq!(check_spec(&f, &x, None).unwrap().difficulty, Difficulty::Extreme);
+    }
+
+    #[test]
+    fn roll_someones_barrel_flags_use_of_others() {
+        let mut b = PEnt::new(EntKind::Thing, z(8)).tag("barrel").at(1.0).mass(60.0);
+        b.owner = Some(p(9));
+        let x = me().with(b);
+        let f = MFrame::new(MCls::Roll, p(1)).patient(z(8));
+        judge(&f, &x).unwrap();
+        let fl = society_flags(&f, &x);
+        assert!(fl.iter().any(|g| matches!(g, SocietyFlag::UseOfOthers { owner, .. } if *owner == p(9))), "{fl:?}");
+    }
+
+    #[test]
+    fn forced_degrees_jump_and_ford() {
+        let f = MFrame::new(MCls::Jump, p(1));
+        let x = me();
+        let mut k = MCost::default();
+        k.jump = Some(JumpCalc { margin: 2.0, drop_m: 0.0, into_water: false, reach_m: 2.0 });
+        assert_eq!(forced_degree(&f, &x, &k), Some(Degree::Fumble));
+        k.jump = Some(JumpCalc { margin: 0.5, drop_m: 0.0, into_water: false, reach_m: 2.0 });
+        assert_eq!(forced_degree(&f, &x, &k), None);
+        let y = me().with(zone(1, 1.0, 2.0));
+        let g = MFrame::new(MCls::Ford, p(1)).dest(z(1));
+        assert_eq!(forced_degree(&g, &y, &MCost::default()).map(Degree::value), Some(-3));
+    }
+
+    #[test]
+    fn ford_process_progress_by_degree() {
+        let x = me().with(zone(1, 0.5, 0.2));
+        let f = MFrame::new(MCls::Ford, p(1)).dest(z(1));
+        let k = MCost { seconds: Some(40.0), speed_ms: 0.5, metres: Some(20.0), met: Some(Met::Ford), process: true, ..MCost::default() };
+        let o = outcome(&f, &x, Some(1), &k);
+        let pr = o.process.clone().unwrap();
+        assert!((pr.done_m - 3.0).abs() < 1e-9 && !pr.finished, "{pr:?}");
+        let o = outcome(&f, &x, Some(-1), &k);
+        let pr = o.process.unwrap();
+        assert!((pr.done_m - 1.5).abs() < 1e-9 && !pr.finished, "{pr:?}");
+    }
+
+    #[test]
+    fn climb_fall_wounds_on_soil() {
+        let tree = { let mut t = PEnt::new(EntKind::Thing, z(3)).tag("tree").at(1.0); t.height_m = Some(4.0); t };
+        let x = me().with(tree);
+        let f = MFrame::new(MCls::Climb, p(1)).dest(z(3));
+        let k = cost(&f, &x);
+        assert!(k.up_m > 0.0, "{k:?}");
+        let o = outcome(&f, &x, Some(-3), &k);
+        let w = o.effects.iter().find_map(|e| match e { SocEffect::Wound { who, wound } if *who == Ent::Actor(p(1)) => Some(wound.clone()), _ => None }).expect("fall wound");
+        assert_eq!(w.cause, "fall:soil");
+        assert!(w.severity >= 1);
+        assert_eq!(o.result, "fumble");
+    }
+
+    #[test]
+    fn drag_and_row_traces() {
+        let f = MFrame::new(MCls::Drag, p(1));
+        let mut mud = me();
+        mud.place.surface = MSurface::Mud;
+        let mut dry = me();
+        dry.place.surface = MSurface::Soil;
+        let mut rain = mud.clone();
+        rain.place.rain_mm_h = 4.0;
+        let tm = trace_of(&f, &mud, Some(1), 5.0).unwrap();
+        let td = trace_of(&f, &dry, Some(1), 5.0).unwrap();
+        let tr = trace_of(&f, &rain, Some(1), 5.0).unwrap();
+        assert!(tm.fade_min > td.fade_min && td.fade_min > 0.0);
+        assert!(tr.fade_min < tm.fade_min);
+        assert!(trace_of(&f, &mud, Some(1), 0.0).is_none());
+        let r = trace_of(&MFrame::new(MCls::Row, p(1)), &dry, Some(1), 5.0).unwrap();
+        assert_eq!(r.meaning.as_deref(), Some("water"));
+    }
+
+    #[test]
+    fn sneak_signature_by_degree() {
+        let f = MFrame::new(MCls::Sneak, p(1));
+        let s = signature(&f, Some(2));
+        assert_eq!(s.loud, 0);
+        assert!(s.stealth);
+        let s = signature(&f, Some(-1));
+        assert!(s.loud >= 1 && !s.stealth);
+    }
+
+    #[test]
+    fn offer_ford_first_and_rich() {
+        let mut horse = PEnt::new(EntKind::Beast, z(7)).at(1.0).mass(500.0);
+        horse.temper = Some(Temper::Tame);
+        let tree = { let mut t = PEnt::new(EntKind::Thing, z(3)).tag("tree").at(2.0); t.height_m = Some(4.0); t };
+        let x = me().with(zone(1, 0.5, 0.2)).with(horse).with(PEnt::new(EntKind::Thing, z(8)).tag("barrel").at(1.0).mass(60.0)).with(tree).with(boat(false));
+        let rows = offer(&x);
+        assert_eq!(rows.first().map(|r| r.cls.as_str()), Some("motion.ford"), "{rows:?}");
+        for c in ["motion.mount", "motion.roll", "motion.climb", "motion.row"] {
+            assert!(rows.iter().any(|r| r.cls == c), "missing {c}: {rows:?}");
+        }
+        assert!(!rows.iter().any(|r| r.cls == "motion.dismount"));
+        assert_eq!(rows, offer(&x));
+    }
+
+    fn cart_facts(cart_kg: Option<f64>, beast_kg: Option<f64>, beast: bool, cargo: f64) -> MFacts {
+        let mut cart = PEnt::new(EntKind::Thing, z(20)).tag("cart").at(1.0);
+        cart.mass_kg = cart_kg;
+        if beast {
+            cart.draft = Some(z(21));
+        }
+        let mut x = me().with(cart);
+        if beast {
+            let mut b = PEnt::new(EntKind::Beast, z(21)).at(2.0);
+            b.mass_kg = beast_kg;
+            x = x.with(b);
+        }
+        if cargo > 0.0 {
+            let mut c = PEnt::new(EntKind::Thing, z(22)).mass(cargo);
+            c.holder = Some(z(20));
+            x = x.with(c);
+        }
+        x
+    }
+
+    #[test]
+    fn cart_speed_unloaded_loaded_and_too_heavy() {
+        let f = { let mut f = MFrame::new(MCls::Drive, p(1)).inst(z(20)); f.amount = Some(100.0); f.manner = Some(MManner::Away); f };
+        let x = cart_facts(Some(400.0), Some(500.0), true, 0.0);
+        let k0 = cost(&f, &x);
+        assert!(k0.gap.is_none() && k0.refuse.is_none(), "{k0:?}");
+        assert_eq!(k0.speed_ms, we_space::transport::STEP_MS);
+        let y = cart_facts(Some(400.0), Some(500.0), true, 1500.0);
+        let k1 = cost(&f, &y);
+        let want = we_space::transport::cart_speed_ms(400.0 + 1500.0 + 70.0, 500.0, y.place.surface.crr(), 0.0, we_space::transport::STEP_MS).unwrap();
+        assert!((k1.speed_ms - want).abs() < 1e-12, "{} {want}", k1.speed_ms);
+        assert!(k1.speed_ms > 0.0 && k1.speed_ms < k0.speed_ms);
+        let w = cart_facts(Some(400.0), Some(500.0), true, 10_000.0);
+        let k2 = cost(&f, &w);
+        assert_eq!(k2.refuse, Some(MReason::CantMove));
+        assert_eq!(k2.seconds, Some(w.step_s));
+        assert_eq!(k2.speed_ms, 0.0);
+    }
+
+    #[test]
+    fn cart_gaps_name_each_missing_value() {
+        let f = MFrame::new(MCls::Drive, p(1)).inst(z(20));
+        let k = cost(&f, &cart_facts(None, Some(500.0), true, 0.0));
+        assert_eq!(k.gap.unwrap().missing, vec!["cart.mass_kg".to_string()]);
+        let k = cost(&f, &cart_facts(Some(400.0), None, true, 0.0));
+        assert_eq!(k.gap.unwrap().missing, vec!["draft.mass_kg".to_string()]);
+        let k = cost(&f, &cart_facts(Some(400.0), Some(500.0), false, 0.0));
+        assert_eq!(k.gap.unwrap().missing, vec!["draft".to_string()]);
+        let mut x = cart_facts(Some(400.0), Some(500.0), true, 0.0);
+        x.g = None;
+        let k = cost(&f, &x);
+        assert_eq!(k.gap.unwrap().missing, vec!["g".to_string()]);
+    }
+}
+
+// =============================================================================================
+// knowledge (s13 5.4)
+// =============================================================================================
+mod knowledge_spec {
+    use super::*;
+    use crate::knowledge::*;
+    use we_contracts::scales::Role;
+    use we_core::id::PlaceId;
+    use we_core::scale::SkillId;
+
+    fn it(n: u64) -> Ent {
+        Ent::Item(ItemId(n))
+    }
+    fn book() -> KEnt {
+        let mut b = KEnt::thing().prop(KProp::Text);
+        b.chars = Some(1200);
+        b.lang = Some("l0".into());
+        b.spec = Some("book".into());
+        b
+    }
+    fn desk() -> KFacts {
+        KFacts::human(p(1)).with(it(1), book()).with(it(2), KEnt::thing().prop(KProp::Writing)).with(it(3), KEnt::thing().prop(KProp::Writable))
+    }
+    fn copy() -> KFrame {
+        KFrame::new(KCls::CopyText, p(1)).patient(it(1))
+    }
+
+    #[test]
+    fn copy_binds_pen_and_paper() {
+        let v = judge(&copy(), &desk());
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.bind.get(&Role::Instrument), Some(&it(2)));
+        assert_eq!(v.bind.get(&Role::Destination), Some(&it(3)));
+    }
+
+    #[test]
+    fn copy_missing_pen_paper_and_literacy() {
+        let mut x = desk();
+        x.entities.remove(&it(2));
+        assert_eq!(judge(&copy(), &x).refusal.map(|r| r.reason), Some(KReason::NoTool));
+        let mut y = desk();
+        y.entities.remove(&it(3));
+        assert_eq!(judge(&copy(), &y).refusal.map(|r| r.reason), Some(KReason::NoMaterial));
+        let mut z = desk();
+        z.mind.literacy = Some(Some(2));
+        assert_eq!(judge(&copy(), &z).refusal.map(|r| r.reason), Some(KReason::CannotWrite));
+    }
+
+    #[test]
+    fn copy_makes_text_and_writes_destination() {
+        let x = desk();
+        let v = judge(&copy(), &x);
+        let o = outcome(&copy(), &x, &v, Some(1), 1.0, 0);
+        assert!(o.effects.iter().any(|e| matches!(e, SocEffect::Made { spec, on: Some(d), .. } if spec == "text" && *d == it(3))), "{:?}", o.effects);
+        assert!(o.effects.iter().any(|e| matches!(e, SocEffect::State { who, key, on: true, .. } if *who == it(3) && key == "written")));
+    }
+
+    #[test]
+    fn draw_sign_outdoors_on_ground_indoors_wall_needs_tool() {
+        let mut x = KFacts::human(p(1));
+        x.place.surfaces.insert(SurfaceKind::Ground);
+        let v = judge(&KFrame::new(KCls::DrawSign, p(1)), &x);
+        assert!(v.ok(), "{v:?}");
+        assert_eq!(v.surface, Some(MarkSurface::Place(SurfaceKind::Ground)));
+        let mut y = KFacts::human(p(1));
+        y.place.indoors = true;
+        y.place.surfaces.insert(SurfaceKind::Wall);
+        assert_eq!(judge(&KFrame::new(KCls::DrawSign, p(1)), &y).refusal.map(|r| r.reason), Some(KReason::NoTool));
+    }
+
+    #[test]
+    fn weigh_heavy_sack_without_scales_is_weak_attempt() {
+        let mut sack = KEnt::thing();
+        sack.mass_kg = Some(90.0);
+        let x = KFacts::human(p(1)).with(it(4), sack);
+        let r = judge(&KFrame::new(KCls::Weigh, p(1)).patient(it(4)), &x).refusal.unwrap();
+        assert_eq!(r.reason, KReason::Weak);
+        assert!(r.attempt);
+    }
+
+    fn beast() -> KFacts {
+        let mut x = KFacts::human(p(1));
+        x.species = KSpecies { hands: Some(0), fine: Some(false), speech: Some(false), beast: true, nose: true };
+        x.mind.literacy = Some(None);
+        x
+    }
+
+    #[test]
+    fn beast_cannot_copy_but_studies_paw_trace() {
+        let x = { let mut b = beast(); b.entities = desk().entities; b };
+        assert_eq!(judge(&copy(), &x).refusal.map(|r| r.reason), Some(KReason::SpeciesCannot));
+        let mut y = beast();
+        y.traces.push(TraceFact { id: "tr1".into(), kind: "paw".into(), by: p(5), by_kind: ByKind::Beast, age_min: 10.0, fade_min: 600.0, meaning: None, places: Vec::new(), on: None });
+        let v = judge(&KFrame::new(KCls::StudyTrace, p(1)), &y);
+        assert!(v.ok(), "{v:?}");
+    }
+
+    #[test]
+    fn learn_without_teacher() {
+        let x = KFacts::human(p(1));
+        let r = judge(&KFrame::new(KCls::Learn, p(1)).topic("melee"), &x).refusal.unwrap();
+        assert_eq!(r.reason, KReason::NoTeacher);
+    }
+
+    #[test]
+    fn someone_elses_book_is_private_text() {
+        let mut b = book();
+        b.owner = Some(p(9));
+        b.mine = false;
+        let x = desk().with(it(1), b);
+        let v = judge(&copy(), &x);
+        assert!(v.quals.iter().any(|q| matches!(q, CustomQual::PrivateText { owner, .. } if *owner == p(9))), "{:?}", v.quals);
+    }
+
+    fn sheep(n: u32, moving: bool) -> KFacts {
+        let mut s = KEnt::thing();
+        s.kind = KKind::Group;
+        s.count = Some(n);
+        s.moving = moving;
+        KFacts::human(p(1)).with(it(6), s)
+    }
+
+    #[test]
+    fn count_moving_flock_is_harder() {
+        let x = sheep(80, true);
+        let f = KFrame::new(KCls::Count, p(1)).patient(it(6));
+        let v = judge(&f, &x);
+        let s = check_spec(&f, &x, &v).unwrap();
+        assert_eq!(s.skill, SkillId::ATTENTION);
+        assert!(s.modifier < 0, "{s:?}");
+    }
+
+    #[test]
+    fn count_good_vs_wrong_buckets_differ() {
+        let x = sheep(40, false);
+        let f = KFrame::new(KCls::Count, p(1)).patient(it(6));
+        let v = judge(&f, &x);
+        let mut phys = FixedPhysics::degree(Degree::Failure);
+        phys.dies.insert(2, 2); // the error shift goes up (roll 71 > 50)
+        let shift = shift_of(grade(Some(-2), 1.0), &phys, &rc("knowledge", "count"));
+        assert_ne!(shift, 0);
+        let b = |o: &Outcome| o.effects.iter().find_map(|e| if let SocEffect::Estimate { est, .. } = e { Some(est.bucket) } else { None }).unwrap();
+        let good = outcome(&f, &x, &v, Some(1), 1.0, 0);
+        let bad = outcome(&f, &x, &v, Some(-2), 1.0, shift);
+        assert_ne!(b(&good), b(&bad));
+    }
+
+    #[test]
+    fn long_text_costs_more_and_is_process_cold_hands_slower() {
+        let x = desk();
+        let short = { let mut y = x.clone(); y.entities.get_mut(&it(1)).unwrap().chars = Some(100); y };
+        let kl = cost(&copy(), &x);
+        let ks = cost(&copy(), &short);
+        assert!(kl.seconds > ks.seconds);
+        assert!(kl.process);
+        let mut cold = x.clone();
+        cold.body.cold_hands = true;
+        assert!(cost(&copy(), &cold).seconds > kl.seconds);
+    }
+
+    #[test]
+    fn practice_melee_met_is_fight() {
+        let k = cost(&KFrame::new(KCls::Practice, p(1)).topic("melee"), &KFacts::human(p(1)));
+        assert_eq!(k.met, Met::Fight);
+    }
+
+    #[test]
+    fn measure_with_ruler_fine_bucket() {
+        let mut rod = KEnt::thing();
+        rod.size_m = Some(0.8);
+        let x = KFacts::human(p(1)).with(it(7), rod).with(it(8), KEnt::thing().prop(KProp::Ruler));
+        let f = KFrame::new(KCls::Measure, p(1)).patient(it(7));
+        let v = judge(&f, &x);
+        assert_eq!(v.bind.get(&Role::Instrument), Some(&it(8)));
+        let o = outcome(&f, &x, &v, Some(2), 1.0, 0);
+        let est = o.effects.iter().find_map(|e| if let SocEffect::Estimate { est, .. } = e { Some(est.clone()) } else { None }).unwrap();
+        assert_eq!(est.scale, Scale::LengthFine);
+        assert_eq!(est.bucket, bucket(Scale::LengthFine, 0.8, 0));
+    }
+
+    #[test]
+    fn map_retention_by_degree() {
+        let mut x = KFacts::human(p(1)).with(it(3), KEnt::thing().prop(KProp::Writable)).with(it(2), KEnt::thing().prop(KProp::Writing));
+        x.mind.places = (1..=6).map(PlaceId).collect();
+        let f = KFrame::new(KCls::DrawMap, p(1));
+        let v = judge(&f, &x);
+        assert!(v.ok(), "{v:?}");
+        let n = |o: &Outcome| o.effects.iter().find_map(|e| match e { SocEffect::Made { vals, .. } => match vals.get("places") { Some(Val::Ents(v)) => Some(v.len()), _ => None }, _ => None }).unwrap();
+        let good = outcome(&f, &x, &v, Some(1), 1.0, 0);
+        let bad = outcome(&f, &x, &v, Some(-2), 1.0, 1);
+        assert!(n(&good) > n(&bad), "{} {}", n(&good), n(&bad));
+    }
+
+    #[test]
+    fn weaker_teacher_teaches_nothing() {
+        let mut x = KFacts::human(p(1));
+        x.skills.insert(SkillId::MELEE, 35);
+        x.recipient = Some(KHearer { id: p(2), present: true, seen: true, hears: None, native: "l0".into(), langs: Vec::new(), skills: [(SkillId::MELEE, 41)].into_iter().collect() });
+        let f = KFrame::new(KCls::Learn, p(1)).topic("melee");
+        let v = judge(&f, &x);
+        assert!(v.ok(), "{v:?}");
+        let o = outcome(&f, &x, &v, Some(1), 1.0, 0);
+        assert!(o.effects.iter().any(|e| matches!(e, SocEffect::Known { key, .. } if key == "learn.nothing")));
+        assert!(!o.effects.iter().any(|e| matches!(e, SocEffect::SkillMark { .. })));
+    }
+
+    #[test]
+    fn forecast_rain_and_noon() {
+        let mut x = KFacts::human(p(1));
+        x.truth.forecast = Trend::Rain;
+        let f = KFrame::new(KCls::Forecast, p(1));
+        let v = judge(&f, &x);
+        let o = outcome(&f, &x, &v, Some(1), 1.0, 0);
+        let b = o.effects.iter().find_map(|e| if let SocEffect::Estimate { est, .. } = e { Some(est.bucket) } else { None }).unwrap();
+        assert_eq!(trend_of(b), Trend::Rain);
+        let f = KFrame::new(KCls::TimeBySky, p(1));
+        let v = judge(&f, &x);
+        let o = outcome(&f, &x, &v, Some(1), 1.0, 0);
+        let b = o.effects.iter().find_map(|e| if let SocEffect::Estimate { est, .. } = e { Some(est.bucket) } else { None }).unwrap();
+        assert_eq!(b, 4, "noon bucket");
+    }
+
+    #[test]
+    fn tally_start_then_exact_five() {
+        let f = KFrame::new(KCls::TallyDays, p(1));
+        let x = KFacts::human(p(1));
+        let v = judge(&f, &x);
+        let o = outcome(&f, &x, &v, Some(1), 1.0, 0);
+        assert!(o.effects.iter().any(|e| matches!(e, SocEffect::State { key, vals, .. } if key == "tally" && vals.get("notches") == Some(&Val::Int(1)))));
+        let mut y = x.clone();
+        y.mind.tally = Some(Tally { notches: 4, on: None });
+        let o = outcome(&f, &y, &v, Some(1), 1.0, 0);
+        let e = o.effects.iter().find_map(|e| if let SocEffect::Estimate { est, .. } = e { Some(est.clone()) } else { None }).unwrap();
+        assert_eq!(e.exact, Some(5));
+    }
+}
+
+// =============================================================================================
+// talk (s13 7.4): phased plans
+// =============================================================================================
+mod talk_spec {
+    use super::*;
+    use crate::talk::*;
+    use crate::violence::At;
+    use we_acts::Prim;
+    use we_contracts::scales::Role;
+
+    fn facts() -> TFacts {
+        let mut x = TFacts::new(TActor::person(p(1)));
+        x.recipient = Some(TRecipient::near(p(2)));
+        x
+    }
+
+    #[test]
+    fn hug_plan_phases_bind_recipient() {
+        let x = facts();
+        for c in [TCls::Hug, TCls::Kiss] {
+            let steps = phased(&TFrame::new(c, p(1), Some(p(2))), &x).expect("own plan");
+            let ats: Vec<At> = steps.iter().map(|s| s.at).collect();
+            let mut sorted = ats.clone();
+            sorted.sort();
+            assert_eq!(ats, sorted);
+            assert_eq!(ats, vec![At::Before, At::During, At::After], "{}", c.key());
+            let bc = steps.iter().find(|s| s.prim == Prim::BodyContact).unwrap();
+            assert_eq!(bc.at, At::During);
+            assert_eq!(bc.roles, vec![(Role::Patient, Ent::Actor(p(2)))]);
+        }
+    }
+
+    #[test]
+    fn beast_threaten_posture_aimed_at_recipient_and_delegate_has_no_phases() {
+        let mut x = facts();
+        x.actor.speaks = false;
+        let steps = phased(&TFrame::new(TCls::Threaten, p(1), Some(p(2))), &x).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].prim, Prim::Posture);
+        assert_eq!(steps[0].roles, vec![(Role::Patient, Ent::Actor(p(2)))]);
+        assert!(phased(&TFrame::new(TCls::Whisper, p(1), Some(p(2))), &facts()).is_none());
+    }
+}
+
+// =============================================================================================
+// contract lowering
+// =============================================================================================
+mod contract_spec {
+    use super::*;
+    use crate::contract::*;
+    use crate::talk::*;
+    use std::collections::BTreeMap;
+    use we_contracts::effect::{Effect, StoreOwner};
+
+    fn insult() -> (TFrame, Outcome) {
+        let mut x = TFacts::new(TActor::person(p(1)));
+        x.recipient = Some(TRecipient::near(p(2)));
+        let f = TFrame::new(TCls::Insult, p(1), Some(p(2)));
+        let phys = FixedPhysics::degree(Degree::Success);
+        let (_, o) = run(&f, &x, &phys, &rc("talk", "insult")).unwrap();
+        (f, o)
+    }
+
+    #[test]
+    fn insult_lowers_ties_time_and_offence() {
+        let (_, o) = insult();
+        let low = lower_outcome(&o);
+        assert!(low.effects.iter().any(|e| matches!(e, Effect::Time { .. })));
+        assert!(low.effects.iter().any(|e| matches!(e, Effect::Tie { scale: we_contracts::scales::TieScale::Grudge, .. })), "{:?}", low.effects);
+        assert!(low.effects.iter().any(|e| matches!(e, Effect::Offence { kind: we_contracts::effect::OffenceKind::Insulted, .. })));
+        // Close-axis ties lower to the contract's Close scale now (requests/we-acts-social.md 4).
+        assert!(low.effects.iter().any(|e| matches!(e, Effect::Tie { scale: we_contracts::scales::TieScale::Close, .. })), "{:?}", low.effects);
+        assert!(!low.kept.iter().any(|e| matches!(e, SocEffect::Tie { .. })));
+        // Lossless: every row is in effects or kept.
+        assert_eq!(lower_outcome(&o), low);
+    }
+
+    #[test]
+    fn money_goods_and_items_lower_double_entry() {
+        let a = Ent::Actor(p(1));
+        let b = Ent::Actor(p(2));
+        let o = Outcome {
+            effects: vec![
+                SocEffect::Money { from: a.clone(), to: b.clone(), amount: 7 },
+                SocEffect::Goods { from: b.clone(), to: a.clone(), good: "bread".into(), n: 2 },
+                SocEffect::Item { item: Ent::Item(ItemId(4)), from: Some(b.clone()), to: a.clone(), slot: Some("hand".into()) },
+            ],
+            ..Outcome::default()
+        };
+        let low = lower_outcome(&o);
+        assert_eq!(low.effects.len(), 3, "{low:?}");
+        assert!(low.kept.is_empty());
+        assert_eq!(low.owned_by(StoreOwner::Mind).len(), 2);
+    }
+
+    #[test]
+    fn apply_mind_shifts_grudge() {
+        let (f, o) = insult();
+        let low = lower_outcome(&o);
+        let src = effect_source("talk.insult", f.actor, Some(&Ent::Actor(p(2)))).unwrap();
+        let mut minds: BTreeMap<PersonId, we_mind::MindState> = BTreeMap::new();
+        let mut econs: BTreeMap<PersonId, we_mind::Econ> = BTreeMap::new();
+        let mut accounts = we_mind::person::money::Accounts::default();
+        let mut ties = we_mind::TieBook::default();
+        let mut obl = we_mind::ObligationStore::default();
+        let mut st = we_mind::MindStores { minds: &mut minds, econs: &mut econs, accounts: &mut accounts, ties: &mut ties, obligations: &mut obl };
+        let ev = apply_mind(&low, Some(&src), &mut st, 0, we_core::id::WorldSeed(1), &we_mind::person::ties::NoBases, 1440, &we_mind::MindConfig::default()).unwrap();
+        assert!(ev.iter().any(|e| matches!(e, we_mind::events::MindEvent::TieChanged(_))), "{ev:?}");
+    }
+    fn ctx_lower(o: &Outcome, ids: &mut SeqIds, at: Option<we_core::id::PlaceId>) -> Lowered {
+        let mut cx = LowerCtx { now: we_core::time::Instant::from_minute(we_core::time::Minute(100)), at, ids };
+        lower_outcome_in(o, &mut cx)
+    }
+
+    #[test]
+    fn ctx_lowering_covers_known_need_move_state_made() {
+        use we_contracts::effect::TextOp;
+        use we_contracts::scales::{ItemState, MemorySource, NeedKey};
+        let o = Outcome {
+            effects: vec![
+                SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() },
+                SocEffect::Known { who: p(1), key: "reckon:sheep".into(), vals: vals(vec![("grade", Val::Text("close".into()))]) },
+                SocEffect::Need { who: p(1), key: "hunger".into(), delta: 12.4 },
+                SocEffect::Need { who: p(1), key: "no_such_need".into(), delta: 1.0 },
+                SocEffect::Move { who: p(1), cls: "walk".into(), metres: 30.0, target: Some(Ent::Place(we_core::id::PlaceId(9))), up_m: 0.0, finished: true },
+                SocEffect::Move { who: p(1), cls: "walk".into(), metres: 3.0, target: Some(Ent::Place(we_core::id::PlaceId(9))), up_m: 0.0, finished: false },
+                SocEffect::State { who: Ent::Item(ItemId(3)), key: "broken".into(), on: true, vals: Vals::new() },
+                SocEffect::State { who: Ent::Item(ItemId(3)), key: "spoiled".into(), on: true, vals: Vals::new() },
+                SocEffect::State { who: Ent::Place(we_core::id::PlaceId(9)), key: "festive".into(), on: true, vals: Vals::new() },
+                SocEffect::Made { by: p(1), spec: "text".into(), on: Some(Ent::Item(ItemId(3))), vals: Vals::new() },
+                SocEffect::Made { by: p(1), spec: "figurine".into(), on: None, vals: Vals::new() },
+            ],
+            ..Outcome::default()
+        };
+        let mut ids = SeqIds::default();
+        let low = ctx_lower(&o, &mut ids, Some(we_core::id::PlaceId(9)));
+        let e = &low.effects;
+        assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Heard)), "{e:?}");
+        assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Inferred)));
+        assert!(e.iter().any(|x| matches!(x, Effect::Need { need: NeedKey::Hunger, delta: 12, .. })));
+        assert_eq!(e.iter().filter(|x| matches!(x, Effect::Move { .. })).count(), 1);
+        assert!(e.iter().any(|x| matches!(x, Effect::ItemState { to: ItemState::Broken, .. })));
+        assert!(e.iter().any(|x| matches!(x, Effect::PlaceState { .. })));
+        assert!(e.iter().any(|x| matches!(x, Effect::Text { op: TextOp::Write, .. })));
+        assert!(e.iter().any(|x| matches!(x, Effect::ItemMade { at, spec, .. } if at.0 == 9 && (spec.mass_kg - MADE_MASS_KG).abs() < 1e-12)));
+        // Kept: unknown need, the unfinished move, the item state with no contract scale.
+        assert_eq!(low.kept.len(), 3, "{:?}", low.kept);
+        // Lossless: total rows accounted for.
+        assert_eq!(low.effects.len() + low.kept.len(), o.effects.len());
+        // Without a place the figurine is kept.
+        let low2 = ctx_lower(&o, &mut SeqIds::default(), None);
+        assert_eq!(low2.kept.len(), 4);
+    }
+
+    #[test]
+    fn ctx_lowering_obligations_settle_and_process() {
+        use we_contracts::effect::{ObligationOp, Party, ProcessOp};
+        let (a, b) = (Ent::Actor(p(1)), Ent::Actor(p(2)));
+        let o = Outcome {
+            effects: vec![
+                SocEffect::Obligation { kind: "debt".into(), debtor: b.clone(), creditor: a.clone(), good: None, amount: 5, due_min: Some(1000) },
+                SocEffect::Obligation { kind: "debt".into(), debtor: b.clone(), creditor: a.clone(), good: Some("t7".into()), amount: 1, due_min: None },
+                SocEffect::Settle { debtor: b.clone(), creditor: a.clone(), good: None, amount: 5 },
+            ],
+            process: Some(ProcessState { cls: "violence.guard".into(), actor: p(1), target: None, seconds: 90.0, done_m: 0.0, total_m: 0.0, finished: false, passive: false }),
+            ..Outcome::default()
+        };
+        let mut ids = SeqIds::starting_at(40, 7);
+        // No open obligation known: the settle row is kept.
+        let low = ctx_lower(&o, &mut ids, None);
+        let creates: Vec<_> = low.effects.iter().filter_map(|x| match x { Effect::Obligation { op: ObligationOp::Create { id, due, .. } } => Some((*id, *due)), _ => None }).collect();
+        assert_eq!(creates.len(), 1);
+        assert_eq!(creates[0].0 .0, 40);
+        assert_eq!(creates[0].1.map(|d| d.minute().0), Some(1000));
+        assert_eq!(low.kept.len(), 2, "{:?}", low.kept);
+        assert_eq!(low.started.map(|p| p.0), Some(7));
+        assert!(low.effects.iter().any(|x| matches!(x, Effect::Process { op: ProcessOp::Start { until, .. } } if until.minute().0 == 101 && until.ms_in_minute() == 30_000)));
+        // With the open debt registered the settle closes it.
+        let mut ids2 = SeqIds::starting_at(40, 7);
+        ids2.open.insert((Party::Person(PersonId(2)), Party::Person(PersonId(1))), vec![we_contracts::keys::ObligationId(3)]);
+        let low2 = ctx_lower(&o, &mut ids2, None);
+        assert!(low2.effects.iter().any(|x| matches!(x, Effect::Obligation { op: ObligationOp::Close { id } } if id.0 == 3)));
+        assert_eq!(low2.kept.len(), 1);
+        // Determinism: same ids in, same lowering out.
+        assert_eq!(ctx_lower(&o, &mut SeqIds::starting_at(40, 7), None), low);
+        // Context-free lowering still keeps all of them and starts nothing.
+        assert!(lower_outcome(&o).started.is_none());
+    }
+
+    #[test]
+    fn ctx_lowering_real_insult_superset_of_plain() {
+        let (_, o) = insult();
+        let plain = lower_outcome(&o);
+        let rich = ctx_lower(&o, &mut SeqIds::default(), None);
+        assert!(rich.kept.len() <= plain.kept.len());
+        for e in &plain.effects {
+            assert!(rich.effects.contains(e), "{e:?}");
+        }
+        assert_eq!(rich.effects.len() + rich.kept.len() + rich.kept_traces.len() + rich.kept_law.len(),
+                   plain.effects.len() + plain.kept.len() + plain.kept_traces.len() + plain.kept_law.len() + usize::from(rich.started.is_some()));
+    }
+}
+
+// =============================================================================================
+// typed staging through the ActFamily hooks (request 2 workaround)
+// =============================================================================================
+mod staging_spec {
+    use super::*;
+    use crate::family::SocialFamily;
+    use crate::staging::*;
+    use crate::talk::*;
+    use std::collections::BTreeMap;
+    use we_acts::{ActFamily, ActRuling, Facts, Plan};
+    use we_contracts::acts::{ActFrame, EntityFacts};
+    use we_contracts::keys::ClassId;
+    use we_contracts::scales::{EntityKind, FrameSource, RefuseReason};
+
+    fn facts(me: ActorId) -> Facts {
+        Facts::human().with_entity(Ent::Actor(me), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true })
+    }
+    fn plan(cls: &str) -> Plan {
+        Plan { frame: ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] }
+    }
+    fn insult_staged() -> Staged {
+        let mut x = TFacts::new(TActor::person(p(1)));
+        x.recipient = Some(TRecipient::near(p(2)));
+        Staged::Talk { f: TFrame::new(TCls::Insult, p(1), Some(p(2))), x, roll: rc("talk", "insult") }
+    }
+
+    #[test]
+    fn stage_checks_family_and_class() {
+        let talk = SocialFamily::talk().unwrap();
+        let motion = SocialFamily::motion().unwrap();
+        assert!(motion.stage(insult_staged()).is_err());
+        let c = talk.stage(insult_staged()).unwrap();
+        assert_eq!(c.as_str(), "talk_society.insult");
+        assert!(talk.staged(p(1), &c).is_some());
+        assert!(talk.unstage(p(1), &c).is_some());
+        assert!(talk.staged(p(1), &c).is_none());
+    }
+
+    #[test]
+    fn staged_talk_runs_typed_engine_in_outcome_hook() {
+        let fam = SocialFamily::talk().unwrap();
+        let c = fam.stage(insult_staged()).unwrap();
+        let pl = plan(c.as_str());
+        let fx = facts(p(1));
+        // Typed price replaces the class-table price.
+        let (want_s, _, _) = crate::talk::cost(&TFrame::new(TCls::Insult, p(1), Some(p(2))), &{
+            let mut x = TFacts::new(TActor::person(p(1)));
+            x.recipient = Some(TRecipient::near(p(2)));
+            x
+        });
+        assert!((fam.cost_extra(&pl, &fx, 999.0) - want_s).abs() < 1e-9);
+        assert!(fam.met_extra(&pl, &fx, None).is_some());
+        // Allowed by the typed judge.
+        let r = fam.judge_extra(&pl, &fx, &ActRuling::allow()).unwrap();
+        assert!(r.ok);
+        let mut out = Vec::new();
+        fam.outcome_extra(&pl, Degree::Success, &fx, &mut out);
+        let run = fam.take_outcome(p(1), &c).expect("typed run kept");
+        let o = run.outcome.expect("outcome");
+        assert!(o.effects.iter().any(|e| matches!(e, SocEffect::Tie { axis: TieAxis::Grudge, .. })), "{o:?}");
+        assert!(o.law.iter().any(|l| l.kind.kind() == we_contracts::effect::OffenceKind::Insulted));
+        // Staged facts are consumed, the run is taken once.
+        assert!(fam.staged(p(1), &c).is_none());
+        assert!(fam.take_outcome(p(1), &c).is_none());
+        // Determinism: the same staging and degree give the same typed run.
+        let a = insult_staged().run_at(Degree::Success);
+        let b = insult_staged().run_at(Degree::Success);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn staged_motion_refusal_replaces_core_ruling() {
+        use crate::motion::*;
+        let fam = SocialFamily::motion().unwrap();
+        let mut zone = PEnt::new(EntKind::Zone, Ent::Item(ItemId(1))).at(10.0);
+        zone.depth_m = Some(2.0);
+        zone.flow_ms = Some(0.2);
+        zone.crossing_m = Some(20.0);
+        let x = MFacts::new(MActor::human(p(1))).with(zone);
+        let s = Staged::Motion { f: MFrame::new(MCls::Ford, p(1)).dest(Ent::Item(ItemId(1))), x, roll: rc("motion", "ford") };
+        let want = s.refusal().expect("too deep");
+        assert_eq!(want.key, "too_deep");
+        let c = fam.stage(s).unwrap();
+        let r = fam.judge_extra(&plan(c.as_str()), &facts(p(1)), &ActRuling::allow()).unwrap();
+        assert!(!r.ok);
+        assert_eq!(r.reason, Some(want.coarse));
+        assert_ne!(r.reason, Some(RefuseReason::Unclear));
+        // An unstaged actor keeps the class-table adapter (allowed for a human).
+        let r2 = fam.judge_extra(&plan(c.as_str()), &facts(p(7)), &ActRuling::allow()).unwrap();
+        assert!(r2.ok);
+    }
+
+    #[test]
+    fn lower_act_maps_expressible_rows() {
+        use we_acts::ActEffect;
+        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
+        assert!(matches!(crate::family::lower_act(&SocEffect::State { who: Ent::Item(ItemId(2)), key: "broken".into(), on: true, vals: Vals::new() }), Some(ActEffect::StateChange { .. })));
+        assert!(crate::family::lower_act(&SocEffect::Time { who: p(1), seconds: 3.0 }).is_none());
+    }
+}
+
+mod paf_names_spec {
+    use crate::paf::{customs_of, name_customs};
+    use we_core::id::WorldSeed;
+    use we_names::{LanguageId, NameService};
+
+    #[test]
+    fn customs_names_are_words_deterministic_and_complete() {
+        let svc = NameService::default_service();
+        let lang = LanguageId::base(WorldSeed(11), 0);
+        let c = customs_of("f1", "earth_cult", 3, None).unwrap();
+        let a = name_customs(&c, &svc, lang);
+        let b = name_customs(&c, &NameService::default_service(), lang);
+        assert_eq!(a, b, "same language and customs give the same words");
+        assert_eq!(a.addressee.len(), c.addressee.len());
+        assert_eq!(a.festival.len(), c.festivals.len());
+        assert_eq!(a.sacred.len(), c.sacred.len());
+        assert_eq!(a.rite.len(), c.rites.len());
+        for n in a.addressee.values().chain(a.festival.values()).chain(a.sacred.values()) {
+            assert!(!n.trim().is_empty());
+        }
+        for f in &c.festivals {
+            assert_eq!(a.rite.get(&f.key), a.festival.get(&f.key), "a festival rite shares the festival's word");
+        }
+        let other = name_customs(&c, &svc, LanguageId::base(WorldSeed(12), 0));
+        assert_ne!(a.addressee, other.addressee, "another language gives other words");
+    }
+}
+
+// =============================================================================================
+// review fixes (pass 5)
+// =============================================================================================
+mod review_fixes {
+    use super::*;
+    use we_contracts::keys::DoorId;
+    use we_contracts::scales::{DoorKind, DoorState};
+
+    #[test]
+    fn band_zero_price_keeps_order() {
+        let (fair, floor, ask) = crate::things::band(0);
+        assert!(floor <= fair && fair <= ask, "{floor} {fair} {ask}");
+        for fair in [1u32, 2, 4, 10, 1000] {
+            let (f, fl, a) = crate::things::band(fair);
+            assert!(fl <= f && f <= a);
+        }
+    }
+
+    #[test]
+    fn haggle_free_good_does_not_panic() {
+        use crate::things::*;
+        let mut x = XFacts::new(p(1));
+        x.place = Some(we_core::id::PlaceId(5));
+        x.present = vec![p(1), p(2)];
+        x.prices.insert("soap".into(), 0);
+        x.things.insert(p(2), std::collections::BTreeMap::from([("soap".to_string(), 4)]));
+        let f = XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(2)));
+        let mut phys = FixedPhysics::degree(Degree::Success);
+        phys.agreed = Some(false);
+        let r = run(&f, &x, &phys, &rc("things", "haggle"));
+        assert!(r.price.is_none_or(|v| v == 0), "{r:?}");
+    }
+
+    #[test]
+    fn missing_sheet_is_gap_knowledge() {
+        use crate::knowledge::*;
+        let mut s = KEnt::thing();
+        s.kind = KKind::Group;
+        s.count = Some(40);
+        let x = KFacts::human(p(1)).with(Ent::Item(ItemId(6)), s);
+        let f = KFrame::new(KCls::Count, p(1)).patient(Ent::Item(ItemId(6)));
+        let (_, o) = run(&f, &x, &FixedPhysics::default(), &rc("knowledge", "count"), 1.0).unwrap();
+        assert_eq!(o.result, "gap");
+        assert!(o.effects.is_empty());
+        assert_eq!(o.gaps, vec![Gap::new("sheet", &["skill"])]);
+    }
+
+    #[test]
+    fn missing_gravity_is_gap_for_drag() {
+        use crate::motion::*;
+        let mut x = MFacts::new(MActor::human(p(1)));
+        x.g = None;
+        let k = cost(&MFrame::new(MCls::Drag, p(1)), &x);
+        assert_eq!(k.gap, Some(Gap::new("planet", &["g"])));
+    }
+
+    #[test]
+    fn break_door_through_space_door_act() {
+        use crate::violence::*;
+        let mut phys = FixedPhysics::degree(Degree::Success);
+        phys.force_n.insert(p(1), 500.0);
+        phys.dies.insert(1000, 500);
+        let force = break_force(500.0, 1.0, 500.0);
+        let fx = |strength: Option<f64>| {
+            let mut v = VPatient::person(p(2), 0.5);
+            v.id = Ent::Door(DoorId(4));
+            v.kind = PKind::Door;
+            let mut sd = we_contracts::space::Door::new(DoorId(4), DoorKind::Door, DoorState::Closed);
+            sd.strength_n = strength;
+            v.door = Some(VDoor { id: Ent::Door(DoorId(4)), state: DoorState::Closed, lockable: true, key_ok: None, strength_n: None, strength_missing: Vec::new(), space: Some(sd) });
+            let mut x = VFacts::new(VActor::person(p(1)));
+            x.patient = Some(v);
+            x
+        };
+        let blows = SimpleBlows { dice: None };
+        let f = VFrame::new(VCls::BreakBarrier, p(1), Some(Ent::Door(DoorId(4))));
+        let kit = VKit { phys: &phys, body: &blows, roll: rc("violence", "break_barrier") };
+        let raw = execute(&f, &fx(Some(force * 0.99)), &kit).unwrap();
+        assert_eq!((raw.ok, raw.door_to, raw.degree), (Some(true), Some(DoorState::Open), Some(2)));
+        assert_eq!(result_of(&raw), VResult::Ok);
+        let raw = execute(&f, &fx(Some(force * 1.01)), &kit).unwrap();
+        assert_eq!((raw.ok, raw.door_to), (Some(false), None));
+        let g = execute(&f, &fx(None), &kit).unwrap_err();
+        assert_eq!(g.what, "strength_unset");
+    }
+
+    #[test]
+    fn text_units_count_chars_not_bytes() {
+        use crate::knowledge::*;
+        let x = KFacts::human(p(1));
+        let a = cost(&KFrame::new(KCls::Read, p(1)).topic(&"ж".repeat(800)), &x);
+        let b = cost(&KFrame::new(KCls::Read, p(1)).topic(&"z".repeat(800)), &x);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        let c = cost(&KFrame::new(KCls::Read, p(1)).topic(&"z".repeat(1600)), &x);
+        assert_ne!(format!("{b:?}"), format!("{c:?}"), "topic length must matter for the test to bite");
+    }
+}

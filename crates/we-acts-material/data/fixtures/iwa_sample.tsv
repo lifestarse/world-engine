@@ -1,0 +1,26 @@
+# O*NET 29.0 Intermediate Work Activities (IWA Reference), CC BY 4.0. Test fixture.
+iwa	gwa	cls	title
+4.A.1.a.1.I01	4.A.1.a.1	tr.inspect	Study details of artistic productions.
+4.A.1.a.1.I02	4.A.1.a.1	tr.read_docs	Read documents or materials to inform work processes.
+4.A.1.a.1.I03	4.A.1.a.1	tr.research	Investigate criminal or legal matters.
+4.A.1.a.1.I04	4.A.1.a.1	tr.research	Gather information from physical or electronic sources.
+4.A.1.a.1.I05	4.A.1.a.1	tr.read_docs	Consult legal materials or public records.
+4.A.1.a.1.I06	4.A.1.a.1	tr.research	Gather data about operational or development activities.
+4.A.1.a.1.I07	4.A.1.a.1	tr.research	Obtain information about goods or services.
+4.A.1.a.1.I08	4.A.1.a.1	tr.research	Research issues related to earth sciences.
+4.A.1.a.1.I09	4.A.1.a.1	tr.research	Research organizational behavior, processes, or performance.
+4.A.1.a.1.I10	4.A.1.a.1	tr.research	Investigate the environmental impact of industrial or development activities.
+4.A.1.a.1.I11	4.A.1.a.1	tr.interview	Gather information for news stories.
+4.A.1.a.1.I12	4.A.1.a.1	tr.interview	Collect information about patients or clients.
+4.A.1.a.1.I13	4.A.1.a.1	tr.research	Research agricultural processes or practices.
+4.A.1.a.1.I14	4.A.1.a.1	tr.interview	Collect data about consumer needs or opinions.
+4.A.1.a.1.I15	4.A.1.a.1	tr.research	Investigate individuals' background, behavior, or activities.
+4.A.1.a.1.I16	4.A.1.a.1	tr.research	Research biological or ecological phenomena.
+4.A.1.a.1.I17	4.A.1.a.1	talk_society:request	Obtain formal documentation or authorization.
+4.A.1.a.1.I18	4.A.1.a.1	tr.research	Research historical or social issues.
+4.A.1.a.1.I19	4.A.1.a.1	tr.research	Research healthcare issues.
+4.A.1.a.1.I20	4.A.1.a.1	tr.research	Research technology designs or applications.
+4.A.1.a.1.I21	4.A.1.a.1	tr.research	Investigate incidents or accidents.
+4.A.1.a.1.I22	4.A.1.a.1	tr.research	Investigate organizational or operational problems.
+4.A.1.a.1.I23	4.A.1.a.1	tr.interview	Interview people to obtain information.
+4.A.1.a.2.I01	4.A.1.a.2	tr.monitor	Monitor equipment operation.

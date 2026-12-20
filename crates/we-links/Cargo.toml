@@ -1,0 +1,35 @@
+[package]
+name = "we-links"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+we-core = { workspace = true }
+we-contracts = { workspace = true }
+we-checks = { workspace = true }
+we-sky = { workspace = true }
+we-planet = { workspace = true }
+we-cosmos = { workspace = true }
+we-body = { workspace = true }
+we-perception = { workspace = true }
+we-environ = { workspace = true }
+we-fight = { workspace = true }
+we-acts = { workspace = true }
+we-society = { workspace = true }
+we-mind = { workspace = true }
+we-space = { workspace = true }
+we-hazards = { workspace = true }
+we-sim = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+smallvec = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

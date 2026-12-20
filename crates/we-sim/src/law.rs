@@ -1,0 +1,504 @@
+//! Law bridge (w1 3.24, 8.10): raw offences -> cases -> report -> guard -> court -> sentence,
+//! the captive state machine and witnesses. Qualification and punishments come from
+//! `we_society::law::qualify` and the default culture pack under the site's law code; the
+//! consequence delays and the custody/fine/execution mechanics are this crate's.
+use crate::effects::apply_effects;
+use crate::events::SimEvent;
+use crate::life::apply_deaths;
+use crate::oracles::WorldOracles;
+use crate::polity::{MusterNotice, WarTally};
+use crate::state::WorldState;
+use crate::error::{SimError, SimResult};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use we_contracts::effect::{Effect, OffenceKind, Party};
+use we_contracts::keys::PolityId;
+use we_core::id::{ActorId, PersonId, SiteId};
+use we_society::culture::{CulturePack, DeedKind, LawCode};
+use we_society::law::{Deed, Offence};
+use we_core::time::{Instant, LocalDay, Span};
+use we_core::units::Money;
+
+/// State of a captive (w1 3.24).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptiveState {
+    Asked,
+    Held,
+    Free,
+}
+
+/// Captive record; pure state machine below. The engine never decides whether a surrender is accepted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Captive {
+    pub actor: PersonId,
+    pub captor: String,
+    pub side: String,
+    pub since: Instant,
+    pub state: CaptiveState,
+    pub disarmed: bool,
+    pub bound: bool,
+    pub guarded_by: Vec<PersonId>,
+    pub ended_by: String,
+}
+
+/// A person asks to surrender.
+pub fn surrender(actor: PersonId, side: &str, now: Instant) -> Captive {
+    Captive { actor, captor: String::new(), side: side.to_string(), since: now, state: CaptiveState::Asked, disarmed: false, bound: false, guarded_by: Vec::new(), ended_by: String::new() }
+}
+/// Asked -> Held.
+pub fn accept(captor: &str, mut rec: Captive, now: Instant) -> SimResult<Captive> {
+    if rec.state != CaptiveState::Asked {
+        return Err(SimError::NotAllowed("accept needs an asked surrender"));
+    }
+    rec.captor = captor.to_string();
+    rec.state = CaptiveState::Held;
+    rec.since = now;
+    Ok(rec)
+}
+/// Asked -> no status.
+pub fn refuse(rec: Captive) -> SimResult<()> {
+    if rec.state != CaptiveState::Asked { Err(SimError::NotAllowed("refuse needs an asked surrender")) } else { Ok(()) }
+}
+fn held(rec: &Captive, what: &'static str) -> SimResult<()> {
+    if rec.state == CaptiveState::Held { Ok(()) } else { Err(SimError::NotAllowed(what)) }
+}
+/// Held only.
+pub fn disarm(mut rec: Captive) -> SimResult<Captive> {
+    held(&rec, "disarm needs a held captive")?;
+    rec.disarmed = true;
+    Ok(rec)
+}
+/// Held only.
+pub fn bind(mut rec: Captive) -> SimResult<Captive> {
+    held(&rec, "bind needs a held captive")?;
+    rec.bound = true;
+    Ok(rec)
+}
+/// Held only; guards sorted and unique.
+pub fn guard(mut rec: Captive, guards: &[PersonId]) -> SimResult<Captive> {
+    held(&rec, "guard needs a held captive")?;
+    let mut g = guards.to_vec();
+    g.sort();
+    g.dedup();
+    rec.guarded_by = g;
+    Ok(rec)
+}
+/// Held -> Free.
+pub fn release(mut rec: Captive, by: &str) -> SimResult<Captive> {
+    held(&rec, "release needs a held captive")?;
+    rec.state = CaptiveState::Free;
+    rec.ended_by = format!("release:{by}");
+    Ok(rec)
+}
+/// Held -> Free.
+pub fn escape(mut rec: Captive) -> SimResult<Captive> {
+    held(&rec, "escape needs a held captive")?;
+    rec.state = CaptiveState::Free;
+    rec.ended_by = "escape".to_string();
+    Ok(rec)
+}
+pub fn is_held(rec: &Captive) -> bool {
+    rec.state == CaptiveState::Held
+}
+pub fn can_fight(rec: &Captive) -> bool {
+    !(is_held(rec) && rec.bound)
+}
+
+/// Hearing level of a percept (order matters: Voice and above make a witness).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Heard {
+    None,
+    Noise,
+    Voice,
+    Words,
+}
+
+/// What one observer perceived of events (ids are event numbers of the moment).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Percepts {
+    pub saw: Vec<u64>,
+    pub heard: BTreeMap<u64, Heard>,
+}
+
+/// How an event was witnessed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Witnessed {
+    Saw,
+    Heard,
+}
+
+/// Witnesses from perception only (w1 3.24): saw it, else heard at least a voice; pure noise does
+/// not make a witness; the actor is never a witness.
+pub fn how_witnessed(event: u64, actor: PersonId, percepts: &BTreeMap<PersonId, Percepts>) -> BTreeMap<PersonId, Witnessed> {
+    let mut out = BTreeMap::new();
+    for (id, p) in percepts {
+        if *id == actor {
+            continue;
+        }
+        if p.saw.contains(&event) {
+            out.insert(*id, Witnessed::Saw);
+        } else if p.heard.get(&event).is_some_and(|h| *h >= Heard::Voice) {
+            out.insert(*id, Witnessed::Heard);
+        }
+    }
+    out
+}
+
+/// An offence as produced at the moment it happened; both flags are kept (fixes w1 7.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCase {
+    pub at: Instant,
+    pub kind: OffenceKind,
+    pub actor: PersonId,
+    pub victim: Option<PersonId>,
+    pub witnesses: Vec<PersonId>,
+    pub victim_alive: bool,
+    pub actor_left: bool,
+    pub self_defence: bool,
+    pub at_war_with_victim: bool,
+}
+
+/// Steps of a case.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LawStepKind {
+    Report,
+    Rumor,
+    Guard,
+    Search,
+    Court,
+    Punishment,
+}
+
+/// One scheduled step: due at `case.at + after`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LawStep {
+    pub kind: LawStepKind,
+    pub after: Option<Span>,
+}
+
+/// Sentences \[NEW\] (w1 7.8, 8.10): the law has an ending and teeth.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sentence {
+    Fine,
+    Prison,
+    Death,
+}
+
+/// A case being processed (w1 2 `LawCase`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LawCase {
+    pub n: u32,
+    pub raw: RawCase,
+    pub site: SiteId,
+    pub steps: Vec<LawStep>,
+    pub done: Vec<LawStepKind>,
+    pub held: bool,
+    pub held_day: Option<LocalDay>,
+    pub sentence: Option<Sentence>,
+    pub fine: Option<Money>,
+    pub release_day: Option<LocalDay>,
+    pub death: bool,
+    pub closed: bool,
+}
+
+/// A drafted person (w1 2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drafted {
+    pub day: LocalDay,
+    pub enemy: PolityId,
+}
+
+/// Society-side stores bridged by we-sim (w1 2 `SocietyStore` + `WorldData` law and war parts).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct SocietyStore {
+    pub captives: BTreeMap<PersonId, Captive>,
+    pub raw: Vec<RawCase>,
+    /// Cursor into `raw` (w1 `seen_law`).
+    pub seen_raw: usize,
+    pub cases: Vec<LawCase>,
+    pub drafted: BTreeMap<PersonId, Drafted>,
+    pub musters: Vec<MusterNotice>,
+    pub war: BTreeMap<String, WarTally>,
+}
+
+/// The deed kind of we-society's law table for an offence effect; a lie has no row (a matter of
+/// ties, not of law).
+pub fn deed_kind(k: OffenceKind) -> Option<DeedKind> {
+    Some(match k {
+        OffenceKind::Stole => DeedKind::Stole,
+        OffenceKind::Arson => DeedKind::Arson,
+        OffenceKind::Struck => DeedKind::Struck,
+        OffenceKind::Insulted => DeedKind::Insulted,
+        OffenceKind::Damaged => DeedKind::Damaged,
+        OffenceKind::Tortured => DeedKind::Tortured,
+        OffenceKind::Confined => DeedKind::Confined,
+        OffenceKind::Killed => DeedKind::Killed,
+        OffenceKind::Trespassed => DeedKind::Trespass,
+        OffenceKind::Wounded => DeedKind::Wounded,
+        OffenceKind::Abducted => DeedKind::Abducted,
+        OffenceKind::Robbed => DeedKind::Robbed,
+        OffenceKind::Disobeyed => DeedKind::Disobeyed,
+        OffenceKind::Lied => return None,
+    })
+}
+
+/// The we-society deed of a raw case.
+pub fn deed_of(raw: &RawCase) -> Option<Deed> {
+    Some(Deed { kind: deed_kind(raw.kind)?, actor: ActorId::Person(raw.actor), victim: raw.victim.map(ActorId::Person), at_war_with_victim: raw.at_war_with_victim, self_defence: raw.self_defence, under_order: false })
+}
+
+/// The qualified offence of a raw case under a law code (w1 3.24 `qualify` through
+/// `we_society::law::qualify` and the default culture pack): None = no offence (self-defence,
+/// enemy at war, a deed outside the table).
+pub fn offence_of(raw: &RawCase, code: LawCode) -> Option<Offence> {
+    we_society::law::qualify(&deed_of(raw)?, code, CulturePack::default_pack())
+}
+
+/// Is the deed an offence at all under the customary code (the code only changes punishments).
+pub fn qualify(raw: &RawCase) -> bool {
+    offence_of(raw, LawCode::default()).is_some()
+}
+
+/// Law code of a site; unknown -> the default (customary) code \[NEW\].
+pub fn code_of(st: &WorldState, site: SiteId) -> LawCode {
+    st.sites.get(site).and_then(|s| s.law_code).unwrap_or_default()
+}
+
+/// Sentence class of a we-society punishment key \[NEW\]: execution or blood feud -> death; prison,
+/// penal labour or exile -> prison (custody); wergild, fines and beatings -> fine.
+pub fn sentence_of_key(key: &str) -> Sentence {
+    if key.contains("execution") || key.contains("blood_feud") {
+        Sentence::Death
+    } else if key.contains("prison") || key.contains("penal_labour") || key.contains("exile") {
+        Sentence::Prison
+    } else {
+        Sentence::Fine
+    }
+}
+
+/// Sentence of a case: the culture pack's punishment for the offence's severity under the code.
+pub fn sentence_for(raw: &RawCase, code: LawCode) -> Sentence {
+    let Some(off) = offence_of(raw, code) else { return Sentence::Fine };
+    let key = CulturePack::default_pack().punish.get(&code).map(|p| p[usize::from(off.severity.clamp(1, 3) - 1)].clone()).unwrap_or_default();
+    sentence_of_key(&key)
+}
+
+/// Consequence chain (interim rule of w1 3.24 `consequences`). Delays \[unverified\]: a witness or a
+/// living victim reports within 30 min, the guard comes an hour after the report, rumour spreads in
+/// a day; a search starts after a day when the actor left.
+pub fn consequences(raw: &RawCase, guard: u32) -> Vec<LawStep> {
+    let mut steps = Vec::new();
+    let reported = !raw.witnesses.is_empty() || (raw.victim.is_some() && raw.victim_alive);
+    if reported {
+        steps.push(LawStep { kind: LawStepKind::Report, after: Some(Span::minutes(30)) });
+        steps.push(LawStep { kind: LawStepKind::Rumor, after: Some(Span::std_days(1)) });
+        if guard > 0 {
+            steps.push(LawStep { kind: LawStepKind::Guard, after: Some(Span::minutes(90)) });
+        }
+        if raw.actor_left {
+            steps.push(LawStep { kind: LawStepKind::Search, after: Some(Span::std_days(1)) });
+        }
+        steps.push(LawStep { kind: LawStepKind::Court, after: None });
+        steps.push(LawStep { kind: LawStepKind::Punishment, after: None });
+    }
+    steps
+}
+
+/// Records an offence (w1 3.24 `law_case`). Returns the raw index, or None when it is no offence.
+pub fn record_offence(st: &mut WorldState, mut raw: RawCase) -> Option<usize> {
+    if !qualify(&raw) {
+        return None;
+    }
+    raw.witnesses.retain(|w| *w != raw.actor);
+    raw.witnesses.sort();
+    raw.witnesses.dedup();
+    st.society.raw.push(raw);
+    Some(st.society.raw.len() - 1)
+}
+
+/// Turns new raw cases into cases (w1 3.24 `take_new`).
+pub fn take_new(st: &mut WorldState) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    while st.society.seen_raw < st.society.raw.len() {
+        let raw = st.society.raw[st.society.seen_raw].clone();
+        st.society.seen_raw += 1;
+        let Some(site) = st.people.get(raw.actor).map(|p| p.core.site) else { continue };
+        let guard = st.sites.get(site).and_then(|s| s.polity_now.as_ref()).map(|p| p.guard).unwrap_or(0);
+        let n = st.society.cases.len() as u32 + 1;
+        let steps = consequences(&raw, guard);
+        out.push(SimEvent::Offence { case: n, actor: raw.actor });
+        st.society.cases.push(LawCase { n, raw, site, steps, done: Vec::new(), held: false, held_day: None, sentence: None, fine: None, release_day: None, death: false, closed: false });
+    }
+    out
+}
+
+/// Custody: is this person held right now (the judge's custody law reads it, w1 7.8).
+pub fn in_custody(st: &WorldState, pid: PersonId) -> bool {
+    st.society.captives.get(&pid).is_some_and(is_held)
+}
+
+/// Advances the open cases of one site (w1 3.24 `step`) at the start of local day `day`.
+pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let code = code_of(st, site);
+    for i in 0..st.society.cases.len() {
+        let mut case = st.society.cases[i].clone();
+        if case.closed || case.site != site {
+            continue;
+        }
+        let actor = case.raw.actor;
+        let here = st.people.get(actor).is_some_and(|p| p.core.alive && p.core.site == site);
+        for s in case.steps.clone() {
+            let Some(after) = s.after else { continue };
+            if case.done.contains(&s.kind) || case.raw.at.saturating_add(after) > at {
+                continue;
+            }
+            case.done.push(s.kind);
+            out.push(SimEvent::Law { case: case.n, step: format!("{:?}", s.kind).to_lowercase() });
+            match s.kind {
+                LawStepKind::Report => {
+                    for w in &case.raw.witnesses {
+                        if let Ok(fact) = we_contracts::keys::FactId::new(format!("law.case{}.reported", case.n)) {
+                            let l = we_perception::knowledge::Learn { conf: 1.0, imp: 0.5, ..we_perception::knowledge::Learn::new(fact, we_perception::knowledge::Value::text(case.raw.kind.key()), at) };
+                            if st.knowledge.learn(we_core::id::ActorId::Person(*w), l).is_err() {
+                                out.extend(st.gap("sim.law.report_not_learned", case.n));
+                            }
+                        }
+                    }
+                }
+                LawStepKind::Guard if here && !case.held => {
+                    if let Ok(c) = accept("guard", surrender(actor, "", at), at) {
+                        st.society.captives.insert(actor, c);
+                        case.held = true;
+                        case.held_day = Some(day);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Court on the local day after detention.
+        if case.held && case.sentence.is_none() && case.held_day.is_some_and(|d| day > d) {
+            case.done.push(LawStepKind::Court);
+            case.done.push(LawStepKind::Punishment);
+            let sentence = sentence_for(&case.raw, code);
+            case.sentence = Some(sentence);
+            out.push(SimEvent::Law { case: case.n, step: format!("sentence:{sentence:?}").to_lowercase() });
+            match sentence {
+                Sentence::Fine => match or.cfg.fine_permille {
+                    Some(share) => {
+                        let cash = st.people.get(actor).map(|p| p.econ.wallet.cash.0).unwrap_or(0).max(0);
+                        let cut = cash * i64::from(share.min(1000)) / 1000;
+                        if cut > 0 {
+                            let to = st.sites.get(site).and_then(|s| s.polity).map(Party::Polity).unwrap_or(Party::World);
+                            match apply_effects(st, or, &[Effect::Money { from: Party::Person(actor), to, amount: Money(cut) }], None, at) {
+                                Ok(ev) => out.extend(ev),
+                                Err(e) => out.extend(st.gap("sim.law.fine_failed", e)),
+                            }
+                        }
+                        case.fine = Some(Money(cut));
+                        free(st, actor);
+                        case.closed = true;
+                    }
+                    None => out.extend(st.gap("sim.law.fine_share_undecided", "world.law.fine_share")),
+                },
+                Sentence::Death => match or.cfg.death_penalty {
+                    Some(true) => {
+                        case.death = true;
+                        case.closed = true;
+                        out.extend(apply_deaths(st, &[(actor, "execution".to_string())], at));
+                        st.society.captives.remove(&actor);
+                    }
+                    _ => {
+                        out.extend(st.gap("sim.law.death_undecided", "world.law.death"));
+                        case.release_day = Some(LocalDay(day.0 + or.cfg.prison_days.max(1) * 10));
+                    }
+                },
+                Sentence::Prison => case.release_day = Some(LocalDay(day.0 + or.cfg.prison_days.max(1))),
+            }
+        }
+        // Custody has a duration [NEW].
+        if case.held && !case.closed && case.release_day.is_some_and(|d| day >= d) {
+            free(st, actor);
+            case.closed = true;
+            out.push(SimEvent::Law { case: case.n, step: "released".to_string() });
+        }
+        // Fugitive: searched for and gone -> closed.
+        if !case.held && !case.closed && case.done.contains(&LawStepKind::Search) && !here {
+            case.closed = true;
+        }
+        // Nobody knows: a case without steps closes at once.
+        if case.steps.is_empty() {
+            case.closed = true;
+        }
+        st.society.cases[i] = case;
+    }
+    out
+}
+
+fn free(st: &mut WorldState, actor: PersonId) {
+    if let Some(c) = st.society.captives.remove(&actor) {
+        if let Ok(c) = release(c, "law") {
+            st.society.captives.insert(actor, c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captive_machine() {
+        // w1 3.24 test: surrender -> accept -> disarm -> bind -> guard(["c","b"]) -> escape.
+        let t = Instant::at_minute(5);
+        let c = surrender(PersonId(1), "s", t);
+        assert!(bind(c.clone()).is_err());
+        let c = accept("x", c, t).unwrap();
+        let c = bind(disarm(c).unwrap()).unwrap();
+        assert!(!can_fight(&c));
+        let c = guard(c, &[PersonId(9), PersonId(3), PersonId(9)]).unwrap();
+        assert_eq!(c.guarded_by, vec![PersonId(3), PersonId(9)]);
+        let c = escape(c).unwrap();
+        assert_eq!((c.state, c.ended_by.as_str()), (CaptiveState::Free, "escape"));
+        assert!(can_fight(&c));
+    }
+
+    #[test]
+    fn witnesses_from_percepts() {
+        // w1 3.24 test: x actor, a saw, b heard voice, c heard noise, d nothing -> {a: Saw, b: Heard}.
+        let mut m = BTreeMap::new();
+        m.insert(PersonId(0), Percepts { saw: vec![7], heard: BTreeMap::new() });
+        m.insert(PersonId(1), Percepts { saw: vec![7], heard: BTreeMap::new() });
+        m.insert(PersonId(2), Percepts { saw: vec![], heard: [(7, Heard::Voice)].into() });
+        m.insert(PersonId(3), Percepts { saw: vec![], heard: [(7, Heard::Noise)].into() });
+        m.insert(PersonId(4), Percepts::default());
+        let w = how_witnessed(7, PersonId(0), &m);
+        assert_eq!(w, [(PersonId(1), Witnessed::Saw), (PersonId(2), Witnessed::Heard)].into());
+    }
+
+    #[test]
+    fn self_defence_is_no_offence() {
+        let raw = RawCase { at: Instant::ZERO, kind: OffenceKind::Struck, actor: PersonId(1), victim: Some(PersonId(2)), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: true, at_war_with_victim: false };
+        assert!(!qualify(&raw));
+        assert!(qualify(&RawCase { self_defence: false, ..raw.clone() }));
+        assert!(consequences(&RawCase { self_defence: false, victim_alive: false, ..raw }, 2).is_empty());
+    }
+
+    #[test]
+    fn sentences_follow_the_culture_pack_by_code_and_severity() {
+        let raw = |kind| RawCase { at: Instant::ZERO, kind, actor: PersonId(1), victim: Some(PersonId(2)), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+        assert!(!qualify(&raw(OffenceKind::Lied)));
+        assert!(!qualify(&RawCase { at_war_with_victim: true, ..raw(OffenceKind::Killed) }));
+        assert_eq!(sentence_for(&raw(OffenceKind::Killed), LawCode::Codified), Sentence::Death);
+        assert_eq!(sentence_for(&raw(OffenceKind::Tortured), LawCode::Codified), Sentence::Prison);
+        assert_eq!(sentence_for(&raw(OffenceKind::Stole), LawCode::Codified), Sentence::Fine);
+        assert_eq!(sentence_for(&raw(OffenceKind::Tortured), LawCode::Written), Sentence::Fine);
+        assert_eq!(sentence_for(&raw(OffenceKind::Killed), LawCode::Custom), Sentence::Death);
+        assert_eq!(offence_of(&raw(OffenceKind::Trespassed), LawCode::Custom).map(|o| o.offence), Some("trespass".to_string()));
+    }
+}

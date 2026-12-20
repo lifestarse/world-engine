@@ -1,0 +1,26 @@
+[package]
+name = "we-hazards"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+we-core = { workspace = true }
+we-contracts = { workspace = true }
+we-checks = { workspace = true }
+we-planet = { workspace = true }
+we-sky = { workspace = true }
+we-environ = { workspace = true }
+we-cosmos = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+smallvec = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

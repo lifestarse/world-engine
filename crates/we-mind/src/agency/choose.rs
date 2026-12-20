@@ -1,0 +1,399 @@
+//! Need urgency and the deterministic utility choice (s07 3.10; Py agency/choose.py). Utility AI pattern
+//! (Dave Mark 2009, quadratic urgency curves); ties are broken by a keyed draw, never by iteration order.
+//!
+//! [NEW] terms, switched by `AgencyConfig` (on by default, DECISIONS.md 11): personality multipliers (8.4),
+//! hygiene and social needs (8.3), rent urgency (8.2), a Flee role from fear (8.5).
+
+use crate::agency::schedule::{schedule_window, Role, RoleScores};
+use crate::config::MindConfig;
+use crate::det::{det_u64, D_CHOOSE};
+use crate::mind::traits::{Trait, Traits};
+use crate::person::work::to_std;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::actions::{ActionRequest, TargetRef};
+use we_contracts::keys::VerbKey;
+use we_core::id::{ActorId, PersonId, WorldSeed};
+
+/// NEED_LIMIT sleep 1200 min awake \[own\].
+pub const LIMIT_SLEEP: u32 = 1200;
+/// NEED_LIMIT eat 360 min since food \[own\].
+pub const LIMIT_EAT: u32 = 360;
+/// NEED_LIMIT drink 240 min since drink \[own\].
+pub const LIMIT_DRINK: u32 = 240;
+/// FED_MIN = 120: a meal window is skipped this soon after food.
+pub const FED_MIN: u32 = 120;
+/// BASE_REST = 100.
+pub const BASE_REST: i32 = 100;
+/// SAD = -300 (below: rest and talk + 300).
+pub const SAD: i16 = -300;
+/// SAD_BONUS = 300.
+pub const SAD_BONUS: i32 = 300;
+/// REPEAT_PENALTY = 400.
+pub const REPEAT_PENALTY: i32 = 400;
+/// [NEW] 8.3 hygiene: minutes since washing, limit ~1440.
+pub const LIMIT_HYGIENE: u32 = 1440;
+/// [NEW] 8.3 social: minutes since talking, limit ~720 (scaled by the talk trait).
+pub const LIMIT_SOCIAL: u32 = 720;
+/// [NEW] 8.2 rent urgency reaches 1000 seven days after the due day.
+pub const RENT_RAMP_DAYS: u32 = 7;
+
+/// urgency(min, limit) = 0 for None or <= 0, else min(1000, min^2 * 1000 // limit^2).
+pub fn urgency(min: Option<u32>, limit: u32) -> i32 {
+    match min {
+        None | Some(0) => 0,
+        Some(m) => {
+            // Saturate first: at or past the limit the urgency is full; below it m < limit <= u32::MAX,
+            // and u128 keeps m*m*1000 exact for every u32.
+            let l = limit.max(1);
+            if m >= l {
+                return 1000;
+            }
+            let l = u128::from(l);
+            (u128::from(m) * u128::from(m) * 1000 / (l * l)).min(1000) as i32
+        }
+    }
+}
+
+/// What the world shows the brain at one decision (Py "view" dict).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentView {
+    pub id: PersonId,
+    pub seed: WorldSeed,
+    /// Personal minute of this action.
+    pub pm: i64,
+    pub day_minutes: u32,
+    pub workday: bool,
+    /// Shift in standard minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift_std: Option<(u16, u16)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake_min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub food_min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drink_min: Option<u32>,
+    pub mood_p: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Role>,
+    #[serde(default)]
+    pub partners: Vec<PersonId>,
+    #[serde(default)]
+    pub refused: BTreeSet<VerbKey>,
+    // ---- [NEW] inputs of the improved terms (ignored in Python parity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traits: Option<Traits>,
+    #[serde(default)]
+    pub stress: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wash_min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk_min: Option<u32>,
+    /// Minutes since the rent fell due (None: nothing owed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rent_overdue_min: Option<u32>,
+    #[serde(default)]
+    pub fear: f64,
+    /// Closeness to each partner (talk target preference).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub partner_close: BTreeMap<PersonId, i8>,
+}
+
+impl AgentView {
+    /// A view with no needs, no mood and no [NEW] inputs.
+    pub fn new(id: PersonId, seed: WorldSeed, pm: i64, day_minutes: u32) -> AgentView {
+        AgentView {
+            id,
+            seed,
+            pm,
+            day_minutes,
+            workday: false,
+            shift_std: None,
+            awake_min: None,
+            food_min: None,
+            drink_min: None,
+            mood_p: 0,
+            last: None,
+            partners: vec![],
+            refused: BTreeSet::new(),
+            traits: None,
+            stress: 0,
+            wash_min: None,
+            talk_min: None,
+            rent_overdue_min: None,
+            fear: 0.0,
+            partner_close: BTreeMap::new(),
+        }
+    }
+
+    /// Fill the sleep and food needs from a body needs read-out (we-body s06 3.2). [NEW] bridge: the body
+    /// keeps reserves, not "minutes since food", so the hunger and thirst permille are mapped to the
+    /// equivalent minutes (1000 permille = the need limit, urgency 1000).
+    pub fn with_body(mut self, nv: &we_body::needs::NeedsView) -> AgentView {
+        self.awake_min = if nv.asleep { Some(0) } else { Some(nv.awake_min.max(0.0) as u32) };
+        let eq = |pm: f64, limit: u32| Some((pm.clamp(0.0, 2000.0) / 1000.0 * f64::from(limit)) as u32);
+        self.food_min = eq(nv.hunger_pm, LIMIT_EAT);
+        self.drink_min = eq(nv.thirst_pm, LIMIT_DRINK);
+        self
+    }
+}
+
+fn raise(out: &mut RoleScores, role: Role, u: i32) {
+    if u > 0 && u > out.get(&role).copied().unwrap_or(0) {
+        out.insert(role, u);
+    }
+}
+
+/// Role scores at a local minute.
+pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScores {
+    let ag = &cfg.agency;
+    let std = to_std(local_minute, view.day_minutes);
+    let mut out = schedule_window(std, view.shift_std, view.workday);
+    if out.contains_key(&Role::Eat) && view.food_min.is_some_and(|f| f < FED_MIN) {
+        out.remove(&Role::Eat);
+    }
+    raise(&mut out, Role::Sleep, urgency(view.awake_min, LIMIT_SLEEP));
+    raise(&mut out, Role::Eat, urgency(view.food_min, LIMIT_EAT));
+    raise(&mut out, Role::Drink, urgency(view.drink_min, LIMIT_DRINK));
+    if ag.extra_needs {
+        raise(&mut out, Role::Wash, urgency(view.wash_min, LIMIT_HYGIENE));
+        let talk_share = view.traits.map_or(0.5, |t| t.share(Trait::Talk));
+        let social_limit = (f64::from(LIMIT_SOCIAL) / (0.5 + talk_share)).round() as u32;
+        if !view.partners.is_empty() {
+            raise(&mut out, Role::Talk, urgency(view.talk_min, social_limit));
+        }
+        let rent = view.rent_overdue_min.map(|m| m.max(1));
+        raise(&mut out, Role::Housing, urgency(rent, RENT_RAMP_DAYS * view.day_minutes.max(1)).max(if rent.is_some() { 1 } else { 0 }));
+    }
+    let rest = out.get(&Role::Rest).copied().unwrap_or(0).max(BASE_REST);
+    out.insert(Role::Rest, rest);
+    if view.mood_p < SAD {
+        *out.entry(Role::Rest).or_insert(0) += SAD_BONUS;
+        let t = out.get(&Role::Talk).copied().unwrap_or(BASE_REST);
+        out.insert(Role::Talk, t + SAD_BONUS);
+    }
+    if let Some(last) = view.last.filter(|l| l.once()) {
+        if let Some(v) = out.get_mut(&last) {
+            *v = (*v - REPEAT_PENALTY).max(0);
+        }
+    }
+    if view.shift_std.is_none() {
+        out.remove(&Role::Work);
+    }
+    if ag.personality {
+        let tr = view.traits.unwrap_or_default();
+        let mul = |out: &mut RoleScores, r: Role, k: f64| {
+            if let Some(v) = out.get_mut(&r) {
+                *v = (f64::from(*v) * k).round() as i32;
+            }
+        };
+        mul(&mut out, Role::Talk, 0.5 + tr.share(Trait::Talk));
+        mul(&mut out, Role::Rest, 1.0 + f64::from(view.stress.clamp(0, 1000)) / 1000.0);
+        mul(&mut out, Role::Work, 0.75 + 0.5 * tr.share(Trait::Obedience));
+    }
+    if ag.fear_role && view.fear >= cfg.morale.flee_threshold {
+        out.insert(Role::Flee, (10.0 * view.fear).round() as i32);
+    }
+    out
+}
+
+/// A chosen action.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub verb: VerbKey,
+    pub role: Role,
+    pub score: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<PersonId>,
+}
+
+impl Chosen {
+    /// As a world action request.
+    pub fn request(&self, actor: PersonId) -> ActionRequest {
+        let mut r = ActionRequest::new(ActorId::Person(actor), self.verb.clone());
+        r.target = self.target.map(|t| TargetRef::Actor(ActorId::Person(t)));
+        r
+    }
+}
+
+/// Keyed tie-break draw of a verb at one decision.
+pub fn tie_hash(view: &AgentView, verb: &VerbKey) -> u64 {
+    det_u64(view.seed, D_CHOOSE, (view.id, view.pm, verb.clone()))
+}
+
+/// Talk target: argmin over sorted partners of hash(seed, id, pm, "talk", other); with personality on,
+/// the closest partner wins first [NEW].
+pub fn talk_target(view: &AgentView, cfg: &MindConfig) -> Option<PersonId> {
+    let mut ps = view.partners.clone();
+    ps.sort();
+    ps.dedup();
+    ps.retain(|p| *p != view.id);
+    ps.into_iter().min_by_key(|o| {
+        let close = if cfg.agency.personality { -i32::from(view.partner_close.get(o).copied().unwrap_or(0)) } else { 0 };
+        (close, det_u64(view.seed, D_CHOOSE, (view.id, view.pm, "talk", *o)))
+    })
+}
+
+/// choose(view, local minute, verbs): for each (verb, role) in verb order, skip refused verbs, roles
+/// without a score and talk without partners; rank by (-score, hash); the minimum wins.
+pub fn choose(view: &AgentView, local_minute: u32, verbs: &BTreeMap<VerbKey, Role>, cfg: &MindConfig) -> Option<Chosen> {
+    let sc = scores(view, local_minute, cfg);
+    let has_partner = talk_target(view, cfg).is_some();
+    let mut best: Option<((i32, u64), Chosen)> = None;
+    for (verb, role) in verbs {
+        if view.refused.contains(verb) {
+            continue;
+        }
+        let Some(&s) = sc.get(role) else { continue };
+        if *role == Role::Talk && !has_partner {
+            continue;
+        }
+        let rank = (-s, tie_hash(view, verb));
+        if best.as_ref().is_none_or(|(r, _)| rank < *r) {
+            best = Some((rank, Chosen { verb: verb.clone(), role: *role, score: s, target: None }));
+        }
+    }
+    best.map(|(_, mut c)| {
+        if c.role == Role::Talk {
+            c.target = talk_target(view, cfg);
+        }
+        c
+    })
+}
+
+/// Best role only (the planner then picks the verb): roles in score order, keyed tie-break by role.
+pub fn best_roles(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> Vec<(Role, i32)> {
+    let sc = scores(view, local_minute, cfg);
+    let mut v: Vec<(Role, i32)> = sc.into_iter().collect();
+    v.sort_by_key(|(r, s)| (-*s, det_u64(view.seed, D_CHOOSE, (view.id, view.pm, "role", r.key()))));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agency::schedule::Role as Rl;
+
+    fn p() -> MindConfig {
+        MindConfig::python_parity()
+    }
+
+    fn vk(s: &str) -> VerbKey {
+        VerbKey::new(s).expect("static key")
+    }
+
+    /// Default view: seed 7, pm 1000, day 1440, workday, shift (540,1026), needs 60, mood 0, 2 partners.
+    fn dv() -> AgentView {
+        AgentView {
+            workday: true,
+            shift_std: Some((540, 1026)),
+            awake_min: Some(60),
+            food_min: Some(60),
+            drink_min: Some(60),
+            partners: vec![PersonId(2), PersonId(3)],
+            ..AgentView::new(PersonId(1), WorldSeed(7), 1000, 1440)
+        }
+    }
+
+    fn verbs() -> BTreeMap<VerbKey, Rl> {
+        [("sleep", Rl::Sleep), ("eat", Rl::Eat), ("drink", Rl::Drink), ("work", Rl::Work), ("rest", Rl::Rest), ("talk", Rl::Talk), ("wash", Rl::Wash)].into_iter().map(|(k, r)| (vk(k), r)).collect()
+    }
+
+    fn pick(v: &AgentView, m: u32) -> Option<Rl> {
+        choose(v, m, &verbs(), &p()).map(|c| c.role)
+    }
+
+    #[test]
+    fn urgency_spec() {
+        assert_eq!(urgency(None, 360), 0);
+        assert_eq!(urgency(Some(180), 360), 250);
+        assert_eq!(urgency(Some(360), 360), 1000);
+        assert_eq!(urgency(Some(9999), 360), 1000);
+        assert_eq!(urgency(Some(200_000_000), 360), 1000);
+        assert_eq!(urgency(Some(u32::MAX), u32::MAX), 1000);
+        assert_eq!(urgency(Some(u32::MAX - 1), u32::MAX), 999);
+    }
+
+    #[test]
+    fn choose_spec() {
+        let v = dv();
+        let first = choose(&v, 600, &verbs(), &p());
+        for _ in 0..20 {
+            assert_eq!(choose(&v, 600, &verbs(), &p()), first);
+        }
+        assert_eq!(v, dv());
+        assert_eq!(pick(&v, 600), Some(Rl::Work));
+        assert_eq!(pick(&v, 100), Some(Rl::Sleep));
+        assert_eq!(pick(&AgentView { food_min: Some(400), ..dv() }, 600), Some(Rl::Eat));
+        assert_eq!(pick(&AgentView { drink_min: Some(300), ..dv() }, 100), Some(Rl::Drink));
+        assert_eq!(pick(&AgentView { awake_min: Some(1300), ..dv() }, 600), Some(Rl::Sleep));
+        assert_eq!(pick(&AgentView { food_min: Some(30), ..dv() }, 783), Some(Rl::Rest));
+        assert_eq!(pick(&AgentView { food_min: Some(300), ..dv() }, 783), Some(Rl::Eat));
+    }
+
+    #[test]
+    fn leisure_and_mood() {
+        let mut seen = BTreeSet::new();
+        for pm in 0..40 {
+            let v = AgentView { workday: false, pm, ..dv() };
+            let c = choose(&v, 600, &verbs(), &p()).unwrap();
+            seen.insert(c.role);
+            if c.role == Rl::Talk {
+                assert!(v.partners.contains(&c.target.unwrap()));
+            }
+            let alone = AgentView { partners: vec![], ..v };
+            assert_eq!(choose(&alone, 600, &verbs(), &p()).unwrap().role, Rl::Rest);
+        }
+        assert!(seen.contains(&Rl::Rest) && seen.contains(&Rl::Talk));
+        let sad = scores(&AgentView { mood_p: -301, ..dv() }, 600, &p());
+        assert_eq!(sad[&Rl::Rest], 400);
+        let sad_off = scores(&AgentView { mood_p: -301, workday: false, ..dv() }, 600, &p());
+        assert_eq!(sad_off[&Rl::Talk], 800);
+        assert_eq!(scores(&AgentView { mood_p: -300, ..dv() }, 600, &p())[&Rl::Rest], 100);
+    }
+
+    #[test]
+    fn repeats_refusals() {
+        let v = AgentView { food_min: Some(300), ..dv() };
+        assert_eq!(pick(&v, 450), Some(Rl::Eat));
+        assert_eq!(pick(&AgentView { last: Some(Rl::Eat), ..v.clone() }, 450), Some(Rl::Wash));
+        assert_eq!(pick(&AgentView { last: Some(Rl::Wash), ..v.clone() }, 450), Some(Rl::Eat));
+        let mut r = dv();
+        r.refused.insert(vk("work"));
+        assert_eq!(pick(&r, 600), Some(Rl::Rest));
+        assert!(choose(&dv(), 600, &BTreeMap::new(), &p()).is_none());
+        let only_rest: BTreeMap<VerbKey, Rl> = [(vk("rest"), Rl::Rest)].into_iter().collect();
+        let mut rr = dv();
+        rr.refused.insert(vk("rest"));
+        assert!(choose(&rr, 600, &only_rest, &p()).is_none());
+        for m in (0..1440).step_by(7) {
+            assert_ne!(pick(&AgentView { shift_std: None, ..dv() }, m), Some(Rl::Work));
+        }
+    }
+
+    #[test]
+    fn body_bridge() {
+        let nv = we_body::needs::NeedsView { asleep: false, awake_min: 600.0, sleepy_pm: 0.0, hunger_pm: 500.0, thirst_pm: 1000.0, food_kcal: 0.0, water_ml: 0.0, dehydration_pct: 0.0, sleep_level: 0, food_level: 0, water_level: 0, exhausted: 0, felt_water_level: 0 };
+        let v = AgentView::new(PersonId(1), WorldSeed(1), 0, 1440).with_body(&nv);
+        assert_eq!(v.awake_min, Some(600));
+        assert_eq!(v.food_min, Some(180));
+        assert_eq!(urgency(v.drink_min, LIMIT_DRINK), 1000);
+    }
+
+    #[test]
+    fn improved_terms() {
+        let c = MindConfig::default();
+        let v = AgentView { fear: 80.0, ..dv() };
+        assert_eq!(best_roles(&v, 600, &c)[0].0, Rl::Flee);
+        let rent = AgentView { rent_overdue_min: Some(7 * 1440), ..dv() };
+        assert_eq!(scores(&rent, 600, &c)[&Rl::Housing], 1000);
+        let dirty = AgentView { wash_min: Some(2000), ..dv() };
+        assert_eq!(scores(&dirty, 600, &c)[&Rl::Wash], 1000);
+        let chatty = AgentView { traits: Some(Traits::default().with(Trait::Talk, 80)), workday: false, ..dv() };
+        let quiet = AgentView { traits: Some(Traits::default().with(Trait::Talk, 20)), workday: false, ..dv() };
+        assert!(scores(&chatty, 600, &c)[&Rl::Talk] > scores(&quiet, 600, &c)[&Rl::Talk]);
+        let mut close = dv();
+        close.partner_close.insert(PersonId(3), 90);
+        assert_eq!(talk_target(&close, &c), Some(PersonId(3)));
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "we-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+# MSRV: `File::try_lock` (1.89), `Option::is_none_or` (1.82), `round_ties_even` (1.77).
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+blake2 = { workspace = true }
+# Pinned exactly in the workspace manifest (libm patch releases are not bit-stable).
+libm = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

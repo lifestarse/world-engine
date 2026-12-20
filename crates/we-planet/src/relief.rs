@@ -1,0 +1,478 @@
+//! Plates, relief, sea level, relief cap and erosion (s03 3.8-3.11; Python `sim/planet/relief.py`).
+
+use crate::grid::{dot, unit, Grid};
+use crate::noise::Noise;
+use crate::overrides::PlanetOverrides;
+use crate::records::*;
+use crate::rng::{gauss, index, u};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, VecDeque};
+use we_core::math::{self, clamp, sqrt};
+use we_core::rng::SeqRng;
+
+/// Total order on f64 for heaps (no NaN enters the model).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Key(pub f64);
+impl Eq for Key {}
+impl PartialOrd for Key {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Key {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// Min-heap of (value, cell) with ties broken by the lower cell.
+pub(crate) type MinHeap = BinaryHeap<Reverse<(Key, u32)>>;
+
+/// Output of `make_relief`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relief {
+    pub h: Vec<f64>,
+    pub plate: Vec<u32>,
+    pub continental: Vec<bool>,
+    pub kind: Vec<Boundary>,
+    pub strength: Vec<f64>,
+    pub dist: Vec<u8>,
+    pub volcano: Vec<f64>,
+    /// 0 when there is no plate tectonics.
+    pub n_plates: u32,
+}
+
+fn grow_plates(g: &Grid, rng: &mut SeqRng, noise: &Noise, k: usize) -> Vec<u32> {
+    let n = g.n;
+    let mut seeds: Vec<usize> = Vec::with_capacity(k);
+    let mut guard = 0usize;
+    while seeds.len() < k.min(n) {
+        let i = index(rng, n);
+        guard += 1;
+        if !seeds.contains(&i) {
+            seeds.push(i);
+        } else if guard > 64 * n {
+            // deterministic fallback: lowest free cell (never reached for k <= 64)
+            if let Some(free) = (0..n).find(|c| !seeds.contains(c)) {
+                seeds.push(free);
+            }
+        }
+    }
+    let weight: Vec<f64> = (0..seeds.len()).map(|_| 1.0 + 0.6 * u(rng)).collect();
+    let mut plate = vec![u32::MAX; n];
+    let mut heap: BinaryHeap<Reverse<(Key, u32, u32)>> = BinaryHeap::new();
+    for (c, &s) in seeds.iter().enumerate() {
+        heap.push(Reverse((Key(0.0), c as u32, s as u32)));
+    }
+    while let Some(Reverse((Key(cost), c, i))) = heap.pop() {
+        if plate[i as usize] != u32::MAX {
+            continue;
+        }
+        plate[i as usize] = c;
+        for &j in &g.nbr[i as usize] {
+            if plate[j as usize] == u32::MAX {
+                let v = g.xyz[j as usize];
+                let step = weight[c as usize] * (1.0 + 0.8 * noise.at(v[0] * 3.1, v[1] * 3.1, v[2] * 3.1).abs());
+                heap.push(Reverse((Key(cost + step), c, j)));
+            }
+        }
+    }
+    plate.iter().map(|&p| if p == u32::MAX { 0 } else { p }).collect()
+}
+
+/// Plates and relief (streams "relief" and "relief-noise").
+pub fn make_relief(
+    g: &Grid,
+    rng: &mut SeqRng,
+    noise: &Noise,
+    body: &Body,
+    inner: &Interior,
+    star: &Star,
+    ov: &PlanetOverrides,
+) -> Relief {
+    let n = g.n;
+    let tect = inner.plate_tectonics;
+    let gs = clamp(1.0 / body.gravity_g, 0.25, 3.0); // relief scales inversely with gravity
+    let k = if tect {
+        let drawn = 6 + index(rng, 13) as u32; // 6..18 plates; drawn even if overridden
+        ov.n_plates.unwrap_or(drawn).max(1) as usize
+    } else {
+        1
+    };
+    let mut h = vec![0.0; n];
+    let mut plate = vec![0u32; n];
+    let mut cont = vec![false; n];
+    let mut kind = vec![Boundary::None; n];
+    let mut strength = vec![0.0; n];
+    let mut dist = vec![99u8; n];
+    let field: Vec<f64> = g.xyz.iter().map(|v| noise.fbm(v[0] + 3.1, v[1] - 1.7, v[2] + 0.4, 6, 1.6, 0.5)).collect();
+    let rough: Vec<f64> = g.xyz.iter().map(|v| noise.fbm(v[0] - 5.3, v[1] + 2.2, v[2] + 8.1, 6, 3.4, 0.5)).collect();
+    if tect {
+        plate = grow_plates(g, rng, noise, k);
+        let bias: Vec<f64> = (0..k).map(|_| gauss(rng, 0.0, 0.22)).collect();
+        let score: Vec<f64> = (0..n).map(|i| field[i] + bias[plate[i] as usize]).collect();
+        let target_s = clamp(0.40 * 1.0f64.min(star.age_gyr / 3.0) * (0.6 + 0.8 * u(rng)), 0.08, 0.6);
+        let target = ov.continental_fraction.unwrap_or(target_s);
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| score[b].total_cmp(&score[a]).then(a.cmp(&b)));
+        let mut acc = 0.0;
+        for &i in &order {
+            if acc >= target {
+                break;
+            }
+            cont[i] = true;
+            acc += g.frac[i];
+        }
+        let mut poles = Vec::with_capacity(k);
+        for _ in 0..k {
+            let (x, y, z) = (gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0));
+            let r = sqrt(x * x + y * y + z * z);
+            let r = if r > 0.0 { r } else { 1.0 };
+            let w = 1.0 + 9.0 * u(rng);
+            poles.push([x / r * w, y / r * w, z / r * w]);
+        }
+        let vel: Vec<[f64; 3]> = (0..n).map(|i| crate::grid::cross(poles[plate[i] as usize], g.xyz[i])).collect();
+        let mut best = vec![0.0f64; n];
+        for i in 0..n {
+            let xi = g.xyz[i];
+            for &jj in &g.nbr[i] {
+                let j = jj as usize;
+                if plate[j] == plate[i] {
+                    continue;
+                }
+                let xj = g.xyz[j];
+                let d = [xj[0] - xi[0], xj[1] - xi[1], xj[2] - xi[2]];
+                let r = sqrt(dot(d, d));
+                let rel = [vel[i][0] - vel[j][0], vel[i][1] - vel[j][1], vel[i][2] - vel[j][2]];
+                let c = dot(rel, d) / r; // positive = converging
+                let sp = sqrt(dot(rel, rel));
+                let speed = if sp > 0.0 { sp } else { 1.0 };
+                if c.abs() <= best[i].abs() && kind[i] != Boundary::None {
+                    continue;
+                }
+                best[i] = c;
+                kind[i] = if c.abs() / speed < 0.3 {
+                    Boundary::Transform
+                } else if c > 0.0 {
+                    if cont[i] && cont[j] {
+                        Boundary::Collision
+                    } else if !cont[i] && !cont[j] {
+                        Boundary::IslandArc
+                    } else {
+                        Boundary::Subduction
+                    }
+                } else if cont[i] && cont[j] {
+                    Boundary::Rift
+                } else {
+                    Boundary::Ridge
+                };
+                strength[i] = clamp(c.abs() / 8.0, 0.15, 1.0);
+            }
+        }
+        let mut queue: VecDeque<usize> = VecDeque::new();
+        for i in 0..n {
+            if kind[i] != Boundary::None {
+                dist[i] = 0;
+                queue.push_back(i);
+            }
+        }
+        while let Some(i) = queue.pop_front() {
+            let d = dist[i] + 1;
+            if d > 9 {
+                continue;
+            }
+            for &j in &g.nbr[i] {
+                let j = j as usize;
+                if dist[j] > d {
+                    dist[j] = d;
+                    kind[j] = kind[i];
+                    strength[j] = strength[i];
+                    queue.push_back(j);
+                }
+            }
+        }
+        for i in 0..n {
+            let mut base = if cont[i] { 500.0 } else { -4200.0 };
+            let d = f64::from(dist[i]);
+            let s = strength[i];
+            let sq = |x: f64| x * x;
+            match kind[i] {
+                Boundary::Collision => base += 5200.0 * s * math::exp(-sq(d / 2.2)),
+                Boundary::Subduction => {
+                    if cont[i] {
+                        base += 3200.0 * s * math::exp(-sq((d - 1.0) / 1.8)); // coastal range
+                    } else {
+                        base -= 2600.0 * s * math::exp(-sq(d / 1.0)); // trench
+                    }
+                }
+                Boundary::IslandArc => {
+                    base += 3300.0 * s * math::exp(-sq((d - 1.2) / 0.9));
+                    base -= 2000.0 * s * math::exp(-sq(d / 0.7));
+                }
+                Boundary::Ridge if !cont[i] => base += 2400.0 * math::exp(-d / 2.2),
+                Boundary::Rift => base -= 700.0 * math::exp(-d / 1.2),
+                _ => {}
+            }
+            h[i] = base;
+        }
+        for _ in 0..2 {
+            h = (0..n)
+                .map(|i| {
+                    let nb = &g.nbr[i];
+                    0.5 * h[i] + 0.5 * nb.iter().map(|&j| h[j as usize]).sum::<f64>() / nb.len() as f64
+                })
+                .collect();
+        }
+        for i in 0..n {
+            if cont[i] {
+                h[i] += 1100.0 * rough[i] + 500.0 * field[i];
+            } else {
+                h[i] += 420.0 * rough[i];
+            }
+        }
+    } else {
+        // stagnant lid: hemispheric dichotomy plus impact basins
+        let axis = unit(gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0));
+        for i in 0..n {
+            let dich = dot(g.xyz[i], axis);
+            h[i] = 1800.0 * math::tanh(2.5 * dich) + 2600.0 * field[i] + 900.0 * rough[i];
+            cont[i] = dich > 0.0;
+        }
+        let basins = (4.0 + u(rng) * 8.0).floor() as usize;
+        for _ in 0..basins {
+            let c = g.xyz[index(rng, n)];
+            let radius = 0.12 + 0.35 * u(rng);
+            let depth = 1200.0 + 2600.0 * u(rng);
+            let cosr = math::cos(radius);
+            for i in 0..n {
+                let d = dot(g.xyz[i], c);
+                if d > cosr {
+                    let ang = math::acos(clamp(d, -1.0, 1.0)) / radius;
+                    let rim = (ang - 1.0) / 0.12;
+                    h[i] -= depth * (1.0 - ang * ang) - 0.25 * depth * math::exp(-(rim * rim));
+                }
+            }
+        }
+    }
+    // hotspot volcanoes (both regimes)
+    let mut volcano = vec![0.0; n];
+    let hotspots = (2.0 + u(rng) * 6.0 * clamp(inner.volcanism_index, 0.3, 2.0)).floor() as usize;
+    for _ in 0..hotspots {
+        let mut i = index(rng, n);
+        let length = if tect { 1 + index(rng, 6) } else { 1 };
+        let peak = if tect { 5600.0 } else { 7000.0 } * (0.7 + 0.5 * u(rng));
+        for step in 0..length {
+            let amp = peak * (1.0 - step as f64 / (length as f64 + 1.0));
+            h[i] += amp;
+            volcano[i] = f64::max(volcano[i], amp / peak);
+            for &j in &g.nbr[i] {
+                h[j as usize] += 0.35 * amp;
+                volcano[j as usize] = f64::max(volcano[j as usize], 0.35 * amp / peak);
+            }
+            let nb = &g.nbr[i];
+            i = nb[index(rng, nb.len())] as usize;
+        }
+    }
+    for x in &mut h {
+        *x *= gs;
+    }
+    Relief { h, plate, continental: cont, kind, strength, dist, volcano, n_plates: if tect { k as u32 } else { 0 } }
+}
+
+/// Output of `apply_sea_level`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeaLevel {
+    /// Elevation relative to the sea level.
+    pub h: Vec<f64>,
+    pub sea: Vec<bool>,
+    /// The sea level in the raw elevation frame (None without water).
+    pub level: Option<f64>,
+}
+
+/// Sea level from water volume: flood from the deepest cell; only cells connected to the growing
+/// ocean are flooded. s03 7.3 fix (behaviour change, MODEL_VERSION 3): unconnected basins below the
+/// level keep their true negative elevation; hydrology fills them (salt lake or dry depression).
+pub fn apply_sea_level(g: &Grid, h: &[f64], area_km2: f64, volume_km3: f64) -> SeaLevel {
+    let n = g.n;
+    if volume_km3 <= 0.0 {
+        let mean: f64 = (0..n).map(|i| h[i] * g.frac[i]).sum();
+        return SeaLevel { h: h.iter().map(|x| x - mean).collect(), sea: vec![false; n], level: None };
+    }
+    let start = (0..n).min_by(|&a, &b| h[a].total_cmp(&h[b]).then(a.cmp(&b))).unwrap_or(0);
+    let mut heap: MinHeap = BinaryHeap::new();
+    heap.push(Reverse((Key(h[start]), start as u32)));
+    let mut seen = vec![false; n];
+    seen[start] = true;
+    let mut joined = vec![false; n];
+    let (mut acc_area, mut acc_vol) = (0.0f64, 0.0f64);
+    let mut level = h[start];
+    let mut done = false;
+    while let Some(Reverse((Key(hi), i))) = heap.pop() {
+        let i = i as usize;
+        let a = g.frac[i] * area_km2;
+        if hi > level {
+            let add = acc_area * (hi - level) / 1000.0; // raise the whole ocean to hi (km3)
+            if acc_vol + add >= volume_km3 {
+                level += (volume_km3 - acc_vol) / acc_area * 1000.0;
+                done = true;
+                break;
+            }
+            acc_vol += add;
+            level = hi;
+        } else {
+            acc_vol += a * (level - hi) / 1000.0;
+        }
+        acc_area += a;
+        joined[i] = true;
+        if acc_vol >= volume_km3 {
+            level -= (acc_vol - volume_km3) / acc_area * 1000.0;
+            done = true;
+            break;
+        }
+        for &j in &g.nbr[i] {
+            if !seen[j as usize] {
+                seen[j as usize] = true;
+                heap.push(Reverse((Key(h[j as usize]), j)));
+            }
+        }
+    }
+    if !done && acc_area > 0.0 {
+        level += (volume_km3 - acc_vol) / acc_area * 1000.0; // water world
+    }
+    let mut out: Vec<f64> = h.iter().map(|x| x - level).collect();
+    let mut sea: Vec<bool> = (0..n).map(|i| joined[i] && out[i] < 0.0).collect();
+    // cells left in the heap below the final level are connected to the ocean: flood them too, so
+    // only basins behind a ridge above the level stay dry
+    let mut stack: Vec<usize> = (0..n).filter(|&i| sea[i]).collect();
+    while let Some(i) = stack.pop() {
+        for &j in &g.nbr[i] {
+            let j = j as usize;
+            if !sea[j] && out[j] < 0.0 {
+                sea[j] = true;
+                joined[j] = true;
+                stack.push(j);
+            }
+        }
+    }
+    for i in 0..n {
+        if sea[i] {
+            out[i] = out[i].min(-1.0);
+        } else if out[i] >= 0.0 || joined[i] {
+            out[i] = out[i].max(1.0);
+        }
+        // else: an unconnected basin below sea level keeps its true elevation (7.3 fix)
+    }
+    SeaLevel { h: out, sea, level: Some(level) }
+}
+
+/// Relief cap: elevations above `MAX_RELIEF_M / gravity_g` are compressed to `cap + 0.12*(x - cap)`.
+pub fn relief_cap(h: &mut [f64], gravity_g: f64) {
+    let cap = crate::consts::MAX_RELIEF_M / gravity_g;
+    for x in h {
+        if *x > cap {
+            *x = cap + 0.12 * (*x - cap);
+        }
+    }
+}
+
+/// Priority-flood (eps 0.01 m) from all sea cells, or with no sea from the lowest cell.
+/// Returns the filled surface and the pop order (downstream first).
+/// [ATTR: priority-flood, Barnes et al. 2014]
+pub fn flood(g: &Grid, h: &[f64], sea: &[bool]) -> (Vec<f64>, Vec<u32>) {
+    let n = g.n;
+    let eps = 0.01;
+    let mut filled = vec![0.0; n];
+    let mut seen = vec![false; n];
+    let mut heap: MinHeap = BinaryHeap::new();
+    for i in 0..n {
+        if sea[i] {
+            seen[i] = true;
+            filled[i] = h[i];
+            heap.push(Reverse((Key(h[i]), i as u32)));
+        }
+    }
+    if heap.is_empty() && n > 0 {
+        let i = (0..n).min_by(|&a, &b| h[a].total_cmp(&h[b]).then(a.cmp(&b))).unwrap_or(0);
+        seen[i] = true;
+        filled[i] = h[i];
+        heap.push(Reverse((Key(h[i]), i as u32)));
+    }
+    let mut order = Vec::with_capacity(n);
+    while let Some(Reverse((Key(f), i))) = heap.pop() {
+        order.push(i);
+        for &j in &g.nbr[i as usize] {
+            let ju = j as usize;
+            if !seen[ju] {
+                seen[ju] = true;
+                let nf = if h[ju] > f + eps { h[ju] } else { f + eps };
+                filled[ju] = nf;
+                heap.push(Reverse((Key(nf), j)));
+            }
+        }
+    }
+    (filled, order)
+}
+
+/// For every non-skipped cell the neighbour maximizing `drop^2/dist^2` among those with a
+/// positive drop (chord distance); -1 if none.
+pub fn receivers(g: &Grid, filled: &[f64], skip: &[bool]) -> Vec<i32> {
+    let n = g.n;
+    let mut rec = vec![-1i32; n];
+    for i in 0..n {
+        if skip[i] {
+            continue;
+        }
+        let fi = filled[i];
+        let mut best = -1i32;
+        let mut slope = 0.0;
+        for &j in &g.nbr[i] {
+            let drop = fi - filled[j as usize];
+            if drop > 0.0 {
+                let s = drop * drop / g.chord2(i, j as usize);
+                if s > slope {
+                    slope = s;
+                    best = j as i32;
+                }
+            }
+        }
+        rec[i] = best;
+    }
+    rec
+}
+
+/// Two implicit stream-power steps with the sea as base level; skipped unless water is liquid
+/// and a sea exists. Depressions are left untouched.
+/// [ATTR: implicit stream power, Braun & Willett 2013]
+pub fn erode(g: &Grid, h: &[f64], sea: &[bool], wet: bool) -> Vec<f64> {
+    let mut h = h.to_vec();
+    if !wet || !sea.iter().any(|&s| s) {
+        return h;
+    }
+    let n = g.n;
+    for _ in 0..2 {
+        let (filled, order) = flood(g, &h, sea);
+        let rec = receivers(g, &filled, sea);
+        let mut acc = vec![1.0f64; n];
+        for &i in order.iter().rev() {
+            let r = rec[i as usize];
+            if r >= 0 {
+                acc[r as usize] += acc[i as usize];
+            }
+        }
+        let mut new = filled.clone();
+        for &i in &order {
+            let i = i as usize;
+            let r = rec[i];
+            if r >= 0 && !sea[i] {
+                let r = r as usize;
+                let c = 0.02 * sqrt(acc[i]);
+                new[i] = 1.0f64.max((filled[i] + c * new[r]) / (1.0 + c));
+                if new[i] <= new[r] {
+                    new[i] = new[r] + 0.01;
+                }
+            }
+        }
+        h = (0..n).map(|i| if sea[i] || filled[i] > h[i] + 0.02 { h[i] } else { new[i] }).collect();
+    }
+    h
+}

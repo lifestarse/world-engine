@@ -1,0 +1,35 @@
+# Requests from we-perception (wave 2)
+
+1. **we-contracts: `FactValue::Blurred`** (or `FactValue::Unclear`). A ledger value can decay into
+   "something, I no longer recall what" (s08 3.3 distortion of strings). The port's KnowledgeView now
+   maps it to `FactValue::Text("")`, which can't be told apart from a real empty string.
+2. **we-contracts: `PerceptFlag::Stale`**. Attention carry-over (s08 3.14, fix B12) marks percepts
+   of sources that are no longer present. we-perception keeps this in `senses::attention::Noticed.stale`
+   because the flag scale has no such value. With the flag, renderers could read it straight off the Percept.
+3. **we-contracts: optional `PerceptionEnv.visibility_m`** (meteorological visibility from fog or
+   haze, s08 8.7). Visibility is derived only from `rain_mm_h`/`snow_mm_h` now, so fog can't be
+   expressed. Until then `SenseCtx::with_visibility(Some(v))` (and `light::Haze` grades) carries it
+   locally; the engine could fill it from the field once the env has it.
+4. **we-contracts: `ports::Knowledge::top` ordering note**. we-perception returns rows in the ledger's `ranked` order
+   (recall strength and importance, ties broken by fact id). Please document the expected order in
+   the trait so other implementers match it.
+5. **we-contracts: `SensesPartFunctions::best_eye`** returns `left.or(right)` when only one eye is
+   reported, so a body view with only `left_eye = Some(0.0)` reads as blind. s08 3.9 wants each
+   missing eye to default to 1 before the max. we-perception now computes this locally in
+   `senses_of`; please align `best_eye` (`max(l.unwrap_or(1), r.unwrap_or(1))` when either is given).
+
+## Integration round 1 status (2026-12-20)
+
+- OPEN: nothing in this file was implemented upstream in this round; every local workaround named above is still in place and still needed.
+
+## Integration round 2 status (2026-12-20)
+
+- RESOLVED: item 1 - `FactValue::Blurred`; the knowledge port and we-world observe map `Value::Blurred` to it.
+- RESOLVED: item 2 - `PerceptFlag::Stale`; attention marks stale percepts and ranks them last.
+- RESOLVED: item 3 - `PerceptionEnv.visibility_m: Option<f64>` (validated positive); `SenseCtx::new` seeds the fog visibility from it.
+- RESOLVED: item 4 - ordering doc on `Knowledge::top`.
+- RESOLVED: item 5 - `best_eye` treats a missing eye as acuity 1; the observer reads `best_eye().unwrap_or(1.0)`.
+
+## Integration round 3 status (2026-12-20)
+
+- Nothing left open: items 1-5 were RESOLVED in round 2; nothing new this round.

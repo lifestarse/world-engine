@@ -1,0 +1,595 @@
+//! Geographic layer of the political map (s04 B.2): capacity, travel weights, settlement sites,
+//! catchments, urban fractions, provinces with adjacency (incl. straits), roads and cultures.
+//! A pure function of (surface, seed, species, tech tier).
+
+use crate::surface::{arc, Surface};
+use crate::tech::{diet_factor, tech, Species, Tech, MAX_SETTLEMENTS};
+use crate::{stream, DOM_CULTURE, DOM_SITE};
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use we_contracts::genesis::TechTier;
+use we_contracts::scales::Habitat;
+use we_core::math;
+
+/// Why a settlement stands where it stands. Order = the "first reason" order of F.5.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Harbor,
+    Estuary,
+    Coast,
+    Lake,
+    Confluence,
+    River,
+    Pass,
+    Ore,
+    Salt,
+    Crossing,
+    Trade,
+    CoastShelf,
+    Vent,
+    Reef,
+    Aquifer,
+    Cavern,
+    Farmland,
+    Habitat,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoadKind {
+    Current,
+    Tunnel,
+    Road,
+    SeaLane,
+    Mixed,
+}
+
+pub const FAITH_KINDS: [&str; 7] = ["ancestor_cult", "sky_cult", "earth_cult", "sea_cult", "dual_creed", "one_god", "philosophy"];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Site {
+    pub cell: u32,
+    /// 0 = the primary site of the cell; 1.. = its villages.
+    pub slot: u16,
+    pub primary: bool,
+    pub score: f64,
+    pub weight: f64,
+    pub reasons: Vec<Reason>,
+    /// Capacity in people at this tier.
+    pub ks: f64,
+    /// Urban fraction.
+    pub uf: f64,
+    pub prov: u32,
+    pub roads: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prov {
+    /// Best-scoring settlement.
+    pub main: u32,
+    /// Score-descending.
+    pub sites: Vec<u32>,
+    pub k: f64,
+    pub cells: Vec<u32>,
+    pub area_km2: f64,
+    pub lang: u32,
+    pub faith: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Road {
+    pub a: u32,
+    pub b: u32,
+    pub days: f64,
+    pub km: f64,
+    pub kind: RoadKind,
+    pub cells: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PolityGeo {
+    pub tier: TechTier,
+    /// Capacity per cell, people.
+    pub k: Vec<f64>,
+    /// Habitable for the species.
+    pub terr: Vec<bool>,
+    /// Settlement id order: primary first, score descending.
+    pub sites: Vec<Site>,
+    /// Per cell: the primary site of its catchment or -1.
+    pub catch_of: Vec<i32>,
+    /// Per cell: province or -1.
+    pub pcell: Vec<i32>,
+    pub provs: Vec<Prov>,
+    /// Sorted by neighbour; weight in days.
+    pub padj: Vec<Vec<(u32, f64)>>,
+    pub roads: Vec<Road>,
+    pub n_langs: u32,
+    /// Faith kind index into FAITH_KINDS per faith.
+    pub faiths: Vec<u8>,
+    pub sum_ks: f64,
+}
+
+#[derive(Copy, Clone, PartialEq)]
+struct Dist(f64);
+impl Eq for Dist {}
+impl PartialOrd for Dist {
+    fn partial_cmp(&self, o: &Dist) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Dist {
+    fn cmp(&self, o: &Dist) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
+/// Multi-source Dijkstra. Ties: smaller distance, then smaller node; a node keeps its first label.
+pub fn dijkstra(n: usize, sources: &[(u32, u32)], limit: f64, edges: &dyn Fn(usize, &mut Vec<(u32, f64)>)) -> (Vec<f64>, Vec<i32>, Vec<i32>) {
+    let mut dist = vec![f64::INFINITY; n];
+    let mut label = vec![-1i32; n];
+    let mut parent = vec![-1i32; n];
+    let mut heap = BinaryHeap::new();
+    for (node, l) in sources {
+        if dist[*node as usize] > 0.0 {
+            dist[*node as usize] = 0.0;
+            label[*node as usize] = *l as i32;
+            heap.push(Reverse((Dist(0.0), *node)));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(Reverse((Dist(d), u))) = heap.pop() {
+        if d > dist[u as usize] {
+            continue;
+        }
+        buf.clear();
+        edges(u as usize, &mut buf);
+        for (v, w) in &buf {
+            let nd = d + *w;
+            if nd < dist[*v as usize] && nd <= limit {
+                dist[*v as usize] = nd;
+                label[*v as usize] = label[u as usize];
+                parent[*v as usize] = u as i32;
+                heap.push(Reverse((Dist(nd), *v)));
+            }
+        }
+    }
+    (dist, label, parent)
+}
+
+/// Capacity and habitability of one cell (B.2 step 2).
+fn capacity(s: &Surface, sp: &Species, t: &Tech, i: usize) -> (f64, bool) {
+    let y = t.yield_ * sp.density * diet_factor(&sp.diet);
+    let area = s.cell_area_km2(i);
+    let ok_air = s.o2_bar >= sp.o2_min_bar && sp.p_min_bar <= s.pressure_bar && s.pressure_bar <= sp.p_max_bar;
+    let tm = s.t_mean_c[i];
+    match sp.habitat {
+        Habitat::Water => {
+            let terr = s.sea[i] || s.lake[i];
+            if !(terr && ok_air && s.wet && sp.t_min_c <= tm && tm <= sp.t_max_c) {
+                return (0.0, terr);
+            }
+            let depth = if s.sea[i] { -s.elev_m[i] } else { 50.0 };
+            let shelf = if depth < 200.0 { 1.0 } else if depth < 1000.0 { 0.45 } else { 0.10 };
+            let coast = s.nbr[i].iter().any(|j| !s.sea[*j as usize]);
+            let nutr = (0.45 + 0.55 * f64::from(u8::from(coast))) * if s.life { 1.0 } else { 0.25 };
+            let ice = if s.ice[i] { 0.25 } else { 1.0 };
+            (area * y * shelf * nutr * ice * (1.1 - (tm - 16.0).abs() / 40.0).clamp(0.2, 1.0), true)
+        }
+        Habitat::Underground => {
+            let terr = !s.sea[i];
+            let tu = tm + 12.0;
+            if !(terr && ok_air && sp.t_min_c <= tu && tu <= sp.t_max_c) {
+                return (0.0, terr);
+            }
+            let base = 0.18 + 0.5 * s.volcano[i] + 0.25 * s.ore(i) + 0.3 * s.fresh[i];
+            (area * y * base.clamp(0.05, 1.0) * if s.wet { 1.0 } else { 0.5 }, true)
+        }
+        Habitat::Land => {
+            let terr = !s.sea[i] && !s.lake[i];
+            if !(terr && ok_air && !s.ice[i] && sp.t_min_c <= tm && tm <= sp.t_max_c && s.land_plants) {
+                return (0.0, terr);
+            }
+            let f = 0.05 + 0.95 * s.fertile[i];
+            let river = (math::ln(1.0 + s.flow_km3y[i].max(0.0)) / 7.0).clamp(0.0, 1.0);
+            let water = (0.1 + 0.9 * s.fresh[i].max(river).max(s.precip_mm[i] / 900.0)).clamp(0.05, 1.0);
+            let warm = (1.15 - (tm - 17.0).abs() / 34.0).clamp(0.08, 1.0);
+            let high = (1.25 - s.elev_m[i] / 3200.0).clamp(0.05, 1.0);
+            (area * y * f * water * warm * high, true)
+        }
+    }
+}
+
+fn travel_factor(s: &Surface, sp: &Species, t: &Tech, i: usize) -> f64 {
+    match sp.habitat {
+        Habitat::Water => if s.sea[i] || s.lake[i] { 0.8 } else { 40.0 },
+        Habitat::Underground => if s.sea[i] { 30.0 } else { 1.6 + if matches!(s.boundary[i], 1 | 2) { 0.7 } else { 0.0 } },
+        Habitat::Land => {
+            if s.sea[i] {
+                1.2 / (t.sea + 0.03)
+            } else if s.lake[i] {
+                1.4
+            } else {
+                s.rough[i] * if s.river[i] { 0.75 } else { 1.0 }
+            }
+        }
+    }
+}
+
+impl PolityGeo {
+    pub fn build(s: &Surface, seed: u64, sp: &Species, tier: TechTier) -> PolityGeo {
+        let t = tech(tier);
+        let n = s.n;
+        let h = |name: &'static str, a: u64, b: u64| stream(seed, DOM_SITE).unit((name, a, b));
+        // 2. capacity
+        let mut k = vec![0.0; n];
+        let mut terr = vec![false; n];
+        for i in 0..n {
+            (k[i], terr[i]) = capacity(s, sp, t, i);
+        }
+        // 3. travel and hard weights per (cell, neighbour slot)
+        let tf: Vec<f64> = (0..n).map(|i| travel_factor(s, sp, t, i)).collect();
+        let along = |i: usize, j: usize| s.next[i] == j as i32 || s.next[j] == i as i32;
+        let mut w: Vec<Vec<f64>> = Vec::with_capacity(n);
+        let mut wh: Vec<Vec<f64>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let (mut wi, mut whi) = (Vec::new(), Vec::new());
+            for j in s.nbr[i].iter().map(|j| *j as usize) {
+                let d = s.km(i, j);
+                let dh = (s.elev_m[i].max(0.0) - s.elev_m[j].max(0.0)).abs();
+                let mut x = d / t.kmd * 0.5 * (tf[i] + tf[j]) * (1.0 + dh / d.max(1.0) / 6.0);
+                if sp.habitat == Habitat::Land && s.sea[i] != s.sea[j] {
+                    x += 3.0;
+                }
+                if s.flow_km3y[j] > 80.0 && !along(i, j) && !s.sea[j] {
+                    x += 0.6;
+                }
+                let mut xh = x * (1.0 + dh / 220.0);
+                if ((s.river[i] && s.flow_km3y[i] > 12.0) || (s.river[j] && s.flow_km3y[j] > 12.0)) && !along(i, j) {
+                    xh += 2.5 * d / t.kmd;
+                }
+                wi.push(x);
+                whi.push(xh);
+            }
+            w.push(wi);
+            wh.push(whi);
+        }
+        // 4. sites
+        let kmax = k.iter().copied().fold(0.0, f64::max);
+        let mut prim: Vec<(f64, u32, Vec<Reason>)> = Vec::new();
+        for i in 0..n {
+            if !(k[i] > 0.0) {
+                continue;
+            }
+            let mut score = 1.5 * math::sqrt(k[i] / kmax);
+            let mut r = Vec::new();
+            let nb = || s.nbr[i].iter().map(|j| *j as usize);
+            let mut add = |on: bool, bonus: f64, why: Reason, score: &mut f64| {
+                if on {
+                    *score += bonus;
+                    r.push(why);
+                }
+            };
+            match sp.habitat {
+                Habitat::Land => {
+                    add(s.river[i], 0.6, Reason::River, &mut score);
+                    add(nb().filter(|j| s.next[*j] == i as i32 && s.flow_km3y[*j] > 2.0).count() >= 2, 0.5, Reason::Confluence, &mut score);
+                    let seas = nb().filter(|j| s.sea[*j]).count();
+                    add((1..=3).contains(&seas), 0.8, Reason::Harbor, &mut score);
+                    add(seas >= 4, 0.25, Reason::Coast, &mut score);
+                    add(s.river[i] && s.flow_km3y[i] > 40.0 && s.elev_m[i] < 400.0, 0.3, Reason::Crossing, &mut score);
+                    add(nb().any(|j| s.lake[j]), 0.3, Reason::Lake, &mut score);
+                    add(s.elev_m[i] > 400.0 && nb().filter(|j| s.elev_m[*j] > s.elev_m[i] + 900.0).count() >= 2, 0.35, Reason::Pass, &mut score);
+                }
+                Habitat::Water => {
+                    add(nb().any(|j| !s.sea[j]) && s.elev_m[i] > -200.0, 0.6, Reason::CoastShelf, &mut score);
+                    add(s.volcano[i] > 0.2, 0.6, Reason::Vent, &mut score);
+                    add(nb().any(|j| s.river[j]), 0.5, Reason::Estuary, &mut score);
+                    add(s.elev_m[i] > -200.0, 0.4, Reason::Reef, &mut score);
+                }
+                Habitat::Underground => {
+                    add(s.volcano[i] > 0.2, 0.6, Reason::Vent, &mut score);
+                    add(s.fresh[i] > 0.3, 0.4, Reason::Aquifer, &mut score);
+                    add(matches!(s.boundary[i], 1 | 2 | 5), 0.3, Reason::Cavern, &mut score);
+                }
+            }
+            add(s.ore(i) > 0.35, 0.5 * s.ore(i), Reason::Ore, &mut score);
+            add(s.salt[i] > 0.4, 0.3, Reason::Salt, &mut score);
+            if r.is_empty() {
+                r.push(if sp.habitat == Habitat::Land { Reason::Farmland } else { Reason::Habitat });
+            }
+            prim.push((score + 0.25 * h("site", i as u64, 0), i as u32, r));
+        }
+        prim.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        prim.truncate(MAX_SETTLEMENTS * 72 / 100);
+        let n_prim = prim.len();
+        let mut sites: Vec<Site> = prim.iter().map(|(score, cell, r)| Site { cell: *cell, slot: 0, primary: true, score: *score, weight: 1.0, reasons: r.clone(), ks: 0.0, uf: 0.0, prov: 0, roads: 0 }).collect();
+        let mut extra: Vec<Site> = Vec::new();
+        for (rank, (score, cell, _)) in prim.iter().enumerate().take(n_prim / 3) {
+            for e in 1..=(if rank < n_prim / 10 { 2u16 } else { 1 }) {
+                extra.push(Site { cell: *cell, slot: e, primary: false, score: 0.45 * score, weight: 0.12 + 0.1 * h("extra", u64::from(*cell), u64::from(e)), reasons: vec![Reason::Farmland], ks: 0.0, uf: 0.0, prov: 0, roads: 0 });
+            }
+        }
+        extra.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.cell.cmp(&b.cell)).then(a.slot.cmp(&b.slot)));
+        extra.truncate(MAX_SETTLEMENTS.saturating_sub(n_prim));
+        sites.extend(extra);
+        // 5. catchments over the hard weights
+        let hard_edges = |i: usize, out: &mut Vec<(u32, f64)>| out.extend(s.nbr[i].iter().copied().zip(wh[i].iter().copied()));
+        let sources: Vec<(u32, u32)> = (0..n_prim).map(|i| (sites[i].cell, i as u32)).collect();
+        let (cdist, catch_of, cparent) = dijkstra(n, &sources, f64::INFINITY, &hard_edges);
+        let mut base = vec![0.0; n_prim];
+        for i in 0..n {
+            if catch_of[i] >= 0 {
+                base[catch_of[i] as usize] += k[i];
+            }
+        }
+        let mut wsum: BTreeMap<u32, f64> = BTreeMap::new();
+        for st in &sites {
+            *wsum.entry(st.cell).or_default() += st.weight;
+        }
+        let prim_of: BTreeMap<u32, usize> = (0..n_prim).map(|i| (sites[i].cell, i)).collect();
+        for st in sites.iter_mut() {
+            st.ks = base[prim_of[&st.cell]] * st.weight / wsum[&st.cell];
+        }
+        let sum_ks = math::sum_neumaier(sites.iter().map(|x| x.ks));
+        let m = sites.len();
+        let harmonic: f64 = (0..m).map(|r| math::powf(r as f64 + 1.0, -0.85)).sum();
+        let top = if m == 0 { 0.0 } else { (0.55 * t.max_city as f64).min(t.urban * sum_ks * 0.62 / harmonic) };
+        for (r, st) in sites.iter_mut().enumerate() {
+            let size = top * math::powf(r as f64 + 1.0, -0.85) * (0.8 + 0.4 * h("uf", r as u64, 0));
+            st.uf = (size / (0.62 * st.ks).max(1.0)).clamp(0.0005, 0.9);
+        }
+        // 6. provinces
+        let comp = |c: u32| if sp.habitat == Habitat::Water { s.sea_id[c as usize] } else { s.land_id[c as usize] };
+        let n_target = ((n_prim as f64 / 6.0).round() as usize).max(1);
+        let hab_km2: f64 = (0..n).filter(|i| terr[*i]).map(|i| s.cell_area_km2(i)).sum();
+        let spacing = 0.75 * math::sqrt(hab_km2 / n_target as f64);
+        let mut seeds: Vec<usize> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for i in 0..n_prim {
+            if seen.insert(comp(sites[i].cell)) {
+                seeds.push(i);
+            }
+        }
+        for i in 0..n_prim {
+            if seeds.len() >= n_target {
+                break;
+            }
+            if !seeds.contains(&i) && seeds.iter().all(|q| s.km(sites[*q].cell as usize, sites[i].cell as usize) >= spacing) {
+                seeds.push(i);
+            }
+        }
+        seeds.sort_unstable();
+        let psrc: Vec<(u32, u32)> = seeds.iter().enumerate().map(|(p, i)| (sites[*i].cell, p as u32)).collect();
+        let (_, plabel, _) = dijkstra(n, &psrc, f64::INFINITY, &hard_edges);
+        let seed_cells: Vec<usize> = seeds.iter().map(|i| sites[*i].cell as usize).collect();
+        let nearest_seed = |cell: u32| seed_cells.iter().enumerate().min_by(|a, b| s.km(*a.1, cell as usize).total_cmp(&s.km(*b.1, cell as usize))).map_or(0, |x| x.0 as u32);
+        for i in 0..sites.len() {
+            let c = sites[i].cell;
+            sites[i].prov = if plabel[c as usize] >= 0 { plabel[c as usize] as u32 } else { nearest_seed(c) };
+        }
+        let pcell: Vec<i32> = (0..n).map(|i| if catch_of[i] >= 0 { sites[catch_of[i] as usize].prov as i32 } else { -1 }).collect();
+        let np = seeds.len();
+        let mut provs: Vec<Prov> = (0..np).map(|_| Prov { main: 0, sites: Vec::new(), k: 0.0, cells: Vec::new(), area_km2: 0.0, lang: 0, faith: 0 }).collect();
+        for (i, st) in sites.iter().enumerate() {
+            provs[st.prov as usize].sites.push(i as u32);
+            provs[st.prov as usize].k += st.ks;
+        }
+        for i in 0..n {
+            if terr[i] && pcell[i] >= 0 {
+                provs[pcell[i] as usize].cells.push(i as u32);
+                provs[pcell[i] as usize].area_km2 += s.cell_area_km2(i);
+            }
+        }
+        for (p, pr) in provs.iter_mut().enumerate() {
+            pr.sites.sort_by(|a, b| sites[*b as usize].score.total_cmp(&sites[*a as usize].score).then(a.cmp(b)));
+            pr.main = pr.sites.first().copied().unwrap_or(seeds[p] as u32);
+        }
+        // adjacency: land contact + straits
+        let passable = |i: usize| if sp.habitat == Habitat::Water { s.sea[i] || s.lake[i] } else { !s.sea[i] };
+        let mut contact: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+        let mut link = |a: i32, b: i32, x: f64| {
+            if a >= 0 && b >= 0 && a != b {
+                let key = (a.min(b) as u32, a.max(b) as u32);
+                let e = contact.entry(key).or_insert(f64::INFINITY);
+                *e = e.min(x);
+            }
+        };
+        for i in 0..n {
+            if !passable(i) {
+                continue;
+            }
+            for (slot, j) in s.nbr[i].iter().enumerate() {
+                if passable(*j as usize) && i < *j as usize {
+                    link(pcell[i], pcell[*j as usize], w[i][slot]);
+                }
+            }
+        }
+        if sp.habitat == Habitat::Land {
+            let limit = t.reach_km * math::sqrt(t.sea);
+            let coast: Vec<(u32, u32)> = (0..n).filter(|i| !s.sea[*i] && pcell[*i] >= 0 && s.nbr[*i].iter().any(|j| s.sea[*j as usize])).map(|i| (i as u32, pcell[i] as u32)).collect();
+            let sea_edges = |i: usize, out: &mut Vec<(u32, f64)>| out.extend(s.nbr[i].iter().filter(|j| s.sea[**j as usize]).map(|j| (*j, s.km(i, *j as usize))));
+            let (sd, sl, _) = dijkstra(n, &coast, limit + 2.0 * s.radius_km * 0.2, &sea_edges);
+            let step = if n > 0 { s.radius_km * math::sqrt(4.0 * std::f64::consts::PI / n as f64) } else { 0.0 };
+            for i in (0..n).filter(|i| s.sea[*i] && sl[*i] >= 0) {
+                for j in s.nbr[i].iter().map(|j| *j as usize) {
+                    let (other, km) = if s.sea[j] { (sl[j], sd[i] + sd[j] + s.km(i, j)) } else { (pcell[j], sd[i] + s.km(i, j)) };
+                    let width = km - step;
+                    if other >= 0 && other != sl[i] && width <= limit {
+                        link(sl[i], other, km / t.kmd / t.sea.max(0.03));
+                    }
+                }
+            }
+        }
+        let mut padj: Vec<Vec<(u32, f64)>> = vec![Vec::new(); np];
+        for ((a, b), cw) in &contact {
+            let (ma, mb) = (sites[provs[*a as usize].main as usize].cell as usize, sites[provs[*b as usize].main as usize].cell as usize);
+            let days = s.km(ma, mb) / t.kmd + 2.0 * cw;
+            padj[*a as usize].push((*b, days));
+            padj[*b as usize].push((*a, days));
+        }
+        for row in padj.iter_mut() {
+            row.sort_by_key(|x| x.0);
+        }
+        // 7. roads
+        let mut best: BTreeMap<(u32, u32), (f64, u32, u32)> = BTreeMap::new();
+        for i in 0..n {
+            for (slot, j) in s.nbr[i].iter().enumerate() {
+                let j = *j as usize;
+                let (a, b) = (catch_of[i], catch_of[j]);
+                if a >= 0 && b >= 0 && a < b {
+                    let total = cdist[i] + w[i][slot] + cdist[j];
+                    let e = best.entry((a as u32, b as u32)).or_insert((f64::INFINITY, 0, 0));
+                    if total < e.0 {
+                        *e = (total, i as u32, j as u32);
+                    }
+                }
+            }
+        }
+        let mut links: Vec<((u32, u32), (f64, u32, u32))> = best.into_iter().collect();
+        links.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.0.cmp(&b.0)));
+        let cap = 30.0 + 2500.0 / t.kmd;
+        let mut dsu: Vec<usize> = (0..n_prim).collect();
+        fn find(d: &mut [usize], mut x: usize) -> usize {
+            while d[x] != x {
+                d[x] = d[d[x]];
+                x = d[x];
+            }
+            x
+        }
+        let mut chosen: Vec<usize> = Vec::new();
+        let mut spare: Vec<usize> = Vec::new();
+        for (li, ((a, b), (total, _, _))) in links.iter().enumerate() {
+            let (ra, rb) = (find(&mut dsu, *a as usize), find(&mut dsu, *b as usize));
+            if ra != rb && *total < 6.0 * cap {
+                dsu[ra] = rb;
+                chosen.push(li);
+            } else if ra == rb && *total < cap {
+                spare.push(li);
+            }
+        }
+        let n_tree = chosen.len();
+        chosen.extend(spare.into_iter().take((n_tree / 6).max(1)));
+        let chain = |mut c: i32| {
+            let mut v = Vec::new();
+            while c >= 0 {
+                v.push(c as u32);
+                c = cparent[c as usize];
+            }
+            v
+        };
+        let mut roads = Vec::new();
+        for li in chosen {
+            let ((a, b), (total, i, j)) = links[li];
+            let mut cells = chain(i as i32);
+            cells.reverse();
+            cells.extend(chain(j as i32));
+            let seas = cells.iter().filter(|c| s.sea[**c as usize]).count();
+            let kind = match sp.habitat {
+                Habitat::Water => RoadKind::Current,
+                Habitat::Underground => RoadKind::Tunnel,
+                Habitat::Land if seas == 0 => RoadKind::Road,
+                Habitat::Land if seas + 2 >= cells.len() => RoadKind::SeaLane,
+                Habitat::Land => RoadKind::Mixed,
+            };
+            let km = cells.windows(2).map(|p| s.km(p[0] as usize, p[1] as usize)).sum();
+            sites[a as usize].roads += 1;
+            sites[b as usize].roads += 1;
+            roads.push(Road { a, b, days: total, km, kind, cells });
+        }
+        for st in sites.iter_mut().filter(|x| x.roads >= 3) {
+            st.reasons.push(Reason::Trade);
+            st.uf = (st.uf * 1.35).clamp(0.002, 0.9);
+        }
+        // 8. cultures
+        let shuffled = |name: &'static str| {
+            let mut v: Vec<u32> = (0..np as u32).collect();
+            v.sort_by(|a, b| stream(seed, DOM_CULTURE).unit((name, *a)).total_cmp(&stream(seed, DOM_CULTURE).unit((name, *b))).then(a.cmp(b)));
+            v
+        };
+        let grow = |seeds: &[u32]| {
+            let src: Vec<(u32, u32)> = seeds.iter().enumerate().map(|(k, p)| (*p, k as u32)).collect();
+            let (_, label, _) = dijkstra(np, &src, f64::INFINITY, &|p, out| out.extend(padj[p].iter().copied()));
+            label
+        };
+        let nl = ((np as f64 / 9.0).round() as usize).max(1).min(np.max(1));
+        let nf = ((np as f64 / 22.0).round() as usize).max(1).min(np.max(1));
+        let lang_seeds: Vec<u32> = shuffled("lang").into_iter().take(nl).collect();
+        let faith_seeds: Vec<u32> = shuffled("faith").into_iter().take(nf).collect();
+        let (ll, fl) = (grow(&lang_seeds), grow(&faith_seeds));
+        // Provinces no seed reaches (islands) speak their own tongue: label by the nearest seed in id space.
+        for p in 0..np {
+            provs[p].lang = if ll[p] >= 0 { ll[p] as u32 } else { (p % nl) as u32 };
+            provs[p].faith = if fl[p] >= 0 { fl[p] as u32 } else { (p % nf) as u32 };
+        }
+        let faiths = (0..nf).map(|f| ((stream(seed, DOM_CULTURE).unit(("kind", f as u32)) * 7.0) as u8).min(6)).collect();
+        PolityGeo { tier, k, terr, sites, catch_of, pcell, provs, padj, roads, n_langs: nl as u32, faiths, sum_ks }
+    }
+
+    pub fn has_sites(&self) -> bool {
+        !self.sites.is_empty()
+    }
+
+    /// near_km of two adjacent provinces: arc between their two closest settlements (A.3.10).
+    pub fn near_km(&self, s: &Surface, p: usize, q: usize) -> f64 {
+        let mut best = f64::INFINITY;
+        for a in &self.provs[p].sites {
+            for b in &self.provs[q].sites {
+                best = best.min(arc(s.xyz[self.sites[*a as usize].cell as usize], s.xyz[self.sites[*b as usize].cell as usize]));
+            }
+        }
+        if best.is_finite() { best * s.radius_km } else { 0.0 }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::surface::tests::earth;
+
+    pub(crate) fn geo(tier: TechTier) -> (Surface, PolityGeo) {
+        let s = Surface::from_planet(&earth());
+        let g = PolityGeo::build(&s, 5, &Species::human(), tier);
+        (s, g)
+    }
+
+    #[test]
+    fn earth_medieval_geo() {
+        let (s, g) = geo(TechTier::Medieval);
+        assert_eq!(g, PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval));
+        assert!(g.sites.len() > 50 && g.sites.len() <= MAX_SETTLEMENTS);
+        assert!(g.sites.iter().all(|x| !s.sea[x.cell as usize] && x.ks >= 0.0 && (0.0005..=0.9).contains(&x.uf)));
+        let ksum: f64 = g.k.iter().sum();
+        assert!((g.sum_ks - ksum).abs() <= 1e-6 * ksum, "all capacity lands in a catchment: {} vs {ksum}", g.sum_ks);
+        // Primary ids come first and in score order; ids are unique.
+        let prim = g.sites.iter().take_while(|x| x.primary).count();
+        assert!(g.sites[prim..].iter().all(|x| !x.primary));
+        assert!(g.sites[..prim].windows(2).all(|w| w[0].score >= w[1].score));
+        let ids: BTreeSet<(u32, u16)> = g.sites.iter().map(|x| (x.cell, x.slot)).collect();
+        assert_eq!(ids.len(), g.sites.len());
+        // Provinces partition the settlements; adjacency is symmetric and sorted.
+        assert_eq!(g.provs.iter().map(|p| p.sites.len()).sum::<usize>(), g.sites.len());
+        assert!(g.provs.iter().all(|p| !p.sites.is_empty() && p.lang < g.n_langs && (p.faith as usize) < g.faiths.len()));
+        for (p, row) in g.padj.iter().enumerate() {
+            assert!(row.windows(2).all(|w| w[0].0 < w[1].0));
+            for (q, d) in row {
+                assert!(*d > 0.0 && g.padj[*q as usize].iter().any(|x| x.0 == p as u32 && x.1 == *d));
+            }
+        }
+        assert!(!g.roads.is_empty() && g.roads.iter().all(|r| r.km > 0.0 && r.cells.len() >= 2));
+        // More food per km2 means more people.
+        let (_, m) = geo(TechTier::Modern);
+        assert!(m.sum_ks > g.sum_ks);
+    }
+
+    #[test]
+    fn other_habitats() {
+        let s = Surface::from_planet(&earth());
+        let w = PolityGeo::build(&s, 5, &Species::aquatic(), TechTier::Bronze);
+        assert!(w.has_sites() && w.sites.iter().all(|x| s.sea[x.cell as usize] || s.lake[x.cell as usize]));
+        assert!(w.roads.iter().all(|r| r.kind == RoadKind::Current));
+        let c = PolityGeo::build(&s, 5, &Species::cave(), TechTier::Bronze);
+        assert!(c.sites.iter().all(|x| !s.sea[x.cell as usize]));
+    }
+}

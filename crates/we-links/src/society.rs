@@ -1,0 +1,539 @@
+//! Society in the scene (w2 3.10, link_society): orders and morale words (order, hearten, hold, charge,
+//! incite, intimidate), how people are addressed, captives, and at the end the engagement tally and
+//! the law cases.
+
+use crate::error::LinkResult;
+use crate::geom;
+use crate::ids::{ActionId, LinkId, PortFail, Target};
+use crate::registry::{ActionDecl, Engagement, LawCase, Link, LinkWorld};
+use crate::scene::{ActionResult, Intent, Moves, Scene, SceneEvent, SceneEventKind};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use we_contracts::effect::{Effect, OffenceKind};
+use we_contracts::scales::{FearState, Feel, FightStatus, Posture};
+use we_core::id::ActorId;
+
+
+/// State of a captive.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptiveState {
+    Accepted,
+    Disarmed,
+    Bound,
+    Guarded,
+}
+
+/// A captive held by a captor. 'state' is the last step taken; what was done to the captive is
+/// kept in separate flags (a guard set after a bind keeps the bonds, w2 2.9 "bound, disarmed,
+/// guarded_by").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Captive {
+    pub captor: ActorId,
+    pub state: CaptiveState,
+    pub since_min: i64,
+    #[serde(default)]
+    pub bound: bool,
+    #[serde(default)]
+    pub disarmed: bool,
+    /// Who guards the captive (None = unguarded).
+    #[serde(default)]
+    pub guarded_by: Option<ActorId>,
+}
+
+impl Captive {
+    /// Bound now (the flag, or a record saved before the flags whose last step was the bind).
+    pub fn is_bound(&self) -> bool {
+        self.bound || self.state == CaptiveState::Bound
+    }
+}
+
+/// Holds its ground on a hold order (w2 3.9): a holder that is not panicking does not flee.
+pub fn holds_ground(s: &Scene, a: ActorId) -> bool {
+    s.society.holding.get(&a) == Some(&true) && s.actor(a).is_some_and(|x| x.fear != FearState::Panic)
+}
+
+/// The tie event "spared" of a captive towards the captor (w2 3.9: accept and release): a debt of
+/// gratitude, +1 on the debt scale \[NEW\] scale and size. Persons only.
+fn spared(s: &mut Scene, captive: ActorId, captor: ActorId) {
+    if let (Some(a), Some(b)) = (captive.person(), captor.person()) {
+        if a != b {
+            s.effects.push(Effect::Tie { a, b, scale: we_contracts::scales::TieScale::Debt, delta: 1 });
+        }
+    }
+}
+
+/// Society store of the scene.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct SocietyScene {
+    pub cases: Vec<LawCase>,
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub captives: BTreeMap<ActorId, Captive>,
+    /// Orders given this scene (w2 2.9).
+    pub order_log: Vec<crate::social::OrderRec>,
+    /// Social profiles of the cast.
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub prof: BTreeMap<ActorId, crate::social::SocialProfile>,
+    /// Side specs (signs) and relations of the scene.
+    pub specs: Vec<we_contracts::social::SideSpec>,
+    pub relations: Vec<we_contracts::social::SideRelation>,
+    /// Side guesses: (observer, other) -> guess; and who was perceived at all.
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub guess: BTreeMap<(ActorId, ActorId), crate::social::SideGuess>,
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub seen: BTreeMap<ActorId, std::collections::BTreeSet<ActorId>>,
+    /// Fear shift points per person from addresses (0..100 scale, negative = heartened).
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub fear: BTreeMap<ActorId, f64>,
+    /// Refused exhortations per hearer (repeated addresses wear out).
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub refusals: BTreeMap<ActorId, u32>,
+    /// Who held position on an order (hold): until the order changes.
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub holding: BTreeMap<ActorId, bool>,
+    /// Side of every actor at the start (for the tally of the fled).
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub start_sides: BTreeMap<ActorId, we_contracts::keys::SideId>,
+    /// Deeds of the fight in scene order (w2 3.9 law at scene end), recorded by the fight link.
+    #[serde(default)]
+    pub deeds: Vec<Deed>,
+    /// Median (reference) monthly income of the scene's settlement for the status rule.
+    #[serde(default)]
+    pub median_income: Option<f64>,
+    /// Wound ids of every actor at scene start (the tally counts only wounds gained since).
+    #[serde(default, with = "we_contracts::validate::pairs")]
+    pub start_wounds: BTreeMap<ActorId, std::collections::BTreeSet<we_contracts::keys::WoundId>>,
+}
+
+/// The kin term of b to a from the world's households (w2 3.9 address, \[NEW\] mapping): the
+/// household head is to a member what the member's relation implies (a son's head is his father
+/// or mother by the head's sex), a member is to the head the relation itself, and two children of
+/// one head are siblings. None for non-kin or unknown people.
+pub fn kin_term(st: &we_sim::WorldState, a: we_core::id::PersonId, b: we_core::id::PersonId) -> Option<we_society::kin::KinTerm> {
+    use we_sim::state::Relation as R;
+    use we_society::kin::KinTerm as K;
+    let pa = st.people.get(a)?;
+    let pb = st.people.get(b)?;
+    let male = |p: &we_sim::Person| p.core.sex == Some(we_contracts::scales::Sex::Male);
+    // b is a's head: what is the head to someone of a's relation
+    if pa.core.head == Some(b) && a != b {
+        let m = male(pb);
+        return Some(match pa.core.relation? {
+            R::Son | R::Daughter => if m { K::Father } else { K::Mother },
+            R::Mother | R::Father => if m { K::Son } else { K::Daughter },
+            R::Brother | R::Sister => if m { K::Brother } else { K::Sister },
+            R::Husband => K::Wife,
+            R::Partner => K::Partner,
+            R::Grandmother | R::Grandfather => if m { K::Grandson } else { K::Granddaughter },
+            R::Cousin => if m { K::CousinM } else { K::CousinF },
+            _ => return None,
+        });
+    }
+    // a is b's head: b is to a its relation
+    if pb.core.head == Some(a) && a != b {
+        return Some(match pb.core.relation? {
+            R::Son => K::Son,
+            R::Daughter => K::Daughter,
+            R::Mother => K::Mother,
+            R::Father => K::Father,
+            R::Brother => K::Brother,
+            R::Sister => K::Sister,
+            R::Husband => K::Husband,
+            R::Partner => K::Partner,
+            R::Grandmother => K::Grandmother,
+            R::Grandfather => K::Grandfather,
+            R::Cousin => if male(pb) { K::CousinM } else { K::CousinF },
+            _ => return None,
+        });
+    }
+    // children of one head are siblings
+    if pa.core.head.is_some() && pa.core.head == pb.core.head && a != b {
+        let child = |p: &we_sim::Person| matches!(p.core.relation, Some(R::Son) | Some(R::Daughter));
+        if child(pa) && child(pb) {
+            return Some(if pb.core.relation == Some(R::Son) { K::Brother } else { K::Sister });
+        }
+    }
+    None
+}
+
+/// Loads the kin terms between the scene's persons and the settlement's median income from the
+/// world (society scene start).
+pub fn load_kin(s: &mut Scene, st: &we_sim::WorldState) {
+    let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+    for a in &ids {
+        let Some(pa) = a.person() else { continue };
+        let mut terms = BTreeMap::new();
+        for b in &ids {
+            if let Some(t) = b.person().and_then(|pb| kin_term(st, pa, pb)) {
+                terms.insert(*b, t);
+            }
+        }
+        if let Some(x) = s.actor_mut(*a) {
+            if !terms.is_empty() {
+                x.kin = terms;
+            }
+        }
+    }
+    s.society.median_income = s.site.and_then(|site| st.sites.get(site)).map(|x| x.ref_income.0 as f64);
+}
+
+/// One deed of the fight that the law may judge (w2 3.9 `LAW_OF_CODE`: hit -> struck, wound ->
+/// wounded, died -> killed).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Deed {
+    pub moment: u32,
+    pub minute: i64,
+    /// "struck", "wounded" or "killed".
+    pub offence: String,
+    pub actor: ActorId,
+    pub victim: ActorId,
+    /// The victim had struck the actor before the actor first struck the victim in this scene.
+    pub self_defence: bool,
+    /// Observers who had perceived the actor by the time of the deed (alive, not actor or victim).
+    pub witnesses: Vec<ActorId>,
+}
+
+/// Law code of a fight event code (w2 3.9 `LAW_OF_CODE`).
+pub fn law_of_code(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "hit" | "free_strike" => "struck",
+        "wound" => "wounded",
+        "died" => "killed",
+        _ => return None,
+    })
+}
+
+/// Records the deeds of one fight moment (called by the fight link after each moment).
+/// A hit or free strike: the striker struck the target. A wound event names the wounded as actor
+/// and the striker as target (a striker's own wound, flagged `striker`, is no deed). A death is
+/// a killing by the last one who struck or wounded the dead in this scene; a death nobody caused
+/// (bleeding without a striker, drowning alone) is no deed.
+pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent]) {
+    for e in events {
+        let Some(off) = law_of_code(e.code.as_str()) else { continue };
+        let data = e.data.get();
+        let tgt = e.target.as_ref().and_then(|t| t.actor());
+        let (actor, victim) = match off {
+            "struck" => match (e.actor, tgt) {
+                (Some(a), Some(v)) => (a, v),
+                _ => continue,
+            },
+            "wounded" => {
+                if data.get("striker").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                match (tgt, e.actor) {
+                    (Some(a), Some(v)) => (a, v),
+                    _ => continue,
+                }
+            }
+            _ => {
+                let Some(dead) = e.actor else { continue };
+                let Some(killer) = s.society.deeds.iter().rev().find(|d| d.victim == dead && d.actor != dead).map(|d| d.actor) else { continue };
+                (killer, dead)
+            }
+        };
+        if actor == victim {
+            continue;
+        }
+        // self-defence: the victim struck the actor before the actor first struck the victim (an
+        // aggressor does not gain it by being struck back) \[NEW\] refinement of "victim already
+        // struck the actor"
+        let first_by_victim = s.society.deeds.iter().position(|d| d.actor == victim && d.victim == actor);
+        let first_by_actor = s.society.deeds.iter().position(|d| d.actor == actor && d.victim == victim);
+        let self_defence = match (first_by_victim, first_by_actor) {
+            (Some(v), Some(a)) => v < a,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let mut witnesses: Vec<ActorId> = s
+            .society
+            .seen
+            .iter()
+            .filter(|(o, set)| **o != actor && **o != victim && set.contains(&actor) && s.actor(**o).is_some_and(|x| x.alive))
+            .map(|(o, _)| *o)
+            .collect();
+        witnesses.sort();
+        s.society.deeds.push(Deed { moment: s.moment, minute: s.minute, offence: off.to_string(), actor, victim, self_defence, witnesses });
+    }
+}
+
+/// Law cases of the scene's fight deeds: one case per (actor, victim, offence), the first deed's
+/// self-defence flag, the witnesses of all such deeds merged.
+pub fn deed_cases(s: &Scene) -> Vec<LawCase> {
+    let mut out: Vec<LawCase> = Vec::new();
+    for d in &s.society.deeds {
+        if let Some(c) = out.iter_mut().find(|c| c.actor == d.actor && c.victim == Some(d.victim) && c.offence == d.offence) {
+            for w in &d.witnesses {
+                if !c.witnesses.contains(w) {
+                    c.witnesses.push(*w);
+                }
+            }
+            c.witnesses.sort();
+            continue;
+        }
+        out.push(LawCase { minute: d.minute, offence: d.offence.clone(), actor: d.actor, victim: Some(d.victim), witnesses: d.witnesses.clone(), self_defence: d.self_defence });
+    }
+    out
+}
+
+/// The world offence kind of a scene law case: the society key (the contract scale has every
+/// society offence row, wounding included).
+pub fn offence_kind(offence: &str) -> Option<OffenceKind> {
+    offence.parse::<OffenceKind>().ok()
+}
+
+/// Hands a scene law case to the world law (w2 3.9 `law.consequences` through we-sim): a raw case
+/// with the scene's witnesses and self-defence flag, the victim alive at the end, the actor gone
+/// when he left the arena, war when the polities of the two are at war. Only person actors are
+/// judged. Returns the raw index, None when it is no offence.
+pub fn record_case(s: &Scene, st: &mut we_sim::WorldState, c: &LawCase) -> Option<usize> {
+    let kind = offence_kind(&c.offence)?;
+    let actor = c.actor.person()?;
+    let victim = c.victim.and_then(|v| v.person());
+    let victim_alive = c.victim.is_none_or(|v| s.actor(v).map_or_else(|| victim.and_then(|p| st.people.get(p)).is_some_and(|p| p.core.alive), |x| x.alive));
+    let actor_left = s.actor(c.actor).is_some_and(|x| x.pos.is_none());
+    let at_war = victim.is_some_and(|v| st.people.get(actor).is_some() && st.people.get(v).is_some() && we_sim::polity::stance(st, actor, v) == we_sim::polity::Stance::Enemy);
+    let at = s.start + we_core::time::Span::minutes((c.minute - s.start.minute().0).max(0));
+    let raw = we_sim::law::RawCase { at, kind, actor, victim, witnesses: c.witnesses.iter().filter_map(|w| w.person()).collect(), victim_alive, actor_left, self_defence: c.self_defence, at_war_with_victim: at_war };
+    we_sim::law::record_offence(st, raw)
+}
+
+/// How a speaker addresses a listener (w2 3.10): by name when known, by rank when above, else plain.
+pub fn address(s: &Scene, speaker: ActorId, listener: ActorId) -> &'static str {
+    let (Some(a), Some(b)) = (s.actor(speaker), s.actor(listener)) else { return "plain" };
+    if b.rank > a.rank {
+        "honorific"
+    } else if a.known.contains_key(&listener) {
+        "name"
+    } else if b.rank + 1 < a.rank {
+        "familiar"
+    } else {
+        "plain"
+    }
+}
+
+fn surrendered(s: &Scene, b: ActorId) -> bool {
+    s.fight.as_ref().is_some_and(|f| f.has_status(b, FightStatus::Surrendered)) || s.actor(b).is_some_and(|x| x.bound)
+}
+
+fn in_reach(s: &Scene, a: ActorId, b: ActorId) -> bool {
+    s.dist(a, b).is_some_and(|d| d <= geom::FIST_REACH_M + 0.5)
+}
+
+fn offer_accept(s: &Scene, a: ActorId) -> Vec<Target> {
+    if !s.actor(a).is_some_and(|x| x.able()) {
+        return vec![];
+    }
+    s.actors.keys().filter(|b| **b != a && surrendered(s, **b) && !s.society.captives.contains_key(b)).map(|b| Target::Actor(*b)).collect()
+}
+
+fn mine(s: &Scene, a: ActorId) -> Vec<Target> {
+    s.society.captives.iter().filter(|(b, c)| c.captor == a && in_reach(s, a, **b)).map(|(b, _)| Target::Actor(*b)).collect()
+}
+
+fn apply_accept(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
+    let Some(b) = i.target.actor().filter(|b| offer_accept(s, a).contains(&Target::Actor(*b))) else { return ActionResult::refused(PortFail::NoReach) };
+    s.society.captives.insert(b, Captive { captor: a, state: CaptiveState::Accepted, since_min: s.minute, bound: false, disarmed: false, guarded_by: None });
+    if let Some(f) = s.fight.as_mut() {
+        f.status.entry(b).or_default().insert(FightStatus::Captive);
+    }
+    s.effects.push(Effect::Surrender { who: b, to: a });
+    spared(s, b, a);
+    ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::Captive { state: "accepted".into() }), target: Target::Actor(b), ..Default::default() }
+}
+
+fn set_state(s: &mut Scene, a: ActorId, i: &Intent, st: CaptiveState, name: &str) -> ActionResult {
+    let Some(b) = i.target.actor().filter(|b| mine(s, a).contains(&Target::Actor(*b))) else { return ActionResult::refused(PortFail::NoReach) };
+    match st {
+        CaptiveState::Disarmed => {
+            let at = s.pos(b);
+            for it in s.held_items(b) {
+                if let Some(x) = s.items.get_mut(&it) {
+                    x.holder = None;
+                    x.slot = None;
+                    x.at = at;
+                }
+            }
+            if let Some(x) = s.actor_mut(b) {
+                for h in x.hands.iter_mut() {
+                    *h = None;
+                }
+            }
+        }
+        CaptiveState::Bound => {
+            if let Some(x) = s.actor_mut(b) {
+                x.bound = true;
+                if x.posture == Posture::Stand {
+                    x.posture = Posture::Sit;
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(c) = s.society.captives.get_mut(&b) {
+        c.state = st;
+        match st {
+            CaptiveState::Disarmed => c.disarmed = true,
+            CaptiveState::Bound => c.bound = true,
+            CaptiveState::Guarded => c.guarded_by = Some(a),
+            CaptiveState::Accepted => {}
+        }
+    }
+    ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::Captive { state: name.into() }), target: Target::Actor(b), ..Default::default() }
+}
+
+fn offer_mine(s: &Scene, a: ActorId) -> Vec<Target> {
+    if s.actor(a).is_some_and(|x| x.able()) {
+        mine(s, a)
+    } else {
+        vec![]
+    }
+}
+
+fn apply_disarm(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
+    set_state(s, a, i, CaptiveState::Disarmed, "disarmed")
+}
+fn apply_bind(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
+    set_state(s, a, i, CaptiveState::Bound, "bound")
+}
+fn apply_guard(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
+    set_state(s, a, i, CaptiveState::Guarded, "guarded")
+}
+fn apply_release(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
+    let Some(b) = i.target.actor().filter(|b| mine(s, a).contains(&Target::Actor(*b))) else { return ActionResult::refused(PortFail::NoReach) };
+    s.society.captives.remove(&b);
+    spared(s, b, a);
+    if let Some(x) = s.actor_mut(b) {
+        x.bound = false;
+    }
+    if let Some(f) = s.fight.as_mut() {
+        if let Some(st) = f.status.get_mut(&b) {
+            st.remove(&FightStatus::Captive);
+        }
+    }
+    ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::Captive { state: "released".into() }), target: Target::Actor(b), ..Default::default() }
+}
+
+/// Engagement tally per side: dead, wounded, fled, captured. Wounded = a wound gained in this
+/// scene (wound ids not on the sheet at scene start); an old wound is no battle wound.
+pub fn tally(s: &Scene) -> Engagement {
+    let mut e = Engagement { scene: s.key.clone(), minute: s.minute, sides: BTreeMap::new() };
+    for (a, side) in &s.society.start_sides {
+        let row = e.sides.entry(*side).or_insert([0; 4]);
+        let Some(x) = s.actor(*a) else { continue };
+        let old = s.society.start_wounds.get(a);
+        let fresh = x.sheet.wounds.iter().any(|w| old.is_none_or(|o| !o.contains(&w.id)));
+        if !x.alive {
+            row[0] += 1;
+        } else if fresh {
+            row[1] += 1;
+        }
+        if x.alive && x.pos.is_none() {
+            row[2] += 1;
+        }
+        if s.society.captives.contains_key(a) {
+            row[3] += 1;
+        }
+    }
+    e
+}
+
+/// The society link.
+pub struct SocietyLink;
+
+impl Link for SocietyLink {
+    fn id(&self) -> LinkId {
+        LinkId::Society
+    }
+    fn scene_start(&self, s: &mut Scene, w: &mut LinkWorld<'_>) -> LinkResult<()> {
+        s.society = SocietyScene::default();
+        load_kin(s, w.state);
+        crate::social::start(s);
+        for a in s.actors.values() {
+            if let Some(sd) = a.side {
+                s.society.start_sides.insert(a.id, sd);
+            }
+            if let Some(c) = w.data.captives.get(&a.id) {
+                s.society.captives.insert(a.id, c.clone());
+            }
+            s.society.start_wounds.insert(a.id, a.sheet.wounds.iter().map(|w| w.id).collect());
+        }
+        // a captive still bound in the world is bound in this scene
+        let bound: Vec<ActorId> = s.society.captives.iter().filter(|(_, c)| c.is_bound()).map(|(a, _)| *a).collect();
+        for a in bound {
+            if let Some(x) = s.actor_mut(a) {
+                x.bound = true;
+                if x.posture == Posture::Stand {
+                    x.posture = Posture::Sit;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Addressed flags: a percept of someone speaking to me (focus on me) gets the Addressed flag.
+    fn perceive(&self, s: &mut Scene, p: &mut crate::scene::Percepts) -> LinkResult<()> {
+        crate::social::guess_step(s, p);
+        for (obs, list) in p.iter_mut() {
+            for x in list.iter_mut() {
+                if let we_contracts::perception::PerceptSource::Actor(src) = x.src {
+                    if s.perception.focus.get(&src) == Some(obs) && matches!(x.level, we_contracts::scales::PerceptLevel::Hearing(_)) && !x.flags.contains(&we_contracts::scales::PerceptFlag::Addressed) {
+                        x.flags.push(we_contracts::scales::PerceptFlag::Addressed);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Holding actors do not flee.
+    fn resolve(&self, s: &mut Scene, moves: &Moves) -> LinkResult<Vec<SceneEvent>> {
+        let mut out = Vec::new();
+        crate::social::fade_orders(s, moves);
+        for (a, m) in moves {
+            // the space and fight links keep a holder in place; the diag records the refused flight
+            if (m.verb.as_deref() == Some("flee") || m.fight.as_deref() == Some("flee")) && holds_ground(s, *a) {
+                s.diag.push(crate::scene::Diag { link: LinkId::Society, code: "hold.no_flee".into(), subject: a.to_string() });
+            }
+            if m.verb.as_deref() == Some("surrender") {
+                out.push(SceneEvent::new(SceneEventKind::Captive { state: "surrendered".into() }, Some(*a), s.moment));
+            }
+        }
+        Ok(out)
+    }
+    fn scene_end(&self, s: &mut Scene, w: &mut LinkWorld<'_>, _l: Option<&we_contracts::scene::SceneLog>) -> LinkResult<()> {
+        if !s.society.start_sides.is_empty() && s.fight.is_some() {
+            w.data.engagements.push(tally(s));
+        }
+        // law (w2 3.9): fight deeds and the cases of the item ports go to the world law directly
+        // (with the scene's witnesses), then become cases at once (we-sim take_new is idempotent)
+        let mut cases = deed_cases(s);
+        cases.extend(std::mem::take(&mut s.society.cases));
+        let mut recorded = false;
+        for c in cases {
+            recorded |= record_case(s, w.state, &c).is_some();
+            w.data.law_queue.push(c);
+        }
+        if recorded {
+            we_sim::law::take_new(w.state);
+        }
+        for (a, c) in &s.society.captives {
+            w.data.captives.insert(*a, c.clone());
+        }
+        let released: Vec<ActorId> = w.data.captives.keys().copied().filter(|a| s.actors.contains_key(a) && !s.society.captives.contains_key(a)).collect();
+        for a in released {
+            w.data.captives.remove(&a);
+        }
+        Ok(())
+    }
+    fn actions(&self) -> Vec<ActionDecl> {
+        let mut v = crate::social::actions();
+        v.extend(vec![
+            ActionDecl { id: ActionId::CaptiveAccept, offer: Some(offer_accept), apply: apply_accept, hidden: false },
+            ActionDecl { id: ActionId::CaptiveDisarm, offer: Some(offer_mine), apply: apply_disarm, hidden: false },
+            ActionDecl { id: ActionId::CaptiveBind, offer: Some(offer_mine), apply: apply_bind, hidden: false },
+            ActionDecl { id: ActionId::CaptiveGuard, offer: Some(offer_mine), apply: apply_guard, hidden: false },
+            ActionDecl { id: ActionId::CaptiveRelease, offer: Some(offer_mine), apply: apply_release, hidden: false },
+        ]);
+        v
+    }
+}

@@ -1,0 +1,261 @@
+//! Homes and addresses (w1 3.18.1): recomputed from seed + persons, never stored except the
+//! address mirrored on the person. Fixes w1 7.17: relocation hosts are the person's own
+//! household kin, collisions between unrelated persons are resolved, the parents' shared address
+//! does not depend on processing order.
+use crate::det::{stream, D_HOME};
+use crate::state::{Relation, WorldState};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use we_core::id::{PersonId, SiteId};
+use we_core::time::LocalDay;
+
+/// Largest house number on a street (w1 3.18.1 `HOUSE_MAX`).
+pub const HOUSE_MAX: u64 = 120;
+/// Largest flat number in a house (`FLAT_MAX`).
+pub const FLAT_MAX: u64 = 80;
+/// Streets per settlement used for hashing \[NEW\] \[unverified\].
+pub const STREETS: u64 = 40;
+
+/// An address: typed data, rendered by clients.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Address {
+    pub street: u32,
+    pub house: u16,
+    pub flat: Option<u16>,
+}
+
+impl core::fmt::Display for Address {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.flat {
+            Some(fl) => write!(f, "s{}.h{}.f{}", self.street, self.house, fl),
+            None => write!(f, "s{}.h{}", self.street, self.house),
+        }
+    }
+}
+
+impl Address {
+    /// Parses the `Display` form back.
+    pub fn parse(s: &str) -> Option<Address> {
+        let mut it = s.split('.');
+        let street = it.next()?.strip_prefix('s')?.parse().ok()?;
+        let house = it.next()?.strip_prefix('h')?.parse().ok()?;
+        let flat = match it.next() {
+            Some(f) => Some(f.strip_prefix('f')?.parse().ok()?),
+            None => None,
+        };
+        if it.next().is_some() {
+            return None;
+        }
+        Some(Address { street, house, flat })
+    }
+}
+
+/// Kind of housing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HousingKind {
+    OwnHouse,
+    OwnFlat,
+    RentedHouse,
+    RentedFlat,
+}
+
+/// Why and when a person moved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub day: LocalDay,
+    pub cause: String,
+    pub from: Address,
+}
+
+/// Home of one person (w1 2 `HomeRec`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeRec {
+    pub address: Address,
+    pub housing: HousingKind,
+    pub site: SiteId,
+    pub with_head: bool,
+    pub holders: Vec<PersonId>,
+    pub moved: Option<Moved>,
+}
+
+fn hashed(st: &WorldState, pid: PersonId, urban: bool, salt: &str) -> Address {
+    let s = stream(st.seed, D_HOME).sub(pid).sub(salt);
+    Address { street: s.below("street", STREETS) as u32, house: 1 + s.below("house", HOUSE_MAX) as u16, flat: if urban { Some(1 + s.below("flat", FLAT_MAX) as u16) } else { None } }
+}
+
+fn bump(mut a: Address, used: &BTreeSet<(SiteId, Address)>, site: SiteId) -> Address {
+    let mut guard = 0;
+    while used.contains(&(site, a.clone())) && guard < HOUSE_MAX {
+        a.house = 1 + (u64::from(a.house) % HOUSE_MAX) as u16;
+        guard += 1;
+    }
+    a
+}
+
+/// Does this relation live with the head (w1 3.18.1 "who lives with the head")? Partner and
+/// children always; parents while the head is younger than 25 years \[NEW rule replacing the housing string\].
+pub fn lives_with_head(rel: Relation, head_age: f64) -> bool {
+    match rel {
+        Relation::Husband | Relation::Wife | Relation::Spouse | Relation::Partner | Relation::Son | Relation::Daughter => true,
+        Relation::Mother | Relation::Father => head_age < 25.0,
+        _ => false,
+    }
+}
+
+/// The home plan of every alive person (w1 3.18.1).
+pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
+    let mut out: BTreeMap<PersonId, HomeRec> = BTreeMap::new();
+    let mut used: BTreeSet<(SiteId, Address)> = BTreeSet::new();
+    let at = st.now;
+    let housing = |urban: bool, rented: bool| match (urban, rented) {
+        (true, true) => HousingKind::RentedFlat,
+        (true, false) => HousingKind::OwnFlat,
+        (false, true) => HousingKind::RentedHouse,
+        (false, false) => HousingKind::OwnHouse,
+    };
+    // Pass 1: heads and loners (everyone who is not placed relative to a head), in id order.
+    for (pid, p) in st.people.iter() {
+        if !p.core.alive {
+            continue;
+        }
+        let head = p.core.head.filter(|h| *h != pid && st.people.get(*h).is_some_and(|x| x.core.alive && x.core.site == p.core.site));
+        if head.is_some() {
+            continue;
+        }
+        let urban = st.sites.get(p.core.site).is_some_and(|s| s.urban);
+        let a = bump(hashed(st, pid, urban, "own"), &used, p.core.site);
+        used.insert((p.core.site, a.clone()));
+        let rented = p.econ.home.as_ref().is_some_and(|h| h.rent.0 > 0);
+        out.insert(pid, HomeRec { address: a, housing: housing(urban, rented), site: p.core.site, with_head: false, holders: vec![pid], moved: None });
+    }
+    // Pass 2: members of a household.
+    let mut parents_home: BTreeMap<PersonId, Address> = BTreeMap::new();
+    for (pid, p) in st.people.iter() {
+        if !p.core.alive || out.contains_key(&pid) {
+            continue;
+        }
+        let Some(head) = p.core.head else { continue };
+        let Some(hrec) = out.get(&head).cloned() else { continue };
+        let head_age = st.people.get(head).map(|h| h.core.age_years(at)).unwrap_or(30.0);
+        let rel = p.core.relation.unwrap_or(Relation::Acquaintance);
+        let urban = hrec.address.flat.is_some();
+        let rented = p.econ.home.as_ref().is_some_and(|h| h.rent.0 > 0);
+        let rec = if lives_with_head(rel, head_age) {
+            HomeRec { address: hrec.address.clone(), housing: hrec.housing, site: hrec.site, with_head: true, holders: vec![pid, head], moved: None }
+        } else if rel == Relation::Neighbor {
+            let a = match hrec.address.flat {
+                Some(hf) => {
+                    let mut f = 1 + stream(st.seed, D_HOME).sub(pid).below("flat", FLAT_MAX) as u16;
+                    if f == hf {
+                        f = 1 + (u64::from(f) % FLAT_MAX) as u16;
+                    }
+                    Address { flat: Some(f), ..hrec.address.clone() }
+                }
+                None => Address { house: 1 + (u64::from(hrec.address.house) % HOUSE_MAX) as u16, ..hrec.address.clone() },
+            };
+            used.insert((hrec.site, a.clone()));
+            HomeRec { address: a, housing: housing(urban, rented), site: hrec.site, with_head: false, holders: vec![pid], moved: None }
+        } else if matches!(rel, Relation::Mother | Relation::Father) {
+            // Both parents share one address keyed by the head, whoever is processed first.
+            let a = parents_home.entry(head).or_insert_with(|| bump(hashed(st, head, urban, "parents"), &used, hrec.site)).clone();
+            used.insert((hrec.site, a.clone()));
+            HomeRec { address: a, housing: housing(urban, rented), site: hrec.site, with_head: false, holders: vec![pid], moved: None }
+        } else {
+            let a = bump(hashed(st, pid, urban, "own"), &used, hrec.site);
+            used.insert((hrec.site, a.clone()));
+            HomeRec { address: a, housing: housing(urban, rented), site: hrec.site, with_head: false, holders: vec![pid], moved: None }
+        };
+        out.insert(pid, rec);
+    }
+    // Key holders: everyone at an address holds its keys; a landlord holds the head's keys.
+    let mut by_addr: BTreeMap<(SiteId, Address), Vec<PersonId>> = BTreeMap::new();
+    for (pid, r) in &out {
+        by_addr.entry((r.site, r.address.clone())).or_default().push(*pid);
+    }
+    for (pid, p) in st.people.iter() {
+        if p.core.relation == Some(Relation::Landlord) {
+            if let Some(h) = p.core.head.and_then(|h| out.get(&h)).map(|r| (r.site, r.address.clone())) {
+                if p.core.site == h.0 {
+                    by_addr.entry(h).or_default().push(pid);
+                }
+            }
+        }
+    }
+    for r in out.values_mut() {
+        if let Some(v) = by_addr.get(&(r.site, r.address.clone())) {
+            let mut h = v.clone();
+            h.sort();
+            h.dedup();
+            r.holders = h;
+        }
+    }
+    // Relocation of the displaced (w1 3.18.1): move in with own household kin whose home is not lost, else rent.
+    let lost: BTreeSet<(SiteId, Address)> = st.people.iter().filter_map(|(_, p)| p.ext.displaced.as_ref().map(|d| (p.core.site, d.from.clone()))).collect();
+    let displaced: Vec<PersonId> = st.people.iter().filter(|(_, p)| p.core.alive && p.ext.displaced.is_some()).map(|(id, _)| id).collect();
+    for pid in displaced {
+        let Some(p) = st.people.get(pid) else { continue };
+        let Some(d) = p.ext.displaced.clone() else { continue };
+        let fam = p.core.head.unwrap_or(pid);
+        let host = st
+            .people
+            .iter()
+            .filter(|(id, x)| *id != pid && x.core.alive && x.core.site == p.core.site && (x.core.head == Some(fam) || *id == fam))
+            .filter_map(|(id, _)| out.get(&id).map(|r| (id, r.clone())))
+            .find(|(_, r)| !lost.contains(&(r.site, r.address.clone())));
+        let rec = match host {
+            Some((_, r)) => {
+                let mut holders = r.holders.clone();
+                holders.push(pid);
+                holders.sort();
+                holders.dedup();
+                HomeRec { holders, with_head: false, moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from.clone() }), ..r }
+            }
+            None => {
+                let urban = d.from.flat.is_some();
+                let s = stream(st.seed, D_HOME).sub(pid).sub("moved").sub(d.day);
+                let a = Address { street: d.from.street, house: 1 + s.below("house", HOUSE_MAX) as u16, flat: if urban { Some(1 + s.below("flat", FLAT_MAX) as u16) } else { None } };
+                let a = bump(a, &lost, p.core.site);
+                HomeRec { address: a, housing: housing(urban, true), site: p.core.site, with_head: false, holders: vec![pid], moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from.clone() }) }
+            }
+        };
+        out.insert(pid, rec);
+    }
+    out
+}
+
+/// Mirrors the planned address onto every person (kept in the snapshot so readers need no recompute).
+pub fn assign(st: &mut WorldState) {
+    let p = plan(st);
+    for (pid, rec) in p {
+        if let Some(x) = st.people.get_mut(pid) {
+            x.ext.address = Some(rec.address);
+        }
+    }
+}
+
+/// Same address = one household.
+pub fn residents_of(st: &WorldState, site: SiteId, address: &Address) -> Vec<PersonId> {
+    st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site && p.ext.address.as_ref() == Some(address)).map(|(id, _)| id).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_round_trip() {
+        for a in [Address { street: 3, house: 17, flat: Some(80) }, Address { street: 0, house: 1, flat: None }] {
+            assert_eq!(Address::parse(&a.to_string()), Some(a));
+        }
+        assert_eq!(Address::parse("x1.h2"), None);
+    }
+
+    #[test]
+    fn who_lives_with_head() {
+        assert!(lives_with_head(Relation::Son, 40.0));
+        assert!(lives_with_head(Relation::Mother, 20.0));
+        assert!(!lives_with_head(Relation::Mother, 40.0));
+        assert!(!lives_with_head(Relation::Neighbor, 20.0));
+    }
+}

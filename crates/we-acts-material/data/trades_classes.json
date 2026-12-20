@@ -1,0 +1,7557 @@
+{
+ "mine_ore": {
+  "domain": "mining",
+  "plan": [
+   [
+    "strike",
+    "actor",
+    "instrument",
+    "patient"
+   ],
+   [
+    "break",
+    "patient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing",
+   "light"
+  ],
+  "tool": [
+   "pick",
+   "hammer"
+  ],
+  "tool_opt": [
+   "wedge"
+  ],
+  "place": [
+   "mine",
+   "rock"
+  ],
+  "skill": "athletics",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "tired",
+   "no_tool",
+   "cramped",
+   "wet"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   10,
+   600
+  ],
+  "scale": true,
+  "met": "chop_wood_hard",
+  "made": {
+   "name": "ore",
+   "kind": "misc",
+   "mass_kg": 12
+  },
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.face",
+     "worked"
+    ]
+   ],
+   "part": [
+    [
+     "place",
+     "state",
+     "place.face",
+     "chipped"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "rockfall",
+     "bruise"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "rock_chips",
+   "ore_dust",
+   "spoil_heap"
+  ],
+  "society": [
+   {
+    "key": "dig_without_right",
+    "law": "trespass",
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "place:mine",
+   "place:rock",
+   "occ:mining"
+  ],
+  "process_always": true
+ },
+ "quarry_stone": {
+  "domain": "mining",
+  "plan": [
+   [
+    "strike",
+    "actor",
+    "instrument",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "break",
+    "patient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool": [
+   "pick",
+   "hammer",
+   "wedge"
+  ],
+  "place": [
+   "rock",
+   "quarry"
+  ],
+  "skill": "athletics",
+  "diff": "average",
+  "harder": [
+   "tired",
+   "no_tool",
+   "wet"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   10,
+   600
+  ],
+  "scale": true,
+  "met": "chop_wood_hard",
+  "made": {
+   "name": "stone",
+   "kind": "misc",
+   "mass_kg": 20
+  },
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.face",
+     "worked"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "crush",
+     "bruise"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "rock_chips",
+   "spoil_heap"
+  ],
+  "society": [
+   {
+    "key": "dig_without_right",
+    "law": "trespass",
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "place:rock",
+   "place:quarry",
+   "occ:mining"
+  ],
+  "process_always": true
+ },
+ "prop_shaft": {
+  "domain": "mining",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ],
+   [
+    "attach",
+    "material",
+    "place",
+    "instrument"
+   ],
+   [
+    "assemble",
+    "material"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing",
+   "light"
+  ],
+  "material": [
+   "timber"
+  ],
+  "tool": [
+   "axe",
+   "hammer"
+  ],
+  "place": [
+   "mine"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "cramped",
+   "tired"
+  ],
+  "easier": [
+   "own_trade",
+   "helper"
+  ],
+  "work_min": [
+   90,
+   20,
+   480
+  ],
+  "scale": true,
+  "met": "lift",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.roof",
+     "propped"
+    ]
+   ],
+   "part": [
+    [
+     "place",
+     "state",
+     "place.roof",
+     "half_propped"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "rockfall",
+     "bruise"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "wood_chips"
+  ],
+  "cues": [
+   "place:mine",
+   "occ:mining"
+  ],
+  "process_always": true
+ },
+ "haul_rock": {
+  "domain": "mining",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient",
+    "destination"
+   ],
+   [
+    "release",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing",
+   "can_lift"
+  ],
+  "tool_opt": [
+   "cart",
+   "container"
+  ],
+  "place": [
+   "mine",
+   "quarry",
+   "rock"
+  ],
+  "skill": null,
+  "work_min": [
+   60,
+   10,
+   600
+  ],
+  "scale": true,
+  "met": "drag",
+  "faster": [
+   "instrument"
+  ],
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.spoil",
+     "cleared"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "spoil_heap",
+   "cart_ruts"
+  ],
+  "cues": [
+   "place:mine",
+   "occ:mining"
+  ],
+  "process_always": true
+ },
+ "sink_shaft": {
+  "domain": "mining",
+  "plan": [
+   [
+    "dig",
+    "actor",
+    "instrument",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "release",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool": [
+   "shovel",
+   "pick"
+  ],
+  "place": [
+   "ground",
+   "mine"
+  ],
+  "skill": "athletics",
+  "diff": "average",
+  "harder": [
+   "frozen",
+   "rocky",
+   "wet"
+  ],
+  "easier": [
+   "own_trade",
+   "helper"
+  ],
+  "work_min": [
+   240,
+   30,
+   1440
+  ],
+  "scale": true,
+  "met": "lift_light",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.shaft",
+     "deeper"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "collapse",
+     "bruise"
+    ]
+   ]
+  },
+  "refs": [
+   "elements:el.dig_pit",
+   "land_animals:dig"
+  ],
+  "sign": {},
+  "traces": [
+   "spoil_heap"
+  ],
+  "society": [
+   {
+    "key": "dig_without_right",
+    "law": "trespass",
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "occ:mining"
+  ],
+  "process_always": true
+ },
+ "pan_ore": {
+  "domain": "mining",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "wet",
+    "patient"
+   ],
+   [
+    "mix",
+    "patient",
+    "instrument"
+   ],
+   [
+    "pour",
+    "patient"
+   ],
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool": [
+   "pan",
+   "container"
+  ],
+  "place": [
+   "water"
+  ],
+  "skill": "attention",
+  "diff": "hard",
+  "harder": [
+   "cold_hands",
+   "dark"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   10,
+   600
+  ],
+  "scale": true,
+  "met": "hand_work",
+  "made": {
+   "name": "metal_grains",
+   "kind": "misc",
+   "mass_kg": 0.001,
+   "on": [
+    "full"
+   ]
+  },
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "found",
+     "metal_grains",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "found",
+     "nothing",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "silt_heap"
+  ],
+  "society": [
+   {
+    "key": "dig_without_right",
+    "law": "trespass",
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "place:water",
+   "occ:mining"
+  ],
+  "process_always": true
+ },
+ "blast_rock": {
+  "domain": "mining",
+  "plan": [
+   [
+    "place",
+    "material",
+    "patient"
+   ],
+   [
+    "ignite",
+    "material",
+    "instrument"
+   ],
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "wait",
+    "actor"
+   ],
+   [
+    "break",
+    "patient"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "explosive"
+  ],
+  "tool": [
+   "fire_starter"
+  ],
+  "place": [
+   "rock",
+   "mine"
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "harder": [
+   "dark",
+   "wet"
+  ],
+  "work_min": [
+   30,
+   10,
+   120
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.face",
+     "blasted"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "blast",
+     "burn"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "rock_chips",
+   "blast_smoke"
+  ],
+  "society": [
+   {
+    "key": "dig_without_right",
+    "law": "trespass",
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "occ:mining"
+  ]
+ },
+ "smelt_ore": {
+  "domain": "mining",
+  "plan": [
+   [
+    "place",
+    "material",
+    "instrument"
+   ],
+   [
+    "heat",
+    "material",
+    "place"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ],
+   [
+    "pour",
+    "material"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "ore"
+  ],
+  "tool": [
+   "crucible",
+   "tongs"
+  ],
+  "place": [
+   "forge",
+   "hearth_hot"
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "harder": [
+   "no_bellows",
+   "wet"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   240,
+   60,
+   720
+  ],
+  "met": "hand_work",
+  "made": {
+   "name": "bloom",
+   "kind": "misc",
+   "mass_kg": 2
+  },
+  "fx": {
+   "full": [
+    [
+     "material",
+     "state",
+     "thing.gone",
+     "used"
+    ]
+   ],
+   "spoil": [
+    [
+     "material",
+     "state",
+     "thing.gone",
+     "used"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "burn",
+     "burn"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "slag",
+   "blast_smoke"
+  ],
+  "cues": [
+   "place:forge",
+   "occ:mining"
+  ],
+  "process_always": true
+ },
+ "cart_goods": {
+  "domain": "transport",
+  "plan": [
+   [
+    "control_creature",
+    "actor",
+    "instrument"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "control_creature",
+    "actor",
+    "instrument"
+   ],
+   [
+    "stop",
+    "actor"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "draft_beast"
+  ],
+  "tool": [
+   "cart"
+  ],
+  "place": [
+   "road",
+   "ground"
+  ],
+  "skill": "athletics",
+  "diff": "easy",
+  "harder": [
+   "mud",
+   "dark",
+   "rain",
+   "load_heavy"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   10,
+   720
+  ],
+  "scale": true,
+  "met": "sit_work",
+  "refs": [
+   "motion:drive",
+   "land_animals:harness"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "at",
+     "patient",
+     "destination"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "at",
+     "patient",
+     "on_way"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.state",
+     "broken"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "cart_ruts",
+   "hoof_prints",
+   "dung"
+  ],
+  "cues": [
+   "have:cart",
+   "occ:transport"
+  ],
+  "process_always": true
+ },
+ "drive_vehicle": {
+  "domain": "transport",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "literate"
+  ],
+  "tool": [
+   "motor_vehicle"
+  ],
+  "place": [
+   "road"
+  ],
+  "skill": "athletics",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "rain"
+  ],
+  "work_min": [
+   60,
+   5,
+   720
+  ],
+  "met": "sit_work",
+  "refs": [
+   "motion:drive"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "at",
+     "actor",
+     "destination"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "tire_tracks"
+  ],
+  "cues": [
+   "have:motor_vehicle",
+   "occ:transport"
+  ],
+  "process_always": true
+ },
+ "pilot_craft": {
+  "domain": "transport",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "measure",
+    "actor",
+    "place"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "literate"
+  ],
+  "tool": [
+   "aircraft",
+   "ship"
+  ],
+  "skill": "attention",
+  "diff": "hard",
+  "work_min": [
+   120,
+   10,
+   720
+  ],
+  "met": "sit_work",
+  "refs": [
+   "motion:sail",
+   "motion:fly"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "at",
+     "actor",
+     "destination"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:ship",
+   "have:aircraft"
+  ],
+  "process_always": true
+ },
+ "ferry": {
+  "domain": "transport",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "release",
+    "recipient",
+    "destination"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool": [
+   "boat"
+  ],
+  "tool_opt": [
+   "oar",
+   "pole"
+  ],
+  "place": [
+   "water",
+   "pier",
+   "shore"
+  ],
+  "skill": "athletics",
+  "diff": "average",
+  "harder": [
+   "current",
+   "dark",
+   "wind",
+   "load_heavy"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   20,
+   5,
+   120
+  ],
+  "met": "row",
+  "refs": [
+   "motion:row"
+  ],
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "at",
+     "recipient",
+     "other_shore"
+    ],
+    [
+     "actor",
+     "record",
+     "fare_due",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "recipient",
+     "at",
+     "recipient",
+     "downstream"
+    ],
+    [
+     "actor",
+     "record",
+     "fare_due",
+     "add"
+    ]
+   ],
+   "harm": [
+    [
+     "recipient",
+     "state",
+     "body.wet",
+     "soaked"
+    ],
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "soaked"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_planks"
+  ],
+  "cues": [
+   "place:pier",
+   "have:boat",
+   "occ:ferry"
+  ],
+  "process_always": true
+ },
+ "porter": {
+  "domain": "transport",
+  "plan": [
+   [
+    "@motion:carry"
+   ],
+   [
+    "@tr.take_payment"
+   ]
+  ],
+  "patient": "thing",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing",
+   "can_lift"
+  ],
+  "skill": null,
+  "work_min": [
+   20,
+   5,
+   240
+  ],
+  "scale": true,
+  "met": "carry_7",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "fare_due",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:transport",
+   "place:station",
+   "place:pier"
+  ]
+ },
+ "receive_goods": {
+  "domain": "warehouse",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient",
+    "instrument"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "numerate"
+  ],
+  "tool_opt": [
+   "scale",
+   "writing"
+  ],
+  "place": [
+   "warehouse",
+   "shop",
+   "room",
+   "workplace"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "crowd"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   20,
+   5,
+   240
+  ],
+  "scale": true,
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "stock_in",
+     "add"
+    ],
+    [
+     "patient",
+     "at",
+     "patient",
+     "destination"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "record",
+     "stock_in",
+     "add_wrong"
+    ],
+    [
+     "patient",
+     "at",
+     "patient",
+     "destination"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "crates"
+  ],
+  "cues": [
+   "place:warehouse",
+   "occ:warehouse"
+  ]
+ },
+ "issue_goods": {
+  "domain": "warehouse",
+  "plan": [
+   [
+    "search",
+    "actor",
+    "source"
+   ],
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "transfer_possession",
+    "patient",
+    "recipient"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "material"
+   ]
+  ],
+  "patient": "thing",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "warehouse",
+   "shop",
+   "room",
+   "workplace"
+  ],
+  "skill": null,
+  "work_min": [
+   10,
+   2,
+   120
+  ],
+  "scale": true,
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "owner_hold",
+     "patient",
+     "recipient"
+    ],
+    [
+     "actor",
+     "record",
+     "stock_out",
+     "add"
+    ]
+   ]
+  },
+  "refs": [
+   "things_exchange:things.give"
+  ],
+  "sign": {},
+  "society": [
+   {
+    "key": "issue_without_right",
+    "law": "stole",
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "place:warehouse",
+   "occ:warehouse"
+  ]
+ },
+ "stack_goods": {
+  "domain": "warehouse",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient",
+    "destination"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing",
+   "can_lift"
+  ],
+  "place_opt": [
+   "warehouse"
+  ],
+  "skill": null,
+  "work_min": [
+   30,
+   5,
+   480
+  ],
+  "scale": true,
+  "met": "lift",
+  "refs": [
+   "things_exchange:things.put",
+   "motion:lift"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "at",
+     "patient",
+     "stack"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "crates"
+  ],
+  "cues": [
+   "place:warehouse",
+   "occ:warehouse"
+  ],
+  "process_always": true
+ },
+ "sort_goods": {
+  "domain": "warehouse",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   30,
+   5,
+   480
+  ],
+  "scale": true,
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.sorted",
+     "sorted"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.sorted",
+     "half_sorted"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:warehouse"
+  ]
+ },
+ "tie_load": {
+  "domain": "warehouse",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "material"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "rope"
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "cold_hands",
+   "dark"
+  ],
+  "work_min": [
+   10,
+   2,
+   60
+  ],
+  "met": "hand_work",
+  "refs": [
+   "things_exchange:things.tie"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.tied",
+     "tied"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.tied",
+     "loose"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "cues": [
+   "have:rope",
+   "have:cart"
+  ]
+ },
+ "deliver": {
+  "domain": "transport",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "transfer_possession",
+    "patient",
+    "recipient"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "skill": null,
+  "work_min": [
+   30,
+   2,
+   480
+  ],
+  "met": "walk_4_8",
+  "refs": [
+   "motion:walk",
+   "things_exchange:things.give"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "owner_hold",
+     "patient",
+     "recipient"
+    ],
+    [
+     "actor",
+     "record",
+     "delivered",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "at",
+     "patient",
+     "destination"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "footprints"
+  ],
+  "cues": [
+   "occ:post"
+  ]
+ },
+ "route_plan": {
+  "domain": "transport",
+  "plan": [
+   [
+    "recall",
+    "actor",
+    "place"
+   ],
+   [
+    "measure",
+    "actor",
+    "place"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "harder": [
+   "unknown_land"
+  ],
+  "easier": [
+   "own_trade",
+   "has_map"
+  ],
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "route",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:transport"
+  ]
+ },
+ "signal_traffic": {
+  "domain": "transport",
+  "plan": [
+   [
+    "gesture",
+    "actor",
+    "recipient"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "road",
+   "street",
+   "pier",
+   "station"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "work_min": [
+   30,
+   5,
+   480
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.traffic",
+     "ordered"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "place:road",
+   "place:station"
+  ],
+  "process_always": true
+ },
+ "operate_lift": {
+  "domain": "warehouse",
+  "plan": [
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "instrument"
+   ],
+   [
+    "release",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "crane",
+   "winch"
+  ],
+  "material_opt": [
+   "rope"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "harder": [
+   "load_heavy",
+   "wind"
+  ],
+  "work_min": [
+   20,
+   5,
+   240
+  ],
+  "met": "lift_light",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "at",
+     "patient",
+     "destination"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "state",
+     "thing.state",
+     "broken"
+    ],
+    [
+     "actor",
+     "wound",
+     "crush",
+     "bruise"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:crane",
+   "have:winch"
+  ]
+ },
+ "stand_guard": {
+  "domain": "guard",
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "perceive",
+    "actor",
+    "place"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool_opt": [
+   "weapon",
+   "light"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "tired",
+   "cold",
+   "rain"
+  ],
+  "easier": [
+   "own_trade",
+   "light_here"
+  ],
+  "work_min": [
+   120,
+   10,
+   720
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "actor.watch",
+     "on_guard"
+    ],
+    [
+     "actor",
+     "known",
+     "place_watch",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "state",
+     "actor.watch",
+     "dozed"
+    ]
+   ]
+  },
+  "refs": [
+   "violence:guard"
+  ],
+  "sign": {},
+  "traces": [
+   "footprints"
+  ],
+  "cues": [
+   "occ:guard",
+   "on_shift"
+  ],
+  "process_always": true
+ },
+ "patrol": {
+  "domain": "guard",
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "perceive",
+    "actor",
+    "place"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool_opt": [
+   "light",
+   "weapon"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "tired",
+   "rain",
+   "cold"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   10,
+   480
+  ],
+  "met": "walk_4_0",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "place_watch",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "state",
+     "actor.watch",
+     "missed"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "footprints",
+   "patrol_path"
+  ],
+  "cues": [
+   "occ:guard",
+   "on_shift"
+  ],
+  "process_always": true
+ },
+ "check_pass": {
+  "domain": "guard",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "search",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "place_opt": [
+   "gate"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "crowd"
+  ],
+  "easier": [
+   "own_trade",
+   "authority"
+  ],
+  "work_min": [
+   3,
+   1,
+   20
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "carried_by:recipient",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "carried_by:recipient",
+     "partial"
+    ]
+   ],
+   "fail": []
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "search_without_right",
+    "law": null,
+    "when": "no_authority"
+   },
+   {
+    "key": "touch_unasked",
+    "law": "insulted",
+    "when": "no_consent"
+   }
+  ],
+  "cues": [
+   "occ:guard",
+   "place:gate",
+   "person_near"
+  ]
+ },
+ "pass_check": {
+  "domain": "guard",
+  "plan": [
+   [
+    "wait",
+    "actor"
+   ],
+   [
+    "show",
+    "actor",
+    "patient",
+    "recipient"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "atus": "050103",
+  "work_min": [
+   5,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "actor.passed",
+     "passed"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "place:gate"
+  ]
+ },
+ "challenge": {
+  "domain": "guard",
+  "plan": [
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   0.2,
+   0.1,
+   1
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "known",
+     "challenged",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:guard"
+  ]
+ },
+ "raise_alarm": {
+  "domain": "guard",
+  "plan": [
+   [
+    "emit_sound",
+    "actor",
+    "instrument"
+   ],
+   [
+    "say",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "tool_opt": [
+   "bell",
+   "horn"
+  ],
+  "skill": null,
+  "work_min": [
+   0.5,
+   0.1,
+   5
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "signal",
+     "alarm",
+     "loud"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:guard"
+  ]
+ },
+ "keep_order": {
+  "domain": "guard",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "command",
+    "actor",
+    "recipient"
+   ],
+   [
+    "gesture",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "harder": [
+   "crowd",
+   "drunk_other"
+  ],
+  "easier": [
+   "authority",
+   "own_trade"
+  ],
+  "work_min": [
+   3,
+   0.5,
+   30
+  ],
+  "met": "stand",
+  "refs": [
+   "violence:restrain",
+   "talk_society:order"
+  ],
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "state",
+     "person.calm",
+     "calmed"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "state",
+     "person.calm",
+     "angered"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:guard",
+   "person_near"
+  ]
+ },
+ "relieve_post": {
+  "domain": "shift",
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "place"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "permit",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "actor.on_post",
+     "toggled"
+    ],
+    [
+     "recipient",
+     "state",
+     "actor.on_post",
+     "toggled"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "on_shift",
+   "occ:guard"
+  ]
+ },
+ "report": {
+  "domain": "manage",
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "recipient"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   3,
+   0.5,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "known",
+     "report_of:actor",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "on_shift"
+  ]
+ },
+ "pass_order": {
+  "domain": "manage",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   2,
+   0.5,
+   20
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "known",
+     "order_from:actor",
+     "add"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "assign_work": {
+  "domain": "manage",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "command",
+    "actor",
+    "recipient"
+   ],
+   [
+    "gesture",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "easy",
+  "harder": [
+   "crowd",
+   "no_authority"
+  ],
+  "easier": [
+   "authority"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "stand",
+  "refs": [
+   "talk_society:order"
+  ],
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "record",
+     "order",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "recipient",
+     "record",
+     "order",
+     "unclear"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "order_without_right",
+    "law": null,
+    "when": "no_authority"
+   }
+  ],
+  "cues": [
+   "boss_of_near"
+  ]
+ },
+ "supervise": {
+  "domain": "manage",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "crowd",
+   "dark"
+  ],
+  "easier": [
+   "authority",
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   10,
+   480
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "work_of:recipient",
+     "add"
+    ],
+    [
+     "recipient",
+     "state",
+     "person.diligence",
+     "up"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "boss_of_near"
+  ],
+  "process_always": true
+ },
+ "instruct": {
+  "domain": "manage",
+  "plan": [
+   [
+    "show",
+    "actor",
+    "patient",
+    "recipient"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "practice",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "harder": [
+   "no_common_language"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "skill",
+     "trade",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "recipient",
+     "skill",
+     "trade",
+     "little"
+    ]
+   ]
+  },
+  "refs": [
+   "body_care:teach_child"
+  ],
+  "sign": {},
+  "cues": [
+   "boss_of_near"
+  ]
+ },
+ "evaluate_worker": {
+  "domain": "manage",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "declare",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "worth_of:recipient",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "known",
+     "worth_of:recipient",
+     "wrong"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "boss_of_near"
+  ]
+ },
+ "discipline": {
+  "domain": "manage",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "declare",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "easier": [
+   "authority"
+  ],
+  "harder": [
+   "no_authority"
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "record",
+     "penalty",
+     "add"
+    ],
+    [
+     "recipient",
+     "tie",
+     "actor",
+     "respect_down"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "tie",
+     "actor",
+     "resent"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "overreach",
+    "law": "insulted",
+    "when": "no_authority"
+   }
+  ],
+  "cues": [
+   "boss_of_near"
+  ]
+ },
+ "pay_wages": {
+  "domain": "manage",
+  "plan": [
+   [
+    "measure",
+    "actor",
+    "material"
+   ],
+   [
+    "transfer_possession",
+    "material",
+    "recipient"
+   ],
+   [
+    "write_mark",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "numerate"
+  ],
+  "material": [
+   "money"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "work_min": [
+   10,
+   2,
+   120
+  ],
+  "met": "stand",
+  "refs": [
+   "things_exchange:things.pay"
+  ],
+  "fx": {
+   "full": [
+    [
+     "material",
+     "owner_hold",
+     "material",
+     "recipient"
+    ],
+    [
+     "recipient",
+     "record",
+     "wage_paid",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "material",
+     "owner_hold",
+     "material",
+     "recipient"
+    ],
+    [
+     "recipient",
+     "record",
+     "wage_paid",
+     "wrong_sum"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "boss_of_near",
+   "have:money"
+  ]
+ },
+ "schedule": {
+  "domain": "manage",
+  "plan": [
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "measure",
+    "actor"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "material",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "paper"
+  ],
+  "tool_opt": [
+   "writing"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "schedule",
+     "add"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "plan_work": {
+  "domain": "manage",
+  "plan": [
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   30,
+   5,
+   480
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "plan",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "plan",
+     "rough"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "decide": {
+  "domain": "manage",
+  "plan": [
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "declare",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "work_min": [
+   10,
+   1,
+   120
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "decision",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "record",
+     "decision",
+     "poor"
+    ]
+   ]
+  },
+  "sign": {},
+  "refs": [
+   "talk_society:judge"
+  ]
+ },
+ "council": {
+  "domain": "manage",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "bind",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "easy",
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "agreement",
+     "add"
+    ],
+    [
+     "recipient",
+     "record",
+     "agreement",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "known",
+     "disagreement",
+     "add"
+    ]
+   ]
+  },
+  "refs": [
+   "talk_society:negotiate"
+  ],
+  "sign": {}
+ },
+ "keep_ledger": {
+  "domain": "account",
+  "plan": [
+   [
+    "read_mark",
+    "actor",
+    "material"
+   ],
+   [
+    "measure",
+    "actor"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "material",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "literate",
+   "numerate",
+   "hands1",
+   "light",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "writing"
+  ],
+  "material": [
+   "paper"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "tired",
+   "noise"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "ledger",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "record",
+     "ledger",
+     "add_wrong"
+    ]
+   ],
+   "spoil": [
+    [
+     "material",
+     "state",
+     "thing.blot",
+     "blotted"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "ink_blots"
+  ],
+  "cues": [
+   "occ:account",
+   "have:paper"
+  ],
+  "process_always": true
+ },
+ "count_money": {
+  "domain": "account",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "measure",
+    "actor",
+    "material"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "numerate"
+  ],
+  "material": [
+   "money"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "crowd"
+  ],
+  "work_min": [
+   5,
+   1,
+   60
+  ],
+  "scale": true,
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "sum_of:material",
+     "exact"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "sum_of:material",
+     "rough"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:money",
+   "occ:account"
+  ]
+ },
+ "count_stock": {
+  "domain": "account",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ],
+   [
+    "write_mark",
+    "actor"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "awake",
+   "conscious",
+   "numerate",
+   "light"
+  ],
+  "tool_opt": [
+   "writing"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "crowd"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   30,
+   5,
+   480
+  ],
+  "scale": true,
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "stock_of:patient",
+     "exact"
+    ],
+    [
+     "actor",
+     "record",
+     "inventory",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "stock_of:patient",
+     "rough"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:account",
+   "occ:warehouse"
+  ]
+ },
+ "calculate": {
+  "domain": "account",
+  "plan": [
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "measure",
+    "actor"
+   ],
+   [
+    "write_mark",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious",
+   "numerate"
+  ],
+  "tool_opt": [
+   "writing"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "harder": [
+   "noise",
+   "tired"
+  ],
+  "work_min": [
+   5,
+   0.5,
+   120
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "sum",
+     "exact"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "sum",
+     "rough"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "known",
+     "sum",
+     "wrong"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "estimate": {
+  "domain": "account",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ],
+   [
+    "recall",
+    "actor"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   5,
+   0.5,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "price_of:patient",
+     "fair"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "known",
+     "price_of:patient",
+     "wrong"
+    ]
+   ]
+  },
+  "refs": [
+   "things_exchange:things.haggle"
+  ],
+  "sign": {}
+ },
+ "collect_payment": {
+  "domain": "account",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "exchange",
+    "actor",
+    "recipient",
+    "material"
+   ],
+   [
+    "write_mark",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "harder": [
+   "no_authority"
+  ],
+  "easier": [
+   "authority"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "record",
+     "debt_paid",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "recipient",
+     "record",
+     "debt_paid",
+     "part"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "tie",
+     "actor",
+     "resent"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "extortion",
+    "law": "robbed",
+    "when": "no_claim"
+   }
+  ],
+  "cues": [
+   "owed_by_near"
+  ]
+ },
+ "write_receipt": {
+  "domain": "account",
+  "plan": [
+   [
+    "write_mark",
+    "actor",
+    "material",
+    "instrument"
+   ],
+   [
+    "transfer_possession",
+    "material",
+    "recipient"
+   ],
+   [
+    "bind",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "literate",
+   "hands1",
+   "light",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "writing"
+  ],
+  "material": [
+   "paper"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "sit_work",
+  "made": {
+   "name": "receipt",
+   "kind": "text",
+   "mass_kg": 0.005
+  },
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "receipt",
+     "add"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "cues": [
+   "have:paper"
+  ]
+ },
+ "file_papers": {
+  "domain": "account",
+  "plan": [
+   [
+    "read_mark",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "literate",
+   "light",
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "material": [
+   "text"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "scale": true,
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.sorted",
+     "filed"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:account",
+   "have:text"
+  ]
+ },
+ "audit": {
+  "domain": "account",
+  "plan": [
+   [
+    "read_mark",
+    "actor",
+    "material"
+   ],
+   [
+    "measure",
+    "actor"
+   ],
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "declare",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "literate",
+   "light",
+   "awake",
+   "conscious",
+   "numerate"
+  ],
+  "material": [
+   "paper",
+   "text"
+  ],
+  "skill": "attention",
+  "diff": "hard",
+  "easier": [
+   "own_trade"
+  ],
+  "harder": [
+   "dark",
+   "tired"
+  ],
+  "work_min": [
+   120,
+   15,
+   720
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "books_truth",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "books_truth",
+     "partial"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:account"
+  ],
+  "process_always": true
+ },
+ "serve_guest": {
+  "domain": "tavern",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "carry",
+    "actor",
+    "material",
+    "recipient"
+   ],
+   [
+    "place",
+    "material",
+    "destination"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "material": [
+   "food",
+   "drink"
+  ],
+  "place_opt": [
+   "tavern"
+  ],
+  "skill": null,
+  "work_min": [
+   3,
+   1,
+   20
+  ],
+  "met": "walk_4_0",
+  "refs": [
+   "food:set_table"
+  ],
+  "fx": {
+   "full": [
+    [
+     "material",
+     "owner_hold",
+     "material",
+     "recipient"
+    ],
+    [
+     "recipient",
+     "record",
+     "tab",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "food_scraps"
+  ],
+  "cues": [
+   "place:tavern",
+   "occ:tavern",
+   "person_near"
+  ]
+ },
+ "pour_drink": {
+  "domain": "tavern",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "pour",
+    "material",
+    "instrument"
+   ],
+   [
+    "transfer_possession",
+    "instrument",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "drink"
+  ],
+  "tool": [
+   "vessel"
+  ],
+  "skill": null,
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "stand",
+  "refs": [
+   "food:pour"
+  ],
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "record",
+     "tab",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "spilled_drink"
+  ],
+  "cues": [
+   "place:tavern",
+   "occ:tavern"
+  ]
+ },
+ "seat_guest": {
+  "domain": "tavern",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "gesture",
+    "actor",
+    "recipient"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "stand",
+  "refs": [
+   "talk_society:greet"
+  ],
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "at",
+     "recipient",
+     "seat"
+    ],
+    [
+     "recipient",
+     "tie",
+     "actor",
+     "warm"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "place:tavern",
+   "occ:tavern",
+   "person_near"
+  ]
+ },
+ "take_payment": {
+  "domain": "service",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "exchange",
+    "actor",
+    "recipient",
+    "material"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "skill": null,
+  "work_min": [
+   1,
+   0.3,
+   10
+  ],
+  "met": "stand",
+  "refs": [
+   "things_exchange:things.pay"
+  ],
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "record",
+     "tab",
+     "settled"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "record",
+     "tab",
+     "unpaid"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "owed_by_near"
+  ]
+ },
+ "let_room": {
+  "domain": "service",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "exchange",
+    "actor",
+    "recipient"
+   ],
+   [
+    "permit",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "place",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "room",
+   "tavern",
+   "indoors"
+  ],
+  "skill": "persuasion",
+  "diff": "easy",
+  "atus": "050304",
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "record",
+     "lodging",
+     "add"
+    ],
+    [
+     "recipient",
+     "permit",
+     "place",
+     "stay"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "let_not_own",
+    "law": "trespass",
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "place:tavern",
+   "occ:tavern"
+  ]
+ },
+ "clear_table": {
+  "domain": "tavern",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "scale": true,
+  "met": "walk_4_0",
+  "refs": [
+   "body_care:wash_dishes",
+   "body_care:tidy"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "at",
+     "patient",
+     "destination"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "place:tavern"
+  ]
+ },
+ "cry_wares": {
+  "domain": "service",
+  "plan": [
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "say",
+    "actor"
+   ],
+   [
+    "show",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "market",
+   "street",
+   "shop",
+   "pier",
+   "station"
+  ],
+  "skill": "persuasion",
+  "diff": "easy",
+  "work_min": [
+   15,
+   1,
+   240
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "signal",
+     "wares",
+     "heard"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "unlicensed_trade",
+    "law": null,
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "place:market",
+   "occ:sell"
+  ],
+  "process_always": true
+ },
+ "display_goods": {
+  "domain": "service",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ],
+   [
+    "show",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "market",
+   "shop",
+   "street"
+  ],
+  "skill": "craft",
+  "diff": "routine",
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "scale": true,
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.on_show",
+     "shown"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "unlicensed_trade",
+    "law": null,
+    "when": "not_permitted"
+   }
+  ],
+  "cues": [
+   "place:market",
+   "occ:sell"
+  ]
+ },
+ "serve_customer": {
+  "domain": "service",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "show",
+    "actor",
+    "patient",
+    "recipient"
+   ],
+   [
+    "@things_exchange:things.sell"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "easy",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "tie",
+     "actor",
+     "warm"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:sell",
+   "place:shop",
+   "place:market",
+   "person_near"
+  ]
+ },
+ "cut_hair_client": {
+  "domain": "barber",
+  "plan": [
+   [
+    "@body_care:cut_hair"
+   ],
+   [
+    "@tr.take_payment"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool": [
+   "scissors",
+   "razor",
+   "blade"
+  ],
+  "tool_opt": [
+   "comb"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   20,
+   5,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "tie",
+     "actor",
+     "warm"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "hair_clippings"
+  ],
+  "cues": [
+   "occ:barber",
+   "person_near"
+  ]
+ },
+ "shave_client": {
+  "domain": "barber",
+  "plan": [
+   [
+    "@body_care:shave_other"
+   ],
+   [
+    "@tr.take_payment"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool": [
+   "razor",
+   "blade"
+  ],
+  "material_opt": [
+   "soap",
+   "water"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   15,
+   5,
+   40
+  ],
+  "met": "stand",
+  "fx": {},
+  "sign": {},
+  "traces": [
+   "hair_clippings"
+  ],
+  "cues": [
+   "occ:barber",
+   "person_near"
+  ]
+ },
+ "dress_hair_client": {
+  "domain": "barber",
+  "plan": [
+   [
+    "@body_care:groom_other_hair"
+   ],
+   [
+    "@tr.take_payment"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool_opt": [
+   "comb"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "work_min": [
+   30,
+   10,
+   120
+  ],
+  "met": "stand",
+  "fx": {},
+  "sign": {},
+  "cues": [
+   "occ:barber"
+  ]
+ },
+ "ferry_fare": {
+  "domain": "ferry",
+  "plan": [
+   [
+    "@tr.take_payment"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "stand",
+  "fx": {},
+  "sign": {},
+  "cues": [
+   "occ:ferry"
+  ]
+ },
+ "guide_traveler": {
+  "domain": "service",
+  "plan": [
+   [
+    "@motion:lead"
+   ],
+   [
+    "@tr.take_payment"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "unknown_land"
+  ],
+  "work_min": [
+   60,
+   5,
+   720
+  ],
+  "met": "walk_4_0",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "at",
+     "recipient",
+     "destination"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "footprints"
+  ],
+  "cues": [
+   "occ:guide"
+  ]
+ },
+ "escort": {
+  "domain": "guard",
+  "plan": [
+   [
+    "@motion:lead"
+   ],
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool_opt": [
+   "weapon"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "crowd"
+  ],
+  "work_min": [
+   30,
+   2,
+   480
+  ],
+  "met": "walk_4_0",
+  "refs": [
+   "violence:capture",
+   "motion:follow"
+  ],
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "at",
+     "recipient",
+     "destination"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "state",
+     "person.loose",
+     "slipped"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   {
+    "key": "abduct",
+    "law": "abducted",
+    "when": "no_authority_no_consent"
+   }
+  ],
+  "cues": [
+   "occ:guard"
+  ]
+ },
+ "shoe_horse": {
+  "domain": "service",
+  "plan": [
+   [
+    "control_creature",
+    "actor",
+    "patient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "patient",
+    "instrument"
+   ]
+  ],
+  "patient": "beast",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "horseshoe"
+  ],
+  "tool": [
+   "hammer"
+  ],
+  "tool_opt": [
+   "tongs"
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "easier": [
+   "own_trade"
+  ],
+  "harder": [
+   "beast_wild"
+  ],
+  "work_min": [
+   60,
+   20,
+   180
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "beast.shod",
+     "shod"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "kick",
+     "bruise"
+    ],
+    [
+     "patient",
+     "state",
+     "beast.lame",
+     "lame"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "cues": [
+   "occ:smith",
+   "beast_near"
+  ]
+ },
+ "shift": {
+  "domain": "shift",
+  "plan": [
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "atus": "050101",
+  "work_min": [
+   240,
+   30,
+   720
+  ],
+  "met": "sit_work",
+  "fx": {},
+  "sign": {}
+ },
+ "wait_work": {
+  "domain": "shift",
+  "plan": [
+   [
+    "wait",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "conscious"
+  ],
+  "skill": null,
+  "atus": "050205",
+  "work_min": [
+   15,
+   1,
+   240
+  ],
+  "met": "stand",
+  "refs": [
+   "body_care:rest"
+  ],
+  "fx": {},
+  "sign": {}
+ },
+ "practice_drill": {
+  "domain": "shift",
+  "plan": [
+   [
+    "practice",
+    "actor"
+   ],
+   [
+    "exert_force",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "skill": "athletics",
+  "diff": "easy",
+  "atus": "050203",
+  "work_min": [
+   60,
+   10,
+   180
+  ],
+  "met": "walk_6_4",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "skill",
+     "athletics",
+     "practice"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "occ:guard"
+  ]
+ },
+ "seek_work": {
+  "domain": "shift",
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "perceive",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "atus": "050401",
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "walk_4_0",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "work_offer",
+     "add"
+    ]
+   ]
+  },
+  "refs": [
+   "talk_society:request"
+  ],
+  "sign": {},
+  "cues": [
+   "no_job"
+  ]
+ },
+ "job_interview": {
+  "domain": "shift",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "show",
+    "actor",
+    "patient",
+    "recipient"
+   ],
+   [
+    "bind",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "atus": "050403",
+  "work_min": [
+   20,
+   5,
+   90
+  ],
+  "met": "sit_work",
+  "refs": [
+   "talk_society:hire"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "hire_offer",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "record",
+     "hire_offer",
+     "refused"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "no_job",
+   "person_near"
+  ]
+ },
+ "make_for_sale": {
+  "domain": "service",
+  "plan": [
+   [
+    "@craft:build"
+   ],
+   [
+    "@things_exchange:things.sell"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "atus": "050301",
+  "work_min": [
+   120,
+   10,
+   720
+  ],
+  "met": "hand_work",
+  "fx": {},
+  "sign": {}
+ },
+ "inspect": {
+  "domain": "info",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient",
+    "instrument"
+   ],
+   [
+    "declare",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool_opt": [
+   "measure",
+   "light"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "rain"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   15,
+   1,
+   240
+  ],
+  "scale": true,
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "state_of:patient",
+     "exact"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "state_of:patient",
+     "rough"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "known",
+     "state_of:patient",
+     "missed"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "monitor": {
+  "domain": "info",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "tired",
+   "noise"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   5,
+   720
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "course_of:patient",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "known",
+     "course_of:patient",
+     "missed"
+    ]
+   ]
+  },
+  "sign": {},
+  "process_always": true
+ },
+ "measure_it": {
+  "domain": "info",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient",
+    "instrument"
+   ],
+   [
+    "recall",
+    "actor"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool": [
+   "measure",
+   "scale"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark"
+  ],
+  "work_min": [
+   5,
+   0.5,
+   60
+  ],
+  "scale": true,
+  "met": "stand",
+  "refs": [
+   "things_exchange:things.weigh"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "size_of:patient",
+     "exact"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "size_of:patient",
+     "rough"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "test_thing": {
+  "domain": "info",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "patient"
+   ],
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "work_min": [
+   15,
+   1,
+   120
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "fitness_of:patient",
+     "exact"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "state",
+     "thing.state",
+     "broken"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "research": {
+  "domain": "info",
+  "plan": [
+   [
+    "search",
+    "actor",
+    "place"
+   ],
+   [
+    "read_mark",
+    "actor",
+    "material"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "text"
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "easier": [
+   "own_trade",
+   "literate"
+  ],
+  "work_min": [
+   60,
+   5,
+   720
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "topic",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "topic",
+     "partial"
+    ]
+   ]
+  },
+  "sign": {},
+  "process_always": true
+ },
+ "interview": {
+  "domain": "info",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "told_by:recipient",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "told_by:recipient",
+     "partial"
+    ]
+   ]
+  },
+  "refs": [
+   "talk_society:ask"
+  ],
+  "sign": {},
+  "cues": [
+   "person_near"
+  ]
+ },
+ "read_docs": {
+  "domain": "info",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "read_mark",
+    "actor",
+    "material"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "literate",
+   "light",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "text"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "tired"
+  ],
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "text_of:material",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:text"
+  ]
+ },
+ "write_doc": {
+  "domain": "info",
+  "plan": [
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "material",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "literate",
+   "hands1",
+   "light",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "writing"
+  ],
+  "material": [
+   "paper"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "tired"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "sit_work",
+  "made": {
+   "name": "written_paper",
+   "kind": "text",
+   "mass_kg": 0.01
+  },
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "document",
+     "add"
+    ]
+   ],
+   "spoil": [
+    [
+     "material",
+     "state",
+     "thing.blot",
+     "blotted"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "ink_blots"
+  ],
+  "cues": [
+   "have:paper"
+  ],
+  "process_always": true
+ },
+ "mark_item": {
+  "domain": "info",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "patient",
+    "instrument"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "writing",
+   "blade",
+   "brand"
+  ],
+  "skill": null,
+  "work_min": [
+   1,
+   0.3,
+   10
+  ],
+  "scale": true,
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.mark",
+     "marked"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "advise": {
+  "domain": "info",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   15,
+   1,
+   120
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "known",
+     "advice_of:actor",
+     "good"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "known",
+     "advice_of:actor",
+     "poor"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "person_near"
+  ]
+ },
+ "explain": {
+  "domain": "info",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "show",
+    "actor",
+    "patient",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "easy",
+  "harder": [
+   "no_common_language"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "known",
+     "topic",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "recipient",
+     "known",
+     "topic",
+     "partial"
+    ]
+   ]
+  },
+  "refs": [
+   "talk_society:say"
+  ],
+  "sign": {}
+ },
+ "persuade": {
+  "domain": "info",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "state",
+     "person.swayed",
+     "agree"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "state",
+     "person.swayed",
+     "no"
+    ]
+   ]
+  },
+  "refs": [
+   "talk_society:request"
+  ],
+  "sign": {}
+ },
+ "teach": {
+  "domain": "info",
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "show",
+    "actor",
+    "patient",
+    "recipient"
+   ],
+   [
+    "practice",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "text"
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "harder": [
+   "crowd",
+   "no_common_language"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   45,
+   5,
+   240
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "skill",
+     "topic",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "recipient",
+     "skill",
+     "topic",
+     "little"
+    ]
+   ]
+  },
+  "refs": [
+   "body_care:teach_child"
+  ],
+  "sign": {},
+  "process_always": true
+ },
+ "perform": {
+  "domain": "info",
+  "plan": [
+   [
+    "express",
+    "actor"
+   ],
+   [
+    "emit_sound",
+    "actor",
+    "instrument"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool_opt": [
+   "music_instrument"
+  ],
+  "skill": "composure",
+  "diff": "average",
+  "harder": [
+   "crowd"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "atus": "050302",
+  "work_min": [
+   30,
+   2,
+   240
+  ],
+  "met": "walk_4_0",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "signal",
+     "show",
+     "liked"
+    ]
+   ],
+   "fail": [
+    [
+     "place",
+     "signal",
+     "show",
+     "booed"
+    ]
+   ]
+  },
+  "refs": [
+   "talk_society:sing"
+  ],
+  "sign": {},
+  "process_always": true
+ },
+ "perform_rite": {
+  "domain": "info",
+  "plan": [
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "rite",
+    "actor",
+    "recipient"
+   ],
+   [
+    "say",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious"
+  ],
+  "skill": "composure",
+  "diff": "easy",
+  "work_min": [
+   30,
+   5,
+   180
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.rite",
+     "done"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "interpret": {
+  "domain": "info",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "people": "recipient",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious",
+   "knows_two_langs"
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "work_min": [
+   10,
+   1,
+   240
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "known",
+     "said_by_other",
+     "add"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "known",
+     "said_by_other",
+     "garbled"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "design": {
+  "domain": "info",
+  "plan": [
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "measure",
+    "actor"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "material",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "light"
+  ],
+  "tool": [
+   "writing"
+  ],
+  "material_opt": [
+   "paper"
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   120,
+   10,
+   720
+  ],
+  "met": "sit_work",
+  "made": {
+   "name": "drawing_plan",
+   "kind": "text",
+   "mass_kg": 0.01
+  },
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "design",
+     "add"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "record",
+     "design",
+     "rough"
+    ]
+   ]
+  },
+  "sign": {},
+  "process_always": true
+ },
+ "draw": {
+  "domain": "info",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "material",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "light"
+  ],
+  "tool": [
+   "writing",
+   "brush"
+  ],
+  "material": [
+   "paper",
+   "surface"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "sit_work",
+  "made": {
+   "name": "drawing",
+   "kind": "misc",
+   "mass_kg": 0.01
+  },
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "picture",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "paint_drips"
+  ],
+  "process_always": true
+ },
+ "decide_quality": {
+  "domain": "info",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ],
+   [
+    "declare",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "harder": [
+   "dark"
+  ],
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "scale": true,
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.graded",
+     "graded"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.graded",
+     "rough"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "diagnose": {
+  "domain": "info",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "search",
+    "actor",
+    "patient"
+   ],
+   [
+    "recall",
+    "actor"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "skill": "attention",
+  "diff": "hard",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "fault_of:patient",
+     "exact"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "fault_of:patient",
+     "guess"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "learn_trade": {
+  "domain": "info",
+  "plan": [
+   [
+    "read_mark",
+    "actor",
+    "material"
+   ],
+   [
+    "practice",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "text"
+  ],
+  "skill": null,
+  "work_min": [
+   60,
+   10,
+   480
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "skill",
+     "trade",
+     "practice"
+    ]
+   ]
+  },
+  "sign": {},
+  "process_always": true
+ },
+ "gather_samples": {
+  "domain": "info",
+  "plan": [
+   [
+    "search",
+    "actor",
+    "place"
+   ],
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "instrument"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "container"
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "scale": true,
+  "met": "walk_4_0",
+  "made": {
+   "name": "sample",
+   "kind": "misc",
+   "mass_kg": 0.1
+  },
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "sample",
+     "add"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "install": {
+  "domain": "build",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ],
+   [
+    "attach",
+    "patient",
+    "destination",
+    "instrument"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool_opt": [
+   "hammer",
+   "tools"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "harder": [
+   "dark",
+   "cold_hands"
+  ],
+  "work_min": [
+   30,
+   2,
+   480
+  ],
+  "scale": true,
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.fixed_at",
+     "installed"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.fixed_at",
+     "loose"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.state",
+     "broken"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wood_chips"
+  ]
+ },
+ "maintain": {
+  "domain": "build",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "remove_substance",
+    "patient",
+    "instrument"
+   ],
+   [
+    "apply_substance",
+    "patient",
+    "material"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "oil",
+   "grease"
+  ],
+  "tool_opt": [
+   "cloth",
+   "tools"
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "scale": true,
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.care",
+     "kept"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.care",
+     "half"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "oil_stain"
+  ]
+ },
+ "adjust": {
+  "domain": "build",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "operate",
+    "actor",
+    "patient",
+    "instrument"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool_opt": [
+   "tools",
+   "measure"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   15,
+   1,
+   240
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.tuned",
+     "tuned"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.tuned",
+     "worse"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "coat": {
+  "domain": "build",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "apply_substance",
+    "patient",
+    "material",
+    "instrument"
+   ],
+   [
+    "dry",
+    "patient"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "paint",
+   "dye",
+   "resin",
+   "oil",
+   "plaster",
+   "lime"
+  ],
+  "tool_opt": [
+   "brush"
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "rain",
+   "cold"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   5,
+   720
+  ],
+  "scale": true,
+  "met": "hand_work",
+  "refs": [
+   "craft:dye"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.coat",
+     "coated"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.coat",
+     "patchy"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.coat",
+     "smeared"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "paint_drips",
+   "paint_smell"
+  ],
+  "process_always": true
+ },
+ "lay_material": {
+  "domain": "build",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ],
+   [
+    "attach",
+    "material",
+    "place",
+    "instrument"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing",
+   "can_lift"
+  ],
+  "material": [
+   "stone",
+   "brick",
+   "timber",
+   "plank"
+  ],
+  "tool_opt": [
+   "hammer",
+   "trowel"
+  ],
+  "place": [
+   "ground",
+   "indoors"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "easier": [
+   "own_trade",
+   "helper"
+  ],
+  "harder": [
+   "rain",
+   "frozen"
+  ],
+  "work_min": [
+   120,
+   10,
+   720
+  ],
+  "scale": true,
+  "met": "lift",
+  "refs": [
+   "craft:build"
+  ],
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.floor",
+     "laid"
+    ]
+   ],
+   "part": [
+    [
+     "place",
+     "state",
+     "place.floor",
+     "half_laid"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "mortar_spill",
+   "rock_chips"
+  ],
+  "process_always": true
+ },
+ "mix_compound": {
+  "domain": "build",
+  "plan": [
+   [
+    "pour",
+    "material",
+    "instrument"
+   ],
+   [
+    "mix",
+    "material",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "substance",
+   "lime",
+   "clay",
+   "water",
+   "chemicals"
+  ],
+  "tool": [
+   "container",
+   "vessel"
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "met": "hand_work",
+  "refs": [
+   "food:mix"
+  ],
+  "made": {
+   "name": "compound",
+   "kind": "misc",
+   "mass_kg": 2
+  },
+  "fx": {
+   "full": [
+    [
+     "material",
+     "state",
+     "thing.gone",
+     "used"
+    ]
+   ],
+   "spoil": [
+    [
+     "material",
+     "state",
+     "thing.gone",
+     "used"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "mortar_spill"
+  ]
+ },
+ "dispose_waste": {
+  "domain": "build",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient",
+    "destination"
+   ],
+   [
+    "release",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "skill": null,
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "scale": true,
+  "met": "carry_7",
+  "refs": [
+   "body_care:take_out_waste"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "at",
+     "patient",
+     "destination"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "refuse_heap"
+  ],
+  "society": [
+   {
+    "key": "dump_in_common",
+    "law": null,
+    "when": "not_permitted"
+   }
+  ]
+ },
+ "protect_cover": {
+  "domain": "build",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "patient"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "cloth",
+   "timber",
+   "plank",
+   "rope",
+   "hide"
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "met": "hand_work",
+  "refs": [
+   "craft:build"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.covered",
+     "covered"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {}
+ },
+ "climb_work": {
+  "domain": "build",
+  "plan": [
+   [
+    "@motion:climb"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool_opt": [
+   "ladder",
+   "rope"
+  ],
+  "skill": "climbing",
+  "diff": "average",
+  "harder": [
+   "rain",
+   "wind",
+   "dark"
+  ],
+  "work_min": [
+   5,
+   1,
+   60
+  ],
+  "met": "lift",
+  "fx": {
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "fall",
+     "bruise"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "operate_machine": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "place",
+    "patient",
+    "instrument"
+   ],
+   [
+    "perceive",
+    "actor",
+    "instrument"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "machine"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.worked",
+     "worked"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "machine",
+     "cut"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:machine"
+  ],
+  "process_always": true
+ },
+ "use_power_tool": {
+  "domain": "machine",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "operate",
+    "actor",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "power_tool"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.worked",
+     "worked"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "machine",
+     "cut"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:power_tool"
+  ]
+ },
+ "use_computer": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "read_mark",
+    "actor",
+    "instrument"
+   ],
+   [
+    "write_mark",
+    "actor",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "literate"
+  ],
+  "tool": [
+   "computer"
+  ],
+  "skill": "attention",
+  "diff": "average",
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "data",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:computer"
+  ],
+  "process_always": true
+ },
+ "use_phone": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "tool": [
+   "phone"
+  ],
+  "skill": null,
+  "work_min": [
+   5,
+   0.5,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "call",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:phone"
+  ]
+ },
+ "use_radio": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "say",
+    "actor"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "voice",
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "tool": [
+   "radio"
+  ],
+  "skill": null,
+  "work_min": [
+   3,
+   0.5,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "call",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:radio"
+  ]
+ },
+ "use_camera": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "camera"
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "work_min": [
+   10,
+   0.5,
+   120
+  ],
+  "met": "stand",
+  "made": {
+   "name": "photo",
+   "kind": "misc",
+   "mass_kg": 0.01
+  },
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "picture",
+     "add"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:camera"
+  ]
+ },
+ "use_lab": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient",
+    "instrument"
+   ],
+   [
+    "write_mark",
+    "actor"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "literate",
+   "light"
+  ],
+  "tool": [
+   "lab_instrument"
+  ],
+  "skill": "attention",
+  "diff": "hard",
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "makeup_of:patient",
+     "exact"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:lab_instrument"
+  ],
+  "process_always": true
+ },
+ "use_medical_device": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "treat",
+    "actor",
+    "recipient",
+    "instrument"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "literate"
+  ],
+  "tool": [
+   "medical_device"
+  ],
+  "skill": "surgery",
+  "diff": "hard",
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "body_of:recipient",
+     "exact"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:medical_device"
+  ]
+ },
+ "weld": {
+  "domain": "machine",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "heat",
+    "patient",
+    "instrument"
+   ],
+   [
+    "attach",
+    "patient",
+    "material"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool": [
+   "welder",
+   "soldering"
+  ],
+  "material_opt": [
+   "metal"
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.joined",
+     "joined"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "burn",
+     "burn"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "scorch"
+  ],
+  "cues": [
+   "have:welder"
+  ]
+ },
+ "wire": {
+  "domain": "machine",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "place",
+    "instrument"
+   ],
+   [
+    "operate",
+    "actor",
+    "material"
+   ]
+  ],
+  "patient": "place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "material": [
+   "electrical"
+  ],
+  "tool_opt": [
+   "tools"
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.wired",
+     "wired"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "shock",
+     "burn"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:electrical"
+  ]
+ },
+ "pump": {
+  "domain": "machine",
+  "plan": [
+   [
+    "operate",
+    "actor",
+    "instrument"
+   ],
+   [
+    "pour",
+    "patient",
+    "destination"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "pump"
+  ],
+  "skill": null,
+  "work_min": [
+   30,
+   2,
+   480
+  ],
+  "met": "hand_work",
+  "refs": [
+   "elements:el.drain"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.level",
+     "moved"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:pump"
+  ]
+ },
+ "fire_gun": {
+  "domain": "guard",
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "operate",
+    "actor",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "patient": "thing_or_place",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "firearm"
+  ],
+  "skill": "firearms",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "rain"
+  ],
+  "work_min": [
+   1,
+   0.1,
+   10
+  ],
+  "met": "stand",
+  "refs": [
+   "violence:attack"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.hit",
+     "hit"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blast_smoke"
+  ]
+ },
+ "surgery": {
+  "domain": "medical",
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "cut",
+    "recipient",
+    "instrument"
+   ],
+   [
+    "treat",
+    "actor",
+    "recipient"
+   ],
+   [
+    "@body_care:stitch_wound"
+   ]
+  ],
+  "patient": "person",
+  "people": "recipient",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "light"
+  ],
+  "tool": [
+   "blade"
+  ],
+  "material_opt": [
+   "bandage",
+   "medicine"
+  ],
+  "skill": "surgery",
+  "diff": "hard",
+  "harder": [
+   "dark",
+   "dirty",
+   "patient_moves"
+  ],
+  "easier": [
+   "own_trade"
+  ],
+  "work_min": [
+   60,
+   10,
+   360
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "state",
+     "body.treated",
+     "operated"
+    ]
+   ],
+   "fail": [
+    [
+     "recipient",
+     "state",
+     "body.treated",
+     "worse"
+    ]
+   ],
+   "harm": [
+    [
+     "recipient",
+     "wound",
+     "surgery",
+     "cut"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood_stain"
+  ],
+  "society": [
+   {
+    "key": "touch_unasked",
+    "law": "wounded",
+    "when": "no_consent"
+   }
+  ],
+  "cues": [
+   "occ:medical"
+  ]
+ },
+ "embalm": {
+  "domain": "medical",
+  "plan": [
+   [
+    "remove_substance",
+    "patient"
+   ],
+   [
+    "apply_substance",
+    "patient",
+    "material"
+   ],
+   [
+    "wear",
+    "patient",
+    "material"
+   ]
+  ],
+  "patient": "thing",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "cloth",
+   "oil",
+   "salt"
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "work_min": [
+   90,
+   20,
+   240
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.dead_kept",
+     "prepared"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "oil_stain"
+  ]
+ },
+ "climb_rig": {
+  "domain": "transport",
+  "plan": [
+   [
+    "@motion:climb"
+   ],
+   [
+    "attach",
+    "material",
+    "instrument"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "standing"
+  ],
+  "tool": [
+   "ship",
+   "boat"
+  ],
+  "material_opt": [
+   "rope"
+  ],
+  "skill": "climbing",
+  "diff": "average",
+  "harder": [
+   "wind",
+   "rain",
+   "dark"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "lift",
+  "refs": [
+   "motion:sail"
+  ],
+  "fx": {
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "fall",
+     "bruise"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "have:boat"
+  ]
+ },
+ "moor_boat": {
+  "domain": "ferry",
+  "plan": [
+   [
+    "control_creature",
+    "actor",
+    "instrument"
+   ],
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "instrument",
+    "place"
+   ]
+  ],
+  "patient": "none",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "tool": [
+   "boat",
+   "ship"
+  ],
+  "material": [
+   "rope"
+  ],
+  "place": [
+   "pier",
+   "shore",
+   "water"
+  ],
+  "skill": "athletics",
+  "diff": "easy",
+  "harder": [
+   "current",
+   "wind"
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "instrument",
+     "state",
+     "thing.moored",
+     "moored"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_planks"
+  ],
+  "cues": [
+   "occ:ferry",
+   "place:pier"
+  ]
+ }
+}

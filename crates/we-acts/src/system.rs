@@ -1,0 +1,666 @@
+//! The stateful service (s11 2.6, 4, 8.2, 8.6): the acts store (traces, processes, log, made things,
+//! energy records, roll counter), the family trait and the full attempt:
+//! frame -> plan -> judge -> cost -> roll -> outcome -> commit -> notice.
+
+use crate::catalog::{ActsCatalog, ClassDef, FamilyData, FamilyId, PropRow, RuleRow};
+use crate::cost::{attempt_met, attempt_seconds, duration_class, plan_met, plan_seconds, step_seconds, MET_HOLD_MIN_S, SLOW_FACTOR};
+use crate::error::CatalogError;
+use crate::events::ActEvent;
+use crate::judge::{judge_with, ActRuling, JudgeRules, Offence};
+use crate::notice::{notices, signature, step_signature, NoticeRec, ObserverView};
+use crate::outcome::{lower, outcome, ActEffect, MadeKey, OutcomeCtx};
+use crate::plan::{decompose, frame_faults, Facts, Plan};
+use crate::process::{ProcState, Process};
+use crate::trace::{TraceEnv, TraceRec, TraceStore};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
+use we_contracts::acts::{ActFrame, Refusal};
+use we_contracts::effect::{Effect, ProcessOp, TraceKind};
+use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey};
+use we_contracts::scales::{CostClass, Feel, RefuseReason, Role};
+use we_contracts::simple::SimpleValue;
+use we_core::id::IdAlloc;
+use we_core::scale::{Degree, Difficulty, SkillId};
+use we_core::time::{Instant, Span};
+use we_core::units::Permille;
+
+// ------------------------------------------------------------------------------------------ families
+
+/// An action family (s11 8.2): declared here, implemented in the family crates, registered by the
+/// world. The hooks run after the core stage they extend.
+pub trait ActFamily: Send + Sync {
+    fn id(&self) -> FamilyId;
+    /// Classes merged into the catalogue (a duplicate id is a load error).
+    fn classes(&self) -> &[ClassDef];
+    fn props(&self) -> &[PropRow] {
+        &[]
+    }
+    fn rules(&self) -> &[RuleRow] {
+        &[]
+    }
+    /// Extra checks after the core judge allowed the plan. A returned ruling replaces the core one
+    /// (a refusal, or the same ruling with another skill, difficulty or more offences).
+    fn judge_extra(&self, _plan: &Plan, _facts: &Facts, _core: &ActRuling) -> Option<ActRuling> {
+        None
+    }
+    /// Seconds of the plan given the core price.
+    fn cost_extra(&self, _plan: &Plan, _facts: &Facts, base_s: f64) -> f64 {
+        base_s
+    }
+    /// Energy load given the core MET.
+    fn met_extra(&self, _plan: &Plan, _facts: &Facts, base: Option<f64>) -> Option<f64> {
+        base
+    }
+    /// Integer difficulty steps added to the roll (+1 = harder).
+    fn difficulty_shift(&self, _plan: &Plan, _facts: &Facts) -> i8 {
+        0
+    }
+    /// Add, change or remove effects of the core outcome.
+    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _out: &mut Vec<ActEffect>) {}
+    /// Opaque payload stored on a process this family's class starts.
+    fn process_data(&self, _plan: &Plan, _facts: &Facts) -> SimpleValue {
+        SimpleValue::NULL
+    }
+}
+
+/// The rows of a family as catalogue input.
+pub fn family_data(f: &dyn ActFamily) -> FamilyData {
+    FamilyData { id: Some(f.id()), classes: f.classes().to_vec(), props: f.props().to_vec(), rules: f.rules().to_vec() }
+}
+
+/// The registered families, by id.
+#[derive(Default)]
+pub struct Families<'a> {
+    by_id: BTreeMap<FamilyId, &'a dyn ActFamily>,
+}
+
+impl<'a> Families<'a> {
+    pub fn new() -> Families<'a> {
+        Families { by_id: BTreeMap::new() }
+    }
+    pub fn register(&mut self, f: &'a dyn ActFamily) -> Result<(), CatalogError> {
+        let id = f.id();
+        if id.is_core() || self.by_id.contains_key(&id) {
+            return Err(CatalogError::DuplicateFamily(id.to_string()));
+        }
+        self.by_id.insert(id, f);
+        Ok(())
+    }
+    pub fn get(&self, id: &FamilyId) -> Option<&'a dyn ActFamily> {
+        self.by_id.get(id).copied()
+    }
+    pub fn ids(&self) -> impl Iterator<Item = &FamilyId> {
+        self.by_id.keys()
+    }
+    /// The catalogue of the core tables plus every registered family.
+    pub fn catalog(&self) -> Result<ActsCatalog, CatalogError> {
+        let data: Vec<FamilyData> = self.by_id.values().map(|f| family_data(*f)).collect();
+        ActsCatalog::load(&crate::catalog::CoreData::embedded(), &data)
+    }
+}
+
+// --------------------------------------------------------------------------------------------- rolls
+
+/// What the pipeline asks the skill subsystem to roll.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RollSpec {
+    pub actor: ActorId,
+    pub skill: SkillId,
+    pub difficulty: Difficulty,
+    pub family: FamilyId,
+    /// World-persistent roll counter.
+    pub n: u64,
+}
+
+impl RollSpec {
+    /// Key of the roll: ("acts", family, actor, skill, n) (s11 3.7).
+    pub fn key(&self) -> RollKey {
+        RollKey::new(("acts", self.family.as_str(), self.actor, self.skill, self.n))
+    }
+}
+
+/// Answer of the skill subsystem.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Rolled {
+    Degree(Degree),
+    /// The actor has no sheet.
+    NoSheet,
+    /// The body cannot attempt the check at all (dead, unconscious, collapsed, a capacity too low).
+    Cannot(RefuseReason),
+}
+
+/// Port to the skill check (implemented over we-checks by 'SheetRoller'; the world may wrap it).
+pub trait SkillPort {
+    fn roll(&self, spec: &RollSpec) -> Rolled;
+    /// \[NEW\] Chance of success without rolling (prices, NPC utility); None when unknown.
+    fn expect(&self, _spec: &RollSpec) -> Option<f64> {
+        None
+    }
+}
+
+/// Rolls on we-checks sheets: 'Judge::check' with dice of one scope, keyed by the roll spec.
+pub struct SheetRoller<'a> {
+    pub judge: &'a Judge,
+    pub dice: DiceSource,
+    pub sheets: &'a BTreeMap<ActorId, Actor>,
+}
+
+fn cannot_reason(r: we_checks::resolve::ImpossibleReason) -> RefuseReason {
+    use we_checks::resolve::ImpossibleReason as I;
+    match r {
+        I::Dead | I::Unconscious => RefuseReason::BodyDown,
+        I::Collapsed => RefuseReason::BodyTired,
+        I::Body(_) | I::NoSenses => RefuseReason::SpeciesCannot,
+        I::NoTool => RefuseReason::ThingNoTool,
+    }
+}
+
+impl SkillPort for SheetRoller<'_> {
+    fn roll(&self, spec: &RollSpec) -> Rolled {
+        let Some(sheet) = self.sheets.get(&spec.actor) else { return Rolled::NoSheet };
+        match self.judge.check(sheet, spec.skill, &self.dice, &spec.key(), &CheckCtx::at(spec.difficulty)) {
+            Ok(res) if res.possible() => Rolled::Degree(res.degree()),
+            Ok(res) => Rolled::Cannot(res.plan.reasons.first().copied().map_or(RefuseReason::BodyDown, cannot_reason)),
+            Err(_) => Rolled::NoSheet,
+        }
+    }
+    fn expect(&self, spec: &RollSpec) -> Option<f64> {
+        let sheet = self.sheets.get(&spec.actor)?;
+        self.judge.expected_success(sheet, spec.skill, &CheckCtx::at(spec.difficulty)).ok()
+    }
+}
+
+/// Always the same answer (tests, forced outcomes).
+#[derive(Copy, Clone, Debug)]
+pub struct FixedRoller(pub Rolled);
+
+impl SkillPort for FixedRoller {
+    fn roll(&self, _spec: &RollSpec) -> Rolled {
+        self.0
+    }
+}
+
+// --------------------------------------------------------------------------------------------- store
+
+/// Ledger row of one attempt: the numbers the controller never sees.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActLogEntry {
+    /// Roll number of the attempt (0 = refused before any commitment).
+    pub n: u64,
+    pub at: Instant,
+    pub actor: ActorId,
+    pub class: ClassId,
+    pub family: FamilyId,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Refusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillId>,
+    pub difficulty: Difficulty,
+    /// None = no roll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<Degree>,
+    pub seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub met: Option<f64>,
+    pub effects: Vec<ActEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quals: Vec<Offence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessId>,
+}
+
+/// A thing made by an act, waiting for the items crate to give it a real id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MadeRec {
+    pub by: ActorId,
+    pub key: MadeKey,
+    pub kind: SpecKey,
+    pub at: Option<PlaceId>,
+}
+
+/// Energy load of an actor's current act.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MetRec {
+    pub met: f64,
+    pub seconds: f64,
+    pub at: Instant,
+}
+
+/// The acts store of the world (ARCHITECTURE.md 8.2 'WorldState.acts'): mutated only by this crate.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct ActsStore {
+    pub traces: TraceStore,
+    pub log: Vec<ActLogEntry>,
+    pub made: Vec<MadeRec>,
+    pub processes: BTreeMap<ProcessId, Process>,
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub met: BTreeMap<ActorId, MetRec>,
+    /// Roll counter (sub-key of the deterministic dice).
+    pub n: u64,
+}
+
+/// What the actor's controller is told: keys and bands, no numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActObservation {
+    pub done: bool,
+    pub feel: Feel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refusal>,
+    pub duration: CostClass,
+    /// The act goes on as a long action.
+    #[serde(default)]
+    pub going: bool,
+}
+
+/// Everything one attempt produced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptReport {
+    pub observation: ActObservation,
+    pub ledger: ActLogEntry,
+    /// Typed effects to route (for a started process: only time and process control; the rest is deferred).
+    pub effects: Vec<ActEffect>,
+    /// The same effects lowered to contract effects, plus offences and process operations.
+    pub contract: Vec<Effect>,
+    pub events: Vec<ActEvent>,
+    pub noticed: Vec<NoticeRec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessId>,
+}
+
+/// What one process did in a tick.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProcessReport {
+    pub id: ProcessId,
+    pub actor: ActorId,
+    pub state: ProcState,
+    /// Why it was interrupted (a re-check refused).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refusal>,
+    pub feel: Feel,
+    pub effects: Vec<ActEffect>,
+    pub contract: Vec<Effect>,
+    pub events: Vec<ActEvent>,
+    pub noticed: Vec<NoticeRec>,
+}
+
+/// Read-only inputs of an attempt.
+pub struct AttemptCtx<'a> {
+    pub cat: &'a ActsCatalog,
+    pub families: &'a Families<'a>,
+    pub rules: JudgeRules,
+    pub now: Instant,
+    /// Length of the scene step in seconds; None outside scenes (daily mode: acts commit at once and
+    /// the caller sets 'busy_until' from the seconds).
+    pub step_s: Option<f64>,
+    pub roller: &'a dyn SkillPort,
+    /// How the others currently perceive the actor.
+    pub observers: &'a [ObserverView],
+}
+
+/// What the world supplies to a process tick.
+pub trait ProcessWorld {
+    /// Current tempo of the actor (1 = reference adult).
+    fn tempo(&self, actor: ActorId) -> f64;
+    /// Current facts of the actor for the mid-process re-check (s11 8.6); None = no re-check.
+    fn facts(&self, actor: ActorId) -> Option<Facts>;
+    fn observers(&self, actor: ActorId) -> Vec<ObserverView>;
+}
+
+fn offence_effects(actor: ActorId, quals: &[Offence]) -> Vec<Effect> {
+    let Some(p) = actor.person() else { return Vec::new() };
+    quals.iter().filter(|o| o.victim != actor).map(|o| Effect::Offence { kind: o.kind, actor: p, victim: o.victim.person() }).collect()
+}
+
+fn patient_label(plan: &Plan, facts: &Facts) -> Option<String> {
+    match plan.frame.roles.get(&Role::Patient) {
+        Some(we_contracts::acts::RoleFill::Entity(id)) => facts.entity(id).and_then(|e| e.words.first().cloned()),
+        _ => None,
+    }
+}
+
+fn span_of(seconds: f64) -> Span {
+    Span::from_seconds_f64(if seconds.is_finite() { seconds.max(0.0) } else { 0.0 }).unwrap_or(Span::MAX)
+}
+
+impl ActsStore {
+    pub fn new() -> ActsStore {
+        ActsStore::default()
+    }
+
+    /// Expected seconds of a frame for this actor, without rolling or committing; None when the frame
+    /// is refused.
+    pub fn price(ctx: &AttemptCtx<'_>, facts: &Facts, frame: &ActFrame) -> Option<f64> {
+        if !frame_faults(ctx.cat, frame, facts).is_empty() {
+            return None;
+        }
+        let plan = decompose(ctx.cat, frame).ok()?;
+        let fam = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family));
+        let mut ruling = judge_with(ctx.cat, &plan, facts, &ctx.rules);
+        if ruling.ok {
+            if let Some(r) = fam.and_then(|f| f.judge_extra(&plan, facts, &ruling)) {
+                ruling = r;
+            }
+        }
+        if !ruling.ok {
+            return None;
+        }
+        let base = plan_seconds(ctx.cat, &plan, facts);
+        Some(fam.map_or(base, |f| f.cost_extra(&plan, facts, base)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refuse(&mut self, ctx: &AttemptCtx<'_>, actor: ActorId, frame: &ActFrame, family: FamilyId, refusal: Refusal, attempt: bool, seconds: f64, met: Option<f64>) -> AttemptReport {
+        let mut effects = Vec::new();
+        if seconds > 0.0 {
+            effects.push(ActEffect::Time { who: actor, seconds });
+            if let Some(m) = met {
+                self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
+            }
+        }
+        let ledger = ActLogEntry { n: 0, at: ctx.now, actor, class: frame.cls.clone(), family, ok: false, refusal: Some(refusal.clone()), skill: None, difficulty: Difficulty::Average, degree: None, seconds, met, effects: effects.clone(), quals: Vec::new(), process: None };
+        self.log.push(ledger.clone());
+        let mut events = vec![ActEvent::Refused { actor, class: frame.cls.clone(), reason: refusal.reason, role: refusal.role, attempt }];
+        if let (Some(m), true) = (met, seconds > 0.0) {
+            events.push(ActEvent::EnergySpent { actor, met: m, seconds });
+        }
+        AttemptReport {
+            observation: ActObservation { done: false, feel: Feel::Refused, refused: Some(refusal), duration: duration_class(seconds), going: false },
+            ledger,
+            contract: lower(&effects, &Facts::human()),
+            effects,
+            events,
+            noticed: Vec::new(),
+            process: None,
+        }
+    }
+
+    /// Commit effects that belong to this store (traces, made things) and describe the rest.
+    fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, facts_env: TraceEnv, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
+        for fx in effects {
+            match fx {
+                ActEffect::Trace { place: Some(place), kind, by, life } => {
+                    self.traces.add(*place, *kind, *by, ctx_now, facts_env, family.clone(), Some(*life), SimpleValue::NULL);
+                    events.push(ActEvent::TraceLeft { place: *place, kind: *kind, by: *by, life: *life });
+                }
+                ActEffect::Made { key, kind, from, by, at } => {
+                    self.made.push(MadeRec { by: *by, key: *key, kind: kind.clone(), at: *at });
+                    events.push(ActEvent::ThingMade { key: *key, kind: kind.clone(), from: from.clone(), by: *by, at: *at });
+                }
+                ActEffect::StateChange { entity, from, to } => events.push(ActEvent::EntityStateChanged { entity: entity.clone(), from: from.clone(), to: to.clone(), by: actor }),
+                ActEffect::Wound { who, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *who, kind: *kind, site: *site, severity: *severity }),
+                _ => {}
+            }
+        }
+    }
+
+    /// The full attempt (s11 4). Refusals cost no time unless the attempt had started (PY-BUG-11); a
+    /// success "with difficulty" takes 1.5 times longer (PY-BUG-9); in a scene an act longer than the
+    /// step, or a durative class, becomes a process whose outcome is deferred (PY-BUG-7).
+    pub fn attempt(&mut self, ctx: &AttemptCtx<'_>, ids: &mut IdAlloc, actor: ActorId, facts: &Facts, frame: &ActFrame) -> AttemptReport {
+        let class = ctx.cat.class(&frame.cls);
+        let family = class.map_or_else(FamilyId::core, |c| c.family.clone());
+        let fam = ctx.families.get(&family);
+        // 1. Frame validation: you cannot act on what you do not perceive.
+        if let Some(fault) = frame_faults(ctx.cat, frame, facts).into_iter().next() {
+            return self.refuse(ctx, actor, frame, family, fault.refusal(), false, 0.0, None);
+        }
+        // 2. Decompose.
+        let plan = match decompose(ctx.cat, frame) {
+            Ok(p) => p,
+            Err(r) => return self.refuse(ctx, actor, frame, family, r, false, 0.0, None),
+        };
+        // 3. Judge: physics forbids, society only qualifies.
+        let mut ruling = judge_with(ctx.cat, &plan, facts, &ctx.rules);
+        if ruling.ok {
+            if let Some(r) = fam.and_then(|f| f.judge_extra(&plan, facts, &ruling)) {
+                ruling = r;
+            }
+        }
+        if !ruling.ok {
+            let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };
+            let (secs, met) = if ruling.attempt {
+                {
+                    // A refusal with no step named came after the whole plan was tried.
+                    let upto = ruling.failed_step.unwrap_or(plan.steps.len().saturating_sub(1));
+                    (attempt_seconds(ctx.cat, &plan, facts, upto), attempt_met(ctx.cat, &plan, facts, upto))
+                }
+            } else {
+                (0.0, None)
+            };
+            return self.refuse(ctx, actor, frame, family, refusal, ruling.attempt, secs, met);
+        }
+        // 4. Cost.
+        let base_s = plan_seconds(ctx.cat, &plan, facts);
+        let mut seconds = fam.map_or(base_s, |f| f.cost_extra(&plan, facts, base_s));
+        if !(seconds.is_finite() && seconds >= 0.0) {
+            seconds = base_s;
+        }
+        let met0 = plan_met(ctx.cat, &plan, facts);
+        let met = fam.map_or(met0, |f| f.met_extra(&plan, facts, met0));
+        // 5. Roll.
+        self.n += 1;
+        let n = self.n;
+        let mut difficulty = ruling.difficulty;
+        let degree = match ruling.skill {
+            Some(skill) => {
+                difficulty = difficulty.harder(i32::from(fam.map_or(0, |f| f.difficulty_shift(&plan, facts))));
+                match ctx.roller.roll(&RollSpec { actor, skill, difficulty, family: family.clone(), n }) {
+                    Rolled::Degree(d) => Some(d),
+                    Rolled::NoSheet => return self.refuse(ctx, actor, frame, family, Refusal { reason: RefuseReason::BodyDown, role: None, detail: None }, false, 0.0, None),
+                    Rolled::Cannot(reason) => return self.refuse(ctx, actor, frame, family, Refusal { reason, role: None, detail: None }, false, 0.0, None),
+                }
+            }
+            None => None,
+        };
+        if degree == Some(Degree::Success) {
+            seconds *= SLOW_FACTOR;
+        }
+        // 6. Outcome.
+        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place().id, n };
+        let mut result = outcome(&octx, &plan, degree, seconds);
+        if let Some(f) = fam {
+            f.outcome_extra(&plan, result.degree, facts, &mut result.effects);
+        }
+        if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
+            result.effects.push(ActEffect::SkillUsed { who: actor, skill });
+        }
+        let env = TraceEnv { indoors: facts.place().indoors, rain: facts.place().rain, wind: facts.place().wind };
+        let sig = signature(ctx.cat, &plan);
+        let noticed = notices(&sig, actor, &frame.cls, patient_label(&plan, facts).as_deref(), ctx.observers);
+        let mut events = vec![ActEvent::Attempted { actor, class: frame.cls.clone(), family: family.clone(), n, skill: ruling.skill, difficulty, degree, seconds, met }];
+        let mut contract = offence_effects(actor, &ruling.quals);
+        for q in &ruling.quals {
+            events.push(ActEvent::OffenceCommitted { kind: q.kind, actor, victim: q.victim, witnesses: noticed.iter().map(|x| x.observer).collect() });
+        }
+        for x in &noticed {
+            events.push(ActEvent::Noticed { observer: x.observer, actor, channel: x.channel, level: x.level, bearing: x.bearing });
+        }
+        // 7. Long act: start a process, defer the outcome.
+        let durative = class.is_some_and(|c| c.durative);
+        let long = ctx.step_s.is_some_and(|step| seconds > 0.0 && (seconds > step || durative));
+        if long {
+            let pid: ProcessId = ids.alloc();
+            // Work-seconds at tempo 1: the tick multiplies elapsed time by the tempo of the moment.
+            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place().id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
+            p.degree = degree;
+            p.feel = result.feel;
+            p.n = n;
+            p.met = met;
+            p.quals = ruling.quals.clone();
+            self.processes.insert(pid, p);
+            if let Some(m) = met {
+                self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
+            }
+            let until = ctx.now.saturating_add(span_of(seconds));
+            contract.push(Effect::Process { op: ProcessOp::Start { id: pid, actor, class: frame.cls.clone(), until } });
+            events.push(ActEvent::ProcessStarted { pid, actor, family: family.clone() });
+            let ledger = ActLogEntry { n, at: ctx.now, actor, class: frame.cls.clone(), family, ok: true, refusal: None, skill: ruling.skill, difficulty, degree, seconds, met, effects: Vec::new(), quals: ruling.quals, process: Some(pid) };
+            self.log.push(ledger.clone());
+            return AttemptReport { observation: ActObservation { done: false, feel: Feel::Going, refused: None, duration: duration_class(seconds), going: true }, ledger, effects: Vec::new(), contract, events, noticed, process: Some(pid) };
+        }
+        // 8. Commit at once.
+        result.effects.push(ActEffect::Time { who: actor, seconds });
+        self.commit(ctx.now, actor, &family, env, &result.effects, &mut events);
+        if let Some(m) = met {
+            self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
+            events.push(ActEvent::EnergySpent { actor, met: m, seconds });
+        }
+        contract.extend(lower(&result.effects, facts));
+        let ledger = ActLogEntry { n, at: ctx.now, actor, class: frame.cls.clone(), family, ok: true, refusal: None, skill: ruling.skill, difficulty, degree, seconds, met, effects: result.effects.clone(), quals: ruling.quals, process: None };
+        self.log.push(ledger.clone());
+        AttemptReport { observation: ActObservation { done: result.done, feel: result.feel, refused: None, duration: duration_class(seconds), going: false }, ledger, effects: result.effects, contract, events, noticed, process: None }
+    }
+
+    /// Advance every going process by 'dt_s' seconds at the actor's current tempo, in id order. A
+    /// finished process commits its deferred effects; a process whose plan the judge now refuses is
+    /// interrupted (s11 8.6); observers notice the step being worked on.
+    pub fn advance_processes(&mut self, cat: &ActsCatalog, rules: &JudgeRules, world: &dyn ProcessWorld, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
+        self.advance_processes_with(cat, rules, None, world, now, dt_s)
+    }
+
+    /// As 'advance_processes', and the mid-process re-check (s11 8.6) also runs the owning family's
+    /// 'judge_extra', so family-only preconditions are re-checked while the process runs.
+    pub fn advance_processes_with(&mut self, cat: &ActsCatalog, rules: &JudgeRules, families: Option<&Families<'_>>, world: &dyn ProcessWorld, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
+        let ids: Vec<ProcessId> = self.processes.iter().filter(|(_, p)| p.state == ProcState::Going).map(|(id, _)| *id).collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(p) = self.processes.get(&id).cloned() else { continue };
+            let facts = world.facts(p.actor);
+            if let Some(f) = &facts {
+                let mut ruling = judge_with(cat, &p.plan, f, rules);
+                if ruling.ok {
+                    if let Some(r) = families.and_then(|fs| fs.get(&p.family)).and_then(|fam| fam.judge_extra(&p.plan, f, &ruling)) {
+                        ruling = r;
+                    }
+                }
+                if !ruling.ok {
+                    let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };
+                    if let Some(mut rep) = self.interrupt(id, now, facts.as_ref()) {
+                        rep.refused = Some(refusal);
+                        out.push(rep);
+                    }
+                    continue;
+                }
+            }
+            let human = Facts::human();
+            let f = facts.as_ref().unwrap_or(&human);
+            let secs: Vec<f64> = p.plan.steps.iter().map(|s| step_seconds(cat, s, f)).collect();
+            let noticed = match p.plan.steps.get(p.current_step(&secs)) {
+                Some(step) => notices(&step_signature(cat, step), p.actor, &p.plan.frame.cls, patient_label(&p.plan, f).as_deref(), &world.observers(p.actor)),
+                None => Vec::new(),
+            };
+            let mut events: Vec<ActEvent> = noticed.iter().map(|x| ActEvent::Noticed { observer: x.observer, actor: p.actor, channel: x.channel, level: x.level, bearing: x.bearing }).collect();
+            let Some(live) = self.processes.get_mut(&id) else { continue };
+            let wall0 = live.wall_s;
+            let finished = live.advance(dt_s, world.tempo(p.actor));
+            let share = live.share();
+            let (wall_total, tick_s) = (live.wall_s, (live.wall_s - wall0).max(0.0));
+            let mut contract = Vec::new();
+            let mut effects = Vec::new();
+            let mut feel = Feel::Going;
+            if finished {
+                effects = p.effects.clone();
+                effects.push(ActEffect::Time { who: p.actor, seconds: tick_s });
+                feel = p.feel;
+                let place = f.place();
+                let env = TraceEnv { indoors: place.indoors, rain: place.rain, wind: place.wind };
+                self.commit(now, p.actor, &p.family, env, &effects, &mut events);
+                contract.push(Effect::Process { op: ProcessOp::Finish { id } });
+                contract.extend(lower(&effects, f));
+                events.push(ActEvent::ProcessFinished { pid: id, actor: p.actor, family: p.family.clone() });
+                if let Some(m) = p.met {
+                    // Wall-clock seconds spent on it (not work-seconds at tempo 1).
+                    events.push(ActEvent::EnergySpent { actor: p.actor, met: m, seconds: wall_total });
+                }
+                if let Some(row) = self.log.iter_mut().rev().find(|r| r.process == Some(id)) {
+                    row.effects = effects.clone();
+                }
+            } else {
+                effects.push(ActEffect::Time { who: p.actor, seconds: dt_s.max(0.0) });
+                if let Some(m) = p.met {
+                    self.met.insert(p.actor, MetRec { met: m, seconds: dt_s.max(0.0), at: now });
+                }
+                contract.push(Effect::Process { op: ProcessOp::Progress { id, done: Permille((share * 1000.0).floor() as i32) } });
+                contract.extend(lower(&effects, f));
+                events.push(ActEvent::ProcessAdvanced { pid: id, actor: p.actor, family: p.family.clone(), share });
+            }
+            out.push(ProcessReport { id, actor: p.actor, state: if finished { ProcState::Done } else { ProcState::Going }, refused: None, feel, effects, contract, events, noticed });
+        }
+        out
+    }
+
+    /// Interrupt a going process: deferred state changes become "half" if any work was done. None when
+    /// the process does not exist or is not going.
+    pub fn interrupt(&mut self, id: ProcessId, now: Instant, facts: Option<&Facts>) -> Option<ProcessReport> {
+        let p = self.processes.get_mut(&id).filter(|p| p.state == ProcState::Going)?;
+        let effects = p.interrupt();
+        let (actor, family) = (p.actor, p.family.clone());
+        let mut events = Vec::new();
+        self.commit(now, actor, &family, TraceEnv::default(), &effects, &mut events);
+        events.push(ActEvent::ProcessInterrupted { pid: id, actor, family });
+        let mut contract = Vec::new();
+        if let Ok(why) = we_contracts::actions::CodeKey::new("acts.interrupted") {
+            contract.push(Effect::Process { op: ProcessOp::Interrupt { id, why } });
+        }
+        let human = Facts::human();
+        contract.extend(lower(&effects, facts.unwrap_or(&human)));
+        Some(ProcessReport { id, actor, state: ProcState::Stopped, refused: None, feel: Feel::Stopped, effects, contract, events, noticed: Vec::new() })
+    }
+
+    /// Processes sorted by id, optionally of one family or actor, going only or all.
+    pub fn procs_of(&self, family: Option<&FamilyId>, actor: Option<ActorId>, going_only: bool) -> Vec<&Process> {
+        self.processes
+            .values()
+            .filter(|p| family.is_none_or(|f| &p.family == f) && actor.is_none_or(|a| p.actor == a) && (!going_only || p.state == ProcState::Going))
+            .collect()
+    }
+
+    /// Drop finished and stopped processes (the world calls it after routing their reports).
+    pub fn sweep_processes(&mut self) -> usize {
+        let before = self.processes.len();
+        self.processes.retain(|_, p| p.state == ProcState::Going);
+        before - self.processes.len()
+    }
+
+    /// Start a family process directly (families run their own long actions on the shared store).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_process(&mut self, ids: &mut IdAlloc, actor: ActorId, plan: Plan, need_s: f64, place: Option<PlaceId>, effects: Vec<ActEffect>, family: FamilyId, data: SimpleValue, now: Instant) -> ProcessId {
+        let pid: ProcessId = ids.alloc();
+        self.processes.insert(pid, Process::start(pid, actor, plan, need_s, place, effects, family, data, now));
+        pid
+    }
+
+    /// Traces alive at a place with their freshness.
+    pub fn traces_at(&self, place: PlaceId, now: Instant, family: Option<&FamilyId>) -> Vec<(TraceRec, f64)> {
+        self.traces.alive(place, now, family)
+    }
+
+    /// Leave a trace directly (families, the fight, the weather).
+    #[allow(clippy::too_many_arguments)]
+    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
+        self.traces.add(place, kind, by, at, env, family, life, extra);
+    }
+
+    pub fn decay_traces(&mut self, now: Instant) {
+        self.traces.decay(now);
+    }
+
+    /// Energy load of the actor's current act: its MET while now <= at + max(seconds, 60), else None.
+    pub fn met_now(&self, actor: ActorId, now: Instant) -> Option<f64> {
+        let r = self.met.get(&actor)?;
+        let hold = span_of(r.seconds.max(MET_HOLD_MIN_S));
+        (now <= r.at.saturating_add(hold)).then_some(r.met)
+    }
+
+    /// Take the log rows (the world moves them into the event record so the store stays small).
+    pub fn drain_log(&mut self) -> Vec<ActLogEntry> {
+        std::mem::take(&mut self.log)
+    }
+
+    /// Take the made-thing records (the items crate allocates real ids).
+    pub fn drain_made(&mut self) -> Vec<MadeRec> {
+        std::mem::take(&mut self.made)
+    }
+}

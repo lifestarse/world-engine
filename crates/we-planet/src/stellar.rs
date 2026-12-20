@@ -1,0 +1,290 @@
+//! Star, planet body and orbit, interior (s03 3.3-3.5; Python `sim/planet/stellar.py`).
+
+use crate::consts::*;
+use crate::error::PlanetError;
+use crate::overrides::{MoonSpec, PlanetOverrides};
+use crate::records::*;
+use crate::rng::{gauss, u};
+use we_core::math::{self, clamp, powf, sqrt};
+use we_core::rng::SeqRng;
+
+/// Main-sequence luminosity, Lsun: `0.23 m^2.3` below 0.43, `m^4` below 2, else `1.4 m^3.5`.
+pub fn lum_ms(m: f64) -> f64 {
+    if m < 0.43 {
+        0.23 * powf(m, 2.3)
+    } else if m < 2.0 {
+        powf(m, 4.0)
+    } else {
+        1.4 * powf(m, 3.5)
+    }
+}
+
+/// Host star (stream "star"; draws: u, age_u, gauss). Overrides `star_luminosity`, `star_radius`,
+/// `star_teff` (ARCHITECTURE.md 12.4) replace the model's own values after all draws.
+pub fn make_star(rng: &mut SeqRng, ov: &PlanetOverrides) -> Star {
+    let uu = u(rng);
+    let (a, b) = (0.35f64, 1.45f64);
+    // power-law IMF slope -2.3 on [0.35, 1.45] Msun
+    let sampled = powf(powf(a, -1.3) + uu * (powf(b, -1.3) - powf(a, -1.3)), -1.0 / 1.3);
+    let mass = ov.star_mass.unwrap_or(sampled);
+    let lms = lum_ms(mass);
+    let t_ms = 10.0 * mass / lms; // main-sequence lifetime, Gyr
+    let age_u = u(rng);
+    let age_s = 0.6 + age_u * (1.0f64.max(10.5f64.min(0.9 * t_ms)) - 0.6);
+    let age = ov.age_gyr.unwrap_or(age_s);
+    let feh_s = clamp(gauss(rng, 0.0, 0.2), -0.6, 0.4);
+    let feh = ov.feh.unwrap_or(feh_s);
+    // brightening with age; the Sun at 4.57 Gyr gives exactly 1
+    let model_lum = lms / 0.2f64.max(1.0 + 0.4 * (1.0 - age / (0.457 * t_ms)));
+    let model_radius = powf(mass, 0.8);
+    // [NEW] with only some of (L, R, Teff) given, the missing ones follow from L = R^2 (Teff/5772)^4;
+    // R and Teff without L give L itself (all three given are taken as they are)
+    let lum = match (ov.star_luminosity, ov.star_radius, ov.star_teff) {
+        (Some(l), _, _) => l,
+        (None, Some(r), Some(t)) => r * r * powf(t / 5772.0, 4.0),
+        _ => model_lum,
+    };
+    let (radius, teff) = match (ov.star_radius, ov.star_teff) {
+        (Some(r), Some(t)) => (r, t),
+        (Some(r), None) => (r, 5772.0 * powf(lum / (r * r), 0.25)),
+        (None, Some(t)) => (sqrt(lum) * (5772.0 / t) * (5772.0 / t), t),
+        (None, None) => (model_radius, 5772.0 * powf(lum / (model_radius * model_radius), 0.25)),
+    };
+    Star {
+        mass_sun: mass,
+        luminosity_sun: lum,
+        radius_sun: radius,
+        teff_k: teff,
+        spectral_class: SpectralClass::of_teff(teff),
+        age_gyr: age,
+        main_sequence_gyr: t_ms,
+        feh,
+        hz_inner_au: sqrt(lum / 1.107),   // runaway-greenhouse flux limit [ATTR: Kopparapu et al. 2013]
+        hz_outer_au: sqrt(lum / 0.356),   // maximum-greenhouse flux limit [ATTR: Kopparapu et al. 2013]
+        frost_line_au: 2.7 * sqrt(lum),   // [ATTR: Hayashi 1981 snow line scaled by luminosity]
+        disk_mass_sun: 0.01 * mass * powf(10.0, feh),
+    }
+}
+
+/// Planet body and orbit (stream "planet"). Draw order: u_a; gauss (ecc); gauss (mass);
+/// gauss (cmf); gauss (water); gauss (rotation); U (obliquity branch); gauss or U (obliquity);
+/// then, only when `moons` is not overridden: U (count) and per moon gauss + U.
+pub fn make_body(rng: &mut SeqRng, star: &Star, ov: &PlanetOverrides) -> Result<Body, PlanetError> {
+    let u_a = u(rng);
+    let lo = 0.75 * star.hz_inner_au;
+    let hi = 1.5 * star.hz_outer_au;
+    let a = ov.a_au.unwrap_or(lo * powf(hi / lo, u_a)); // log-uniform across a widened HZ
+    let ecc_s = 0.35f64.min(gauss(rng, 0.0, 0.05).abs());
+    let ecc = ov.eccentricity.unwrap_or(ecc_s);
+    let m_s = clamp(math::exp(gauss(rng, 0.0, 0.75)) * powf(10.0, 0.5 * star.feh), 0.08, 8.0);
+    let mass = ov.mass.unwrap_or(m_s);
+    let cmf_s = clamp(0.30 + 0.12 * star.feh + gauss(rng, 0.0, 0.05), 0.10, 0.60);
+    let cmf = ov.cmf.unwrap_or(cmf_s);
+    let lw = -3.6 + gauss(rng, 0.0, 0.7) + 0.5 * clamp(math::log10(a / star.frost_line_au) + 0.4, -0.5, 1.5);
+    let water = ov.water_fraction.unwrap_or(powf(10.0, clamp(lw, -6.0, -1.6)));
+    // [ATTR: Zeng, Sasselov & Jacobsen 2016]
+    let radius_e = (1.07 - 0.21 * cmf) * powf(mass, 1.0 / 3.7) * (1.0 + 0.5 * water);
+    let m_kg = mass * M_E;
+    let r_m = radius_e * R_E;
+    let g = G * m_kg / (r_m * r_m);
+    let density = m_kg / (4.0 / 3.0 * math::PI * powf(r_m, 3.0));
+    let year_days = 365.25 * sqrt(powf(a, 3.0) / star.mass_sun);
+    let rot_s = clamp(math::exp(gauss(rng, math::ln(20.0), 0.6)), 6.0, 120.0);
+    let mut rot = ov.rotation_h.unwrap_or(rot_s);
+    let branch = u(rng);
+    let obl_s = if branch < 0.7 { gauss(rng, 23.0, 12.0).abs() } else { u(rng) * 85.0 };
+    let mut obl = ov.obliquity.unwrap_or(85.0f64.min(obl_s));
+
+    // tidal locking (Q = 100, k2 = 0.3, moment of inertia 0.33 M R^2) [ATTR: Gladman et al. 1996 / Peale 1977]
+    let omega = 2.0 * math::PI / (rot * 3600.0);
+    let a_m = a * AU;
+    let i_moment = 0.33 * m_kg * r_m * r_m;
+    let m_star = star.mass_sun * M_SUN;
+    let t_lock_s = omega * powf(a_m, 6.0) * i_moment * 100.0 / (3.0 * G * m_star * m_star * 0.3 * powf(r_m, 5.0));
+    let lock_time_gyr = t_lock_s / YEAR_S / 1e9;
+    let locked = match ov.tidally_locked {
+        Some(v) => v,
+        None => ov.rotation_h.is_none() && lock_time_gyr < star.age_gyr,
+    };
+    if locked {
+        rot = year_days * 24.0;
+        if ov.obliquity.is_none() {
+            obl = 0.0;
+        }
+    }
+    let sidereal_d = rot / 24.0;
+    let beat = (1.0 / sidereal_d - 1.0 / year_days).abs();
+    let solar_day_h = if beat < 1e-9 || locked { None } else { Some(24.0 / beat) };
+    let hill = a_m * (1.0 - ecc) * powf(m_kg / (3.0 * m_star), 1.0 / 3.0);
+
+    let explicit = ov.moons.is_some();
+    let specs: Vec<MoonSpec> = match &ov.moons {
+        Some(m) => m.clone(),
+        None => {
+            let k = u(rng);
+            let mut count = if k < 0.35 {
+                0
+            } else if k < 0.75 {
+                1
+            } else if k < 0.90 {
+                2
+            } else {
+                3
+            };
+            if locked {
+                count = 0;
+            }
+            (0..count)
+                .map(|_| {
+                    let mr = clamp(powf(10.0, gauss(rng, -3.0, 0.7)), 1e-5, 0.03);
+                    let dr = 5.0 + u(rng) * 70.0;
+                    MoonSpec { mass_ratio: mr, dist_r: dr }
+                })
+                .collect()
+        }
+    };
+    let roche = 2.44 * r_m;
+    let star_tide = (m_star / m_kg) * powf(r_m / a_m, 3.0) * r_m; // equilibrium tide amplitude, m
+    // locked: the stellar bulge is static, only libration from eccentricity remains
+    let mut tide = if locked { star_tide * 1.0f64.min(3.0 * ecc) } else { star_tide };
+    let mut order: Vec<(usize, &MoonSpec)> = specs.iter().enumerate().collect();
+    order.sort_by(|x, y| {
+        x.1.dist_r.total_cmp(&y.1.dist_r).then(x.1.mass_ratio.total_cmp(&y.1.mass_ratio))
+    });
+    let mut prev: Option<(f64, f64)> = None;
+    let mut moons = Vec::new();
+    for (index, spec) in order {
+        let d = spec.dist_r * r_m;
+        let mr = spec.mass_ratio;
+        if d < 1.05 * roche || d > 0.45 * hill {
+            if explicit {
+                // [NEW] s03 7.7: explicit moons that cannot exist are an error
+                let reason = if d < 1.05 * roche { "inside 1.05 Roche radii" } else { "outside 0.45 Hill radii" };
+                return Err(PlanetError::ImpossibleMoon { index, reason });
+            }
+            continue;
+        }
+        if let Some((pd, pmr)) = prev {
+            let r_hill = powf((pmr + mr) / 3.0, 1.0 / 3.0) * 0.5 * (pd + d);
+            if d - pd < MOON_MIN_GAP_HILL * r_hill {
+                if explicit {
+                    return Err(PlanetError::UnstableMoons);
+                }
+                continue;
+            }
+        }
+        prev = Some((d, mr));
+        let period = 2.0 * math::PI * sqrt(powf(d, 3.0) / (G * m_kg * (1.0 + mr)));
+        let h = mr * powf(r_m / d, 3.0) * r_m;
+        tide += h;
+        moons.push(Moon { mass_ratio: mr, distance_km: d / 1000.0, period_days: period / DAY_S, tide_m: h });
+    }
+    let r_km = r_m / 1000.0;
+    Ok(Body {
+        mass_earth: mass,
+        radius_earth: radius_e,
+        radius_km: r_km,
+        area_km2: 4.0 * math::PI * r_km * r_km,
+        density_kg_m3: density,
+        gravity_ms2: g,
+        gravity_g: g / G_E,
+        escape_kms: sqrt(2.0 * G * m_kg / r_m) / 1000.0,
+        a_au: a,
+        eccentricity: ecc,
+        obliquity_deg: obl,
+        rotation_h: rot,
+        solar_day_h,
+        year_days,
+        tidally_locked: locked,
+        lock_time_gyr,
+        moons,
+        tide_range_m: 2.0 * tide,
+        static_tide_m: if locked { 2.0 * star_tide } else { 0.0 },
+        cmf,
+        water_fraction: water,
+        flux_earth: star.luminosity_sun / (a * a * sqrt(1.0 - ecc * ecc)),
+    })
+}
+
+/// Radiogenic decay factor relative to 4.5 Gyr: 238U, 235U, 232Th, 40K (fraction, lambda per Gyr).
+pub fn decay_factor(age_gyr: f64) -> f64 {
+    [(0.39, 0.155), (0.02, 0.985), (0.40, 0.0495), (0.19, 0.555)]
+        .iter()
+        .map(|&(f, lam): &(f64, f64)| f * math::exp(lam * (4.5 - age_gyr)))
+        .sum()
+}
+
+/// Interior (stream "interior"; draws: gauss, U (rad), U (chance)).
+pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOverrides) -> Interior {
+    let feh = star.feh;
+    let cmf = body.cmf;
+    let m_kg = body.mass_earth * M_E;
+    let core_r = 0.96 * sqrt(cmf);
+    let mg_si = clamp(1.05 + 0.25 * feh + gauss(rng, 0.0, 0.08), 0.7, 1.5);
+    let mantle = Composition::normalize(&[
+        (Oxide::SiO2, 0.45),
+        (Oxide::MgO, 0.38 * mg_si / 1.05),
+        (Oxide::FeO, 0.08 * (1.0 + 0.5 * feh)),
+        (Oxide::Al2O3, 0.045),
+        (Oxide::CaO, 0.035),
+        (Oxide::Other, 0.01),
+    ]);
+    let rad_s = powf(10.0, 0.3 * feh) * (0.7 + 0.7 * u(rng));
+    let rad_factor = ov.rad_factor.unwrap_or(rad_s);
+    let decay = decay_factor(star.age_gyr);
+    // 5e-12 W/kg present-day mantle heating
+    let power_rad = (1.0 - cmf) * m_kg * 5e-12 * rad_factor * decay;
+    let power = power_rad * 2.3; // + secular cooling
+    let q = power / (body.area_km2 * 1e6); // W/m2 (Earth: 0.0893; reference 0.087)
+    let mobile = (0.3..=6.0).contains(&body.mass_earth)
+        && q >= 0.035
+        && body.water_fraction >= 1e-5
+        && body.flux_earth < 1.15;
+    let chance = u(rng) < 0.85;
+    let tect = ov.tectonics.unwrap_or(mobile && chance);
+    let crust = Composition::normalize(&[
+        (Oxide::SiO2, if tect { 0.60 } else { 0.49 }),
+        (Oxide::Al2O3, 0.16),
+        (Oxide::CaO, if tect { 0.065 } else { 0.10 }),
+        (Oxide::FeO, if tect { 0.07 } else { 0.12 }),
+        (Oxide::MgO, if tect { 0.045 } else { 0.08 }),
+        (Oxide::Na2O, 0.03),
+        (Oxide::K2O, if tect { 0.025 } else { 0.006 }),
+        (Oxide::Other, 0.015),
+    ]);
+    let core = Composition::normalize(&[(Oxide::Fe, 0.85), (Oxide::Ni, 0.05), (Oxide::SOSi, 0.10)]);
+    let dynamo = cmf >= 0.12 && body.rotation_h < 1200.0 && (tect || q >= 0.06);
+    let field = if dynamo {
+        31.0 * powf(core_r / 0.546, 3.0)
+            * powf(body.mass_earth, 0.3)
+            * powf(q / 0.087, 1.0 / 3.0)
+            * 1.0f64.min(powf(24.0 / body.rotation_h, 0.25))
+    } else {
+        0.0
+    };
+    let volc = q / 0.087 * if tect { 1.0 } else { 0.4 };
+    let volcanism = if volc > 2.5 {
+        Volcanism::Extreme
+    } else if volc > 1.4 {
+        Volcanism::High
+    } else if volc > 0.5 {
+        Volcanism::Moderate
+    } else {
+        Volcanism::Low
+    };
+    Interior {
+        core_radius_fraction: core_r,
+        core_mass_fraction: cmf,
+        core,
+        mantle,
+        crust,
+        radiogenic_tw: power_rad / 1e12,
+        heat_tw: power / 1e12,
+        heat_flow_w_m2: q,
+        plate_tectonics: tect,
+        dynamo,
+        magnetic_field_ut: field,
+        volcanism,
+        volcanism_index: volc,
+    }
+}

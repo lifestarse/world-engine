@@ -1,0 +1,894 @@
+//! The daily pipeline (w1 3.15, 8.6; ARCHITECTURE.md 7.2): a const-ordered list of systems run
+//! per site at every local-day boundary, with a persisted cursor (fixes w1 7.5), over every
+//! crossed day (7.6), between fixed boundaries (7.3). `advance` is the scene-less clock advance
+//! used by tests and by we-world between scenes.
+use crate::action::ActExecutor;
+use crate::effects::apply_effects;
+use crate::events::SimEvent;
+use crate::life::{apply_deaths, settle_deaths};
+use crate::oracles::WorldOracles;
+use crate::state::WorldState;
+use crate::error::{bad, SimResult};
+use we_body::body::{Body, BodyAction, StepCtx};
+use we_checks::{DiceScope, DiceSource};
+use we_contracts::body::BodyEnv;
+use we_contracts::effect::{Party, WoundSpec};
+use we_contracts::scales::WoundKind;
+use we_core::id::{PersonId, SiteId};
+use we_core::sched::Lod;
+use we_core::time::{Instant, LocalDay};
+
+/// One system of the daily pipeline.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DailySystem {
+    Arrivals,
+    Bodies,
+    Knowledge,
+    TiesDecay,
+    Hazards,
+    Obligations,
+    /// \[NEW\] payroll, rent and off-screen days as a scheduled system (w1 8.9, fixes 7.22).
+    Economy,
+    Languages,
+    GearSync,
+    PolityRefresh,
+    Enlistment,
+    Attendance,
+    Law,
+    /// \[NEW\] births and birthdays of the day (`vital`).
+    Vital,
+    /// \[NEW\] the day's weather class, reported when it changes (`vital::weather_day`).
+    Weather,
+}
+
+/// The fixed order (w1 8.6): arrivals, bodies, knowledge upkeep, ties decay, hazards, obligations,
+/// economy, languages and literacy, gear sync, polity refresh, enlistment, attendance, law.
+pub const DAILY_PIPELINE: [DailySystem; 15] = [
+    DailySystem::Arrivals,
+    DailySystem::Bodies,
+    DailySystem::Knowledge,
+    DailySystem::TiesDecay,
+    DailySystem::Hazards,
+    DailySystem::Obligations,
+    DailySystem::Economy,
+    DailySystem::Languages,
+    DailySystem::GearSync,
+    DailySystem::PolityRefresh,
+    DailySystem::Enlistment,
+    DailySystem::Attendance,
+    DailySystem::Law,
+    DailySystem::Vital,
+    DailySystem::Weather,
+];
+
+/// Adds a wound from an effect to a body. Kinds without a mechanical wound row (burn, frost)
+/// are not converted here: the caller routes them to the scene layer.
+pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
+    let kind = match w.kind {
+        WoundKind::Blunt | WoundKind::Crush => we_checks::DamageKind::Blunt,
+        WoundKind::Cut => we_checks::DamageKind::Cut,
+        WoundKind::Pierce => we_checks::DamageKind::Pierce,
+        WoundKind::Burn | WoundKind::Frost => {
+            // [NEW] A burn or frost effect carries its grade as severity (1-3 = degree, 4-5 =
+            // deep or shock-grade); it is added as a body wound of that kind directly, the same
+            // row Body::burn / Body::frostbite would add for an exposure of that grade.
+            if w.severity == 0 {
+                return true;
+            }
+            let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+            let part = w.part.unwrap_or(we_core::scale::BodyPart::Chest);
+            let mut bw = we_body::types::Wound::new(id, part, w.kind, w.severity.min(5), 0.0, body.now());
+            bw.dirty_water = w.dirty_water;
+            let mut sink = Vec::new();
+            body.add_wound(bw, &mut sink);
+            return true;
+        }
+    };
+    if w.severity == 0 {
+        return true;
+    }
+    let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+    let cw = we_checks::Wound { id, part: w.part.unwrap_or(we_core::scale::BodyPart::Chest), kind, severity: w.severity.min(5), bleed_ml_min: w.bleed_ml_min.max(0.0), age_s: 0.0 };
+    let mut sink = Vec::new();
+    body.add_check_wound(&cw, &mut sink);
+    true
+}
+
+/// Contacts per person and illness for the daily exposure (w1 3.15 d): for every living resident
+/// with a place, the illnesses of the *other* living residents in that place, counted by carrier.
+pub fn illness_contacts(st: &WorldState, site: SiteId) -> std::collections::BTreeMap<PersonId, Vec<(we_body::types::IllnessId, u32)>> {
+    use std::collections::BTreeMap;
+    let mut at: BTreeMap<we_core::id::PlaceId, Vec<(PersonId, Vec<we_body::types::IllnessId>)>> = BTreeMap::new();
+    for pid in st.residents(site) {
+        let Some(p) = st.people.get(pid) else { continue };
+        if !p.core.alive || p.scene_held.is_some() {
+            continue;
+        }
+        let Some(place) = st.whereabouts.place_of(we_core::id::ActorId::Person(pid)) else { continue };
+        let ills: Vec<we_body::types::IllnessId> = p.body.as_ref().map(|b| b.illnesses.iter().map(|i| i.id).collect()).unwrap_or_default();
+        at.entry(place).or_default().push((pid, ills));
+    }
+    let mut out: BTreeMap<PersonId, Vec<(we_body::types::IllnessId, u32)>> = BTreeMap::new();
+    for rows in at.values() {
+        for (me, _) in rows {
+            let mut n: BTreeMap<we_body::types::IllnessId, u32> = BTreeMap::new();
+            for (other, ills) in rows {
+                if other == me {
+                    continue;
+                }
+                let mut ills = ills.clone();
+                ills.sort();
+                ills.dedup();
+                for i in ills {
+                    *n.entry(i).or_default() += 1;
+                }
+            }
+            if !n.is_empty() {
+                out.insert(*me, n.into_iter().collect());
+            }
+        }
+    }
+    out
+}
+
+/// Mean absolute MET over a body step of `span_min` minutes (w1 3.10, 3.15): `met_min` is the sum of
+/// met10 x minutes of the acted verbs (met10 = MET x 10, absolute: sleep = 10), `cover_min` the
+/// minutes those verbs took; the rest of the span is rest at 1 MET. None when nothing reported
+/// effort (the body's own resting default applies). Clamped to 0.8..=6 MET.
+pub fn mean_met(met_min: i64, cover_min: i64, span_min: f64) -> Option<f64> {
+    if met_min <= 0 || !(span_min.is_finite() && span_min > 0.0) {
+        return None;
+    }
+    let cover = (cover_min.max(0) as f64).min(span_min);
+    let mean = (met_min as f64 / 10.0 + (span_min - cover)) / span_min;
+    Some(mean.clamp(0.8, 6.0))
+}
+
+/// Physical activity level of an off-screen day, as a multiple of BMR \[NEW\] \[unverified\]
+/// (FAO/WHO/UNU 2004: 1.40-1.69 is a sedentary or light lifestyle).
+pub const OFFSCREEN_PAL: f64 = 1.4;
+
+/// The food and water of `days` off-screen days (w1 3.15 e), less what was already eaten and
+/// drunk: the reference amounts per kg, never less than the body's own norm, plus what it owes.
+fn ration(b: &mut Body, cfg: &crate::oracles::SimConfig, params: &we_body::params::BodyParams, days: f64, ate: f64, drank: f64) {
+    let r = &b.needs.reserves;
+    let (owed_kcal, owed_ml) = (r.owed_kcal(), r.owed_water_ml());
+    // [NEW] Never less than the body's own expenditure at a light activity level: the per-kg
+    // adult figure starves infants and children (their need per kg is 2-3 times higher).
+    let norm_kcal = (cfg.offscreen_kcal_per_kg * b.profile.kg).max(r.bmr() * OFFSCREEN_PAL);
+    let kcal = norm_kcal * days + owed_kcal - ate;
+    let ml = (cfg.offscreen_ml_per_kg * b.profile.kg).max(r.water_norm_ml_day) * days + owed_ml - drank;
+    if kcal > 0.0 {
+        b.eat(kcal, 0.0);
+    }
+    if ml > 0.0 {
+        b.drink(ml, false, false, params);
+    }
+}
+
+/// Ages of the reference bodies of `livable`, years \[NEW\]: an adult and a small child.
+pub const LIVABLE_AGES_Y: [f64; 2] = [30.0, 2.0];
+
+/// \[NEW\] Whether people can live at a point: reference bodies (an adult and a small child),
+/// housed, dressed, fed and watered exactly as the daily body tick does it, live through `days`
+/// local days of the point's weather from `from`. None when the weather is unknown or a body
+/// cannot be made. Genesis uses it so that the first home is not a place where the body model
+/// kills everybody in the first hot or cold season.
+pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instant, days: u32) -> Option<bool> {
+    let wx = or.weather.as_ref()?;
+    let day_min = day_min.max(1);
+    let ctx = StepCtx { day_min: f64::from(day_min), local_min: 0.0 };
+    let seed = we_core::id::WorldSeed(0);
+    let mut people = Vec::new();
+    for (i, age) in LIVABLE_AGES_Y.into_iter().enumerate() {
+        let pid = PersonId(i as u64);
+        let sex = if i % 2 == 0 { we_contracts::scales::Sex::Male } else { we_contracts::scales::Sex::Female };
+        let prof = we_body::profile::make_profile(seed, pid, age, Some(sex), None, false, &we_body::profile::PopulationParams::default(), &[], &or.body).ok()?;
+        people.push(Body::new(we_core::id::ActorId::Person(pid), seed, prof, from, &ctx, &or.body).ok()?);
+    }
+    let dt = f64::from(day_min) * 60.0;
+    for d in 1..=i64::from(days) {
+        let at = from.saturating_add(we_core::time::Span::minutes(d * i64::from(day_min)));
+        let env = crate::sky::shelter_at(wx.as_ref(), lat, lon, day_min, at)?;
+        for b in &mut people {
+            if let Some(air) = env.air_c {
+                b.clothing.clo = crate::sky::dress_clo(air, 1.0, env.wind_m_s.unwrap_or(0.0));
+                b.clothing.worn = b.clothing.clo > 0.0;
+            }
+            let mut sink = Vec::new();
+            ration(b, &or.cfg, &or.body, 1.0, 0.0, 0.0);
+            b.fall_asleep(None, None, &ctx, &mut sink);
+            b.step(dt, &env, &BodyAction::default(), &ctx, &or.body, &mut sink);
+            if !b.vit.alive {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
+    let Some(s) = st.sites.get(site) else { return };
+    let day_min = s.day_min;
+    let active = s.lod == Lod::Active || s.lod == Lod::Scene;
+    // One sample for everybody (w1 3.15 step 2); no weather -> gap and no thermal load.
+    // [NEW] The day is lived in and around a dwelling, dressed for its air: the sheltered
+    // environment, not a night in the open (which killed a whole settlement in its first winter).
+    let env = match crate::sky::sheltered_env(st, or, site, at) {
+        Some(e) => e,
+        None => {
+            out.extend(st.gap("sim.daily.no_weather", format!("{site:?}")));
+            BodyEnv::default()
+        }
+    };
+    let ctx = StepCtx { day_min: f64::from(day_min), local_min: 0.0 };
+    let day_start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
+    let mut deaths: Vec<(PersonId, String)> = Vec::new();
+    // Daily illness exposure (w1 3.15 d): the illnesses carried by the other living persons who
+    // stand in the same place, one disease save per illness with the number of carriers as contacts.
+    let exposure = illness_contacts(st, site);
+    for pid in st.residents(site) {
+        let Some(p) = st.people.get_mut(pid) else { continue };
+        if p.scene_held.is_some() {
+            continue;
+        }
+        if let (Some(b), Some(rows)) = (p.body.as_mut(), exposure.get(&pid)) {
+            for (ill, n) in rows {
+                if b.expose(*ill, *n, 1.0, &or.body) {
+                    out.push(SimEvent::FellIll { who: pid, illness: format!("{ill:?}") });
+                }
+            }
+        }
+        let onscreen = active && p.ext.onscreen.is_some_and(|t| t >= day_start);
+        let met_min = core::mem::take(&mut p.ext.met_min);
+        let met_cover = core::mem::take(&mut p.ext.met_cover_min);
+        let (ate, drank) = (core::mem::take(&mut p.ext.ate_kcal), core::mem::take(&mut p.ext.drank_ml));
+        let npc = p.control == crate::state::ControlKind::Npc;
+        let cursor = p.cursor;
+        let Some(b) = p.body.as_mut() else { continue };
+        let dt = at.since(cursor).as_seconds_f64();
+        if dt <= 0.0 {
+            continue;
+        }
+        let mean_met = mean_met(met_min, met_cover, dt / 60.0);
+        if let Some(air) = env.air_c {
+            b.clothing.clo = crate::sky::dress_clo(air, mean_met.unwrap_or(1.0), env.wind_m_s.unwrap_or(0.0));
+            b.clothing.worn = b.clothing.clo > 0.0;
+        }
+        let mut sink = Vec::new();
+        if or.cfg.offscreen_fed && (!onscreen || npc) {
+            // A day without a single action counts as lived off screen: fed, watered, slept (w1 3.15 e).
+            // [NEW] An NPC's tracked meals and drinks are counted and only the shortfall is supplied
+            // (sips, snacks, water in food are not modelled as actions); an externally driven person
+            // who acted gets nothing for free. The amount is the reference per kg, never less than
+            // the body's own water norm, plus what the body already owes.
+            ration(b, &or.cfg, &or.body, dt / (f64::from(day_min) * 60.0), ate as f64, drank as f64);
+            if !onscreen {
+                b.fall_asleep(None, None, &ctx, &mut sink);
+            }
+        }
+        let act = BodyAction { met: mean_met, ..BodyAction::default() };
+        b.step(dt, &env, &act, &ctx, &or.body, &mut sink);
+        let dead = !b.vit.alive;
+        let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
+        p.cursor = at;
+        if dead {
+            deaths.push((pid, cause));
+        }
+    }
+    out.extend(apply_deaths(st, &deaths, at));
+    out.extend(settle_deaths(st, at));
+    // Wild creatures live in the open: the outside sample, not the dwelling's.
+    let wild = crate::sky::outside_env(st, or, site, at).map(|(_, e)| e).unwrap_or_default();
+    creatures(st, or, site, at, &wild, &ctx, out);
+}
+
+/// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor
+/// to the boundary, resting, in the outside environment (no rations: wild animals are not fed).
+fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, env: &BodyEnv, ctx: &StepCtx, out: &mut Vec<SimEvent>) {
+    let ids: Vec<we_core::id::CreatureId> = st.creatures.iter().filter(|(_, c)| c.site == site && c.alive).map(|(id, _)| id).collect();
+    for id in ids {
+        let Some(c) = st.creatures.get_mut(id) else { continue };
+        let Some(cursor) = c.cursor else {
+            c.cursor = Some(at);
+            continue;
+        };
+        let dt = at.since(cursor).as_seconds_f64();
+        c.cursor = Some(at);
+        let Some(b) = c.body.as_mut() else { continue };
+        if dt <= 0.0 {
+            continue;
+        }
+        let mut sink = Vec::new();
+        b.step(dt, env, &BodyAction::default(), ctx, &or.body, &mut sink);
+        if !b.vit.alive {
+            let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
+            c.alive = false;
+            out.push(SimEvent::CreatureDied { id, cause });
+        }
+    }
+}
+
+/// `folded`: the day is part of a rollup, nobody acted, so every worker lives the closed-form
+/// background day whatever the site's tier.
+fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, folded: bool, out: &mut Vec<SimEvent>) {
+    let Some(s) = st.sites.get(site) else { return };
+    let active = !folded && (s.lod == Lod::Active || s.lod == Lod::Scene);
+    let ref_income = s.ref_income;
+    let cal = crate::time::week_calendar(st.seed);
+    let dice = DiceSource::new(st.seed, DiceScope::Daily);
+    for pid in st.residents(site) {
+        let mut fx = Vec::new();
+        let Some(p) = st.people.get_mut(pid) else { continue };
+        if p.scene_held.is_some() {
+            continue;
+        }
+        let npc_offscreen = !active || p.ext.squad.is_some();
+        if npc_offscreen && p.econ.job.is_some() {
+            let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
+            let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: LocalDay(day.0 - 1), end_minute: at.minute().0, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
+            let sum = we_mind::agency::background::background_day(&mut p.econ, &mut p.mind, &ctx);
+            out.push(SimEvent::Background { who: pid, day: sum.day, worked: sum.worked, meals: sum.meals });
+            fx = sum.effects;
+        } else {
+            let (f, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day);
+            out.extend(ev.into_iter().map(SimEvent::Mind));
+            fx.extend(f);
+        }
+        // Only the double-entry part goes through the router; needs of an off-screen day are the body system's.
+        fx.retain(|e| matches!(e, we_contracts::effect::Effect::Money { .. } | we_contracts::effect::Effect::Thing { .. }));
+        if !fx.is_empty() {
+            match apply_effects(st, or, &fx, None, at) {
+                Ok(ev) => out.extend(ev),
+                Err(e) => out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}"))),
+            }
+        }
+    }
+}
+
+impl DailySystem {
+    /// Runs the system for the local day `day` of `site` that starts at `at` (it settles the day that just ended).
+    pub fn run(self, st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
+        let mut out = Vec::new();
+        let now = at.minute().0;
+        let day_min = st.sites.get(site).map(|s| s.day_min).unwrap_or(1440);
+        match self {
+            DailySystem::Arrivals => {
+                for (t, who, place) in st.whereabouts.arrive_due(at) {
+                    if let Some(pid) = who.person() {
+                        if st.people.get(pid).is_some_and(|p| p.core.site == site) {
+                            crate::effects::note_arrival(st, pid, place, t);
+                            out.push(SimEvent::Arrived { who, place, at: t });
+                        }
+                    }
+                }
+                st.whereabouts.settle(at);
+                st.marks.sweep(at);
+            }
+            DailySystem::Bodies => bodies(st, or, site, at, &mut out),
+            DailySystem::Knowledge => {
+                let n = st.knowledge.forget_tick(at, None).len() as u32;
+                if n > 0 {
+                    out.push(SimEvent::Forgot { count: n });
+                }
+            }
+            DailySystem::TiesDecay => {
+                let bases = crate::kin::kin_bases(st, site);
+                st.ties.decay(now, &bases, day_min, &or.mind.ties)
+            }
+            DailySystem::Hazards => {
+                let start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
+                match crate::wide::fire_p_day(st, or, site, start) {
+                    Some(p) => out.extend(crate::wide::house_fires(st, or, site, LocalDay(day.0 - 1), at, p)),
+                    None => out.extend(st.gap("sim.wide.no_weather_or_sky", format!("{site:?}"))),
+                }
+                out.extend(crate::hazards::local_day(st, or, site, LocalDay(day.0 - 1), at));
+                out.extend(crate::hazards::cataclysm_day(st, or, site, LocalDay(day.0 - 1), at));
+            }
+            DailySystem::Obligations => {
+                for b in st.obligations.break_overdue(now) {
+                    if st.people.get(b.debtor).is_some_and(|p| p.core.site == site) || !st.people.contains(b.debtor) {
+                        out.push(SimEvent::ObligationBroken { debtor: format!("{:?}", b.debtor), creditor: format!("{:?}", b.creditor) });
+                    }
+                }
+            }
+            DailySystem::Economy => economy(st, or, site, day, at, false, &mut out),
+            DailySystem::Languages => crate::langs::refresh(st, site, at),
+            DailySystem::GearSync => out.extend(crate::gear::sync(st)),
+            DailySystem::PolityRefresh => {
+                out.extend(crate::polity::refresh(st, or, site, day, at));
+                let lost = crate::polity::casualties(st, or, site, day);
+                out.extend(apply_deaths(st, &lost, at));
+            }
+            DailySystem::Enlistment => out.extend(crate::polity::enlist(st, site, at)),
+            DailySystem::Attendance => out.extend(crate::work::judge_day(st, or, site, LocalDay(day.0 - 1), at)),
+            DailySystem::Law => {
+                out.extend(crate::law::take_new(st));
+                out.extend(crate::law::step(st, or, site, day, at));
+            }
+            DailySystem::Vital => {
+                out.extend(crate::vital::birthdays(st, site, at));
+                out.extend(crate::vital::births(st, or, site, LocalDay(day.0 - 1), at));
+            }
+            DailySystem::Weather => out.extend(crate::vital::weather_day(st, or, site, LocalDay(day.0 - 1), at)),
+        }
+        out
+    }
+}
+
+/// Earliest local-day boundary of any simulated site in `(after, until]`.
+pub fn next_boundary(st: &WorldState, after: Instant, until: Instant) -> Option<Instant> {
+    st.sites.values().filter(|s| s.lod != Lod::Statistical).filter_map(|s| s.clock(st.epoch).days_between(after, until).next().map(|(_, t)| t)).min()
+}
+
+/// Runs the daily pipeline of every simulated site for every local-day boundary in
+/// `(site.daily_done, until]`, sites in id order per boundary time. Days beyond
+/// `max_catchup_days` are folded into one `Rollup` (long skips, ARCHITECTURE.md 7.2).
+pub fn catch_up(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<SimEvent> {
+    catch_up_timed(st, or, until).into_iter().map(|(_, e)| e).collect()
+}
+
+/// `catch_up` with the instant of every event \[NEW\] (requests/we-world.md item 2): the
+/// local-day boundary the system ran at, or the end of a folded stretch.
+pub fn catch_up_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(Instant, SimEvent)> {
+    let mut out: Vec<(Instant, SimEvent)> = Vec::new();
+    let mut due: Vec<(Instant, SiteId, LocalDay)> = Vec::new();
+    let ids: Vec<SiteId> = st.sites.keys().collect();
+    for id in ids {
+        let Some(s) = st.sites.get(id) else { continue };
+        if s.lod == Lod::Statistical {
+            continue;
+        }
+        let days: Vec<(LocalDay, Instant)> = s.clock(st.epoch).days_between(s.daily_done, until).collect();
+        let skip = days.len().saturating_sub(or.cfg.max_catchup_days as usize);
+        if skip > 0 {
+            let t = days[skip - 1].1;
+            out.push((t, SimEvent::Rollup { site: id, from: days[0].0, to: days[skip - 1].0 }));
+            grow_population(st, id, t);
+            if let Some(s) = st.sites.get_mut(id) {
+                s.daily_done = t;
+            }
+            let ids = st.residents(id);
+            for pid in ids {
+                if let Some(p) = st.people.get_mut(pid) {
+                    p.cursor = p.cursor.max(t);
+                }
+            }
+            out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
+        }
+        due.extend(days.into_iter().skip(skip).map(|(d, t)| (t, id, d)));
+    }
+    due.sort();
+    for (t, site, day) in due {
+        for sys in DAILY_PIPELINE {
+            out.extend(sys.run(st, or, site, day, t).into_iter().map(|e| (t, e)));
+        }
+        grow_population(st, site, t);
+        if let Some(s) = st.sites.get_mut(site) {
+            s.daily_done = t;
+        }
+    }
+    out
+}
+
+/// Days of background economy sampled per resident for the part of a fold beyond
+/// `ROLLUP_EXACT_DAYS` \[NEW\]: one week, so the workday/rest-day rhythm of the week calendar is in
+/// the sample.
+pub const ROLLUP_SAMPLE_DAYS: u32 = 7;
+/// Folded days whose economy runs day by day, exactly as the daily Economy system would \[NEW\]:
+/// ten years. Within this span a rollup moves the same money as the full pipeline, so cash does
+/// not depend on where an advance is split; only folds longer than this are sampled and scaled.
+pub const ROLLUP_EXACT_DAYS: u32 = 3660;
+/// Yearly population growth of a settlement \[NEW\] \[unverified\]: 0.1 % (pre-modern long-run
+/// growth was about 0.04-0.1 % a year).
+pub const POP_GROWTH_PER_YEAR: f64 = 0.001;
+
+/// Sets the population of a site to its closed-form value at `t` \[NEW\] (see `PopAnchor`):
+/// `round(base * exp(POP_GROWTH_PER_YEAR * std_years(t - at)))`. Applied at every daily boundary
+/// and at the end of every fold, it depends only on `t`, never on how an advance was split.
+pub fn grow_population(st: &mut WorldState, site: SiteId, t: Instant) {
+    let Some(s) = st.sites.get_mut(site) else { return };
+    let anchor = match s.pop_anchor {
+        Some(a) if a.last == s.population => a,
+        Some(_) => crate::state::PopAnchor { base: s.population, at: t, last: s.population },
+        None => crate::state::PopAnchor { base: s.population, at: s.pop_since.unwrap_or(t).min(t), last: s.population },
+    };
+    let years = t.since(anchor.at).as_minutes_floor().max(0) as f64 / we_core::time::STD_YEAR_MIN as f64;
+    let grown = (anchor.base as f64 * we_core::math::exp(POP_GROWTH_PER_YEAR * years)).round();
+    let pop = if grown.is_finite() && grown >= 0.0 && grown < u64::MAX as f64 { grown as u64 } else { anchor.base };
+    s.population = pop;
+    s.pop_anchor = Some(crate::state::PopAnchor { last: pop, ..anchor });
+}
+
+fn resident_cash(st: &WorldState, site: SiteId) -> i64 {
+    st.residents(site).into_iter().filter_map(|p| st.people.get(p)).map(|p| p.econ.wallet.cash.0).fold(0i64, i64::saturating_add)
+}
+
+/// Rollup with the statistical part \[NEW\] (ARCHITECTURE.md 7.2 long skips): before the days are
+/// folded, the daily Economy system runs for each of the first `ROLLUP_EXACT_DAYS` folded days of
+/// every rolled site (closed-form background days, keyed dice), so the money moved equals what the
+/// full pipeline would move. Days beyond that are sampled: every working resident lives
+/// `ROLLUP_SAMPLE_DAYS` background days on a copy of their economy and the net cash, scaled, is
+/// moved once (a loss is capped at the cash held). Population follows `grow_population`.
+pub fn rollup_with(st: &mut WorldState, or: &WorldOracles, to: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let mut stats: Vec<(SiteId, u32, u64, i64)> = Vec::new();
+    let ids: Vec<SiteId> = st.sites.keys().collect();
+    let cal = crate::time::week_calendar(st.seed);
+    let dice = DiceSource::new(st.seed, DiceScope::Daily);
+    for id in ids {
+        let Some(s) = st.sites.get(id) else { continue };
+        if s.lod == Lod::Statistical {
+            continue;
+        }
+        let clock = s.clock(st.epoch);
+        let (first, last) = (clock.local(s.daily_done).day.0 + 1, clock.local(to).day.0);
+        if to <= s.daily_done || last < first {
+            continue;
+        }
+        let days = (last - first + 1) as u32;
+        let (ref_income, pop) = (s.ref_income, s.population);
+        let cash0 = resident_cash(st, id);
+        // 1. Exact part: the Economy system day by day (its per-day reports are folded away).
+        let exact = days.min(ROLLUP_EXACT_DAYS);
+        for k in 0..exact {
+            let d = LocalDay(first + i64::from(k));
+            let at = clock.day_start(d);
+            let mut ev = Vec::new();
+            economy(st, or, id, d, at, true, &mut ev);
+            out.extend(ev.into_iter().filter(|e| !matches!(e, SimEvent::Background { .. } | SimEvent::Mind(_))));
+        }
+        // 2. Sampled part of a very long fold.
+        let rest = days - exact;
+        if rest > 0 {
+            let first = first + i64::from(exact);
+            let mut moves: Vec<we_contracts::effect::Effect> = Vec::new();
+            for pid in st.residents(id) {
+                let Some(p) = st.people.get(pid) else { continue };
+                if !p.core.alive || p.scene_held.is_some() || p.econ.job.is_none() {
+                    continue;
+                }
+                let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
+                let (mut econ, mut mind) = (p.econ.clone(), p.mind.clone());
+                let mut net = 0i64;
+                let n = ROLLUP_SAMPLE_DAYS.min(rest);
+                for k in 0..n {
+                    let d = LocalDay(first + i64::from(k));
+                    let end = clock.day_start(LocalDay(d.0 + 1)).minute().0;
+                    let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: d, end_minute: end, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
+                    let sum = we_mind::agency::background::background_day(&mut econ, &mut mind, &ctx);
+                    for e in &sum.effects {
+                        if let we_contracts::effect::Effect::Money { from, to, amount } = e {
+                            if *to == Party::Person(pid) {
+                                net += amount.0;
+                            }
+                            if *from == Party::Person(pid) {
+                                net -= amount.0;
+                            }
+                        }
+                    }
+                }
+                if n == 0 {
+                    continue;
+                }
+                let scaled = (i128::from(net) * i128::from(rest) / i128::from(n)).clamp(i128::from(i64::MIN / 2), i128::from(i64::MAX / 2)) as i64;
+                let cash = p.econ.wallet.cash.0.max(0);
+                let scaled = scaled.max(-cash);
+                if scaled > 0 {
+                    moves.push(we_contracts::effect::Effect::Money { from: Party::World, to: Party::Person(pid), amount: we_core::units::Money(scaled) });
+                } else if scaled < 0 {
+                    moves.push(we_contracts::effect::Effect::Money { from: Party::Person(pid), to: Party::World, amount: we_core::units::Money(-scaled) });
+                }
+            }
+            if !moves.is_empty() {
+                match apply_effects(st, or, &moves, None, to) {
+                    Ok(ev) => out.extend(ev),
+                    Err(e) => out.extend(st.gap("sim.rollup.economy", format!("{id:?}:{e}"))),
+                }
+            }
+        }
+        let net_site = resident_cash(st, id).saturating_sub(cash0);
+        stats.push((id, days, pop, net_site));
+    }
+    out.extend(rollup(st, to));
+    out.extend(stats.into_iter().map(|(site, days, a, net_cash)| {
+        let b = st.sites.get(site).map(|s| s.population).unwrap_or(a);
+        SimEvent::RolledUp { site, days, population: (a, b), net_cash }
+    }));
+    out
+}
+
+/// Folds every local day up to `to` into one `Rollup` per site: no per-day systems run, cursors
+/// and plans jump, natural deaths are settled. Used for skips longer than `max_catchup_days`.
+pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let ids: Vec<SiteId> = st.sites.keys().collect();
+    for id in ids {
+        let Some(s) = st.sites.get(id) else { continue };
+        if s.lod == Lod::Statistical {
+            continue;
+        }
+        let clock = s.clock(st.epoch);
+        let (first, last) = (clock.local(s.daily_done).day.0 + 1, clock.local(to).day.0);
+        if to <= s.daily_done || last < first {
+            continue;
+        }
+        let t = clock.day_start(LocalDay(last));
+        out.push(SimEvent::Rollup { site: id, from: LocalDay(first), to: LocalDay(last) });
+        grow_population(st, id, t);
+        if let Some(s) = st.sites.get_mut(id) {
+            s.daily_done = t;
+        }
+    }
+    out.extend(settle_deaths(st, to));
+    let pids: Vec<PersonId> = st.people.keys().collect();
+    for pid in pids {
+        let Some(p) = st.people.get_mut(pid) else { continue };
+        if !p.core.alive {
+            continue;
+        }
+        p.cursor = p.cursor.max(to);
+        let old = p.plan.busy_until;
+        if old < to.minute().0 {
+            p.plan.busy_until = to.minute().0;
+            st.schedule_wake(pid, Some(old));
+        }
+    }
+    out
+}
+
+/// Advances the world clock to `until` without scenes (ARCHITECTURE.md 7.2 steps 1-2): NPC turns
+/// and daily pipelines interleave at fixed local-day boundaries, so the result does not depend
+/// on how the interval is split (w1 6.1).
+pub fn advance(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, until: Instant) -> SimResult<Vec<SimEvent>> {
+    Ok(advance_timed(st, or, exec, until)?.into_iter().map(|(_, e)| e).collect())
+}
+
+/// The instant an event of one advance slice `(from, to]` happened at \[NEW\]: a death at its own
+/// time, an action at its start (NPC turns run in time order, so the stamps never go back),
+/// anything else at `carry` (the instant of the event before it).
+fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -> Instant {
+    let t = match ev {
+        SimEvent::Action { start, .. } => *start,
+        SimEvent::PersonDied { at, .. } => *at,
+        SimEvent::Arrived { at, .. } => *at,
+        _ => carry,
+    };
+    t.max(carry).max(from).min(to)
+}
+
+/// `advance` with the instant of every event \[NEW\] (requests/we-world.md item 2: events used to
+/// be stamped with the end of the call, a whole year in a long skip). Stamps never decrease.
+pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, until: Instant) -> SimResult<Vec<(Instant, SimEvent)>> {
+    if until < st.now {
+        return Err(bad("until", "the clock never moves back"));
+    }
+    let mut out: Vec<(Instant, SimEvent)> = Vec::new();
+    // Long skips (ARCHITECTURE.md 7.2): everything older than the catch-up horizon is rolled up.
+    // The fold ends on a fixed grid of blocks of `max_catchup_days` longest days counted from the
+    // epoch, so the fold points do not depend on the call; the folded quantities (economy,
+    // population, deaths) are computed so that they do not depend on the split either.
+    let longest = st.sites.values().map(|s| i64::from(s.day_min)).max().unwrap_or(1440);
+    let block = longest.saturating_mul(i64::from(or.cfg.max_catchup_days));
+    let horizon = if block > 0 {
+        let origin = st.epoch.origin.minute().0;
+        let raw = until.minute().0.saturating_sub(block);
+        Instant::at_minute(origin.saturating_add(raw.saturating_sub(origin).div_euclid(block).saturating_mul(block)))
+    } else {
+        until
+    };
+    if horizon > st.now {
+        let from = st.now;
+        let mut carry = from;
+        for e in rollup_with(st, or, horizon) {
+            carry = stamp(&e, from, horizon, carry);
+            out.push((carry, e));
+        }
+        st.now = horizon;
+    }
+    while st.now < until {
+        // Fixed boundaries: local-day starts and natural-death instants (so nobody acts after dying,
+        // however the interval is split).
+        let now = st.now;
+        let death = st.people.values().filter(|p| p.core.alive && p.core.dies > now && p.core.dies <= until).map(|p| p.core.dies).min();
+        let t = next_boundary(st, now, until).unwrap_or(until).min(death.unwrap_or(until)).min(until);
+        let mut carry = now;
+        let (_, ev) = crate::agents::run_npcs(st, or, exec, t, or.cfg.step_limit);
+        for e in ev {
+            carry = stamp(&e, now, t, carry);
+            out.push((carry, e));
+        }
+        out.extend(catch_up_timed(st, or, t));
+        out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
+        out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
+        st.now = t;
+    }
+    Ok(out)
+}
+
+/// The world's sky as seen from a site, for a wild patch (s10 4.7): sun and outdoor light from
+/// the planet model and the weather oracle; None where either is missing.
+pub struct SiteSky<'a> {
+    pub st: &'a WorldState,
+    pub or: &'a WorldOracles,
+    pub site: SiteId,
+}
+
+impl crate::patch::PatchSky for SiteSky<'_> {
+    fn sun_elev_deg(&self, world_minute: i64) -> Option<f64> {
+        let s = self.st.sites.get(self.site)?;
+        crate::sky::sun_elevation(self.st, self.or, s.lat, s.lon, Instant::from_minute(we_core::time::Minute(world_minute)))
+    }
+    fn lux(&self, world_minute: i64) -> Option<f64> {
+        crate::sky::lux_at(self.st, self.or, self.site, Instant::from_minute(we_core::time::Minute(world_minute)))
+    }
+}
+
+/// [NEW] Steps every open wild patch to the world instant `t` in chunks of at most a day
+/// (s10 4.8 driven by the world clock). A patch whose focus body is dead is kept for the scene
+/// layer to read but no longer stepped.
+pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let ids: Vec<SiteId> = st.sites.iter().filter(|(_, s)| s.patch.is_some()).map(|(id, _)| id).collect();
+    for id in ids {
+        let Some(mut run) = st.sites.get_mut(id).and_then(|s| s.patch.take()) else { continue };
+        if run.body_alive() {
+            let target = t.minute().0 - run.origin;
+            let mut seen = 0u32;
+            let mut stop: Option<String> = None;
+            let mut rows: Vec<crate::patch::Observation> = Vec::new();
+            {
+                let sky = SiteSky { st, or, site: id };
+                while run.minute < target {
+                    let m = (target - run.minute).min(1440) as u32;
+                    match run.step(m, &sky) {
+                        Ok(obs) => {
+                            seen += obs.len() as u32;
+                            rows.extend(obs);
+                            out.extend(run.kills.iter().map(|(hunter, victim, minute)| SimEvent::PatchKill { hunter: *hunter, victim: *victim, minute: *minute }));
+                        }
+                        Err(e) => {
+                            stop = Some(e.to_string());
+                            break;
+                        }
+                    }
+                    if !run.body_alive() {
+                        stop = Some("focus_dead".to_string());
+                        break;
+                    }
+                }
+            }
+            let day_edge = st.sites.get(id).is_some_and(|s| {
+                let c = s.clock(st.epoch);
+                c.day_start(c.local(t).day) == t
+            });
+            if let Some(s) = st.sites.get_mut(id) {
+                s.patch_pending = s.patch_pending.saturating_add(seen);
+                if (day_edge || stop.is_some()) && s.patch_pending > 0 {
+                    out.push(SimEvent::PatchObserved { site: id, count: core::mem::take(&mut s.patch_pending) });
+                }
+            }
+            // Knowledge ingestion (w1 3.3 `knowledge.ingest(rows)`): the focus person remembers what
+            // the patch showed, at the minute it was noted.
+            if let Some(focus) = run.body.person {
+                for o in &rows {
+                    out.extend(ingest_observation(st, focus, o));
+                }
+            }
+            // Patch deaths reach the world (w1 3.3 `scene_deaths`, `die(fatal.cause)`): known contacts
+            // the patch killed, and the focus person on a fatal outcome.
+            let mut deaths: Vec<(PersonId, String)> = run.fallen().into_iter().filter(|p| st.people.get(*p).is_some_and(|x| x.core.alive)).map(|p| (p, "predator".to_string())).collect();
+            if let (Some(f), Some(focus)) = (run.fatal, run.body.person) {
+                let cause = match f.cause {
+                    crate::patch::FatalCause::Predator => "predator",
+                };
+                deaths.push((focus, cause.to_string()));
+            }
+            if !deaths.is_empty() {
+                out.extend(apply_deaths(st, &deaths, t));
+            }
+            if let Some(reason) = stop {
+                out.push(SimEvent::PatchStopped { site: id, reason });
+            }
+        }
+        if let Some(s) = st.sites.get_mut(id) {
+            s.patch = Some(run);
+        }
+    }
+    out
+}
+
+/// One patch observation into the knowledge ledger of the focus person (seen, importance from the
+/// row). A key that is not a fact id or a refused learn is a gap, never an error.
+fn ingest_observation(st: &mut WorldState, who: PersonId, o: &crate::patch::Observation) -> Vec<SimEvent> {
+    let Ok(fact) = we_contracts::keys::FactId::new(o.key.as_str()) else {
+        return st.gap("sim.patch.fact_key", o.key.clone()).into_iter().collect();
+    };
+    let mut l = we_perception::knowledge::Learn::new(fact, we_perception::knowledge::Value::Str(o.value.clone()), Instant::at_minute(o.minute));
+    if o.importance.is_finite() {
+        l.imp = o.importance.clamp(0.0, 1.0);
+    }
+    match st.knowledge.learn(we_core::id::ActorId::Person(who), l) {
+        Ok(_) => Vec::new(),
+        Err(e) => st.gap("sim.patch.ingest", format!("{who:?}:{e}")).into_iter().collect(),
+    }
+}
+
+/// `advance` by whole minutes (w1 3.3 input rule: non-negative).
+pub fn advance_minutes(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, minutes: i64) -> SimResult<Vec<SimEvent>> {
+    if minutes < 0 {
+        return Err(bad("minutes", "negative"));
+    }
+    let until = st.now.saturating_add(we_core::time::Span::minutes(minutes));
+    advance(st, or, exec, until)
+}
+
+/// `advance` by years (w1 3.1): finite and non-negative, rounded up to whole minutes.
+pub fn advance_years(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, years: f64) -> SimResult<Vec<SimEvent>> {
+    if !years.is_finite() || years < 0.0 {
+        return Err(bad("years", "finite and non-negative"));
+    }
+    advance_minutes(st, or, exec, crate::life::years_to_minutes(years))
+}
+
+/// Opens a wild patch at a site from the planet (s10 4.2, 6.2 `open`) \[NEW\]: the ground is
+/// `planet.refine(lat, lon, street, 41)` converted by `PatchGround::from_refined`, the day length is
+/// the site's day, and the ecology inputs come from the planet land means and the refined samples
+/// unless the request carries its own. Without a planet model this is a gap and nothing opens.
+pub fn open_patch(st: &mut WorldState, or: &WorldOracles, site: SiteId, mut req: crate::patch::PatchRequest) -> SimResult<Vec<SimEvent>> {
+    use crate::patch::{planet_land_means, PatchGround, PatchRun};
+    let mut out = Vec::new();
+    let s = st.site(site)?;
+    let (lat, lon, day_h) = (s.lat, s.lon, f64::from(s.day_min) / 60.0);
+    let Some(model) = or.model.as_ref() else {
+        out.extend(st.gap("sim.patch.no_planet", format!("{site:?}")));
+        return Ok(out);
+    };
+    let planet = &model.planet;
+    let r = planet.refine(lat, lon, we_planet::records::RefineLevel::Street, crate::patch::GRID as u32).map_err(|e| bad("ground.refine", e.to_string()))?;
+    let ground = PatchGround::from_refined(&r, Some(day_h))?;
+    if req.eco.is_none() {
+        req.eco = planet_land_means(planet).map(|(p, t)| PatchGround::eco_of(&r, p, t));
+    }
+    let run = PatchRun::open(&req, ground, None)?;
+    if let Some(s) = st.sites.get_mut(site) {
+        s.patch = Some(run);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod livable_tests {
+    use super::*;
+    use crate::oracles::{WeatherOracle, WeatherSample};
+    use std::sync::Arc;
+
+    struct Const(WeatherSample);
+    impl WeatherOracle for Const {
+        fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
+            Some(self.0)
+        }
+    }
+
+    fn world(air_c: f64, rh: f64) -> WorldOracles {
+        let mut or = WorldOracles::bare();
+        or.weather = Some(Arc::new(Const(WeatherSample { air_c, rh, wind_m_s: 3.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0 })));
+        or
+    }
+
+    #[test]
+    fn housed_and_fed_people_live_in_mild_and_cold_weather_but_not_in_wet_heat() {
+        let from = Instant::at_minute(5_000_000);
+        // The adult and the child of the reference household live through two months: the
+        // ration covers a small child's need too (the per-kg adult figure alone starved children).
+        assert_eq!(livable(&world(16.0, 0.6), 45.0, 10.0, 1440, from, 60), Some(true));
+        // A hearth and winter clothes carry people through hard frost.
+        assert_eq!(livable(&world(-25.0, 0.7), 60.0, 10.0, 1440, from, 60), Some(true));
+        // Dry heat is survivable in the shade with water.
+        assert_eq!(livable(&world(34.0, 0.2), 20.0, 10.0, 1440, from, 30), Some(true));
+        // A wet-bulb temperature above the skin's is not (Sherwood & Huber 2010, PNAS 107:9552).
+        assert_eq!(livable(&world(40.0, 0.9), 10.0, 10.0, 1440, from, 30), Some(false));
+        // Unknown weather is unknown, not livable by default.
+        assert_eq!(livable(&WorldOracles::bare(), 0.0, 0.0, 1440, from, 5), None);
+    }
+}

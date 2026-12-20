@@ -1,0 +1,387 @@
+//! `EngineConfig`: every tunable of the facade in one typed, immutable struct (ARCHITECTURE.md 10.1).
+//!
+//! The lower crates keep their own params structs; this file aggregates the ones the world layer
+//! hands down (`SimConfig`, `LinkConfig`, `TechConfig`) and adds the pacing knobs of the scene
+//! loop (w3 8.11 `SceneConfig`) and of the master loop (ARCHITECTURE.md 7.2).
+use serde::{Deserialize, Serialize};
+use we_contracts::control::ObservationDetail;
+use we_contracts::genesis::TechConfig;
+use we_sim::{SimConfig, WeatherSample};
+
+/// How genesis builds the world.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenesisMode {
+    /// The whole chain: cosmos -> planet model -> biosphere -> society home (w1 3.2).
+    #[default]
+    Full,
+    /// \[NEW\] No planet model: one settlement at a fixed point with `GenesisSpec.persons` residents.
+    /// Every planet-dependent read is a gap. For tests, tools and fast headless runs.
+    Bare,
+}
+
+/// What happens to speech beyond the syllable budget (w3 3.11 `talk.say_over_mode`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SayOverMode {
+    /// Words are kept while the cumulative syllables fit (Rust default).
+    #[default]
+    World,
+    /// The utterance is dropped.
+    Reject,
+    /// Cut at a phrase boundary (comma, semicolon, full stop).
+    Phrase,
+}
+
+/// Pacing knobs of scenes (w3 8.11). All are owner-proposed in the source, not physics \[unverified\].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneConfig {
+    /// Still moments that end a scene by the `idle` rule (w3 3.17).
+    pub idle_moments: u32,
+    /// Moments before any rule but the cap may fire (w3 3.17).
+    pub min_moments: u32,
+    /// Second-tier cast members per scene.
+    pub max_second: u32,
+    /// Default step of a day-plan scene, minutes.
+    pub default_step_min: u32,
+    /// Default moment cap of a day-plan scene.
+    pub default_max: u32,
+    pub step_road_min: u32,
+    pub step_sleep_min: u32,
+    pub max_sleep: u32,
+    pub max_road: u32,
+    /// Inserted meal and rest lengths and the least road remainder, minutes.
+    pub meal_min: u32,
+    pub rest_min: u32,
+    pub road_min: u32,
+    /// Hunger level 0..1 that inserts a meal; tiredness that inserts a rest.
+    pub hunger_at: f64,
+    pub tired_at: f64,
+    /// Moments a visitor waits at the door (w3 8.8).
+    pub guest_wait: u32,
+    /// Menu cap of a controller view (w3 3.10).
+    pub can_min: usize,
+    pub can_max: usize,
+    /// Moment cap of an automatically opened scene \[NEW\].
+    pub auto_max_moments: u32,
+    /// Speech mode beyond the budget.
+    pub say_over: SayOverMode,
+    /// Default wait of a daily-mode `Wait` intent, minutes (s07 3.10: 30-minute minimum slot).
+    pub wait_min: u32,
+    /// \[NEW\] The master loop opens the day-plan scene (w3 3.17 `plan_day`) of every controlled,
+    /// free person on the hour grid. Off by default: daily life stays coarse unless asked (w3 8.10).
+    pub day_scenes: bool,
+    /// \[NEW\] World arrivals at a scene place become visitors (w3 3.14, 8.8).
+    pub visitors: bool,
+    /// \[NEW\] Non-lead cast members leave a non-fight scene when their shift is due (w3 3.14).
+    pub leave_by_schedule: bool,
+}
+
+impl Default for SceneConfig {
+    fn default() -> Self {
+        SceneConfig {
+            idle_moments: 4,
+            min_moments: 3,
+            max_second: 2,
+            default_step_min: 1,
+            default_max: 10,
+            step_road_min: 10,
+            step_sleep_min: 30,
+            max_sleep: 2,
+            max_road: 6,
+            meal_min: 30,
+            rest_min: 40,
+            road_min: 20,
+            hunger_at: 0.6,
+            tired_at: 0.7,
+            guest_wait: 2,
+            can_min: we_contracts::scene::CAN_MIN,
+            can_max: we_contracts::scene::CAN_MAX,
+            auto_max_moments: 200,
+            say_over: SayOverMode::World,
+            wait_min: 30,
+            day_scenes: false,
+            visitors: true,
+            leave_by_schedule: true,
+        }
+    }
+}
+
+/// \[NEW\] Default weights of the speech urge (w3 8.3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UrgeWeights {
+    pub threat: f64,
+    pub goal: f64,
+    pub rank: f64,
+    pub relation: f64,
+    pub talkative: f64,
+    pub breath_pain: f64,
+    pub exposure: f64,
+    pub ping_pong: f64,
+}
+
+impl Default for UrgeWeights {
+    fn default() -> Self {
+        UrgeWeights {
+            threat: 0.25,
+            goal: 0.25,
+            rank: 0.10,
+            relation: 0.10,
+            talkative: 0.15,
+            breath_pain: -0.20,
+            exposure: -0.30,
+            ping_pong: -0.05,
+        }
+    }
+}
+
+/// The engine configuration (ARCHITECTURE.md 10.1 "Tunables"). Stored in the manifest of a save.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EngineConfig {
+    pub genesis: GenesisMode,
+    /// Icosphere subdivision of the generated planet (2..=7; 5 = 10 242 cells).
+    pub cosmos_subdiv: u8,
+    /// Share of human-like minds of the life service (s03 life half).
+    pub human_share: f64,
+    /// Source of the tech tier (ARCHITECTURE.md C2).
+    pub tech: TechConfig,
+    /// World-layer tunables of we-sim.
+    pub sim: SimConfig,
+    /// Improved rules (owner decision 11) or the Python-parity rules of we-checks.
+    pub python_parity: bool,
+    pub scene: SceneConfig,
+    pub urge: UrgeWeights,
+    /// `advance` over more than this many standard days closes scenes and demotes every site to
+    /// Background for the skip (ARCHITECTURE.md 7.2).
+    pub skip_threshold_days: i64,
+    /// Over more than this many standard years every site is Statistical for the skip.
+    pub far_threshold_years: i64,
+    /// A snapshot is written every this many committed rows (ARCHITECTURE.md 10.2).
+    pub snapshot_every_rows: u64,
+    /// Scenes open on their own when fine resolution matters (w3 8.10).
+    pub auto_scenes: bool,
+    /// Remembered facts shown in an observation.
+    pub knowledge_limit: usize,
+    /// Coarse observations (default) or with the numeric debugging detail.
+    pub detail: ObservationDetail,
+    /// \[NEW\] Weather of a `Bare` world; None = unknown (gaps), never a guessed clear sky.
+    pub bare_weather: Option<WeatherSample>,
+    /// \[NEW\] Constant outdoor light of a `Bare` world (it has no sky), lx; None = unknown (no
+    /// scene light, nobody is seen). `bare()` sets 10 000 lx, overcast daylight (CIE overcast
+    /// sky 5 000-20 000 lx) [unverified].
+    #[serde(default)]
+    pub bare_lux: Option<f64>,
+    /// \[NEW\] Population of the settlement of a `Bare` world.
+    pub bare_population: u64,
+    /// Genesis year search (w1 3.2): years into a block, block length, attempts.
+    pub first_block_year: i64,
+    pub block_years: i64,
+    pub first_tries: u32,
+    /// Persons materialised around the genesis household beyond the home people are capped here.
+    pub max_genesis_persons: u32,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        EngineConfig {
+            genesis: GenesisMode::Full,
+            cosmos_subdiv: 5,
+            human_share: 0.01,
+            tech: TechConfig::default(),
+            sim: SimConfig::default(),
+            python_parity: false,
+            scene: SceneConfig::default(),
+            urge: UrgeWeights::default(),
+            skip_threshold_days: 30,
+            far_threshold_years: 5,
+            snapshot_every_rows: 50_000,
+            auto_scenes: true,
+            knowledge_limit: 12,
+            detail: ObservationDetail::Coarse,
+            bare_weather: None,
+            bare_lux: None,
+            bare_population: 900,
+            first_block_year: 1400,
+            block_years: 2000,
+            first_tries: 8,
+            max_genesis_persons: 2000,
+        }
+    }
+}
+
+impl EngineConfig {
+    /// Keys of the configuration that define the world itself (genesis mode, planet, population,
+    /// tech, genesis year search). A saved world cannot change them: they would silently replace
+    /// its planet and weather (`Engine::open` refuses such an override).
+    pub const WORLD_KEYS: &'static [&'static str] = &[
+        "genesis",
+        "cosmos_subdiv",
+        "human_share",
+        "tech",
+        "bare_weather",
+        "bare_lux",
+        "bare_population",
+        "first_block_year",
+        "block_years",
+        "first_tries",
+        "max_genesis_persons",
+    ];
+
+    /// The genesis-defining keys whose values differ between `self` and `other`, in key order.
+    pub fn world_key_changes(&self, other: &EngineConfig) -> Vec<&'static str> {
+        let (a, b) = (
+            serde_json::to_value(self).unwrap_or(serde_json::Value::Null),
+            serde_json::to_value(other).unwrap_or(serde_json::Value::Null),
+        );
+        Self::WORLD_KEYS.iter().copied().filter(|k| a.get(*k) != b.get(*k)).collect()
+    }
+
+    /// A fast configuration without a planet (see `GenesisMode::Bare`) and mild constant weather.
+    pub fn bare() -> EngineConfig {
+        /// Overcast daylight, lx (EngineConfig::bare_lux).
+        const BARE_LUX: f64 = 10_000.0;
+        EngineConfig {
+            genesis: GenesisMode::Bare,
+            bare_weather: Some(WeatherSample {
+                air_c: 16.0,
+                rh: 0.6,
+                wind_m_s: 2.0,
+                cloud: 0.4,
+                precip_mm_h: 0.0,
+                snow_mm_h: 0.0,
+            }),
+            bare_lux: Some(BARE_LUX),
+            ..EngineConfig::default()
+        }
+    }
+
+    /// Problems of the configuration; empty = valid.
+    pub fn errors(&self) -> Vec<String> {
+        let mut e = Vec::new();
+        if !(2..=7).contains(&self.cosmos_subdiv) {
+            e.push("cosmos_subdiv: 2..=7".to_string());
+        }
+        if !(self.human_share >= 0.0 && self.human_share <= 1.0) {
+            e.push("human_share: 0..=1".to_string());
+        }
+        if self.skip_threshold_days <= 0 || self.far_threshold_years <= 0 {
+            e.push("skip thresholds: > 0".to_string());
+        }
+        if self.block_years <= 0 || self.first_tries == 0 {
+            e.push("genesis year search: block_years > 0, first_tries >= 1".to_string());
+        }
+        if self.scene.can_min == 0 || self.scene.can_max < self.scene.can_min {
+            e.push("scene.can_min..can_max".to_string());
+        }
+        if self.scene.idle_moments == 0 {
+            e.push("scene.idle_moments: >= 1".to_string());
+        }
+        for t in self.tech.errors() {
+            e.push(format!("tech: {t}"));
+        }
+        e
+    }
+
+    /// Keys an owner has not decided (`we config --pending`): they produce gaps, never guesses.
+    pub fn pending(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.sim.fine_permille.is_none() {
+            out.push("sim.fine_permille");
+        }
+        if self.sim.death_penalty.is_none() {
+            out.push("sim.death_penalty");
+        }
+        if self.genesis == GenesisMode::Bare && self.bare_weather.is_none() {
+            out.push("bare_weather");
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid_and_match_the_spec_tables() {
+        let c = EngineConfig::default();
+        assert!(c.errors().is_empty(), "{:?}", c.errors());
+        assert_eq!(
+            (
+                c.skip_threshold_days,
+                c.far_threshold_years,
+                c.snapshot_every_rows
+            ),
+            (30, 5, 50_000)
+        );
+        assert_eq!(
+            (c.first_block_year, c.block_years, c.first_tries),
+            (1400, 2000, 8)
+        );
+        let s = &c.scene;
+        assert_eq!(
+            (
+                s.idle_moments,
+                s.min_moments,
+                s.max_second,
+                s.default_step_min,
+                s.default_max,
+                s.guest_wait
+            ),
+            (4, 3, 2, 1, 10, 2)
+        );
+        assert_eq!(
+            (s.step_road_min, s.step_sleep_min, s.max_sleep, s.max_road),
+            (10, 30, 2, 6)
+        );
+        assert_eq!((s.meal_min, s.rest_min, s.road_min), (30, 40, 20));
+        assert_eq!((s.can_min, s.can_max), (4, 8));
+        let u = &c.urge;
+        let sum = u.threat + u.goal + u.rank + u.relation + u.talkative;
+        assert!((sum - 0.85).abs() < 1e-12);
+        assert_eq!(
+            (u.breath_pain, u.exposure, u.ping_pong),
+            (-0.20, -0.30, -0.05)
+        );
+    }
+
+    #[test]
+    fn bad_values_are_reported() {
+        let mut c = EngineConfig::bare();
+        assert!(c.errors().is_empty());
+        // The owner decisions still open in a bare world: the two law knobs; its weather is set.
+        assert_eq!(c.pending(), vec!["sim.fine_permille", "sim.death_penalty"]);
+        c.bare_weather = None;
+        assert_eq!(
+            c.pending(),
+            vec!["sim.fine_permille", "sim.death_penalty", "bare_weather"]
+        );
+        c.sim.fine_permille = Some(100);
+        c.sim.death_penalty = Some(false);
+        assert_eq!(c.pending(), vec!["bare_weather"]);
+        c.cosmos_subdiv = 1;
+        c.human_share = 1.5;
+        c.skip_threshold_days = 0;
+        c.first_tries = 0;
+        c.scene.can_max = 2;
+        c.scene.idle_moments = 0;
+        assert_eq!(c.errors().len(), 6, "{:?}", c.errors());
+    }
+
+    #[test]
+    fn config_round_trips_and_rejects_unknown_keys() {
+        let c = EngineConfig::bare();
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<EngineConfig>(&text).unwrap(), c);
+        assert_eq!(
+            serde_json::from_str::<EngineConfig>("{}").unwrap(),
+            EngineConfig::default()
+        );
+        assert!(serde_json::from_str::<EngineConfig>(r#"{"no_such_key":1}"#).is_err());
+        assert!(serde_json::from_str::<SceneConfig>(r#"{"idle_moments":7}"#)
+            .is_ok_and(|s| s.idle_moments == 7 && s.min_moments == 3));
+    }
+}

@@ -1,0 +1,1558 @@
+{
+ "bandage": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material_opt": [
+   "bandage_cloth",
+   "cloth"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "treat",
+    "actor",
+    "patient"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.5,
+   5
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "easy",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "bandaged"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood",
+   "bandage_scraps"
+  ],
+  "cues": [
+   "wounded_here"
+  ]
+ },
+ "tourniquet": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material_opt": [
+   "cord",
+   "belt",
+   "cloth"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   0.5,
+   0.2,
+   3
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "easy",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "tourniquet"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood"
+  ],
+  "cues": [
+   "bleeding_here"
+  ]
+ },
+ "take_medicine": {
+  "atus": "010301",
+  "group": "treat",
+  "patient": "self",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "drug",
+   "antidote"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "ingest",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   0.3,
+   0.1,
+   2
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.dose",
+     "add:material"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "give_medicine": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_alive",
+   "patient_can_swallow"
+  ],
+  "material": [
+   "drug",
+   "antidote",
+   "remedy"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "transfer_possession",
+    "material",
+    "patient"
+   ],
+   [
+    "ingest",
+    "patient",
+    "material"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "stand",
+  "skill": "persuasion",
+  "diff": "routine",
+  "harder": [
+   "patient_resists"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.dose",
+     "add:material"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "body.choke",
+     "risk"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "society": [
+   "medical_harm"
+  ],
+  "cues": [
+   "other_sick"
+  ]
+ },
+ "clean_wound": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_has_wound"
+  ],
+  "material": [
+   "water",
+   "spirit",
+   "vinegar",
+   "boiled_water"
+  ],
+  "plan": [
+   [
+    "pour",
+    "material",
+    "patient"
+   ],
+   [
+    "remove_substance",
+    "actor",
+    "patient"
+   ],
+   [
+    "dry",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "routine",
+  "harder": [
+   "dark",
+   "dirty_hands",
+   "patient_moves"
+  ],
+  "easier": [
+   "material:spirit",
+   "material:boiled_water"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "clean"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "spike"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "clean_partly"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "dirtied"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood",
+   "wet_patch"
+  ],
+  "cues": [
+   "wounded_here"
+  ]
+ },
+ "remove_foreign": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still",
+   "foreign_body"
+  ],
+  "instrument_opt": [
+   "blade",
+   "needle",
+   "tongs"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "grasp",
+    "instrument",
+    "patient"
+   ],
+   [
+    "detach",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   30
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "deep_foreign",
+   "patient_moves",
+   "no_tool",
+   "barbed"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "foreign_out"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "foreign_broken"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "widened"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "spike"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood"
+  ],
+  "society": [
+   "medical_harm"
+  ]
+ },
+ "stitch_wound": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still",
+   "patient_has_wound"
+  ],
+  "instrument": [
+   "needle"
+  ],
+  "material": [
+   "thread",
+   "sinew",
+   "hair"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "attach",
+    "material",
+    "instrument"
+   ],
+   [
+    "treat",
+    "instrument",
+    "patient"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "cut",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   60
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "hard",
+  "harder": [
+   "dark",
+   "patient_moves",
+   "dirty_wound",
+   "cold_hands"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "closed"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "spike"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "closed_partly"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "torn_more"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood",
+   "thread_ends"
+  ],
+  "society": [
+   "medical_harm"
+  ]
+ },
+ "splint": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "stick",
+   "board",
+   "bark"
+  ],
+  "material_opt": [
+   "cord",
+   "cloth"
+  ],
+  "plan": [
+   [
+    "place",
+    "material",
+    "patient"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   30
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "average",
+  "harder": [
+   "patient_moves",
+   "no_tie"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "fracture",
+     "splinted"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "wound",
+     "fracture",
+     "splinted_loose"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "fracture",
+     "displaced"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "shavings"
+  ],
+  "cues": [
+   "fracture_here"
+  ]
+ },
+ "sling": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "cloth",
+   "belt"
+  ],
+  "plan": [
+   [
+    "place",
+    "material",
+    "patient"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   2,
+   1,
+   10
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "routine",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.arm_slung",
+     "set:true"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "reduce_dislocation": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "dislocation"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "treat",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   2,
+   0.5,
+   15
+  ],
+  "met": "lift",
+  "skill": "surgery",
+  "diff": "hard",
+  "harder": [
+   "patient_tense",
+   "old_dislocation",
+   "patient_heavy"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "dislocation",
+     "reduced"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "spike_then_ease"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "need",
+     "pain",
+     "spike"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "dislocation",
+     "fracture"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "medical_harm"
+  ]
+ },
+ "apply_salve": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "salve",
+   "oil",
+   "honey",
+   "fat"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   2,
+   0.5,
+   10
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "salved"
+    ],
+    [
+     "patient",
+     "state",
+     "body.skin",
+     "improve"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "salve_smell"
+  ],
+  "cues": [
+   "burned_here"
+  ]
+ },
+ "poultice": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "herb",
+   "bran",
+   "clay",
+   "salt"
+  ],
+  "place_opt": [
+   "fire"
+  ],
+  "plan": [
+   [
+    "mix",
+    "material"
+   ],
+   [
+    "heat",
+    "place",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   40
+  ],
+  "met": "cook",
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "no_heat"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "need",
+     "pain",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "body.swelling",
+     "improve"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "skin",
+     "burn_small"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "herb_smell"
+  ]
+ },
+ "brew_remedy": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "herb"
+  ],
+  "instrument": [
+   "vessel"
+  ],
+  "place": [
+   "fire",
+   "hot_water"
+  ],
+  "plan": [
+   [
+    "pour",
+    "material",
+    "instrument"
+   ],
+   [
+    "mix",
+    "material",
+    "instrument"
+   ],
+   [
+    "heat",
+    "place",
+    "instrument"
+   ],
+   [
+    "wait",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   20,
+   10,
+   60
+  ],
+  "met": "cook",
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "unknown_herb"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "made",
+     "remedy",
+     "from:material"
+    ]
+   ],
+   "spoil": [
+    [
+     "actor",
+     "made",
+     "remedy_bad",
+     "from:material"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "made": "remedy",
+  "sign": {},
+  "traces": [
+   "herb_smell",
+   "steam"
+  ]
+ },
+ "cauterize": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_has_wound"
+  ],
+  "instrument": [
+   "metal",
+   "brand"
+  ],
+  "place": [
+   "fire"
+  ],
+  "plan": [
+   [
+    "heat",
+    "place",
+    "instrument"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "treat",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   30
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "hard",
+  "harder": [
+   "patient_moves"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "seared_closed"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "spike"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "skin",
+     "burn"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "burnt_smell",
+   "blood"
+  ],
+  "society": [
+   "medical_harm"
+  ]
+ },
+ "suck_venom": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "wound",
+  "species": "mouth",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "envenomed"
+  ],
+  "instrument_opt": [
+   "blade"
+  ],
+  "plan": [
+   [
+    "cut",
+    "instrument",
+    "patient"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "expel",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   5,
+   2,
+   15
+  ],
+  "met": "stand",
+  "skill": "surgery",
+  "diff": "average",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.venom",
+     "improve_small"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "widened"
+    ],
+    [
+     "actor",
+     "state",
+     "body.venom",
+     "risk"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood",
+   "spit"
+  ]
+ },
+ "induce_vomit": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_conscious"
+  ],
+  "material_opt": [
+   "salt_water"
+  ],
+  "plan": [
+   [
+    "ingest",
+    "patient",
+    "material"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "expel",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.stomach",
+     "clear"
+    ],
+    [
+     "patient",
+     "state",
+     "body.poison_gut",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {
+   "smell": "vomit"
+  },
+  "traces": [
+   "vomit"
+  ]
+ },
+ "revive": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_unconscious_or_not_breathing"
+  ],
+  "plan": [
+   [
+    "posture",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "lift",
+  "skill": "surgery",
+  "diff": "hard",
+  "harder": [
+   "patient_cold",
+   "long_down"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.breathing",
+     "restore"
+    ],
+    [
+     "patient",
+     "state",
+     "body.conscious",
+     "soon"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.breathing",
+     "weak"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "chest",
+     "rib_crack"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked_exempt"
+  ],
+  "cues": [
+   "other_unconscious",
+   "other_drowned"
+  ]
+ },
+ "rouse": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_unconscious"
+  ],
+  "material_opt": [
+   "water",
+   "smelling_salt"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "wet",
+    "patient",
+    "material"
+   ],
+   [
+    "say",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.2,
+   10
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.conscious",
+     "rouse"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_unconscious"
+  ]
+ },
+ "give_birth": {
+  "atus": "010301",
+  "group": "treat",
+  "patient": "self",
+  "species": "any",
+  "needs": [
+   "in_labor"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "breathe_hold",
+    "actor"
+   ],
+   [
+    "exert_force",
+    "actor"
+   ],
+   [
+    "expel",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   360,
+   30,
+   1440
+  ],
+  "met": "lift_light",
+  "skill": "composure",
+  "diff": "average",
+  "harder": [
+   "alone",
+   "first_birth",
+   "cold",
+   "malposition"
+  ],
+  "easier": [
+   "midwife_present"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "made",
+     "infant",
+     "born"
+    ],
+    [
+     "actor",
+     "state",
+     "body.labor",
+     "clear"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "made",
+     "infant",
+     "born"
+    ],
+    [
+     "actor",
+     "wound",
+     "birth",
+     "tear"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "state",
+     "body.labor",
+     "continues"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "birth",
+     "hemorrhage"
+    ],
+    [
+     "actor",
+     "made",
+     "infant",
+     "born_weak"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood",
+   "afterbirth"
+  ],
+  "process_always": true
+ },
+ "deliver_baby": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_in_labor"
+  ],
+  "material_opt": [
+   "water",
+   "cloth",
+   "blade",
+   "cord"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "say",
+    "actor",
+    "patient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   120,
+   10,
+   1440
+  ],
+  "met": "stand",
+  "skill": "surgery",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "malposition"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "birth.helped",
+     "set:actor"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "birth",
+     "tear"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood"
+  ],
+  "cues": [
+   "other_in_labor"
+  ]
+ },
+ "cut_cord": {
+  "atus": "030302",
+  "group": "treat",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "newborn_cord"
+  ],
+  "instrument": [
+   "blade"
+  ],
+  "material_opt": [
+   "cord",
+   "thread"
+  ],
+  "plan": [
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "cut",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.5,
+   5
+  ],
+  "met": "hand_work",
+  "skill": "surgery",
+  "diff": "easy",
+  "harder": [
+   "dirty_blade"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.cord",
+     "cut_tied"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "navel",
+     "bleeding"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood"
+  ]
+ }
+}

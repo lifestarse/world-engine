@@ -1,0 +1,233 @@
+//! Wave-2 gate (ARCHITECTURE.md 13): the planet model builds for seeds 0..29 with consistent
+//! star, orbit, planet and sky numbers; plus the cross-service invariants of s02 section 6.
+
+use we_contracts::genesis::{GenesisSpec, PlanetPreset};
+use we_contracts::ports::PlanetCosmos;
+use we_contracts::world::{LifeConfig, RefineLevel};
+use we_core::id::WorldSeed;
+use we_cosmos::assembly::{assemble, assemble_world};
+use we_cosmos::{CosmosConfig, CosmosError, LifeService, Origin, PlanetCosmosService};
+
+fn svc() -> PlanetCosmosService {
+    PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 4, card_cache: 4096, ..CosmosConfig::default() }).expect("a valid config")
+}
+
+fn spec(preset: PlanetPreset) -> GenesisSpec {
+    GenesisSpec { planet_preset: preset, ..GenesisSpec::default() }
+}
+
+#[test]
+fn default_genesis_models_build_for_seeds_0_to_29() {
+    let cosmos = svc();
+    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
+    let g = GenesisSpec::default();
+    for seed in 0..30u64 {
+        let seed = WorldSeed(seed);
+        let m = assemble_world(&cosmos, &life, seed, &g).unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
+        assert_eq!(m.consistency(), Vec::<String>::new(), "seed {seed:?}");
+        assert_eq!(m.refs, cosmos.genesis_world(seed, &g));
+        assert!(m.conditions.has_life, "seed {seed:?}");
+        let bio = m.biosphere.as_ref().expect("a genesis biosphere");
+        assert!(!bio.species.is_empty() && bio.genesis);
+        assert!(m.calendar.weather_day_h > 0);
+        assert!(m.window.born < m.window.snapshot);
+        // The audit record verifies against a rebuilt model.
+        let again = assemble(&svc_with(&g, seed), &m.refs).unwrap();
+        assert_eq!(again.fingerprints, m.fingerprints, "seed {seed:?}");
+        assert!(again.verify(&m.materialized()).is_ok());
+        let c = m.cataclysm_planet(0.0);
+        assert!(c.radius_km > 0.0 && c.g > 0.0 && (0.0..=1.0).contains(&c.ocean_fraction) && c.star.flux_w_m2 > 0.0);
+        assert!(c.boundaries.iter().all(|b| (1.0..=200.0).contains(&b.rate_mm_yr)));
+        assert_eq!(c, m.cataclysm_planet(0.0));
+        assert_eq!(c.validate(), Vec::<String>::new(), "seed {seed:?}");
+        assert!(!c.regions.is_empty() && c.population() == 0.0);
+        assert!(c.regions.iter().all(|r| r.radius_km > 0.0 && r.coast_km >= 0.0 && r.lat.abs() <= 90.0));
+    }
+}
+
+fn svc_with(g: &GenesisSpec, seed: WorldSeed) -> PlanetCosmosService {
+    let s = svc();
+    s.try_genesis_world(seed, g).expect("genesis world registers");
+    s
+}
+
+#[test]
+fn earth_and_generic_models_are_consistent() {
+    let cosmos = svc();
+    for seed in 0..4u64 {
+        let seed = WorldSeed(seed);
+        let r = cosmos.try_genesis_world(seed, &spec(PlanetPreset::Earth)).unwrap();
+        let m = assemble(&cosmos, &r).unwrap();
+        assert_eq!(m.origin, Origin::Earth);
+        assert_eq!(m.consistency(), Vec::<String>::new());
+        assert_eq!(m.system.home, "Earth");
+        assert!((m.conditions.solar_day_h - 24.0).abs() < 0.01 && (m.conditions.year_days - 365.25).abs() < 0.5);
+    }
+    // Ordinary planets of the tree: every one with a sky system assembles consistently.
+    let (mut built, mut no_sky) = (0, 0);
+    for i in 0..30i64 {
+        let r = cosmos.try_planet_ref(WorldSeed(11), [i, i % 100, i % 1000, i * 13, 0]).unwrap();
+        match assemble(&cosmos, &r) {
+            Ok(m) => {
+                built += 1;
+                assert_eq!(m.origin, Origin::Generic);
+                assert_eq!(m.consistency(), Vec::<String>::new(), "planet {i}");
+                assert!(m.verify(&m.materialized()).is_ok());
+            }
+            Err(CosmosError::NoSky(_)) => no_sky += 1,
+            Err(e) => panic!("planet {i}: {e}"),
+        }
+    }
+    assert!(built >= 20, "built {built}, no sky {no_sky}");
+}
+
+#[test]
+fn drift_is_detected() {
+    let cosmos = svc();
+    let r = cosmos.try_genesis_world(WorldSeed(1), &spec(PlanetPreset::Earth)).unwrap();
+    let m = assemble(&cosmos, &r).unwrap();
+    let mut rec = m.materialized();
+    rec.model_version += 1;
+    assert_eq!(m.verify(&rec), Err(CosmosError::Drift { what: "planet" }));
+    let mut rec = m.materialized();
+    rec.fingerprints.sky = rec.fingerprints.planet;
+    assert_eq!(m.verify(&rec), Err(CosmosError::Drift { what: "sky" }));
+    let json = serde_json::to_string(&m.materialized()).unwrap();
+    assert!(json.contains("\"ref\""));
+}
+
+#[test]
+fn ports_work_end_to_end() {
+    let cosmos = svc();
+    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
+    let g = spec(PlanetPreset::Earth);
+    let seed = WorldSeed(42);
+    let r = PlanetCosmos::genesis_world(&cosmos, seed, &g);
+    assert!(cosmos.may_host(&r));
+    let c = cosmos.conditions(&r);
+    let h = cosmos.planet(&r);
+    let card = h.card();
+    assert_eq!(card.fingerprint, c.fingerprint);
+    assert_eq!(card.cells, 162);
+    let cell = h.nearest(10.0, 20.0);
+    let info = h.cell(cell).expect("a cell");
+    assert_eq!(info.cell, cell);
+    assert!(h.cell(we_core::id::CellId(1_000_000)).is_none());
+    let s = h.sample(10.0, 20.0);
+    assert_eq!(s.is_land, s.elev_m > 0.0 || s.is_land);
+    let patch = h.refine(10.0, 20.0, RefineLevel::City, 8);
+    assert_eq!((patch.n, patch.elev_m.len(), patch.land.len()), (9, 81, 81));
+    // Rows run from the north: the centre is the middle sample.
+    assert!((patch.elev_m[40] - h.sample(10.0, 20.0).elev_m).abs() < 1.0e-6);
+    let w = cosmos.window(&r);
+    assert!(w.minds_from.unwrap().0 < cosmos.snapshot_year(&r).0 && cosmos.snapshot_year(&r).0 < w.life_until.unwrap().0);
+    let year = cosmos.snapshot_year(&r).0;
+    let bio = life.genesis_biosphere(&c, &g, year);
+    assert!(bio.species.iter().any(|s| s.is_human), "Earth's genesis biosphere has the template species: {c:?} {bio:?} {}", we_cosmos::life::human_can_live(&c));
+    // The cheap filter: false guarantees the natural biosphere of the epoch has no template.
+    let natural = life.biosphere(&c, year);
+    if natural.as_ref().is_some_and(|b| b.has_human()) {
+        assert!(life.may_have_humans(&r, year));
+    }
+    if !life.may_have_humans(&r, year) {
+        assert!(!natural.is_some_and(|b| b.has_human()));
+    }
+    // The genesis biosphere holds the template although no natural slot may place it: the Earth
+    // preset founds it explicitly.
+    assert!(bio.has_human());
+    assert_eq!(cosmos.cache_info().limit, 4);
+}
+
+#[test]
+fn determinism_across_services() {
+    let g = GenesisSpec::default();
+    let (a, b) = (svc(), svc());
+    for seed in [0u64, 9, 23] {
+        let seed = WorldSeed(seed);
+        let (ra, rb) = (a.genesis_world(seed, &g), b.genesis_world(seed, &g));
+        assert_eq!(ra, rb);
+        assert_eq!(a.conditions(&ra), b.conditions(&rb));
+        assert_eq!(a.far(&ra).unwrap(), b.far(&rb).unwrap());
+    }
+}
+
+/// The wave-2 gate at the production subdivision (5). Slow: run with `--ignored` in release.
+#[test]
+#[ignore = "slow: subdivision 5 for 30 seeds"]
+fn default_genesis_models_build_at_subdivision_5() {
+    let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 5, planet_cache: 2, card_cache: 4096, ..CosmosConfig::default() }).unwrap();
+    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).expect("life service");
+    let g = GenesisSpec::default();
+    for seed in 0..30u64 {
+        let seed = WorldSeed(seed);
+        let m = assemble_world(&cosmos, &life, seed, &g).unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
+        assert_eq!(m.consistency(), Vec::<String>::new(), "seed {seed:?}");
+        assert!(m.conditions.has_life, "seed {seed:?}");
+    }
+}
+
+#[test]
+fn genesis_siblings_share_the_preset_star_and_orbit_system() {
+    for (seed, preset) in [(0u64, PlanetPreset::Earth), (0, PlanetPreset::Random { host_age_gyr: 4.6 }), (5, PlanetPreset::Random { host_age_gyr: 4.6 })] {
+        let cosmos = svc();
+        let seed = WorldSeed(seed);
+        let home = cosmos.try_genesis_world(seed, &spec(preset.clone())).unwrap();
+        let g = cosmos.resolve(&home).unwrap();
+        let sys = g.orbits.clone().expect("a charted orbit system");
+        let system = [home.path[0], home.path[1], home.path[2], home.path[3]];
+        let listed = cosmos.try_planets_of(seed, system).unwrap();
+        let fan = we_cosmos::fanout(seed, &[system[0] as u64, system[1] as u64, system[2] as u64, system[3] as u64]) as usize;
+        assert_eq!(listed.len(), sys.planets.len().min(fan), "{preset:?}");
+        assert!(listed.contains(&home));
+        let mut names = std::collections::BTreeSet::new();
+        for r in &listed {
+            let s = cosmos.resolve(r).unwrap();
+            assert_eq!(s.far.star.mass_sun, g.far.star.mass_sun, "{preset:?} {:?}", r.path);
+            assert_eq!(s.far.star.luminosity_sun, g.far.star.luminosity_sun);
+            assert_eq!(s.far.star.age_gyr, g.far.star.age_gyr);
+            assert_eq!(s.star, g.star);
+            if *r == home {
+                continue;
+            }
+            assert_eq!(s.origin, Origin::Sibling);
+            let name = s.system_body.clone().expect("a listed sibling holds a body of the orbit system");
+            let body = sys.planet(&name).unwrap();
+            assert!((s.far.body.a_au - body.a_au.clamp(0.01, 100.0)).abs() < 1e-9, "{name}");
+            assert!(names.insert(name));
+        }
+        // Siblings resolve the same in a fresh service (no dependence on call order).
+        let other = svc();
+        other.try_genesis_world(seed, &spec(preset.clone())).unwrap();
+        let last = listed.last().unwrap();
+        assert_eq!(other.resolve(last).unwrap().far, cosmos.resolve(last).unwrap().far);
+        // Another system of the same seed keeps its own star.
+        let far_away = cosmos.try_planet_ref(seed, [system[0], system[1], system[2], (system[3] + 1) % 1000, 0]).unwrap();
+        assert_eq!(cosmos.resolve(&far_away).unwrap().origin, Origin::Generic);
+    }
+}
+
+#[test]
+fn bad_configs_are_refused_up_front() {
+    for cfg in [
+        CosmosConfig { subdiv: 12, ..CosmosConfig::default() },
+        CosmosConfig { subdiv: 1, ..CosmosConfig::default() },
+        CosmosConfig { planet_cache: 0, ..CosmosConfig::default() },
+        CosmosConfig { card_cache: 0, ..CosmosConfig::default() },
+    ] {
+        assert!(matches!(PlanetCosmosService::new(cfg), Err(CosmosError::BadArg(_))), "{cfg:?}");
+    }
+    assert!(PlanetCosmosService::new(CosmosConfig::default()).is_ok());
+}
+
+#[test]
+fn model_drift_is_named() {
+    let cosmos = svc();
+    let r = cosmos.try_genesis_world(WorldSeed(1), &spec(PlanetPreset::Earth)).unwrap();
+    let m = assemble(&cosmos, &r).unwrap();
+    let mut rec = m.materialized();
+    rec.fingerprints.model = rec.fingerprints.planet;
+    assert_eq!(m.verify(&rec), Err(CosmosError::Drift { what: "model" }));
+    let mut rec = m.materialized();
+    rec.fingerprints.weather = rec.fingerprints.planet;
+    assert_eq!(m.verify(&rec), Err(CosmosError::Drift { what: "weather" }));
+}

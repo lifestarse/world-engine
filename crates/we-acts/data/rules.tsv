@@ -1,0 +1,29 @@
+# Transformation rules (s11 3.8; Python data/core/rules.tsv, modelled on BEHAVIOR-1K transition rules).
+# prim<TAB>need<TAB>from<TAB>to<TAB>made<TAB>tool   (first matching row wins; * = any; tool [NEW] = prop the instrument must have)
+cut	cuttable	*	cut		
+break	breakable	*	broken		
+heat	cookable	*	cooked		
+heat	*	*	hot		
+cool	*	*	cool		
+ignite	flammable	*	burning		
+extinguish	burning	*	out		
+wet	*	*	wet		
+dry	wet	*	dry		
+remove_substance	sharp	*	sharpened		sharpener
+remove_substance	*	*	clean		
+open	openable	*	open		
+close	openable	*	closed		
+deform	deformable	*	shaped		
+mix	mixable	*		mixture	
+assemble	part	*		thing	
+dismantle	assembled	*	apart		
+harvest	ripe	*	picked	produce	
+pour	liquid	*	poured		
+attach	attachable	*	attached		
+detach	attached	*	detached		
+apply_substance	*	*	coated		
+wear	wearable	*	worn		
+doff	worn	*	off		
+treat	alive	*	treated		
+control_creature	tame	*	led		
+groom	*	*	groomed		

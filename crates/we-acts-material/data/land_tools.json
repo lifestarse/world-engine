@@ -1,0 +1,252 @@
+{
+ "tools": {
+  "knife": {
+   "tags": [
+    "cut",
+    "pierce",
+    "skin",
+    "shear_poor",
+    "reap_poor"
+   ],
+   "quality": 0,
+   "kg": 0.2
+  },
+  "axe": {
+   "tags": [
+    "chop",
+    "cut",
+    "strike",
+    "slaughter"
+   ],
+   "quality": 0,
+   "kg": 1.5
+  },
+  "club": {
+   "tags": [
+    "strike",
+    "slaughter",
+    "flail_poor"
+   ],
+   "quality": -5,
+   "kg": 1
+  },
+  "spear": {
+   "tags": [
+    "pierce",
+    "hunt_pierce",
+    "fish_spear",
+    "slaughter"
+   ],
+   "quality": 0,
+   "kg": 2
+  },
+  "sword": {
+   "tags": [
+    "cut",
+    "pierce",
+    "slaughter"
+   ],
+   "quality": -5,
+   "kg": 1.2
+  },
+  "rope": {
+   "tags": [
+    "bind",
+    "lead",
+    "snare_cord",
+    "harness_poor"
+   ],
+   "quality": 0,
+   "kg": 1
+  },
+  "bow": {
+   "tags": [
+    "shoot",
+    "hunt_shoot"
+   ],
+   "quality": 0,
+   "kg": 1
+  },
+  "plough": {
+   "tags": [
+    "plough"
+   ],
+   "quality": 5,
+   "kg": 40
+  },
+  "ard": {
+   "tags": [
+    "plough"
+   ],
+   "quality": 0,
+   "kg": 15
+  },
+  "spade": {
+   "tags": [
+    "spade",
+    "dig"
+   ],
+   "quality": 0,
+   "kg": 2
+  },
+  "hoe": {
+   "tags": [
+    "hoe",
+    "dig",
+    "weed_tool"
+   ],
+   "quality": 0,
+   "kg": 1.5
+  },
+  "stick": {
+   "tags": [
+    "stick",
+    "flail_poor",
+    "dig_poor"
+   ],
+   "quality": -10,
+   "kg": 0.8
+  },
+  "saw": {
+   "tags": [
+    "saw",
+    "cut"
+   ],
+   "quality": 0,
+   "kg": 1.5
+  },
+  "sickle": {
+   "tags": [
+    "sickle",
+    "reap"
+   ],
+   "quality": 0,
+   "kg": 0.4
+  },
+  "scythe": {
+   "tags": [
+    "scythe",
+    "reap",
+    "mow"
+   ],
+   "quality": 0,
+   "kg": 2.5
+  },
+  "flail": {
+   "tags": [
+    "flail"
+   ],
+   "quality": 0,
+   "kg": 1.8
+  },
+  "shears": {
+   "tags": [
+    "shears"
+   ],
+   "quality": 5,
+   "kg": 0.6
+  },
+  "bucket": {
+   "tags": [
+    "container_liquid",
+    "carry_water"
+   ],
+   "quality": 0,
+   "kg": 1.2,
+   "cap_l": 10
+  },
+  "milk_pail": {
+   "tags": [
+    "container_liquid"
+   ],
+   "quality": 5,
+   "kg": 1,
+   "cap_l": 8
+  },
+  "jug": {
+   "tags": [
+    "container_liquid"
+   ],
+   "quality": -5,
+   "kg": 1.5,
+   "cap_l": 3
+  },
+  "basket": {
+   "tags": [
+    "container"
+   ],
+   "quality": 0,
+   "kg": 0.8,
+   "cap_kg": 10
+  },
+  "sack": {
+   "tags": [
+    "container"
+   ],
+   "quality": 0,
+   "kg": 0.4,
+   "cap_kg": 40
+  },
+  "net": {
+   "tags": [
+    "net",
+    "fish_net"
+   ],
+   "quality": 5,
+   "kg": 4
+  },
+  "fishing_rod": {
+   "tags": [
+    "rod",
+    "fish_rod"
+   ],
+   "quality": 0,
+   "kg": 0.6
+  },
+  "snare": {
+   "tags": [
+    "snare"
+   ],
+   "quality": 0,
+   "kg": 0.1
+  },
+  "jaw_trap": {
+   "tags": [
+    "trap_jaw"
+   ],
+   "quality": 10,
+   "kg": 2.5
+  },
+  "harness": {
+   "tags": [
+    "harness"
+   ],
+   "quality": 5,
+   "kg": 6
+  },
+  "bandage": {
+   "tags": [
+    "bandage"
+   ],
+   "quality": 0,
+   "kg": 0.05
+  },
+  "herbs": {
+   "tags": [
+    "herbs_med"
+   ],
+   "quality": 0,
+   "kg": 0.1
+  }
+ },
+ "hands": {
+  "tags": [
+   "hands",
+   "weed_hand",
+   "gather_hand",
+   "fish_hand",
+   "reap_hand"
+  ],
+  "quality": -10
+ }
+}

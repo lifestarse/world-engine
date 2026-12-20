@@ -1,0 +1,110 @@
+{
+ "crops": {
+  "wheat": {
+   "kind": "grain",
+   "how": "sow",
+   "seed_kg_m2": 0.018,
+   "base_c": 5,
+   "gdd": 1250,
+   "yield_kg_m2": 0.09,
+   "straw": 1.3,
+   "frost_c": -8
+  },
+  "rye": {
+   "kind": "grain",
+   "how": "sow",
+   "seed_kg_m2": 0.016,
+   "base_c": 5,
+   "gdd": 1100,
+   "yield_kg_m2": 0.08,
+   "straw": 1.6,
+   "frost_c": -15
+  },
+  "barley": {
+   "kind": "grain",
+   "how": "sow",
+   "seed_kg_m2": 0.017,
+   "base_c": 5,
+   "gdd": 900,
+   "yield_kg_m2": 0.09,
+   "straw": 1.1,
+   "frost_c": -5
+  },
+  "oats": {
+   "kind": "grain",
+   "how": "sow",
+   "seed_kg_m2": 0.018,
+   "base_c": 5,
+   "gdd": 1000,
+   "yield_kg_m2": 0.09,
+   "straw": 1.2,
+   "frost_c": -5
+  },
+  "millet": {
+   "kind": "grain",
+   "how": "sow",
+   "seed_kg_m2": 0.002,
+   "base_c": 10,
+   "gdd": 900,
+   "yield_kg_m2": 0.08,
+   "straw": 1.5,
+   "frost_c": -1
+  },
+  "peas": {
+   "kind": "pulse",
+   "how": "sow",
+   "seed_kg_m2": 0.022,
+   "base_c": 5,
+   "gdd": 950,
+   "yield_kg_m2": 0.08,
+   "straw": 1,
+   "frost_c": -4
+  },
+  "turnip": {
+   "kind": "root",
+   "how": "sow",
+   "seed_kg_m2": 0.0004,
+   "base_c": 5,
+   "gdd": 650,
+   "yield_kg_m2": 1.5,
+   "straw": 0,
+   "frost_c": -6
+  },
+  "potato": {
+   "kind": "root",
+   "how": "plant",
+   "seed_kg_m2": 0.25,
+   "base_c": 7,
+   "gdd": 1000,
+   "yield_kg_m2": 1.2,
+   "straw": 0,
+   "frost_c": -1.5
+  },
+  "flax": {
+   "kind": "pulse",
+   "how": "sow",
+   "seed_kg_m2": 0.012,
+   "base_c": 5,
+   "gdd": 950,
+   "yield_kg_m2": 0.05,
+   "straw": 1.8,
+   "frost_c": -3
+  }
+ },
+ "weeds": {
+  "per_day": 0.02,
+  "base_c": 6,
+  "loss_full": 0.5
+ },
+ "water": {
+  "loss_per_c_day": 0.006,
+  "base_c": 5,
+  "rain_per_mm": 0.04,
+  "l_per_m2": 20,
+  "dry": 0.25
+ },
+ "soil": {
+  "need_tilled": 0.6,
+  "revert_per_day": 0.002
+ }
+}

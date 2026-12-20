@@ -1,0 +1,94 @@
+{
+ "trampled": {
+  "base": "footprint",
+  "sense": "see"
+ },
+ "footprints": {
+  "base": "footprint",
+  "sense": "see"
+ },
+ "play_marks": {
+  "base": "footprint",
+  "sense": "see"
+ },
+ "arrow_marks": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "shavings": {
+  "base": "shavings",
+  "sense": "see"
+ },
+ "paint_drips": {
+  "base": "stain",
+  "sense": "see"
+ },
+ "clay_crumbs": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "thread_ends": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "torn_stems": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "greens_litter": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "blood_stain": {
+  "base": "stain",
+  "sense": "see"
+ },
+ "offering_left": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "ash": {
+  "base": "ash",
+  "sense": "see"
+ },
+ "smoke_smell": {
+  "base": "smell",
+  "sense": "smell"
+ },
+ "stain": {
+  "base": "stain",
+  "sense": "see"
+ },
+ "dug_earth": {
+  "base": "dug",
+  "sense": "see"
+ },
+ "grave": {
+  "base": "hole",
+  "sense": "see"
+ },
+ "pyre_ash": {
+  "base": "ash",
+  "sense": "see"
+ },
+ "cairn": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "exposed_body": {
+  "base": "smell",
+  "sense": "smell"
+ },
+ "grave_marker": {
+  "base": "debris",
+  "sense": "see"
+ },
+ "wet_patch": {
+  "base": "stain",
+  "sense": "see"
+ },
+ "feast_leftovers": {
+  "base": "debris",
+  "sense": "see"
+ }
+}

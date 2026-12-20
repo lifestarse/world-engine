@@ -1,0 +1,26 @@
+# Core classes (s11 3.2; Python data/core/classes.tsv). class<TAB>plan<TAB>work<TAB>vn<TAB>flags
+# flags [NEW]: durative | need:<need key> (class-level precondition) | atus:<code>
+# ATUS 2025 codes (BLS Activity Lexicon) are this engine's picks of the nearest activity [unverified]; perception and
+# crawling stay uncoded (incidental, not a primary activity). VerbNet ids are checked against verbnet.json by the coverage test (the Python table wrote
+# 'see-30.1.1', which VerbNet does not have; the subclass is 'see-30.1-1').
+wash	wet(patient) > remove_substance(patient,instrument)	1	wipe_manner-10.4.1	atus:020203
+cook	heat(patient,instrument)	5	cooking-45.3	durative atus:020201
+fetch	move_self(destination=source) > grasp(patient,source)	1	get-13.5.1	atus:020104
+bring	grasp(patient) > carry(patient,destination) > release(patient,destination)	1	bring-11.3	atus:020104
+put_in	grasp(patient) > place(patient,destination)	1	put-9.1	atus:020104
+fill	pour(patient=material,destination=patient)	1	fill-9.8	atus:020201
+feed	transfer_possession(patient,recipient)	1	give-13.1	atus:020601
+sweep	remove_substance(patient,instrument)	3	wipe_manner-10.4.1	atus:020101
+sharpen	remove_substance(patient,instrument)	5	other_cos-45.4	need:tool:instrument:sharpener atus:020801
+sew	assemble(material,instrument,patient)	3	build-26.1	durative atus:020103
+weave	deform(patient,instrument)	10	build-26.1	durative atus:120309
+climb	move_self(destination,manner)	4	run-51.3.2	atus:130108
+crawl	posture > move_self(destination)	2	run-51.3.2	
+hide_thing	grasp(patient) > place(patient,destination)	2	put-9.1	atus:020104
+lead_creature	control_creature(patient,destination) > move_self(destination)	1	accompany-51.7	atus:020602
+undress	doff(patient)	1	dress-41.1.1	atus:010201
+dress	wear(patient)	1	dress-41.1.1	atus:010201
+taste	perceive(patient,manner)	1	peer-30.3	
+smell	perceive(patient,manner)	1	peer-30.3	
+look	perceive(patient,manner)	1	see-30.1-1	
+listen	perceive(patient,manner)	2	see-30.1-1	

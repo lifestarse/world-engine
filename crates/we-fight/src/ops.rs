@@ -1,0 +1,257 @@
+//! State operations of fight events (s10 2.8 'Op') and their application ('apply').
+//!
+//! Every event carries the ops that change the state; 'apply' replays them in order. Applying the ops of a
+//! moment to the start state reproduces the resolved state (except the moment counter, the clock and the
+//! one-moment turn budgets, which 'resolve_moment' advances itself).
+
+use crate::codes::{Code, Sound};
+use serde::{Deserialize, Serialize};
+use we_contracts::actions::TargetRef;
+use we_contracts::body::Wound;
+use we_contracts::fight::*;
+use we_contracts::keys::{ConditionKey, ItemId};
+use we_contracts::scales::{BodyPart, FightStatus};
+use we_contracts::simple::SimpleValue;
+use we_core::geo::Xy;
+use we_core::id::ActorId;
+use we_core::units::Compass;
+
+/// Condition keys the fight reads and writes on sheets.
+pub mod cond {
+    pub const PRONE: &str = "prone";
+    pub const GRABBED: &str = "grabbed";
+    /// A faint on the sheet (s10 5.3 phase 5), for the body port that sees only sheets; the fight
+    /// state carries it as `FightStatus::Fainted` too.
+    pub const FAINTED: &str = "fainted";
+    /// The sheet's own unconscious flag (s10 5.1 'able').
+    pub const UNCONSCIOUS: &str = "unconscious";
+    /// Death the body port reported (cold, heat, asphyxia), on the sheet; the fight state carries
+    /// it as `FightStatus::Dead` too.
+    pub const DEAD: &str = "dead";
+}
+
+/// A condition key from a literal.
+pub fn ck(s: &str) -> ConditionKey {
+    ConditionKey::new(s).expect("fight condition keys are valid")
+}
+
+/// One state mutation, applied in order by 'apply'.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    /// Idempotent by wound id.
+    Wound(ActorId, Wound),
+    /// Add (true) or remove (false) a condition, level 1, optional end second.
+    Cond(ActorId, ConditionKey, bool, Option<f64>),
+    Sheet(ActorId, ActorSheet),
+    Pos(ActorId, Xy),
+    Facing(ActorId, Compass),
+    Status(ActorId, FightStatus, bool),
+    Grab(ActorId, Grab),
+    Release(ActorId),
+    /// Ward, coverer.
+    Cover(ActorId, ActorId),
+    Uncover(ActorId),
+    /// Item into the hands of an actor, or onto the ground at a point.
+    ItemTo(ItemId, Option<ActorId>, Option<Xy>),
+    ItemGone(ItemId),
+    Forced(ActorId, Option<ForcedMove>),
+    Turn(ActorId, TurnBudget),
+    Rear(ActorId, Option<RearInfo>),
+    /// Carrier, carried.
+    Carried(ActorId, ActorId),
+}
+
+/// An event plus the ops it applies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ev {
+    pub event: FightEvent,
+    pub ops: Vec<Op>,
+}
+
+impl Ev {
+    pub fn new(code: Code, moment: u32) -> Ev {
+        Ev {
+            event: FightEvent { code: code.code_key(), actor: None, target: None, forced: false, part: None, sound: None, moment, data: SimpleValue::NULL },
+            ops: Vec::new(),
+        }
+    }
+    pub fn code(&self) -> Option<Code> {
+        Code::from_key(self.event.code.as_str())
+    }
+    pub fn actor(mut self, a: ActorId) -> Ev {
+        self.event.actor = Some(a);
+        self
+    }
+    pub fn target(mut self, t: Option<TargetRef>) -> Ev {
+        self.event.target = t;
+        self
+    }
+    pub fn on(self, a: ActorId) -> Ev {
+        self.target(Some(TargetRef::Actor(a)))
+    }
+    pub fn forced(mut self) -> Ev {
+        self.event.forced = true;
+        self
+    }
+    pub fn part(mut self, p: Option<BodyPart>) -> Ev {
+        self.event.part = p;
+        self
+    }
+    pub fn sound(mut self, s: Option<Sound>) -> Ev {
+        self.event.sound = s.map(Sound::kind);
+        self
+    }
+    /// Engine data (a JSON object); a non-simple value (NaN) is dropped to null.
+    pub fn data(mut self, v: serde_json::Value) -> Ev {
+        self.event.data = SimpleValue::new(v).unwrap_or(SimpleValue::NULL);
+        self
+    }
+    pub fn op(mut self, o: Op) -> Ev {
+        self.ops.push(o);
+        self
+    }
+    pub fn ops(mut self, o: impl IntoIterator<Item = Op>) -> Ev {
+        self.ops.extend(o);
+        self
+    }
+    /// The target actor, if the target is an actor.
+    pub fn target_actor(&self) -> Option<ActorId> {
+        self.event.target.as_ref().and_then(TargetRef::actor)
+    }
+}
+
+/// Apply ops in order.
+pub fn apply(st: &mut FightState, ops: &[Op], p: &dyn FightPorts) {
+    for o in ops {
+        apply_op(st, o, p);
+    }
+}
+
+/// Apply the ops of events in order (s10 6.3 'apply').
+pub fn apply_events(st: &mut FightState, evs: &[Ev], p: &dyn FightPorts) {
+    for e in evs {
+        apply(st, &e.ops, p);
+    }
+}
+
+fn status_set(st: &mut FightState, a: ActorId, s: FightStatus, on: bool) {
+    if on {
+        st.status.entry(a).or_default().insert(s);
+    } else if let Some(set) = st.status.get_mut(&a) {
+        set.remove(&s);
+        if set.is_empty() {
+            st.status.remove(&a);
+        }
+    }
+}
+
+fn take_item_from_everyone(st: &mut FightState, item: ItemId) {
+    for g in st.gear.values_mut() {
+        for h in g.hands.iter_mut() {
+            if *h == Some(item) {
+                *h = None;
+            }
+        }
+        g.carried.retain(|c| *c != item);
+    }
+}
+
+/// Apply one op.
+pub fn apply_op(st: &mut FightState, o: &Op, p: &dyn FightPorts) {
+    match o {
+        Op::Wound(a, w) => {
+            if let Some(s) = st.bodies.get_mut(a) {
+                if !s.wounds.iter().any(|x| x.id == w.id) {
+                    s.wounds.push(w.clone());
+                }
+            }
+        }
+        Op::Cond(a, c, on, until) => {
+            if let Some(s) = st.bodies.get_mut(a) {
+                if *on {
+                    p.add_condition(s, c, *until, 1);
+                } else {
+                    p.remove_condition(s, c);
+                }
+            }
+        }
+        Op::Sheet(a, s) => {
+            st.bodies.insert(*a, s.clone());
+        }
+        Op::Pos(a, x) => {
+            st.arena.pos.insert(*a, *x);
+        }
+        Op::Facing(a, c) => {
+            st.arena.facing.insert(*a, *c);
+        }
+        Op::Status(a, s, on) => status_set(st, *a, *s, *on),
+        Op::Grab(a, g) => {
+            st.grabbed.insert(*a, g.clone());
+        }
+        Op::Release(a) => {
+            // The last body hold on a target ends its `Grabbed` status (requests/we-fight.md 1).
+            if let Some(g) = st.grabbed.remove(a) {
+                let body = g.what == we_contracts::scales::GrabWhat::Body;
+                if body && !st.grabbed.values().any(|o| o.target == g.target && o.what == we_contracts::scales::GrabWhat::Body) {
+                    status_set(st, g.target, FightStatus::Grabbed, false);
+                }
+            }
+        }
+        Op::Cover(w, c) => {
+            st.covers.insert(*w, *c);
+        }
+        Op::Uncover(w) => {
+            st.covers.remove(w);
+        }
+        Op::ItemTo(i, holder, at) => {
+            take_item_from_everyone(st, *i);
+            match holder {
+                Some(h) => {
+                    let g = st.gear.entry(*h).or_insert_with(|| Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
+                    if let Some(slot) = g.hands.iter_mut().find(|s| s.is_none()) {
+                        *slot = Some(*i);
+                    } else {
+                        g.carried.push(*i);
+                    }
+                    if let Some(it) = st.items.get_mut(i) {
+                        it.pos = None;
+                    }
+                }
+                None => {
+                    if let Some(it) = st.items.get_mut(i) {
+                        it.pos = *at;
+                    }
+                }
+            }
+        }
+        Op::ItemGone(i) => {
+            take_item_from_everyone(st, *i);
+            st.items.remove(i);
+        }
+        Op::Forced(a, f) => match f {
+            Some(f) => {
+                st.forced.insert(*a, f.clone());
+            }
+            None => {
+                st.forced.remove(a);
+            }
+        },
+        Op::Turn(a, t) => {
+            st.turns.insert(*a, t.clone());
+        }
+        Op::Rear(a, r) => match r {
+            Some(r) => {
+                st.rear.insert(*a, r.clone());
+            }
+            None => {
+                st.rear.remove(a);
+            }
+        },
+        Op::Carried(c, b) => {
+            if !st.carried.contains(&(*c, *b)) {
+                st.carried.push((*c, *b));
+            }
+        }
+    }
+}

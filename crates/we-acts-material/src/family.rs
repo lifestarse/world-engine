@@ -1,0 +1,792 @@
+//! The six families as 'we_acts::ActFamily' implementations, so that the world can register them
+//! in the shared act pipeline next to the core classes.
+//!
+//! Each family contributes its classes (namespaced ids: "food.cut", "body_care.wash_hands",
+//! "craft.saw", "tr.mine_ore", "el.kindle", "land.plow") with plans built from its data; the hooks
+//! add the family's skill and difficulty, its typical duration and MET, difficulty shifts from the
+//! generic facts (dark, cold hands, tiredness) and its traces and injuries. The rich family engines
+//! (food::judge, craft::judge, land::run_step, ...) take typed family facts and stay the full
+//! reference; on their own these adapters only see the generic 'we_acts::Facts'.
+//!
+//! [NEW] pass 3: typed staging (works around requests 2, 3 and 5). Before the world runs an act
+//! through the pipeline it may 'stage' the typed family facts ('typed::Typed') for that actor and
+//! class. A staged act is judged, priced and resolved by the full family engine from inside the
+//! hooks: 'judge_extra' runs 'typed::judge_typed' (refusals keep the family code's nearest
+//! contract reason and its attempt flag), 'cost_extra' / 'met_extra' take its seconds and MET,
+//! 'difficulty_shift' is 0 (the family check already holds the conditions), and 'outcome_extra'
+//! runs 'typed::outcome_typed', appends the lowerable effects and keeps the rest as a 'Residue'
+//! the world drains ('drain_residue'). The land adapter owns the 'land::LandStore' and its daily
+//! tick ('daily_to'). An act without staged facts takes the generic path as before.
+
+use crate::common::*;
+use crate::typed::{judge_typed, outcome_typed, Typed, TypedVerdict};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
+use we_core::id::ActorId;
+use we_core::rng::Stream;
+use we_acts::{ActEffect, ActFamily, ActRuling, ActWound, ClassDef, FamilyId, Facts, Plan, Prim, Severity, StepBind, StepTemplate, WoundSite};
+use we_contracts::effect::TraceKind;
+use we_contracts::keys::ClassId;
+use we_contracts::scales::{RefuseReason, Role};
+use we_core::id::PlaceId;
+use we_core::scale::{Degree, Difficulty, SkillId};
+use we_core::time::Span;
+
+/// What the adapters know about one class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassMeta {
+    pub skill: Option<SkillId>,
+    pub difficulty: Difficulty,
+    /// Typical seconds of one performance.
+    pub seconds: f64,
+    pub met: Option<f64>,
+    pub hands: u8,
+    pub fine: bool,
+    pub traces: Vec<String>,
+    pub injury: Option<(ActWound, WoundSite)>,
+    /// Beasts may do it (land animal classes, beast-ok elements, beast body care).
+    pub beast: bool,
+    pub human: bool,
+}
+
+/// [NEW] Typed facts staged for one act: the payload and the act sequence number (keys the dice,
+/// MadeKey.n and wound n).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Staged {
+    pub typed: Typed,
+    pub seq: u64,
+}
+
+/// [NEW] Family effects of a staged act that the pipeline effect cannot carry (made-thing mass and
+/// food state, kcal and ml, intoxication, poisoning, symbolic deltas, creature patches, port calls,
+/// deferred processes): the world routes them to their owners.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Residue {
+    pub seq: u64,
+    pub actor: ActorId,
+    pub class: ClassId,
+    pub effects: Vec<MatEffect>,
+}
+
+/// [NEW] Most world days 'daily_to' replays in one call after a gap (a year); older days are
+/// skipped (the store jumps to the window start).
+pub const MAX_CATCHUP_DAYS: i64 = 366;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One family adapter.
+#[derive(Debug)]
+pub struct MaterialFamily {
+    id: FamilyId,
+    classes: Vec<ClassDef>,
+    meta: BTreeMap<ClassId, ClassMeta>,
+    root: Stream,
+    stage: Mutex<BTreeMap<(ClassId, ActorId), Staged>>,
+    residue: Mutex<Vec<Residue>>,
+    land: Mutex<crate::land::LandStore>,
+}
+
+impl Clone for MaterialFamily {
+    fn clone(&self) -> MaterialFamily {
+        MaterialFamily {
+            id: self.id.clone(),
+            classes: self.classes.clone(),
+            meta: self.meta.clone(),
+            root: self.root,
+            stage: Mutex::new(lock(&self.stage).clone()),
+            residue: Mutex::new(lock(&self.residue).clone()),
+            land: Mutex::new(lock(&self.land).clone()),
+        }
+    }
+}
+
+fn role(s: &str) -> Option<Role> {
+    match s {
+        "actor" | "self" => None,
+        "held" | "water" | "product" => Some(Role::Patient),
+        "tool" => Some(Role::Instrument),
+        _ => Role::from_key(s),
+    }
+}
+
+/// Step binding of a data step: single role r -> (patient <- r) unless r is a place-like role.
+fn bind_of(roles: &[String]) -> StepBind {
+    let rs: Vec<Role> = roles.iter().filter_map(|r| role(r)).collect();
+    match rs.as_slice() {
+        [] => StepBind::AllKnown,
+        [r] if !matches!(r, Role::Place | Role::Destination | Role::Recipient | Role::Source) => StepBind::Explicit(vec![(Role::Patient, *r)]),
+        _ => {
+            let mut v: Vec<(Role, Role)> = Vec::new();
+            for r in rs {
+                if !v.iter().any(|(a, _)| *a == r) {
+                    v.push((r, r));
+                }
+            }
+            StepBind::Explicit(v)
+        }
+    }
+}
+
+fn template(steps: &[(String, StepBind)]) -> Vec<StepTemplate> {
+    let mut v: Vec<StepTemplate> = steps.iter().filter_map(|(p, b)| Prim::from_key(p).map(|prim| StepTemplate { prim, bind: b.clone() })).collect();
+    if v.is_empty() {
+        v.push(StepTemplate { prim: Prim::KeepDoing, bind: StepBind::AllKnown });
+    }
+    v
+}
+
+fn wound_of(s: &str) -> Option<(ActWound, WoundSite)> {
+    let site = if s.contains("hand") || s.contains("finger") || ["cut", "puncture", "burn", "pinch", "scratch"].contains(&s) { WoundSite::Hand } else { WoundSite::Body };
+    let kind = if s.contains("cut") || s.contains("puncture") || s.contains("scratch") || s.contains("bite") || s.contains("gore") {
+        ActWound::Cut
+    } else if s.contains("burn") || s.contains("scald") {
+        ActWound::Burn
+    } else if s.contains("strain") || s.contains("back") {
+        ActWound::Strain
+    } else if s.contains("choke") {
+        ActWound::Choke
+    } else {
+        ActWound::Bruise
+    };
+    Some((kind, site))
+}
+
+/// Trace kind of a family trace key.
+pub fn trace_kind(k: &str) -> TraceKind {
+    let has = |xs: &[&str]| xs.iter().any(|x| k.contains(x));
+    if has(&["print", "hooves"]) {
+        TraceKind::Footprint
+    } else if has(&["ash", "char"]) {
+        TraceKind::Ash
+    } else if has(&["blood"]) {
+        TraceKind::Blood
+    } else if has(&["shaving", "sawdust", "chips", "offcut", "combing", "flake", "clipping", "scrap", "dust"]) {
+        TraceKind::Shavings
+    } else if has(&["smell", "smoke", "dung", "scent", "steam"]) {
+        TraceKind::Smell
+    } else if has(&["stain", "dye", "splash", "wet", "puddle", "drop", "soap"]) {
+        TraceKind::Stain
+    } else if has(&["hole"]) {
+        TraceKind::Hole
+    } else if has(&["ditch", "pit", "furrow", "dug", "spoil_heap", "burrow", "scrape", "dam"]) {
+        TraceKind::Dug
+    } else if has(&["sown", "planted", "stubble", "grazed", "picked"]) {
+        TraceKind::Planted
+    } else if has(&["debris", "stump", "rubble", "chaff", "offal", "scale", "end"]) {
+        TraceKind::Debris
+    } else {
+        TraceKind::Other
+    }
+}
+
+fn meta(skill: Option<&str>, diff: Option<&str>, seconds: f64, met: Option<f64>, hands: u8) -> ClassMeta {
+    ClassMeta {
+        skill: skill.and_then(skill_of),
+        difficulty: diff.and_then(difficulty_of).unwrap_or(Difficulty::Average),
+        seconds,
+        met,
+        hands,
+        fine: false,
+        traces: Vec::new(),
+        injury: None,
+        beast: false,
+        human: true,
+    }
+}
+
+#[allow(clippy::expect_used)]
+fn fam_id(s: &str) -> FamilyId {
+    FamilyId::new(s).expect("family ids are slugs")
+}
+
+impl MaterialFamily {
+    fn build(id: &str, rows: Vec<(String, Vec<(String, StepBind)>, ClassMeta, bool, Vec<u32>)>) -> Result<MaterialFamily, String> {
+        let fid = fam_id(id);
+        let mut classes = Vec::new();
+        let mut metas = BTreeMap::new();
+        for (cid, steps, m, durative, atus) in rows {
+            let class_id = ClassId::new(cid.as_str()).map_err(|e| format!("{cid}: {e:?}"))?;
+            classes.push(ClassDef { id: class_id.clone(), family: fid.clone(), vn_ref: None, plan: template(&steps), work: 1.0, durative, atus, needs: Vec::new(), contact_offence: None });
+            metas.insert(class_id, m);
+        }
+        Ok(MaterialFamily {
+            id: fid,
+            classes,
+            meta: metas,
+            root: Stream::root(we_core::id::WorldSeed(0)),
+            stage: Mutex::new(BTreeMap::new()),
+            residue: Mutex::new(Vec::new()),
+            land: Mutex::new(crate::land::LandStore::default()),
+        })
+    }
+
+    /// The root stream of the staged outcomes' dice (default: world seed 0). Dice of an act are
+    /// keyed (DOMAIN, actor, seq) under it.
+    #[must_use]
+    pub fn with_root(mut self, root: Stream) -> MaterialFamily {
+        self.root = root;
+        self
+    }
+
+    /// [NEW] Stage typed facts for the next act of 'typed.actor()' in class 'cls'. Refused when the
+    /// class is not this family's or the payload belongs to another family. A second stage for the
+    /// same actor and class replaces the first.
+    pub fn stage(&self, cls: &ClassId, typed: Typed, seq: u64) -> Result<(), String> {
+        if !self.meta.contains_key(cls) {
+            return Err(format!("{cls} is not a class of {}", self.id));
+        }
+        if typed.family() != self.id.as_str() {
+            return Err(format!("{} facts staged on {}", typed.family(), self.id));
+        }
+        lock(&self.stage).insert((cls.clone(), typed.actor()), Staged { typed, seq });
+        Ok(())
+    }
+
+    /// [NEW] Stage with the act number the pipeline will give the next committed attempt
+    /// ('route::next_act_n'), so MadeKey.n, wound n and the dice key match 'ActLogEntry.n' (a
+    /// local workaround for request 8). Stage right before 'ActsStore::attempt'.
+    pub fn stage_next(&self, store: &we_acts::ActsStore, cls: &ClassId, typed: Typed) -> Result<u64, String> {
+        let n = crate::route::next_act_n(store);
+        self.stage(cls, typed, n)?;
+        Ok(n)
+    }
+
+    /// [NEW] Fill the roles the frame leaves open with what the staged family engine binds
+    /// ('typed::bound_roles'; a local workaround for request 9). A role is added only when the
+    /// frame does not set it and adding it raises no new 'we_acts::frame_faults' (the entity is
+    /// visible and of a kind the role takes). Without a staging the frame comes back unchanged.
+    pub fn prebind(&self, cat: &we_acts::ActsCatalog, frame: &we_contracts::acts::ActFrame, actor: ActorId, facts: &Facts) -> we_contracts::acts::ActFrame {
+        use we_contracts::acts::RoleFill;
+        let Some(s) = self.staged(&frame.cls, actor) else { return frame.clone() };
+        let bound = {
+            let land = lock(&self.land);
+            crate::typed::bound_roles(&s.typed, Some(&land))
+        };
+        let mut out = frame.clone();
+        let mut faults = we_acts::frame_faults(cat, &out, facts).len();
+        for (r, e) in bound {
+            if out.roles.contains_key(&r) || !r.takes_entity() {
+                continue;
+            }
+            out.roles.insert(r, RoleFill::Entity(e));
+            let now = we_acts::frame_faults(cat, &out, facts).len();
+            if now > faults {
+                out.roles.remove(&r);
+            } else {
+                faults = now;
+            }
+        }
+        out
+    }
+
+    /// The staged facts of an actor and class.
+    pub fn staged(&self, cls: &ClassId, actor: ActorId) -> Option<Staged> {
+        lock(&self.stage).get(&(cls.clone(), actor)).cloned()
+    }
+
+    /// Remove staged facts (an act the world cancelled).
+    pub fn unstage(&self, cls: &ClassId, actor: ActorId) -> Option<Staged> {
+        lock(&self.stage).remove(&(cls.clone(), actor))
+    }
+
+    pub fn clear_stage(&self) {
+        lock(&self.stage).clear();
+    }
+
+    /// The residues of the staged outcomes so far, in outcome order; the list is emptied.
+    pub fn drain_residue(&self) -> Vec<Residue> {
+        std::mem::take(&mut *lock(&self.residue))
+    }
+
+    /// A copy of the land store (LAND_ANIMALS owns it; empty for the other families).
+    pub fn land_store(&self) -> crate::land::LandStore {
+        lock(&self.land).clone()
+    }
+
+    /// Replace the land store (a loaded save).
+    pub fn set_land_store(&self, store: crate::land::LandStore) {
+        *lock(&self.land) = store;
+    }
+
+    /// Run 'f' on the land store (claims, hides, searches, offers, beast choice).
+    pub fn with_land<R>(&self, f: impl FnOnce(&mut crate::land::LandStore) -> R) -> R {
+        f(&mut lock(&self.land))
+    }
+
+    /// [NEW] Bring the land store up to world day 'day': every day after the store's last day is
+    /// ticked once, in order (at most MAX_CATCHUP_DAYS), with the adapter's root stream. 'now_h'
+    /// is the world hour at 'day' (earlier days are ticked at their own hour, 24 h apart).
+    /// 'weather(place, d)' is asked for each replayed day 'd', so a gap across seasons uses
+    /// each day's own weather.
+    /// Returns the number of days ticked; 0 when the store is current or ahead.
+    pub fn daily_to(&self, day: i64, weather: &dyn Fn(&we_contracts::actions::TargetRef, i64) -> crate::land::DayWeather, now_h: f64) -> u32 {
+        let mut st = lock(&self.land);
+        let first = st.last_day.map_or(day, |d| (d + 1).max(day - MAX_CATCHUP_DAYS + 1));
+        let mut n = 0u32;
+        for d in first..=day {
+            let h = now_h - (day - d) as f64 * 24.0;
+            let w = |p: &we_contracts::actions::TargetRef| weather(p, d);
+            crate::land::daily(&mut st, d, &w, self.root, h);
+            n += 1;
+        }
+        n
+    }
+
+    fn find_staged(&self, plan: &Plan, facts: &Facts) -> Option<Staged> {
+        let st = lock(&self.stage);
+        let cls = &plan.frame.cls;
+        if let Some(me) = myself(facts) {
+            if let Some(s) = st.get(&(cls.clone(), me)) {
+                return Some(s.clone());
+            }
+        }
+        let mut it = st.iter().filter(|((c, _), _)| c == cls);
+        match (it.next(), it.next()) {
+            (Some((_, s)), None) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn typed_verdict(&self, s: &Staged) -> Result<TypedVerdict, FamRefusal> {
+        let land = lock(&self.land);
+        judge_typed(&s.typed, Some(&land))
+    }
+
+    /// Resolve a staged act: family outcome, lowered effects to 'out' (time is already charged by
+    /// the pipeline), the rest kept as a residue. The staging is consumed.
+    fn staged_outcome(&self, plan: &Plan, degree: Degree, s: Staged, out: &mut Vec<ActEffect>) {
+        let me = s.typed.actor();
+        let rolled = match self.typed_verdict(&s) {
+            Ok(v) => v.check.is_some(),
+            Err(_) => true,
+        };
+        let dice = KeyedDice::new(self.root, me, s.seq);
+        let effects = {
+            let mut land = lock(&self.land);
+            outcome_typed(&s.typed, rolled.then_some(degree), &dice, Some(&mut land))
+        };
+        lock(&self.stage).remove(&(plan.frame.cls.clone(), me));
+        let l = lower_all(&effects, s.seq, me);
+        out.extend(l.act.into_iter().filter(|e| !matches!(e, ActEffect::Time { .. })));
+        if !l.rest.is_empty() {
+            lock(&self.residue).push(Residue { seq: s.seq, actor: me, class: plan.frame.cls.clone(), effects: l.rest });
+        }
+    }
+
+    pub fn meta(&self, cls: &ClassId) -> Option<&ClassMeta> {
+        self.meta.get(cls)
+    }
+
+    /// FOOD.
+    pub fn food() -> Result<MaterialFamily, String> {
+        let d = crate::food::data::data();
+        let rows = d
+            .classes
+            .iter()
+            .map(|(k, c)| {
+                let steps = c.steps.iter().map(|(p, r)| (p.clone(), bind_of(std::slice::from_ref(r)))).collect();
+                let mut m = meta(c.skill.as_deref(), c.difficulty.as_deref(), c.work.s, met_of(&c.met), c.need.hands);
+                m.traces = c.traces.clone();
+                m.injury = c.fail.values().find_map(|v| v.strip_prefix("injury_")).and_then(wound_of);
+                m.beast = ["eat", "drink", "sniff", "taste", "spit", "vomit"].contains(&k.as_str());
+                (format!("food.{k}"), steps, m, c.passive.is_some(), Vec::new())
+            })
+            .collect();
+        MaterialFamily::build(FOOD, rows)
+    }
+
+    /// BODY_CARE.
+    pub fn body_care() -> Result<MaterialFamily, String> {
+        let d = crate::body_care::data();
+        let rows = d
+            .classes
+            .iter()
+            .map(|(k, c)| {
+                let steps = c.plan.iter().map(|st| (st[0].clone(), bind_of(&st[1..]))).collect();
+                let hands = u8::from(c.species == "hands") + u8::from(c.needs.iter().any(|n| n == "hands2"));
+                let mut m = meta(c.skill.as_deref(), Some(&c.diff), c.work_min.0 * 60.0, met_of(&c.met), hands);
+                m.traces = c.traces.clone();
+                m.injury = c.fx.get("harm").and_then(|rows| rows.iter().find(|r| r.get(1).map(String::as_str) == Some("wound"))).and_then(|r| r.get(2)).and_then(|s| wound_of(s));
+                m.beast = c.group == "beast" || ["any", "mouth", "tongue", "fur", "paws_or_mouth"].contains(&c.species.as_str());
+                m.human = c.group != "beast";
+                let atus = c.atus.parse::<u32>().ok().into_iter().collect();
+                (k.clone(), steps, m, c.process_always, atus)
+            })
+            .collect();
+        MaterialFamily::build(BODY_CARE, rows)
+    }
+
+    /// CRAFT.
+    pub fn craft() -> Result<MaterialFamily, String> {
+        let d = crate::craft::data();
+        let rows = d
+            .actions
+            .classes
+            .iter()
+            .map(|(k, c)| {
+                let steps = c.plan.iter().map(|(p, r, _)| (p.clone(), bind_of(std::slice::from_ref(r)))).collect();
+                let mut m = meta(Some("craft"), Some(&c.difficulty), c.work.s.max(10.0), met_of(&c.met), c.body.hands);
+                m.fine = c.body.fine;
+                m.traces = c.trace.iter().cloned().collect();
+                m.injury = c.injury.as_deref().and_then(wound_of);
+                m.beast = c.body.manip.iter().any(|o| o == "beak" || o == "teeth");
+                (format!("craft.{k}"), steps, m, c.work.passive_s > 0.0 || !c.passive_by.is_empty(), Vec::new())
+            })
+            .collect();
+        MaterialFamily::build(CRAFT, rows)
+    }
+
+    /// TRADES.
+    pub fn trades() -> Result<MaterialFamily, String> {
+        let d = crate::trades::data();
+        let rows = d
+            .classes
+            .iter()
+            .map(|(k, c)| {
+                let steps = c.plan.iter().filter(|st| st.first().is_some_and(|h| !h.starts_with('@'))).map(|st| (st[0].clone(), bind_of(&st[1..]))).collect();
+                let hands = if c.needs.iter().any(|n| n == "hands2") { 2 } else { u8::from(c.needs.iter().any(|n| n == "hands1")) };
+                let mut m = meta(c.skill.as_deref(), Some(&c.diff), c.work_min.0 * 60.0, met_of(&c.met), hands);
+                m.traces = c.traces.clone();
+                m.injury = c.fx.get("harm").and_then(|rows| rows.iter().find(|r| r.get(1).map(String::as_str) == Some("wound"))).and_then(|r| r.get(3).or(r.get(2))).and_then(|s| wound_of(s));
+                let atus = c.atus.parse::<u32>().ok().into_iter().collect();
+                (k.clone(), steps, m, c.process_always, atus)
+            })
+            .collect();
+        MaterialFamily::build(TRADES, rows)
+    }
+
+    /// ELEMENTS.
+    pub fn elements() -> Result<MaterialFamily, String> {
+        let d = crate::elements::data();
+        let rows = d
+            .classes
+            .iter()
+            .map(|(k, c)| {
+                let steps = c
+                    .plan
+                    .iter()
+                    .map(|s| {
+                        let pairs: Vec<(Role, Role)> = s.roles.iter().filter_map(|(a, b)| Some((role(a)?, role(b)?))).collect();
+                        (s.p.clone(), if pairs.is_empty() { StepBind::AllKnown } else { StepBind::Explicit(pairs) })
+                    })
+                    .collect();
+                let w = &d.world.work[&c.work];
+                let secs = w.base.or_else(|| w.default.as_ref().and_then(|x| w.by.get(x)).and_then(|b| if let crate::elements::data::ByVal::Secs(s) = b { Some(*s) } else { None })).unwrap_or(60.0);
+                let mut m = meta(c.skill.as_deref(), Some(&c.difficulty), secs, met_of(&c.met.0), c.species.hands);
+                m.traces = c.traces.get("full").cloned().unwrap_or_default();
+                m.injury = c.injury.as_deref().and_then(wound_of);
+                m.beast = c.species.beast_ok;
+                (k.clone(), steps, m, c.process, Vec::new())
+            })
+            .collect();
+        MaterialFamily::build(ELEMENTS, rows)
+    }
+
+    /// LAND_ANIMALS.
+    pub fn land() -> Result<MaterialFamily, String> {
+        let d = crate::land::data();
+        let rows = d
+            .classes
+            .iter()
+            .map(|(k, c)| {
+                let steps = c.plan.iter().filter(|(p, _, _)| p != "delegate").map(|(p, r, _)| (p.clone(), bind_of(r))).collect();
+                let secs = match c.unit.as_str() {
+                    "job" => c.job_min.or_else(|| c.tools.iter().find_map(|t| t.job_min)).unwrap_or(10.0) * 60.0,
+                    _ => 3600.0,
+                };
+                let met = c.tools.first().and_then(|t| t.met).or(c.met);
+                let mut m = meta(c.skill.as_deref(), c.difficulty.as_deref(), secs, met, c.body.hands);
+                m.fine = c.body.fine;
+                m.traces = c.traces.clone();
+                m.injury = c.harm.as_ref().and_then(|h| wound_of(&format!("{}_{}", h.key, h.part)));
+                m.beast = c.actor == "animal";
+                m.human = c.actor == "human";
+                (format!("land.{k}"), steps, m, c.unit == "h", Vec::new())
+            })
+            .collect();
+        MaterialFamily::build(LAND, rows)
+    }
+
+    /// All six families.
+    pub fn all() -> Result<Vec<MaterialFamily>, String> {
+        Ok(vec![MaterialFamily::food()?, MaterialFamily::body_care()?, MaterialFamily::craft()?, MaterialFamily::trades()?, MaterialFamily::elements()?, MaterialFamily::land()?])
+    }
+}
+
+fn myself(f: &Facts) -> Option<ActorId> {
+    f.act.entities.iter().find_map(|(id, e)| match (id, e.kind) {
+        (we_contracts::actions::TargetRef::Actor(a), we_contracts::scales::EntityKind::Myself) => Some(*a),
+        _ => None,
+    })
+}
+
+fn is_beast(f: &Facts) -> bool {
+    f.act.species.hands == 0 && !f.act.species.speech
+}
+
+impl ActFamily for MaterialFamily {
+    fn id(&self) -> FamilyId {
+        self.id.clone()
+    }
+    fn classes(&self) -> &[ClassDef] {
+        &self.classes
+    }
+    fn judge_extra(&self, plan: &Plan, facts: &Facts, core: &ActRuling) -> Option<ActRuling> {
+        let m = self.meta.get(&plan.frame.cls)?;
+        if !core.ok {
+            return None;
+        }
+        if let Some(s) = self.find_staged(plan, facts) {
+            return Some(match self.typed_verdict(&s) {
+                Err(e) => ActRuling { attempt: e.attempted, ..ActRuling::refuse(e.reason(), None) },
+                Ok(v) => {
+                    let mut r = core.clone();
+                    match v.check {
+                        Some(c) => {
+                            r.skill = Some(c.skill);
+                            r.difficulty = c.difficulty;
+                        }
+                        None => {
+                            r.skill = None;
+                            r.difficulty = Difficulty::Average;
+                        }
+                    }
+                    r
+                }
+            });
+        }
+        let beast = is_beast(facts);
+        if (beast && !m.beast) || (!beast && !m.human) {
+            return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
+        }
+        if m.hands > 0 && !beast && facts.act.species.hands < m.hands.min(2) {
+            return Some(ActRuling::refuse(RefuseReason::BodyNoHands, None));
+        }
+        if m.fine && !beast && !facts.act.species.fine {
+            return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
+        }
+        let mut r = core.clone();
+        if let Some(s) = m.skill {
+            r.skill = Some(s);
+            r.difficulty = m.difficulty;
+        }
+        Some(r)
+    }
+    fn cost_extra(&self, plan: &Plan, facts: &Facts, base_s: f64) -> f64 {
+        let Some(m) = self.meta.get(&plan.frame.cls) else { return base_s };
+        if let Some(s) = self.find_staged(plan, facts) {
+            if let Ok(TypedVerdict { seconds: Some(x), .. }) = self.typed_verdict(&s) {
+                if x.is_finite() && x >= 0.0 {
+                    return x;
+                }
+            }
+        }
+        let tempo = if facts.act.body.tempo.is_finite() && facts.act.body.tempo > 0.0 { facts.act.body.tempo } else { 1.0 };
+        let manual = if facts.manual.is_finite() && facts.manual > 0.0 { facts.manual } else { 1.0 };
+        if m.seconds > 0.0 {
+            m.seconds * manual / tempo
+        } else {
+            base_s
+        }
+    }
+    fn met_extra(&self, plan: &Plan, facts: &Facts, base: Option<f64>) -> Option<f64> {
+        if let Some(s) = self.find_staged(plan, facts) {
+            if let Ok(TypedVerdict { met: Some(x), .. }) = self.typed_verdict(&s) {
+                return Some(x);
+            }
+        }
+        self.meta.get(&plan.frame.cls).and_then(|m| m.met).or(base)
+    }
+    fn difficulty_shift(&self, plan: &Plan, facts: &Facts) -> i8 {
+        let Some(m) = self.meta.get(&plan.frame.cls) else { return 0 };
+        if self.find_staged(plan, facts).is_some() {
+            return 0;
+        }
+        if m.skill.is_none() {
+            return 0;
+        }
+        let b = &facts.act.body;
+        let mut s = 0i8;
+        if !facts.act.place.lux_ok {
+            s += if m.fine { 2 } else { 1 };
+        }
+        if b.cold_hands && m.hands > 0 {
+            s += 1;
+        }
+        if b.tired >= 3 {
+            s += 1;
+        }
+        if b.hurt_hands && m.hands > 0 {
+            s += 1;
+        }
+        if self.id.as_str() == ELEMENTS && !facts.act.place.indoors && (facts.act.place.rain || facts.act.place.wind) {
+            s += 1;
+        }
+        s
+    }
+    fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, out: &mut Vec<ActEffect>) {
+        let Some(m) = self.meta.get(&plan.frame.cls) else { return };
+        if let Some(s) = self.find_staged(plan, facts) {
+            self.staged_outcome(plan, degree, s, out);
+            return;
+        }
+        let me = match facts.act.entities.iter().find(|(_, e)| e.kind == we_contracts::scales::EntityKind::Myself) {
+            Some((we_contracts::actions::TargetRef::Actor(a), _)) => *a,
+            _ => out.iter().find_map(|e| if let ActEffect::Time { who, .. } = e { Some(*who) } else { None }).unwrap_or(we_core::id::ActorId::Person(we_core::id::PersonId(0))),
+        };
+        if degree.value() >= 1 {
+            for t in &m.traces {
+                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
+            }
+        }
+        if degree.value() <= -3 && !out.iter().any(|e| matches!(e, ActEffect::Wound { .. })) {
+            if let Some((kind, site)) = m.injury {
+                out.push(ActEffect::Wound { who: me, n: 0, kind, site, severity: Severity::Minor });
+            }
+        }
+    }
+}
+
+/// [NEW] Lower a family effect to the act pipeline's effect where one exists (time, wounds, traces,
+/// states); the rest (made things with food state, needs, symbolic deltas, port calls) are routed by
+/// the world to their owners directly.
+pub fn lower(e: &MatEffect, n: u64) -> Option<ActEffect> {
+    use we_contracts::actions::TargetRef;
+    match e {
+        MatEffect::Time { who, seconds } => Some(ActEffect::Time { who: *who, seconds: *seconds }),
+        MatEffect::Wound { who: TargetRef::Actor(a), kind, part, sev, .. } => {
+            let (k, site) = wound_of(&format!("{kind}_{part}"))?;
+            Some(ActEffect::Wound { who: *a, n, kind: k, site, severity: if *sev >= 2 { Severity::Moderate } else { Severity::Minor } })
+        }
+        MatEffect::Trace { place, kind, fade_h, by, .. } => {
+            let pid: Option<PlaceId> = match place {
+                Some(TargetRef::Place(p)) => Some(*p),
+                _ => None,
+            };
+            let life = fade_h.is_finite().then(|| Span((fade_h * 3_600_000.0) as i64));
+            Some(ActEffect::Trace { place: pid, kind: trace_kind(kind), by: *by, life })
+        }
+        MatEffect::State { entity, key, value } if key == "state" => {
+            let to = we_contracts::keys::StateKey::new(value.as_str()).ok()?;
+            Some(ActEffect::StateChange { entity: entity.clone(), from: None, to })
+        }
+        _ => None,
+    }
+}
+
+/// [NEW] What lowering one family effect gave: pipeline effects (possibly several, for a deferred
+/// process whose landed effects lower too) and the residue the world must route itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lowered {
+    pub act: Vec<ActEffect>,
+    pub rest: Vec<MatEffect>,
+}
+
+/// [NEW] Lower a whole family outcome. 'n' is the act sequence number (MadeKey.n, wound n), 'by'
+/// the actor (maker of made things without an owner). Beyond 'lower', this lowers:
+/// - Made -> ActEffect::Made (key {n, k} with k the made-thing index in this outcome, spec key,
+///   inputs, place when 'at' is a place); the mass, count, notes and food state of the made thing
+///   are not carried by ActEffect::Made, so the MatEffect::Made is kept in 'rest' as well so that
+///   the world can attach them to the item it creates under the same MadeKey;
+/// - Perceived -> ActEffect::Learn { about: Topic("<sense>:<tag>") };
+/// - Process { then } is kept in 'rest' (its effects land later; the world lowers them then).
+///
+/// Everything 'lower' handles goes only to 'act'; any other variant goes only to 'rest'.
+pub fn lower_all(effects: &[MatEffect], n: u64, by: we_core::id::ActorId) -> Lowered {
+    use we_contracts::actions::TargetRef;
+    let mut out = Lowered::default();
+    let mut k: u32 = 0;
+    for e in effects {
+        match e {
+            MatEffect::Made(m) => {
+                if let Ok(kind) = we_contracts::keys::SpecKey::new(m.spec.as_str()) {
+                    let at = match &m.at {
+                        Some(TargetRef::Place(p)) => Some(*p),
+                        _ => None,
+                    };
+                    out.act.push(ActEffect::Made { key: we_acts::MadeKey { n, k }, kind, from: m.from.clone(), by: m.owner.unwrap_or(by), at });
+                    k += 1;
+                }
+                out.rest.push(e.clone());
+            }
+            MatEffect::Perceived { who, channel, tag } => {
+                out.act.push(ActEffect::Learn { who: *who, about: we_acts::outcome::KnowRef::Topic(format!("{}:{tag}", channel.key())) });
+            }
+            _ => match lower(e, n) {
+                Some(a) => out.act.push(a),
+                None => out.rest.push(e.clone()),
+            },
+        }
+    }
+    out
+}
+
+/// Register all six families and load the merged catalogue (duplicate class ids are an error).
+pub fn catalog(fams: &[MaterialFamily]) -> Result<we_acts::ActsCatalog, we_acts::CatalogError> {
+    let data: Vec<we_acts::FamilyData> = fams.iter().map(|f| we_acts::system::family_data(f)).collect();
+    we_acts::ActsCatalog::load(&we_acts::CoreData::embedded(), &data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_acts::Families;
+
+    #[test]
+    fn all_six_register_and_load_without_duplicates() {
+        let fams = MaterialFamily::all().unwrap();
+        let mut reg = Families::new();
+        for f in &fams {
+            reg.register(f).unwrap();
+        }
+        let cat = catalog(&fams).unwrap();
+        let total: usize = fams.iter().map(|f| f.classes().len()).sum();
+        assert!(total > 300, "{total}");
+        for f in &fams {
+            for c in f.classes() {
+                assert!(cat.class(&c.id).is_some(), "{} missing", c.id);
+            }
+        }
+    }
+
+    #[test]
+    fn lower_all_routes_made_and_perceived() {
+        use we_contracts::actions::TargetRef;
+        use we_core::id::{ActorId, ItemId, PersonId};
+        let me = ActorId::Person(PersonId(1));
+        let mut m = MadeThing::new("bread", 0.5);
+        m.at = Some(TargetRef::Place(PlaceId(4)));
+        m.from = vec![TargetRef::Item(ItemId(9))];
+        let effs = vec![
+            MatEffect::Time { who: me, seconds: 60.0 },
+            MatEffect::Made(m.clone()),
+            MatEffect::Made(MadeThing::new("crumbs", 0.01)),
+            MatEffect::Perceived { who: me, channel: Sense::Smell, tag: "burnt".into() },
+            MatEffect::Need { who: TargetRef::Actor(me), need: NeedKind::Kcal, delta: -10.0 },
+        ];
+        let l = lower_all(&effs, 7, me);
+        assert!(matches!(l.act[0], ActEffect::Time { .. }));
+        assert!(matches!(&l.act[1], ActEffect::Made { key, at: Some(PlaceId(4)), from, by, .. } if key.n == 7 && key.k == 0 && from.len() == 1 && *by == me));
+        assert!(matches!(&l.act[2], ActEffect::Made { key, at: None, .. } if key.k == 1));
+        assert!(matches!(&l.act[3], ActEffect::Learn { about: we_acts::outcome::KnowRef::Topic(t), .. } if t == "smell:burnt"));
+        // made things stay in rest for their mass/food state; the need is not lowerable
+        assert_eq!(l.rest.len(), 3);
+        assert_eq!(l.act.len(), 4);
+        assert_eq!(lower_all(&effs, 7, me), l);
+    }
+
+    #[test]
+    fn lowering_and_trace_kinds() {
+        use we_contracts::actions::TargetRef;
+        use we_core::id::{ActorId, PersonId};
+        let me = ActorId::Person(PersonId(1));
+        let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "ash".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
+        assert!(matches!(lower(&t, 0), Some(ActEffect::Trace { kind: TraceKind::Ash, place: Some(PlaceId(2)), .. })));
+        let w = MatEffect::Wound { who: TargetRef::Actor(me), kind: "burn".into(), part: "hand".into(), sev: 1, cause: "x".into() };
+        assert!(matches!(lower(&w, 1), Some(ActEffect::Wound { kind: ActWound::Burn, site: WoundSite::Hand, .. })));
+        assert_eq!(trace_kind("prints_man"), TraceKind::Footprint);
+        assert_eq!(trace_kind("sawdust"), TraceKind::Shavings);
+    }
+}

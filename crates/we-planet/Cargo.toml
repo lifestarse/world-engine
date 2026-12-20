@@ -1,0 +1,25 @@
+[package]
+name = "we-planet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+we-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+smallvec = { workspace = true }
+
+[features]
+default = ["debug-validate"]
+## s03 8.12: run `Planet::validate` at the end of `generate` in debug builds.
+debug-validate = []
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

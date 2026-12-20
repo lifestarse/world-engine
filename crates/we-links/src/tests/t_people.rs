@@ -1,0 +1,561 @@
+use crate::attend;
+use crate::creatures::{self, Reaction};
+use crate::fixtures::*;
+use crate::ids::{ActionId, PortId, Target};
+use crate::registry::{LinkWorld, PortCall, Primitive};
+use crate::scene::{BeastInfo, Intent, MoveRec, Moves, OfferRow, Percepts, Scene, SceneEventKind};
+use crate::social::{self, SideGuess};
+use crate::touch::{self, BreathSign};
+use std::collections::BTreeMap;
+use we_contracts::keys::{LangId, WoundId};
+use we_contracts::scales::{Breath, FearState, Feel, HearLevel, ItemKind, LangLevel, PerceptFlag, PersonSlot, Understand, Volume, WoundKind};
+use we_core::id::ActorId;
+use we_core::scale::BodyPart;
+
+fn reg() -> &'static crate::registry::LinkRegistry {
+    crate::registry::standard()
+}
+
+fn offered(s: &Scene, a: ActorId, action: ActionId) -> Vec<Target> {
+    reg().offers(s, a).into_iter().filter(|r| r.action == action).map(|r| r.target).collect()
+}
+
+fn wound(s: &mut Scene, a: ActorId, id: u64, sev: u8, bleed: f64) {
+    let mut w = we_contracts::body::Wound::new(WoundId(id), Some(BodyPart::Chest), WoundKind::Cut, sev, start());
+    w.bleed_ml_min = bleed;
+    s.actors.get_mut(&a).unwrap().sheet.wounds.push(w);
+}
+
+// ---------------------------------------------------------------- approach, touch, hands
+
+#[test]
+fn approach_rows_and_walk() {
+    let mut s = scene("approach");
+    let a = add(&mut s, 1, 1.0, 5.0);
+    let near = add(&mut s, 2, 3.0, 5.0);
+    let far = add(&mut s, 3, 18.0, 5.0);
+    assert_eq!(offered(&s, a, ActionId::Approach), vec![Target::Actor(far)], "only the far person, not {near}");
+    // one moment (8.4 m of 17) is short: still going
+    let r = reg().apply(&mut s, a, &Intent::new(ActionId::Approach, Target::Actor(far))).unwrap();
+    assert_eq!((r.done, r.feel), (false, Some(Feel::Going)));
+    assert!((s.pos(a).unwrap().x - (1.0 + 1.4 * 6.0)).abs() < 1e-9);
+    let r = reg().apply(&mut s, a, &Intent::new(ActionId::Approach, Target::Actor(far))).unwrap();
+    assert!(r.done);
+    // stops at body contact, inside the social distance
+    let d = s.dist(a, far).unwrap();
+    assert!(d <= touch::APPROACH_STOP_M && d >= 2.0 * crate::geom::body_radius_m(1.71) - 1e-9, "d = {d}");
+    assert!(!offered(&s, a, ActionId::Approach).contains(&Target::Actor(far)));
+    // a lying actor is offered nothing
+    s.actors.get_mut(&near).unwrap().posture = we_contracts::scales::Posture::LieDown;
+    assert!(offered(&s, near, ActionId::Approach).is_empty());
+}
+
+#[test]
+fn no_approach_in_a_fight() {
+    let mut s = scene("approach_fight");
+    let a = add_side(&mut s, 1, 1.0, 5.0, 1);
+    add_side(&mut s, 2, 18.0, 5.0, 2);
+    assert_eq!(offered(&s, a, ActionId::Approach).len(), 1);
+    assert!(crate::fight::open_fight(&mut s));
+    assert!(offered(&s, a, ActionId::Approach).is_empty());
+}
+
+#[test]
+fn touch_needs_reach_and_breath_is_read() {
+    let mut s = scene("touch");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 5.8, 5.0);
+    let c = add(&mut s, 3, 15.0, 5.0);
+    assert_eq!(offered(&s, a, ActionId::Touch), vec![Target::Actor(b)]);
+    assert!(!reg().apply(&mut s, a, &Intent::new(ActionId::Touch, Target::Actor(c))).unwrap().done, "out of reach");
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Touch, Target::Actor(b))).unwrap().done);
+    // the touched one gets a touch percept at resolve; a sleeper wakes
+    s.actors.get_mut(&b).unwrap().asleep = true;
+    reg().apply(&mut s, a, &Intent::new(ActionId::Touch, Target::Actor(b))).unwrap();
+    let ev = reg().resolve(&mut s, &Moves::new()).unwrap();
+    assert!(ev.iter().any(|e| e.kind == SceneEventKind::Woke && e.actor == Some(b)));
+    assert!(!s.actors[&b].asleep);
+    // breathing
+    assert_eq!(touch::breath_sign(&s, b), BreathSign::Normal);
+    {
+        let x = s.actors.get_mut(&b).unwrap();
+        x.unconscious = true;
+        x.hoarse = true;
+    }
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::CheckBreath, Target::Actor(b))).unwrap().done);
+    assert_eq!(s.touch.breath[&a], (b, BreathSign::Hoarse));
+    s.actors.get_mut(&b).unwrap().breath = Breath::None;
+    let r = reg().apply(&mut s, a, &Intent::new(ActionId::CheckBreath, Target::Actor(b))).unwrap();
+    assert_eq!(r.feel, Some(Feel::Partial));
+    assert_eq!(s.touch.breath[&a].1, BreathSign::NotBreathing);
+    {
+        let x = s.actors.get_mut(&b).unwrap();
+        x.breath = Breath::Even;
+        x.unconscious = false;
+        x.hoarse = false;
+        x.breath_held = true;
+    }
+    assert_eq!(touch::breath_sign(&s, b), BreathSign::Holding);
+}
+
+#[test]
+fn press_lowers_bleeding_for_one_moment() {
+    let mut s = scene("press");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    assert!(offered(&s, a, ActionId::PressWound).is_empty());
+    wound(&mut s, a, 7, 2, 20.0);
+    wound(&mut s, a, 8, 3, 60.0);
+    wound(&mut s, a, 9, 3, f64::NAN); // not a valid bleeding number: skipped
+    assert_eq!(offered(&s, a, ActionId::PressWound), vec![Target::Myself]);
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::PressWound, Target::Myself)).unwrap().done);
+    let p = touch::press_of(&s, a);
+    assert_eq!(p, [(WoundId(8), touch::PRESS_FACTOR)].into_iter().collect::<BTreeMap<_, _>>(), "the strongest bleeding wound");
+    assert_eq!(touch::PRESS_FACTOR, 0.2);
+    // one-moment action: cleared at the start of the next moment
+    reg().before_inputs(&mut s).unwrap();
+    assert!(touch::press_of(&s, a).is_empty());
+    // no free hand: no press
+    give(&mut s, 1, "stick", ItemKind::Misc, 1.0, a);
+    give(&mut s, 2, "stick", ItemKind::Misc, 1.0, a);
+    assert!(offered(&s, a, ActionId::PressWound).is_empty());
+}
+
+fn belted(s: &mut Scene, n: u64, spec: &str, kind: ItemKind, slot: PersonSlot, who: ActorId) -> we_contracts::keys::ItemId {
+    let id = we_contracts::keys::ItemId(n);
+    let mut it = crate::scene::SceneItem::new(id, spec, kind, 1.5);
+    it.holder = Some(who);
+    it.slot = Some(slot);
+    s.items.insert(id, it);
+    id
+}
+
+#[test]
+fn draw_waits_until_ready_and_stow_returns_to_the_slot() {
+    let (mut st, mut data) = world();
+    let mut s = scene("hands");
+    s.step_s = 1.0;
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let sword = belted(&mut s, 1, "sword", ItemKind::Weapon, PersonSlot::Sheath, a);
+    let shield = belted(&mut s, 2, "shield", ItemKind::Shield, PersonSlot::Back, a);
+    let r = begin(&mut s, &mut st, &mut data);
+    assert_eq!(offered(&s, a, ActionId::Draw).len(), 2);
+    // a sword from the sheath is in the hand within the moment
+    let d = r.apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(sword))).unwrap();
+    assert!(d.done && s.actors[&a].holds(sword));
+    // a shield from the back takes longer: not in the hand until ready
+    let d2 = r.apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(shield))).unwrap();
+    assert!(!d2.done && d2.seconds.unwrap() > d.seconds.unwrap());
+    assert!(!s.actors[&a].holds(shield));
+    let mut waited = 0;
+    while !s.actors[&a].holds(shield) && waited < 10 {
+        r.before_inputs(&mut s).unwrap();
+        s.advance_clock();
+        waited += 1;
+    }
+    assert_eq!(waited, 3, "4 s draw: ready after three more 1 s moments");
+    // stow: back to where it came from
+    assert!(r.apply(&mut s, a, &Intent::new(ActionId::Stow, Target::Item(sword))).unwrap().done);
+    assert_eq!(s.items[&sword].slot, Some(PersonSlot::Sheath));
+    assert!(!s.actors[&a].holds(sword));
+    // a stow in progress at scene end is completed and 'ready' is dropped
+    let d3 = r.apply(&mut s, a, &Intent::new(ActionId::Stow, Target::Item(shield))).unwrap();
+    assert!(!d3.done);
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    r.scene_end(&mut s, &mut w, None).unwrap();
+    assert_eq!(s.items[&shield].slot, Some(PersonSlot::Back));
+    assert!(w.data.hand_moves.values().all(|m| m.ready_s.is_none()));
+    // drop puts the item at the feet
+    let stick = give(&mut s, 3, "stick", ItemKind::Misc, 1.0, a);
+    let d4 = r.apply(&mut s, a, &Intent::new(ActionId::Drop, Target::Item(stick))).unwrap();
+    assert!(d4.done && d4.seconds == Some(s.config.drop_s));
+    assert_eq!(s.items[&stick].at, s.pos(a));
+}
+
+// ---------------------------------------------------------------- language and hearing
+
+fn speak(s: &mut Scene, a: ActorId, langs: &[(u64, LangLevel)], home: u64) {
+    let x = s.actors.get_mut(&a).unwrap();
+    x.langs = langs.iter().map(|(l, v)| (LangId(*l), *v)).collect();
+    x.home_lang = Some(LangId(home));
+    x.native = Some(LangId(home));
+}
+
+#[test]
+fn understanding_by_language() {
+    let mut s = scene("lang");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    // no languages in the world: the recorded level is kept (full) with a gap
+    let u = attend::understood(&mut s, a, b, HearLevel::Words);
+    assert_eq!((u.mode, u.accent), (Understand::Full, false));
+    assert!(s.has_gap("perception.no_languages"));
+    assert_eq!(attend::understood(&mut s, a, b, HearLevel::Voice).mode, Understand::None);
+    // the same native language: full, own accent is plain
+    speak(&mut s, a, &[(1, LangLevel::Native)], 1);
+    speak(&mut s, b, &[(1, LangLevel::Native)], 1);
+    let u = attend::understood(&mut s, a, b, HearLevel::Words);
+    assert_eq!((u.mode, u.accent), (Understand::Full, false));
+    assert!(attend::follows(&mut s, a, b, HearLevel::Words));
+    // an unrelated language: foreign
+    speak(&mut s, b, &[(40, LangLevel::Native)], 40);
+    let u = attend::understood(&mut s, a, b, HearLevel::Words);
+    assert_eq!(u.mode, Understand::Foreign);
+    assert!(!attend::follows(&mut s, a, b, HearLevel::Words));
+    // a speaker from elsewhere using the listener's language: understood, with a foreign accent
+    speak(&mut s, a, &[(40, LangLevel::Fluent), (1, LangLevel::Native)], 1);
+    let u = attend::understood(&mut s, a, b, HearLevel::Words);
+    assert_eq!(u.mode, Understand::Full);
+    assert!(u.accent, "a foreign accent is marked");
+}
+
+#[test]
+fn hearing_falls_with_distance_and_maskers() {
+    let mut s = scene("hear");
+    let a = add(&mut s, 1, 1.0, 1.0);
+    let near = add(&mut s, 2, 2.0, 1.0);
+    let far = add(&mut s, 3, 19.0, 19.0);
+    let h = attend::hears(&s, a, Volume::Undertone, &[]);
+    assert_eq!(h[&near], HearLevel::Words);
+    assert!(h[&far] < HearLevel::Words);
+    assert!(!h.contains_key(&a));
+    // somebody shouting next to the listener masks an undertone
+    let m = add(&mut s, 4, 2.2, 1.0);
+    let h2 = attend::hears(&s, a, Volume::Undertone, &[(m, Volume::Shout)]);
+    assert!(h2[&near] < HearLevel::Words);
+}
+
+#[test]
+fn door_width_from_config_or_shoulders() {
+    let mut s = room("door");
+    add(&mut s, 1, 1.0, 1.0);
+    s.actors.get_mut(&pid(1)).unwrap().sheet.height_m = 2.0;
+    assert!((attend::measure_door(&mut s) - 0.259 * 2.0).abs() < 1e-9);
+    assert!(s.has_gap("perception.no_door_width"));
+    let mut s2 = room("door2");
+    s2.perception.door_width_m = Some(0.9);
+    assert_eq!(attend::measure_door(&mut s2), 0.9);
+    assert!(s2.diag.is_empty());
+    assert_eq!(attend::door_width_m(&s2), 0.9);
+}
+
+#[test]
+fn perceive_chain_notices_and_guesses() {
+    let (mut st, mut data) = world();
+    let mut s = scene("perceive");
+    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    let b = add_side(&mut s, 2, 7.0, 5.0, 1);
+    let c = add_side(&mut s, 3, 9.0, 5.0, 2);
+    give(&mut s, 1, "sword", ItemKind::Weapon, 1.5, a);
+    give(&mut s, 2, "sword", ItemKind::Weapon, 1.5, b);
+    let r = begin(&mut s, &mut st, &mut data);
+    assert_eq!(s.society.prof[&a].signs.len(), 1, "a weapon in the hand is a sign");
+    assert!(s.society.prof[&c].signs.is_empty());
+    let mut p = Percepts::new();
+    r.before_inputs(&mut s).unwrap();
+    r.perceive(&mut s, &mut p).unwrap();
+    assert!(p[&a].iter().any(|x| x.src == we_contracts::perception::PerceptSource::Actor(b)));
+    // the armed comrade is taken for an own one at this distance; the guess never invents an enemy
+    assert_eq!(social::side_guess(&s, a, b), SideGuess::Own);
+    assert_ne!(social::side_guess(&s, a, c), SideGuess::Own);
+    assert_eq!(social::side_guess(&s, a, pid(99)), SideGuess::Unknown);
+    // deterministic
+    let mut s2 = s.clone();
+    let mut p1 = Percepts::new();
+    let mut p2 = Percepts::new();
+    r.perceive(&mut s, &mut p1).unwrap();
+    r.perceive(&mut s2, &mut p2).unwrap();
+    assert_eq!(p1, p2);
+}
+
+// ---------------------------------------------------------------- society
+
+fn squad(key: &str) -> (Scene, ActorId, ActorId, ActorId) {
+    let mut s = scene(key);
+    let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
+    let man = add_side(&mut s, 2, 7.0, 5.0, 1);
+    let foe = add_side(&mut s, 3, 12.0, 5.0, 2);
+    {
+        let x = s.actors.get_mut(&boss).unwrap();
+        x.rank = 3;
+        x.command_power = 1.0;
+    }
+    (s, boss, man, foe)
+}
+
+#[test]
+fn orders_reach_stand_and_fade() {
+    let (mut s, boss, man, foe) = squad("order");
+    assert_eq!(offered(&s, boss, ActionId::Order), vec![Target::Actor(man), Target::All]);
+    assert!(offered(&s, man, ActionId::Order).is_empty(), "no command power, no order");
+    assert!(offered(&s, foe, ActionId::Order).is_empty());
+    let mut i = Intent::new(ActionId::Order, Target::Actor(man));
+    i.amount = Some(30.0);
+    assert!(reg().apply(&mut s, boss, &i).unwrap().done);
+    assert_eq!(social::orders_for(&s, man).len(), 1);
+    assert!(social::orders_for(&s, foe).is_empty());
+    // the relation word only when the recipient identified the issuer
+    assert!(social::orders_for(&s, man)[0].from.is_empty());
+    // stands until 'until'
+    s.seconds = 29.0;
+    assert_eq!(social::orders_for(&s, man).len(), 1);
+    s.seconds = 31.0;
+    assert!(social::orders_for(&s, man).is_empty());
+    // a second order, by a known commander, fades after the recipient's answering move
+    s.seconds = 40.0;
+    s.moment = 5;
+    s.actors.get_mut(&man).unwrap().known.insert(boss, start());
+    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::Order, Target::All)).unwrap().done);
+    let o = social::orders_for(&s, man);
+    assert_eq!(o.len(), 1);
+    assert_eq!(o[0].from.get(&man), Some(&social::CommandWord::Commander));
+    s.moment = 6;
+    let mut moves = Moves::new();
+    moves.insert(man, MoveRec { verb: Some("go".into()), ..Default::default() });
+    social::fade_orders(&mut s, &moves);
+    assert!(social::orders_for(&s, man).is_empty());
+}
+
+#[test]
+fn an_order_in_a_foreign_tongue_does_not_reach() {
+    let (mut s, boss, man, _) = squad("order_lang");
+    speak(&mut s, boss, &[(1, LangLevel::Native)], 1);
+    speak(&mut s, man, &[(40, LangLevel::Native)], 40);
+    let r = reg().apply(&mut s, boss, &Intent::new(ActionId::Order, Target::Actor(man))).unwrap();
+    assert!(!r.done);
+    assert!(social::orders_for(&s, man).is_empty());
+}
+
+#[test]
+fn intimidate_has_one_row_per_enemy_and_only_in_a_fight() {
+    let (mut s, boss, man, foe) = squad("intimidate");
+    let foe2 = add_side(&mut s, 4, 13.0, 6.0, 2);
+    assert!(offered(&s, boss, ActionId::Intimidate).is_empty());
+    assert!(offered(&s, boss, ActionId::Hearten).is_empty());
+    assert!(crate::fight::open_fight(&mut s));
+    assert_eq!(offered(&s, boss, ActionId::Intimidate), vec![Target::Actor(foe), Target::Actor(foe2)]);
+    assert_eq!(offered(&s, boss, ActionId::Hearten), vec![Target::All]);
+    // only the target hears an intimidation as addressed: the others get no fear shift
+    let r = reg().apply(&mut s, boss, &Intent::new(ActionId::Intimidate, Target::Actor(foe))).unwrap();
+    assert_eq!(r.public, Some(SceneEventKind::Addressed { kind: "intimidate".into() }));
+    assert_eq!(social::fear_shift(&s, foe2), 0.0);
+    assert_eq!(social::fear_shift(&s, man), 0.0);
+    assert!(social::fear_shift(&s, foe) >= 0.0);
+    // an ally cannot be intimidated
+    assert!(!reg().apply(&mut s, boss, &Intent::new(ActionId::Intimidate, Target::Actor(man))).unwrap().done);
+    // heartening never raises fear, and the same key gives the same result
+    let mut s2 = s.clone();
+    let a1 = reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+    let a2 = reg().apply(&mut s2, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+    assert_eq!(a1, a2);
+    assert!(social::fear_shift(&s, man) <= 0.0);
+    assert_eq!(s.society.fear, s2.society.fear);
+}
+
+#[test]
+fn captives_from_surrender_to_release() {
+    let (mut st, mut data) = world();
+    let (mut s, boss, _man, foe) = squad("captive");
+    s.set_pos(foe, we_core::geo::Xy::new(5.6, 5.0));
+    assert!(crate::fight::open_fight(&mut s));
+    let r = begin_keep_fight(&mut s, &mut st, &mut data);
+    assert!(offered(&s, boss, ActionId::CaptiveAccept).is_empty());
+    s.fight.as_mut().unwrap().status.entry(foe).or_default().insert(we_contracts::scales::FightStatus::Surrendered);
+    assert_eq!(offered(&s, boss, ActionId::CaptiveAccept), vec![Target::Actor(foe)]);
+    assert!(r.apply(&mut s, boss, &Intent::new(ActionId::CaptiveAccept, Target::Actor(foe))).unwrap().done);
+    assert!(!social::can_fight(&s, foe));
+    assert!(social::can_fight(&s, boss));
+    assert!(r.apply(&mut s, boss, &Intent::new(ActionId::CaptiveBind, Target::Actor(foe))).unwrap().done);
+    assert!(s.actors[&foe].bound);
+    // persisted to the world at scene end, with the engagement tally and the war score
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    r.scene_end(&mut s, &mut w, None).unwrap();
+    assert!(w.data.captives.contains_key(&foe));
+    let e = w.data.engagements.last().unwrap();
+    assert_eq!(e.sides[&we_contracts::keys::SideId(2)][3], 1, "one captured on side 2");
+    assert!(w.data.war_score[&we_contracts::keys::SideId(1)] > 0.0);
+    assert!(w.data.war_score[&we_contracts::keys::SideId(2)] < 0.0);
+}
+
+fn begin_keep_fight(s: &mut Scene, st: &mut we_sim::WorldState, data: &mut crate::registry::LinkWorldData) -> &'static crate::registry::LinkRegistry {
+    let f = s.fight.take();
+    let r = begin(s, st, data);
+    s.fight = f;
+    crate::social::start(s);
+    r
+}
+
+#[test]
+fn address_goes_up_the_ranks_only() {
+    let (mut s, boss, man, _) = squad("address");
+    social::start(&mut s);
+    let up = social::address_form(&mut s, man, boss);
+    let down = social::address_form(&mut s, boss, man);
+    assert!(up.title.is_some(), "a private titles the thousand-man");
+    assert_eq!(down.title, None);
+    assert!(!down.polite);
+    assert_eq!(social::address_form(&mut s, man, man).title, None);
+    assert_eq!(social::post_of(0), None);
+}
+
+#[test]
+fn cohesion_from_ties() {
+    let mut s = scene("cohesion");
+    let a = add(&mut s, 1, 1.0, 1.0);
+    let b = add(&mut s, 2, 2.0, 1.0);
+    let g = we_contracts::keys::GroupId(7);
+    s.actors.get_mut(&a).unwrap().group = Some(g);
+    assert_eq!(social::cohesion_of(&s, g), 0.5);
+    s.actors.get_mut(&b).unwrap().group = Some(g);
+    assert_eq!(social::cohesion_of(&s, g), 0.5);
+    s.actors.get_mut(&a).unwrap().ties.insert(b, (100, 50));
+    s.actors.get_mut(&b).unwrap().ties.insert(a, (100, 50));
+    assert_eq!(social::cohesion_of(&s, g), 1.0);
+}
+
+// ---------------------------------------------------------------- body
+
+#[test]
+fn needs_are_noted_or_reported_missing() {
+    let (mut st, mut data) = world();
+    let mut s = scene("needs");
+    let a = add(&mut s, 1, 1.0, 1.0);
+    let b = add(&mut s, 2, 2.0, 1.0);
+    s.actors.get_mut(&a).unwrap().needs = Some(crate::scene::NeedsSnap { hunger: 1.0, thirst: 0.2, sleep_debt_h: 17.0 });
+    begin(&mut s, &mut st, &mut data);
+    assert!((s.actors[&a].pain - 0.3).abs() < 1e-12);
+    assert_eq!(s.actors[&b].pain, 0.0);
+    assert!(s.has_gap_for("body.no_needs", b));
+    assert!(!s.has_gap_for("body.no_needs", a));
+    assert_eq!(crate::body::sleep_level(s.actors[&a].needs.as_ref()), 2);
+    assert_eq!(s.body.clock_min, 600);
+}
+
+#[test]
+fn a_woke_percept_wakes_and_loud_noise_wakes_by_roll() {
+    let mut s = scene("wake");
+    let a = add(&mut s, 1, 1.0, 1.0);
+    s.actors.get_mut(&a).unwrap().asleep = true;
+    // a whisper under the ambient noise never wakes
+    assert!(!crate::body::wake_roll(&mut s, a, 30.0, Some(35.0), false));
+    assert!(s.actors[&a].asleep);
+    // a thunderclap does (chance ~ 1)
+    assert!(crate::body::wake_roll(&mut s, a, 120.0, Some(35.0), false));
+    assert!(!s.actors[&a].asleep);
+    assert_eq!(s.body.wake_n, 2);
+    // the perceive hook
+    s.actors.get_mut(&a).unwrap().asleep = true;
+    let mut p = Percepts::new();
+    p.insert(a, vec![we_contracts::perception::Percept { src: we_contracts::perception::PerceptSource::Transient(1), level: we_contracts::scales::PerceptLevel::Hearing(HearLevel::Noise), bearing: we_contracts::scales::BearingKey::Near, what: vec![], traits: vec![], flags: vec![PerceptFlag::Woke], strength: 1.0 }]);
+    let ev = crate::body::wake(&mut s, &p);
+    assert_eq!(ev.len(), 1);
+    assert!(!s.actors[&a].asleep);
+}
+
+#[test]
+fn new_wounds_and_near_misses_are_feared_once() {
+    let (mut st, mut data) = world();
+    let mut s = scene("fear");
+    let mut ids = vec![];
+    for i in 0..30u64 {
+        ids.push(add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64));
+    }
+    begin(&mut s, &mut st, &mut data);
+    assert!(crate::body::fear_step(&mut s).is_empty(), "no new wound, no fear");
+    for a in &ids {
+        wound(&mut s, *a, 100, 4, 0.0);
+    }
+    let ev = crate::body::fear_step(&mut s);
+    let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
+    assert!(afraid > 3, "a grave wound (intensity 60) frightens most: {afraid}/30");
+    assert_eq!(afraid, s.actors.values().filter(|a| a.fear != FearState::Steady).count());
+    // the same wounds are not feared again
+    assert!(crate::body::fear_step(&mut s).is_empty());
+    // raw fight facts: an unaware target does not fear a miss; a wounded-this-moment one is not asked twice
+    let t = ids[0];
+    s.fight_facts.push(crate::scene::RawFightFact { code: "miss".into(), actor: Some(ids[1]), target: Some(t), weapon: None, p_hit: Some(0.9), depth_m: None, flow_ms: None, aware: false });
+    assert!(crate::body::fear_step(&mut s).is_empty());
+    assert!(s.fight_facts.is_empty(), "facts are consumed");
+}
+
+#[test]
+fn drink_and_remedies_need_the_substance_table() {
+    let mut s = scene("drink");
+    let a = add(&mut s, 1, 1.0, 1.0);
+    let wine = give(&mut s, 1, "wine", ItemKind::Food, 0.5, a);
+    s.items.get_mut(&wine).unwrap().substance = Some("wine".into());
+    assert!(offered(&s, a, ActionId::Drink).is_empty(), "unknown substance: nothing offered");
+    let g = crate::config::ethanol_g(150.0, 0.12);
+    assert!((g - 150.0 * 0.12 * 0.789).abs() < 1e-12);
+    s.config.substances.insert("wine".into(), crate::config::Substance::Drink { ethanol_g: g, fed: false });
+    s.config.substances.insert("bark".into(), crate::config::Substance::Drug { substance: "salicin".into(), dose_mg: 240.0 });
+    assert_eq!(offered(&s, a, ActionId::Drink), vec![Target::Item(wine)]);
+    assert!(offered(&s, a, ActionId::TakeSubstance).is_empty());
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine))).unwrap().done);
+    assert!((s.actors[&a].bac_g_l - g / (0.68 * 70.0)).abs() < 1e-9);
+    assert!(s.effects.iter().any(|e| matches!(e, we_contracts::effect::Effect::Intox { ethanol_g, .. } if (*ethanol_g - g).abs() < 1e-12)));
+    let bark = give(&mut s, 2, "bark", ItemKind::Misc, 0.01, a);
+    s.items.get_mut(&bark).unwrap().substance = Some("bark".into());
+    assert_eq!(offered(&s, a, ActionId::TakeSubstance), vec![Target::Item(bark)]);
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::TakeSubstance, Target::Item(bark))).unwrap().done);
+    assert_eq!(s.actors[&a].doses["salicin"], 240.0);
+    assert!(!s.items.contains_key(&bark), "one unit consumed");
+}
+
+// ---------------------------------------------------------------- creatures
+
+fn beast(s: &mut Scene, n: u64, x: f64, y: f64, f: impl FnOnce(&mut BeastInfo)) -> ActorId {
+    let id = ActorId::Creature(we_core::id::CreatureId(n));
+    let mut a = crate::scene::SceneActor::person(id, we_core::geo::Xy::new(x, y));
+    let mut info = BeastInfo { flee_m: 5.0, speed_m_min: 300.0, full_min: i64::MAX, ..Default::default() };
+    f(&mut info);
+    a.beast = Some(info);
+    a.hands = vec![];
+    s.actors.insert(id, a);
+    id
+}
+
+#[test]
+fn creature_reactions_follow_the_rule_order() {
+    let mut s = scene("beasts");
+    let man = add(&mut s, 1, 10.0, 10.0);
+    let deer = beast(&mut s, 1, 13.0, 10.0, |_| {});
+    let far_deer = beast(&mut s, 2, 19.0, 19.0, |_| {});
+    let dog = beast(&mut s, 3, 11.0, 10.0, |i| i.tame = true);
+    let wolf = beast(&mut s, 4, 18.0, 10.0, |i| {
+        i.carnivore = true;
+        i.eats_humans = true;
+        i.full_min = 0;
+    });
+    let fed_wolf = beast(&mut s, 5, 18.0, 12.0, |i| {
+        i.carnivore = true;
+        i.eats_humans = true;
+    });
+    assert_eq!(creatures::react(&s, deer, man, None), Some(Reaction::Flee), "inside the flight distance");
+    assert_eq!(creatures::react(&s, far_deer, man, None), Some(Reaction::Stay));
+    assert_eq!(creatures::react(&s, far_deer, man, Some("throw")), Some(Reaction::Flee), "touched");
+    assert_eq!(creatures::react(&s, dog, man, None), Some(Reaction::Stay));
+    assert_eq!(creatures::react(&s, dog, man, Some("ingest")), Some(Reaction::Eat), "a tame one eats what it is given");
+    assert_eq!(creatures::react(&s, wolf, man, None), Some(Reaction::Attack));
+    assert_eq!(creatures::react(&s, wolf, man, Some("place")), Some(Reaction::Eat), "a hungry one takes the food");
+    assert_eq!(creatures::react(&s, fed_wolf, man, None), Some(Reaction::Stay));
+    assert_eq!(creatures::react(&s, man, man, None), None);
+    // the port moves a fleeing creature by speed x step and marks it
+    let call = PortCall { patient: Target::Actor(deer), primitive: Primitive::Prim("grasp".into()), ..Default::default() };
+    let r = reg().call_port(&mut s, man, PortId::CreatureReact, &call);
+    assert!(r.ok);
+    assert_eq!(r.data["reaction"], Reaction::Flee.code());
+    let d = s.dist(deer, man).unwrap();
+    assert!(d > 3.0 && s.pos(deer).unwrap().x <= s.side_m, "moved away and clamped: {d}");
+    assert!(s.actors[&deer].beast.as_ref().unwrap().fled);
+    assert_eq!(creatures::creatures_near(&s, man).first().map(|x| x.0), Some(dog));
+    assert!(creatures::set_creature(&mut s, wolf, |i| i.full_min = i64::MAX));
+    assert_eq!(creatures::react(&s, wolf, man, None), Some(Reaction::Stay));
+    assert!(!creatures::set_creature(&mut s, man, |_| {}));
+    // the hungry wolf is reported once to the host
+    creatures::set_creature(&mut s, wolf, |i| i.full_min = 0);
+    let e1 = reg().resolve(&mut s, &Moves::new()).unwrap();
+    let e2 = reg().resolve(&mut s, &Moves::new()).unwrap();
+    let n = |e: &[crate::scene::SceneEvent]| e.iter().filter(|x| matches!(&x.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks")).count();
+    assert_eq!((n(&e1), n(&e2)), (1, 0));
+    let _ = OfferRow { action: ActionId::Touch, target: Target::None };
+}

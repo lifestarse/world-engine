@@ -1,0 +1,25 @@
+# ATUS Activity Lexicon (BLS), section 05 Work and work-related activities. Codes from memory [unverified against the current BLS lexicon].
+# cls: trades class (tr.*) or "<family>:<class>" of a sibling family.
+code	cls	title
+050101	tr.shift	Work, main job
+050102	tr.shift	Work, other job(s)
+050103	tr.pass_check	Security procedures related to work
+050189	tr.shift	Working, n.e.c.
+050201	talk_society:say	Socializing, relaxing, and leisure as part of job
+050202	food:eat	Eating and drinking as part of job
+050203	tr.practice_drill	Sports and exercise as part of job
+050204	tr.pass_check	Security procedures as part of job
+050205	tr.wait_work	Waiting associated with work-related activities
+050289	tr.shift	Work-related activities, n.e.c.
+050301	tr.make_for_sale	Income-generating hobbies, crafts, and food
+050302	tr.perform	Income-generating performances
+050303	tr.serve_customer	Income-generating services
+050304	tr.let_room	Income-generating rental property activities
+050305	tr.wait_work	Waiting associated with other income-generating activities
+050389	tr.serve_customer	Other income-generating activities, n.e.c.
+050401	tr.seek_work	Job search activities
+050403	tr.job_interview	Job interviewing
+050404	tr.wait_work	Waiting associated with job search or interview
+050405	tr.pass_check	Security procedures related to job search/interviewing
+050489	tr.seek_work	Job search and interviewing, n.e.c.
+059999	tr.shift	Work and work-related activities, n.e.c.

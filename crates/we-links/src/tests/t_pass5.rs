@@ -1,0 +1,568 @@
+//! Pass-5 tests: the review findings of pass 4, each through the registry where the defect was in
+//! the wiring (perceive order, scene start, the fight sync), plus the coverage gaps.
+
+use crate::fire::acts::new_source;
+use crate::fire::{self, FireBody, FireLabel, PlaceFire};
+use crate::fixtures::*;
+use crate::ids::{ActionId, FireId, LinkId, PortId, Target};
+use crate::registry::{HandMove, Link, LinkWorld, PortCall};
+use crate::scene::{Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
+use we_contracts::keys::{ItemId, SideId, WoundId, ZoneId};
+use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Volume, WoundKind};
+use we_core::geo::Xy;
+use we_core::id::ActorId;
+use we_core::scale::BodyPart;
+use we_core::units::Compass;
+use we_environ::fire::sources::SourceKind;
+
+fn reg() -> &'static crate::registry::LinkRegistry {
+    crate::registry::standard()
+}
+fn offered(s: &Scene, a: ActorId, action: ActionId) -> Vec<Target> {
+    reg().offers(s, a).into_iter().filter(|r| r.action == action).map(|r| r.target).collect()
+}
+fn wound(s: &mut Scene, a: ActorId, id: u64, kind: WoundKind, sev: u8) {
+    let w = we_contracts::body::Wound::new(WoundId(id), Some(BodyPart::Chest), kind, sev, start());
+    s.actors.get_mut(&a).unwrap().sheet.wounds.push(w);
+}
+fn campfire(s: &mut Scene, n: u32, x: f64, y: f64, kg: f64) -> FireId {
+    let id = FireId::Kindled(n);
+    s.fire.fires.insert(id, PlaceFire { body: FireBody::Source(new_source(SourceKind::Campfire, kg, 0.0, true)), at: Xy::new(x, y), label: FireLabel::Campfire, radius_m: 0.0 });
+    id
+}
+fn flask(s: &mut Scene, n: u64, units: u32, to: ActorId) -> ItemId {
+    let f = give(s, n, "flask", ItemKind::Container, 1.0, to);
+    let it = s.items.get_mut(&f).unwrap();
+    it.water_units = units;
+    it.cap_l = Some(f64::from(units.max(1)));
+    it.temp_c = Some(15.0);
+    f
+}
+fn moment(s: &mut Scene, moves: &Moves) -> Vec<crate::scene::SceneEvent> {
+    reg().before_inputs(s).unwrap();
+    let mut p = Percepts::new();
+    reg().perceive(s, &mut p).unwrap();
+    let ev = reg().resolve(s, moves).unwrap();
+    s.advance_clock();
+    ev
+}
+
+// ---------------------------------------------------------------- fight sync
+
+#[test]
+fn burns_stay_on_the_sheet_in_a_fight() {
+    let mut s = scene("fight-burn");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 18.0, 18.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    moment(&mut s, &Moves::new());
+    // another link lays a burn on the scene sheet between fight moments
+    wound(&mut s, a, 9_001, WoundKind::Burn, 3);
+    for _ in 0..4 {
+        moment(&mut s, &Moves::new());
+        assert!(s.actors[&a].sheet.wounds.iter().any(|w| w.id == WoundId(9_001)), "the burn survives the fight moment");
+        assert!(s.fight.as_ref().unwrap().bodies[&a].wounds.iter().any(|w| w.id == WoundId(9_001)), "and the fight sees it");
+    }
+}
+
+#[test]
+fn grapples_end_out_of_reach_and_the_fight_env_follows_the_scene() {
+    let mut s = scene("grab");
+    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    let b = add_side(&mut s, 2, 5.5, 5.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    // the scene's own fight options and outcome (one context builder for resolver, options and outcome)
+    let opts = crate::fight::options_of(&s, a);
+    assert!(!opts.is_empty() && opts.iter().any(|o| o.target.as_ref().and_then(|t| t.actor()) == Some(b)), "{opts:?}");
+    assert!(crate::fight::options_of(&s, ActorId::Person(we_core::id::PersonId(999))).is_empty(), "not in the fight");
+    assert!(!matches!(crate::fight::outcome_of(&s, Some(0)), Some(we_contracts::fight::FightOutcome::End(_))), "both sides stand");
+    assert_eq!(s.fight.as_ref().unwrap().arena.place, Some(s.place), "the arena knows its world place");
+    s.fight.as_mut().unwrap().grabbed.insert(a, we_contracts::fight::Grab { target: b, what: we_contracts::scales::GrabWhat::Body, item: None });
+    crate::fight::FightLink.before_inputs(&mut s).unwrap();
+    assert!(s.fight.as_ref().unwrap().grabbed.contains_key(&a), "in reach: held");
+    s.set_pos(b, Xy::new(12.0, 5.0));
+    s.env.as_mut().unwrap().lux = 3.0;
+    crate::fight::FightLink.before_inputs(&mut s).unwrap();
+    assert!(!s.fight.as_ref().unwrap().grabbed.contains_key(&a), "out of reach: released");
+    assert_eq!(s.fight.as_ref().unwrap().env.lux, 3.0, "the light of the moment");
+}
+
+#[test]
+fn the_aimed_weapon_sets_the_threat() {
+    let mut s = scene("aimed");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    let knife = crate::body::aimed_lethality(&s, Some(a), b, Some(&we_contracts::keys::WeaponKey::new("knife").unwrap()));
+    let club = crate::body::aimed_lethality(&s, Some(a), b, Some(&we_contracts::keys::WeaponKey::new("club").unwrap()));
+    assert!(knife.is_some() || club.is_some(), "the catalogue knows a common weapon");
+    for l in [knife, club].into_iter().flatten() {
+        assert!((0.0..=1.0).contains(&l));
+    }
+    assert_eq!(crate::body::aimed_lethality(&s, Some(a), b, None), None);
+    assert_eq!(crate::body::aimed_lethality(&s, Some(a), b, Some(&we_contracts::keys::WeaponKey::new("no_such_thing").unwrap())), None);
+}
+
+// ---------------------------------------------------------------- perceive order
+
+#[test]
+fn a_shout_wakes_a_sleeper_through_the_registry() {
+    let mut s = scene("shout");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.5, 5.0);
+    s.actors.get_mut(&b).unwrap().asleep = true;
+    let mut woke = false;
+    for _ in 0..8 {
+        s.perception.spoke.insert(a, Volume::Shout);
+        let mut p = Percepts::new();
+        reg().perceive(&mut s, &mut p).unwrap();
+        if !s.actors[&b].asleep {
+            woke = true;
+            break;
+        }
+        s.advance_clock();
+    }
+    assert!(woke, "a shout at 1.5 m wakes the sleeper within a few moments");
+    assert!(s.events.iter().any(|e| e.kind == SceneEventKind::Woke && e.actor == Some(b)));
+    // a whisper across the arena never does
+    let mut q = scene("whisper");
+    let a = add(&mut q, 1, 1.0, 1.0);
+    let b = add(&mut q, 2, 19.0, 19.0);
+    q.actors.get_mut(&b).unwrap().asleep = true;
+    for _ in 0..8 {
+        q.perception.spoke.insert(a, Volume::Whisper);
+        let mut p = Percepts::new();
+        reg().perceive(&mut q, &mut p).unwrap();
+        q.advance_clock();
+    }
+    assert!(q.actors[&b].asleep);
+}
+
+#[test]
+fn a_witness_signature_reaches_an_observer() {
+    let mut s = scene("witness");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let c = add(&mut s, 2, 8.0, 5.0);
+    s.actors.get_mut(&c).unwrap().facing = Compass::new(270.0);
+    crate::process::sign(&mut s, a, we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure), "dig");
+    // no observer list yet: the signature waits
+    crate::process::witness(&mut s, &mut Percepts::new());
+    assert_eq!(s.processes.signatures.len(), 1);
+    let mut p = Percepts::new();
+    reg().perceive(&mut s, &mut p).unwrap();
+    assert!(s.processes.signatures.is_empty());
+    let seen = p.get(&c).is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == "dig")));
+    assert!(seen, "the observer sees what the actor is doing: {:?}", p.get(&c));
+}
+
+#[test]
+fn an_open_palm_is_seen_all_round_and_needs_light() {
+    let mut s = scene("palm");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 5.0, 8.0);
+    // b faces north, away from a
+    s.actors.get_mut(&b).unwrap().facing = Compass::new(0.0);
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::ShowPalm, Target::None)).unwrap().done);
+    let p = crate::perception::pass(&mut s);
+    assert!(p[&b].iter().any(|x| x.what.iter().any(|w| w.as_str() == "open_palm")), "a big gesture in a 360 deg field");
+    let mut dark = scene("palm-dark");
+    let a = add(&mut dark, 1, 5.0, 5.0);
+    add(&mut dark, 2, 5.0, 8.0);
+    dark.env = None;
+    reg().apply(&mut dark, a, &Intent::new(ActionId::ShowPalm, Target::None)).unwrap();
+    crate::perception::pass(&mut dark);
+    assert!(dark.has_gap("perception.gesture_no_lux"));
+}
+
+#[test]
+fn near_is_within_the_personal_distance() {
+    let mut s = scene("near");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 5.0, 6.1);
+    s.perception.spoke.insert(b, Volume::Normal);
+    let p = crate::perception::pass(&mut s);
+    assert!(p[&a].iter().all(|x| x.bearing == we_contracts::scales::BearingKey::Near), "1.1 m is near (Hall 1.22 m)");
+}
+
+#[test]
+fn battle_sources_follow_the_weapon_reach() {
+    let mut s = scene("clash");
+    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 2, 7.2, 5.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    crate::perception::PerceptionLink.before_inputs(&mut s).unwrap();
+    assert!(s.perception.bg_sources.is_empty(), "2.2 m apart with bare fists: no clash");
+    give(&mut s, 50, "spear", ItemKind::Weapon, 2.0, a);
+    crate::perception::PerceptionLink.before_inputs(&mut s).unwrap();
+    assert_eq!(s.perception.bg_sources.len(), 1, "a spear reaches: one clash at the midpoint");
+    assert!((s.perception.bg_sources[0].0.x - 6.1).abs() < 1e-9);
+    let near = crate::perception::background_at(&s, Xy::new(6.1, 5.0));
+    let far = crate::perception::background_at(&s, Xy::new(19.0, 19.0));
+    assert!(near > far);
+}
+
+// ---------------------------------------------------------------- fire and water
+
+#[test]
+fn one_unit_of_water_does_not_kill_a_big_campfire_a_bucket_does() {
+    let mut s = scene("quench");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let f = campfire(&mut s, 900, 5.6, 5.0, 40.0);
+    let p = fire::power_of(&s, f);
+    assert!(p > 50_000.0, "a 40 kg stack burns with tens of kW: {p}");
+    let w = flask(&mut s, 1, 1, a);
+    let r = reg().apply(&mut s, a, &Intent::new(ActionId::FireQuench, Target::Fire(f))).unwrap();
+    assert!(!r.done, "one kg is not enough");
+    assert!(s.fire.fires[&f].lit());
+    assert_eq!(s.items[&w].water_units, 1, "water is used only on success");
+    s.items.get_mut(&w).unwrap().water_units = 10;
+    let r = reg().apply(&mut s, a, &Intent::new(ActionId::FireQuench, Target::Fire(f))).unwrap();
+    assert!(r.done, "ten kg drown the stack");
+    assert!(!s.fire.fires[&f].lit());
+    // a candle-sized flame needs no water (small flame)
+    let mut t = scene("quench-small");
+    let a = add(&mut t, 1, 5.0, 5.0);
+    let small = FireId::Kindled(1);
+    let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
+    src.power_w = Some(500.0);
+    t.fire.fires.insert(small, PlaceFire { body: FireBody::Source(src), at: Xy::new(5.5, 5.0), label: FireLabel::Campfire, radius_m: 0.0 });
+    assert!(reg().apply(&mut t, a, &Intent::new(ActionId::FireQuench, Target::Fire(small))).unwrap().done);
+}
+
+#[test]
+fn thin_air_boils_water_cooler() {
+    let mut s = scene("boil");
+    assert!((crate::fire::acts::boil_c(&mut s) - 100.0).abs() < 0.2);
+    s.air_bar = Some(0.6);
+    let b = crate::fire::acts::boil_c(&mut s);
+    assert!(b < 90.0 && b > 80.0, "0.6 bar boils near 86 C: {b}");
+    s.air_bar = None;
+    assert_eq!(crate::fire::acts::boil_c(&mut s), 100.0);
+    assert!(s.has_gap("fire.no_air_pressure"));
+    assert!(crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 86.0) < crate::fire::acts::water_cooling_w(1.0, 6.0, 15.0));
+}
+
+#[test]
+fn pour_on_fire_picks_the_fire_in_reach() {
+    let mut s = scene("pour");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    campfire(&mut s, 1, 19.0, 5.0, 2.0);
+    let near = FireId::Kindled(2);
+    let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
+    src.power_w = Some(500.0);
+    s.fire.fires.insert(near, PlaceFire { body: FireBody::Source(src), at: Xy::new(5.5, 5.0), label: FireLabel::Campfire, radius_m: 0.0 });
+    flask(&mut s, 1, 2, a);
+    let call = PortCall { method: Some("fire".into()), ..Default::default() };
+    let r = reg().call_port(&mut s, a, PortId::WaterPour, &call);
+    assert!(r.ok, "the fire in reach is quenched: {r:?}");
+    assert!(!s.fire.fires[&near].lit());
+    assert!(s.fire.fires[&FireId::Kindled(1)].lit());
+}
+
+#[test]
+fn a_held_candle_is_seen_as_a_candle() {
+    let mut s = scene("candle");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let c = give(&mut s, 1, "candle", ItemKind::Light, 0.1, a);
+    s.items.get_mut(&c).unwrap().state = ItemState::Lit;
+    s.items.get_mut(&c).unwrap().lumen = Some(12.0);
+    let t = torch(&mut s, 2, a);
+    fire::collect_held(&mut s);
+    let em = fire::sources(&mut s);
+    let label = |i: ItemId| em.iter().find(|e| e.fire == FireId::Hand(i)).map(|e| e.label);
+    assert_eq!(label(c), Some(FireLabel::Candle));
+    assert_eq!(label(t), Some(FireLabel::Torch));
+}
+
+#[test]
+fn no_air_temperature_no_ignition_and_a_gap() {
+    let mut s = scene("no-air");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    campfire(&mut s, 1, 5.0, 5.3, 20.0);
+    let mut it = crate::scene::SceneItem::new(ItemId(7), "rag", ItemKind::Misc, 0.2);
+    it.material = Some("cotton".into());
+    it.at = Some(Xy::new(5.0, 5.35));
+    s.items.insert(ItemId(7), it);
+    s.env = None;
+    let _ = reg().resolve(&mut s, &Moves::new());
+    assert!(!s.items.get(&ItemId(7)).is_some_and(|x| x.lit()), "nothing catches on a guessed temperature");
+    assert!(s.has_gap("fire.items.air_c"));
+    let _ = a;
+}
+
+// ---------------------------------------------------------------- body
+
+#[test]
+fn a_drink_is_used_up() {
+    let mut s = scene("drink-once");
+    let a = add(&mut s, 1, 1.0, 1.0);
+    let wine = give(&mut s, 1, "wine", ItemKind::Food, 0.5, a);
+    s.items.get_mut(&wine).unwrap().substance = Some("wine".into());
+    s.config.substances.insert("wine".into(), crate::config::Substance::Drink { ethanol_g: 14.0, fed: false });
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine))).unwrap().done);
+    assert!(!s.items.contains_key(&wine), "the drink is gone");
+    assert!(!s.actors[&a].holds(wine));
+    assert!(!reg().apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine))).unwrap().done);
+    assert!((s.actors[&a].bac_g_l - 14.0 / (0.68 * 70.0)).abs() < 1e-9, "one drink only");
+}
+
+// ---------------------------------------------------------------- space
+
+#[test]
+fn a_foe_right_behind_exposes_the_back() {
+    for d in [0.8, 1.3] {
+        let mut s = scene("backs");
+        let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+        add_side(&mut s, 2, 5.0, 5.0 - d, 2);
+        s.actors.get_mut(&a).unwrap().facing = Compass::new(0.0);
+        let ev = crate::space::backs(&mut s);
+        assert!(ev.iter().any(|e| e.kind == SceneEventKind::BackExposed && e.actor == Some(a)), "a foe {d} m behind");
+    }
+    // in front is no exposed back
+    let mut s = scene("front");
+    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 2, 5.0, 5.8, 2);
+    s.actors.get_mut(&a).unwrap().facing = Compass::new(0.0);
+    assert!(crate::space::backs(&mut s).iter().all(|e| e.actor != Some(a)));
+}
+
+#[test]
+fn scene_start_keeps_what_the_host_set() {
+    let (mut st, mut data) = world();
+    let mut s = scene("solo");
+    s.side_m = 2.0;
+    for i in 0..6u64 {
+        add_side(&mut s, i + 1, 0.2 + 0.3 * i as f64, 0.2, 3);
+        add_side(&mut s, i + 11, 0.2 + 0.3 * i as f64, 1.8, 2);
+    }
+    s.space.solo_sides.insert(SideId(3));
+    s.space.obstacles.push(we_contracts::arena::Rect { x0: 0.9, y0: 0.9, x1: 1.1, y1: 1.1 });
+    assert!(crate::fight::open_fight(&mut s));
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    crate::space::SpaceLink.scene_start(&mut s, &mut w).unwrap();
+    assert!(s.space.solo_sides.contains(&SideId(3)));
+    assert_eq!(s.space.obstacles.len(), 1);
+    assert!(!s.space.form.forms.contains_key(&SideId(3)), "a solo side forms nothing");
+}
+
+#[test]
+fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
+    let mut s = scene("zone");
+    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    let b = add_side(&mut s, 2, 5.5, 5.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let z = ZoneId(1);
+    s.fight.as_mut().unwrap().arena.places.insert(z, we_contracts::fight::FightPlace { pos: Xy::new(5.0, 5.0), r_m: 2.0, kind: we_contracts::scales::FightPlaceKind::Ground, beyond: None, drop_m: None, line: None, line_side: None, surface: None });
+    let mut n = 0;
+    for _ in 0..3 {
+        n += crate::space::zones(&mut s).iter().filter(|e| matches!(e.kind, SceneEventKind::ZoneContested { .. })).count();
+    }
+    assert_eq!(n, 1);
+    s.set_pos(b, Xy::new(15.0, 15.0));
+    let ev = crate::space::zones(&mut s);
+    assert!(ev.iter().any(|e| matches!(e.kind, SceneEventKind::ZoneTaken { side } if side == SideId(1))));
+    assert_eq!(s.space.objective_done, Some(SideId(1)));
+    assert!(s.space.contested.is_empty());
+    let _ = a;
+}
+
+#[test]
+fn a_holder_does_not_flee() {
+    let mut s = scene("hold");
+    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 2, 7.0, 5.0, 2);
+    s.society.holding.insert(a, true);
+    let mut m = Moves::new();
+    m.insert(a, MoveRec { verb: Some("flee".into()), ..Default::default() });
+    crate::space::flee_step(&mut s, &m);
+    assert_eq!(s.pos(a), Some(Xy::new(5.0, 5.0)));
+    assert!(!crate::space::fleeing(&s, &m).contains(&a));
+    // panic breaks the hold
+    s.actors.get_mut(&a).unwrap().fear = we_contracts::scales::FearState::Panic;
+    crate::space::flee_step(&mut s, &m);
+    assert_ne!(s.pos(a), Some(Xy::new(5.0, 5.0)));
+}
+
+// ---------------------------------------------------------------- touch and hands
+
+#[test]
+fn a_draw_cut_off_by_the_scene_end_is_complete_in_the_next_scene() {
+    let (mut st, mut data) = world();
+    let mut s = scene("draw-1");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let mut k = crate::scene::SceneItem::new(ItemId(3), "knife", ItemKind::Weapon, 0.3);
+    k.holder = Some(a);
+    k.slot = Some(PersonSlot::Bag);
+    s.items.insert(ItemId(3), k.clone());
+    s.config.draw_s.insert("bag".into(), 10.0);
+    assert!(!reg().apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(ItemId(3)))).unwrap().done, "a bag draw takes two moments");
+    {
+        let mut w = LinkWorld::new(&mut st, &mut data);
+        crate::touch::TouchLink.scene_end(&mut s, &mut w, None).unwrap();
+    }
+    assert_eq!(data.hand_moves[&ItemId(3)].ready_s, None);
+    // the next scene: the host brings the knife back where the world had it (in the bag)
+    let mut s2 = scene("draw-2");
+    add(&mut s2, 1, 5.0, 5.0);
+    s2.items.insert(ItemId(3), k);
+    {
+        let mut w = LinkWorld::new(&mut st, &mut data);
+        crate::touch::TouchLink.scene_start(&mut s2, &mut w).unwrap();
+    }
+    assert!(s2.touch.hand.is_empty(), "no move without a ready time is kept");
+    assert!(s2.actors[&a].holds(ItemId(3)), "the draw is complete");
+    // and it can be stowed again
+    assert!(offered(&s2, a, ActionId::Stow).contains(&Target::Item(ItemId(3))));
+    let _ = HandMove { actor: a, draw: true, ready_s: None, from: None };
+}
+
+#[test]
+fn a_two_handed_weapon_takes_both_hands() {
+    let mut s = scene("grips");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let mut g = crate::scene::SceneItem::new(ItemId(1), "greatsword", ItemKind::Weapon, 3.0);
+    g.holder = Some(a);
+    g.slot = Some(PersonSlot::Back);
+    g.grips = 2;
+    s.items.insert(ItemId(1), g);
+    let mut k = crate::scene::SceneItem::new(ItemId(2), "knife", ItemKind::Weapon, 0.3);
+    k.holder = Some(a);
+    k.slot = Some(PersonSlot::Belt);
+    s.items.insert(ItemId(2), k);
+    s.config.draw_s.insert("back".into(), 2.0);
+    s.config.draw_s.insert("belt".into(), 1.0);
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(ItemId(1)))).unwrap().done);
+    assert_eq!(s.actors[&a].hands, vec![Some(ItemId(1)), Some(ItemId(1))]);
+    assert_eq!(s.actors[&a].free_hands(), 0);
+    assert!(offered(&s, a, ActionId::Draw).is_empty(), "no hand left for the knife");
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Stow, Target::Item(ItemId(1)))).unwrap().done);
+    assert_eq!(s.actors[&a].free_hands(), 2);
+}
+
+#[test]
+fn touch_without_a_name_goes_to_the_one_in_reach() {
+    let mut s = scene("pronoun");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 5.8, 5.0);
+    add(&mut s, 3, 15.0, 5.0);
+    let r = reg().apply(&mut s, a, &Intent::new(ActionId::Touch, Target::None)).unwrap();
+    assert!(r.done);
+    assert_eq!(r.target, Target::Actor(b), "the nearest");
+    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::CheckBreath, Target::None)).unwrap().done);
+    assert_eq!(s.touch.breath[&a].0, b);
+}
+
+// ---------------------------------------------------------------- society
+
+#[test]
+fn a_bound_captive_stays_bound_next_scene_and_guarding_keeps_the_bonds() {
+    let (mut st, mut data) = world();
+    let foe = pid(3);
+    data.captives.insert(foe, crate::society::Captive { captor: pid(1), state: crate::society::CaptiveState::Guarded, since_min: 0, bound: true, disarmed: false, guarded_by: Some(pid(1)) });
+    let mut s = scene("captive-2");
+    add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 3, 5.6, 5.0, 2);
+    begin(&mut s, &mut st, &mut data);
+    assert!(s.actors[&foe].bound);
+    assert!(offered(&s, foe, ActionId::Approach).is_empty());
+    assert!(offered(&s, foe, ActionId::Touch).is_empty());
+    // a record from before the flags: the last step was the bind
+    let (mut st, mut data) = world();
+    data.captives.insert(foe, serde_json::from_str(r#"{"captor":"pe:1","state":"bound","since_min":0}"#).unwrap_or(crate::society::Captive { captor: pid(1), state: crate::society::CaptiveState::Bound, since_min: 0, bound: false, disarmed: false, guarded_by: None }));
+    let mut s = scene("captive-3");
+    add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 3, 5.6, 5.0, 2);
+    begin(&mut s, &mut st, &mut data);
+    assert!(s.actors[&foe].bound);
+}
+
+#[test]
+fn accept_and_release_spare_the_captive() {
+    let (mut st, mut data) = world();
+    let mut s = scene("spared");
+    let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
+    let foe = add_side(&mut s, 3, 5.6, 5.0, 2);
+    begin(&mut s, &mut st, &mut data);
+    assert!(crate::fight::open_fight(&mut s));
+    s.fight.as_mut().unwrap().status.entry(foe).or_default().insert(we_contracts::scales::FightStatus::Surrendered);
+    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveAccept, Target::Actor(foe))).unwrap().done);
+    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveBind, Target::Actor(foe))).unwrap().done);
+    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveGuard, Target::Actor(foe))).unwrap().done);
+    let c = &s.society.captives[&foe];
+    assert!(c.bound && c.guarded_by == Some(boss), "the guard keeps the bonds");
+    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveRelease, Target::Actor(foe))).unwrap().done);
+    let ties = s.effects.iter().filter(|e| matches!(e, we_contracts::effect::Effect::Tie { scale: we_contracts::scales::TieScale::Debt, delta: 1, .. })).count();
+    assert_eq!(ties, 2, "spared on accept and on release");
+}
+
+#[test]
+fn old_wounds_are_no_battle_wounds() {
+    let (mut st, mut data) = world();
+    let mut s = scene("tally");
+    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 2, 15.0, 5.0, 2);
+    wound(&mut s, a, 1, WoundKind::Burn, 2);
+    begin(&mut s, &mut st, &mut data);
+    assert_eq!(crate::society::tally(&s).sides[&SideId(1)][1], 0);
+    wound(&mut s, a, 2, WoundKind::Cut, 2);
+    assert_eq!(crate::society::tally(&s).sides[&SideId(1)][1], 1);
+}
+
+#[test]
+fn the_door_is_measured_on_the_tallest_body_present() {
+    let mut s = room("door-kids");
+    for i in 0..3u64 {
+        let a = add(&mut s, i + 1, 1.0 + i as f64, 1.0);
+        s.actors.get_mut(&a).unwrap().sheet.height_m = 1.2;
+    }
+    s.perception.door_width_m = None;
+    let w = crate::attend::measure_door(&mut s);
+    assert!((w - crate::geom::shoulder_m(1.2)).abs() < 1e-12, "children: a child-sized opening {w}");
+    assert!(s.has_gap("perception.no_door_width"));
+}
+
+#[test]
+fn fanning_is_remembered_for_the_next_kindle() {
+    let mut s = scene("fan");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    assert!(!crate::fire::acts::fanned_by(&s, a));
+    plank(&mut s, 1, 1.0, a);
+    let r = reg().call_port(&mut s, a, PortId::FireFan, &PortCall::default());
+    assert!(r.ok, "fanning the tinder in the hands");
+    assert!(crate::fire::acts::fanned_by(&s, a));
+    s.advance_clock();
+    assert!(crate::fire::acts::fanned_by(&s, a), "still the next moment");
+    s.advance_clock();
+    assert!(!crate::fire::acts::fanned_by(&s, a));
+}
+
+// ---------------------------------------------------------------- determinism
+
+#[test]
+fn same_seed_same_moments_with_the_new_wiring() {
+    let run = || {
+        let mut s = scene("det5");
+        let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let b = add_side(&mut s, 2, 6.0, 5.0, 2);
+        s.actors.get_mut(&b).unwrap().asleep = true;
+        crate::fight::open_fight(&mut s);
+        let mut m = Moves::new();
+        m.insert(a, MoveRec { speech: Some(Volume::Shout), ..Default::default() });
+        let mut out = vec![];
+        for _ in 0..4 {
+            out.extend(moment(&mut s, &m));
+        }
+        (serde_json::to_string(&out).unwrap(), s.actors[&b].asleep, s.body.wake_n)
+    };
+    assert_eq!(run(), run());
+    let _ = LinkId::Perception;
+}
+
+#[test]
+fn scene_clock_is_moment_times_step_without_drift() {
+    let mut s = Scene::new(SEED, "clock", we_contracts::scales::SceneKind::Daily, we_core::id::PlaceId(1), start(), 0.1, 20.0);
+    for _ in 0..600 {
+        s.advance_clock();
+    }
+    assert_eq!(s.seconds, 600.0 * 0.1);
+    assert_eq!(s.minute, start().minute().0 + 1);
+}

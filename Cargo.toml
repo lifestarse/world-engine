@@ -1,0 +1,85 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/we-core",
+    "crates/we-contracts",
+    "crates/we-astro",
+    "crates/we-sky",
+    "crates/we-checks",
+    "crates/we-names",
+    "crates/we-planet",
+    "crates/we-cosmos",
+    "crates/we-body",
+    "crates/we-perception",
+    "crates/we-environ",
+    "crates/we-fight",
+    "crates/we-acts",
+    "crates/we-society",
+    "crates/we-mind",
+    "crates/we-space",
+    "crates/we-hazards",
+    "crates/we-sim",
+    "crates/we-acts-material",
+    "crates/we-acts-social",
+    "crates/we-links",
+    "crates/we-world",
+    "crates/we-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# MSRV: `File::try_lock` (1.89) in we-core.
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+blake2 = "0.10"
+# Pinned exactly: libm patch releases are not bit-stable and every transcendental feeds saves and
+# fingerprints. A bump is a save-format change (we_core::math::LIBM_VERSION, FORMAT_VERSION).
+libm = "=0.2.16"
+smallvec = { version = "1", features = ["serde", "union", "const_generics"] }
+clap = { version = "4", features = ["derive"] }
+proptest = "1"
+we-core = { path = "crates/we-core" }
+we-contracts = { path = "crates/we-contracts" }
+we-astro = { path = "crates/we-astro" }
+we-sky = { path = "crates/we-sky" }
+we-checks = { path = "crates/we-checks" }
+we-names = { path = "crates/we-names" }
+we-planet = { path = "crates/we-planet" }
+we-cosmos = { path = "crates/we-cosmos" }
+we-body = { path = "crates/we-body" }
+we-perception = { path = "crates/we-perception" }
+we-environ = { path = "crates/we-environ" }
+we-fight = { path = "crates/we-fight" }
+we-acts = { path = "crates/we-acts" }
+we-society = { path = "crates/we-society" }
+we-mind = { path = "crates/we-mind" }
+we-space = { path = "crates/we-space" }
+we-hazards = { path = "crates/we-hazards" }
+we-sim = { path = "crates/we-sim" }
+we-acts-material = { path = "crates/we-acts-material" }
+we-acts-social = { path = "crates/we-acts-social" }
+we-links = { path = "crates/we-links" }
+we-world = { path = "crates/we-world" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+disallowed_methods = "warn"
+disallowed_types = "warn"
+
+# Line tables only: full debug info made the workspace test binaries fill the disk (30 GB).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"

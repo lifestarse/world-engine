@@ -1,0 +1,1942 @@
+{
+ "classes": {
+  "cut": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "sliceable"
+    ],
+    "tool": [
+     "edge"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "cut",
+     "patient"
+    ],
+    [
+     "release",
+     "instrument"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 90
+   },
+   "skill": "craft",
+   "difficulty": "routine",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "offcuts"
+   ],
+   "result": "slice",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil",
+    "-3": "injury_cut"
+   }
+  },
+  "peel": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "peelable",
+     "guttable"
+    ],
+    "tool": [
+     "edge"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "remove_substance",
+     "patient"
+    ],
+    [
+     "release",
+     "instrument"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 300
+   },
+   "skill": "craft",
+   "difficulty": "routine",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "peelings"
+   ],
+   "result": "peel",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil",
+    "-3": "injury_cut"
+   }
+  },
+  "gut": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "guttable"
+    ],
+    "tool": [
+     "edge"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "cut",
+     "patient"
+    ],
+    [
+     "detach",
+     "patient"
+    ],
+    [
+     "release",
+     "instrument"
+    ]
+   ],
+   "work": {
+    "unit": "item",
+    "s": 240
+   },
+   "skill": "craft",
+   "difficulty": "easy",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small",
+    "smell": "blood"
+   },
+   "traces": [
+    "offal",
+    "blood"
+   ],
+   "result": "gut",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil",
+    "-3": "injury_cut"
+   }
+  },
+  "pluck": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "pluckable"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "detach",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "item",
+    "s": 900
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "feathers"
+   ],
+   "result": "pluck",
+   "fail": {}
+  },
+  "butcher": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "butcherable"
+    ],
+    "tool": [
+     "edge"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "exert_force",
+     "patient"
+    ],
+    [
+     "cut",
+     "patient"
+    ],
+    [
+     "dismantle",
+     "patient"
+    ],
+    [
+     "release",
+     "instrument"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 120
+   },
+   "skill": "craft",
+   "difficulty": "average",
+   "met": "hand_work",
+   "sign": {
+    "sight": "medium",
+    "smell": "blood"
+   },
+   "traces": [
+    "blood",
+    "offal"
+   ],
+   "result": "butcher",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil",
+    "-3": "injury_cut"
+   }
+  },
+  "wash": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "washable",
+     "raw_meat",
+     "edible"
+    ],
+    "water": true
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "wet",
+     "patient"
+    ],
+    [
+     "remove_substance",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 60
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "wash",
+   "fail": {}
+  },
+  "mix": {
+   "roles": {
+    "patient": "food",
+    "material": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "mixable"
+    ],
+    "water": true,
+    "tool": [
+     "container",
+     "surface"
+    ]
+   },
+   "steps": [
+    [
+     "pour",
+     "material"
+    ],
+    [
+     "mix",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 120
+   },
+   "skill": "craft",
+   "difficulty": "routine",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "flour_dust"
+   ],
+   "result": "mix",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil"
+   }
+  },
+  "knead": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "kneadable",
+     "mixable"
+    ],
+    "tool": [
+     "surface",
+     "container"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "deform",
+     "patient"
+    ],
+    [
+     "exert_force",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 600
+   },
+   "skill": "craft",
+   "difficulty": "easy",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "flour_dust"
+   ],
+   "result": "knead",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil"
+   }
+  },
+  "boil": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "cookable",
+     "boilable"
+    ],
+    "tool": [
+     "pot"
+    ],
+    "water": true,
+    "heat": [
+     "boil"
+    ]
+   },
+   "steps": [
+    [
+     "pour",
+     "patient"
+    ],
+    [
+     "place",
+     "instrument"
+    ],
+    [
+     "heat",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 120
+   },
+   "passive": "cook",
+   "method": "boil",
+   "attend": false,
+   "skill": "craft",
+   "difficulty": "easy",
+   "met": "cook",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "stew_smell"
+   ],
+   "result": "cook",
+   "fail": {
+    "-1": "under",
+    "-2": "burnt",
+    "-3": "injury_burn"
+   }
+  },
+  "fry": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool",
+    "material": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "cookable"
+    ],
+    "tool": [
+     "pan"
+    ],
+    "heat": [
+     "fry"
+    ]
+   },
+   "steps": [
+    [
+     "place",
+     "instrument"
+    ],
+    [
+     "apply_substance",
+     "material"
+    ],
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "heat",
+     "patient"
+    ],
+    [
+     "keep_doing",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 60
+   },
+   "passive": "cook",
+   "method": "fry",
+   "attend": true,
+   "skill": "craft",
+   "difficulty": "average",
+   "met": "cook",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "fried_smell"
+   ],
+   "result": "cook",
+   "fail": {
+    "-1": "under",
+    "-2": "burnt",
+    "-3": "injury_burn"
+   }
+  },
+  "roast": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "cookable"
+    ],
+    "heat": [
+     "roast"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "attach",
+     "patient"
+    ],
+    [
+     "heat",
+     "patient"
+    ],
+    [
+     "keep_doing",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 60
+   },
+   "passive": "cook",
+   "method": "roast",
+   "attend": true,
+   "skill": "craft",
+   "difficulty": "average",
+   "met": "cook",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "fried_smell"
+   ],
+   "result": "cook",
+   "fail": {
+    "-1": "under",
+    "-2": "burnt",
+    "-3": "injury_burn"
+   }
+  },
+  "bake": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "cookable"
+    ],
+    "heat": [
+     "bake",
+     "bake_embers"
+    ]
+   },
+   "steps": [
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "heat",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ],
+    [
+     "grasp",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 120
+   },
+   "passive": "cook",
+   "method": "bake",
+   "attend": false,
+   "skill": "craft",
+   "difficulty": "average",
+   "met": "cook",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "baked_smell"
+   ],
+   "result": "cook",
+   "fail": {
+    "-1": "under",
+    "-2": "burnt",
+    "-3": "injury_burn"
+   }
+  },
+  "smoke": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "smokable"
+    ],
+    "heat": [
+     "smoke"
+    ]
+   },
+   "steps": [
+    [
+     "attach",
+     "patient"
+    ],
+    [
+     "apply_substance",
+     "patient"
+    ],
+    [
+     "heat",
+     "patient"
+    ],
+    [
+     "dry",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 300
+   },
+   "passive": "cook",
+   "method": "smoke",
+   "attend": false,
+   "skill": "craft",
+   "difficulty": "average",
+   "met": "hand_work",
+   "sign": {
+    "sight": "medium"
+   },
+   "traces": [
+    "smoking_smell"
+   ],
+   "result": "smoke",
+   "fail": {
+    "-1": "under",
+    "-2": "burnt",
+    "-3": "injury_burn"
+   }
+  },
+  "salt": {
+   "roles": {
+    "patient": "food",
+    "material": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "saltable",
+     "edible"
+    ],
+    "material": [
+     "salt"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "material"
+    ],
+    [
+     "apply_substance",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 60
+   },
+   "skill": "craft",
+   "difficulty": "routine",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "salt",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil"
+   }
+  },
+  "dry": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "dryable"
+    ]
+   },
+   "steps": [
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "dry",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 120
+   },
+   "passive": "dry",
+   "attend": false,
+   "skill": "craft",
+   "difficulty": "routine",
+   "met": "hand_work",
+   "sign": {
+    "sight": "medium"
+   },
+   "traces": [],
+   "result": "dry",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil"
+   }
+  },
+  "ferment": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "fermentable"
+    ],
+    "tool": [
+     "container"
+    ]
+   },
+   "steps": [
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "close",
+     "instrument"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 180
+   },
+   "passive": "ferment",
+   "attend": false,
+   "skill": "craft",
+   "difficulty": "easy",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "sour_smell"
+   ],
+   "result": "ferment",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil"
+   }
+  },
+  "grind": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "grindable"
+    ],
+    "tool": [
+     "grind"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "operate",
+     "instrument"
+    ],
+    [
+     "break",
+     "patient"
+    ],
+    [
+     "release",
+     "instrument"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 2400
+   },
+   "skill": "craft",
+   "difficulty": "routine",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "flour_dust"
+   ],
+   "result": "grind",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil",
+    "-3": "injury_crush"
+   }
+  },
+  "crack": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "crackable"
+    ],
+    "tool": [
+     "crush"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "strike",
+     "patient"
+    ],
+    [
+     "break",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 900
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "shells"
+   ],
+   "result": "crack",
+   "fail": {}
+  },
+  "milk": {
+   "roles": {
+    "source": "beast",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "beast_milk": true,
+    "tool": [
+     "container"
+    ]
+   },
+   "steps": [
+    [
+     "control_creature",
+     "source"
+    ],
+    [
+     "posture",
+     "actor"
+    ],
+    [
+     "body_contact",
+     "source"
+    ],
+    [
+     "harvest",
+     "source"
+    ],
+    [
+     "pour",
+     "instrument"
+    ]
+   ],
+   "work": {
+    "unit": "milk",
+    "s": 60
+   },
+   "skill": "craft",
+   "difficulty": "easy",
+   "met": "hand_work",
+   "sign": {
+    "sight": "medium"
+   },
+   "traces": [
+    "byre_smell"
+   ],
+   "result": "milk",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil",
+    "-3": "injury_kick"
+   }
+  },
+  "churn": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "churnable"
+    ],
+    "tool": [
+     "churn",
+     "container"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "mix",
+     "patient"
+    ],
+    [
+     "keep_doing",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 1200
+   },
+   "skill": "craft",
+   "difficulty": "easy",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "churn",
+   "fail": {
+    "-1": "partial",
+    "-2": "spoil"
+   }
+  },
+  "melt": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "meltable"
+    ],
+    "heat": [
+     "melt",
+     "melt_soft",
+     "boil",
+     "fry"
+    ]
+   },
+   "steps": [
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "heat",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 30
+   },
+   "passive": "melt",
+   "attend": true,
+   "skill": null,
+   "difficulty": null,
+   "met": "cook",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "melt",
+   "fail": {}
+  },
+  "chill": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "edible",
+     "drinkable",
+     "cooked",
+     "meltable",
+     "perishable"
+    ],
+    "cold": true
+   },
+   "steps": [
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "cool",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 20
+   },
+   "passive": "chill",
+   "attend": false,
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "chill",
+   "fail": {}
+  },
+  "freeze": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "perishable",
+     "edible",
+     "drinkable"
+    ],
+    "frost": true
+   },
+   "steps": [
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "cool",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 20
+   },
+   "passive": "chill",
+   "attend": false,
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "freeze",
+   "fail": {}
+  },
+  "thaw": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "edible",
+     "drinkable",
+     "perishable"
+    ],
+    "heat": [
+     "thaw",
+     "boil",
+     "fry",
+     "roast",
+     "bake"
+    ]
+   },
+   "steps": [
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "heat",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 30
+   },
+   "passive": "thaw",
+   "attend": false,
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "thaw",
+   "fail": {}
+  },
+  "steep": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "steepable"
+    ],
+    "tool": [
+     "pot",
+     "container"
+    ],
+    "water": true,
+    "heat": [
+     "boil"
+    ]
+   },
+   "steps": [
+    [
+     "pour",
+     "instrument"
+    ],
+    [
+     "heat",
+     "instrument"
+    ],
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "wait",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 60
+   },
+   "passive": "steep",
+   "attend": false,
+   "skill": null,
+   "difficulty": null,
+   "met": "cook",
+   "sign": {
+    "sight": "small",
+    "smell": "herbs"
+   },
+   "traces": [],
+   "result": "steep",
+   "fail": {}
+  },
+  "strain": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 2,
+    "prop": [
+     "liquid",
+     "cooked"
+    ],
+    "tool": [
+     "cloth",
+     "pot",
+     "container"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "pour",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 60
+   },
+   "skill": "craft",
+   "difficulty": "routine",
+   "met": "hand_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "puddle"
+   ],
+   "result": "strain",
+   "fail": {
+    "-1": "partial",
+    "-2": "spill",
+    "-3": "injury_burn"
+   }
+  },
+  "pour": {
+   "roles": {
+    "patient": "food",
+    "destination": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "pourable",
+     "liquid"
+    ],
+    "tool": [
+     "container"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "pour",
+     "patient"
+    ],
+    [
+     "release",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "l",
+    "s": 15
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "pour",
+   "fail": {}
+  },
+  "cover": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "edible",
+     "drinkable",
+     "perishable",
+     "fermentable"
+    ],
+    "tool": [
+     "lid",
+     "cloth"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "instrument"
+    ],
+    [
+     "close",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 10
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "cover",
+   "fail": {}
+  },
+  "set_table": {
+   "roles": {
+    "patient": "food",
+    "destination": "place",
+    "recipient": "person"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "edible",
+     "drinkable"
+    ],
+    "surface": true
+   },
+   "steps": [
+    [
+     "carry",
+     "patient"
+    ],
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "show",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "item",
+    "s": 30
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "medium"
+   },
+   "traces": [],
+   "result": "set_table",
+   "fail": {},
+   "society": "hospitality"
+  },
+  "store": {
+   "roles": {
+    "patient": "food",
+    "destination": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "edible",
+     "drinkable",
+     "perishable",
+     "dry_store",
+     "fermentable"
+    ]
+   },
+   "steps": [
+    [
+     "carry",
+     "patient"
+    ],
+    [
+     "place",
+     "patient"
+    ],
+    [
+     "close",
+     "destination"
+    ]
+   ],
+   "work": {
+    "unit": "item",
+    "s": 20
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "store",
+   "fail": {}
+  },
+  "feed": {
+   "roles": {
+    "patient": "food",
+    "recipient": "any"
+   },
+   "need": {
+    "hands": 1,
+    "mouth": true,
+    "prop": [
+     "edible",
+     "herbivore_food",
+     "carnivore_food"
+    ],
+    "recipient": true
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "transfer_possession",
+     "recipient"
+    ],
+    [
+     "body_contact",
+     "recipient"
+    ],
+    [
+     "ingest",
+     "recipient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 1200
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "medium"
+   },
+   "traces": [
+    "crumbs"
+   ],
+   "result": "feed",
+   "fail": {}
+  },
+  "give_drink": {
+   "roles": {
+    "patient": "food",
+    "recipient": "any"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "drinkable"
+    ],
+    "recipient": true
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "pour",
+     "patient"
+    ],
+    [
+     "body_contact",
+     "recipient"
+    ],
+    [
+     "ingest",
+     "recipient"
+    ]
+   ],
+   "work": {
+    "unit": "l",
+    "s": 120
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "give_drink",
+   "fail": {}
+  },
+  "breastfeed": {
+   "roles": {
+    "recipient": "any"
+   },
+   "need": {
+    "hands": 1,
+    "lactating": true,
+    "recipient": true,
+    "infant": true
+   },
+   "steps": [
+    [
+     "posture",
+     "actor"
+    ],
+    [
+     "grasp",
+     "recipient"
+    ],
+    [
+     "body_contact",
+     "recipient"
+    ],
+    [
+     "ingest",
+     "recipient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 900
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "sit_work",
+   "sign": {
+    "sight": "medium"
+   },
+   "traces": [],
+   "result": "breastfeed",
+   "fail": {}
+  },
+  "eat": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 0,
+    "mouth": true,
+    "prop": [
+     "edible",
+     "herbivore_food",
+     "carnivore_food"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "ingest",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "kg",
+    "s": 1200
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "sit_work",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "crumbs"
+   ],
+   "result": "eat",
+   "fail": {}
+  },
+  "drink": {
+   "roles": {
+    "patient": "food",
+    "source": "place"
+   },
+   "need": {
+    "hands": 0,
+    "mouth": true,
+    "prop": [
+     "drinkable"
+    ]
+   },
+   "steps": [
+    [
+     "grasp",
+     "patient"
+    ],
+    [
+     "ingest",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "l",
+    "s": 240
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "drink",
+   "fail": {}
+  },
+  "cook": {
+   "roles": {
+    "patient": "food",
+    "instrument": "tool"
+   },
+   "need": {
+    "hands": 1,
+    "prop": [
+     "cookable"
+    ]
+   },
+   "steps": [
+    [
+     "keep_doing",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 60
+   },
+   "skill": "craft",
+   "difficulty": "easy",
+   "met": "cook",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "cook",
+   "fail": {
+    "-1": "under",
+    "-2": "burnt",
+    "-3": "injury_burn"
+   },
+   "resolve": [
+    "boil",
+    "bake",
+    "fry",
+    "roast"
+   ]
+  },
+  "taste": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 0,
+    "mouth": true,
+    "prop": [
+     "edible",
+     "drinkable",
+     "cookable",
+     "fermentable"
+    ]
+   },
+   "steps": [
+    [
+     "perceive",
+     "patient"
+    ],
+    [
+     "ingest",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 10
+   },
+   "skill": "attention",
+   "difficulty": "easy",
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "taste",
+   "fail": {
+    "-1": "miss",
+    "-2": "miss",
+    "-3": "miss"
+   }
+  },
+  "sniff": {
+   "roles": {
+    "patient": "food"
+   },
+   "need": {
+    "hands": 0,
+    "prop": [
+     "edible",
+     "drinkable",
+     "cookable",
+     "fermentable",
+     "perishable"
+    ]
+   },
+   "steps": [
+    [
+     "perceive",
+     "patient"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 5
+   },
+   "skill": "attention",
+   "difficulty": "routine",
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [],
+   "result": "sniff",
+   "fail": {
+    "-1": "miss",
+    "-2": "miss",
+    "-3": "miss"
+   }
+  },
+  "spit": {
+   "roles": {},
+   "need": {
+    "hands": 0
+   },
+   "steps": [
+    [
+     "expel",
+     "actor"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 3
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "small"
+   },
+   "traces": [
+    "spit_mark"
+   ],
+   "result": "spit",
+   "fail": {}
+  },
+  "vomit": {
+   "roles": {},
+   "need": {
+    "hands": 0
+   },
+   "steps": [
+    [
+     "posture",
+     "actor"
+    ],
+    [
+     "expel",
+     "actor"
+    ]
+   ],
+   "work": {
+    "unit": "fixed",
+    "s": 60
+   },
+   "skill": null,
+   "difficulty": null,
+   "met": "stand",
+   "sign": {
+    "sight": "medium",
+    "smell": "vomit"
+   },
+   "traces": [
+    "vomit"
+   ],
+   "result": "vomit",
+   "fail": {}
+  }
+ },
+ "traces": {
+  "offcuts": {
+   "sense": "sight",
+   "fade_h": 48
+  },
+  "peelings": {
+   "sense": "sight",
+   "fade_h": 72
+  },
+  "offal": {
+   "sense": "smell",
+   "fade_h": 96
+  },
+  "blood": {
+   "sense": "sight",
+   "fade_h": 120
+  },
+  "feathers": {
+   "sense": "sight",
+   "fade_h": 240
+  },
+  "flour_dust": {
+   "sense": "sight",
+   "fade_h": 24
+  },
+  "shells": {
+   "sense": "sight",
+   "fade_h": 720
+  },
+  "stew_smell": {
+   "sense": "smell",
+   "fade_h": 2
+  },
+  "fried_smell": {
+   "sense": "smell",
+   "fade_h": 3
+  },
+  "baked_smell": {
+   "sense": "smell",
+   "fade_h": 3
+  },
+  "smoking_smell": {
+   "sense": "smell",
+   "fade_h": 24
+  },
+  "sour_smell": {
+   "sense": "smell",
+   "fade_h": 12
+  },
+  "byre_smell": {
+   "sense": "smell",
+   "fade_h": 6
+  },
+  "puddle": {
+   "sense": "sight",
+   "fade_h": 3
+  },
+  "crumbs": {
+   "sense": "sight",
+   "fade_h": 24
+  },
+  "spit_mark": {
+   "sense": "sight",
+   "fade_h": 1
+  },
+  "vomit": {
+   "sense": "smell",
+   "fade_h": 48
+  },
+  "rot_smell": {
+   "sense": "smell",
+   "fade_h": 24
+  },
+  "ash": {
+   "sense": "sight",
+   "fade_h": 240
+  }
+ }
+}

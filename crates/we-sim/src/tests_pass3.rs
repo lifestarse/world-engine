@@ -1,0 +1,201 @@
+//! Pass-3 tests: cataclysm consequences, engagement through we-society, the event-log envelope,
+//! store effects applied by the router, gear items, contests and the planet patch ground.
+use crate::action::NoExecutor;
+use crate::daily::advance_minutes;
+use crate::events::{to_event, SimEvent};
+use crate::oracles::WorldOracles;
+use crate::state::{PersonInit, Relation, SiteState, WorldState};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use we_contracts::effect::{Effect, ThingSpec};
+use we_contracts::keys::{PolityId, SpecKey, StateKey};
+use we_contracts::scales::{ItemKind, ItemState, Posture};
+use we_core::event::Scope;
+use we_core::id::{ActorId, CellId, PersonId, PlaceId, SiteId, WorldSeed};
+use we_core::sched::Lod;
+use we_core::time::Instant;
+
+fn site() -> SiteId {
+    SiteId { cell: CellId(7), nth: 0 }
+}
+
+fn small_world(seed: u64, or: &WorldOracles, n: usize) -> (WorldState, Vec<PersonId>) {
+    let now = Instant::at_minute(10_000);
+    let mut st = WorldState::new(WorldSeed(seed), now);
+    let mut a = SiteState::new(site(), 45.0, 10.0, now);
+    a.lod = Lod::Active;
+    a.population = 800;
+    st.add_site(a);
+    let mut ids = Vec::new();
+    for i in 0..n {
+        let mut init = PersonInit::new(format!("p{i}"), site());
+        init.relation = Some(Relation::Neighbor);
+        init.age = Some(20.0 + i as f64);
+        ids.push(st.add_person(or, init).expect("person").0);
+    }
+    crate::homes::assign(&mut st);
+    (st, ids)
+}
+
+fn quake_world() -> Arc<we_hazards::cataclysm::CataclysmWorld> {
+    use we_hazards::cataclysm::{example_planet, CataclysmWorld, ForcedEventSpec, Kind};
+    // The schedule is in cataclysm years since the world epoch (small_world starts at minute 10 000).
+    let t = we_hazards::cataclysm::years_of(&we_core::time::Epoch::new(Instant::at_minute(10_000)), Instant::at_minute(10_000 + 600));
+    let spec = ForcedEventSpec::new(Kind::Earthquake, t).at(45.0, 10.0).with_scale(5).num("mw", 9.0).flag("offshore", false);
+    Arc::new(CataclysmWorld::new(3, example_planet(3, 8e9, 48), vec![], vec![spec]).expect("cataclysm world"))
+}
+
+#[test]
+fn cataclysm_onset_is_reported_once_and_is_deterministic() {
+    let mut or = WorldOracles::bare();
+    or.cataclysm = Some(quake_world());
+    let run = |or: &WorldOracles, split: bool| {
+        let (mut st, _) = small_world(4, or, 6);
+        let mut ev = Vec::new();
+        if split {
+            ev.extend(advance_minutes(&mut st, or, &mut NoExecutor, 1440 + 333).expect("advance"));
+            ev.extend(advance_minutes(&mut st, or, &mut NoExecutor, 1440 * 3 - 333).expect("advance"));
+        } else {
+            ev.extend(advance_minutes(&mut st, or, &mut NoExecutor, 1440 * 4).expect("advance"));
+        }
+        (st, ev)
+    };
+    let (a, ev) = run(&or, false);
+    let onsets: Vec<&String> = ev.iter().filter_map(|e| match e { SimEvent::Hazard { kind, detail, .. } if kind == "cataclysm" => Some(detail), _ => None }).collect();
+    assert!(!onsets.is_empty(), "a Mw 9 quake under the site reaches it");
+    let uniq: std::collections::BTreeSet<&String> = onsets.iter().copied().collect();
+    assert_eq!(uniq.len(), onsets.len(), "each node onset once");
+    let (b, _) = run(&or, false);
+    assert_eq!(a.fingerprint().expect("fp"), b.fingerprint().expect("fp"));
+    let (c, _) = run(&or, true);
+    assert_eq!(a.fingerprint().expect("fp"), c.fingerprint().expect("fp"));
+    // Without a schedule nothing happens and no gap is recorded.
+    let bare = WorldOracles::bare();
+    let (mut d, _) = small_world(4, &bare, 6);
+    let ev = advance_minutes(&mut d, &bare, &mut NoExecutor, 1440 * 4).expect("advance");
+    assert!(!ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")));
+}
+
+#[test]
+fn engagement_tally_moves_the_war_score() {
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(5, &or, 6);
+    let mut sides = BTreeMap::new();
+    for (i, p) in ids.iter().enumerate() {
+        sides.insert(*p, if i < 3 { "a".to_string() } else { "b".to_string() });
+    }
+    let outcome = we_society::engagement::EngagementOutcome { dead: vec![ActorId::Person(ids[3]), ActorId::Person(ids[4])], ..Default::default() };
+    // No polity on the site: sides have no country, the delta is zero but the tally is made.
+    let r = crate::polity::settle_engagement(&mut st, &sides, &outcome, (PolityId(1), PolityId(2))).expect("two sides");
+    assert_eq!(r.tally.winner, r.side_ids.get("a").copied());
+    assert_eq!(r.delta.score, 0.0);
+    // A single side is no engagement.
+    let one: BTreeMap<PersonId, String> = ids.iter().map(|p| (*p, "a".to_string())).collect();
+    assert!(crate::polity::settle_engagement(&mut st, &one, &outcome, (PolityId(1), PolityId(2))).is_none());
+}
+
+#[test]
+fn sim_events_get_an_envelope_and_gaps_are_diagnostic() {
+    let at = Instant::at_minute(5);
+    let ev = SimEvent::Drafted { who: PersonId(9), enemy: PolityId(2) };
+    let e = to_event(&ev, at, None, Scope::World).expect("event");
+    assert_eq!(e.kind, "sim.event");
+    assert_eq!(e.actor, Some(ActorId::Person(PersonId(9))));
+    assert_eq!(e.decode::<SimEvent>().expect("decode"), Some(ev));
+    let g = to_event(&SimEvent::Gap { code: "sim.x:about".to_string() }, at, None, Scope::World).expect("gap");
+    assert!(g.is_diagnostic());
+    assert_eq!(g.kind, "core.gap");
+    let h = to_event(&SimEvent::Hazard { site: site(), kind: "event".into(), detail: "d".into() }, at, Some(we_core::id::PlanetId(1)), Scope::World).expect("hazard");
+    assert_eq!(h.scope, Scope::Site(we_core::id::PlanetId(1), site()));
+}
+
+#[test]
+fn store_effects_are_applied_and_checked_before_writing() {
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(6, &or, 2);
+    let at = st.now;
+    let me = ActorId::Person(ids[0]);
+    let place = PlaceId(77);
+    let spec = ThingSpec { spec: SpecKey::new("knife").expect("key"), kind: ItemKind::Weapon, mass_kg: 0.3, from: vec![], state: ItemState::Whole };
+    let ev = crate::effects::apply_effects(&mut st, &or, &[Effect::ItemMade { spec, by: me, at: place }, Effect::Posture { who: me, to: Posture::Sit }], None, at).expect("apply");
+    assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::Applied { .. })).count(), 2);
+    let item = st.items.at_place(place).first().map(|i| i.id).expect("made");
+    assert_eq!(st.people.get(ids[0]).and_then(|p| p.ext.posture), Some(Posture::Sit));
+    // A wrong expected state refuses the whole batch: the posture is not changed either.
+    let bad = [Effect::Posture { who: me, to: Posture::Stand }, Effect::ItemState { item, from: Some(ItemState::Broken), to: ItemState::Wet }];
+    assert!(crate::effects::apply_effects(&mut st, &or, &bad, None, at).is_err());
+    assert_eq!(st.people.get(ids[0]).and_then(|p| p.ext.posture), Some(Posture::Sit));
+    crate::effects::apply_effects(&mut st, &or, &[Effect::ItemState { item, from: Some(ItemState::Whole), to: ItemState::Broken }], None, at).expect("state");
+    assert_eq!(st.items.get(item).map(|i| i.state), Some(ItemState::Broken));
+    // Item.hidden has its own effect (requests/we-sim.md 24); an unknown item refuses the batch.
+    crate::effects::apply_effects(&mut st, &or, &[Effect::ItemHidden { item, hidden: true }], None, at).expect("hide");
+    assert_eq!(st.items.get(item).map(|i| i.hidden), Some(true));
+    assert!(crate::effects::apply_effects(&mut st, &or, &[Effect::ItemHidden { item: we_core::id::ItemId(987_654), hidden: true }], None, at).is_err());
+    crate::effects::apply_effects(&mut st, &or, &[Effect::ItemHidden { item, hidden: false }], None, at).expect("show");
+    assert_eq!(st.items.get(item).map(|i| i.hidden), Some(false));
+    let lit = StateKey::new("fire.lit").expect("key");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::PlaceState { place, from: None, to: lit.clone() }], None, at).expect("place");
+    assert_eq!(st.place_states.get(&place), Some(&lit));
+}
+
+#[test]
+fn carried_gear_becomes_items_idempotently() {
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(7, &or, 1);
+    let pid = ids[0];
+    if let Some(p) = st.people.get_mut(pid) {
+        *p.econ.stock.0.entry(we_contracts::keys::GoodId::new("sword").expect("good")).or_insert(0) += 2;
+    }
+    crate::gear::sync(&mut st);
+    let swords = |st: &WorldState| st.items.on(ActorId::Person(pid)).iter().filter(|i| i.spec.as_str() == "sword").count();
+    assert_eq!(swords(&st), 2);
+    crate::gear::sync(&mut st);
+    assert_eq!(swords(&st), 2, "a second sync makes nothing new");
+    if let Some(p) = st.people.get_mut(pid) {
+        p.econ.stock.0.insert(we_contracts::keys::GoodId::new("sword").expect("good"), 1);
+    }
+    crate::gear::sync(&mut st);
+    assert_eq!(swords(&st), 1);
+}
+
+#[test]
+fn contests_use_opposed_rolls() {
+    use we_checks::resolve::Rolled;
+    use we_core::scale::Degree;
+    struct R(ActorId, Degree, Option<i32>);
+    impl Rolled for R {
+        fn actor(&self) -> ActorId {
+            self.0
+        }
+        fn degree(&self) -> Degree {
+            self.1
+        }
+        fn margin(&self) -> Option<i32> {
+            self.2
+        }
+    }
+    let (a, b) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)));
+    assert!(crate::action::contest_won(&R(a, Degree::Success, Some(10)), &R(b, Degree::Success, Some(3))));
+    assert!(!crate::action::contest_won(&R(a, Degree::Success, Some(3)), &R(b, Degree::Success, Some(3))), "a tie keeps the status quo");
+    assert!(!crate::action::contest_won(&R(a, Degree::Failure, Some(-1)), &R(b, Degree::Fumble, Some(-50))), "the active side must succeed");
+}
+
+#[test]
+fn planet_refine_gives_a_real_patch_ground() {
+    let planet = we_planet::generate(1, 0, &we_planet::PlanetOverrides::earth_at(3)).expect("planet");
+    let land = (0..planet.n_cells() as u32).filter_map(|i| planet.cell(i).ok()).find(|c| c.land && !c.ice).expect("a land cell");
+    let r = planet.refine(land.lat, land.lon, we_planet::records::RefineLevel::Street, crate::patch::GRID as u32).expect("refine");
+    let g = crate::patch::PatchGround::from_refined(&r, Some(24.0)).expect("ground");
+    assert!(g.real);
+    assert_eq!(g.tiles.len(), crate::patch::GRID * crate::patch::GRID);
+    assert!(g.t_c.is_finite());
+    let (p, t) = crate::patch::planet_land_means(&planet).expect("means");
+    let eco = crate::patch::PatchGround::eco_of(&r, p, t);
+    assert!(eco.rich_land.is_finite() && eco.rich_land >= 0.0);
+    // Same planet, same ground.
+    let again = crate::patch::PatchGround::of_planet(&planet, land.lat, land.lon, Some(24.0)).expect("ground");
+    assert_eq!(g, again);
+    // A patch of the wrong size is refused.
+    let small = planet.refine(land.lat, land.lon, we_planet::records::RefineLevel::Street, 5).expect("refine");
+    assert!(crate::patch::PatchGround::from_refined(&small, None).is_err());
+}

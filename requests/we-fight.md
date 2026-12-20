@@ -1,0 +1,94 @@
+# Requests from we-fight (wave 2)
+
+Upstream API changes we-fight would like. Each has a local workaround already in place.
+
+## we-contracts (fight.rs, scales.rs)
+
+1. **FightStatus has no Fainted or Grabbed.** s10 2.8 lists both. Workaround: sheet conditions
+   "fainted", "unconscious" and "grabbed" (see we_fight::ops::cond). Request: add FightStatus::Fainted,
+   or document these condition keys as the contract.
+2. **CombatantInfo has no hunger, diet or species card** (s10 2.8 FighterInfo: hungry, eats, species_card).
+   Workaround: FightCtx.beasts: BTreeMap<ActorId, BeastDrive{hungry, eats: {Sapient | Species}}>.
+3. **FightArena has no body_r_m, and FightPlace has no surface.** Workaround: FightCtx.body_r_m and
+   FightCtx.surfaces. FightPlace.line is a segment (Xy, Xy), while s10 has Option<SideId>, so breach takes
+   "enemy line members" to mean able enemies within the breacher's reach of the end point.
+4. **passive_attention(observer, signal: f64, env)**: the meaning of the f64 is not defined.
+   we-fight passes the distance in metres and handles occlusion itself (a rear contact counts as unseen).
+   Request: a Signal struct {distance_m, size_m, occluded, source_db, ambient_db}.
+5. **env_advance gets no statuses or position**, so the port cannot tell that a body is Under. Effort goes
+   in as MET (FightParams.met_*), and Under/surfaced are handled in the resolver. Request: a PlaceEnv
+   {body_env, statuses, posture}, plus BodyEnvEventKind::{Under, Surfaced}.
+6. **morale has no Stream**, so a port that wants dice must key its own. KernelPorts keeps a stream for this.
+7. **FightEvent has no op list.** The ops come back next to the events in MomentResult.ops, and
+   we_fight::apply(st, ops, ports) replays them.
+8. **WeaponRecord has no range_m, contact_cm2 or skill.** Workaround (pass 2): FightCtx.ranged
+   (WeaponKey -> RangedSpec{range_m, max_range_m}, filled by KernelPorts::ranged_specs from the we-checks
+   catalogue). reach_m stays the longest strike distance; a missile weapon does not engage (free strikes and
+   breach lines use arm reach) and a point-blank shot takes FightParams.point_blank_disadvantage.
+9. **FightItem has no wet_mass_kg and no consumed flag.** Workaround (pass 2): FightCtx.wet_mass_kg, used
+   for drag loads while the body is in water. A consumed aid item is
+   removed (Op::ItemGone).
+10. **Effect::Move needs a world PlaceId.** Workaround (pass 2): FightCtx.world_place; when set, every
+    changed arena point emits Effect::Move{who, Location{place, pos}}. Request: FightArena.place. Effects emitted: Wound, Posture, Grab, Forced, Surrender, Aid.
+
+## we-checks
+
+11. **AttackOpts has no defender-side disadvantage.** s10 5.5.6 gives a defense on the flank one
+    disadvantage. StrikeSpec.defense_disadvantage is filled, but KernelPorts cannot pass it on.
+    Request: AttackOpts.defense_disadvantage. Workaround (pass 2): KernelPorts adds it to the attacker's
+    advantage count.
+
+## Pass 2 additions
+
+12. **BodyEnvEventKind handling.** we-fight now maps ColdShock/Gasp (event cold_shock, reaction lost),
+    HandsNumb/ReleasedGrip (event hands_numb, grab released) and Hypothermia/Heatstroke (event body_strain).
+    KernelPorts.env_advance emits ColdShock on entry into water below 15 C, OutOfWater on leaving, and
+    Hypothermia when a step from a normal core ends below 35 C. It remembers immersion with an "immersed"
+    sheet condition. Request: carry core temperature and immersion time on ActorSheet (or a body state
+    handle in env_advance) so that cooling accumulates across moments.
+
+## Pass 3 additions
+
+13. **Body state carried on sheet memo conditions (workaround for items 5 and 12).** KernelPorts.env_advance
+    now carries core temperature (`core_c`), shivering reserve (`shiver_reserve`), immersion seconds
+    (`immersed`), held-breath seconds (`breath_held`) and the hands-numb mark (`hands_numb`) as sheet
+    conditions whose `until_s` holds the value, not an expiry. Cooling now composes across moments
+    through we-checks cold_state from_state. The resolver passes a transient `head_under` condition when
+    the actor is Under and strips it from the returned sheet. Breath-hold is 60 s, 15 s in the cold-shock
+    window, halved above 4 MET and 0 when unconscious. Past it come Aspirate, then Faint after 30 s more,
+    then Drowned after 180 s more. Core below 30 C gives Faint and below 24 C gives Death. Hands go numb
+    after 300 + 60*T s in water below 15 C. All of these values are [unverified].
+    Request: add `core_c`, `shiver_reserve`, `immersed_s` and `breath_held_s` (or one opaque body-state
+    blob) to ActorSheet, and statuses and posture to env_advance. A layer that prunes conditions by
+    `until_s` would reset these memos.
+14. **New fight codes**: `aspirated` (Aspirate costs the reaction) and `woke` (Woke clears Fainted). There
+    are 69 codes now.
+
+
+## 15. (pass 4) Body-port markers and death that sticks
+
+- The fight passes two transient sheet markers to `env_advance`: `head_under` (the actor is Under in water) and `airway_shut` (a holder keeps a body hold on a captive who is prone or held from behind, which is a [NEW] choke). The port removes both from the sheet it returns. A real contract field, such as `env_advance(.., airway: Airway{Open, Water, Compressed})`, would replace them.
+- A body-port `Death` (cold, heat, asphyxia) has no FightStatus. The fight records it as the sheet condition `dead` and sets `Out`. Asking for `FightStatus::Dead` (or for `vital_status` to read the port's own death) would remove this workaround.
+- The heat balance in KernelPorts is local to we-fight, a one-node Gagge-style model in `kernel::heat_balance`. we-checks has a cold model but no heat model. Asking we-checks for `heat_state(body, HeatExposure{air_c, rh, wind, radiant_w_m2, clo, met, hours, start_c})` to mirror `cold_state`.
+- New fight code `choked` (70 codes now). Body events now carry a `cause` (`heat` or `asphyxia`), which the `fainted` and `died` events pass on in `data.cause`.
+
+## Pass 5 (review fixes)
+
+- The `dead` sheet condition is now read as VitalStatus::Dead by the fight's `vital()` and by KernelPorts::vital_status, so a body-port or shock death is reported once and counted as killed. A ShockEffect::Dead save now kills (cond `dead` + Out + `died{cause: shock}`). Request (unchanged): FightStatus::Dead or a contract-level death marker.
+- FightPlace.line is a segment, so "gap of an enemy line" is read as: some able enemy stands within its own engagement reach of the segment (or, with no segment, of the gap rim); otherwise `breach_blocked{not_enemy_line}`. RearContact.of is limited to those line members. Request: FightPlace.line_side: Option<SideId>.
+- FightItem still has no `consumed` flag: FightCtx.reusable (a set of ItemId) lists aid items that are not consumed; the others are removed after a successful aid. Request: FightItem.consumed.
+
+## Integration round 1 status (2026-12-20)
+
+- OPEN: nothing in this file was implemented upstream in this round; every local workaround named above is still in place and still needed.
+
+## Integration round 2 status (2026-12-20)
+
+- RESOLVED: item 1 (Fainted) and item 15 (death that sticks) - `FightStatus::Fainted` and `FightStatus::Dead` exist; every faint / wake / death op now sets the status as well as the sheet condition; `FightState::active` drops Dead; predicates read both. Tests check the statuses.
+- RESOLVED: item 11 - `AttackOpts.defense_disadvantage`; the kernel passes the flank disadvantage to the defender roll (no more attacker-advantage workaround); test `defence_disadvantage_weakens_the_defenders_roll`.
+- OPEN: item 1 (Grabbed status: grabs still live in `FightState.grabs`), items 2-10, 12-14.
+
+## Integration round 3 status (2026-12-20)
+
+- RESOLVED: item 1 (Grabbed) - `FightStatus::Grabbed`; a body hold sets it on the target and `Op::Release` clears it when the last body hold ends (also for numb hands); `predicates::held` reads it. Test in `grapple_cases`.
+- OPEN: items 2-10, 12-14.

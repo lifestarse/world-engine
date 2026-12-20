@@ -1,0 +1,66 @@
+{
+ "gamble": {
+  "offence": null,
+  "when": "law_bans:gamble"
+ },
+ "no_consent_struck": {
+  "offence": "struck",
+  "when": "patient_no_consent"
+ },
+ "foreign_beast_hurt": {
+  "offence": null,
+  "when": "patient_owned_other"
+ },
+ "mock": {
+  "offence": "insulted",
+  "when": "patient_hears"
+ },
+ "deface": {
+  "offence": "stole",
+  "when": "patient_owned_other"
+ },
+ "foreign_harvest": {
+  "offence": "stole",
+  "when": "material_owned_other"
+ },
+ "touch_unasked": {
+  "offence": "insulted",
+  "when": "patient_no_consent"
+ },
+ "mark_unasked": {
+  "offence": "wounded",
+  "when": "patient_no_consent"
+ },
+ "foreign_rite": {
+  "offence": null,
+  "when": "custom_strange_public"
+ },
+ "foreign_thing": {
+  "offence": "stole",
+  "when": "material_owned_other"
+ },
+ "foreign_beast": {
+  "offence": "stole",
+  "when": "patient_owned_other"
+ },
+ "rite_without_right": {
+  "offence": null,
+  "when": "officiant_missing_public"
+ },
+ "trespass_grave": {
+  "offence": "trespass",
+  "when": "place_owned_other"
+ },
+ "trespass_sacred": {
+  "offence": "trespass",
+  "when": "destination_closed"
+ },
+ "foreign_thing_claim": {
+  "offence": "stole",
+  "when": "patient_owned_other"
+ },
+ "curse": {
+  "offence": "insulted",
+  "when": "recipient_hears"
+ }
+}

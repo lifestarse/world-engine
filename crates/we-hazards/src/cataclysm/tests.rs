@@ -1,0 +1,825 @@
+//! Ports of the p5 section 6 test cases plus determinism and [NEW] mechanics.
+
+use super::*;
+use crate::physics;
+use std::collections::BTreeSet;
+
+fn tech() -> Vec<TechEpoch> {
+    vec![TechEpoch {
+        t0: 0.0,
+        t1: 500.0,
+        warheads: 4000,
+        warhead_kt: 100.0,
+        war_risk: 0.02,
+        reactors: 400,
+        stations: 2,
+        station_mass_t: 420.0,
+        biolab: 1.0,
+        grid: 1.0,
+        spread_km_yr: 20000.0,
+        telescopes: true,
+        ..TechEpoch::default()
+    }]
+}
+
+fn planet(seed: u64) -> PlanetInput {
+    example_planet(seed, 8e9, 48)
+}
+
+fn forced(kind: Kind) -> ForcedEventSpec {
+    ForcedEventSpec::new(kind, 100.0).at(10.0, 20.0).with_scale(5)
+}
+
+fn world(seed: u64, p: &PlanetInput, tech: Vec<TechEpoch>, forced: Vec<ForcedEventSpec>) -> CataclysmWorld {
+    CataclysmWorld::new(seed, p.clone(), tech, forced).unwrap()
+}
+
+fn chain_for(spec: ForcedEventSpec) -> std::sync::Arc<Chain> {
+    let kind = spec.kind;
+    let w = world(11, &planet(11), vec![], vec![spec]);
+    w.chain(&EventId::Forced { i: 0, kind }).unwrap()
+}
+
+fn json<T: serde::Serialize>(x: &T) -> String {
+    serde_json::to_string(x).unwrap()
+}
+
+fn kinds(k: &[Kind]) -> Option<BTreeSet<Kind>> {
+    Some(k.iter().copied().collect())
+}
+
+#[test]
+fn tier_rates_match_reference() {
+    let w = world(7, &planet(7), tech(), vec![]);
+    let rate = |key: &str| w.tiers().iter().find(|t| t.key.to_string() == key).map(|t| t.rate).unwrap();
+    let close = |a: f64, b: f64| (a - b).abs() / b < 0.02;
+    assert!(close(rate("eq0"), 45.13), "{}", rate("eq0"));
+    assert!(close(rate("eq1"), 4.564));
+    assert!(close(rate("eq2"), 0.4195));
+    assert!(close(rate("vo0"), 0.08));
+    assert!(close(rate("vo4"), 1.9e-5));
+    assert!(close(rate("im0"), 6.10e-3));
+    assert!(close(rate("im4"), 1.51e-8));
+    assert!(close(rate("fl0"), 9e-3));
+    assert!(close(rate("sn2"), 8.39e-9));
+    assert!(close(rate("dr0"), 1.297));
+    assert!(close(rate("bl0"), 0.4377));
+    assert!(close(rate("gh0"), 2.85e-8));
+    assert!(close(rate("pa0"), 0.0225));
+    assert!(close(rate("nuar0_t0.0"), 0.014));
+    assert!(close(rate("rent0_t0.0"), 0.072));
+    assert!(close(rate("enic1_t0.0"), 3e-4));
+    assert!(close(rate("stll0_t0.0"), 0.04));
+    let t = w.tiers().iter().find(|t| t.key.to_string() == "vo4").unwrap();
+    assert_eq!(t.bucket_years, 1e5);
+    assert_eq!(t.lookback, 3000.0);
+    let total: f64 = w.tiers().iter().map(|t| t.rate).sum();
+    assert!((total - 52.4).abs() < 1.0, "{total}");
+}
+
+#[test]
+fn same_seed_same_events() {
+    let p = planet(7);
+    let a = world(7, &p, tech(), vec![]).events(0.0, 50.0, EventFilter::default()).unwrap();
+    let b = world(7, &p, tech(), vec![]).events(0.0, 50.0, EventFilter::default()).unwrap();
+    assert_eq!(json(&a), json(&b));
+    let c = world(8, &p, tech(), vec![]).events(0.0, 50.0, EventFilter::default()).unwrap();
+    let ta: Vec<f64> = a.iter().map(|e| e.t).collect();
+    let tc: Vec<f64> = c.iter().map(|e| e.t).collect();
+    assert_ne!(ta, tc);
+}
+
+#[test]
+fn query_order_independent() {
+    let p = planet(7);
+    let whole = world(7, &p, tech(), vec![]).events(0.0, 40.0, EventFilter::default()).unwrap();
+    let w = world(7, &p, tech(), vec![]);
+    let mut parts = Vec::new();
+    for (a, b) in [(30.0, 40.0), (0.0, 10.0), (20.0, 30.0), (10.0, 20.0)] {
+        parts.extend(w.events(a, b, EventFilter::default()).unwrap());
+    }
+    parts.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.id.cmp(&b.id)));
+    assert_eq!(json(&whole), json(&parts));
+}
+
+#[test]
+fn hazard_order_independent_and_pure() {
+    let p = planet(7);
+    let pts = [(10.0, 20.0, 12.5), (-30.0, 100.0, 40.0), (50.0, -70.0, 3.0)];
+    let a = world(7, &p, tech(), vec![]);
+    let first: Vec<Hazard> = pts.iter().map(|&(la, lo, t)| a.hazard(la, lo, t, Detail::Near, None).unwrap()).collect();
+    let b = world(7, &p, tech(), vec![]);
+    let mut second: Vec<Hazard> = pts.iter().rev().map(|&(la, lo, t)| b.hazard(la, lo, t, Detail::Near, None).unwrap()).collect();
+    second.reverse();
+    assert_eq!(json(&first), json(&second));
+    let before = a.events(0.0, 20.0, EventFilter::default()).unwrap();
+    for i in 0..20 {
+        let f = f64::from(i);
+        a.hazard(f * 5.0 - 45.0, f * 9.0, f, Detail::Near, None).unwrap();
+        a.signs(f * 5.0 - 45.0, f * 9.0, f).unwrap();
+    }
+    assert_eq!(before, a.events(0.0, 20.0, EventFilter::default()).unwrap());
+}
+
+#[test]
+fn state_round_trip() {
+    let p = planet(7);
+    let w = world(7, &p, tech(), vec![forced(Kind::Impact).num("diameter_km", 2.0)]);
+    let text = json(&w.state());
+    let back = CataclysmWorld::from_state(serde_json::from_str(&text).unwrap()).unwrap();
+    assert_eq!(text, json(&back.state()));
+    assert_eq!(w.events(90.0, 110.0, EventFilter::default()).unwrap(), back.events(90.0, 110.0, EventFilter::default()).unwrap());
+    assert_eq!(w.hazard(10.0, 20.0, 100.5, Detail::Near, None).unwrap(), back.hazard(10.0, 20.0, 100.5, Detail::Near, None).unwrap());
+    // chains are shared immutable values: a caller's copy cannot leak back
+    let id = EventId::Forced { i: 0, kind: Kind::Impact };
+    let mut c = (*w.chain(&id).unwrap()).clone();
+    c.nodes[0].losses.deaths = 99.0;
+    assert_ne!(w.chain(&id).unwrap().nodes[0].losses.deaths, 99.0);
+}
+
+#[test]
+fn quake_rate_matches_law() {
+    let w = world(3, &planet(3), vec![], vec![]);
+    let n = w.events(0.0, 2000.0, EventFilter { min_scale: 2, kinds: kinds(&[Kind::Earthquake]), limit: 2e6 }).unwrap().len() as f64;
+    let expected = (physics::quake_rate_above(7.5) - physics::quake_rate_above(9.6)) * 2000.0;
+    assert!((n - expected).abs() / expected < 0.2, "{n} vs {expected}");
+}
+
+#[test]
+fn no_tech_no_technogenic() {
+    let w = world(3, &planet(3), vec![], vec![]);
+    let evs = w.events(0.0, 1000.0, EventFilter::default()).unwrap();
+    assert!(evs.iter().all(|e| !e.kind.is_tech()));
+}
+
+#[test]
+fn ice_ages() {
+    let w = world(3, &planet(3), vec![], vec![]);
+    let lows: Vec<Baseline> = (0..1000).map(|k| w.baseline(f64::from(k) * 1000.0)).collect();
+    let coldest = lows.iter().map(|b| b.temp_anomaly_k).fold(0.0, f64::min);
+    assert!(coldest < -4.5 && coldest > -7.5, "{coldest}");
+    assert!(lows.iter().map(|b| b.sea_level_m).fold(0.0, f64::min) < -90.0);
+    let ages = w.events(0.0, 1e6, EventFilter { min_scale: 4, kinds: kinds(&[Kind::IceAge]), limit: 2e6 }).unwrap();
+    assert!((5..=40).contains(&ages.len()), "{}", ages.len());
+    assert!(ages.iter().all(|e| e.tier == TierRef::Orbital && e.scale == 4));
+}
+
+#[test]
+fn all_kinds_appear() {
+    let want = [Kind::Earthquake, Kind::Volcano, Kind::Impact, Kind::Drought, Kind::CropBlight, Kind::ReactorAccident, Kind::StationFall];
+    let mut ok = false;
+    for seed in 0..10 {
+        let w = world(seed, &planet(5), tech(), vec![]);
+        let seen: BTreeSet<Kind> = w.events(0.0, 200.0, EventFilter::default()).unwrap().iter().map(|e| e.kind).collect();
+        if want.iter().all(|k| seen.contains(k)) {
+            ok = true;
+            break;
+        }
+    }
+    assert!(ok);
+}
+
+#[test]
+fn reactor_rate_per_epoch_and_future_epochs() {
+    let p = planet(21);
+    let t = vec![TechEpoch { t0: 0.0, t1: 2000.0, reactors: 500, ..TechEpoch::default() }];
+    let w = world(4, &p, t, vec![]);
+    let f = |a, b| w.events(a, b, EventFilter { min_scale: 1, kinds: kinds(&[Kind::ReactorAccident]), limit: 2e6 }).unwrap();
+    let n = f(0.0, 2000.0).len() as f64;
+    assert!((n - 200.0).abs() < 60.0, "{n}");
+    assert!(f(2000.0, 3000.0).is_empty());
+    let base = vec![TechEpoch { t1: 100.0, ..tech()[0].clone() }];
+    let mut more = base.clone();
+    more.push(TechEpoch { t0: 5000.0, t1: 5100.0, war_risk: 0.5, reactors: 4000, ..tech()[0].clone() });
+    let tk = kinds(&[Kind::NuclearWar, Kind::ReactorAccident, Kind::StationFall, Kind::EngineeredEpidemic]);
+    for seed in 0..10 {
+        let a = world(seed, &p, base.clone(), vec![]).events(0.0, 100.0, EventFilter { min_scale: 1, kinds: tk.clone(), limit: 2e6 }).unwrap();
+        let b = world(seed, &p, more.clone(), vec![]).events(0.0, 100.0, EventFilter { min_scale: 1, kinds: tk.clone(), limit: 2e6 }).unwrap();
+        assert_eq!(json(&a), json(&b));
+    }
+}
+
+#[test]
+fn reactor_lasts_thirty_years() {
+    let w = world(5, &planet(21), tech(), vec![]);
+    let evs = w.events(0.0, 400.0, EventFilter { min_scale: 1, kinds: kinds(&[Kind::ReactorAccident]), limit: 2e6 }).unwrap();
+    assert!(!evs.is_empty());
+    for e in evs.iter().take(10) {
+        let n = &w.chain(&e.id).unwrap().nodes[0];
+        assert!((n.t_end - n.t_start - 30.0).abs() < 1e-6);
+    }
+    let e = &evs[0];
+    let n = w.chain(&e.id).unwrap().nodes[0].clone();
+    let h = w.hazard(n.lat, n.lon, e.t + 10.0, Detail::Near, None).unwrap();
+    assert!(h.active.iter().any(|a| a.node == n.id));
+}
+
+#[test]
+fn big_impact_full_chain() {
+    let c = chain_for(forced(Kind::Impact).num("diameter_km", 10.0).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", true).num("angle_deg", 45.0));
+    for s in [NodeKind::Impact, NodeKind::Tsunami, NodeKind::DustVeil, NodeKind::CropFailure, NodeKind::Famine, NodeKind::Refugees] {
+        assert!(c.stages.contains(&s), "{s:?} {:?}", c.stages);
+    }
+    assert!(c.world_losses.deaths > 0.5, "{}", c.world_losses.deaths);
+    let ids: BTreeSet<&str> = c.nodes.iter().map(|n| n.id.as_str()).collect();
+    for n in &c.nodes {
+        assert!(n.cause.as_deref().is_none_or(|x| ids.contains(x)));
+        assert!(n.t_start <= n.t_end);
+    }
+    if let EventParams::Impact { energy_mt, transient_km, crater_km, .. } = w_params(&c) {
+        assert!((5e7..2e8).contains(&energy_mt));
+        assert!(transient_km > 40.0 && crater_km > 90.0);
+    }
+}
+
+fn w_params(c: &Chain) -> EventParams {
+    let w = world(11, &planet(11), vec![], vec![forced(Kind::Impact).num("diameter_km", 10.0).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", true).num("angle_deg", 45.0)]);
+    w.event(&c.event).unwrap().params
+}
+
+#[test]
+fn causes_precede_effects() {
+    let c = chain_for(forced(Kind::Volcano).num("vei", 8.0));
+    for n in &c.nodes {
+        if let Some(cause) = &n.cause {
+            let p = c.nodes.iter().find(|m| &m.id == cause).unwrap();
+            assert!(p.t_start <= n.t_start);
+        }
+    }
+    assert!(c.world_losses.deaths > 0.01);
+}
+
+#[test]
+fn losses_in_range() {
+    let w = world(11, &planet(11), tech(), vec![]);
+    for e in w.events(0.0, 300.0, EventFilter::scale(2)).unwrap().iter().take(200) {
+        let c = w.chain(&e.id).unwrap();
+        for v in c.world_losses.all() {
+            assert!((0.0..=1.0).contains(&v), "{v}");
+        }
+        for n in &c.nodes {
+            for v in n.losses.all() {
+                assert!((0.0..=1.0).contains(&v), "{v} {}", n.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn small_quake_stays_local_and_tsunami_rules() {
+    let c = chain_for(forced(Kind::Earthquake).num("mw", 6.6).flag("offshore", false));
+    assert_eq!(c.stages, vec![NodeKind::Earthquake]);
+    assert!(c.world_losses.deaths < 1e-3);
+    let a = chain_for(forced(Kind::Earthquake).num("mw", 8.8).flag("offshore", true).flag("thrust", true));
+    let b = chain_for(forced(Kind::Earthquake).num("mw", 8.8).flag("offshore", false).flag("thrust", true));
+    assert!(a.stages.contains(&NodeKind::Tsunami));
+    assert!(!b.stages.contains(&NodeKind::Tsunami));
+    // [NEW] aftershocks exist and never exceed the Bath cap
+    assert!(!a.aftershocks.is_empty());
+    for n in &a.aftershocks {
+        assert!(n.peak <= 8.8 - physics::BATH_DM + 1e-9);
+        assert!(n.t_start >= a.t);
+    }
+}
+
+#[test]
+fn nuclear_war_and_yield_scaling() {
+    let c = chain_for(forced(Kind::NuclearWar).num("share_used", 1.0).num("warheads", 4000.0).num("warhead_kt", 100.0));
+    assert!(c.stages.contains(&NodeKind::DustVeil));
+    assert!(c.stages.contains(&NodeKind::Famine));
+    assert!(c.world_losses.deaths > 0.2, "{}", c.world_losses.deaths);
+    let p = planet(21);
+    let direct = |n: f64, kt: f64| {
+        let w = world(21, &p, vec![], vec![forced(Kind::NuclearWar).num("share_used", 1.0).num("warheads", n).num("warhead_kt", kt)]);
+        let c = w.chain(&EventId::Forced { i: 0, kind: Kind::NuclearWar }).unwrap();
+        c.nodes[0].losses.deaths * c.nodes[0].pop_share
+    };
+    let out: Vec<f64> = [1.0, 15.0, 100.0].iter().map(|&kt| direct(24.0, kt)).collect();
+    assert!(out[0] * 8e9 < 5e6);
+    assert!(out[0] < out[1] && out[1] < out[2]);
+    assert!(direct(240.0, 10.0) > 1.5 * direct(24.0, 100.0));
+}
+
+#[test]
+fn pandemic_arrival_delay() {
+    let spec = forced(Kind::Pandemic).num("mortality", 0.3).num("r0", 2.5);
+    let w = world(11, &planet(11), vec![TechEpoch { t0: 0.0, t1: 1000.0, spread_km_yr: 1000.0, ..TechEpoch::default() }], vec![spec]);
+    let c = w.chain(&EventId::Forced { i: 0, kind: Kind::Pandemic }).unwrap();
+    let n = &c.nodes[0];
+    let (fl, fo) = (-n.lat, n.lon + 180.0);
+    let before = w.hazard(fl, fo, 100.5, Detail::Near, None).unwrap();
+    assert!(!before.channels.contains_key(&HazardChannel::Disease));
+    let after = w.hazard(fl, fo, 100.0 + 20015.0 / 1000.0 + 0.1, Detail::Near, None).unwrap();
+    assert!(after.channels.contains_key(&HazardChannel::Disease));
+    assert!(c.t_end_effective >= c.nodes[0].t_end + 19.0);
+}
+
+#[test]
+fn forced_pandemic_rejects_unknown_param() {
+    let spec = forced(Kind::Pandemic).num("mortality", 0.3).num("speed_km_yr", 1000.0);
+    let e = CataclysmWorld::new(1, planet(11), vec![], vec![spec]).unwrap_err();
+    assert!(e.field.contains("speed_km_yr"), "{e}");
+}
+
+#[test]
+fn historical_scales() {
+    let at = |s: ForcedEventSpec| chain_for(s.at(20.0, 40.0));
+    let chel = at(forced(Kind::Impact).num("diameter_km", 0.019).num("density", 3300.0).num("velocity_km_s", 19.0).flag("ocean", false));
+    assert_eq!(chel.stages, vec![NodeKind::Impact]);
+    assert!(chel.world_losses.deaths < 1e-6);
+    let pina = at(forced(Kind::Volcano).num("vei", 6.0));
+    assert!(!pina.stages.contains(&NodeKind::Famine));
+    assert!(pina.world_losses.deaths < 1e-4, "{}", pina.world_losses.deaths);
+    let tamb = at(forced(Kind::Volcano).num("vei", 7.18));
+    assert!(tamb.world_losses.deaths < 0.005);
+    let flu = at(forced(Kind::Pandemic).num("mortality", 0.027).num("r0", 2.0));
+    assert!((0.02..=0.04).contains(&flu.world_losses.deaths), "{}", flu.world_losses.deaths);
+    let q = at(forced(Kind::Earthquake).num("mw", 9.0).flag("offshore", true).flag("thrust", true));
+    assert!(q.world_losses.deaths < 0.002, "{}", q.world_losses.deaths);
+    let r = at(forced(Kind::ReactorAccident).num("severity", 1.0));
+    assert!(!r.stages.contains(&NodeKind::War) && !r.stages.contains(&NodeKind::StateCollapse));
+    assert!(r.world_losses.deaths < 1e-4);
+}
+
+#[test]
+fn full_chain_reachable() {
+    let want = vec![NodeKind::Impact, NodeKind::Tsunami, NodeKind::DustVeil, NodeKind::CropFailure, NodeKind::Famine, NodeKind::Refugees, NodeKind::War, NodeKind::StateCollapse, NodeKind::KnowledgeLoss];
+    let p = planet(11);
+    let spec = forced(Kind::Impact).num("diameter_km", 10.0).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", true);
+    let hits = (0..30)
+        .filter(|&s| {
+            let w = world(s, &p, vec![], vec![spec.clone()]);
+            w.chain(&EventId::Forced { i: 0, kind: Kind::Impact }).unwrap().stages == want
+        })
+        .count();
+    assert!(hits > 0);
+}
+
+#[test]
+fn subcritical_pandemic_kills_nobody() {
+    for r0 in [0.9, 1.0] {
+        let c = chain_for(forced(Kind::Pandemic).num("mortality", 0.01).num("r0", r0));
+        assert_eq!(c.stages, vec![NodeKind::Pandemic]);
+        assert_eq!(c.world_losses.deaths, 0.0);
+    }
+}
+
+#[test]
+fn runaway_greenhouse() {
+    let mut out = Vec::new();
+    for flux in [1361.0, 1700.0] {
+        let mut p = planet(21);
+        p.star.flux_w_m2 = flux;
+        let w = world(21, &p, vec![], vec![forced(Kind::Greenhouse).num("gtc", 20000.0)]);
+        out.push(w.chain(&EventId::Forced { i: 0, kind: Kind::Greenhouse }).unwrap());
+    }
+    assert!(!out[0].stages.contains(&NodeKind::RunawayGreenhouse));
+    assert!(out[1].stages.contains(&NodeKind::RunawayGreenhouse));
+    assert!(out[1].world_losses.deaths > out[0].world_losses.deaths + 0.5);
+    let n = out[1].nodes.iter().find(|n| n.kind == NodeKind::RunawayGreenhouse).unwrap();
+    assert!(n.t_start > out[1].t);
+    assert_eq!(n.cause.as_deref(), Some(format!("{}/greenhouse", out[1].event).as_str()));
+}
+
+#[test]
+fn supernova_closer_is_worse() {
+    let loss: Vec<f64> = [6.4, 3.0, 1.0, 0.3].iter().map(|&d| chain_for(forced(Kind::Supernova).num("distance_pc", d)).world_losses.deaths).collect();
+    let mut s = loss.clone();
+    s.sort_by(f64::total_cmp);
+    assert_eq!(loss, s);
+    assert!(loss[3] > loss[0] + 0.3);
+    assert!(CataclysmWorld::new(1, planet(21), vec![], vec![forced(Kind::Supernova).num("distance_pc", 0.001)]).is_err());
+}
+
+#[test]
+fn background_famine_small_and_grid_free() {
+    let mut rows = Vec::new();
+    for n in [12, 48, 192] {
+        let w = CataclysmWorld::new(21, example_planet(21, 8e9, n), vec![], vec![]).unwrap();
+        let (mut dead, mut wars) = (0.0, 0.0);
+        for e in w.events(0.0, 30.0, EventFilter { min_scale: 1, kinds: kinds(&[Kind::Drought, Kind::CropBlight]), limit: 2e6 }).unwrap() {
+            let c = w.chain(&e.id).unwrap();
+            dead += c.world_losses.deaths;
+            if c.stages.contains(&NodeKind::War) {
+                wars += 1.0;
+            }
+        }
+        rows.push((dead / 30.0, wars / 30.0));
+    }
+    for (d, w) in &rows {
+        assert!(*d < 1e-3, "{d}");
+        assert!(*w < 0.3, "{w}");
+    }
+    let mx = rows.iter().map(|r| r.0).fold(0.0, f64::max);
+    let mn = rows.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
+    assert!(mx < 4.0 * mn.max(1e-6), "{rows:?}");
+}
+
+#[test]
+fn no_tsunami_on_dry_planet() {
+    let mut p = planet(21);
+    p.ocean_fraction = 0.0;
+    p.ocean_depth_m = 0.0;
+    let w = world(21, &p, vec![], vec![forced(Kind::Impact).num("diameter_km", 5.0).flag("ocean", true)]);
+    for e in w.events(0.0, 100.0, EventFilter { min_scale: 2, kinds: kinds(&[Kind::Earthquake]), limit: 2e6 }).unwrap() {
+        assert!(!w.chain(&e.id).unwrap().stages.contains(&NodeKind::Tsunami));
+    }
+    assert!(!w.chain(&EventId::Forced { i: 0, kind: Kind::Impact }).unwrap().stages.contains(&NodeKind::Tsunami));
+}
+
+#[test]
+fn hazard_near_far_quake() {
+    let spec = ForcedEventSpec::new(Kind::Earthquake, 100.0).at(0.0, 0.0).with_scale(5).num("mw", 8.5).flag("offshore", false);
+    let w = world(13, &planet(13), vec![], vec![spec]);
+    let site = Some(QuerySite { coast_km: 300.0, elev_m: 50.0 });
+    let near = w.hazard(0.5, 0.5, 100.001, Detail::Near, site).unwrap();
+    let far = w.hazard(0.0, 90.0, 100.001, Detail::Near, site).unwrap();
+    assert!(near.channels.get(&HazardChannel::Shaking).copied().unwrap_or(0.0) > 7.0);
+    assert!(near.death_rate_per_year > far.death_rate_per_year);
+    assert!(!far.channels.contains_key(&HazardChannel::Shaking) || far.active.iter().all(|a| !a.node.starts_with("F0")));
+}
+
+#[test]
+fn wave_arrives_later_and_on_coast() {
+    let spec = ForcedEventSpec::new(Kind::Earthquake, 100.0).at(0.0, 0.0).with_scale(5).num("mw", 9.0).flag("offshore", true).flag("thrust", true);
+    let w = world(13, &planet(13), vec![], vec![spec]);
+    let coast = Some(QuerySite { coast_km: 1.0, elev_m: 2.0 });
+    let inland = Some(QuerySite { coast_km: 200.0, elev_m: 300.0 });
+    let arrival = physics::tsunami_arrival_years(3000.0, 3700.0, physics::G0);
+    let lon = we_core::math::to_deg(3000.0 / 6371.0);
+    let early = w.hazard(0.0, lon, 100.0 + arrival * 0.5, Detail::Near, coast).unwrap();
+    let hit = w.hazard(0.0, lon, 100.0 + arrival * 1.01, Detail::Near, coast).unwrap();
+    let dry = w.hazard(0.0, lon, 100.0 + arrival * 1.01, Detail::Near, inland).unwrap();
+    assert!(!early.channels.contains_key(&HazardChannel::Wave));
+    assert!(hit.channels.contains_key(&HazardChannel::Wave));
+    assert!(!dry.channels.contains_key(&HazardChannel::Wave));
+}
+
+#[test]
+fn spatial_filter_changes_nothing() {
+    let w = world(13, &planet(13), tech(), vec![ForcedEventSpec::new(Kind::Earthquake, 44.0).at(-35.0, 121.0).num("mw", 8.5).flag("offshore", false)]);
+    let pts = [(10.0, 20.0, 12.5), (-35.0, 120.0, 44.001), (-35.0, 150.0, 44.001), (48.0, -60.0, 81.0)];
+    for (la, lo, t) in pts {
+        let a = w.hazard(la, lo, t, Detail::Near, None).unwrap();
+        let b = w.hazard_unfiltered(la, lo, t, Detail::Near, None).unwrap();
+        assert_eq!(json(&a), json(&b));
+    }
+}
+
+#[test]
+fn no_danger_before_event() {
+    let w = world(13, &planet(13), vec![], vec![ForcedEventSpec::new(Kind::Impact, 100.0).at(0.0, 0.0).num("diameter_km", 5.0)]);
+    let h = w.hazard(0.0, 0.0, 99.9, Detail::Near, None).unwrap();
+    assert!(h.active.iter().all(|a| !a.node.starts_with("F0")));
+}
+
+#[test]
+fn rates_integrate_to_shares() {
+    let w = world(13, &planet(13), vec![], vec![ForcedEventSpec::new(Kind::ReactorAccident, 100.0).at(0.0, 0.0).num("severity", 1.0)]);
+    let n = w.chain(&EventId::Forced { i: 0, kind: Kind::ReactorAccident }).unwrap().nodes[0].clone();
+    let h = w.hazard(n.lat, n.lon, 110.0, Detail::Near, None).unwrap();
+    let got = h.active.iter().find(|a| a.node == n.id).unwrap().death_rate_per_year;
+    let Field::Radial { death, .. } = n.field else { panic!() };
+    assert!((got * (n.t_end - n.t_start) + we_core::math::ln_1p(-death)).abs() < 1e-9);
+    let s = ForcedEventSpec::new(Kind::Impact, 100.0).at(0.0, 0.0).num("diameter_km", 10.0).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", false);
+    let w = world(21, &planet(21), vec![], vec![s]);
+    let n = w.chain(&EventId::Forced { i: 0, kind: Kind::Impact }).unwrap().nodes[0].clone();
+    let h = w.hazard(0.0, 0.0, 100.0, Detail::Near, Some(QuerySite { coast_km: 500.0, elev_m: 100.0 })).unwrap();
+    let got = h.active.iter().find(|a| a.node == n.id).unwrap();
+    let risk = 1.0 - we_core::math::exp(-got.death_rate_per_year * (n.t_end - n.t_start));
+    assert!((risk - 0.98).abs() < 1e-6, "{risk}");
+}
+
+#[test]
+fn short_node_day_risk_bounded() {
+    let s = ForcedEventSpec::new(Kind::Earthquake, 100.0).at(0.0, 0.0).num("mw", 9.0).flag("offshore", true).flag("thrust", true);
+    let w = world(21, &planet(21), vec![], vec![s]);
+    let site = QuerySite { coast_km: 1.0, elev_m: 0.0 };
+    let lon = we_core::math::to_deg(500.0 / 6371.0);
+    let c = w.chain(&EventId::Forced { i: 0, kind: Kind::Earthquake }).unwrap();
+    let tsu = c.nodes.iter().find(|n| n.kind == NodeKind::Tsunami).unwrap();
+    let (_, share, delay) = field_at(&tsu.field, tsu.lat, tsu.lon, 0.0, lon, site, 6371.0, physics::G0);
+    let h = w.hazard(0.0, lon, 100.0 + delay + 1e-6, Detail::Near, Some(site)).unwrap();
+    let wave = h.active.iter().find(|a| a.kind == NodeKind::Tsunami).unwrap();
+    let left = tsu.t_end + delay - h.t;
+    assert!(1.0 - we_core::math::exp(-wave.death_rate_per_year * left.min(physics::DAY_YEARS)) <= share + 1e-9);
+    assert!(h.death_risk_per_day <= 1.0);
+}
+
+#[test]
+fn hazard_has_no_individual_outcome() {
+    let w = world(13, &planet(13), tech(), vec![]);
+    let text = json(&w.hazard(10.0, 10.0, 50.0, Detail::Near, None).unwrap()).to_lowercase();
+    for word in ["dies", "survives", "killed", "outcome"] {
+        assert!(!text.contains(word));
+    }
+}
+
+#[test]
+fn signs_hide_cause_and_are_coarse() {
+    let w = world(13, &planet(13), vec![], vec![ForcedEventSpec::new(Kind::Volcano, 100.0).at(5.0, 5.0).num("vei", 7.0)]);
+    let mut seen = Vec::new();
+    for k in 1..40 {
+        seen.extend(w.signs(5.0, 5.0, 100.0 - f64::from(k) * 0.02).unwrap());
+    }
+    assert!(!seen.is_empty());
+    for s in &seen {
+        let v = serde_json::to_value(s).unwrap();
+        let keys: BTreeSet<String> = v.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["sign", "strength"].iter().map(|s| s.to_string()).collect());
+        assert!((0.0..=1.0).contains(&s.strength));
+    }
+    let w = world(21, &planet(21), tech(), vec![forced(Kind::NuclearWar).num("share_used", 0.5).num("warheads", 1000.0).num("warhead_kt", 100.0)]);
+    let mut levels = BTreeSet::new();
+    for k in 1..200 {
+        for r in w.signs(10.0, 20.0, 100.0 - f64::from(k) * 0.0049).unwrap() {
+            levels.insert(r.strength.to_bits());
+        }
+    }
+    assert!(!levels.is_empty() && levels.len() <= 5);
+}
+
+#[test]
+fn false_alarms_exist_and_signs_ambiguous() {
+    let w = world(13, &planet(13), vec![], vec![]);
+    let mut r = we_core::rng::Stream::root(we_core::id::WorldSeed(1)).seq();
+    let hits = (0..300)
+        .filter(|_| {
+            let (la, lo, t) = (r.range_f64(-60.0, 60.0), r.range_f64(-180.0, 180.0), r.range_f64(0.0, 5000.0));
+            !w.signs(la, lo, t).unwrap().is_empty()
+        })
+        .count();
+    assert!(hits > 0);
+    let false_set: BTreeSet<Sign> = FALSE_SIGNS.iter().map(|f| f.0).collect();
+    for s in Sign::ALL {
+        let owners = Kind::ALL.iter().filter(|k| fill::precursor_rows(**k).iter().any(|r| r.0 == s)).count();
+        assert!(owners >= 2, "{s:?}");
+        assert!(false_set.contains(&s));
+    }
+}
+
+#[test]
+fn skips() {
+    let w = world(13, &planet(13), vec![], vec![]);
+    let s = w.skip(0.0, 1e6, Some(4)).unwrap();
+    assert!(s.count > 0);
+    assert!((0.0..=1.0).contains(&s.mean_annual_deaths));
+    for span in [5e4, 1e7] {
+        let s = w.skip(0.0, span, None).unwrap();
+        assert!(s.count <= 1500, "{}", s.count);
+        assert!(s.auto_scale && s.min_scale >= 1);
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(v.get("expected_below").is_some() && v.get("mean_annual_deaths").is_some() && v.get("cumulative_deaths").is_none());
+    }
+}
+
+#[test]
+fn bad_inputs_rejected() {
+    let p = planet(21);
+    assert!(CataclysmWorld::new(1, PlanetInput::earthlike(vec![]), vec![], vec![]).is_err());
+    assert!(serde_json::from_str::<ForcedEventSpec>(r#"{"kind":"magic","t":1.0}"#).is_err());
+    let w = world(1, &p, vec![], vec![]);
+    assert!(matches!(w.events(0.0, 1e9, EventFilter::default()), Err(QueryError::TooWide { .. })));
+    for (kind, key, v) in [(Kind::Impact, "diameter_km", f64::NAN), (Kind::Earthquake, "mw", f64::NAN), (Kind::Supernova, "distance_pc", -5.0), (Kind::NuclearWar, "share_used", 5.0), (Kind::Pandemic, "mortality", 2.0), (Kind::Impact, "diameter_km", -1.0)] {
+        let e = CataclysmWorld::new(1, p.clone(), vec![], vec![forced(kind).num(key, v)]).unwrap_err();
+        assert!(e.field.contains(key), "{e}");
+    }
+    for t in [f64::INFINITY, f64::NAN] {
+        let mut s = forced(Kind::Impact).num("diameter_km", 1.0);
+        s.t = t;
+        assert!(CataclysmWorld::new(1, p.clone(), vec![], vec![s]).is_err());
+    }
+    let bad_tech = vec![TechEpoch { t1: f64::INFINITY, ..tech()[0].clone() }];
+    assert!(CataclysmWorld::new(1, p.clone(), bad_tech, vec![]).is_err());
+    for (key, f) in [("radius_km", 0usize), ("population", 1), ("lat", 2)] {
+        let mut q = p.clone();
+        match f {
+            0 => q.regions[0].radius_km = 0.0,
+            1 => q.regions[0].population = -1.0,
+            _ => q.regions[0].lat = 91.0,
+        }
+        let e = CataclysmWorld::new(1, q, vec![], vec![]).unwrap_err();
+        assert!(e.field.contains(key), "{e}");
+    }
+    for lat in [91.0, f64::NAN] {
+        assert!(w.hazard(lat, 0.0, 1.0, Detail::Near, None).is_err());
+        assert!(w.signs(lat, 0.0, 1.0).is_err());
+    }
+}
+
+#[test]
+fn input_is_copied() {
+    let mut p = planet(21);
+    let w = world(21, &p, vec![], vec![]);
+    let before = json(&w.state());
+    p.boundaries[0].a.0 = 1.0;
+    assert_eq!(before, json(&w.state()));
+}
+
+#[test]
+fn stellar_and_impact_injection() {
+    let p = planet(21);
+    let opts = WorldOptions {
+        rates: RateInjection { impact: Some(PowerLaw { coeff: 1.5e-6, slope: 2.2 }), stellar: Some(vec![StellarInput { t: 50.0, distance_pc: 3.0, ozone_loss: None, dose_gy: None }]), ..RateInjection::default() },
+        ..WorldOptions::default()
+    };
+    let w = CataclysmWorld::with_options(3, p, vec![], vec![], opts).unwrap();
+    assert!(w.tiers().iter().all(|t| t.kind != Kind::Supernova));
+    let im0 = w.tiers().iter().find(|t| t.key.to_string() == "im0").unwrap();
+    let want = 1.5e-6 * (we_core::math::powf(0.02, -2.2) - we_core::math::powf(0.1, -2.2));
+    assert!((im0.rate - want).abs() / want < 1e-9);
+    let evs = w.events(0.0, 100.0, EventFilter { min_scale: 1, kinds: kinds(&[Kind::Supernova]), limit: 2e6 }).unwrap();
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].id, EventId::Stellar(0));
+    assert!(w.chain(&EventId::Stellar(0)).unwrap().world_losses.deaths > 0.1);
+}
+
+#[test]
+fn physical_cascade_and_shocks() {
+    let spec = forced(Kind::Impact).num("diameter_km", 10.0).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", true);
+    let opts = WorldOptions { cascade: CascadeMode::Physical, ..WorldOptions::default() };
+    let w = CataclysmWorld::with_options(11, planet(11), vec![], vec![spec], opts).unwrap();
+    let id = EventId::Forced { i: 0, kind: Kind::Impact };
+    let c = w.chain(&id).unwrap();
+    assert!(c.stages.iter().all(|s| !s.is_social()));
+    assert!(c.stages.contains(&NodeKind::Famine));
+    let sh = w.shocks(&id).unwrap();
+    assert!(!sh.is_empty());
+    assert!(sh.iter().all(|s| (0.0..=1.0).contains(&s.food_deficit) && (0.0..=1.0).contains(&s.deaths)));
+}
+
+#[test]
+fn deflection_with_telescopes() {
+    let t = vec![TechEpoch { t0: 0.0, t1: 1e6, telescopes: true, deflection: 1.0, deflection_lead_years: 1.0, ..TechEpoch::default() }];
+    let w = world(3, &planet(3), t, vec![]);
+    let evs = w.events(0.0, 5000.0, EventFilter { min_scale: 1, kinds: kinds(&[Kind::Impact]), limit: 2e6 }).unwrap();
+    let seen: Vec<&Event> = evs.iter().filter(|e| e.precursors.iter().any(|p| p.sign == Sign::SkyAnomaly)).collect();
+    assert!(!seen.is_empty());
+    for e in &evs {
+        let detected = e.precursors.iter().any(|p| p.sign == Sign::SkyAnomaly && p.lead_years >= 1.0);
+        assert_eq!(e.deflected, detected);
+        if e.deflected {
+            assert!(w.chain(&e.id).unwrap().nodes.is_empty());
+        }
+    }
+}
+
+#[test]
+fn exposure_and_transitions() {
+    let w = world(13, &planet(13), vec![], vec![ForcedEventSpec::new(Kind::ReactorAccident, 100.0).at(0.0, 0.0).num("severity", 1.0)]);
+    let n = w.chain(&EventId::Forced { i: 0, kind: Kind::ReactorAccident }).unwrap().nodes[0].clone();
+    let open = w.exposure(n.lat, n.lon, 100.0, 130.0, None, &Shelter::default()).unwrap();
+    let e = open.iter().find(|x| x.node == n.id).unwrap();
+    let Field::Radial { death, .. } = n.field else { panic!() };
+    assert!((e.integrated_hazard + we_core::math::ln_1p(-death)).abs() < 1e-9);
+    let sh = w.exposure(n.lat, n.lon, 100.0, 130.0, None, &Shelter::reinforced()).unwrap();
+    assert!(sh.iter().find(|x| x.node == n.id).unwrap().integrated_hazard < e.integrated_hazard);
+    let tr = w.node_transitions(99.0, 101.0, 1).unwrap();
+    assert!(tr.iter().any(|t| matches!(t, NodeTransition::CataclysmNodeStarted { node_id, .. } if *node_id == n.id)));
+    let tr = w.node_transitions(129.0, 131.0, 1).unwrap();
+    assert!(tr.iter().any(|t| matches!(t, NodeTransition::CataclysmNodeEnded { node_id, .. } if *node_id == n.id)));
+}
+
+#[test]
+fn force_appends_and_replays() {
+    let mut w = world(3, &planet(3), vec![], vec![]);
+    let id = w.force(ForcedEventSpec::new(Kind::Volcano, 10.0).num("vei", 6.0)).unwrap();
+    assert_eq!(id.to_string(), "F0:volcano");
+    let back = CataclysmWorld::from_state(w.state()).unwrap();
+    assert_eq!(back.event(&id), w.event(&id));
+}
+
+fn reference_chains() -> Vec<(&'static str, ForcedEventSpec)> {
+    vec![
+        ("chicxulub", forced(Kind::Impact).num("diameter_km", 10.0).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", true)),
+        ("vei8", forced(Kind::Volcano).num("vei", 8.0)),
+        ("nuclear", forced(Kind::NuclearWar).num("share_used", 1.0).num("warheads", 4000.0).num("warhead_kt", 100.0)),
+        ("sn3pc", forced(Kind::Supernova).num("distance_pc", 3.0)),
+    ]
+}
+
+/// p5 3.9 reference chains. DECISIONS #3: no Python bit-compatibility, so the exact values are Rust
+/// goldens regenerated here (Python reference in comments); a loose band keeps them near the reference.
+#[test]
+fn reference_chain_goldens() {
+    // (rust golden, python reference)
+    let want = [("chicxulub", 0.913309588796, 0.923), ("vei8", 0.181362444946, 0.248), ("nuclear", 0.822327512067, 0.796), ("sn3pc", 0.393860754550, 0.436)];
+    for ((name, s), (wn, gold, py)) in reference_chains().into_iter().zip(want) {
+        assert_eq!(name, wn);
+        let c = chain_for(s);
+        let d = c.world_losses.deaths;
+        assert!((d - gold).abs() < 1e-9, "{name}: {d} vs golden {gold}");
+        assert!((d - py).abs() < 0.08, "{name}: {d} far from reference {py}");
+    }
+    let c = chain_for(reference_chains()[0].1.clone());
+    for k in [NodeKind::Impact, NodeKind::Tsunami, NodeKind::DustVeil, NodeKind::CropFailure, NodeKind::Famine, NodeKind::Refugees, NodeKind::StateCollapse, NodeKind::KnowledgeLoss] {
+        assert!(c.stages.contains(&k), "{k:?}");
+    }
+}
+
+#[test]
+fn vei8_chain_matches_reference_shape() {
+    let c = chain_for(forced(Kind::Volcano).num("vei", 8.0));
+    assert_eq!(c.stages[..4], [NodeKind::Volcano, NodeKind::DustVeil, NodeKind::CropFailure, NodeKind::Famine]);
+    assert!((0.15..0.3).contains(&c.world_losses.deaths), "{}", c.world_losses.deaths);
+    let veil = c.nodes.iter().find(|n| n.kind == NodeKind::DustVeil).unwrap();
+    let famine = c.nodes.iter().find(|n| n.kind == NodeKind::Famine).unwrap();
+    let volcano = &c.nodes[0];
+    assert!(volcano.t_start <= veil.t_start && veil.t_start <= famine.t_start);
+    // famine dominates deaths, not the local eruption
+    assert!(famine.losses.deaths * famine.pop_share > volcano.losses.deaths * volcano.pop_share);
+}
+
+/// p5 7.1 property test: the spatial prefilter never changes a hazard answer.
+#[test]
+fn spatial_filter_property_random_points() {
+    let specs = vec![
+        ForcedEventSpec::new(Kind::Earthquake, 44.0).at(-35.0, 121.0).num("mw", 8.5).flag("offshore", false),
+        ForcedEventSpec::new(Kind::Earthquake, 60.0).at(12.0, -40.0).num("mw", 9.0).flag("offshore", true),
+        ForcedEventSpec::new(Kind::Volcano, 70.0).at(30.0, 60.0).num("vei", 7.0),
+        ForcedEventSpec::new(Kind::Impact, 50.0).at(-10.0, 10.0).num("diameter_km", 1.0).flag("ocean", false),
+    ];
+    let w = world(17, &planet(17), tech(), specs);
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..60 {
+        let la = we_core::math::to_deg(we_core::math::asin(2.0 * next() - 1.0));
+        let lo = 360.0 * next() - 180.0;
+        let t = 40.0 + 40.0 * next();
+        let site = QuerySite { coast_km: 200.0 * next(), elev_m: 50.0 * next() };
+        let a = w.hazard(la, lo, t, Detail::Near, Some(site)).unwrap();
+        let b = w.hazard_unfiltered(la, lo, t, Detail::Near, Some(site)).unwrap();
+        assert_eq!(json(&a), json(&b), "{la} {lo} {t}");
+    }
+}
+
+/// Review fix: a region's infrastructure / displacement loss scales with the local field, so a small
+/// impact does not wreck the far side of the planet.
+#[test]
+fn shocks_are_local_for_small_events() {
+    let p = planet(11);
+    for spec in [
+        forced(Kind::Impact).num("diameter_km", 0.15).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", false),
+        forced(Kind::Volcano).num("vei", 6.0),
+    ] {
+        let kind = spec.kind;
+        let w = world(11, &p, vec![], vec![spec]);
+        let id = EventId::Forced { i: 0, kind };
+        let c = w.chain(&id).unwrap();
+        let sh = w.shocks(&id).unwrap();
+        for s in &sh {
+            let r = p.regions.iter().find(|r| r.id == s.region).unwrap();
+            let d = physics::geo::distance_km(c.lat, c.lon, r.lat, r.lon, p.radius_km);
+            if d > 5000.0 {
+                assert!(s.infra_loss < 1e-9 && s.displaced < 1e-9, "{kind:?} {} at {d} km: {s:?}", s.region);
+            }
+        }
+        let infra: BTreeSet<u64> = sh.iter().map(|s| s.infra_loss.to_bits()).collect();
+        assert!(sh.len() < p.regions.len() || infra.len() > 1, "{kind:?}: every region got the same loss");
+    }
+}
+
+/// p5 8.10: on a very large planet the pandemic lookback covers the slowest arrival delay.
+#[test]
+fn lookback_covers_arrival_delay_on_big_planets() {
+    let mut p = planet(5);
+    p.radius_km = 400_000.0;
+    let w = world(5, &p, tech(), vec![]);
+    let need = we_core::math::PI * p.radius_km / 500.0;
+    let pa: Vec<&Tier> = w.tiers().iter().filter(|t| matches!(t.kind, Kind::Pandemic | Kind::EngineeredEpidemic)).collect();
+    assert!(!pa.is_empty());
+    for t in pa {
+        assert!(t.lookback >= need, "{} {}", t.key, t.lookback);
+    }
+    assert!(w.max_lookback() >= need);
+}
+
+
+#[test]
+fn a_day_query_finds_every_node_the_samples_find() {
+    let w = world(42, &planet(42), tech(), vec![]);
+    let shelter = Shelter { factor: Default::default() };
+    let mut seen = 0;
+    for (lat, lon) in [(-45.0, -125.0), (10.0, 20.0), (60.0, 100.0)] {
+        for k in 0..60 {
+            let t0 = 100.0 + k as f64 * 3.7 / 365.0;
+            let t1 = t0 + 1.0 / 365.0;
+            let d = w.day_at(lat, lon, t0, t1, Detail::Near, &shelter).unwrap();
+            assert_eq!(d.exposure, w.exposure(lat, lon, t0, t1, None, &shelter).unwrap());
+            assert_eq!(d.acting, w.acting(lat, lon, t0, t1, Detail::Near, None).unwrap());
+            for t in [t0, 0.5 * (t0 + t1), t1] {
+                for a in w.hazard(lat, lon, t, Detail::Near, None).unwrap().active {
+                    seen += 1;
+                    let found = d.acting.iter().find(|x| x.node == a.node).expect("a sampled node is acting in the window");
+                    assert!(found.level >= a.level - 1e-12, "the window level is the highest");
+                    assert_eq!(found.death_rate_per_year, a.death_rate_per_year);
+                }
+            }
+        }
+    }
+    println!("sampled active nodes: {seen}");
+    assert!(w.day_at(0.0, 0.0, 2.0, 1.0, Detail::Near, &shelter).is_err());
+}

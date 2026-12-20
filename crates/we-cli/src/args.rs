@@ -1,0 +1,295 @@
+//! The command line of `we` (ARCHITECTURE.md 10.3), parsed by clap.
+use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+/// The `we` command: JSON output only (`--pretty` for indented JSON).
+#[derive(Debug, Parser)]
+#[command(
+    name = "we",
+    version,
+    about = "Deterministic world engine; JSON output only"
+)]
+pub struct Cli {
+    /// Indent the JSON output (JSON-lines commands stay one object per line).
+    #[arg(long, global = true)]
+    pub pretty: bool,
+    #[command(subcommand)]
+    pub cmd: Cmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Cmd {
+    /// Create a world in a new save directory.
+    New(NewArgs),
+    /// Advance a world by a span or up to an instant.
+    Run(RunArgs),
+    /// The god view as JSON (read-only).
+    Inspect(InspectArgs),
+    /// Embody a person and print their observations.
+    Observe(ObserveArgs),
+    /// Headless JSON-lines session on stdin/stdout.
+    Serve(ServeArgs),
+    /// Check chain, anchor, snapshots and manifest.
+    Verify(VerifyArgs),
+    /// Return the world to a save point.
+    Rollback(RollbackArgs),
+    /// Undecided configuration keys and the default configuration.
+    Config(ConfigArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct NewArgs {
+    /// The save directory (or give it with `--out`).
+    #[arg(required_unless_present = "out", conflicts_with = "out")]
+    pub dir: Option<PathBuf>,
+    /// \[NEW\] The save directory, as an option.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    #[arg(long)]
+    pub seed: u64,
+    /// GenesisSpec JSON (missing keys take their defaults).
+    #[arg(long)]
+    pub genesis: Option<PathBuf>,
+    /// EngineConfig JSON merged over the defaults.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Data packs directory (not used in v1, DECISIONS 12; recorded as a gap).
+    #[arg(long = "data-dir")]
+    pub data_dir: Option<PathBuf>,
+    /// \[NEW\] Start from the bare preset (no planet, constant weather) instead of the defaults.
+    #[arg(long)]
+    pub bare: bool,
+    /// \[NEW\] Override GenesisSpec.persons.
+    #[arg(long)]
+    pub persons: Option<u32>,
+}
+
+/// Exactly one way to say how far to run.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct SpanArgs {
+    /// Standard days (1 440 minutes).
+    #[arg(long)]
+    pub days: Option<f64>,
+    /// Standard years (525 600 minutes).
+    #[arg(long)]
+    pub years: Option<f64>,
+    #[arg(long)]
+    pub minutes: Option<i64>,
+    /// An instant: m<minute>[+<ms>ms] or a minute number.
+    #[arg(long)]
+    pub until: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    pub dir: PathBuf,
+    #[command(flatten)]
+    pub span: SpanArgs,
+    /// Snapshot every this many committed rows (sets EngineConfig.snapshot_every_rows, kept in the save).
+    #[arg(long = "save-every")]
+    pub save_every: Option<u64>,
+    /// No progress lines, only the summary.
+    #[arg(long)]
+    pub quiet: bool,
+    /// \[NEW\] EngineConfig JSON merged over the saved configuration for this and later runs.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// \[NEW\] Stop at the first external decision instead of deferring it to the NPC policy.
+    #[arg(long = "no-defer")]
+    pub no_defer: bool,
+    /// \[NEW\] Live every day in detail: advance in slices no longer than the engine's
+    /// `skip_threshold_days`, so a long run never folds into a long skip (ARCHITECTURE.md 7.3).
+    /// Slower, and the end state differs from one long advance.
+    #[arg(long)]
+    pub live: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InspectArgs {
+    pub dir: PathBuf,
+    #[command(subcommand)]
+    pub what: Option<InspectWhat>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InspectWhat {
+    World,
+    Planet,
+    Sky {
+        /// <lat>,<lon> in degrees.
+        #[arg(long, allow_hyphen_values = true)]
+        at: String,
+    },
+    Weather {
+        #[arg(long, allow_hyphen_values = true)]
+        at: String,
+        #[arg(long, default_value_t = 1)]
+        hours: u32,
+    },
+    Site {
+        id: String,
+    },
+    Polity {
+        id: u32,
+    },
+    Person {
+        id: String,
+    },
+    People {
+        #[arg(long)]
+        site: Option<String>,
+    },
+    Events {
+        #[arg(long)]
+        since: Option<u64>,
+        /// Prefix of the event kind.
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    Gaps,
+    Fingerprint,
+    /// \[NEW\] The open scenes.
+    Scenes,
+}
+
+#[derive(Debug, Args)]
+pub struct ObserveArgs {
+    pub dir: PathBuf,
+    /// \[NEW\] The person to embody, as a positional argument (or give it with `--person`).
+    #[arg(required_unless_present = "person", conflicts_with = "person")]
+    pub who: Option<String>,
+    #[arg(long)]
+    pub person: Option<String>,
+    /// Decisions to observe.
+    #[arg(long, default_value_t = 1)]
+    pub steps: u32,
+    /// Read one Intent JSON line per decision from stdin (else the NPC policy decides).
+    #[arg(long)]
+    pub interactive: bool,
+    /// \[NEW\] Most world minutes to run while waiting for one decision.
+    #[arg(long = "budget-min", default_value_t = 1440)]
+    pub budget_min: i64,
+    /// \[NEW\] Work on an in-memory copy; the save is not changed.
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
+    /// \[NEW\] Stay attached at the end (the session is saved; later runs defer it).
+    #[arg(long)]
+    pub keep: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    pub dir: PathBuf,
+    /// Allow the god-only operations (inspect, events, subscribe, watch, scenes).
+    #[arg(long)]
+    pub god: bool,
+    /// \[NEW\] Serve an in-memory copy; the save is not changed.
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    pub dir: PathBuf,
+    /// \[NEW\] Also open the world on an in-memory copy (snapshot load, oracle drift, replay).
+    #[arg(long)]
+    pub replay: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RollbackArgs {
+    pub dir: PathBuf,
+    /// The save point (a seq) to return to; without it the save points are listed.
+    #[arg(long)]
+    pub to: Option<u64>,
+}
+
+#[derive(Debug, Args)]
+pub struct ConfigArgs {
+    /// Undecided keys (they produce gaps, never guesses).
+    #[arg(long)]
+    pub pending: bool,
+    /// The full configuration.
+    #[arg(long)]
+    pub defaults: bool,
+    /// \[NEW\] Start from the bare preset.
+    #[arg(long)]
+    pub bare: bool,
+    /// \[NEW\] Start from the configuration of a save.
+    #[arg(long)]
+    pub dir: Option<PathBuf>,
+    /// \[NEW\] EngineConfig JSON merged over the base, validated.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn new_and_observe_take_their_target_either_way() {
+        for argv in [
+            vec!["we", "new", "d", "--seed", "42"],
+            vec!["we", "new", "--seed", "42", "--out", "d"],
+        ] {
+            match Cli::try_parse_from(argv).unwrap().cmd {
+                Cmd::New(n) => assert_eq!(n.dir.or(n.out), Some(PathBuf::from("d"))),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(Cli::try_parse_from(["we", "new", "--seed", "42"]).is_err());
+        assert!(Cli::try_parse_from(["we", "new", "d", "--seed", "42", "--out", "e"]).is_err());
+        for argv in [
+            vec!["we", "observe", "d", "p_00"],
+            vec!["we", "observe", "d", "--person", "p_00"],
+        ] {
+            match Cli::try_parse_from(argv).unwrap().cmd {
+                Cmd::Observe(o) => assert_eq!(o.who.or(o.person).as_deref(), Some("p_00")),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(Cli::try_parse_from(["we", "observe", "d"]).is_err());
+    }
+
+    #[test]
+    fn run_needs_exactly_one_span() {
+        assert!(Cli::try_parse_from(["we", "run", "d"]).is_err());
+        assert!(Cli::try_parse_from(["we", "run", "d", "--days", "1", "--years", "1"]).is_err());
+        let c = Cli::try_parse_from(["we", "run", "d", "--days", "2.5", "--quiet"]).unwrap();
+        match c.cmd {
+            Cmd::Run(r) => {
+                assert_eq!(r.span.days, Some(2.5));
+                assert!(r.quiet);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn inspect_takes_the_selector_after_the_dir() {
+        let c = Cli::try_parse_from(["we", "inspect", "d", "sky", "--at", "-33.5,151"]).unwrap();
+        match c.cmd {
+            Cmd::Inspect(i) => match i.what {
+                Some(InspectWhat::Sky { at }) => assert_eq!(at, "-33.5,151"),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        let c = Cli::try_parse_from(["we", "--pretty", "inspect", "d"]).unwrap();
+        assert!(c.pretty);
+        assert!(matches!(
+            c.cmd,
+            Cmd::Inspect(InspectArgs { what: None, .. })
+        ));
+    }
+}

@@ -1,0 +1,2737 @@
+{
+ "classes": {
+  "plow": {
+   "actor": "human",
+   "patient": [
+    "plot"
+   ],
+   "need": {
+    "tilled_max": 0.999
+   },
+   "tools": [
+    {
+     "tag": "plough",
+     "rate": 450,
+     "met": 4.5,
+     "with": "draft"
+    },
+    {
+     "tag": "spade",
+     "rate": 18,
+     "met": 5
+    },
+    {
+     "tag": "hoe",
+     "rate": 25,
+     "met": 5
+    },
+    {
+     "tag": "dig_poor",
+     "rate": 5,
+     "met": 5
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.5,
+    "stand": true,
+    "lux": 10
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "soil",
+    "surface_not": [
+     "snow",
+     "ice",
+     "shallow_water"
+    ],
+    "air_min_c": -1
+   },
+   "unit": "m2",
+   "skill": "athletics",
+   "difficulty": "easy",
+   "op": "till",
+   "plan": [
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "control_creature",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "move_self",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "exert_force",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "deform",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "release",
+     [
+      "instrument"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "furrow",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 1
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "strain",
+    "part": "back",
+    "sev": 1
+   }
+  },
+  "sow": {
+   "actor": "human",
+   "patient": [
+    "plot"
+   ],
+   "need": {
+    "tilled_min": "soil.need_tilled",
+    "crop": false
+   },
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 1200,
+     "met": 3
+    }
+   ],
+   "material": {
+    "tag": "seed",
+    "how": "sow"
+   },
+   "body": {
+    "hands": 1,
+    "grip": 0.25,
+    "stand": true,
+    "lux": 10
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "soil",
+    "surface_not": [
+     "snow",
+     "ice",
+     "shallow_water"
+    ],
+    "air_min_c": 0
+   },
+   "unit": "m2",
+   "skill": "craft",
+   "difficulty": "easy",
+   "op": "sow",
+   "plan": [
+    [
+     "grasp",
+     [
+      "material"
+     ],
+     "before"
+    ],
+    [
+     "move_self",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "throw",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "plant",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "release",
+     [
+      "material"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "sown",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "strain",
+    "part": "back",
+    "sev": 1
+   }
+  },
+  "plant": {
+   "actor": "human",
+   "patient": [
+    "plot"
+   ],
+   "need": {
+    "tilled_min": "soil.need_tilled",
+    "crop": false
+   },
+   "tools": [
+    {
+     "tag": "spade",
+     "rate": 40,
+     "met": 4.3
+    },
+    {
+     "tag": "hoe",
+     "rate": 40,
+     "met": 4.3
+    },
+    {
+     "tag": "dig_poor",
+     "rate": 20,
+     "met": 4.3
+    },
+    {
+     "tag": "hands",
+     "rate": 12,
+     "met": 4
+    }
+   ],
+   "material": {
+    "tag": "seed",
+    "how": "plant"
+   },
+   "body": {
+    "hands": 1,
+    "grip": 0.3,
+    "lux": 10
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "soil",
+    "surface_not": [
+     "snow",
+     "ice",
+     "shallow_water"
+    ],
+    "air_min_c": 0
+   },
+   "unit": "m2",
+   "skill": "craft",
+   "difficulty": "easy",
+   "op": "sow",
+   "plan": [
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "before"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "deform",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "place",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "plant",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "release",
+     [
+      "instrument"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "sown",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "strain",
+    "part": "back",
+    "sev": 1
+   }
+  },
+  "weed": {
+   "actor": "human",
+   "patient": [
+    "plot"
+   ],
+   "need": {
+    "weeds_min": 0.05
+   },
+   "tools": [
+    {
+     "tag": "weed_tool",
+     "rate": 50,
+     "met": 4.5
+    },
+    {
+     "tag": "hands",
+     "rate": 20,
+     "met": 4
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.3,
+    "lux": 20
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "soil",
+    "surface_not": [
+     "snow",
+     "ice"
+    ]
+   },
+   "unit": "m2",
+   "skill": "craft",
+   "difficulty": "routine",
+   "op": "weed",
+   "plan": [
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "before"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "grasp",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "exert_force",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "harvest",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "release",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "strain",
+    "part": "back",
+    "sev": 1
+   }
+  },
+  "water": {
+   "actor": "human",
+   "patient": [
+    "plot"
+   ],
+   "need": {},
+   "tools": [
+    {
+     "tag": "container_liquid",
+     "rate": 0,
+     "met": 4,
+     "rate_from": "container"
+    }
+   ],
+   "material": {
+    "tag": "water"
+   },
+   "body": {
+    "hands": 1,
+    "grip": 0.4,
+    "lux": 5
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "soil",
+    "near": "water",
+    "surface_not": [
+     "ice"
+    ]
+   },
+   "unit": "m2",
+   "skill": "athletics",
+   "difficulty": "routine",
+   "op": "water",
+   "plan": [
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "move_self",
+     [
+      "source"
+     ],
+     "during"
+    ],
+    [
+     "pour",
+     [
+      "source",
+      "instrument"
+     ],
+     "during"
+    ],
+    [
+     "carry",
+     [
+      "instrument"
+     ],
+     "during"
+    ],
+    [
+     "pour",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "wet",
+     [
+      "patient"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "watered",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 1
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "strain",
+    "part": "back",
+    "sev": 1
+   }
+  },
+  "reap": {
+   "actor": "human",
+   "patient": [
+    "plot"
+   ],
+   "need": {
+    "crop": true,
+    "ripe": true
+   },
+   "tools": [
+    {
+     "tag": "scythe",
+     "rate": 250,
+     "met": 6,
+     "crop": [
+      "grain",
+      "pulse"
+     ]
+    },
+    {
+     "tag": "sickle",
+     "rate": 70,
+     "met": 4.5,
+     "crop": [
+      "grain",
+      "pulse"
+     ]
+    },
+    {
+     "tag": "reap_poor",
+     "rate": 15,
+     "met": 4,
+     "crop": [
+      "grain",
+      "pulse"
+     ]
+    },
+    {
+     "tag": "spade",
+     "rate": 30,
+     "met": 5,
+     "crop": [
+      "root"
+     ]
+    },
+    {
+     "tag": "dig_poor",
+     "rate": 10,
+     "met": 5,
+     "crop": [
+      "root"
+     ]
+    },
+    {
+     "tag": "reap_hand",
+     "rate": 6,
+     "met": 4,
+     "crop": [
+      "root",
+      "pulse"
+     ]
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.4,
+    "lux": 20
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "soil",
+    "surface_not": [
+     "shallow_water"
+    ]
+   },
+   "unit": "m2",
+   "skill": "craft",
+   "difficulty": "average",
+   "op": "reap",
+   "plan": [
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "during"
+    ],
+    [
+     "cut",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "harvest",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "bind",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "place",
+     [
+      "patient",
+      "place"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "stubble",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 1
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "cut",
+    "part": "hand",
+    "sev": 2
+   }
+  },
+  "thresh": {
+   "actor": "human",
+   "patient": [
+    "item:sheaves"
+   ],
+   "need": {},
+   "tools": [
+    {
+     "tag": "flail",
+     "rate": 10,
+     "met": 5.5
+    },
+    {
+     "tag": "flail_poor",
+     "rate": 5,
+     "met": 5.5
+    },
+    {
+     "tag": "hands",
+     "rate": 1,
+     "met": 2.5
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.4,
+    "stand": true,
+    "lux": 5
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "surface_not": [
+     "mud",
+     "shallow_water",
+     "snow"
+    ]
+   },
+   "unit": "kg",
+   "skill": "athletics",
+   "difficulty": "easy",
+   "op": "thresh",
+   "plan": [
+    [
+     "place",
+     [
+      "patient",
+      "place"
+     ],
+     "before"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "strike",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "break",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "pour",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "harvest",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "chaff"
+   ],
+   "sign": {
+    "sound": 2
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "bruise",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "fell": {
+   "actor": "human",
+   "patient": [
+    "tree"
+   ],
+   "need": {
+    "standing": true
+   },
+   "tools": [
+    {
+     "tag": "chop",
+     "rate": 1500,
+     "met": 8,
+     "met_key": "chop_wood_hard"
+    },
+    {
+     "tag": "saw",
+     "rate": 2500,
+     "met": 7
+    },
+    {
+     "tag": "cut",
+     "rate": 80,
+     "met": 4
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.6,
+    "stand": true,
+    "lux": 20
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "trees"
+   },
+   "unit": "cm2",
+   "skill": "athletics",
+   "difficulty": "average",
+   "op": "fell",
+   "plan": [
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "strike",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "cut",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "break",
+     [
+      "patient"
+     ],
+     "after"
+    ],
+    [
+     "move_self",
+     [
+      "place"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "stump",
+    "chips"
+   ],
+   "sign": {
+    "sound": 3
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "crush",
+    "part": "torso",
+    "sev": 3
+   }
+  },
+  "gather": {
+   "actor": "human",
+   "patient": [
+    "forage"
+   ],
+   "need": {},
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 0,
+     "met": 3,
+     "rate_from": "forage"
+    },
+    {
+     "tag": "dig",
+     "rate": 0,
+     "met": 4,
+     "rate_from": "forage",
+     "forage": "dig"
+    },
+    {
+     "tag": "mow",
+     "rate": 0,
+     "met": 6,
+     "rate_from": "forage",
+     "forage": "mow"
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.25,
+    "lux": 50
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "forage",
+    "surface_not": [
+     "shallow_water"
+    ]
+   },
+   "unit": "kg",
+   "skill": "attention",
+   "difficulty": "easy",
+   "op": "gather",
+   "plan": [
+    [
+     "move_self",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "search",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "harvest",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "place",
+     [
+      "patient",
+      "destination"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "picked",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "scratch",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "hunt": {
+   "actor": "human",
+   "patient": [
+    "creature",
+    "tracks"
+   ],
+   "need": {
+    "alive": true,
+    "wild": true
+   },
+   "tools": [
+    {
+     "tag": "hunt_shoot",
+     "rate": 1,
+     "met": 4,
+     "skill": "archery",
+     "range_m": 30
+    },
+    {
+     "tag": "hunt_pierce",
+     "rate": 1,
+     "met": 4.5,
+     "skill": "melee",
+     "range_m": 8
+    },
+    {
+     "tag": "strike",
+     "rate": 1,
+     "met": 4.5,
+     "skill": "melee",
+     "range_m": 1.5
+    },
+    {
+     "tag": "hands",
+     "rate": 1,
+     "met": 4.5,
+     "skill": "wrestling",
+     "range_m": 0.8
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.3,
+    "lux": 10
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "h",
+   "skill": "stealth",
+   "difficulty": "hard",
+   "op": "hunt",
+   "plan": [
+    [
+     "search",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "move_self",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "delegate",
+     [
+      "fight:strike",
+      "patient",
+      "instrument"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "gore",
+    "part": "torso",
+    "sev": 2
+   }
+  },
+  "set_trap": {
+   "actor": "human",
+   "patient": [
+    "place",
+    "tracks"
+   ],
+   "need": {},
+   "tools": [
+    {
+     "tag": "snare",
+     "rate": 0,
+     "met": 3,
+     "job_min": 15,
+     "trap": "snare"
+    },
+    {
+     "tag": "snare_cord",
+     "rate": 0,
+     "met": 3,
+     "job_min": 25,
+     "trap": "snare",
+     "quality": -5
+    },
+    {
+     "tag": "trap_jaw",
+     "rate": 0,
+     "met": 3,
+     "job_min": 10,
+     "trap": "trap_jaw"
+    },
+    {
+     "tag": "net",
+     "rate": 0,
+     "met": 3,
+     "job_min": 20,
+     "trap": "net"
+    },
+    {
+     "tag": "spade",
+     "rate": 0,
+     "met": 5,
+     "job_min": 240,
+     "trap": "pit"
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.3,
+    "lux": 20,
+    "fine": true
+   },
+   "place": {
+    "medium": [
+     "land",
+     "water"
+    ],
+    "surface_not": [
+     "ice"
+    ]
+   },
+   "unit": "job",
+   "job_min": 15,
+   "skill": "craft",
+   "difficulty": "average",
+   "op": "trap_set",
+   "plan": [
+    [
+     "search",
+     [
+      "place"
+     ],
+     "before"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "deform",
+     [
+      "instrument"
+     ],
+     "during"
+    ],
+    [
+     "attach",
+     [
+      "instrument",
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "remove_substance",
+     [
+      "instrument"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "pinch",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "check_trap": {
+   "actor": "human",
+   "patient": [
+    "trap"
+   ],
+   "need": {},
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 0,
+     "met": 2.5
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.25,
+    "lux": 10
+   },
+   "place": {
+    "medium": [
+     "land",
+     "water"
+    ]
+   },
+   "unit": "job",
+   "job_min": 5,
+   "skill": "attention",
+   "difficulty": "routine",
+   "op": "trap_check",
+   "plan": [
+    [
+     "move_self",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "detach",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "grasp",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "bite",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "fish": {
+   "actor": "human",
+   "patient": [
+    "water"
+   ],
+   "need": {},
+   "tools": [
+    {
+     "tag": "fish_net",
+     "rate": 1,
+     "met": 4,
+     "skill": "athletics",
+     "gear": "net"
+    },
+    {
+     "tag": "fish_rod",
+     "rate": 1,
+     "met": 2,
+     "skill": "craft",
+     "gear": "rod"
+    },
+    {
+     "tag": "fish_spear",
+     "rate": 1,
+     "met": 3.5,
+     "skill": "melee",
+     "gear": "fish_spear"
+    },
+    {
+     "tag": "fish_hand",
+     "rate": 1,
+     "met": 3,
+     "skill": "athletics",
+     "gear": "hands"
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.3,
+    "lux": 5
+   },
+   "place": {
+    "needs": "water"
+   },
+   "unit": "h",
+   "skill": "craft",
+   "difficulty": "average",
+   "op": "fish",
+   "plan": [
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "throw",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "wait",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "exert_force",
+     [
+      "instrument"
+     ],
+     "during"
+    ],
+    [
+     "harvest",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "camp_fish",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "trespass"
+   },
+   "harm": {
+    "key": "cut",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "herd": {
+   "actor": "human",
+   "patient": [
+    "herd"
+   ],
+   "need": {
+    "alive": true,
+    "tame": true
+   },
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 1,
+     "met": 3
+    },
+    {
+     "tag": "stick",
+     "rate": 1,
+     "met": 3,
+     "quality": 5
+    }
+   ],
+   "body": {
+    "lux": 5
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "grass",
+    "surface_not": [
+     "ice"
+    ]
+   },
+   "unit": "h",
+   "skill": "insight",
+   "difficulty": "easy",
+   "op": "herd",
+   "plan": [
+    [
+     "move_self",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "control_creature",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "emit_sound",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "keep_doing",
+     [
+      "patient"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "hooves",
+    "dung",
+    "grazed"
+   ],
+   "sign": {
+    "sound": 1
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "kick",
+    "part": "leg",
+    "sev": 1
+   }
+  },
+  "milk": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "tame": true,
+    "lactating": true
+   },
+   "tools": [
+    {
+     "tag": "container_liquid",
+     "rate": 0,
+     "met": 2.5
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.4,
+    "fine": true,
+    "lux": 5
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 8,
+   "skill": "craft",
+   "difficulty": "easy",
+   "op": "milk",
+   "plan": [
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "before"
+    ],
+    [
+     "body_contact",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "place",
+     [
+      "instrument",
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "exert_force",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "pour",
+     [
+      "patient",
+      "instrument"
+     ],
+     "during"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "kick",
+    "part": "leg",
+    "sev": 2
+   }
+  },
+  "shear": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "wool": true,
+    "restrained": true
+   },
+   "tools": [
+    {
+     "tag": "shears",
+     "rate": 0,
+     "met": 3.5
+    },
+    {
+     "tag": "shear_poor",
+     "rate": 0,
+     "met": 3.5,
+     "job_mult": 2.5
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.4,
+    "fine": true,
+    "lux": 20
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 20,
+   "skill": "craft",
+   "difficulty": "average",
+   "op": "shear",
+   "plan": [
+    [
+     "body_contact",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "control_creature",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "cut",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "harvest",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "release",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "wool"
+   ],
+   "sign": {
+    "sound": 1
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "kick",
+    "part": "leg",
+    "sev": 2
+   }
+  },
+  "slaughter": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "restrained": true
+   },
+   "tools": [
+    {
+     "tag": "slaughter",
+     "rate": 0,
+     "met": 4,
+     "skill": "melee"
+    },
+    {
+     "tag": "pierce",
+     "rate": 0,
+     "met": 4,
+     "skill": "melee"
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.5,
+    "lux": 10
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 5,
+   "skill": "melee",
+   "difficulty": "average",
+   "op": "slaughter",
+   "plan": [
+    [
+     "control_creature",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "bind",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "strike",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "cut",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "wait",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "blood"
+   ],
+   "sign": {
+    "sound": 3,
+    "smell": "blood"
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "gore",
+    "part": "leg",
+    "sev": 2
+   }
+  },
+  "butcher": {
+   "actor": "human",
+   "patient": [
+    "carcass"
+   ],
+   "need": {
+    "butchered": false
+   },
+   "tools": [
+    {
+     "tag": "skin",
+     "rate": 40,
+     "met": 3.5
+    },
+    {
+     "tag": "cut",
+     "rate": 15,
+     "met": 3.5,
+     "quality": -10
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.4,
+    "fine": true,
+    "lux": 20
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "kg",
+   "skill": "craft",
+   "difficulty": "average",
+   "op": "butcher",
+   "plan": [
+    [
+     "exert_force",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "cut",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "detach",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "remove_substance",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "place",
+     [
+      "patient",
+      "place"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "blood",
+    "offal"
+   ],
+   "sign": {
+    "sound": 0,
+    "smell": "blood"
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "cut",
+    "part": "hand",
+    "sev": 2
+   }
+  },
+  "tame": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "tame": false,
+    "tamable": true
+   },
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 0,
+     "met": 2
+    }
+   ],
+   "material": {
+    "tag": "feed",
+    "optional": true,
+    "bonus": 10
+   },
+   "body": {
+    "lux": 5
+   },
+   "place": {},
+   "unit": "job",
+   "job_min": 30,
+   "skill": "insight",
+   "difficulty": "hard",
+   "op": "tame",
+   "plan": [
+    [
+     "move_self",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "before"
+    ],
+    [
+     "show",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "wait",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "transfer_possession",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "body_contact",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "bite",
+    "part": "hand",
+    "sev": 2
+   }
+  },
+  "harness": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "tame": true,
+    "draft": true,
+    "harnessed": false
+   },
+   "tools": [
+    {
+     "tag": "harness",
+     "rate": 0,
+     "met": 2.5
+    },
+    {
+     "tag": "harness_poor",
+     "rate": 0,
+     "met": 2.5,
+     "quality": -10,
+     "job_mult": 2
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.4,
+    "lux": 5
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 6,
+   "skill": "craft",
+   "difficulty": "easy",
+   "op": "harness",
+   "plan": [
+    [
+     "control_creature",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "before"
+    ],
+    [
+     "attach",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "attach",
+     [
+      "patient",
+      "destination"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "kick",
+    "part": "leg",
+    "sev": 1
+   }
+  },
+  "unharness": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "harnessed": true
+   },
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 0,
+     "met": 2
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.3
+   },
+   "place": {},
+   "unit": "job",
+   "job_min": 3,
+   "skill": "craft",
+   "difficulty": "routine",
+   "op": "unharness",
+   "plan": [
+    [
+     "detach",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "grasp",
+     [
+      "instrument"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [],
+   "sign": {
+    "sound": 0
+   },
+   "society": {},
+   "harm": {
+    "key": "kick",
+    "part": "leg",
+    "sev": 1
+   }
+  },
+  "treat_beast": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "hurt": true
+   },
+   "tools": [
+    {
+     "tag": "bandage",
+     "rate": 0,
+     "met": 2,
+     "quality": 5
+    },
+    {
+     "tag": "herbs_med",
+     "rate": 0,
+     "met": 2,
+     "quality": 5
+    },
+    {
+     "tag": "hands",
+     "rate": 0,
+     "met": 2
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "grip": 0.3,
+    "fine": true,
+    "lux": 30
+   },
+   "place": {},
+   "unit": "job",
+   "job_min": 15,
+   "skill": "craft",
+   "difficulty": "hard",
+   "op": "treat",
+   "plan": [
+    [
+     "control_creature",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "perceive",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "remove_substance",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "apply_substance",
+     [
+      "instrument",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "treat",
+     [
+      "patient"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [],
+   "sign": {
+    "sound": 0
+   },
+   "society": {},
+   "harm": {
+    "key": "bite",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "feed_beast": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true
+   },
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 0,
+     "met": 2
+    }
+   ],
+   "material": {
+    "tag": "feed"
+   },
+   "body": {
+    "hands": 1
+   },
+   "place": {},
+   "unit": "job",
+   "job_min": 3,
+   "skill": "insight",
+   "difficulty": "routine",
+   "op": "feed",
+   "plan": [
+    [
+     "grasp",
+     [
+      "material"
+     ],
+     "before"
+    ],
+    [
+     "show",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "transfer_possession",
+     [
+      "material",
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "wait",
+     [
+      "patient"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [],
+   "sign": {
+    "sound": 0
+   },
+   "society": {},
+   "harm": {
+    "key": "bite",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "lead": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "tame": true,
+    "leadable": true
+   },
+   "tools": [
+    {
+     "tag": "lead",
+     "rate": 1,
+     "met": 3
+    },
+    {
+     "tag": "harness",
+     "rate": 1,
+     "met": 3
+    },
+    {
+     "tag": "hands",
+     "rate": 1,
+     "met": 3,
+     "quality": -10
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.3
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "h",
+   "skill": "insight",
+   "difficulty": "easy",
+   "op": "lead",
+   "plan": [
+    [
+     "attach",
+     [
+      "instrument",
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "control_creature",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "move_self",
+     [
+      "destination"
+     ],
+     "during"
+    ],
+    [
+     "exert_force",
+     [
+      "instrument"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "hooves",
+    "prints_man"
+   ],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "drag",
+    "part": "hand",
+    "sev": 1
+   }
+  },
+  "graze": {
+   "actor": "animal",
+   "patient": [
+    "place"
+   ],
+   "need": {},
+   "tools": [],
+   "body": {
+    "diet": "graze"
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "needs": "grass",
+    "surface_not": [
+     "ice"
+    ]
+   },
+   "unit": "h",
+   "skill": null,
+   "op": "graze",
+   "met": 1.8,
+   "plan": [
+    [
+     "move_self",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "harvest",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "ingest",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "expel",
+     [
+      "place"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "grazed",
+    "dung",
+    "hooves"
+   ],
+   "sign": {
+    "sound": 0
+   }
+  },
+  "dig": {
+   "actor": "animal",
+   "patient": [
+    "place"
+   ],
+   "need": {},
+   "tools": [],
+   "body": {
+    "can": "dig"
+   },
+   "place": {
+    "medium": [
+     "land"
+    ],
+    "surface_not": [
+     "ice",
+     "shallow_water"
+    ]
+   },
+   "unit": "job",
+   "job_min": 20,
+   "skill": null,
+   "op": "dig",
+   "met": 4,
+   "plan": [
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "before"
+    ],
+    [
+     "exert_force",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "deform",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "move_self",
+     [
+      "place"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [
+    "scrape"
+   ],
+   "sign": {
+    "sound": 1
+   }
+  },
+  "mark": {
+   "actor": "animal",
+   "patient": [
+    "place"
+   ],
+   "need": {},
+   "tools": [],
+   "body": {
+    "behave": "mark"
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 1,
+   "skill": null,
+   "op": "mark",
+   "met": 1.5,
+   "plan": [
+    [
+     "perceive",
+     [
+      "place"
+     ],
+     "before"
+    ],
+    [
+     "expel",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "apply_substance",
+     [
+      "actor",
+      "place"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "scent_mark"
+   ],
+   "sign": {
+    "sound": 0,
+    "smell": "scent_mark"
+   }
+  },
+  "groom": {
+   "actor": "animal",
+   "patient": [
+    "self",
+    "creature"
+   ],
+   "need": {},
+   "tools": [],
+   "body": {
+    "behave": "groom"
+   },
+   "place": {},
+   "unit": "job",
+   "job_min": 5,
+   "skill": null,
+   "op": "groom_beast",
+   "met": 1.3,
+   "plan": [
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "before"
+    ],
+    [
+     "groom",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "remove_substance",
+     [
+      "patient"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [],
+   "sign": {
+    "sound": 0
+   }
+  },
+  "nest": {
+   "actor": "animal",
+   "patient": [
+    "place"
+   ],
+   "need": {},
+   "tools": [],
+   "body": {
+    "behave": "nest"
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 120,
+   "skill": null,
+   "op": "nest",
+   "met": 2,
+   "plan": [
+    [
+     "search",
+     [
+      "material"
+     ],
+     "before"
+    ],
+    [
+     "carry",
+     [
+      "material"
+     ],
+     "during"
+    ],
+    [
+     "assemble",
+     [
+      "material",
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "deform",
+     [
+      "material"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "nest"
+   ],
+   "sign": {
+    "sound": 0
+   }
+  },
+  "display": {
+   "actor": "animal",
+   "patient": [
+    "place"
+   ],
+   "need": {
+    "breeding": true
+   },
+   "tools": [],
+   "body": {
+    "behave": "display"
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 30,
+   "skill": null,
+   "op": "display",
+   "met": 3,
+   "plan": [
+    [
+     "posture",
+     [
+      "actor"
+     ],
+     "before"
+    ],
+    [
+     "express",
+     [
+      "actor"
+     ],
+     "during"
+    ],
+    [
+     "emit_sound",
+     [
+      "actor"
+     ],
+     "during"
+    ],
+    [
+     "show",
+     [
+      "actor"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "lek"
+   ],
+   "sign": {
+    "sound": 3
+   }
+  },
+  "guard": {
+   "actor": "animal",
+   "patient": [
+    "place",
+    "creature",
+    "person"
+   ],
+   "need": {},
+   "tools": [],
+   "body": {
+    "behave": "guard"
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "h",
+   "skill": null,
+   "op": "guard",
+   "met": 1.8,
+   "plan": [
+    [
+     "perceive",
+     [
+      "place"
+     ],
+     "during"
+    ],
+    [
+     "move_self",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "emit_sound",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "show",
+     [
+      "actor",
+      "patient"
+     ],
+     "during"
+    ]
+   ],
+   "traces": [
+    "scent_mark"
+   ],
+   "sign": {
+    "sound": 2
+   }
+  }
+ }
+}

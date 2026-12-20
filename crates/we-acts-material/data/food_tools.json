@@ -1,0 +1,425 @@
+{
+ "tools": {
+  "knife": {
+   "caps": [
+    "edge"
+   ],
+   "pace": 1
+  },
+  "dagger": {
+   "caps": [
+    "edge"
+   ],
+   "pace": 0.9
+  },
+  "sword": {
+   "caps": [
+    "edge"
+   ],
+   "pace": 0.5,
+   "improvised": true
+  },
+  "axe": {
+   "caps": [
+    "edge",
+    "crush"
+   ],
+   "pace": 0.6,
+   "improvised": true
+  },
+  "spear": {
+   "caps": [
+    "edge",
+    "skewer"
+   ],
+   "pace": 0.4,
+   "improvised": true
+  },
+  "small_pot": {
+   "caps": [
+    "pot",
+    "container",
+    "lid"
+   ],
+   "vessel_l": 1.5,
+   "pace": 1
+  },
+  "cauldron": {
+   "caps": [
+    "pot",
+    "container",
+    "lid"
+   ],
+   "vessel_l": 10,
+   "pace": 1
+  },
+  "clay_pot": {
+   "caps": [
+    "pot",
+    "container",
+    "lid"
+   ],
+   "vessel_l": 3,
+   "pace": 1
+  },
+  "saucepan": {
+   "caps": [
+    "pot",
+    "container",
+    "lid"
+   ],
+   "vessel_l": 3,
+   "pace": 1
+  },
+  "frying_pan": {
+   "caps": [
+    "pan"
+   ],
+   "pace": 1
+  },
+  "spit": {
+   "caps": [
+    "skewer"
+   ],
+   "pace": 1
+  },
+  "rod": {
+   "caps": [
+    "skewer"
+   ],
+   "pace": 0.8,
+   "improvised": true
+  },
+  "mug": {
+   "caps": [
+    "container"
+   ],
+   "vessel_l": 0.3,
+   "pace": 1
+  },
+  "bowl": {
+   "caps": [
+    "container"
+   ],
+   "vessel_l": 0.6,
+   "pace": 1
+  },
+  "flask": {
+   "caps": [
+    "container"
+   ],
+   "vessel_l": 1,
+   "pace": 1
+  },
+  "bucket": {
+   "caps": [
+    "container"
+   ],
+   "vessel_l": 10,
+   "pace": 1
+  },
+  "milk_pail": {
+   "caps": [
+    "container"
+   ],
+   "vessel_l": 10,
+   "pace": 1
+  },
+  "tub": {
+   "caps": [
+    "container",
+    "lid"
+   ],
+   "vessel_l": 40,
+   "pace": 1
+  },
+  "barrel": {
+   "caps": [
+    "container",
+    "lid"
+   ],
+   "vessel_l": 100,
+   "pace": 1
+  },
+  "jug": {
+   "caps": [
+    "container"
+   ],
+   "vessel_l": 2,
+   "pace": 1
+  },
+  "butter_churn": {
+   "caps": [
+    "container",
+    "churn"
+   ],
+   "vessel_l": 10,
+   "pace": 1
+  },
+  "mortar": {
+   "caps": [
+    "grind",
+    "crush"
+   ],
+   "pace": 0.5
+  },
+  "quern": {
+   "caps": [
+    "grind"
+   ],
+   "pace": 1
+  },
+  "mill": {
+   "caps": [
+    "grind"
+   ],
+   "pace": 1.5
+  },
+  "stone": {
+   "caps": [
+    "grind",
+    "crush",
+    "edge"
+   ],
+   "pace": 0.3,
+   "improvised": true
+  },
+  "cloth": {
+   "caps": [
+    "cloth"
+   ],
+   "pace": 1
+  },
+  "blanket": {
+   "caps": [
+    "cloth"
+   ],
+   "pace": 0.7,
+   "improvised": true
+  },
+  "sack": {
+   "caps": [
+    "cloth",
+    "store"
+   ],
+   "pace": 1
+  },
+  "bag": {
+   "caps": [
+    "store"
+   ],
+   "pace": 1
+  },
+  "board": {
+   "caps": [
+    "surface"
+   ],
+   "pace": 1
+  },
+  "plank": {
+   "caps": [
+    "surface"
+   ],
+   "pace": 1
+  },
+  "table": {
+   "caps": [
+    "surface"
+   ],
+   "pace": 1
+  }
+ },
+ "heat_modes": {
+  "campfire": [
+   "boil",
+   "fry",
+   "roast",
+   "smoke",
+   "bake_embers",
+   "melt",
+   "dry",
+   "thaw"
+  ],
+  "fire": [
+   "boil",
+   "fry",
+   "roast",
+   "smoke",
+   "bake_embers",
+   "melt",
+   "dry",
+   "thaw"
+  ],
+  "hearth": [
+   "boil",
+   "fry",
+   "roast",
+   "smoke",
+   "bake_embers",
+   "melt",
+   "dry",
+   "thaw"
+  ],
+  "stove": [
+   "boil",
+   "fry",
+   "bake",
+   "melt",
+   "dry",
+   "thaw"
+  ],
+  "oven": [
+   "bake",
+   "roast",
+   "dry",
+   "melt",
+   "thaw"
+  ],
+  "embers": [
+   "roast",
+   "bake_embers",
+   "smoke",
+   "melt",
+   "thaw"
+  ],
+  "brazier": [
+   "boil",
+   "fry",
+   "roast",
+   "melt",
+   "thaw"
+  ],
+  "torch": [
+   "melt",
+   "thaw"
+  ],
+  "candle": [
+   "melt"
+  ],
+  "oil_lamp": [
+   "melt"
+  ],
+  "lantern": [],
+  "sun": [
+   "dry",
+   "thaw",
+   "melt_soft"
+  ]
+ },
+ "heat_pace": {
+  "campfire": 1,
+  "fire": 1,
+  "hearth": 1,
+  "stove": 1.1,
+  "oven": 1,
+  "embers": 0.7,
+  "brazier": 0.8,
+  "torch": 0.1,
+  "candle": 0.05,
+  "oil_lamp": 0.05,
+  "sun": 0.2
+ },
+ "milk": {
+  "cow": {
+   "l_per_min": 1,
+   "l_per_milking": 6,
+   "kick": "strong"
+  },
+  "goat": {
+   "l_per_min": 0.4,
+   "l_per_milking": 1.5,
+   "kick": "weak"
+  },
+  "sheep": {
+   "l_per_min": 0.3,
+   "l_per_milking": 0.8,
+   "kick": "weak"
+  },
+  "mare": {
+   "l_per_min": 0.3,
+   "l_per_milking": 1,
+   "kick": "strong"
+  },
+  "camel": {
+   "l_per_min": 0.6,
+   "l_per_milking": 3,
+   "kick": "strong"
+  },
+  "yak": {
+   "l_per_min": 0.5,
+   "l_per_milking": 2,
+   "kick": "strong"
+  },
+  "buffalo": {
+   "l_per_min": 0.8,
+   "l_per_milking": 4,
+   "kick": "strong"
+  }
+ },
+ "skill_pace": {
+  "points": [
+   [
+    0,
+    0.6
+   ],
+   [
+    30,
+    0.85
+   ],
+   [
+    60,
+    1
+   ],
+   [
+    90,
+    1.25
+   ],
+   [
+    100,
+    1.3
+   ]
+  ]
+ },
+ "breastfeed": {
+  "ml": 100,
+  "kcal_100ml": 67
+ },
+ "dirty_water_risk": 50,
+ "place_water": [
+  "river",
+  "brook",
+  "lake",
+  "pond",
+  "well",
+  "spring",
+  "sea",
+  "marsh",
+  "bathhouse"
+ ],
+ "place_cold": [
+  "cellar",
+  "icehouse",
+  "basement"
+ ],
+ "beast_milk": {
+  "ungulate": "goat"
+ },
+ "beast_diet": {
+  "graze": "herbivore",
+  "seeds": "herbivore",
+  "prey": "carnivore"
+ },
+ "diet": {
+  "herbivore": [
+   "herbivore_food"
+  ],
+  "carnivore": [
+   "carnivore_food"
+  ],
+  "omnivore": [
+   "herbivore_food",
+   "carnivore_food",
+   "cooked"
+  ]
+ }
+}

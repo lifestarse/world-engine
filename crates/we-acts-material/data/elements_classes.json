@@ -1,0 +1,2028 @@
+{
+ "family": "elements",
+ "classes": [
+  {
+   "key": "el.kindle",
+   "species": {
+    "hands": 1,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "hands",
+    "ability",
+    "fuel",
+    "flame_source",
+    "not_underwater",
+    "air_for_fire"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "material",
+      "destination": "destination"
+     }
+    },
+    {
+     "p": "ignite",
+     "roles": {
+      "patient": "material",
+      "instrument": "instrument"
+     }
+    },
+    {
+     "p": "exert_force",
+     "roles": {
+      "patient": "patient"
+     },
+     "manner": "blow"
+    }
+   ],
+   "port": "fire.kindle",
+   "skill": "craft",
+   "difficulty": "average",
+   "shifts": [
+    [
+     "rain_open",
+     1
+    ],
+    [
+     "heavy_rain_open",
+     1
+    ],
+    [
+     "strong_wind_open",
+     1
+    ],
+    [
+     "wet_fuel",
+     1
+    ],
+    [
+     "dark",
+     1
+    ],
+    [
+     "flame_at_hand",
+     -2
+    ]
+   ],
+   "work": "kindle",
+   "met": [
+    "hand_work",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "flame",
+    "sound": "crackle",
+    "smell": "smoke"
+   },
+   "traces": {
+    "full": [
+     "ash",
+     "smoke_smell"
+    ],
+    "partial": [
+     "char",
+     "smoke_smell"
+    ],
+    "spoil": [
+     "char"
+    ],
+    "injury": [
+     "char"
+    ]
+   },
+   "spoil": "fuel_wasted",
+   "injury": "burn_hand",
+   "society": [
+    "fire_use"
+   ]
+  },
+  {
+   "key": "el.feed",
+   "species": {
+    "hands": 1,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "hands",
+    "ability",
+    "fuel",
+    "fire_lit_reach"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "material"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "material",
+      "destination": "destination"
+     }
+    },
+    {
+     "p": "release",
+     "roles": {
+      "patient": "material"
+     }
+    }
+   ],
+   "port": "fire.feed",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "feed",
+   "met": [
+    "hand_work",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "flame_up",
+    "sound": "crackle",
+    "smell": "smoke"
+   },
+   "traces": {
+    "full": [
+     "smoke_smell"
+    ],
+    "partial": [],
+    "spoil": [],
+    "injury": []
+   },
+   "spoil": "fuel_wasted",
+   "injury": "burn_hand",
+   "society": []
+  },
+  {
+   "key": "el.fan",
+   "species": {
+    "hands": 0,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "ability",
+    "breath",
+    "fire_reach"
+   ],
+   "plan": [
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "kneel"
+    },
+    {
+     "p": "exert_force",
+     "roles": {
+      "patient": "patient",
+      "instrument": "instrument"
+     },
+     "manner": "blow"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "fire.fan",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "fan",
+   "met": [
+    "hand_work",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "sparks",
+    "sound": "blowing",
+    "smell": "smoke"
+   },
+   "traces": {
+    "full": [
+     "smoke_smell"
+    ],
+    "partial": [
+     "smoke_smell"
+    ],
+    "spoil": [
+     "ash_scatter"
+    ],
+    "injury": [
+     "ash_scatter"
+    ]
+   },
+   "spoil": "ash_scatter",
+   "injury": "eyes_smoke",
+   "society": [],
+   "offer": "fires_to_fan"
+  },
+  {
+   "key": "el.carry_fire",
+   "species": {
+    "hands": 1,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "hands",
+    "ability",
+    "fire_reach",
+    "fire_carrier"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "patient",
+      "destination": "instrument"
+     },
+     "manner": "scoop_coals"
+    },
+    {
+     "p": "carry",
+     "roles": {
+      "patient": "instrument",
+      "destination": "destination"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "patient",
+      "destination": "destination"
+     }
+    }
+   ],
+   "port": "fire.carry",
+   "skill": "craft",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "rain_open",
+     1
+    ],
+    [
+     "strong_wind_open",
+     1
+    ]
+   ],
+   "work": "carry_fire",
+   "met": [
+    "carry",
+    "load_kg"
+   ],
+   "process": false,
+   "signature": {
+    "sight": "flame_moving",
+    "sound": null,
+    "smell": "smoke"
+   },
+   "traces": {
+    "full": [
+     "smoke_smell"
+    ],
+    "partial": [
+     "char"
+    ],
+    "spoil": [
+     "char",
+     "ash_scatter"
+    ],
+    "injury": [
+     "char"
+    ]
+   },
+   "spoil": "coals_dropped",
+   "injury": "burn_hand",
+   "society": [
+    "fire_use"
+   ],
+   "offer": "fire_carry"
+  },
+  {
+   "key": "el.extinguish",
+   "species": {
+    "hands": 0,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "ability",
+    "fire_reach_any"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "pour",
+     "roles": {
+      "material": "instrument",
+      "destination": "patient"
+     },
+     "manner": "water"
+    },
+    {
+     "p": "apply_substance",
+     "roles": {
+      "material": "instrument",
+      "destination": "patient"
+     },
+     "manner": "smother"
+    },
+    {
+     "p": "extinguish",
+     "roles": {
+      "patient": "patient"
+     }
+    }
+   ],
+   "port": "fire.quench",
+   "skill": "athletics",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "strong_wind_open",
+     1
+    ],
+    [
+     "water_in_hand",
+     -1
+    ]
+   ],
+   "work": "quench",
+   "met": [
+    "hand_work",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "steam",
+    "sound": "hiss",
+    "smell": "wet_ash"
+   },
+   "traces": {
+    "full": [
+     "wet_ash",
+     "smoke_smell"
+    ],
+    "partial": [
+     "smoke_smell"
+    ],
+    "spoil": [
+     "smoke_smell"
+    ],
+    "injury": [
+     "smoke_smell"
+    ]
+   },
+   "spoil": "water_wasted",
+   "injury": "burn_hand",
+   "society": []
+  },
+  {
+   "key": "el.set_fire",
+   "species": {
+    "hands": 1,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "hands",
+    "ability",
+    "flame_source",
+    "not_underwater",
+    "air_for_fire"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "ignite",
+     "roles": {
+      "patient": "patient",
+      "instrument": "instrument"
+     }
+    }
+   ],
+   "port": "fire.set",
+   "skill": "craft",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "rain_open",
+     1
+    ],
+    [
+     "wet_fuel",
+     1
+    ]
+   ],
+   "work": "set_fire",
+   "met": [
+    "hand_work",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "flame",
+    "sound": "crackle",
+    "smell": "smoke"
+   },
+   "traces": {
+    "full": [
+     "char",
+     "ash",
+     "smoke_smell"
+    ],
+    "partial": [
+     "char",
+     "smoke_smell"
+    ],
+    "spoil": [
+     "char"
+    ],
+    "injury": [
+     "char"
+    ]
+   },
+   "spoil": "fuel_wasted",
+   "injury": "burn_hand",
+   "society": [
+    "arson",
+    "property_damage"
+   ]
+  },
+  {
+   "key": "el.flee_fire",
+   "species": {
+    "hands": 0,
+    "ability": null
+   },
+   "needs": [
+    "able"
+   ],
+   "plan": [
+    {
+     "p": "move_self",
+     "roles": {
+      "source": "source"
+     },
+     "manner": "away"
+    }
+   ],
+   "port": null,
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "move",
+   "met": [
+    "walk",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "moving",
+    "sound": "steps",
+    "smell": null
+   },
+   "traces": {
+    "full": [
+     "footprints"
+    ],
+    "partial": [
+     "footprints"
+    ],
+    "spoil": [
+     "footprints"
+    ],
+    "injury": [
+     "footprints"
+    ]
+   },
+   "spoil": null,
+   "injury": null,
+   "society": []
+  },
+  {
+   "key": "el.warm_self",
+   "species": {
+    "hands": 0,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "fire_lit_near"
+   ],
+   "plan": [
+    {
+     "p": "move_self",
+     "roles": {
+      "destination": "source"
+     },
+     "manner": "close"
+    },
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "sit"
+    },
+    {
+     "p": "rest",
+     "roles": {}
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "fire.warm",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "open_step",
+   "met": [
+    "sit_work",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "sits_by_fire",
+    "sound": null,
+    "smell": null
+   },
+   "traces": {
+    "full": [],
+    "partial": [],
+    "spoil": [],
+    "injury": [
+     "char"
+    ]
+   },
+   "spoil": null,
+   "injury": "burn_skin",
+   "society": [],
+   "offer": "fires_lit_near"
+  },
+  {
+   "key": "el.heat_thing",
+   "species": {
+    "hands": 1,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "hands",
+    "ability",
+    "patient_held_or_near",
+    "fire_lit_reach"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "patient"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "patient",
+      "destination": "source"
+     }
+    },
+    {
+     "p": "heat",
+     "roles": {
+      "patient": "patient",
+      "instrument": "source"
+     }
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    },
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "patient"
+     }
+    }
+   ],
+   "port": "fire.heat",
+   "skill": "craft",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "dark",
+     1
+    ],
+    [
+     "strong_wind_open",
+     1
+    ]
+   ],
+   "work": "energy_heat",
+   "met": [
+    "cook",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "by_fire",
+    "sound": "sizzle",
+    "smell": "food_heat"
+   },
+   "traces": {
+    "full": [
+     "food_smell"
+    ],
+    "partial": [],
+    "spoil": [
+     "burnt_smell",
+     "char"
+    ],
+    "injury": [
+     "burnt_smell"
+    ]
+   },
+   "spoil": "burnt",
+   "injury": "burn_hand",
+   "society": [],
+   "offer": "held_heatable"
+  },
+  {
+   "key": "el.dry",
+   "species": {
+    "hands": 0,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "dry_source",
+    "not_raining_open"
+   ],
+   "plan": [
+    {
+     "p": "doff",
+     "roles": {
+      "patient": "patient"
+     },
+     "manner": "if_worn_and_hands"
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "patient",
+      "destination": "source"
+     }
+    },
+    {
+     "p": "dry",
+     "roles": {
+      "patient": "patient",
+      "instrument": "source"
+     }
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    },
+    {
+     "p": "wear",
+     "roles": {
+      "patient": "patient"
+     },
+     "manner": "if_doffed"
+    }
+   ],
+   "port": "fire.dry",
+   "port_alt": {
+    "no_fire": "water.dry"
+   },
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "open_step",
+   "met": [
+    "stand",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "drying",
+    "sound": null,
+    "smell": "steam_cloth"
+   },
+   "traces": {
+    "full": [],
+    "partial": [],
+    "spoil": [
+     "burnt_smell"
+    ],
+    "injury": [
+     "burnt_smell"
+    ]
+   },
+   "spoil": "scorched",
+   "injury": "burn_skin",
+   "society": [],
+   "offer": "wet_things"
+  },
+  {
+   "key": "el.boil",
+   "species": {
+    "hands": 1,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "hands",
+    "ability",
+    "fireproof_container",
+    "water_in_container",
+    "fire_lit_reach"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "instrument",
+      "destination": "source"
+     }
+    },
+    {
+     "p": "heat",
+     "roles": {
+      "patient": "patient",
+      "instrument": "source"
+     },
+     "manner": "to_boil"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    },
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    }
+   ],
+   "port": "fire.heat",
+   "skill": "craft",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "dark",
+     1
+    ],
+    [
+     "strong_wind_open",
+     1
+    ]
+   ],
+   "work": "energy_boil",
+   "met": [
+    "cook",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "pot_on_fire",
+    "sound": "boiling",
+    "smell": "steam"
+   },
+   "traces": {
+    "full": [
+     "steam_smell"
+    ],
+    "partial": [],
+    "spoil": [
+     "wet_ash"
+    ],
+    "injury": [
+     "wet_ash"
+    ]
+   },
+   "spoil": "pot_spilled",
+   "injury": "scald",
+   "society": [],
+   "offer": "boilable"
+  },
+  {
+   "key": "el.light",
+   "species": {
+    "hands": 1,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "lit_light_held"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "exert_force",
+     "roles": {
+      "patient": "instrument",
+      "destination": "destination"
+     },
+     "manner": "raise_toward"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "fire.light",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "open_step",
+   "met": [
+    "stand",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "light_beam",
+    "sound": null,
+    "smell": null
+   },
+   "traces": {
+    "full": [],
+    "partial": [],
+    "spoil": [],
+    "injury": []
+   },
+   "spoil": "light_out",
+   "injury": null,
+   "society": [],
+   "offer": "lit_lights"
+  },
+  {
+   "key": "el.draw_water",
+   "species": {
+    "hands": 1,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "hands",
+    "container",
+    "water_source"
+   ],
+   "plan": [
+    {
+     "p": "move_self",
+     "roles": {
+      "destination": "source"
+     },
+     "manner": "to_edge"
+    },
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "crouch"
+    },
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "destination"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "material",
+      "source": "source",
+      "destination": "destination"
+     },
+     "manner": "scoop"
+    },
+    {
+     "p": "close",
+     "roles": {
+      "patient": "destination"
+     },
+     "manner": "if_closable"
+    }
+   ],
+   "port": "water.draw",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [
+    [
+     "fast_water",
+     2
+    ],
+    [
+     "deep_edge",
+     1
+    ],
+    [
+     "dark",
+     1
+    ]
+   ],
+   "work": "draw_water",
+   "met": [
+    "hand_work",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "at_water",
+    "sound": "splash",
+    "smell": null
+   },
+   "traces": {
+    "full": [
+     "footprints_mud"
+    ],
+    "partial": [
+     "footprints_mud"
+    ],
+    "spoil": [
+     "footprints_mud",
+     "wet_ground"
+    ],
+    "injury": [
+     "footprints_mud",
+     "wet_ground"
+    ]
+   },
+   "spoil": "slipped_wet",
+   "injury": "fell_in",
+   "society": [
+    "water_take"
+   ],
+   "offer": "containers_to_fill"
+  },
+  {
+   "key": "el.carry_water",
+   "species": {
+    "hands": 1,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "hands",
+    "water_in_container",
+    "load_ok"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "carry",
+     "roles": {
+      "patient": "instrument",
+      "destination": "destination"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "instrument",
+      "destination": "destination"
+     }
+    }
+   ],
+   "port": "water.carry",
+   "skill": "athletics",
+   "difficulty": "routine",
+   "shifts": [
+    [
+     "bad_footing",
+     1
+    ],
+    [
+     "dark",
+     1
+    ]
+   ],
+   "work": "move",
+   "met": [
+    "carry",
+    "load_kg"
+   ],
+   "process": true,
+   "signature": {
+    "sight": "carrying",
+    "sound": "slosh",
+    "smell": null
+   },
+   "traces": {
+    "full": [
+     "footprints"
+    ],
+    "partial": [
+     "footprints",
+     "wet_ground"
+    ],
+    "spoil": [
+     "footprints",
+     "wet_ground"
+    ],
+    "injury": [
+     "footprints",
+     "wet_ground"
+    ]
+   },
+   "spoil": "water_spilled",
+   "injury": "fell",
+   "society": [],
+   "offer": "filled_containers"
+  },
+  {
+   "key": "el.pour",
+   "species": {
+    "hands": 1,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "hands",
+    "water_in_container"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "open",
+     "roles": {
+      "patient": "instrument"
+     },
+     "manner": "if_closed"
+    },
+    {
+     "p": "pour",
+     "roles": {
+      "material": "material",
+      "source": "instrument",
+      "destination": "destination"
+     }
+    },
+    {
+     "p": "wet",
+     "roles": {
+      "patient": "destination"
+     }
+    }
+   ],
+   "port": "water.pour",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [
+    [
+     "dark",
+     1
+    ]
+   ],
+   "work": "pour",
+   "met": [
+    "hand_work",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "pouring",
+    "sound": "splash",
+    "smell": null
+   },
+   "traces": {
+    "full": [
+     "wet_ground"
+    ],
+    "partial": [
+     "wet_ground"
+    ],
+    "spoil": [
+     "wet_ground",
+     "puddle"
+    ],
+    "injury": [
+     "puddle"
+    ]
+   },
+   "spoil": "water_spilled",
+   "injury": null,
+   "society": [
+    "insult_if_person"
+   ],
+   "offer": "pour_targets"
+  },
+  {
+   "key": "el.dam",
+   "species": {
+    "hands": 1,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "hands",
+    "outdoors",
+    "flowing_shallow",
+    "dam_material"
+   ],
+   "plan": [
+    {
+     "p": "harvest",
+     "roles": {
+      "patient": "material",
+      "source": "place"
+     }
+    },
+    {
+     "p": "carry",
+     "roles": {
+      "patient": "material",
+      "destination": "patient"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "material",
+      "destination": "patient"
+     },
+     "manner": "stack"
+    },
+    {
+     "p": "assemble",
+     "roles": {
+      "material": "material",
+      "destination": "patient"
+     },
+     "manner": "dam"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "water.dam",
+   "skill": "athletics",
+   "difficulty": "average",
+   "shifts": [
+    [
+     "fast_water",
+     2
+    ],
+    [
+     "cold_water",
+     1
+    ],
+    [
+     "dig_tool",
+     -1
+    ]
+   ],
+   "work": "dam",
+   "met": [
+    "lift",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "working_water",
+    "sound": "splash",
+    "smell": "wet_earth"
+   },
+   "traces": {
+    "full": [
+     "dam",
+     "spoil_heap",
+     "footprints_mud"
+    ],
+    "partial": [
+     "dam_partial",
+     "footprints_mud"
+    ],
+    "spoil": [
+     "footprints_mud",
+     "muddy_water"
+    ],
+    "injury": [
+     "footprints_mud"
+    ]
+   },
+   "spoil": "washed_away",
+   "injury": "back_strain",
+   "society": [
+    "water_rights",
+    "land_use"
+   ],
+   "offer": "flowing_here"
+  },
+  {
+   "key": "el.dig_ditch",
+   "species": {
+    "hands": 1,
+    "ability": "dig",
+    "beast_ok": true
+   },
+   "needs": [
+    "able",
+    "ability",
+    "outdoors",
+    "diggable"
+   ],
+   "plan": [
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "bend"
+    },
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "dig",
+     "roles": {
+      "patient": "place",
+      "instrument": "instrument"
+     },
+     "manner": "loosen_soil"
+    },
+    {
+     "p": "exert_force",
+     "roles": {
+      "patient": "material"
+     },
+     "manner": "lift_spoil"
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "material",
+      "destination": "place"
+     },
+     "manner": "spoil_aside"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "water.dig",
+   "skill": "athletics",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "frozen_ground",
+     2
+    ],
+    [
+     "mud",
+     1
+    ],
+    [
+     "dark",
+     1
+    ]
+   ],
+   "work": "dig_ditch",
+   "met": [
+    "lift",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "digging",
+    "sound": "digging",
+    "smell": "wet_earth"
+   },
+   "traces": {
+    "full": [
+     "ditch",
+     "spoil_heap",
+     "footprints"
+    ],
+    "partial": [
+     "ditch_partial",
+     "spoil_heap"
+    ],
+    "spoil": [
+     "spoil_heap"
+    ],
+    "injury": [
+     "spoil_heap"
+    ]
+   },
+   "spoil": "walls_collapse",
+   "injury": "back_strain",
+   "society": [
+    "land_use"
+   ],
+   "offer": "dig_here"
+  },
+  {
+   "key": "el.dig_pit",
+   "species": {
+    "hands": 1,
+    "ability": "dig",
+    "beast_ok": true
+   },
+   "needs": [
+    "able",
+    "ability",
+    "outdoors",
+    "diggable"
+   ],
+   "plan": [
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "bend"
+    },
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "dig",
+     "roles": {
+      "patient": "place",
+      "instrument": "instrument"
+     },
+     "manner": "loosen_soil"
+    },
+    {
+     "p": "exert_force",
+     "roles": {
+      "patient": "material"
+     },
+     "manner": "lift_spoil"
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "material",
+      "destination": "place"
+     },
+     "manner": "spoil_aside"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "water.dig",
+   "skill": "athletics",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "frozen_ground",
+     2
+    ],
+    [
+     "mud",
+     1
+    ],
+    [
+     "dark",
+     1
+    ]
+   ],
+   "work": "dig_pit",
+   "met": [
+    "lift",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "digging",
+    "sound": "digging",
+    "smell": "wet_earth"
+   },
+   "traces": {
+    "full": [
+     "pit",
+     "spoil_heap",
+     "footprints"
+    ],
+    "partial": [
+     "pit_partial",
+     "spoil_heap"
+    ],
+    "spoil": [
+     "spoil_heap"
+    ],
+    "injury": [
+     "spoil_heap"
+    ]
+   },
+   "spoil": "walls_collapse",
+   "injury": "back_strain",
+   "society": [
+    "land_use"
+   ],
+   "offer": "dig_here"
+  },
+  {
+   "key": "el.drain",
+   "species": {
+    "hands": 1,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "hands",
+    "standing_water",
+    "bail_or_dig"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "material",
+      "source": "patient",
+      "destination": "instrument"
+     },
+     "manner": "bail"
+    },
+    {
+     "p": "pour",
+     "roles": {
+      "material": "material",
+      "source": "instrument",
+      "destination": "place"
+     },
+     "manner": "away"
+    },
+    {
+     "p": "dig",
+     "roles": {
+      "patient": "place",
+      "instrument": "instrument"
+     },
+     "manner": "channel"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "water.drain",
+   "skill": "athletics",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "rain_open",
+     1
+    ],
+    [
+     "cold_water",
+     1
+    ]
+   ],
+   "work": "drain",
+   "met": [
+    "lift",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "bailing",
+    "sound": "splash",
+    "smell": "wet_earth"
+   },
+   "traces": {
+    "full": [
+     "wet_ground",
+     "ditch_partial",
+     "footprints_mud"
+    ],
+    "partial": [
+     "wet_ground",
+     "footprints_mud"
+    ],
+    "spoil": [
+     "muddy_water",
+     "footprints_mud"
+    ],
+    "injury": [
+     "footprints_mud"
+    ]
+   },
+   "spoil": "refills",
+   "injury": "back_strain",
+   "society": [
+    "land_use"
+   ],
+   "offer": "standing_here"
+  },
+  {
+   "key": "el.break_ice",
+   "species": {
+    "hands": 1,
+    "ability": null,
+    "beast_ok": true
+   },
+   "needs": [
+    "able",
+    "ice_here",
+    "ice_tool"
+   ],
+   "plan": [
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "stand_firm"
+    },
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "strike",
+     "roles": {
+      "patient": "patient",
+      "instrument": "instrument"
+     }
+    },
+    {
+     "p": "break",
+     "roles": {
+      "patient": "patient",
+      "instrument": "instrument"
+     }
+    },
+    {
+     "p": "detach",
+     "roles": {
+      "patient": "material",
+      "source": "patient"
+     },
+     "manner": "chips"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "water.break_ice",
+   "skill": "athletics",
+   "difficulty": "average",
+   "shifts": [
+    [
+     "bad_footing",
+     1
+    ],
+    [
+     "dark",
+     1
+    ],
+    [
+     "cold_hands",
+     1
+    ]
+   ],
+   "work": "break_ice",
+   "met": [
+    "chop_wood",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "chopping",
+    "sound": "ice_crack",
+    "smell": null
+   },
+   "traces": {
+    "full": [
+     "ice_hole",
+     "ice_chips"
+    ],
+    "partial": [
+     "ice_chips"
+    ],
+    "spoil": [
+     "ice_chips"
+    ],
+    "injury": [
+     "ice_chips",
+     "wet_ground"
+    ]
+   },
+   "spoil": "tool_slips",
+   "injury": "through_ice",
+   "society": [],
+   "offer": "ice_here"
+  },
+  {
+   "key": "el.melt_snow",
+   "species": {
+    "hands": 1,
+    "ability": "fire"
+   },
+   "needs": [
+    "able",
+    "hands",
+    "ability",
+    "snow_or_ice_at_hand",
+    "fireproof_container",
+    "fire_lit_reach"
+   ],
+   "plan": [
+    {
+     "p": "grasp",
+     "roles": {
+      "patient": "instrument"
+     }
+    },
+    {
+     "p": "harvest",
+     "roles": {
+      "patient": "patient",
+      "source": "place",
+      "destination": "instrument"
+     },
+     "manner": "scoop_snow"
+    },
+    {
+     "p": "place",
+     "roles": {
+      "patient": "instrument",
+      "destination": "source"
+     }
+    },
+    {
+     "p": "heat",
+     "roles": {
+      "patient": "patient",
+      "instrument": "source"
+     },
+     "manner": "to_melt"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "fire.heat",
+   "skill": "craft",
+   "difficulty": "easy",
+   "shifts": [
+    [
+     "strong_wind_open",
+     1
+    ],
+    [
+     "dark",
+     1
+    ]
+   ],
+   "work": "energy_melt",
+   "met": [
+    "cook",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "pot_on_fire",
+    "sound": "sizzle",
+    "smell": "steam"
+   },
+   "traces": {
+    "full": [
+     "snow_scooped",
+     "steam_smell"
+    ],
+    "partial": [
+     "snow_scooped"
+    ],
+    "spoil": [
+     "snow_scooped",
+     "burnt_smell"
+    ],
+    "injury": [
+     "snow_scooped"
+    ]
+   },
+   "spoil": "pot_scorched",
+   "injury": "burn_hand",
+   "society": [],
+   "offer": "snow_here"
+  },
+  {
+   "key": "el.shelter",
+   "species": {
+    "hands": 0,
+    "ability": null,
+    "beast_ok": true
+   },
+   "needs": [
+    "able",
+    "cover_or_lee"
+   ],
+   "plan": [
+    {
+     "p": "search",
+     "roles": {
+      "patient": "destination",
+      "place": "place"
+     },
+     "manner": "cover_for_topic"
+    },
+    {
+     "p": "move_self",
+     "roles": {
+      "destination": "destination"
+     }
+    },
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "huddle"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "hazard.shelter",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "shelter_seek",
+   "met": [
+    "stand",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "huddled",
+    "sound": null,
+    "smell": null
+   },
+   "traces": {
+    "full": [
+     "footprints"
+    ],
+    "partial": [
+     "footprints"
+    ],
+    "spoil": [
+     "footprints"
+    ],
+    "injury": [
+     "footprints"
+    ]
+   },
+   "spoil": null,
+   "injury": null,
+   "society": [
+    "trespass_if_owned"
+   ],
+   "offer": "shelter_topics"
+  },
+  {
+   "key": "el.build_shelter",
+   "species": {
+    "hands": 2,
+    "ability": null
+   },
+   "needs": [
+    "able",
+    "hands",
+    "outdoors",
+    "shelter_material"
+   ],
+   "plan": [
+    {
+     "p": "harvest",
+     "roles": {
+      "patient": "material",
+      "source": "place"
+     }
+    },
+    {
+     "p": "cut",
+     "roles": {
+      "patient": "material",
+      "instrument": "instrument"
+     },
+     "manner": "if_blade"
+    },
+    {
+     "p": "carry",
+     "roles": {
+      "patient": "material",
+      "destination": "place"
+     }
+    },
+    {
+     "p": "assemble",
+     "roles": {
+      "material": "material",
+      "destination": "place"
+     },
+     "manner": "shelter_kind"
+    },
+    {
+     "p": "keep_doing",
+     "roles": {}
+    }
+   ],
+   "port": "hazard.shelter",
+   "skill": "craft",
+   "difficulty": "average",
+   "shifts": [
+    [
+     "rain_open",
+     1
+    ],
+    [
+     "strong_wind_open",
+     1
+    ],
+    [
+     "dark",
+     1
+    ],
+    [
+     "cold_hands",
+     1
+    ],
+    [
+     "blade",
+     -1
+    ]
+   ],
+   "work": "build_shelter",
+   "met": [
+    "lift_light",
+    null
+   ],
+   "process": true,
+   "signature": {
+    "sight": "building",
+    "sound": "branches",
+    "smell": null
+   },
+   "traces": {
+    "full": [
+     "shelter_made",
+     "cut_branches",
+     "footprints"
+    ],
+    "partial": [
+     "shelter_partial",
+     "cut_branches"
+    ],
+    "spoil": [
+     "cut_branches"
+    ],
+    "injury": [
+     "cut_branches"
+    ]
+   },
+   "spoil": "collapses",
+   "injury": "cut_hand",
+   "society": [
+    "land_use",
+    "wood_take"
+   ],
+   "offer": "shelter_kinds"
+  },
+  {
+   "key": "el.wallow",
+   "species": {
+    "hands": 0,
+    "ability": null,
+    "beast_ok": true
+   },
+   "needs": [
+    "able",
+    "wallow_medium"
+   ],
+   "plan": [
+    {
+     "p": "move_self",
+     "roles": {
+      "destination": "material"
+     }
+    },
+    {
+     "p": "posture",
+     "roles": {},
+     "manner": "lie"
+    },
+    {
+     "p": "apply_substance",
+     "roles": {
+      "material": "material",
+      "destination": "actor"
+     }
+    },
+    {
+     "p": "wet",
+     "roles": {
+      "patient": "actor"
+     }
+    }
+   ],
+   "port": "water.wallow",
+   "skill": null,
+   "difficulty": "routine",
+   "shifts": [],
+   "work": "wallow",
+   "met": [
+    "rest",
+    null
+   ],
+   "process": false,
+   "signature": {
+    "sight": "wallowing",
+    "sound": "splash",
+    "smell": "wet_earth"
+   },
+   "traces": {
+    "full": [
+     "wallow_mark",
+     "wet_ground"
+    ],
+    "partial": [
+     "wallow_mark"
+    ],
+    "spoil": [
+     "wallow_mark"
+    ],
+    "injury": [
+     "wallow_mark"
+    ]
+   },
+   "spoil": null,
+   "injury": "chill_wet",
+   "society": [],
+   "offer": "wallow_here"
+  }
+ ]
+}

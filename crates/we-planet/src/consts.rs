@@ -1,0 +1,57 @@
+//! Constants of the planet model (s03 2.1, Python `sim/planet/base.py`).
+//!
+//! The physical constants are the model's own rounded values, not the CODATA values of
+//! `we_core::units`: the reference vectors of s03 6.1 were computed with these numbers.
+
+/// Model version. 2 was the Python model; 3 is this rewrite: one keyed RNG scheme (decision 3),
+/// the 7.3 fix (unconnected basins keep their true elevation), monthly climatology, NPP and soil
+/// columns, interpolated insolation table (7.5) and Julian-year rates (C4). 4: the review fixes of
+/// pass 3 change generated surfaces: obliquity above 90 degrees uses the effective tilt
+/// `180 - obliquity`, monthly anomalies are normalised per latitude row whatever the eccentricity,
+/// ice and boiling ground use the warmest month (s03 8.5), and a star given by radius and Teff gets
+/// `L = R^2 (Teff/5772)^4`.
+pub const MODEL_VERSION: u32 = 4;
+/// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
+pub const G: f64 = 6.674e-11;
+/// Stefan-Boltzmann constant, W m-2 K-4.
+pub const SIGMA: f64 = 5.670374e-8;
+/// Solar mass, kg (model value).
+pub const M_SUN: f64 = 1.989e30;
+/// Solar luminosity, W (exported, unused in formulas).
+pub const L_SUN: f64 = 3.828e26;
+/// Astronomical unit, m (model value).
+pub const AU: f64 = 1.496e11;
+/// Earth mass, kg.
+pub const M_E: f64 = 5.972e24;
+/// Earth radius, m.
+pub const R_E: f64 = 6.371e6;
+/// Surface gravity unit used for `gravity_g`, m s-2.
+pub const G_E: f64 = 9.81;
+/// Solar constant at 1 flux_earth, W m-2.
+pub const S_E: f64 = 1361.0;
+/// Seconds of the year every "per year" rate refers to. s03 used `YEAR_S = 3.156e7`; critic
+/// correction C4 replaces it by the Julian year (365.25 d), so tidal-lock times and km3/yr discharges
+/// are per Julian year.
+pub const YEAR_S: f64 = we_core::time::JULIAN_YEAR_S;
+/// The s03 / Python value of the year, kept only so tests can convert reference vectors.
+pub const PY_YEAR_S: f64 = 3.156e7;
+/// Seconds per day (SI Brochure 9th ed.: 1 d = 86 400 s).
+pub const DAY_S: f64 = 86_400.0;
+/// A shallower depression on a ~50 000 km2 cell counts as silted up, m.
+pub const LAKE_MIN_DEPTH_M: f64 = 120.0;
+/// Crust strength limit at 1 g, m.
+pub const MAX_RELIEF_M: f64 = 8500.0;
+/// 2*sqrt(3) mutual Hill radii between two moon orbits. [ATTR: Gladman 1993 two-planet Hill stability]
+pub const MOON_MIN_GAP_HILL: f64 = 3.464_101_615_137_754_4;
+/// Days per year used by `year_days = 365.25*sqrt(a^3/M)`.
+pub const DAYS_PER_JULIAN_YEAR: f64 = YEAR_S / DAY_S;
+/// Default subdivision level (10 242 cells).
+pub const DEFAULT_SUBDIV: u8 = 5;
+/// Lowest and highest subdivision levels.
+pub const MIN_SUBDIV: u8 = 2;
+pub const MAX_SUBDIV: u8 = 7;
+
+/// Number of cells of an icosphere of the given subdivision: `10*4^s + 2`.
+pub const fn cells_for(subdiv: u8) -> usize {
+    10 * (1usize << (2 * subdiv as usize)) + 2
+}

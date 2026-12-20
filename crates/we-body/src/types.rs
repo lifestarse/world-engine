@@ -1,0 +1,535 @@
+//! Shared body vocabulary (s06 2): anatomy helpers, the full wound record, airway, causes, events,
+//! named capability modifiers. Contract scales (Posture, HeadPos, SwimMode, WoundKind, Treatment,
+//! Breath, FearState, PainBand, ...) are reused from we-contracts.
+
+use serde::{Deserialize, Serialize};
+use we_checks::actor::{Capacities, DamageKind};
+use we_checks::ids::{DiseaseId, WoundId};
+use we_contracts::scales::{Treatment, WoundKind};
+use we_core::scale::BodyPart;
+use we_core::time::Instant;
+
+pub use we_contracts::scales::{Breath, FearState, HeadPos, PainBand, Posture, Sex, SwimMode, WoundTier};
+
+/// An illness is identified like a disease of the checks kernel (immunity lives in the reference body).
+pub type IllnessId = DiseaseId;
+
+/// The four limbs (s06 2).
+pub const LIMBS: [BodyPart; 4] = [BodyPart::LeftArm, BodyPart::RightArm, BodyPart::LeftLeg, BodyPart::RightLeg];
+
+/// +1 male, -1 female, 0 unknown.
+pub fn sex_k(sex: Option<Sex>) -> f64 {
+    match sex {
+        Some(Sex::Male) => 1.0,
+        Some(Sex::Female) => -1.0,
+        None => 0.0,
+    }
+}
+
+/// Pick a sex-specific value (female, male, unknown).
+pub fn by_sex(sex: Option<Sex>, f: f64, m: f64, u: f64) -> f64 {
+    match sex {
+        Some(Sex::Female) => f,
+        Some(Sex::Male) => m,
+        None => u,
+    }
+}
+
+/// Acute airway state (water, asphyxia).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AirwayState {
+    #[default]
+    Normal,
+    Held,
+    Gasping,
+    Choking,
+    Coughing,
+    None,
+}
+
+/// Why a body is unconscious (wake rules of s06 3.26 step 6).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocCause {
+    Drowning,
+    BloodLoss,
+    Hypothermia,
+    Heatstroke,
+    Alcohol,
+    Shock,
+    Asphyxia,
+    /// \[NEW\] a substance (drowsy effect >= 0.95 or a seizure) knocked the body out.
+    Substance,
+}
+
+/// Cause of death (s06 2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeathCause {
+    BloodLoss,
+    Wound,
+    Drowning,
+    Hypothermia,
+    Heatstroke,
+    Asphyxia,
+    Alcohol,
+    Poison,
+    Sepsis,
+    Illness(IllnessId),
+    Thirst,
+    Starvation,
+    /// \[NEW\] a limb lost to ischaemia that was never treated is not itself fatal; old age is.
+    Age,
+}
+
+/// Why something happened (the Python "cause" strings as an enum).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Drowning,
+    BloodLoss,
+    Wound,
+    Hypothermia,
+    Heatstroke,
+    Alcohol,
+    Shock,
+    Asphyxia,
+    Substance,
+    Poison,
+    Sepsis,
+    Illness,
+    Thirst,
+    Starvation,
+    ColdShock,
+    BreathLimit,
+    Climbed,
+    Rescued,
+    Breathing,
+    Unconscious,
+    Hands,
+    Exhausted,
+    Rested,
+    Sound,
+    Forced,
+    Fight,
+    Fall,
+    Burn,
+    Frost,
+    Tourniquet,
+    Infection,
+    Water,
+    Age,
+}
+
+/// Every body event (s06 2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum BodyEventKind {
+    Faint,
+    Woke,
+    Death,
+    /// Cardiac arrest in water: still rescuable.
+    Drowned,
+    Hypothermia,
+    Heatstroke,
+    /// \[NEW\] 8.4 heat exhaustion stage (core >= 38.5).
+    HeatExhaustion,
+    HandsNumb,
+    ColdShock,
+    Gasp,
+    Aspirate,
+    OutOfWater,
+    ReleasedGrip,
+    ReleasedHold { other: we_core::id::ActorId },
+    Shock { class: u8 },
+    LimbThreat { part: BodyPart },
+    LimbLost { part: BodyPart },
+    Healed { id: WoundId },
+    Infected { id: WoundId },
+    /// \[NEW\] 8.5 the infection cleared.
+    InfectionCleared { id: WoundId },
+    Fever { id: WoundId, add_c_x10: u8 },
+    Sepsis { id: WoundId, add_c_x10: u8 },
+    FellIll { id: IllnessId },
+    Recovered { id: IllnessId },
+    Vomit,
+    Seizure,
+    FellAsleep,
+    BurnShock,
+    Dehydration { pct: u8 },
+    FatLow,
+    Hit,
+    Miss,
+    Prone,
+    /// \[NEW\] 8.4 frostbite from wind chill on an exposed part.
+    Frostbite { part: BodyPart },
+}
+
+/// A body event, always with cause and absolute time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyEvent {
+    pub kind: BodyEventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+    /// World instant (ms resolution).
+    pub at: Instant,
+    /// Body clock seconds (exact crossing time inside a step).
+    pub at_s: f64,
+}
+
+/// One wound in the full schema (s06 2; Rust: part always present, 7.2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wound {
+    pub id: WoundId,
+    pub part: BodyPart,
+    pub kind: WoundKind,
+    /// 0..=5 (5 = major vessel / vital organ).
+    pub severity: u8,
+    /// Initial rate before clotting, ml/min (a bandage lowers it).
+    pub bleed_ml_min: f64,
+    /// Drives clotting, s.
+    pub age_s: f64,
+    pub treated: Treatment,
+    /// Ischaemia timer, s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tourniquet_s: Option<f64>,
+    #[serde(default)]
+    pub infected: bool,
+    /// Wound-day on which the infection began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub infected_day: Option<u32>,
+    #[serde(default)]
+    pub sepsis: bool,
+    /// World instant received.
+    pub since: Instant,
+    /// 0..1 healing progress.
+    #[serde(default)]
+    pub healed: f64,
+    #[serde(default)]
+    pub dirty_water: bool,
+    /// \[NEW\] 8.5 cleaned (dressed) after the infection began: doubles the daily clearing chance.
+    #[serde(default)]
+    pub cleaned: bool,
+    /// LimbThreat / LimbLost already told.
+    #[serde(default)]
+    pub limb_told: u8,
+}
+
+impl Wound {
+    /// A fresh wound (untreated, no tourniquet, not infected, healed 0).
+    pub fn new(id: WoundId, part: BodyPart, kind: WoundKind, severity: u8, bleed_ml_min: f64, since: Instant) -> Wound {
+        Wound {
+            id,
+            part,
+            kind,
+            severity: severity.min(5),
+            bleed_ml_min: bleed_ml_min.max(0.0),
+            age_s: 0.0,
+            treated: Treatment::None,
+            tourniquet_s: None,
+            infected: false,
+            infected_day: None,
+            sepsis: false,
+            since,
+            healed: 0.0,
+            dirty_water: false,
+            cleaned: false,
+            limb_told: 0,
+        }
+    }
+    /// The physics kind of the checks kernel (burn, frost and crush count as blunt).
+    pub fn damage_kind(&self) -> DamageKind {
+        damage_kind(self.kind)
+    }
+    /// The checks-kernel wound (severity 1..=5 only).
+    pub fn to_check(&self) -> Option<we_checks::actor::Wound> {
+        (self.severity >= 1).then(|| we_checks::actor::Wound {
+            id: self.id,
+            part: self.part,
+            kind: self.damage_kind(),
+            severity: self.severity.min(5),
+            bleed_ml_min: if self.tourniquet_s.is_some() { 0.0 } else { self.bleed_ml_min },
+            age_s: self.age_s,
+        })
+    }
+    /// The contract wound record.
+    pub fn to_contract(&self) -> we_contracts::body::Wound {
+        let mut w = we_contracts::body::Wound::new(self.id, Some(self.part), self.kind, self.severity, self.since);
+        w.bleed_ml_min = self.bleed_ml_min;
+        w.age_s = self.age_s;
+        w.treated = self.treated;
+        w.tourniquet_s = self.tourniquet_s;
+        w.infected = self.infected;
+        w.healed = self.healed;
+        w.dirty_water = self.dirty_water;
+        w
+    }
+    /// The contract wound record with the body-only fields (infection day, sepsis, cleaned, limb notice) kept
+    /// in `extra` under their own names, so the sheet wound can be read back without loss.
+    pub fn to_contract_full(&self) -> we_contracts::body::Wound {
+        use we_contracts::simple::SimpleValue;
+        let mut w = self.to_contract();
+        if let Some(d) = self.infected_day {
+            w.extra.insert("infected_day".into(), SimpleValue::int(i64::from(d)));
+        }
+        w.extra.insert("sepsis".into(), SimpleValue::new(serde_json::Value::Bool(self.sepsis)).unwrap_or(SimpleValue::NULL));
+        w.extra.insert("cleaned".into(), SimpleValue::new(serde_json::Value::Bool(self.cleaned)).unwrap_or(SimpleValue::NULL));
+        w.extra.insert("limb_told".into(), SimpleValue::int(i64::from(self.limb_told)));
+        w
+    }
+    /// From a checks-kernel wound received at 'now'.
+    pub fn from_check(w: &we_checks::actor::Wound, now: Instant) -> Wound {
+        let kind = match w.kind {
+            DamageKind::Blunt => WoundKind::Blunt,
+            DamageKind::Cut => WoundKind::Cut,
+            DamageKind::Pierce => WoundKind::Pierce,
+        };
+        let mut out = Wound::new(w.id, w.part, kind, w.severity, w.bleed_ml_min, now);
+        out.age_s = w.age_s;
+        out
+    }
+    /// Is the part a limb.
+    pub fn on_limb(&self) -> bool {
+        LIMBS.contains(&self.part)
+    }
+}
+
+impl From<&Wound> for we_contracts::body::Wound {
+    fn from(w: &Wound) -> we_contracts::body::Wound {
+        w.to_contract_full()
+    }
+}
+
+/// Physics kind of a wound kind.
+pub fn damage_kind(k: WoundKind) -> DamageKind {
+    match k {
+        WoundKind::Cut => DamageKind::Cut,
+        WoundKind::Pierce => DamageKind::Pierce,
+        WoundKind::Blunt | WoundKind::Crush | WoundKind::Burn | WoundKind::Frost => DamageKind::Blunt,
+    }
+}
+
+/// Capacity multipliers, all 1.0 by default.
+pub fn caps_one() -> Capacities {
+    Capacities {
+        strength: 1.0,
+        speed: 1.0,
+        reaction: 1.0,
+        agility: 1.0,
+        fine: 1.0,
+        endurance: 1.0,
+        speech: 1.0,
+        cognition: 1.0,
+        vision: 1.0,
+        hearing: 1.0,
+    }
+}
+
+/// Elementwise product.
+pub fn caps_mul(a: &Capacities, b: &Capacities) -> Capacities {
+    Capacities {
+        strength: a.strength * b.strength,
+        speed: a.speed * b.speed,
+        reaction: a.reaction * b.reaction,
+        agility: a.agility * b.agility,
+        fine: a.fine * b.fine,
+        endurance: a.endurance * b.endurance,
+        speech: a.speech * b.speech,
+        cognition: a.cognition * b.cognition,
+        vision: a.vision * b.vision,
+        hearing: a.hearing * b.hearing,
+    }
+}
+
+/// Name of a capability modifier.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModName {
+    /// After-drowning sequelae by grade (s06 3.10 AFTER_MODS).
+    AfterDrowning,
+    /// Starvation and dehydration (s06 3.3 hunger_mods).
+    Starvation,
+    /// Illness of the Sick stage (s06 3.15 ill_mods).
+    Illness,
+    /// \[NEW\] 8.4 heat exhaustion.
+    HeatExhaustion,
+    /// \[NEW\] 8.10 pregnancy / lactation hooks set by the life subsystem.
+    Pregnancy,
+}
+
+/// A named multiplier set with optional expiry (body clock seconds).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mod {
+    pub name: ModName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_s: Option<f64>,
+    pub mult: Capacities,
+    #[serde(default)]
+    pub cough: bool,
+}
+
+/// Product of all mods (s06 3.26: mult(cap) = product over mods).
+pub fn mods_product(mods: &[Mod]) -> Capacities {
+    mods.iter().fold(caps_one(), |acc, m| caps_mul(&acc, &m.mult))
+}
+
+/// Life and consciousness of a body: the single place that emits Faint, Woke and Death (fixes 7.5).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vitals {
+    pub alive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub death_cause: Option<DeathCause>,
+    /// The final Death event was emitted (Python extra['final']).
+    #[serde(default)]
+    pub death_reported: bool,
+    /// Some = unconscious, with its cause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loc_cause: Option<LocCause>,
+    #[serde(default)]
+    pub unconscious_s: f64,
+    #[serde(default)]
+    pub breathing_s: f64,
+}
+
+impl Default for Vitals {
+    fn default() -> Self {
+        Vitals { alive: true, death_cause: None, death_reported: false, loc_cause: None, unconscious_s: 0.0, breathing_s: 0.0 }
+    }
+}
+
+fn cause_of_loc(c: LocCause) -> Cause {
+    match c {
+        LocCause::Drowning => Cause::Drowning,
+        LocCause::BloodLoss => Cause::BloodLoss,
+        LocCause::Hypothermia => Cause::Hypothermia,
+        LocCause::Heatstroke => Cause::Heatstroke,
+        LocCause::Alcohol => Cause::Alcohol,
+        LocCause::Shock => Cause::Shock,
+        LocCause::Asphyxia => Cause::Asphyxia,
+        LocCause::Substance => Cause::Substance,
+    }
+}
+
+/// Cause of a death cause.
+pub fn cause_of_death(d: DeathCause) -> Cause {
+    match d {
+        DeathCause::BloodLoss => Cause::BloodLoss,
+        DeathCause::Wound => Cause::Wound,
+        DeathCause::Drowning => Cause::Drowning,
+        DeathCause::Hypothermia => Cause::Hypothermia,
+        DeathCause::Heatstroke => Cause::Heatstroke,
+        DeathCause::Asphyxia => Cause::Asphyxia,
+        DeathCause::Alcohol => Cause::Alcohol,
+        DeathCause::Poison => Cause::Poison,
+        DeathCause::Sepsis => Cause::Sepsis,
+        DeathCause::Illness(_) => Cause::Illness,
+        DeathCause::Thirst => Cause::Thirst,
+        DeathCause::Starvation => Cause::Starvation,
+        DeathCause::Age => Cause::Age,
+    }
+}
+
+impl Vitals {
+    pub fn conscious(&self) -> bool {
+        self.alive && self.loc_cause.is_none()
+    }
+    pub fn unconscious(&self) -> bool {
+        self.loc_cause.is_some()
+    }
+    /// Lose consciousness: exactly one Faint per episode.
+    pub fn faint(&mut self, cause: LocCause, sink: &mut Sink<'_>, at_s: f64) {
+        if self.alive && self.loc_cause.is_none() {
+            self.loc_cause = Some(cause);
+            self.unconscious_s = 0.0;
+            self.breathing_s = 0.0;
+            sink.push(BodyEventKind::Faint, Some(cause_of_loc(cause)), at_s);
+        }
+    }
+    /// Regain consciousness.
+    pub fn wake(&mut self, cause: Cause, sink: &mut Sink<'_>, at_s: f64) {
+        if self.alive && self.loc_cause.is_some() {
+            self.loc_cause = None;
+            self.unconscious_s = 0.0;
+            self.breathing_s = 0.0;
+            sink.push(BodyEventKind::Woke, Some(cause), at_s);
+        }
+    }
+    /// Final death: emitted exactly once.
+    pub fn die(&mut self, cause: DeathCause, sink: &mut Sink<'_>, at_s: f64) {
+        if !self.death_reported {
+            self.alive = false;
+            self.death_cause = Some(cause);
+            self.death_reported = true;
+            sink.push(BodyEventKind::Death, Some(cause_of_death(cause)), at_s);
+        }
+    }
+}
+
+/// Collects events with absolute times.
+pub struct Sink<'a> {
+    pub epoch: Instant,
+    pub out: &'a mut Vec<BodyEvent>,
+}
+
+impl Sink<'_> {
+    /// World instant of a body-clock second (ms resolution).
+    pub fn instant(&self, at_s: f64) -> Instant {
+        let ms = self.epoch.total_ms() + (at_s * 1000.0).round() as i128;
+        Instant::from_total_ms(ms).unwrap_or(Instant::MAX)
+    }
+    pub fn push(&mut self, kind: BodyEventKind, cause: Option<Cause>, at_s: f64) {
+        let at = self.instant(at_s);
+        self.out.push(BodyEvent { kind, cause, at, at_s });
+    }
+}
+
+/// A data gap: the environment genuinely lacked a value (engine diagnostics only, 7.17).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataGap {
+    AirTemp,
+    WaterTemp,
+    Humidity,
+    Depth,
+    HeatFlux,
+    Substance,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wound_conversions() {
+        let w = Wound::new(WoundId(3), BodyPart::LeftLeg, WoundKind::Burn, 2, 0.0, Instant::at_minute(5));
+        let c = w.to_check().unwrap();
+        assert_eq!(c.kind, DamageKind::Blunt);
+        assert_eq!(w.to_contract().part, Some(BodyPart::LeftLeg));
+        // the full form equals a serde round trip into the contract record (body-only fields in extra)
+        for day in [None, Some(3)] {
+            let mut x = w.clone();
+            x.infected_day = day;
+            x.sepsis = day.is_some();
+            x.limb_told = 1;
+            let via_serde: we_contracts::body::Wound = serde_json::from_value(serde_json::to_value(&x).unwrap()).unwrap();
+            assert_eq!(we_contracts::body::Wound::from(&x), via_serde);
+        }
+        let z = Wound::new(WoundId(4), BodyPart::Head, WoundKind::Cut, 0, 0.0, Instant::ZERO);
+        assert!(z.to_check().is_none());
+        assert!(w.on_limb());
+    }
+
+    #[test]
+    fn mods() {
+        let mut m = caps_one();
+        m.speech = 0.5;
+        let ms = vec![Mod { name: ModName::AfterDrowning, until_s: None, mult: m, cough: true }; 2];
+        assert!((mods_product(&ms).speech - 0.25).abs() < 1e-12);
+        assert_eq!(sex_k(Some(Sex::Female)), -1.0);
+    }
+}

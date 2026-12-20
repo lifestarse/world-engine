@@ -1,0 +1,1033 @@
+{
+ "kinds": [
+  "ancestor_cult",
+  "sky_cult",
+  "earth_cult",
+  "sea_cult",
+  "dual_creed",
+  "one_god",
+  "philosophy"
+ ],
+ "forms": {
+  "addressee": {
+   "ancestor_cult": [
+    "ancestors"
+   ],
+   "sky_cult": [
+    "sky",
+    "sun",
+    "storm"
+   ],
+   "earth_cult": [
+    "earth_mother",
+    "spirits_of_place"
+   ],
+   "sea_cult": [
+    "sea",
+    "tide"
+   ],
+   "dual_creed": [
+    "light_and_dark"
+   ],
+   "one_god": [
+    "the_one"
+   ],
+   "philosophy": [
+    "the_way"
+   ]
+  },
+  "prayer_posture": {
+   "ancestor_cult": [
+    "kneel",
+    "sit"
+   ],
+   "sky_cult": [
+    "stand_arms_up",
+    "prostrate"
+   ],
+   "earth_cult": [
+    "kneel",
+    "prostrate"
+   ],
+   "sea_cult": [
+    "stand",
+    "kneel"
+   ],
+   "dual_creed": [
+    "stand",
+    "kneel"
+   ],
+   "one_god": [
+    "prostrate",
+    "kneel",
+    "stand"
+   ],
+   "philosophy": [
+    "sit"
+   ]
+  },
+  "prayer_voice": {
+   "ancestor_cult": [
+    "aloud",
+    "whisper"
+   ],
+   "sky_cult": [
+    "chant",
+    "aloud"
+   ],
+   "earth_cult": [
+    "whisper",
+    "chant"
+   ],
+   "sea_cult": [
+    "chant"
+   ],
+   "dual_creed": [
+    "chant",
+    "whisper"
+   ],
+   "one_god": [
+    "chant",
+    "whisper",
+    "aloud"
+   ],
+   "philosophy": [
+    "silent"
+   ]
+  },
+  "prayer_place": {
+   "ancestor_cult": [
+    "hearth",
+    "grave"
+   ],
+   "sky_cult": [
+    "high_place",
+    "open_sky"
+   ],
+   "earth_cult": [
+    "grove",
+    "stone",
+    "spring"
+   ],
+   "sea_cult": [
+    "shore"
+   ],
+   "dual_creed": [
+    "fire_altar",
+    "temple"
+   ],
+   "one_god": [
+    "temple",
+    "anywhere"
+   ],
+   "philosophy": [
+    "anywhere"
+   ]
+  },
+  "prayer_times": {
+   "ancestor_cult": [
+    "dusk"
+   ],
+   "sky_cult": [
+    "dawn",
+    "noon"
+   ],
+   "earth_cult": [
+    "dawn"
+   ],
+   "sea_cult": [
+    "tide_turn",
+    "dusk"
+   ],
+   "dual_creed": [
+    "dawn",
+    "dusk"
+   ],
+   "one_god": [
+    "dawn",
+    "noon",
+    "dusk"
+   ],
+   "philosophy": []
+  },
+  "offering_manner": {
+   "ancestor_cult": [
+    "place",
+    "burn"
+   ],
+   "sky_cult": [
+    "burn"
+   ],
+   "earth_cult": [
+    "bury",
+    "pour",
+    "place"
+   ],
+   "sea_cult": [
+    "water",
+    "pour"
+   ],
+   "dual_creed": [
+    "burn",
+    "place"
+   ],
+   "one_god": [
+    "place",
+    "burn"
+   ],
+   "philosophy": []
+  },
+  "offering_what": {
+   "ancestor_cult": [
+    "food",
+    "drink"
+   ],
+   "sky_cult": [
+    "incense",
+    "beast",
+    "food"
+   ],
+   "earth_cult": [
+    "food",
+    "drink",
+    "flowers"
+   ],
+   "sea_cult": [
+    "food",
+    "offerable"
+   ],
+   "dual_creed": [
+    "incense",
+    "food"
+   ],
+   "one_god": [
+    "food",
+    "offerable",
+    "incense"
+   ],
+   "philosophy": []
+  },
+  "blood_offering": {
+   "ancestor_cult": [
+    false,
+    true
+   ],
+   "sky_cult": [
+    true,
+    false
+   ],
+   "earth_cult": [
+    false,
+    true
+   ],
+   "sea_cult": [
+    false,
+    true
+   ],
+   "dual_creed": [
+    false
+   ],
+   "one_god": [
+    false,
+    true
+   ],
+   "philosophy": [
+    false
+   ]
+  },
+  "burial_mode": {
+   "ancestor_cult": [
+    "inhume",
+    "cairn"
+   ],
+   "sky_cult": [
+    "cremate",
+    "expose"
+   ],
+   "earth_cult": [
+    "inhume"
+   ],
+   "sea_cult": [
+    "water",
+    "cremate"
+   ],
+   "dual_creed": [
+    "expose",
+    "cremate",
+    "inhume"
+   ],
+   "one_god": [
+    "inhume"
+   ],
+   "philosophy": [
+    "inhume",
+    "cremate"
+   ]
+  },
+  "mourning_signs": {
+   "ancestor_cult": [
+    "ash",
+    "hair_cut"
+   ],
+   "sky_cult": [
+    "white_cloth",
+    "silence"
+   ],
+   "earth_cult": [
+    "ash",
+    "torn_cloth"
+   ],
+   "sea_cult": [
+    "undone_hair",
+    "white_cloth"
+   ],
+   "dual_creed": [
+    "dark_cloth"
+   ],
+   "one_god": [
+    "dark_cloth",
+    "torn_cloth"
+   ],
+   "philosophy": [
+    "silence"
+   ]
+  },
+  "divination": {
+   "ancestor_cult": [
+    "lots",
+    "dreams"
+   ],
+   "sky_cult": [
+    "birds",
+    "stars"
+   ],
+   "earth_cult": [
+    "bones",
+    "water"
+   ],
+   "sea_cult": [
+    "water",
+    "birds"
+   ],
+   "dual_creed": [
+    "fire",
+    "lots"
+   ],
+   "one_god": [
+    "lots"
+   ],
+   "philosophy": []
+  },
+  "ablution": {
+   "ancestor_cult": [
+    false
+   ],
+   "sky_cult": [
+    true,
+    false
+   ],
+   "earth_cult": [
+    true
+   ],
+   "sea_cult": [
+    true
+   ],
+   "dual_creed": [
+    true
+   ],
+   "one_god": [
+    true,
+    false
+   ],
+   "philosophy": [
+    false
+   ]
+  },
+  "fast_rule": {
+   "ancestor_cult": [
+    "no_food_day"
+   ],
+   "sky_cult": [
+    "no_food_daylight"
+   ],
+   "earth_cult": [
+    "no_meat"
+   ],
+   "sea_cult": [
+    "no_food_day"
+   ],
+   "dual_creed": [
+    "no_food_daylight",
+    "no_meat"
+   ],
+   "one_god": [
+    "no_food_daylight",
+    "no_meat",
+    "no_food_day"
+   ],
+   "philosophy": [
+    "little_food"
+   ]
+  },
+  "rite_officiant": {
+   "ancestor_cult": [
+    "elder",
+    "head_of_house"
+   ],
+   "sky_cult": [
+    "priest"
+   ],
+   "earth_cult": [
+    "elder",
+    "wise_woman"
+   ],
+   "sea_cult": [
+    "elder"
+   ],
+   "dual_creed": [
+    "priest"
+   ],
+   "one_god": [
+    "priest"
+   ],
+   "philosophy": [
+    "anyone"
+   ]
+  }
+ },
+ "ranges": {
+  "fast_days": {
+   "ancestor_cult": [
+    1,
+    3
+   ],
+   "sky_cult": [
+    1,
+    10
+   ],
+   "earth_cult": [
+    1,
+    7
+   ],
+   "sea_cult": [
+    1,
+    3
+   ],
+   "dual_creed": [
+    3,
+    30
+   ],
+   "one_god": [
+    1,
+    40
+   ],
+   "philosophy": [
+    1,
+    3
+   ]
+  },
+  "mourning_days": {
+   "ancestor_cult": [
+    9,
+    365
+   ],
+   "sky_cult": [
+    3,
+    30
+   ],
+   "earth_cult": [
+    7,
+    90
+   ],
+   "sea_cult": [
+    3,
+    30
+   ],
+   "dual_creed": [
+    3,
+    40
+   ],
+   "one_god": [
+    7,
+    365
+   ],
+   "philosophy": [
+    1,
+    7
+   ]
+  },
+  "memorial_after_days": {
+   "ancestor_cult": [
+    1,
+    49
+   ],
+   "sky_cult": [
+    1,
+    30
+   ],
+   "earth_cult": [
+    3,
+    60
+   ],
+   "sea_cult": [
+    1,
+    14
+   ],
+   "dual_creed": [
+    3,
+    40
+   ],
+   "one_god": [
+    3,
+    40
+   ],
+   "philosophy": [
+    0,
+    0
+   ]
+  },
+  "naming_after_days": {
+   "ancestor_cult": [
+    1,
+    30
+   ],
+   "sky_cult": [
+    1,
+    10
+   ],
+   "earth_cult": [
+    3,
+    40
+   ],
+   "sea_cult": [
+    1,
+    7
+   ],
+   "dual_creed": [
+    1,
+    10
+   ],
+   "one_god": [
+    1,
+    40
+   ],
+   "philosophy": [
+    0,
+    7
+   ]
+  },
+  "age_years": {
+   "ancestor_cult": [
+    12,
+    16
+   ],
+   "sky_cult": [
+    13,
+    16
+   ],
+   "earth_cult": [
+    12,
+    15
+   ],
+   "sea_cult": [
+    12,
+    15
+   ],
+   "dual_creed": [
+    13,
+    15
+   ],
+   "one_god": [
+    12,
+    14
+   ],
+   "philosophy": [
+    14,
+    18
+   ]
+  },
+  "festival_count": {
+   "ancestor_cult": [
+    2,
+    4
+   ],
+   "sky_cult": [
+    3,
+    5
+   ],
+   "earth_cult": [
+    3,
+    5
+   ],
+   "sea_cult": [
+    2,
+    4
+   ],
+   "dual_creed": [
+    2,
+    4
+   ],
+   "one_god": [
+    2,
+    5
+   ],
+   "philosophy": [
+    1,
+    2
+   ]
+  }
+ },
+ "festivals": {
+  "year_turn": {
+   "at": 0,
+   "days": [
+    1,
+    3
+   ],
+   "acts": [
+    "feast",
+    "fire",
+    "song"
+   ],
+   "kinds": [
+    "sky_cult",
+    "earth_cult",
+    "dual_creed",
+    "one_god",
+    "ancestor_cult",
+    "sea_cult",
+    "philosophy"
+   ]
+  },
+  "light_return": {
+   "at": 0,
+   "days": [
+    1,
+    2
+   ],
+   "acts": [
+    "fire",
+    "procession",
+    "song"
+   ],
+   "kinds": [
+    "sky_cult",
+    "dual_creed"
+   ]
+  },
+  "high_sun": {
+   "at": 0.5,
+   "days": [
+    1,
+    2
+   ],
+   "acts": [
+    "fire",
+    "dance",
+    "game"
+   ],
+   "kinds": [
+    "sky_cult",
+    "earth_cult"
+   ]
+  },
+  "sowing": {
+   "at": 0.25,
+   "days": [
+    1,
+    2
+   ],
+   "acts": [
+    "offering",
+    "procession",
+    "song"
+   ],
+   "kinds": [
+    "earth_cult",
+    "ancestor_cult",
+    "one_god"
+   ]
+  },
+  "first_fruits": {
+   "at": 0.45,
+   "days": [
+    1,
+    1
+   ],
+   "acts": [
+    "offering",
+    "feast"
+   ],
+   "kinds": [
+    "earth_cult",
+    "one_god",
+    "dual_creed"
+   ]
+  },
+  "harvest": {
+   "at": 0.7,
+   "days": [
+    2,
+    5
+   ],
+   "acts": [
+    "feast",
+    "dance",
+    "game",
+    "offering"
+   ],
+   "kinds": [
+    "earth_cult",
+    "ancestor_cult",
+    "sky_cult",
+    "one_god",
+    "sea_cult"
+   ]
+  },
+  "ancestors_night": {
+   "at": 0.83,
+   "days": [
+    1,
+    3
+   ],
+   "acts": [
+    "memorial",
+    "fire",
+    "offering"
+   ],
+   "kinds": [
+    "ancestor_cult",
+    "earth_cult",
+    "one_god"
+   ]
+  },
+  "boats_blessing": {
+   "at": 0.3,
+   "days": [
+    1,
+    2
+   ],
+   "acts": [
+    "procession",
+    "offering",
+    "song"
+   ],
+   "kinds": [
+    "sea_cult"
+   ]
+  },
+  "great_tide": {
+   "at": 0.6,
+   "days": [
+    1,
+    3
+   ],
+   "acts": [
+    "feast",
+    "game",
+    "offering"
+   ],
+   "kinds": [
+    "sea_cult"
+   ]
+  },
+  "remembrance": {
+   "at": 0.9,
+   "days": [
+    1,
+    1
+   ],
+   "acts": [
+    "memorial",
+    "fast_before",
+    "song"
+   ],
+   "kinds": [
+    "one_god",
+    "dual_creed",
+    "philosophy"
+   ]
+  },
+  "fast_end": {
+   "at": 0.35,
+   "days": [
+    1,
+    3
+   ],
+   "acts": [
+    "feast",
+    "fast_before",
+    "game"
+   ],
+   "kinds": [
+    "one_god",
+    "dual_creed",
+    "sky_cult"
+   ]
+  },
+  "masks_night": {
+   "at": 0.95,
+   "days": [
+    1,
+    2
+   ],
+   "acts": [
+    "mask",
+    "dance",
+    "song",
+    "game"
+   ],
+   "kinds": [
+    "earth_cult",
+    "ancestor_cult",
+    "dual_creed"
+   ]
+  }
+ },
+ "act_steps": {
+  "feast": {
+   "steps": [
+    [
+     "ingest",
+     "actor",
+     "material"
+    ]
+   ],
+   "need": "food"
+  },
+  "fire": {
+   "steps": [
+    [
+     "perceive",
+     "actor",
+     "place"
+    ]
+   ],
+   "need": null
+  },
+  "song": {
+   "steps": [
+    [
+     "emit_sound",
+     "actor"
+    ]
+   ],
+   "need": null
+  },
+  "dance": {
+   "steps": [
+    [
+     "move_self",
+     "actor"
+    ],
+    [
+     "express",
+     "actor"
+    ]
+   ],
+   "need": null
+  },
+  "procession": {
+   "steps": [
+    [
+     "move_self",
+     "actor",
+     "destination"
+    ]
+   ],
+   "need": null
+  },
+  "offering": {
+   "steps": [
+    [
+     "place",
+     "material",
+     "destination"
+    ]
+   ],
+   "need": "offerable"
+  },
+  "memorial": {
+   "steps": [
+    [
+     "recall",
+     "actor",
+     "topic"
+    ]
+   ],
+   "need": null
+  },
+  "mask": {
+   "steps": [
+    [
+     "wear",
+     "instrument"
+    ]
+   ],
+   "need": "mask"
+  },
+  "game": {
+   "steps": [
+    [
+     "throw",
+     "instrument"
+    ]
+   ],
+   "need": "ball"
+  },
+  "fast_before": {
+   "steps": [],
+   "need": null
+  }
+ },
+ "passages": {
+  "birth": {
+   "ancestor_cult": [
+    "hearth_present",
+    "naming"
+   ],
+   "sky_cult": [
+    "lift_to_sky",
+    "naming"
+   ],
+   "earth_cult": [
+    "touch_earth",
+    "naming"
+   ],
+   "sea_cult": [
+    "water_touch",
+    "naming"
+   ],
+   "dual_creed": [
+    "fire_pass",
+    "naming"
+   ],
+   "one_god": [
+    "water_touch",
+    "naming"
+   ],
+   "philosophy": [
+    "naming"
+   ]
+  },
+  "age": {
+   "ancestor_cult": [
+    "hair_cut",
+    "gift"
+   ],
+   "sky_cult": [
+    "vigil",
+    "ordeal"
+   ],
+   "earth_cult": [
+    "mark",
+    "seclusion"
+   ],
+   "sea_cult": [
+    "swim_ordeal",
+    "gift"
+   ],
+   "dual_creed": [
+    "cord",
+    "vow"
+   ],
+   "one_god": [
+    "reading",
+    "vow"
+   ],
+   "philosophy": [
+    "teaching"
+   ]
+  },
+  "wedding": {
+   "ancestor_cult": [
+    "hearth_bind",
+    "feast"
+   ],
+   "sky_cult": [
+    "fire_walk",
+    "feast"
+   ],
+   "earth_cult": [
+    "bread_share",
+    "feast",
+    "dance"
+   ],
+   "sea_cult": [
+    "water_bind",
+    "feast"
+   ],
+   "dual_creed": [
+    "fire_altar",
+    "feast"
+   ],
+   "one_god": [
+    "vow",
+    "feast"
+   ],
+   "philosophy": [
+    "contract",
+    "feast"
+   ]
+  },
+  "death": {
+   "ancestor_cult": [
+    "wash_body",
+    "watch_night"
+   ],
+   "sky_cult": [
+    "wash_body",
+    "fire"
+   ],
+   "earth_cult": [
+    "wash_body",
+    "earth_return"
+   ],
+   "sea_cult": [
+    "wash_body",
+    "boat"
+   ],
+   "dual_creed": [
+    "wash_body",
+    "exposure_prayer"
+   ],
+   "one_god": [
+    "wash_body",
+    "prayer"
+   ],
+   "philosophy": [
+    "silence"
+   ]
+  }
+ },
+ "sacred_kinds": {
+  "ancestor_cult": [
+   "grave_field",
+   "old_hearth"
+  ],
+  "sky_cult": [
+   "peak",
+   "sky_stone"
+  ],
+  "earth_cult": [
+   "grove",
+   "spring",
+   "cave"
+  ],
+  "sea_cult": [
+   "cape",
+   "sea_rock"
+  ],
+  "dual_creed": [
+   "fire_temple",
+   "tower"
+  ],
+  "one_god": [
+   "temple",
+   "tomb_of_saint"
+  ],
+  "philosophy": [
+   "teacher_house"
+  ]
+ }
+}

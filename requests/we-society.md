@@ -1,0 +1,78 @@
+# Requests from we-society
+
+Upstream API needs found while implementing we-society. Each has a local workaround in the crate.
+
+1. **we-contracts `Society` port: fallible methods.** `political_map`, `genesis_home`, `genesis_map`,
+   `scene_point` and `point_at` return plain values, but s04b F.2-F.4 define error cases (no species, genesis
+   biosphere, no settlement sites at the requested tech, unknown settlement, roll outside [0, 1), no home found).
+   Workaround: inherent `SocietyEngine::try_*` methods return `Result<_, SocietyError>`; the port methods return an
+   empty map / a degenerate home (which fails `home_setup_errors`, visibly). Request: make the port return `Result`.
+
+2. **we-contracts `Society` port: tech config and lore.** The port has no way to pass `WorldConfig.tech`
+   (the engine takes it in `SocietyEngine::new(TechConfig)`), and no way to return the map lore (province language,
+   faith, kinship kind, state level/law/house, site reasons). Workaround: `try_political_map` returns
+   `(PoliticalMap, MapLore)`. Request: either add lore fields to `PoliticalMap` or a `lore()` port method.
+
+3. **we-contracts `PlanetHandle`: no resources, rivers, lakes, plate boundaries or cell areas.** B.2 needs
+   res_fertile_soil / fresh_water / iron / copper / tin / salt / coal, flow, river, next, lake, ice, volcano,
+   boundary, cell area fraction. Workaround: `SocietyEngine::attach_planet(&Planet)` registers the full planet by
+   fingerprint; without it `Surface::from_handle` estimates fertility and fresh water from rain and warmth and
+   assumes no ores/rivers (marked unverified). Request: expose these columns in `CellInfo` (or a
+   `PlanetHandle::columns()` accessor), or let `PlanetCosmos::planet` hand out `Arc<Planet>`.
+
+4. **we-checks persuasion for `address_group`.** s04b E.4 calls the persuasion check (p6 `persuade`), but
+   we-checks is not a dependency of we-society. Workaround: a local `address::Persuader` trait plus a
+   self-contained `KeyedPersuader`. Request: we-links (or whoever owns both) implements `Persuader` over
+   we-checks.
+
+5. **we-names person names need a sex.** The genesis home asks for `NameKind::Person` names without a sex
+   (falls back to an id string when the service refuses). Request: confirm the intended call for known people of
+   a home (`NameRequest::person` with the relation's sex) - the names crate has its own `Sex` type, distinct
+   from `we_contracts::scales::Sex`; a `From` impl would help.
+
+6. **SpeciesProfile lacks a manipulator grade and a tech ceiling** (s04b C.3.1 step 2). Workaround: keyed draw
+   per species (`society.civ.body`), humans fixed at (grip 0.9, cap 16).
+
+7. **Unused workspace dependency (resolved locally).** we-society's own Cargo.toml no longer lists `indexmap`, and
+   `we-cosmos` moved to dev-dependencies (tests only). The root Cargo.toml was not touched.
+
+8. **s01 `KnownPerson` has no sex.** s04b F.5 gives each known person of a home a sex (`person_sex`). Workaround:
+   `household::person_sex(seed, relation, person_id)` is public, so a consumer can derive it. Request: add
+   `sex: Sex` to `KnownPerson`.
+
+9. **The Society port has no polity query.** The s04 B.5 facade (state cards, events by place, ledgers,
+   monthly and daily rows, figures, level-of-detail views) is `world::PolityWorld`, built by
+   `SocietyEngine::try_polity_world(planet, conditions, biosphere, year, gifts)`. Request: a port method (or a
+   separate `Polity` port) so the scene and knowledge crates can read it without depending on we-society.
+
+10. **we-core: blake2b-64 for params_hash parity (s04 A.1).** The spec's params_hash is blake2b-64 over
+    VERSION + Python json.dumps(PARAMS, sort_keys=True) = "8c7c59cef594cb8e". we-core has no blake2b, so
+    `hist::params_hash()` hashes the canonical JSON with the we-core hash (marked unverified). Request: a
+    `canon::blake2b64(bytes)` helper if Python parity of this value matters.
+
+11. **we-cosmos TargetProvider for the space branch (s04b C.3.4).** we-cosmos is only a dev-dependency here, so
+    the crate defines `civ::space::TargetProvider` and ships the [NEW] `SyntheticTargets` (seeded neighbourhood
+    of 1-3 same-system bodies and 4-15 nearby systems). Request: we-cosmos (or an integration crate) implements
+    `TargetProvider` over sibling planets and `address::stars_within`, plugged in with
+    `SocietyEngine::with_targets(Arc<dyn TargetProvider>)`. Targets are used only when `ChronicleConfig.space` is on.
+
+12. **Coexistence query on the port (s04 8.9).** `SocietyEngine::try_coexistence` returns the per-species
+    polity layers and contact edges. Request: expose it (or fold it into the polity port of request 9).
+
+## Integration round 1 status (2026-12-20)
+
+- PARTLY: item 5 / item 8 - the port still names known people without a sex and `KnownPerson` still has no sex; we-world now gives everybody a sex (from the relation word, else a keyed draw) and renames people whose name was a placeholder with a sexed name of the home province's language (`genesis::name_people`).
+- NEW: `SocietyEngine::try_genesis_home_where(.., ok)` lets the caller test the home settlement's coordinates (we-world passes the livability test).
+- OPEN: items 1-4, 6, 9-12 - not implemented; workarounds stay. New finding: a land cell is habitable for the society by its annual mean temperature alone (`geo::capacity`), which places cities of hundreds of thousands where the weather engine and the body model together kill people in the first hot season.
+
+## Integration round 2 status (2026-12-20)
+
+- RESOLVED: item 5 - known persons are named with `NameRequest::person(.., sex)`; fallback to the unsexed name only when the generator refuses.
+- RESOLVED: item 8 - `KnownPerson.sex: Option<Sex>` (serde default, skipped when None), filled with `household::person_sex`; we-world genesis takes the sex from it.
+- RESOLVED: workspace constants - `KIND_AUDIENCES` exported.
+- OPEN: items 1-4, 6, 9-12 (fallible port, tech config, PlanetHandle data, persuasion, polity query, coexistence).
+
+## Integration round 3 status (2026-12-20)
+
+- RESOLVED: clippy finding - the test module of `lib.rs` is now the last item (it stood before `names_sex` / `contract_sex`).
+- OPEN: items 1-4, 6, 9-12.

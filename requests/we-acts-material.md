@@ -1,0 +1,60 @@
+# Requests from we-acts-material
+
+These are upstream needs found while implementing crate we-acts-material (s12, families A). The crate builds and its tests pass without them; each one says what is worked around today.
+
+## we-acts
+
+1. **ActEffect has no variant for several family results.** There is no made thing with mass, count and food state (`MadeKey` and `SpecKey` only), no kcal or ml nutrition, no intoxication or poisoning, no symbolic body-care or trades deltas, and no element port calls.
+   - Workaround: the families return `we_acts_material::MatEffect`. `family::lower` lowers only Time, Wound, Trace and State; the world has to route the other variants to their owners itself.
+   - Request: either a `Family(SimpleValue)` passthrough variant, or typed variants for Made { spec, kg, count, at, food } and Need { kcal, ml }.
+   - Pass 4 local workaround: `route::ResidueRouter` sends every residue effect to its owner (`route::Owner`: body, creature, things, port, knowledge, society) through a world `ResidueSink`. It runs port calls through an `ElementPort` and queues `Process` effects until they are due (`due(now_s)`, `cancel(actor)` for attended work). The request still stands: typed `ActEffect` variants would let the pipeline commit these effects itself.
+2. **The ActFamily hooks only see the generic `Facts`.** The full family judges (food spoilage and labels, craft materials and tool caps, land plots and herd records) need typed family facts.
+   - Workaround: the adapters in `family.rs` add only the family's skill and difficulty, its duration and MET, shifts for dark, cold hands and tiredness, and its traces and injuries. The full engines (`food::judge`, `craft::judge`, `land::run_step`, ...) are public, so the world can call them directly with typed facts.
+   - Request: a hook such as `fn facts_extra(&self, plan, facts) -> SimpleValue`, or an opaque per-family payload on `Facts`, so a family can carry its own typed facts through the pipeline.
+   - Pass 3 local workaround: typed staging. `MaterialFamily::stage(cls, typed::Typed, seq)` puts the typed family facts on the adapter (a mutex-guarded map keyed by class and actor) before the world calls `ActsStore::attempt`. The hooks then run the full family engine: judge, cost, MET and outcome. Effects that cannot be lowered are kept as `family::Residue` (`drain_residue`). This works, but it is a side channel: the world must stage before each attempt, and a typed payload on `Facts` would still be cleaner.
+3. **There is no hook for a family's persistent state or its daily tick.** LAND_ANIMALS owns `land::LandStore` and needs `land::daily` called once per world day.
+   - Request: `ActFamily::daily(&self, day, ...)`, or a documented world resource slot for family stores.
+   - Pass 3 local workaround: the land adapter owns the `LandStore` (`land_store`, `set_land_store`, `with_land`). `MaterialFamily::daily_to(day, weather, now_h)` ticks each missed day in order, up to 366 days, and does nothing when the store is already current. The world still has to call it once per day.
+
+## we-contracts
+
+4. **TraceKind is coarse (11 kinds).** The families have about 120 trace keys, which `family::trace_kind` maps onto TraceKind.
+   - Request: a `TraceKind::Family(String)` or a dotted trace key, so the exact kind survives for perception.
+5. **EntityFacts has no food state, craft material, form or tool capability fields.**
+   - Workaround: the props-based adapters cannot tell a sharp knife from a blunt one.
+   - Request: optional typed attachments.
+   - Pass 3: covered by the same typed staging as request 2.
+8. **(new, pass 3) outcome_extra does not get the act number n.** The staged `seq` the world passes is used for the dice key, `MadeKey.n` and wound n, but it may differ from the pipeline's own `ActLogEntry.n`.
+   - Request: pass `n` to `outcome_extra`, or add it to `Plan`.
+   - Pass 4 local workaround: `MaterialFamily::stage_next(&ActsStore, cls, typed)` stages with `route::next_act_n(store)` (= `ActsStore.n + 1`, the number the pipeline gives the next committed roll). A test checks that the residue seq equals `ActLogEntry.n`. This only holds if the world stages immediately before the attempt.
+9. **(new, pass 3) The core judge refuses before a family can bind roles.** For example, food.cut has a Grasp step bound to the instrument. With no instrument in the frame, the core refuses with ThingNone(Patient) before `judge_extra` runs, even though `food::bind` would pick the knife in hand.
+   - Request: a `bind_extra(&self, plan, facts) -> BTreeMap<Role, EntityId>` hook that runs before the core step judge.
+   - Workaround: the world fills the instrument role in the frame.
+   - Pass 4 local workaround: `MaterialFamily::prebind(cat, frame, actor, facts)` fills the open roles with what the staged family engine binds (`typed::bound_roles`: the food binder, the body-care binder, the craft judge's tool and inputs, the land judge's patient, tool and material). A role is only added when it raises no new `frame_faults`. The world calls it before `attempt`; a `bind_extra` hook would make this automatic.
+
+## data
+
+6. **Resolved locally (pass 2).** The full O*NET 29.0 DWA, IWA and DWA-rule tables (2087, 332 and 203 rows) now ship in this crate under `crates/we-acts-material/data/onet/` with an `index.json` of BLAKE2b-128 hashes, in the we-core `DataPack` format. `trades::TradesPack::from_dir` / `from_pack` load them with hash checks, and the feature `onet-embedded` compiles them in (`TradesPack::embedded()`). The Russian comment lines were replaced by English ones; the titles are the original English.
+   - Remaining request: the world data pack should carry the same three files and index entries, so a deployed world does not depend on this crate's source tree (`TradesPack::bundled_dir()` is only valid where the source is present).
+
+## workspace
+
+7. **No regex crate in the workspace.** The DWA tagging rules use Python `re.search` patterns (`\b`, groups, alternation, negative look-ahead). This crate ships a small backtracking matcher, `we_acts_material::rx::Rx`, that covers exactly the subset the rules use; it reproduces all 2087 table rows from their titles.
+   - Optional request: add `regex` (it has no look-around, so `fancy-regex` would be needed) as a workspace dependency if other crates need patterns. Nothing here is blocked.
+
+## Element subsystems (pass 4 note)
+
+The element ports remain a contract to the fire, water and hazard subsystems. `elements::ports::LocalPorts` is a deterministic in-crate stand-in that implements every port the data names (fire.kindle/set/feed/fan/carry/quench/warm/heat/dry/light, water.draw/carry/pour/dam/dig/drain/break_ice/wallow/dry, hazard.shelter). Its fuel burn, heating with sensible and latent heat, earthworks and shelters are marked [NEW]/[unverified]. A world that has the real subsystems should implement `ElementPort` over them instead (for example over we_environ::fire::compartment).
+
+## Integration round 1 status (2026-12-20)
+
+- OPEN: nothing in this file was implemented upstream in this round; every local workaround named above is still in place and still needed.
+
+## Integration round 2 status (2026-12-20)
+
+- RESOLVED: the OffenceKind part of the material offences - `common` now maps "robbed" to `OffenceKind::Robbed`, wounded / medical harm to `Wounded` and abducted to `Abducted` (new contract variants).
+- OPEN: items 1-5, 8, 9 (ActEffect family variants, typed family facts, family state / daily tick, exact trace keys, EntityFacts food / craft fields, act number in outcome_extra, role binding before the core judge) and 7 (regex crate). Too large for this round; the local workarounds stay.
+
+## Integration round 3 status (2026-12-20)
+
+- No item of this file was resolved in round 3; the OPEN items of round 2 stand.

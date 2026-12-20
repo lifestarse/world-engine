@@ -1,0 +1,158 @@
+{
+ "carcass": {
+  "meat": 0.4,
+  "hide": 0.07,
+  "offal": 0.12,
+  "blood_l_per_kg": 0.06,
+  "bone": 0.15
+ },
+ "species": {
+  "ungulate": {
+   "diet": "graze",
+   "draft": true,
+   "milk_kg_per_kg_day": 0.03,
+   "wool_kg_per_kg": 0.06,
+   "wool_regrow_days": 365,
+   "tame_sessions": 12,
+   "flee_m": 60,
+   "kick": true,
+   "trap": [
+    "trap_jaw",
+    "pit"
+   ],
+   "stalk": "hard",
+   "behave": [
+    "graze",
+    "mark",
+    "groom",
+    "display",
+    "guard"
+   ],
+   "lead": true
+  },
+  "rodent": {
+   "diet": "seeds",
+   "draft": false,
+   "milk_kg_per_kg_day": 0,
+   "wool_kg_per_kg": 0,
+   "tame_sessions": 6,
+   "flee_m": 5,
+   "kick": false,
+   "trap": [
+    "snare",
+    "trap_jaw",
+    "pit"
+   ],
+   "stalk": "average",
+   "behave": [
+    "dig",
+    "groom",
+    "nest",
+    "mark"
+   ],
+   "lead": false
+  },
+  "bird": {
+   "diet": "seeds",
+   "draft": false,
+   "milk_kg_per_kg_day": 0,
+   "wool_kg_per_kg": 0,
+   "tame_sessions": 8,
+   "flee_m": 25,
+   "kick": false,
+   "trap": [
+    "snare",
+    "net"
+   ],
+   "stalk": "hard",
+   "behave": [
+    "nest",
+    "groom",
+    "display",
+    "guard"
+   ],
+   "lead": false
+  },
+  "predator": {
+   "diet": "prey",
+   "draft": false,
+   "milk_kg_per_kg_day": 0,
+   "wool_kg_per_kg": 0,
+   "tame_sessions": 30,
+   "flee_m": 40,
+   "kick": false,
+   "bite": true,
+   "trap": [
+    "trap_jaw",
+    "pit"
+   ],
+   "stalk": "very_hard",
+   "behave": [
+    "dig",
+    "mark",
+    "groom",
+    "guard",
+    "display"
+   ],
+   "lead": true
+  },
+  "fish": {
+   "diet": "seeds",
+   "draft": false,
+   "milk_kg_per_kg_day": 0,
+   "wool_kg_per_kg": 0,
+   "tame_sessions": 0,
+   "flee_m": 3,
+   "kick": false,
+   "trap": [
+    "net"
+   ],
+   "stalk": "average",
+   "behave": [],
+   "lead": false
+  },
+  "predatory_fish": {
+   "diet": "prey",
+   "draft": false,
+   "milk_kg_per_kg_day": 0,
+   "wool_kg_per_kg": 0,
+   "tame_sessions": 0,
+   "flee_m": 4,
+   "kick": false,
+   "bite": true,
+   "trap": [
+    "net"
+   ],
+   "stalk": "hard",
+   "behave": [],
+   "lead": false
+  }
+ },
+ "fish": {
+  "per_h": {
+   "rod": 0.6,
+   "net": 2.5,
+   "fish_spear": 0.3,
+   "hands": 0.05
+  },
+  "fish_kg": 0.4,
+  "ref_density": 400,
+  "cold_c": 6
+ },
+ "trap": {
+  "per_day": {
+   "snare": 0.12,
+   "trap_jaw": 0.08,
+   "pit": 0.05,
+   "net": 0.1
+  },
+  "ref_density": {
+   "rodent": 300,
+   "bird": 150,
+   "ungulate": 6,
+   "predator": 0.6
+  },
+  "tracks_mult": 2,
+  "eaten_days": 3
+ }
+}

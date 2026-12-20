@@ -1,0 +1,85 @@
+# Requests from we-cosmos
+
+Nothing here blocks the crate; each item is worked around locally as noted.
+
+## we-contracts
+1. `PlanetCosmos` and `Life` port methods are infallible. A forged `PlanetRef`, an out-of-tree path or a
+   planet-model error has no channel. Workaround: fallible `try_*` inherent methods on
+   `PlanetCosmosService`; the port folds bad paths into the tree (component modulo fan-out) and panics with
+   the cause on forged refs or generation failures. Request: return `Result`.
+2. `Life::genesis_body(spec, stream)` gets no species profile. Workaround: `LifeService` remembers the lead
+   species of the last `genesis_biosphere` call. Request: pass `&SpeciesProfile` (or the biosphere).
+3. `SpeciesProfile` has no body mass and no sex list. Port `brain_power` uses mass factor 1; `BodyDraft.sex`
+   maps species with other sex systems onto Female/Male. Request: add `mass_kg` and the sex system, or carry
+   the full species record id so consumers can ask `LifeService::species`.
+   Pass-3 workaround: port `brain_power` now estimates the mass from the lifespan by inverting the species
+   generator's allometry (`life::service::profile_mass_factor`, mass = (life/30)^5 kg, factor clamped 0.25..4,
+   exactly 1 for the template; [NEW], unverified).
+   Pass-4 workaround: an opt-in species registry. `LifeService::remember_species(&[Arc<Species>])` /
+   `remember_biosphere(&PlanetConditions, year)` register full records, and then `brain_power`,
+   `young_body` and `genesis_body` (port and inherent) use the real mass and the species' own sexes for a
+   profile that exactly matches a registered record. Sexes are still folded onto Female/Male by index parity
+   in `BodyDraft.sex`. Nothing is registered automatically, so port results never depend on unrelated
+   earlier queries. The engine should register the biospheres it simulates, including after a load.
+4. `PlanetConditions` has no tectonics/volcanism/vents field, so aquatic species caps need a side channel
+   (`LifeService::set_env(planet_id, LifeEnv { vents })`, set by `PlanetModel::with_life`). Request: add
+   `hydrothermal_vents: bool`.
+5. `LifeConfig` has no `Default`.
+6. The genesis preset is only seen by `genesis_world(seed, spec)`; every other port call takes a bare
+   `PlanetRef`. The service therefore keeps a per-seed preset registry, and the engine must call
+   `genesis_world` again after loading a save before querying the first world. Request: either put the preset
+   into `PlanetRef`/world header handling, or document the call order in the port.
+
+## we-astro
+7. `orbits::secular_inputs`, `default_belts` and `key_to_hex` are `pub(crate)`; the single-planet system
+   mirrored for ordinary planets (`assembly::mirror_system`) hand-builds belts and leaves `seed: None`.
+   Request: a public constructor for a `StarSystem` from explicit bodies.
+
+## we-planet
+8. Plate boundaries carry a kind but no relative plate velocity, and volcanoes are a per-cell column without
+   a type. The cataclysm planet input (`PlanetModel::cataclysm_planet`) uses fixed typical rates per boundary
+   kind and thresholds on the volcano column (marked unverified). Request: expose plate velocities and a
+   volcano list.
+   Pass-2 workaround: `we_cosmos::assembly::plate_euler` draws a keyed Euler pole per plate index
+   (0.2..1.2 deg/Myr, [NEW], unverified) and boundary rates are |(w_a - w_b) x r| R between the cell's
+   plate and a neighbouring plate. When we-planet exposes its own plate motion, swap it in.
+10. (we-society / we-world) The cataclysm input's `regions` are now produced from landmasses with
+   population 0 (`assembly::landmass_regions`). The society-aware layer must fill them with
+   `CataclysmPlanet::set_population(&BTreeMap<id, persons>)` or replace them with `with_regions`
+   (we-society depends on we-cosmos, so we-cosmos cannot call it). `CataclysmPlanet::validate()` implements p5 2.2.
+9. `may_have_life`/`describe` are called twice per planet (before and after the sky judge). A single entry
+   point taking a moon/spin verdict callback would halve the work.
+
+
+## Pass-5 notes
+11. (we-contracts, item 2 again) `Life::genesis_body` is still stateful when `spec.species` is None: it uses the
+    lead species of the last `genesis_biosphere` call of that service. A requested species (the template or a
+    registered record) is now history-free, and `LifeService::genesis_body_for(&Biosphere, spec, rng)` is the
+    pure form. Until the port takes the biosphere, the engine should use one `LifeService` per world.
+12. (we-contracts, item 6 again) The preset registry now covers the whole genesis star system: under an Earth or
+    Random preset the other planets of the first world's system share the preset star and take the bodies of
+    the genesis orbit system slot by slot (`chain::preset_slots`); `planets_of` lists only the slots that hold a
+    body. The address-tree fan-out is preset-blind, so a catalogue with more bodies than slots (Earth: 8 vs the
+    seed's fan-out) leaves its outer bodies unaddressable.
+13. (docs, not code) ARCHITECTURE.md (row 8, decision 18) still says the Wanderer, WorldLaws, trajectory and tube
+    are an optional `wanderer` feature of we-cosmos; DECISIONS.md 2 drops them with no feature flag. This crate
+    follows DECISIONS.md. Someone with edit rights on ARCHITECTURE.md should bring the two into line. The s02 6
+    tube invariants (split invariance, radius nesting, rate 0.3141592) have no counterpart for the same reason.
+14. `PlanetCosmosService::new` now returns `CosmosResult` and rejects subdiv outside 2..=7 and zero cache sizes.
+    `CosmosConfig` gained `habitat: HabitatOptions { exact_until, clamp_life_delay }` (s02 7.5 and 7.6 flags, both
+    off by default; serde default).
+
+## Integration round 1 status (2026-12-20)
+
+- OPEN: nothing in this file was implemented upstream in this round; every local workaround named above is still in place and still needed.
+
+## Integration round 2 status (2026-12-20)
+
+- OPEN: items 1-14. Not taken up this round (fallible ports, species profile, preset registry are larger contract changes).
+
+## Integration round 3 status (2026-12-20)
+
+- RESOLVED: item 7 - `we_astro::orbits::{key_to_hex, default_belts, secular_inputs}` are public; `assembly::mirror_system` uses `secular_inputs` and `default_belts` instead of hand-built rows.
+- RESOLVED (we-world 8): the cataclysm record has a typed `From` into the hazards input (in we-hazards).
+- NOTE: item 5 - `LifeConfig` is documented in we-contracts as "REQUIRED, no default"; no Default was added.
+- OPEN: items 1-4, 6, 8-14.

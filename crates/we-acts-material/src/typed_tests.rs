@@ -1,0 +1,312 @@
+use super::*;
+use crate::family::{MaterialFamily, Residue};
+use crate::food::{new_state, FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
+use std::collections::BTreeMap;
+use we_acts::{ActEffect, ActFamily, ActRuling, Facts, Plan};
+use we_contracts::acts::{ActFrame, EntityFacts};
+use we_contracts::scales::FrameSource;
+use we_contracts::actions::TargetRef;
+use we_contracts::keys::ClassId;
+use we_contracts::scales::{EntityKind, RefuseReason};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, WorldSeed};
+use we_core::rng::Stream;
+
+fn me() -> ActorId {
+    ActorId::Person(PersonId(1))
+}
+fn item(n: u64) -> TargetRef {
+    TargetRef::Item(ItemId(n))
+}
+fn cls(s: &str) -> ClassId {
+    ClassId::new(s).unwrap()
+}
+fn plan(c: &str) -> Plan {
+    Plan { frame: ActFrame { cls: cls(c), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free }, steps: vec![] }
+}
+fn gen_facts() -> Facts {
+    let mut f = Facts::human().with_entity(
+        TargetRef::Actor(me()),
+        EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: false },
+    );
+    f.act.place.id = Some(PlaceId(3));
+    f
+}
+fn meat_and_knife(knife: bool) -> Typed {
+    let mut f = FoodFacts::new(FoodActor::human(me()));
+    f.things.push(FoodThing::food(item(1), new_state("meat", &[], 0.0), Where::Near, 1.0));
+    if knife {
+        f.things.push(FoodThing::tool(item(2), "knife", Where::Hand));
+    }
+    Typed::Food { frame: FoodFrame::new("cut"), facts: f }
+}
+
+#[test]
+fn typed_payload_knows_family_and_actor() {
+    let t = meat_and_knife(true);
+    assert_eq!((t.family(), t.actor()), (FOOD, me()));
+    let v = judge_typed(&t, None).unwrap();
+    assert!(v.seconds.unwrap() > 0.0);
+    assert_eq!(judge_typed(&meat_and_knife(false), None).unwrap_err().code, "no_edge");
+}
+
+#[test]
+fn stage_refuses_foreign_class_or_family() {
+    let food = MaterialFamily::food().unwrap();
+    assert!(food.stage(&cls("craft.cut"), meat_and_knife(true), 1).is_err());
+    let craft = MaterialFamily::craft().unwrap();
+    assert!(craft.stage(&cls("craft.cut"), meat_and_knife(true), 1).is_err());
+    assert!(food.stage(&cls("food.cut"), meat_and_knife(true), 1).is_ok());
+    assert!(food.staged(&cls("food.cut"), me()).is_some());
+    assert!(food.unstage(&cls("food.cut"), me()).is_some());
+    assert!(food.staged(&cls("food.cut"), me()).is_none());
+}
+
+#[test]
+fn staged_food_act_runs_the_full_engine_through_the_hooks() {
+    let fam = MaterialFamily::food().unwrap();
+    let p = plan("food.cut");
+    let f = gen_facts();
+    // without staging: generic adapter path
+    let generic = fam.judge_extra(&p, &f, &ActRuling::allow()).unwrap();
+    assert!(generic.ok);
+    // staged without a knife: the family refusal comes through
+    fam.stage(&cls("food.cut"), meat_and_knife(false), 5).unwrap();
+    let r = fam.judge_extra(&p, &f, &ActRuling::allow()).unwrap();
+    assert!(!r.ok);
+    assert_eq!(r.reason, Some(FamRefusal::new(FOOD, "no_edge").reason()));
+    // staged with a knife
+    let t = meat_and_knife(true);
+    let v = judge_typed(&t, None).unwrap();
+    fam.stage(&cls("food.cut"), t, 5).unwrap();
+    let r = fam.judge_extra(&p, &f, &ActRuling::allow()).unwrap();
+    assert!(r.ok);
+    assert_eq!(r.skill, v.check.as_ref().map(|c| c.skill));
+    assert!((fam.cost_extra(&p, &f, 1.0) - v.seconds.unwrap()).abs() < 1e-9);
+    assert_eq!(fam.difficulty_shift(&p, &{
+        let mut d = f.clone();
+        d.act.place.lux_ok = false;
+        d
+    }), 0);
+    let mut out = Vec::new();
+    fam.outcome_extra(&p, Degree::Success, &f, &mut out);
+    assert!(out.iter().any(|e| matches!(e, ActEffect::Trace { .. })), "{out:?}");
+    assert!(!out.iter().any(|e| matches!(e, ActEffect::Time { .. })));
+    let res = fam.drain_residue();
+    assert_eq!(res.len(), 1);
+    assert_eq!((res[0].seq, res[0].actor), (5, me()));
+    assert!(res[0].effects.iter().any(|e| matches!(e, MatEffect::FoodSet { .. })));
+    assert!(fam.drain_residue().is_empty());
+    // staging is consumed by the outcome
+    assert!(fam.staged(&cls("food.cut"), me()).is_none());
+}
+
+#[test]
+fn staged_lookup_without_myself_uses_the_only_staging_of_the_class() {
+    let fam = MaterialFamily::food().unwrap();
+    fam.stage(&cls("food.cut"), meat_and_knife(false), 1).unwrap();
+    let r = fam.judge_extra(&plan("food.cut"), &Facts::human(), &ActRuling::allow()).unwrap();
+    assert!(!r.ok);
+    // a core refusal is never overridden
+    assert!(fam.judge_extra(&plan("food.cut"), &gen_facts(), &ActRuling::refuse(RefuseReason::Unclear, None)).is_none());
+}
+
+#[test]
+fn staged_craft_makes_lowered_things_and_keeps_mass_in_residue() {
+    let fam = MaterialFamily::craft().unwrap();
+    let mut f = craft::CraftFacts::new(craft::CraftActor::human(me()));
+    f.things = vec![craft::CraftThing::of(item(1), "knife", 0.15).held(), craft::CraftThing::of(item(2), "stick", 1.0)];
+    fam.stage(&cls("craft.cut"), Typed::Craft { frame: craft::CraftFrame::class("cut").on(item(2)), facts: f }, 9).unwrap();
+    let p = plan("craft.cut");
+    let g = gen_facts();
+    assert!(fam.judge_extra(&p, &g, &ActRuling::allow()).unwrap().ok);
+    let mut out = Vec::new();
+    fam.outcome_extra(&p, Degree::Success, &g, &mut out);
+    assert!(out.iter().any(|e| matches!(e, ActEffect::Made { key, .. } if key.n == 9)), "{out:?}");
+    let res: Vec<Residue> = fam.drain_residue();
+    assert!(res[0].effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "stick")));
+}
+
+#[test]
+fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
+    let fam = MaterialFamily::land().unwrap().with_root(Stream::root(WorldSeed(4)));
+    let place = TargetRef::Place(PlaceId(7));
+    let mut f = land::LaFacts::new(land::LaActor::human(me()), land::LaPlace::field(place.clone()));
+    f.held.push(land::LaItem::new(item(1), "spade", 2.0));
+    let t = Typed::Land { frame: land::LaFrame::new("plow"), facts: f, seconds: Some(3600.0) };
+    let v = judge_typed(&t, None).unwrap();
+    assert_eq!(v.seconds, Some(3600.0));
+    fam.stage(&cls("land.plow"), t, 2).unwrap();
+    let p = plan("land.plow");
+    let g = gen_facts();
+    assert!(fam.judge_extra(&p, &g, &ActRuling::allow()).unwrap().ok);
+    assert!((fam.cost_extra(&p, &g, 1.0) - 3600.0).abs() < 1e-9);
+    let mut out = Vec::new();
+    fam.outcome_extra(&p, Degree::Success, &g, &mut out);
+    let tilled = fam.with_land(|s| s.plots.get(&place).map(|p| p.tilled)).unwrap();
+    assert!(tilled > 0.0);
+    // daily tick: first call ticks one day, catch-up after a gap, idempotent
+    let w = |_: &TargetRef, _: i64| land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() };
+    assert_eq!(fam.daily_to(10, &w, 240.0), 1);
+    assert_eq!(fam.daily_to(10, &w, 240.0), 0);
+    assert_eq!(fam.daily_to(13, &w, 312.0), 3);
+    assert_eq!(fam.land_store().last_day, Some(13));
+    assert_eq!(fam.daily_to(2000, &w, 48000.0), crate::family::MAX_CATCHUP_DAYS as u32);
+    // each replayed day is asked for its own weather
+    let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let w2 = |_: &TargetRef, d: i64| {
+        seen.borrow_mut().insert(d);
+        land::DayWeather { t_c: 15.0, rain_mm: 0.0, density: BTreeMap::new() }
+    };
+    assert_eq!(fam.daily_to(2003, &w2, 48072.0), 3);
+    assert!([2001, 2002, 2003].iter().all(|d| seen.borrow().contains(d)), "{:?}", seen.borrow());
+    // the store survives set/get and a clone is independent
+    let c = fam.clone();
+    c.set_land_store(land::LandStore::default());
+    assert_eq!(fam.land_store().last_day, Some(2003));
+    assert_eq!(c.land_store().last_day, None);
+}
+
+#[test]
+fn staged_elements_kindle_and_body_care_and_trades_judge() {
+    let mut f = elements::ElFacts::human(me());
+    f.materials = elements::ElFacts::place_materials("yard", Some("dry"), false);
+    f.held.push(elements::ElItem::of(item(1), "firewood", None, 1.0));
+    let t = Typed::Elements { frame: elements::ElFrame::new("kindle"), facts: f.clone() };
+    assert!(judge_typed(&t, None).unwrap_err().code == "no_flame");
+    f.held.push(elements::ElItem::of(item(2), "flint_steel", None, 1.0));
+    let t = Typed::Elements { frame: elements::ElFrame::new("kindle"), facts: f };
+    let v = judge_typed(&t, None).unwrap();
+    assert_eq!(v.seconds, Some(120.0));
+    let e = outcome_typed(&t, Some(Degree::Success), &NoDice, None);
+    assert!(!e.is_empty());
+
+    let bc = Typed::BodyCare { frame: body_care::BcFrame::new("wash_hands"), facts: body_care::BcFacts::new(me()) };
+    let v = judge_typed(&bc, None).unwrap();
+    assert!(v.seconds.unwrap() > 0.0 && v.check.is_none());
+
+    let mut tf = trades::TradesFacts::new(me());
+    for k in ["alive", "awake", "conscious"] {
+        tf.flags.insert(k.into(), true);
+    }
+    tf.hands_free = Some(2);
+    let fr = trades::frame("tr.mine_ore", BTreeMap::new(), None).unwrap();
+    let tt = Typed::Trades { frame: fr, facts: tf };
+    // with the place unknown the judge never forbids; the cost is positive
+    match judge_typed(&tt, None) {
+        Ok(v) => assert!(v.seconds.unwrap_or(0.0) >= 0.0),
+        Err(e) => assert_eq!(e.family, TRADES),
+    }
+}
+
+#[test]
+fn staged_act_through_the_shared_pipeline() {
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_contracts::acts::RoleFill;
+    use we_contracts::scales::Role;
+    let fams = MaterialFamily::all().unwrap();
+    let cat = crate::family::catalog(&fams).unwrap();
+    let mut reg = Families::new();
+    for f in &fams {
+        reg.register(f).unwrap();
+    }
+    let food = &fams[0];
+    // Great: a plain Success is slowed by the pipeline's SLOW_FACTOR after cost_extra.
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+    let thing = |props: &[&str], held: bool| EntityFacts {
+        kind: EntityKind::Thing,
+        words: vec![],
+        props: props.iter().map(|p| we_contracts::keys::PropKey::new(*p).unwrap()).collect(),
+        reach: true,
+        held,
+        mass_kg: Some(1.0),
+        owner: None,
+        state: None,
+        mine: true,
+    };
+    let facts = gen_facts().with_entity(item(1), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(item(2), thing(&["grabbable", "sharp"], true));
+    let frame = ActFrame { cls: cls("food.cut"), lemma: None, roles: [(Role::Patient, RoleFill::Entity(item(1))), (Role::Instrument, RoleFill::Entity(item(2)))].into_iter().collect(), unbound: vec![], source: FrameSource::Free };
+    let t = meat_and_knife(true);
+    let v = judge_typed(&t, None).unwrap();
+    food.stage(&cls("food.cut"), t, 1).unwrap();
+    let mut store = ActsStore::new();
+    let mut ids = we_core::id::IdAlloc::default();
+    let rep = store.attempt(&ctx, &mut ids, me(), &facts, &frame);
+    assert!(rep.ledger.ok, "{:?} plan {:?}", rep.ledger, we_acts::decompose(&cat, &frame));
+    assert_eq!(rep.ledger.skill, v.check.as_ref().map(|c| c.skill));
+    assert!((rep.ledger.seconds - v.seconds.unwrap()).abs() < 1e-6, "{} vs {:?}", rep.ledger.seconds, v.seconds);
+    let res = food.drain_residue();
+    assert!(res.iter().any(|r| r.effects.iter().any(|e| matches!(e, MatEffect::FoodSet { .. }))), "{res:?}");
+    // a refused staging refuses the attempt with the family's reason
+    food.stage(&cls("food.cut"), meat_and_knife(false), 2).unwrap();
+    let rep = store.attempt(&ctx, &mut ids, me(), &facts, &frame);
+    assert!(!rep.ledger.ok);
+    food.clear_stage();
+}
+
+#[test]
+fn staged_outcomes_are_deterministic() {
+    let run = || {
+        let fam = MaterialFamily::food().unwrap().with_root(Stream::root(WorldSeed(11)));
+        let mut f = FoodFacts::new(FoodActor::human(me()));
+        f.things.push(FoodThing::food(item(1), new_state("meat", &[], 0.6), Where::Hand, 0.3));
+        fam.stage(&cls("food.eat"), Typed::Food { frame: FoodFrame::new("eat"), facts: f }, 3).unwrap();
+        let mut out = Vec::new();
+        fam.outcome_extra(&plan("food.eat"), Degree::Success, &gen_facts(), &mut out);
+        (out, fam.drain_residue())
+    };
+    let a = run();
+    assert_eq!(a, run());
+    assert!(a.1.iter().any(|r| r.effects.iter().any(|e| matches!(e, MatEffect::Need { .. }))), "{:?}", a.1);
+}
+
+#[test]
+fn prebind_fills_the_knife_and_stage_next_matches_the_log() {
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_contracts::acts::RoleFill;
+    use we_contracts::scales::Role;
+    let fams = MaterialFamily::all().unwrap();
+    let cat = crate::family::catalog(&fams).unwrap();
+    let mut reg = Families::new();
+    for f in &fams {
+        reg.register(f).unwrap();
+    }
+    let food = &fams[0];
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+    let thing = |props: &[&str], held: bool| EntityFacts {
+        kind: EntityKind::Thing,
+        words: vec![],
+        props: props.iter().map(|p| we_contracts::keys::PropKey::new(*p).unwrap()).collect(),
+        reach: true,
+        held,
+        mass_kg: Some(1.0),
+        owner: None,
+        state: None,
+        mine: true,
+    };
+    let facts = gen_facts().with_entity(item(1), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(item(2), thing(&["grabbable", "sharp"], true));
+    // the user named only the meat
+    let frame = ActFrame { cls: cls("food.cut"), lemma: None, roles: [(Role::Patient, RoleFill::Entity(item(1)))].into_iter().collect(), unbound: vec![], source: FrameSource::Free };
+    let mut store = ActsStore::new();
+    store.n = 6;
+    let mut ids = we_core::id::IdAlloc::default();
+    // without staging prebind is the identity
+    assert_eq!(food.prebind(&cat, &frame, me(), &facts), frame);
+    let n = food.stage_next(&store, &cls("food.cut"), meat_and_knife(true)).unwrap();
+    assert_eq!(n, 7);
+    let bound = bound_roles(&meat_and_knife(true), None);
+    assert_eq!(bound.get(&Role::Instrument), Some(&item(2)));
+    let filled = food.prebind(&cat, &frame, me(), &facts);
+    assert_eq!(filled.roles.get(&Role::Instrument), Some(&RoleFill::Entity(item(2))));
+    assert_eq!(filled.roles.get(&Role::Patient), Some(&RoleFill::Entity(item(1))));
+    let rep = store.attempt(&ctx, &mut ids, me(), &facts, &filled);
+    assert!(rep.ledger.ok, "{:?}", rep.ledger);
+    let res = food.drain_residue();
+    assert_eq!(res[0].seq, rep.ledger.n);
+    // an entity the actor cannot see is never added
+    let blind = gen_facts().with_entity(item(1), thing(&["grabbable", "cuttable", "edible"], false));
+    food.stage(&cls("food.cut"), meat_and_knife(true), 1).unwrap();
+    assert!(!food.prebind(&cat, &frame, me(), &blind).roles.contains_key(&Role::Instrument));
+    food.clear_stage();
+}

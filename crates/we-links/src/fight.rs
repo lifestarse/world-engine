@@ -1,0 +1,696 @@
+//! The fight in the scene (w2 3.9): the FightPorts implementation over the scene, the fight link that
+//! runs the resolver in place, morale, and the beast link (hunger, flight distance, prey).
+
+use crate::error::LinkResult;
+use crate::geom;
+use crate::ids::{LinkId, Target};
+use crate::registry::Link;
+use crate::scene::{Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::actions::TargetRef;
+use we_contracts::body::{BodyEnv, Wound};
+use we_contracts::fight::*;
+use we_contracts::keys::*;
+use we_contracts::scales::*;
+use we_contracts::simple::SimpleValue;
+use we_core::gap::Known;
+use we_core::geo::Xy;
+use we_core::id::ActorId;
+use we_core::rng::Stream;
+use we_core::scale::{Difficulty, SkillId};
+use we_fight::ctx::{BeastDrive, FightCtx, Prey};
+use we_fight::kernel::{KernelPorts, WaterZone};
+use we_mind::mind::morale::{fear_intensity, MoraleEventKind, PerceivedMoraleEvent};
+
+/// The fight's ports over a scene: the we-checks kernel, with the scene's moment length (C5), the
+/// scene's water and the scene's standing fear as a floor of morale.
+pub struct ScenePorts {
+    pub kernel: KernelPorts,
+    /// Fear already held in the scene (a panicking actor stays panicked).
+    pub fear: BTreeMap<ActorId, FearState>,
+    /// Fear shift from addresses (society), points on the 0..100 scale.
+    pub shift: BTreeMap<ActorId, f64>,
+    /// Cohesion 0..1 of each actor's group.
+    pub cohesion: BTreeMap<ActorId, f64>,
+    /// Morale extras of the space link: enemy in the rear, neighbours fleeing.
+    pub extras: BTreeMap<ActorId, Vec<MoraleEventKind>>,
+    /// Wounds each fighter had before this moment (new ones are "self wounded").
+    pub wounds_before: BTreeMap<ActorId, usize>,
+    pub lux: Option<f64>,
+    /// Lethality by wound severity 0..5 (config fight.self_wound_lethality).
+    pub lethality: [f64; 6],
+    /// Stream of the morale saves: dkey(fight, fear, moment, actor).
+    pub stream: Stream,
+    /// Personality of each person fighter (we-mind traits of (world seed, person); panic and
+    /// bravery shift the fear intensity).
+    pub traits: BTreeMap<ActorId, we_mind::Traits>,
+}
+
+/// Fight event codes that count as "an own one fell near" (w2 3.11).
+pub const FELL_CODES: [&str; 5] = ["fell", "died", "fainted", "collapsed", "drowned"];
+
+impl ScenePorts {
+    pub fn of(s: &Scene) -> ScenePorts {
+        let mut kernel = KernelPorts::new(s.key_stream("fight.ports"));
+        kernel.round_s = s.step_s;
+        // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
+        for a in s.actors.values() {
+            let Some(b) = &a.beast else { continue };
+            for k in &b.weapons {
+                if kernel.catalog.weapon(k.as_str()).is_err() {
+                    if let Some(w) = crate::creatures::natural_weapon_of(k.as_str(), a.sheet.mass_kg, a.id) {
+                        kernel.catalog.weapons.insert(w.name.clone(), w);
+                    }
+                }
+            }
+            if b.hide.iter().any(|h| h.as_str() == "hide") {
+                if let Some(l) = crate::creatures::hide_layer_of(a.sheet.mass_kg, a.id) {
+                    kernel.catalog.armor.insert(l.name.clone(), l);
+                }
+            }
+        }
+        for z in &s.space.water {
+            if let Some(r) = z.extent() {
+                let c = Xy::new((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+                let (dx, dy) = (r.x1 - r.x0, r.y1 - r.y0);
+                let half = 0.5 * we_core::math::sqrt(dx * dx + dy * dy);
+                if z.depth_m > 0.0 {
+                    kernel.water.push(WaterZone { center: c, r_m: half, depth_m: z.depth_m, flow_m_s: Xy::new(0.0, 0.0) });
+                }
+            }
+        }
+        if let Some(w) = s.env.as_ref().and_then(|e| e.water.as_ref()) {
+            if w.depth_m > 0.0 {
+                // the whole arena is water of the env depth (no water map in the scene) // [NEW]
+                kernel.water.push(WaterZone { center: Xy::new(s.side_m / 2.0, s.side_m / 2.0), r_m: s.side_m, depth_m: w.depth_m, flow_m_s: Xy::new(w.flow_ms, 0.0) });
+            }
+        }
+        let fear = s.actors.values().map(|a| (a.id, a.fear)).collect();
+        let shift = s.society.fear.clone();
+        let cohesion = s.actors.values().filter_map(|a| a.group.map(|g| (a.id, crate::social::cohesion_of(s, g)))).collect();
+        let mut extras: BTreeMap<ActorId, Vec<MoraleEventKind>> = BTreeMap::new();
+        for a in &s.space.exposed {
+            extras.entry(*a).or_default().push(MoraleEventKind::EnemyRear);
+        }
+        for (a, list) in &s.space.form.threats {
+            let e = extras.entry(*a).or_default();
+            for k in list {
+                // a back already reported by the scene geometry is one event, not two
+                if !e.contains(k) {
+                    e.push(k.clone());
+                }
+            }
+        }
+        for (a, (count, of)) in &s.space.fleeing_seen {
+            extras.entry(*a).or_default().push(MoraleEventKind::NeighborsFleeing { count: *count, of: Some(*of) });
+        }
+        let wounds_before = s.fight.as_ref().map(|f| f.bodies.iter().map(|(a, b)| (*a, b.wounds.len())).collect()).unwrap_or_default();
+        let traits = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))).collect();
+        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits }
+    }
+}
+
+impl FightPorts for ScenePorts {
+    fn check(&self, sheet: &ActorSheet, skill: SkillId, rng: Stream, difficulty: Difficulty, tool: &SimpleValue, env: &FightEnv, advantage: u32, disadvantage: u32, modifier: i32) -> Known<CheckResult> {
+        self.kernel.check(sheet, skill, rng, difficulty, tool, env, advantage, disadvantage, modifier)
+    }
+    fn opposed(&self, active: &CheckResult, passive: &CheckResult) -> Known<OpposedResult> {
+        self.kernel.opposed(active, passive)
+    }
+    fn force_vs_force(&self, a: &ActorSheet, b: &ActorSheet, rng: Stream) -> Known<ForceContest> {
+        self.kernel.force_vs_force(a, b, rng)
+    }
+    fn save_shock(&self, sheet: &ActorSheet, rng: Stream) -> Known<ShockEffect> {
+        self.kernel.save_shock(sheet, rng)
+    }
+    fn capacities(&self, sheet: &ActorSheet) -> Known<Capacities> {
+        self.kernel.capacities(sheet)
+    }
+    fn vital_status(&self, sheet: &ActorSheet) -> Known<VitalStatus> {
+        self.kernel.vital_status(sheet)
+    }
+    fn passive_attention(&self, observer: &ActorSheet, signal: f64, env: &FightEnv) -> Known<AttentionResult> {
+        self.kernel.passive_attention(observer, signal, env)
+    }
+    fn effective_force_n(&self, sheet: &ActorSheet) -> Known<f64> {
+        self.kernel.effective_force_n(sheet)
+    }
+    fn start_turn(&self, sheet: &ActorSheet, round_s: f64) -> Known<TurnBudget> {
+        self.kernel.start_turn(sheet, round_s)
+    }
+    fn spend(&self, turn: &mut TurnBudget, what: TurnSpend, amount: f64) -> bool {
+        self.kernel.spend(turn, what, amount)
+    }
+    fn stand_up(&self, sheet: &mut ActorSheet, turn: &mut TurnBudget, round_s: f64) -> Known<()> {
+        self.kernel.stand_up(sheet, turn, round_s)
+    }
+    fn add_condition(&self, sheet: &mut ActorSheet, name: &ConditionKey, until_s: Option<f64>, level: u8) {
+        self.kernel.add_condition(sheet, name, until_s, level)
+    }
+    fn remove_condition(&self, sheet: &mut ActorSheet, name: &ConditionKey) {
+        self.kernel.remove_condition(sheet, name)
+    }
+    fn weapon(&self, key: &WeaponKey) -> Known<WeaponRecord> {
+        self.kernel.weapon(key)
+    }
+    fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult> {
+        self.kernel.strike_wound(attacker, defender, spec, rng, env)
+    }
+    fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
+        self.kernel.aid(helper, patient, kind, rng)
+    }
+    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
+        self.kernel.fall_wound(sheet, height_m, surface, rng)
+    }
+    /// C5: the scene's moment, never a constant.
+    fn step_seconds(&self, _kind: SceneKind) -> f64 {
+        self.kernel.round_s
+    }
+    fn duration_s(&self, key: &DurationKey, sheet: &ActorSheet) -> Known<f64> {
+        self.kernel.duration_s(key, sheet)
+    }
+    fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> Known<DragResult> {
+        self.kernel.drag_plan(carriers, load, env)
+    }
+    fn hold(&self, sheet: &ActorSheet, what: &HoldWhat) -> Known<f64> {
+        self.kernel.hold(sheet, what)
+    }
+    fn env_advance(&self, sheet: &ActorSheet, env: &BodyEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
+        self.kernel.env_advance(sheet, env, seconds, rng, effort_met)
+    }
+    fn water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater> {
+        self.kernel.water_at(env, pos)
+    }
+    fn swim_speed_m_s(&self, sheet: &ActorSheet, water: &FightWater) -> Known<f64> {
+        self.kernel.swim_speed_m_s(sheet, water)
+    }
+    fn head_under(&self, sheet: &ActorSheet, water: &FightWater, posture: Posture) -> Known<bool> {
+        self.kernel.head_under(sheet, water, posture)
+    }
+    fn move_speed_m_s(&self, sheet: &ActorSheet, mode: MoveMode) -> Known<f64> {
+        self.kernel.move_speed_m_s(sheet, mode)
+    }
+    fn rel_angle(&self, arena: &FightArena, observer: ActorId, other: ActorId) -> Option<RelRaw> {
+        self.kernel.rel_angle(arena, observer, other)
+    }
+    fn distance(&self, arena: &FightArena, a: ActorId, b: ActorId) -> Option<f64> {
+        self.kernel.distance(arena, a, b)
+    }
+    /// Morale (w2 3.11): events own_fell_near{count, of}, dark (light modifier < 0), water (standing
+    /// in water), self_wounded{lethality} (worst wound of this moment by the severity table), plus
+    /// the space extras. No events: no fear check. x = fear_intensity + fear_shift, clamped to
+    /// 0..100; one composure save keyed (fight, fear, moment, actor). The fear already held in the
+    /// scene is a floor. A creature (no person id) keeps the kernel rule.
+    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent]) -> Known<MoraleResult> {
+        let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
+        let floor = |mut r: MoraleResult| {
+            if held > r.effect {
+                r.effect = held;
+            }
+            Known::Value(r)
+        };
+        let (Some(pid), Some(sheet)) = (actor.person(), state.bodies.get(&actor)) else {
+            return match self.kernel.morale(state, actor, events) {
+                Known::Value(r) => floor(r),
+                Known::Gap(g) => Known::Gap(g),
+            };
+        };
+        let my = state.sides.get(&actor);
+        let mut ev: Vec<MoraleEventKind> = Vec::new();
+        let allies: BTreeSet<ActorId> = state.sides.iter().filter(|(a, sd)| **a != actor && Some(*sd) == my).map(|(a, _)| *a).collect();
+        let fell: BTreeSet<ActorId> = events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).filter(|a| allies.contains(a)).collect();
+        if !fell.is_empty() {
+            ev.push(MoraleEventKind::OwnFellNear { count: fell.len() as u32, of: Some(allies.len() as u32) });
+        }
+        if self.lux.is_some_and(|l| we_checks::resolve::light_modifier(l) < 0.0) {
+            ev.push(MoraleEventKind::Dark);
+        }
+        if state.arena.pos.get(&actor).and_then(|p| self.kernel.water_at(&state.env, *p)).is_some_and(|w| w.depth_m > 0.0) {
+            ev.push(MoraleEventKind::Water);
+        }
+        let before = self.wounds_before.get(&actor).copied().unwrap_or(0);
+        if let Some(sev) = sheet.wounds.iter().skip(before).map(|w| w.severity).max() {
+            ev.push(MoraleEventKind::SelfWounded { lethality: self.lethality[usize::from(sev.min(5))] });
+        }
+        if let Some(x) = self.extras.get(&actor) {
+            for k in x {
+                if !ev.iter().any(|e| std::mem::discriminant(e) == std::mem::discriminant(k)) {
+                    ev.push(k.clone());
+                }
+            }
+        }
+        if ev.is_empty() {
+            return floor(MoraleResult { effect: FearState::Steady, until_s: None });
+        }
+        let perceived: Vec<PerceivedMoraleEvent> = ev.into_iter().map(|kind| PerceivedMoraleEvent { perceiver: pid, kind }).collect();
+        let coh = self.cohesion.get(&actor).copied().unwrap_or(0.0);
+        let tr = self.traits.get(&actor).copied().unwrap_or_default();
+        let base = match fear_intensity(pid, &perceived, &tr, 0, coh, &we_mind::config::MoraleConfig::default()) {
+            Ok(x) => x,
+            Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.morale.intensity")),
+        };
+        let x = (base + self.shift.get(&actor).copied().unwrap_or(0.0)).clamp(0.0, 100.0);
+        let Ok(a) = we_fight::kernel::actor_of(sheet) else { return Known::Gap(we_core::gap::Gap::new("fight.morale.sheet")) };
+        let src = we_checks::dice::DiceSource::from_root(self.stream, we_checks::dice::DiceScope::Scene);
+        let key = we_checks::dice::RollKey::new(("fight", "fear", state.moment, actor));
+        let effect = match crate::fear::judge().save_fear(&a, x, &src, &key) {
+            Ok(r) => match r.effect {
+                we_checks::saves::SaveEffect::Panic => FearState::Panic,
+                we_checks::saves::SaveEffect::Shaken => FearState::Shaken,
+                _ => FearState::Steady,
+            },
+            Err(_) => FearState::Steady,
+        };
+        floor(MoraleResult { effect, until_s: None })
+    }
+    fn species_can(&self, info: &CombatantInfo, action: &MoveKey, age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>) {
+        self.kernel.species_can(info, action, age_years)
+    }
+    fn natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord> {
+        self.kernel.natural_weapons(info, sheet)
+    }
+}
+
+/// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
+/// the arena with a side becomes a combatant with its sheet, position and facing; beasts carry their
+/// natural weapons; the env takes the scene's light and footing. Replaces any fight already there.
+pub fn open_fight(s: &mut Scene) -> bool {
+    let mut st = FightState {
+        arena: FightArena { pos: BTreeMap::new(), facing: BTreeMap::new(), places: BTreeMap::new(), place: Some(s.place), body_r_m: Some(geom::body_radius_m(geom::DEFAULT_HEIGHT_M)) },
+        bodies: BTreeMap::new(),
+        info: BTreeMap::new(),
+        sides: BTreeMap::new(),
+        gear: BTreeMap::new(),
+        items: BTreeMap::new(),
+        grabbed: BTreeMap::new(),
+        covers: BTreeMap::new(),
+        formations: BTreeMap::new(),
+        zones: BTreeMap::new(),
+        env: FightEnv { lux: s.lux().unwrap_or(0.0), footing: s.env.as_ref().map_or(Footing::Good, |e| e.ground.footing), situation: None, body: BodyEnv::default() },
+        status: BTreeMap::new(),
+        forced: BTreeMap::new(),
+        turns: BTreeMap::new(),
+        rear: BTreeMap::new(),
+        carried: vec![],
+        moment: s.moment,
+        time_s: s.seconds,
+    };
+    if s.lux().is_none() {
+        s.gap(LinkId::Fight, "fight.no_lux", s.place);
+    }
+    for a in s.actors.values().filter(|a| a.alive && a.pos.is_some()) {
+        let (Some(side), Some(pos)) = (a.side, a.pos) else { continue };
+        st.arena.pos.insert(a.id, pos);
+        st.arena.facing.insert(a.id, a.facing);
+        st.bodies.insert(a.id, a.sheet.clone());
+        st.sides.insert(a.id, side);
+        let (kind, species, natural) = match &a.beast {
+            Some(b) => (CombatantKind::Beast, b.species, natural_keys(a)),
+            None => (CombatantKind::Person, None, vec![]),
+        };
+        st.info.insert(a.id, CombatantInfo { kind, width_m: Some(geom::shoulder_m(a.height_m())), species, natural_weapons: natural, buoyancy_n: None });
+    }
+    let live = st.active_sides().len() >= 2;
+    s.fight = Some(st);
+    sync_gear(s);
+    // a new fight forms up anew (w2 3.7)
+    s.space.form = crate::formations::FormState::default();
+    live
+}
+
+/// Weapon keys of a beast for the fight: catalogue weapons as they are, a natural part (teeth,
+/// claws, ...) as its mass-scaled row `<key>.<actor>` (registered by `ScenePorts::of`).
+pub fn natural_keys(a: &crate::scene::SceneActor) -> Vec<WeaponKey> {
+    let cat = we_checks::combat::Catalog::standard();
+    let Some(b) = &a.beast else { return vec![] };
+    b.weapons
+        .iter()
+        .map(|k| {
+            if cat.weapon(k.as_str()).is_ok() {
+                k.clone()
+            } else {
+                crate::creatures::natural_weapon_of(k.as_str(), a.sheet.mass_kg, a.id).and_then(|w| WeaponKey::new(w.name).ok()).unwrap_or_else(|| k.clone())
+            }
+        })
+        .collect()
+}
+
+/// Hide rows of a beast worn in the fight (w2 3.11 link_beast: hide armour into gear.worn).
+pub fn hide_keys(a: &crate::scene::SceneActor) -> Vec<WeaponKey> {
+    let Some(b) = &a.beast else { return vec![] };
+    if !b.hide.iter().any(|h| h.as_str() == "hide") {
+        return b.hide.clone();
+    }
+    match crate::creatures::hide_layer_of(a.sheet.mass_kg, a.id) {
+        Some(l) => WeaponKey::new(l.name).ok().into_iter().collect(),
+        None => vec![],
+    }
+}
+
+/// \[NEW\] Brings the fight's gear and items in step with the scene: what each fighter holds in the
+/// hands (weapon key = the item's own, else its spec when the weapon catalogue knows it; a weapon the
+/// catalogue does not know is a gap and fights as a thing), what is carried, and what lies on the
+/// ground. Run when a fight opens and before every fight moment, so that draw/stow/drop of the hand
+/// link are seen by the resolver.
+pub fn sync_gear(s: &mut Scene) {
+    let Some(mut f) = s.fight.take() else { return };
+    let catalog = we_checks::combat::Catalog::standard();
+    let mut unknown: Vec<ItemId> = Vec::new();
+    f.items.clear();
+    for it in s.items.values() {
+        let mine = it.holder.is_some_and(|h| f.sides.contains_key(&h));
+        if !mine && it.at.is_none() {
+            continue;
+        }
+        let weapon = match (&it.weapon, it.kind) {
+            (Some(w), _) => Some(w.clone()),
+            (None, ItemKind::Weapon) => match WeaponKey::new(it.spec.clone()) {
+                Ok(k) if catalog.weapon(k.as_str()).is_ok() => Some(k),
+                _ => {
+                    unknown.push(it.id);
+                    None
+                }
+            },
+            _ => None,
+        };
+        let kind = match (it.kind, it.spec.as_str()) {
+            (ItemKind::Weapon, _) if weapon.is_some() => FightItemKind::Weapon,
+            (ItemKind::Shield, _) => FightItemKind::Shield,
+            (_, "bandage") => FightItemKind::Bandage,
+            (_, "tourniquet") => FightItemKind::Tourniquet,
+            _ => FightItemKind::Thing,
+        };
+        f.items.insert(it.id, FightItem { kind, weapon, mass_kg: it.mass_kg.max(0.0), width_m: None, pos: if mine { None } else { it.at }, wet_mass_kg: None, consumed: true });
+    }
+    for a in s.actors.values().filter(|a| f.sides.contains_key(&a.id)) {
+        let hands: Vec<Option<ItemId>> = a.hands.iter().map(|h| h.filter(|i| f.items.contains_key(i))).collect();
+        let carried: Vec<ItemId> = s.items.values().filter(|i| i.holder == Some(a.id) && !a.holds(i.id) && !i.worn).map(|i| i.id).collect();
+        let mut worn = f.gear.get(&a.id).map(|g| g.worn.clone()).unwrap_or_default();
+        for h in hide_keys(a) {
+            if !worn.contains(&h) {
+                worn.push(h);
+            }
+        }
+        f.gear.insert(a.id, Gear { hands, worn, carried });
+    }
+    s.fight = Some(f);
+    for i in unknown {
+        s.gap(LinkId::Fight, "fight.unknown_weapon", i);
+    }
+}
+
+/// \[NEW\] The other way after a fight moment: hands and ground items of the scene follow the fight
+/// (a weapon knocked out or wrested, an item dropped).
+fn mirror_gear(s: &mut Scene, st: &FightState) {
+    for (a, g) in &st.gear {
+        let Some(x) = s.actors.get_mut(a) else { continue };
+        if x.hands.len() == g.hands.len() {
+            x.hands = g.hands.clone();
+        }
+        for i in g.hands.iter().flatten() {
+            if let Some(it) = s.items.get_mut(i) {
+                it.holder = Some(*a);
+                it.slot = Some(PersonSlot::Hand);
+                it.at = None;
+            }
+        }
+    }
+    for (i, fi) in &st.items {
+        if let (Some(p), Some(it)) = (fi.pos, s.items.get_mut(i)) {
+            it.holder = None;
+            it.slot = None;
+            it.at = Some(p);
+        }
+    }
+}
+
+/// Beast drives of the fight (hungry = alive and fed time passed).
+pub fn beast_drives(s: &Scene) -> BTreeMap<ActorId, BeastDrive> {
+    let mut out = BTreeMap::new();
+    for a in s.actors.values() {
+        if let Some(b) = &a.beast {
+            let mut eats = BTreeSet::new();
+            if b.eats_humans {
+                eats.insert(Prey::Sapient);
+            }
+            out.insert(a.id, BeastDrive { hungry: a.alive && b.carnivore && b.full_min <= s.minute, eats });
+        }
+    }
+    out
+}
+
+/// Moves of the moment for the fight: actors in the fight with a fight key.
+pub fn fight_moves(s: &Scene, moves: &Moves) -> BTreeMap<ActorId, Move> {
+    let mut out = BTreeMap::new();
+    let Some(f) = s.fight.as_ref() else { return out };
+    for (a, m) in moves {
+        if !f.sides.contains_key(a) {
+            continue;
+        }
+        let Some(k) = m.fight.as_ref().and_then(|k| MoveKey::new(k.clone()).ok()) else { continue };
+        // a holder on a hold order does not flee (w2 3.9): the move is dropped, he stands
+        if k.as_str() == "flee" && crate::society::holds_ground(s, *a) {
+            continue;
+        }
+        let (target, kind) = match &m.target {
+            Target::Actor(t) => {
+                let same = f.sides.contains_key(t) && f.sides.get(t) == f.sides.get(a);
+                (Some(TargetRef::Actor(*t)), if same { TargetKind::AllyUp } else { TargetKind::Enemy })
+            }
+            Target::Item(i) => (Some(TargetRef::Item(*i)), TargetKind::Item),
+            Target::Zone(z) => (Some(TargetRef::Zone(*z)), TargetKind::Place),
+            _ => (None, TargetKind::None),
+        };
+        out.insert(*a, Move { actor: *a, key: k, target, target_kind: kind });
+    }
+    out
+}
+
+/// The fight context of the scene's current moment (dice stream, moment length, beast drives, missile
+/// ranges): the one builder for the resolver, the options and the outcome, so they read the same fight.
+pub fn scene_ctx<'a>(s: &Scene, ports: &ScenePorts) -> FightCtx<'a> {
+    let mut ctx = FightCtx::new(s.key_stream("fight"), s.step_s);
+    ctx.beasts = beast_drives(s);
+    ctx.ranged = ports.kernel.ranged_specs();
+    ctx
+}
+
+/// Runs `f` with the fight rule context of the scene (ports, context, current moment) over the scene's
+/// fight state; None without a fight.
+pub fn with_cx<R>(s: &Scene, f: impl FnOnce(&we_fight::ctx::Cx, &FightState) -> R) -> Option<R> {
+    let st = s.fight.as_ref()?;
+    let ports = ScenePorts::of(s);
+    let ctx = scene_ctx(s, &ports);
+    let cx = we_fight::ctx::Cx { p: &ports, ctx: &ctx, m: s.moment };
+    Some(f(&cx, st))
+}
+
+/// The fight options of an actor in the scene (s10 options over the scene's own ports and context);
+/// empty without a fight or for someone outside it.
+pub fn options_of(s: &Scene, a: ActorId) -> Vec<we_fight::options::MoveOption> {
+    with_cx(s, |cx, st| if st.bodies.contains_key(&a) { we_fight::options::options(cx, st, a) } else { Vec::new() }).unwrap_or_default()
+}
+
+/// The fight's outcome now (s10 outcome over the scene's ports and context, with the blows that landed);
+/// None without a fight.
+pub fn outcome_of(s: &Scene, hits: Option<u32>) -> Option<FightOutcome> {
+    with_cx(s, |cx, st| we_fight::outcome::outcome(cx, st, hits)).flatten()
+}
+
+/// Runs one fight moment in place: the new state replaces the scene's, positions are mirrored back,
+/// events become scene events and raw facts for the body link, effects leave the scene.
+pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
+    sync_gear(s);
+    refresh_bodies(s);
+    let Some(state) = s.fight.clone() else { return vec![] };
+    let fm = fight_moves(s, moves);
+    let ports = ScenePorts::of(s);
+    let ctx = scene_ctx(s, &ports);
+    let r = match we_fight::resolve::resolve_moment(&state, &fm, &ctx, &ports) {
+        Ok(r) => r,
+        Err(e) => {
+            s.gap(LinkId::Fight, "fight.resolve", e.to_string());
+            return vec![];
+        }
+    };
+    let mut out = Vec::new();
+    for (a, f) in &r.state.arena.facing {
+        if let Some(x) = s.actors.get_mut(a) {
+            x.facing = *f;
+        }
+    }
+    for e in &r.events {
+        let target = e.target.as_ref().and_then(|t| t.actor());
+        let p_hit = e.data.get().get("p_hit").and_then(|v| v.as_f64());
+        s.fight_facts.push(RawFightFact { code: e.code.as_str().to_string(), actor: e.actor, target, weapon: e.data.get().get("weapon").and_then(|v| v.as_str()).and_then(|w| WeaponKey::new(w).ok()), p_hit, depth_m: e.data.get().get("depth_m").and_then(|v| v.as_f64()), flow_ms: e.data.get().get("flow_ms").and_then(|v| v.as_f64()), aware: !e.data.get().get("unaware").and_then(|v| v.as_bool()).unwrap_or(false) });
+        let weapon = e.data.get().get("weapon").and_then(|v| v.as_str()).and_then(|w| WeaponKey::new(w).ok());
+        let mut ev = SceneEvent::new(SceneEventKind::Fight { code: e.code.as_str().to_string(), forced: e.forced, weapon, part: e.part }, e.actor, s.moment);
+        if let Some(t) = target {
+            ev = ev.on(Target::Actor(t));
+        }
+        out.push(ev);
+    }
+    // positions out of the arena are clamped back onto it; a fighter the fight let flee is off it
+    let side = s.side_m;
+    for (a, p) in &r.state.arena.pos {
+        let fled = r.state.has_status(*a, FightStatus::Fled);
+        if let Some(x) = s.actors.get_mut(a) {
+            x.pos = if fled { None } else { Some(geom::clamp_arena(*p, side)) };
+        }
+    }
+    // the scene's body copies follow the fight's sheets (new wounds, conditions)
+    for (a, sheet) in &r.state.bodies {
+        if let Some(x) = s.actors.get_mut(a) {
+            x.sheet = sheet.clone();
+            if sheet.conditions.keys().any(|k| k.as_str() == "dead") {
+                x.alive = false;
+            }
+        }
+    }
+    crate::society::note_fight_deeds(s, &r.events);
+    s.effects.extend(r.effects);
+    mirror_gear(s, &r.state);
+    let mut st = r.state;
+    for (a, p) in st.arena.pos.iter_mut() {
+        if let Some(q) = s.actors.get(a).and_then(|x| x.pos) {
+            *p = q;
+        }
+    }
+    s.fight = Some(st);
+    out
+}
+
+/// The fight's body copies follow the scene sheets before every fight moment: wounds and
+/// conditions laid on by other links since the last moment (fire burns, hazard harm, aid of the
+/// touch link) are seen by the resolver and never overwritten by the stale copy.
+pub fn refresh_bodies(s: &mut Scene) {
+    let sheets: Vec<(ActorId, ActorSheet)> = s.actors.values().map(|a| (a.id, a.sheet.clone())).collect();
+    if let Some(f) = s.fight.as_mut() {
+        for (a, sh) in sheets {
+            if let Some(b) = f.bodies.get_mut(&a) {
+                *b = sh;
+            }
+        }
+    }
+}
+
+/// \[NEW\] Grapples end when the two are no longer within reach of each other (fist reach plus
+/// both body radii) or one of them has left the arena.
+pub fn release_out_of_reach(s: &mut Scene) {
+    let reach: BTreeMap<ActorId, (Option<Xy>, f64)> = s.actors.values().map(|a| (a.id, (a.pos, a.r_body()))).collect();
+    if let Some(f) = s.fight.as_mut() {
+        f.grabbed.retain(|g, grab| {
+            let (Some((Some(p), rp)), Some((Some(q), rq))) = (reach.get(g), reach.get(&grab.target)) else { return false };
+            p.dist(*q) <= geom::FIST_REACH_M + rp + rq + 1e-9
+        });
+    }
+}
+
+/// The fight link.
+pub struct FightLink;
+
+impl Link for FightLink {
+    fn id(&self) -> LinkId {
+        LinkId::Fight
+    }
+    /// Keeps the fight arena in step with the scene before the inputs are taken: positions, the
+    /// sheets, the light and footing of the moment, grapples out of reach released.
+    fn before_inputs(&self, s: &mut Scene) -> LinkResult<()> {
+        let pos: Vec<(ActorId, Option<Xy>, bool)> = s.actors.values().map(|a| (a.id, a.pos, a.alive)).collect();
+        let lux = s.lux();
+        let footing = s.env.as_ref().map(|e| e.ground.footing);
+        if s.fight.is_some() && lux.is_none() {
+            s.gap(LinkId::Fight, "fight.no_lux", s.place);
+        }
+        refresh_bodies(s);
+        if let Some(f) = s.fight.as_mut() {
+            if let Some(l) = lux {
+                f.env.lux = l;
+            }
+            if let Some(ft) = footing {
+                f.env.footing = ft;
+            }
+            for (a, p, alive) in pos {
+                if !f.sides.contains_key(&a) {
+                    continue;
+                }
+                match p {
+                    Some(p) => {
+                        f.arena.pos.insert(a, p);
+                    }
+                    None => {
+                        f.status.entry(a).or_default().insert(FightStatus::Fled);
+                    }
+                }
+                if !alive {
+                    f.status.entry(a).or_default().insert(FightStatus::Out);
+                }
+            }
+        }
+        release_out_of_reach(s);
+        Ok(())
+    }
+    fn resolve(&self, s: &mut Scene, moves: &Moves) -> LinkResult<Vec<SceneEvent>> {
+        if !s.fight_live() {
+            return Ok(vec![]);
+        }
+        Ok(run_moment(s, moves))
+    }
+}
+
+/// The beast link: beasts outside a fight keep their flight distance or close on prey (w2 3.9).
+pub struct BeastLink;
+
+impl BeastLink {
+    /// \[NEW\] Moves of the beasts that are not fighting: a wild beast flees when a person is inside its
+    /// flight distance unless it is hungry for that prey; a hungry man-eater closes on the nearest person.
+    pub fn step(s: &mut Scene) -> Vec<SceneEvent> {
+        let mut out = Vec::new();
+        let ids: Vec<ActorId> = s.actors.values().filter(|a| a.beast.is_some() && a.alive && a.pos.is_some()).map(|a| a.id).collect();
+        let in_fight = |s: &Scene, a: ActorId| s.fight.as_ref().is_some_and(|f| f.active().contains(&a));
+        for b in ids {
+            if in_fight(s, b) {
+                continue;
+            }
+            let Some(me) = s.actor(b).cloned() else { continue };
+            let Some(info) = me.beast.clone() else { continue };
+            if info.tame || info.restrained || info.trapped || info.fled {
+                continue;
+            }
+            let Some(p) = me.pos else { continue };
+            let Some((near, d)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else { continue };
+            let Some(q) = s.pos(near) else { continue };
+            let step = info.speed_m_min / 60.0 * s.step_s;
+            let hungry = info.carnivore && info.eats_humans && info.full_min <= s.minute;
+            if hungry {
+                let np = geom::toward(p, q, step.min((d - geom::FIST_REACH_M).max(0.0)));
+                s.set_pos(b, np);
+            } else if d < info.flee_m {
+                let np = geom::away(p, q, step);
+                s.set_pos(b, np);
+                let edge = np.x <= 0.0 || np.y <= 0.0 || np.x >= s.side_m || np.y >= s.side_m;
+                if edge {
+                    if let Some(x) = s.actor_mut(b) {
+                        x.pos = None;
+                        if let Some(bi) = x.beast.as_mut() {
+                            bi.fled = true;
+                        }
+                    }
+                    out.push(SceneEvent::new(SceneEventKind::GotAway, Some(b), s.moment));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Link for BeastLink {
+    fn id(&self) -> LinkId {
+        LinkId::Beast
+    }
+    fn before_inputs(&self, s: &mut Scene) -> LinkResult<()> {
+        let ev = BeastLink::step(s);
+        s.events.extend(ev);
+        Ok(())
+    }
+}

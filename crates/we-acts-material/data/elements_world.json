@@ -1,0 +1,774 @@
+{
+ "tags": {
+  "water": [
+   "water",
+   "pourable"
+  ],
+  "flask": [
+   "container",
+   "closable",
+   "water_holder"
+  ],
+  "mug": [
+   "container",
+   "water_holder",
+   "fireproof"
+  ],
+  "small_pot": [
+   "container",
+   "water_holder",
+   "fireproof",
+   "pot",
+   "bail"
+  ],
+  "kettle": [
+   "container",
+   "water_holder",
+   "fireproof",
+   "pot",
+   "closable"
+  ],
+  "clay_pot": [
+   "container",
+   "water_holder",
+   "fireproof",
+   "pot",
+   "coal_carrier",
+   "bail"
+  ],
+  "bucket": [
+   "container",
+   "water_holder",
+   "bail",
+   "big_container"
+  ],
+  "sack": [
+   "bag",
+   "fabric"
+  ],
+  "bag": [
+   "bag"
+  ],
+  "blanket": [
+   "fabric",
+   "sheet",
+   "smother"
+  ],
+  "cloak": [
+   "fabric",
+   "sheet",
+   "smother"
+  ],
+  "knife": [
+   "blade"
+  ],
+  "sword": [
+   "blade",
+   "heavy_strike"
+  ],
+  "axe": [
+   "blade",
+   "chopper",
+   "ice_tool",
+   "heavy_strike",
+   "dig_poor"
+  ],
+  "club": [
+   "heavy_strike",
+   "dig_stick"
+  ],
+  "mace": [
+   "heavy_strike"
+  ],
+  "spear": [
+   "dig_stick",
+   "ice_tool_poor"
+  ],
+  "spade": [
+   "dig_shovel",
+   "bail_poor",
+   "smother_tool"
+  ],
+  "hoe": [
+   "dig_hoe"
+  ],
+  "pick": [
+   "dig_hoe",
+   "ice_tool"
+  ],
+  "crowbar": [
+   "ice_tool",
+   "dig_hoe",
+   "heavy_strike"
+  ],
+  "ice_chisel": [
+   "ice_pick",
+   "ice_tool"
+  ],
+  "stick": [
+   "dig_stick",
+   "ice_tool_poor"
+  ],
+  "stone": [
+   "heavy_strike",
+   "ice_tool_poor"
+  ],
+  "plank": [
+   "dig_poor"
+  ],
+  "torch": [
+   "light",
+   "flame",
+   "burning_when_lit",
+   "coal_carrier"
+  ],
+  "oil_lamp": [
+   "light",
+   "flame"
+  ],
+  "lantern": [
+   "light",
+   "flame"
+  ],
+  "candle": [
+   "light",
+   "flame"
+  ],
+  "flint_steel": [
+   "igniter"
+  ],
+  "matches": [
+   "igniter"
+  ],
+  "lighter": [
+   "igniter"
+  ],
+  "firewood": [
+   "fuel"
+  ],
+  "brushwood": [
+   "fuel"
+  ],
+  "billet": [
+   "fuel"
+  ],
+  "tinder": [
+   "fuel",
+   "tinder"
+  ],
+  "paper": [
+   "fuel",
+   "tinder"
+  ],
+  "book": [
+   "fuel"
+  ],
+  "note": [
+   "fuel",
+   "tinder"
+  ],
+  "letter": [
+   "fuel",
+   "tinder"
+  ],
+  "document": [
+   "fuel",
+   "tinder"
+  ],
+  "rope": [
+   "fabric"
+  ],
+  "groceries": [
+   "heatable",
+   "food"
+  ],
+  "portion": [
+   "heatable",
+   "food"
+  ],
+  "soap": []
+ },
+ "kind_tags": {
+  "container": [
+   "container"
+  ],
+  "food": [
+   "heatable",
+   "food"
+  ],
+  "clothing": [
+   "fabric",
+   "dryable"
+  ],
+  "light": [
+   "light"
+  ],
+  "text": [
+   "fuel",
+   "tinder"
+  ]
+ },
+ "thresholds": {
+  "rain_mm_h": 0.1,
+  "heavy_rain_mm_h": 7.6,
+  "wind_ms": 5.5,
+  "strong_wind_ms": 10.8,
+  "dark_lux": 3.4,
+  "cold_water_c": 10,
+  "cold_air_c": 5,
+  "hot_air_c": 30,
+  "fast_water_ms": 0.5,
+  "shallow_wades": [
+   "dry",
+   "ankle",
+   "knee"
+  ],
+  "deep_wades": [
+   "chest",
+   "swim"
+  ],
+  "warm_reach_m": 2.5,
+  "fire_reach_m": 1.2,
+  "hand_factor_cold": 0.7,
+  "snow_we_mm_min": 5,
+  "dry_fire_w": 500
+ },
+ "work": {
+  "kindle": {
+   "kind": "seconds",
+   "by": {
+    "flame_at_hand": 30,
+    "igniter": 120,
+    "friction": 900
+   },
+   "default": "friction",
+   "mult": {
+    "wet_fuel": 3,
+    "strong_wind_open": 1.5,
+    "rain_open": 1.5
+   }
+  },
+  "feed": {
+   "kind": "seconds",
+   "base": 10
+  },
+  "fan": {
+   "kind": "seconds",
+   "base": 20
+  },
+  "carry_fire": {
+   "kind": "seconds",
+   "base": 20,
+   "plus": "move"
+  },
+  "quench": {
+   "kind": "seconds",
+   "base": 30,
+   "port_decides": true
+  },
+  "set_fire": {
+   "kind": "seconds",
+   "base": 10
+  },
+  "move": {
+   "kind": "move"
+  },
+  "open_step": {
+   "kind": "step"
+  },
+  "energy_heat": {
+   "kind": "energy",
+   "target": "warm"
+  },
+  "energy_boil": {
+   "kind": "energy",
+   "target": "boil"
+  },
+  "energy_melt": {
+   "kind": "energy",
+   "target": "melt"
+  },
+  "draw_water": {
+   "kind": "seconds",
+   "by": {
+    "rain": "step",
+    "well": 60,
+    "spring": 15,
+    "open": 10
+   },
+   "default": "open",
+   "per_kg": 0.5
+  },
+  "pour": {
+   "kind": "seconds",
+   "base": 3,
+   "per_kg": 2
+  },
+  "dam": {
+   "kind": "volume",
+   "amount_m3": 0.3,
+   "rate_m3_h": {
+    "dig_shovel": 0.5,
+    "dig_hoe": 0.35,
+    "dig_stick": 0.2,
+    "dig_poor": 0.15,
+    "hands": 0.15,
+    "paws": 0.1
+   }
+  },
+  "dig_ditch": {
+   "kind": "volume",
+   "amount_m3_per_m": 0.09,
+   "default_m": 2,
+   "rate_m3_h": {
+    "dig_shovel": 0.7,
+    "dig_hoe": 0.5,
+    "dig_stick": 0.15,
+    "dig_poor": 0.1,
+    "hands": 0.05,
+    "paws": 0.3
+   },
+   "mult": {
+    "frozen_ground": 5,
+    "mud": 1.25
+   }
+  },
+  "dig_pit": {
+   "kind": "volume",
+   "amount_m3": 0.125,
+   "rate_m3_h": {
+    "dig_shovel": 0.7,
+    "dig_hoe": 0.5,
+    "dig_stick": 0.15,
+    "dig_poor": 0.1,
+    "hands": 0.05,
+    "paws": 0.3
+   },
+   "mult": {
+    "frozen_ground": 5,
+    "mud": 1.25
+   }
+  },
+  "drain": {
+   "kind": "bail",
+   "dip_s": 6,
+   "default_kg": 50,
+   "channel": "dig_ditch"
+  },
+  "break_ice": {
+   "kind": "thickness",
+   "default_cm": 10,
+   "rate_cm_min": {
+    "ice_pick": 3,
+    "ice_tool": 2,
+    "heavy_strike": 0.7,
+    "ice_tool_poor": 0.3,
+    "hooves": 0.5
+   },
+   "hole_m": 0.3
+  },
+  "shelter_seek": {
+   "kind": "seconds",
+   "base": 10,
+   "plus": "move"
+  },
+  "build_shelter": {
+   "kind": "seconds",
+   "by": {
+    "windbreak": 1800,
+    "lean_to": 5400,
+    "snow_trench": 3600,
+    "debris_hut": 10800,
+    "sheet_tarp": 900
+   },
+   "default": "lean_to",
+   "mult": {
+    "blade": 0.7,
+    "cold_hands": 1.5
+   }
+  },
+  "wallow": {
+   "kind": "seconds",
+   "base": 60
+  }
+ },
+ "shelter_kinds": {
+  "windbreak": {
+   "needs": [
+    "branches"
+   ],
+   "against": [
+    "wind",
+    "cold"
+   ]
+  },
+  "lean_to": {
+   "needs": [
+    "branches"
+   ],
+   "against": [
+    "wind",
+    "rain",
+    "cold",
+    "heat"
+   ]
+  },
+  "debris_hut": {
+   "needs": [
+    "branches",
+    "leaves"
+   ],
+   "against": [
+    "wind",
+    "rain",
+    "cold"
+   ]
+  },
+  "snow_trench": {
+   "needs": [
+    "snow"
+   ],
+   "against": [
+    "wind",
+    "cold",
+    "snow"
+   ]
+  },
+  "sheet_tarp": {
+   "needs_tag": "sheet",
+   "against": [
+    "rain",
+    "heat",
+    "wind"
+   ]
+  }
+ },
+ "shelter_topics": [
+  "wind",
+  "rain",
+  "cold",
+  "heat",
+  "snow"
+ ],
+ "place_water": {
+  "kinds": {
+   "water": "open",
+   "pier": "open"
+  },
+  "tags": {
+   "well": "well",
+   "spring": "spring",
+   "stream": "stream",
+   "brook": "stream",
+   "river": "open",
+   "lake": "open",
+   "pond": "open",
+   "ditch": "ditch"
+  }
+ },
+ "place_materials": {
+  "yard": [
+   "earth"
+  ],
+  "street": [
+   "stones"
+  ],
+  "water": [
+   "stones",
+   "earth",
+   "mud"
+  ],
+  "pier": [],
+  "market": [],
+  "forest": [
+   "branches",
+   "leaves",
+   "earth",
+   "stones"
+  ],
+  "wood": [
+   "branches",
+   "leaves",
+   "earth",
+   "stones"
+  ],
+  "field": [
+   "earth",
+   "grass"
+  ],
+  "meadow": [
+   "earth",
+   "grass"
+  ],
+  "steppe": [
+   "earth",
+   "grass"
+  ],
+  "river": [
+   "stones",
+   "earth",
+   "branches"
+  ],
+  "shore": [
+   "stones",
+   "earth",
+   "sand"
+  ],
+  "beach": [
+   "sand",
+   "stones"
+  ],
+  "mountain": [
+   "stones"
+  ],
+  "road": [
+   "earth",
+   "stones"
+  ],
+  "garden": [
+   "earth",
+   "branches"
+  ],
+  "camp": [
+   "earth",
+   "branches"
+  ],
+  "desert": [
+   "sand",
+   "stones"
+  ],
+  "tundra": [
+   "stones",
+   "earth"
+  ]
+ },
+ "surface_materials": {
+  "dry": [
+   "earth"
+  ],
+  "mud": [
+   "earth",
+   "mud"
+  ],
+  "snow": [
+   "snow"
+  ],
+  "ice": [
+   "ice"
+  ],
+  "shallow_water": [
+   "mud",
+   "stones"
+  ]
+ },
+ "traces": {
+  "ash": {
+   "sense": "sight",
+   "fade_h": 72,
+   "rain_mult": 4,
+   "wind_mult": 1.5,
+   "snow_covers": true
+  },
+  "char": {
+   "sense": "sight",
+   "fade_h": 720,
+   "rain_mult": 1,
+   "wind_mult": 1,
+   "snow_covers": true
+  },
+  "ash_scatter": {
+   "sense": "sight",
+   "fade_h": 12,
+   "rain_mult": 4,
+   "wind_mult": 3,
+   "snow_covers": true
+  },
+  "wet_ash": {
+   "sense": "sight",
+   "fade_h": 48,
+   "rain_mult": 2,
+   "wind_mult": 1,
+   "snow_covers": true
+  },
+  "smoke_smell": {
+   "sense": "smell",
+   "fade_h": 6,
+   "rain_mult": 2,
+   "wind_mult": 3,
+   "snow_covers": false
+  },
+  "burnt_smell": {
+   "sense": "smell",
+   "fade_h": 3,
+   "rain_mult": 2,
+   "wind_mult": 3,
+   "snow_covers": false
+  },
+  "food_smell": {
+   "sense": "smell",
+   "fade_h": 1,
+   "rain_mult": 2,
+   "wind_mult": 3,
+   "snow_covers": false
+  },
+  "steam_smell": {
+   "sense": "smell",
+   "fade_h": 0.25,
+   "rain_mult": 1,
+   "wind_mult": 3,
+   "snow_covers": false
+  },
+  "footprints": {
+   "sense": "sight",
+   "fade_h": 24,
+   "rain_mult": 4,
+   "wind_mult": 1.5,
+   "snow_covers": true
+  },
+  "footprints_mud": {
+   "sense": "sight",
+   "fade_h": 72,
+   "rain_mult": 3,
+   "wind_mult": 1,
+   "snow_covers": true
+  },
+  "wet_ground": {
+   "sense": "sight",
+   "fade_h": 2,
+   "rain_mult": 0,
+   "wind_mult": 2,
+   "snow_covers": true
+  },
+  "puddle": {
+   "sense": "sight",
+   "fade_h": 6,
+   "rain_mult": 0,
+   "wind_mult": 1.5,
+   "snow_covers": true
+  },
+  "muddy_water": {
+   "sense": "sight",
+   "fade_h": 0.5,
+   "rain_mult": 1,
+   "wind_mult": 1,
+   "snow_covers": false
+  },
+  "spoil_heap": {
+   "sense": "sight",
+   "fade_h": 2160,
+   "rain_mult": 2,
+   "wind_mult": 1,
+   "snow_covers": true
+  },
+  "ditch": {
+   "sense": "sight",
+   "fade_h": 8760,
+   "rain_mult": 1.5,
+   "wind_mult": 1,
+   "snow_covers": true,
+   "feature": true
+  },
+  "ditch_partial": {
+   "sense": "sight",
+   "fade_h": 4380,
+   "rain_mult": 2,
+   "wind_mult": 1,
+   "snow_covers": true,
+   "feature": true
+  },
+  "pit": {
+   "sense": "sight",
+   "fade_h": 8760,
+   "rain_mult": 1.5,
+   "wind_mult": 1,
+   "snow_covers": true,
+   "feature": true
+  },
+  "pit_partial": {
+   "sense": "sight",
+   "fade_h": 4380,
+   "rain_mult": 2,
+   "wind_mult": 1,
+   "snow_covers": true,
+   "feature": true
+  },
+  "dam": {
+   "sense": "sight",
+   "fade_h": 720,
+   "rain_mult": 3,
+   "wind_mult": 1,
+   "snow_covers": false,
+   "feature": true
+  },
+  "dam_partial": {
+   "sense": "sight",
+   "fade_h": 48,
+   "rain_mult": 3,
+   "wind_mult": 1,
+   "snow_covers": false,
+   "feature": true
+  },
+  "ice_hole": {
+   "sense": "sight",
+   "fade_h": 12,
+   "rain_mult": 1,
+   "wind_mult": 1,
+   "snow_covers": true,
+   "feature": true,
+   "refreeze": true
+  },
+  "ice_chips": {
+   "sense": "sight",
+   "fade_h": 24,
+   "rain_mult": 2,
+   "wind_mult": 1,
+   "snow_covers": true
+  },
+  "snow_scooped": {
+   "sense": "sight",
+   "fade_h": 12,
+   "rain_mult": 2,
+   "wind_mult": 2,
+   "snow_covers": true
+  },
+  "shelter_made": {
+   "sense": "sight",
+   "fade_h": 2160,
+   "rain_mult": 1.5,
+   "wind_mult": 2,
+   "snow_covers": false,
+   "feature": true
+  },
+  "shelter_partial": {
+   "sense": "sight",
+   "fade_h": 168,
+   "rain_mult": 2,
+   "wind_mult": 3,
+   "snow_covers": false,
+   "feature": true
+  },
+  "cut_branches": {
+   "sense": "sight",
+   "fade_h": 720,
+   "rain_mult": 1,
+   "wind_mult": 1,
+   "snow_covers": true
+  },
+  "wallow_mark": {
+   "sense": "sight",
+   "fade_h": 48,
+   "rain_mult": 3,
+   "wind_mult": 1,
+   "snow_covers": true
+  }
+ },
+ "physics": {
+  "water_c_j_kg_k": 4186,
+  "ice_c_j_kg_k": 2100,
+  "fusion_j_kg": 334000,
+  "vaporization_j_kg": 2257000,
+  "boil_c_sea_level": 100,
+  "new_snow_kg_m3": 100,
+  "water_kg_l": 1
+ }
+}

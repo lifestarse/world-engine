@@ -1,0 +1,489 @@
+//! Polity bridge (w1 3.22, 3.23, 8.10): country state per site, war, muster, draft, squads, stance.
+//! Pure rules of sides and musters live in we-society; this module bridges them to persons.
+use crate::det::{stream, D_LAW};
+use crate::events::SimEvent;
+use crate::law::Drafted;
+use crate::oracles::WorldOracles;
+use crate::state::WorldState;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::keys::PolityId;
+use we_contracts::scales::Sex;
+use we_contracts::world_acts::LevyWay;
+use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::time::{Instant, LocalDay};
+use we_mind::agency::queue::WhereLabel;
+
+/// Soldiers per unit (w1 test 28, muster.UNIT_SIZE).
+pub const UNIT_SIZE: usize = 10;
+/// Soldiers per company (muster.COMPANY).
+pub const COMPANY: usize = 100;
+/// Kept muster notices per world (w1 7.20: the list no longer grows without bound).
+pub const KEEP_MUSTERS: usize = 64;
+
+/// Rank inside a levy (w1 2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rank {
+    Private,
+    Sergeant,
+    Captain,
+}
+
+/// Squad membership of a drafted person (w1 2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SquadMembership {
+    pub unit: String,
+    pub rank: Rank,
+    pub leader: PersonId,
+    pub enemy: PolityId,
+    pub kit: bool,
+}
+
+/// What a site knows about its country today (w1 3.22.2 `polity`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PolityNow {
+    pub year: i64,
+    pub polity: PolityId,
+    pub wars: BTreeSet<PolityId>,
+    pub allies: BTreeSet<PolityId>,
+    pub army: u64,
+    pub conscription: LevyWay,
+    pub guard: u32,
+    /// First local day each open war was seen.
+    pub since: BTreeMap<PolityId, LocalDay>,
+}
+
+/// One muster notice (w1 3.22.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MusterNotice {
+    pub day: LocalDay,
+    pub enemy: PolityId,
+    pub site: SiteId,
+    pub size: u32,
+    pub people_n: u32,
+    pub way: LevyWay,
+}
+
+/// War tally from skirmishes (w1 3.22.3).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct WarTally {
+    /// Score in millionths (integer: no float drift in the snapshot).
+    pub score_ppm: i64,
+    pub losses: BTreeMap<PolityId, u64>,
+}
+
+/// Conscription law of we-society for a contract levy way.
+pub fn conscription_of(way: LevyWay) -> we_society::culture::Conscription {
+    use we_society::culture::Conscription;
+    match way {
+        LevyWay::Levy => Conscription::Levy,
+        LevyWay::Feudal => Conscription::Feudal,
+        LevyWay::Standing => Conscription::Standing,
+    }
+}
+
+/// The levy rule of a conscription law from the default culture pack (w1 3.22.2 `LEVY`,
+/// `we_society::muster::levy_rule`).
+pub fn levy_rule_of(way: LevyWay) -> we_society::culture::LevyRule {
+    we_society::muster::levy_rule(conscription_of(way), None, we_society::culture::CulturePack::default_pack())
+}
+
+/// Conscription rule as (single sex or None for any, lowest age, highest age) in years.
+pub fn levy_rule(way: LevyWay) -> (Option<Sex>, f64, f64) {
+    let r = levy_rule_of(way);
+    let sex = if r.sex.len() == 1 { r.sex.first().copied() } else { None };
+    (sex, f64::from(r.age.0), f64::from(r.age.1))
+}
+
+/// Proportional muster size (w1 3.22.2, `we_society::muster::muster_size`):
+/// floor(army * settlement population / country population).
+pub fn muster_size(army: u64, site_pop: u64, country_pop: u64) -> u32 {
+    if country_pop == 0 {
+        return 0;
+    }
+    we_society::muster::muster_size(army as f64, site_pop, country_pop as f64)
+}
+
+/// Daily refresh of one site (w1 3.22.2): reads the country, notices new and ended wars, posts
+/// muster notices, drafts the eligible, demobilises when a war ends \[NEW\] (w1 8.10, bug 7.20).
+pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some(s) = st.sites.get(site) else { return out };
+    let Some(polity) = s.polity else { return out };
+    let site_pop = s.population;
+    let year = at.year();
+    let facts = match or.polity.as_ref().and_then(|p| p.facts(polity, year)) {
+        Some(f) => f,
+        None => {
+            out.extend(st.gap("sim.polity.unavailable", format!("{polity:?}")));
+            return out;
+        }
+    };
+    let old = st.sites.get(site).and_then(|s| s.polity_now.clone());
+    let old_wars: BTreeSet<PolityId> = old.as_ref().map(|o| o.wars.clone()).unwrap_or_default();
+    let mut since: BTreeMap<PolityId, LocalDay> = old.map(|o| o.since).unwrap_or_default();
+    since.retain(|e, _| facts.wars.contains(e));
+    let new_wars: Vec<PolityId> = facts.wars.iter().copied().filter(|e| !old_wars.contains(e)).collect();
+    let ended: Vec<PolityId> = old_wars.iter().copied().filter(|e| !facts.wars.contains(e)).collect();
+    for e in &new_wars {
+        since.entry(*e).or_insert(day);
+        out.push(SimEvent::WarDeclared { site, enemy: *e });
+    }
+    if let Some(first) = new_wars.first().copied() {
+        let rule = levy_rule_of(facts.conscription);
+        let mut drafted = 0u32;
+        let ids = st.residents(site);
+        for pid in ids {
+            if st.society.drafted.contains_key(&pid) {
+                continue;
+            }
+            let Some(p) = st.people.get(pid) else { continue };
+            let age = p.core.age_years(at);
+            if p.core.sex.is_some_and(|x| we_society::muster::draft_eligible(&rule, x, age)) {
+                st.society.drafted.insert(pid, Drafted { day, enemy: first });
+                drafted += 1;
+                out.push(SimEvent::Drafted { who: pid, enemy: first });
+            }
+        }
+        let size = muster_size(facts.army, site_pop, facts.population);
+        for e in &new_wars {
+            st.society.musters.push(MusterNotice { day, enemy: *e, site, size, people_n: drafted, way: facts.conscription });
+            out.push(SimEvent::Mustered { site, enemy: *e, size });
+        }
+        let extra = st.society.musters.len().saturating_sub(KEEP_MUSTERS);
+        if extra > 0 {
+            st.society.musters.drain(0..extra);
+        }
+    }
+    for e in ended {
+        out.push(SimEvent::WarEnded { site, enemy: e });
+        let back: Vec<PersonId> = st.society.drafted.iter().filter(|(_, d)| d.enemy == e).map(|(p, _)| *p).collect();
+        for pid in back {
+            let home = st.people.get(pid).map(|p| p.core.site);
+            if home != Some(site) {
+                continue;
+            }
+            st.society.drafted.remove(&pid);
+            if let Some(p) = st.people.get_mut(pid) {
+                p.ext.squad = None;
+                p.plan.where_ = WhereLabel::Home;
+                p.plan.goal = None;
+                let old = p.plan.busy_until;
+                p.plan.busy_until = old.max(at.minute().0);
+                st.schedule_wake(pid, Some(old));
+            }
+        }
+    }
+    if let Some(s) = st.sites.get_mut(site) {
+        if facts.law.is_some() {
+            s.law_code = facts.law;
+        }
+        s.polity_now = Some(PolityNow { year, polity, wars: facts.wars, allies: facts.allies, army: facts.army, conscription: facts.conscription, guard: facts.guard, since });
+    }
+    out
+}
+
+/// War casualties among the drafted of a site \[NEW\] (w1 8.10): one keyed roll per soldier and day.
+pub fn casualties(st: &WorldState, or: &WorldOracles, site: SiteId, day: LocalDay) -> Vec<(PersonId, String)> {
+    let p_day = or.cfg.war_loss_per_day;
+    if !(p_day > 0.0) {
+        return Vec::new();
+    }
+    let s = stream(st.seed, D_LAW).sub("war_loss").sub(day);
+    st.society
+        .drafted
+        .keys()
+        .copied()
+        .filter(|pid| st.people.get(*pid).is_some_and(|p| p.core.alive && p.core.site == site && p.ext.squad.is_some()))
+        .filter(|pid| s.unit(*pid) < p_day)
+        .map(|pid| (pid, "war".to_string()))
+        .collect()
+}
+
+/// Muster gear strings to things (w1 3.22.5): "<metal>:<kind>" -> kind; "armour" -> mail + helmet;
+/// a one-grip weapon without a listed shield adds one round shield; unknown names are kept.
+pub fn things_of(gear: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for g in gear {
+        let kind = g.rsplit(':').next().unwrap_or(g.as_str());
+        if kind == "armour" || kind == "armor" {
+            out.push("mail".to_string());
+            out.push("helmet".to_string());
+        } else {
+            out.push(kind.to_string());
+        }
+    }
+    let one_grip = out.iter().any(|k| crate::gear::spec(k).is_some_and(|s| s.weapon && s.grips == 1));
+    let shield = out.iter().any(|k| k.starts_with("shield") || k == "buckler");
+    if one_grip && !shield {
+        out.push("shield_round".to_string());
+    }
+    out
+}
+
+/// Squad rank from a we-society rank (w1 3.22.4: Hundred and above = Captain, Ten = Sergeant).
+pub fn rank_of(r: we_society::culture::Rank) -> Rank {
+    use we_society::culture::Rank as R;
+    match r {
+        R::Private => Rank::Private,
+        R::Ten => Rank::Sergeant,
+        _ => Rank::Captain,
+    }
+}
+
+/// Forms squads from the drafted of a site (w1 3.22.4): units of ten in id order, the oldest of a
+/// unit is its boss, the oldest boss leads; Captain needs half a company.
+pub fn enlist(st: &mut WorldState, site: SiteId, at: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let mut groups: BTreeMap<PolityId, Vec<PersonId>> = BTreeMap::new();
+    for (pid, d) in &st.society.drafted {
+        if st.people.get(*pid).is_some_and(|p| p.core.alive && p.core.site == site) {
+            groups.entry(d.enemy).or_default().push(*pid);
+        }
+    }
+    for (enemy, pids) in groups {
+        if pids.iter().all(|p| st.people.get(*p).is_some_and(|x| x.ext.squad.is_some())) {
+            continue;
+        }
+        // Ages in years at the enlistment instant; `we_society::muster::enlist` cuts tens in id order,
+        // the oldest of a ten is its boss and the oldest boss leads (Hundred when n >= COMPANY / 2).
+        let drafted: Vec<(ActorId, f64)> = pids.iter().map(|p| (ActorId::Person(*p), st.people.get(*p).map(|x| x.core.age_years(at)).unwrap_or(0.0))).collect();
+        let mut rows: Vec<(PersonId, SquadMembership)> = Vec::new();
+        for slot in we_society::muster::enlist(&drafted) {
+            let (Some(pid), Some(leader)) = (slot.who.person(), slot.leader.person()) else { continue };
+            rows.push((pid, SquadMembership { unit: format!("{}:{}", enemy.0, slot.unit), rank: rank_of(slot.rank), leader, enemy, kit: true }));
+        }
+        for (pid, m) in rows {
+            let Some(p) = st.people.get_mut(pid) else { continue };
+            if p.ext.squad.is_some() {
+                continue;
+            }
+            let kit: Vec<String> = p.card.as_ref().map(|c| c.gear.clone()).unwrap_or_else(|| vec!["iron:spear".to_string()]);
+            for thing in things_of(&kit) {
+                if let Ok(g) = we_contracts::keys::GoodId::new(thing) {
+                    *p.econ.stock.0.entry(g).or_insert(0) += 1;
+                }
+            }
+            p.plan.where_ = WhereLabel::Squad;
+            p.plan.goal = None;
+            out.push(SimEvent::Enlisted { who: pid, unit: m.unit.clone(), rank: m.rank });
+            p.ext.squad = Some(m);
+        }
+    }
+    out
+}
+
+/// Stance between two persons (w1 3.23).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stance {
+    Own,
+    Enemy,
+    Stranger,
+    Unknown,
+}
+
+/// Allegiance of a person (w1 3.23).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Allegiance {
+    pub site: Option<SiteId>,
+    pub polity: Option<PolityId>,
+    pub unit: Option<String>,
+    pub rank: Option<Rank>,
+    pub leader: Option<PersonId>,
+    pub squad_enemy: Option<PolityId>,
+    pub wars: BTreeSet<PolityId>,
+    pub allies: BTreeSet<PolityId>,
+}
+
+/// Allegiance from the person's site and squad (or muster card).
+pub fn allegiance(st: &WorldState, pid: PersonId) -> Allegiance {
+    let Some(p) = st.people.get(pid) else { return Allegiance::default() };
+    let site = st.sites.get(p.core.site);
+    let now = site.and_then(|s| s.polity_now.as_ref());
+    Allegiance {
+        site: Some(p.core.site),
+        polity: site.and_then(|s| s.polity),
+        unit: p.ext.squad.as_ref().map(|s| s.unit.clone()).or_else(|| p.card.as_ref().and_then(|c| c.unit.clone())),
+        rank: p.ext.squad.as_ref().map(|s| s.rank),
+        leader: p.ext.squad.as_ref().map(|s| s.leader),
+        squad_enemy: p.ext.squad.as_ref().map(|s| s.enemy),
+        wars: now.map(|n| n.wars.clone()).unwrap_or_default(),
+        allies: now.map(|n| n.allies.clone()).unwrap_or_default(),
+    }
+}
+
+/// Pure stance rule, evaluated in the order of w1 3.23.
+pub fn stance_between(a: &Allegiance, b: &Allegiance) -> Stance {
+    if a.unit.is_some() && a.unit == b.unit {
+        return Stance::Own;
+    }
+    let (Some(ca), Some(cb)) = (a.polity, b.polity) else { return Stance::Unknown };
+    if ca != cb && (a.wars.contains(&cb) || b.wars.contains(&ca) || a.squad_enemy == Some(cb)) {
+        return Stance::Enemy;
+    }
+    if ca == cb {
+        return Stance::Own;
+    }
+    if a.allies.contains(&cb) || b.allies.contains(&ca) {
+        return Stance::Own;
+    }
+    Stance::Stranger
+}
+
+/// Stance of `a` towards `b`.
+pub fn stance(st: &WorldState, a: PersonId, b: PersonId) -> Stance {
+    stance_between(&allegiance(st, a), &allegiance(st, b))
+}
+
+/// Default side keys of a cast (w1 3.23 `sides_for`): manual sides are kept; nothing is returned
+/// unless at least two distinct sides exist (otherwise a fight would end at once).
+pub fn sides_for(st: &WorldState, cast: &[PersonId], manual: &BTreeMap<PersonId, String>) -> BTreeMap<PersonId, String> {
+    let mut out = BTreeMap::new();
+    for pid in cast {
+        if let Some(m) = manual.get(pid) {
+            out.insert(*pid, m.clone());
+            continue;
+        }
+        let a = allegiance(st, *pid);
+        if let Some(u) = a.unit {
+            out.insert(*pid, format!("unit:{u}"));
+        } else if let Some(c) = a.polity {
+            out.insert(*pid, format!("country:{}", c.0));
+        }
+    }
+    let distinct: BTreeSet<&String> = out.values().collect();
+    if distinct.len() < 2 { BTreeMap::new() } else { out }
+}
+
+/// Task of a squad member (w1 3.23 `side_task`).
+pub fn side_task(st: &WorldState, pid: PersonId) -> Option<String> {
+    st.people.get(pid).and_then(|p| p.ext.squad.as_ref()).map(|s| format!("war:{}", s.enemy.0))
+}
+
+/// The single distinct non-empty task, else none.
+pub fn common_task(tasks: &[Option<String>]) -> Option<String> {
+    let set: BTreeSet<&String> = tasks.iter().flatten().collect();
+    if set.len() == 1 { set.into_iter().next().cloned() } else { None }
+}
+
+/// Adds the outcome of a skirmish to the war tally (w1 3.22.3).
+pub fn apply_engagement(st: &mut WorldState, a: PolityId, b: PolityId, score_ppm: i64, losses_a: u64, losses_b: u64) {
+    let (lo, hi, sign) = if a <= b { (a, b, 1) } else { (b, a, -1) };
+    let t = st.society.war.entry(format!("{}-{}", lo.0, hi.0)).or_default();
+    t.score_ppm += sign * score_ppm;
+    *t.losses.entry(a).or_default() += losses_a;
+    *t.losses.entry(b).or_default() += losses_b;
+}
+
+/// Result of a skirmish applied to a war (w1 3.22.3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EngagementResult {
+    pub tally: we_society::engagement::Tally,
+    pub delta: we_society::engagement::WarDelta,
+    /// Side key -> side id used for the tally (sorted keys, ids from 1).
+    pub side_ids: BTreeMap<String, we_contracts::keys::SideId>,
+}
+
+/// Settles a skirmish through `we_society::engagement` (w1 3.22.3): sides come from the side keys
+/// (as `sides_for` gives them), each side's country is the majority country of its cast
+/// (`side_country`), the tally counts one outcome per person, and the war delta is added to the
+/// tally of `war` (score in millionths, losses = dead + captured). None = fewer than two sides.
+pub fn settle_engagement(st: &mut WorldState, sides: &BTreeMap<PersonId, String>, outcome: &we_society::engagement::EngagementOutcome, war: (PolityId, PolityId)) -> Option<EngagementResult> {
+    use we_contracts::keys::{GroupId, SideId};
+    use we_contracts::social::GroupSpec;
+    let keys: BTreeSet<&String> = sides.values().collect();
+    if keys.len() < 2 {
+        return None;
+    }
+    let side_ids: BTreeMap<String, SideId> = keys.iter().enumerate().map(|(i, k)| ((*k).clone(), SideId(i as u64 + 1))).collect();
+    let mut groups: Vec<GroupSpec> = Vec::new();
+    let mut side_state: BTreeMap<SideId, PolityId> = BTreeMap::new();
+    let mut armies: BTreeMap<PolityId, u64> = BTreeMap::new();
+    for (key, sid) in &side_ids {
+        let members: Vec<PersonId> = sides.iter().filter(|(_, k)| *k == key).map(|(p, _)| *p).collect();
+        let countries: Vec<PolityId> = members.iter().filter_map(|p| allegiance(st, *p).polity).collect();
+        if let Some(c) = we_society::engagement::side_country(&countries) {
+            side_state.insert(*sid, c);
+        }
+        for p in &members {
+            if let Some(now) = st.people.get(*p).and_then(|x| st.sites.get(x.core.site)).and_then(|s| s.polity_now.as_ref()) {
+                armies.entry(now.polity).or_insert(now.army);
+            }
+        }
+        let members: Vec<ActorId> = members.into_iter().map(ActorId::Person).collect();
+        groups.push(GroupSpec { id: GroupId(sid.0), side: *sid, members, leader: None, deputy_chain: Vec::new(), units: Vec::new(), since_days: 0, fights: 0 });
+    }
+    let tally = we_society::engagement::tally(outcome, &groups);
+    let delta = we_society::engagement::war_delta(&tally, &side_state, war, &armies);
+    let ppm = (delta.score * 1e6).round();
+    let ppm = if ppm.is_finite() { ppm as i64 } else { 0 };
+    let loss = |c: PolityId| delta.army.get(&c).map_or(0, |v| v.unsigned_abs());
+    apply_engagement(st, war.0, war.1, ppm, loss(war.0), loss(war.1));
+    Some(EngagementResult { tally, delta, side_ids })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enlist_ranks_follow_we_society() {
+        use we_society::culture::Rank as R;
+        assert_eq!(rank_of(R::Private), Rank::Private);
+        assert_eq!(rank_of(R::Ten), Rank::Sergeant);
+        assert_eq!(rank_of(R::Hundred), Rank::Captain);
+        let (_, lo, hi) = levy_rule(LevyWay::Levy);
+        assert!(lo >= 10.0 && hi > lo);
+    }
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn gear_to_things() {
+        // w1 3.22.5 tests.
+        assert_eq!(things_of(&s(&["iron:sword", "armour"])), s(&["sword", "mail", "helmet", "shield_round"]));
+        assert_eq!(things_of(&s(&["iron:bow"])), s(&["bow"]));
+        assert_eq!(things_of(&s(&["bronze:whatsit"])), s(&["whatsit"]));
+    }
+
+    #[test]
+    fn stance_order() {
+        let c1 = PolityId(1);
+        let c2 = PolityId(2);
+        let base = |c: Option<PolityId>| Allegiance { polity: c, ..Allegiance::default() };
+        let mut a = base(Some(c1));
+        let mut b = base(Some(c2));
+        assert_eq!(stance_between(&a, &b), Stance::Stranger);
+        assert_eq!(stance_between(&a, &base(None)), Stance::Unknown);
+        assert_eq!(stance_between(&a, &base(Some(c1))), Stance::Own);
+        a.squad_enemy = Some(c2);
+        assert_eq!(stance_between(&a, &b), Stance::Enemy);
+        a.squad_enemy = None;
+        b.wars.insert(c1);
+        assert_eq!(stance_between(&a, &b), Stance::Enemy);
+        b.wars.clear();
+        a.allies.insert(c2);
+        assert_eq!(stance_between(&a, &b), Stance::Own);
+        a.unit = Some("2:0".into());
+        b.unit = Some("2:0".into());
+        b.wars.insert(c1);
+        assert_eq!(stance_between(&a, &b), Stance::Own);
+    }
+
+    #[test]
+    fn muster_is_proportional() {
+        assert_eq!(muster_size(1000, 2000, 100_000), 20);
+        assert_eq!(muster_size(1000, 2000, 0), 0);
+        assert_eq!((UNIT_SIZE, COMPANY), (10, 100));
+    }
+
+    #[test]
+    fn tasks() {
+        assert_eq!(common_task(&[Some("war:2".into()), None, Some("war:2".into())]), Some("war:2".to_string()));
+        assert_eq!(common_task(&[Some("war:2".into()), Some("war:3".into())]), None);
+    }
+}

@@ -1,0 +1,397 @@
+//! Data model of the local daily hazards (s10 2.1-2.6).
+
+use crate::physics::sky::{Fuel, TreeProfile};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+use we_core::id::PlaceId;
+
+/// Index of a world (solar) day.
+pub type WorldDay = i64;
+/// Minute within a world day (may exceed the day: tsunami arrivals).
+pub type DayMinute = i64;
+/// Absolute world minute: day * day_min + minute.
+pub type AbsMinute = i64;
+
+/// One hour of weather (p4); missing numeric fields read as 0.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HazardHour {
+    pub temp_c: f64,
+    pub rh_pct: f64,
+    pub wind_ms: f64,
+    pub gust_ms: f64,
+    /// Direction the wind blows FROM, degrees.
+    pub wind_dir_deg: f64,
+    pub rain_mm: f64,
+    /// Water equivalent.
+    pub snow_mm: f64,
+    pub precip_mm: f64,
+    pub thunder: bool,
+    pub storm: bool,
+    pub vapor_hpa: f64,
+    pub pressure_hpa: f64,
+    pub cloud: f64,
+    pub fog: bool,
+    pub sun_elevation_deg: f64,
+}
+
+impl HazardHour {
+    /// A calm dry hour (tests and fixtures).
+    pub fn calm(temp_c: f64, rh_pct: f64) -> HazardHour {
+        HazardHour { temp_c, rh_pct, vapor_hpa: 8.0, pressure_hpa: 1013.25, ..HazardHour::default() }
+    }
+    /// The environment crate's row (snow melt step).
+    pub fn to_environ(&self) -> we_environ::weather::WeatherHour {
+        let fin = |x: f64| if x.is_finite() { x } else { 0.0 };
+        let pos = |x: f64| if x.is_finite() && x > 0.0 { x } else { 0.0 };
+        we_environ::weather::WeatherHour {
+            temp_c: fin(self.temp_c),
+            vapor_hpa: pos(self.vapor_hpa),
+            pressure_hpa: if self.pressure_hpa > 0.0 { self.pressure_hpa } else { 1013.25 },
+            wind_ms: pos(self.wind_ms),
+            wind_from_deg: fin(self.wind_dir_deg),
+            gust_ms: pos(self.gust_ms),
+            cloud: pos(self.cloud),
+            fog: self.fog,
+            rain_mm: pos(self.rain_mm),
+            snow_mm: pos(self.snow_mm),
+            sun_elev_deg: fin(self.sun_elevation_deg),
+            rh: if self.rh_pct.is_finite() { Some((self.rh_pct / 100.0).clamp(0.0, 1.0)) } else { None },
+            feels_like_c: None,
+        }
+    }
+}
+
+impl From<&we_sky::weather::engine::HourWeather> for HazardHour {
+    fn from(h: &we_sky::weather::engine::HourWeather) -> HazardHour {
+        HazardHour {
+            temp_c: h.temp_c,
+            rh_pct: h.rh_pct,
+            wind_ms: h.wind_ms,
+            gust_ms: h.gust_ms,
+            wind_dir_deg: h.wind_dir_deg,
+            rain_mm: h.rain_mm,
+            snow_mm: h.snow_mm,
+            precip_mm: h.precip_mm,
+            thunder: h.thunder,
+            storm: h.storm,
+            vapor_hpa: h.vapor_hpa,
+            pressure_hpa: h.pressure_hpa,
+            cloud: h.cloud,
+            fog: h.fog,
+            sun_elevation_deg: h.sun_elevation_deg,
+        }
+    }
+}
+
+/// Monthly climate state (p4).
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonthClimate {
+    pub precip_mm: f64,
+    pub norm_precip_mm: f64,
+    pub spi3: f64,
+}
+
+/// One tracked wildfire.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wildfire {
+    pub id: String,
+    pub day0: WorldDay,
+    pub dist_km: f64,
+    pub bearing_deg: f64,
+    pub fuel: Fuel,
+    pub head_m: f64,
+    pub area_ha: f64,
+    pub ros_m_s: f64,
+    pub front_m: f64,
+    pub at: bool,
+    pub out: bool,
+}
+
+/// A main shock still producing aftershocks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MainShock {
+    pub mw: f64,
+    pub day: WorldDay,
+    pub dist_km: f64,
+    pub minute: DayMinute,
+}
+
+/// Diagnostics of the last stepped day.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DaySummary {
+    pub ros_max: f64,
+    pub swe: f64,
+    pub hn3_cm: f64,
+    pub stage: f64,
+    pub gust_max: f64,
+    pub thunder_h: u32,
+    pub fuel: BTreeMap<Fuel, f64>,
+}
+
+/// Saturated fuel moisture at start, %.
+pub const M_INIT: f64 = 35.0;
+/// Most fires tracked.
+pub const MAX_FIRES: usize = 8;
+
+/// Persisted per-settlement hazard state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HazardState {
+    pub version: u8,
+    pub day: Option<WorldDay>,
+    /// Dead fuel moisture %, per class.
+    pub fuel: BTreeMap<Fuel, f64>,
+    pub swe_mm: f64,
+    /// Backward compatible: absent reads as false (s10 8.15).
+    pub snow_melted: bool,
+    /// New snow depth cm, last 3 days (oldest first).
+    pub hn: [f64; 3],
+    /// Water input mm, last 3 days (oldest first).
+    pub in3: [f64; 3],
+    /// Hourly water input, last 72 hours (s10 9.18: bounded ring).
+    pub rain72: VecDeque<f64>,
+    pub stage: f64,
+    pub fires: Vec<Wildfire>,
+    pub mains: Vec<MainShock>,
+    pub drought: bool,
+    pub fire_n: u32,
+    pub today: DaySummary,
+    /// [NEW] (s10 9.5) Water still held by the linear-reservoir routing, mm.
+    pub route_store: f64,
+}
+
+impl Default for HazardState {
+    fn default() -> HazardState {
+        HazardState {
+            version: 1,
+            day: None,
+            fuel: Fuel::ALL.iter().map(|f| (*f, M_INIT)).collect(),
+            swe_mm: 0.0,
+            snow_melted: false,
+            hn: [0.0; 3],
+            in3: [0.0; 3],
+            rain72: VecDeque::new(),
+            stage: 0.0,
+            fires: Vec::new(),
+            mains: Vec::new(),
+            drought: false,
+            fire_n: 0,
+            today: DaySummary::default(),
+            route_store: 0.0,
+        }
+    }
+}
+
+/// A fresh state.
+pub fn new_state() -> HazardState {
+    HazardState::default()
+}
+
+impl HazardState {
+    pub fn fuel_m(&self, f: Fuel) -> f64 {
+        self.fuel.get(&f).copied().unwrap_or(M_INIT)
+    }
+}
+
+/// Why a wildfire started.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IgnitionCause {
+    Lightning,
+}
+
+/// Hazard kinds with their data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HazardKind {
+    Quake { mw: f64, dist_km: f64, mmi: f64, collapse: f64, main: bool, level: u8 },
+    Tsunami { wave_m: f64, death: f64, mw: f64 },
+    Eruption { vei: f64, dist_km: f64, wet: bool, ash_m: f64, collapse: f64, pyro: bool, death: f64 },
+    VolcanoSigns { days_left: u32, dist_km: f64 },
+    Landslide { n: u32, roll: f64 },
+    Mudflow { n: u32, roll: f64 },
+    Avalanche { n: u32, roll: f64 },
+    Storm { gust_ms: f64, level: u8, trees: f64, cover: f64 },
+    Flood { depth_m: f64, rise_m_h: f64, fast: bool, onset: bool, flow_ms: f64 },
+    Thunder { hours: u32, ng: f64 },
+    LightningFire { roll: f64 },
+    Wildfire { fire: String, dist_km: f64, bearing: f64, cause: IgnitionCause },
+    WildfireReach { fire: String, fuel: Fuel, moisture: f64, ros: f64, bearing: f64, bldg_p: f64 },
+    HouseFire { place: PlaceId },
+    Drought { loss: f64, spi3: f64 },
+    DroughtEnd { spi3: f64 },
+}
+
+impl HazardKind {
+    /// Stable snake_case code (event id prefix).
+    pub fn code(&self) -> &'static str {
+        match self {
+            HazardKind::Quake { .. } => "quake",
+            HazardKind::Tsunami { .. } => "tsunami",
+            HazardKind::Eruption { .. } => "eruption",
+            HazardKind::VolcanoSigns { .. } => "volcano_signs",
+            HazardKind::Landslide { .. } => "landslide",
+            HazardKind::Mudflow { .. } => "mudflow",
+            HazardKind::Avalanche { .. } => "avalanche",
+            HazardKind::Storm { .. } => "storm",
+            HazardKind::Flood { .. } => "flood",
+            HazardKind::Thunder { .. } => "thunder",
+            HazardKind::LightningFire { .. } => "lightning_fire",
+            HazardKind::Wildfire { .. } => "wildfire",
+            HazardKind::WildfireReach { .. } => "wildfire_reach",
+            HazardKind::HouseFire { .. } => "house_fire",
+            HazardKind::Drought { .. } => "drought",
+            HazardKind::DroughtEnd { .. } => "drought_end",
+        }
+    }
+    pub fn cause(&self) -> HazardCause {
+        match self {
+            HazardKind::Quake { .. } => HazardCause::Quake,
+            HazardKind::Tsunami { .. } => HazardCause::Tsunami,
+            HazardKind::Eruption { .. } | HazardKind::VolcanoSigns { .. } => HazardCause::Eruption,
+            HazardKind::Landslide { .. } => HazardCause::Landslide,
+            HazardKind::Mudflow { .. } => HazardCause::Mudflow,
+            HazardKind::Avalanche { .. } => HazardCause::Avalanche,
+            HazardKind::Storm { .. } => HazardCause::Storm,
+            HazardKind::Flood { .. } => HazardCause::Flood,
+            HazardKind::Thunder { .. } | HazardKind::LightningFire { .. } => HazardCause::Lightning,
+            HazardKind::Wildfire { .. } | HazardKind::WildfireReach { .. } => HazardCause::Wildfire,
+            HazardKind::HouseFire { .. } => HazardCause::HouseFire,
+            HazardKind::Drought { .. } | HazardKind::DroughtEnd { .. } => HazardCause::Drought,
+        }
+    }
+}
+
+/// A timestamped hazard event. The id is stable (s10 9.6 fix): `{kind}.d{day}.{sub}` with a per-kind
+/// sub-key, so adding event types never shifts consequence rolls.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HazardEvent {
+    pub id: String,
+    pub day: WorldDay,
+    pub minute: DayMinute,
+    pub dur_min: i64,
+    pub near: bool,
+    /// Absolute start minute (s10 9.19).
+    pub start: AbsMinute,
+    pub data: HazardKind,
+}
+
+impl HazardEvent {
+    pub fn end(&self) -> AbsMinute {
+        self.start + self.dur_min
+    }
+}
+
+/// Causes of hazard harm and damage.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HazardCause {
+    Quake,
+    Tsunami,
+    Eruption,
+    Landslide,
+    Mudflow,
+    Avalanche,
+    Storm,
+    Flood,
+    Lightning,
+    Wildfire,
+    HouseFire,
+    Drought,
+}
+
+/// Wind collapse model (s10 9.8).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindFragility {
+    /// Python {level 3: 0.5, level 4: 1.0}.
+    Legacy,
+    /// [NEW] Lognormal fragility around the EF level-3 threshold.
+    #[default]
+    Lognormal,
+}
+
+/// Tree damage choice (s10 9.2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeChoice {
+    Legacy,
+    /// [NEW] Softwood profile for taiga/alpine/tundra, hardwood elsewhere.
+    #[default]
+    ByBiome,
+}
+
+/// Tunables; defaults equal the Python behaviour except where s10 9 marks a bug (decision 11).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HazardParams {
+    /// Plume top for the smoke horizon, m [unverified].
+    pub plume_top_m: f64,
+    pub max_fires: usize,
+    pub burial_death: f64,
+    /// Grain demand elasticity, negative [NEW default -0.3].
+    pub grain_elasticity: f64,
+    /// Event window kept by the ledger, days.
+    pub ledger_days: i64,
+    /// Longest catch-up, days.
+    pub catch_up_days: i64,
+    pub wind: WindFragility,
+    pub trees: TreeChoice,
+    /// [NEW] Lightning flashes exponent (0.054 TH^e); None = linear calibration.
+    pub flash_exponent: Option<f64>,
+    /// [NEW] Linear-reservoir flood routing lag, hours; None = no routing (upper bound).
+    pub routing_lag_h: Option<f64>,
+    /// Python wildfire extinction (slow fuel vs the burning fuel's Mx, s10 9.3).
+    pub legacy_extinction: bool,
+    /// Signal only the nearest future eruption (Python, s10 9.7).
+    pub legacy_signs: bool,
+}
+
+impl Default for HazardParams {
+    fn default() -> HazardParams {
+        HazardParams {
+            plume_top_m: 1000.0,
+            max_fires: MAX_FIRES,
+            burial_death: crate::physics::BURIAL_DEATH,
+            grain_elasticity: -0.3,
+            ledger_days: 30,
+            catch_up_days: 366,
+            wind: WindFragility::default(),
+            trees: TreeChoice::default(),
+            flash_exponent: None,
+            routing_lag_h: None,
+            legacy_extinction: false,
+            legacy_signs: false,
+        }
+    }
+}
+
+impl HazardParams {
+    /// Python-parity profile.
+    pub fn legacy() -> HazardParams {
+        HazardParams { wind: WindFragility::Legacy, trees: TreeChoice::Legacy, legacy_extinction: true, legacy_signs: true, ..HazardParams::default() }
+    }
+    /// Read the world config (grain elasticity).
+    pub fn from_config(c: &we_contracts::config::HazardsConfig) -> HazardParams {
+        let mut p = HazardParams::default();
+        if let Some(e) = c.grain_demand_elasticity {
+            if e.is_finite() && e < 0.0 {
+                p.grain_elasticity = e;
+            }
+        }
+        p
+    }
+    pub fn tree_profile(&self, biome: we_planet::Biome) -> TreeProfile {
+        use we_planet::Biome::*;
+        match self.trees {
+            TreeChoice::Legacy => TreeProfile::Legacy,
+            TreeChoice::ByBiome => match biome {
+                Taiga | Alpine | Tundra => TreeProfile::Softwood,
+                _ => TreeProfile::Hardwood,
+            },
+        }
+    }
+}

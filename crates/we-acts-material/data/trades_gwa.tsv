@@ -1,0 +1,40 @@
+# O*NET Generalized Work Activities (Content Model 4.A), O*NET 29.0 Database, O*NET Resource Center (US DOL/ETA), CC BY 4.0.
+# cls: trades class used when neither an IWA nor a DWA row gives one.
+gwa	cls	title
+4.A.1.a.1	tr.research	Getting Information
+4.A.1.a.2	tr.monitor	Monitoring Processes, Materials, or Surroundings
+4.A.1.b.1	tr.inspect	Identifying Objects, Actions, and Events
+4.A.1.b.2	tr.inspect	Inspecting Equipment, Structures, or Materials
+4.A.1.b.3	tr.measure_it	Estimating the Quantifiable Characteristics
+4.A.2.a.1	tr.decide_quality	Judging the Qualities of Objects, Services, or People
+4.A.2.a.2	tr.write_doc	Processing Information
+4.A.2.a.3	tr.inspect	Evaluating Information to Determine Compliance
+4.A.2.a.4	tr.calculate	Analyzing Data or Information
+4.A.2.b.1	tr.decide	Making Decisions and Solving Problems
+4.A.2.b.2	tr.design	Thinking Creatively
+4.A.2.b.3	tr.learn_trade	Updating and Using Relevant Knowledge
+4.A.2.b.4	tr.plan_work	Developing Objectives and Strategies
+4.A.2.b.5	tr.schedule	Scheduling Work and Activities
+4.A.2.b.6	tr.plan_work	Organizing, Planning, and Prioritizing Work
+4.A.3.a.1	motion:carry	Performing General Physical Activities
+4.A.3.a.2	tr.install	Handling and Moving Objects
+4.A.3.a.3	tr.operate_machine	Controlling Machines and Processes
+4.A.3.a.4	tr.drive_vehicle	Operating Vehicles, Mechanized Devices
+4.A.3.b.1	tr.use_computer	Working with Computers
+4.A.3.b.4	craft:repair	Repairing and Maintaining Mechanical Equipment
+4.A.3.b.6	tr.write_doc	Documenting/Recording Information
+4.A.4.a.1	tr.explain	Interpreting the Meaning of Information for Others
+4.A.4.a.2	tr.council	Communicating with Supervisors, Peers, or Subordinates
+4.A.4.a.3	tr.explain	Communicating with People Outside the Organization
+4.A.4.a.4	talk_society:meet	Establishing and Maintaining Interpersonal Relationships
+4.A.4.a.5	body_care:watch_over	Assisting and Caring for Others
+4.A.4.a.6	tr.persuade	Selling or Influencing Others
+4.A.4.a.7	talk_society:negotiate	Resolving Conflicts and Negotiating with Others
+4.A.4.a.8	tr.serve_customer	Performing for or Working Directly with the Public
+4.A.4.b.3	tr.teach	Training and Teaching Others
+4.A.4.b.4	tr.supervise	Guiding, Directing, and Motivating Subordinates
+4.A.4.b.5	tr.instruct	Coaching and Developing Others
+4.A.4.b.6	tr.advise	Providing Consultation and Advice to Others
+4.A.4.c.1	tr.file_papers	Performing Administrative Activities
+4.A.4.c.2	talk_society:hire	Staffing Organizational Units
+4.A.4.c.3	tr.count_stock	Monitoring and Controlling Resources

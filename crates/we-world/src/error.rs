@@ -1,0 +1,110 @@
+//! Errors of the facade: one `thiserror` enum per concern (ARCHITECTURE.md 5.6).
+use we_contracts::keys::ControllerId;
+use we_core::id::{EventSeq, PersonId};
+use we_core::record::StoreError;
+
+/// Genesis failed (w1 3.2).
+#[derive(Debug, thiserror::Error)]
+pub enum GenesisError {
+    #[error("config: {0}")]
+    Config(String),
+    #[error("genesis spec: {0}")]
+    Spec(String),
+    #[error("cosmos: {0}")]
+    Cosmos(String),
+    /// No candidate year gave a home with a country (w1 3.2 step 2).
+    #[error("no suitable place after {tries} candidate years: {last}")]
+    NoSuitablePlace { tries: u32, last: String },
+    #[error("world state: {0}")]
+    Sim(String),
+    #[error("store: {0}")]
+    Store(#[from] StoreError),
+    #[error("the store already holds a world")]
+    NotEmpty,
+}
+
+/// Loading a save failed (ARCHITECTURE.md 10.2).
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("store: {0}")]
+    Store(#[from] StoreError),
+    #[error("no manifest or snapshot in the store")]
+    Empty,
+    #[error("version mismatch: save {save}, engine {engine}")]
+    VersionMismatch { save: String, engine: String },
+    #[error("snapshot: {0}")]
+    Snapshot(String),
+    #[error("oracles drifted from the save: {0}")]
+    Drift(String),
+    #[error("genesis: {0}")]
+    Genesis(#[from] GenesisError),
+    #[error("replay: {0}")]
+    Replay(String),
+    #[error("the configuration would change genesis-defining keys of the saved world: {0}")]
+    WorldKeys(String),
+}
+
+/// Rollback failed; the in-memory world is unchanged (w1 3.32.3).
+#[derive(Debug, thiserror::Error)]
+pub enum RollbackError {
+    #[error("store: {0}")]
+    Store(#[from] StoreError),
+    #[error("{0} is not a save point")]
+    NotKept(EventSeq),
+    #[error("snapshot: {0}")]
+    Snapshot(String),
+}
+
+/// `attach` failed (ARCHITECTURE.md 9.4 embodiment rules).
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum AttachError {
+    #[error("unknown person {0}")]
+    UnknownPerson(PersonId),
+    #[error("person {0} is dead")]
+    Dead(PersonId),
+    #[error("person {0} has no body")]
+    NoBody(PersonId),
+    #[error("person {0} is already driven by controller {1:?}")]
+    Taken(PersonId, ControllerId),
+}
+
+/// A controller-port call failed.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ControlError {
+    #[error("controller {0:?} is not attached")]
+    NotAttached(ControllerId),
+    #[error("the person of controller {0:?} died")]
+    Died(ControllerId),
+    #[error("observation: {0}")]
+    Observation(String),
+}
+
+/// Scene assembly or stepping failed (w3 3.1, 3.2).
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum SceneError {
+    #[error("scene starts before the world clock")]
+    StartBeforeClock,
+    #[error("scene spec: {0}")]
+    Spec(String),
+    #[error("cast member {0:?} is held by another scene")]
+    Held(we_core::id::ActorId),
+    #[error("no place {0:?} in the site graph")]
+    NoPlace(we_core::id::PlaceId),
+    #[error("link {0}")]
+    Link(String),
+    #[error("unknown scene")]
+    Unknown,
+}
+
+/// Anything else the engine can report.
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("store: {0}")]
+    Store(#[from] StoreError),
+    #[error("sim: {0}")]
+    Sim(String),
+    #[error("snapshot: {0}")]
+    Snapshot(String),
+    #[error("scene: {0}")]
+    Scene(#[from] SceneError),
+}

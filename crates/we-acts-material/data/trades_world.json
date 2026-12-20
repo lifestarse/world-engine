@@ -1,0 +1,822 @@
+{
+ "props": [
+  "aircraft",
+  "axe",
+  "blade",
+  "boat",
+  "brand",
+  "brush",
+  "camera",
+  "cart",
+  "computer",
+  "container",
+  "crane",
+  "crucible",
+  "fire_starter",
+  "firearm",
+  "hammer",
+  "lab_instrument",
+  "machine",
+  "measure",
+  "medical_device",
+  "motor_vehicle",
+  "pan",
+  "phone",
+  "pick",
+  "power_tool",
+  "pump",
+  "radio",
+  "rail",
+  "razor",
+  "scale",
+  "scissors",
+  "ship",
+  "shovel",
+  "soldering",
+  "tongs",
+  "vessel",
+  "wedge",
+  "welder",
+  "winch",
+  "writing",
+  "brick",
+  "chemicals",
+  "clay",
+  "cloth",
+  "drink",
+  "dye",
+  "electrical",
+  "explosive",
+  "food",
+  "hide",
+  "horseshoe",
+  "lime",
+  "money",
+  "oil",
+  "ore",
+  "paint",
+  "paper",
+  "plank",
+  "plaster",
+  "resin",
+  "rope",
+  "stone",
+  "substance",
+  "surface",
+  "text",
+  "timber",
+  "water",
+  "draft_beast"
+ ],
+ "items": {
+  "knife": [
+   "blade",
+   "edge"
+  ],
+  "dagger": [
+   "blade",
+   "edge"
+  ],
+  "sword": [
+   "blade",
+   "edge",
+   "weapon"
+  ],
+  "axe": [
+   "axe",
+   "blade",
+   "hammer",
+   "weapon"
+  ],
+  "club": [
+   "hammer",
+   "weapon"
+  ],
+  "mace": [
+   "hammer",
+   "weapon"
+  ],
+  "spear": [
+   "weapon",
+   "pole"
+  ],
+  "bow": [
+   "weapon"
+  ],
+  "crossbow": [
+   "weapon"
+  ],
+  "pistol": [
+   "firearm",
+   "weapon"
+  ],
+  "pick": [
+   "pick",
+   "hammer"
+  ],
+  "pickaxe": [
+   "pick"
+  ],
+  "sledge": [
+   "hammer"
+  ],
+  "hammer": [
+   "hammer"
+  ],
+  "maul": [
+   "hammer",
+   "pick"
+  ],
+  "wedge": [
+   "wedge"
+  ],
+  "spade": [
+   "shovel"
+  ],
+  "wheelbarrow": [
+   "cart",
+   "container"
+  ],
+  "cart": [
+   "cart"
+  ],
+  "pan": [
+   "pan",
+   "container"
+  ],
+  "crucible": [
+   "crucible"
+  ],
+  "tongs": [
+   "tongs"
+  ],
+  "boat": [
+   "boat"
+  ],
+  "raft": [
+   "boat"
+  ],
+  "oar": [
+   "oar"
+  ],
+  "pole": [
+   "pole"
+  ],
+  "scales": [
+   "scale"
+  ],
+  "steelyard": [
+   "scale"
+  ],
+  "yardstick": [
+   "measure"
+  ],
+  "measure": [
+   "measure"
+  ],
+  "rope": [
+   "rope"
+  ],
+  "shears": [
+   "scissors",
+   "blade"
+  ],
+  "razor": [
+   "razor",
+   "blade"
+  ],
+  "comb": [
+   "comb"
+  ],
+  "brush": [
+   "brush"
+  ],
+  "quill": [
+   "writing"
+  ],
+  "pencil": [
+   "writing"
+  ],
+  "charcoal": [
+   "writing"
+  ],
+  "ink": [
+   "writing"
+  ],
+  "paper": [
+   "paper"
+  ],
+  "notebook": [
+   "paper"
+  ],
+  "book": [
+   "text",
+   "paper"
+  ],
+  "note": [
+   "text"
+  ],
+  "letter": [
+   "text"
+  ],
+  "document": [
+   "text",
+   "paper"
+  ],
+  "coin": [
+   "money"
+  ],
+  "purse": [
+   "money",
+   "container"
+  ],
+  "sack": [
+   "container"
+  ],
+  "bag": [
+   "container"
+  ],
+  "small_pot": [
+   "container",
+   "vessel"
+  ],
+  "mug": [
+   "vessel"
+  ],
+  "flask": [
+   "vessel",
+   "container"
+  ],
+  "jug": [
+   "vessel",
+   "container"
+  ],
+  "cup": [
+   "vessel"
+  ],
+  "water": [
+   "water",
+   "drink"
+  ],
+  "wine": [
+   "drink"
+  ],
+  "beer": [
+   "drink"
+  ],
+  "kvass": [
+   "drink"
+  ],
+  "groceries": [
+   "food"
+  ],
+  "portion": [
+   "food"
+  ],
+  "bread": [
+   "food"
+  ],
+  "soap": [
+   "soap"
+  ],
+  "phone": [
+   "phone"
+  ],
+  "plank": [
+   "plank",
+   "timber"
+  ],
+  "board": [
+   "plank",
+   "timber"
+  ],
+  "beam": [
+   "timber"
+  ],
+  "log": [
+   "timber"
+  ],
+  "block": [
+   "timber"
+  ],
+  "brick": [
+   "brick",
+   "stone"
+  ],
+  "stone": [
+   "stone"
+  ],
+  "ore": [
+   "ore",
+   "stone"
+  ],
+  "clay": [
+   "clay"
+  ],
+  "lime": [
+   "lime"
+  ],
+  "dye": [
+   "paint",
+   "dye"
+  ],
+  "resin": [
+   "resin"
+  ],
+  "butter": [
+   "oil",
+   "grease"
+  ],
+  "cloth": [
+   "cloth"
+  ],
+  "patch": [
+   "cloth"
+  ],
+  "leather": [
+   "hide"
+  ],
+  "horseshoe": [
+   "horseshoe"
+  ],
+  "bell": [
+   "bell"
+  ],
+  "bell_small": [
+   "bell"
+  ],
+  "horn": [
+   "horn"
+  ],
+  "ladder": [
+   "ladder"
+  ],
+  "trowel": [
+   "trowel"
+  ],
+  "torch": [
+   "light",
+   "fire_starter"
+  ],
+  "lantern": [
+   "light"
+  ],
+  "oil_lamp": [
+   "light"
+  ],
+  "candle": [
+   "light"
+  ],
+  "flint_steel": [
+   "fire_starter"
+  ],
+  "bandage": [
+   "bandage",
+   "cloth"
+  ],
+  "medicine": [
+   "medicine"
+  ],
+  "salt": [
+   "salt"
+  ],
+  "psaltery": [
+   "music_instrument"
+  ],
+  "pipe": [
+   "music_instrument"
+  ],
+  "drum": [
+   "music_instrument"
+  ],
+  "brand": [
+   "brand"
+  ],
+  "tool": [
+   "tools"
+  ],
+  "toolkit": [
+   "tools",
+   "hammer"
+  ],
+  "winch": [
+   "winch"
+  ],
+  "windlass": [
+   "winch"
+  ]
+ },
+ "kinds": {
+  "weapon": [
+   "weapon"
+  ],
+  "light": [
+   "light"
+  ],
+  "rope": [
+   "rope"
+  ],
+  "tool": [
+   "tools"
+  ],
+  "container": [
+   "container"
+  ],
+  "money": [
+   "money"
+  ],
+  "text": [
+   "text"
+  ],
+  "food": [
+   "food"
+  ],
+  "clothing": [
+   "cloth"
+  ]
+ },
+ "places": {
+  "room": [
+   "indoors",
+   "room"
+  ],
+  "hall": [
+   "indoors"
+  ],
+  "stairs": [
+   "indoors"
+  ],
+  "yard": [
+   "outdoors",
+   "ground",
+   "yard"
+  ],
+  "street": [
+   "outdoors",
+   "road",
+   "street"
+  ],
+  "shop": [
+   "indoors",
+   "shop",
+   "warehouse"
+  ],
+  "cafe": [
+   "indoors",
+   "tavern",
+   "room",
+   "hearth"
+  ],
+  "market": [
+   "outdoors",
+   "market",
+   "road"
+  ],
+  "station": [
+   "station",
+   "road"
+  ],
+  "pier": [
+   "pier",
+   "shore",
+   "water"
+  ],
+  "clinic": [
+   "indoors",
+   "clinic"
+  ],
+  "work": [
+   "workplace"
+  ],
+  "field": [
+   "outdoors",
+   "ground",
+   "field"
+  ],
+  "water": [
+   "water"
+  ]
+ },
+ "workplaces": {
+  "clinic": [
+   "indoors",
+   "clinic"
+  ],
+  "school": [
+   "indoors",
+   "room"
+  ],
+  "motor_pool": [
+   "road",
+   "warehouse"
+  ],
+  "factory": [
+   "indoors",
+   "warehouse"
+  ],
+  "building_site": [
+   "outdoors",
+   "ground"
+  ],
+  "shop": [
+   "indoors",
+   "shop",
+   "warehouse"
+  ],
+  "barbershop": [
+   "indoors"
+  ],
+  "post_office": [
+   "indoors",
+   "warehouse"
+  ],
+  "inn": [
+   "indoors",
+   "room",
+   "tavern"
+  ],
+  "office": [
+   "indoors",
+   "room"
+  ],
+  "studio": [
+   "indoors",
+   "room"
+  ],
+  "canteen": [
+   "indoors",
+   "tavern",
+   "hearth"
+  ],
+  "market": [
+   "outdoors",
+   "market"
+  ],
+  "mine": [
+   "mine",
+   "rock"
+  ],
+  "shaft_mine": [
+   "mine",
+   "rock"
+  ],
+  "quarry": [
+   "quarry",
+   "rock"
+  ],
+  "warehouse": [
+   "indoors",
+   "warehouse"
+  ],
+  "tavern": [
+   "indoors",
+   "tavern",
+   "room",
+   "hearth"
+  ],
+  "smithy": [
+   "forge",
+   "hearth_hot"
+  ],
+  "ferry": [
+   "pier",
+   "shore",
+   "water"
+  ],
+  "pier": [
+   "pier",
+   "shore",
+   "water"
+  ],
+  "outpost": [
+   "gate",
+   "road"
+  ],
+  "gate": [
+   "gate"
+  ],
+  "guardhouse": [
+   "gate",
+   "indoors"
+  ]
+ },
+ "occupations": {
+  "miner": [
+   "mining"
+  ],
+  "ore_miner": [
+   "mining"
+  ],
+  "mine_worker": [
+   "mining"
+  ],
+  "stonecutter": [
+   "mining"
+  ],
+  "prospector": [
+   "mining"
+  ],
+  "driver": [
+   "transport"
+  ],
+  "carter": [
+   "transport"
+  ],
+  "cabman": [
+   "transport"
+  ],
+  "coachman": [
+   "transport"
+  ],
+  "loader": [
+   "warehouse",
+   "transport"
+  ],
+  "storekeeper": [
+   "warehouse",
+   "account"
+  ],
+  "porter": [
+   "transport"
+  ],
+  "postman": [
+   "post",
+   "transport"
+  ],
+  "courier": [
+   "post"
+  ],
+  "ferryman": [
+   "ferry",
+   "transport"
+  ],
+  "boatman": [
+   "ferry"
+  ],
+  "guard": [
+   "guard"
+  ],
+  "watchman": [
+   "guard"
+  ],
+  "sentry": [
+   "guard"
+  ],
+  "security_guard": [
+   "guard"
+  ],
+  "lookout": [
+   "guard"
+  ],
+  "manager": [
+   "manage"
+  ],
+  "manager_f": [
+   "manage"
+  ],
+  "headman": [
+   "manage"
+  ],
+  "foreman": [
+   "manage"
+  ],
+  "clerk_steward": [
+   "manage",
+   "account",
+   "sell"
+  ],
+  "steward": [
+   "manage",
+   "account"
+  ],
+  "administrator": [
+   "manage",
+   "tavern"
+  ],
+  "accountant": [
+   "account"
+  ],
+  "bookkeeper": [
+   "account"
+  ],
+  "scribe": [
+   "account",
+   "info"
+  ],
+  "copyist": [
+   "account",
+   "info"
+  ],
+  "secretary": [
+   "account",
+   "info"
+  ],
+  "official": [
+   "account",
+   "manage",
+   "info"
+  ],
+  "tax_collector": [
+   "account"
+  ],
+  "hairdresser": [
+   "barber"
+  ],
+  "barber": [
+   "barber"
+  ],
+  "shaver": [
+   "barber"
+  ],
+  "innkeeper": [
+   "tavern"
+  ],
+  "tavern_keeper": [
+   "tavern"
+  ],
+  "waiter_tavern": [
+   "tavern"
+  ],
+  "waiter": [
+   "tavern"
+  ],
+  "cook": [
+   "tavern"
+  ],
+  "seller": [
+   "sell"
+  ],
+  "seller_f": [
+   "sell"
+  ],
+  "merchant": [
+   "sell",
+   "account"
+  ],
+  "trader": [
+   "sell"
+  ],
+  "shopkeeper": [
+   "sell"
+  ],
+  "guide": [
+   "guide"
+  ],
+  "smith": [
+   "smith"
+  ],
+  "farrier": [
+   "smith"
+  ],
+  "nurse": [
+   "medical"
+  ],
+  "doctor": [
+   "medical"
+  ],
+  "healer": [
+   "medical"
+  ],
+  "surgeon": [
+   "medical"
+  ],
+  "teacher": [
+   "info"
+  ],
+  "teacher_f": [
+   "info"
+  ],
+  "engineer": [
+   "info",
+   "machine"
+  ],
+  "electrician": [
+   "machine",
+   "build"
+  ],
+  "designer": [
+   "info"
+  ],
+  "interpreter": [
+   "info"
+  ],
+  "journalist": [
+   "info"
+  ],
+  "lawyer": [
+   "info"
+  ],
+  "priest": [
+   "info"
+  ],
+  "pagan_priest": [
+   "info"
+  ],
+  "librarian": [
+   "info"
+  ],
+  "scientist": [
+   "info"
+  ]
+ }
+}

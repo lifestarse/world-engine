@@ -1,0 +1,37 @@
+# Upstream requests from we-mind
+
+1. **we-contracts `TieScale` has no Close and Trust.** `Effect::Tie { scale: TieScale, .. }` can only carry the four
+   sparse scales, so an action family cannot express a close/trust change as an effect. Request: add `Close` and
+   `Trust` to `TieScale` (and `TieRow::scale`). Worked around: we-mind has its own `person::ties::TieAxis`
+   (all six axes, `From<TieScale>`); the talk rule and deed appraisal call `TieBook` directly.
+2. **`Effect::Need` delta units are not defined.** we-mind emits (`person::verbs::outcome_effects`)
+   Hunger = kcal eaten, Thirst = ml drunk, Sleep = minutes slept, Fatigue = met-minutes. we-body / we-sim should
+   adopt or document these units in we-contracts.
+3. **we-body `NeedsView` has no "minutes since food / drink".** The s07 urgency curves use minutes since the last
+   meal and drink. Worked around: `AgentView::with_body` maps `hunger_pm` / `thirst_pm` to the equivalent minutes
+   (1000 permille = the need limit). Native `last_food_m` / `last_drink_m` read-outs would be exact.
+4. **One calendar (s07 7.1).** we-mind's `person::work::WeekCalendar` (7-day week, keyed offset) is used by both the
+   choice and the shift law. If we-sky's calendar defines `week_len` and a weekday, we-sim should build the
+   `WeekCalendar` from it (or we-sky should expose `weekday(LocalDay)` with a 7-bit-compatible week) so there is
+   still exactly one source.
+5. **`Party` has no Org.** Employers are `Party::Place(workplace)` or `Party::Group`; treasuries `Party::Polity`
+   (allowed to go negative in `Accounts`). Fine as is; noting the mapping.
+6. **Gear (s07 3.8)** is assigned to we-sim/we-space by ARCHITECTURE.md section 3 (`gear` in we-sim, item registry in
+   we-space) and is not implemented in we-mind.
+7. **Occupation data.** `we_mind::OccupationTable` loads a JSON array of `OccupationData` rows (serde_json, already
+   a dependency). `Default` is the built-in const table. If the workspace adopts RON for data files, the same serde
+   structs can be read from `data/occupations.ron` with no other change.
+
+## Integration round 1 status (2026-12-20)
+
+- OPEN: nothing in this file was implemented upstream in this round; every local workaround named above is still in place and still needed.
+
+## Integration round 2 status (2026-12-20)
+
+- RESOLVED: item 1 - `TieScale::Close` and `Trust`; `From<TieScale>` maps them; `TieAxis::scale()` gives the way back.
+- OPEN: items 2-7.
+
+## Integration round 3 status (2026-12-20)
+
+- RESOLVED: item 2 - the units of `Effect::Need.delta` are documented on the variant in we-contracts (Hunger kcal, Thirst ml, Sleep minutes, Fatigue MET x 10 x minutes).
+- OPEN: items 3-7.

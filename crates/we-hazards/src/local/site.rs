@@ -1,0 +1,324 @@
+//! Site of a settlement: facts of a place derived purely from the planet (s10 2.2, 3.1).
+
+use crate::physics::geo::distance_km;
+use crate::physics::quake::BoundaryKind;
+use crate::physics::sky::Fuel;
+use crate::physics::G0;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use we_core::math::{atan, hypot, to_deg};
+use we_planet::{Biome, Boundary, Planet, PlanetError, RefineLevel};
+
+/// Beyond this even Mw 9.6 is not felt at MMI V, km.
+pub const FAR_KM: f64 = 2000.0;
+/// Hot-spot volcano column threshold.
+pub const VENT_MIN: f64 = 0.35;
+/// One arc volcano per this much arc (de Bremond d'Ars et al. 1995, JGR 100:20421), km.
+pub const ARC_SPACING_KM: f64 = 70.0;
+/// Earth heat flow, W/m2 (Pollack et al. 1993).
+pub const EARTH_HEAT_FLOW: f64 = 0.087;
+/// Typical plate speed, mm/yr (DeMets et al. 2010 MORVEL) [approximation].
+pub const PLATE_MM_YR: f64 = 50.0;
+
+/// A quake source near the site.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuakeSource {
+    pub dist_km: f64,
+    pub kind: BoundaryKind,
+    pub sea: bool,
+    pub length_km: f64,
+}
+
+/// Volcano vent kinds.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VentKind {
+    Hot,
+    Arc,
+}
+
+/// A vent near the site.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VolcanoSource {
+    pub dist_km: f64,
+    pub kind: VentKind,
+}
+
+/// Facts of a settlement point.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Site {
+    pub lat: f64,
+    pub lon: f64,
+    pub cell: u32,
+    pub land: bool,
+    pub elev_m: f64,
+    pub biome: Biome,
+    pub fuel: Option<Fuel>,
+    pub cover: f64,
+    pub city_km: f64,
+    pub slope_deg: f64,
+    pub up_deg: f64,
+    pub up_m: f64,
+    /// Mean discharge of the nearest river, m3/s.
+    pub river_q_m3s: Option<f64>,
+    pub river_dist_km: Option<f64>,
+    pub coast_km: Option<f64>,
+    pub sea_depth_m: Option<f64>,
+    pub quake_sources: Vec<QuakeSource>,
+    pub plate_mm_yr: f64,
+    pub edge_km: f64,
+    pub volcanoes: Vec<VolcanoSource>,
+    pub volcanism: f64,
+    pub radius_km: f64,
+    pub g_m_s2: f64,
+    pub precip_mm: f64,
+    pub t_mean_c: f64,
+    pub flux_ratio: Option<f64>,
+}
+
+impl Site {
+    /// A flat inland test site with no tectonics, rivers or sea.
+    pub fn flat(biome: Biome) -> Site {
+        let (fuel, cover) = biome_fuel(biome);
+        Site {
+            lat: 45.0,
+            lon: 10.0,
+            cell: 0,
+            land: true,
+            elev_m: 200.0,
+            biome,
+            fuel,
+            cover,
+            city_km: RefineLevel::City.spacing_km(),
+            slope_deg: 0.0,
+            up_deg: 0.0,
+            up_m: 0.0,
+            river_q_m3s: None,
+            river_dist_km: None,
+            coast_km: None,
+            sea_depth_m: None,
+            quake_sources: Vec::new(),
+            plate_mm_yr: PLATE_MM_YR,
+            edge_km: 100.0,
+            volcanoes: Vec::new(),
+            volcanism: 1.0,
+            radius_km: crate::physics::R_EARTH_KM,
+            g_m_s2: G0,
+            precip_mm: 800.0,
+            t_mean_c: 12.0,
+            flux_ratio: Some(1.0),
+        }
+    }
+}
+
+/// Fuel model and canopy of a biome (Anderson 1982 GTR INT-122; canopy order Hansen et al. 2013
+/// [unverified]).
+pub fn biome_fuel(b: Biome) -> (Option<Fuel>, f64) {
+    use Biome::*;
+    match b {
+        Tundra => (Some(Fuel::Grass), 0.02),
+        Taiga => (Some(Fuel::Timber), 0.5),
+        TemperateForest => (Some(Fuel::Litter), 0.6),
+        TemperateRainforest => (Some(Fuel::Litter), 0.8),
+        Grassland => (Some(Fuel::Grass), 0.03),
+        Shrubland => (Some(Fuel::Brush), 0.1),
+        Desert => (Some(Fuel::Brush), 0.01),
+        Savanna => (Some(Fuel::Grass), 0.2),
+        TropicalSeasonalForest => (Some(Fuel::Litter), 0.6),
+        TropicalRainforest => (Some(Fuel::Litter), 0.85),
+        Alpine => (Some(Fuel::Grass), 0.02),
+        Wetland => (Some(Fuel::Grass), 0.1),
+        Ocean | SeaIce | Lake | IceSheet | Barren => (None, 0.0),
+    }
+}
+
+/// Quake kind of a planet boundary code (island arc -> subduction, rift -> ridge).
+/// s10 3.1.3: a subduction or island-arc boundary cell on land is an arc-volcano cell (the volcanoes
+/// stand on the overriding plate, not in the trench).
+pub fn is_arc_cell(b: Boundary, is_sea: bool) -> bool {
+    matches!(b, Boundary::Subduction | Boundary::IslandArc) && !is_sea
+}
+
+pub fn quake_kind(b: Boundary) -> Option<BoundaryKind> {
+    match b {
+        Boundary::Subduction | Boundary::IslandArc => Some(BoundaryKind::Subduction),
+        Boundary::Collision => Some(BoundaryKind::Collision),
+        Boundary::Transform => Some(BoundaryKind::Transform),
+        Boundary::Ridge | Boundary::Rift => Some(BoundaryKind::Ridge),
+        Boundary::None => None,
+    }
+}
+
+/// Slope at the centre of an n x n elevation grid with spacing s (m), plus the steepest rising slope
+/// above the centre: (slope_deg, up_deg, up_m).
+pub fn slope_grid(z: &[Vec<f64>], spacing_m: f64) -> (f64, f64, f64) {
+    let n = z.len();
+    if n < 3 || z.iter().any(|r| r.len() != n) || !(spacing_m > 0.0) {
+        return (0.0, 0.0, 0.0);
+    }
+    let h = n / 2;
+    let gx = (z[h][h + 1] - z[h][h - 1]) / (2.0 * spacing_m);
+    let gy = (z[h + 1][h] - z[h - 1][h]) / (2.0 * spacing_m);
+    let slope = to_deg(atan(hypot(gx, gy)));
+    let zc = z[h][h];
+    let (mut up_deg, mut up_m) = (0.0, 0.0);
+    for (r, row) in z.iter().enumerate() {
+        for (c, &zz) in row.iter().enumerate() {
+            let dz = zz - zc;
+            if (r, c) == (h, h) || !(dz > 0.0) {
+                continue;
+            }
+            let run = hypot(r as f64 - h as f64, c as f64 - h as f64) * spacing_m;
+            let a = to_deg(atan(dz / run));
+            if a > up_deg {
+                up_deg = a;
+                up_m = dz;
+            }
+        }
+    }
+    (slope, up_deg, up_m)
+}
+
+fn patch_z(planet: &Planet, lat: f64, lon: f64, level: RefineLevel, n: u32) -> Result<(Vec<Vec<f64>>, f64), PlanetError> {
+    let p = planet.refine(lat, lon, level, n)?;
+    let z = p.samples.iter().map(|row| row.iter().map(|s| s.s.elev_m).collect()).collect();
+    Ok((z, p.spacing_km * 1000.0))
+}
+
+/// Slope at a point: the city grid only, 2 dp (s10 3.1.2).
+pub fn slope_at(planet: &Planet, lat: f64, lon: f64) -> Result<f64, PlanetError> {
+    let (z, s) = city_patch(planet, lat, lon)?;
+    Ok(we_core::math::round_to(slope_grid(&z, s).0, 2))
+}
+
+/// The single city-grid refine call shared by [`slope_at`] and [`site_of`] (s10 item 21):
+/// `refine(lat, lon, City, 9)`. Both go through here, so they make identical calls.
+pub(crate) fn city_patch(planet: &Planet, lat: f64, lon: f64) -> Result<(Vec<Vec<f64>>, f64), PlanetError> {
+    patch_z(planet, lat, lon, RefineLevel::City, 9)
+}
+
+/// Derive the site of a point (pure function of the planet; cache in the caller).
+pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError> {
+    let i = planet.nearest(lat, lon);
+    let cv = planet.cell(i)?;
+    let s = planet.sample(lat, lon);
+    let (fuel, cover) = biome_fuel(s.biome);
+    let (zc, sc) = city_patch(planet, lat, lon)?;
+    let (slope, mut up_deg, mut up_m) = slope_grid(&zc, sc);
+    let (zd, sd) = patch_z(planet, lat, lon, RefineLevel::District, 5)?;
+    let (_, d_up, d_m) = slope_grid(&zd, sd);
+    if d_up > up_deg {
+        up_deg = d_up;
+        up_m = d_m;
+    }
+    let radius_km = if planet.body.radius_km > 0.0 { planet.body.radius_km } else { crate::physics::R_EARTH_KM };
+    let plate_mm_yr = PLATE_MM_YR * planet.interior.heat_flow_w_m2 / EARTH_HEAT_FLOW;
+    let edge = we_core::math::sqrt(cv.area_km2.max(0.0));
+    let steps = (FAR_KM / edge.max(1.0)).floor() as usize + 1;
+    // BFS over neighbours.
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    seen.insert(i);
+    let mut frontier = vec![i];
+    for _ in 0..steps {
+        let mut next = Vec::new();
+        for &c in &frontier {
+            for &nb in planet.neighbors(c) {
+                if seen.insert(nb) {
+                    next.push(nb);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    let grid = planet.grid();
+    let cols = &planet.columns;
+    let (boundary, sea, sea_id, volcano) = (cols.boundary.as_slice(), cols.sea.as_slice(), cols.sea_id.as_slice(), cols.volcano.as_slice());
+    let mut quake_sources = Vec::new();
+    let mut volcanoes = Vec::new();
+    let mut arc_cells = Vec::new();
+    let mut coast: Option<(f64, i32)> = None;
+    for &j in &seen {
+        let ju = j as usize;
+        let d = distance_km(lat, lon, grid.lat[ju], grid.lon[ju], radius_km);
+        let b = boundary.get(ju).copied().unwrap_or_default();
+        if let Some(k) = quake_kind(b) {
+            if d <= FAR_KM {
+                quake_sources.push(QuakeSource { dist_km: we_core::math::round_to(d, 1), kind: k, sea: sea.get(ju).copied().unwrap_or(false), length_km: we_core::math::round_to(edge, 1) });
+                if is_arc_cell(b, sea.get(ju).copied().unwrap_or(false)) {
+                    arc_cells.push(d);
+                }
+            }
+        }
+        if volcano.get(ju).copied().unwrap_or(0.0) > VENT_MIN {
+            volcanoes.push(VolcanoSource { dist_km: d, kind: VentKind::Hot });
+        }
+        if j != i && sea.get(ju).copied().unwrap_or(false) && coast.is_none_or(|(cd, _)| d < cd) {
+            coast = Some((d, sea_id.get(ju).copied().unwrap_or(-1)));
+        }
+    }
+    let per_arc = (we_core::math::round_half_even(edge / ARC_SPACING_KM) as usize).max(1);
+    for d in arc_cells {
+        for _ in 0..per_arc {
+            volcanoes.push(VolcanoSource { dist_km: d, kind: VentKind::Arc });
+        }
+    }
+    let depths: BTreeMap<i32, f64> = planet.seas.iter().map(|s| (s.id as i32, s.max_depth_m)).collect();
+    let (coast_km, sea_depth_m) = match coast {
+        Some((d, sid)) => (Some(we_core::math::round_to((d - edge / 2.0).max(0.0), 1)), depths.get(&sid).copied().filter(|x| *x > 0.0)),
+        None => (None, None),
+    };
+    let law = planet.channel_law();
+    let river_q_m3s = if s.river_width_m > 0.0 {
+        Some(law.discharge(s.river_width_m) / law.ratio)
+    } else if cv.flow_km3y > 0.0 {
+        Some(cv.flow_km3y * we_planet::KM3Y_TO_M3S)
+    } else {
+        None
+    };
+    Ok(Site {
+        lat,
+        lon,
+        cell: i,
+        land: s.land,
+        elev_m: s.elev_m,
+        biome: s.biome,
+        fuel,
+        cover,
+        city_km: RefineLevel::City.spacing_km(),
+        slope_deg: we_core::math::round_to(slope, 2),
+        up_deg,
+        up_m,
+        river_q_m3s,
+        river_dist_km: s.river_dist_km,
+        coast_km,
+        sea_depth_m,
+        quake_sources,
+        plate_mm_yr,
+        edge_km: edge,
+        volcanoes,
+        volcanism: if planet.interior.volcanism_index.is_finite() { planet.interior.volcanism_index } else { 1.0 },
+        radius_km,
+        g_m_s2: planet.body.gravity_g * G0,
+        precip_mm: s.precip_mm,
+        t_mean_c: s.t_mean_c,
+        flux_ratio: Some(planet.body.flux_earth),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plane_slope_exact() {
+        let t = we_core::math::tan(we_core::math::to_rad(20.0));
+        let s = 10.0;
+        let z: Vec<Vec<f64>> = (0..9).map(|_r| (0..9).map(|c| t * c as f64 * s).collect()).collect();
+        let (slope, up, _) = slope_grid(&z, s);
+        assert!((we_core::math::round_to(slope, 2) - 20.0).abs() < 1e-9, "{slope}");
+        assert!((up - 20.0).abs() < 1e-6);
+    }
+}

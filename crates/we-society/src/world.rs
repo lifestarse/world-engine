@@ -1,0 +1,807 @@
+//! Query facade of the polity simulator (s04 B.5, "PolityWorld"): exact sub-year time, settlement and
+//! state cards, events by place, ledgers, monthly and daily rows, summary and level-of-detail views,
+//! figures with pinning, validation, fingerprint and save/load.
+//!
+//! "The future is never revealed": pre-drawn death dates and term ends are hidden until they have passed,
+//! and events of the running year come from stepping a clone (a peek), cut at "now".
+
+use crate::card::{self, CardInput, SettlementCard};
+use crate::culture::Authority;
+use crate::geo::{PolityGeo, Reason};
+use crate::polity::{make_name, Gov, LedgerRow, PEvent, PKind, PolitySim, PolityState, Journal, Role, Scope, SimConfig, TreatyKind, Year, TRAITS};
+use crate::rngx;
+use crate::tech::{tier_of, SizeTier};
+use crate::{DOM_PLACE, DOM_POLITY};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use we_contracts::scales::Sex;
+use we_core::canon::Hash128;
+use we_core::math;
+
+/// Time ticks per year: exact fixed-point time, so ten steps of 0.1 are exactly one year (B.5 uses a
+/// Fraction; one micro-year is finer than any query needs).
+pub const TICKS: i64 = 1_000_000;
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum PolityError {
+    #[error("time only runs forward and must be finite")]
+    BadAdvance,
+    #[error("unknown state {0}")]
+    UnknownState(u32),
+    #[error("unknown settlement {0}")]
+    UnknownSettlement(u32),
+    #[error("save belongs to another geography or model")]
+    Mismatch,
+    #[error("bad save: {0}")]
+    Decode(String),
+}
+
+/// A place for 'events_for' and 'observe'.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceRef {
+    World,
+    State(u32),
+    Province(u32),
+    Settlement(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SettlementView {
+    pub id: u32,
+    pub name: String,
+    pub cell: u32,
+    pub lat: f64,
+    /// Size tier key, or "capital".
+    pub tier: &'static str,
+    pub population: u64,
+    pub urban: u64,
+    pub rural: u64,
+    pub state: Option<u32>,
+    pub province: u32,
+    pub reasons: Vec<Reason>,
+    pub card: SettlementCard,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StateCard {
+    pub id: u32,
+    pub name: String,
+    pub alive: bool,
+    pub gov: Gov,
+    pub laws: crate::polity::Laws,
+    pub tax: f64,
+    pub treasury: f64,
+    pub army: f64,
+    pub stability: f64,
+    pub legitimacy: f64,
+    pub food: f64,
+    pub language: u32,
+    pub faith: u32,
+    pub faith_kind: &'static str,
+    pub factions: Vec<crate::polity::Faction>,
+    pub house: u32,
+    /// \[NEW\] s04b F.5: the generated name of the state's currency (the home's CurrencyKey is currency.<state>).
+    pub currency_name: String,
+    pub house_name: String,
+    pub capital: u32,
+    pub capital_name: String,
+    pub founded: Year,
+    pub died: Option<Year>,
+    pub cause: Option<crate::polity::DeathCause>,
+    pub parent: Option<u32>,
+    pub overlord: Option<u32>,
+    pub population: u64,
+    pub urban: u64,
+    pub provinces: Vec<u32>,
+    pub cells: usize,
+    pub area_km2: f64,
+    pub vassals: Vec<u32>,
+    pub wars: Vec<u32>,
+    pub allies: Vec<u32>,
+    pub treaties: Vec<(TreatyKind, u32, Option<Year>)>,
+    pub neighbours: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct MonthRow {
+    pub month: u8,
+    pub people: f64,
+    pub tax: i64,
+    pub food: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DayRow {
+    pub year: Year,
+    pub day: u16,
+    pub population: u64,
+    pub grain_price: f64,
+    pub food: f64,
+    pub market: bool,
+    pub crimes: u32,
+    /// After "today": the last known population, a forecast.
+    pub forecast: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FigureCard {
+    pub id: u64,
+    pub state: u32,
+    pub role: Role,
+    /// Rank among the living heirs (0 = first).
+    pub rank: Option<u32>,
+    pub name: String,
+    pub family: String,
+    pub house: Option<u32>,
+    pub sex: Sex,
+    pub birth: Year,
+    /// Hidden until it has passed.
+    pub death: Option<Year>,
+    pub since: Year,
+    /// Hidden until it has passed.
+    pub until: Option<Year>,
+    pub traits: Vec<String>,
+    pub skill: f64,
+    pub loyalty: f64,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SummaryLine {
+    pub id: u32,
+    pub name: String,
+    pub gov: Gov,
+    pub population: u64,
+    pub provinces: usize,
+    pub at_war: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Summary {
+    pub year: Year,
+    pub population: u64,
+    pub unowned_population: u64,
+    pub alive: usize,
+    pub wars: usize,
+    pub states: Vec<SummaryLine>,
+}
+
+/// Level of detail by political distance (s04 8.5 \[NEW\] observe).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detail {
+    Daily,
+    Monthly,
+    Yearly,
+    Summary,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct View {
+    pub home: SettlementView,
+    pub days: Vec<DayRow>,
+    pub own: Option<(StateCard, Option<[MonthRow; 12]>)>,
+    pub neighbours: Vec<(u32, Option<LedgerRow>)>,
+    pub far: Vec<SummaryLine>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Save {
+    version: u32,
+    geo: String,
+    cfg: SimConfig,
+    st: PolityState,
+    log: Journal,
+    now: i64,
+    pinned: BTreeMap<u64, FigureCard>,
+}
+
+/// The facade.
+#[derive(Clone, Debug)]
+pub struct PolityWorld {
+    pub sim: PolitySim,
+    now: i64,
+    pinned: BTreeMap<u64, FigureCard>,
+}
+
+/// Hash of a geography (save identity).
+pub fn geo_hash(g: &PolityGeo) -> Hash128 {
+    let b = we_core::canon::to_canon_bytes(g).unwrap_or_else(|_| serde_json::to_vec(g).unwrap_or_default());
+    we_core::canon::hash128(&b)
+}
+
+impl PolityWorld {
+    /// Wrap a simulator; 'now' starts at the simulator's year.
+    pub fn new(sim: PolitySim) -> PolityWorld {
+        let now = sim.st.year * TICKS;
+        PolityWorld { sim, now, pinned: BTreeMap::new() }
+    }
+
+    /// Current time in years.
+    pub fn now(&self) -> f64 {
+        self.now as f64 / TICKS as f64
+    }
+
+    pub fn year(&self) -> Year {
+        self.now.div_euclid(TICKS)
+    }
+
+    /// Day of the year of "now".
+    pub fn today(&self) -> u16 {
+        ((self.now.rem_euclid(TICKS) * 365) / TICKS) as u16
+    }
+
+    /// advance(years >= 0), only forward.
+    pub fn advance(&mut self, years: f64) -> Result<(), PolityError> {
+        if !years.is_finite() || years < 0.0 {
+            return Err(PolityError::BadAdvance);
+        }
+        self.now += math::round_half_even(years * TICKS as f64) as i64;
+        let y = self.year();
+        self.sim.run_to(y);
+        Ok(())
+    }
+
+    fn geo(&self) -> &PolityGeo {
+        &self.sim.geo
+    }
+
+    fn seed(&self) -> u64 {
+        self.sim.cfg.seed
+    }
+
+    pub fn state_name(&self, id: u32) -> String {
+        let lang = self.sim.state(id).map_or(0, |s| s.language);
+        make_name(self.seed(), lang, "state", u64::from(id))
+    }
+
+    pub fn settlement_name(&self, i: u32) -> String {
+        let lang = self.geo().provs[self.geo().sites[i as usize].prov as usize].lang;
+        make_name(self.seed(), lang, "settlement", u64::from(i))
+    }
+
+    pub fn province_name(&self, p: u32) -> String {
+        make_name(self.seed(), self.geo().provs[p as usize].lang, "province", u64::from(p))
+    }
+
+    pub fn state_of(&self, cell: u32) -> Option<u32> {
+        self.province_of(cell).and_then(|p| self.sim.owner(p))
+    }
+
+    pub fn province_of(&self, cell: u32) -> Option<u32> {
+        self.geo().pcell.get(cell as usize).copied().filter(|p| *p >= 0).map(|p| p as u32)
+    }
+
+    pub fn states(&self, alive_only: bool) -> Vec<u32> {
+        self.sim.st.states.iter().filter(|s| !alive_only || s.alive).map(|s| s.id).collect()
+    }
+
+    /// Roads of a settlement (all roads for None): indices into geo.roads.
+    pub fn roads(&self, s: Option<u32>) -> Vec<usize> {
+        self.geo().roads.iter().enumerate().filter(|(_, r)| s.is_none_or(|x| r.a == x || r.b == x)).map(|(i, _)| i).collect()
+    }
+
+    fn border_province(&self, p: u32) -> bool {
+        let o = self.sim.owner(p);
+        self.geo().padj[p as usize].iter().any(|(q, _)| self.sim.owner(*q) != o)
+    }
+
+    /// settlement(id) card (B.5).
+    pub fn settlement(&self, i: u32) -> Result<SettlementView, PolityError> {
+        let g = self.geo();
+        let site = g.sites.get(i as usize).ok_or(PolityError::UnknownSettlement(i))?;
+        let owner = self.sim.settlement_owner(i as usize);
+        let st = owner.and_then(|o| self.sim.state(o));
+        let capital = st.is_some_and(|s| s.capital == i);
+        let (urban, rural) = self.sim.urban_rural(i as usize);
+        let r = self.sim.cfg.res[i as usize];
+        let m = self.sim.cfg.res_more.get(i as usize).copied().unwrap_or([0.0; 3]);
+        let card = card::card(&CardInput {
+            seed: self.seed(),
+            id: i,
+            urban,
+            capital,
+            stateless: st.is_none(),
+            border_province: self.border_province(site.prov),
+            tier: self.sim.cfg.tier,
+            fire: self.sim.cfg.fire,
+            reasons: &site.reasons,
+            roads: site.roads,
+            food: st.map_or(card::STATELESS_FOOD, |s| s.food),
+            stability: st.map_or(card::STATELESS_STABILITY, |s| s.stability),
+            grain_index: self.sim.grain_index(site.prov),
+            goods_index: self.sim.goods_index(site.prov),
+            res_salt: r[0],
+            res_iron: r[1],
+            res_coal: r[2],
+            res_copper: r[3],
+            res_tin: m[0],
+            res_fertile: m[1],
+            res_fresh: m[2],
+        });
+        let tier = if capital { "capital" } else { tier_of(urban).key() };
+        Ok(SettlementView { id: i, name: self.settlement_name(i), cell: site.cell, lat: self.sim.cfg.lat[i as usize], tier, population: urban + rural, urban, rural, state: owner, province: site.prov, reasons: site.reasons.clone(), card })
+    }
+
+    /// state(id) card (B.5); dead states are readable.
+    pub fn state_card(&self, id: u32) -> Result<StateCard, PolityError> {
+        let s = self.sim.state(id).ok_or(PolityError::UnknownState(id))?;
+        let g = self.geo();
+        let sites: Vec<usize> = s.provinces.iter().flat_map(|p| g.provs[*p as usize].sites.iter().map(|x| *x as usize)).collect();
+        let population = sites.iter().map(|i| self.sim.pop(*i)).sum();
+        let urban = sites.iter().map(|i| self.sim.urban_rural(*i).0).sum();
+        let wars = self.sim.st.wars.iter().filter_map(|w| if w.a == id { Some(w.b) } else if w.b == id { Some(w.a) } else { None }).collect();
+        let treaties: Vec<(TreatyKind, u32, Option<Year>)> = self.sim.st.treaties.iter().filter_map(|t| if t.a == id { Some((t.kind, t.b, t.until)) } else if t.b == id { Some((t.kind, t.a, t.until)) } else { None }).collect();
+        let allies = treaties.iter().filter(|t| t.0 == TreatyKind::Alliance).map(|t| t.1).collect();
+        Ok(StateCard {
+            id,
+            name: self.state_name(id),
+            alive: s.alive,
+            gov: s.gov,
+            laws: s.laws.clone(),
+            tax: s.tax,
+            treasury: s.treasury,
+            army: s.army,
+            stability: s.stability,
+            legitimacy: s.legitimacy,
+            food: s.food,
+            language: s.language,
+            faith: s.faith,
+            faith_kind: crate::geo::FAITH_KINDS[usize::from(g.faiths.get(s.faith as usize).copied().unwrap_or(0)).min(6)],
+            factions: s.factions.clone(),
+            house: s.house,
+            house_name: make_name(self.seed(), s.language, "family", u64::from(s.house)),
+            currency_name: make_name(self.seed(), s.language, "currency", u64::from(id)),
+            capital: s.capital,
+            capital_name: self.settlement_name(s.capital),
+            founded: s.founded,
+            died: s.died,
+            cause: s.cause,
+            parent: s.parent,
+            overlord: s.overlord,
+            population,
+            urban,
+            provinces: s.provinces.clone(),
+            cells: s.provinces.iter().map(|p| g.provs[*p as usize].cells.len()).sum(),
+            area_km2: s.provinces.iter().map(|p| g.provs[*p as usize].area_km2).sum(),
+            vassals: self.sim.vassals(id),
+            wars,
+            allies,
+            treaties,
+            neighbours: if s.alive { self.sim.neighbours(id) } else { vec![] },
+        })
+    }
+
+    /// Owner of a province in a year, from the ownership journal.
+    pub fn owner_at(&self, p: u32, year: Year) -> Option<u32> {
+        let log = &self.sim.log.own_log[p as usize];
+        log.iter().rev().find(|(y, _)| *y <= year).and_then(|x| x.1)
+    }
+
+    fn touches(&self, e: &PEvent, place: PlaceRef) -> bool {
+        match place {
+            PlaceRef::World => true,
+            PlaceRef::State(s) => e.state == Some(s) || e.other == Some(s),
+            PlaceRef::Province(p) | PlaceRef::Settlement(p) => {
+                let (prov, set) = match place {
+                    PlaceRef::Settlement(i) => (self.geo().sites[i as usize].prov, Some(i)),
+                    _ => (p, None),
+                };
+                if e.scope == Scope::World {
+                    return true;
+                }
+                if set.is_some() && e.settlement == set {
+                    return true;
+                }
+                if e.prov == Some(prov) && (set.is_none() || e.scope != Scope::Place || e.settlement.is_none()) {
+                    return true;
+                }
+                e.scope == Scope::State && e.prov.is_none() && e.state.is_some() && self.owner_at(prov, e.year) == e.state
+            }
+        }
+    }
+
+    /// The running year stepped on a clone (the world itself is not advanced).
+    pub fn peek(&self) -> PolitySim {
+        let mut c = self.sim.clone();
+        c.step();
+        c
+    }
+
+    /// events_for(place, t0, t1): half-open \[t0, t1), never beyond now, sorted by (t, kind, state, place).
+    pub fn events_for(&self, place: PlaceRef, t0: f64, t1: f64) -> Vec<PEvent> {
+        let now = self.now();
+        let t1 = t1.min(now);
+        if !(t0 < t1) {
+            return vec![];
+        }
+        let mut out: Vec<PEvent> = self.sim.log.events.iter().filter(|e| e.t() >= t0 && e.t() < t1 && self.touches(e, place)).cloned().collect();
+        if t1 > self.year() as f64 && self.now.rem_euclid(TICKS) > 0 {
+            let p = self.peek();
+            let n = self.sim.log.events.len();
+            out.extend(p.log.events[n..].iter().filter(|e| e.t() >= t0 && e.t() < t1 && e.t() < now && self.touches(e, place)).cloned());
+        }
+        out.sort_by(|a, b| a.t().total_cmp(&b.t()).then(a.kind.cmp(&b.kind)).then(a.state.cmp(&b.state)).then(a.settlement.cmp(&b.settlement)).then(a.prov.cmp(&b.prov)).then(a.id.cmp(&b.id)));
+        out
+    }
+
+    /// ledger(state, year): the yearly row of a finished year.
+    pub fn ledger(&self, id: u32, year: Year) -> Option<LedgerRow> {
+        let (first, rows) = self.sim.log.ledger.get(&id)?;
+        if year < *first || year >= self.year() {
+            return None;
+        }
+        rows.get((year - first) as usize).copied()
+    }
+
+    /// monthly(state, year): 12 rows; taxes peak after harvest, population interpolates linearly, food
+    /// + 0.5 cos((m - peak) pi / 6).
+    pub fn monthly(&self, id: u32, year: Year) -> Option<[MonthRow; 12]> {
+        let row = self.ledger(id, year)?;
+        let s = self.sim.state(id)?;
+        let north = self.sim.cfg.lat[s.capital as usize] >= 0.0;
+        let peak = if north { 8.0 } else { 2.0 };
+        let tax = card::monthly_tax(math::round_half_even(row.tax) as i64, north);
+        Some(std::array::from_fn(|m| {
+            let mf = m as f64;
+            MonthRow { month: m as u8, people: row.p0 + (row.p1 - row.p0) * mf / 12.0, tax: tax[m], food: (row.food + 0.5 * math::cos((mf - peak) * std::f64::consts::PI / 6.0)).max(0.0) }
+        }))
+    }
+
+    /// daily(settlement, start_day, days) of the running year: population interpolated between this year
+    /// and the next (clone step); days after today are forecast and hold today's population.
+    pub fn daily(&self, i: u32, start_day: u16, days: u16) -> Result<Vec<DayRow>, PolityError> {
+        let v = self.settlement(i)?;
+        let year = self.year();
+        let next = self.peek().pop(i as usize) as f64;
+        let p0 = v.population as f64;
+        let today = self.today();
+        let north = v.lat >= 0.0;
+        let food = v.state.and_then(|s| self.sim.state(s)).map_or(card::STATELESS_FOOD, |s| s.food);
+        let kd = rngx::key(self.seed(), DOM_PLACE, ("grain", i, year));
+        let pop_on = |d: u16| math::round_half_even(p0 + (next - p0) * f64::from(d) / 365.0).max(0.0) as u64;
+        let end = (u32::from(start_day) + u32::from(days)).min(365) as u16;
+        Ok((start_day.min(365)..end)
+            .map(|d| {
+                let forecast = d > today;
+                let population = pop_on(if forecast { today } else { d });
+                let (pf, df) = card::season(u32::from(d), north);
+                let urban = if v.population > 0 { (v.urban as f64 * population as f64 / v.population as f64) as u64 } else { 0 };
+                DayRow {
+                    year,
+                    day: d,
+                    population,
+                    grain_price: v.card.prices.grain * pf * (0.97 + 0.06 * rngx::unit(kd, u64::from(d), 0)),
+                    food: (food + df).max(0.0),
+                    market: v.card.market != card::Market::None && card::market_day(self.seed(), i, u32::from(d)),
+                    crimes: card::crimes_on(self.seed(), i, year, u32::from(d), v.card.crime_per_1000_y, urban),
+                    forecast,
+                }
+            })
+            .collect())
+    }
+
+    pub fn summary(&self) -> Summary {
+        let n = self.geo().sites.len();
+        let unowned = (0..n).filter(|i| self.sim.settlement_owner(*i).is_none()).map(|i| self.sim.pop(i)).sum();
+        let states = self.sim.alive().into_iter().map(|id| self.line(id)).collect();
+        Summary { year: self.year(), population: self.sim.world_population(), unowned_population: unowned, alive: self.sim.alive().len(), wars: self.sim.st.wars.len(), states }
+    }
+
+    fn line(&self, id: u32) -> SummaryLine {
+        let s = &self.sim.st.states[id as usize];
+        let population = s.provinces.iter().flat_map(|p| self.geo().provs[*p as usize].sites.iter()).map(|i| self.sim.pop(*i as usize)).sum();
+        SummaryLine { id, name: self.state_name(id), gov: s.gov, population, provinces: s.provinces.len(), at_war: self.sim.wars_of(id) > 0 }
+    }
+
+    /// observe(home, place) \[NEW\] s04 8.5: Daily at home, Monthly for the own state, Yearly for its
+    /// neighbours, Summary beyond.
+    pub fn observe(&self, home: u32, place: PlaceRef) -> Detail {
+        let g = self.geo();
+        let Some(site) = g.sites.get(home as usize) else { return Detail::Summary };
+        let own = self.sim.settlement_owner(home as usize);
+        let state_of = |p: PlaceRef| -> (Option<u32>, Option<u32>) {
+            match p {
+                PlaceRef::World => (None, None),
+                PlaceRef::State(s) => (Some(s), None),
+                PlaceRef::Province(q) => (self.sim.owner(q), Some(q)),
+                PlaceRef::Settlement(i) => (g.sites.get(i as usize).and_then(|_| self.sim.settlement_owner(i as usize)), g.sites.get(i as usize).map(|x| x.prov)),
+            }
+        };
+        if place == PlaceRef::Settlement(home) {
+            return Detail::Daily;
+        }
+        let (st, prov) = state_of(place);
+        if prov == Some(site.prov) {
+            return Detail::Monthly;
+        }
+        match (own, st) {
+            (Some(o), Some(s)) if o == s => Detail::Monthly,
+            (Some(o), Some(s)) if self.sim.neighbours(o).contains(&s) => Detail::Yearly,
+            (None, _) if prov.is_some_and(|q| g.padj[site.prov as usize].iter().any(|(x, _)| *x == q)) => Detail::Yearly,
+            _ => Detail::Summary,
+        }
+    }
+
+    /// view(home): nested levels of detail.
+    pub fn view(&self, home: u32) -> Result<View, PolityError> {
+        let hv = self.settlement(home)?;
+        let days = self.daily(home, self.today(), 7)?;
+        let last = self.year() - 1;
+        let own = match hv.state {
+            Some(s) => Some((self.state_card(s)?, self.monthly(s, last))),
+            None => None,
+        };
+        let nb: Vec<u32> = hv.state.map(|s| self.sim.neighbours(s)).unwrap_or_default();
+        let neighbours = nb.iter().map(|s| (*s, self.ledger(*s, last))).collect();
+        let skip: BTreeSet<u32> = nb.iter().copied().chain(hv.state).collect();
+        let far = self.sim.alive().into_iter().filter(|s| !skip.contains(s)).map(|s| self.line(s)).collect();
+        Ok(View { home: hv, days, own, neighbours, far })
+    }
+
+    // ------------------------------------------------------------ figures
+
+    fn tenure(&self) -> i64 {
+        ((0.22 * self.sim.cfg.lifespan_y).floor() as i64).max(6)
+    }
+
+    fn card_of(&self, id: u64, state: u32, role: Role, rank: Option<u32>, house: Option<u32>, sex: Sex, birth: Year, death: Year, since: Year, until: Option<Year>) -> FigureCard {
+        if let Some(p) = self.pinned.get(&id) {
+            return p.clone();
+        }
+        let year = self.year();
+        let k = rngx::key(self.seed(), DOM_POLITY, ("card", id));
+        let a = rngx::pick(k, 0, 0, 12) as usize;
+        let b = (a + 1 + rngx::pick(k, 0, 1, 11) as usize) % 12;
+        let lang = self.sim.state(state).map_or(0, |s| s.language);
+        let family = match house {
+            Some(h) => make_name(self.seed(), lang, "family", u64::from(h)),
+            None => make_name(self.seed(), lang, "family", id ^ 0xFA),
+        };
+        FigureCard {
+            id,
+            state,
+            role,
+            rank,
+            name: make_name(self.seed(), lang, "person", id),
+            family,
+            house,
+            sex,
+            birth,
+            death: (death <= year).then_some(death),
+            since,
+            until: until.filter(|u| *u <= year),
+            traits: vec![TRAITS[a].to_string(), TRAITS[b].to_string()],
+            skill: 0.25 + 0.7 * rngx::unit(k, 0, 3),
+            loyalty: 0.2 + 0.75 * rngx::unit(k, 0, 4),
+            pinned: false,
+        }
+    }
+
+    /// figures(state): ruler, living heirs (rank), one holder per office with tenure
+    /// max(6, floor(0.22 lifespan)) and a per-(state, role) phase.
+    pub fn figures(&self, id: u32) -> Result<Vec<FigureCard>, PolityError> {
+        let s = self.sim.state(id).ok_or(PolityError::UnknownState(id))?;
+        let year = self.year();
+        let mut out = Vec::new();
+        let r = &self.sim.st.figures[s.ruler.fig as usize];
+        out.push(self.card_of(u64::from(r.id), id, Role::Ruler, None, Some(r.house), r.sex, r.birth, r.death, s.ruler.since, None));
+        if !s.alive {
+            return Ok(out);
+        }
+        let mut rank = 0;
+        for h in &s.ruler.heirs {
+            let f = &self.sim.st.figures[*h as usize];
+            if f.birth <= year && year < f.death {
+                out.push(self.card_of(u64::from(f.id), id, Role::Heir, Some(rank), Some(f.house), f.sex, f.birth, f.death, f.birth, None));
+                rank += 1;
+            }
+        }
+        let tenure = self.tenure();
+        let (life, mat) = (self.sim.cfg.lifespan_y, self.sim.cfg.maturity_y);
+        for (ri, role) in Role::OFFICES.iter().enumerate() {
+            let phase = (rngx::u(self.seed(), DOM_POLITY, ("tenure", id, ri as u32)) * tenure as f64) as i64;
+            let n = (year + phase).div_euclid(tenure);
+            let since = n * tenure - phase;
+            let until = since + tenure;
+            let k = rngx::key(self.seed(), DOM_POLITY, ("office", id, ri as u32, n));
+            let fid = (1u64 << 63) | (rngx::mix(k, 0, 0) >> 1);
+            let birth = since - (mat + rngx::unit(k, 0, 1) * 0.4 * life) as i64;
+            let death = (until + 1).max(birth + (life * (0.55 + 0.6 * rngx::unit(k, 0, 2))) as i64);
+            let sex = if rngx::unit(k, 0, 3) < 0.5 { Sex::Male } else { Sex::Female };
+            out.push(self.card_of(fid, id, *role, None, None, sex, birth, death, since, Some(until)));
+        }
+        Ok(out)
+    }
+
+    /// fix_figure(id): pin the card as it is now, so it never changes and is saved. False if unknown.
+    pub fn fix_figure(&mut self, state: u32, id: u64) -> bool {
+        let Ok(cards) = self.figures(state) else { return false };
+        match cards.into_iter().find(|c| c.id == id) {
+            Some(mut c) => {
+                c.pinned = true;
+                self.pinned.insert(id, c);
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ------------------------------------------------------------ checks and saves
+
+    pub fn validate(&self) -> Vec<String> {
+        let mut v = self.sim.validate();
+        if self.sim.st.year != self.year() {
+            v.push(format!("simulated to {} but now is {}", self.sim.st.year, self.now()));
+        }
+        v
+    }
+
+    /// Fingerprint of the world (state, time and pinned cards; journals excluded).
+    pub fn fingerprint(&self) -> Hash128 {
+        let b = we_core::canon::to_canon_bytes(&(self.sim.fingerprint().hex(), self.now, &self.pinned)).unwrap_or_default();
+        we_core::canon::hash128(&b)
+    }
+
+    pub fn to_json(&self) -> String {
+        let s = Save { version: crate::polity::POLITY_VERSION, geo: geo_hash(&self.sim.geo).hex(), cfg: self.sim.cfg.clone(), st: self.sim.st.clone(), log: self.sim.log.clone(), now: self.now, pinned: self.pinned.clone() };
+        serde_json::to_string(&s).unwrap_or_default()
+    }
+
+    /// Load a save onto its geography; refuses another geography or model version.
+    pub fn from_json(geo: Arc<PolityGeo>, json: &str) -> Result<PolityWorld, PolityError> {
+        let s: Save = serde_json::from_str(json).map_err(|e| PolityError::Decode(e.to_string()))?;
+        if s.version != crate::polity::POLITY_VERSION || s.geo != geo_hash(&geo).hex() || s.st.own.len() != geo.provs.len() || s.st.t.len() != geo.sites.len() {
+            return Err(PolityError::Mismatch);
+        }
+        Ok(PolityWorld { sim: PolitySim { geo, cfg: s.cfg, st: s.st, log: s.log }, now: s.now, pinned: s.pinned })
+    }
+
+    /// The authority of a settlement (for scene code).
+    pub fn authority(&self, i: u32) -> Option<Authority> {
+        self.settlement(i).ok().map(|v| v.card.authority)
+    }
+
+    /// The size tier of a settlement.
+    pub fn size_tier(&self, i: u32) -> Option<SizeTier> {
+        self.settlement(i).ok().map(|v| tier_of(v.urban))
+    }
+
+    /// Count of events of a kind so far (diagnostics).
+    pub fn count(&self, kind: PKind) -> usize {
+        self.sim.log.events.iter().filter(|e| e.kind == kind).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::polity::tests::sim;
+    use we_contracts::genesis::TechTier;
+
+    fn world() -> PolityWorld {
+        let mut w = PolityWorld::new(sim(TechTier::Medieval));
+        w.advance(60.0).unwrap();
+        w
+    }
+
+    #[test]
+    fn tenths_make_a_year_and_queries_do_not_change_the_world() {
+        let mut a = PolityWorld::new(sim(TechTier::Medieval));
+        let mut b = a.clone();
+        for _ in 0..10 {
+            a.advance(0.1).unwrap();
+        }
+        b.advance(1.0).unwrap();
+        assert_eq!(a.fingerprint(), b.fingerprint());
+        assert_eq!(a.year(), 1001);
+        let f = a.fingerprint();
+        let _ = a.summary();
+        let _ = a.events_for(PlaceRef::World, 0.0, 1e9);
+        let _ = a.daily(0, 0, 30).unwrap();
+        let _ = a.figures(a.states(true)[0]).unwrap();
+        assert_eq!(f, a.fingerprint());
+        assert_eq!(a.advance(-1.0), Err(PolityError::BadAdvance));
+        assert!(a.validate().is_empty());
+    }
+
+    #[test]
+    fn cards_ledgers_and_months_add_up() {
+        let w = world();
+        let id = w.states(true)[0];
+        let c = w.state_card(id).unwrap();
+        assert!(c.population > 0 && c.urban <= c.population);
+        assert!(!c.provinces.is_empty());
+        let row = w.ledger(id, w.year() - 1).unwrap();
+        let m = w.monthly(id, w.year() - 1).unwrap();
+        assert_eq!(m.iter().map(|r| r.tax).sum::<i64>(), math::round_half_even(row.tax) as i64);
+        assert!(w.ledger(id, w.year()).is_none(), "the running year is not in the ledger");
+        let s = w.settlement(c.capital).unwrap();
+        assert_eq!(s.tier, "capital");
+        assert_eq!(s.state, Some(id));
+        assert_eq!(s.urban + s.rural, s.population);
+        let sum = w.summary();
+        assert_eq!(sum.population, sum.states.iter().map(|l| l.population).sum::<u64>() + sum.unowned_population);
+    }
+
+    #[test]
+    fn events_never_reveal_the_future_and_peek_is_cut_at_now() {
+        let mut w = world();
+        w.advance(0.5).unwrap();
+        let now = w.now();
+        let all = w.events_for(PlaceRef::World, 0.0, 1e12);
+        assert!(!all.is_empty());
+        assert!(all.iter().all(|e| e.t() < now));
+        assert!(all.windows(2).all(|p| p[0].t() <= p[1].t()));
+        // a settlement sees its own events and the state events of its owner.
+        let id = w.states(true)[0];
+        let cap = w.state_card(id).unwrap().capital;
+        let here = w.events_for(PlaceRef::Settlement(cap), 0.0, 1e12);
+        let st = w.events_for(PlaceRef::State(id), 0.0, 1e12);
+        assert!(here.len() <= all.len() && st.len() <= all.len());
+        // events of the running half year are the peek's events.
+        let before = w.events_for(PlaceRef::World, w.year() as f64, now).len();
+        w.advance(0.5).unwrap();
+        let after = w.events_for(PlaceRef::World, (w.year() - 1) as f64, w.year() as f64).len();
+        assert!(after >= before);
+    }
+
+    #[test]
+    fn figures_hide_the_future_and_pin() {
+        let mut w = world();
+        let id = w.states(true)[0];
+        let f = w.figures(id).unwrap();
+        assert_eq!(f[0].role, Role::Ruler);
+        assert!(f.iter().filter(|c| c.role != Role::Heir).count() >= 5);
+        let y = w.year();
+        assert!(f.iter().all(|c| c.death.is_none_or(|d| d <= y) && c.until.is_none_or(|u| u <= y)));
+        assert!(f.iter().all(|c| (0.25..=0.95).contains(&c.skill) && (0.2..=0.95).contains(&c.loyalty) && c.traits.len() == 2 && c.traits[0] != c.traits[1]));
+        let general = f.iter().find(|c| c.role == Role::General).unwrap().clone();
+        assert!(w.fix_figure(id, general.id));
+        w.advance(200.0).unwrap();
+        let later = w.figures(id);
+        if let Ok(later) = later {
+            let _ = later;
+        }
+        assert_eq!(w.pinned.get(&general.id).map(|c| c.name.clone()), Some(general.name.clone()));
+    }
+
+    #[test]
+    fn daily_rows_and_level_of_detail() {
+        let mut w = world();
+        w.advance(0.25).unwrap();
+        let id = w.states(true)[0];
+        let cap = w.state_card(id).unwrap().capital;
+        let rows = w.daily(cap, 0, 365).unwrap();
+        assert_eq!(rows.len(), 365);
+        let today = w.today();
+        assert!(rows.iter().all(|r| r.forecast == (r.day > today)));
+        assert!(rows.iter().any(|r| r.market));
+        assert_eq!(w.observe(cap, PlaceRef::Settlement(cap)), Detail::Daily);
+        assert_eq!(w.observe(cap, PlaceRef::State(id)), Detail::Monthly);
+        for n in w.sim.neighbours(id) {
+            assert_eq!(w.observe(cap, PlaceRef::State(n)), Detail::Yearly);
+        }
+        let v = w.view(cap).unwrap();
+        assert_eq!(v.days.len(), 7);
+        assert!(v.own.is_some());
+    }
+
+    #[test]
+    fn save_load_round_trips_and_refuses_another_geo() {
+        let mut w = world();
+        let id = w.states(true)[0];
+        let fid = w.figures(id).unwrap()[0].id;
+        assert!(w.fix_figure(id, fid));
+        let j = w.to_json();
+        let mut back = PolityWorld::from_json(w.sim.geo.clone(), &j).unwrap();
+        assert_eq!(back.fingerprint(), w.fingerprint());
+        back.advance(20.0).unwrap();
+        w.advance(20.0).unwrap();
+        assert_eq!(back.fingerprint(), w.fingerprint());
+        let other = sim(TechTier::Iron);
+        assert_eq!(PolityWorld::from_json(other.geo.clone(), &j).err(), Some(PolityError::Mismatch));
+    }
+}

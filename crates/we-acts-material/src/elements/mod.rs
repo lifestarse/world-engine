@@ -1,0 +1,885 @@
+//! Family ELEMENTS (s12 3.5): fire, water, ice and snow, shelter from weather.
+//!
+//! The family NEVER mutates the world: it judges, plans and prices; execution goes to PORTS
+//! (fire.*, water.*, hazard.*) implemented by the fire / water / hazard subsystems, which receive a
+//! 'PortCall' and return a 'PortReply'. Duration of energy-type work is decided by the port via
+//! physics (heat needed / fire power).
+
+pub mod data;
+pub mod ports;
+#[cfg(test)]
+mod tests;
+
+pub use data::{data, ElClass, Physics};
+
+use crate::common::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::actions::EntityId;
+use we_core::scale::{Degree, Difficulty};
+
+/// Elements grades, in capping order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElGrade {
+    Full,
+    Partial,
+    Spoil,
+    Injury,
+}
+
+impl ElGrade {
+    pub fn key(self) -> &'static str {
+        match self {
+            ElGrade::Full => "full",
+            ElGrade::Partial => "partial",
+            ElGrade::Spoil => "spoil",
+            ElGrade::Injury => "injury",
+        }
+    }
+    pub fn grade(self) -> Grade {
+        match self {
+            ElGrade::Full => Grade::Good,
+            ElGrade::Partial => Grade::Poor,
+            ElGrade::Spoil => Grade::Spoil,
+            ElGrade::Injury => Grade::Harm,
+        }
+    }
+}
+
+/// Judge stages.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Body,
+    Things,
+    Place,
+}
+
+/// Stage of a need key.
+pub fn stage_of(need: &str) -> Stage {
+    match need {
+        "able" | "hands" | "ability" | "breath" | "load_ok" => Stage::Body,
+        "fuel" | "flame_source" | "fire_carrier" | "patient_held_or_near" | "fireproof_container" | "water_in_container" | "lit_light_held" | "container" | "bail_or_dig" | "ice_tool" | "snow_or_ice_at_hand" => Stage::Things,
+        _ => Stage::Place,
+    }
+}
+
+/// Refusals learned only by trying (the attempt's time is spent).
+pub const ATTEMPT: &[&str] = &["not_diggable", "no_air", "nothing_to_break", "too_heavy", "no_breath"];
+
+/// A perceived item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElItem {
+    pub id: EntityId,
+    pub spec: String,
+    pub kind: Option<String>,
+    pub tags: BTreeSet<String>,
+    pub kg: f64,
+    pub lit: bool,
+    pub wet: bool,
+    /// kg of water inside.
+    pub fill_water_kg: Option<f64>,
+    pub worn: bool,
+    pub in_hand: bool,
+    pub cap_kg: Option<f64>,
+}
+
+impl ElItem {
+    /// Tags by spec and kind (world.json); wet adds "wet"; "torch" in the spec adds "torch".
+    pub fn of(id: EntityId, spec: &str, kind: Option<&str>, kg: f64) -> ElItem {
+        let w = &data().world;
+        let mut tags: BTreeSet<String> = w.tags.get(spec).into_iter().flatten().cloned().collect();
+        tags.extend(kind.and_then(|k| w.kind_tags.get(k)).into_iter().flatten().cloned());
+        if spec.contains("torch") {
+            tags.insert("torch".into());
+        }
+        ElItem { id, spec: spec.into(), kind: kind.map(String::from), tags, kg, lit: false, wet: false, fill_water_kg: None, worn: false, in_hand: false, cap_kg: None }
+    }
+    pub fn has(&self, t: &str) -> bool {
+        self.tags.contains(t) || (t == "wet" && self.wet)
+    }
+    fn water(&self) -> bool {
+        self.tags.contains("water") || self.fill_water_kg.is_some_and(|k| k > 0.0)
+    }
+}
+
+/// A fire the actor perceives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElFire {
+    pub id: EntityId,
+    pub lit: bool,
+    pub smoulder: bool,
+    pub dist_m: Option<f64>,
+}
+
+/// Water at the place.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ElWater {
+    pub depth_m: f64,
+    pub flow_ms: f64,
+    /// dry | ankle | knee | chest | swim.
+    pub wade: String,
+    pub kind: Option<String>,
+    pub temp_c: Option<f64>,
+}
+
+/// Weather and ground.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElEnv {
+    pub indoors: bool,
+    pub air_c: f64,
+    pub wind_ms: f64,
+    pub rain_mm: f64,
+    pub snow_mm: f64,
+    pub lux: Option<f64>,
+    /// dry | mud | snow | ice | shallow_water.
+    pub surface: Option<String>,
+    /// good | poor | ice.
+    pub footing: Option<String>,
+    pub snow_we_mm: f64,
+    pub cover: Vec<String>,
+    pub water: ElWater,
+}
+
+impl Default for ElEnv {
+    fn default() -> ElEnv {
+        ElEnv { indoors: false, air_c: 15.0, wind_ms: 0.0, rain_mm: 0.0, snow_mm: 0.0, lux: None, surface: None, footing: None, snow_we_mm: 0.0, cover: Vec::new(), water: ElWater { wade: "dry".into(), ..ElWater::default() } }
+    }
+}
+
+/// Body abilities (HUMAN = 2 hands, fire, dig, breath).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Abilities {
+    pub hands: u8,
+    pub fire: bool,
+    pub dig: bool,
+    pub breath: bool,
+    pub paws: bool,
+    pub hooves: bool,
+}
+
+impl Abilities {
+    pub const HUMAN: Abilities = Abilities { hands: 2, fire: true, dig: true, breath: true, paws: false, hooves: false };
+}
+
+/// Everything the family reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElFacts {
+    pub actor: we_core::id::ActorId,
+    pub able: bool,
+    pub abilities: Abilities,
+    pub hands_free: u8,
+    pub hands_bound: bool,
+    pub held: Vec<ElItem>,
+    pub near: Vec<ElItem>,
+    pub fires: Vec<ElFire>,
+    pub env: ElEnv,
+    pub materials: BTreeSet<String>,
+    /// well | spring | stream | ditch | open.
+    pub water_near: Option<String>,
+    pub standing_water: bool,
+    pub ice: bool,
+    pub ice_cm: Option<f64>,
+    pub frozen_ground: Option<bool>,
+    pub o2_ok: bool,
+    pub load_ok: bool,
+    pub hand_factor: f64,
+    pub fuel_wet: bool,
+    pub winded: bool,
+    pub step_s: f64,
+    pub at: Option<EntityId>,
+    pub place_owned_by_other: bool,
+    pub pinned: bool,
+}
+
+impl ElFacts {
+    pub fn human(actor: we_core::id::ActorId) -> ElFacts {
+        ElFacts {
+            actor,
+            able: true,
+            abilities: Abilities::HUMAN,
+            hands_free: 2,
+            hands_bound: false,
+            held: Vec::new(),
+            near: Vec::new(),
+            fires: Vec::new(),
+            env: ElEnv::default(),
+            materials: BTreeSet::new(),
+            water_near: None,
+            standing_water: false,
+            ice: false,
+            ice_cm: None,
+            frozen_ground: None,
+            o2_ok: true,
+            load_ok: true,
+            hand_factor: 1.0,
+            fuel_wet: false,
+            winded: false,
+            step_s: 60.0,
+            at: None,
+            place_owned_by_other: false,
+            pinned: false,
+        }
+    }
+    /// Place materials by place kind plus the surface.
+    pub fn place_materials(kind: &str, surface: Option<&str>, indoors: bool) -> BTreeSet<String> {
+        let w = &data().world;
+        if indoors {
+            return BTreeSet::new();
+        }
+        w.place_materials.get(kind).into_iter().flatten().chain(surface.and_then(|s| w.surface_materials.get(s)).into_iter().flatten()).cloned().collect()
+    }
+    fn all(&self) -> impl Iterator<Item = &ElItem> {
+        self.held.iter().chain(self.near.iter())
+    }
+    fn held_tag(&self, t: &str) -> bool {
+        self.held.iter().any(|i| i.has(t))
+    }
+    fn any_tag(&self, t: &str) -> bool {
+        self.all().any(|i| i.has(t))
+    }
+    fn lit_within(&self, m: f64) -> bool {
+        self.fires.iter().any(|f| f.lit && f.dist_m.is_some_and(|d| d <= m))
+    }
+    fn deep(&self) -> bool {
+        data().world.thresholds.deep_wades.contains(&self.env.water.wade)
+    }
+    fn can_move_to_fire(&self) -> bool {
+        !self.pinned && !self.deep()
+    }
+    fn water_held(&self) -> bool {
+        self.held.iter().any(ElItem::water)
+    }
+    fn lit_light_held(&self) -> bool {
+        self.held.iter().any(|i| i.lit && i.has("light"))
+    }
+}
+
+/// Active conditions (s12 3.5.2).
+pub fn conditions(f: &ElFacts) -> BTreeSet<&'static str> {
+    let t = &data().world.thresholds;
+    let e = &f.env;
+    let mut c = BTreeSet::new();
+    let open = !e.indoors;
+    if open && e.rain_mm >= t.rain_mm_h {
+        c.insert("rain_open");
+    }
+    if open && e.rain_mm >= t.heavy_rain_mm_h {
+        c.insert("heavy_rain_open");
+    }
+    if open && e.wind_ms >= t.wind_ms {
+        c.insert("wind_open");
+    }
+    if open && e.wind_ms >= t.strong_wind_ms {
+        c.insert("strong_wind_open");
+    }
+    if e.lux.is_some_and(|l| l < t.dark_lux) && !f.lit_light_held() && !f.lit_within(t.warm_reach_m) {
+        c.insert("dark");
+    }
+    if f.fuel_wet {
+        c.insert("wet_fuel");
+    }
+    if f.lit_within(t.fire_reach_m) || f.lit_light_held() {
+        c.insert("flame_at_hand");
+    }
+    if f.water_held() {
+        c.insert("water_in_hand");
+    }
+    if e.water.flow_ms >= t.fast_water_ms {
+        c.insert("fast_water");
+    }
+    if f.deep() {
+        c.insert("deep_edge");
+    }
+    if e.water.temp_c.is_some_and(|x| x < t.cold_water_c) {
+        c.insert("cold_water");
+    }
+    if matches!(e.footing.as_deref(), Some("poor" | "ice")) {
+        c.insert("bad_footing");
+    }
+    if f.frozen_ground.unwrap_or(e.surface.as_deref() == Some("ice")) {
+        c.insert("frozen_ground");
+    }
+    if e.surface.as_deref() == Some("mud") {
+        c.insert("mud");
+    }
+    if f.hand_factor < t.hand_factor_cold {
+        c.insert("cold_hands");
+    }
+    if f.any_tag("dig_shovel") || f.any_tag("dig_hoe") {
+        c.insert("dig_tool");
+    }
+    if f.any_tag("blade") {
+        c.insert("blade");
+    }
+    c
+}
+
+/// flame_method(): flame_at_hand | igniter | friction | None.
+pub fn flame_method(f: &ElFacts) -> Option<&'static str> {
+    let c = conditions(f);
+    if c.contains("flame_at_hand") {
+        Some("flame_at_hand")
+    } else if f.any_tag("igniter") {
+        Some("igniter")
+    } else if f.materials.contains("branches") && f.abilities.hands >= 2 && !c.contains("rain_open") {
+        Some("friction")
+    } else {
+        None
+    }
+}
+
+/// dig_tool(): best of shovel, hoe, stick, poor; else hands; else paws.
+pub fn dig_tool(f: &ElFacts) -> Option<&'static str> {
+    for t in ["dig_shovel", "dig_hoe", "dig_stick", "dig_poor"] {
+        if f.any_tag(t) {
+            return Some(t);
+        }
+    }
+    if f.abilities.hands >= 1 {
+        Some("hands")
+    } else if f.abilities.paws || f.abilities.dig {
+        Some("paws")
+    } else {
+        None
+    }
+}
+
+/// ice_tool(): ice_pick, ice_tool, heavy_strike, ice_tool_poor; else a stone; else hooves.
+pub fn ice_tool(f: &ElFacts) -> Option<&'static str> {
+    for t in ["ice_pick", "ice_tool", "heavy_strike", "ice_tool_poor"] {
+        if f.any_tag(t) {
+            return Some(t);
+        }
+    }
+    if f.materials.contains("stones") && f.abilities.hands >= 1 {
+        Some("heavy_strike")
+    } else if f.abilities.hooves {
+        Some("hooves")
+    } else {
+        None
+    }
+}
+
+/// Shelter kinds feasible here, in order.
+pub fn shelter_kinds(f: &ElFacts) -> Vec<&'static str> {
+    let w = &data().world;
+    data::SHELTER_ORDER
+        .into_iter()
+        .filter(|k| {
+            let s = &w.shelter_kinds[*k];
+            s.needs.iter().all(|m| f.materials.contains(m)) && s.needs_tag.as_ref().is_none_or(|t| f.any_tag(t))
+        })
+        .collect()
+}
+
+/// A typed intent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElFrame {
+    pub class: String,
+    pub roles: BTreeMap<String, EntityId>,
+    pub manner: Option<String>,
+    pub amount: Option<f64>,
+    pub topic: Option<String>,
+    /// The destination is a person (pour on someone).
+    pub destination_person: bool,
+}
+
+impl ElFrame {
+    pub fn new(class: &str) -> ElFrame {
+        let class = if class.starts_with("el.") { class.to_string() } else { format!("el.{class}") };
+        ElFrame { class, roles: BTreeMap::new(), manner: None, amount: None, topic: None, destination_person: false }
+    }
+}
+
+/// An allowed act.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElRuling {
+    pub class: String,
+    pub check: Option<CheckSpec>,
+    pub shift: i32,
+    pub conditions: Vec<String>,
+    pub cap: Option<ElGrade>,
+    pub port: Option<String>,
+    pub society: Vec<String>,
+}
+
+fn refuse(code: &str) -> FamRefusal {
+    let r = FamRefusal::new(ELEMENTS, code);
+    if ATTEMPT.contains(&code) {
+        r.tried(10.0)
+    } else {
+        r
+    }
+}
+
+/// One need predicate; Err(reason) on failure.
+pub fn need(n: &str, c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Result<(), &'static str> {
+    let t = &data().world.thresholds;
+    let cond = conditions(f);
+    let ok = |b: bool, r: &'static str| if b { Ok(()) } else { Err(r) };
+    match n {
+        "able" => ok(f.able, "unable"),
+        "hands" => {
+            if f.abilities.hands < c.species.hands && !c.species.beast_ok {
+                Err("species_cannot")
+            } else if f.hands_bound && c.species.hands > 0 {
+                Err("no_hands")
+            } else {
+                Ok(())
+            }
+        }
+        "ability" => match c.species.ability.as_deref() {
+            Some("fire") => ok(f.abilities.fire, "species_cannot"),
+            Some("dig") => ok(f.abilities.dig || f.abilities.paws, "species_cannot"),
+            _ => Ok(()),
+        },
+        "breath" => {
+            if !f.abilities.breath {
+                Err("species_cannot")
+            } else {
+                ok(!f.winded, "no_breath")
+            }
+        }
+        "load_ok" => ok(f.load_ok, "too_heavy"),
+        "fuel" => ok(f.any_tag("fuel") || ["branches", "grass", "leaves"].iter().any(|m| f.materials.contains(*m)), "no_fuel"),
+        "flame_source" => ok(flame_method(f).is_some(), "no_flame"),
+        "not_underwater" => ok(!f.deep(), "underwater"),
+        "air_for_fire" => ok(f.o2_ok, "no_air"),
+        "fire_lit_reach" => ok(f.lit_within(t.fire_reach_m) || (f.fires.iter().any(|x| x.lit) && f.can_move_to_fire()), "no_fire_lit"),
+        "fire_reach" | "fire_reach_any" => ok(f.fires.iter().any(|x| x.lit || x.smoulder), "no_fire"),
+        "fire_lit_near" => ok(f.lit_within(t.warm_reach_m) || (f.fires.iter().any(|x| x.lit) && f.can_move_to_fire()), "no_fire_lit"),
+        "fire_carrier" => ok(f.any_tag("coal_carrier") || f.any_tag("fireproof") || f.any_tag("torch"), "no_fire_carrier"),
+        "patient_held_or_near" => ok(fr.roles.contains_key("patient") || ["heatable", "food", "water", "container"].iter().any(|x| f.any_tag(x)), "no_patient"),
+        // A lit fire or the open air always dries (fire.dry / water.dry); the open-rain refusal
+        // belongs to not_raining_open, so rain without fire refuses "raining" (s12 6 elements; Python
+        // _n_dry_source is a no-op).
+        "dry_source" => Ok(()),
+        "not_raining_open" => ok(!(cond.contains("rain_open") && !f.lit_within(t.warm_reach_m) && f.env.cover.is_empty()), "raining"),
+        "fireproof_container" => ok(f.any_tag("fireproof"), "no_fireproof"),
+        "water_in_container" => {
+            let boil_ok = c.key == "el.boil" && f.any_tag("fireproof") && need("water_source", c, fr, f).is_ok();
+            ok(f.water_held() || boil_ok, "no_water_in_hand")
+        }
+        "lit_light_held" => ok(f.lit_light_held(), "no_light"),
+        "container" => ok(f.any_tag("container") || f.any_tag("sheet"), "no_container"),
+        "water_source" => ok(f.env.water.depth_m > 0.0 || f.water_near.is_some() || cond.contains("rain_open"), "no_water_source"),
+        "outdoors" => ok(!f.env.indoors, "indoors"),
+        "flowing_shallow" => ok(
+            (f.env.water.flow_ms > 0.0 && t.shallow_wades.contains(&f.env.water.wade)) || matches!(f.water_near.as_deref(), Some("stream" | "brook" | "ditch")),
+            "no_flow",
+        ),
+        "dam_material" => ok(["stones", "earth", "branches", "mud", "sand"].iter().any(|m| f.materials.contains(*m)), "no_material"),
+        "diggable" => {
+            if f.env.surface.as_deref() == Some("shallow_water") || !["earth", "sand", "mud", "snow"].iter().any(|m| f.materials.contains(*m)) {
+                return Err("not_diggable");
+            }
+            let tool = dig_tool(f);
+            ok(!(cond.contains("frozen_ground") && !matches!(tool, Some("dig_shovel" | "dig_hoe")) && ice_tool(f).is_none()), "not_diggable")
+        }
+        "standing_water" => ok(
+            matches!(f.env.surface.as_deref(), Some("shallow_water" | "mud")) || f.standing_water || matches!(f.env.water.kind.as_deref(), Some("pond" | "puddle" | "pool" | "marsh")),
+            "no_standing_water",
+        ),
+        "bail_or_dig" => ok(f.any_tag("bail") || f.any_tag("container") || dig_tool(f).is_some(), "nothing_to_bail"),
+        "ice_here" => ok(f.ice || f.env.surface.as_deref() == Some("ice") || (f.env.water.temp_c.is_some_and(|x| x <= 0.0) && f.env.air_c < 0.0), "no_ice"),
+        "ice_tool" => ok(ice_tool(f).is_some(), "nothing_to_break"),
+        "snow_or_ice_at_hand" => ok(
+            f.env.snow_we_mm >= t.snow_we_mm_min || matches!(f.env.surface.as_deref(), Some("snow" | "ice")) || f.ice || f.held.iter().any(|i| i.spec == "snow" || i.spec == "ice"),
+            "no_snow",
+        ),
+        "cover_or_lee" => Ok(()),
+        "shelter_material" => ok(!shelter_kinds(f).is_empty(), "no_material"),
+        "wallow_medium" => ok(matches!(f.env.surface.as_deref(), Some("mud" | "shallow_water" | "snow")) || f.env.water.depth_m > 0.0, "no_medium"),
+        _ => Ok(()),
+    }
+}
+
+/// judge(frame, facts) (s12 3.5.2): needs by stage Body -> Things -> Place; first failure wins.
+pub fn judge(fr: &ElFrame, f: &ElFacts) -> Result<ElRuling, FamRefusal> {
+    let c = data().classes.get(&fr.class).ok_or_else(|| refuse("unclear"))?;
+    for stage in [Stage::Body, Stage::Things, Stage::Place] {
+        for n in c.needs.iter().filter(|n| stage_of(n) == stage) {
+            need(n, c, fr, f).map_err(refuse)?;
+        }
+    }
+    let cond = conditions(f);
+    let shift: i32 = c.shifts.iter().filter(|(k, _)| cond.contains(k.as_str())).map(|(_, s)| *s).sum();
+    let check = c.skill.as_deref().and_then(skill_of).map(|s| CheckSpec::new(s, shift_difficulty(difficulty_of(&c.difficulty).unwrap_or(Difficulty::Easy), shift)));
+    let cap = if c.key == "el.shelter" && !(f.env.indoors || !f.env.cover.is_empty() || f.materials.contains("branches") || f.materials.contains("stones")) { Some(ElGrade::Partial) } else { None };
+    let port = if !f.lit_within(data().world.thresholds.warm_reach_m) { c.port_alt.get("no_fire").cloned().or_else(|| c.port.clone()) } else { c.port.clone() };
+    let society = c
+        .society
+        .iter()
+        .filter_map(|s| match s.as_str() {
+            "insult_if_person" => fr.destination_person.then(|| "insult".to_string()),
+            "trespass_if_owned" => f.place_owned_by_other.then(|| "trespass".to_string()),
+            o => Some(o.to_string()),
+        })
+        .collect();
+    Ok(ElRuling { class: c.key.clone(), check, shift, conditions: cond.iter().map(|s| s.to_string()).collect(), cap, port, society })
+}
+
+/// One plan step with its index and port.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElStep {
+    pub n: usize,
+    pub prim: String,
+    pub roles: BTreeMap<String, String>,
+    pub manner: Option<String>,
+    pub port: Option<String>,
+}
+
+/// plan_of(frame, facts): manner filters, release and scoop steps.
+pub fn plan_of(fr: &ElFrame, f: &ElFacts, port: Option<&str>) -> Vec<ElStep> {
+    let Some(c) = data().classes.get(&fr.class) else { return Vec::new() };
+    let mut steps: Vec<(String, BTreeMap<String, String>, Option<String>)> = Vec::new();
+    if c.species.hands > 0 && f.hands_free < c.species.hands && !f.held.is_empty() {
+        steps.push(("release".into(), [("patient".to_string(), "held".to_string())].into_iter().collect(), Some("put_down".into())));
+    }
+    if c.key == "el.boil" && !f.water_held() {
+        steps.push(("place".into(), [("patient".to_string(), "water".to_string()), ("destination".to_string(), "instrument".to_string())].into_iter().collect(), Some("scoop".into())));
+    }
+    let has_bail = f.any_tag("bail") || f.any_tag("container");
+    let worn = fr.roles.contains_key("patient") && f.held.iter().chain(&f.near).any(|i| i.worn);
+    for s in &c.plan {
+        let keep = match s.manner.as_deref() {
+            Some("if_worn_and_hands") | Some("if_doffed") => worn && f.abilities.hands >= 1,
+            Some("if_blade") => f.any_tag("blade"),
+            Some("water") if c.key == "el.extinguish" => f.water_held(),
+            Some("smother") if c.key == "el.extinguish" => !f.water_held(),
+            Some("bail") | Some("away") if c.key == "el.drain" => has_bail,
+            Some("channel") if c.key == "el.drain" => !has_bail,
+            Some("if_closable") => f.any_tag("closable"),
+            _ => true,
+        };
+        if keep {
+            steps.push((s.p.clone(), s.roles.clone(), s.manner.clone()));
+        }
+    }
+    steps.into_iter().enumerate().map(|(n, (prim, roles, manner))| ElStep { n, prim, roles, manner, port: port.map(String::from) }).collect()
+}
+
+/// Cost of an act.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElCost {
+    pub seconds: Option<f64>,
+    pub open: bool,
+    pub port_decides: bool,
+    pub method: Option<String>,
+    pub tool: Option<String>,
+    pub met: String,
+    pub met_detail: Option<f64>,
+    pub process: bool,
+}
+
+fn mult(w: &data::WorkDef, cond: &BTreeSet<&str>) -> f64 {
+    w.mult.iter().filter(|(k, _)| cond.contains(k.as_str())).map(|(_, m)| *m).product()
+}
+
+/// cost(frame, facts) (s12 3.5.2).
+pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
+    let d = data();
+    let Some(c) = d.classes.get(&fr.class) else { return ElCost { seconds: None, open: false, port_decides: false, method: None, tool: None, met: "stand".into(), met_detail: None, process: false } };
+    let w = &d.world.work[&c.work];
+    let cond = conditions(f);
+    let hand = f.hand_factor.max(0.05);
+    let held_water: f64 = f.held.iter().map(|i| i.fill_water_kg.unwrap_or(if i.tags.contains("water") { i.kg } else { 0.0 })).sum();
+    let (mut seconds, mut open, mut port_decides, mut method, mut tool) = (None, false, w.port_decides, None, None);
+    match w.kind.as_str() {
+        "seconds" => {
+            let m: Option<String> = match c.work.as_str() {
+                "kindle" => flame_method(f).map(String::from),
+                "draw_water" => Some(
+                    if f.env.water.depth_m > 0.0 {
+                        "open"
+                    } else {
+                        match f.water_near.as_deref() {
+                            Some("well") => "well",
+                            Some("spring") => "spring",
+                            Some(_) => "open",
+                            None if cond.contains("rain_open") => "rain",
+                            None => "open",
+                        }
+                    }
+                    .to_string(),
+                ),
+                "build_shelter" => {
+                    let kinds = shelter_kinds(f);
+                    fr.manner.clone().filter(|m| kinds.contains(&m.as_str())).or_else(|| kinds.first().map(|s| s.to_string()))
+                }
+                _ => None,
+            };
+            let m = m.or_else(|| w.default.clone());
+            let base = match m.as_ref().and_then(|k| w.by.get(k)) {
+                Some(data::ByVal::Secs(s)) => Some(*s),
+                Some(data::ByVal::Word(_)) => None,
+                None => w.base,
+            };
+            method = m;
+            match base {
+                None => open = true,
+                Some(b) => {
+                    let per = w.per_kg.map_or(0.0, |p| p * fr.amount.or_else(|| f.held.iter().filter_map(|i| i.cap_kg).reduce(f64::max)).unwrap_or(held_water));
+                    seconds = Some(r1((b + per) * mult(w, &cond) / hand));
+                }
+            }
+            if w.plus.is_some() {
+                port_decides = true;
+            }
+        }
+        "step" => open = true,
+        "energy" | "move" => {
+            port_decides = true;
+            method = w.target.clone();
+        }
+        "volume" => {
+            let t = dig_tool(f).unwrap_or("hands");
+            let m3 = match w.amount_m3_per_m {
+                Some(per) => per * fr.amount.or(w.default_m).unwrap_or(1.0),
+                None => fr.amount.or(w.amount_m3).unwrap_or(0.1),
+            };
+            let rate = w.rate_m3_h.get(t).copied().unwrap_or(0.05);
+            let mut s = m3 / rate * 3600.0 * mult(w, &cond);
+            if t == "hands" {
+                s /= hand;
+            }
+            seconds = Some(r1(s));
+            tool = Some(t.to_string());
+        }
+        "bail" => {
+            let cap = f.held.iter().filter(|i| i.has("bail") || i.has("container") || i.has("water_holder")).map(|i| i.cap_kg.unwrap_or(if i.kg > 0.0 { i.kg } else { 1.0 })).fold(0.0, f64::max);
+            if cap > 0.0 {
+                let kg = fr.amount.or(w.default_kg).unwrap_or(50.0);
+                seconds = Some(r1(kg / cap * w.dip_s.unwrap_or(6.0) / hand));
+                method = Some("bail".into());
+            } else {
+                let ch = w.channel.as_deref().and_then(|k| d.world.work.get(k));
+                let t = dig_tool(f).unwrap_or("hands");
+                if let Some(ch) = ch {
+                    let m3 = ch.amount_m3_per_m.unwrap_or(0.09) * ch.default_m.unwrap_or(2.0);
+                    seconds = Some(r1(m3 / ch.rate_m3_h.get(t).copied().unwrap_or(0.05) * 3600.0 * mult(ch, &cond)));
+                }
+                method = Some("channel".into());
+                tool = Some(t.to_string());
+            }
+        }
+        "thickness" => {
+            let t = ice_tool(f).unwrap_or("ice_tool_poor");
+            let cm = f.ice_cm.unwrap_or(w.default_cm.unwrap_or(10.0));
+            seconds = Some(r1(cm / w.rate_cm_min.get(t).copied().unwrap_or(0.3) * 60.0 / hand));
+            tool = Some(t.to_string());
+        }
+        _ => open = true,
+    }
+    let met_detail = (c.met.1.as_deref() == Some("load_kg")).then_some(held_water);
+    let process = c.process && (open || port_decides || seconds.is_some_and(|s| s > f.step_s));
+    ElCost { seconds, open, port_decides, method, tool, met: c.met.0.clone(), met_detail, process }
+}
+
+/// grade_of(degree, cap): 3/2/1 Full, -1 Partial, -2 Spoil, -3 Injury; -4 is a refusal (error).
+pub fn grade_of(degree: Degree, cap: Option<ElGrade>) -> Result<ElGrade, String> {
+    let g = match degree.value() {
+        v if v >= 1 => ElGrade::Full,
+        0 | -1 => ElGrade::Partial,
+        -2 => ElGrade::Spoil,
+        -3 => ElGrade::Injury,
+        _ => return Err("degree -4 is a refusal, not an outcome".into()),
+    };
+    Ok(cap.map_or(g, |c| g.max(c)))
+}
+
+/// trace_fade_h(kind, env): rain, wind and snow shorten traces; rain_mult 0 = rain never removes it.
+pub fn trace_fade_h(kind: &str, env: &ElEnv) -> f64 {
+    let d = data();
+    let t = &d.world.thresholds;
+    let Some(tr) = d.world.traces.get(kind) else { return 24.0 };
+    let mut h = tr.fade_h;
+    if !env.indoors && env.rain_mm >= t.rain_mm_h {
+        if tr.rain_mult == 0.0 {
+            h = f64::INFINITY;
+        } else {
+            h /= tr.rain_mult;
+        }
+    }
+    if !env.indoors && env.wind_ms >= t.wind_ms {
+        h /= tr.wind_mult.max(1e-6);
+    }
+    if !env.indoors && env.snow_mm > 0.0 && tr.snow_covers {
+        h = h.min(6.0);
+    }
+    h
+}
+
+/// The contract to the fire / water / hazard subsystems.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortCall {
+    pub family: String,
+    pub port: String,
+    pub cls: String,
+    pub n: usize,
+    pub primitive: String,
+    pub roles: BTreeMap<String, EntityId>,
+    pub manner: Option<String>,
+    pub amount: Option<f64>,
+    pub topic: Option<String>,
+    pub check: Option<CheckSpec>,
+    pub degree: Option<i8>,
+    pub grade: Option<ElGrade>,
+    pub seconds: Option<f64>,
+    pub open: bool,
+    pub method: Option<String>,
+    pub tool: Option<String>,
+    pub met: String,
+    pub met_detail: Option<f64>,
+    pub physics: Physics,
+}
+
+/// The reply of a port.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PortReply {
+    pub ok: bool,
+    pub reason: Option<String>,
+    /// (who, what, key, delta).
+    pub effects: Vec<(String, String, String, String)>,
+    pub seconds: Option<f64>,
+    pub made: Option<String>,
+    pub state: Option<String>,
+}
+
+/// [NEW] A subsystem that executes element port calls (fire.*, water.*, hazard.*).
+pub trait ElementPort {
+    /// Port prefixes served ("fire", "water", "hazard").
+    fn serves(&self, port: &str) -> bool;
+    fn call(&mut self, call: &PortCall) -> PortReply;
+}
+
+/// [NEW] Route port calls to the first port that serves them; an unserved call fails "no_port".
+pub fn dispatch(ports: &mut [&mut dyn ElementPort], calls: &[PortCall]) -> Vec<PortReply> {
+    calls
+        .iter()
+        .map(|c| match ports.iter_mut().find(|p| p.serves(&c.port)) {
+            Some(p) => p.call(c),
+            None => PortReply { ok: false, reason: Some("no_port".into()), ..PortReply::default() },
+        })
+        .collect()
+}
+
+/// The outcome of one roll.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElOutcome {
+    pub grade: ElGrade,
+    pub effects: Vec<MatEffect>,
+    pub signature: Sign,
+    pub spoil: Option<String>,
+    pub injury: Option<String>,
+    pub society: Vec<String>,
+    pub port_calls: Vec<PortCall>,
+}
+
+/// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls.
+pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) -> Result<ElOutcome, String> {
+    let d = data();
+    let c = d.classes.get(&fr.class).ok_or("unknown class")?;
+    let grade = match degree {
+        None => r.cap.unwrap_or(ElGrade::Full),
+        Some(dg) => grade_of(dg, r.cap)?,
+    };
+    let cst = cost(fr, f);
+    let mut effects = Vec::new();
+    if let Some(s) = cst.seconds {
+        effects.push(MatEffect::Time { who: f.actor, seconds: s });
+    }
+    for t in c.traces.get(grade.key()).into_iter().flatten() {
+        let td = d.world.traces.get(t);
+        effects.push(MatEffect::Trace {
+            place: f.at.clone(),
+            kind: t.clone(),
+            sense: td.and_then(|x| Sense::of(&x.sense)).unwrap_or(Sense::Sight),
+            fade_h: trace_fade_h(t, &f.env),
+            by: f.actor,
+        });
+    }
+    let injury = (grade == ElGrade::Injury).then(|| c.injury.clone()).flatten();
+    if let Some(i) = &injury {
+        effects.push(MatEffect::Wound { who: EntityId::Actor(f.actor), kind: i.clone(), part: if i.contains("hand") { "hand".into() } else { "body".into() }, sev: 1, cause: c.key.clone() });
+    }
+    for s in &r.society {
+        let q = SocialQual::new(QualKind::Law, s, f.actor).thing(fr.roles.get("patient").cloned());
+        effects.push(MatEffect::Qual(q));
+    }
+    let mut port_calls = Vec::new();
+    if let Some(port) = &r.port {
+        for st in plan_of(fr, f, Some(port)) {
+            let roles = st.roles.iter().filter_map(|(pr, frole)| fr.roles.get(frole).map(|id| (pr.clone(), id.clone()))).collect();
+            port_calls.push(PortCall {
+                family: ELEMENTS.into(),
+                port: port.clone(),
+                cls: c.key.clone(),
+                n: st.n,
+                primitive: st.prim,
+                roles,
+                manner: st.manner,
+                amount: fr.amount,
+                topic: fr.topic.clone(),
+                check: r.check.clone(),
+                degree: deg(degree),
+                grade: Some(grade),
+                seconds: cst.seconds,
+                open: cst.open,
+                method: cst.method.clone(),
+                tool: cst.tool.clone(),
+                met: cst.met.clone(),
+                met_detail: cst.met_detail,
+                physics: d.world.physics.clone(),
+            });
+        }
+        for p in &port_calls {
+            effects.push(MatEffect::Port(Box::new(p.clone())));
+        }
+    }
+    let sig = &c.signature;
+    Ok(ElOutcome {
+        grade,
+        effects,
+        signature: Sign { sight: sig.sight.clone(), sound: sig.sound.clone(), smell: sig.smell.clone(), loud: u8::from(sig.sound.is_some()) },
+        spoil: (grade == ElGrade::Spoil).then(|| c.spoil.clone()).flatten(),
+        injury,
+        society: r.society.clone(),
+        port_calls,
+    })
+}
+
+/// [NEW] Offer: classes whose offer cue is present and which the judge allows, sorted by id.
+pub fn offer(f: &ElFacts) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, c) in &data().classes {
+        let Some(cue) = &c.offer else { continue };
+        let present = match cue.as_str() {
+            "fires_to_fan" => f.fires.iter().any(|x| x.lit || x.smoulder),
+            "fire_carry" => f.fires.iter().any(|x| x.lit) && f.any_tag("coal_carrier"),
+            "fires_lit_near" => f.fires.iter().any(|x| x.lit) && f.env.air_c < data().world.thresholds.cold_air_c,
+            "held_heatable" => f.held_tag("heatable"),
+            "wet_things" => f.all().any(|i| i.wet),
+            "boilable" => f.any_tag("fireproof"),
+            "lit_lights" => f.lit_light_held(),
+            "containers_to_fill" => f.any_tag("water_holder") && !f.water_held(),
+            "filled_containers" => f.water_held(),
+            "pour_targets" => f.water_held(),
+            "flowing_here" => f.env.water.flow_ms > 0.0,
+            "dig_here" => ["earth", "sand", "mud"].iter().any(|m| f.materials.contains(*m)),
+            "standing_here" => f.standing_water,
+            "ice_here" => f.ice,
+            "snow_here" => f.env.snow_we_mm > 0.0,
+            "shelter_topics" => conditions(f).contains("rain_open") || conditions(f).contains("strong_wind_open"),
+            "shelter_kinds" => !shelter_kinds(f).is_empty() && f.env.air_c < data().world.thresholds.cold_air_c,
+            "wallow_here" => f.env.surface.as_deref() == Some("mud"),
+            _ => false,
+        };
+        if present && judge(&ElFrame::new(k), f).is_ok() {
+            out.push(k.clone());
+        }
+    }
+    out
+}

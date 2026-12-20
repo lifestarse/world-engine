@@ -1,0 +1,1078 @@
+{
+ "recipes": {
+  "peg": {
+   "cls": "cut",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 0.15,
+     "form_any": [
+      "stick",
+      "pole",
+      "block",
+      "board",
+      "piece"
+     ]
+    }
+   ],
+   "mass_kg": 0.1,
+   "kind": "tool",
+   "size": "small",
+   "work_s": 300
+  },
+  "handle": {
+   "cls": "cut",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood",
+      "bone",
+      "horn"
+     ],
+     "kg": 0.35,
+     "form_any": [
+      "stick",
+      "pole",
+      "block",
+      "board",
+      "piece"
+     ]
+    }
+   ],
+   "mass_kg": 0.2,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 1800,
+   "fine": true
+  },
+  "spoon": {
+   "cls": "cut",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood",
+      "bone",
+      "horn"
+     ],
+     "kg": 0.15,
+     "form_any": [
+      "stick",
+      "block",
+      "board",
+      "piece"
+     ]
+    }
+   ],
+   "mass_kg": 0.05,
+   "kind": "tool",
+   "size": "small",
+   "work_s": 5400,
+   "fine": true
+  },
+  "patch": {
+   "cls": "cut",
+   "inputs": [
+    {
+     "mat_any": [
+      "cloth",
+      "felt"
+     ],
+     "kg": 0.05,
+     "form_any": [
+      "sheet",
+      "garment"
+     ]
+    }
+   ],
+   "mass_kg": 0.05,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 20
+  },
+  "strap": {
+   "cls": "cut",
+   "inputs": [
+    {
+     "mat_any": [
+      "leather"
+     ],
+     "kg": 0.12,
+     "form_any": [
+      "sheet",
+      "garment"
+     ]
+    }
+   ],
+   "mass_kg": 0.1,
+   "kind": "misc",
+   "size": "medium",
+   "work_s": 120
+  },
+  "splinter": {
+   "cls": "cut",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 0.3,
+     "form_any": [
+      "block",
+      "log",
+      "pole",
+      "stick",
+      "board"
+     ]
+    }
+   ],
+   "mass_kg": 0.3,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 120
+  },
+  "board": {
+   "cls": "saw",
+   "spec": "plank",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 12,
+     "form_any": [
+      "log"
+     ]
+    }
+   ],
+   "mass_kg": 10,
+   "kind": "float",
+   "size": "large",
+   "work_s": 1800
+  },
+  "block": {
+   "cls": "saw",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 3,
+     "form_any": [
+      "log",
+      "pole"
+     ]
+    }
+   ],
+   "mass_kg": 3,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 180
+  },
+  "beam": {
+   "cls": "plane",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 20,
+     "form_any": [
+      "log"
+     ]
+    }
+   ],
+   "mass_kg": 12,
+   "kind": "misc",
+   "size": "large",
+   "work_s": 5400
+  },
+  "nail": {
+   "cls": "forge",
+   "inputs": [
+    {
+     "mat_any": [
+      "iron"
+     ],
+     "kg": 0.025
+    }
+   ],
+   "mass_kg": 0.02,
+   "kind": "misc",
+   "size": "tiny",
+   "work_s": 300
+  },
+  "knife": {
+   "cls": "forge",
+   "spec": "knife",
+   "inputs": [
+    {
+     "mat_any": [
+      "iron"
+     ],
+     "kg": 0.2
+    },
+    {
+     "mat_any": [
+      "wood",
+      "bone",
+      "horn"
+     ],
+     "kg": 0.05
+    }
+   ],
+   "mass_kg": 0.15,
+   "kind": "weapon",
+   "size": "small",
+   "work_s": 7200,
+   "fine": true
+  },
+  "spearhead": {
+   "cls": "forge",
+   "inputs": [
+    {
+     "mat_any": [
+      "iron",
+      "bronze",
+      "copper"
+     ],
+     "kg": 0.12
+    }
+   ],
+   "mass_kg": 0.1,
+   "kind": "weapon",
+   "size": "small",
+   "work_s": 3600
+  },
+  "horseshoe": {
+   "cls": "forge",
+   "inputs": [
+    {
+     "mat_any": [
+      "iron"
+     ],
+     "kg": 0.45
+    }
+   ],
+   "mass_kg": 0.4,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 2700
+  },
+  "hook": {
+   "cls": "forge",
+   "inputs": [
+    {
+     "mat_any": [
+      "iron",
+      "copper"
+     ],
+     "kg": 0.22
+    }
+   ],
+   "mass_kg": 0.2,
+   "kind": "tool",
+   "size": "small",
+   "work_s": 1200
+  },
+  "needle": {
+   "cls": "forge",
+   "inputs": [
+    {
+     "mat_any": [
+      "iron",
+      "copper",
+      "bronze"
+     ],
+     "kg": 0.01
+    }
+   ],
+   "mass_kg": 0.005,
+   "kind": "tool",
+   "size": "tiny",
+   "work_s": 1800,
+   "fine": true
+  },
+  "axe": {
+   "cls": "forge",
+   "spec": "axe",
+   "inputs": [
+    {
+     "mat_any": [
+      "iron"
+     ],
+     "kg": 1
+    },
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 0.6
+    }
+   ],
+   "mass_kg": 1.3,
+   "kind": "weapon",
+   "size": "medium",
+   "work_s": 14400
+  },
+  "ingot": {
+   "cls": "cast",
+   "inputs": [
+    {
+     "mat_any": [
+      "copper",
+      "bronze",
+      "tin",
+      "lead",
+      "iron"
+     ],
+     "kg": 1
+    }
+   ],
+   "mass_kg": 0.95,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 1800,
+   "mat_from_input": true
+  },
+  "bullet": {
+   "cls": "cast",
+   "inputs": [
+    {
+     "mat_any": [
+      "lead",
+      "tin"
+     ],
+     "kg": 0.035
+    }
+   ],
+   "mass_kg": 0.03,
+   "kind": "misc",
+   "size": "tiny",
+   "work_s": 300,
+   "mat_from_input": true
+  },
+  "bell_small": {
+   "cls": "cast",
+   "inputs": [
+    {
+     "mat_any": [
+      "bronze",
+      "copper"
+     ],
+     "kg": 0.25
+    }
+   ],
+   "mass_kg": 0.2,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 2400,
+   "mat_from_input": true
+  },
+  "raw_pot": {
+   "cls": "mould",
+   "inputs": [
+    {
+     "mat_any": [
+      "clay"
+     ],
+     "kg": 1.6
+    }
+   ],
+   "mass_kg": 1.5,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 2400,
+   "fine": true
+  },
+  "raw_bowl": {
+   "cls": "mould",
+   "inputs": [
+    {
+     "mat_any": [
+      "clay"
+     ],
+     "kg": 0.7
+    }
+   ],
+   "mass_kg": 0.6,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 1200
+  },
+  "raw_brick": {
+   "cls": "mould",
+   "inputs": [
+    {
+     "mat_any": [
+      "clay"
+     ],
+     "kg": 3.2
+    }
+   ],
+   "mass_kg": 3,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 300
+  },
+  "raw_crucible": {
+   "cls": "mould",
+   "inputs": [
+    {
+     "mat_any": [
+      "clay"
+     ],
+     "kg": 0.9
+    }
+   ],
+   "mass_kg": 0.8,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 1800,
+   "fine": true
+  },
+  "raw_mold": {
+   "cls": "mould",
+   "inputs": [
+    {
+     "mat_any": [
+      "clay"
+     ],
+     "kg": 1.1
+    }
+   ],
+   "mass_kg": 1,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 1800,
+   "fine": true
+  },
+  "wax_model": {
+   "cls": "mould",
+   "inputs": [
+    {
+     "mat_any": [
+      "wax"
+     ],
+     "kg": 0.2
+    }
+   ],
+   "mass_kg": 0.2,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 2400,
+   "fine": true
+  },
+  "clay_pot": {
+   "cls": "fire_clay",
+   "from": "raw_pot",
+   "yield": 0.87,
+   "kind": "container",
+   "size": "small"
+  },
+  "bowl": {
+   "cls": "fire_clay",
+   "from": "raw_bowl",
+   "yield": 0.87,
+   "kind": "container",
+   "size": "small"
+  },
+  "brick": {
+   "cls": "fire_clay",
+   "from": "raw_brick",
+   "yield": 0.87,
+   "kind": "misc",
+   "size": "small"
+  },
+  "crucible": {
+   "cls": "fire_clay",
+   "from": "raw_crucible",
+   "yield": 0.87,
+   "kind": "container",
+   "size": "small"
+  },
+  "mold": {
+   "cls": "fire_clay",
+   "from": "raw_mold",
+   "yield": 0.87,
+   "kind": "tool",
+   "size": "small"
+  },
+  "thread": {
+   "cls": "spin",
+   "inputs": [
+    {
+     "mat_any": [
+      "wool",
+      "flax",
+      "hemp",
+      "cotton",
+      "bast"
+     ],
+     "kg": 0.105
+    }
+   ],
+   "mass_kg": 0.1,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 20000
+  },
+  "cloth": {
+   "cls": "weave",
+   "inputs": [
+    {
+     "mat_any": [
+      "thread"
+     ],
+     "kg": 0.31
+    }
+   ],
+   "mass_kg": 0.3,
+   "kind": "misc",
+   "size": "medium",
+   "work_s": 27000
+  },
+  "braid": {
+   "cls": "weave",
+   "inputs": [
+    {
+     "mat_any": [
+      "thread"
+     ],
+     "kg": 0.02
+    }
+   ],
+   "mass_kg": 0.02,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 3600,
+   "tool_none_ok": true
+  },
+  "shirt": {
+   "cls": "sew",
+   "inputs": [
+    {
+     "mat_any": [
+      "cloth"
+     ],
+     "kg": 0.35
+    },
+    {
+     "mat_any": [
+      "thread",
+      "sinew"
+     ],
+     "kg": 0.01
+    }
+   ],
+   "mass_kg": 0.3,
+   "kind": "clothing",
+   "size": "medium",
+   "work_s": 28800
+  },
+  "sack": {
+   "cls": "sew",
+   "inputs": [
+    {
+     "mat_any": [
+      "cloth",
+      "leather"
+     ],
+     "kg": 0.32
+    },
+    {
+     "mat_any": [
+      "thread",
+      "sinew"
+     ],
+     "kg": 0.005
+    }
+   ],
+   "mass_kg": 0.3,
+   "kind": "container",
+   "size": "medium",
+   "work_s": 5400
+  },
+  "cloak": {
+   "cls": "sew",
+   "inputs": [
+    {
+     "mat_any": [
+      "cloth",
+      "felt",
+      "wool"
+     ],
+     "kg": 1.6
+    },
+    {
+     "mat_any": [
+      "thread",
+      "sinew"
+     ],
+     "kg": 0.03
+    }
+   ],
+   "mass_kg": 1.5,
+   "kind": "clothing",
+   "size": "medium",
+   "work_s": 14400
+  },
+  "bag": {
+   "cls": "sew",
+   "inputs": [
+    {
+     "mat_any": [
+      "leather"
+     ],
+     "kg": 0.55
+    },
+    {
+     "mat_any": [
+      "thread",
+      "sinew"
+     ],
+     "kg": 0.01
+    }
+   ],
+   "mass_kg": 0.5,
+   "kind": "container",
+   "size": "medium",
+   "work_s": 10800
+  },
+  "hide_shoes": {
+   "cls": "sew",
+   "inputs": [
+    {
+     "mat_any": [
+      "leather"
+     ],
+     "kg": 0.45
+    },
+    {
+     "mat_any": [
+      "thread",
+      "sinew",
+      "leather"
+     ],
+     "kg": 0.02
+    }
+   ],
+   "mass_kg": 0.4,
+   "kind": "clothing",
+   "size": "small",
+   "work_s": 7200
+  },
+  "basket": {
+   "cls": "plait",
+   "inputs": [
+    {
+     "mat_any": [
+      "withy",
+      "bast",
+      "reed"
+     ],
+     "kg": 0.9
+    }
+   ],
+   "mass_kg": 0.8,
+   "kind": "container",
+   "size": "medium",
+   "work_s": 14400
+  },
+  "mat": {
+   "cls": "plait",
+   "inputs": [
+    {
+     "mat_any": [
+      "reed",
+      "grass",
+      "bast"
+     ],
+     "kg": 1.1
+    }
+   ],
+   "mass_kg": 1,
+   "kind": "misc",
+   "size": "large",
+   "work_s": 10800
+  },
+  "rope": {
+   "cls": "plait",
+   "spec": "rope",
+   "inputs": [
+    {
+     "mat_any": [
+      "bast",
+      "hemp",
+      "thread",
+      "grass",
+      "flax"
+     ],
+     "kg": 1.6
+    }
+   ],
+   "mass_kg": 1.5,
+   "kind": "rope",
+   "size": "medium",
+   "work_s": 10800
+  },
+  "bast_shoes": {
+   "cls": "plait",
+   "inputs": [
+    {
+     "mat_any": [
+      "bast"
+     ],
+     "kg": 0.45
+    }
+   ],
+   "mass_kg": 0.4,
+   "kind": "clothing",
+   "size": "small",
+   "work_s": 7200
+  },
+  "net": {
+   "cls": "plait",
+   "inputs": [
+    {
+     "mat_any": [
+      "thread",
+      "hemp"
+     ],
+     "kg": 1
+    }
+   ],
+   "mass_kg": 1,
+   "kind": "misc",
+   "size": "large",
+   "work_s": 36000,
+   "fine": true
+  },
+  "nest": {
+   "cls": "plait",
+   "inputs": [
+    {
+     "mat_any": [
+      "grass",
+      "withy",
+      "reed",
+      "bast"
+     ],
+     "kg": 0.2
+    }
+   ],
+   "mass_kg": 0.2,
+   "kind": "misc",
+   "size": "small",
+   "work_s": 7200
+  },
+  "leather": {
+   "cls": "tan",
+   "from": "hide",
+   "yield": 0.5,
+   "kind": "misc",
+   "size": "medium"
+  },
+  "flake": {
+   "cls": "knap",
+   "inputs": [
+    {
+     "mat_any": [
+      "flint"
+     ],
+     "kg": 0.1
+    }
+   ],
+   "mass_kg": 0.05,
+   "kind": "tool",
+   "size": "small",
+   "work_s": 300
+  },
+  "hand_axe": {
+   "cls": "knap",
+   "inputs": [
+    {
+     "mat_any": [
+      "flint"
+     ],
+     "kg": 0.9
+    }
+   ],
+   "mass_kg": 0.5,
+   "kind": "tool",
+   "size": "small",
+   "work_s": 3600
+  },
+  "felt": {
+   "cls": "felt",
+   "inputs": [
+    {
+     "mat_any": [
+      "wool"
+     ],
+     "kg": 1.1
+    }
+   ],
+   "mass_kg": 1,
+   "kind": "misc",
+   "size": "medium",
+   "work_s": 10800
+  },
+  "hut": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 25,
+     "form_any": [
+      "pole",
+      "stick",
+      "log"
+     ]
+    },
+    {
+     "mat_any": [
+      "grass",
+      "reed",
+      "bark"
+     ],
+     "kg": 8
+    }
+   ],
+   "mass_kg": 33,
+   "kind": "misc",
+   "size": "huge",
+   "work_s": 7200,
+   "at": "place",
+   "room_m2": 4
+  },
+  "lean_to": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 35,
+     "form_any": [
+      "pole",
+      "log",
+      "board"
+     ]
+    },
+    {
+     "mat_any": [
+      "reed",
+      "grass",
+      "bark",
+      "cloth"
+     ],
+     "kg": 10
+    },
+    {
+     "mat_any": [
+      "rope",
+      "bast",
+      "iron"
+     ],
+     "kg": 1
+    }
+   ],
+   "mass_kg": 46,
+   "kind": "misc",
+   "size": "huge",
+   "work_s": 14400,
+   "at": "place",
+   "room_m2": 6
+  },
+  "fence": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 40,
+     "form_any": [
+      "pole",
+      "stick"
+     ]
+    },
+    {
+     "mat_any": [
+      "withy",
+      "bast",
+      "rope"
+     ],
+     "kg": 10
+    }
+   ],
+   "mass_kg": 50,
+   "kind": "misc",
+   "size": "huge",
+   "work_s": 18000,
+   "at": "place",
+   "room_m2": 10
+  },
+  "raft": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 150,
+     "form_any": [
+      "log"
+     ]
+    },
+    {
+     "mat_any": [
+      "rope",
+      "bast",
+      "withy"
+     ],
+     "kg": 3
+    }
+   ],
+   "mass_kg": 153,
+   "kind": "float",
+   "size": "huge",
+   "work_s": 21600,
+   "at": "place",
+   "room_m2": 8,
+   "lift": true
+  },
+  "ladder": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 8,
+     "form_any": [
+      "pole",
+      "stick",
+      "board"
+     ]
+    },
+    {
+     "mat_any": [
+      "rope",
+      "bast",
+      "iron"
+     ],
+     "kg": 0.5
+    }
+   ],
+   "mass_kg": 8.5,
+   "kind": "misc",
+   "size": "huge",
+   "work_s": 5400
+  },
+  "bench": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 10,
+     "form_any": [
+      "board",
+      "log",
+      "block"
+     ]
+    },
+    {
+     "mat_any": [
+      "iron",
+      "glue"
+     ],
+     "kg": 0.1
+    }
+   ],
+   "mass_kg": 10,
+   "kind": "misc",
+   "size": "large",
+   "work_s": 7200,
+   "at": "place"
+  },
+  "box": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood"
+     ],
+     "kg": 5,
+     "form_any": [
+      "board"
+     ]
+    },
+    {
+     "mat_any": [
+      "iron",
+      "glue"
+     ],
+     "kg": 0.1
+    }
+   ],
+   "mass_kg": 5,
+   "kind": "container",
+   "size": "medium",
+   "work_s": 5400
+  },
+  "hearth": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "stone",
+      "ceramic",
+      "clay"
+     ],
+     "kg": 40
+    }
+   ],
+   "mass_kg": 40,
+   "kind": "misc",
+   "size": "large",
+   "work_s": 5400,
+   "at": "place",
+   "room_m2": 2,
+   "tool_none_ok": true
+  },
+  "dam": {
+   "cls": "build",
+   "inputs": [
+    {
+     "mat_any": [
+      "wood",
+      "withy"
+     ],
+     "kg": 30
+    },
+    {
+     "mat_any": [
+      "clay",
+      "grass",
+      "stone"
+     ],
+     "kg": 20
+    }
+   ],
+   "mass_kg": 50,
+   "kind": "misc",
+   "size": "huge",
+   "work_s": 36000,
+   "at": "place",
+   "room_m2": 6,
+   "tool_none_ok": true
+  }
+ }
+}

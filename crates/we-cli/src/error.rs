@@ -1,0 +1,216 @@
+//! Exit codes and the JSON error envelope of the CLI (ARCHITECTURE.md 10.3).
+//!
+//! Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (all from 10.3), and
+//! \[NEW\] 4 for a runtime failure that is none of those (I/O, a locked save, a failed genesis).
+use serde_json::{json, Value};
+use we_core::record::StoreError;
+use we_world::{AttachError, ControlError, GenesisError, LoadError, RollbackError, SceneError};
+
+/// Everything went well.
+pub const EXIT_OK: i32 = 0;
+/// Bad command line or bad input file (10.3).
+pub const EXIT_USAGE: i32 = 1;
+/// The save failed verification (10.3).
+pub const EXIT_VERIFY: i32 = 2;
+/// The save was written by another format, engine or RNG version (10.3).
+pub const EXIT_VERSION: i32 = 3;
+/// \[NEW\] A runtime failure: I/O, a locked save, a genesis that found no place.
+pub const EXIT_RUNTIME: i32 = 4;
+
+/// A failure of one command: an exit code, a stable snake_case code and a detail text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliError {
+    pub exit: i32,
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl CliError {
+    pub fn new(exit: i32, code: &'static str, detail: impl Into<String>) -> CliError {
+        CliError {
+            exit,
+            code,
+            detail: detail.into(),
+        }
+    }
+    pub fn usage(code: &'static str, detail: impl Into<String>) -> CliError {
+        CliError::new(EXIT_USAGE, code, detail)
+    }
+    pub fn runtime(code: &'static str, detail: impl Into<String>) -> CliError {
+        CliError::new(EXIT_RUNTIME, code, detail)
+    }
+    pub fn verify(code: &'static str, detail: impl Into<String>) -> CliError {
+        CliError::new(EXIT_VERIFY, code, detail)
+    }
+    /// The JSON line printed for this error.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "ok": false,
+            "exit": self.exit,
+            "error": {"code": self.code, "detail": self.detail},
+        })
+    }
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.detail)
+    }
+}
+
+impl From<StoreError> for CliError {
+    fn from(e: StoreError) -> CliError {
+        let d = e.to_string();
+        match e {
+            StoreError::VersionMismatch { .. } => {
+                CliError::new(EXIT_VERSION, "version_mismatch", d)
+            }
+            StoreError::ManifestMissing => CliError::verify("manifest_missing", d),
+            StoreError::Corrupt(_) => CliError::verify("corrupt", d),
+            StoreError::ChainBroken(_) => CliError::verify("chain_broken", d),
+            StoreError::Locked => CliError::runtime("locked", d),
+            StoreError::ReadOnly(_) => CliError::runtime("read_only", d),
+            StoreError::NotKept(_) => CliError::usage("not_kept", d),
+            StoreError::BeforeSeal => CliError::usage("before_seal", d),
+            StoreError::StaleSeq { .. } => CliError::runtime("stale_seq", d),
+            StoreError::Io(_) => CliError::runtime("io", d),
+        }
+    }
+}
+
+impl From<GenesisError> for CliError {
+    fn from(e: GenesisError) -> CliError {
+        let d = e.to_string();
+        match e {
+            GenesisError::Config(_) => CliError::usage("config", d),
+            GenesisError::Spec(_) => CliError::usage("genesis_spec", d),
+            GenesisError::NotEmpty => CliError::usage("not_empty", d),
+            GenesisError::Store(s) => CliError::from(s),
+            GenesisError::Cosmos(_)
+            | GenesisError::NoSuitablePlace { .. }
+            | GenesisError::Sim(_) => CliError::runtime("genesis", d),
+        }
+    }
+}
+
+impl From<LoadError> for CliError {
+    fn from(e: LoadError) -> CliError {
+        let d = e.to_string();
+        match e {
+            LoadError::VersionMismatch { .. } => CliError::new(EXIT_VERSION, "version_mismatch", d),
+            LoadError::Store(s) => CliError::from(s),
+            LoadError::Empty => CliError::runtime("empty", d),
+            LoadError::Snapshot(_) => CliError::verify("snapshot", d),
+            LoadError::Drift(_) => CliError::verify("drift", d),
+            LoadError::Replay(_) => CliError::verify("replay", d),
+            LoadError::Genesis(g) => CliError::from(g),
+            LoadError::WorldKeys(_) => CliError::usage("config", d),
+        }
+    }
+}
+
+impl From<RollbackError> for CliError {
+    fn from(e: RollbackError) -> CliError {
+        let d = e.to_string();
+        match e {
+            RollbackError::NotKept(_) => CliError::usage("not_kept", d),
+            RollbackError::Store(s) => CliError::from(s),
+            RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
+        }
+    }
+}
+
+/// Stable code of an attach failure (also the protocol error code).
+pub fn attach_code(e: &AttachError) -> &'static str {
+    match e {
+        AttachError::UnknownPerson(_) => "unknown_person",
+        AttachError::Dead(_) => "dead",
+        AttachError::NoBody(_) => "no_body",
+        AttachError::Taken(..) => "taken",
+    }
+}
+
+/// Stable code of a controller-port failure.
+pub fn control_code(e: &ControlError) -> &'static str {
+    match e {
+        ControlError::NotAttached(_) => "not_attached",
+        ControlError::Died(_) => "died",
+        ControlError::Observation(_) => "observation",
+    }
+}
+
+/// Stable code of a scene failure.
+pub fn scene_code(e: &SceneError) -> &'static str {
+    match e {
+        SceneError::StartBeforeClock => "scene_before_clock",
+        SceneError::Spec(_) => "scene_spec",
+        SceneError::Held(_) => "scene_held",
+        SceneError::NoPlace(_) => "scene_no_place",
+        SceneError::Link(_) => "scene_link",
+        SceneError::Unknown => "unknown_scene",
+    }
+}
+
+impl From<AttachError> for CliError {
+    fn from(e: AttachError) -> CliError {
+        CliError::usage(attach_code(&e), e.to_string())
+    }
+}
+
+impl From<ControlError> for CliError {
+    fn from(e: ControlError) -> CliError {
+        CliError::runtime(control_code(&e), e.to_string())
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(e: std::io::Error) -> CliError {
+        CliError::runtime("io", e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_errors_map_to_the_spec_exit_codes() {
+        let v = we_world::engine::versions();
+        assert_eq!(
+            CliError::from(StoreError::VersionMismatch { found: v }).exit,
+            EXIT_VERSION
+        );
+        assert_eq!(
+            CliError::from(StoreError::Corrupt("x".into())).exit,
+            EXIT_VERIFY
+        );
+        assert_eq!(CliError::from(StoreError::Locked).exit, EXIT_RUNTIME);
+        assert_eq!(
+            CliError::from(StoreError::NotKept(we_core::id::EventSeq(3))).exit,
+            EXIT_USAGE
+        );
+        let e = CliError::usage("bad", "detail");
+        let j = e.to_json();
+        assert_eq!(j["ok"], false);
+        assert_eq!(j["exit"], 1);
+        assert_eq!(j["error"]["code"], "bad");
+    }
+
+    #[test]
+    fn load_errors_keep_version_and_verification_apart() {
+        let vm = LoadError::VersionMismatch {
+            save: "a".into(),
+            engine: "b".into(),
+        };
+        assert_eq!(CliError::from(vm).exit, EXIT_VERSION);
+        assert_eq!(
+            CliError::from(LoadError::Drift("d".into())).exit,
+            EXIT_VERIFY
+        );
+        assert_eq!(CliError::from(LoadError::Empty).exit, EXIT_RUNTIME);
+        assert_eq!(
+            CliError::from(GenesisError::Config("c".into())).exit,
+            EXIT_USAGE
+        );
+    }
+}

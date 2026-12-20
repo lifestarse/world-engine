@@ -1,0 +1,206 @@
+{
+ "name": "premodern",
+ "jobs": [
+  {
+   "occupation": "farmer",
+   "workplace": "farm",
+   "wage": 0.8,
+   "min_rank": 0,
+   "item": "sickle",
+   "scope": "anywhere",
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "herder",
+   "workplace": "pasture",
+   "wage": 0.8,
+   "min_rank": 0,
+   "item": "staff",
+   "scope": "anywhere",
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "potter",
+   "workplace": "workshop",
+   "wage": 1,
+   "min_rank": 0,
+   "item": "clay_knife",
+   "scope": "anywhere",
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "weaver",
+   "workplace": "workshop",
+   "wage": 1,
+   "min_rank": 0,
+   "item": "spindle",
+   "scope": "anywhere",
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "smith",
+   "workplace": "smithy",
+   "wage": 1.2,
+   "min_rank": 1,
+   "item": "hammer",
+   "scope": "anywhere",
+   "first_tier": 1,
+   "last_tier": 4
+  },
+  {
+   "occupation": "merchant",
+   "workplace": "market",
+   "wage": 1.5,
+   "min_rank": 2,
+   "item": "scales",
+   "scope": "town",
+   "first_tier": 1,
+   "last_tier": 4
+  },
+  {
+   "occupation": "scribe",
+   "workplace": "chancery",
+   "wage": 1.4,
+   "min_rank": 2,
+   "item": "stylus",
+   "scope": "town",
+   "first_tier": 1,
+   "last_tier": 4
+  },
+  {
+   "occupation": "guard",
+   "workplace": "gate",
+   "wage": 1,
+   "min_rank": 1,
+   "item": "spear",
+   "scope": "town",
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "innkeeper",
+   "workplace": "inn",
+   "wage": 1.2,
+   "min_rank": 1,
+   "item": "ladle",
+   "scope": "town",
+   "first_tier": 2,
+   "last_tier": 4
+  },
+  {
+   "occupation": "fisher",
+   "workplace": "harbor",
+   "wage": 0.9,
+   "min_rank": 0,
+   "item": "net",
+   "scope": {
+    "tag": "harbor"
+   },
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "fisher",
+   "workplace": "shore",
+   "wage": 0.9,
+   "min_rank": 0,
+   "item": "net",
+   "scope": {
+    "tag": "lake"
+   },
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "ferryman",
+   "workplace": "ferry",
+   "wage": 0.9,
+   "min_rank": 0,
+   "item": "pole",
+   "scope": {
+    "tag": "river"
+   },
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "miner",
+   "workplace": "mine",
+   "wage": 1.1,
+   "min_rank": 0,
+   "item": "pick",
+   "scope": {
+    "tag": "ore"
+   },
+   "first_tier": 1,
+   "last_tier": 4
+  },
+  {
+   "occupation": "salt_boiler",
+   "workplace": "saltworks",
+   "wage": 1,
+   "min_rank": 0,
+   "item": "rake",
+   "scope": {
+    "tag": "salt"
+   },
+   "first_tier": 0,
+   "last_tier": 4
+  },
+  {
+   "occupation": "carter",
+   "workplace": "pass_road",
+   "wage": 1,
+   "min_rank": 0,
+   "item": "whip",
+   "scope": {
+    "tag": "pass"
+   },
+   "first_tier": 1,
+   "last_tier": 4
+  },
+  {
+   "occupation": "ploughman",
+   "workplace": "field",
+   "wage": 0.8,
+   "min_rank": 0,
+   "item": "hoe",
+   "scope": {
+    "tag": "farmland"
+   },
+   "first_tier": 0,
+   "last_tier": 4
+  }
+ ],
+ "things": [
+  "comb",
+  "mirror",
+  "ring",
+  "scarf",
+  "cup",
+  "blanket",
+  "candle",
+  "needle_case",
+  "amulet",
+  "belt",
+  "purse",
+  "flute",
+  "dice",
+  "whetstone"
+ ],
+ "kit": [
+  {
+   "first_tier": 0,
+   "last_tier": 4,
+   "items": [
+    "knife",
+    "pouch",
+    "fire_striker"
+   ]
+  }
+ ]
+}

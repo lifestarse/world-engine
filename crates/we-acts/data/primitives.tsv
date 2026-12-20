@@ -1,0 +1,68 @@
+# The 65 primitives (s11 3.1; Python sim/acts/data/core/primitives.tsv). Columns are tab separated.
+# src: timing:<key> = body timing table, MTM-1:<elements> = Methods-Time Measurement, est = order-of-magnitude estimate [unverified].
+prim	group	roles	needs	effects	sight	sound	smell	base_s	src	met	skill	diff	risk	trace
+move_self	body	destination,source,manner	awake	place:actor	motion	quiet		0.75	timing:step	walk	athletics	routine	fall	footprint
+posture	body	manner	awake	posture	figure	quiet		1.5	timing:stand_up	stand				
+grasp	body	patient,source	awake hands:1 grip reach:patient lift:patient	hold:patient	figure	quiet		1.0	timing:take	stand				
+release	body	patient,destination	awake held:patient	drop:patient	figure	quiet		0.3	MTM-1:RL1+M	stand				
+carry	body	patient,destination	awake hands:1 grip held:patient lift:patient	at:patient:actor	figure	quiet		1.0	timing:step	carry	athletics	routine	strain	footprint
+exert_force	body	patient,destination,manner	awake reach:patient	state:patient:moved	figure	noise		2.0	est	lift	athletics	easy	strain	
+throw	body	patient,destination	awake hands:1 held:patient	at:patient:destination	figure	noise		1.0	est	stand	athletics	easy		
+strike	body	patient,instrument	awake reach:patient	state:patient:struck	figure	noise		0.6	timing:strike	fight	melee	easy	hurt	
+place	thing	patient,destination	awake hands:1 held:patient	at:patient:destination	figure	quiet		0.8	MTM-1:M+P	stand				
+attach	thing	patient,destination,instrument	awake hands:2 fine held:patient prop:patient:attachable	state:patient:attached	detail	quiet		5	est	hands	craft	easy		
+detach	thing	patient,source	awake hands:1 reach:patient prop:patient:attached	state:patient:detached	detail	quiet		3	est	hands	craft	easy		
+open	thing	patient,instrument	awake hands:1 reach:patient prop:patient:openable	state:patient:open	figure	quiet			timing:open_door	stand				
+close	thing	patient	awake hands:1 reach:patient prop:patient:openable	state:patient:closed	figure	quiet			timing:close_door	stand				
+wear	thing	patient	awake hands:1 held:patient prop:patient:wearable	state:patient:worn	figure	quiet		20	est	stand				
+doff	thing	patient	awake hands:1 prop:patient:worn	state:patient:off	figure	quiet		15	est	stand				
+operate	thing	patient,manner	awake hands:1 reach:patient prop:patient:mechanism	state:patient:operated	detail	noise		3	est	hands	craft	average		
+cut	matter	patient,instrument	awake hands:1 fine reach:patient prop:patient:cuttable tool:instrument:sharp	state:patient:cut	detail	quiet		4	est	hands	craft	easy	cut	shavings
+break	matter	patient,instrument	awake hands:1 reach:patient prop:patient:breakable	state:patient:broken	figure	noise		2	est	lift	athletics	easy	strain	debris
+deform	matter	patient,instrument,manner	awake hands:2 reach:patient prop:patient:deformable	state:patient:shaped	detail	quiet		30	est	hands	craft	average		
+mix	matter	material,destination	awake hands:1 prop:material:mixable tool:destination:container	made:mixture	detail	quiet		20	est	hands	craft	easy		
+pour	matter	patient,destination	awake hands:1 held:patient prop:patient:liquid	state:patient:poured	figure	quiet		3	est	stand			spill	stain
+apply_substance	matter	material,patient	awake hands:1 reach:patient prop:material:substance	state:patient:coated	detail	quiet	faint	10	est	hands	craft	routine		stain
+remove_substance	matter	patient,instrument	awake hands:1 reach:patient	state:patient:clean	figure	quiet		30	est	hands				
+heat	matter	patient,instrument	awake reach:patient place:fire	state:patient:hot	figure	quiet	faint	60	est	cook	craft	easy	burn	
+cool	matter	patient	awake reach:patient	state:patient:cool	detail			60	est	stand				
+ignite	matter	patient,instrument	awake hands:2 fine reach:patient prop:patient:flammable place:fire	state:patient:burning	figure	quiet	clear	30	est	hands	craft	average	burn	ash
+extinguish	matter	patient,material	awake reach:patient prop:patient:burning	state:patient:out	figure	noise	clear	10	est	stand			burn	ash
+wet	matter	patient	awake reach:patient place:water	state:patient:wet	figure	quiet		5	est	stand				
+dry	matter	patient	awake reach:patient prop:patient:wet	state:patient:dry	figure			600	est	stand				
+assemble	matter	material,instrument,patient	awake hands:2 fine prop:material:part	made:thing	detail	noise		120	est	hands	craft	average	cut	shavings
+dismantle	matter	patient,instrument	awake hands:2 reach:patient prop:patient:assembled	state:patient:apart	detail	noise		60	est	hands	craft	average	cut	debris
+plant	matter	material,place	awake hands:1 place:ground prop:material:seed	trace:planted	figure	quiet		30	est	garden	craft	easy		dug
+harvest	matter	patient	awake hands:1 reach:patient prop:patient:ripe	made:produce	figure	quiet		10	est	garden	craft	routine		
+dig	matter	place,instrument	awake place:ground	trace:hole	figure	noise		120	est	dig	athletics	easy	strain	dug
+ingest	body_ex	patient	awake reach:patient prop:patient:edible	need:food	detail	quiet		30	est	sit			choke	
+expel	body_ex	manner	awake	need:relief	figure	noise	clear	60	est	stand				
+breathe_hold	body_ex		awake	need:breath	detail			5	est	stand				
+rest	body_ex	place	awake	need:rest	figure			60	est	sit				
+sleep	body_ex	place		need:sleep	figure	quiet		600	est	sleep				
+groom	body_ex	patient,instrument	awake	state:patient:groomed	figure	quiet		60	est	stand				
+treat	body_ex	patient,instrument	awake hands:2 fine reach:patient prop:patient:alive	state:patient:treated	detail	quiet		30	timing:bandage	stand	surgery	average		stain
+body_contact	body_ex	patient,manner	awake reach:patient prop:patient:alive	signal:touch	figure	quiet		2	est	stand				
+perceive	mind	patient,manner	awake	known:patient	detail			3	est	stand	attention	routine		
+search	mind	place,patient	awake	found	figure	quiet		30	est	stand	attention	easy		
+measure	mind	patient,instrument	awake fine reach:patient	known:patient	detail			10	est	stand	craft	easy		
+recall	mind	topic	awake	known:topic				3	est	sit				
+practice	mind	topic,instrument	awake	skill:topic	figure	quiet		600	est	stand	craft	easy		
+say	sign	recipient,topic	awake speech	signal:say		noise		2	timing:syllable	stand				
+gesture	sign	recipient,manner	awake	signal:gesture	figure			1	est	stand				
+show	sign	patient,recipient	awake hands:1 held:patient	signal:show	figure			2	est	stand				
+emit_sound	sign	manner	awake	signal:sound		loud		1	est	stand				
+write_mark	sign	instrument,patient,topic	awake hands:1 fine light tool:instrument:writing	made:text	detail	quiet		60	est	sit	craft	easy		
+read_mark	sign	patient	awake light prop:patient:text	known:patient	detail			30	est	sit				
+express	sign	manner	awake	signal:express	figure	noise		3	est	stand				
+transfer_possession	society	patient,recipient	awake hands:1 held:patient	owner:patient:recipient	figure	quiet		2	timing:hand_over	stand				
+exchange	society	patient,recipient,material	awake hands:1 held:patient	owner:patient:recipient	figure	quiet		10	est	stand	persuasion	easy		
+bind	society	recipient,topic	awake speech	obligation	figure	quiet		10	est	stand				
+command	society	recipient,topic	awake speech	signal:command	figure	noise		3	est	stand	persuasion	easy		
+permit	society	recipient,topic	awake speech	signal:permit	figure	quiet		3	est	stand				
+declare	society	patient,topic	awake speech	signal:declare	figure	noise		10	est	stand				
+rite	society	patient,place,topic	awake	signal:rite	figure	noise	faint	300	est	stand				
+wait	time	amount	awake	time	figure			60	est	stand				
+keep_doing	time		awake	process	figure			60	est	stand				
+stop	time		awake	process	figure			1	est	stand				
+control_creature	society	patient,destination,manner	awake reach:patient prop:patient:tame	state:patient:led	figure	noise		10	est	stand	athletics	average	hurt	footprint

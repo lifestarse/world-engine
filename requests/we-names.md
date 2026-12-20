@@ -1,0 +1,70 @@
+# Requests from we-names
+
+## 1. Approximate quantities need a home perception can reach
+
+s05 3.12 keeps `round_sig` / `ApproxBand` / `handful_count` in the language-agnostic core "for perception".
+They are implemented in `we_names::approx`, but `we-perception` (layer 2) depends only on contracts and checks
+(ARCHITECTURE.md section 4), so it cannot call them. Options: add the edge `we-perception -> we-names`
+(architecture change), or move the module to `we-checks`. The module is self-contained (no names types) and
+can be copied as is.
+
+## 2. WorldState.names
+
+`NameRegistry` (we-names) holds both the name overrides and the `LanguageTree` of history-made language
+splits (s05 8.3). Both are needed to resolve names in split languages, so `WorldState.names` alone is
+enough; no extra field is needed. Name reads go through `NameRegistry::name_of(&NameService, &NameRequest)`.
+`NameService` is not state: build it once per world from `NamesSettings` and keep it in the oracles bundle;
+store `NameService::generator_hash()` in the snapshot (s05 8.10).
+
+## 3. Spec erratum (s05 2.5)
+
+The meaning list has 64 rows, not 65 (the Python file has 65 lines including the header).
+
+## 4. Owner decision 7 applied
+
+No Russian orthography/declension plugin and no Earth name data are built. The real-name bank mechanism is
+generic (`RealNameBank::from_pack`; culture rules such as feminine surname forms and patronymics are data in
+the pack). The `lang-ru` feature is not declared.
+
+## 5. Workspace warning (not ours)
+
+`cargo` warns "unused workspace dependency libm" (see requests/we-core.md item 1).
+
+## 6. Pass 2: feature rules (FYI for we-society / we-history callers; no action needed)
+
+- New `we_names::rule` module: `FeatureRule` (data-driven sound changes in a string notation, e.g.
+  `"C > 0 / V _ #"`, `"V > harmony(back,round) !final"`); serialized as its notation string.
+- `NameRegistry::split_language_with(parent, at, centuries, rules)` and `LanguageTree::split_with` let
+  history attach rules to a split. `LanguageSplit` and `SplitNode` gained an optional `rules` field
+  (omitted when empty, so old JSON still loads). `SplitNode` is no longer `Copy`.
+- Splits now also draw one rule preset with p = 0.3 (own sub-stream), so split-language names changed:
+  `GENERATOR_VERSION` is now 2. Base-language names are unchanged (the golden sample still passes).
+- New error variant `NameError::BadRule`.
+
+## 7. Pass 3: review fixes (FYI; no action needed)
+
+- `NameRegistry` keys every entry point by `NameKey::normalized()` (a directly built `Raw("country:1")` is
+  `State(1)`), and `assign` re-keys part records (`NameRecord::rekey`).
+- Bank draws take the uniqueness variant (`<lang>|<key>|v<n>` for n > 0); `person_name` on bank cultures
+  follows the father's line / house / mother's line and the marriage rule (`wife_keeps_surname`).
+- New `NameService::person_names_unique` (s05 8.6 sibling uniqueness); a non-zero variant skips namesakes.
+- `NamingConvention.feminine_surname_src` (optional) fixes B2 for native spellings in another script.
+- Records validate plugin forms (invalid ones are frozen with source Guess); whole source = worst of parts.
+- `GENERATOR_VERSION` is now 3 (bank feminine src changed). Procedural names are unchanged.
+
+## Integration round 1 status (2026-12-20)
+
+- RESOLVED: item 5 - the workspace warning is gone.
+- OPEN: items 1-2 (a home for approximate quantities, `WorldState.names` use) - not implemented. we-sim now holds a `NameService` in `WorldOracles.names` and names newborns and generated residents with their sex.
+
+## Integration round 2 status (2026-12-20)
+
+- RESOLVED: we-society now asks for sexed person names (`NameRequest::person` with the known person's sex) and has `names_sex` / `contract_sex` helpers.
+- OPEN: items 1-2; the 64-row meaning list question stays for DECISIONS.
+
+## Integration round 3 status (2026-12-20)
+
+- No item of this file was resolved in round 3; the OPEN items of round 2 stand.
+
+## Owner decision (2026-12-20)
+- RESOLVED by DECISIONS.md item 17.

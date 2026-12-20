@@ -1,0 +1,571 @@
+{
+ "lick_self": {
+  "atus": "010201",
+  "group": "beast",
+  "species": "tongue",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "groom",
+    "actor",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   2,
+   40
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.clean",
+     "improve"
+    ],
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "loose_hair"
+  ]
+ },
+ "lick_wound": {
+  "atus": "010301",
+  "group": "beast",
+  "patient": "wound",
+  "species": "tongue",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_has_wound"
+  ],
+  "plan": [
+   [
+    "groom",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   2,
+   60
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "clean_partly"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "blood"
+  ]
+ },
+ "lick_young": {
+  "atus": "030101",
+  "group": "beast",
+  "patient": "other",
+  "species": "tongue",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_small"
+  ],
+  "plan": [
+   [
+    "groom",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   20
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.clean",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "body.breathing",
+     "stimulate"
+    ],
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "allogroom": {
+  "atus": "030101",
+  "group": "beast",
+  "patient": "other",
+  "species": "paws_or_mouth",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still"
+  ],
+  "plan": [
+   [
+    "groom",
+    "actor",
+    "patient"
+   ],
+   [
+    "search",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   15,
+   3,
+   60
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.lice",
+     "improve"
+    ],
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ],
+    [
+     "patient",
+     "state",
+     "bond.groomed_by",
+     "add:actor"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "shake_off": {
+  "atus": "010201",
+  "group": "beast",
+  "species": "fur",
+  "needs": [
+   "awake",
+   "not_in_water",
+   "is_wet"
+  ],
+  "plan": [
+   [
+    "exert_force",
+    "actor",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.05,
+   0.02,
+   0.2
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "spray_drops"
+  ]
+ },
+ "wallow": {
+  "atus": "010201",
+  "group": "beast",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "mud",
+   "dust",
+   "snow",
+   "sand"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "apply_substance",
+    "place",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.coat",
+     "set:coated"
+    ],
+    [
+     "actor",
+     "state",
+     "body.parasites",
+     "improve"
+    ],
+    [
+     "actor",
+     "state",
+     "body.warm",
+     "cool_if_mud"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wallow_pit",
+   "body_print"
+  ]
+ },
+ "make_lair": {
+  "atus": "020101",
+  "group": "beast",
+  "patient": "place",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "grass",
+   "leaves",
+   "straw",
+   "snow"
+  ],
+  "plan": [
+   [
+    "exert_force",
+    "actor",
+    "place"
+   ],
+   [
+    "deform",
+    "actor",
+    "material"
+   ],
+   [
+    "posture",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.bed",
+     "set:lair"
+    ]
+   ]
+  },
+  "made": "lair",
+  "sign": {},
+  "traces": [
+   "lair",
+   "trampled"
+  ]
+ },
+ "nurse_young": {
+  "atus": "030101",
+  "group": "beast",
+  "patient": "other",
+  "species": "lactation",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "lactating",
+   "patient_small"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "ingest",
+    "patient",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   2,
+   40
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "need",
+     "kcal",
+     "feed_infant"
+    ],
+    [
+     "patient",
+     "need",
+     "ml",
+     "feed_infant"
+    ],
+    [
+     "actor",
+     "need",
+     "kcal",
+     "-lactation"
+    ],
+    [
+     "actor",
+     "need",
+     "ml",
+     "-lactation"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "carry_young_mouth": {
+  "atus": "030101",
+  "group": "beast",
+  "patient": "other",
+  "species": "mouth",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_small",
+   "can_lift"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "release",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   2,
+   0.5,
+   30
+  ],
+  "met": "walk_3_2",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.where",
+     "set:destination"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "huddle": {
+  "atus": "010101",
+  "group": "beast",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "patient"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "rest",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   30,
+   5,
+   480
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.warm",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "body.warm",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "cold"
+  ]
+ },
+ "scratch": {
+  "atus": "010201",
+  "group": "beast",
+  "species": "any",
+  "needs": [
+   "awake"
+  ],
+  "place_opt": [
+   "rough_surface"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "place"
+   ],
+   [
+    "groom",
+    "actor",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.5,
+   0.1,
+   5
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.itch",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "loose_hair",
+   "rub_mark"
+  ],
+  "cues": [
+   "itchy"
+  ]
+ }
+}

@@ -1,0 +1,212 @@
+{
+ "bed_dent": {
+  "sense": "see",
+  "fade": "settle",
+  "life": "hours"
+ },
+ "rumpled_bed": {
+  "sense": "see",
+  "fade": "settle",
+  "life": "hours"
+ },
+ "bed_made": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "days"
+ },
+ "old_straw": {
+  "sense": "see",
+  "fade": "rot",
+  "life": "weeks"
+ },
+ "wet_patch": {
+  "sense": "see",
+  "fade": "evaporate",
+  "life": "hours"
+ },
+ "dirty_water": {
+  "sense": "see",
+  "fade": "evaporate",
+  "life": "hours"
+ },
+ "footprints_wet": {
+  "sense": "see",
+  "fade": "evaporate",
+  "life": "minutes"
+ },
+ "spray_drops": {
+  "sense": "see",
+  "fade": "evaporate",
+  "life": "minutes"
+ },
+ "drips": {
+  "sense": "see",
+  "fade": "evaporate",
+  "life": "hours"
+ },
+ "leaf_litter": {
+  "sense": "see",
+  "fade": "sweep",
+  "life": "days"
+ },
+ "spit": {
+  "sense": "see",
+  "fade": "evaporate",
+  "life": "minutes"
+ },
+ "hair_clippings": {
+  "sense": "see",
+  "fade": "wind",
+  "life": "days"
+ },
+ "nail_clippings": {
+  "sense": "see",
+  "fade": "sweep",
+  "life": "weeks"
+ },
+ "loose_hair": {
+  "sense": "see",
+  "fade": "wind",
+  "life": "days"
+ },
+ "scent_cloud": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "soap_smell": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "salve_smell": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "herb_smell": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "steam": {
+  "sense": "see",
+  "fade": "evaporate",
+  "life": "minutes"
+ },
+ "scorch_smell": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "burnt_smell": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "urine": {
+  "sense": "smell",
+  "fade": "evaporate",
+  "life": "days"
+ },
+ "excrement": {
+  "sense": "smell",
+  "fade": "rot",
+  "life": "weeks"
+ },
+ "vomit": {
+  "sense": "smell",
+  "fade": "rot",
+  "life": "days"
+ },
+ "slop_spill": {
+  "sense": "smell",
+  "fade": "rot",
+  "life": "days"
+ },
+ "soiled_cloth": {
+  "sense": "smell",
+  "fade": "rot",
+  "life": "days"
+ },
+ "dust_cloud": {
+  "sense": "see",
+  "fade": "settle",
+  "life": "minutes"
+ },
+ "swept_pile": {
+  "sense": "see",
+  "fade": "wind",
+  "life": "days"
+ },
+ "shavings": {
+  "sense": "see",
+  "fade": "sweep",
+  "life": "weeks"
+ },
+ "draft": {
+  "sense": "touch",
+  "fade": "settle",
+  "life": "minutes"
+ },
+ "laundry_hung": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "days"
+ },
+ "thread_ends": {
+  "sense": "see",
+  "fade": "sweep",
+  "life": "weeks"
+ },
+ "cloth_scraps": {
+  "sense": "see",
+  "fade": "sweep",
+  "life": "weeks"
+ },
+ "food_crumbs": {
+  "sense": "see",
+  "fade": "sweep",
+  "life": "days"
+ },
+ "blood": {
+  "sense": "see",
+  "fade": "dry",
+  "life": "weeks"
+ },
+ "bandage_scraps": {
+  "sense": "see",
+  "fade": "sweep",
+  "life": "weeks"
+ },
+ "afterbirth": {
+  "sense": "smell",
+  "fade": "rot",
+  "life": "days"
+ },
+ "wallow_pit": {
+  "sense": "see",
+  "fade": "erode",
+  "life": "season"
+ },
+ "body_print": {
+  "sense": "see",
+  "fade": "erode",
+  "life": "days"
+ },
+ "lair": {
+  "sense": "see",
+  "fade": "erode",
+  "life": "weeks"
+ },
+ "trampled": {
+  "sense": "see",
+  "fade": "erode",
+  "life": "days"
+ },
+ "rub_mark": {
+  "sense": "see",
+  "fade": "erode",
+  "life": "weeks"
+ }
+}

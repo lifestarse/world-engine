@@ -1,0 +1,1592 @@
+{
+ "sweep": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "floor"
+  ],
+  "instrument_opt": [
+   "broom"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "remove_substance",
+    "instrument",
+    "place"
+   ],
+   [
+    "place",
+    "actor",
+    "place"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   40
+  ],
+  "met": "cook",
+  "faster": [
+   "instrument"
+  ],
+  "scale": "place_area",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.floor",
+     "set:swept"
+    ]
+   ],
+   "part": [
+    [
+     "place",
+     "state",
+     "place.floor",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "dust_cloud",
+   "swept_pile"
+  ],
+  "cues": [
+   "place_dirty"
+  ]
+ },
+ "wash_floor": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "floor"
+  ],
+  "material": [
+   "water"
+  ],
+  "instrument_opt": [
+   "rag"
+  ],
+  "plan": [
+   [
+    "pour",
+    "material",
+    "instrument"
+   ],
+   [
+    "wet",
+    "instrument",
+    "place"
+   ],
+   [
+    "remove_substance",
+    "instrument",
+    "place"
+   ],
+   [
+    "pour",
+    "material",
+    "place"
+   ]
+  ],
+  "work_min": [
+   25,
+   10,
+   90
+  ],
+  "met": "cook",
+  "scale": "place_area",
+  "harder": [
+   "cold_water"
+  ],
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.floor",
+     "set:washed"
+    ]
+   ],
+   "part": [
+    [
+     "place",
+     "state",
+     "place.floor",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch",
+   "dirty_water"
+  ]
+ },
+ "dust": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "instrument_opt": [
+   "rag"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "remove_substance",
+    "instrument",
+    "place"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   40
+  ],
+  "met": "hand_work",
+  "scale": "place_area",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.dust",
+     "clear"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "dust_cloud"
+  ]
+ },
+ "scrub": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "thing_or_place",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "instrument": [
+   "scraper",
+   "blade",
+   "sand",
+   "brush"
+  ],
+  "material_opt": [
+   "water",
+   "lye"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "exert_force",
+    "instrument",
+    "patient"
+   ],
+   [
+    "remove_substance",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   20,
+   5,
+   90
+  ],
+  "met": "cook",
+  "skill": "craft",
+  "diff": "routine",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.clean",
+     "restore"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.scratched",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "shavings"
+  ]
+ },
+ "wash_dishes": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_dirty_vessel"
+  ],
+  "material": [
+   "water"
+  ],
+  "material_opt": [
+   "lye",
+   "sand",
+   "soap"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "wet",
+    "patient",
+    "material"
+   ],
+   [
+    "remove_substance",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "place"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   40
+  ],
+  "met": "stand",
+  "scale": "patient_count",
+  "harder": [
+   "cold_water"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.clean",
+     "restore"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.broken",
+     "set:true"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "dirty_water"
+  ],
+  "cues": [
+   "dirty_dishes"
+  ]
+ },
+ "tidy": {
+  "atus": "020104",
+  "group": "house",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "search",
+    "actor",
+    "place"
+   ],
+   [
+    "grasp",
+    "actor"
+   ],
+   [
+    "carry",
+    "actor"
+   ],
+   [
+    "place",
+    "actor",
+    "place"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   60
+  ],
+  "met": "cook",
+  "scale": "place_clutter",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.tidy",
+     "restore"
+    ]
+   ],
+   "part": [
+    [
+     "place",
+     "state",
+     "place.tidy",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "place_dirty"
+  ]
+ },
+ "put_away": {
+  "atus": "020104",
+  "group": "house",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_reach"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "work_min": [
+   0.5,
+   0.2,
+   3
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.where",
+     "set:destination"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "take_out_waste": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_reach",
+   "can_lift"
+  ],
+  "place": [],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "pour",
+    "patient",
+    "destination"
+   ],
+   [
+    "move_self",
+    "actor",
+    "place"
+   ]
+  ],
+  "work_min": [
+   5,
+   2,
+   20
+  ],
+  "met": "carry_7",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.waste",
+     "clear"
+    ],
+    [
+     "patient",
+     "state",
+     "thing.contents",
+     "clear"
+    ]
+   ],
+   "spoil": [
+    [
+     "place",
+     "state",
+     "place.waste",
+     "spill"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "slop_spill"
+  ],
+  "society": [
+   "dump_in_common"
+  ],
+  "cues": [
+   "waste_full"
+  ]
+ },
+ "ventilate": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "openable_near"
+  ],
+  "plan": [
+   [
+    "open",
+    "actor",
+    "instrument"
+   ],
+   [
+    "wait",
+    "actor"
+   ],
+   [
+    "close",
+    "actor",
+    "instrument"
+   ]
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.air",
+     "set:fresh"
+    ],
+    [
+     "place",
+     "state",
+     "place.warm",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "draft"
+  ],
+  "cues": [
+   "place_stuffy"
+  ]
+ },
+ "beat_rugs": {
+  "atus": "020101",
+  "group": "house",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_reach"
+  ],
+  "instrument_opt": [
+   "stick"
+  ],
+  "plan": [
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ],
+   [
+    "strike",
+    "instrument",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   30
+  ],
+  "met": "chop_wood",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.clean",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "dust_cloud"
+  ]
+ },
+ "launder": {
+  "atus": "020102",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_textile"
+  ],
+  "material": [
+   "water"
+  ],
+  "material_opt": [
+   "soap",
+   "lye",
+   "ash"
+  ],
+  "instrument_opt": [
+   "washboard",
+   "trough",
+   "beetle"
+  ],
+  "plan": [
+   [
+    "wet",
+    "patient",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ],
+   [
+    "deform",
+    "actor",
+    "patient"
+   ],
+   [
+    "remove_substance",
+    "patient"
+   ],
+   [
+    "pour",
+    "material",
+    "place"
+   ]
+  ],
+  "work_min": [
+   40,
+   10,
+   240
+  ],
+  "met": "cook",
+  "skill": "craft",
+  "diff": "routine",
+  "scale": "patient_count",
+  "harder": [
+   "cold_water",
+   "no_material"
+  ],
+  "faster": [
+   "instrument",
+   "material"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.clean",
+     "restore"
+    ],
+    [
+     "patient",
+     "state",
+     "thing.wet",
+     "set:soaked"
+    ],
+    [
+     "actor",
+     "state",
+     "body.hands_cold",
+     "worsen:cold_water"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.clean",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "thing.wet",
+     "set:soaked"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.torn",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch",
+   "dirty_water",
+   "soap_smell"
+  ],
+  "cues": [
+   "dirty_laundry"
+  ]
+ },
+ "rinse": {
+  "atus": "020102",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_textile"
+  ],
+  "material": [
+   "water"
+  ],
+  "plan": [
+   [
+    "wet",
+    "patient",
+    "material"
+   ],
+   [
+    "remove_substance",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   40
+  ],
+  "met": "cook",
+  "scale": "patient_count",
+  "harder": [
+   "cold_water"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.soap",
+     "clear"
+    ],
+    [
+     "patient",
+     "state",
+     "thing.wet",
+     "set:soaked"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch"
+  ]
+ },
+ "wring": {
+  "atus": "020102",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_wet"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "met": "hand_work",
+  "scale": "patient_count",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.wet",
+     "set:damp"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.torn",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch"
+  ]
+ },
+ "hang_to_dry": {
+  "atus": "020102",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_wet"
+  ],
+  "place_opt": [
+   "line",
+   "fire",
+   "sun",
+   "wind"
+  ],
+  "plan": [
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "place"
+   ],
+   [
+    "dry",
+    "patient",
+    "place"
+   ]
+  ],
+  "work_min": [
+   5,
+   2,
+   20
+  ],
+  "met": "stand",
+  "process": {
+   "prim": "dry",
+   "work_min": [
+    240,
+    30,
+    1440
+   ],
+   "faster": [
+    "place:sun",
+    "place:wind",
+    "place:fire"
+   ]
+  },
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.wet",
+     "drying"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "laundry_hung",
+   "drips"
+  ]
+ },
+ "iron": {
+  "atus": "020102",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_textile"
+  ],
+  "instrument": [
+   "iron",
+   "hot_stone",
+   "roller"
+  ],
+  "place_opt": [
+   "fire"
+  ],
+  "plan": [
+   [
+    "heat",
+    "place",
+    "instrument"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "deform",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   40
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "easy",
+  "scale": "patient_count",
+  "harder": [
+   "dark",
+   "tool_too_hot"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.smooth",
+     "set:true"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.scorched",
+     "worsen"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "hand",
+     "burn_small"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "scorch_smell"
+  ]
+ },
+ "mend": {
+  "atus": "020103",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_torn"
+  ],
+  "instrument": [
+   "needle"
+  ],
+  "material": [
+   "thread"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "attach",
+    "material",
+    "instrument"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "cut",
+    "instrument",
+    "material"
+   ]
+  ],
+  "work_min": [
+   20,
+   5,
+   120
+  ],
+  "met": "sit_work",
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "cold_hands",
+   "big_tear"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.torn",
+     "clear"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.torn",
+     "improve"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "finger",
+     "prick"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "thread_ends"
+  ],
+  "cues": [
+   "torn_garment"
+  ]
+ },
+ "darn": {
+  "atus": "020103",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_torn"
+  ],
+  "instrument": [
+   "needle"
+  ],
+  "material": [
+   "thread",
+   "yarn"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "deform",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   30,
+   10,
+   120
+  ],
+  "met": "sit_work",
+  "skill": "craft",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "cold_hands"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.torn",
+     "clear"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.torn",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "thread_ends"
+  ]
+ },
+ "patch": {
+  "atus": "020103",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_torn"
+  ],
+  "instrument": [
+   "needle"
+  ],
+  "material": [
+   "cloth"
+  ],
+  "plan": [
+   [
+    "cut",
+    "instrument",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "patient"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   30,
+   10,
+   120
+  ],
+  "met": "sit_work",
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "dark"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.torn",
+     "clear"
+    ],
+    [
+     "patient",
+     "state",
+     "thing.patched",
+     "set:true"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "cloth_scraps"
+  ]
+ },
+ "fold_clothes": {
+  "atus": "020102",
+  "group": "laundry",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_textile"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "deform",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   20
+  ],
+  "met": "stand",
+  "scale": "patient_count",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.folded",
+     "set:true"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "make_bed": {
+  "atus": "020101",
+  "group": "bed",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "bedding",
+   "straw",
+   "hide",
+   "cover"
+  ],
+  "plan": [
+   [
+    "carry",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ],
+   [
+    "deform",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   5,
+   2,
+   20
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.bed",
+     "set:made"
+    ]
+   ],
+   "part": [
+    [
+     "place",
+     "state",
+     "place.bed",
+     "set:rough"
+    ]
+   ]
+  },
+  "made": "bed",
+  "sign": {},
+  "traces": [
+   "bed_made"
+  ],
+  "cues": [
+   "sleepy_no_bed"
+  ]
+ },
+ "make_up_bed": {
+  "atus": "020101",
+  "group": "bed",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "bed_here"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "deform",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   10
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.bed",
+     "set:tidy"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "change_bedding": {
+  "atus": "020102",
+  "group": "bed",
+  "patient": "place",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "bed_here"
+  ],
+  "material": [
+   "bedding",
+   "straw"
+  ],
+  "plan": [
+   [
+    "detach",
+    "actor",
+    "place"
+   ],
+   [
+    "carry",
+    "actor"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   30
+  ],
+  "met": "cook",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.bed",
+     "set:fresh"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "old_straw"
+  ]
+ },
+ "air_bedding": {
+  "atus": "020101",
+  "group": "bed",
+  "patient": "thing",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "place_opt": [
+   "sun",
+   "wind"
+  ],
+  "plan": [
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ],
+   [
+    "strike",
+    "actor",
+    "patient"
+   ],
+   [
+    "wait",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   30
+  ],
+  "met": "cook",
+  "process": {
+   "prim": "dry",
+   "work_min": [
+    120,
+    30,
+    480
+   ],
+   "faster": [
+    "place:sun",
+    "place:wind"
+   ]
+  },
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.fresh",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "thing.vermin",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "dust_cloud"
+  ]
+ },
+ "delouse": {
+  "atus": "010201",
+  "group": "hygiene",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still"
+  ],
+  "instrument_opt": [
+   "fine_comb"
+  ],
+  "material_opt": [
+   "vinegar",
+   "lye"
+  ],
+  "plan": [
+   [
+    "groom",
+    "instrument",
+    "patient"
+   ],
+   [
+    "search",
+    "actor",
+    "patient"
+   ],
+   [
+    "break",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   30,
+   10,
+   90
+  ],
+  "met": "sit_work",
+  "skill": "attention",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "no_tool"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.lice",
+     "clear"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.lice",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "loose_hair"
+  ]
+ }
+}

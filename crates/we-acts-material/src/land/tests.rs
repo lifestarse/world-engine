@@ -1,0 +1,560 @@
+use super::*;
+use we_contracts::actions::TargetRef;
+use we_core::id::{CreatureId, ItemId, PersonId, PlaceId, WorldSeed};
+
+fn me() -> ActorId {
+    ActorId::Person(PersonId(1))
+}
+fn place() -> EntityId {
+    TargetRef::Place(PlaceId(7))
+}
+fn item(n: u64, spec: &str, kg: f64) -> LaItem {
+    LaItem::new(TargetRef::Item(ItemId(n)), spec, kg)
+}
+fn cow(n: u64) -> LaCreature {
+    LaCreature { id: TargetRef::Actor(ActorId::Creature(CreatureId(n))), sp: "ungulate".into(), kg: 400.0, alive: true, dist_m: 2.0, breeding: false, trapped: false, lactating: true, owner: None }
+}
+fn facts() -> LaFacts {
+    LaFacts::new(LaActor::human(me()), LaPlace::field(place()))
+}
+fn step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, secs: f64, deg: Degree) -> StepResult {
+    let mut roll = |_: &CheckSpec, _: &str| deg;
+    run_step(fr, f, store, StepEnv { seconds: secs, dice: &NoDice, roll: &mut roll })
+}
+
+#[test]
+fn tables_validate() {
+    let d = data();
+    assert_eq!(d.classes.len(), 31);
+    assert!(d.validate().is_empty(), "{:?}", d.validate());
+    assert!(d.beasts.species.contains_key("bird"));
+}
+
+#[test]
+fn plow_sow_grow_reap_thresh() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(1, "spade", 2.0));
+    let fr = LaFrame::new("plow");
+    let r = step(&fr, &f, &mut store, 3600.0, Degree::Success);
+    assert!(r.ruling.is_some());
+    let t1 = store.plots[&place()].tilled;
+    assert!(t1 > 0.0 && t1 < 0.1);
+    store.plot(&place()).tilled = 0.7;
+    let mut f2 = facts();
+    f2.held.push(item(2, "wheat", 50.0));
+    let r = step(&LaFrame::new("sow"), &f2, &mut store, 3600.0, Degree::Success);
+    assert!(r.refusal.is_none(), "{:?}", r.refusal);
+    assert_eq!(store.plots[&place()].crop.as_deref(), Some("wheat"));
+    for day in 1..200 {
+        daily(&mut store, day, &|_| DayWeather { t_c: 18.0, rain_mm: 2.0, density: BTreeMap::new() }, we_core::rng::Stream::root(WorldSeed(1)), day as f64 * 24.0);
+    }
+    assert!(store.plots[&place()].ripe);
+    let mut f3 = facts();
+    f3.held.push(item(3, "sickle", 0.4));
+    let r = step(&LaFrame::new("reap"), &f3, &mut store, 3600.0, Degree::Success);
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "sheaves")), "{:?}", r);
+    assert_eq!(store.lots.len(), 1);
+    let mut f4 = facts();
+    f4.held.push(item(4, "flail", 1.8));
+    let r = step(&LaFrame::new("thresh"), &f4, &mut store, 3600.0, Degree::Success);
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "wheat")));
+}
+
+#[test]
+fn refusals_and_costs() {
+    let store = LandStore::default();
+    let f = facts();
+    let e = judge(&LaFrame::new("plow"), &f, &store).unwrap_err();
+    assert_eq!(e.code, "no_tool");
+    assert!(e.attempted);
+    let e = judge(&LaFrame::new("nonsense"), &f, &store).unwrap_err();
+    assert!(!e.attempted);
+    let mut f2 = facts();
+    f2.held.push(item(1, "plough", 40.0));
+    assert_eq!(judge(&LaFrame::new("plow"), &f2, &store).unwrap_err().code, "needs_draft");
+    let mut f3 = facts();
+    f3.held.push(item(1, "spade", 2.0));
+    f3.place.surface = Some("snow".into());
+    assert_eq!(judge(&LaFrame::new("plow"), &f3, &store).unwrap_err().code, "frozen_ground");
+    let mut f4 = facts();
+    f4.actor = LaActor::beast(ActorId::Creature(CreatureId(3)), "ungulate", 400.0);
+    assert_eq!(judge(&LaFrame::new("plow"), &f4, &store).unwrap_err().code, "species_cannot");
+}
+
+#[test]
+fn milking_tame_cow_and_owner_offence() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(1, "milk_pail", 1.0));
+    let c = cow(5);
+    f.creatures.push(c.clone());
+    let fr = LaFrame::new("milk").on(LaRef::Creature(c.id.clone()));
+    assert_eq!(judge(&fr, &f, &store).unwrap_err().code, "not_tame");
+    store.herd.insert(c.id.clone(), HerdRec { tamed: true, owner: Some(ActorId::Person(PersonId(9))), ..HerdRec::default() });
+    let r = judge(&fr, &f, &store).unwrap();
+    assert!(r.offence.as_ref().is_some_and(|q| q.key == "stole"));
+    let res = step(&fr, &f, &mut store, 3600.0, Degree::Success);
+    assert!(res.done);
+    let milk = res.effects.iter().find_map(|e| if let MatEffect::Made(m) = e { Some(m.kg) } else { None }).unwrap();
+    assert!((milk - 6.0).abs() < 1e-9, "{milk}");
+}
+
+#[test]
+fn hunt_two_rolls_then_butcher() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(1, "bow", 1.0));
+    let mut deer = cow(6);
+    deer.dist_m = 20.0;
+    f.creatures.push(deer.clone());
+    let fr = LaFrame::new("hunt").on(LaRef::Creature(deer.id.clone()));
+    let mut tags = Vec::new();
+    let mut roll = |_: &CheckSpec, t: &str| {
+        tags.push(t.to_string());
+        Degree::Great
+    };
+    let r = run_step(&fr, &f, &mut store, StepEnv { seconds: 600.0, dice: &NoDice, roll: &mut roll });
+    assert_eq!(tags, vec!["a".to_string(), "kill".to_string()]);
+    assert!(r.done);
+    assert!(store.herd[&deer.id].dead);
+    let (k, _) = store.carcass.iter().next().map(|(k, v)| (*k, v.clone())).unwrap();
+    let mut f2 = facts();
+    f2.held.push(item(2, "knife", 0.2));
+    let mut total = 0.0;
+    for _ in 0..30 {
+        let r = step(&LaFrame::new("butcher").on(LaRef::Carcass(k)), &f2, &mut store, 3600.0, Degree::Success);
+        total += r.units;
+        if r.done {
+            break;
+        }
+    }
+    assert!(store.carcass[&k].butchered, "{total}");
+}
+
+#[test]
+fn trap_daily_is_deterministic_and_carcass_fresh() {
+    let run = || {
+        let mut store = LandStore::default();
+        store.traps.insert(1, Trap { kind: "snare".into(), place: place(), owner: Some(me()), quality: 1.0, day: 0, caught: None, item: None });
+        let mut dens = BTreeMap::new();
+        dens.insert("rodent".to_string(), 900.0);
+        for day in 1..30 {
+            daily(&mut store, day, &|_| DayWeather { t_c: 10.0, rain_mm: 0.0, density: dens.clone() }, we_core::rng::Stream::root(WorldSeed(42)), day as f64 * 24.0);
+        }
+        store
+    };
+    let a = run();
+    assert_eq!(a, run());
+    assert!(a.traps[&1].caught.is_some());
+    let mut store = a;
+    let f = facts();
+    let r = step(&LaFrame::new("check_trap").on(LaRef::Trap(1)), &f, &mut store, 600.0, Degree::Success);
+    assert!(r.done);
+    assert!(store.carcass.values().any(|c| c.from.is_none()));
+}
+
+#[test]
+fn fish_fraction_is_rolled() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.place.water = true;
+    f.held.push(item(1, "fishing_rod", 0.6));
+    let fr = LaFrame::new("fish");
+    let dice = FixedDice::new().with_unit("fish:frac", 0.0);
+    let mut roll = |_: &CheckSpec, _: &str| Degree::Success;
+    let r = run_step(&fr, &f, &mut store, StepEnv { seconds: 3600.0, dice: &dice, roll: &mut roll });
+    assert!(dice.asked.borrow().iter().any(|t| t == "fish:frac"));
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "fish")));
+}
+
+#[test]
+fn tame_over_sessions_and_beast_chooser() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    let c = cow(8);
+    f.creatures.push(c.clone());
+    let fr = LaFrame::new("tame").on(LaRef::Creature(c.id.clone()));
+    for _ in 0..12 {
+        step(&fr, &f, &mut store, 3600.0, Degree::Great);
+    }
+    assert!(store.herd[&c.id].tamed);
+    let mut bf = LaFacts::new(LaActor::beast(ActorId::Creature(CreatureId(8)), "ungulate", 400.0), LaPlace::field(place()));
+    bf.actor.hungry = true;
+    let fr = beast_step(&bf, &LandStore::default(), &NoDice).unwrap();
+    assert_eq!(fr.class, "graze");
+    let r = step(&fr, &bf, &mut LandStore::default(), 3600.0, Degree::Success);
+    assert_eq!(r.grade, Some(Grade::Good));
+}
+
+#[test]
+fn grades_and_offer() {
+    assert_eq!(grade_of(Some(Degree::Critical)), (Grade::Good, 1.15));
+    assert_eq!(grade_of(Some(Degree::from_value(-1).unwrap())), (Grade::Fail, 0.3));
+    assert_eq!(grade_of(None), (Grade::Good, 1.0));
+    let mut f = facts();
+    f.held.push(item(1, "spade", 2.0));
+    let rows = offer(&f, &LandStore::default());
+    assert!(rows.iter().any(|o| o.class == "plow"));
+    assert!(rows.windows(2).all(|w| w[0].weight >= w[1].weight));
+}
+
+#[test]
+fn trace_refresh_and_decay() {
+    let mut store = LandStore::default();
+    let p = LaPlace::field(place());
+    let life = tick::add_trace(&mut store, &p, "prints_man", "p1", 0.0, 1.0);
+    assert_eq!(life, 36.0);
+    tick::add_trace(&mut store, &p, "prints_man", "p1", 1.0, 1.0);
+    assert_eq!(store.traces[&place()].len(), 1);
+    tick::decay(&mut store, 100.0);
+    assert!(store.traces.is_empty());
+}
+
+// ---- pass 2: s12 6 land list ----
+
+fn spade() -> LaItem {
+    item(1, "spade", 2.0)
+}
+fn with_spade() -> LaFacts {
+    let mut f = facts();
+    f.held.push(spade());
+    f
+}
+fn kinds(r: &StepResult) -> BTreeSet<&'static str> {
+    r.effects
+        .iter()
+        .map(|e| match e {
+            MatEffect::Time { .. } => "time",
+            MatEffect::Need { .. } => "need",
+            MatEffect::State { .. } | MatEffect::Num { .. } => "state",
+            MatEffect::Trace { .. } => "trace",
+            MatEffect::Process { .. } => "process",
+            MatEffect::Wound { .. } => "wound",
+            MatEffect::Made(_) => "made",
+            MatEffect::Creature { .. } => "creature",
+            _ => "other",
+        })
+        .collect()
+}
+
+#[test]
+fn plough_with_a_draft_beast_is_ok_and_uses_the_plough_alt() {
+    let store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(1, "plough", 40.0));
+    f.creatures.push(cow(2));
+    let r = judge(&LaFrame::new("plow"), &f, &store).unwrap();
+    assert_eq!(r.tool.unwrap().alt.tag, "plough");
+}
+
+#[test]
+fn frozen_air_and_dark_refuse() {
+    let store = LandStore::default();
+    let mut f = with_spade();
+    f.place.t_c = -10.0;
+    assert_eq!(judge(&LaFrame::new("plow"), &f, &store).unwrap_err().code, "frozen_ground");
+    let mut f = with_spade();
+    f.place.lux = 0.5;
+    assert_eq!(judge(&LaFrame::new("plow"), &f, &store).unwrap_err().code, "too_dark");
+}
+
+#[test]
+fn no_patient_costs_nothing_and_other_refusals_cost_time() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(1, "milk_pail", 1.0));
+    let e = judge(&LaFrame::new("milk"), &f, &store).unwrap_err();
+    assert_eq!(e.code, "no_patient");
+    assert!(!e.attempted);
+    let r = step(&LaFrame::new("milk"), &f, &mut store, 600.0, Degree::Success);
+    assert_eq!(r.used_s, 0.0);
+    let r = step(&LaFrame::new("plow"), &facts(), &mut store, 600.0, Degree::Success);
+    assert_eq!(r.refusal.unwrap().code, "no_tool");
+    assert!(r.used_s > 0.0);
+}
+
+#[test]
+fn sow_needs_tilled_ground_and_seed() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(2, "rye", 10.0));
+    store.plot(&place());
+    assert_eq!(judge(&LaFrame::new("sow"), &f, &store).unwrap_err().code, "not_tilled");
+    store.plot(&place()).tilled = 1.0;
+    assert!(judge(&LaFrame::new("sow"), &f, &store).is_ok());
+    f.held.clear();
+    assert_eq!(judge(&LaFrame::new("sow"), &f, &store).unwrap_err().code, "no_seed");
+}
+
+#[test]
+fn species_without_hands_cannot_reap_and_beasts_cannot_plow() {
+    let mut store = LandStore::default();
+    let p = store.plot(&place());
+    p.crop = Some("rye".into());
+    p.sown = 1.0;
+    p.ripe = true;
+    let mut f = facts();
+    f.held.push(item(1, "sickle", 0.4));
+    f.actor.hands = 0;
+    f.actor.grip = 0.0;
+    assert_eq!(judge(&LaFrame::new("reap"), &f, &store).unwrap_err().code, "species_cannot");
+}
+
+#[test]
+fn skill_and_body_change_tempo() {
+    let store = LandStore::default();
+    let mut f = with_spade();
+    let c = &data().classes["plow"];
+    let r = judge(&LaFrame::new("plow"), &f, &store).unwrap();
+    let slow = rate_per_h(c, &r, &f);
+    f.actor.skills.insert("athletics".into(), 100.0);
+    let fast = rate_per_h(c, &r, &f);
+    f.actor.pain = 1.0;
+    let hurt = rate_per_h(c, &r, &f);
+    assert!(fast > slow && slow > 0.0 && hurt < fast, "{slow} {fast} {hurt}");
+}
+
+#[test]
+fn reap_check_spec_has_the_craft_tool_form() {
+    let mut store = LandStore::default();
+    let p = store.plot(&place());
+    p.crop = Some("rye".into());
+    p.sown = 1.0;
+    p.ripe = true;
+    let mut f = facts();
+    f.held.push(item(1, "sickle", 0.4));
+    let r = judge(&LaFrame::new("reap"), &f, &store).unwrap();
+    let cs = r.check.unwrap();
+    assert_eq!(cs.skill, we_core::scale::SkillId::CRAFT);
+    assert_eq!(cs.tool.unwrap().for_skills, vec![we_core::scale::SkillId::CRAFT]);
+}
+
+#[test]
+fn till_progress_trace_and_effect_kinds() {
+    let mut store = LandStore::default();
+    let r = step(&LaFrame::new("plow"), &with_spade(), &mut store, 3600.0, Degree::Success);
+    let t = store.plots[&place()].tilled;
+    assert!(t > 0.0 && t < 1.0);
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Trace { kind, .. } if kind == "furrow")));
+    let k = kinds(&r);
+    for want in ["time", "need", "trace", "process"] {
+        assert!(k.contains(want), "{want} missing in {k:?}");
+    }
+    assert!(store.procs.contains_key(&me()));
+    let met = r.effects.iter().find_map(|e| if let MatEffect::Need { delta, .. } = e { Some(-delta) } else { None }).unwrap();
+    assert!(met > 0.0);
+}
+
+#[test]
+fn failure_takes_time_but_no_progress_and_harm_wounds() {
+    let mut store = LandStore::default();
+    let r = step(&LaFrame::new("plow"), &with_spade(), &mut store, 600.0, Degree::from_value(-2).unwrap());
+    assert!(r.used_s > 0.0);
+    assert_eq!(store.plots.get(&place()).map_or(0.0, |p| p.tilled), 0.0);
+    assert!(!store.procs.contains_key(&me()));
+    let mut store = LandStore::default();
+    let r = step(&LaFrame::new("plow"), &with_spade(), &mut store, 600.0, Degree::Impossible);
+    assert_eq!(r.grade, Some(Grade::Harm));
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Wound { .. })));
+}
+
+#[test]
+fn reap_rye_yields_sheaves_with_grain_then_thresh() {
+    let mut store = LandStore::default();
+    let p = store.plot(&place());
+    p.crop = Some("rye".into());
+    p.sown = 1.0;
+    p.ripe = true;
+    p.density = 1.0;
+    p.area_m2 = 100.0;
+    let mut f = facts();
+    f.held.push(item(1, "sickle", 0.4));
+    let r = step(&LaFrame::new("reap"), &f, &mut store, 3600.0, Degree::Success);
+    let sh = r.effects.iter().find_map(|e| if let MatEffect::Made(m) = e { (m.spec == "sheaves").then(|| m.clone()) } else { None }).unwrap();
+    assert!(sh.notes["grain_kg"] > 0.0);
+    let lot = *store.lots.keys().next().unwrap();
+    let mut f2 = facts();
+    f2.held.push(item(4, "flail", 1.8));
+    let r = step(&LaFrame::new("thresh").on(LaRef::Lot(lot)), &f2, &mut store, 3600.0, Degree::Success);
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "rye")), "{r:?}");
+}
+
+#[test]
+fn job_rate_uses_tool_quality() {
+    // s12 3.6.2: (1 + q/100) applies to job units too; pail q +5 beats jug q -5.
+    let store = {
+        let mut s = LandStore::default();
+        s.herd.insert(cow(5).id.clone(), HerdRec { tamed: true, tame: 1.0, ..HerdRec::default() });
+        s
+    };
+    let c = &data().classes["milk"];
+    let rate = |spec: &str| {
+        let mut f = facts();
+        f.held.push(item(1, spec, 1.0));
+        f.creatures.push(cow(5));
+        let r = judge(&LaFrame::new("milk").on(LaRef::Creature(cow(5).id.clone())), &f, &store).unwrap();
+        (r.quality, rate_per_h(c, &r, &f))
+    };
+    let (qp, pail) = rate("milk_pail");
+    let (qj, jug) = rate("jug");
+    assert!(qp > qj, "{qp} {qj}");
+    assert!(pail > jug, "{pail} {jug}");
+}
+
+#[test]
+fn milk_job_completes_over_two_steps() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(1, "bucket", 1.0));
+    let c = cow(5);
+    f.creatures.push(c.clone());
+    store.herd.insert(c.id.clone(), HerdRec { tamed: true, tame: 1.0, ..HerdRec::default() });
+    let fr = LaFrame::new("milk").on(LaRef::Creature(c.id.clone()));
+    let a = step(&fr, &f, &mut store, 60.0, Degree::Success);
+    assert!(!a.done);
+    assert!(store.procs.contains_key(&me()));
+    assert!(!a.effects.iter().any(|e| matches!(e, MatEffect::Made(_))));
+    let b = step(&fr, &f, &mut store, 3600.0, Degree::Success);
+    assert!(b.done);
+    assert!(!store.procs.contains_key(&me()));
+    assert!(b.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "milk")));
+}
+
+#[test]
+fn slaughter_then_butcher_gives_meat_and_hide() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.held.push(item(1, "knife", 0.2));
+    let c = cow(5);
+    f.creatures.push(c.clone());
+    store.herd.insert(c.id.clone(), HerdRec { tamed: true, tame: 1.0, restrained: true, ..HerdRec::default() });
+    let r = step(&LaFrame::new("slaughter").on(LaRef::Creature(c.id.clone())), &f, &mut store, 3600.0, Degree::Success);
+    assert!(r.done, "{r:?}");
+    assert!(store.herd[&c.id].dead);
+    let k = *store.carcass.keys().next().unwrap();
+    let r = step(&LaFrame::new("butcher").on(LaRef::Carcass(k)), &f, &mut store, 3600.0 * 20.0, Degree::Success);
+    let names: BTreeSet<String> = r.effects.iter().filter_map(|e| if let MatEffect::Made(m) = e { Some(m.spec.clone()) } else { None }).collect();
+    assert!(names.contains("meat") && names.contains("hide"), "{names:?}");
+}
+
+#[test]
+fn felling_drops_logs() {
+    let mut store = LandStore::default();
+    let mut f = facts();
+    f.place.trees = 3;
+    f.place.biome = Some("taiga".into());
+    f.held.push(item(1, "axe", 1.5));
+    f.actor.skills.insert("athletics".into(), 60.0);
+    let r = step(&LaFrame::new("fell").on(LaRef::Tree(place(), 0)), &f, &mut store, 3600.0, Degree::Success);
+    assert!(r.done, "{r:?}");
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "log")), "{r:?}");
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Event { kind, .. } if kind == "land_fell")));
+}
+
+#[test]
+fn crop_ripens_by_heat_and_not_when_cold() {
+    let base = Plot { area_m2: 100.0, tilled: 1.0, crop: Some("turnip".into()), sown: 1.0, density: 1.0, moisture: 0.6, ..Plot::default() };
+    let warm = DayWeather { t_c: 18.0, rain_mm: 2.0, density: BTreeMap::new() };
+    let cold = DayWeather { t_c: 3.0, rain_mm: 2.0, density: BTreeMap::new() };
+    let mut p = base.clone();
+    for _ in 0..200 {
+        tick::grow_plot(&mut p, &warm);
+    }
+    assert!(p.ripe);
+    let mut q = base;
+    for _ in 0..200 {
+        tick::grow_plot(&mut q, &cold);
+    }
+    assert!(!q.ripe);
+}
+
+#[test]
+fn traces_fade_and_rain_shortens_but_keeps_them() {
+    let mut store = LandStore::default();
+    let p = LaPlace::field(place());
+    tick::add_trace(&mut store, &p, "prints_man", "p1", 0.0, 1.0);
+    assert_eq!(tick::traces_at(&store, &place(), 1.0).len(), 1);
+    assert!(tick::traces_at(&store, &place(), 1000.0).is_empty());
+    let mut wet = LaPlace::field(TargetRef::Place(PlaceId(8)));
+    wet.rain_mm = 2.0;
+    let life = tick::add_trace(&mut store, &wet, "prints_man", "p1", 0.0, 1.0);
+    assert!(life < 36.0);
+    assert_eq!(tick::traces_at(&store, &wet.id, 1.0).len(), 1);
+}
+
+#[test]
+fn offer_only_possible_acts() {
+    let rows = offer(&with_spade(), &LandStore::default());
+    assert!(rows.iter().any(|o| o.class == "plow"));
+    assert!(!rows.iter().any(|o| o.class == "milk"));
+}
+
+#[test]
+fn beast_guards_against_a_near_person_and_cannot_do_human_work() {
+    let mut bf = LaFacts::new(LaActor::beast(ActorId::Creature(CreatureId(8)), "ungulate", 400.0), LaPlace::field(place()));
+    bf.persons.push((TargetRef::Actor(me()), 5.0));
+    let fr = beast_step(&bf, &LandStore::default(), &NoDice).unwrap();
+    assert_eq!(fr.class, "guard");
+    let r = step(&fr, &bf, &mut LandStore::default(), 600.0, Degree::Success);
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Event { kind, .. } if kind == "land_guard")), "{r:?}");
+    let mut hf = bf.clone();
+    hf.held.push(spade());
+    assert_eq!(judge(&LaFrame::new("plow"), &hf, &LandStore::default()).unwrap_err().code, "species_cannot");
+    // graze leaves a grazed trace
+    let mut g = LaFacts::new(LaActor::beast(ActorId::Creature(CreatureId(8)), "ungulate", 400.0), LaPlace::field(place()));
+    g.actor.hungry = true;
+    let fr = beast_step(&g, &LandStore::default(), &NoDice).unwrap();
+    let r = step(&fr, &g, &mut LandStore::default(), 3600.0, Degree::Success);
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Trace { kind, .. } if kind == "grazed")));
+}
+
+// ---- [NEW] store sections: owned, hidden, seen ----
+
+#[test]
+fn claims_make_the_claimant_the_victim_of_field_work() {
+    let mut store = LandStore::default();
+    let p9 = ActorId::Person(PersonId(9));
+    assert!(store.claim(&place(), p9).is_ok());
+    assert_eq!(store.claim(&place(), me()), Err(p9));
+    let r = judge(&LaFrame::new("plow"), &with_spade(), &store).unwrap();
+    assert_eq!(r.owner, Some(p9));
+    assert!(r.offence.is_some());
+    let mut f = with_spade();
+    f.consent.insert(p9);
+    assert!(judge(&LaFrame::new("plow"), &f, &store).unwrap().offence.is_none());
+    store.set_claim(&place(), None);
+    assert!(judge(&LaFrame::new("plow"), &with_spade(), &store).unwrap().offence.is_none());
+}
+
+#[test]
+fn hidden_things_are_found_by_search_deterministically() {
+    let mut store = LandStore::default();
+    let a = TargetRef::Item(ItemId(1));
+    let b = TargetRef::Item(ItemId(2));
+    store.hide(&place(), a.clone());
+    store.hide(&place(), b.clone());
+    assert_eq!(store.hidden_at(&place()), vec![a.clone(), b.clone()]);
+    assert!(store.search(&place(), 1.0, &NoDice).is_empty());
+    let dice = FixedDice::new().with_unit("search:t1", 0.1).with_unit("search:t2", 0.9);
+    let found = store.search(&place(), 0.5, &dice);
+    assert_eq!(found, vec![a]);
+    assert_eq!(store.hidden_at(&place()), vec![b.clone()]);
+    assert!(store.reveal(&place(), &b));
+    assert!(store.hidden.is_empty());
+}
+
+#[test]
+fn work_marks_the_place_seen_and_store_roundtrips() {
+    let mut store = LandStore::default();
+    let mut f = with_spade();
+    f.day = 12;
+    step(&LaFrame::new("plow"), &f, &mut store, 600.0, Degree::Success);
+    assert_eq!(store.last_seen(me(), &place()), Some(12));
+    store.mark_seen(me(), &place(), 3);
+    assert_eq!(store.last_seen(me(), &place()), Some(12));
+    store.claim(&place(), me()).unwrap();
+    let txt = serde_json::to_string(&store).unwrap();
+    let back: LandStore = serde_json::from_str(&txt).unwrap();
+    assert_eq!(back, store);
+}

@@ -1,0 +1,2075 @@
+{
+ "feed_other": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "food"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "transfer_possession",
+    "material",
+    "patient"
+   ],
+   [
+    "ingest",
+    "patient",
+    "material"
+   ]
+  ],
+  "work_min": [
+   15,
+   3,
+   40
+  ],
+  "met": "sit_work",
+  "skill": "persuasion",
+  "diff": "routine",
+  "harder": [
+   "patient_resists",
+   "patient_infant"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "need",
+     "kcal",
+     "portion:material"
+    ],
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "need",
+     "kcal",
+     "half:material"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "body.choke",
+     "risk"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "food_crumbs"
+  ],
+  "cues": [
+   "other_hungry",
+   "other_helpless"
+  ]
+ },
+ "give_drink": {
+  "atus": "030301",
+  "group": "adult",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_alive"
+  ],
+  "material": [
+   "water",
+   "drink"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "pour",
+    "material",
+    "patient"
+   ],
+   [
+    "ingest",
+    "patient",
+    "material"
+   ]
+  ],
+  "work_min": [
+   2,
+   1,
+   10
+  ],
+  "met": "stand",
+  "harder": [
+   "patient_unconscious",
+   "patient_lying"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "need",
+     "ml",
+     "portion:material"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "body.choke",
+     "risk"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch"
+  ],
+  "cues": [
+   "other_thirsty",
+   "other_helpless"
+  ]
+ },
+ "breastfeed": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "lactation",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "lactating",
+   "patient_infant"
+  ],
+  "plan": [
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "ingest",
+    "patient",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   40
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "need",
+     "kcal",
+     "feed_infant"
+    ],
+    [
+     "patient",
+     "need",
+     "ml",
+     "feed_infant"
+    ],
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "need",
+     "kcal",
+     "-lactation"
+    ],
+    [
+     "actor",
+     "need",
+     "ml",
+     "-lactation"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "public_nudity_soft"
+  ],
+  "cues": [
+   "infant_hungry"
+  ]
+ },
+ "swaddle": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_infant"
+  ],
+  "material": [
+   "cloth",
+   "swaddle"
+  ],
+  "plan": [
+   [
+    "place",
+    "patient",
+    "place"
+   ],
+   [
+    "wear",
+    "patient",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   10
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "routine",
+  "harder": [
+   "patient_moves",
+   "dark"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.dressed",
+     "add:material"
+    ],
+    [
+     "patient",
+     "state",
+     "body.warm",
+     "improve"
+    ],
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.dressed",
+     "add_loose:material"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "change_infant": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_small"
+  ],
+  "material": [
+   "cloth",
+   "swaddle"
+  ],
+  "material_opt": [
+   "water"
+  ],
+  "plan": [
+   [
+    "doff",
+    "patient"
+   ],
+   [
+    "remove_substance",
+    "actor",
+    "patient"
+   ],
+   [
+    "wear",
+    "patient",
+    "material"
+   ]
+  ],
+  "work_min": [
+   5,
+   2,
+   15
+  ],
+  "met": "stand",
+  "harder": [
+   "patient_moves"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.soiled",
+     "clear"
+    ],
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "soiled_cloth"
+  ],
+  "cues": [
+   "infant_soiled"
+  ]
+ },
+ "bathe_other": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still"
+  ],
+  "material": [
+   "water"
+  ],
+  "material_opt": [
+   "soap"
+  ],
+  "plan": [
+   [
+    "doff",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "wet",
+    "patient",
+    "material"
+   ],
+   [
+    "remove_substance",
+    "actor",
+    "patient"
+   ],
+   [
+    "dry",
+    "patient"
+   ],
+   [
+    "wear",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   40
+  ],
+  "met": "cook",
+  "skill": "craft",
+  "diff": "routine",
+  "harder": [
+   "water_too_hot",
+   "water_too_cold",
+   "patient_moves",
+   "patient_heavy"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.clean",
+     "restore"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "state",
+     "body.chill",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch",
+   "dirty_water"
+  ],
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "dress_other": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "garment"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "wear",
+    "patient",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   20
+  ],
+  "met": "stand",
+  "harder": [
+   "patient_moves",
+   "patient_limp",
+   "cold_hands"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.dressed",
+     "add:material"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "undress_other": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_dressed",
+   "patient_consent_or_helpless"
+  ],
+  "plan": [
+   [
+    "detach",
+    "actor",
+    "patient"
+   ],
+   [
+    "doff",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "met": "stand",
+  "harder": [
+   "patient_limp",
+   "wet_garment"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.dressed",
+     "clear"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked",
+   "public_nudity"
+  ]
+ },
+ "rock_child": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_small"
+  ],
+  "plan": [
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   15,
+   3,
+   60
+  ],
+  "met": "walk_3_2",
+  "skill": "composure",
+  "diff": "routine",
+  "harder": [
+   "patient_hungry",
+   "patient_pain",
+   "noise"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.asleep",
+     "set:true"
+    ],
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "infant_crying"
+  ]
+ },
+ "put_to_bed": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "place"
+   ],
+   [
+    "place",
+    "patient",
+    "place"
+   ],
+   [
+    "say",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   10,
+   2,
+   40
+  ],
+  "met": "stand",
+  "skill": "persuasion",
+  "diff": "easy",
+  "harder": [
+   "patient_not_sleepy"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.posture",
+     "set:lie"
+    ],
+    [
+     "patient",
+     "state",
+     "body.asleep",
+     "soon"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.posture",
+     "set:lie"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_sleepy"
+  ]
+ },
+ "carry_child": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "can_lift"
+  ],
+  "plan": [
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   5,
+   0.2,
+   120
+  ],
+  "met": "carry_7",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.carried_by",
+     "set:actor"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "soothe": {
+  "atus": "030101",
+  "group": "child",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_conscious"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "say",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "stand",
+  "skill": "persuasion",
+  "diff": "easy",
+  "harder": [
+   "patient_pain",
+   "patient_hostile"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ],
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "other_distressed"
+  ]
+ },
+ "play_with": {
+  "atus": "030102",
+  "group": "child",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_child",
+   "patient_conscious"
+  ],
+  "plan": [
+   [
+    "gesture",
+    "actor",
+    "patient"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "express",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   20,
+   5,
+   120
+  ],
+  "met": "walk_3_2",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "teach_child": {
+  "atus": "030201",
+  "group": "child",
+  "patient": "other",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "show",
+    "actor",
+    "patient"
+   ],
+   [
+    "say",
+    "actor",
+    "patient"
+   ],
+   [
+    "practice",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "sit_work",
+  "fx": {},
+  "sign": {}
+ },
+ "read_aloud": {
+  "atus": "030103",
+  "group": "child",
+  "patient": "other",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "literate",
+   "text_here",
+   "light"
+  ],
+  "plan": [
+   [
+    "read_mark",
+    "actor",
+    "material"
+   ],
+   [
+    "say",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   20,
+   5,
+   120
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "mind.heard_text",
+     "set:material"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "watch_over": {
+  "atus": "030109",
+  "group": "child",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   30,
+   5,
+   480
+  ],
+  "met": "stand",
+  "skill": "attention",
+  "diff": "routine",
+  "harder": [
+   "dark",
+   "distracted"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "care.watched_by",
+     "set:actor"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "care.watched_by",
+     "set:actor_loose"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_helpless",
+   "child_alone"
+  ]
+ },
+ "lead_by_hand": {
+  "atus": "030112",
+  "group": "child",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_can_walk"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   120
+  ],
+  "met": "walk_3_2",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.led_by",
+     "set:actor"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "help_walk": {
+  "atus": "030301",
+  "group": "adult",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_conscious"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   120
+  ],
+  "met": "carry_7",
+  "skill": "athletics",
+  "diff": "easy",
+  "harder": [
+   "patient_heavy",
+   "rough_ground",
+   "actor_hurt"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.supported_by",
+     "set:actor"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "state",
+     "body.fall",
+     "risk"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_limping"
+  ]
+ },
+ "help_up": {
+  "atus": "030301",
+  "group": "adult",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_down"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "posture",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.3,
+   0.1,
+   2
+  ],
+  "met": "lift",
+  "skill": "athletics",
+  "diff": "routine",
+  "harder": [
+   "patient_heavy",
+   "patient_limp"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.posture",
+     "set:stand"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.posture",
+     "set:sit"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_down"
+  ]
+ },
+ "turn_patient": {
+  "atus": "030301",
+  "group": "adult",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_lying"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "posture",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "lift",
+  "skill": "athletics",
+  "diff": "easy",
+  "harder": [
+   "patient_heavy"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.posture",
+     "set:turned"
+    ],
+    [
+     "patient",
+     "state",
+     "body.bedsore",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "lift_patient": {
+  "atus": "030301",
+  "group": "adult",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "can_lift"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "carry",
+    "actor",
+    "patient"
+   ],
+   [
+    "place",
+    "patient",
+    "destination"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "lift",
+  "skill": "athletics",
+  "diff": "average",
+  "harder": [
+   "patient_heavy",
+   "patient_hurt"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.where",
+     "set:destination"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "state",
+     "body.fall",
+     "risk"
+    ],
+    [
+     "actor",
+     "state",
+     "body.back_strain",
+     "risk"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "sit_with": {
+  "atus": "030301",
+  "group": "adult",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   60,
+   10,
+   720
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "care.watched_by",
+     "set:actor"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_sick"
+  ]
+ },
+ "examine": {
+  "atus": "030302",
+  "group": "adult",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_consent_or_helpless"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   20
+  ],
+  "met": "stand",
+  "skill": "surgery",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "patient_dressed"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "know.patient_body",
+     "set:full"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "state",
+     "know.patient_body",
+     "set:rough"
+    ]
+   ]
+  },
+  "reveal": "patient_body",
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "other_wounded",
+   "other_sick"
+  ]
+ },
+ "feel_fever": {
+  "atus": "030302",
+  "group": "adult",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.2,
+   0.1,
+   1
+  ],
+  "met": "stand",
+  "skill": "attention",
+  "diff": "routine",
+  "harder": [
+   "cold_hands"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "know.patient_fever",
+     "set:felt"
+    ]
+   ]
+  },
+  "reveal": "patient_fever",
+  "sign": {},
+  "cues": [
+   "other_sick"
+  ]
+ },
+ "check_breath": {
+  "atus": "030302",
+  "group": "adult",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "measure",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.3,
+   0.1,
+   1
+  ],
+  "met": "stand",
+  "skill": "attention",
+  "diff": "routine",
+  "harder": [
+   "noise",
+   "dark"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "know.patient_alive",
+     "set:felt"
+    ]
+   ]
+  },
+  "reveal": "patient_alive",
+  "sign": {},
+  "cues": [
+   "other_down",
+   "other_unconscious"
+  ]
+ },
+ "touch_other": {
+  "atus": "030302",
+  "group": "adult",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.1,
+   0.1,
+   1
+  ],
+  "met": "stand",
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "press_wound": {
+  "atus": "010301",
+  "group": "treat",
+  "patient": "wound",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.1,
+   0.1,
+   30
+  ],
+  "met": "stand",
+  "sign": {},
+  "traces": [
+   "blood"
+  ]
+ },
+ "cool_patient": {
+  "atus": "030302",
+  "group": "adult",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "water",
+   "snow",
+   "ice",
+   "wet_cloth"
+  ],
+  "plan": [
+   [
+    "wet",
+    "material"
+   ],
+   [
+    "cool",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   2,
+   1,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.fever",
+     "improve"
+    ],
+    [
+     "patient",
+     "state",
+     "body.swelling",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_fever"
+  ]
+ },
+ "warm_patient": {
+  "atus": "030302",
+  "group": "adult",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material_opt": [
+   "cover"
+  ],
+  "place_opt": [
+   "fire"
+  ],
+  "plan": [
+   [
+    "wear",
+    "patient",
+    "material"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "heat",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   15,
+   3,
+   120
+  ],
+  "met": "rest",
+  "faster": [
+   "material",
+   "place:fire"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.warm",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.warm",
+     "improve_small"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "other_cold"
+  ]
+ },
+ "massage": {
+  "atus": "030302",
+  "group": "adult",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material_opt": [
+   "oil",
+   "salve"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   2,
+   40
+  ],
+  "met": "hand_work",
+  "skill": "craft",
+  "diff": "routine",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.warm",
+     "improve"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "improve"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "state",
+     "body.frostbite",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "other_cold",
+   "other_pain"
+  ]
+ },
+ "embrace": {
+  "atus": "010401",
+  "group": "intimacy",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.3,
+   0.05,
+   10
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve_if_welcome"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "other_distressed"
+  ]
+ },
+ "kiss": {
+  "atus": "010401",
+  "group": "intimacy",
+  "patient": "other",
+  "species": "mouth",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.1,
+   0.05,
+   2
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve_if_welcome"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked",
+   "public_affection"
+  ]
+ },
+ "caress": {
+  "atus": "010401",
+  "group": "intimacy",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   2,
+   0.2,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve_if_welcome"
+    ],
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "hold_hand": {
+  "atus": "010401",
+  "group": "intimacy",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.1,
+   0.05,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "mood",
+     "a",
+     "calm_if_welcome"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "intimacy": {
+  "atus": "010401",
+  "group": "intimacy",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_adult",
+   "actor_adult",
+   "patient_consent"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ],
+   [
+    "rest",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   20,
+   5,
+   120
+  ],
+  "met": "walk_4_0",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "state",
+     "bond.intimate",
+     "add:patient"
+    ],
+    [
+     "patient",
+     "state",
+     "bond.intimate",
+     "add:actor"
+    ],
+    [
+     "patient",
+     "state",
+     "body.conception",
+     "chance"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "rumpled_bed"
+  ],
+  "society": [
+   "public_nudity",
+   "intimacy_status"
+  ]
+ }
+}

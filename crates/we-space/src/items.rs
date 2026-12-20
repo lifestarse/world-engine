@@ -1,0 +1,671 @@
+//! Item registry (s09 2.6, 3.18): where every thing is, what can be seen in a place, the item verbs (take,
+//! put, throw, give, hide, wear, take off, stow, draw, search), carried mass and hands, and the small
+//! thermal physics of items (items_phys).
+
+use crate::events::{ItemFound, ItemMoved, OwnerChanged};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use we_contracts::items::{Item, ItemAt};
+use we_contracts::keys::{DoorId, SpecKey};
+use we_contracts::scales::{ItemKind, ItemSize, ItemState, PersonSlot, PlaceSlot};
+use we_core::geo::Xy;
+use we_core::id::{ActorId, IdAlloc, ItemId, PlaceId};
+use we_core::math;
+
+/// Mass table, kg, with a size class (s09 3.18).
+pub const MASS_TABLE: &[(&str, f64, ItemSize)] = &[
+    ("food_set", 1.5, ItemSize::Medium),
+    ("portion", 0.4, ItemSize::Small),
+    ("soap", 0.1, ItemSize::Small),
+    ("water_l", 1.0, ItemSize::Small),
+    ("coin", 0.007, ItemSize::Tiny),
+    ("purse", 0.1, ItemSize::Small),
+    ("key", 0.02, ItemSize::Tiny),
+    ("note", 0.002, ItemSize::Small),
+    ("letter", 0.01, ItemSize::Small),
+    ("document", 0.01, ItemSize::Small),
+    ("book", 0.5, ItemSize::Small),
+    ("sign", 5.0, ItemSize::Large),
+    ("knife", 0.15, ItemSize::Small),
+    ("flask", 1.0, ItemSize::Small),
+    ("pot", 0.8, ItemSize::Medium),
+    ("blanket", 1.5, ItemSize::Large),
+    ("bag", 0.5, ItemSize::Medium),
+    ("sack", 0.3, ItemSize::Medium),
+    ("phone", 0.2, ItemSize::Small),
+    ("mug", 0.3, ItemSize::Small),
+];
+
+/// Vessel capacities, L.
+pub const CAPACITY_L: &[(&str, f64)] = &[("flask", 0.75), ("pot", 1.5), ("mug", 0.3), ("bucket", 10.0), ("kettle", 1.5), ("crock", 2.0)];
+
+pub fn mass_of(spec: &str) -> Option<(f64, ItemSize)> {
+    MASS_TABLE.iter().find(|(k, _, _)| *k == spec).map(|(_, m, s)| (*m, *s))
+}
+
+pub fn capacity_l(spec: &str) -> Option<f64> {
+    CAPACITY_L.iter().find(|(k, _)| *k == spec).map(|(_, v)| *v)
+}
+
+/// Least light at which an item of a size is seen, lux: huge 0.001, large 0.01, medium 0.1, small 1, tiny 10.
+pub fn min_lux(s: ItemSize) -> f64 {
+    match s {
+        ItemSize::Huge => 0.001,
+        ItemSize::Large => 0.01,
+        ItemSize::Medium => 0.1,
+        ItemSize::Small => 1.0,
+        ItemSize::Tiny => 10.0,
+    }
+}
+
+/// An item verb.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemVerb {
+    /// Pick up from the place; 'claim' takes ownership of an ownerless thing.
+    Take { claim: bool },
+    Put { pos: Option<Xy> },
+    Throw { pos: Option<Xy> },
+    Give { to: ActorId },
+    Hide { in_bag: bool, pos: Option<Xy> },
+    Wear,
+    TakeOff,
+    Stow { slot: PersonSlot },
+    Draw,
+}
+
+/// Why an item verb failed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemFail {
+    Unknown,
+    NotHere,
+    NotHeld,
+    CannotHold,
+    TooHeavy,
+    NotWearable,
+    NotWorn,
+    TooBigForBag,
+    BadSlot,
+    NotStowed,
+    SelfGive,
+}
+
+/// Body limits of the actor (from the body subsystem).
+pub struct HoldCtx<'a> {
+    /// The actor's place.
+    pub place: PlaceId,
+    /// can_hold(kg of the item, kg already in hand, hands already used).
+    pub can_hold: &'a dyn Fn(f64, f64, u8) -> bool,
+    /// load_ok(total carried kg).
+    pub load_ok: &'a dyn Fn(f64) -> bool,
+}
+
+/// Outcome of an item verb.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemOutcome {
+    pub ok: bool,
+    pub reason: Option<ItemFail>,
+    /// Timing-table key ("take", "draw:sheath", "stow:bag", "hide:place", ...).
+    pub cost_key: String,
+    pub moved: Vec<ItemMoved>,
+    pub owner: Vec<OwnerChanged>,
+}
+
+impl ItemOutcome {
+    fn fail(r: ItemFail, key: &str) -> ItemOutcome {
+        ItemOutcome { ok: false, reason: Some(r), cost_key: key.to_string(), moved: vec![], owner: vec![] }
+    }
+}
+
+/// What a search looks at.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchTarget {
+    Place(PlaceId),
+    Person(ActorId),
+}
+
+/// The registry of items.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct ItemRegistry {
+    items: BTreeMap<ItemId, Item>,
+}
+
+fn wearable(k: ItemKind) -> bool {
+    matches!(k, ItemKind::Clothing | ItemKind::Armor | ItemKind::Shield | ItemKind::Float | ItemKind::Container)
+}
+
+impl ItemRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Insert an item with its own id (generated or loaded); replaces an item of the same id.
+    pub fn insert(&mut self, it: Item) {
+        self.items.insert(it.id, it);
+    }
+    /// Create an item with an allocated id (ordered effect application only).
+    pub fn create(&mut self, ids: &mut IdAlloc, kind: ItemKind, spec: SpecKey, mass_kg: f64, size: ItemSize, at: ItemAt, owner: Option<ActorId>) -> ItemId {
+        let id: ItemId = ids.alloc();
+        self.items.insert(id, Item { id, kind, mass_kg, size, owner, at, state: ItemState::Whole, spec, text: None, lang: None, buoyancy_n: None, clo: None, soak: None, grips: 1, hidden: false });
+        id
+    }
+    pub fn get(&self, id: ItemId) -> Option<&Item> {
+        self.items.get(&id)
+    }
+    pub fn get_mut(&mut self, id: ItemId) -> Option<&mut Item> {
+        self.items.get_mut(&id)
+    }
+    pub fn remove(&mut self, id: ItemId) -> Option<Item> {
+        self.items.remove(&id)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &Item> {
+        self.items.values()
+    }
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    /// Items on a person, sorted by id.
+    pub fn on(&self, a: ActorId) -> Vec<&Item> {
+        self.items.values().filter(|i| i.at.holder_actor() == Some(a)).collect()
+    }
+    /// Items lying at a place (place or transport slot), sorted by id.
+    pub fn at_place(&self, p: PlaceId) -> Vec<&Item> {
+        self.items.values().filter(|i| matches!(&i.at, ItemAt::Place { holder, .. } if *holder == p)).collect()
+    }
+    /// Mass carried, kg: sum of masses plus soaked water of wet items.
+    pub fn carried_kg(&self, a: ActorId) -> f64 {
+        self.on(a).iter().map(|i| i.mass_kg + if i.state == ItemState::Wet { i.soak.unwrap_or(0.0) } else { 0.0 }).sum()
+    }
+    /// Hands in use: sum of grips of items in hand.
+    pub fn hands_used(&self, a: ActorId) -> u8 {
+        self.on(a).iter().filter(|i| i.at.in_hand_of(a)).map(|i| i.grips).fold(0u8, u8::saturating_add)
+    }
+    fn held_kg(&self, a: ActorId) -> f64 {
+        self.on(a).iter().filter(|i| i.at.in_hand_of(a)).map(|i| i.mass_kg).sum()
+    }
+    /// Doors the person holds keys for (items with spec "key:<door id>").
+    pub fn keys_of(&self, a: ActorId) -> Vec<DoorId> {
+        crate::doors::keys_from_specs(self.on(a).iter().map(|i| i.spec.as_str()))
+    }
+    /// Items visible in a place at a light level: lying there and not hidden, plus items on people present
+    /// except bagged or hidden ones; each needs lux >= its size threshold. Sorted by id.
+    pub fn visible_items(&self, place: PlaceId, lux: f64, people: &[ActorId]) -> Vec<ItemId> {
+        self.items
+            .values()
+            .filter(|i| !i.hidden && lux >= min_lux(i.size))
+            .filter(|i| match &i.at {
+                ItemAt::Place { holder, .. } => *holder == place,
+                ItemAt::Person { slot, holder } => people.contains(holder) && *slot != PersonSlot::Bag,
+            })
+            .map(|i| i.id)
+            .collect()
+    }
+
+    fn move_to(&mut self, id: ItemId, to: ItemAt, actor: ActorId, out: &mut ItemOutcome) {
+        if let Some(it) = self.items.get_mut(&id) {
+            let from = it.at.clone();
+            it.at = to.clone();
+            out.moved.push(ItemMoved { item: id, from, to, actor: Some(actor) });
+        }
+    }
+
+    fn set_owner(&mut self, id: ItemId, to: Option<ActorId>, out: &mut ItemOutcome) {
+        if let Some(it) = self.items.get_mut(&id) {
+            if it.owner != to {
+                out.owner.push(OwnerChanged { item: id, from: it.owner, to });
+                it.owner = to;
+            }
+        }
+    }
+
+    /// Apply an item verb (s09 3.18 item_act). The registry changes only on success.
+    pub fn act(&mut self, actor: ActorId, item: ItemId, verb: &ItemVerb, cx: &HoldCtx) -> ItemOutcome {
+        let Some(it) = self.items.get(&item).cloned() else { return ItemOutcome::fail(ItemFail::Unknown, "none") };
+        let mut out = ItemOutcome { ok: true, reason: None, cost_key: String::new(), moved: vec![], owner: vec![] };
+        let in_hand = it.at.in_hand_of(actor);
+        let mine_slot = match &it.at {
+            ItemAt::Person { slot, holder } if *holder == actor => Some(*slot),
+            _ => None,
+        };
+        let here = matches!(&it.at, ItemAt::Place { holder, .. } if *holder == cx.place);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: actor };
+        let kg = it.mass_kg + if it.state == ItemState::Wet { it.soak.unwrap_or(0.0) } else { 0.0 };
+        let hold_ok = |reg: &ItemRegistry| -> Option<ItemFail> {
+            if !(cx.can_hold)(kg, reg.held_kg(actor), reg.hands_used(actor)) {
+                return Some(ItemFail::CannotHold);
+            }
+            let extra = if it.at.holder_actor() == Some(actor) { 0.0 } else { kg };
+            if !(cx.load_ok)(reg.carried_kg(actor) + extra) {
+                return Some(ItemFail::TooHeavy);
+            }
+            None
+        };
+        match verb {
+            ItemVerb::Take { claim } => {
+                out.cost_key = "take".into();
+                if !here {
+                    return ItemOutcome::fail(ItemFail::NotHere, "take");
+                }
+                if let Some(f) = hold_ok(self) {
+                    return ItemOutcome::fail(f, "take");
+                }
+                self.move_to(item, hand, actor, &mut out);
+                if let Some(i) = self.items.get_mut(&item) {
+                    i.hidden = false;
+                }
+                if *claim && it.owner.is_none() {
+                    self.set_owner(item, Some(actor), &mut out);
+                }
+            }
+            ItemVerb::Put { pos } | ItemVerb::Throw { pos } => {
+                let key = if matches!(verb, ItemVerb::Put { .. }) { "put" } else { "throw" };
+                out.cost_key = key.into();
+                if !in_hand {
+                    return ItemOutcome::fail(ItemFail::NotHeld, key);
+                }
+                self.move_to(item, ItemAt::Place { slot: PlaceSlot::Place, holder: cx.place, pos: *pos }, actor, &mut out);
+            }
+            ItemVerb::Give { to } => {
+                out.cost_key = "give".into();
+                if *to == actor {
+                    return ItemOutcome::fail(ItemFail::SelfGive, "give");
+                }
+                if !in_hand {
+                    return ItemOutcome::fail(ItemFail::NotHeld, "give");
+                }
+                self.move_to(item, ItemAt::Person { slot: PersonSlot::Hand, holder: *to }, actor, &mut out);
+                if it.owner == Some(actor) {
+                    self.set_owner(item, Some(*to), &mut out);
+                }
+            }
+            ItemVerb::Hide { in_bag, pos } => {
+                let key = if *in_bag { "hide:bag" } else { "hide:place" };
+                out.cost_key = key.into();
+                if !(in_hand || mine_slot == Some(PersonSlot::Bag) || here) {
+                    return ItemOutcome::fail(ItemFail::NotHeld, key);
+                }
+                if *in_bag {
+                    if matches!(it.size, ItemSize::Large | ItemSize::Huge) {
+                        return ItemOutcome::fail(ItemFail::TooBigForBag, key);
+                    }
+                    if mine_slot != Some(PersonSlot::Bag) {
+                        if !in_hand && hold_ok(self).is_some() {
+                            return ItemOutcome::fail(ItemFail::TooHeavy, key);
+                        }
+                        self.move_to(item, ItemAt::Person { slot: PersonSlot::Bag, holder: actor }, actor, &mut out);
+                    }
+                } else if !here {
+                    self.move_to(item, ItemAt::Place { slot: PlaceSlot::Place, holder: cx.place, pos: *pos }, actor, &mut out);
+                }
+                if let Some(i) = self.items.get_mut(&item) {
+                    i.hidden = true;
+                }
+            }
+            ItemVerb::Wear => {
+                out.cost_key = "wear".into();
+                if !wearable(it.kind) {
+                    return ItemOutcome::fail(ItemFail::NotWearable, "wear");
+                }
+                if !(in_hand || mine_slot.is_some() || here) {
+                    return ItemOutcome::fail(ItemFail::NotHere, "wear");
+                }
+                if mine_slot.is_none() {
+                    if let Some(f) = (cx.load_ok)(self.carried_kg(actor) + kg).then_some(()).map_or(Some(ItemFail::TooHeavy), |_| None) {
+                        return ItemOutcome::fail(f, "wear");
+                    }
+                }
+                self.move_to(item, ItemAt::Person { slot: PersonSlot::Worn, holder: actor }, actor, &mut out);
+            }
+            ItemVerb::TakeOff => {
+                out.cost_key = "take_off".into();
+                if mine_slot != Some(PersonSlot::Worn) {
+                    return ItemOutcome::fail(ItemFail::NotWorn, "take_off");
+                }
+                if let Some(f) = hold_ok(self) {
+                    return ItemOutcome::fail(f, "take_off");
+                }
+                self.move_to(item, hand, actor, &mut out);
+            }
+            ItemVerb::Stow { slot } => {
+                let key = format!("stow:{}", slot.key());
+                out.cost_key = key.clone();
+                if !matches!(slot, PersonSlot::Belt | PersonSlot::Sheath | PersonSlot::Bag | PersonSlot::Back) {
+                    return ItemOutcome::fail(ItemFail::BadSlot, &key);
+                }
+                if !in_hand {
+                    return ItemOutcome::fail(ItemFail::NotHeld, &key);
+                }
+                if *slot == PersonSlot::Bag && matches!(it.size, ItemSize::Large | ItemSize::Huge) {
+                    return ItemOutcome::fail(ItemFail::TooBigForBag, &key);
+                }
+                self.move_to(item, ItemAt::Person { slot: *slot, holder: actor }, actor, &mut out);
+            }
+            ItemVerb::Draw => {
+                let Some(s) = mine_slot.filter(|s| matches!(s, PersonSlot::Belt | PersonSlot::Sheath | PersonSlot::Bag | PersonSlot::Back)) else {
+                    return ItemOutcome::fail(ItemFail::NotStowed, "draw");
+                };
+                let key = format!("draw:{}", s.key());
+                out.cost_key = key.clone();
+                if let Some(f) = hold_ok(self) {
+                    return ItemOutcome::fail(f, &key);
+                }
+                self.move_to(item, hand, actor, &mut out);
+                if let Some(i) = self.items.get_mut(&item) {
+                    i.hidden = false;
+                }
+            }
+        }
+        out
+    }
+
+    /// Search a place or a person: hidden or bagged items are candidates; 'found' (an external stealth vs
+    /// attention contest) decides which; found items stop being hidden. Returns (cost key, found events).
+    pub fn search(&mut self, actor: ActorId, target: SearchTarget, found: &dyn Fn(ItemId) -> bool) -> (String, Vec<ItemFound>) {
+        let key = match target {
+            SearchTarget::Place(_) => "search:place",
+            SearchTarget::Person(_) => "search:person",
+        };
+        let cands: Vec<ItemId> = self
+            .items
+            .values()
+            .filter(|i| match (&i.at, target) {
+                (ItemAt::Place { holder, .. }, SearchTarget::Place(p)) => *holder == p && i.hidden,
+                (ItemAt::Person { slot, holder }, SearchTarget::Person(a)) => *holder == a && (i.hidden || *slot == PersonSlot::Bag),
+                _ => false,
+            })
+            .map(|i| i.id)
+            .collect();
+        let mut out = Vec::new();
+        for id in cands {
+            if found(id) {
+                if let Some(i) = self.items.get_mut(&id) {
+                    i.hidden = false;
+                }
+                out.push(ItemFound { item: id, actor });
+            }
+        }
+        (key.to_string(), out)
+    }
+}
+
+// ---------------------------------------------------------------- items_phys
+
+/// Specific heat of water, J/kgK (CRC).
+pub const C_WATER: f64 = 4186.0;
+/// Specific heat of ice, J/kgK (CRC).
+pub const C_ICE: f64 = 2100.0;
+/// Latent heat of fusion, J/kg (CRC).
+pub const L_FUSION: f64 = 334_000.0;
+/// Safe reheat temperature, C (USDA FSIS).
+pub const REHEAT_C: f64 = 74.0;
+/// Specific heat of food, J/kgK = (3.35 x 0.75 + 0.84) kJ/kgK (Siebel; ASHRAE).
+pub const C_FOOD: f64 = (3.35 * 0.75 + 0.84) * 1000.0;
+/// Stone (c, rho) and iron (c, rho).
+pub const STONE: (f64, f64) = (790.0, 2700.0);
+pub const IRON: (f64, f64) = (450.0, 7870.0);
+/// Solar constant, W/m2.
+pub const SOLAR_W_M2: f64 = 1361.0;
+/// Cloth surface density used for the exposed area, kg/m2.
+pub const CLOTH_KG_M2: f64 = 0.25;
+
+/// Bottom area of a pot modelled as a cylinder with h = d: d = (4V/pi)^(1/3), A = pi d^2/4 (V in m3).
+pub fn pot_bottom_m2(volume_l: f64) -> f64 {
+    let v = volume_l.max(0.0) / 1000.0;
+    let d = math::cbrt(4.0 * v / math::PI);
+    math::PI * d * d / 4.0
+}
+
+/// Surface of a lump as a sphere of mass m and density rho, m2.
+pub fn lump_area_m2(mass_kg: f64, rho: f64) -> f64 {
+    if !(rho > 0.0) {
+        return 0.0;
+    }
+    let v = mass_kg.max(0.0) / rho;
+    let d = math::cbrt(6.0 * v / math::PI);
+    math::PI * d * d
+}
+
+/// Heat to warm a mass by dT, J = m c dT.
+pub fn heat_need_j(mass_kg: f64, c: f64, dt: f64) -> f64 {
+    mass_kg * c * dt
+}
+
+/// Heat to melt ice at T0 (< 0 C), J = m (c_ice (-T0) + L_f).
+pub fn melt_j(mass_kg: f64, t0_c: f64) -> f64 {
+    mass_kg * (C_ICE * (-t0_c).max(0.0) + L_FUSION)
+}
+
+/// Power absorbed by a vessel over a source, W = min(q A, P).
+pub fn absorbed_w(flux_w_m2: f64, area_m2: f64, power_w: f64) -> f64 {
+    (flux_w_m2 * area_m2).min(power_w)
+}
+
+/// Rain caught by a vessel, kg = mm/h / 3600 s A.
+pub fn rain_into_kg(mm_h: f64, seconds: f64, area_m2: f64) -> f64 {
+    mm_h / 3600.0 * seconds * area_m2
+}
+
+/// Sunlight absorbed by cloth, W/m2 = 1361 0.7^(AM^0.678) (1 - 0.75 N^3.4) 0.7, AM = 1/sin(elevation)
+/// (Meinel & Meinel 1976; Kasten & Czeplak 1980). 0 with the sun down.
+pub fn solar_on_cloth_w_m2(elev_deg: f64, cloud: f64) -> f64 {
+    if !(elev_deg > 0.0) {
+        return 0.0;
+    }
+    let am = 1.0 / math::sin(math::to_rad(elev_deg));
+    SOLAR_W_M2 * math::powf(0.7, math::powf(am, 0.678)) * (1.0 - 0.75 * math::powf(cloud.clamp(0.0, 1.0), 3.4)) * 0.7
+}
+
+/// Exposed cloth area, m2 = kg / 0.25.
+pub fn cloth_area_m2(kg: f64) -> f64 {
+    kg.max(0.0) / CLOTH_KG_M2
+}
+
+/// Snow melted on clothing, kg = skin_c / (0.155 max(0.1, clo)) A s / L_f.
+pub fn snow_melt_on_clothing_kg(skin_c: f64, clo: f64, area_m2: f64, seconds: f64) -> f64 {
+    (skin_c / (0.155 * clo.max(0.1)) * area_m2 * seconds / L_FUSION).max(0.0)
+}
+
+
+// ---------------------------------------------------------------- timing and the search contest
+
+/// Default seconds per item cost key. [NEW] [unverified]: the Python left the timing table to its caller
+/// (`seconds = timing.get(cost_key)`); these are plausible handling times (one-handed grabs ~1-2 s, a sheath
+/// draw ~1 s, dressing a coat ~30 s, a careful room search ~1 min). A caller table overrides them.
+pub const ITEM_SECONDS: &[(&str, f64)] = &[
+    ("take", 2.0),
+    ("pick_up", 2.0),
+    ("put", 1.5),
+    ("throw", 1.0),
+    ("give", 2.0),
+    ("hide:place", 8.0),
+    ("hide:bag", 5.0),
+    ("wear", 30.0),
+    ("take_off", 20.0),
+    ("stow:belt", 2.0),
+    ("stow:sheath", 1.5),
+    ("stow:bag", 4.0),
+    ("stow:back", 3.0),
+    ("draw:belt", 1.5),
+    ("draw:sheath", 1.0),
+    ("draw:bag", 4.0),
+    ("draw:back", 2.5),
+    ("search:place", 60.0),
+    ("search:person", 20.0),
+];
+
+/// Seconds for a cost key: the caller's table first, then [`ITEM_SECONDS`]; None for an unknown key
+/// (e.g. "none" of an unknown item).
+pub fn item_seconds(cost_key: &str, table: Option<&BTreeMap<String, f64>>) -> Option<f64> {
+    if let Some(s) = table.and_then(|t| t.get(cost_key)) {
+        return Some(*s);
+    }
+    ITEM_SECONDS.iter().find(|(k, _)| *k == cost_key).map(|(_, s)| *s)
+}
+
+impl ItemOutcome {
+    /// Seconds this verb took (s09 3.18: cost_key -> timing table). Failed verbs cost their key too.
+    pub fn seconds(&self, table: Option<&BTreeMap<String, f64>>) -> Option<f64> {
+        item_seconds(&self.cost_key, table)
+    }
+}
+
+/// The stealth-vs-attention contest that decides which hidden items a search finds (s09 3.18; the Python
+/// `kit["stealth_vs_attention"]`). [NEW] Local resolution through we-checks dice: the searcher rolls d100
+/// against `attention` (shifted by the p6 3.9 light modifier), the hider against `stealth` of the item;
+/// the searcher must succeed and beat the hider on (degree, margin), as in `we_checks::resolve::opposed`
+/// with active_must_succeed.
+pub struct SearchContest<'a> {
+    pub dice: &'a we_checks::DiceSource,
+    pub key: we_checks::RollKey,
+    /// Searcher target before light, 1..=99 (clamped).
+    pub attention: i32,
+    /// Light in the searched place, lux.
+    pub lux: f64,
+    /// Hider target for an item; None means nobody hid it with skill (found on the searcher's success).
+    pub stealth: &'a dyn Fn(ItemId) -> Option<i32>,
+    /// Net advantage of the searcher (e.g. +1 for a slow, thorough search). Clamped by the dice to +-2.
+    pub advantage: i32,
+}
+
+fn clamp_target(t: i32) -> u8 {
+    u8::try_from(t.clamp(1, 99)).unwrap_or(1)
+}
+
+/// One contest for one item. Deterministic in (dice, key, item).
+pub fn stealth_vs_attention(c: &SearchContest<'_>, item: ItemId) -> bool {
+    let k = c.key.sub(("search", item));
+    let light = we_checks::resolve::light_modifier(c.lux);
+    let att_t = clamp_target(c.attention + math::round_half_even(light) as i32);
+    let (adv, dis) = if c.advantage >= 0 { (c.advantage, 0) } else { (0, -c.advantage) };
+    let Ok(att) = we_checks::resolve::roll_d100(att_t, c.dice, &k.sub("attention"), adv, dis) else { return false };
+    if !att.success {
+        return false;
+    }
+    let Some(st) = (c.stealth)(item) else { return true };
+    let Ok(hid) = we_checks::resolve::roll_d100(clamp_target(st), c.dice, &k.sub("stealth"), 0, 0) else { return true };
+    (att.degree.value(), att.margin) > (hid.degree.value(), hid.margin)
+}
+
+impl ItemRegistry {
+    /// Search with the local contest. [NEW] Items merely bagged (not hidden) on a searched person are
+    /// found without a contest: a frisk opens the bag.
+    pub fn search_contested(&mut self, actor: ActorId, target: SearchTarget, c: &SearchContest<'_>) -> (String, Vec<ItemFound>) {
+        let bagged_open: Vec<ItemId> = self.items.values().filter(|i| !i.hidden).map(|i| i.id).collect();
+        self.search(actor, target, &|id| bagged_open.contains(&id) || stealth_vs_attention(c, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::PersonId;
+
+    fn reg() -> (ItemRegistry, IdAlloc, ItemId, ItemId) {
+        let mut r = ItemRegistry::new();
+        let mut ids = IdAlloc::default();
+        let knife = r.create(&mut ids, ItemKind::Weapon, SpecKey::new("knife").unwrap(), 0.15, ItemSize::Small, ItemAt::Place { slot: PlaceSlot::Place, holder: PlaceId(1), pos: None }, None);
+        let coat = r.create(&mut ids, ItemKind::Clothing, SpecKey::new("coat").unwrap(), 2.0, ItemSize::Large, ItemAt::Place { slot: PlaceSlot::Place, holder: PlaceId(1), pos: None }, None);
+        (r, ids, knife, coat)
+    }
+
+    #[test]
+    fn verbs() {
+        let (mut r, _, knife, coat) = reg();
+        let a = ActorId::Person(PersonId(1));
+        let b = ActorId::Person(PersonId(2));
+        let ok = |_: f64, _: f64, h: u8| h < 2;
+        let load = |kg: f64| kg < 30.0;
+        let cx = HoldCtx { place: PlaceId(1), can_hold: &ok, load_ok: &load };
+        let o = r.act(a, knife, &ItemVerb::Take { claim: true }, &cx);
+        assert!(o.ok && o.owner.len() == 1 && o.moved.len() == 1);
+        assert_eq!(r.hands_used(a), 1);
+        assert!(r.act(a, knife, &ItemVerb::Take { claim: false }, &cx).reason == Some(ItemFail::NotHere));
+        let o = r.act(a, knife, &ItemVerb::Stow { slot: PersonSlot::Sheath }, &cx);
+        assert_eq!(o.cost_key, "stow:sheath");
+        assert_eq!(r.act(a, knife, &ItemVerb::Draw, &cx).cost_key, "draw:sheath");
+        let o = r.act(a, knife, &ItemVerb::Give { to: b }, &cx);
+        assert!(o.ok);
+        assert_eq!(r.get(knife).unwrap().owner, Some(b), "ownership passes with the gift");
+        assert!(r.act(a, coat, &ItemVerb::Wear, &cx).ok);
+        assert!((r.carried_kg(a) - 2.0).abs() < 1e-12);
+        assert!(r.act(a, coat, &ItemVerb::TakeOff, &cx).ok);
+        assert_eq!(r.act(a, coat, &ItemVerb::Stow { slot: PersonSlot::Bag }, &cx).reason, Some(ItemFail::TooBigForBag));
+        assert!(r.act(a, coat, &ItemVerb::Hide { in_bag: false, pos: None }, &cx).ok);
+        assert!(r.get(coat).unwrap().hidden);
+        assert!(r.visible_items(PlaceId(1), 1000.0, &[a, b]).contains(&knife));
+        assert!(!r.visible_items(PlaceId(1), 1000.0, &[a, b]).contains(&coat));
+        assert!(!r.visible_items(PlaceId(1), 0.5, &[a, b]).contains(&knife), "small things need 1 lux");
+        let (k, f) = r.search(b, SearchTarget::Place(PlaceId(1)), &|_| true);
+        assert_eq!(k, "search:place");
+        assert_eq!(f.len(), 1);
+        assert!(!r.get(coat).unwrap().hidden);
+        assert_eq!(r.act(a, knife, &ItemVerb::Put { pos: None }, &cx).reason, Some(ItemFail::NotHeld));
+    }
+
+    #[test]
+    fn phys() {
+        assert!((C_FOOD - 3352.5).abs() < 1e-9);
+        let a = pot_bottom_m2(1.5);
+        assert!(a > 0.01 && a < 0.02, "{a}");
+        assert!((melt_j(1.0, -10.0) - (21_000.0 + 334_000.0)).abs() < 1e-9);
+        assert_eq!(solar_on_cloth_w_m2(-5.0, 0.0), 0.0);
+        let s = solar_on_cloth_w_m2(90.0, 0.0);
+        assert!((s - 1361.0 * 0.7 * 0.7).abs() < 1e-6);
+        assert!(snow_melt_on_clothing_kg(33.0, 1.0, 1.0, 3600.0) > 0.0);
+        assert!((rain_into_kg(3600.0, 1.0, 1.0) - 1.0).abs() < 1e-12);
+        assert_eq!(mass_of("coin"), Some((0.007, ItemSize::Tiny)));
+        assert_eq!(capacity_l("bucket"), Some(10.0));
+    }
+
+    #[test]
+    fn timing_table() {
+        assert_eq!(item_seconds("draw:sheath", None), Some(1.0));
+        assert_eq!(item_seconds("none", None), None);
+        let mut t = BTreeMap::new();
+        t.insert("take".to_string(), 0.5);
+        assert_eq!(item_seconds("take", Some(&t)), Some(0.5));
+        assert_eq!(item_seconds("put", Some(&t)), Some(1.5));
+        let (mut r, _, knife, _) = reg();
+        let ok = |_: f64, _: f64, h: u8| h < 2;
+        let load = |kg: f64| kg < 30.0;
+        let cx = HoldCtx { place: PlaceId(1), can_hold: &ok, load_ok: &load };
+        let o = r.act(ActorId::Person(PersonId(1)), knife, &ItemVerb::Take { claim: false }, &cx);
+        assert_eq!(o.seconds(None), Some(2.0));
+    }
+
+    #[test]
+    fn contested_search() {
+        use we_checks::{DiceScope, DiceSource, RollKey};
+        use we_core::id::WorldSeed;
+        let run = |seed: u64, attention: i32, stealth: i32, lux: f64| -> usize {
+            let mut r = ItemRegistry::new();
+            let mut ids = IdAlloc::default();
+            for _ in 0..40 {
+                let id = r.create(&mut ids, ItemKind::Weapon, SpecKey::new("knife").unwrap(), 0.15, ItemSize::Small, ItemAt::Place { slot: PlaceSlot::Place, holder: PlaceId(1), pos: None }, None);
+                r.get_mut(id).unwrap().hidden = true;
+            }
+            let dice = DiceSource::new(WorldSeed(seed), DiceScope::Act);
+            let st = move |_: ItemId| Some(stealth);
+            let c = SearchContest { dice: &dice, key: RollKey::new("t"), attention, lux, stealth: &st, advantage: 0 };
+            r.search_contested(ActorId::Person(PersonId(9)), SearchTarget::Place(PlaceId(1)), &c).1.len()
+        };
+        assert_eq!(run(7, 60, 40, 500.0), run(7, 60, 40, 500.0), "same seed, same finds");
+        let good = run(7, 90, 10, 500.0);
+        let bad = run(7, 20, 90, 500.0);
+        assert!(good > bad, "{good} vs {bad}");
+        assert!(run(7, 60, 30, 0.0) <= run(7, 60, 30, 500.0), "darkness hides");
+        // a bagged but not hidden item on a person is found by any frisk
+        let mut r = ItemRegistry::new();
+        let mut ids = IdAlloc::default();
+        let p = ActorId::Person(PersonId(2));
+        r.create(&mut ids, ItemKind::Weapon, SpecKey::new("knife").unwrap(), 0.15, ItemSize::Small, ItemAt::Person { slot: PersonSlot::Bag, holder: p }, None);
+        let dice = DiceSource::new(WorldSeed(1), DiceScope::Act);
+        let st = |_: ItemId| Some(99);
+        let c = SearchContest { dice: &dice, key: RollKey::new("t"), attention: 1, lux: 0.0, stealth: &st, advantage: 0 };
+        assert_eq!(r.search_contested(ActorId::Person(PersonId(9)), SearchTarget::Person(p), &c).1.len(), 1);
+    }
+}

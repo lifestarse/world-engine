@@ -1,0 +1,387 @@
+[
+ {
+  "name": "we-core",
+  "path": "crates/we-core",
+  "specs": [
+   "s02-core-laws-cosmos.md",
+   "s01-contracts.md"
+  ],
+  "depends_on": [],
+  "wave": 0,
+  "brief": "Foundation, no simulation logic. Implement exactly the public API sketched in ARCHITECTURE.md section 6 under the policies of section 5: typed ids (define_id!, derived vs allocated), Instant/Span/Epoch/DayClock time base, keyed splittable RNG (BLAKE2b-128 key derivation + counter mixer, SeqRng, distributions), deterministic math via libm, units, geo, universal scales (Degree, Difficulty, BodyPart, SkillId), Known/Gap/GapLog, errors, canonical JSON + Hash128 + Fingerprint + 4-op JSON patch, events, hash-chained Record over EventStore (MemStore, DirStore) with snapshots/branches/verify, Ledger (permanent ids, edits, seal, rollups) as a pure reducer, Table/Dense/Lru, scheduler primitives (Lod, Cadence, Agenda, boundaries, TickCtx, System), config Validate, embedded data helpers. From s02 take only 2.1-2.4, 3.1-3.3 and the record/ledger tests; from s01 take section 2 conventions and the serialization rules. No SQLite, no Python hash compatibility."
+ },
+ {
+  "name": "we-contracts",
+  "path": "crates/we-contracts",
+  "specs": [
+   "s01-contracts.md"
+  ],
+  "depends_on": [
+   "we-core"
+  ],
+  "wave": 1,
+  "brief": "Shared vocabulary with no simulation logic: all s01 records and closed scales, BodyEnv/BodyView/Percept/Fact and friends, typed WorldConfig (Option = undecided -> Gap) and GenesisSpec, port traits (PlanetHandle, Life, Society, SceneHandle, Knowledge, ActPort, FightPorts), the typed Effect enum, and the controller boundary types (Observation, EntityRef/Handle, MenuItem, Intent, Frame, Decision, Controller, IntentIssue) from ARCHITECTURE.md section 9. Re-export core scales. Deliver the full compiling type surface first (17 crates consume it), then validation and consistency checks (population_errors etc.). Types inside Observation must be unable to carry world ids."
+ },
+ {
+  "name": "we-astro",
+  "path": "crates/we-astro",
+  "specs": [
+   "p1-stars.md",
+   "p2-orbits.md"
+  ],
+  "depends_on": [
+   "we-core"
+  ],
+  "wave": 1,
+  "brief": "Two modules. stars: cosmology and eras, stellar evolution (single source of truth for star mass/luminosity/radius/Teff over time), galaxy census, transients and severe events, radiation, night sky. orbits: Kepler elements, secular theory, system generator (takes the star from stars, never its own L=M^4), moons and spin draws, small bodies, encounters, impact rates, optional feature-gated N-body. Plain numeric inputs, no we-contracts. Pure functions of (seed, key, time); CosmicTime double-double for long ages; all draws via we_core::rng keyed streams."
+ },
+ {
+  "name": "we-sky",
+  "path": "crates/we-sky",
+  "specs": [
+   "p3-clock-tides.md",
+   "p4-weather.md",
+   "p6-checks.md"
+  ],
+  "depends_on": [
+   "we-core"
+  ],
+  "wave": 1,
+  "brief": "Sky and atmosphere oracles, all O(1) pulls of (system, place, Instant via Epoch). system: spin, moon fate judge, tidal lock, the single Calendar used by the whole engine. sky: sun and moon positions, phases, eclipses, light state, insolation; sky illuminance in lux from p6 section 3.17 with cloud and fog passed as plain numbers. tides. weather: climate-driven hourly/daily/monthly weather and storms from planet climate columns passed in as plain arrays. Weather and sky share one astronomy module; libm only. From p6 implement only 3.17."
+ },
+ {
+  "name": "we-checks",
+  "path": "crates/we-checks",
+  "specs": [
+   "p6-checks.md"
+  ],
+  "depends_on": [
+   "we-core"
+  ],
+  "wave": 1,
+  "brief": "The judge kernel: keyed dice on we_core::rng (d100, advantage, initiative; no SHA-256 dice, no HMAC seals), reference body tables by age and capacities, skill table and registry of extra SkillIds, d100 target and degree mapping, difficulty modifiers, opposed checks and contests, combat kernel (hit location, penetration, tolerances), saves, cold kernel, persuasion, typed outcome observation. Owns the reference physiological tables that we-body builds on. Everything in p6 except section 3.17 (sky light, in we-sky)."
+ },
+ {
+  "name": "we-names",
+  "path": "crates/we-names",
+  "specs": [
+   "s05-names.md"
+  ],
+  "depends_on": [
+   "we-core"
+  ],
+  "wave": 1,
+  "brief": "Procedural languages and names: proto-languages and daughter drift, phonology, word and name generation for persons/places/polities, NameRegistry (overrides only, serializable), optional real-name bank via DataPack, orthography and inflection plugin traits (default Latin, no inflection; Russian plugin only behind feature lang-ru if wanted). Keyed by (seed, language, natural key); no Python SHA-256 parity."
+ },
+ {
+  "name": "we-planet",
+  "path": "crates/we-planet",
+  "specs": [
+   "s03-planet-life.md"
+  ],
+  "depends_on": [
+   "we-core"
+  ],
+  "wave": 1,
+  "brief": "Planet half of s03 (2.1-2.7, 3.1-3.25, 4.1): star/body/interior/atmosphere records, icosphere grid with Dense<CellId> columns, plates, relief, sea level, erosion, climate, hydrology, biomes, resources, sub-cell sampling, channel geometry, validation, planet fingerprint. PlanetOverrides with strict draw-order discipline (SeqRng: draw everything in order, then apply overrides), extended with star_luminosity, star_radius, star_teff. Fix the lakes-on-waterless-planets bug. Earth preset reference vectors. Knows nothing about life."
+ },
+ {
+  "name": "we-cosmos",
+  "path": "crates/we-cosmos",
+  "specs": [
+   "s02-core-laws-cosmos.md",
+   "s03-planet-life.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-astro",
+   "we-sky",
+   "we-planet"
+  ],
+  "wave": 2,
+  "brief": "address: implicit 5-level address tree, fixed-point i128 positions, PlanetId = hash of the full path. service: far cards, LRU planet cache, life windows, PlanetConditions. life (s03 2.8, 3.26-3.36, 4.2): minds per epoch, species, biosphere, bodies by age, capability gates; sees only PlanetConditions. assembly: build one consistent PlanetModel = host star (astro::stars) -> orbit system, moons, spin (astro::orbits) -> sky::build_system judges moons/day -> planet::generate with overrides -> WeatherEngine from planet climate columns; log fingerprints. Implements PlanetHandle/PlanetCosmos/Life ports. s02 parts 2.5-2.6, 3.4-3.9 only; Wanderer/WorldLaws/trajectory/tube only behind off-by-default feature wanderer."
+ },
+ {
+  "name": "we-body",
+  "path": "crates/we-body",
+  "specs": [
+   "s06-body.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks"
+  ],
+  "wave": 2,
+  "brief": "One organism as plain state + pure step functions: generation from species/age/sex, needs and reserves (integer kcal/ml), exertion and fatigue, thermal balance, immersion and breath, wounds and bleeding, healing, illness, substances, arousal and pain, capability read-outs (BodyView, signs), animals. Takes BodyEnv as a plain value. Calm closed forms exact for any step; acute 1 s sub-steps only while is_acute holds. Builds on we-checks reference tables (does not redefine them)."
+ },
+ {
+  "name": "we-perception",
+  "path": "crates/we-perception",
+  "specs": [
+   "s08-knowledge-perception.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks"
+  ],
+  "wave": 2,
+  "brief": "senses: pure functions for five channels at discrete perception levels, attention, bearing, recognition, labels, language understanding. knowledge: per-agent sealed epistemic ledger (facts with source, confidence, forgetting in standard years), telling, rumor, experiments, and the AgentPort through which agents read their own knowledge (forgotten indistinguishable from never known). Per-observer Handle allocation that never exposes world ids."
+ },
+ {
+  "name": "we-environ",
+  "path": "crates/we-environ",
+  "specs": [
+   "s09-space.md",
+   "s10-hazards-scene-fight.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-sky",
+   "we-planet"
+  ],
+  "wave": 2,
+  "brief": "Environment at a point: EnvPoint assembly (light, temperature, wind, wetness, footing), daylight indoors, snow and water temperature cells, fire (wildland spread, sources, compartment fire, smoke, burn dose), materials table, construction choice, dwelling physics, household stock (s09 2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), plus the 41x41 terrain patch read_ground/Grid41 from s10 4.1. Produces the plain values (BodyEnv inputs, ground, fire state) that upper layers pass around."
+ },
+ {
+  "name": "we-fight",
+  "path": "crates/we-fight",
+  "specs": [
+   "s10-hazards-scene-fight.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks"
+  ],
+  "wave": 2,
+  "brief": "Resolve one combat moment for all fighters simultaneously (s10 2.8, 5, 6.3): 11 phases, 24-move catalog, reach and engagement, reaction-time order, hits via we-checks combat kernel, results as typed Effects and events. All outside knowledge comes through the FightPorts trait (declared in we-contracts); ship stub ports for tests and the default FightController rules."
+ },
+ {
+  "name": "we-acts",
+  "path": "crates/we-acts",
+  "specs": [
+   "s11-acts-framework.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks"
+  ],
+  "wave": 2,
+  "brief": "Universal action pipeline: the 65 primitives table, Frame validation, decompose -> judge (physics forbids, society only qualifies) -> cost -> check -> outcome -> typed Effects, long processes, traces, notice, offer generation; ActsCatalog, ActsStore (traces, processes, roll counters) and the ActFamily trait implemented by the family crates. Families receive Facts snapshots built by upper layers."
+ },
+ {
+  "name": "we-society",
+  "path": "crates/we-society",
+  "specs": [
+   "s04-society.md",
+   "s01-contracts.md",
+   "w1-world-core-life.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-planet",
+   "we-cosmos",
+   "we-names"
+  ],
+  "wave": 3,
+  "brief": "Political map and province grid, yearly province/polity model (population, treasury, wars, succession, tech) with hot-loop keyed draws, block simulator, kinship graph (bounded BFS, no petgraph) and groups, as specified in s04 parts A, B, K. Parts C-F of s04 are not yet specified: implement sides, status, law, muster, command and home generation from s01 3.14 and w1 3.18, 3.22-3.24, and run history in the Emergent mode of s04 8.2. Must satisfy population_errors == empty. Implements the Society port."
+ },
+ {
+  "name": "we-mind",
+  "path": "crates/we-mind",
+  "specs": [
+   "s07-mind-person-agency.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-body",
+   "we-perception"
+  ],
+  "wave": 3,
+  "brief": "mind: traits, skills and learning marks, mood, stress, event memory, morale. person: wallet (integer Money, double-entry), work, household, obligations, exchange, TieBook, languages and literacy. agency: schedule windows, quadratic need urgency, deterministic utility choice with keyed tie-break, needs-to-goals expansion, retries; background closed-form daily summary. This is the default daily NPC policy."
+ },
+ {
+  "name": "we-space",
+  "path": "crates/we-space",
+  "specs": [
+   "s09-space.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-body",
+   "we-environ"
+  ],
+  "wave": 3,
+  "brief": "Place graph generation per site (derived PlaceIds), doors and locks, routing and trips, WhereaboutsRegistry, public places, transport, residents by natural key, arena geometry, formations, pursuit, crowds, zones, place view, ItemRegistry (s09 2.1-2.6, 3.0, 3.1, 3.4-3.15, 3.18). Everything in s09 not taken by we-environ."
+ },
+ {
+  "name": "we-hazards",
+  "path": "crates/we-hazards",
+  "specs": [
+   "p5-cataclysms.md",
+   "s10-hazards-scene-fight.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-planet",
+   "we-sky",
+   "we-environ"
+  ],
+  "wave": 3,
+  "brief": "cataclysm (p5): lazy tiered schedule of rare disasters as a pure function of (seed, planet, time window), causal chains, point hazard intensity, precursor signs, glacial baseline; injectable impact and stellar-event rates. local (s10 2.1-2.6, 3, 6.1): daily settlement hazards, hazard ledger, consequence engine, cues. One shared physics module for both."
+ },
+ {
+  "name": "we-sim",
+  "path": "crates/we-sim",
+  "specs": [
+   "w1-world-core-life.md",
+   "s10-hazards-scene-fight.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-names",
+   "we-planet",
+   "we-sky",
+   "we-cosmos",
+   "we-body",
+   "we-perception",
+   "we-environ",
+   "we-acts",
+   "we-society",
+   "we-mind",
+   "we-space",
+   "we-hazards"
+  ],
+  "wave": 4,
+  "brief": "Owns WorldState (struct of tables, ARCHITECTURE.md 8.2) and the Person aggregate; apply_effects single-writer router with events; world-level action pipeline and RefusalCodes; NPC queue on the Agenda; the const-ordered daily pipeline; materialisation of persons by natural key; guests, origin, homes, gear, polity/law/work/language bridges; sky and weather glue with per-site DayClock; wide hazards; the wild patch simulation (s10 2.7, 4.2-4.8, 6.2); WorldOracles; snapshot and fingerprint; ActExecutor trait. w1 except 3.3, 3.32, 3.33, 3.34. No hero, no anchoring."
+ },
+ {
+  "name": "we-acts-material",
+  "path": "crates/we-acts-material",
+  "specs": [
+   "s12-acts-families-a.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-sky",
+   "we-cosmos",
+   "we-body",
+   "we-environ",
+   "we-acts",
+   "we-space"
+  ],
+  "wave": 4,
+  "brief": "ActFamily implementations A: food, body care, craft (things and recipes), trades (large O*NET tables via optional DataPack), elements (fire, water, earth), land and animals including the land store and its daily tick and the beast chooser. Embedded JSON/TSV data tables with validation tests. One module per family; no dependency on we-acts-social."
+ },
+ {
+  "name": "we-acts-social",
+  "path": "crates/we-acts-social",
+  "specs": [
+   "s13-acts-families-b.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-names",
+   "we-body",
+   "we-perception",
+   "we-fight",
+   "we-acts",
+   "we-society",
+   "we-mind",
+   "we-space"
+  ],
+  "wave": 4,
+  "brief": "ActFamily implementations B: violence (compiles to we-fight Moves), motion, knowledge, things and exchange, talk and society (typed speech acts, offences as tags), play/art/faith. One module per family; no dependency on we-acts-material."
+ },
+ {
+  "name": "we-links",
+  "path": "crates/we-links",
+  "specs": [
+   "w2-world-links.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-sky",
+   "we-planet",
+   "we-cosmos",
+   "we-body",
+   "we-perception",
+   "we-environ",
+   "we-fight",
+   "we-acts",
+   "we-society",
+   "we-mind",
+   "we-space",
+   "we-hazards",
+   "we-sim"
+  ],
+  "wave": 5,
+  "brief": "The Scene context struct (component stores over WorldState, run in place, no world copy) and the const-ordered scene systems (BeforeInputs, Perceive, Resolve, End): fire, water and earth ports, hazards in scenes, space, perception pass, society, body, FightPorts implementation and morale, touch and hands, creature reactions, rumor, generic process runner. w2 except the 3.14 dispatcher."
+ },
+ {
+  "name": "we-world",
+  "path": "crates/we-world",
+  "specs": [
+   "w3-world-stage-scene.md",
+   "w1-world-core-life.md",
+   "w2-world-links.md"
+  ],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-checks",
+   "we-names",
+   "we-sky",
+   "we-planet",
+   "we-cosmos",
+   "we-body",
+   "we-perception",
+   "we-environ",
+   "we-fight",
+   "we-acts",
+   "we-society",
+   "we-mind",
+   "we-space",
+   "we-hazards",
+   "we-sim",
+   "we-acts-material",
+   "we-acts-social",
+   "we-links"
+  ],
+  "wave": 6,
+  "brief": "Engine facade (ARCHITECTURE.md 7, 9, 10.2): genesis from GenesisSpec, master advance/step loop with fixed boundaries and LOD assignment, automatic scene opening/closing, w3 scene moment loop (observe all -> decide all -> normalize -> step), Observation and menu builder, intent validation, family dispatcher and registry (w2 3.14), controller sessions (attach/observe/submit/detach, watch), NpcPolicy utility chooser, GodView, EngineConfig, save points, rollback, load/replay (w1 3.2, 3.3, 3.32, 4.1). Hosts workspace tests: determinism goldens, step-size independence, replay, no-leak, domain uniqueness, layering."
+ },
+ {
+  "name": "we-cli",
+  "path": "crates/we-cli",
+  "specs": [],
+  "depends_on": [
+   "we-core",
+   "we-contracts",
+   "we-world"
+  ],
+  "wave": 7,
+  "brief": "Binary we (clap): new, run, inspect, observe, serve, verify, rollback, config as in ARCHITECTURE.md 10.3, and the headless JSON-lines protocol of 10.4 (envelope only; wire types are the serde forms of we-contracts/we-world). JSON output only, no prose, no async, no sockets. End-to-end tests. No spec file: the contract is ARCHITECTURE.md section 10."
+ }
+]

@@ -1,0 +1,377 @@
+{
+ "materials": {
+  "wood": {
+   "group": "wood",
+   "hard": 1,
+   "props": [
+    "cuttable",
+    "sawable",
+    "planeable",
+    "drillable",
+    "carvable",
+    "glueable",
+    "buildable",
+    "dyeable",
+    "bendable",
+    "polishable",
+    "nailable"
+   ]
+  },
+  "bark": {
+   "group": "plant",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "plaitable",
+    "tannin",
+    "dye"
+   ]
+  },
+  "withy": {
+   "group": "plant",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "plaitable",
+    "buildable",
+    "bendable"
+   ]
+  },
+  "bast": {
+   "group": "plant",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "plaitable",
+    "spinnable",
+    "thread"
+   ]
+  },
+  "reed": {
+   "group": "plant",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "plaitable",
+    "buildable"
+   ]
+  },
+  "grass": {
+   "group": "plant",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "plaitable",
+    "buildable"
+   ]
+  },
+  "iron": {
+   "group": "metal",
+   "hard": 3,
+   "props": [
+    "forgeable",
+    "sawable",
+    "drillable",
+    "sharpenable",
+    "polishable",
+    "bendable",
+    "castable"
+   ],
+   "forge_c": 900,
+   "melt_c": 1538
+  },
+  "copper": {
+   "group": "metal",
+   "hard": 2,
+   "props": [
+    "forgeable",
+    "sawable",
+    "drillable",
+    "polishable",
+    "bendable",
+    "castable"
+   ],
+   "forge_c": 0,
+   "melt_c": 1085
+  },
+  "bronze": {
+   "group": "metal",
+   "hard": 2,
+   "props": [
+    "forgeable",
+    "sawable",
+    "drillable",
+    "sharpenable",
+    "polishable",
+    "castable"
+   ],
+   "forge_c": 600,
+   "melt_c": 950
+  },
+  "tin": {
+   "group": "metal",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "bendable",
+    "castable",
+    "polishable"
+   ],
+   "forge_c": 0,
+   "melt_c": 232
+  },
+  "lead": {
+   "group": "metal",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "bendable",
+    "castable"
+   ],
+   "forge_c": 0,
+   "melt_c": 327
+  },
+  "clay": {
+   "group": "earth",
+   "hard": 0,
+   "props": [
+    "plastic",
+    "fireable",
+    "buildable",
+    "dye"
+   ],
+   "fire_c": 600,
+   "needs_water": true
+  },
+  "ceramic": {
+   "group": "earth",
+   "hard": 2,
+   "props": [
+    "brittle",
+    "glueable",
+    "buildable"
+   ]
+  },
+  "stone": {
+   "group": "stone",
+   "hard": 3,
+   "props": [
+    "abrasive",
+    "buildable",
+    "anvil"
+   ]
+  },
+  "flint": {
+   "group": "stone",
+   "hard": 3,
+   "props": [
+    "knappable",
+    "abrasive"
+   ]
+  },
+  "bone": {
+   "group": "bone",
+   "hard": 2,
+   "props": [
+    "cuttable",
+    "sawable",
+    "drillable",
+    "carvable",
+    "polishable",
+    "glueable"
+   ]
+  },
+  "horn": {
+   "group": "bone",
+   "hard": 2,
+   "props": [
+    "cuttable",
+    "sawable",
+    "drillable",
+    "carvable",
+    "polishable",
+    "bendable"
+   ]
+  },
+  "wool": {
+   "group": "fiber",
+   "hard": 0,
+   "props": [
+    "spinnable",
+    "feltable",
+    "dyeable",
+    "cuttable"
+   ]
+  },
+  "flax": {
+   "group": "fiber",
+   "hard": 0,
+   "props": [
+    "spinnable",
+    "dyeable",
+    "cuttable"
+   ]
+  },
+  "hemp": {
+   "group": "fiber",
+   "hard": 0,
+   "props": [
+    "spinnable",
+    "plaitable",
+    "cuttable"
+   ]
+  },
+  "cotton": {
+   "group": "fiber",
+   "hard": 0,
+   "props": [
+    "spinnable",
+    "dyeable",
+    "cuttable"
+   ]
+  },
+  "sinew": {
+   "group": "fiber",
+   "hard": 0,
+   "props": [
+    "thread",
+    "knottable",
+    "cuttable"
+   ]
+  },
+  "thread": {
+   "group": "thread",
+   "hard": 0,
+   "props": [
+    "weavable",
+    "thread",
+    "knottable",
+    "plaitable",
+    "dyeable",
+    "cuttable"
+   ]
+  },
+  "cloth": {
+   "group": "cloth",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "sewable",
+    "dyeable",
+    "glueable",
+    "knottable"
+   ]
+  },
+  "felt": {
+   "group": "cloth",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "sewable",
+    "dyeable"
+   ]
+  },
+  "hide": {
+   "group": "hide",
+   "hard": 1,
+   "props": [
+    "cuttable",
+    "tannable",
+    "drillable"
+   ]
+  },
+  "leather": {
+   "group": "hide",
+   "hard": 1,
+   "props": [
+    "cuttable",
+    "sewable",
+    "drillable",
+    "dyeable",
+    "glueable",
+    "knottable"
+   ]
+  },
+  "rope": {
+   "group": "rope",
+   "hard": 0,
+   "props": [
+    "knottable",
+    "cuttable",
+    "thread",
+    "buildable"
+   ]
+  },
+  "wax": {
+   "group": "wax",
+   "hard": 0,
+   "props": [
+    "plastic",
+    "castable",
+    "cuttable"
+   ],
+   "melt_c": 62
+  },
+  "resin": {
+   "group": "glue",
+   "hard": 0,
+   "props": [
+    "glue"
+   ],
+   "glue_c": 80
+  },
+  "glue": {
+   "group": "glue",
+   "hard": 0,
+   "props": [
+    "glue"
+   ],
+   "glue_c": 60
+  },
+  "dye": {
+   "group": "dye",
+   "hard": 0,
+   "props": [
+    "dye"
+   ]
+  },
+  "salt": {
+   "group": "mineral",
+   "hard": 0,
+   "props": [
+    "tannin_aid"
+   ]
+  },
+  "ash": {
+   "group": "mineral",
+   "hard": 0,
+   "props": [
+    "tannin_aid",
+    "lye"
+   ]
+  },
+  "water": {
+   "group": "liquid",
+   "hard": 0,
+   "props": [
+    "water"
+   ]
+  },
+  "soap": {
+   "group": "mineral",
+   "hard": 0,
+   "props": [
+    "lye"
+   ]
+  },
+  "paper": {
+   "group": "cloth",
+   "hard": 0,
+   "props": [
+    "cuttable",
+    "glueable",
+    "dyeable"
+   ]
+  }
+ }
+}

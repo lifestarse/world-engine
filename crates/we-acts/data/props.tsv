@@ -1,0 +1,219 @@
+# Affordances (s11 3.8; Python data/core/props_core.tsv). key<TAB>props<TAB>offers (class ids)
+# Keys: kind:<item kind> | word:<label> | state:<state> | part:<body part> | person:* | beast:* | self:* | species:<flag> |
+# place:<place kind> | medium:<medium> | tag:<tag> | env:<flag>. Rows with the same key union their props.
+kind:weapon	grabbable,hard	
+kind:armor	wearable,grabbable,hard	dress
+kind:shield	grabbable,hard,breakable	
+kind:light	grabbable,flammable	ignite
+kind:rope	grabbable,attachable,cuttable,flammable,deformable	attach
+kind:float	grabbable	
+kind:clothing	grabbable,wearable,cuttable,flammable,washable	dress
+kind:text	grabbable,text,flammable,breakable,cuttable	read_mark
+kind:tool	grabbable,hard	
+kind:food	grabbable,edible,cuttable,cookable	ingest,cook
+kind:container	grabbable,container,openable	open
+kind:money	grabbable	
+kind:misc	grabbable	
+state:lit	burning,heat_source,fire_starter	extinguish
+state:burning	burning,heat_source,fire_starter	extinguish
+state:wet	wet	dry
+state:broken	broken,breakable	
+state:cut	cut,edible_if_food	
+state:cooked	cooked	
+state:worn	worn	undress
+part:hand	part_body,hand	
+part:leg	part_body,leg	
+part:knee	part_body,hard	
+part:head	part_body	
+part:teeth	part_body,sharp_bite	
+part:fist	part_body,hard	
+part:finger	part_body	
+part:palm	part_body,hand	
+person:*	alive,reachable_person	body_contact
+beast:*	alive	body_contact
+self:*		rest,sleep
+species:tame	tame	lead_creature
+place:room	floor,room	
+place:hall	floor,room	
+place:stairs	floor	
+place:yard	ground,open,floor	
+place:street	open,floor	
+place:shop	floor,room	
+place:cafe	floor,room	
+place:market	open,floor	
+place:station	floor,room	
+place:pier	water_near,open,floor	
+place:clinic	floor,room	
+place:work	floor,room	
+place:field	ground,open	
+place:water	water,open	
+place:forest	ground,open	
+medium:water	water	
+medium:underground	ground,dark_place	
+env:rain	water,wet_air	
+env:heat_sources	fire	
+env:fire	fire	
+env:snow	water,ground_snow	
+env:shallow_water	water	
+env:mud	ground,water	
+# [NEW] English noun rows, hand-written for this engine (item archetypes of we-space carry their own prop sets, these
+# rows are the fallback for labelled things without an archetype). The translated Python rows follow below.
+word:knife	sharp,grabbable,hard	cut
+word:axe	sharp,heavy_tool,grabbable,hard	
+word:sword	sharp,grabbable,hard	
+word:scissors	sharp,sewing,grabbable,hard	
+word:saw	sharp,grabbable,hard	
+word:needle	sewing,sharp,grabbable	sew
+word:hammer	hammer,heavy_tool,grabbable,hard	
+word:stone	hard,grabbable,sharpener	
+word:whetstone	sharpener,grabbable,hard	sharpen
+word:spade	digging_tool,grabbable,hard	dig
+word:shovel	digging_tool,grabbable,hard	dig
+word:hoe	digging_tool,grabbable,hard	
+word:bread	grabbable,edible,cuttable,cookable	ingest
+word:meat	grabbable,edible,cuttable,cookable,raw	cook
+word:fish	grabbable,edible,cuttable,cookable,raw	cook
+word:apple	grabbable,edible,cuttable	ingest
+word:grain	grabbable,edible,cookable,seed,material	
+word:seed	grabbable,seed	plant
+word:water	liquid,drinkable,water,edible	ingest
+word:milk	liquid,drinkable,edible	ingest
+word:wine	liquid,drinkable,edible	ingest
+word:oil	liquid,substance,flammable	
+word:soap	substance,cleaner,grabbable	wash
+word:salt	substance,mixable,grabbable	
+word:flour	substance,mixable,grabbable,material	
+word:clay	deformable,material,grabbable,mixable	
+word:dough	deformable,cookable,grabbable,mixable	
+word:branch	grabbable,breakable,flammable	
+word:stick	grabbable,breakable,flammable,hard	
+word:log	flammable,cuttable,breakable,material	
+word:firewood	grabbable,flammable,material	ignite
+word:torch	grabbable,flammable	ignite
+word:candle	grabbable,flammable	ignite
+word:flint	fire_starter,grabbable,hard	
+word:tinderbox	fire_starter,grabbable	
+word:hearth	heat_source,heatable	
+word:stove	heat_source,heatable,openable	
+word:fire	burning,heat_source,fire_starter	extinguish
+word:pot	grabbable,container,heatable	
+word:cup	grabbable,container	
+word:bucket	grabbable,container	
+word:jug	grabbable,container	
+word:bag	grabbable,container,openable	open
+word:chest	container,openable,lockable	open
+word:door	openable,lockable	open
+word:window	openable,breakable	
+word:lock	mechanism,lockable	
+word:key	key,grabbable,hard	
+word:mill	mechanism	
+word:loom	mechanism	
+word:rope	grabbable,attachable,cuttable,flammable,deformable	
+word:thread	grabbable,attachable,cuttable,part,material	
+word:cloth	grabbable,cuttable,flammable,washable,part,material,deformable	
+word:leather	grabbable,cuttable,part,material,deformable	
+word:plank	grabbable,part,material,breakable,flammable,cuttable	
+word:nail	grabbable,part,hard	
+word:pen	writing,grabbable	write_mark
+word:quill	writing,grabbable	write_mark
+word:chalk	writing,grabbable	
+word:charcoal	writing,grabbable,flammable	
+word:paper	writable,grabbable,flammable,cuttable	
+word:book	grabbable,text,flammable	read_mark
+word:letter	grabbable,text,flammable,cuttable	read_mark
+word:bandage	dressing,grabbable,attachable	
+word:herb	grabbable,edible,substance,ripe	
+word:berry	grabbable,edible,ripe	harvest
+word:fruit	grabbable,edible,ripe,cuttable	harvest
+word:crop	ripe,cuttable	harvest
+word:cup_of_water	grabbable,liquid,drinkable,edible,container	ingest
+# Rows translated from the Python table (data/core/props_core.tsv, 93 Russian word rows plus its English aliases); props
+# kept as written there, offers mapped from the Russian verb lemmas to class ids. Same keys union with the rows above.
+word:knife	sharp,grabbable,hard	cut
+word:axe	sharp,grabbable,hard,heavy_tool	cut
+word:saw	sharp,grabbable,hard	cut
+word:scythe	sharp,grabbable,hard	
+word:sickle	sharp,grabbable,hard	
+word:scissors	sharp,grabbable,hard	cut
+word:razor	sharp,grabbable,hard	
+word:needle	sharp,grabbable,hard,sewing	sew
+word:thread	grabbable,material,part,attachable	
+word:cloth	grabbable,cuttable,material,part,flammable,washable	sew
+word:rope	grabbable,attachable,cuttable,flammable,deformable,part	attach
+word:branch	grabbable,breakable,cuttable,flammable,part,deformable	break
+word:stick	grabbable,breakable,cuttable,flammable,part,hard	break
+word:plank	grabbable,breakable,cuttable,flammable,part,hard	
+word:firewood	grabbable,cuttable,flammable,breakable	cut
+word:brushwood	grabbable,flammable,breakable	
+word:paper	grabbable,flammable,cuttable,breakable,writable	write_mark
+word:stone	grabbable,hard,sharpener	throw
+word:nail	grabbable,hard,part	
+word:hammer	grabbable,hard,hammer	
+word:shovel	grabbable,hard,digging_tool	dig
+word:bucket	grabbable,container	fill
+word:mug	grabbable,container,breakable	pour
+word:cup	grabbable,container,breakable	pour
+word:bowl	grabbable,container,breakable	
+word:cauldron	grabbable,container,heatable	
+word:billy_pot	grabbable,container,heatable	
+word:pot	grabbable,container,heatable	
+word:bottle	grabbable,container,breakable,openable	open
+word:jug	grabbable,container,breakable	pour
+word:sack	grabbable,container,openable,cuttable	open
+word:bag	grabbable,container,openable	open
+word:box	grabbable,container,openable,breakable	open
+word:chest	container,openable	open
+word:door	openable,breakable	open
+word:window	openable,breakable	open
+word:water	liquid,drinkable,edible,substance,mixable	ingest
+word:milk	liquid,drinkable,edible,substance,mixable	ingest
+word:wine	liquid,drinkable,edible,substance,mixable	ingest
+word:oil	liquid,substance,mixable,flammable	
+word:salt	substance,mixable,edible	
+word:flour	substance,mixable	
+word:clay	substance,deformable,mixable	deform
+word:sand	substance,mixable	
+word:earth	substance,mixable	
+word:soap	grabbable,substance,cleaner	wash
+word:bread	grabbable,edible,cuttable,cookable	ingest
+word:meat	grabbable,edible,cuttable,cookable,raw	cook
+word:fish	grabbable,edible,cuttable,cookable,raw	cook
+word:apple	grabbable,edible,cuttable	ingest
+word:provisions	grabbable,edible,cookable	cook
+word:portion	grabbable,edible	ingest
+word:grain	grabbable,seed,edible,mixable	plant
+word:seeds	grabbable,seed	plant
+word:fruit	grabbable,edible,ripe	harvest
+word:berry	grabbable,edible,ripe	harvest
+word:flower	ripe,cuttable	harvest
+word:grass	ripe,cuttable,flammable	harvest
+word:book	grabbable,text,flammable,breakable	read_mark
+word:note	grabbable,text,flammable,breakable	read_mark
+word:letter	grabbable,text,flammable,breakable,openable	read_mark
+word:document	grabbable,text,flammable	read_mark
+word:sign	text	read_mark
+word:pencil	grabbable,writing	write_mark
+word:quill	grabbable,writing	write_mark
+word:charcoal	grabbable,writing,flammable	
+word:chalk	grabbable,writing	
+word:key	grabbable,hard,key	
+word:lock	mechanism,lockable	
+word:tinderbox	grabbable,fire_starter	ignite
+word:flint_steel	grabbable,fire_starter	ignite
+word:matches	grabbable,fire_starter	ignite
+word:lighter	grabbable,fire_starter	ignite
+word:torch	grabbable,flammable	ignite
+word:candle	grabbable,flammable	ignite
+word:lamp	grabbable,flammable,breakable	ignite
+word:oil_lamp	grabbable,flammable,breakable	ignite
+word:lantern	grabbable,flammable,breakable	ignite
+word:campfire	burning,heat_source,fire_starter	
+word:hearth	heat_source,fire_starter	
+word:stove	heat_source,fire_starter,openable	
+word:blanket	grabbable,wearable,flammable,washable	
+word:cloak	grabbable,wearable,flammable,washable	dress
+word:towel	grabbable,cleaner,washable	wash
+word:bandage	grabbable,dressing	treat
+word:rag	grabbable,cleaner,dressing,flammable,washable	wash
+word:broom	grabbable,cleaner	sweep
+word:lifebuoy	grabbable	

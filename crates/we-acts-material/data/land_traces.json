@@ -1,0 +1,179 @@
+{
+ "kinds": {
+  "furrow": {
+   "hours": 2000,
+   "rain": 0.7,
+   "snow": 0.2,
+   "sense": "sight",
+   "range_m": 80
+  },
+  "sown": {
+   "hours": 300,
+   "rain": 0.6,
+   "snow": 0.3,
+   "sense": "sight",
+   "range_m": 20
+  },
+  "stubble": {
+   "hours": 1500,
+   "rain": 0.8,
+   "snow": 0.2,
+   "sense": "sight",
+   "range_m": 60
+  },
+  "chaff": {
+   "hours": 48,
+   "rain": 0.2,
+   "snow": 0.3,
+   "sense": "sight",
+   "range_m": 10
+  },
+  "stump": {
+   "hours": 50000,
+   "rain": 1,
+   "snow": 0.8,
+   "sense": "sight",
+   "range_m": 30
+  },
+  "chips": {
+   "hours": 500,
+   "rain": 0.7,
+   "snow": 0.2,
+   "sense": "sight",
+   "range_m": 10
+  },
+  "prints_man": {
+   "hours": 36,
+   "rain": 0.2,
+   "snow": 0.3,
+   "mud": 2,
+   "sense": "sight",
+   "range_m": 5
+  },
+  "prints_beast": {
+   "hours": 36,
+   "rain": 0.2,
+   "snow": 0.3,
+   "mud": 2,
+   "sense": "sight",
+   "range_m": 5
+  },
+  "hooves": {
+   "hours": 48,
+   "rain": 0.3,
+   "snow": 0.3,
+   "mud": 2,
+   "sense": "sight",
+   "range_m": 8
+  },
+  "dung": {
+   "hours": 240,
+   "rain": 0.5,
+   "snow": 0.5,
+   "sense": "smell",
+   "range_m": 15
+  },
+  "blood": {
+   "hours": 72,
+   "rain": 0.2,
+   "snow": 0.6,
+   "sense": "smell",
+   "range_m": 40
+  },
+  "offal": {
+   "hours": 96,
+   "rain": 0.7,
+   "snow": 0.8,
+   "sense": "smell",
+   "range_m": 200
+  },
+  "wool": {
+   "hours": 300,
+   "rain": 0.5,
+   "snow": 0.3,
+   "sense": "sight",
+   "range_m": 6
+  },
+  "grazed": {
+   "hours": 400,
+   "rain": 1,
+   "snow": 0.3,
+   "sense": "sight",
+   "range_m": 30
+  },
+  "burrow": {
+   "hours": 3000,
+   "rain": 0.6,
+   "snow": 0.4,
+   "sense": "sight",
+   "range_m": 10
+  },
+  "scrape": {
+   "hours": 200,
+   "rain": 0.4,
+   "snow": 0.3,
+   "sense": "sight",
+   "range_m": 8
+  },
+  "scent_mark": {
+   "hours": 120,
+   "rain": 0.3,
+   "snow": 0.6,
+   "sense": "smell",
+   "range_m": 30
+  },
+  "nest": {
+   "hours": 2000,
+   "rain": 0.8,
+   "snow": 0.6,
+   "sense": "sight",
+   "range_m": 6
+  },
+  "lek": {
+   "hours": 100,
+   "rain": 0.5,
+   "snow": 0.5,
+   "sense": "sight",
+   "range_m": 10
+  },
+  "snare": {
+   "hours": 4000,
+   "rain": 1,
+   "snow": 0.4,
+   "sense": "sight",
+   "range_m": 2
+  },
+  "pit": {
+   "hours": 8000,
+   "rain": 0.8,
+   "snow": 0.5,
+   "sense": "sight",
+   "range_m": 3
+  },
+  "camp_fish": {
+   "hours": 48,
+   "rain": 0.4,
+   "snow": 0.3,
+   "sense": "smell",
+   "range_m": 10
+  },
+  "picked": {
+   "hours": 200,
+   "rain": 0.8,
+   "snow": 0.5,
+   "sense": "sight",
+   "range_m": 5
+  },
+  "watered": {
+   "hours": 12,
+   "rain": 1,
+   "snow": 1,
+   "sense": "sight",
+   "range_m": 10
+  }
+ },
+ "weather": {
+  "rain_mm_h": 0.5,
+  "snow_mm_h": 0.3
+ }
+}

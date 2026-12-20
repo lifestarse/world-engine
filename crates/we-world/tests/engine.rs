@@ -1,0 +1,164 @@
+//! Master loop: determinism, step-size independence, tiers, the god view.
+#![allow(clippy::unwrap_used)]
+mod common;
+use common::*;
+use we_core::record::MemStore;
+use we_core::sched::Lod;
+use we_core::time::Span;
+use we_world::{Engine, StopReason, WorldEvent};
+
+#[test]
+fn bare_genesis_creates_the_household_and_a_first_snapshot() {
+    let e = bare(7, 6);
+    let g = e.god();
+    assert_eq!(g.state().people.len(), 6);
+    let home = e.info().home_site;
+    assert_eq!(g.site(home).map(|s| s.lod), Some(Lod::Active));
+    assert_eq!(g.watched(), vec![home]);
+    let head = e.info().head.expect("head");
+    assert!(g
+        .person(head)
+        .is_some_and(|p| p.core.alive && p.body.is_some()));
+    // Everybody stands in a place of the derived graph, at home.
+    let graph = g.places(home).expect("graph");
+    for (pid, p) in g.state().people.iter() {
+        let here = g
+            .state()
+            .whereabouts
+            .place_of(we_core::id::ActorId::Person(pid))
+            .expect("placed");
+        assert!(graph.place(here).is_some());
+        assert_eq!(p.ext.home, graph.home_of.get(&pid).copied());
+    }
+    assert!(e.record().load_snapshot().unwrap().is_some());
+    let started: Vec<WorldEvent> = g.events_of::<WorldEvent>().unwrap();
+    assert!(matches!(
+        started.first(),
+        Some(WorldEvent::Started { persons: 6, .. })
+    ));
+}
+
+#[test]
+fn same_seed_same_world_other_seed_other_world() {
+    let (mut a, mut b, mut c) = (bare(11, 8), bare(11, 8), bare(12, 8));
+    assert_eq!(a.fingerprint(), b.fingerprint());
+    assert_ne!(a.fingerprint(), c.fingerprint());
+    for e in [&mut a, &mut b, &mut c] {
+        let r = e.advance(Span::std_days(3));
+        assert_eq!(r.stopped, StopReason::BudgetSpent);
+    }
+    assert_eq!(a.now(), b.now());
+    assert_eq!(a.fingerprint(), b.fingerprint());
+    assert_ne!(a.fingerprint(), c.fingerprint());
+    assert_ne!(a.fingerprint(), we_core::canon::Hash128::ZERO);
+}
+
+#[test]
+fn advance_is_step_size_independent() {
+    let mut whole = bare(21, 10);
+    let mut hours = bare(21, 10);
+    let mut odd = bare(21, 10);
+    let mut steps = bare(21, 10);
+    let total = Span::std_days(2);
+    whole.advance(total);
+    for _ in 0..48 {
+        hours.advance(Span::hours(1));
+    }
+    // 2 days = 2880 min = 7 * 411 + 3.
+    for _ in 0..7 {
+        odd.advance(Span::minutes(411));
+    }
+    odd.advance(Span::minutes(3));
+    let target = whole.now();
+    let mut guard = 0;
+    while steps.now() < target {
+        let left = target.since(steps.now());
+        steps.step(left);
+        guard += 1;
+        assert!(guard < 10_000);
+    }
+    assert_eq!(whole.now(), hours.now());
+    assert_eq!(whole.fingerprint(), hours.fingerprint());
+    assert_eq!(whole.fingerprint(), odd.fingerprint());
+    assert_eq!(whole.fingerprint(), steps.fingerprint());
+}
+
+#[test]
+fn advance_moves_the_clock_and_logs_events() {
+    let mut e = bare(5, 5);
+    let t0 = e.now();
+    let r = e.advance(Span::hours(30));
+    assert_eq!(r.now, t0.saturating_add(Span::hours(30)));
+    assert!(r.events > 0);
+    assert!(r.waiting.is_empty());
+    // A zero or negative span does nothing.
+    let fp = e.fingerprint();
+    let r = e.advance(Span::ZERO);
+    assert_eq!((r.now, r.events), (e.now(), 0));
+    e.advance(Span::minutes(-5));
+    assert_eq!(e.fingerprint(), fp);
+}
+
+#[test]
+fn watch_points_drive_the_tiers() {
+    let mut e = bare(9, 4);
+    let home = e.info().home_site;
+    e.watch(home, false);
+    assert_eq!(e.god().site(home).map(|s| s.lod), Some(Lod::Background));
+    e.watch(home, true);
+    assert_eq!(e.god().site(home).map(|s| s.lod), Some(Lod::Active));
+    // Unknown sites are ignored.
+    e.watch(
+        we_core::id::SiteId {
+            cell: we_core::id::CellId(999),
+            nth: 3,
+        },
+        true,
+    );
+    assert_eq!(e.god().watched(), vec![home]);
+}
+
+#[test]
+fn a_long_skip_demotes_and_promotes_again() {
+    let mut e = bare(31, 6);
+    let home = e.info().home_site;
+    let r = e.advance(Span::std_days(45));
+    assert_eq!(r.stopped, StopReason::BudgetSpent);
+    assert_eq!(e.god().site(home).map(|s| s.lod), Some(Lod::Active));
+    let evs = e.god().events_of::<WorldEvent>().unwrap();
+    assert!(evs
+        .iter()
+        .any(|w| matches!(w, WorldEvent::LongSkip { far: false, .. })));
+    assert!(evs.iter().any(|w| matches!(
+        w,
+        WorldEvent::SiteLod {
+            lod: Lod::Background,
+            ..
+        }
+    )));
+    // Deterministic.
+    let mut f = bare(31, 6);
+    f.advance(Span::std_days(45));
+    assert_eq!(e.fingerprint(), f.fingerprint());
+}
+
+#[test]
+fn genesis_refuses_a_used_store_and_a_bad_config() {
+    let e = bare(3, 2);
+    let store = e.into_store();
+    let again = Engine::genesis(
+        we_core::id::WorldSeed(3),
+        &spec(2),
+        we_world::EngineConfig::bare(),
+        store,
+    );
+    assert!(matches!(again, Err(we_world::GenesisError::NotEmpty)));
+    let bad = we_world::EngineConfig {
+        cosmos_subdiv: 9,
+        ..we_world::EngineConfig::bare()
+    };
+    assert!(matches!(
+        Engine::genesis(we_core::id::WorldSeed(3), &spec(2), bad, MemStore::new()),
+        Err(we_world::GenesisError::Config(_))
+    ));
+}

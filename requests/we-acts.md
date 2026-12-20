@@ -1,0 +1,91 @@
+# Requests from we-acts
+
+Nothing here is blocking: the crate builds and its tests pass against we-core, we-contracts and we-checks as they
+are. Each item is worked around locally; the workaround is named so it can be removed when the change lands.
+
+## 1. we-contracts: fields the act pipeline needs on the facts records (s11 2.5)
+
+| Record | Missing | Local workaround |
+|---|---|---|
+| `BodyCaps` | `manual: f64` (manual-work time multiplier; multiplies door primitives) | `we_acts::Facts.manual` |
+| `ActFacts` | `consent: BTreeSet<ActorId>` (who asked for or permitted the act; social qualification) | `we_acts::Facts.consent` |
+| `EntityFacts` | `item_kind: Option<ItemKind>` (offer keys `kind:<k>`) | `we_acts::Facts.item_kinds` |
+| `BodyCaps` | grasp slots (s11 8.4: left hand, right hand, mouth) instead of the `free_hands` count | `we_acts::Facts.slots: Option<GraspSlots>` (`GraspSlot { kind: LeftHand/RightHand/Mouth, use: Free/Holds(id)/Busy/Lost }`); when None, derived from `free_hands` and `mouth_free` |
+| `BodyCaps` | walking speed, m/s (s11 8.10 walking MET by speed) | `we_acts::Facts.speed_m_s` |
+| `ActFrame.unbound` | per-role unresolved names (PY-BUG-10) | entries written `"<role>:<name>"` are read per role; bare names count for every role |
+
+`we_acts::Facts` wraps `ActFacts` and carries these; when they move into the contract, `Facts` becomes a plain alias.
+
+## 2. we-contracts: effect variants with no counterpart yet (s11 8.1)
+
+`we_acts::ActEffect` is the full typed effect list of the pipeline. `we_acts::lower` turns it into
+`we_contracts::Effect` where a variant exists. These have none, so they stay typed-only until the contract
+grows them (we-sim's `apply_effects` would route them):
+
+* **Entity state by key**: `Effect::ItemState` takes the closed `ItemState` scale (whole, broken, wet, loaded,
+  lit). The transformation rules produce open `StateKey`s (cut, cooked, hot, shaped, coated, worn, treated, half,
+  spoiled...). Wanted: `Effect::EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey }`. Today
+  only broken / wet / lit / whole are lowered for items; place and door states are lowered fully.
+* **Need served**: `ActEffect::Need { who, need: food|relief|breath|rest|sleep, seconds, source }`. `Effect::Need`
+  wants a numeric delta the pipeline does not know (the food value belongs to we-body). Wanted: a variant that
+  names the need, the duration and the source entity, or we-body consumes `ActEffect::Need` directly.
+* **Learn / Found**: `ActEffect::Learn { who, about: Entity | Topic }` and `Found`; `Effect::Learn` wants a
+  ready `FactRef`.
+* **Obligation**: `ActEffect::Obligation { from, to, topic }`; `ObligationOp::Create` wants an id and an amount.
+* **Owner change**: lowered to `ItemMoved` into the recipient's hand; ownership itself has no effect variant.
+* **Signals other than gestures** (say, show, sound, express, command, permit, declare, rite, touch): the contract
+  `Signature` carries only a `GestureKind`.
+* **Things made**: lowered to `ItemMade` only when the mass of the inputs is known (`ThingSpec.mass_kg` must be
+  positive); the product kind is a `SpecKey` (mixture, thing, produce, text).
+* **Wound side**: a hand wound is lowered to the arm of the hand holding something (else the first usable hand,
+  right first) when `Facts.slots` is given; with derived slots it is `BodyPart::RightArm` as in Python. Handedness
+  itself is not in the facts.
+
+## 3. we-core: `Degree::Impossible` (-4) versus s11 PY-BUG-8
+
+s11 treats -4 as a major mishap (moderate wound) and says impossibility is a ruling, never a degree. we-core
+names the value `Impossible` and we-checks returns it when a check cannot be attempted. we-acts therefore asks
+`CheckResult::possible()` first (impossible -> a refusal: body.down, body.tired, species.cannot or thing.no_tool)
+and treats a rolled -4 as the major mishap. If a dice outcome can never be -4 in we-checks, the "moderate wound"
+branch is reachable only through a family or a forced outcome; a `Degree::Disaster` rolled value, or a note in
+we-core that -4 is never rolled, would settle it.
+
+## 4. Integration notes for we-sim / we-world / the family crates
+
+* `WorldState.acts` is `we_acts::ActsStore` (serde; `met` is written as pairs because `ActorId` is not a string key).
+* Catalogue: `Families::register(&dyn ActFamily)` then `Families::catalog()`; or `ActsCatalog::load(&CoreData::embedded(), &[FamilyData])`.
+* One attempt: `ActsStore::attempt(&AttemptCtx, &mut IdAlloc, actor, &Facts, &ActFrame) -> AttemptReport`
+  (`report.contract` goes to `apply_effects`, `report.effects` to the owners of the typed-only variants,
+  `report.events` to the record through `ActEvent::envelope`, `report.noticed` to perception).
+* Scenes: pass `AttemptCtx.step_s = Some(step)`; long or durative acts become processes; call
+  `advance_processes` once per moment and `sweep_processes` after routing the reports.
+* Rolls: `SheetRoller { judge, dice: DiceSource::new(seed, DiceScope::Act), sheets }`; key
+  `("acts", family, actor, skill, n)`.
+* `KIND_AUDIENCES` (13 kinds, prefix `acts.`) and `DOMAINS` (empty) are exported for the workspace checks.
+* Time use (s11 8.9): `we_acts::time_use(&cat, &store.log)` sums logged seconds per ATUS code and major category;
+  run it before `drain_log` or on the drained entries.
+* Effect routing: `ActEffect::owner() -> StoreOwner` names the consuming store for every typed effect (it
+  matches `Effect::owner` for the variants that lower), so `report.effects` can be routed before the contract grows.
+* BLS check (s11 8.9): `compare_bls(&time_use(..), actor_days)` against the embedded `BLS_2023` table (checked against the ATUS 2023 release, Table 1, in pass 4).
+* Verb coverage: `we_acts::verb_coverage(cat, pred_prims, verbnet_json, Some(atus), Some(compendium))` adds the
+  gerund/verb -> VerbNet member -> predicate -> primitive matching of the Python acts_coverage (ATUS, Compendium,
+  VerbNet class status). O*NET DWA and the met_keys check need the trades family data and stay with that crate.
+* Coverage (s11 3.14, invariant 6): `we_acts::coverage::report(cat, pred_prims_text, Some(verbnet_json),
+  Some(atus_tsv))` is for a build tool (a future `tools/acts-coverage` binary can call it); nothing in the
+  engine reads the corpora. The crate test runs it on the Python corpora when they are on disk.
+* The facts must contain the actor's own place and any place or actor used as a role filler (frame validation
+  refuses unperceived ids), and the actor itself when it is the patient (groom, treat oneself).
+
+## Integration round 1 status (2026-12-20)
+
+- OPEN: nothing in this file was implemented upstream in this round; every local workaround named above is still in place and still needed.
+
+## Integration round 2 status (2026-12-20)
+
+- RESOLVED: item 3 - we-checks now documents and tests that `degree_of` never returns `Degree::Impossible` for a real roll (1..=100, any target 1..=99), and we-core documents that `Degree`'s Ord follows `value()` (test `degree_order_is_value_order`). -4 stays "not attempted".
+- PARTLY: item 2 - the Close / Trust tie scales and the Wounded / Abducted / Robbed / Disobeyed offence kinds now exist in we-contracts; the other effect variants are still missing.
+- OPEN: item 1 (facts fields) and item 4 notes (Facts builder from the world).
+
+## Integration round 3 status (2026-12-20)
+
+- No item of this file was resolved in round 3; the OPEN items of round 2 stand.

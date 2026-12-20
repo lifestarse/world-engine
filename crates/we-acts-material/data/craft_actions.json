@@ -1,0 +1,1820 @@
+{
+ "tempo": {
+  "skill_ref": 50,
+  "skill_floor": 0.35,
+  "skill_cap": 1.6,
+  "fine_floor": 0.1,
+  "dark_lux": 10,
+  "dim_lux": 50,
+  "tired_level": 3,
+  "max_hard_alt": 1,
+  "part_min_kg": 0.01
+ },
+ "effect_kinds": [
+  "split",
+  "mark",
+  "make",
+  "transform",
+  "join",
+  "repair",
+  "dismantle"
+ ],
+ "classes": {
+  "cut": {
+   "patient": {
+    "props_any": [
+     "cuttable",
+     "carvable"
+    ]
+   },
+   "tool": {
+    "need": "edge",
+    "alt": {
+     "chop": 0.5,
+     "saw": 0.4,
+     "chisel": 0.6
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands",
+     "teeth"
+    ],
+    "body_caps": {
+     "teeth": {
+      "edge": 0.3,
+      "max_hard": 1
+     }
+    }
+   },
+   "place": {
+    "surface": false
+   },
+   "work": {
+    "scale": "area",
+    "ref_kg": 1,
+    "s": 40
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "split",
+   "plan": [
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "cut",
+     "patient",
+     "during"
+    ],
+    [
+     "release",
+     "instrument",
+     "after"
+    ]
+   ],
+   "trace": "offcuts",
+   "sense": {
+    "sound": null,
+    "smell": null,
+    "loud": 0
+   },
+   "injury": "cut"
+  },
+  "saw": {
+   "patient": {
+    "props_any": [
+     "sawable"
+    ]
+   },
+   "tool": {
+    "need": "saw",
+    "alt": {
+     "edge": 0.15
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "surface": true
+   },
+   "work": {
+    "scale": "area",
+    "ref_kg": 10,
+    "s": 180
+   },
+   "met": "chop_wood",
+   "difficulty": "easy",
+   "effect": "split",
+   "plan": [
+    [
+     "place",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "cut",
+     "patient",
+     "during"
+    ],
+    [
+     "release",
+     "instrument",
+     "after"
+    ]
+   ],
+   "trace": "sawdust",
+   "sense": {
+    "smell": null,
+    "loud": 2
+   },
+   "injury": "cut"
+  },
+  "plane": {
+   "patient": {
+    "props_any": [
+     "planeable"
+    ]
+   },
+   "tool": {
+    "need": "plane",
+    "alt": {
+     "hew": 0.5,
+     "edge": 0.3,
+     "chisel": 0.4,
+     "scrape": 0.2
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "surface": true
+   },
+   "work": {
+    "scale": "area",
+    "ref_kg": 10,
+    "s": 600
+   },
+   "met": "hand_work",
+   "difficulty": "average",
+   "effect": "mark",
+   "mark": "planed",
+   "waste": 0.08,
+   "plan": [
+    [
+     "place",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "cut",
+     "patient",
+     "during"
+    ],
+    [
+     "release",
+     "instrument",
+     "after"
+    ]
+   ],
+   "trace": "shavings",
+   "sense": {
+    "loud": 1
+   },
+   "injury": "cut"
+  },
+  "drill": {
+   "patient": {
+    "props_any": [
+     "drillable"
+    ]
+   },
+   "tool": {
+    "need": "drill",
+    "alt": {
+     "awl": 0.4,
+     "point": 0.2,
+     "chisel": 0.3
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "surface": true
+   },
+   "work": {
+    "scale": "fixed",
+    "s": 90
+   },
+   "met": "hand_work",
+   "difficulty": "average",
+   "effect": "mark",
+   "mark": "holed",
+   "waste": 0.01,
+   "plan": [
+    [
+     "place",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "cut",
+     "patient",
+     "during"
+    ],
+    [
+     "release",
+     "instrument",
+     "after"
+    ]
+   ],
+   "trace": "shavings",
+   "sense": {
+    "smell": null,
+    "loud": 1
+   },
+   "injury": "puncture"
+  },
+  "forge": {
+   "patient": {
+    "props_any": [
+     "forgeable"
+    ]
+   },
+   "tool": {
+    "need": "hammer",
+    "alt": {},
+    "none": null
+   },
+   "tools_more": [
+    {
+     "cap": "anvil",
+     "none": null
+    },
+    {
+     "cap": "tongs",
+     "none": 0.6
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "heat": "forge",
+    "surface": true
+   },
+   "work": {
+    "scale": "mass",
+    "ref_kg": 1,
+    "s": 1800
+   },
+   "met": "chop_wood_hard",
+   "difficulty": "hard",
+   "effect": "make",
+   "waste": 0.1,
+   "plan": [
+    [
+     "heat",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "strike",
+     "patient",
+     "during"
+    ],
+    [
+     "deform",
+     "patient",
+     "during"
+    ],
+    [
+     "cool",
+     "patient",
+     "after"
+    ],
+    [
+     "release",
+     "instrument",
+     "after"
+    ]
+   ],
+   "trace": "scale",
+   "sense": {
+    "loud": 3
+   },
+   "injury": "burn"
+  },
+  "cast": {
+   "patient": {
+    "props_any": [
+     "castable"
+    ]
+   },
+   "tool": {
+    "need": "crucible",
+    "alt": {
+     "vessel_heat": 0.6
+    },
+    "none": null
+   },
+   "tools_more": [
+    {
+     "cap": "mold",
+     "none": null
+    },
+    {
+     "cap": "tongs",
+     "none": 0.5
+    }
+   ],
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "heat": "melt",
+    "surface": true
+   },
+   "work": {
+    "scale": "mass",
+    "ref_kg": 1,
+    "s": 2400,
+    "passive_s": 1800
+   },
+   "met": "hand_work",
+   "difficulty": "hard",
+   "effect": "make",
+   "waste": 0.05,
+   "plan": [
+    [
+     "place",
+     "patient",
+     "before"
+    ],
+    [
+     "heat",
+     "patient",
+     "during"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "during"
+    ],
+    [
+     "pour",
+     "patient",
+     "during"
+    ],
+    [
+     "cool",
+     "product",
+     "after"
+    ],
+    [
+     "detach",
+     "product",
+     "after"
+    ]
+   ],
+   "trace": "scale",
+   "sense": {
+    "loud": 1
+   },
+   "injury": "burn"
+  },
+  "mould": {
+   "patient": {
+    "props_any": [
+     "plastic"
+    ]
+   },
+   "tool": null,
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands",
+     "beak"
+    ]
+   },
+   "place": {
+    "water": "material",
+    "surface": true
+   },
+   "work": {
+    "scale": "mass",
+    "ref_kg": 1,
+    "s": 1200
+   },
+   "met": "hand_work",
+   "difficulty": "average",
+   "effect": "make",
+   "waste": 0.05,
+   "plan": [
+    [
+     "wet",
+     "patient",
+     "before"
+    ],
+    [
+     "mix",
+     "patient",
+     "before"
+    ],
+    [
+     "deform",
+     "patient",
+     "during"
+    ],
+    [
+     "dry",
+     "product",
+     "after"
+    ]
+   ],
+   "trace": "clay_splashes",
+   "sense": {
+    "sound": null,
+    "smell": null,
+    "loud": 0
+   },
+   "injury": null
+  },
+  "fire_clay": {
+   "patient": {
+    "props_any": [
+     "fireable"
+    ],
+    "form_any": [
+     "ware_raw"
+    ]
+   },
+   "tool": null,
+   "body": {
+    "hands": 1,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "heat": "fire",
+    "surface": true
+   },
+   "work": {
+    "scale": "fixed",
+    "s": 1800,
+    "passive_s": 21600
+   },
+   "met": "stand",
+   "difficulty": "average",
+   "effect": "transform",
+   "plan": [
+    [
+     "place",
+     "patient",
+     "before"
+    ],
+    [
+     "heat",
+     "patient",
+     "during"
+    ],
+    [
+     "keep_doing",
+     "patient",
+     "during"
+    ],
+    [
+     "cool",
+     "patient",
+     "after"
+    ]
+   ],
+   "trace": "ash",
+   "sense": {
+    "loud": 1
+   },
+   "injury": "burn"
+  },
+  "spin": {
+   "patient": {
+    "props_any": [
+     "spinnable"
+    ]
+   },
+   "tool": {
+    "need": "spindle",
+    "alt": {},
+    "none": 0.2
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {},
+   "work": {
+    "scale": "mass",
+    "ref_kg": 0.1,
+    "s": 20000
+   },
+   "met": "sit_work",
+   "difficulty": "average",
+   "effect": "make",
+   "waste": 0.05,
+   "plan": [
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "deform",
+     "patient",
+     "during"
+    ],
+    [
+     "keep_doing",
+     "patient",
+     "during"
+    ]
+   ],
+   "trace": "combings",
+   "sense": {
+    "smell": null,
+    "loud": 0
+   },
+   "injury": null
+  },
+  "weave": {
+   "patient": {
+    "props_any": [
+     "weavable"
+    ]
+   },
+   "tool": {
+    "need": "loom",
+    "alt": {},
+    "none": 0.1
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "surface": true
+   },
+   "work": {
+    "scale": "mass",
+    "ref_kg": 1,
+    "s": 90000
+   },
+   "met": "sit_work",
+   "difficulty": "average",
+   "effect": "make",
+   "waste": 0.03,
+   "plan": [
+    [
+     "attach",
+     "patient",
+     "before"
+    ],
+    [
+     "operate",
+     "instrument",
+     "during"
+    ],
+    [
+     "keep_doing",
+     "patient",
+     "during"
+    ],
+    [
+     "detach",
+     "product",
+     "after"
+    ]
+   ],
+   "trace": "combings",
+   "sense": {
+    "smell": null,
+    "loud": 1
+   },
+   "injury": null
+  },
+  "sew": {
+   "patient": {
+    "props_any": [
+     "sewable"
+    ]
+   },
+   "needs": {
+    "thread": true
+   },
+   "tool": {
+    "need": "needle",
+    "alt": {
+     "awl": 0.3
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {},
+   "work": {
+    "scale": "fixed",
+    "s": 600
+   },
+   "met": "sit_work",
+   "difficulty": "average",
+   "effect": "join",
+   "plan": [
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "attach",
+     "patient",
+     "during"
+    ],
+    [
+     "keep_doing",
+     "patient",
+     "during"
+    ],
+    [
+     "release",
+     "instrument",
+     "after"
+    ]
+   ],
+   "trace": "thread_ends",
+   "sense": {
+    "sound": null,
+    "smell": null,
+    "loud": 0
+   },
+   "injury": "puncture"
+  },
+  "plait": {
+   "patient": {
+    "props_any": [
+     "plaitable"
+    ]
+   },
+   "tool": null,
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands",
+     "beak"
+    ]
+   },
+   "place": {},
+   "work": {
+    "scale": "mass",
+    "ref_kg": 1,
+    "s": 10800
+   },
+   "met": "sit_work",
+   "difficulty": "average",
+   "effect": "make",
+   "waste": 0.05,
+   "plan": [
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "deform",
+     "patient",
+     "during"
+    ],
+    [
+     "keep_doing",
+     "patient",
+     "during"
+    ]
+   ],
+   "trace": "withy_ends",
+   "sense": {
+    "smell": null,
+    "loud": 0
+   },
+   "injury": null
+  },
+  "knot": {
+   "patient": {
+    "props_any": [
+     "knottable"
+    ]
+   },
+   "tool": null,
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands",
+     "beak"
+    ]
+   },
+   "place": {},
+   "work": {
+    "scale": "fixed",
+    "s": 10
+   },
+   "met": "hand_work",
+   "difficulty": "routine",
+   "effect": "join",
+   "mark": "knotted",
+   "plan": [
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "deform",
+     "patient",
+     "during"
+    ],
+    [
+     "attach",
+     "patient",
+     "during"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "after"
+    ]
+   ],
+   "trace": null,
+   "sense": {
+    "sound": null,
+    "smell": null,
+    "loud": 0
+   },
+   "injury": null
+  },
+  "tan": {
+   "patient": {
+    "props_any": [
+     "tannable"
+    ]
+   },
+   "needs": {
+    "substance_any": [
+     "tannin",
+     "tannin_aid",
+     "lye"
+    ]
+   },
+   "tool": {
+    "need": "scrape",
+    "alt": {
+     "edge": 0.5
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "water": "need",
+    "vessel": true,
+    "surface": true
+   },
+   "work": {
+    "scale": "area",
+    "ref_kg": 5,
+    "s": 7200
+   },
+   "passive_by": {
+    "tannin": 1728000,
+    "tannin_aid": 604800,
+    "lye": 259200
+   },
+   "met": "hand_work",
+   "difficulty": "average",
+   "effect": "transform",
+   "plan": [
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "remove_substance",
+     "patient",
+     "before"
+    ],
+    [
+     "wet",
+     "patient",
+     "during"
+    ],
+    [
+     "apply_substance",
+     "patient",
+     "during"
+    ],
+    [
+     "wait",
+     "patient",
+     "during"
+    ],
+    [
+     "dry",
+     "patient",
+     "after"
+    ],
+    [
+     "deform",
+     "patient",
+     "after"
+    ]
+   ],
+   "trace": "flesh_scrapings",
+   "sense": {
+    "sound": null,
+    "loud": 0
+   },
+   "injury": "cut"
+  },
+  "dye": {
+   "patient": {
+    "props_any": [
+     "dyeable"
+    ]
+   },
+   "needs": {
+    "substance_any": [
+     "dye"
+    ]
+   },
+   "tool": {
+    "need": "brush",
+    "alt": {
+     "vessel": 0.8
+    },
+    "none": 0.4
+   },
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "water": "opt",
+    "surface": true
+   },
+   "work": {
+    "scale": "area",
+    "ref_kg": 1,
+    "s": 1200,
+    "passive_s": 3600
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "mark",
+   "mark": "dyed",
+   "plan": [
+    [
+     "wet",
+     "patient",
+     "before"
+    ],
+    [
+     "apply_substance",
+     "patient",
+     "during"
+    ],
+    [
+     "wait",
+     "patient",
+     "during"
+    ],
+    [
+     "dry",
+     "patient",
+     "after"
+    ]
+   ],
+   "trace": "dye_stains",
+   "sense": {
+    "sound": null,
+    "loud": 0
+   },
+   "injury": null
+  },
+  "glue": {
+   "patient": {
+    "props_any": [
+     "glueable"
+    ]
+   },
+   "needs": {
+    "substance_any": [
+     "glue"
+    ],
+    "second": true
+   },
+   "tool": {
+    "need": "brush",
+    "alt": {
+     "edge": 0.6,
+     "scrape": 0.6
+    },
+    "none": 0.5
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "heat": "glue",
+    "surface": true
+   },
+   "work": {
+    "scale": "fixed",
+    "s": 180,
+    "passive_s": 3600
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "join",
+   "mark": "glued",
+   "plan": [
+    [
+     "heat",
+     "material",
+     "before"
+    ],
+    [
+     "apply_substance",
+     "patient",
+     "during"
+    ],
+    [
+     "attach",
+     "patient",
+     "during"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "wait",
+     "patient",
+     "after"
+    ]
+   ],
+   "trace": "glue_drops",
+   "sense": {
+    "sound": null,
+    "loud": 0
+   },
+   "injury": "burn"
+  },
+  "build": {
+   "patient": {
+    "props_any": [
+     "buildable",
+     "nailable"
+    ]
+   },
+   "tool": {
+    "need": "hammer",
+    "alt": {
+     "chop": 0.8,
+     "edge": 0.5
+    },
+    "none": 0.4
+   },
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands",
+     "beak",
+     "teeth"
+    ],
+    "body_caps": {
+     "teeth": {
+      "chop": 0.3,
+      "max_hard": 1
+     }
+    }
+   },
+   "place": {
+    "surface": true,
+    "ground": true
+   },
+   "work": {
+    "scale": "mass",
+    "ref_kg": 10,
+    "s": 2400
+   },
+   "met": "lift_light",
+   "difficulty": "average",
+   "effect": "make",
+   "waste": 0,
+   "lift": true,
+   "plan": [
+    [
+     "measure",
+     "place",
+     "before"
+    ],
+    [
+     "carry",
+     "material",
+     "before"
+    ],
+    [
+     "place",
+     "material",
+     "during"
+    ],
+    [
+     "attach",
+     "material",
+     "during"
+    ],
+    [
+     "strike",
+     "material",
+     "during"
+    ],
+    [
+     "assemble",
+     "product",
+     "after"
+    ]
+   ],
+   "trace": "chips",
+   "sense": {
+    "smell": null,
+    "loud": 2
+   },
+   "injury": "bruise"
+  },
+  "repair": {
+   "patient": {
+    "state_any": [
+     "broken"
+    ]
+   },
+   "tool": "by_group",
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "surface": true
+   },
+   "work": {
+    "scale": "by_group"
+   },
+   "met": "hand_work",
+   "difficulty": "average",
+   "effect": "repair",
+   "by_group": {
+    "cloth": {
+     "tool": {
+      "need": "needle",
+      "alt": {
+       "awl": 0.3
+      },
+      "none": null
+     },
+     "needs": {
+      "thread": true
+     },
+     "s": 900,
+     "ref_kg": 1,
+     "scale": "area"
+    },
+    "hide": {
+     "tool": {
+      "need": "awl",
+      "alt": {
+       "needle": 0.5
+      },
+      "none": null
+     },
+     "needs": {
+      "thread": true
+     },
+     "s": 1200,
+     "ref_kg": 1,
+     "scale": "area"
+    },
+    "wood": {
+     "tool": {
+      "need": "hammer",
+      "alt": {
+       "edge": 0.5,
+       "chisel": 0.6
+      },
+      "none": null
+     },
+     "needs": {
+      "substance_any": [
+       "glue",
+       "fastener",
+       "rope"
+      ]
+     },
+     "s": 1800,
+     "ref_kg": 2,
+     "scale": "area"
+    },
+    "metal": {
+     "tool": {
+      "need": "hammer",
+      "alt": {},
+      "none": null
+     },
+     "tools_more": [
+      {
+       "cap": "anvil",
+       "none": null
+      },
+      {
+       "cap": "tongs",
+       "none": 0.6
+      }
+     ],
+     "heat": "forge",
+     "s": 3600,
+     "ref_kg": 1,
+     "scale": "mass"
+    },
+    "earth": {
+     "tool": null,
+     "needs": {
+      "substance_any": [
+       "glue"
+      ]
+     },
+     "s": 1200,
+     "ref_kg": 1,
+     "scale": "fixed"
+    },
+    "rope": {
+     "tool": null,
+     "s": 300,
+     "ref_kg": 1,
+     "scale": "fixed"
+    },
+    "thread": {
+     "tool": null,
+     "s": 120,
+     "ref_kg": 1,
+     "scale": "fixed"
+    },
+    "plant": {
+     "tool": null,
+     "s": 900,
+     "ref_kg": 1,
+     "scale": "area"
+    },
+    "fiber": {
+     "tool": null,
+     "s": 300,
+     "ref_kg": 1,
+     "scale": "fixed"
+    },
+    "bone": {
+     "tool": null,
+     "needs": {
+      "substance_any": [
+       "glue",
+       "rope"
+      ]
+     },
+     "s": 900,
+     "ref_kg": 1,
+     "scale": "fixed"
+    },
+    "stone": {
+     "tool": null,
+     "needs": {
+      "substance_any": [
+       "glue"
+      ]
+     },
+     "s": 1800,
+     "ref_kg": 5,
+     "scale": "fixed"
+    },
+    "paper": {
+     "tool": null,
+     "needs": {
+      "substance_any": [
+       "glue"
+      ]
+     },
+     "s": 300,
+     "ref_kg": 1,
+     "scale": "fixed"
+    }
+   },
+   "plan": [
+    [
+     "perceive",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "attach",
+     "patient",
+     "during"
+    ],
+    [
+     "assemble",
+     "patient",
+     "after"
+    ]
+   ],
+   "trace": "offcuts",
+   "sense": {
+    "smell": null,
+    "loud": 1
+   },
+   "injury": "cut"
+  },
+  "sharpen": {
+   "patient": {
+    "props_any": [
+     "sharpenable"
+    ],
+    "caps_any": [
+     "edge",
+     "point",
+     "chop",
+     "chisel",
+     "hew",
+     "saw",
+     "plane"
+    ]
+   },
+   "tool": {
+    "need": "whet",
+    "alt": {
+     "abrasive": 0.6
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "water": "opt"
+   },
+   "work": {
+    "scale": "fixed",
+    "s": 300
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "mark",
+   "mark": "sharp",
+   "plan": [
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "wet",
+     "instrument",
+     "before"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "perceive",
+     "patient",
+     "after"
+    ]
+   ],
+   "trace": "metal_dust",
+   "sense": {
+    "smell": null,
+    "loud": 1
+   },
+   "injury": "cut"
+  },
+  "polish": {
+   "patient": {
+    "props_any": [
+     "polishable"
+    ]
+   },
+   "tool": {
+    "need": "abrasive",
+    "alt": {
+     "whet": 0.8,
+     "scrape": 0.4
+    },
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {},
+   "work": {
+    "scale": "area",
+    "ref_kg": 1,
+    "s": 1200
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "mark",
+   "mark": "polished",
+   "waste": 0.02,
+   "plan": [
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "keep_doing",
+     "patient",
+     "during"
+    ]
+   ],
+   "trace": "dust",
+   "sense": {
+    "smell": null,
+    "loud": 0
+   },
+   "injury": null
+  },
+  "bend": {
+   "patient": {
+    "props_any": [
+     "bendable"
+    ]
+   },
+   "tool": null,
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands",
+     "beak"
+    ]
+   },
+   "place": {
+    "heat": "opt_bend",
+    "water": "opt"
+   },
+   "work": {
+    "scale": "area",
+    "ref_kg": 1,
+    "s": 120
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "mark",
+   "mark": "bent",
+   "force": true,
+   "plan": [
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "heat",
+     "patient",
+     "before"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "deform",
+     "patient",
+     "during"
+    ]
+   ],
+   "trace": null,
+   "sense": {
+    "smell": null,
+    "loud": 0
+   },
+   "injury": "bruise"
+  },
+  "knap": {
+   "patient": {
+    "props_any": [
+     "knappable"
+    ]
+   },
+   "tool": {
+    "need": "hammer",
+    "alt": {},
+    "none": null
+   },
+   "body": {
+    "hands": 2,
+    "fine": true,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {},
+   "work": {
+    "scale": "mass",
+    "ref_kg": 0.5,
+    "s": 1800
+   },
+   "met": "hand_work",
+   "difficulty": "hard",
+   "effect": "make",
+   "waste": 0.4,
+   "plan": [
+    [
+     "grasp",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "strike",
+     "patient",
+     "during"
+    ],
+    [
+     "break",
+     "patient",
+     "during"
+    ],
+    [
+     "perceive",
+     "product",
+     "after"
+    ]
+   ],
+   "trace": "stone_flakes",
+   "sense": {
+    "smell": null,
+    "loud": 2
+   },
+   "injury": "cut"
+  },
+  "felt": {
+   "patient": {
+    "props_any": [
+     "feltable"
+    ]
+   },
+   "needs": {
+    "substance_any": [
+     "lye"
+    ],
+    "substance_optional": true
+   },
+   "tool": null,
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands"
+    ]
+   },
+   "place": {
+    "water": "need",
+    "surface": true
+   },
+   "work": {
+    "scale": "mass",
+    "ref_kg": 1,
+    "s": 10800
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "make",
+   "waste": 0.1,
+   "plan": [
+    [
+     "wet",
+     "patient",
+     "before"
+    ],
+    [
+     "apply_substance",
+     "patient",
+     "before"
+    ],
+    [
+     "exert_force",
+     "patient",
+     "during"
+    ],
+    [
+     "keep_doing",
+     "patient",
+     "during"
+    ],
+    [
+     "dry",
+     "product",
+     "after"
+    ]
+   ],
+   "trace": "soapy_water",
+   "sense": {
+    "loud": 0
+   },
+   "injury": null
+  },
+  "dismantle": {
+   "patient": {
+    "parts": true
+   },
+   "tool": {
+    "need": "hammer",
+    "alt": {
+     "edge": 0.7,
+     "chisel": 0.8,
+     "chop": 0.6
+    },
+    "none": 0.3
+   },
+   "body": {
+    "hands": 2,
+    "fine": false,
+    "manip": [
+     "hands",
+     "beak",
+     "teeth"
+    ]
+   },
+   "place": {},
+   "work": {
+    "scale": "mass",
+    "ref_kg": 5,
+    "s": 600
+   },
+   "met": "hand_work",
+   "difficulty": "easy",
+   "effect": "dismantle",
+   "plan": [
+    [
+     "perceive",
+     "patient",
+     "before"
+    ],
+    [
+     "grasp",
+     "instrument",
+     "before"
+    ],
+    [
+     "detach",
+     "patient",
+     "during"
+    ],
+    [
+     "dismantle",
+     "patient",
+     "during"
+    ],
+    [
+     "place",
+     "product",
+     "after"
+    ]
+   ],
+   "trace": "debris",
+   "sense": {
+    "smell": null,
+    "loud": 2
+   },
+   "injury": "cut"
+  }
+ },
+ "primitives": [
+  "move_self",
+  "posture",
+  "grasp",
+  "release",
+  "carry",
+  "exert_force",
+  "throw",
+  "strike",
+  "place",
+  "attach",
+  "detach",
+  "open",
+  "close",
+  "wear",
+  "doff",
+  "operate",
+  "cut",
+  "break",
+  "deform",
+  "mix",
+  "pour",
+  "apply_substance",
+  "remove_substance",
+  "heat",
+  "cool",
+  "ignite",
+  "extinguish",
+  "wet",
+  "dry",
+  "assemble",
+  "dismantle",
+  "plant",
+  "harvest",
+  "ingest",
+  "expel",
+  "breathe_hold",
+  "rest",
+  "sleep",
+  "groom",
+  "treat",
+  "body_contact",
+  "perceive",
+  "search",
+  "measure",
+  "recall",
+  "practice",
+  "say",
+  "gesture",
+  "show",
+  "emit_sound",
+  "write_mark",
+  "read_mark",
+  "express",
+  "transfer_possession",
+  "exchange",
+  "bind",
+  "command",
+  "permit",
+  "declare",
+  "rite",
+  "wait",
+  "keep_doing",
+  "stop",
+  "control_creature"
+ ],
+ "phases": [
+  "before",
+  "during",
+  "after"
+ ],
+ "plan_roles": [
+  "patient",
+  "instrument",
+  "material",
+  "product",
+  "place"
+ ]
+}

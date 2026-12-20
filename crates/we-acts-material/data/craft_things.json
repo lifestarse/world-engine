@@ -1,0 +1,1116 @@
+{
+ "caps": [
+  "edge",
+  "point",
+  "saw",
+  "plane",
+  "hew",
+  "chop",
+  "chisel",
+  "drill",
+  "awl",
+  "hammer",
+  "anvil",
+  "tongs",
+  "crucible",
+  "mold",
+  "needle",
+  "spindle",
+  "loom",
+  "whet",
+  "abrasive",
+  "scrape",
+  "brush",
+  "vessel",
+  "vessel_heat",
+  "bellows",
+  "spade",
+  "ware_raw"
+ ],
+ "things": {
+  "knife": {
+   "mat": "iron",
+   "form": "blade",
+   "caps": {
+    "edge": 1,
+    "point": 0.6,
+    "scrape": 0.6,
+    "chisel": 0.3
+   },
+   "parts": {
+    "iron": 0.12,
+    "wood": 0.03
+   }
+  },
+  "axe": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "edge": 0.6,
+    "chop": 1,
+    "hew": 1,
+    "hammer": 0.4,
+    "scrape": 0.3
+   },
+   "parts": {
+    "iron": 0.8,
+    "wood": 0.5
+   }
+  },
+  "sword": {
+   "mat": "iron",
+   "form": "blade",
+   "caps": {
+    "edge": 0.5,
+    "chop": 0.4,
+    "point": 0.4
+   }
+  },
+  "spear": {
+   "mat": "wood",
+   "form": "pole",
+   "caps": {
+    "point": 0.3
+   },
+   "parts": {
+    "wood": 2,
+    "iron": 0.3
+   }
+  },
+  "club": {
+   "mat": "wood",
+   "form": "stick",
+   "caps": {
+    "hammer": 0.4
+   }
+  },
+  "mace": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "hammer": 0.6
+   }
+  },
+  "plank": {
+   "mat": "wood",
+   "form": "board",
+   "caps": {}
+  },
+  "board": {
+   "mat": "wood",
+   "form": "board",
+   "caps": {}
+  },
+  "signboard": {
+   "mat": "wood",
+   "form": "board",
+   "caps": {}
+  },
+  "rope": {
+   "mat": "rope",
+   "form": "rope",
+   "caps": {}
+  },
+  "leather": {
+   "mat": "leather",
+   "form": "garment",
+   "caps": {},
+   "parts": {
+    "leather": 3.5,
+    "sinew": 0.1
+   }
+  },
+  "gambeson": {
+   "mat": "cloth",
+   "form": "garment",
+   "caps": {},
+   "parts": {
+    "cloth": 3.4,
+    "thread": 0.1
+   }
+  },
+  "torch": {
+   "mat": "wood",
+   "form": "stick",
+   "caps": {}
+  },
+  "flint_steel": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "edge": 0.2
+   },
+   "parts": {
+    "iron": 0.03,
+    "flint": 0.02
+   }
+  },
+  "shield_round": {
+   "mat": "wood",
+   "form": "board",
+   "caps": {},
+   "parts": {
+    "wood": 4,
+    "iron": 0.5
+   }
+  },
+  "lantern": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {}
+  },
+  "blanket": {
+   "mat": "wool",
+   "form": "sheet",
+   "caps": {}
+  },
+  "sack": {
+   "mat": "cloth",
+   "form": "container",
+   "caps": {
+    "vessel": 0.2
+   }
+  },
+  "bag": {
+   "mat": "leather",
+   "form": "container",
+   "caps": {
+    "vessel": 0.2
+   }
+  },
+  "small_pot": {
+   "mat": "iron",
+   "form": "container",
+   "caps": {
+    "vessel": 1,
+    "vessel_heat": 1,
+    "crucible": 0.3
+   }
+  },
+  "mug": {
+   "mat": "ceramic",
+   "form": "container",
+   "caps": {
+    "vessel": 0.4
+   }
+  },
+  "flask": {
+   "mat": "water",
+   "form": "liquid",
+   "caps": {}
+  },
+  "water": {
+   "mat": "water",
+   "form": "liquid",
+   "caps": {}
+  },
+  "soap": {
+   "mat": "soap",
+   "form": "lump",
+   "caps": {}
+  },
+  "note": {
+   "mat": "paper",
+   "form": "sheet",
+   "caps": {}
+  },
+  "letter": {
+   "mat": "paper",
+   "form": "sheet",
+   "caps": {}
+  },
+  "book": {
+   "mat": "paper",
+   "form": "block",
+   "caps": {}
+  },
+  "saw": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "saw": 1
+   },
+   "parts": {
+    "iron": 0.6,
+    "wood": 0.3
+   }
+  },
+  "handsaw": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "saw": 0.8
+   }
+  },
+  "plane": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {
+    "plane": 1
+   },
+   "parts": {
+    "wood": 1,
+    "iron": 0.2
+   }
+  },
+  "chisel": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "chisel": 1,
+    "edge": 0.4,
+    "scrape": 0.5
+   }
+  },
+  "mortise_chisel": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "chisel": 1,
+    "edge": 0.3
+   }
+  },
+  "adze": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "hew": 1,
+    "plane": 0.4,
+    "chop": 0.5
+   }
+  },
+  "brace": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "drill": 1
+   }
+  },
+  "auger": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "drill": 0.8
+   }
+  },
+  "drill_bit": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "drill": 0.9
+   }
+  },
+  "awl": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "awl": 1,
+    "point": 0.8,
+    "drill": 0.2
+   }
+  },
+  "sledge": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "hammer": 1
+   }
+  },
+  "hammer": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "hammer": 0.7
+   }
+  },
+  "maul": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "hammer": 0.9
+   }
+  },
+  "tongs": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "tongs": 1
+   }
+  },
+  "anvil": {
+   "mat": "iron",
+   "form": "block",
+   "caps": {
+    "anvil": 1
+   }
+  },
+  "bellows": {
+   "mat": "leather",
+   "form": "tool",
+   "caps": {
+    "bellows": 1
+   }
+  },
+  "crucible": {
+   "mat": "ceramic",
+   "form": "container",
+   "caps": {
+    "crucible": 1,
+    "vessel_heat": 0.8
+   }
+  },
+  "mold": {
+   "mat": "ceramic",
+   "form": "container",
+   "caps": {
+    "mold": 1
+   }
+  },
+  "needle": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "needle": 1,
+    "point": 0.3
+   }
+  },
+  "bone_needle": {
+   "mat": "bone",
+   "form": "tool",
+   "caps": {
+    "needle": 0.7,
+    "point": 0.2
+   }
+  },
+  "spindle": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {
+    "spindle": 1
+   }
+  },
+  "spinning_wheel": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {
+    "spindle": 1.2
+   }
+  },
+  "loom": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {
+    "loom": 1
+   }
+  },
+  "reed_comb": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {
+    "loom": 0.4
+   }
+  },
+  "grindstone": {
+   "mat": "stone",
+   "form": "tool",
+   "caps": {
+    "whet": 1.2,
+    "abrasive": 1
+   }
+  },
+  "whetstone": {
+   "mat": "stone",
+   "form": "tool",
+   "caps": {
+    "whet": 1,
+    "abrasive": 0.8
+   }
+  },
+  "hone": {
+   "mat": "stone",
+   "form": "tool",
+   "caps": {
+    "whet": 1,
+    "abrasive": 0.8
+   }
+  },
+  "stone": {
+   "mat": "stone",
+   "form": "lump",
+   "caps": {
+    "whet": 0.4,
+    "abrasive": 0.5,
+    "hammer": 0.4,
+    "anvil": 0.4
+   }
+  },
+  "sand": {
+   "mat": "stone",
+   "form": "substance",
+   "caps": {
+    "abrasive": 0.6
+   }
+  },
+  "flint": {
+   "mat": "flint",
+   "form": "lump",
+   "caps": {
+    "edge": 0.3,
+    "scrape": 0.4
+   }
+  },
+  "flake": {
+   "mat": "flint",
+   "form": "blade",
+   "caps": {
+    "edge": 0.5,
+    "scrape": 0.6,
+    "point": 0.3
+   }
+  },
+  "hand_axe": {
+   "mat": "flint",
+   "form": "tool",
+   "caps": {
+    "edge": 0.4,
+    "chop": 0.4,
+    "scrape": 0.5
+   }
+  },
+  "scraper": {
+   "mat": "iron",
+   "form": "tool",
+   "caps": {
+    "scrape": 1
+   }
+  },
+  "brush": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {
+    "brush": 1
+   }
+  },
+  "bucket": {
+   "mat": "wood",
+   "form": "container",
+   "caps": {
+    "vessel": 1
+   }
+  },
+  "vat": {
+   "mat": "wood",
+   "form": "container",
+   "caps": {
+    "vessel": 1.2
+   }
+  },
+  "tub": {
+   "mat": "wood",
+   "form": "container",
+   "caps": {
+    "vessel": 1
+   }
+  },
+  "clay_pot": {
+   "mat": "ceramic",
+   "form": "container",
+   "caps": {
+    "vessel": 0.8,
+    "vessel_heat": 0.8,
+    "crucible": 0.4
+   }
+  },
+  "bowl": {
+   "mat": "ceramic",
+   "form": "container",
+   "caps": {
+    "vessel": 0.4
+   }
+  },
+  "spade": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {
+    "spade": 1
+   }
+  },
+  "log": {
+   "mat": "wood",
+   "form": "log",
+   "caps": {}
+  },
+  "pole": {
+   "mat": "wood",
+   "form": "pole",
+   "caps": {}
+  },
+  "stick": {
+   "mat": "wood",
+   "form": "stick",
+   "caps": {}
+  },
+  "branch": {
+   "mat": "wood",
+   "form": "stick",
+   "caps": {}
+  },
+  "brushwood": {
+   "mat": "wood",
+   "form": "stick",
+   "caps": {}
+  },
+  "firewood": {
+   "mat": "wood",
+   "form": "block",
+   "caps": {}
+  },
+  "billet": {
+   "mat": "wood",
+   "form": "block",
+   "caps": {}
+  },
+  "block": {
+   "mat": "wood",
+   "form": "block",
+   "caps": {}
+  },
+  "beam": {
+   "mat": "wood",
+   "form": "board",
+   "caps": {}
+  },
+  "splinter": {
+   "mat": "wood",
+   "form": "piece",
+   "caps": {}
+  },
+  "peg": {
+   "mat": "wood",
+   "form": "stick",
+   "caps": {
+    "point": 0.2
+   }
+  },
+  "handle": {
+   "mat": "wood",
+   "form": "stick",
+   "caps": {}
+  },
+  "spoon": {
+   "mat": "wood",
+   "form": "tool",
+   "caps": {}
+  },
+  "withy": {
+   "mat": "withy",
+   "form": "bundle",
+   "caps": {}
+  },
+  "bast": {
+   "mat": "bast",
+   "form": "bundle",
+   "caps": {}
+  },
+  "birch_bark": {
+   "mat": "bark",
+   "form": "sheet",
+   "caps": {}
+  },
+  "bark": {
+   "mat": "bark",
+   "form": "piece",
+   "caps": {}
+  },
+  "reed": {
+   "mat": "reed",
+   "form": "bundle",
+   "caps": {}
+  },
+  "rush": {
+   "mat": "reed",
+   "form": "bundle",
+   "caps": {}
+  },
+  "straw": {
+   "mat": "grass",
+   "form": "bundle",
+   "caps": {}
+  },
+  "grass": {
+   "mat": "grass",
+   "form": "bundle",
+   "caps": {}
+  },
+  "fir_boughs": {
+   "mat": "grass",
+   "form": "bundle",
+   "caps": {}
+  },
+  "clay": {
+   "mat": "clay",
+   "form": "lump",
+   "caps": {}
+  },
+  "raw_pot": {
+   "mat": "clay",
+   "form": "ware_raw",
+   "caps": {}
+  },
+  "raw_bowl": {
+   "mat": "clay",
+   "form": "ware_raw",
+   "caps": {}
+  },
+  "raw_brick": {
+   "mat": "clay",
+   "form": "ware_raw",
+   "caps": {}
+  },
+  "raw_crucible": {
+   "mat": "clay",
+   "form": "ware_raw",
+   "caps": {}
+  },
+  "raw_mold": {
+   "mat": "clay",
+   "form": "ware_raw",
+   "caps": {}
+  },
+  "brick": {
+   "mat": "ceramic",
+   "form": "block",
+   "caps": {
+    "anvil": 0.2
+   }
+  },
+  "shard": {
+   "mat": "ceramic",
+   "form": "piece",
+   "caps": {
+    "scrape": 0.2
+   }
+  },
+  "wool": {
+   "mat": "wool",
+   "form": "fiber",
+   "caps": {}
+  },
+  "tow": {
+   "mat": "flax",
+   "form": "fiber",
+   "caps": {}
+  },
+  "flax": {
+   "mat": "flax",
+   "form": "fiber",
+   "caps": {}
+  },
+  "hemp": {
+   "mat": "hemp",
+   "form": "fiber",
+   "caps": {}
+  },
+  "cotton": {
+   "mat": "cotton",
+   "form": "fiber",
+   "caps": {}
+  },
+  "sinew": {
+   "mat": "sinew",
+   "form": "thread",
+   "caps": {}
+  },
+  "thread": {
+   "mat": "thread",
+   "form": "thread",
+   "caps": {}
+  },
+  "threads": {
+   "mat": "thread",
+   "form": "thread",
+   "caps": {}
+  },
+  "yarn": {
+   "mat": "thread",
+   "form": "thread",
+   "caps": {}
+  },
+  "braid": {
+   "mat": "thread",
+   "form": "sheet",
+   "caps": {}
+  },
+  "cloth": {
+   "mat": "cloth",
+   "form": "sheet",
+   "caps": {}
+  },
+  "canvas": {
+   "mat": "cloth",
+   "form": "sheet",
+   "caps": {}
+  },
+  "linen": {
+   "mat": "cloth",
+   "form": "sheet",
+   "caps": {}
+  },
+  "patch": {
+   "mat": "cloth",
+   "form": "piece",
+   "caps": {}
+  },
+  "shirt": {
+   "mat": "cloth",
+   "form": "garment",
+   "caps": {},
+   "parts": {
+    "cloth": 0.29,
+    "thread": 0.01
+   }
+  },
+  "cloak": {
+   "mat": "cloth",
+   "form": "garment",
+   "caps": {},
+   "parts": {
+    "cloth": 1.45,
+    "thread": 0.05
+   }
+  },
+  "felt": {
+   "mat": "felt",
+   "form": "sheet",
+   "caps": {}
+  },
+  "hide": {
+   "mat": "hide",
+   "form": "sheet",
+   "caps": {}
+  },
+  "strap": {
+   "mat": "leather",
+   "form": "piece",
+   "caps": {}
+  },
+  "hide_shoes": {
+   "mat": "leather",
+   "form": "garment",
+   "caps": {}
+  },
+  "bast_shoes": {
+   "mat": "bast",
+   "form": "garment",
+   "caps": {}
+  },
+  "basket": {
+   "mat": "withy",
+   "form": "container",
+   "caps": {
+    "vessel": 0.3
+   }
+  },
+  "mat": {
+   "mat": "reed",
+   "form": "sheet",
+   "caps": {}
+  },
+  "net": {
+   "mat": "thread",
+   "form": "sheet",
+   "caps": {}
+  },
+  "iron": {
+   "mat": "iron",
+   "form": "bar",
+   "caps": {}
+  },
+  "bloom": {
+   "mat": "iron",
+   "form": "lump",
+   "caps": {}
+  },
+  "iron_rod": {
+   "mat": "iron",
+   "form": "bar",
+   "caps": {}
+  },
+  "nail": {
+   "mat": "iron",
+   "form": "fastener",
+   "caps": {
+    "point": 0.3
+   }
+  },
+  "nails": {
+   "mat": "iron",
+   "form": "fastener",
+   "caps": {
+    "point": 0.3
+   }
+  },
+  "horseshoe": {
+   "mat": "iron",
+   "form": "piece",
+   "caps": {}
+  },
+  "hook": {
+   "mat": "iron",
+   "form": "piece",
+   "caps": {}
+  },
+  "spearhead": {
+   "mat": "iron",
+   "form": "blade",
+   "caps": {
+    "point": 0.7,
+    "edge": 0.3
+   }
+  },
+  "copper": {
+   "mat": "copper",
+   "form": "bar",
+   "caps": {}
+  },
+  "bronze": {
+   "mat": "bronze",
+   "form": "bar",
+   "caps": {}
+  },
+  "tin": {
+   "mat": "tin",
+   "form": "bar",
+   "caps": {}
+  },
+  "lead": {
+   "mat": "lead",
+   "form": "bar",
+   "caps": {}
+  },
+  "ingot": {
+   "mat": "copper",
+   "form": "bar",
+   "caps": {}
+  },
+  "bullet": {
+   "mat": "lead",
+   "form": "piece",
+   "caps": {}
+  },
+  "bell_small": {
+   "mat": "bronze",
+   "form": "piece",
+   "caps": {}
+  },
+  "wax": {
+   "mat": "wax",
+   "form": "lump",
+   "caps": {}
+  },
+  "resin": {
+   "mat": "resin",
+   "form": "substance",
+   "caps": {}
+  },
+  "glue": {
+   "mat": "glue",
+   "form": "substance",
+   "caps": {}
+  },
+  "dye": {
+   "mat": "dye",
+   "form": "substance",
+   "caps": {}
+  },
+  "salt": {
+   "mat": "salt",
+   "form": "substance",
+   "caps": {}
+  },
+  "ash": {
+   "mat": "ash",
+   "form": "substance",
+   "caps": {}
+  },
+  "bone": {
+   "mat": "bone",
+   "form": "piece",
+   "caps": {}
+  },
+  "horn": {
+   "mat": "horn",
+   "form": "piece",
+   "caps": {}
+  },
+  "hut": {
+   "mat": "wood",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "wood": 25,
+    "grass": 8
+   }
+  },
+  "lean_to": {
+   "mat": "wood",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "wood": 35,
+    "reed": 10,
+    "rope": 1
+   }
+  },
+  "fence": {
+   "mat": "wood",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "wood": 40,
+    "withy": 10
+   }
+  },
+  "raft": {
+   "mat": "wood",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "wood": 150,
+    "rope": 3
+   }
+  },
+  "ladder": {
+   "mat": "wood",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "wood": 8,
+    "rope": 0.5
+   }
+  },
+  "bench": {
+   "mat": "wood",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "wood": 10,
+    "iron": 0.1
+   }
+  },
+  "box": {
+   "mat": "wood",
+   "form": "container",
+   "caps": {
+    "vessel": 0.6
+   },
+   "parts": {
+    "wood": 5,
+    "iron": 0.1
+   }
+  },
+  "hearth": {
+   "mat": "stone",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "stone": 40
+   }
+  },
+  "offcuts": {
+   "mat": "wood",
+   "form": "piece",
+   "caps": {}
+  },
+  "nest": {
+   "mat": "grass",
+   "form": "structure",
+   "caps": {}
+  },
+  "wax_model": {
+   "mat": "wax",
+   "form": "piece",
+   "caps": {}
+  },
+  "dam": {
+   "mat": "wood",
+   "form": "structure",
+   "caps": {},
+   "parts": {
+    "wood": 30,
+    "clay": 20
+   }
+  }
+ },
+ "place_water": [
+  "river",
+  "brook",
+  "lake",
+  "pond",
+  "well",
+  "spring",
+  "shore",
+  "bathhouse",
+  "laundry",
+  "mill",
+  "pier"
+ ],
+ "heat_c": {
+  "campfire": 800,
+  "hearth": 800,
+  "stove": 700,
+  "oven": 700,
+  "kitchen": 700,
+  "fireplace": 800,
+  "forge": 1300,
+  "kiln": 1050,
+  "furnace": 1250,
+  "torch": 600,
+  "candle": 300,
+  "oil_lamp": 300,
+  "lantern": 300,
+  "room": 800,
+  "grass": 500
+ },
+ "bellows_heat_c": 1250,
+ "place_heat": {
+  "smithy": "forge",
+  "pottery": "kiln",
+  "foundry": "furnace",
+  "bakery": "oven",
+  "kitchen": "kitchen"
+ },
+ "lift_per_grip": 1,
+ "part_word": {
+  "wood": "offcuts",
+  "iron": "iron",
+  "copper": "copper",
+  "bronze": "bronze",
+  "tin": "tin",
+  "lead": "lead",
+  "cloth": "patch",
+  "felt": "felt",
+  "thread": "thread",
+  "leather": "leather",
+  "hide": "hide",
+  "sinew": "sinew",
+  "grass": "grass",
+  "reed": "reed",
+  "withy": "withy",
+  "bast": "bast",
+  "rope": "rope",
+  "stone": "stone",
+  "clay": "clay",
+  "flint": "flint",
+  "bark": "bark",
+  "wool": "wool",
+  "flax": "flax",
+  "hemp": "hemp",
+  "cotton": "cotton",
+  "ceramic": "shard",
+  "bone": "bone",
+  "horn": "horn",
+  "wax": "wax",
+  "paper": "note"
+ }
+}

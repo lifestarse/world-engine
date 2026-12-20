@@ -1,0 +1,533 @@
+//! Pass-2 tests: world hooks, fight law, war score, chase in water, barriers and smoke, formation
+//! rules, creatures, kin address, items and process ports, the grass fire, determinism.
+
+use crate::fixtures::*;
+use crate::ids::{ActionId, FireId, PortFail, PortId, Target};
+use crate::registry::{LinkWorld, PortCall, Primitive};
+use crate::scene::{MoveRec, Moves, Scene, SceneEventKind};
+use crate::world_hooks::{HookRefusal, MoveTarget, TargetQuery, WorldActionContext};
+use std::collections::BTreeMap;
+use we_contracts::arena::{Rect, Zone};
+use we_contracts::effect::Effect;
+use we_contracts::keys::{ItemId, PlaceId, PolityId, SideId, ZoneId};
+use we_contracts::scales::{ItemKind, Light, LinkKind, PlaceKind, PlaceMedium, Posture, ZoneKind};
+use we_contracts::space::{Link as PLink, Place, PlaceGraph};
+use we_core::geo::Xy;
+use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::time::Instant;
+use we_sim::{PersonInit, SiteState, WorldOracles, WorldState};
+
+fn site(st: &mut WorldState, n: u64, polity: Option<u64>) -> SiteId {
+    let id = SiteId { cell: we_core::id::CellId(n as u32), nth: 0 };
+    let mut s = SiteState::new(id, 50.0, 10.0, st.now);
+    s.polity = polity.map(|p| PolityId(p as u32));
+    st.add_site(s);
+    id
+}
+
+fn person(st: &mut WorldState, key: &str, site: SiteId) -> PersonId {
+    st.add_person(&WorldOracles::bare(), PersonInit::new(key, site)).unwrap().0
+}
+
+fn place(id: u64, kind: PlaceKind, name: &str, tags: &[&str]) -> Place {
+    Place {
+        id: PlaceId(id),
+        kind,
+        name: name.to_string(),
+        capacity: None,
+        light: Light::Indoor,
+        medium: PlaceMedium::Land,
+        cell: None,
+        hide_spots: None,
+        cover: None,
+        area_m2: Some(20.0),
+        parent: None,
+        address: None,
+        tags: tags.iter().map(|t| we_contracts::keys::PropKey::new(*t).unwrap()).collect(),
+        sky_light: None,
+        biome: None,
+        sight_path_m: None,
+    }
+}
+
+fn town(site: SiteId) -> PlaceGraph {
+    let places = vec![place(1, PlaceKind::Room, "home", &["home"]), place(2, PlaceKind::Street, "main street", &[]), place(3, PlaceKind::Shop, "shop", &[]), place(4, PlaceKind::Field, "far field", &[])];
+    let links = vec![PLink { a: PlaceId(1), b: PlaceId(2), kind: LinkKind::Door, length_m: Some(5.0), door_id: None }, PLink { a: PlaceId(2), b: PlaceId(3), kind: LinkKind::Street, length_m: Some(400.0), door_id: None }];
+    PlaceGraph { seed: SEED, settlement: site, places, links, doors: vec![], home: Some(PlaceId(1)), work: None }
+}
+
+#[test]
+fn world_hooks_answer_from_the_world_state_and_the_place_graph() {
+    let (mut st, _) = world();
+    let sid = site(&mut st, 1, None);
+    let a = person(&mut st, "hook.a", sid);
+    let g = town(sid);
+    let or = WorldOracles::bare();
+    // unknown whereabouts: every place is fine (w2 10)
+    {
+        let cx = WorldActionContext::new(&st, &or, Some(&g));
+        assert_eq!(cx.place_ok(a, "shop", st.now), Ok(()));
+    }
+    st.whereabouts.place(ActorId::Person(a), PlaceId(1), None, None).unwrap();
+    let now = st.now;
+    let cx = WorldActionContext::new(&st, &or, Some(&g));
+    assert_eq!(cx.place_ok(a, "room", now), Ok(()), "a room tagged home is a room");
+    assert_eq!(cx.place_ok(a, "shop", now), Err(HookRefusal::WrongPlace));
+    assert_eq!(cx.species_hands(a), Some(2));
+    assert_eq!(cx.needs_check(a, None, 2), Ok(()));
+    assert_eq!(cx.needs_check(a, None, 3), Err(HookRefusal::NoHands));
+    assert_eq!(cx.needs_check(a, Some("rope_coil"), 1), Err(HookRefusal::NoItem));
+    assert!(cx.target_known(a, &TargetQuery::Place("shop".into())));
+    assert!(!cx.target_known(a, &TargetQuery::Place("castle".into())));
+    assert!(!cx.target_known(a, &TargetQuery::Item(ItemId(99))));
+    let m = cx.travel_minutes(a, PlaceId(1), PlaceId(3), now).unwrap();
+    assert!(m > 3.0 && m < 15.0, "405 m on foot: {m} min");
+    assert_eq!(cx.travel_minutes(a, PlaceId(1), PlaceId(1), now), Some(0.0));
+    assert_eq!(cx.travel_minutes(a, PlaceId(1), PlaceId(4), now), None, "no road to the far field");
+    match cx.start_move(a, &MoveTarget::Label("shop".into()), None, now).unwrap() {
+        Effect::Transit { who, transit } => {
+            assert_eq!(who, ActorId::Person(a));
+            assert_eq!((transit.frm, transit.to), (PlaceId(1), PlaceId(3)));
+            assert_eq!(transit.arrive.since(transit.depart).as_minutes_floor(), m.ceil() as i64);
+        }
+        e => panic!("not a transit: {e:?}"),
+    }
+    let fixed = cx.start_move(a, &MoveTarget::Place(PlaceId(3)), Some(7.0), now).unwrap();
+    assert!(matches!(fixed, Effect::Transit { transit, .. } if transit.arrive.since(transit.depart).as_minutes_floor() == 7));
+    assert_eq!(cx.start_move(a, &MoveTarget::Place(PlaceId(1)), None, now), Err(HookRefusal::AlreadyThere));
+    assert_eq!(cx.start_move(a, &MoveTarget::Place(PlaceId(4)), None, now), Err(HookRefusal::NoPath));
+    assert_eq!(cx.start_move(a, &MoveTarget::Label("castle".into()), None, now), Err(HookRefusal::UnknownTarget));
+    assert_eq!(HookRefusal::NoPath.code(), "no path");
+    // the shop is open by day and closed late at night
+    drop(cx);
+    st.whereabouts.remove(ActorId::Person(a));
+    st.whereabouts.place(ActorId::Person(a), PlaceId(3), None, None).unwrap();
+    let cx = WorldActionContext::new(&st, &or, Some(&g));
+    let local = i64::from(cx.day_at(a, now).minute);
+    let at_local = |m: i64| Instant::at_minute(now.minute().0 + (m - local).rem_euclid(1440));
+    assert_eq!(cx.day_at(a, at_local(720)).minute, 720);
+    assert_eq!(cx.place_ok(a, "shop", at_local(12 * 60)), Ok(()));
+    assert_eq!(cx.place_ok(a, "shop", at_local(23 * 60 + 30)), Err(HookRefusal::Closed));
+    assert!(cx.item_kg("sword").is_some_and(|k| k > 0.0));
+}
+
+fn ev(code: &str, actor: ActorId, target: Option<ActorId>, data: serde_json::Value) -> we_contracts::fight::FightEvent {
+    we_contracts::fight::FightEvent {
+        code: we_contracts::actions::CodeKey::new(code).unwrap(),
+        actor: Some(actor),
+        target: target.map(we_contracts::actions::TargetRef::Actor),
+        forced: false,
+        part: None,
+        sound: None,
+        moment: 0,
+        data: we_contracts::simple::SimpleValue::new(data).unwrap(),
+    }
+}
+
+#[test]
+fn fight_deeds_go_to_the_world_law_with_witnesses_and_self_defence() {
+    let (mut st, mut data) = world();
+    let sid = site(&mut st, 1, None);
+    let (pa, pb, pc) = (person(&mut st, "law.a", sid), person(&mut st, "law.b", sid), person(&mut st, "law.c", sid));
+    let (a, b, c) = (ActorId::Person(pa), ActorId::Person(pb), ActorId::Person(pc));
+    let mut s = scene("law");
+    s.site = Some(sid);
+    for (id, x) in [(a, 5.0), (b, 6.0), (c, 12.0)] {
+        s.actors.insert(id, crate::scene::SceneActor::person(id, Xy::new(x, 5.0)));
+    }
+    s.actors.get_mut(&a).unwrap().side = Some(SideId(1));
+    s.actors.get_mut(&b).unwrap().side = Some(SideId(2));
+    let reg = begin(&mut s, &mut st, &mut data);
+    s.society.seen.entry(c).or_default().insert(a);
+    crate::society::note_fight_deeds(&mut s, &[ev("hit", a, Some(b), serde_json::json!({}))]);
+    crate::society::note_fight_deeds(&mut s, &[ev("hit", b, Some(a), serde_json::json!({})), ev("wound", b, Some(a), serde_json::json!({"severity": 2}))]);
+    // a striker's own wound is no deed; a death goes to the last who struck the dead
+    crate::society::note_fight_deeds(&mut s, &[ev("wound", a, Some(b), serde_json::json!({"striker": true})), ev("died", b, None, serde_json::json!({}))]);
+    let d = &s.society.deeds;
+    assert_eq!(d.iter().map(|x| (x.offence.as_str(), x.actor, x.victim)).collect::<Vec<_>>(), vec![("struck", a, b), ("struck", b, a), ("wounded", a, b), ("killed", a, b)]);
+    assert!(!d[0].self_defence && d[1].self_defence, "b struck back");
+    assert!(!d[2].self_defence && !d[3].self_defence, "the aggressor gains no self-defence by being struck back");
+    assert_eq!(d[0].witnesses, vec![c]);
+    s.actors.get_mut(&b).unwrap().alive = false;
+    let cases = crate::society::deed_cases(&s);
+    assert_eq!(cases.len(), 4);
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    reg.scene_end(&mut s, &mut w, None).unwrap();
+    // self-defence is no offence: three raw cases, each with the witness, all taken as cases
+    assert_eq!(st.society.raw.len(), 3, "{:?}", st.society.raw);
+    assert!(st.society.raw.iter().all(|r| r.actor == pa && r.victim == Some(pb) && r.witnesses == vec![pc]));
+    assert!(st.society.raw.iter().any(|r| r.kind == we_contracts::effect::OffenceKind::Killed && !r.victim_alive));
+    assert_eq!(st.society.cases.len(), 3);
+    assert!(!s.effects.iter().any(|e| matches!(e, Effect::Offence { .. })), "no second record through effects");
+    assert_eq!(data.law_queue.len(), 4);
+}
+
+#[test]
+fn an_engagement_between_two_countries_moves_the_war_tally() {
+    let (mut st, mut data) = world();
+    let (s1, s2) = (site(&mut st, 1, Some(1)), site(&mut st, 2, Some(2)));
+    let ids: Vec<(PersonId, SiteId, u64)> = vec![(person(&mut st, "war.a1", s1), s1, 1), (person(&mut st, "war.a2", s1), s1, 1), (person(&mut st, "war.b1", s2), s2, 2)];
+    let mut s = scene("war");
+    for (i, (p, _, side)) in ids.iter().enumerate() {
+        let id = ActorId::Person(*p);
+        let mut x = crate::scene::SceneActor::person(id, Xy::new(4.0 + i as f64, 5.0));
+        x.side = Some(SideId(*side));
+        s.actors.insert(id, x);
+    }
+    let reg = begin(&mut s, &mut st, &mut data);
+    assert!(crate::fight::open_fight(&mut s));
+    let b1 = ActorId::Person(ids[2].0);
+    s.actors.get_mut(&b1).unwrap().alive = false;
+    assert_eq!(crate::knowledge::side_country(&s, &st, SideId(1)), Some(PolityId(1)));
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    reg.scene_end(&mut s, &mut w, None).unwrap();
+    let t = st.society.war.get("1-2").expect("a tally for the pair");
+    assert!(t.score_ppm > 0, "side 1 won: {}", t.score_ppm);
+    assert_eq!(t.losses.get(&PolityId(2)), Some(&1));
+    assert!(data.war_score[&SideId(1)] > 0.0);
+}
+
+fn ford(depth: f64) -> Zone {
+    Zone { id: ZoneId(1), kind: ZoneKind::Ford, rect: Some(Rect { x0: 8.0, y0: 0.0, x1: 12.0, y1: 20.0 }), polygon: vec![], crossing_m: 4.0, depth_m: depth, beyond: None }
+}
+
+#[test]
+fn chase_speed_follows_the_water() {
+    let mut s = scene("ford");
+    let a = add(&mut s, 1, 10.0, 5.0);
+    let dry = add(&mut s, 2, 2.0, 5.0);
+    assert_eq!(crate::space::chase_speed(&s, a), Some(4.0));
+    s.space.water.push(ford(0.5));
+    let wade = crate::space::chase_speed(&s, a).unwrap();
+    assert!(wade < 4.0 && wade > 1.0, "wading at knee-to-hip depth: {wade}");
+    assert_eq!(crate::space::chase_speed(&s, dry), Some(4.0));
+    s.space.water[0].depth_m = 1.6;
+    assert!((crate::space::chase_speed(&s, a).unwrap() - 0.8).abs() < 1e-9, "deeper than the shoulders: swim");
+    s.actors.get_mut(&a).unwrap().swim_ms = None;
+    assert_eq!(crate::space::chase_speed(&s, a), Some(0.0), "no swim speed: stuck");
+    // the fight's water follows the zones too
+    let ports = crate::fight::ScenePorts::of(&s);
+    assert!(ports.kernel.water.iter().any(|z| (z.depth_m - 1.6).abs() < 1e-9));
+}
+
+#[test]
+fn a_lying_quarry_in_reach_of_the_budget_is_caught_at_once_and_a_runner_shows_his_back() {
+    let mut s = scene("stay");
+    let p = add_side(&mut s, 1, 2.0, 10.0, 1);
+    let q = add_side(&mut s, 2, 10.0, 10.0, 2);
+    s.actors.get_mut(&q).unwrap().posture = Posture::LieDown;
+    s.space.chases.insert(p, q);
+    let ev = crate::space::chase_step(&mut s, &Moves::new());
+    assert!(ev.iter().any(|e| e.kind == SceneEventKind::Caught && e.actor == Some(p)), "{ev:?}");
+    assert!(s.dist(p, q).unwrap() < 1.0);
+    // a runner with an enemy right behind him
+    let mut s = scene("back");
+    let p = add_side(&mut s, 1, 9.4, 10.0, 1);
+    let q = add_side(&mut s, 2, 10.0, 10.0, 2);
+    s.actors.get_mut(&q).unwrap().facing = we_core::units::Compass::new(90.0);
+    s.actors.get_mut(&p).unwrap().facing = we_core::units::Compass::new(90.0);
+    s.space.chases.insert(p, q);
+    let mut moves = Moves::new();
+    moves.insert(q, MoveRec { verb: Some("flee".into()), ..Default::default() });
+    assert_eq!(crate::space::disengage_exposed(&s, q), vec![p]);
+    let ev = crate::space::chase_step(&mut s, &moves);
+    assert!(ev.iter().any(|e| e.kind == SceneEventKind::BackExposed && e.actor == Some(q) && e.target == Target::Actor(p)), "{ev:?}");
+    assert!(s.space.chase_moved.contains(&q), "the runner was moved by the chase, not again by the flight step");
+}
+
+#[test]
+fn a_deaf_pursuer_hears_nothing_and_walls_cut_sound_and_sight() {
+    let mut s = scene("deaf");
+    let p = add(&mut s, 1, 5.0, 5.0);
+    let q = add(&mut s, 2, 9.0, 5.0);
+    assert!(crate::space::chase_hears(&s, p, q));
+    s.actors.get_mut(&p).unwrap().hearing_loss_db = f64::INFINITY;
+    assert!(!crate::space::chase_hears(&s, p, q));
+    // a room of 6 m inside a 20 m arena: someone outside is behind its wall
+    let (mut st, mut data) = world();
+    let mut s = room("walls");
+    s.side_m = 20.0;
+    s.perception.room = Some(we_perception::senses::rooms::Room { x0: 0.0, y0: 0.0, x1: 6.0, y1: 6.0 });
+    s.door_xy = Some(Xy::new(6.0, 3.0));
+    s.door_open = false;
+    let a = add(&mut s, 1, 2.0, 2.0);
+    let b = add(&mut s, 2, 10.0, 2.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    assert!(s.has_gap("perception.no_wall_loss"), "no wall loss configured: fallback with a gap");
+    let bar = crate::perception::barrier(&s, Xy::new(2.0, 2.0), Xy::new(10.0, 2.0)).unwrap();
+    assert!(bar.sight_blocked && bar.sound_loss_db == crate::perception::WALL_LOSS_DB);
+    let mut pc = crate::scene::Percepts::new();
+    reg.perceive(&mut s, &mut pc).unwrap();
+    let sees = |pc: &crate::scene::Percepts| pc.get(&a).is_some_and(|l| l.iter().any(|x| x.src == we_contracts::perception::PerceptSource::Actor(b) && matches!(x.level, we_contracts::scales::PerceptLevel::Sight(_))));
+    assert!(!sees(&pc), "the wall hides him");
+    let walled = crate::attend::hears(&s, b, we_contracts::scales::Volume::Normal, &[])[&a];
+    s.perception.room = None;
+    let open = crate::attend::hears(&s, b, we_contracts::scales::Volume::Normal, &[])[&a];
+    assert!(walled < open, "the wall takes {} dB: {walled:?} vs {open:?}", crate::perception::WALL_LOSS_DB);
+    let mut pc = crate::scene::Percepts::new();
+    reg.perceive(&mut s, &mut pc).unwrap();
+    assert!(sees(&pc), "without the room he is in plain sight");
+}
+
+#[test]
+fn thick_smoke_hides_people_beyond_its_visibility() {
+    let mut s = room("smoke");
+    let a = add(&mut s, 1, 0.5, 3.0);
+    let b = add(&mut s, 2, 5.5, 3.0);
+    let lux = s.lux().unwrap();
+    let clear = crate::perception::sight_of(&s, Xy::new(0.5, 3.0), Xy::new(5.5, 3.0), 1.71, lux, false, true);
+    assert!(clear > we_contracts::scales::SightLevel::None);
+    s.fire.smoke_g_m3 = 2.0;
+    let vis = we_environ::fire::smoke::visibility_m(2.0).unwrap();
+    assert!(vis < 5.0, "dense smoke: {vis} m");
+    assert_eq!(crate::perception::smoke_contrast(&s, 5.0), None);
+    assert!(crate::perception::smoke_contrast(&s, vis * 0.5).is_some_and(|c| c < crate::perception::CONTRAST));
+    let pc = crate::perception::pass(&mut s);
+    assert!(!pc.get(&a).is_some_and(|l| l.iter().any(|x| x.src == we_contracts::perception::PerceptSource::Actor(b) && matches!(x.level, we_contracts::scales::PerceptLevel::Sight(_)))));
+}
+
+#[test]
+fn solo_sides_form_nothing_and_fillers_walk_around_obstacles() {
+    let mut s = scene("solo");
+    for (n, x, y, side) in [(1, 4.0, 10.0, 1), (2, 5.0, 10.0, 1), (3, 14.0, 10.0, 2), (4, 15.0, 10.0, 2), (5, 10.0, 2.0, 3), (6, 10.0, 3.0, 3)] {
+        add_side(&mut s, n, x, y, side);
+    }
+    s.space.solo_sides.insert(SideId(3));
+    crate::fight::open_fight(&mut s);
+    crate::formations::build(&mut s);
+    assert!(s.space.form.forms.contains_key(&SideId(1)) && s.space.form.forms.contains_key(&SideId(2)), "{:?}", s.space.form.forms.keys().collect::<Vec<_>>());
+    assert!(!s.space.form.forms.contains_key(&SideId(3)), "a solo side forms no ranks");
+    // a wall between a walker and his slot: the next waypoint is a corner of the wall
+    let mut s = scene("detour");
+    add(&mut s, 1, 2.0, 10.0);
+    s.space.obstacles.push(Rect { x0: 5.0, y0: 6.0, x1: 6.0, y1: 14.0 });
+    let r = 0.2;
+    let wp = crate::formations::waypoint(&s, Xy::new(2.0, 10.0), Xy::new(9.0, 10.0), r);
+    assert!(wp != Xy::new(9.0, 10.0));
+    assert!((wp.x - (5.0 - r - crate::formations::DETOUR_MARGIN_M)).abs() < 1e-9 || (wp.x - (6.0 + r + crate::formations::DETOUR_MARGIN_M)).abs() < 1e-9);
+    assert!(wp.y < 6.0 || wp.y > 14.0);
+    assert_eq!(crate::formations::waypoint(&s, Xy::new(2.0, 2.0), Xy::new(9.0, 2.0), r), Xy::new(9.0, 2.0), "a clear line goes straight");
+}
+
+pub(super) fn fauna_rows() -> Vec<we_body::animals::EcologyRow> {
+    use we_body::animals::{EcologyRow, Medium};
+    vec![
+        EcologyRow { name: "deer".into(), density_km2: 5.0, lifespan_y: 15.0, speed_m_s: 15.0, medium: Medium::Land, diet: vec!["grass".into()] },
+        EcologyRow { name: "wolf".into(), density_km2: 0.02, lifespan_y: 10.0, speed_m_s: 16.0, medium: Medium::Land, diet: vec!["deer".into()] },
+    ]
+}
+
+#[test]
+fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
+    let mut s = scene("wolf");
+    let cid = ActorId::Creature(we_core::id::CreatureId(7));
+    let wolf = crate::creatures::individual(&s, &fauna_rows(), 10.0, "wolf", cid, 7, 4.0, Xy::new(10.0, 10.0)).expect("a wolf");
+    let b = wolf.beast.clone().unwrap();
+    assert!(b.carnivore && wolf.hands.is_empty());
+    assert!(b.weapons.iter().any(|w| w.as_str() == "teeth"));
+    assert!((5.0..=80.0).contains(&b.flee_m));
+    assert!(wolf.sheet.mass_kg > 5.0);
+    assert_eq!(crate::creatures::individual(&s, &fauna_rows(), 10.0, "unicorn", cid, 7, 4.0, Xy::new(1.0, 1.0)), None);
+    // same seed, same wolf
+    assert_eq!(crate::creatures::individual(&s, &fauna_rows(), 10.0, "wolf", cid, 7, 4.0, Xy::new(10.0, 10.0)).unwrap(), wolf);
+    let mut wolf = wolf;
+    wolf.side = Some(SideId(9));
+    s.actors.insert(cid, wolf);
+    add_side(&mut s, 1, 9.0, 10.0, 1);
+    assert!(crate::fight::open_fight(&mut s));
+    let keys = &s.fight.as_ref().unwrap().info[&cid].natural_weapons;
+    assert!(keys.iter().any(|k| k.as_str().starts_with("teeth.")), "{keys:?}");
+    let ports = crate::fight::ScenePorts::of(&s);
+    for k in keys {
+        assert!(ports.kernel.catalog.weapon(k.as_str()).is_ok(), "{k:?} registered");
+    }
+    let worn = &s.fight.as_ref().unwrap().gear[&cid].worn;
+    for h in worn {
+        assert!(ports.kernel.catalog.armor_layer(h.as_str()).is_ok());
+    }
+}
+
+#[test]
+fn kin_terms_come_from_the_households_and_silence_titles() {
+    let (mut st, mut data) = world();
+    let sid = site(&mut st, 1, None);
+    let head = person(&mut st, "kin.head", sid);
+    let mut init = PersonInit::new("kin.son", sid);
+    init.relation = Some(we_sim::state::Relation::Son);
+    init.head = Some(head);
+    let son = st.add_person(&WorldOracles::bare(), init).unwrap().0;
+    let k = crate::society::kin_term(&st, son, head);
+    assert!(matches!(k, Some(we_society::kin::KinTerm::Father) | Some(we_society::kin::KinTerm::Mother)), "{k:?}");
+    assert_eq!(crate::society::kin_term(&st, head, son), Some(we_society::kin::KinTerm::Son));
+    let mut s = scene("kin");
+    s.site = Some(sid);
+    for (p, x) in [(head, 4.0), (son, 5.0)] {
+        s.actors.insert(ActorId::Person(p), crate::scene::SceneActor::person(ActorId::Person(p), Xy::new(x, 5.0)));
+    }
+    s.actors.get_mut(&ActorId::Person(head)).unwrap().rank = 4;
+    begin(&mut s, &mut st, &mut data);
+    assert!(s.actors[&ActorId::Person(son)].kin.contains_key(&ActorId::Person(head)));
+    assert_eq!(s.society.median_income, Some(3000.0));
+    let f = crate::social::address_form(&mut s, ActorId::Person(son), ActorId::Person(head));
+    assert!(!f.polite && f.title.is_none(), "kin speak plainly: {f:?}");
+}
+
+#[test]
+fn item_ports_move_things_and_report_law_cases() {
+    let mut s = scene("items");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 5.5, 5.0);
+    let w = add(&mut s, 3, 9.0, 5.0);
+    let reg = crate::registry::standard();
+    let mut it = crate::scene::SceneItem::new(ItemId(1), "cup", ItemKind::Misc, 0.3);
+    it.at = Some(Xy::new(5.2, 5.0));
+    s.items.insert(ItemId(1), it);
+    let call = |p: &str| PortCall { primitive: Primitive::Prim(p.into()), patient: Target::Item(ItemId(1)), ..Default::default() };
+    assert!(reg.call_port(&mut s, a, PortId::ItemsAct, &call("grasp")).ok);
+    assert!(s.actors[&a].holds(ItemId(1)));
+    let props = reg.call_port(&mut s, a, PortId::ItemsProps, &PortCall { patient: Target::Item(ItemId(1)), ..Default::default() });
+    assert_eq!(props.data["held"], 1.0);
+    assert!((props.data["mass_kg"] - 0.3).abs() < 1e-12);
+    // give: into the other's free hand, a thing effect between the parties
+    let give = PortCall { recipient: Target::Actor(b), ..call("transfer_possession") };
+    assert!(reg.call_port(&mut s, a, PortId::ItemsAct, &give).ok);
+    assert!(s.actors[&b].holds(ItemId(1)) && !s.actors[&a].holds(ItemId(1)));
+    assert!(s.effects.iter().any(|e| matches!(e, Effect::Thing { count: 1, .. })));
+    // only the holder can put it down
+    assert_eq!(reg.call_port(&mut s, a, PortId::ItemsAct, &call("place")).reason, Some(PortFail::NoItem));
+    assert!(reg.call_port(&mut s, b, PortId::ItemsAct, &call("place")).ok);
+    assert_eq!(s.items[&ItemId(1)].at, s.pos(b));
+    assert_eq!(reg.call_port(&mut s, a, PortId::ItemsAct, &call("juggle")).reason, Some(PortFail::NoVerb));
+    // money changes hands
+    let pay = PortCall { topic: Some("money".into()), recipient: Target::Actor(b), amount: Some(12.0), ..Default::default() };
+    assert!(reg.call_port(&mut s, a, PortId::ExchangeTransfer, &pay).ok);
+    assert!(s.effects.iter().any(|e| matches!(e, Effect::Money { amount, .. } if amount.0 == 12)));
+    // a theft becomes a law case witnessed by the bystanders
+    let law = PortCall { patient: Target::Actor(b), society: vec!["theft".into()], ..Default::default() };
+    assert!(reg.call_port(&mut s, a, PortId::LawQualify, &law).ok);
+    let c = s.society.cases.last().unwrap();
+    assert_eq!((c.offence.as_str(), c.actor, c.victim), ("stole", a, Some(b)));
+    assert_eq!(c.witnesses, vec![w]);
+}
+
+#[test]
+fn the_process_runner_keeps_stops_and_pauses() {
+    let mut s = scene("proc");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let call = PortCall { class: Some("el.dig_ditch".into()), seconds: Some(30.0), ..Default::default() };
+    let (id, r) = crate::process::ProcessRunner::start(&mut s, a, "dig", PortId::WaterDig, call.clone(), false);
+    assert!(r.ok && !r.finished);
+    let dig = |s: &mut Scene| {
+        let mut m = Moves::new();
+        m.insert(a, MoveRec { verb: Some("dig".into()), ..Default::default() });
+        crate::process::step(s, &m)
+    };
+    assert!(dig(&mut s).is_empty());
+    assert_eq!(s.processes.procs[&id].state, crate::process::ProcState::Running);
+    // idle for two moments: paused
+    crate::process::step(&mut s, &Moves::new());
+    crate::process::step(&mut s, &Moves::new());
+    assert_eq!(s.processes.procs[&id].state, crate::process::ProcState::Paused);
+    // resumed by the same verb, finished on time
+    let mut done = false;
+    for _ in 0..6 {
+        done |= dig(&mut s).iter().any(|e| matches!(&e.kind, SceneEventKind::ProcessDone { kind } if kind == "dig"));
+    }
+    assert!(done);
+    assert_eq!(s.processes.procs[&id].state, crate::process::ProcState::Finished);
+    // another verb stops a running process
+    let (id2, _) = crate::process::ProcessRunner::start(&mut s, a, "dig", PortId::WaterDig, call, false);
+    let mut m = Moves::new();
+    m.insert(a, MoveRec { verb: Some("eat".into()), ..Default::default() });
+    crate::process::step(&mut s, &m);
+    assert_eq!(s.processes.procs[&id2].state, crate::process::ProcState::Stopped);
+    assert!(s.processes.running_of(a).is_empty());
+}
+
+#[test]
+fn a_grass_fire_spreads_from_the_lit_cell() {
+    let (mut st, mut data) = world();
+    let mut s = scene("grass");
+    s.place_kind = Some(PlaceKind::Field);
+    s.env.as_mut().unwrap().humidity = Some(0.2);
+    s.env.as_mut().unwrap().air_c = 30.0;
+    let a = add(&mut s, 1, 10.0, 10.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    torch(&mut s, 1, a);
+    crate::fire::collect_held(&mut s);
+    assert!(reg.offers(&s, a).contains(&crate::scene::OfferRow { action: ActionId::FireSet, target: Target::Grass }));
+    let r = reg.apply(&mut s, a, &crate::scene::Intent::new(ActionId::FireSet, Target::Grass)).unwrap();
+    assert!(r.done, "dry grass catches: {r:?}");
+    let burning = |s: &Scene| s.fire.fires.iter().filter(|(k, f)| matches!(k, FireId::Grass(..)) && f.lit()).count();
+    let first = burning(&s);
+    assert!(first >= 1);
+    assert!(!reg.offers(&s, a).iter().any(|o| o.target == Target::Grass), "the grass is set once");
+    let mut most = first;
+    for _ in 0..40 {
+        reg.before_inputs(&mut s).unwrap();
+        reg.resolve(&mut s, &Moves::new()).unwrap();
+        s.advance_clock();
+        most = most.max(burning(&s));
+    }
+    assert!(most > first, "the front moves to the neighbour cells ({first} -> {most})");
+}
+
+#[test]
+fn fire_lines_are_said_once_in_a_house_fire() {
+    let (mut st, mut data) = world();
+    let mut s = room("lines");
+    add(&mut s, 1, 1.0, 1.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    assert!(crate::fire::acts::ignite_room(&mut s, Some(Xy::new(5.0, 5.0))));
+    let mut lines: BTreeMap<String, u32> = BTreeMap::new();
+    for _ in 0..400 {
+        reg.before_inputs(&mut s).unwrap();
+        for e in reg.resolve(&mut s, &Moves::new()).unwrap() {
+            if let SceneEventKind::FireLine(l) = e.kind {
+                *lines.entry(format!("{l:?}")).or_insert(0) += 1;
+            }
+        }
+        s.advance_clock();
+    }
+    assert!(lines.values().all(|n| *n == 1), "{lines:?}");
+}
+
+#[test]
+fn install_rebuilds_world_data_and_daily_takes_new_cases() {
+    let (mut st, mut data) = world();
+    let sid = site(&mut st, 1, None);
+    let a = person(&mut st, "wd.a", sid);
+    let b = person(&mut st, "wd.b", sid);
+    let reg = crate::registry::standard();
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    reg.install(&mut w).unwrap();
+    assert!(w.data.installed);
+    assert!(w.state.people.get(a).unwrap().ext.address.is_some(), "dwellings assigned");
+    let raw = we_sim::law::RawCase { at: w.state.now, kind: we_contracts::effect::OffenceKind::Stole, actor: a, victim: Some(b), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+    we_sim::law::record_offence(w.state, raw).unwrap();
+    assert!(w.state.society.cases.is_empty());
+    reg.daily(&mut w, 1).unwrap();
+    assert_eq!(w.state.society.cases.len(), 1);
+    reg.daily(&mut w, 2).unwrap();
+    assert_eq!(w.state.society.cases.len(), 1, "taking new cases is idempotent");
+}
+
+#[test]
+fn same_seed_same_chase_through_water() {
+    let run = || {
+        let mut s = scene("det-ford");
+        s.space.water.push(ford(0.9));
+        let p = add_side(&mut s, 1, 2.0, 10.0, 1);
+        let q = add_side(&mut s, 2, 14.0, 10.0, 2);
+        s.space.chases.insert(p, q);
+        let mut m = Moves::new();
+        m.insert(q, MoveRec { verb: Some("flee".into()), ..Default::default() });
+        let mut ev = vec![];
+        for _ in 0..5 {
+            ev.extend(crate::space::chase_step(&mut s, &m));
+            s.advance_clock();
+        }
+        serde_json::to_string(&(ev, s.actors.values().collect::<Vec<_>>())).unwrap()
+    };
+    assert_eq!(run(), run());
+}

@@ -1,0 +1,17 @@
+{
+  "_doc": "s03 3.18 biome thresholds (s03 8.4: embedded data table, validated at start-up). Temperatures C, precipitation mm per Julian year, elevation m. First match wins in classify_biome.",
+  "alpine_elev_m": 3500.0,
+  "alpine_t_max_c": 8.0,
+  "tundra_t_max_c": -5.0,
+  "desert_p_base_mm": 150.0,
+  "desert_p_per_c_mm": 8.0,
+  "boreal_t_max_c": 3.0,
+  "taiga_p_min_mm": 300.0,
+  "temperate_t_max_c": 18.0,
+  "temperate_grassland_p_max_mm": 450.0,
+  "temperate_shrubland_p_max_mm": 700.0,
+  "temperate_rainforest_p_min_mm": 2000.0,
+  "tropical_shrubland_p_max_mm": 450.0,
+  "savanna_p_max_mm": 1400.0,
+  "tropical_rainforest_p_min_mm": 2200.0
+}

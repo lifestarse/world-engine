@@ -1,0 +1,355 @@
+//! Scenes: opening, the moment loop, controllers inside a scene, closing and fold-back.
+#![allow(clippy::unwrap_used)]
+mod common;
+use common::*;
+use we_contracts::control::{Intent, ObservationDetail, Speech, TickMode};
+use we_contracts::keys::{SceneKey, SideId};
+use we_contracts::perception::SpeechText;
+use we_contracts::scales::{CastTier, MoveClass, SceneKind, SpeechAct, Volume};
+use we_contracts::scene::{CastRole, SceneSpec};
+use we_core::id::{ActorId, PersonId, PlaceId};
+use we_core::record::MemStore;
+use we_core::time::Span;
+use we_world::{BodyFilter, ControlMode, Engine, SceneError, StopReason, WorldEvent};
+
+fn role(p: PersonId, side: Option<u64>) -> CastRole {
+    CastRole {
+        actor: ActorId::Person(p),
+        tier: CastTier::Lead,
+        side: side.map(SideId),
+        group: None,
+        at_m: None,
+        face_deg: None,
+    }
+}
+
+fn spec_for(
+    e: &Engine<MemStore>,
+    key: &str,
+    kind: SceneKind,
+    cast: Vec<CastRole>,
+    step_s: i64,
+    max: u32,
+) -> SceneSpec {
+    let first = cast[0].actor.person().unwrap();
+    let place = e
+        .god()
+        .state()
+        .whereabouts
+        .place_of(ActorId::Person(first))
+        .unwrap();
+    SceneSpec {
+        key: SceneKey::new(key).unwrap(),
+        kind,
+        place,
+        start: e.now(),
+        step: Span::seconds(step_s),
+        cast,
+        ends: vec![],
+        max_moments: max,
+        beats: vec![],
+    }
+}
+
+fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
+    e.candidates(&BodyFilter::default())
+        .into_iter()
+        .map(|c| c.person)
+        .collect()
+}
+
+#[test]
+fn a_daily_scene_runs_its_moments_and_gives_the_cast_back() {
+    let mut e = bare(61, 4);
+    let p = people(&e);
+    let spec = spec_for(
+        &e,
+        "t.talk",
+        SceneKind::Daily,
+        vec![role(p[0], None), role(p[1], None)],
+        60,
+        5,
+    );
+    let id = e.open_scene(spec).unwrap();
+    assert_eq!(e.open_scenes(), vec![id]);
+    assert!(e
+        .god()
+        .person(p[0])
+        .is_some_and(|x| x.scene_held == Some(id)));
+    let run = e.god().scene(id).unwrap();
+    assert_eq!(run.scene.actors.len(), 2);
+    assert!(run.scene.actors.values().all(|a| a.pos.is_some()));
+    let r = e.run_until_decision(Span::minutes(20));
+    assert_eq!(r.stopped, StopReason::BudgetSpent);
+    assert!(e.open_scenes().is_empty());
+    assert!(e.god().state().scenes.is_empty());
+    assert!(p
+        .iter()
+        .all(|x| e.god().person(*x).is_some_and(|q| q.scene_held.is_none())));
+    let evs = e.god().events_of::<WorldEvent>().unwrap();
+    let moments = evs
+        .iter()
+        .filter(|w| matches!(w, WorldEvent::MomentResolved { .. }))
+        .count();
+    assert!((1..=5).contains(&moments), "moments {moments}");
+    assert_eq!(
+        evs.iter()
+            .filter(|w| matches!(w, WorldEvent::ActorSeated { .. }))
+            .count(),
+        2
+    );
+    assert!(evs
+        .iter()
+        .any(|w| matches!(w, WorldEvent::SceneClosed { scene, .. } if *scene == id)));
+    // Same seed, same scene.
+    let mut f = bare(61, 4);
+    let q = people(&f);
+    let spec = spec_for(
+        &f,
+        "t.talk",
+        SceneKind::Daily,
+        vec![role(q[0], None), role(q[1], None)],
+        60,
+        5,
+    );
+    f.open_scene(spec).unwrap();
+    f.run_until_decision(Span::minutes(20));
+    assert_eq!(e.fingerprint(), f.fingerprint());
+}
+
+#[test]
+fn scene_specs_are_checked() {
+    let mut e = bare(62, 3);
+    let p = people(&e);
+    let good = spec_for(&e, "t.one", SceneKind::Daily, vec![role(p[0], None)], 60, 3);
+    let mut empty = good.clone();
+    empty.cast.clear();
+    assert!(matches!(e.open_scene(empty), Err(SceneError::Spec(_))));
+    let mut nowhere = good.clone();
+    nowhere.place = PlaceId(12345);
+    assert_eq!(
+        e.open_scene(nowhere),
+        Err(SceneError::NoPlace(PlaceId(12345)))
+    );
+    let mut ghost = good.clone();
+    ghost.cast = vec![role(PersonId(77), None)];
+    assert!(matches!(e.open_scene(ghost), Err(SceneError::Spec(_))));
+    let id = e.open_scene(good.clone()).unwrap();
+    assert_eq!(
+        e.open_scene(good.clone()),
+        Err(SceneError::Held(ActorId::Person(p[0])))
+    );
+    e.run_until_decision(Span::minutes(10));
+    assert!(!e.open_scenes().contains(&id));
+    // The clock moved: the old start is in the past now.
+    assert_eq!(e.open_scene(good), Err(SceneError::StartBeforeClock));
+}
+
+#[test]
+fn a_controller_inside_a_scene_decides_every_moment() {
+    let mut e = bare(63, 4);
+    let p = people(&e);
+    let c = e.attach(p[0], ControlMode::External).unwrap();
+    let spec = spec_for(
+        &e,
+        "t.meet",
+        SceneKind::Daily,
+        vec![role(p[0], None), role(p[1], None)],
+        60,
+        8,
+    );
+    let id = e.open_scene(spec).unwrap();
+    let t0 = e.now();
+    let r = e.run_until_decision(Span::minutes(30));
+    assert_eq!(r.stopped, StopReason::NeedDecision);
+    assert_eq!(e.now(), t0);
+    let obs = e.observe(c).unwrap();
+    assert!(matches!(obs.tick.mode, TickMode::Scene { .. }));
+    assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+    assert!(obs.boundary_leaks(ObservationDetail::Coarse).is_empty());
+    assert_eq!(obs.menu.last().map(|m| m.verb.as_str()), Some("wait"));
+    assert!(obs.menu.len() <= we_contracts::scene::CAN_MAX);
+    // Speak and wait: the moment resolves, the clock can reach the next one.
+    let mut say = Intent::wait();
+    say.speech = Some(Speech {
+        act: SpeechAct::Greeting,
+        text: Some(SpeechText("hello".into())),
+        volume: Volume::Normal,
+        to: None,
+        lang: None,
+        about: None,
+    });
+    e.submit(c, say).unwrap();
+    let r = e.run_until_decision(Span::minutes(30));
+    assert_eq!(r.stopped, StopReason::NeedDecision);
+    assert_eq!(e.now(), t0.saturating_add(Span::minutes(1)));
+    let evs = e.god().events_of::<WorldEvent>().unwrap();
+    assert!(evs
+        .iter()
+        .any(|w| matches!(w, WorldEvent::Utterance { scene, .. } if *scene == id)));
+    assert!(evs
+        .iter()
+        .any(|w| matches!(w, WorldEvent::MomentResolved { scene, i: 0, .. } if *scene == id)));
+    // Leave through an exit: the person is free again and somewhere else.
+    let obs = e.observe(c).unwrap();
+    let here = e
+        .god()
+        .state()
+        .whereabouts
+        .place_of(ActorId::Person(p[0]))
+        .unwrap();
+    let leave = obs
+        .menu
+        .iter()
+        .find(|m| m.class == MoveClass::Leave && m.target.is_some())
+        .expect("an exit");
+    e.submit(c, Intent::pick(leave.id)).unwrap();
+    assert!(e.god().person(p[0]).is_some_and(|x| x.scene_held.is_none()));
+    assert_ne!(
+        e.god()
+            .state()
+            .whereabouts
+            .place_of(ActorId::Person(p[0]))
+            .unwrap(),
+        here
+    );
+    let evs = e.god().events_of::<WorldEvent>().unwrap();
+    assert!(evs.iter().any(
+        |w| matches!(w, WorldEvent::ActorLeft { actor, .. } if *actor == ActorId::Person(p[0]))
+    ));
+    e.run_until_decision(Span::minutes(30));
+    assert!(e.open_scenes().is_empty());
+}
+
+#[test]
+fn a_fight_scene_is_deterministic_and_ends() {
+    let run = || {
+        let mut e = bare(64, 4);
+        let p = people(&e);
+        let spec = spec_for(
+            &e,
+            "t.fight",
+            SceneKind::Fight,
+            vec![role(p[0], Some(1)), role(p[1], Some(2))],
+            3,
+            40,
+        );
+        let id = e.open_scene(spec).unwrap();
+        let r = e.run_until_decision(Span::minutes(5));
+        assert_eq!(r.stopped, StopReason::BudgetSpent);
+        assert!(
+            e.open_scenes().is_empty(),
+            "the fight scene must end within its cap"
+        );
+        let evs = e.god().events_of::<WorldEvent>().unwrap();
+        let closed = evs.iter().find_map(|w| match w {
+            WorldEvent::SceneClosed {
+                scene,
+                end,
+                moments,
+                ..
+            } if *scene == id => Some((end.clone(), *moments)),
+            _ => None,
+        });
+        let (end, moments) = closed.expect("closed");
+        assert!((1..=40).contains(&moments), "{end} after {moments}");
+        (e.fingerprint(), end, moments)
+    };
+    assert_eq!(run(), run());
+}
+
+#[test]
+fn a_long_skip_closes_open_scenes() {
+    let mut e = bare(65, 3);
+    let p = people(&e);
+    let mut spec = spec_for(
+        &e,
+        "t.long",
+        SceneKind::Daily,
+        vec![role(p[0], None), role(p[1], None)],
+        60,
+        100_000,
+    );
+    spec.ends = vec![we_contracts::scene::EndRule {
+        kind: we_contracts::scales::EndKind::Moments,
+        arg: Some(we_contracts::simple::IntOrStr::Int(100_000)),
+        min_moments: 0,
+    }];
+    e.open_scene(spec).unwrap();
+    e.run_until_decision(Span::std_days(31));
+    assert!(e.open_scenes().is_empty());
+    assert!(e
+        .god()
+        .events_of::<WorldEvent>()
+        .unwrap()
+        .iter()
+        .any(|w| matches!(w, WorldEvent::SceneClosed { end, .. } if end == "skip")));
+}
+
+#[test]
+fn two_controllers_talk_and_a_third_person_is_admitted() {
+    let mut e = bare(66, 5);
+    let p = people(&e);
+    let ca = e.attach(p[0], ControlMode::External).unwrap();
+    let cb = e.attach(p[1], ControlMode::External).unwrap();
+    let spec = spec_for(
+        &e,
+        "t.pair",
+        SceneKind::Daily,
+        vec![role(p[0], None), role(p[1], None)],
+        60,
+        6,
+    );
+    let id = e.open_scene(spec).unwrap();
+    assert_eq!(e.run_until_decision(Span::minutes(5)).waiting, vec![ca, cb]);
+    let mut hello = Intent::wait();
+    hello.speech = Some(Speech {
+        act: SpeechAct::Greeting,
+        text: Some(SpeechText("good evening".into())),
+        volume: Volume::Normal,
+        to: None,
+        lang: None,
+        about: None,
+    });
+    e.submit(ca, hello).unwrap();
+    // The moment waits for the second controller.
+    assert_eq!(e.waiting(), vec![cb]);
+    assert!(e.god().scene(id).is_some_and(|r| r.scene.moment == 0));
+    e.submit(cb, Intent::wait()).unwrap();
+    assert!(e.god().scene(id).is_some_and(|r| r.scene.moment == 1));
+    e.run_until_decision(Span::minutes(1));
+    let obs = e.observe(cb).unwrap();
+    let heard = obs
+        .heard
+        .iter()
+        .find(|h| h.text.as_ref().is_some_and(|t| t.0 == "good evening"))
+        .expect("heard the greeting");
+    assert!(
+        matches!(heard.from, Some(we_contracts::control::EntityRef::Known(_))),
+        "{:?}",
+        heard.from
+    );
+    assert_eq!(heard.act, Some(SpeechAct::Greeting));
+    assert!(obs.id_leaks().is_empty());
+    let evs = e.god().events_of::<WorldEvent>().unwrap();
+    assert!(evs
+        .iter()
+        .any(|w| matches!(w, WorldEvent::Introduced { scene, .. } if *scene == id)));
+    // A third person comes in.
+    e.admit(id, p[2]).unwrap();
+    assert_eq!(
+        e.admit(id, p[2]),
+        Err(SceneError::Held(ActorId::Person(p[2])))
+    );
+    assert!(e.god().scene(id).is_some_and(|r| r.scene.actors.len() == 3));
+    assert!(e
+        .god()
+        .person(p[2])
+        .is_some_and(|x| x.scene_held == Some(id)));
+    // The run with two controllers and an admission replays from the log.
+    e.submit(ca, Intent::wait()).unwrap();
+    e.submit(cb, Intent::wait()).unwrap();
+    let (fp, now) = (e.fingerprint(), e.now());
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint(), again.now()), (fp, now));
+}

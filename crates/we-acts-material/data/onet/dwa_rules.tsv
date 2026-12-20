@@ -1,0 +1,206 @@
+# DWA tagging rules over the lower-cased title (Python re.search semantics). kind cls: the first match in order sets the class
+# (else the IWA class); kind req: every match adds a requirement (tool:x, place:x, material:x).
+id	kind	pattern	value
+m01	cls	\b(blast|explosive|detonat)	tr.blast_rock
+m02	cls	\b(smelt|furnace|molten|ladle|ingot)	tr.smelt_ore
+m03	cls	\b(roof bolt|shore up|support.*(mine|tunnel|shaft|excavation)|timber.*(mine|tunnel))	tr.prop_shaft
+m04	cls	\bquarr|\b(split|cut|break)\b.*\b(stone|rock)	tr.quarry_stone
+m05	cls	\b(drill|bore)\b.*\b(rock|earth|well|ground|soil|holes in|core samples|mine)	tr.sink_shaft
+m06	cls	\b(mine|mining|ore|coal|underground|mineral deposit)	tr.mine_ore
+m07	cls	\b(pan|sluice)\b.*\b(gold|gravel)	tr.pan_ore
+m08	cls	\b(dig|excavat|trench)	elements:el.dig_ditch
+p00	cls	^(direct|supervise|oversee|manage)\b	tr.supervise
+g01	cls	\bpatrol	tr.patrol
+g02	cls	\b(arrest|apprehend|detain|take .* into custody|restrain)\b|\bcapture\b(?!.*\b(animal|image|data|footage))	violence:capture
+g03	cls	\b(escort|transport)\b.*\b(prisoner|inmate|suspect|offender)	tr.escort
+g04	cls	\b(search|screen|frisk)\b.*\b(passenger|people|person|individual|luggage|baggage|vehicle|visitor|inmate|cargo)	tr.check_pass
+g05	cls	\bconfiscat	things_exchange:things.appropriate
+g06	cls	\b(extinguish|fight fire|suppress fire|firefight|put out fire)	elements:el.extinguish
+g07	cls	\b(firearm|gun|rifle|shoot)	tr.fire_gun
+g08	cls	\b(alarm|sound alert|warn)	tr.raise_alarm
+g09	cls	\b(direct|control)\b.*\btraffic|\bflag\b.*\b(vehicle|traffic)	tr.signal_traffic
+g10	cls	\b(guard|surveillance|security patrol|watch over|protect property|monitor security)	tr.stand_guard
+g11	cls	\b(rescue)	motion:carry
+g12	cls	^respond to emergenc	tr.keep_order
+t13	cls	\b(rout(e|es|ing)|itinerar|travel arrangements|travel plans)\b	tr.route_plan
+t01	cls	\b(pilot|fly|flying|operate|navigate|steer)\b.*\b(aircraft|airplane|helicopter|drone)|^pilot\b	tr.pilot_craft
+t02	cls	\b(operate|navigate|steer|pilot|command)\b.*\b(ship|ships|vessel|vessels|barge|tugboat|watercraft)\b	tr.pilot_craft
+t03	cls	\b(operate|row|paddle|steer|pilot)\b.*\b(boat|boats|ferry|ferries|canoe|raft)\b	tr.ferry
+t04	cls	\b(forklift|crane|hoist|winch|derrick|rigging)	tr.operate_lift
+t05	cls	\b(drive|operate|steer)\b.*\b(truck|bus|vehicle|car|automobile|ambulance|tractor|train|locomotive|rail|van)	tr.drive_vehicle
+t06	cls	\b(deliver|courier|mail|parcel|newspaper)	tr.deliver
+t07	cls	^unload	motion:unload
+t08	cls	^load\b	motion:load
+t09	cls	\b(secure|tie|lash|strap)\b.*\b(load|cargo|freight|materials)	tr.tie_load
+t10	cls	\b(stock|shelv|stack|store|warehouse|storage)	tr.stack_goods
+t11	cls	\b(receive|inspect)\b.*\b(shipment|delivery|deliveries|cargo|freight|goods)	tr.receive_goods
+t12	cls	\b(distribute|dispense|issue)\b.*\b(supplies|materials|equipment|tools|goods|food|medication)	tr.issue_goods
+t14	cls	^(move|transport|carry|lift|haul)\b.*\b(patient|client|passenger|person|people)	motion:carry
+t15	cls	^(move|transport|carry|lift|haul|transfer)\b(?!.*\b(funds|data|information|call|knowledge))	motion:carry
+t16	cls	^(package|pack|wrap|bundle|crate|bag)\b	things_exchange:things.pack
+t17	cls	\b(sort|segregat)	tr.sort_goods
+t18	cls	\bweigh	things_exchange:things.weigh
+b01	cls	\b(haircut|cut hair|trim hair|barber)	tr.cut_hair_client
+b02	cls	\bshav	tr.shave_client
+b03	cls	\b(hair|wig|scalp)	tr.dress_hair_client
+b04	cls	\b(nail|manicure|pedicure)	body_care:cut_nails
+b05	cls	\b(makeup|cosmetic|skin care|facial)	body_care:paint_face
+f01	cls	\b(serve|deliver)\b.*\b(food|meal|beverage|drink|patron|guest|diner)	tr.serve_guest
+f02	cls	\b(beverage|drink|wine|beer|coffee|liquor|cocktail|bartend)	tr.pour_drink
+f03	cls	\b(greet|seat|host)\b.*\b(guest|patron|customer|diner|visitor)	tr.seat_guest
+f04	cls	\b(lodg|rent|reservation|room assignment)	tr.let_room
+f05	cls	\b(clear|bus)\b.*\btable	tr.clear_table
+f06	cls	\bset\b.*\btable	food:set_table
+f07	cls	\b(butcher|carcass|slaughter|meat|poultry|fish)\b.*\b(cut|trim|process|slaughter|bone|dress|clean)|\bslaughter	land_animals:butcher
+f08	cls	\bbake|\bbread\b|\bpastr|\bdough	food:bake
+f09	cls	\bfry|\bgrill	food:fry
+f10	cls	\broast	food:roast
+f11	cls	\bboil	food:boil
+f12	cls	\b(cook|food|meal|menu items|ingredient)	food:cook
+a01	cls	\b(plant|sow|seed)\b	land_animals:sow
+a02	cls	\b(harvest|pick crops|gather crops|reap)	land_animals:reap
+a03	cls	\b(irrigat|water plants|water crops|water lawns)	land_animals:water
+a04	cls	\b(prune|trim tree|trim shrub|cut tree|fell|log\b|logging|timber|clear brush|vegetation)	land_animals:fell
+a05	cls	\b(cultivat|till|plow|plough)	land_animals:plow
+a06	cls	\b(fertiliz|pesticide|herbicide|spray)	land_animals:water
+a07	cls	\bmilk	land_animals:milk
+a08	cls	\bshear	land_animals:shear
+a09	cls	\b(feed|water)\b.*\b(animal|livestock|cattle|poultry|horse|fish)	land_animals:feed_beast
+a10	cls	\b(groom|bathe)\b.*\b(animal|pet|horse|dog)	land_animals:groom
+a11	cls	\b(treat|medicat|vaccinat|examine)\b.*\b(animal|livestock|pet)|veterinar	land_animals:treat_beast
+a12	cls	\b(train)\b.*\b(animal|dog|horse)	land_animals:tame
+a13	cls	\b(herd|drive livestock|breed|livestock)	land_animals:herd
+a14	cls	\b(fish|trawl|net)\b	land_animals:fish
+a15	cls	\b(hunt|trap)\b|\b(capture|kill)\b.*\banimals?\b	land_animals:hunt
+a16	cls	\b(weed|mow|lawn|garden|landscap|turf)	land_animals:weed
+h01	cls	\b(surg|incision|suture|amputat|operat\w* on patient)	tr.surgery
+h02	cls	\b(deliver babies|childbirth|labor and delivery|obstetric)	body_care:deliver_baby
+h03	cls	\b(cpr|resuscitat|first aid|emergency medical)	body_care:revive
+h04	cls	\b(wound|bandage|dressing)	body_care:bandage
+h05	cls	\b(splint|brace|prosthe|orthot|cast\b.*\b(limb|patient))	body_care:splint
+h06	cls	\b(medication|medicine|drug|inject|immuniz|vaccin|prescri)	body_care:give_medicine
+h07	cls	\bmassage	body_care:massage
+h08	cls	\b(bathe|bath)\b	body_care:bathe_other
+h09	cls	\bfeed\b.*\b(patient|child|resident|client)	body_care:feed_other
+h10	cls	\b(child|infant|baby|children)	body_care:watch_over
+h11	cls	\b(embalm|corpse|deceased|cremat|funeral)	tr.embalm
+h12	cls	\b(x-ray|radiolog|imaging|ultrasound|mri\b|radiation|scan patient|dialysis|ventilator|ekg|ecg)	tr.use_medical_device
+h13	cls	\b(examine|assess|evaluate|monitor|diagnos)\b.*\b(patient|health|disease|condition|symptom|injur|vital)	body_care:examine
+h14	cls	\b(treat|therap|rehabilit)\b.*\b(patient|client|injur|illness|disease|disorder)	body_care:bandage
+c01	cls	\b(weld|solder|braz)	tr.weld
+c02	cls	\b(wir|electrical|circuit|cable|voltage|electric)	tr.wire
+c03	cls	\b(sew|stitch|tailor|garment|upholster|alter clothing)	craft:sew
+c04	cls	\b(weav|knit|loom|spin\b|yarn)	craft:weave
+c05	cls	\b(forg|anvil|blacksmith|horseshoe)	craft:forge
+c06	cls	\b(cast\b|mold|mould|pattern.*(metal|casting))	craft:cast
+c07	cls	\b(clay|pottery|ceramic|kiln)	craft:fire_clay
+c08	cls	\b(sharpen|hone)	craft:sharpen
+c09	cls	\b(sand|polish|smooth|grind|buff|file)\b	craft:polish
+c10	cls	\b(glue|adhesive|laminat)	craft:glue
+c11	cls	\b(dye|bleach)\b	craft:dye
+c12	cls	\b(tan|leather|hide|pelt)\b	craft:tan
+c13	cls	\b(bend|shape|form)\b.*\b(metal|wire|wood|pipe|glass)	craft:bend
+c14	cls	\b(knot|splice|rope)\b	craft:knot
+c15	cls	\b(saw)\b|\blumber|\bwood\b.*\bcut|\bcut\b.*\bwood	craft:saw
+c16	cls	\b(drill|bore)\b	craft:drill
+c17	cls	\b(brick|tile|pav|mason|concrete|cement|asphalt|flooring|roofing|shingle|drywall|plaster)	tr.lay_material
+c18	cls	\b(paint|stain|varnish|coat|lacquer|caulk|seal\b|sealant|insulat|finish)	tr.coat
+c19	cls	\b(pipe|plumb|fixture|appliance|hvac|heating|ventilat|boiler)	tr.install
+c20	cls	\b(disassembl|dismantl|tear down|demolish|strip)	craft:dismantle
+c21	cls	\b(repair|fix|mend|restor|refinish|patch|rebuild|overhaul|reassembl)	craft:repair
+c22	cls	\b(lubricat|clean and oil)|^(maintain|service)\b.*\b(equipment|machine|machinery|tool|tools|vehicle|engine|system|systems|instrument|device|facilit|building|grounds|boat|aircraft|furnace|unit|apparatus)	tr.maintain
+c23	cls	\b(build|construct|erect|frame|carpent|fabricate|assemble|install)\b.*\b(structure|wall|fence|frame|building|bridge|scaffold|form|cabinet|furniture|boat|house|stair|deck)	craft:build
+c24	cls	\b(assemble|fabricate|build|construct)\b	craft:build
+c25	cls	\b(cut|trim|slit|shear)\b	craft:cut
+c26	cls	\b(clean|wash|scrub|sanitiz|steriliz|disinfect|decontaminat)\b.*\b(laundry|linen|cloth|garment|uniform)	body_care:launder
+c27	cls	\b(iron|press)\b.*\b(cloth|garment|linen|fabric)	body_care:iron
+c28	cls	\b(sweep|mop|vacuum|janitor|custodial|floors)\b	body_care:sweep
+c29	cls	\b(make beds|change linen|bedding)	body_care:change_bedding
+c30	cls	\b(trash|garbage|waste|debris|refuse|recyclabl|hazardous material)	tr.dispose_waste
+c31	cls	\b(clean|wash|scrub|sanitiz|steriliz|disinfect|decontaminat)	body_care:scrub
+c32	cls	^(mix|blend|combine)\b	tr.mix_compound
+c33	cls	\b(engrave|etch|carve|inscribe)	tr.mark_item
+c34	cls	\b(decorat|display|arrange)\b	tr.display_goods
+c35	cls	\b(mark|label|tag)\b	tr.mark_item
+c36	cls	\b(climb)	tr.climb_work
+c37	cls	\b(pump)	tr.pump
+e01	cls	\b(photograph|video|film|camera|footage)	tr.use_camera
+e02	cls	\b(laborator|microscop|specimen|chemical analys|assay|centrifug|spectro|chromatogra)	tr.use_lab
+e03	cls	\b(radio|dispatch)	tr.use_radio
+e04	cls	\b(telephone|phone|call\b|calls\b)	tr.use_phone
+e05	cls	\b(computer|software|programming|database|spreadsheet|online|internet|website|web\b|digital|data entry|keyboard|coding|servers?\b|e-mail|email|cyber|information systems?\b|gis\b|cad\b)	tr.use_computer
+e06	cls	\b(machine|machinery|lathe|press operator|conveyor|production equipment|industrial equipment|processing equipment|equipment controls)	tr.operate_machine
+e07	cls	\b(chainsaw|power tool|jackhammer|pneumatic|sander)	tr.use_power_tool
+k01	cls	\b(wages|payroll|salar)	tr.pay_wages
+k02	cls	\b(collect)\b.*\b(fee|fare|payment|debt|tax|toll|rent|money|dues|deposit)	tr.collect_payment
+k03	cls	\b(accept|receive|collect|process|handle|count|issue|exchange)\b.*\b(cash|money|payment|fee|fares|bills?|toll|transactions?|currency|coins?|credit)\b	tr.take_payment
+k04	cls	\b(budget|account|ledger|bookkeep|financial record|financial statement|cost record)	tr.keep_ledger
+k05	cls	\b(inventor|stock levels|supply levels)	tr.count_stock
+k06	cls	\b(audit|reconcil|verify accuracy)	tr.audit
+k07	cls	\b(estimat|apprais|price|value|cost)	tr.estimate
+k08	cls	\b(calculat|compute|statistic|mathemat)	tr.calculate
+k09	cls	\b(receipt|permit|license|certificate|ticket)	tr.write_receipt
+k10	cls	\b(file|filing|paperwork|records|documents|forms|correspondence|clerical)	tr.file_papers
+p01	cls	\b(sell|sale|merchandis)	tr.serve_customer
+p02	cls	\b(purchase|buy|procure|order\b.*\b(supplies|materials|equipment|merchandise|parts))	things_exchange:things.buy
+p03	cls	\b(promot|advertis|market\b|marketing|publiciz)	tr.cry_wares
+p04	cls	\b(negotiat|contract|bargain)	talk_society:negotiate
+p05	cls	\b(recruit|hire|interview\b.*\b(applicant|candidate|job))	talk_society:hire
+p06	cls	\b(terminat|dismiss|discharge)\b.*\b(employee|staff|worker)	talk_society:dismiss
+p07	cls	\b(disciplin|reprimand|penaliz|sanction)	tr.discipline
+p08	cls	\b(translat|interpret\b.*\b(language|speech|conversation)|sign language)	tr.interpret
+p09	cls	\bperform\w*\b.*\b(music|dance|role|show|audience|stunt|concert|comed|magic|entertain|act|acts|songs?)\b|\b(sing|dance|dances|choreograph\w*|rehears\w*|audition\w*|entertain)\b|^play\b.*\b(music|instrument|role)	tr.perform
+p10	cls	\b(religio|worship|ceremon|ritual|sacrament|sermon|pray)	tr.perform_rite
+p11	cls	\b(teach|lecture|tutor|educat)	tr.teach
+p12	cls	\b(train\b|coach|instruct|demonstrat)	tr.instruct
+p13	cls	\b(assign)\b	tr.assign_work
+p14	cls	\b(schedul|appointment|calendar)	tr.schedule
+p15	cls	\b(supervis|oversee|direct|manage|lead|coordinate)\b.*\b(worker|staff|crew|employee|personnel|team|activities|operations|volunteer)	tr.supervise
+p16	cls	\b(evaluat|assess)\b.*\b(employee|staff|worker|personnel|student|performance)	tr.evaluate_worker
+p17	cls	\b(mediat|arbitrat|resolve\b.*\b(dispute|conflict))	talk_society:judge
+p18	cls	\b(testify|witness)	talk_society:testify
+p19	cls	\b(counsel|comfort|support\b.*\b(emotional|grief)|encourag)	talk_society:comfort
+p20	cls	\b(greet|welcome|usher)	tr.seat_guest
+p21	cls	\b(guide|lead)\b.*\b(tour|visitor|group|people|hike|expedition)	tr.guide_traveler
+p22	cls	\b(report|notify|inform)\b.*\b(supervisor|manager|authorit|management)	tr.report
+p23	cls	^(interview|question|poll|survey)\b	tr.interview
+p24	cls	^(advise|consult|recommend|refer)\b	tr.advise
+p25	cls	^(explain|inform|answer|respond|communicate|discuss|present|brief|describe|relay|provide information)\b	tr.explain
+p26	cls	^(confer|collaborate|meet|coordinate|liaise)\b	tr.council
+p27	cls	^(persuade|advocate|lobby|solicit|campaign)\b	tr.persuade
+i01	cls	\b(draw|sketch|illustrat|drafting|blueprint|render)	tr.draw
+i02	cls	^(design|devise|invent|model)\b	tr.design
+i03	cls	^(write|draft|prepare\b.*\b(report|document|summar|proposal|correspondence|statement|plan)|compose|edit|proofread|document|record|transcribe|log)\b	tr.write_doc
+i04	cls	^(read|review)\b.*\b(document|report|record|material|literature|publication|manual|order|specification|blueprint|chart)	tr.read_docs
+i05	cls	^test\b	tr.test_thing
+i06	cls	^(measure|gauge|calibrat)	tr.measure_it
+i07	cls	^(inspect|examine|check|verify|survey|evaluate|assess|review)\b	tr.inspect
+i08	cls	^(monitor|observe|watch|track)\b	tr.monitor
+i09	cls	^(research|investigate|study|analyz|gather information|collect data)	tr.research
+i10	cls	\b(sample)	tr.gather_samples
+i11	cls	\b(diagnos|troubleshoot)	tr.diagnose
+i12	cls	^(plan|develop\b.*\b(plan|strateg|program|policy|polici|procedure))	tr.plan_work
+i13	cls	^(adjust|align|level|set up|configure|tune)\b	tr.adjust
+i14	cls	^(install|mount|attach|connect|position|place)\b	tr.install
+r01	req	\b(computer|software|programming|database|spreadsheet|online|internet|website|web\b|digital|data entry|keyboard|coding|servers?\b|e-mail|email|cyber|information systems?\b|gis\b|cad\b|gps\b|computeriz)	tool:computer
+r02	req	\b(telephone|phone)	tool:phone
+r03	req	\b(radio)\b	tool:radio
+r04	req	\b(photograph|video|film\b|camera|footage|audiovisual|audio|sound inputs|sound equipment)	tool:camera
+r05	req	\b(truck|bus|automobile|ambulance|tractor|motor vehicle|vehicles?\b|car\b|cars\b|van\b)	tool:motor_vehicle
+r06	req	\b(aircraft|airplane|helicopter|drone|flight|aviation)	tool:aircraft
+r07	req	\b(ship|vessel|barge|tugboat|watercraft)	tool:ship
+r08	req	\b(boat|canoe|raft|ferry)	tool:boat
+r09	req	\b(train|locomotive|rail|railroad|subway)\b	tool:rail
+r10	req	\b(forklift|crane|hoist|derrick)	tool:crane
+r11	req	\b(machine|machinery|lathe|conveyor|production equipment|industrial equipment|processing equipment|press operator|robot|extruder|kiln|boiler|turbine|generator|reactor|engine)	tool:machine
+r12	req	\b(chainsaw|power tool|jackhammer|pneumatic|sander|power saw)	tool:power_tool
+r13	req	\b(x-ray|radiolog|imaging|ultrasound|mri\b|radiation therapy|dialysis|ventilator|ekg|ecg|medical equipment|medical device)	tool:medical_device
+r14	req	\b(laborator|microscop|spectro|centrifug|chromatogra|assay)	tool:lab_instrument
+r15	req	\b(electrical|electronic|wiring|circuit|voltage|power line|electric)	material:electrical
+r16	req	\b(weld|solder|braz)	tool:welder
+r17	req	\b(explosive|blast|detonat)	material:explosive
+r18	req	\b(firearm|gun|rifle)	tool:firearm
+r19	req	\b(pump)	tool:pump
+r20	req	\b(chemical|pesticide|herbicide|solvent|reagent|acid)	material:chemicals
+r21	req	\b(mine|mining|underground)\b	place:mine
+r22	req	\b(ocean|sea\b|marine|river|lake|pool|underwater|dive|diving)	place:water

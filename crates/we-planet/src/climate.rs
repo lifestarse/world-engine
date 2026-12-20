@@ -1,0 +1,375 @@
+//! Climate per cell (s03 3.12; Python `sim/planet/climate.py`).
+//!
+//! Fixes and additions of the Rust model: the latitude table is interpolated linearly instead of
+//! rounded to whole degrees (7.5); the two solstice columns are named after what they are
+//! (`t_north_summer` = declination +obliquity, `t_south_summer` = -obliquity); the lapse rate is
+//! returned so refinement uses the same value (7.8); [NEW] (8.5) twelve monthly temperatures with an
+//! orbital-distance term and twelve monthly precipitation shares with a migrating ITCZ.
+
+use crate::consts::{SIGMA, S_E};
+use crate::grid::{dot, Grid};
+use crate::records::*;
+use std::collections::VecDeque;
+use we_core::math::{self, clamp, powf, sqrt};
+
+/// Climate columns in kelvin and mm/yr.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Climate {
+    pub tm: Vec<f64>,
+    /// Northern-summer solstice (declination +obliquity), Python "t_jul".
+    pub t_north_summer: Vec<f64>,
+    /// Southern-summer solstice (declination -obliquity), Python "t_jan".
+    pub t_south_summer: Vec<f64>,
+    /// [NEW] Monthly means, K. Month m has declination `obl*sin(2 pi (m + 0.5)/12)`.
+    pub months: Vec<[f64; 12]>,
+    /// [NEW] Share of the annual precipitation falling in each month (sums to 1).
+    pub precip_share: Vec<[f64; 12]>,
+    pub precip: Vec<f64>,
+    pub pet: Vec<f64>,
+    pub runoff: Vec<f64>,
+    pub wind_u: Vec<f64>,
+    pub wind_v: Vec<f64>,
+    pub hadley_deg: f64,
+    /// Lapse rate used for elevation, K/km.
+    pub lapse_k_per_km: f64,
+}
+
+impl Climate {
+    /// Warmest of the annual mean, both solstices and the twelve months of cell `i`, K (boiling
+    /// ground, s03 3.13 with the [NEW] months of 8.5).
+    pub fn warmest(&self, i: usize) -> f64 {
+        let m = self.months[i].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        self.tm[i].max(self.t_north_summer[i]).max(self.t_south_summer[i]).max(m)
+    }
+}
+
+/// [NEW] Effective obliquity, degrees in 0..=90: a tilt above 90 degrees is the same insolation
+/// geometry as `180 - obliquity` with retrograde spin (declination `asin(sin eps sin L)` is equal for
+/// eps and 180 - eps; we-sky maps eps > 90 the same way, ARCHITECTURE 12.5). The s03 3.12 formula
+/// feeds the obliquity straight in as a declination, which for eps > 90 makes cos(delta) negative
+/// and zeroes the insolation.
+pub fn effective_obliquity_deg(obliquity_deg: f64) -> f64 {
+    let e = clamp(obliquity_deg, 0.0, 180.0);
+    if e > 90.0 {
+        180.0 - e
+    } else {
+        e
+    }
+}
+
+/// Daily insolation relative to the global mean = 1.
+pub fn daily_insolation(phi: f64, delta: f64) -> f64 {
+    let phi = clamp(phi, -1.5691, 1.5691);
+    let c = clamp(-math::tan(phi) * math::tan(delta), -1.0, 1.0);
+    let hh = math::acos(c);
+    let q = (hh * math::sin(phi) * math::sin(delta) + math::cos(phi) * math::cos(delta) * math::sin(hh)) / math::PI;
+    4.0 * q.max(0.0)
+}
+
+/// Declination of month m (0..12) as a fraction of the obliquity.
+pub fn month_phase(m: usize) -> f64 {
+    math::sin(2.0 * math::PI * (m as f64 + 0.5) / 12.0)
+}
+
+/// [NEW] [unverified] Relative insolation factor (a/r)^2 of month m, normalized to a 12-month mean
+/// of 1; perihelion is placed at the southern-summer solstice (month phase 9, like the Earth today).
+pub fn distance_factors(ecc: f64) -> [f64; 12] {
+    let mut f = [1.0; 12];
+    for (m, x) in f.iter_mut().enumerate() {
+        let r = 1.0 - ecc * math::cos(2.0 * math::PI * (m as f64 + 0.5 - 9.0) / 12.0);
+        *x = 1.0 / (r * r);
+    }
+    let mean: f64 = f.iter().sum::<f64>() / 12.0;
+    for x in &mut f {
+        *x /= mean;
+    }
+    f
+}
+
+/// Linear interpolation in a table indexed by integer latitude + 90 (s03 7.5 fix).
+fn lat_interp(tab: &[f64], lat: f64) -> f64 {
+    let x = clamp(lat + 90.0, 0.0, 180.0);
+    let i0 = (x.floor() as usize).min(179);
+    let f = x - i0 as f64;
+    tab[i0] * (1.0 - f) + tab[i0 + 1] * f
+}
+
+/// Distance to the sea in grid steps, capped at `cap` (99 beyond).
+pub fn sea_distance(g: &Grid, sea: &[bool], cap: u8) -> Vec<u8> {
+    let mut dist = vec![99u8; g.n];
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for i in 0..g.n {
+        if sea[i] {
+            dist[i] = 0;
+            queue.push_back(i);
+        }
+    }
+    while let Some(i) = queue.pop_front() {
+        let d = dist[i] + 1;
+        if d > cap {
+            continue;
+        }
+        for &j in &g.nbr[i] {
+            if dist[j as usize] > d {
+                dist[j as usize] = d;
+                queue.push_back(j as usize);
+            }
+        }
+    }
+    dist
+}
+
+/// Climate of every cell.
+pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[bool], heat_flow: f64) -> Climate {
+    let n = g.n;
+    let obl_eff_deg = effective_obliquity_deg(body.obliquity_deg);
+    let obl = math::to_rad(obl_eff_deg);
+    let p_bar = atm.pressure_bar;
+    let ts = atm.t_surface_k;
+    let wet = atm.water_state.is_condensed();
+    let locked = body.tidally_locked;
+    let t_boil = atm.t_boil_k;
+    let dist = sea_distance(g, sea, 6);
+    let dfac = distance_factors(body.eccentricity);
+    let mut tab_m = vec![0.0; 181];
+    let mut tab_j = vec![0.0; 181];
+    let mut tab_d = vec![0.0; 181];
+    let mut tab_month = vec![[0.0; 12]; 181];
+    // [NEW] mean of the distance-weighted months of a latitude row: the monthly anomalies are taken
+    // against it, so the twelve months average to the annual mean column whatever the eccentricity
+    let mut tab_month_mean = vec![0.0; 181];
+    for d in 0..181 {
+        let phi = math::to_rad(d as f64 - 90.0);
+        let mut sum = 0.0;
+        let mut wsum = 0.0;
+        for m in 0..12 {
+            let v = daily_insolation(phi, obl * month_phase(m));
+            sum += v;
+            tab_month[d][m] = v * dfac[m];
+            wsum += v * dfac[m];
+        }
+        tab_m[d] = sum / 12.0;
+        tab_month_mean[d] = wsum / 12.0;
+        tab_j[d] = daily_insolation(phi, obl);
+        tab_d[d] = daily_insolation(phi, -obl);
+    }
+    let pb = p_bar.max(1e-4);
+    let damp = clamp(powf(pb, -0.35), 0.2, 1.6);
+    let rot = clamp(powf(24.0 / body.rotation_h.max(1.0), 0.15), 0.6, 1.4);
+    let k_lat = 70.0 * damp * rot; // K per unit of relative insolation
+    let season = 45.0 * clamp(powf(pb, -0.3), 0.15, 1.4) * (1.0 - math::exp(-body.year_days / 120.0));
+    let lapse = 6.5 * body.gravity_g * if wet { 1.0 } else { 1.5 } * 1.0f64.min(p_bar / 0.1); // K/km
+    let k_lock = 45.0 / (1.0 + p_bar);
+    let carry = p_bar / (p_bar + 0.1); // share of heat redistributed by the air
+    let absorbed = S_E * body.flux_earth * (1.0 - atm.albedo); // W/m2 at the substellar point
+    let t_night = powf(heat_flow.max(1e-3) / SIGMA, 0.25); // airless night side warmed by the interior only
+    let mut tm = vec![0.0; n];
+    let mut tj = vec![0.0; n];
+    let mut td = vec![0.0; n];
+    let mut months = vec![[0.0; 12]; n];
+    for i in 0..n {
+        if locked {
+            let x = g.xyz[i][0].max(0.0);
+            let mixed = ts + k_lock * (4.0 * x - 1.0);
+            let rad = t_night.max(powf(absorbed * x / SIGMA, 0.25));
+            let base = carry * mixed + (1.0 - carry) * rad;
+            tm[i] = base;
+            tj[i] = base;
+            td[i] = base;
+            months[i] = [base; 12];
+        } else {
+            let lat = g.lat[i];
+            let sm = lat_interp(&tab_m, lat);
+            let base = ts + k_lat * (sm - 1.0);
+            let cc = if sea[i] { 0.25 } else { 0.25 + 0.75 * 1.0f64.min(f64::from(dist[i]) / 5.0) }; // continentality
+            tm[i] = base;
+            tj[i] = base + season * cc * (lat_interp(&tab_j, lat) - sm);
+            td[i] = base + season * cc * (lat_interp(&tab_d, lat) - sm);
+            let x = clamp(lat + 90.0, 0.0, 180.0);
+            let i0 = (x.floor() as usize).min(179);
+            let f = x - i0 as f64;
+            let row_mean = tab_month_mean[i0] * (1.0 - f) + tab_month_mean[i0 + 1] * f;
+            for m in 0..12 {
+                let ins = tab_month[i0][m] * (1.0 - f) + tab_month[i0 + 1][m] * f;
+                months[i][m] = base + season * cc * (ins - row_mean);
+            }
+        }
+        let drop = lapse * h[i].max(0.0) / 1000.0;
+        tm[i] -= drop;
+        tj[i] -= drop;
+        td[i] -= drop;
+        for v in &mut months[i] {
+            *v -= drop;
+        }
+    }
+    let mean: f64 = (0..n).map(|i| tm[i] * g.frac[i]).sum();
+    let shift = (ts - mean) * if locked { carry } else { 1.0 }; // re-anchor the global mean
+    let cap = t_boil - 1.0;
+    let fix = |v: f64, s: bool| {
+        let x = 30.0f64.max(v + shift);
+        if s {
+            x.min(cap)
+        } else {
+            x
+        }
+    };
+    for i in 0..n {
+        tm[i] = fix(tm[i], sea[i]);
+        tj[i] = fix(tj[i], sea[i]);
+        td[i] = fix(td[i], sea[i]);
+        for v in &mut months[i] {
+            *v = fix(*v, sea[i]);
+        }
+    }
+
+    // circulation
+    let hadley = clamp(30.0 * powf(body.rotation_h.max(1.0) / 24.0, 0.33), 20.0, 85.0);
+    let ferrel = 88.0f64.min(2.0 * hadley);
+    let mut wind_u = vec![0.0; n];
+    let mut wind_v = vec![0.0; n];
+    let mut up: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+    for i in 0..n {
+        let la = g.lat[i];
+        let al = la.abs();
+        let sgn = if la >= 0.0 { 1.0 } else { -1.0 };
+        let e = g.east[i];
+        let nn = g.north[i];
+        let (uu, ww, wvec);
+        if locked {
+            let v = g.xyz[i];
+            let raw = [1.0 - v[0] * v[0], -v[0] * v[1], -v[0] * v[2]];
+            let r = sqrt(dot(raw, raw));
+            let r = if r > 0.0 { r } else { 1.0 };
+            let w3 = [raw[0] / r, raw[1] / r, raw[2] / r];
+            uu = dot(w3, e);
+            ww = dot(w3, nn);
+            wvec = w3;
+        } else {
+            let (a, b) = if al < hadley {
+                (-1.0, -0.45 * sgn) // trades, toward the equator
+            } else if al < ferrel {
+                (1.0, 0.35 * sgn) // westerlies
+            } else {
+                (-0.7, -0.3 * sgn) // polar easterlies
+            };
+            uu = a;
+            ww = b;
+            wvec = [a * e[0] + b * nn[0], a * e[1] + b * nn[1], a * e[2] + b * nn[2]];
+        }
+        wind_u[i] = uu;
+        wind_v[i] = ww;
+        let xi = g.xyz[i];
+        let mut items = Vec::new();
+        let mut total = 0.0;
+        for &j in &g.nbr[i] {
+            let xj = g.xyz[j as usize];
+            let a = dot([xi[0] - xj[0], xi[1] - xj[1], xi[2] - xj[2]], wvec);
+            if a > 0.0 {
+                items.push((j, a));
+                total += a;
+            }
+        }
+        if total > 0.0 {
+            up[i] = items.into_iter().map(|(j, a)| (j, a / total)).collect();
+        }
+    }
+
+    // precipitation (only with condensed water)
+    let mut precip = vec![0.0; n];
+    let conv_at = |lat: f64, x: f64, itcz: f64| -> f64 {
+        if locked {
+            0.25 + 1.6 * x.max(0.0)
+        } else {
+            let al = lat.abs();
+            let q = (lat - itcz) / 12.0;
+            let r = (al - 1.6 * hadley) / 14.0;
+            1.6 * math::exp(-(q * q)) + 0.9 * math::exp(-(r * r)) + 0.15 // ITCZ + storm track
+        }
+    };
+    if wet {
+        let mut src = vec![0.0; n];
+        let mut rate = vec![0.0; n];
+        for i in 0..n {
+            let ev = clamp(math::exp(0.06 * (tm[i] - 288.0)), 0.02, 6.0);
+            src[i] = if sea[i] { ev } else { 0.32 * ev };
+            let conv = conv_at(g.lat[i], g.xyz[i][0], 0.0);
+            let hi = h[i].max(0.0);
+            let lift = if up[i].is_empty() {
+                0.0
+            } else {
+                (hi - up[i].iter().map(|&(j, a)| a * h[j as usize].max(0.0)).sum::<f64>()) / 1000.0
+            }; // km, orographic
+            let mut r = 0.10 * conv + 0.45 * lift.max(0.0);
+            if lift < 0.0 {
+                r *= 0.6; // rain shadow
+            }
+            rate[i] = clamp(r, 0.02, 0.9);
+        }
+        let mut m = src.clone();
+        for _ in 0..12 {
+            let mut nxt = vec![0.0; n];
+            for i in 0..n {
+                let inflow: f64 = up[i].iter().map(|&(j, a)| a * m[j as usize]).sum();
+                let avail = inflow + src[i];
+                let rain = rate[i] * avail;
+                precip[i] = rain;
+                nxt[i] = avail - rain;
+            }
+            m = nxt;
+        }
+        let mean: f64 = (0..n).map(|i| precip[i] * g.frac[i]).sum();
+        let sf: f64 = (0..n).filter(|&i| sea[i]).map(|i| g.frac[i]).sum();
+        let target = clamp(1000.0 * math::exp(0.03 * (ts - 288.0)), 30.0, 3000.0) * (0.15 + 0.85 * sf); // mm/yr
+        if mean > 0.0 {
+            let scale = target / mean;
+            for x in &mut precip {
+                *x = 8000.0f64.min(*x * scale);
+            }
+        }
+    }
+    // [NEW] [unverified] monthly precipitation shares: the ITCZ follows half the sub-solar latitude
+    let mut precip_share = vec![[1.0 / 12.0; 12]; n];
+    if !locked {
+        let obl_deg = obl_eff_deg;
+        for i in 0..n {
+            let mut c = [0.0; 12];
+            let mut sum = 0.0;
+            for (m, cm) in c.iter_mut().enumerate() {
+                *cm = conv_at(g.lat[i], 0.0, 0.5 * obl_deg * month_phase(m));
+                sum += *cm;
+            }
+            if sum > 0.0 {
+                for (m, cm) in c.iter().enumerate() {
+                    precip_share[i][m] = cm / sum;
+                }
+            }
+        }
+    }
+    // PET and runoff
+    let pet: Vec<f64> = tm.iter().map(|&t| 58.93 * clamp(t - 273.15, 0.0, 30.0)).collect(); // [ATTR: Holdridge 1967 biotemperature PET]
+    let runoff: Vec<f64> = (0..n)
+        .map(|i| {
+            let p = precip[i];
+            if p <= 0.0 {
+                return 0.0;
+            }
+            let e = pet[i];
+            let aet = if e > 0.0 { p * e / sqrt(p * p + e * e) } else { 0.0 }; // [ATTR: Turc 1954 / Pike 1964]
+            p - aet
+        })
+        .collect();
+    Climate {
+        tm,
+        t_north_summer: tj,
+        t_south_summer: td,
+        months,
+        precip_share,
+        precip,
+        pet,
+        runoff,
+        wind_u,
+        wind_v,
+        hadley_deg: hadley,
+        lapse_k_per_km: lapse,
+    }
+}

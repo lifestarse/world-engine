@@ -1,0 +1,2052 @@
+{
+ "sleep": {
+  "atus": "010101",
+  "group": "sleep",
+  "species": "any",
+  "needs": [
+   "awake"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "sleep",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   480,
+   30,
+   1440
+  ],
+  "met": "sleep",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "need",
+     "sleep",
+     "restore"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "bed_dent"
+  ],
+  "cues": [
+   "sleepy"
+  ]
+ },
+ "nap": {
+  "atus": "010101",
+  "group": "sleep",
+  "species": "any",
+  "needs": [
+   "awake"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "sleep",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   30,
+   10,
+   90
+  ],
+  "met": "sleep",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "need",
+     "sleep",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "bed_dent"
+  ]
+ },
+ "rest": {
+  "atus": "010101",
+  "group": "sleep",
+  "species": "any",
+  "needs": [],
+  "plan": [
+   [
+    "rest",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   60,
+   10,
+   480
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "lie_down": {
+  "atus": "010101",
+  "group": "sleep",
+  "species": "any",
+  "needs": [],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.05,
+   0.02,
+   0.2
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.posture",
+     "set:lie"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "sit_down": {
+  "atus": "010101",
+  "group": "sleep",
+  "species": "any",
+  "needs": [],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.03,
+   0.01,
+   0.1
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.posture",
+     "set:sit"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "get_up": {
+  "atus": "010101",
+  "group": "sleep",
+  "species": "any",
+  "needs": [],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.05,
+   0.02,
+   0.3
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.posture",
+     "set:stand"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "lie_awake": {
+  "atus": "010102",
+  "group": "sleep",
+  "species": "any",
+  "needs": [],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "a",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "wake_other": {
+  "atus": "030101",
+  "group": "sleep",
+  "patient": "other",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_asleep"
+  ],
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "say",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.2,
+   0.05,
+   2
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.asleep",
+     "set:false"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.asleep",
+     "set:drowsy"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "other_asleep"
+  ]
+ },
+ "cover_sleeper": {
+  "atus": "030101",
+  "group": "sleep",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "cover"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   0.5,
+   0.2,
+   2
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.warm",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "other_asleep",
+   "other_cold"
+  ]
+ },
+ "wash_self": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "water"
+  ],
+  "material_opt": [
+   "soap"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "wet",
+    "actor",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "actor"
+   ],
+   [
+    "remove_substance",
+    "actor"
+   ],
+   [
+    "dry",
+    "actor"
+   ],
+   [
+    "wear",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   20,
+   10,
+   60
+  ],
+  "met": "cook",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.clean",
+     "restore"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "state",
+     "body.clean",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {
+   "smell": "soap"
+  },
+  "traces": [
+   "wet_patch",
+   "dirty_water"
+  ],
+  "society": [
+   "public_nudity"
+  ]
+ },
+ "wash_face": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "water"
+  ],
+  "plan": [
+   [
+    "wet",
+    "actor",
+    "material"
+   ],
+   [
+    "remove_substance",
+    "actor"
+   ],
+   [
+    "dry",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   2,
+   1,
+   10
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.face_clean",
+     "restore"
+    ],
+    [
+     "actor",
+     "state",
+     "body.alert",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch"
+  ],
+  "cues": [
+   "near_water",
+   "sleepy"
+  ]
+ },
+ "wash_hands": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "water"
+  ],
+  "material_opt": [
+   "soap"
+  ],
+  "plan": [
+   [
+    "wet",
+    "actor",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "actor"
+   ],
+   [
+    "remove_substance",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.5,
+   5
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.hands_clean",
+     "restore"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch"
+  ],
+  "cues": [
+   "hands_dirty",
+   "near_water"
+  ]
+ },
+ "bathe_open": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "water_body"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "move_self",
+    "actor",
+    "place"
+   ],
+   [
+    "remove_substance",
+    "actor"
+   ],
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "dry",
+    "actor"
+   ],
+   [
+    "wear",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   60
+  ],
+  "met": "swim_leisure",
+  "skill": "athletics",
+  "diff": "routine",
+  "harder": [
+   "cold_water",
+   "current"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.clean",
+     "improve"
+    ],
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "set:soaked"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "state",
+     "body.chill",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch",
+   "footprints_wet"
+  ],
+  "society": [
+   "public_nudity"
+  ]
+ },
+ "steam_bath": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "bathhouse"
+  ],
+  "instrument_opt": [
+   "whisk"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "pour",
+    "material",
+    "place"
+   ],
+   [
+    "strike",
+    "instrument",
+    "actor"
+   ],
+   [
+    "remove_substance",
+    "actor"
+   ],
+   [
+    "cool",
+    "actor"
+   ],
+   [
+    "wear",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   60,
+   20,
+   180
+  ],
+  "met": "sit_work",
+  "skill": "composure",
+  "diff": "routine",
+  "harder": [
+   "unwell"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.clean",
+     "restore"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "need",
+     "sweat_ml",
+     "+"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "state",
+     "body.overheat",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch",
+   "leaf_litter"
+  ],
+  "society": [
+   "public_nudity"
+  ]
+ },
+ "brush_teeth": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "instrument_opt": [
+   "tooth_tool"
+  ],
+  "material": [
+   "water"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "remove_substance",
+    "instrument",
+    "actor"
+   ],
+   [
+    "expel",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   6
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.teeth_clean",
+     "restore"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "spit"
+  ]
+ },
+ "shave": {
+  "atus": "010201",
+  "group": "hair",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "has_beard"
+  ],
+  "instrument": [
+   "blade"
+  ],
+  "material_opt": [
+   "water",
+   "soap"
+  ],
+  "plan": [
+   [
+    "wet",
+    "actor",
+    "material"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "cut",
+    "instrument",
+    "actor"
+   ],
+   [
+    "remove_substance",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   3,
+   30
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "routine",
+  "harder": [
+   "dark",
+   "no_material",
+   "cold_hands",
+   "blunt_tool",
+   "no_mirror"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.beard",
+     "set:shaven"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "state",
+     "body.beard",
+     "set:patchy"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "face",
+     "cut_small"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "hair_clippings",
+   "dirty_water"
+  ]
+ },
+ "shave_other": {
+  "atus": "030101",
+  "group": "hair",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still",
+   "patient_consent"
+  ],
+  "instrument": [
+   "blade"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "cut",
+    "instrument",
+    "patient"
+   ],
+   [
+    "remove_substance",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   40
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "patient_moves",
+   "cold_hands",
+   "blunt_tool"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.beard",
+     "set:shaven"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "face",
+     "cut_small"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "hair_clippings"
+  ]
+ },
+ "cut_nails": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious"
+  ],
+  "instrument": [
+   "blade",
+   "scissors"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "cut",
+    "instrument",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   5,
+   2,
+   15
+  ],
+  "met": "sit_work",
+  "skill": "craft",
+  "diff": "routine",
+  "harder": [
+   "dark"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.nails",
+     "set:trimmed"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "finger",
+     "cut_small"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "nail_clippings"
+  ]
+ },
+ "comb_hair": {
+  "atus": "010201",
+  "group": "hair",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "instrument_opt": [
+   "comb"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "groom",
+    "instrument",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "met": "stand",
+  "harder": [
+   "no_tool"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.hair",
+     "set:combed"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "state",
+     "body.hair",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "loose_hair"
+  ]
+ },
+ "braid_hair": {
+  "atus": "010201",
+  "group": "hair",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "long_hair"
+  ],
+  "material_opt": [
+   "cord"
+  ],
+  "plan": [
+   [
+    "groom",
+    "actor",
+    "actor"
+   ],
+   [
+    "deform",
+    "actor",
+    "actor"
+   ],
+   [
+    "attach",
+    "material",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   8,
+   3,
+   30
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "routine",
+  "harder": [
+   "cold_hands"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.hair",
+     "set:braided"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "state",
+     "body.hair",
+     "set:loose_braid"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "groom_other_hair": {
+  "atus": "030101",
+  "group": "hair",
+  "patient": "other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still"
+  ],
+  "instrument_opt": [
+   "comb"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "groom",
+    "instrument",
+    "patient"
+   ],
+   [
+    "deform",
+    "actor",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   8,
+   2,
+   30
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "routine",
+  "harder": [
+   "patient_moves"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.hair",
+     "set:combed"
+    ],
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "loose_hair"
+  ],
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "cut_hair": {
+  "atus": "010201",
+  "group": "hair",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_still"
+  ],
+  "instrument": [
+   "blade",
+   "scissors"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "groom",
+    "actor",
+    "patient"
+   ],
+   [
+    "cut",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   20,
+   5,
+   60
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "self_target",
+   "dark",
+   "blunt_tool",
+   "patient_moves"
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.hair",
+     "set:cut"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.hair",
+     "set:cut_uneven"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "body.hair",
+     "set:hacked"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "scalp",
+     "cut_small"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "hair_clippings"
+  ],
+  "society": [
+   "touch_unasked"
+  ]
+ },
+ "wash_hair": {
+  "atus": "010201",
+  "group": "hair",
+  "patient": "self_or_other",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "patient_near"
+  ],
+  "material": [
+   "water"
+  ],
+  "material_opt": [
+   "soap",
+   "lye"
+  ],
+  "plan": [
+   [
+    "wet",
+    "patient",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ],
+   [
+    "remove_substance",
+    "patient"
+   ],
+   [
+    "dry",
+    "patient"
+   ]
+  ],
+  "work_min": [
+   10,
+   4,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.hair",
+     "set:clean"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch",
+   "dirty_water"
+  ]
+ },
+ "paint_face": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "paint",
+   "cosmetic"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   2,
+   40
+  ],
+  "met": "stand",
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "no_mirror"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.adorned",
+     "set:painted"
+    ]
+   ],
+   "spoil": [
+    [
+     "actor",
+     "state",
+     "body.adorned",
+     "set:smeared"
+    ]
+   ]
+  },
+  "sign": {
+   "smell": "dye"
+  }
+ },
+ "perfume": {
+  "atus": "010201",
+  "group": "hygiene",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "scent"
+  ],
+  "plan": [
+   [
+    "apply_substance",
+    "material",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   0.5,
+   0.2,
+   3
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.scent",
+     "set:perfumed"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "scent_cloud"
+  ]
+ },
+ "urinate": {
+  "atus": "010201",
+  "group": "toilet",
+  "species": "any",
+  "needs": [
+   "need_bladder"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "expel",
+    "actor",
+    "place"
+   ],
+   [
+    "wear",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.5,
+   3
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.bladder",
+     "clear"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "urine"
+  ],
+  "society": [
+   "public_indecency"
+  ],
+  "cues": [
+   "need_bladder"
+  ]
+ },
+ "defecate": {
+  "atus": "010201",
+  "group": "toilet",
+  "species": "any",
+  "needs": [
+   "need_bowel"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "expel",
+    "actor",
+    "place"
+   ],
+   [
+    "remove_substance",
+    "actor",
+    "material"
+   ],
+   [
+    "wear",
+    "actor"
+   ]
+  ],
+  "material_opt": [
+   "wipe"
+  ],
+  "work_min": [
+   5,
+   2,
+   20
+  ],
+  "met": "sit_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.bowel",
+     "clear"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "excrement"
+  ],
+  "society": [
+   "public_indecency"
+  ],
+  "cues": [
+   "need_bowel"
+  ]
+ },
+ "vomit": {
+  "atus": "010201",
+  "group": "toilet",
+  "species": "any",
+  "needs": [
+   "nausea"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "expel",
+    "actor",
+    "place"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.stomach",
+     "clear"
+    ],
+    [
+     "actor",
+     "state",
+     "body.nausea",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {
+   "smell": "vomit"
+  },
+  "traces": [
+   "vomit"
+  ]
+ },
+ "dress": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "not_in_water"
+  ],
+  "material": [
+   "garment"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "wear",
+    "actor",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   15
+  ],
+  "met": "stand",
+  "harder": [
+   "cold_hands",
+   "wet_garment",
+   "dark",
+   "injured_arm"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.dressed",
+     "add:material"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "state",
+     "body.dressed",
+     "add_loose:material"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "undressed",
+   "cold"
+  ]
+ },
+ "undress": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "is_dressed"
+  ],
+  "plan": [
+   [
+    "detach",
+    "actor",
+    "material"
+   ],
+   [
+    "doff",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ]
+  ],
+  "work_min": [
+   2,
+   0.5,
+   10
+  ],
+  "met": "stand",
+  "harder": [
+   "cold_hands",
+   "wet_garment"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.dressed",
+     "clear"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "public_nudity"
+  ]
+ },
+ "change_clothes": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "not_in_water"
+  ],
+  "material": [
+   "garment"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "wear",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   5,
+   2,
+   20
+  ],
+  "met": "stand",
+  "harder": [
+   "cold_hands"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.dressed",
+     "swap:material"
+    ],
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "society": [
+   "public_nudity"
+  ],
+  "cues": [
+   "wet"
+  ]
+ },
+ "put_on_shoes": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious"
+  ],
+  "material": [
+   "footwear"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "wear",
+    "actor",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   1,
+   0.3,
+   5
+  ],
+  "met": "stand",
+  "harder": [
+   "cold_hands",
+   "dark"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.shod",
+     "set:true"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "barefoot"
+  ]
+ },
+ "take_off_shoes": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "hands",
+  "needs": [
+   "hands1",
+   "awake",
+   "conscious",
+   "is_shod"
+  ],
+  "plan": [
+   [
+    "detach",
+    "actor",
+    "material"
+   ],
+   [
+    "doff",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   0.5,
+   0.2,
+   3
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.shod",
+     "set:false"
+    ]
+   ]
+  },
+  "sign": {}
+ },
+ "fasten": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "is_dressed"
+  ],
+  "plan": [
+   [
+    "attach",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   0.3,
+   0.1,
+   2
+  ],
+  "met": "stand",
+  "harder": [
+   "cold_hands",
+   "dark"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.closed_up",
+     "set:true"
+    ],
+    [
+     "actor",
+     "state",
+     "body.warm",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "cold"
+  ]
+ },
+ "wring_clothes": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "hands",
+  "needs": [
+   "hands2",
+   "awake",
+   "conscious",
+   "not_in_water",
+   "is_wet"
+  ],
+  "plan": [
+   [
+    "doff",
+    "actor"
+   ],
+   [
+    "exert_force",
+    "actor",
+    "material"
+   ],
+   [
+    "wear",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   3,
+   1,
+   10
+  ],
+  "met": "hand_work",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "traces": [
+   "wet_patch"
+  ],
+  "society": [
+   "public_nudity"
+  ],
+  "cues": [
+   "wet"
+  ]
+ },
+ "dry_self": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "any",
+  "needs": [
+   "awake",
+   "not_in_water",
+   "is_wet"
+  ],
+  "place_opt": [
+   "fire",
+   "sun",
+   "shelter"
+  ],
+  "material_opt": [
+   "cloth"
+  ],
+  "plan": [
+   [
+    "remove_substance",
+    "actor",
+    "material"
+   ],
+   [
+    "dry",
+    "actor",
+    "place"
+   ]
+  ],
+  "work_min": [
+   20,
+   5,
+   120
+  ],
+  "met": "stand",
+  "faster": [
+   "place:fire",
+   "place:sun",
+   "material"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "set:dry"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "wet"
+  ]
+ },
+ "warm_up": {
+  "atus": "010201",
+  "group": "dress",
+  "species": "any",
+  "needs": [
+   "awake"
+  ],
+  "place_opt": [
+   "fire",
+   "shelter"
+  ],
+  "material_opt": [
+   "cover"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "wear",
+    "actor",
+    "material"
+   ],
+   [
+    "heat",
+    "place",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   15,
+   5,
+   60
+  ],
+  "met": "rest",
+  "faster": [
+   "place:fire",
+   "material"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.warm",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {},
+  "cues": [
+   "cold"
+  ]
+ }
+}

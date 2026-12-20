@@ -1,0 +1,422 @@
+//! Muster: raising a troop from a settlement; draft eligibility and squads (s04b E.1; w1 3.22).
+
+use crate::culture::{Conscription, CulturePack, LevyRule, Rank};
+use crate::rngx;
+use crate::status::Norms;
+use crate::tech::{tech, tier_of, SizeTier};
+use crate::DOM_MUSTER;
+use serde::{Deserialize, Serialize};
+use we_contracts::genesis::TechTier;
+use we_contracts::scales::Sex;
+use we_core::id::ActorId;
+
+/// A "ten".
+pub const UNIT_SIZE: usize = 10;
+/// A "hundred"; the troop gets a Hundred-rank leader when n >= COMPANY / 2.
+pub const COMPANY: usize = 100;
+/// Iron per armour, kg (mail ~10 kg) \[unverified\].
+pub const ARMOR_IRON_KG: f64 = 10.0;
+/// (close, trust) of neighbours: the person subsystem's START\["neighbour"\].
+pub const NEIGHBOR_TIE: (i32, i32) = (5, 10);
+/// Everybody knows everybody in these tiers \[unverified; Dunbar ~150 suggested\].
+pub const SMALL_TIERS: [SizeTier; 2] = [SizeTier::Hamlet, SizeTier::Village];
+/// War mobilisation target, same as the polity war step (s04 B.4).
+pub const WAR_ARMY_MULT: f64 = 1.8;
+/// The armour gear key.
+pub const ARMOR: &str = "armor";
+
+/// What the muster needs to know about a settlement.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusterSettlement {
+    pub id: u32,
+    pub population: u64,
+    pub urban: Option<u64>,
+    pub size_tier: Option<SizeTier>,
+    pub capital: bool,
+    /// Local iron price (None = no iron market).
+    pub iron_price: Option<f64>,
+}
+
+/// Synthetic recruit id (seed, settlement, index).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RecruitId {
+    pub seed: u64,
+    pub settlement: u32,
+    pub i: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recruit {
+    pub id: RecruitId,
+    pub age: u32,
+    pub sex: Sex,
+    pub occupation: String,
+    pub rank: Rank,
+    /// "<metal>:<kind>" weapons and ARMOR.
+    pub gear: Vec<String>,
+    pub unit: u32,
+    pub home: u32,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TieScope {
+    Settlement,
+    Unit,
+}
+
+/// Ties as a rule, never as pairs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TieRule {
+    pub start: (i32, i32),
+    pub scope: TieScope,
+    pub n: u32,
+}
+
+/// One ten.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MusterUnit {
+    pub id: u32,
+    pub first: u32,
+    pub len: u32,
+    pub leader: RecruitId,
+}
+
+/// \[NEW\] (bug E-1) a level of the decimal command tree above the tens: hundreds, thousands...
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Formation {
+    pub rank: Rank,
+    pub leader: RecruitId,
+    /// Range of child indices (units for a Hundred, hundreds for a Thousand...).
+    pub first: u32,
+    pub len: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Muster {
+    pub people: Vec<Recruit>,
+    pub units: Vec<MusterUnit>,
+    /// Hundreds, then thousands, then the host: each level groups ten of the level below.
+    pub formations: Vec<Vec<Formation>>,
+    pub leader: Option<RecruitId>,
+    pub deputy_chain: Vec<RecruitId>,
+    pub ties: TieRule,
+    pub way: Conscription,
+    /// How many of the asked size could not be raised.
+    pub short: u32,
+}
+
+/// cap = floor(population * TECHS\[tier\].army * 1.8).
+pub fn muster_cap(population: u64, tier: TechTier) -> u64 {
+    (population as f64 * tech(tier).army * WAR_ARMY_MULT).floor() as u64
+}
+
+/// The levy rule of a conscription law with norm overrides.
+pub fn levy_rule(way: Conscription, norms: Option<&Norms>, pack: &CulturePack) -> LevyRule {
+    let mut r = pack.levy.get(&way).cloned().unwrap_or(LevyRule { age: (16, 50), sex: vec![Sex::Male] });
+    // A pack row that CulturePack::errors() would flag is normalised rather than trusted: swapped ages
+    // are put in order and an empty sex list falls back to men (muster never panics on a loaded pack).
+    r.age = (r.age.0.min(r.age.1), r.age.0.max(r.age.1));
+    if r.sex.is_empty() {
+        r.sex = vec![Sex::Male];
+    }
+    if let Some(n) = norms {
+        if let Some(a) = n.levy_age {
+            r.age = (a.0.min(a.1), a.0.max(a.1));
+        }
+        if let Some(s) = n.levy_sex.as_ref().filter(|s| !s.is_empty()) {
+            r.sex = s.clone();
+        }
+    }
+    r
+}
+
+/// Draft eligibility (w1 3.22.2): sex in the rule and lo <= age <= hi.
+pub fn draft_eligible(rule: &LevyRule, sex: Sex, age_y: f64) -> bool {
+    rule.sex.contains(&sex) && age_y >= f64::from(rule.age.0) && age_y < f64::from(rule.age.1) + 1.0
+}
+
+/// Size of a settlement's contingent (w1 3.22.2): floor(army * settlement population / state population).
+pub fn muster_size(state_army: f64, settlement_population: u64, state_population: f64) -> u32 {
+    if !(state_population > 0.0) || !(state_army > 0.0) {
+        return 0;
+    }
+    (state_army * settlement_population as f64 / state_population).floor().min(f64::from(u32::MAX)) as u32
+}
+
+fn rank_of_level(level: usize) -> Rank {
+    match level {
+        0 => Rank::Hundred,
+        1 => Rank::Thousand,
+        _ => Rank::Voivode,
+    }
+}
+
+/// muster (s04b E.1). Draw domains: muster.age, muster.sex, muster.weapon (channels of one key).
+pub fn muster(way: Conscription, norms: Option<&Norms>, s: &MusterSettlement, seed: u64, size: u32, tier: TechTier, pack: &CulturePack) -> Muster {
+    let rule = levy_rule(way, norms, pack);
+    let cap = muster_cap(s.population, tier);
+    let n = u64::from(size).min(cap) as u32;
+    let short = size - n;
+    let armors = match s.iron_price {
+        Some(p) if p > 0.0 && tier >= TechTier::Iron => (pack.kit_budget.get(&way).copied().unwrap_or(0.0) / (p * ARMOR_IRON_KG)).floor() as usize,
+        _ => 0,
+    };
+    let k = rngx::key(seed, DOM_MUSTER, s.id);
+    let metal = if tier >= TechTier::Iron { "iron" } else if tier >= TechTier::Bronze { "bronze" } else { "stone" };
+    let default_pool = vec!["spear".to_string()];
+    let pool = pack.weapons.get(&way).filter(|p| !p.is_empty()).unwrap_or(&default_pool);
+    let training = pack.training.get(&way).cloned().unwrap_or_else(|| "militiaman".to_string());
+    let span = u64::from(rule.age.1 - rule.age.0) + 1;
+    let mut people: Vec<Recruit> = (0..n)
+        .map(|i| {
+            let e = u64::from(i);
+            Recruit {
+                id: RecruitId { seed, settlement: s.id, i },
+                age: rule.age.0 + rngx::pick(k, e, 0, span) as u32,
+                sex: rule.sex[rngx::pick(k, e, 1, rule.sex.len() as u64) as usize],
+                occupation: training.clone(),
+                rank: Rank::Private,
+                gear: vec![format!("{metal}:{}", pool[rngx::pick(k, e, 2, pool.len() as u64) as usize])],
+                unit: i / UNIT_SIZE as u32,
+                home: s.id,
+            }
+        })
+        .collect();
+    // Units: consecutive slices of ten; the ten-leader is the oldest (ties: larger index, bug E-8 numeric).
+    let mut units = Vec::new();
+    let mut first = 0usize;
+    while first < people.len() {
+        let len = UNIT_SIZE.min(people.len() - first);
+        let boss = (first..first + len).max_by_key(|i| (people[*i].age, *i)).unwrap_or(first);
+        people[boss].rank = Rank::Ten;
+        people[boss].occupation = "ten_leader".to_string();
+        units.push(MusterUnit { id: units.len() as u32, first: first as u32, len: len as u32, leader: people[boss].id });
+        first += len;
+    }
+    // Chiefs: ten-leaders by (age desc, index).
+    let mut chiefs: Vec<usize> = units.iter().map(|u| u.leader.i as usize).collect();
+    chiefs.sort_by(|a, b| people[*b].age.cmp(&people[*a].age).then(a.cmp(b)));
+    // Decimal tree above the tens: each formation is led by its most senior child leader.
+    let mut formations: Vec<Vec<Formation>> = Vec::new();
+    let mut level_leaders: Vec<u32> = units.iter().map(|u| u.leader.i).collect();
+    let mut level = 0usize;
+    while people.len() >= COMPANY / 2 {
+        let mut row = Vec::new();
+        let mut next = Vec::new();
+        let mut f = 0usize;
+        while f < level_leaders.len() {
+            let len = 10.min(level_leaders.len() - f);
+            let lead = level_leaders[f..f + len].iter().copied().max_by(|a, b| people[*a as usize].age.cmp(&people[*b as usize].age).then(b.cmp(a))).unwrap_or(level_leaders[f]);
+            let rank = rank_of_level(level);
+            if people[lead as usize].rank < rank {
+                people[lead as usize].rank = rank;
+                people[lead as usize].occupation = if rank == Rank::Hundred { "hundred_leader".to_string() } else { people[lead as usize].occupation.clone() };
+            }
+            row.push(Formation { rank, leader: people[lead as usize].id, first: f as u32, len: len as u32 });
+            next.push(lead);
+            f += len;
+        }
+        formations.push(row);
+        level_leaders = next;
+        level += 1;
+        if level_leaders.len() <= 1 {
+            break;
+        }
+    }
+    // Seniority: highest rank, then age, then index. The overall leader is the most senior chief.
+    chiefs.sort_by(|a, b| people[*b].rank.cmp(&people[*a].rank).then(people[*b].age.cmp(&people[*a].age)).then(a.cmp(b)));
+    let leader = chiefs.first().map(|i| people[*i].id);
+    let deputy_chain: Vec<RecruitId> = chiefs.iter().skip(1).map(|i| people[*i].id).collect();
+    // Armour: chiefs first, then privates in order.
+    let order: Vec<usize> = chiefs.iter().copied().chain((0..people.len()).filter(|i| people[*i].rank == Rank::Private)).collect();
+    for i in order.into_iter().take(armors) {
+        people[i].gear.push(ARMOR.to_string());
+    }
+    let small = match (s.size_tier, s.capital) {
+        (Some(t), false) => SMALL_TIERS.contains(&t),
+        _ => SMALL_TIERS.contains(&tier_of(s.urban.unwrap_or(s.population))),
+    };
+    let ties = TieRule { start: NEIGHBOR_TIE, scope: if small { TieScope::Settlement } else { TieScope::Unit }, n };
+    Muster { people, units, formations, leader, deputy_chain, ties, way, short }
+}
+
+impl Muster {
+    fn has(&self, r: RecruitId) -> bool {
+        self.people.get(r.i as usize).is_some_and(|p| p.id == r)
+    }
+    /// The tie between two recruits of this muster, if the rule gives one.
+    pub fn tie(&self, a: RecruitId, b: RecruitId) -> Option<(i32, i32)> {
+        if a == b || !self.has(a) || !self.has(b) {
+            return None;
+        }
+        let same_unit = a.i / UNIT_SIZE as u32 == b.i / UNIT_SIZE as u32;
+        (self.ties.scope == TieScope::Settlement || same_unit).then_some(self.ties.start)
+    }
+    /// Everybody 'p' is tied to: all others (Settlement) or the own unit (Unit).
+    pub fn ties_of(&self, p: RecruitId) -> Vec<(RecruitId, (i32, i32))> {
+        if !self.has(p) {
+            return Vec::new();
+        }
+        let range = match self.ties.scope {
+            TieScope::Settlement => 0..self.people.len(),
+            TieScope::Unit => {
+                let u = &self.units[(p.i as usize) / UNIT_SIZE];
+                u.first as usize..(u.first + u.len) as usize
+            }
+        };
+        range.filter(|i| *i != p.i as usize).map(|i| (self.people[i].id, self.ties.start)).collect()
+    }
+}
+
+/// Rank of a drafted person in a squad (w1 3.22.4: Captain = Hundred, Sergeant = Ten).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SquadSlot {
+    pub who: ActorId,
+    pub unit: u32,
+    pub rank: Rank,
+    pub leader: ActorId,
+}
+
+/// enlist (w1 3.22.4): drafted persons (id, age) of one enemy are cut into units of ten in id order; the
+/// unit boss is the oldest (ties by id), the leader the oldest boss; Hundred if leader and n >= 50.
+pub fn enlist(drafted: &[(ActorId, f64)]) -> Vec<SquadSlot> {
+    let mut d: Vec<(ActorId, f64)> = drafted.to_vec();
+    d.sort_by_key(|a| a.0);
+    d.dedup_by(|a, b| a.0 == b.0);
+    if d.is_empty() {
+        return Vec::new();
+    }
+    let older = |a: &(ActorId, f64), b: &(ActorId, f64)| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0));
+    let bosses: Vec<(ActorId, f64)> = d.chunks(UNIT_SIZE).filter_map(|c| c.iter().copied().max_by(older)).collect();
+    let leader = bosses.iter().copied().max_by(older).map_or(d[0].0, |x| x.0);
+    let big = d.len() >= COMPANY / 2;
+    d.iter()
+        .enumerate()
+        .map(|(i, (who, _))| {
+            let unit = i / UNIT_SIZE;
+            let rank = if *who == leader && big { Rank::Hundred } else if bosses[unit].0 == *who { Rank::Ten } else { Rank::Private };
+            SquadSlot { who: *who, unit: unit as u32, rank, leader }
+        })
+        .collect()
+}
+
+/// things_of (w1 3.22.5): "<metal>:<kind>" -> kind; armour -> mail + helmet; a one-grip weapon without a
+/// listed shield adds one round shield; unknown names are kept.
+pub fn things_of(gear: &[String]) -> Vec<String> {
+    const ONE_GRIP: [&str; 4] = ["sword", "axe", "mace", "club"];
+    let mut out: Vec<String> = Vec::new();
+    for g in gear {
+        if g == ARMOR {
+            out.push("mail".to_string());
+            out.push("helmet".to_string());
+        } else {
+            out.push(g.split_once(':').map_or(g.as_str(), |x| x.1).to_string());
+        }
+    }
+    if out.iter().any(|x| ONE_GRIP.contains(&x.as_str())) && !out.iter().any(|x| x.contains("shield")) {
+        out.push("round_shield".to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack() -> &'static CulturePack {
+        CulturePack::default_pack()
+    }
+    fn town() -> MusterSettlement {
+        MusterSettlement { id: 7, population: 3000, iron_price: Some(10.0), ..Default::default() }
+    }
+
+    #[test]
+    fn feudal_town() {
+        let m = muster(Conscription::Feudal, None, &town(), 1, 1000, TechTier::Medieval, pack());
+        assert_eq!(m, muster(Conscription::Feudal, None, &town(), 1, 1000, TechTier::Medieval, pack()));
+        assert_eq!(muster_cap(3000, TechTier::Medieval), 75);
+        assert_eq!((m.people.len(), m.short), (75, 925));
+        assert_eq!(m.people.iter().filter(|p| p.rank == Rank::Hundred).count(), 1);
+        assert_eq!(m.people.iter().filter(|p| p.gear.iter().any(|g| g == ARMOR)).count(), 4);
+        let m = muster(Conscription::Feudal, None, &town(), 1, 25, TechTier::Medieval, pack());
+        assert_eq!(m.units.len(), 3);
+        assert!(m.leader.is_some() && m.deputy_chain.len() == 2);
+        assert!(m.people.iter().all(|p| (18..=45).contains(&p.age) && p.gear[0].starts_with("iron:")));
+        assert!(m.people.iter().all(|p| !m.ties_of(p.id).is_empty()));
+        assert!(m.people.iter().all(|p| p.rank <= Rank::Ten), "no hundred below 50 men");
+        for u in &m.units {
+            let boss = &m.people[u.leader.i as usize];
+            assert!((u.first..u.first + u.len).all(|i| m.people[i as usize].age <= boss.age));
+        }
+    }
+
+    #[test]
+    fn tie_scopes() {
+        let village = MusterSettlement { id: 2, population: 1500, size_tier: Some(SizeTier::Village), ..Default::default() };
+        let m = muster(Conscription::Levy, None, &village, 1, 20, TechTier::Medieval, pack());
+        assert_eq!(m.ties.scope, TieScope::Settlement);
+        assert_eq!(m.tie(m.people[0].id, m.people[19].id), Some((5, 10)));
+        assert_eq!(m.ties_of(m.people[0].id).len(), 19);
+        let metro = MusterSettlement { id: 3, population: 300_000, size_tier: Some(SizeTier::Metropolis), capital: true, ..Default::default() };
+        let m = muster(Conscription::Levy, None, &metro, 1, 45, TechTier::Medieval, pack());
+        assert_eq!(m.people.len(), 45);
+        assert_eq!(m.tie(m.people[0].id, m.people[44].id), None);
+        assert!(m.tie(m.people[0].id, m.people[1].id).is_some());
+        assert_eq!(muster(Conscription::Levy, None, &MusterSettlement::default(), 1, 10, TechTier::Medieval, pack()).people.len(), 0);
+        let no_id = MusterSettlement { population: 3000, ..Default::default() };
+        assert_eq!(muster(Conscription::Levy, None, &no_id, 1, 10, TechTier::Medieval, pack()).people.len(), 10);
+    }
+
+    #[test]
+    fn big_host_has_a_tree_and_no_pairs() {
+        let big = MusterSettlement { id: 1, population: 9_000_000, ..Default::default() };
+        let m = muster(Conscription::Standing, None, &big, 5, 20_000, TechTier::Modern, pack());
+        assert_eq!(m.people.len(), 20_000);
+        assert_eq!(m.units.len(), 2000);
+        assert_eq!(m.formations.iter().map(|f| f.len()).collect::<Vec<_>>(), vec![200, 20, 2, 1]);
+        assert!(m.ties_of(m.people[123].id).len() <= 9);
+        assert!(m.deputy_chain.len() < m.people.len());
+        let top = &m.people[m.leader.unwrap().i as usize];
+        assert_eq!(top.rank, Rank::Voivode);
+        assert!(m.people.iter().all(|p| (18..=35).contains(&p.age)));
+    }
+
+    #[test]
+    fn norms_draft_and_things() {
+        let n = Norms { levy_age: Some((20, 30)), levy_sex: Some(vec![Sex::Female, Sex::Male]), ..Default::default() };
+        let m = muster(Conscription::Levy, Some(&n), &town(), 3, 40, TechTier::Bronze, pack());
+        assert!(m.people.iter().all(|p| (20..=30).contains(&p.age) && p.gear[0].starts_with("bronze:")));
+        assert!(m.people.iter().any(|p| p.sex == Sex::Female));
+        let rule = levy_rule(Conscription::Levy, None, pack());
+        assert!(draft_eligible(&rule, Sex::Male, 16.0) && draft_eligible(&rule, Sex::Male, 50.9));
+        assert!(!draft_eligible(&rule, Sex::Male, 51.0) && !draft_eligible(&rule, Sex::Female, 30.0));
+        assert_eq!(muster_size(1000.0, 3000, 100_000.0), 30);
+        let t = |v: &[&str]| things_of(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(t(&["iron:sword", "armor"]), vec!["sword", "mail", "helmet", "round_shield"]);
+        assert_eq!(t(&["iron:boar_spear"]), vec!["boar_spear"]);
+        assert_eq!(t(&["thing"]), vec!["thing"]);
+    }
+
+    #[test]
+    fn a_bad_pack_row_is_normalised_not_a_panic() {
+        let mut bad = pack().clone();
+        bad.levy.insert(Conscription::Levy, LevyRule { age: (40, 18), sex: vec![] });
+        let m = muster(Conscription::Levy, None, &town(), 3, 30, TechTier::Medieval, &bad);
+        assert_eq!(m.people.len(), 30);
+        assert!(m.people.iter().all(|p| (18..=40).contains(&p.age) && p.sex == Sex::Male));
+    }
+
+    #[test]
+    fn squads() {
+        use we_core::id::PersonId;
+        let d: Vec<(ActorId, f64)> = (0..60u64).map(|i| (ActorId::Person(PersonId(i)), 20.0 + (i % 7) as f64)).collect();
+        let s = enlist(&d);
+        assert_eq!(s.len(), 60);
+        assert_eq!(s.iter().filter(|x| x.rank == Rank::Hundred).count(), 1);
+        assert_eq!(s.iter().filter(|x| x.rank == Rank::Ten).count(), 5);
+        assert!(s.iter().all(|x| x.leader == s[0].leader));
+        assert!(enlist(&d[..12]).iter().all(|x| x.rank != Rank::Hundred));
+    }
+}

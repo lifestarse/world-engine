@@ -1,0 +1,132 @@
+{
+ "blast_smoke": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "blood_stain": {
+  "sense": "see",
+  "fade": "wash",
+  "life": "days"
+ },
+ "cart_ruts": {
+  "sense": "see",
+  "fade": "rain",
+  "life": "days"
+ },
+ "crates": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "dung": {
+  "sense": "smell",
+  "fade": "rot",
+  "life": "days"
+ },
+ "food_scraps": {
+  "sense": "see",
+  "fade": "rot",
+  "life": "hours"
+ },
+ "footprints": {
+  "sense": "see",
+  "fade": "rain",
+  "life": "hours"
+ },
+ "hair_clippings": {
+  "sense": "see",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "hoof_prints": {
+  "sense": "see",
+  "fade": "rain",
+  "life": "days"
+ },
+ "ink_blots": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "mortar_spill": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "oil_stain": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "ore_dust": {
+  "sense": "see",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "paint_drips": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "paint_smell": {
+  "sense": "smell",
+  "fade": "wind",
+  "life": "hours"
+ },
+ "patrol_path": {
+  "sense": "see",
+  "fade": "rain",
+  "life": "days"
+ },
+ "refuse_heap": {
+  "sense": "smell",
+  "fade": "rot",
+  "life": "weeks"
+ },
+ "rock_chips": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "scorch": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "silt_heap": {
+  "sense": "see",
+  "fade": "rain",
+  "life": "days"
+ },
+ "slag": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "spilled_drink": {
+  "sense": "smell",
+  "fade": "settle",
+  "life": "hours"
+ },
+ "spoil_heap": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "weeks"
+ },
+ "tire_tracks": {
+  "sense": "see",
+  "fade": "rain",
+  "life": "days"
+ },
+ "wet_planks": {
+  "sense": "see",
+  "fade": "settle",
+  "life": "hours"
+ },
+ "wood_chips": {
+  "sense": "see",
+  "fade": "persist",
+  "life": "days"
+ }
+}

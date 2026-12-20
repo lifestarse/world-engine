@@ -1,0 +1,6938 @@
+{
+ "dice": {
+  "atus": "120307",
+  "group": "game",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "partner"
+  ],
+  "instrument": [
+   "dice",
+   "lots",
+   "pebbles"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "throw",
+    "instrument"
+   ],
+   [
+    "perceive",
+    "actor",
+    "instrument"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "insight",
+  "versus": "insight",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "drunk"
+  ],
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "met": "sedentary",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "gamble"
+  ],
+  "cues": [
+   "partner_near",
+   "dice_near"
+  ]
+ },
+ "board": {
+  "atus": "120307",
+  "group": "game",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "partner"
+  ],
+  "instrument": [
+   "board_game"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "instrument"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "place",
+    "instrument"
+   ],
+   [
+    "recall",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "insight",
+  "versus": "insight",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "noise",
+   "tired"
+  ],
+  "work_min": [
+   40,
+   5,
+   240
+  ],
+  "met": "sedentary",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "skill",
+     "insight",
+     "practice"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ],
+    [
+     "actor",
+     "skill",
+     "insight",
+     "practice"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "society": [
+   "gamble"
+  ],
+  "cues": [
+   "partner_near",
+   "board_near"
+  ]
+ },
+ "ball": {
+  "atus": "1301",
+  "group": "sport",
+  "species": "legs",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs"
+  ],
+  "instrument": [
+   "ball",
+   "bundle"
+  ],
+  "place": [
+   "open_space"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "throw",
+    "instrument",
+    "recipient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "athletics",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "slippery",
+   "tired",
+   "pain"
+  ],
+  "easier": [
+   "partner"
+  ],
+  "work_min": [
+   30,
+   5,
+   180
+  ],
+  "met": "run6_4",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "skill",
+     "athletics",
+     "practice"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "strain",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "trampled"
+  ],
+  "cues": [
+   "ball_near",
+   "open_space",
+   "child_actor"
+  ]
+ },
+ "hide_seek": {
+  "atus": "120307",
+  "group": "child",
+  "species": "legs",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs",
+   "partner"
+  ],
+  "place_opt": [
+   "cover"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "wait",
+    "actor"
+   ],
+   [
+    "search",
+    "recipient",
+    "place"
+   ]
+  ],
+  "skill": "stealth",
+  "versus": "attention",
+  "diff": "average",
+  "easier": [
+   "cover",
+   "dark"
+  ],
+  "harder": [
+   "cramped"
+  ],
+  "work_min": [
+   20,
+   3,
+   120
+  ],
+  "met": "walk3_2",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "skill",
+     "stealth",
+     "practice"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "footprints"
+  ],
+  "cues": [
+   "child_actor",
+   "child_near"
+  ]
+ },
+ "tag": {
+  "atus": "120307",
+  "group": "child",
+  "species": "legs",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs",
+   "partner"
+  ],
+  "place": [
+   "open_space"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "recipient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "athletics",
+  "versus": "athletics",
+  "diff": "easy",
+  "harder": [
+   "slippery",
+   "tired",
+   "pain"
+  ],
+  "work_min": [
+   15,
+   2,
+   60
+  ],
+  "met": "run8",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "bruise",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "trampled"
+  ],
+  "cues": [
+   "child_actor",
+   "child_near",
+   "open_space"
+  ]
+ },
+ "child_game": {
+  "atus": "120307",
+  "group": "child",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "toy",
+   "pebbles",
+   "sand",
+   "snow",
+   "sticks",
+   "leaves"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "place",
+    "material"
+   ],
+   [
+    "express",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   20,
+   2,
+   180
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "play_marks"
+  ],
+  "cues": [
+   "child_actor",
+   "toy_near"
+  ]
+ },
+ "play_with_child": {
+  "atus": "0301",
+  "group": "child",
+  "patient": "child",
+  "plan": [
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ]
+  ],
+  "delegate": {
+   "to": "family",
+   "family": "body_care",
+   "cls": "play_with"
+  }
+ },
+ "riddles": {
+  "atus": "120307",
+  "group": "game",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "partner"
+  ],
+  "plan": [
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "wait",
+    "actor"
+   ]
+  ],
+  "skill": "insight",
+  "versus": "insight",
+  "diff": "average",
+  "harder": [
+   "noise",
+   "foreign_tongue"
+  ],
+  "work_min": [
+   10,
+   1,
+   90
+  ],
+  "met": "sedentary",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "partner_near",
+   "night",
+   "fire_near"
+  ]
+ },
+ "juggle": {
+  "atus": "1203",
+  "group": "show",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2"
+  ],
+  "instrument": [
+   "pebbles",
+   "ball",
+   "small_things"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "throw",
+    "instrument"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "athletics",
+  "diff": "hard",
+  "harder": [
+   "dark",
+   "cold_hands",
+   "tired",
+   "drunk"
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "skill",
+     "athletics",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "skill",
+     "athletics",
+     "practice"
+    ]
+   ],
+   "fail": [
+    [
+     "instrument",
+     "state",
+     "thing.place",
+     "dropped"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "audience_near",
+   "festival_today"
+  ]
+ },
+ "tricks": {
+  "atus": "1203",
+  "group": "show",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "audience"
+  ],
+  "instrument_opt": [
+   "small_things",
+   "pebbles",
+   "cloth"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "show",
+    "instrument",
+    "recipient"
+   ],
+   [
+    "gesture",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "deception",
+  "versus": "attention",
+  "diff": "average",
+  "harder": [
+   "bright_close",
+   "cold_hands"
+  ],
+  "easier": [
+   "dark"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "win": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "skill",
+     "deception",
+     "practice"
+    ]
+   ],
+   "lose": [
+    [
+     "audience",
+     "known",
+     "trick",
+     "seen_through"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "audience_near",
+   "festival_today"
+  ]
+ },
+ "acrobatics": {
+  "atus": "1301",
+  "group": "show",
+  "species": "legs",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs",
+   "hands2"
+  ],
+  "place": [
+   "open_space"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "posture",
+    "actor"
+   ]
+  ],
+  "skill": "athletics",
+  "diff": "average",
+  "harder": [
+   "slippery",
+   "tired",
+   "pain",
+   "drunk",
+   "heavy_clothes"
+  ],
+  "work_min": [
+   2,
+   1,
+   20
+  ],
+  "met": "run8",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "skill",
+     "athletics",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "bruise",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "trampled"
+  ],
+  "cues": [
+   "festival_today",
+   "child_actor"
+  ]
+ },
+ "race": {
+  "atus": "130124",
+  "group": "contest",
+  "species": "legs",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs",
+   "partner"
+  ],
+  "place": [
+   "open_space"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "athletics",
+  "versus": "athletics",
+  "diff": "average",
+  "harder": [
+   "slippery",
+   "tired",
+   "pain",
+   "heavy_load"
+  ],
+  "work_min": [
+   3,
+   1,
+   30
+  ],
+  "met": "run11_3",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "skill",
+     "athletics",
+     "practice"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "skill",
+     "athletics",
+     "practice"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "strain",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "footprints"
+  ],
+  "cues": [
+   "partner_near",
+   "open_space",
+   "festival_today"
+  ]
+ },
+ "wrestle_sport": {
+  "atus": "130135",
+  "group": "contest",
+  "species": "hands",
+  "patient": "other",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "patient_near",
+   "patient_consent"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "exert_force",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "wrestling",
+  "versus": "wrestling",
+  "diff": "average",
+  "harder": [
+   "slippery",
+   "tired",
+   "pain"
+  ],
+  "work_min": [
+   3,
+   1,
+   20
+  ],
+  "met": "wrestle",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "patient",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "strain",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "trampled"
+  ],
+  "society": [
+   "no_consent_struck"
+  ],
+  "cues": [
+   "festival_today"
+  ]
+ },
+ "throw_contest": {
+  "atus": "1301",
+  "group": "contest",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "partner"
+  ],
+  "instrument": [
+   "throwable",
+   "stones",
+   "spear"
+  ],
+  "place": [
+   "open_space"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "throw",
+    "instrument",
+    "destination"
+   ],
+   [
+    "perceive",
+    "actor",
+    "instrument"
+   ]
+  ],
+  "skill": "athletics",
+  "versus": "athletics",
+  "diff": "average",
+  "harder": [
+   "wind",
+   "tired",
+   "pain"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "arm_work",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "lose": [
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "strain",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "partner_near",
+   "festival_today"
+  ]
+ },
+ "archery_contest": {
+  "atus": "1301",
+  "group": "contest",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "light"
+  ],
+  "instrument": [
+   "bow",
+   "sling"
+  ],
+  "material": [
+   "arrows",
+   "stones"
+  ],
+  "place": [
+   "open_space"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "throw",
+    "material",
+    "destination"
+   ],
+   [
+    "perceive",
+    "actor",
+    "destination"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "archery",
+  "diff": "average",
+  "versus": "archery",
+  "harder": [
+   "wind",
+   "dark",
+   "cold_hands",
+   "tired"
+  ],
+  "work_min": [
+   20,
+   2,
+   120
+  ],
+  "met": "stand",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "skill",
+     "archery",
+     "practice"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "skill",
+     "archery",
+     "practice"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "skill",
+     "archery",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "skill",
+     "archery",
+     "practice"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "arrow_marks"
+  ],
+  "cues": [
+   "bow_held",
+   "festival_today"
+  ]
+ },
+ "strength_contest": {
+  "atus": "130133",
+  "group": "contest",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "partner",
+   "can_lift"
+  ],
+  "material": [
+   "heavy_stone",
+   "log"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "exert_force",
+    "material"
+   ],
+   [
+    "release",
+    "material"
+   ]
+  ],
+  "skill": "athletics",
+  "versus": "athletics",
+  "diff": "hard",
+  "harder": [
+   "tired",
+   "pain"
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "lifting",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "lose": [
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "strain",
+     "moderate"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "festival_today"
+  ]
+ },
+ "contest": {
+  "atus": "1301",
+  "group": "contest",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "partner"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "practice",
+    "actor",
+    "topic"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "athletics",
+  "versus": "athletics",
+  "diff": "average",
+  "topic_skill": true,
+  "harder": [
+   "tired",
+   "pain",
+   "drunk"
+  ],
+  "work_min": [
+   15,
+   1,
+   120
+  ],
+  "met": "stand",
+  "fx": {
+   "win": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "lose": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ],
+    [
+     "material",
+     "owner",
+     "stake",
+     "winner"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "strain",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "festival_today"
+  ]
+ },
+ "wager": {
+  "atus": "1203",
+  "group": "game",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "partner"
+  ],
+  "material_opt": [
+   "stake_thing",
+   "money"
+  ],
+  "plan": [
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "gesture",
+    "actor",
+    "recipient"
+   ],
+   [
+    "bind",
+    "actor",
+    "recipient"
+   ]
+  ],
+  "work_min": [
+   1,
+   1,
+   5
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "wager",
+     "recipient"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "gamble"
+  ],
+  "cues": []
+ },
+ "play_beast": {
+  "atus": "1203",
+  "group": "beast",
+  "species": "hands",
+  "patient": "beast",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_alive"
+  ],
+  "instrument_opt": [
+   "sticks",
+   "ball",
+   "rope"
+  ],
+  "plan": [
+   [
+    "gesture",
+    "actor",
+    "patient"
+   ],
+   [
+    "throw",
+    "instrument"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "insight",
+  "diff": "easy",
+  "harder": [
+   "patient_wild",
+   "patient_hurt"
+  ],
+  "easier": [
+   "patient_tame"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "walk3_2",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "patient",
+     "tie",
+     "trust",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "bite",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "foreign_beast_hurt"
+  ],
+  "cues": [
+   "tame_beast_near"
+  ]
+ },
+ "beast_play": {
+  "atus": "1203",
+  "group": "beast",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "recipient"
+   ],
+   [
+    "express",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "walk4_8",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "trampled"
+  ],
+  "cues": [
+   "beast_actor"
+  ]
+ },
+ "watch_show": {
+  "atus": "1204",
+  "group": "watch",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   20,
+   1,
+   240
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "recipient",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "show_here"
+  ]
+ },
+ "relax_muse": {
+  "atus": "120301",
+  "group": "leisure",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "perceive",
+    "actor"
+   ],
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   15,
+   1,
+   120
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "down"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "fire_near",
+   "idle"
+  ]
+ },
+ "collect": {
+  "atus": "120310",
+  "group": "leisure",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "material_opt": [
+   "pebbles",
+   "shells",
+   "feathers",
+   "flowers",
+   "curio"
+  ],
+  "plan": [
+   [
+    "search",
+    "actor",
+    "place"
+   ],
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "carry",
+    "material"
+   ]
+  ],
+  "skill": "attention",
+  "diff": "easy",
+  "easier": [
+   "shore"
+  ],
+  "harder": [
+   "dark"
+  ],
+  "work_min": [
+   20,
+   2,
+   120
+  ],
+  "met": "walk3_2",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "made": "curio",
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "footprints"
+  ],
+  "cues": [
+   "shore",
+   "idle"
+  ]
+ },
+ "sing": {
+  "atus": "120306",
+  "group": "music",
+  "species": "voice",
+  "plan": [
+   [
+    "emit_sound",
+    "actor"
+   ]
+  ],
+  "delegate": {
+   "to": "link",
+   "family": "talk_society",
+   "cls": "sing"
+  }
+ },
+ "sing_together": {
+  "atus": "120306",
+  "group": "music",
+  "species": "voice",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "air",
+   "partner"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "recipient"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "composure",
+  "diff": "easy",
+  "harder": [
+   "noise",
+   "cold",
+   "drunk"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   10,
+   1,
+   120
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "partner_near",
+   "festival_today",
+   "song_here"
+  ]
+ },
+ "play_instrument": {
+  "atus": "120306",
+  "group": "music",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "instrument": [
+   "music_instrument",
+   "drum",
+   "pipe",
+   "strings"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "operate",
+    "instrument"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "harder": [
+   "cold_hands",
+   "dark_strings",
+   "drunk",
+   "tired",
+   "pain"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   15,
+   1,
+   240
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ]
+   ],
+   "fail": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "worsen"
+    ]
+   ],
+   "spoil": [
+    [
+     "instrument",
+     "state",
+     "thing.state",
+     "damaged"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "instrument_held",
+   "festival_today",
+   "audience_near"
+  ]
+ },
+ "rhythm": {
+  "atus": "120306",
+  "group": "music",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "instrument_opt": [
+   "drum",
+   "sticks",
+   "pot"
+  ],
+  "plan": [
+   [
+    "strike",
+    "instrument"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   120
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "song_here",
+   "dance_here",
+   "festival_today"
+  ]
+ },
+ "dance": {
+  "atus": "1301",
+  "group": "dance",
+  "species": "legs",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs"
+  ],
+  "place_opt": [
+   "open_space"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor"
+   ],
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "express",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "athletics",
+  "diff": "easy",
+  "harder": [
+   "cramped",
+   "tired",
+   "dark",
+   "slippery",
+   "pain",
+   "drunk",
+   "heavy_clothes"
+  ],
+  "easier": [
+   "music_here",
+   "custom_known"
+  ],
+  "work_min": [
+   10,
+   1,
+   240
+  ],
+  "met": "walk5_6",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "strain",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "trampled"
+  ],
+  "cues": [
+   "festival_today",
+   "music_here",
+   "dance_here"
+  ]
+ },
+ "tell_story": {
+  "atus": "1201",
+  "group": "story",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "listener"
+  ],
+  "plan": [
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "gesture",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "harder": [
+   "noise",
+   "foreign_tongue",
+   "drunk"
+  ],
+  "easier": [
+   "night",
+   "fire_near",
+   "custom_known"
+  ],
+  "work_min": [
+   15,
+   2,
+   120
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "known",
+     "story",
+     "topic"
+    ],
+    [
+     "audience",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "audience",
+     "known",
+     "story",
+     "topic"
+    ]
+   ],
+   "fail": [
+    [
+     "audience",
+     "mood",
+     "a",
+     "down"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "audience_near",
+   "night",
+   "child_near",
+   "fire_near"
+  ]
+ },
+ "recite": {
+  "atus": "1203",
+  "group": "story",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice"
+  ],
+  "plan": [
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "express",
+    "actor"
+   ]
+  ],
+  "skill": "composure",
+  "diff": "average",
+  "harder": [
+   "noise",
+   "drunk",
+   "fear"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   5,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "raise"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "audience_near",
+   "festival_today"
+  ]
+ },
+ "compose": {
+  "atus": "120313",
+  "group": "story",
+  "species": "speech",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "practice",
+    "actor",
+    "topic"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ]
+  ],
+  "skill": "insight",
+  "diff": "hard",
+  "harder": [
+   "noise",
+   "tired",
+   "pain"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   60,
+   10,
+   600
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "verse",
+     "topic"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "verse_rough",
+     "topic"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "idle",
+   "grief"
+  ]
+ },
+ "perform": {
+  "atus": "1203",
+  "group": "show",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "instrument_opt": [
+   "mask",
+   "costume",
+   "puppet"
+  ],
+  "plan": [
+   [
+    "wear",
+    "instrument"
+   ],
+   [
+    "gesture",
+    "actor"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "express",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "deception",
+  "diff": "average",
+  "harder": [
+   "noise",
+   "fear",
+   "drunk"
+  ],
+  "easier": [
+   "instrument",
+   "custom_known"
+  ],
+  "work_min": [
+   15,
+   1,
+   180
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "audience",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "skill",
+     "deception",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "fail": [
+    [
+     "audience",
+     "mood",
+     "a",
+     "down"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "raise"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "audience_near",
+   "festival_today",
+   "mask_near"
+  ]
+ },
+ "mimic": {
+  "atus": "1203",
+  "group": "show",
+  "species": "any",
+  "patient": "other",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ],
+   [
+    "gesture",
+    "actor",
+    "patient"
+   ],
+   [
+    "express",
+    "actor"
+   ]
+  ],
+  "skill": "deception",
+  "diff": "easy",
+  "work_min": [
+   1,
+   1,
+   5
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "audience",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "patient",
+     "tie",
+     "grudge",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "tie",
+     "grudge",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "society": [
+   "mock"
+  ],
+  "cues": []
+ },
+ "draw": {
+  "atus": "120309",
+  "group": "visual",
+  "species": "hands",
+  "plan": [
+   [
+    "write_mark",
+    "instrument",
+    "patient"
+   ]
+  ],
+  "delegate": {
+   "to": "family",
+   "family": "knowledge",
+   "cls": "draw_picture"
+  }
+ },
+ "paint_thing": {
+  "atus": "120309",
+  "group": "visual",
+  "species": "hands",
+  "patient": "thing_or_place",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "light",
+   "patient_near"
+  ],
+  "material": [
+   "pigment"
+  ],
+  "instrument_opt": [
+   "brush"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "cold_hands",
+   "wet_surface",
+   "no_tool"
+  ],
+  "easier": [
+   "instrument",
+   "custom_known"
+  ],
+  "work_min": [
+   60,
+   10,
+   900
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.decor",
+     "painted"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.decor",
+     "painted_rough"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.decor",
+     "smeared"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "paint_drips"
+  ],
+  "society": [
+   "deface"
+  ],
+  "cues": [
+   "pigment_near",
+   "festival_soon"
+  ]
+ },
+ "carve_ornament": {
+  "atus": "120309",
+  "group": "ornament",
+  "species": "hands",
+  "patient": "thing",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "light",
+   "patient_near"
+  ],
+  "instrument": [
+   "sharp"
+  ],
+  "patient_props": [
+   "carvable"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "cut",
+    "patient",
+    "instrument"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "harder": [
+   "dark",
+   "cold_hands",
+   "dull_tool",
+   "tired"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   120,
+   20,
+   2880
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.decor",
+     "carved"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.decor",
+     "carved_rough"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "thing.state",
+     "split"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "cut",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "shavings"
+  ],
+  "society": [
+   "deface"
+  ],
+  "cues": [
+   "sharp_held",
+   "carvable_near"
+  ]
+ },
+ "carve_figure": {
+  "atus": "120309",
+  "group": "ornament",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "light"
+  ],
+  "instrument": [
+   "sharp"
+  ],
+  "material": [
+   "carvable"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "cut",
+    "material",
+    "instrument"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "harder": [
+   "dark",
+   "cold_hands",
+   "dull_tool",
+   "tired"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   180,
+   30,
+   2880
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ]
+   ],
+   "spoil": [
+    [
+     "material",
+     "state",
+     "thing.state",
+     "split"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "cut",
+     "minor"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "made": "figurine",
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "shavings"
+  ],
+  "society": [],
+  "cues": [
+   "sharp_held",
+   "carvable_near"
+  ]
+ },
+ "sculpt": {
+  "atus": "120309",
+  "group": "ornament",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2"
+  ],
+  "material": [
+   "clay",
+   "snow",
+   "dough",
+   "wax"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "deform",
+    "material"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "cold_hands",
+   "dark",
+   "dry_clay"
+  ],
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "made": "figurine_soft",
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "clay_crumbs"
+  ],
+  "cues": [
+   "clay_near",
+   "snow_here",
+   "child_actor"
+  ]
+ },
+ "embroider": {
+  "atus": "120309",
+  "group": "ornament",
+  "species": "hands",
+  "patient": "thing",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "light",
+   "patient_near"
+  ],
+  "instrument": [
+   "needle"
+  ],
+  "material": [
+   "thread"
+  ],
+  "patient_props": [
+   "cloth"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "harder": [
+   "dark",
+   "cold_hands",
+   "tired"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   240,
+   30,
+   4320
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "thing.decor",
+     "embroidered"
+    ],
+    [
+     "actor",
+     "skill",
+     "craft",
+     "practice"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "thing.decor",
+     "embroidered_part"
+    ]
+   ],
+   "spoil": [
+    [
+     "material",
+     "state",
+     "thing.state",
+     "tangled"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "cut",
+     "minor"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "thread_ends"
+  ],
+  "cues": [
+   "needle_held",
+   "festival_soon",
+   "wedding_soon"
+  ]
+ },
+ "wreath": {
+  "atus": "120309",
+  "group": "ornament",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2"
+  ],
+  "material": [
+   "flowers",
+   "greens"
+  ],
+  "plan": [
+   [
+    "harvest",
+    "material"
+   ],
+   [
+    "deform",
+    "material"
+   ],
+   [
+    "attach",
+    "material"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "cold_hands",
+   "dark"
+  ],
+  "work_min": [
+   20,
+   5,
+   60
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "part": []
+  },
+  "uses": {
+   "material": 1
+  },
+  "made": "wreath",
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "torn_stems"
+  ],
+  "society": [
+   "foreign_harvest"
+  ],
+  "cues": [
+   "flowers_near",
+   "festival_soon"
+  ]
+ },
+ "adorn_self": {
+  "atus": "1203",
+  "group": "adorn",
+  "species": "hands",
+  "patient": "self",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "material": [
+   "ornament",
+   "wreath",
+   "ribbon",
+   "fine_clothes",
+   "flowers"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "wear",
+    "material"
+   ],
+   [
+    "perceive",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.adorned",
+     "yes"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "festival_today",
+   "ornament_near",
+   "wedding_soon"
+  ]
+ },
+ "paint_body": {
+  "atus": "1203",
+  "group": "adorn",
+  "species": "hands",
+  "patient": "self_or_other",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "patient_near"
+  ],
+  "material": [
+   "pigment",
+   "ash",
+   "ochre",
+   "soot"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "easy",
+  "harder": [
+   "dark",
+   "self_target"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   10,
+   2,
+   60
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.painted",
+     "yes"
+    ],
+    [
+     "patient",
+     "mood",
+     "a",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.painted",
+     "smudged"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "paint_drips"
+  ],
+  "society": [
+   "touch_unasked"
+  ],
+  "cues": [
+   "festival_today",
+   "pigment_near",
+   "mourning"
+  ]
+ },
+ "tattoo": {
+  "atus": "1203",
+  "group": "adorn",
+  "species": "hands",
+  "patient": "self_or_other",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "light",
+   "patient_near"
+  ],
+  "instrument": [
+   "needle",
+   "sharp"
+  ],
+  "material": [
+   "pigment",
+   "soot"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "cut",
+    "patient",
+    "instrument"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "hard",
+  "harder": [
+   "dark",
+   "patient_moves",
+   "self_target",
+   "cold_hands"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   120,
+   30,
+   720
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.mark",
+     "tattoo"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "sharp_brief"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "body.mark",
+     "tattoo_crude"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "sharp_brief"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "state",
+     "body.mark",
+     "blot"
+    ],
+    [
+     "patient",
+     "need",
+     "pain",
+     "sharp_brief"
+    ]
+   ],
+   "harm": [
+    [
+     "patient",
+     "wound",
+     "cut",
+     "minor"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "blood_stain"
+  ],
+  "society": [
+   "mark_unasked"
+  ],
+  "cues": [
+   "passage_due"
+  ]
+ },
+ "adorn_home": {
+  "atus": "1203",
+  "group": "adorn",
+  "species": "hands",
+  "patient": "place",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "material": [
+   "greens",
+   "flowers",
+   "ribbon",
+   "ornament",
+   "cloth"
+  ],
+  "plan": [
+   [
+    "carry",
+    "material"
+   ],
+   [
+    "attach",
+    "material",
+    "patient"
+   ],
+   [
+    "place",
+    "material",
+    "patient"
+   ],
+   [
+    "perceive",
+    "actor",
+    "patient"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "routine",
+  "work_min": [
+   30,
+   5,
+   240
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "place.decor",
+     "adorned"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "place.decor",
+     "adorned_some"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "greens_litter"
+  ],
+  "society": [
+   "deface"
+  ],
+  "cues": [
+   "festival_soon",
+   "festival_today",
+   "wedding_soon"
+  ]
+ },
+ "pray": {
+  "atus": "140102",
+  "group": "prayer",
+  "species": "speech",
+  "custom": "prayer",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "place_opt": [
+   "sacred",
+   "hearth"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor",
+    "manner"
+   ],
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "say",
+    "actor",
+    "topic"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "composure",
+  "diff": "easy",
+  "harder": [
+   "noise",
+   "pain",
+   "fear",
+   "custom_strange"
+  ],
+  "easier": [
+   "custom_known",
+   "sacred"
+  ],
+  "work_min": [
+   5,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "full+custom": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve_much"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "tie",
+     "trust",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ],
+   "fail": []
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "foreign_rite"
+  ],
+  "cues": [
+   "grief",
+   "fear",
+   "sacred_here",
+   "prayer_time",
+   "festival_today"
+  ]
+ },
+ "chant": {
+  "atus": "140102",
+  "group": "prayer",
+  "species": "voice",
+  "custom": "prayer",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "air"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor",
+    "manner"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "composure",
+  "diff": "easy",
+  "harder": [
+   "noise",
+   "custom_strange"
+  ],
+  "easier": [
+   "custom_known",
+   "sacred"
+  ],
+  "work_min": [
+   10,
+   1,
+   120
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "audience",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "foreign_rite"
+  ],
+  "cues": [
+   "sacred_here",
+   "festival_today",
+   "rite_here"
+  ]
+ },
+ "offering": {
+  "atus": "140102",
+  "group": "offering",
+  "species": "hands",
+  "custom": "offering",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1"
+  ],
+  "material": [
+   "food",
+   "drink",
+   "incense",
+   "flowers",
+   "offerable"
+  ],
+  "place_opt": [
+   "sacred",
+   "hearth",
+   "grave"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "carry",
+    "material",
+    "destination"
+   ],
+   [
+    "place",
+    "material",
+    "destination"
+   ],
+   [
+    "rite",
+    "actor",
+    "destination"
+   ]
+  ],
+  "variant_from": "offering.manner",
+  "variants": {
+   "place": {
+    "plan": [
+     [
+      "grasp",
+      "actor",
+      "material"
+     ],
+     [
+      "carry",
+      "material",
+      "destination"
+     ],
+     [
+      "place",
+      "material",
+      "destination"
+     ],
+     [
+      "rite",
+      "actor",
+      "destination"
+     ]
+    ],
+    "traces": [
+     "offering_left"
+    ]
+   },
+   "burn": {
+    "plan": [
+     [
+      "grasp",
+      "actor",
+      "material"
+     ],
+     [
+      "carry",
+      "material",
+      "destination"
+     ],
+     [
+      "ignite",
+      "material"
+     ],
+     [
+      "rite",
+      "actor",
+      "destination"
+     ]
+    ],
+    "place": [
+     "fire"
+    ],
+    "traces": [
+     "ash",
+     "smoke_smell"
+    ]
+   },
+   "pour": {
+    "plan": [
+     [
+      "grasp",
+      "actor",
+      "material"
+     ],
+     [
+      "pour",
+      "material",
+      "destination"
+     ],
+     [
+      "rite",
+      "actor",
+      "destination"
+     ]
+    ],
+    "material": [
+     "drink",
+     "liquid"
+    ],
+    "traces": [
+     "stain"
+    ]
+   },
+   "bury": {
+    "plan": [
+     [
+      "grasp",
+      "actor",
+      "material"
+     ],
+     [
+      "dig",
+      "place"
+     ],
+     [
+      "place",
+      "material",
+      "place"
+     ],
+     [
+      "rite",
+      "actor",
+      "place"
+     ]
+    ],
+    "place": [
+     "ground"
+    ],
+    "traces": [
+     "dug_earth"
+    ]
+   },
+   "water": {
+    "plan": [
+     [
+      "grasp",
+      "actor",
+      "material"
+     ],
+     [
+      "throw",
+      "material",
+      "destination"
+     ],
+     [
+      "rite",
+      "actor",
+      "destination"
+     ]
+    ],
+    "place": [
+     "water"
+    ],
+    "traces": []
+   }
+  },
+  "harder": [
+   "custom_strange"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   5,
+   1,
+   60
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "material",
+     "state",
+     "thing.offered",
+     "yes"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "record",
+     "offering",
+     "material"
+    ]
+   ],
+   "full+custom": [
+    [
+     "material",
+     "state",
+     "thing.offered",
+     "yes"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve_much"
+    ],
+    [
+     "actor",
+     "record",
+     "offering",
+     "material"
+    ],
+    [
+     "audience",
+     "tie",
+     "trust",
+     "up"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "society": [
+   "foreign_thing",
+   "foreign_rite"
+  ],
+  "cues": [
+   "sacred_here",
+   "festival_today",
+   "grief",
+   "grave_here"
+  ]
+ },
+ "sacrifice_beast": {
+  "atus": "140102",
+  "group": "offering",
+  "species": "hands",
+  "patient": "beast",
+  "custom": "offering",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "patient_near",
+   "patient_alive",
+   "patient_held"
+  ],
+  "instrument": [
+   "sharp"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "rite",
+    "actor",
+    "patient"
+   ],
+   [
+    "cut",
+    "patient",
+    "instrument"
+   ],
+   [
+    "pour",
+    "patient",
+    "destination"
+   ],
+   [
+    "rite",
+    "actor",
+    "destination"
+   ]
+  ],
+  "skill": "craft",
+  "diff": "average",
+  "harder": [
+   "patient_struggles",
+   "dull_tool",
+   "dark",
+   "custom_strange"
+  ],
+  "easier": [
+   "custom_known",
+   "patient_tame"
+  ],
+  "work_min": [
+   10,
+   2,
+   60
+  ],
+  "met": "hands",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "life",
+     "dead"
+    ],
+    [
+     "actor",
+     "record",
+     "sacrifice",
+     "patient"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ],
+   "full+custom": [
+    [
+     "patient",
+     "state",
+     "life",
+     "dead"
+    ],
+    [
+     "actor",
+     "record",
+     "sacrifice",
+     "patient"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve_much"
+    ],
+    [
+     "audience",
+     "tie",
+     "trust",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "state",
+     "life",
+     "dead"
+    ],
+    [
+     "actor",
+     "record",
+     "sacrifice",
+     "patient"
+    ]
+   ],
+   "spoil": [
+    [
+     "patient",
+     "wound",
+     "cut",
+     "moderate"
+    ]
+   ],
+   "harm": [
+    [
+     "actor",
+     "wound",
+     "cut",
+     "minor"
+    ],
+    [
+     "patient",
+     "wound",
+     "cut",
+     "minor"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": true
+  },
+  "traces": [
+   "blood_stain"
+  ],
+  "society": [
+   "foreign_beast"
+  ],
+  "cues": [
+   "festival_today",
+   "sacred_here"
+  ]
+ },
+ "fast": {
+  "atus": "140102",
+  "group": "fast",
+  "species": "speech",
+  "patient": "self",
+  "custom": "fast",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "stop",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "duration": "fast.days",
+  "process_always": true,
+  "passive": true,
+  "work_min": [
+   1440,
+   60,
+   86400
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.fasting",
+     "start"
+    ],
+    [
+     "actor",
+     "record",
+     "fast",
+     "topic"
+    ]
+   ],
+   "full+custom": [
+    [
+     "actor",
+     "state",
+     "body.fasting",
+     "start"
+    ],
+    [
+     "actor",
+     "record",
+     "fast",
+     "topic"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "fast_season",
+   "grief",
+   "vow_made"
+  ]
+ },
+ "break_fast": {
+  "atus": "1202",
+  "group": "fast",
+  "species": "any",
+  "patient": "self",
+  "custom": "fast",
+  "needs": [
+   "awake",
+   "conscious",
+   "fasting"
+  ],
+  "material": [
+   "food"
+  ],
+  "plan": [
+   [
+    "stop",
+    "actor"
+   ],
+   [
+    "grasp",
+    "actor",
+    "material"
+   ],
+   [
+    "ingest",
+    "actor",
+    "material"
+   ]
+  ],
+  "work_min": [
+   15,
+   2,
+   90
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.fasting",
+     "stop"
+    ],
+    [
+     "actor",
+     "need",
+     "kcal",
+     "portion:material"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "fasting"
+  ]
+ },
+ "vigil": {
+  "atus": "140102",
+  "group": "prayer",
+  "species": "speech",
+  "patient": "self",
+  "custom": "prayer",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor",
+    "manner"
+   ],
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "composure",
+  "diff": "hard",
+  "harder": [
+   "sleepy",
+   "cold",
+   "pain"
+  ],
+  "easier": [
+   "custom_known",
+   "partner"
+  ],
+  "process_always": true,
+  "work_min": [
+   360,
+   60,
+   720
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "need",
+     "sleep",
+     "defer"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "record",
+     "vigil",
+     "topic"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "need",
+     "sleep",
+     "defer"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "need",
+     "sleep",
+     "defer"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "night",
+   "grief",
+   "passage_due"
+  ]
+ },
+ "meditate": {
+  "atus": "140102",
+  "group": "prayer",
+  "species": "speech",
+  "patient": "self",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "posture",
+    "actor",
+    "manner"
+   ],
+   [
+    "breathe_hold",
+    "actor"
+   ],
+   [
+    "perceive",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "skill": "composure",
+  "diff": "average",
+  "harder": [
+   "noise",
+   "pain",
+   "cold",
+   "fear"
+  ],
+  "easier": [
+   "custom_known",
+   "sacred"
+  ],
+  "work_min": [
+   20,
+   2,
+   240
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve_much"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "down"
+    ],
+    [
+     "actor",
+     "skill",
+     "composure",
+     "practice"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ],
+   "fail": []
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "idle",
+   "sacred_here",
+   "grief"
+  ]
+ },
+ "ablution": {
+  "atus": "140102",
+  "group": "purity",
+  "species": "any",
+  "patient": "self",
+  "custom": "ablution",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "place": [
+   "water"
+  ],
+  "plan": [
+   [
+    "wet",
+    "actor"
+   ],
+   [
+    "remove_substance",
+    "actor"
+   ],
+   [
+    "rite",
+    "actor",
+    "place"
+   ]
+  ],
+  "work_min": [
+   5,
+   1,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.pure",
+     "yes"
+    ],
+    [
+     "actor",
+     "state",
+     "body.wet",
+     "some"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "wet_patch"
+  ],
+  "cues": [
+   "sacred_here",
+   "rite_soon",
+   "corpse_touched"
+  ]
+ },
+ "divine": {
+  "atus": "140102",
+  "group": "omen",
+  "species": "speech",
+  "custom": "divination",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "instrument_opt": [
+   "lots",
+   "bones",
+   "dice",
+   "water_vessel"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "instrument"
+   ],
+   [
+    "throw",
+    "instrument"
+   ],
+   [
+    "perceive",
+    "actor",
+    "instrument"
+   ],
+   [
+    "recall",
+    "actor",
+    "topic"
+   ]
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "easier": [
+   "custom_known",
+   "instrument"
+  ],
+  "harder": [
+   "custom_strange"
+  ],
+  "work_min": [
+   10,
+   1,
+   60
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "known",
+     "omen",
+     "omen"
+    ],
+    [
+     "actor",
+     "mood",
+     "omen",
+     "omen"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "known",
+     "omen",
+     "unclear"
+    ]
+   ],
+   "fail": [
+    [
+     "actor",
+     "known",
+     "omen",
+     "unclear"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "fear",
+   "passage_due",
+   "before_journey"
+  ]
+ },
+ "read_scripture": {
+  "atus": "140102",
+  "group": "prayer",
+  "species": "speech",
+  "patient": "thing",
+  "needs": [
+   "awake",
+   "conscious",
+   "light",
+   "literate",
+   "patient_near"
+  ],
+  "patient_props": [
+   "text"
+  ],
+  "plan": [
+   [
+    "grasp",
+    "actor",
+    "patient"
+   ],
+   [
+    "read_mark",
+    "patient"
+   ],
+   [
+    "say",
+    "actor",
+    "topic"
+   ]
+  ],
+  "work_min": [
+   20,
+   2,
+   180
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "known",
+     "text",
+     "patient"
+    ],
+    [
+     "audience",
+     "known",
+     "text",
+     "patient"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "sacred_text_near"
+  ]
+ },
+ "vow": {
+  "atus": "140102",
+  "group": "prayer",
+  "species": "speech",
+  "custom": "prayer",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "say",
+    "actor",
+    "topic"
+   ],
+   [
+    "bind",
+    "actor",
+    "topic"
+   ]
+  ],
+  "work_min": [
+   2,
+   1,
+   20
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "vow",
+     "topic"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "audience",
+     "tie",
+     "trust",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "grief",
+   "fear",
+   "sacred_here"
+  ]
+ },
+ "attend_rite": {
+  "atus": "140101",
+  "group": "service",
+  "species": "any",
+  "needs": [
+   "awake",
+   "conscious",
+   "rite_here"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "place"
+   ],
+   [
+    "perceive",
+    "actor"
+   ],
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   60,
+   5,
+   360
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "record",
+     "attended",
+     "topic"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "rite_here"
+  ]
+ },
+ "lead_rite": {
+  "atus": "140102",
+  "group": "service",
+  "species": "speech",
+  "custom": "rites",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice"
+  ],
+  "plan": [
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "say",
+    "actor",
+    "topic"
+   ],
+   [
+    "gesture",
+    "actor"
+   ],
+   [
+    "declare",
+    "patient",
+    "topic"
+   ]
+  ],
+  "skill": "insight",
+  "diff": "average",
+  "harder": [
+   "custom_strange",
+   "noise"
+  ],
+  "easier": [
+   "custom_known",
+   "sacred"
+  ],
+  "work_min": [
+   60,
+   5,
+   480
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "rite",
+     "topic"
+    ],
+    [
+     "audience",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "actor",
+     "record",
+     "rite",
+     "topic"
+    ]
+   ],
+   "fail": [
+    [
+     "audience",
+     "tie",
+     "respect",
+     "down"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "rite_without_right",
+   "foreign_rite"
+  ],
+  "cues": [
+   "festival_today",
+   "passage_due",
+   "sacred_here"
+  ]
+ },
+ "name_child": {
+  "atus": "1202",
+  "group": "passage",
+  "species": "speech",
+  "patient": "child",
+  "custom": "passage.birth",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "patient_near",
+   "patient_alive"
+  ],
+  "plan": [
+   [
+    "carry",
+    "patient"
+   ],
+   [
+    "rite",
+    "actor",
+    "patient"
+   ],
+   [
+    "declare",
+    "patient",
+    "topic"
+   ]
+  ],
+  "work_min": [
+   20,
+   2,
+   180
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "record",
+     "named",
+     "topic"
+    ],
+    [
+     "audience",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "rite_without_right"
+  ],
+  "cues": [
+   "newborn_here"
+  ]
+ },
+ "coming_of_age": {
+  "atus": "1202",
+  "group": "passage",
+  "species": "speech",
+  "patient": "other",
+  "custom": "passage.age",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "patient_near",
+   "patient_consent"
+  ],
+  "plan": [
+   [
+    "rite",
+    "actor",
+    "patient"
+   ],
+   [
+    "body_contact",
+    "actor",
+    "patient"
+   ],
+   [
+    "declare",
+    "patient",
+    "topic"
+   ]
+  ],
+  "skill": "composure",
+  "diff": "easy",
+  "harder": [
+   "custom_strange"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   120,
+   10,
+   1440
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "record",
+     "coming_of_age",
+     "patient"
+    ],
+    [
+     "patient",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "record",
+     "coming_of_age",
+     "patient"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "society": [
+   "rite_without_right"
+  ],
+  "cues": [
+   "passage_due"
+  ]
+ },
+ "wedding_feast": {
+  "atus": "1202",
+  "group": "passage",
+  "species": "any",
+  "custom": "passage.wedding",
+  "needs": [
+   "awake",
+   "conscious",
+   "partner"
+  ],
+  "material_opt": [
+   "food",
+   "drink"
+  ],
+  "plan": [
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "ingest",
+    "actor",
+    "material"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "process_always": true,
+  "work_min": [
+   360,
+   60,
+   4320
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "wedding_feast",
+     "recipient"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ],
+   "full+custom": [
+    [
+     "actor",
+     "record",
+     "wedding_feast",
+     "recipient"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "trampled",
+   "feast_leftovers"
+  ],
+  "cues": [
+   "wedding_soon"
+  ]
+ },
+ "bury": {
+  "atus": "1202",
+  "group": "death",
+  "species": "hands",
+  "patient": "corpse",
+  "custom": "burial",
+  "needs": [
+   "awake",
+   "conscious",
+   "patient_near",
+   "patient_dead"
+  ],
+  "plan": [
+   [
+    "dig",
+    "place",
+    "instrument"
+   ],
+   [
+    "carry",
+    "patient",
+    "place"
+   ],
+   [
+    "place",
+    "patient",
+    "place"
+   ],
+   [
+    "dig",
+    "place"
+   ],
+   [
+    "rite",
+    "actor",
+    "place"
+   ]
+  ],
+  "variant_from": "burial.mode",
+  "variants": {
+   "inhume": {
+    "plan": [
+     [
+      "dig",
+      "place",
+      "instrument"
+     ],
+     [
+      "carry",
+      "patient",
+      "place"
+     ],
+     [
+      "place",
+      "patient",
+      "place"
+     ],
+     [
+      "dig",
+      "place"
+     ],
+     [
+      "rite",
+      "actor",
+      "place"
+     ]
+    ],
+    "place": [
+     "ground"
+    ],
+    "instrument_opt": [
+     "digging"
+    ],
+    "work_min": [
+     240,
+     60,
+     720
+    ],
+    "met": "arm_work",
+    "traces": [
+     "grave"
+    ]
+   },
+   "cremate": {
+    "plan": [
+     [
+      "carry",
+      "material",
+      "place"
+     ],
+     [
+      "place",
+      "patient",
+      "place"
+     ],
+     [
+      "ignite",
+      "material"
+     ],
+     [
+      "keep_doing",
+      "actor"
+     ],
+     [
+      "rite",
+      "actor",
+      "place"
+     ]
+    ],
+    "place": [
+     "fire"
+    ],
+    "material": [
+     "fuel"
+    ],
+    "work_min": [
+     360,
+     120,
+     720
+    ],
+    "met": "arm_work",
+    "traces": [
+     "pyre_ash",
+     "smoke_smell"
+    ]
+   },
+   "cairn": {
+    "plan": [
+     [
+      "carry",
+      "patient",
+      "place"
+     ],
+     [
+      "place",
+      "patient",
+      "place"
+     ],
+     [
+      "carry",
+      "material",
+      "place"
+     ],
+     [
+      "place",
+      "material",
+      "place"
+     ],
+     [
+      "rite",
+      "actor",
+      "place"
+     ]
+    ],
+    "material": [
+     "stones"
+    ],
+    "work_min": [
+     180,
+     60,
+     600
+    ],
+    "met": "lifting",
+    "traces": [
+     "cairn"
+    ]
+   },
+   "water": {
+    "plan": [
+     [
+      "carry",
+      "patient",
+      "destination"
+     ],
+     [
+      "place",
+      "patient",
+      "destination"
+     ],
+     [
+      "rite",
+      "actor",
+      "destination"
+     ]
+    ],
+    "place": [
+     "water"
+    ],
+    "work_min": [
+     60,
+     20,
+     240
+    ],
+    "met": "carry_up7",
+    "traces": []
+   },
+   "expose": {
+    "plan": [
+     [
+      "carry",
+      "patient",
+      "destination"
+     ],
+     [
+      "place",
+      "patient",
+      "destination"
+     ],
+     [
+      "rite",
+      "actor",
+      "destination"
+     ]
+    ],
+    "place_opt": [
+     "high_place"
+    ],
+    "work_min": [
+     90,
+     30,
+     300
+    ],
+    "met": "carry_up7",
+    "traces": [
+     "exposed_body"
+    ]
+   }
+  },
+  "harder": [
+   "heavy_alone",
+   "custom_strange",
+   "frozen_ground"
+  ],
+  "easier": [
+   "partner",
+   "custom_known"
+  ],
+  "process_always": true,
+  "work_min": [
+   240,
+   60,
+   720
+  ],
+  "met": "arm_work",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "body.disposal",
+     "mode"
+    ],
+    [
+     "actor",
+     "record",
+     "funeral",
+     "patient"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "full+custom": [
+    [
+     "patient",
+     "state",
+     "body.disposal",
+     "mode"
+    ],
+    [
+     "actor",
+     "record",
+     "funeral",
+     "patient"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve_much"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "trespass_grave",
+   "foreign_rite"
+  ],
+  "cues": [
+   "corpse_here"
+  ]
+ },
+ "mourn": {
+  "atus": "1202",
+  "group": "death",
+  "species": "voice",
+  "custom": "mourning",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "plan": [
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "express",
+    "actor"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   20,
+   1,
+   240
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "corpse_here",
+   "grief",
+   "grave_here"
+  ]
+ },
+ "keep_mourning": {
+  "atus": "1202",
+  "group": "death",
+  "species": "any",
+  "patient": "self",
+  "custom": "mourning",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "ash",
+   "mourning_cloth"
+  ],
+  "plan": [
+   [
+    "apply_substance",
+    "material",
+    "actor"
+   ],
+   [
+    "wear",
+    "material"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "duration": "mourning.days",
+  "process_always": true,
+  "passive": true,
+  "work_min": [
+   10080,
+   1440,
+   525600
+  ],
+  "met": "rest",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "state",
+     "body.mourning",
+     "start"
+    ],
+    [
+     "actor",
+     "record",
+     "mourning",
+     "topic"
+    ]
+   ],
+   "full+custom": [
+    [
+     "actor",
+     "state",
+     "body.mourning",
+     "start"
+    ],
+    [
+     "actor",
+     "record",
+     "mourning",
+     "topic"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "cues": [
+   "grief",
+   "kin_died"
+  ]
+ },
+ "memorial": {
+  "atus": "1202",
+  "group": "death",
+  "species": "any",
+  "custom": "memorial",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "food",
+   "drink"
+  ],
+  "plan": [
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "say",
+    "actor",
+    "topic"
+   ],
+   [
+    "ingest",
+    "actor",
+    "material"
+   ],
+   [
+    "rite",
+    "actor",
+    "place"
+   ]
+  ],
+  "work_min": [
+   60,
+   5,
+   360
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "record",
+     "memorial",
+     "topic"
+    ]
+   ],
+   "full+custom": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve_much"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "record",
+     "memorial",
+     "topic"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "feast_leftovers"
+  ],
+  "cues": [
+   "memorial_due",
+   "grief",
+   "grave_here"
+  ]
+ },
+ "visit_grave": {
+  "atus": "1202",
+  "group": "death",
+  "species": "any",
+  "custom": "memorial",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs"
+  ],
+  "place": [
+   "grave"
+  ],
+  "material_opt": [
+   "flowers",
+   "food",
+   "offerable"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "place"
+   ],
+   [
+    "perceive",
+    "actor",
+    "place"
+   ],
+   [
+    "recall",
+    "actor",
+    "topic"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ]
+  ],
+  "work_min": [
+   30,
+   5,
+   120
+  ],
+  "met": "walk3_2",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "worsen"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "offering_left",
+   "footprints"
+  ],
+  "cues": [
+   "grave_here",
+   "memorial_due"
+  ]
+ },
+ "mark_grave": {
+  "atus": "1202",
+  "group": "death",
+  "species": "hands",
+  "custom": "burial",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands2",
+   "can_lift"
+  ],
+  "place": [
+   "grave"
+  ],
+  "material": [
+   "stones",
+   "wood_post",
+   "heavy_stone"
+  ],
+  "plan": [
+   [
+    "carry",
+    "material",
+    "place"
+   ],
+   [
+    "dig",
+    "place"
+   ],
+   [
+    "place",
+    "material",
+    "place"
+   ]
+  ],
+  "work_min": [
+   60,
+   10,
+   300
+  ],
+  "met": "lifting",
+  "fx": {
+   "full": [
+    [
+     "place",
+     "state",
+     "place.grave",
+     "marked"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "grave_marker"
+  ],
+  "cues": [
+   "grave_here"
+  ]
+ },
+ "celebrate": {
+  "atus": "120201",
+  "group": "feast",
+  "species": "any",
+  "custom": "festival",
+  "needs": [
+   "awake",
+   "conscious"
+  ],
+  "material_opt": [
+   "food",
+   "drink"
+  ],
+  "plan": [
+   [
+    "rite",
+    "actor",
+    "place"
+   ],
+   [
+    "ingest",
+    "actor",
+    "material"
+   ],
+   [
+    "emit_sound",
+    "actor"
+   ],
+   [
+    "move_self",
+    "actor"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   180,
+   10,
+   1440
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ]
+   ],
+   "full+custom": [
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve_much"
+    ],
+    [
+     "actor",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve"
+    ],
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "actor",
+     "record",
+     "festival",
+     "topic"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "trampled",
+   "feast_leftovers"
+  ],
+  "cues": [
+   "festival_today"
+  ]
+ },
+ "host_feast": {
+  "atus": "120201",
+  "group": "feast",
+  "species": "hands",
+  "needs": [
+   "awake",
+   "conscious",
+   "hands1",
+   "partner"
+  ],
+  "material": [
+   "food"
+  ],
+  "material_opt": [
+   "drink"
+  ],
+  "plan": [
+   [
+    "place",
+    "material",
+    "place"
+   ],
+   [
+    "transfer_possession",
+    "material",
+    "recipient"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "ingest",
+    "actor",
+    "material"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ]
+  ],
+  "process_always": true,
+  "work_min": [
+   180,
+   30,
+   720
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve"
+    ],
+    [
+     "actor",
+     "record",
+     "feast",
+     "topic"
+    ]
+   ],
+   "full+custom": [
+    [
+     "partners",
+     "tie",
+     "close",
+     "up"
+    ],
+    [
+     "partners",
+     "tie",
+     "respect",
+     "up"
+    ],
+    [
+     "actor",
+     "mood",
+     "p",
+     "improve_much"
+    ],
+    [
+     "actor",
+     "record",
+     "feast",
+     "topic"
+    ]
+   ]
+  },
+  "uses": {
+   "material": 1
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "traces": [
+   "feast_leftovers"
+  ],
+  "society": [
+   "foreign_thing"
+  ],
+  "cues": [
+   "festival_today",
+   "guests_here"
+  ]
+ },
+ "pilgrimage": {
+  "atus": "140102",
+  "group": "pilgrim",
+  "species": "legs",
+  "custom": "sacred",
+  "needs": [
+   "awake",
+   "conscious",
+   "legs",
+   "destination_known"
+  ],
+  "plan": [
+   [
+    "move_self",
+    "actor",
+    "destination"
+   ],
+   [
+    "keep_doing",
+    "actor"
+   ],
+   [
+    "rite",
+    "actor",
+    "destination"
+   ]
+  ],
+  "duration": "walk.destination",
+  "process_always": true,
+  "work_min": [
+   480,
+   30,
+   129600
+  ],
+  "met": "walk4_8",
+  "harder": [
+   "custom_strange"
+  ],
+  "fx": {
+   "full": [
+    [
+     "actor",
+     "record",
+     "pilgrimage",
+     "destination"
+    ],
+    [
+     "actor",
+     "mood",
+     "stress",
+     "relieve_much"
+    ],
+    [
+     "audience",
+     "tie",
+     "respect",
+     "up"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "traces": [
+   "footprints"
+  ],
+  "society": [
+   "trespass_sacred"
+  ],
+  "cues": [
+   "vow_made",
+   "grief"
+  ]
+ },
+ "teach_faith": {
+  "atus": "140105",
+  "group": "service",
+  "species": "speech",
+  "patient": "other",
+  "custom": "prayer",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "patient_near"
+  ],
+  "plan": [
+   [
+    "say",
+    "actor",
+    "patient"
+   ],
+   [
+    "gesture",
+    "actor"
+   ],
+   [
+    "practice",
+    "patient",
+    "topic"
+   ]
+  ],
+  "skill": "persuasion",
+  "diff": "average",
+  "harder": [
+   "foreign_tongue",
+   "custom_strange"
+  ],
+  "easier": [
+   "custom_known"
+  ],
+  "work_min": [
+   30,
+   5,
+   180
+  ],
+  "met": "sedentary",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "known",
+     "prayer",
+     "topic"
+    ],
+    [
+     "patient",
+     "tie",
+     "trust",
+     "up"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "known",
+     "prayer",
+     "topic"
+    ]
+   ],
+   "fail": [
+    [
+     "patient",
+     "tie",
+     "close",
+     "down"
+    ]
+   ]
+  },
+  "sign": {
+   "see": false,
+   "hear": true,
+   "smell": false
+  },
+  "cues": [
+   "child_near"
+  ]
+ },
+ "consecrate": {
+  "atus": "140102",
+  "group": "service",
+  "species": "speech",
+  "patient": "thing_or_place",
+  "custom": "rites",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice",
+   "patient_near"
+  ],
+  "material_opt": [
+   "water",
+   "incense",
+   "fire_brand"
+  ],
+  "plan": [
+   [
+    "rite",
+    "actor",
+    "patient"
+   ],
+   [
+    "apply_substance",
+    "material",
+    "patient"
+   ],
+   [
+    "declare",
+    "patient",
+    "topic"
+   ]
+  ],
+  "work_min": [
+   20,
+   2,
+   120
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "state",
+     "sacred",
+     "yes"
+    ],
+    [
+     "actor",
+     "record",
+     "consecrated",
+     "patient"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": false,
+   "smell": false
+  },
+  "society": [
+   "rite_without_right",
+   "foreign_thing_claim"
+  ],
+  "cues": [
+   "sacred_here"
+  ]
+ },
+ "curse": {
+  "atus": "140102",
+  "group": "omen",
+  "species": "speech",
+  "custom": "rites",
+  "needs": [
+   "awake",
+   "conscious",
+   "voice"
+  ],
+  "plan": [
+   [
+    "rite",
+    "actor",
+    "recipient"
+   ],
+   [
+    "say",
+    "actor",
+    "recipient"
+   ],
+   [
+    "express",
+    "actor"
+   ]
+  ],
+  "work_min": [
+   2,
+   1,
+   30
+  ],
+  "met": "stand",
+  "fx": {
+   "full": [
+    [
+     "recipient",
+     "mood",
+     "a",
+     "up"
+    ],
+    [
+     "recipient",
+     "tie",
+     "grudge",
+     "up"
+    ],
+    [
+     "recipient",
+     "tie",
+     "close",
+     "down"
+    ],
+    [
+     "audience",
+     "tie",
+     "close",
+     "down"
+    ]
+   ]
+  },
+  "sign": {
+   "see": true,
+   "hear": true,
+   "smell": false
+  },
+  "society": [
+   "curse"
+  ],
+  "cues": []
+ }
+}
