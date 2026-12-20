@@ -92,3 +92,32 @@ Upstream API changes we-fight would like. Each has a local workaround already in
 
 - RESOLVED: item 1 (Grabbed) - `FightStatus::Grabbed`; a body hold sets it on the target and `Op::Release` clears it when the last body hold ends (also for numb hands); `predicates::held` reads it. Test in `grapple_cases`.
 - OPEN: items 2-10, 12-14.
+
+## Integration round 4 status (2026-12-20)
+
+Checked against the tree (integration v2). Contract lines are crates/we-contracts/src/fight.rs.
+
+- RESOLVED: item 3. FightArena.body_r_m (fight.rs:146) is read at movement.rs:187 (approach stops at 2 body radii)
+  and grapple.rs:152. FightPlace.surface (fight.rs:129) is read at shove.rs:115 (edge fall surface; test
+  `edge_fall_lands_on_the_place_surface`). FightPlace.line_side (fight.rs:126, the pass 5 request) is read at
+  movement.rs:234 (test `breach_needs_an_enemy_line`). FightCtx.body_r_m and FightCtx.surfaces are gone
+  (ctx.rs:81-91).
+- RESOLVED: item 9 and the pass 5 `consumed` request. FightItem.wet_mass_kg (fight.rs:240) is read at rescue.rs:50
+  (drag load in water, test `wet_mass_weighs_in_water_only`). FightItem.consumed (fight.rs:243) is read at rescue.rs:169 (test
+  `reusable_aid_item_stays`). FightCtx.wet_mass_kg and the pass 5 FightCtx.reusable set are gone; FightItem.consumed
+  replaced FightCtx.reusable.
+- RESOLVED: item 10. FightArena.place (fight.rs:143) feeds effect_of at resolve.rs:62 (Effect::Move, test
+  `world_place_emits_moves`). FightCtx.world_place is gone.
+- OPEN: items 2, 4-8, 12-14.
+  - Item 4 also covers s10 5.5 step 4 (finding SPEC5-03): strike.rs:26-28 still treats every rear strike as unaware,
+    and kernel.rs:403 still uses SIGNAL_SIZE_M = 1.7 with no sound. The port has only `signal: f64`, so the resolver
+    cannot pass occluded = rear, the attacker's height or the blow's sound level. Request (we-contracts):
+    `FightPorts::passive_attention(&self, observer, signal: &FightSignal, env)` with
+    `FightSignal { distance_m, size_m, occluded, source_db: Option<f64>, ambient_db: Option<f64> }`, plus a blow sound
+    level (FightEnv.sound_db or FightParams.blow_db [unverified]). Until then the early `rear => false` stays.
+    Dropping it before then would make rear attackers visible.
+  - Morale mods (we-links request 3, finding REQ-LINKS-3): not done. The w2 3.11 morale rule needs we-mind
+    (fear_intensity, MoraleEventKind, Traits), and ARCHITECTURE.md:189 limits we-fight to contracts and checks
+    (layer 2, while we-mind is layer 3). So the rule cannot move into KernelPorts::morale. In the intended design
+    (ARCHITECTURE.md:214), FightPorts::morale is the hook and we-links implements it. A contract-level
+    `MoraleMods`, or passing the fight's events with a stream (item 6), would be a we-contracts change.

@@ -299,6 +299,28 @@ fn shove_into_water_and_off_edge() {
     assert_eq!(r.state.bodies[&p(9)].wounds.len(), 1);
 }
 
+/// FightPlace.surface (requests/we-fight.md item 3, round 4): an edge fall lands on the place's own
+/// surface, and a place without one lands on dry ground.
+#[test]
+fn edge_fall_lands_on_the_place_surface() {
+    let moves: Vec<_> = [1, 2, 3].iter().map(|n| mv(p(*n), MoveKind::Shove, at(p(9)), TargetKind::Enemy)).collect();
+    let ports = StubPorts { fixed_roll: Some(1), ..StubPorts::default() };
+    let c = ctx();
+    let landed_on = |surface: Option<Surface>| {
+        let mut st = state(&[(1, -0.5, 0.0, 1), (2, -0.5, 0.3, 1), (3, -0.5, -0.3, 1), (9, 0.0, 0.0, 2)]);
+        let z = place(&mut st, 2, 5.7, 0.0, 3.0, FightPlaceKind::Edge);
+        let pl = st.arena.places.get_mut(&z).unwrap();
+        pl.drop_m = Some(4.0);
+        pl.beyond = Some(Xy::new(12.0, 0.0));
+        pl.surface = surface;
+        let r = run(&st, moves.clone(), &ports, &c);
+        let e = r.events.iter().find(|e| e.code.as_str() == "off_edge").expect("off edge");
+        e.data.get()["surface"].clone()
+    };
+    assert_eq!(landed_on(Some(Surface::Snow)), serde_json::json!("snow"));
+    assert_eq!(landed_on(None), serde_json::json!("dry"));
+}
+
 #[test]
 fn hold_and_cover() {
     let st = state(&[(1, 0.0, 0.0, 1), (2, 2.0, 1.0, 2), (3, 2.0, 0.0, 2)]);
