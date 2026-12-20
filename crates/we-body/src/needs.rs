@@ -238,7 +238,7 @@ pub struct Reserves {
     /// \[NEW\] 8.2 animals use Kleiber BMR and a water need scaled by BMR.
     #[serde(default)]
     pub kleiber: bool,
-    /// Water norm, ml/day (`water_norm_for` the mass, age and sex at creation).
+    /// Water norm, ml/day (`water_norm_for` the mass, age and sex; renewed by `Body::grow_to`).
     pub water_norm_ml_day: f64,
     pub dead: Option<ReserveDeath>,
     pub flags: BTreeSet<ReserveFlag>,
@@ -356,6 +356,21 @@ impl Reserves {
         } else {
             MIN_URINE_ML_DAY * (self.water_norm_ml_day / adult).max(0.0)
         }
+    }
+    /// \[NEW\] Energy the ledger spends over `minutes` world minutes at a mean MET `met` (a value
+    /// <= 0 counts as rest, 1) with an extra demand of `extra_kcal_day`, kcal: BMR per Earth day plus
+    /// the work above rest, exactly the debit of `step` (s06 3.3). Physiological rates run per Earth
+    /// minute whatever the local day length, so a ration sized by this keeps the mass, while a ration
+    /// per local day overfeeds on a short day and starves on a long one (integration v2, T1).
+    pub fn spend_kcal(&self, minutes: f64, met: f64, extra_kcal_day: f64) -> f64 {
+        let minutes = minutes.max(0.0);
+        let met = if met > 0.0 { met } else { 1.0 };
+        self.bmr() / EARTH_DAY_MIN * minutes + (met - 1.0).max(0.0) * self.kg * minutes / 60.0 + extra_kcal_day / EARTH_DAY_MIN * minutes
+    }
+    /// \[NEW\] Water the norm turns over in `minutes` world minutes, ml: the water norm per Earth day
+    /// (the resting loss of `step` when the thermal model gives no insensible loss).
+    pub fn norm_water_ml(&self, minutes: f64) -> f64 {
+        self.ml_per_min() * minutes.max(0.0)
     }
     /// BMR minutes owed.
     pub fn owed_min(&self) -> f64 {
@@ -505,8 +520,7 @@ impl Reserves {
         self.gut_kcal -= k_abs;
         let ml_abs = ml_in.min(self.gut_ml).min(p.gut_absorb_ml_min * minutes).max(0.0);
         self.gut_ml -= ml_abs;
-        let met = if loss.met > 0.0 { loss.met } else { 1.0 };
-        let need = self.bmr() / EARTH_DAY_MIN * minutes + (met - 1.0).max(0.0) * self.kg * minutes / 60.0 + loss.extra_kcal_day / EARTH_DAY_MIN * minutes;
+        let need = self.spend_kcal(minutes, loss.met, loss.extra_kcal_day);
         self.credit(k_abs, cap);
         self.debit(need);
         // water

@@ -165,6 +165,10 @@ pub fn old_wound_factor(sev: u8) -> f64 {
     }
 }
 
+/// \[NEW\] 8.10 age at which growth ends, years: from it `BodyProfile::grow` keeps the height and
+/// `Body::grow_to` no longer adds growth tissue to the reserves.
+pub const GROWTH_END_Y: f64 = 20.0;
+
 /// Generated once per person (deterministic from seed, pid).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -319,7 +323,7 @@ impl BodyProfile {
         self.kg / (self.cm / 100.0 * self.cm / 100.0)
     }
     /// \[NEW\] 8.10 growth and ageing: the profile at a new age along the same percentiles (height z,
-    /// BMI z, fitness noise). Adults (>= 20) keep their height; mass follows the BMI curve.
+    /// BMI z, fitness noise). Adults (>= `GROWTH_END_Y`) keep their height; mass follows the BMI curve.
     pub fn grow(&self, new_age: f64) -> Result<BodyProfile, CheckError> {
         let new_age = clamp(new_age, 0.0, MAX_AGE_Y);
         let (cm_new, kg_new) = anthropometry(new_age, self.sex, &self.pop, self.z_cm, self.z_bmi)?;
@@ -327,7 +331,7 @@ impl BodyProfile {
         let mut out = self.clone();
         out.age = new_age;
         // Keep any individual deviation (starvation, overrides) as a ratio to the curve.
-        out.cm = if self.age >= 20.0 && new_age >= 20.0 { self.cm } else { self.cm * cm_new / cm_old.max(1e-9) };
+        out.cm = if self.age >= GROWTH_END_Y && new_age >= GROWTH_END_Y { self.cm } else { self.cm * cm_new / cm_old.max(1e-9) };
         out.kg = self.kg * kg_new / kg_old.max(1e-9);
         out.fat_frac = deurenberg_fat(out.bmi(), new_age, self.sex);
         let base = make_body(new_age, 0.0, &[], &BodyOverrides::new())?;

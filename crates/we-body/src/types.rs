@@ -240,6 +240,13 @@ impl Wound {
             limb_told: 0,
         }
     }
+    /// \[NEW\] Whether the wound fits the wound schema (w1 3.15 c, s06 2): severity 0..=5, a finite
+    /// non-negative bleed rate, age and tourniquet time, and healing progress in 0..=1. The typed
+    /// struct makes a wrong shape unrepresentable, but a stored row can still carry such values.
+    pub fn fits_schema(&self) -> bool {
+        let nonneg = |x: f64| x.is_finite() && x >= 0.0;
+        self.severity <= 5 && nonneg(self.bleed_ml_min) && nonneg(self.age_s) && self.tourniquet_s.is_none_or(nonneg) && self.healed.is_finite() && (0.0..=1.0).contains(&self.healed)
+    }
     /// The physics kind of the checks kernel (burn, frost and crush count as blunt).
     pub fn damage_kind(&self) -> DamageKind {
         damage_kind(self.kind)
@@ -488,7 +495,8 @@ impl Sink<'_> {
     }
 }
 
-/// A data gap: the environment genuinely lacked a value (engine diagnostics only, 7.17).
+/// A data gap: the environment (or a stored body row) genuinely lacked a value (engine diagnostics
+/// only, 7.17).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataGap {
@@ -498,6 +506,9 @@ pub enum DataGap {
     Depth,
     HeatFlux,
     Substance,
+    /// \[NEW\] A wound outside the wound schema (`Wound::fits_schema`, w1 3.15 c): it neither bleeds
+    /// nor heals and stays after the valid wounds.
+    WoundRow,
 }
 
 #[cfg(test)]

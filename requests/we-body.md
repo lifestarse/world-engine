@@ -41,3 +41,31 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 - NOTE: item 8 - `libm` is used by we-core (`we_core::math`), so the workspace dependency stays; the build has no warnings.
 - NEW: `Reserves::{felt_dehydration_pct, drink_to_satiety_ml, owed_kcal, owed_water_ml}`, `NeedsView.felt_water_level`, `DRINK_BOUT_MAX_ML`.
 - OPEN: items 2, 4, 5, 7, 9, 10.
+
+## Integration v2 status (2026-12-20, we-body fixer)
+
+- NEW (T1): `Body::sync_mass`, called at the end of every `Body::step` and by `grow_to`: `phys.mass_kg`, `profile.kg`,
+  `effort.mass_kg` (W'0 scaled with the mass) and `profile.fat_frac` follow `needs.reserves` (test
+  `the_physical_body_follows_the_ledger_mass`). The checks body used to keep the birth mass.
+- NEW (T1): `Reserves::spend_kcal(minutes, met, extra_kcal_day)` (the exact ledger debit, per Earth minute),
+  `Reserves::norm_water_ml(minutes)`, `Body::spend_kcal(minutes, &BodyAction)`. The runaway itself is in we-sim
+  `daily::ration`, which fed a ration sized per local day. **Request to we-sim:** size the ration with these and
+  `r.kg`, not `profile.kg`. `profile.kg` now tracks the ledger mass, so a per-kg ration on `profile.kg` would feed
+  back.
+- NEW (WB-07): `Body::grow_to(age)` now ages the reserves (age, cm; a child under `profile::GROWTH_END_Y` gains
+  its curve growth as lean and fat, with kg0 and lean0 raised to match), tbw0, the water norm, VO2max and W'0, and phys
+  (test `grow_to_ages_the_reserves_and_the_physical_body`, `a_fed_toddler_grows_along_its_curve`). **Request to
+  we-sim:** call `body.grow_to(identity_age)` from the daily tick, or at birthdays. Nothing calls it yet.
+- RESOLVED (WB-08, we-body part): child water norm `water_norm_for` (Holliday-Segar under 14 y), gut intake spread
+  over the step, and thirst pain on `felt_water_level` (tests `a_toddler_gets_a_childs_water_norm`,
+  `watered_at_the_norm_nobody_stays_dry_or_thirsty`, `thirst_pain_follows_the_felt_thirst`). **Request to
+  we-mind:** size eat portions by the eater (a share of `bmr * PAL`), not a fixed 700/900 kcal.
+- NEW (we-sim 29): `Wound::fits_schema` and `DataGap::WoundRow`. A wound outside the schema neither bleeds nor
+  heals, stays after the valid wounds, and `Body::step` records the gap in `Body::gaps` (test
+  `a_wound_outside_the_schema_neither_bleeds_nor_heals`). **Request to we-sim:** report the gap as the w1 3.15 c
+  gap.
+- NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, reaction_ms, ctx, params)` and
+  `Body::action_seconds(kind, ..)`. The port is still OPEN: it needs a we-contracts `BodyTiming` port and a we-links
+  implementation.
+- FIXED: the `hold_in_water` doc line sits on `hold_in_water` again (round 4 had put it on `faint_from_fight`).
+- OPEN: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10.

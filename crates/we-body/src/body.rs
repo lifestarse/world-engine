@@ -256,7 +256,7 @@ impl Body {
     pub fn is_acute(&self, env: &we_contracts::body::BodyEnv) -> bool {
         env.in_water()
             || self.water.in_water
-            || self.wounds.iter().any(crate::bleeding::bleeding_active)
+            || self.wounds.iter().filter(|w| w.fits_schema()).any(crate::bleeding::bleeding_active)
             || self.asph.crush.is_some()
             || self.asph.hypoxia_s > 0.0
             || self.holding
@@ -547,11 +547,12 @@ impl Body {
             }
             self.airway = self.water.airway;
         }
-        // bleeding
+        // bleeding (wounds outside the schema do not bleed, w1 3.15 c)
         let v = self.blood_volume_l();
+        let valid = self.valid_wounds_first();
         {
             let mut sink = Sink { epoch: self.epoch, out };
-            self.blood.step(&mut self.wounds, v, h, &self.press, &mut self.vit, at0, &mut sink);
+            self.blood.step(&mut self.wounds[..valid], v, h, &self.press, &mut self.vit, at0, &mut sink);
         }
         // compression
         {
@@ -686,7 +687,7 @@ impl Body {
             }
         }
         // blood restoration while nothing bleeds
-        if !self.wounds.iter().any(crate::bleeding::bleeding_active) {
+        if !self.wounds.iter().filter(|w| w.fits_schema()).any(crate::bleeding::bleeding_active) {
             let v = self.blood_volume_l();
             self.blood.restore(minutes, ctx.day_min, v);
         }
@@ -696,7 +697,11 @@ impl Body {
             let ep = epoch_min(self.epoch);
             let hc = HealCtx { dice: &dice, key: key.sub("heal"), day_min: ctx.day_min, nutrition, params: p };
             let mut sink = Sink { epoch: self.epoch, out };
+            // w1 3.15 c: wounds outside the schema neither heal nor bleed; they stay after the valid ones
+            let valid = self.valid_wounds_first();
+            let unfit = self.wounds.split_off(valid);
             step_healing(&mut self.wounds, start_min, minutes, &hc, &mut self.vit, &|m| (m - ep) * 60.0, &mut sink);
+            self.wounds.extend(unfit);
         }
         let ids: Vec<WoundId> = self.wounds.iter().map(|w| w.id).collect();
         self.press.retain(|k, _| ids.contains(k));
@@ -717,6 +722,8 @@ impl Body {
         let st = PainStates { cold_hands: self.thermal.hand_exposure, hangover: self.intox.hangover(now_min), hunger_level: nv.food_level, thirst_level: nv.felt_water_level, heat: self.thermal.heat_pain };
         let analgesia = 1.0 - (1.0 - bac_mods(self.intox.bac_g_l).analgesia) * (1.0 - self.pharma.effects.analgesia);
         self.pain = pain_level(&self.wounds, &st, analgesia, self.arousal.level);
+        // the physical body follows the energy ledger's mass
+        self.sync_mass();
         // s06 3.26 step 7: an alcohol/substance faint on land lies the body down
         if !self.vit.conscious() && !self.water.in_water && !self.posture.is_lying() {
             self.posture = Posture::LieDown;
@@ -994,7 +1001,6 @@ impl Body {
         let t = self.t_s;
         self.arousal.apply_fear(state, t, p);
     }
-    /// Someone holds this body up in water for the next step.
     /// A faint laid on by a fight (w3 3.15 body_faint): unconscious from shock at the body clock, the Faint
     /// event goes to `out`; the unconscious time starts at `FIGHT_FAINT_ON_S` so the body counts as out
     /// before its next step. False when the body was not conscious (nothing changes).
@@ -1017,6 +1023,7 @@ impl Body {
         self.vit.wake(Cause::Shock, &mut Sink { epoch: self.epoch, out }, at);
         true
     }
+    /// Someone holds this body up in water for the next step.
     pub fn hold_in_water(&mut self, by: Option<ActorId>) {
         self.water.held_by = by;
     }
@@ -1117,12 +1124,112 @@ impl Body {
     pub fn bsa_m2(&self) -> f64 {
         bsa_m2(&self.phys)
     }
-    /// \[NEW\] 8.10 age the body: regrow the profile to a new age (keeps percentiles); reserves keep their state.
+    /// \[NEW\] 8.10 age the body to `new_age` years (the identity age: the caller calls it as the
+    /// person ages, e.g. at the daily tick or on a birthday). The profile regrows along its
+    /// percentiles (`BodyProfile::grow`) and everything built from the age follows it:
+    /// * reserves: age and height. A child (younger than `GROWTH_END_Y` before the call) adds the
+    ///   growth of its curve mass as tissue, lean and fat at the new fat share, and raises the
+    ///   reference masses `kg0` and `lean0_kg` by the same amounts, so a deficit or surplus of the
+    ///   ledger is kept. An adult's mass stays the ledger's: it changes only by energy balance.
+    /// * total body water `tbw0_l` (Watson) and the water norm (`water_norm_for`) of the new age.
+    /// * effort: VO2max of the new age, W'0 of the mass (the W' balance keeps its share).
+    /// * the physical body (`phys`) of the new profile, whose mass is the ledger's mass.
+    ///
+    /// BMR and the food and water capacities follow, since they are computed from the reserves.
     pub fn grow_to(&mut self, new_age: f64) -> Result<(), CheckError> {
-        let np = self.profile.grow(new_age)?;
-        self.phys = np.phys()?;
+        self.sync_mass();
+        let mut np = self.profile.grow(new_age)?;
+        let r = &mut self.needs.reserves;
+        if self.profile.age < crate::profile::GROWTH_END_Y {
+            let dk = np.kg - self.profile.kg;
+            let ff = np.fat_frac;
+            r.fat_kg = (r.fat_kg + dk * ff).max(0.0);
+            r.lean_kg = (r.lean_kg + dk * (1.0 - ff)).max(0.0);
+            r.kg = r.fat_kg + r.lean_kg;
+            r.kg0 = (r.kg0 + dk).max(1e-3);
+            r.lean0_kg = (r.lean0_kg + dk * (1.0 - ff)).max(1e-3);
+        }
+        r.age = np.age;
+        r.cm = np.cm;
+        r.tbw0_l = crate::needs::tbw_l(r.kg0, r.cm, r.age, r.sex);
+        if !r.kleiber {
+            r.water_norm_ml_day = crate::needs::water_norm_for(r.kg, r.age, r.sex);
+        }
+        if r.kg > 0.0 {
+            np.kg = r.kg;
+            np.fat_frac = (r.fat_kg / r.kg).clamp(0.03, 0.6);
+        }
+        let phys = np.phys()?;
+        let fresh = exertion::fresh_effort(np.age, np.sex, np.fitness, np.kg);
+        let share = self.effort.frac();
+        self.effort.vo2max = fresh.vo2max;
+        self.effort.w0_j = fresh.w0_j;
+        self.effort.w_bal_j = fresh.w0_j * share;
+        self.effort.mass_kg = fresh.mass_kg;
+        self.phys = phys;
         self.profile = np;
         Ok(())
+    }
+    /// \[NEW\] The physical body follows the energy ledger (integration v2, T1): the mass of the
+    /// profile, of the checks body (`phys`) and of the effort state is the reserves' mass, and the
+    /// profile's fat share is the reserves' (clamped to the profile range 0.03..=0.6). Called at the
+    /// end of every step and by `grow_to`; a no-op while the mass is unchanged.
+    pub fn sync_mass(&mut self) {
+        let r = &self.needs.reserves;
+        let kg = r.kg;
+        if !(kg.is_finite() && kg > 0.0) {
+            return;
+        }
+        if kg != self.profile.kg || kg != self.phys.mass_kg || kg != self.effort.mass_kg {
+            if self.effort.mass_kg > 0.0 {
+                let k = kg / self.effort.mass_kg;
+                self.effort.w0_j *= k;
+                self.effort.w_bal_j *= k;
+            }
+            self.effort.mass_kg = kg;
+            self.phys.mass_kg = kg;
+            self.profile.kg = kg;
+        }
+        self.profile.fat_frac = (r.fat_kg / kg).clamp(0.03, 0.6);
+    }
+    /// \[NEW\] Energy a calm step of `minutes` world minutes with `act` spends, kcal: the reserves'
+    /// `spend_kcal` at the MET the body takes for the step (`act.met`, 1 asleep or unconscious, the
+    /// swim MET in deep water) plus the life subsystem's extra demand. A ration of this much plus
+    /// `Reserves::owed_kcal` keeps the body's mass (integration v2, T1). A step cut into chemistry or
+    /// acute pieces re-reads the MET per piece, so this is exact for one calm piece only.
+    pub fn spend_kcal(&self, minutes: f64, act: &BodyAction) -> f64 {
+        self.needs.reserves.spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
+    }
+    /// \[NEW\] Timing view of the body now (s06 3.23): mover view with `load_kg`, walk speed on
+    /// `MoveEnv::default`, sprint speed, rise time, fine hands (arousal fine motor), maximal force and
+    /// `reaction_ms` as the caller measured it. Ready for `timing::action_seconds` and for a
+    /// per-body timing port (requests/we-acts-social.md 6).
+    pub fn timing_view(&self, load_kg: f64, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
+        let mover = self.mover_view(load_kg, ctx, p);
+        crate::timing::TimingView {
+            walk_ms: crate::locomotion::speed_ms(&mover, crate::locomotion::Gait::Walk, &crate::locomotion::MoveEnv::default(), p),
+            sprint_ms: crate::locomotion::sprint_ms(&mover),
+            rise_s: crate::locomotion::rise_seconds(mover.speed_cap, mover.load_frac, p),
+            fine_hands: self.arousal.fine_motor(p),
+            max_force_n: exertion::max_force_n(mover.strength, mover.mass_kg, 1.0, None),
+            reaction_ms,
+            mover,
+        }
+    }
+    /// \[NEW\] Seconds this body takes for a timed action now (`timing::action_seconds` over
+    /// `timing_view`).
+    pub fn action_seconds(&self, kind: &crate::timing::ActionKind, load_kg: f64, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> f64 {
+        crate::timing::action_seconds(kind, &self.timing_view(load_kg, reaction_ms, ctx, p), p)
+    }
+    /// Stable-partitions the wounds so the ones that fit the schema come first and returns their
+    /// count; records `DataGap::WoundRow` when any does not fit (w1 3.15 c).
+    fn valid_wounds_first(&mut self) -> usize {
+        if self.wounds.iter().all(Wound::fits_schema) {
+            return self.wounds.len();
+        }
+        self.wounds.sort_by_key(|w| !w.fits_schema());
+        self.gaps.insert(DataGap::WoundRow);
+        self.wounds.iter().filter(|w| w.fits_schema()).count()
     }
 }
 
@@ -1557,4 +1664,256 @@ mod tests {
         assert!(out.iter().any(|e| e.kind == BodyEventKind::Vomit) || !b.vit.alive, "{out:?}");
         assert!(b.vit.unconscious() || !b.vit.alive);
     }
+
+    // ---------------------------------------------------------------- integration v2 (T1, WB-07, WB-08, SIM-29)
+
+    use crate::needs::EARTH_DAY_MIN;
+
+    fn person(seed: u64, age: f64, sex: Sex, day_min: f64) -> Body {
+        let p = BodyParams::default();
+        let ctx = StepCtx { day_min, local_min: 0.0 };
+        let prof = make_profile(WorldSeed(seed), PersonId(7), age, Some(sex), Some(Occupation::Peasant), true, &PopulationParams::default(), &[], &p).unwrap();
+        let mut b = Body::new(ActorId::Person(PersonId(7)), WorldSeed(seed), prof, Instant::at_minute(10_000), &ctx, &p).unwrap();
+        b.clothing.clo = 1.0;
+        b.clothing.worn = true;
+        b
+    }
+
+    /// One local day as the daily tick lives it: the day's ration (what the body spends and the
+    /// water norm turns over, per Earth minute, plus what it owes), then one step over the day.
+    fn live_day(b: &mut Body, day_min: f64, act: &BodyAction, sleep: bool, p: &BodyParams) {
+        let ctx = StepCtx { day_min, local_min: 0.0 };
+        let mut out = Vec::new();
+        if sleep {
+            b.fall_asleep(None, None, &ctx, &mut out);
+        }
+        let r = &b.needs.reserves;
+        let kcal = b.spend_kcal(day_min, act) + r.owed_kcal();
+        let ml = r.norm_water_ml(day_min) + r.owed_water_ml();
+        b.eat(kcal, 0.0);
+        b.drink(ml, false, false, p);
+        b.step(day_min * 60.0, &land(), act, &ctx, p, &mut out);
+    }
+
+    #[test]
+    fn spend_kcal_is_the_ledger_debit_per_earth_minute() {
+        let p = BodyParams::default();
+        for day_min in [1130.0, 1440.0, 1706.0] {
+            let mut b = person(4, 35.0, Sex::Male, day_min);
+            // a full store, so the half day's spend comes out of it and no tissue is burned
+            let cap = b.needs.reserves.food_cap(day_min, &p);
+            b.needs.reserves.store_kcal = cap;
+            b.needs.reserves.gut_kcal = 0.0;
+            let r0 = b.needs.reserves.clone();
+            let mut r = r0.clone();
+            let loss = StepLosses { met: 1.6, ..StepLosses::default() };
+            r.step(day_min / 2.0, &loss, day_min, &p);
+            let spent = r0.spend_kcal(day_min / 2.0, 1.6, 0.0);
+            assert!(spent < cap);
+            assert!((cap - r.store_kcal - spent).abs() < 1e-6, "{day_min}: {} vs {spent}", cap - r.store_kcal);
+            assert_eq!((r.kg, r.fat_kg), (r0.kg, r0.fat_kg));
+            // per Earth minute: a local day of 1130 min spends 1130/1440 of an Earth day's BMR at rest
+            assert!((r0.spend_kcal(day_min, 1.0, 0.0) - r0.bmr() * day_min / EARTH_DAY_MIN).abs() < 1e-9);
+            assert!((r0.norm_water_ml(day_min) - r0.water_norm_ml_day * day_min / EARTH_DAY_MIN).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn fed_its_spend_a_body_keeps_its_weight_for_a_year() {
+        let p = BodyParams::default();
+        for day_min in [1130.0, 1706.0] {
+            // an adult awake at a light activity, and one put to sleep each day as off screen
+            for (sleep, met) in [(false, Some(1.5)), (true, None)] {
+                let mut b = person(5, 40.0, Sex::Female, day_min);
+                let kg0 = b.needs.reserves.kg;
+                let act = BodyAction { met, ..BodyAction::default() };
+                for d in 0..365 {
+                    live_day(&mut b, day_min, &act, sleep, &p);
+                    let kg = b.needs.reserves.kg;
+                    assert!(b.vit.alive, "{day_min} day {d}");
+                    assert!((kg / kg0 - 1.0).abs() <= 0.10, "{day_min} sleep={sleep} day {d}: {kg} vs {kg0}");
+                    // the physical body carries the ledger's mass
+                    assert_eq!(b.phys.mass_kg, kg);
+                    assert_eq!(b.profile.kg, kg);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fed_toddler_grows_along_its_curve() {
+        let p = BodyParams::default();
+        for day_min in [1130.0, 1706.0] {
+            let mut b = person(6, 2.2, Sex::Female, day_min);
+            let prof0 = b.profile.clone();
+            let age0 = b.profile.age;
+            let act = BodyAction::default();
+            let mut minutes = 0.0;
+            for _ in 0..365 {
+                live_day(&mut b, day_min, &act, true, &p);
+                minutes += day_min;
+                b.grow_to(age0 + minutes / (365.25 * EARTH_DAY_MIN)).unwrap();
+            }
+            let want = prof0.grow(b.profile.age).unwrap();
+            let kg = b.needs.reserves.kg;
+            assert!((kg / want.kg - 1.0).abs() <= 0.10, "{day_min}: {kg} vs curve {}", want.kg);
+            assert!((b.needs.reserves.cm - want.cm).abs() < 1e-9);
+            assert!(b.needs.reserves.cm > prof0.cm);
+        }
+    }
+
+    #[test]
+    fn grow_to_ages_the_reserves_and_the_physical_body() {
+        let p = BodyParams::default();
+        // a two-year-old one year on: taller, heavier, a higher BMR and water norm
+        let mut kid = person(8, 2.0, Sex::Male, 1440.0);
+        let r0 = kid.needs.reserves.clone();
+        let (bmr0, cm0) = (r0.bmr(), kid.profile.cm);
+        kid.grow_to(3.0).unwrap();
+        let r = &kid.needs.reserves;
+        assert_eq!(r.age, 3.0);
+        assert_eq!(kid.profile.age, 3.0);
+        assert!(kid.profile.cm > cm0 && r.cm == kid.profile.cm, "{} {}", cm0, kid.profile.cm);
+        assert!((kid.phys.height_m - r.cm / 100.0).abs() < 1e-9);
+        assert!(r.kg > r0.kg && r.kg0 > r0.kg0 && r.lean_kg > r0.lean_kg && r.lean0_kg > r0.lean0_kg);
+        assert_eq!(kid.phys.mass_kg, r.kg);
+        assert!(r.bmr() != bmr0 && r.bmr() > bmr0, "{} {}", bmr0, r.bmr());
+        assert!(r.water_norm_ml_day > r0.water_norm_ml_day);
+        assert_eq!(r.water_norm_ml_day, crate::needs::water_norm_for(r.kg, 3.0, Some(Sex::Male)));
+        assert!((r.tbw0_l - crate::needs::tbw_l(r.kg0, r.cm, 3.0, Some(Sex::Male))).abs() < 1e-12);
+        // the store keeps its state (ageing is not a meal)
+        assert_eq!(r.store_kcal, r0.store_kcal);
+        assert_eq!(r.water_def_ml, r0.water_def_ml);
+        // an adult a year on: same mass and height (energy balance alone moves the mass), BMR 5 kcal lower
+        let mut man = person(9, 47.57, Sex::Male, 1440.0);
+        let a0 = man.needs.reserves.clone();
+        man.grow_to(48.57).unwrap();
+        let a = &man.needs.reserves;
+        assert_eq!(a.age, 48.57);
+        assert_eq!((a.kg, a.cm, a.kg0), (a0.kg, a0.cm, a0.kg0));
+        assert!((a0.bmr() - a.bmr() - 5.0).abs() < 1e-9);
+        assert_eq!(man.phys.mass_kg, a.kg);
+        assert_eq!(man.profile.kg, a.kg);
+        let _ = p;
+    }
+
+    #[test]
+    fn watered_at_the_norm_nobody_stays_dry_or_thirsty() {
+        let p = BodyParams::default();
+        for day_min in [1130.0, 1706.0] {
+            for (age, sex) in [(35.0, Sex::Male), (30.0, Sex::Female), (2.2, Sex::Female)] {
+                let mut b = person(10, age, sex, day_min);
+                let act = BodyAction::default();
+                for d in 0..30 {
+                    live_day(&mut b, day_min, &act, true, &p);
+                    let r = &b.needs.reserves;
+                    let pct = r.dehydration_pct();
+                    assert!(pct < 1.0, "{day_min} age {age} day {d}: {pct} % ({} ml)", r.water_def_ml);
+                    let ctx = StepCtx { day_min, local_min: 0.0 };
+                    let nv = b.needs_view(&ctx, &p);
+                    assert_eq!((nv.water_level, nv.felt_water_level, nv.food_level), (0, 0, 0), "{day_min} age {age} day {d}");
+                    if age < 14.0 {
+                        assert_eq!(b.pain, 0.0, "{day_min} toddler day {d}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_toddler_gets_a_childs_water_norm() {
+        let b = person(11, 2.2, Sex::Female, 1440.0);
+        let r = &b.needs.reserves;
+        assert!(r.water_norm_ml_day < 0.7 * crate::needs::water_norm_ml_day(Some(Sex::Female)), "{}", r.water_norm_ml_day);
+        assert_eq!(r.water_norm_ml_day, crate::needs::holliday_segar_ml_day(r.kg));
+    }
+
+    #[test]
+    fn a_wound_outside_the_schema_neither_bleeds_nor_heals() {
+        let p = BodyParams::default();
+        let mut b = body(12);
+        let mut out = Vec::new();
+        let now = b.now();
+        let mut bad = Wound::new(WoundId(1), BodyPart::LeftArm, WoundKind::Cut, 2, 30.0, now);
+        bad.severity = 9; // outside 0..=5
+        b.wounds.push(bad.clone());
+        b.add_wound(Wound::new(WoundId(2), BodyPart::RightLeg, WoundKind::Blunt, 1, 0.0, now), &mut out);
+        b.step(3.0 * 1440.0 * 60.0, &land(), &BodyAction::default(), &StepCtx::default(), &p, &mut out);
+        assert!(b.gaps.contains(&DataGap::WoundRow));
+        let last = b.wounds.last().unwrap();
+        assert_eq!(last, &bad, "unchanged and after the valid ones");
+        assert_eq!(b.blood.lost_l, 0.0, "the unfit wound did not bleed");
+        assert!(b.wounds.iter().filter(|w| w.id == WoundId(2)).all(|w| w.healed > 0.0) || !b.wounds.iter().any(|w| w.id == WoundId(2)));
+        // a clean body has no gap
+        let mut c = body(12);
+        c.step(60.0, &land(), &BodyAction::default(), &StepCtx::default(), &p, &mut out);
+        assert!(!c.gaps.contains(&DataGap::WoundRow));
+        assert!(Wound::new(WoundId(3), BodyPart::Head, WoundKind::Cut, 5, 1.0, now).fits_schema());
+        let mut h = Wound::new(WoundId(3), BodyPart::Head, WoundKind::Cut, 1, 1.0, now);
+        h.healed = 1.5;
+        assert!(!h.fits_schema());
+    }
+
+    #[test]
+    fn timing_view_times_actions_of_this_body() {
+        let p = BodyParams::default();
+        let ctx = StepCtx::default();
+        let b = body(13);
+        let v = b.timing_view(0.0, 240.0, &ctx, &p);
+        assert!(v.walk_ms > 0.8 && v.sprint_ms > v.walk_ms);
+        let door = b.action_seconds(&crate::timing::ActionKind::DoorOpen, 0.0, 240.0, &ctx, &p);
+        assert_eq!(door, crate::timing::action_seconds(&crate::timing::ActionKind::DoorOpen, &v, &p));
+        assert!(door.is_finite() && door > 0.0);
+    }
+
+    #[test]
+    fn the_physical_body_follows_the_ledger_mass() {
+        let p = BodyParams::default();
+        let day_min = 1440.0;
+        let ctx = StepCtx { day_min, local_min: 0.0 };
+        let mut b = person(14, 35.0, Sex::Male, day_min);
+        let kg0 = b.needs.reserves.kg;
+        let w0 = b.effort.w0_j;
+        let mut out = Vec::new();
+        // five days on water alone: the ledger burns tissue, and the checks body, the profile and the
+        // effort state carry the mass the ledger has left
+        for _ in 0..5 {
+            let ml = b.needs.reserves.norm_water_ml(day_min) + b.needs.reserves.owed_water_ml();
+            b.drink(ml, false, false, &p);
+            b.step(day_min * 60.0, &land(), &BodyAction::default(), &ctx, &p, &mut out);
+        }
+        assert!(b.vit.alive);
+        let kg = b.needs.reserves.kg;
+        assert!(kg < kg0 - 0.5, "{kg} vs {kg0}");
+        assert_eq!(b.phys.mass_kg, kg);
+        assert_eq!(b.profile.kg, kg);
+        assert_eq!(b.effort.mass_kg, kg);
+        assert!((b.effort.w0_j - w0 * kg / kg0).abs() < 1e-6 * w0);
+        let ff = b.needs.reserves.fat_kg / kg;
+        assert!((b.profile.fat_frac - ff.clamp(0.03, 0.6)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn thirst_pain_follows_the_felt_thirst() {
+        let p = BodyParams::default();
+        let day_min = 1440.0;
+        let ctx = StepCtx { day_min, local_min: 0.0 };
+        let mut dry = person(15, 35.0, Sex::Male, day_min);
+        dry.needs.reserves.water_def_ml = 0.04 * dry.needs.reserves.kg0 * 1000.0;
+        let mut drank = dry.clone();
+        let def = drank.needs.reserves.water_def_ml;
+        drank.drink(def, false, false, &p);
+        let mut out = Vec::new();
+        dry.step(60.0, &land(), &BodyAction::default(), &ctx, &p, &mut out);
+        drank.step(60.0, &land(), &BodyAction::default(), &ctx, &p, &mut out);
+        let nd = dry.needs_view(&ctx, &p);
+        let nk = drank.needs_view(&ctx, &p);
+        // the water is still in the gut: the body is as dry as before, but the drinker feels no thirst
+        assert!(nd.water_level > 0 && nd.felt_water_level == nd.water_level, "{nd:?}");
+        assert_eq!(nk.water_level, nd.water_level, "{nk:?}");
+        assert_eq!(nk.felt_water_level, 0, "{nk:?}");
+        assert!(dry.pain > 0.0);
+        assert!(drank.pain < dry.pain, "{} vs {}", drank.pain, dry.pain);
+    }
+
 }
