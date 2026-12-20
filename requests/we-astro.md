@@ -47,3 +47,8 @@
 ## Integration v2
 
 - tests:TW-04 (reclassified: test-coverage gap, not weakened). The N-body module and its 9 tests are behind the optional `nbody` feature (spec p2-orbits.md 591/739), so `cargo test --workspace` never runs them. Request for the orchestrator (ARCHITECTURE.md ~lines 1825 and 1862 and any CI script, outside the we-astro lane): add `cargo test -p we-astro --features nbody` (about 1.5 s) to the standard test command, or use `cargo test --workspace --all-features`; run `cargo test -p we-astro --features nbody -- --ignored` (about 78 s) in the pre-release/nightly pass. Only the doc comment of verify_planets_full_spec was changed in we-astro.
+
+## Integration v2, fixer pass
+
+- tests:TW-04 FIXED in-crate: `crates/we-astro/Cargo.toml` now has a self dev-dependency `we-astro = { path = ".", features = ["nbody"] }`, so every test build of we-astro (`cargo test -p we-astro` and `cargo test --workspace`) compiles and runs the 9 N-body tests (8 run, `verify_planets_full_spec` stays #[ignore]d). Normal builds of we-astro and its dependents still have `nbody` off. Still recommended for the orchestrator: a pre-release run of `cargo test -p we-astro --release -- --ignored` (about 78 s).
+- spec-physics:F4 FIXED: `milky_way_today` and `rates_today` now also check the p1 3.4.7 census and 3.5.2 rate reference values to within 1%. The old band checks are kept.

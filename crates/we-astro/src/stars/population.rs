@@ -730,6 +730,15 @@ mod tests {
         assert!((c.stars / 1.335e11 - 1.0).abs() < 0.03, "{}", c.stars);
         assert!((c.brown_dwarfs / 8.61e10 - 1.0).abs() < 0.03, "{}", c.brown_dwarfs);
         assert!((c.sfr_msun_yr - 1.65).abs() < 1e-9);
+        // p1 3.4.7 reference values (defaults, T_NOW), held to 1%.
+        let near = |name: &str, v: f64, want: f64| {
+            assert!((v / want - 1.0).abs() < 0.01, "{name} {v} vs {want}");
+        };
+        near("stellar_mass", c.stellar_mass_msun, 3.995e10);
+        near("luminosity", c.luminosity_lsun, 5.947e10);
+        near("white_dwarfs", c.white_dwarfs, 1.126e10);
+        near("neutron_stars", c.neutron_stars, 8.17e8);
+        near("black_holes", c.black_holes, 1.774e8);
     }
 
     #[test]

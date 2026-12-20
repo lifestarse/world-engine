@@ -20,6 +20,10 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# Self dev-dependency: the test build always enables `nbody`, so `cargo test -p we-astro` and
+# `cargo test --workspace` run the N-body tests (integration v2, tests:TW-04). Normal builds of
+# we-astro and of the crates that depend on it are unaffected (dev-dependencies are test-only).
+we-astro = { path = ".", features = ["nbody"] }
 
 [lints]
 workspace = true

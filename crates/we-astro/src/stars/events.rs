@@ -865,6 +865,20 @@ mod tests {
         assert!((r[&EventKind::CoreCollapseSupernova] / 0.01576 - 1.0).abs() < 0.03);
         assert!((r[&EventKind::DirectCollapse] / 1.82e-3 - 1.0).abs() < 0.03);
         assert_eq!(r[&EventKind::BlackHoleFinalFlash], 0.0);
+        // p1 3.5.2 reference rates (defaults, today), held to 1%.
+        for (k, want) in [
+            (EventKind::TypeIaSupernova, 0.00416),
+            (EventKind::LongGammaRayBurst, 8.79e-6),
+            (EventKind::ShortGammaRayBurst, 9.39e-6),
+            (EventKind::TidalDisruption, 2.96e-5),
+            (EventKind::BinaryBlackHoleMerger, 1.63e-6),
+            (EventKind::BlackHoleNeutronStarMerger, 3.13e-6),
+            (EventKind::BrownDwarfCollision, 9.9e-12),
+            (EventKind::WhiteDwarfCollision, 2.97e-12),
+        ] {
+            let v = r[&k];
+            assert!((v / want - 1.0).abs() < 0.01, "{k:?} {v} vs {want}");
+        }
         let share = r[&EventKind::DirectCollapse] / (r[&EventKind::DirectCollapse] + r[&EventKind::CoreCollapseSupernova]);
         let want = Imf::number(40.0, 150.0) / Imf::number(8.0, 150.0);
         assert!((share / want - 1.0).abs() < 0.01);
