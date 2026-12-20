@@ -8,7 +8,7 @@
 use crate::config::MindConfig;
 use crate::det::{det_unit, D_BACKGROUND};
 use crate::mind::mood::{Emotion, Temper};
-use crate::mind::skills::{grow_on_sleep_keyed, SkillSheet};
+use crate::mind::skills::{derived_sheet_in, grow_on_sleep_keyed, SkillSheet};
 use crate::mind::occupations::OccupationTable;
 use crate::mind::MindState;
 use crate::person::money::{good, goods, rent_owed, settle_income, unit_price, MONTH_DAYS};
@@ -180,6 +180,14 @@ pub fn background_day_in(econ: &mut Econ, mind: &mut MindState, ctx: &Background
     }
     // Sleep: growth from the day's marks with the keyed dice of the full policy.
     let gains = grow_on_sleep_keyed(&mut mind.marks, &mut mind.learned, &ctx.sheet, ctx.dice, ctx.pid, ctx.day);
+    // [NEW, optional] s07 8.10: unused learned levels above the derived level decay toward it (a no-op
+    // unless `cfg.skills.decay`). Run after growth, so a skill grown tonight (marked, hence used at
+    // end_minute) is spared. The derived sheet is the job's occupation and tenure without the learned
+    // overlay; bad tenure leaves the pass out.
+    let (occ, years) = econ.job.as_ref().map_or((None, None), |j| (Some(j.occupation.as_str()), j.years));
+    if let Ok(derived) = derived_sheet_in(table, ctx.seed, ctx.pid, occ, years) {
+        mind.decay_skills(&derived, ctx.end_minute, ctx.cfg);
+    }
     let u = det_unit(ctx.seed, D_BACKGROUND, (ctx.pid, ctx.day, "health"));
     DaySummary {
         pid: ctx.pid,
@@ -299,5 +307,34 @@ mod tests {
         assert_eq!(s.hungry_meals, 3);
         assert!(m.stress_at(4 * 1440, &cfg.mood) > 0);
         assert!(!s.health_event);
+    }
+
+    /// s07 8.10 is wired into the background day: with the switch on, a learned level left unused for one
+    /// half-life (5 years) halves its excess over the derived level; with the default (off) it stays.
+    #[test]
+    fn background_day_runs_skill_decay_when_enabled() {
+        let seed = WorldSeed(2);
+        let cal = WeekCalendar::of_seed(seed);
+        let dice = DiceSource::new(seed, we_checks::DiceScope::Daily);
+        let pid = PersonId(1);
+        let year = we_core::time::STD_YEAR_MIN;
+        let base = SkillSheet::base().level(SkillId::MELEE);
+        let day = |cfg: &MindConfig| {
+            let mut e = Econ::default();
+            let mut m = MindState::fresh(seed, pid, 0);
+            m.learned.insert(SkillId::MELEE, base + 40);
+            let ctx = BackgroundCtx { seed, pid, day: LocalDay(5 * 365), end_minute: 5 * year, cal: &cal, ref_income: Money(9000), shop: Party::World, temper: temper(seed, pid), sheet: SkillSheet::base(), dice: &dice, health_p: 0.0, cfg };
+            background_day(&mut e, &mut m, &ctx);
+            m
+        };
+        let off = MindConfig::default();
+        assert!(!off.skills.decay);
+        let m = day(&off);
+        assert_eq!(m.learned[&SkillId::MELEE], base + 40);
+        let mut on = MindConfig::default();
+        on.skills.decay = true;
+        let m = day(&on);
+        assert_eq!(m.learned[&SkillId::MELEE], base + 20);
+        assert_eq!(m.skills_m, 5 * year);
     }
 }

@@ -169,7 +169,8 @@ pub struct SkillConfig {
 
 impl Default for SkillConfig {
     fn default() -> Self {
-        SkillConfig { decay: true, decay_half_years: 5.0 }
+        // s07 8.10 is "[NEW, optional] ... (off by default)".
+        SkillConfig { decay: false, decay_half_years: 5.0 }
     }
 }
 
@@ -249,6 +250,15 @@ impl MindConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// s07 8.10: skill decay is "[NEW, optional] ... (off by default)".
+    #[test]
+    fn skill_decay_off_by_default() {
+        assert!(!MindConfig::default().skills.decay);
+        assert!(!MindConfig::python_parity().skills.decay);
+        let on = MindConfig::from_json(r#"{"skills":{"decay":true}}"#).unwrap();
+        assert!(on.skills.decay);
+    }
 
     #[test]
     fn serde_roundtrip_and_partial() {

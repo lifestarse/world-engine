@@ -35,3 +35,17 @@
 
 - RESOLVED: item 2 - the units of `Effect::Need.delta` are documented on the variant in we-contracts (Hunger kcal, Thirst ml, Sleep minutes, Fatigue MET x 10 x minutes).
 - OPEN: items 3-7.
+
+## Integration v2 fixer (spec-mind-perc F1, F6)
+
+8. **we-contracts `MoodAxis` has no Stress (spec-mind-perc:F1).** w1 3.11 (lines 737-741) sends a mood effect keyed
+   `stress` to `mood.stress_add`; s07 3.3 weights the memory by (dp, da, ds). The contract axis is only
+   Pleasure/Arousal, so we-acts-social maps its Stress to None and no action can move stress. Request: add
+   `Stress => "stress"` to `MoodAxis` (we-contracts/src/scales.rs:40) and map it in we-acts-social contract.rs:76.
+   Then we-mind effects.rs sums a third component per person and passes it as `dstress` to `MindState::feel`
+   (today hard-wired 0). Not done here: the variant does not exist, and we-mind cannot add it.
+9. **Skill decay call in the active day (spec-mind-perc:F6).** `SkillConfig::default().decay` is now `false`
+   (s07 8.10 "off by default"), and `background_day` runs `MindState::decay_skills` after growth. Persons on the
+   active path never reach `background_day`; request for we-sim daily.rs: once per person and local day, call
+   `p.mind.decay_skills(&derived_sheet(seed, pid, occ, years)?, now, &or.mind)` (a no-op while the switch is off;
+   the pass is lazy, so it catches up the unused span since the last pass or use).

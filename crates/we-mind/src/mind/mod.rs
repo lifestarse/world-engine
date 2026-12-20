@@ -174,8 +174,9 @@ mod tests {
 
     #[test]
     fn decay_spares_used_skills() {
-        let cfg = MindConfig::default();
-        assert!(cfg.skills.decay);
+        // s07 8.10: optional and off by default; this test turns it on.
+        let mut cfg = MindConfig::default();
+        cfg.skills.decay = true;
         let s = WorldSeed(3);
         let p = PersonId(9);
         let derived = skills::SkillSheet::base();
@@ -191,9 +192,9 @@ mod tests {
         m.decay_skills(&derived, 5 * year, &cfg);
         assert_eq!(m.learned[&SkillId::CRAFT], base_craft + 40);
         assert_eq!(m.learned[&SkillId::MELEE], base_melee + 20);
-        // Disabled decay changes nothing.
-        let mut off = MindConfig::default();
-        off.skills.decay = false;
+        // Disabled decay (the default) changes nothing.
+        let off = MindConfig::default();
+        assert!(!off.skills.decay);
         let mut m2 = m.clone();
         m2.decay_skills(&derived, 50 * year, &off);
         assert_eq!(m2.learned, m.learned);
