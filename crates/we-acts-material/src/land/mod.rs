@@ -964,9 +964,10 @@ pub fn rate_per_h(c: &LaClass, r: &LaRuling, f: &LaFacts) -> f64 {
     };
     let skill = t.alt.skill.as_ref().or(c.skill.as_ref()).and_then(|s| f.actor.skills.get(s)).copied().unwrap_or(50.0);
     let sm = if c.skill.is_some() || t.alt.skill.is_some() { skill_mult(skill) } else { 1.0 };
-    let job_like = c.unit == "job" || c.unit == "h";
+    // s12 3.6.2: rate_per_h = base * skill_mult * body_mult * (1 + q/100), jobs and hour classes
+    // (hunt, fish, herd, lead) included; only tool-less beast acts run by the clock (returned above).
+    let job_like = c.unit == "job";
     let mult = if job_like { 1.0 } else { sm * body_mult(&f.actor, &c.op) * (1.0 + r.quality / 100.0) };
-    // s12 3.6.2: rate_per_h = base * skill_mult * body_mult * (1 + q/100), jobs included.
     let job_mult = if c.unit == "job" { sm.max(0.1) * body_mult(&f.actor, &c.op) * (1.0 + r.quality / 100.0) } else { 1.0 };
     (base * mult * job_mult).max(1e-9)
 }

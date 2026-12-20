@@ -316,6 +316,32 @@ fn skill_and_body_change_tempo() {
 }
 
 #[test]
+fn hour_classes_rate_uses_skill_body_and_quality() {
+    // s12 3.6.2: the hour classes of a human (fish, hunt, herd, lead) take skill and body into account.
+    let store = LandStore::default();
+    let mut f = facts();
+    f.place.water = true;
+    f.held.push(item(1, "fishing_rod", 0.6));
+    let c = &data().classes["fish"];
+    assert_eq!(c.unit, "h");
+    let r = judge(&LaFrame::new("fish"), &f, &store).unwrap();
+    let base = rate_per_h(c, &r, &f);
+    let sk = r.tool.as_ref().and_then(|t| t.alt.skill.clone()).or(c.skill.clone()).unwrap();
+    f.actor.skills.insert(sk, 100.0);
+    let skilled = rate_per_h(c, &r, &f);
+    f.actor.pain = 1.0;
+    let hurt = rate_per_h(c, &r, &f);
+    assert!(skilled > base && hurt < skilled, "{base} {skilled} {hurt}");
+    // the units of a step follow the rate
+    let mut s2 = LandStore::default();
+    let a = step(&LaFrame::new("fish"), &f, &mut s2, 3600.0, Degree::Great).units;
+    f.actor.pain = 0.0;
+    let mut s3 = LandStore::default();
+    let b = step(&LaFrame::new("fish"), &f, &mut s3, 3600.0, Degree::Great).units;
+    assert!(b > a, "{a} {b}");
+}
+
+#[test]
 fn reap_check_spec_has_the_craft_tool_form() {
     let mut store = LandStore::default();
     let p = store.plot(&place());

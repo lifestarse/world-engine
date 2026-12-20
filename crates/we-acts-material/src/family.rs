@@ -632,10 +632,10 @@ impl ActFamily for MaterialFamily {
             self.staged_outcome(plan, degree, s, out);
             return;
         }
-        let me = match facts.act.entities.iter().find(|(_, e)| e.kind == we_contracts::scales::EntityKind::Myself) {
-            Some((we_contracts::actions::TargetRef::Actor(a), _)) => *a,
-            _ => out.iter().find_map(|e| if let ActEffect::Time { who, .. } = e { Some(*who) } else { None }).unwrap_or(we_core::id::ActorId::Person(we_core::id::PersonId(0))),
-        };
+        // The hook is not told the actor (requests/we-acts-material.md 10). Every effect the core
+        // outcome put in 'out' is the actor's own, so it names the actor; else the frame's Myself
+        // entity. With neither, nothing is laid: a trace or a wound must never name a stranger.
+        let Some(me) = actor_in(out).or_else(|| myself_of(facts)) else { return };
         if degree.value() >= 1 {
             for t in &m.traces {
                 out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
@@ -643,10 +643,53 @@ impl ActFamily for MaterialFamily {
         }
         if degree.value() <= -3 && !out.iter().any(|e| matches!(e, ActEffect::Wound { .. })) {
             if let Some((kind, site)) = m.injury {
-                out.push(ActEffect::Wound { who: me, n: 0, kind, site, severity: Severity::Minor });
+                // The roll number is known only from a core effect keyed by it (Made); else 0
+                // (requests/we-acts-material.md 10).
+                let n = roll_n_in(out).unwrap_or(0);
+                out.push(ActEffect::Wound { who: me, n, kind, site, severity: Severity::Minor });
             }
         }
     }
+}
+
+/// The actor named by an effect of the core outcome (each one is the acting actor's own: the core
+/// builds them from 'OutcomeCtx.actor').
+fn actor_in(out: &[ActEffect]) -> Option<we_core::id::ActorId> {
+    out.iter().find_map(|e| match e {
+        ActEffect::Time { who, .. }
+        | ActEffect::Wait { who, .. }
+        | ActEffect::Wound { who, .. }
+        | ActEffect::Hold { who, .. }
+        | ActEffect::Drop { who, .. }
+        | ActEffect::MoveSelf { who, .. }
+        | ActEffect::Posture { who, .. }
+        | ActEffect::Need { who, .. }
+        | ActEffect::Learn { who, .. }
+        | ActEffect::Practice { who, .. }
+        | ActEffect::Found { who, .. }
+        | ActEffect::ProcessControl { who, .. }
+        | ActEffect::SkillUsed { who, .. } => Some(*who),
+        ActEffect::Signal { from, .. } | ActEffect::Obligation { from, .. } => Some(*from),
+        ActEffect::Made { by, .. } | ActEffect::Trace { by, .. } => Some(*by),
+        ActEffect::StateChange { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } => None,
+    })
+}
+
+/// The actor of the frame's Myself entity (the world adds one when a role names the actor).
+fn myself_of(facts: &Facts) -> Option<we_core::id::ActorId> {
+    facts.act.entities.iter().find_map(|(id, e)| match id {
+        we_contracts::actions::TargetRef::Actor(a) if e.kind == we_contracts::scales::EntityKind::Myself => Some(*a),
+        _ => None,
+    })
+}
+
+/// The roll number of this outcome, from a core effect keyed by it.
+fn roll_n_in(out: &[ActEffect]) -> Option<u64> {
+    out.iter().find_map(|e| match e {
+        ActEffect::Made { key, .. } => Some(key.n),
+        ActEffect::Wound { n, .. } => Some(*n),
+        _ => None,
+    })
 }
 
 /// [NEW] Lower a family effect to the act pipeline's effect where one exists (time, wounds, traces,
@@ -775,6 +818,86 @@ mod tests {
         assert_eq!(l.rest.len(), 3);
         assert_eq!(l.act.len(), 4);
         assert_eq!(lower_all(&effs, 7, me), l);
+    }
+
+    fn person(n: u64) -> we_core::id::ActorId {
+        we_core::id::ActorId::Person(we_core::id::PersonId(n))
+    }
+
+    fn cook_family() -> (MaterialFamily, Plan) {
+        let fam = MaterialFamily::food().unwrap();
+        let cls = we_contracts::keys::ClassId::new("food.cut").unwrap();
+        let m = fam.meta.get(&cls).unwrap();
+        assert!(m.injury.is_some() && !m.traces.is_empty(), "food.cut must have traces and an injury");
+        let plan = Plan { frame: we_contracts::acts::ActFrame { cls, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free }, steps: vec![] };
+        (fam, plan)
+    }
+
+    #[test]
+    fn generic_traces_name_the_actor_without_a_myself_entity() {
+        // ACTS-2: world-style facts carry no Myself entity; the core's own effects name the actor.
+        let (fam, plan) = cook_family();
+        let facts = Facts::human();
+        let mut out = vec![ActEffect::Wait { who: person(7), seconds: 1.0 }];
+        fam.outcome_extra(&plan, Degree::Great, &facts, &mut out);
+        let traces: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
+        assert!(!traces.is_empty(), "{out:?}");
+        assert!(traces.iter().all(|b| *b == person(7)), "{out:?}");
+    }
+
+    #[test]
+    fn generic_mishap_wound_hits_the_actor_or_nobody() {
+        let (fam, plan) = cook_family();
+        let facts = Facts::human();
+        // Nothing names the actor: no wound for a stranger (person 0).
+        let mut out = Vec::new();
+        fam.outcome_extra(&plan, Degree::Fumble, &facts, &mut out);
+        assert!(!out.iter().any(|e| matches!(e, ActEffect::Wound { .. } | ActEffect::Trace { .. })), "{out:?}");
+        // A core effect names the actor: the wound is theirs, keyed by the roll number when known.
+        let key = we_acts::MadeKey { n: 12, k: 0 };
+        let mut out = vec![ActEffect::Made { key, kind: we_contracts::keys::SpecKey::new("offcuts").unwrap(), from: vec![], by: person(7), at: None }];
+        fam.outcome_extra(&plan, Degree::Fumble, &facts, &mut out);
+        assert!(out.iter().any(|e| matches!(e, ActEffect::Wound { who, n: 12, .. } if *who == person(7))), "{out:?}");
+        assert!(!out.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who != person(7))), "{out:?}");
+    }
+
+    #[test]
+    fn generic_cut_through_the_pipeline_names_the_actor() {
+        use we_acts::{ActsStore, AttemptCtx, FixedRoller, JudgeRules, Rolled};
+        use we_contracts::acts::{EntityFacts, RoleFill};
+        use we_contracts::actions::TargetRef;
+        use we_contracts::scales::{EntityKind, Role};
+        let fams = MaterialFamily::all().unwrap();
+        let cat = catalog(&fams).unwrap();
+        let mut reg = Families::new();
+        for f in &fams {
+            reg.register(f).unwrap();
+        }
+        let roller = FixedRoller(Rolled::Degree(Degree::Great));
+        let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+        let thing = |props: &[&str], held: bool| EntityFacts {
+            kind: EntityKind::Thing,
+            words: vec![],
+            props: props.iter().map(|p| we_contracts::keys::PropKey::new(*p).unwrap()).collect(),
+            reach: true,
+            held,
+            mass_kg: Some(1.0),
+            owner: None,
+            state: None,
+            mine: true,
+        };
+        let meat = TargetRef::Item(we_core::id::ItemId(1));
+        let knife = TargetRef::Item(we_core::id::ItemId(2));
+        let mut facts = Facts::human().with_entity(meat.clone(), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(knife.clone(), thing(&["grabbable", "sharp"], true));
+        facts.act.place.id = Some(PlaceId(3));
+        let frame = we_contracts::acts::ActFrame { cls: we_contracts::keys::ClassId::new("food.cut").unwrap(), lemma: None, roles: [(Role::Patient, RoleFill::Entity(meat)), (Role::Instrument, RoleFill::Entity(knife))].into_iter().collect(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
+        let mut store = ActsStore::new();
+        let mut ids = we_core::id::IdAlloc::default();
+        let rep = store.attempt(&ctx, &mut ids, person(7), &facts, &frame);
+        assert!(rep.ledger.ok, "{:?} plan {:?}", rep.ledger, we_acts::decompose(&cat, &frame));
+        let by: Vec<_> = rep.effects.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
+        assert!(!by.is_empty(), "{:?}", rep.effects);
+        assert!(by.iter().all(|b| *b == person(7)), "{:?}", rep.effects);
     }
 
     #[test]

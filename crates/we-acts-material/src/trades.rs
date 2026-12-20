@@ -484,8 +484,9 @@ impl TradesPack {
         TradesPack::from_pack(&pack)
     }
     /// The full O*NET tables compiled into the binary (feature "onet-embedded", off by default;
-    /// s12 8 prefers the data pack).
-    #[cfg(feature = "onet-embedded")]
+    /// s12 8 prefers the data pack). Always built for this crate's own tests, so the default test
+    /// run checks it against the data files.
+    #[cfg(any(test, feature = "onet-embedded"))]
     pub fn embedded() -> Result<TradesPack, String> {
         TradesPack::parse(include_str!("../data/onet/dwa.tsv"), include_str!("../data/onet/iwa.tsv"))?.with_rules(include_str!("../data/onet/dwa_rules.tsv"))
     }
@@ -1307,7 +1308,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "onet-embedded")]
     #[test]
     fn embedded_pack_equals_the_data_files() {
         assert_eq!(TradesPack::embedded().unwrap(), full());
