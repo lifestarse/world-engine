@@ -161,11 +161,16 @@ impl CulturePack {
         for o in ["warrior", "retainer", "ten_leader", "hundred_leader", "guard", "archer", "spearman", "shooter"] {
             occ_estate.insert(s(o), Estate::Service);
         }
-        for o in ["militiaman", "farm_worker", "agronomist", "fisher", "hunter", "farmer", "herder"] {
+        // [NEW] The rural and craft rows of the pre-industrial household pack have their estate
+        // here too, so that no genesis occupation falls back to the place default.
+        for o in ["militiaman", "farm_worker", "agronomist", "fisher", "hunter", "farmer", "herder", "ploughman", "woodcutter", "charcoal_burner", "beekeeper", "thatcher", "healer", "midwife", "miner", "salt_boiler"] {
             occ_estate.insert(s(o), Estate::Peasants);
         }
-        for o in ["smith", "boatman", "ferryman", "sailor", "shop_assistant", "merchandiser", "merchant", "weaver", "potter", "carpenter"] {
+        for o in ["smith", "boatman", "ferryman", "sailor", "shop_assistant", "merchandiser", "merchant", "weaver", "potter", "carpenter", "tanner", "brewer", "miller", "mason", "shoemaker", "tailor", "butcher", "cooper", "wheelwright", "baker", "innkeeper", "carter"] {
             occ_estate.insert(s(o), Estate::Townsfolk);
+        }
+        for o in ["priest", "scribe"] {
+            occ_estate.insert(s(o), Estate::Clergy);
         }
         let occ_rank = [(s("ten_leader"), Rank::Ten), (s("hundred_leader"), Rank::Hundred)].into_iter().collect();
         let titles = [
@@ -320,5 +325,14 @@ mod tests {
         assert_eq!(p.offences[&DeedKind::Killed], ("murder".to_string(), 3));
         assert_eq!(p.punish[&LawCode::Written][0], "fine");
         assert_eq!(p.levy[&Conscription::Feudal].age, (18, 45));
+    }
+
+    #[test]
+    fn every_pre_industrial_pack_occupation_has_an_estate() {
+        let p = CulturePack::default_pack();
+        let pack = crate::household::HouseholdPack::builtin();
+        let missing: Vec<&str> = pack.jobs.iter().filter(|j| j.first_tier <= 4).map(|j| j.occupation.as_str()).filter(|o| !p.occ_estate.contains_key(*o)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(p.occ_estate["priest"], Estate::Clergy);
     }
 }

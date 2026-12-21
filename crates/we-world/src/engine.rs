@@ -180,7 +180,7 @@ impl<S: EventStore> Engine<S> {
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
         let (st, sim_events, info) = genesis::populate(seed, spec, &cfg, &derived, &or)?;
-        let roster = genesis::roster(seed, spec, &cfg, &derived, &st);
+        let roster = genesis::roster(seed, spec, &cfg, &derived, &st)?;
         let mut e = Engine {
             cfg,
             seed,

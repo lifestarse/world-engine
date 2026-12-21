@@ -142,10 +142,19 @@ struct Fought {
 /// A fought scene to its end. The controlled fighter (side 1) and the NPC (side 2) start within
 /// arm's reach in the middle of the arena. The controller strikes (or closes in when the other is
 /// out of reach) for `ROUNDS` decisions, then surrenders, which ends the fight as won by side 2.
+/// The fighters are named by natural key (the first roster household's head controls, the genesis
+/// head is the NPC), not by their place in the candidate list: that order follows the person ids,
+/// so any change to who the genesis households hold would silently swap in other fighters.
 fn fought(seed: u64) -> Fought {
     const ROUNDS: usize = 10;
     let mut e = bare(seed, 4);
-    let p = people(&e);
+    let who = |key: &str| {
+        people(&e)
+            .into_iter()
+            .find(|q| e.god().person(*q).is_some_and(|x| x.core.natural == key))
+            .unwrap_or_else(|| panic!("no {key} in the bare world"))
+    };
+    let p = [who("genesis.hh.0.head"), who("genesis.head")];
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let place = e
         .god()

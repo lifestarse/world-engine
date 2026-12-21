@@ -104,6 +104,9 @@ pub enum SocietyError {
     /// chronicle for the epoch).
     #[error("history unavailable: {0}")]
     HistoryUnavailable(&'static str),
+    /// The household pack has no job open at the home (F.5 job draw).
+    #[error("household: {0}")]
+    Household(#[from] crate::household::PackError),
 }
 
 /// Earth 2026 people and land area (s04b F.4 step 2): 55.0 people per km2 of land.
@@ -931,7 +934,7 @@ impl SocietyEngine {
             }
         }
         let lang = lore.prov_lang.get(home.province_id.0 as usize).copied().unwrap_or(0);
-        let reasons = lore.site_reasons.get(&home.settlement_id).cloned().unwrap_or_default();
+        let reasons = lore.site_reasons.get(&home.settlement_id).cloned().ok_or(SocietyError::UnknownSettlement)?;
         let details = crate::household::Household::draw(&crate::household::HomeInput {
             seed,
             tier: map.tech,
@@ -942,7 +945,7 @@ impl SocietyEngine {
             near: near.len(),
             country: home.country_id.map_or(0, |c| c.0),
             t_mean_c: point.t_mean_c,
-        });
+        })?;
         let name_seed = w.planet.seed.0 ^ seed;
         let people = details
             .people
