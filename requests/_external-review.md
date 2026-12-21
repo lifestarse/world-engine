@@ -15,7 +15,7 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 ## C. Stubbed / disconnected core paths
 - C1 OPEN: we-world dispatch.rs:~218 and ~318 always set props: Vec::new(); ~252 rebuilds FamilyRegistry::standard() per act (build once per world). we-acts advance_processes is never called outside we-acts tests — wire multi-step processes into the world loop.
 - C2 OPEN: we-world genesis.rs:~252-267 MapPolity::facts hardcodes army 0, guard 0, empty wars/allies, law None, food_months None. Derive them from we-society state.
-- C3 OPEN: hazards.rs:~238-243 resolves scene hazards with Site::flat(Biome::Grassland) and &NoWeather. Use the real site and weather.
+- C3 RESOLVED (b90570a, re-verified on fix/we-world-verify-closed): hazards.rs:~238-243 resolves scene hazards with Site::flat(Biome::Grassland) and &NoWeather. Use the real site and weather. Now: the scene hazard code lives in crates/we-links/src/hazards.rs; scene_start uses st.hazard_site or hz::site_of(planet) and the weather oracle (hazard_hours, month_climate); a missing site or weather is reported as gap hazards.no_site / hazards.no_weather and harm_step returns early with no site. No Site::flat/NoWeather stand-in remains outside tests. Tests: we-links --lib t_world (23/23).
 - C4 OPEN: we-cli commands.rs:~237 only records ControlledPersonDied in `died`; NPC deaths are missing from `we run`'s summary.
 - C5 OPEN: we-acts-social family.rs:206 and :316 fall back to PersonId(0) (we-acts-material was fixed in 4db2e32). Fix the same way.
 - C6 OPEN: we-sim action.rs:862 `let _ = won;` (comment says superseded by contest_after) — remove dead value or use it.
