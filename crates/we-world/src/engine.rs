@@ -26,7 +26,7 @@ use we_core::id::{ActorId, EventSeq, PersonId, PlaceId, SceneId, SiteId, WorldSe
 use we_core::record::{EventStore, Record, RowBody, SnapshotWrite, StoreError};
 use we_core::sched::Lod;
 use we_core::time::{Epoch, Instant, Span, MINUTES_PER_YEAR, STD_DAY_MINUTES};
-use we_links::LinkWorldData;
+use we_links::{LinkError, LinkId, LinkRegistry, LinkWorldData, Point};
 use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate.
@@ -54,6 +54,30 @@ pub struct StepReport {
     /// Decisions this call deferred to the NPC policy (`advance` only).
     #[serde(default)]
     pub deferred: u64,
+    /// Scenes a link error stopped since the previous report (w2 3.1), in order; each also has a
+    /// `WorldEvent::SceneFailed` row and was closed with the end `SCENE_FAILED`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<SceneFailure>,
+}
+
+/// A scene that a link error stopped (w2 3.1 `LinkError`): which link, at which point, why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneFailure {
+    pub scene: SceneId,
+    pub link: LinkId,
+    pub point: Point,
+    pub error: String,
+}
+
+impl SceneFailure {
+    pub fn of(scene: SceneId, e: &LinkError) -> SceneFailure {
+        SceneFailure {
+            scene,
+            link: e.link,
+            point: e.point,
+            error: e.cause.clone(),
+        }
+    }
 }
 
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
@@ -121,6 +145,10 @@ pub struct Engine<S: EventStore> {
     pub(crate) free_classes: Vec<we_contracts::keys::ClassId>,
     /// Opened with `open_read_only`: commits are refused.
     pub(crate) read_only: bool,
+    /// The link registry of the scene and daily points (never serialized: code, not state).
+    pub(crate) links: &'static LinkRegistry,
+    /// Scene failures not yet handed out in a `StepReport` (never serialized).
+    pub(crate) failures: Vec<SceneFailure>,
 }
 
 fn data_hash() -> Hash128 {
@@ -168,6 +196,8 @@ impl<S: EventStore> Engine<S> {
             rows_since_snapshot: 0,
             read_only: false,
             free_classes: crate::dispatch::free_classes(),
+            links: we_links::registry::standard(),
+            failures: Vec::new(),
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
@@ -182,7 +212,7 @@ impl<S: EventStore> Engine<S> {
         e.log_sim(sim_events);
         {
             let mut w = we_links::LinkWorld::new(&mut e.st, &mut e.link).with_oracles(&e.or);
-            if let Err(err) = we_links::registry::standard().install(&mut w) {
+            if let Err(err) = e.links.install(&mut w) {
                 let ev = e.st.gap("world.links.install", format!("{err:?}"));
                 e.log_sim(ev.into_iter().collect());
             }
@@ -243,6 +273,13 @@ impl<S: EventStore> Engine<S> {
     /// Open scenes in id order.
     pub fn open_scenes(&self) -> Vec<SceneId> {
         self.scenes.keys().copied().collect()
+    }
+    /// Replaces the link registry (w2 3.1) the scenes, their menus and the daily link point run
+    /// on from now on; the default is `we_links::registry::standard()`, which genesis installed.
+    /// The registry is code, not state: it is not saved, and `Engine::open` replays a save on
+    /// the standard registry.
+    pub fn set_links(&mut self, links: &'static LinkRegistry) {
+        self.links = links;
     }
 
     pub(crate) fn snapshot_bytes(&self) -> Result<Vec<u8>, EngineError> {
@@ -628,6 +665,7 @@ impl<S: EventStore> Engine<S> {
             events: self.events - ev0,
             waiting: self.waiting(),
             deferred,
+            failed: std::mem::take(&mut self.failures),
         }
     }
 
@@ -694,7 +732,7 @@ impl<S: EventStore> Engine<S> {
             {
                 let mut w =
                     we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
-                if let Err(err) = we_links::registry::standard().daily(&mut w, day) {
+                if let Err(err) = self.links.daily(&mut w, day) {
                     self.gap("world.links.daily", format!("{err:?}"));
                 }
             }
@@ -797,6 +835,7 @@ impl<S: EventStore> Engine<S> {
         self.next_controller = snap.next_controller;
         self.reported_dead = snap.reported_dead.into_iter().collect();
         self.ended = snap.ended;
+        self.failures.clear();
         self.scripted.clear();
         for s in self.sessions.values_mut() {
             s.scripted = false;
@@ -837,6 +876,7 @@ impl WorldEvent {
             | WorldEvent::Ambient { scene, .. }
             | WorldEvent::Visitor { scene, .. }
             | WorldEvent::Fainted { scene, .. }
+            | WorldEvent::SceneFailed { scene, .. }
             | WorldEvent::SceneClosed { scene, .. } => Some(*scene),
             _ => None,
         }

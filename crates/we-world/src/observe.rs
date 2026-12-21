@@ -671,7 +671,7 @@ impl<S: EventStore> Engine<S> {
                         });
                     }
                 }
-                for o in we_links::registry::standard().offers(sc, me) {
+                for o in self.links.offers(sc, me) {
                     let verb = crate::scene::kind_code(&o.action);
                     let (target, target_kind) = match &o.target {
                         Target::Actor(a) if *a != me => match a.person() {
