@@ -234,6 +234,39 @@ pub fn assign(st: &mut WorldState) {
     }
 }
 
+/// Addresses for newly materialised persons only (w1 8.5 lazy residents) \[NEW\]: everybody else
+/// keeps the address already stored, and those addresses are taken. A new person gets its
+/// planned address, moved off a taken one; the members of one planned home stay together.
+/// Unlike [`assign`], adding people never moves anybody who already lives somewhere.
+pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) {
+    let planned = plan(st);
+    let mut used: BTreeSet<(SiteId, Address)> = st
+        .people
+        .iter()
+        .filter(|(id, _)| !new.contains(id))
+        .filter_map(|(_, p)| p.ext.address.clone().map(|a| (p.core.site, a)))
+        .collect();
+    let mut moved: BTreeMap<(SiteId, Address), Address> = BTreeMap::new();
+    for (pid, rec) in planned {
+        if !new.contains(&pid) {
+            continue;
+        }
+        let key = (rec.site, rec.address.clone());
+        let a = match moved.get(&key) {
+            Some(a) => a.clone(),
+            None => {
+                let a = bump(rec.address.clone(), &used, rec.site);
+                used.insert((rec.site, a.clone()));
+                moved.insert(key, a.clone());
+                a
+            }
+        };
+        if let Some(x) = st.people.get_mut(pid) {
+            x.ext.address = Some(a);
+        }
+    }
+}
+
 /// Same address = one household.
 pub fn residents_of(st: &WorldState, site: SiteId, address: &Address) -> Vec<PersonId> {
     st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site && p.ext.address.as_ref() == Some(address)).map(|(id, _)| id).collect()
@@ -249,6 +282,39 @@ mod tests {
             assert_eq!(Address::parse(&a.to_string()), Some(a));
         }
         assert_eq!(Address::parse("x1.h2"), None);
+    }
+
+    #[test]
+    fn assign_new_never_moves_anybody_who_already_has_an_address() {
+        let or = crate::tests::oracles(false);
+        let (mut st, ids) = crate::tests::world(5, &or);
+        let site = crate::tests::site_a();
+        // A new household: a head and a partner who lives with the head.
+        let mut init = crate::state::PersonInit::new("new.head", site);
+        init.relation = Some(Relation::Head);
+        init.age = Some(40.0);
+        let (head, _) = st.add_person(&or, init).expect("head");
+        let mut init = crate::state::PersonInit::new("new.partner", site);
+        init.relation = Some(Relation::Wife);
+        init.head = Some(head);
+        init.age = Some(38.0);
+        let (partner, _) = st.add_person(&or, init).expect("partner");
+        // An old resident already lives exactly where the plan would put the new household.
+        let planned = plan(&st).get(&head).expect("planned").address.clone();
+        let old = ids[2];
+        st.people.get_mut(old).expect("old").ext.address = Some(planned.clone());
+        let before: Vec<(PersonId, Option<Address>)> = ids.iter().map(|id| (*id, st.people.get(*id).expect("p").ext.address.clone())).collect();
+        let new: BTreeSet<PersonId> = [head, partner].into_iter().collect();
+        assign_new(&mut st, &new);
+        for (id, a) in &before {
+            assert_eq!(&st.people.get(*id).expect("p").ext.address, a, "{id:?} moved");
+        }
+        let got = st.people.get(head).expect("head").ext.address.clone().expect("address");
+        assert_ne!(got, planned, "the new head is moved off the taken address");
+        assert_eq!(st.people.get(partner).expect("partner").ext.address.as_ref(), Some(&got), "the household stays together");
+        // The full recompute would have moved the old resident instead.
+        assign(&mut st);
+        assert_ne!(st.people.get(old).expect("old").ext.address.as_ref(), Some(&planned));
     }
 
     #[test]
