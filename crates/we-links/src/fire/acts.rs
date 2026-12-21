@@ -385,9 +385,7 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     let Some(rf) = s.fire.room.as_mut() else { return out };
     let before: BTreeMap<RoomId, RoomPhase> = rf.building.rooms.iter().map(|(k, r)| (*k, r.phase)).collect();
-    if rf.any_burning() {
-        let _ = rf.building.step(dt);
-    }
+    let stepped = if rf.any_burning() { rf.building.step(dt).err() } else { None };
     let here = rf.here;
     let mut lines = Vec::new();
     for (id, r) in &rf.building.rooms {
@@ -403,6 +401,10 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
     let room = rf.building.rooms.get(&here).cloned();
     let released = rf.released();
     let smoke_here = rf.building.smoke_of(here).ok();
+    if let Some(e) = stepped {
+        // the building did not advance this moment (w2 6: an error is a gap, never silent)
+        s.gap(LinkId::FireActs, "fire.room_step", e.to_string());
+    }
     for l in lines {
         say_once(s, l, &mut out);
     }

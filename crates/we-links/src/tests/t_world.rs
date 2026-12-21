@@ -17,6 +17,7 @@ fn world_with(events: Vec<HazardEvent>) -> (WorldState, LinkWorldData) {
     let (mut st, data) = world();
     let mut ss = SiteState::new(site(), 45.0, 10.0, start());
     ss.hazards.events = events;
+    ss.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
     st.sites.insert(site(), ss);
     (st, data)
 }
@@ -131,6 +132,126 @@ fn a_scene_without_a_settlement_has_no_hazards() {
     assert!(reg.resolve(&mut s, &Moves::new()).unwrap().is_empty());
 }
 
+/// The outcome of one hazard event for one person, as a comparable text: "death", or the wounds.
+fn outcome(dead: bool, wounds: Vec<we_contracts::effect::WoundSpec>) -> String {
+    if dead {
+        "death".to_string()
+    } else {
+        format!("{wounds:?}")
+    }
+}
+
+/// A dry day for the daily stepper (the scene harm rules read no weather).
+struct DryDay;
+impl we_hazards::local::WeatherSource for DryDay {
+    fn hours(&self, _d: we_hazards::local::WorldDay) -> Vec<we_hazards::local::HazardHour> {
+        vec![]
+    }
+    fn month(&self, _d: we_hazards::local::WorldDay) -> we_hazards::local::MonthClimate {
+        we_hazards::local::MonthClimate::default()
+    }
+}
+
+#[test]
+fn scene_harm_is_the_daily_harm_of_the_same_event() {
+    // stubs:S4: the scene resolves an event with the daily step's own settlement context (site
+    // dice, simulated disc, the site's facts), so a person in a scene gets exactly the collapse,
+    // death or wound the day would have given him.
+    use we_contracts::effect::Effect;
+    use we_hazards::local::{self as hz, PersonInfo, PlaceInfo, WorldEffect};
+    let mut seen = std::collections::BTreeSet::new();
+    for k in 0..16u32 {
+        let id = format!("quake.d0.{k}");
+        let ev = event(&id, 600, 1, HazardKind::Quake { mw: 7.0, dist_km: 10.0, mmi: 9.0, collapse: 0.5, main: true, level: 3 });
+        let (mut st, mut data) = world_with(vec![ev.clone()]);
+        let mut s = room(&format!("harm_{k}"));
+        s.site = Some(site());
+        let a = add(&mut s, 1, 3.0, 3.0);
+        let (h, kg) = (s.actors[&a].height_m(), s.actors[&a].sheet.mass_kg);
+        let reg = begin(&mut s, &mut st, &mut data);
+        let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+        let dead = evs.iter().any(|e| matches!(e.kind, SceneEventKind::Death { .. }) && e.actor == Some(a));
+        let wounds = s.effects.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { (*who == a).then(|| wound.clone()) } else { None }).collect();
+        let in_scene = outcome(dead, wounds);
+        // the same event resolved by the daily step as we-sim hazards::local_day builds it
+        let (st2, _) = world_with(vec![ev]);
+        let ss = st2.sites.get(site()).unwrap();
+        let hsite = ss.hazard_site.clone().unwrap();
+        let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
+        let dice = we_sim::hazards::site_dice(st2.seed, site());
+        let params = hz::HazardParams::default();
+        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place) }];
+        let people = [PersonInfo { id: we_core::id::PersonId(1), place: Some(s.place), home: Some(s.place), height_m: h, mass_kg: kg, alive: true, in_scene: false }];
+        let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min: i64::from(ss.day_min), settle_km: we_sim::hazards::sim_footprint_km(st2.residents(site()).len()), tech: s.tech, places: &places, people: &people, hearths: &[], dice: &dice, params: &params };
+        let mut ledger = ss.hazards.clone();
+        let fx = hz::daily(&mut ledger, &ctx, 0);
+        let by_day_dead = fx.iter().any(|e| matches!(e, WorldEffect::Death { event, .. } if *event == id));
+        let by_day_wounds = fx.iter().filter_map(|e| if let WorldEffect::Wound { event, wound, .. } = e { (*event == id).then(|| wound.clone()) } else { None }).collect();
+        assert_eq!(in_scene, outcome(by_day_dead, by_day_wounds), "event {id}");
+        seen.insert(in_scene);
+    }
+    assert!(seen.len() >= 2, "the events must not all end alike: {seen:?}");
+}
+
+#[test]
+fn a_settlement_without_hazard_facts_skips_harm_with_a_gap() {
+    // stubs:S4: no substituted flat site; a certain death is not resolved against a stand-in.
+    let ev = event("tsunami.d0.0", 600, 30, HazardKind::Tsunami { wave_m: 12.0, death: 1.0, mw: 9.0 });
+    let (mut st, mut data) = world_with(vec![ev]);
+    st.sites.get_mut(site()).unwrap().hazard_site = None;
+    let mut s = scene("tsunami_no_site");
+    s.site = Some(site());
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    assert!(s.hazards.site.is_none());
+    let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+    assert!(evs.iter().any(|e| matches!(e.kind, SceneEventKind::Hazard { .. })), "still announced");
+    assert!(s.actors[&a].alive);
+    assert!(s.diag.iter().any(|d| d.code == "hazards.no_site"));
+}
+
+struct Wx;
+impl we_sim::oracles::WeatherOracle for Wx {
+    fn at(&self, _lat: f64, _lon: f64, _at: we_core::time::Instant) -> Option<we_sim::oracles::WeatherSample> {
+        None
+    }
+    fn hazard_hours(&self, _lat: f64, _lon: f64, _start: we_core::time::Instant, hours: u32) -> Option<Vec<we_hazards::local::HazardHour>> {
+        Some((0..hours).map(|h| we_hazards::local::HazardHour { temp_c: f64::from(h), ..Default::default() }).collect())
+    }
+    fn month_climate(&self, _lat: f64, _lon: f64, _at: we_core::time::Instant) -> Option<we_hazards::local::MonthClimate> {
+        Some(we_hazards::local::MonthClimate::default())
+    }
+}
+
+#[test]
+fn scene_start_copies_the_settlement_site_and_the_day_weather() {
+    let (mut st, mut data) = world_with(vec![quake()]);
+    let mut own = we_hazards::local::Site::flat(we_planet::Biome::Desert);
+    own.elev_m = 3.0;
+    st.sites.get_mut(site()).unwrap().hazard_site = Some(own.clone());
+    let mut s = scene("site_copy");
+    s.site = Some(site());
+    add(&mut s, 1, 5.0, 5.0);
+    let mut or = we_sim::WorldOracles::bare();
+    or.weather = Some(std::sync::Arc::new(Wx));
+    let reg = crate::registry::standard();
+    let mut w = LinkWorld::new(&mut st, &mut data).with_oracles(&or);
+    reg.install(&mut w).unwrap();
+    reg.scene_start(&mut s, &mut w).unwrap();
+    assert_eq!(s.hazards.site.as_ref(), Some(&own));
+    let wx = s.hazards.weather.as_ref().expect("the oracle's day");
+    assert_eq!(wx.hours.len(), 24);
+    assert_eq!(wx.hours[5].temp_c, 5.0);
+    assert!(!s.diag.iter().any(|d| d.code == "hazards.no_weather"));
+    // without a weather oracle: a gap, not an invented dry day
+    let (mut st2, mut data2) = world_with(vec![quake()]);
+    let mut s2 = scene("site_copy2");
+    s2.site = Some(site());
+    begin(&mut s2, &mut st2, &mut data2);
+    assert!(s2.hazards.weather.is_none());
+    assert!(s2.diag.iter().any(|d| d.code == "hazards.no_weather"));
+}
+
 // ---------------------------------------------------------------- water, earth, items
 
 fn pot(s: &mut Scene, who: we_core::id::ActorId) -> we_contracts::keys::ItemId {
@@ -231,6 +352,50 @@ fn scenario(key: &str) -> (Scene, WorldState, LinkWorldData) {
     (s, st, data)
 }
 
+#[test]
+fn morale_uses_the_world_stress_and_morale_config() {
+    // spec-mind-perc:F5: the morale port gets each person's stress and the world's MoraleConfig
+    use we_contracts::fight::FightPorts;
+    let mut or = we_sim::WorldOracles::bare();
+    or.mind.morale.stress_shift = 77.0;
+    let (mut st, mut data) = world_with(vec![]);
+    let who = st.add_person(&or, we_sim::PersonInit::new("morale.fighter", site())).unwrap().0;
+    st.people.get_mut(who).unwrap().mind.stress = we_mind::mind::mood::StressAnchor { m: start().minute().0, v: 600 };
+    let mut s = scene("morale_load");
+    s.site = Some(site());
+    let a = we_core::id::ActorId::Person(who);
+    s.actors.insert(a, crate::scene::SceneActor::person(a, we_core::geo::Xy::new(5.0, 5.0)));
+    let reg = crate::registry::standard();
+    let mut w = LinkWorld::new(&mut st, &mut data).with_oracles(&or);
+    reg.install(&mut w).unwrap();
+    reg.scene_start(&mut s, &mut w).unwrap();
+    assert_eq!(s.morale.stress.get(&a), Some(&600));
+    assert_eq!(s.morale.config.as_ref().map(|c| c.stress_shift), Some(77.0));
+    let ports = crate::fight::ScenePorts::of(&s);
+    assert_eq!((ports.stress.get(&a), ports.morale.stress_shift), (Some(&600), 77.0));
+    assert!(!s.diag.iter().any(|d| d.code == "fight.morale.no_config"));
+    // no oracles: the defaults, with a gap
+    let (s2, _, _) = scenario("morale_bare");
+    assert!(s2.diag.iter().any(|d| d.code == "fight.morale.no_config"));
+    // stress makes fear worse, never better (s07 3.4 + STRESS_SHIFT * clamp01(stress / 1000))
+    let st2 = s2.fight.as_ref().unwrap();
+    let rank = |f: Option<we_contracts::scales::FearState>| f.map_or(0, |f| f as u8);
+    let mut calm = crate::fight::ScenePorts::of(&s2);
+    calm.lux = Some(0.0);
+    calm.morale.stress_shift = 100.0;
+    let mut tense = crate::fight::ScenePorts::of(&s2);
+    tense.lux = Some(0.0);
+    tense.morale.stress_shift = 100.0;
+    let mut worse = 0;
+    for i in [1u64, 2, 3, 4, 11, 12, 13, 14] {
+        tense.stress.insert(pid(i), 1000);
+        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[]).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[]).value().map(|r| r.effect)));
+        assert!(r1 >= r0, "fighter {i}");
+        worse += usize::from(r1 > r0);
+    }
+    assert!(worse > 0, "a stressed fighter in the dark fears more");
+}
+
 fn run(key: &str, moments: u32) -> (Scene, LinkWorldData, Vec<String>) {
     let (mut s, mut st, mut data) = scenario(key);
     let reg = crate::registry::standard();
@@ -319,6 +484,101 @@ fn talk_is_counted_and_battle_noise_drowns_words() {
     assert_eq!(s2.knowledge.talk.len(), 4);
 }
 
+/// A talk where a speaks to b for two moments; a knows six town facts. Returns the rumor passed
+/// and the world after the scene end.
+fn rumor_talk(key: &str, cfg: impl Fn(&mut Scene)) -> (Vec<(we_core::id::ActorId, we_core::id::ActorId, usize)>, WorldState) {
+    use we_perception::knowledge::{value::Value, Learn};
+    let (mut st, mut data) = world();
+    let mut s = scene(key);
+    cfg(&mut s);
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    s.actors.get_mut(&a).unwrap().ties.insert(b, (100, 100));
+    s.actors.get_mut(&b).unwrap().ties.insert(a, (100, 100));
+    for i in 0..6 {
+        st.knowledge.learn(a, Learn::new(we_contracts::keys::FactId::new(format!("town.fact{i}")).unwrap(), Value::Int(i), start()).with_imp(0.9)).unwrap();
+    }
+    let reg = begin(&mut s, &mut st, &mut data);
+    for _ in 0..2 {
+        reg.before_inputs(&mut s).unwrap();
+        let mut p = Percepts::new();
+        reg.perceive(&mut s, &mut p).unwrap();
+        let mut moves = Moves::new();
+        moves.insert(a, MoveRec { speech: Some(Volume::Normal), target: Target::Actor(b), ..Default::default() });
+        reg.resolve(&mut s, &moves).unwrap();
+        s.advance_clock();
+    }
+    assert!(s.perception.heard[&b].contains(&a), "b heard a in words");
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    reg.scene_end(&mut s, &mut w, None).unwrap();
+    (s.knowledge.passed.clone(), st)
+}
+
+#[test]
+fn the_speaker_tells_the_hearer_and_the_rumor_config_is_read() {
+    let (a, b) = (pid(1), pid(2));
+    // the first scene key whose meeting passes something (keyed draws: deterministic)
+    let key = (0..40).map(|k| format!("rumor_talk_{k}")).find(|k| !rumor_talk(k, |_| {}).0.is_empty()).expect("some meeting passes rumor");
+    let (passed, st) = rumor_talk(&key, |_| {});
+    // the speaker is the teller: a tells b (never the silent listener telling the speaker)
+    assert!(passed.iter().all(|(from, to, n)| (*from, *to) == (a, b) && *n > 0), "{passed:?}");
+    assert!(st.knowledge.memory(b).is_some(), "the hearer learnt from the speaker");
+    // spec-mind-perc:F8: the scene glue reads the configured rumor numbers, not the defaults
+    let (none, _) = rumor_talk(&key, |s| s.config.rumor.per_meeting = 0);
+    assert!(none.is_empty(), "per_meeting 0 passes nothing: {none:?}");
+}
+
+#[test]
+fn attention_reads_the_configured_capacity() {
+    // spec-mind-perc:F8: attend() uses LinkConfig.perception (s08 8.6), not a hard-coded default
+    let noticed = |cap: Option<usize>| {
+        let (mut st, mut data) = world();
+        let mut s = scene("attention_cap");
+        if let Some(c) = cap {
+            s.config.perception.attention_capacity = c;
+        }
+        let obs = add(&mut s, 1, 10.0, 10.0);
+        for n in 2..9 {
+            add(&mut s, n, 10.0 + f64::from(n as u32), 12.0);
+        }
+        let reg = begin(&mut s, &mut st, &mut data);
+        reg.before_inputs(&mut s).unwrap();
+        let mut p = Percepts::new();
+        reg.perceive(&mut s, &mut p).unwrap();
+        p.get(&obs).map_or(0, |l| l.iter().map(|x| x.src).collect::<std::collections::BTreeSet<_>>().len())
+    };
+    let (dflt, one) = (noticed(None), noticed(Some(1)));
+    assert!(dflt > 1, "seven people in plain sight: {dflt}");
+    assert!(one < dflt, "capacity 1 notices fewer: {one} vs {dflt}");
+    // the config round-trips and a default stays out of the written form
+    let c = crate::config::LinkConfig::default();
+    assert!(!serde_json::to_string(&c).unwrap().contains("attention_capacity"));
+    let mut c2 = c.clone();
+    c2.perception.attention_capacity = 2;
+    let back: crate::config::LinkConfig = serde_json::from_str(&serde_json::to_string(&c2).unwrap()).unwrap();
+    assert_eq!(back, c2);
+}
+
+#[test]
+fn the_rumor_talk_share_is_the_talkativeness_trait() {
+    // spec-mind-perc:F7: s08 3.8 talk = mind.talk_share(traits_a), not the share of moments spoken
+    let mut s = scene("talk_share");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    s.knowledge.moments = 4;
+    s.knowledge.talk.insert(a, 4);
+    let want = we_mind::mind::traits::traits_of(s.seed, we_core::id::PersonId(1)).share(we_mind::mind::traits::Trait::Talk);
+    let p = crate::knowledge::pair_info(&s, a, b).unwrap();
+    assert_eq!(p.talk_share, Some(want));
+    assert!(want < 1.0, "a trait share, not 4 of 4 moments");
+    // no moments counted yet: still the trait
+    s.knowledge = Default::default();
+    assert_eq!(crate::knowledge::pair_info(&s, a, b).unwrap().talk_share, Some(want));
+    // a creature has no traits: None (the rumor rule's 0.5)
+    let c = we_core::id::ActorId::Creature(we_core::id::CreatureId(9));
+    assert_eq!(crate::knowledge::pair_info(&s, c, b).unwrap().talk_share, None);
+}
+
 #[test]
 fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
     let (s, _, _) = scenario("ports");
@@ -343,4 +603,93 @@ fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
     // fear held in the scene is a floor
     dark.fear.insert(pid(1), we_contracts::scales::FearState::Panic);
     assert_eq!(dark.morale(st, pid(1), &[]).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
+}
+
+
+// ---------------------------------------------------------------- we-world request 4 and passes 2, 4
+
+#[test]
+fn percepts_of_reads_the_perceive_point_and_leaves_the_scene_alone() {
+    // we-world request pass 2: a read-only percepts_of(&Scene)
+    let (mut s, _st, _data) = scenario("percepts_ro");
+    let reg = crate::registry::standard();
+    for _ in 0..2 {
+        reg.before_inputs(&mut s).unwrap();
+        let mut p = Percepts::new();
+        reg.perceive(&mut s, &mut p).unwrap();
+        reg.resolve(&mut s, &Moves::new()).unwrap();
+        s.advance_clock();
+    }
+    let before = serde_json::to_string(&s).unwrap();
+    let ro = crate::registry::percepts_of(&s).unwrap();
+    assert_eq!(serde_json::to_string(&s).unwrap(), before, "percepts_of must not touch the scene");
+    assert!(!ro.is_empty());
+    let mut p = Percepts::new();
+    reg.perceive(&mut s, &mut p).unwrap();
+    assert_eq!(format!("{ro:?}"), format!("{p:?}"), "the same percepts as the perceive point");
+}
+
+#[test]
+fn a_scene_item_is_built_from_a_world_item() {
+    // we-world request pass 4: SceneItem::from_item(&Item, holder)
+    use we_contracts::items::{Item, ItemAt};
+    use we_contracts::keys::{ItemId, SpecKey};
+    use we_contracts::scales::{ItemSize, ItemState, PersonSlot, PlaceSlot};
+    let holder = pid(1);
+    let sword = Item { id: ItemId(7), kind: ItemKind::Weapon, mass_kg: 1.5, size: ItemSize::Small, owner: None, at: ItemAt::Person { slot: PersonSlot::Hand, holder }, state: ItemState::Wet, spec: SpecKey::new("sword").unwrap(), text: None, lang: None, buoyancy_n: None, clo: None, soak: Some(0.3), grips: 2, hidden: false };
+    let x = crate::scene::SceneItem::from_item(&sword, None);
+    assert_eq!((x.id, x.spec.as_str(), x.kind, x.mass_kg), (ItemId(7), "sword", ItemKind::Weapon, 1.5));
+    assert_eq!((x.holder, x.slot, x.state, x.grips, x.worn), (Some(holder), Some(PersonSlot::Hand), ItemState::Wet, 2, false));
+    assert_eq!(x.weapon.as_ref().map(|w| w.as_str()), Some("sword"));
+    assert!(x.wet);
+    assert!(x.water_share().is_some_and(|w| (w - 0.2).abs() < 1e-12));
+    // an explicit holder wins; a worn cloak is worn
+    let cloak = Item { id: ItemId(8), kind: ItemKind::Clothing, at: ItemAt::Person { slot: PersonSlot::Worn, holder }, state: ItemState::Whole, spec: SpecKey::new("cloak").unwrap(), soak: None, grips: 0, ..sword.clone() };
+    let y = crate::scene::SceneItem::from_item(&cloak, Some(pid(2)));
+    assert_eq!((y.holder, y.worn, y.weapon.is_none(), y.water_share()), (Some(pid(2)), true, true, Some(0.0)));
+    // a torch on the floor lies at its position and burns as a torch
+    let pos = we_core::geo::Xy::new(2.0, 3.0);
+    let torch = Item { id: ItemId(9), kind: ItemKind::Tool, at: ItemAt::Place { slot: PlaceSlot::Place, holder: we_core::id::PlaceId(1), pos: Some(pos) }, state: ItemState::Whole, spec: SpecKey::new("torch").unwrap(), soak: None, grips: 1, ..sword };
+    let z = crate::scene::SceneItem::from_item(&torch, None);
+    assert_eq!((z.holder, z.slot, z.at, z.torch), (None, None, Some(pos), true));
+}
+
+#[test]
+fn a_scene_actor_is_built_from_a_world_person() {
+    // we-world request 4: population::actor_of(st, or, pid, pos, now)
+    let or = we_sim::WorldOracles::bare();
+    let (mut st, _data) = world_with(vec![]);
+    let who = st.add_person(&or, we_sim::PersonInit::new("actor.of", site())).unwrap().0;
+    {
+        let b = st.people.get_mut(who).unwrap().body.as_mut().expect("a body");
+        b.blood.lost_l = 0.4;
+        b.pain = 50.0;
+    }
+    let pos = we_core::geo::Xy::new(4.0, 5.0);
+    let a = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
+    let p = st.people.get(who).unwrap();
+    let b = p.body.as_ref().unwrap();
+    assert_eq!((a.id, a.pos), (we_core::id::ActorId::Person(who), Some(pos)));
+    assert!((a.sheet.height_m - b.profile.cm / 100.0).abs() < 1e-12);
+    assert!((a.sheet.mass_kg - b.profile.kg).abs() < 1e-12);
+    assert_eq!((a.sheet.sex, a.posture, a.alive), (b.profile.sex, b.posture, b.vit.alive));
+    assert_eq!((a.sheet.blood_lost_l, a.pain), (0.4, 0.5));
+    assert!(a.needs.is_some());
+    assert_eq!(a.job, p.core.occupation);
+    assert_eq!(a.langs.len(), p.langs.len());
+    assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
+    assert!(crate::population::actor_of(&st, &or, we_core::id::PersonId(u64::MAX), pos, st.now).is_none());
+}
+
+#[test]
+fn a_host_set_site_without_settlement_figures_is_a_gap() {
+    let (mut st, mut data) = world_with(vec![quake()]);
+    let mut s = scene("no_settle");
+    s.site = Some(site());
+    add(&mut s, 1, 5.0, 5.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    assert!(s.hazards.settle.is_some());
+    s.hazards.settle = None;
+    reg.resolve(&mut s, &Moves::new()).unwrap();
+    assert!(s.diag.iter().any(|d| d.code == "hazards.no_settle"));
 }

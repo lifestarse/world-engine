@@ -399,6 +399,16 @@ impl LinkRegistry {
         Ok(())
     }
 
+    /// The percepts of the perceive point without touching the scene (we-world request pass 2):
+    /// the sensing pass and the perceive chain mutate their scene (wake rolls, attention), so they
+    /// run here on a copy, which is dropped.
+    pub fn percepts_of(&self, s: &Scene) -> Result<Percepts, LinkError> {
+        let mut probe = s.clone();
+        let mut p = Percepts::new();
+        self.perceive(&mut probe, &mut p)?;
+        Ok(p)
+    }
+
     /// Resolve: concatenated events (also appended to the scene log).
     pub fn resolve(&self, s: &mut Scene, moves: &Moves) -> Result<Vec<SceneEvent>, LinkError> {
         let mut out = Vec::new();
@@ -483,4 +493,9 @@ impl LinkRegistry {
 pub fn standard() -> &'static LinkRegistry {
     static REG: std::sync::OnceLock<LinkRegistry> = std::sync::OnceLock::new();
     REG.get_or_init(LinkRegistry::standard)
+}
+
+/// Read-only perceive of the standard registry ([`LinkRegistry::percepts_of`]).
+pub fn percepts_of(s: &Scene) -> Result<Percepts, LinkError> {
+    standard().percepts_of(s)
 }

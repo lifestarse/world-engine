@@ -442,6 +442,22 @@ fn the_process_runner_keeps_stops_and_pauses() {
     crate::process::step(&mut s, &m);
     assert_eq!(s.processes.procs[&id2].state, crate::process::ProcState::Stopped);
     assert!(s.processes.running_of(a).is_empty());
+    assert!(!s.diag.iter().any(|d| d.code == "process.stop_refused"), "an accepted stop leaves no gap");
+}
+
+#[test]
+fn a_refused_stop_still_stops_the_process_and_is_recorded() {
+    // stubs:S18: the Stop reply is read; a refusal is a gap, not swallowed
+    let mut s = scene("proc_refused");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let p = crate::process::Proc { actor: a, verb: "dig".into(), port: PortId::FightMove, call: PortCall::default(), passive: false, idle_s: 0.0, state: crate::process::ProcState::Running, moments: 1 };
+    s.processes.procs.insert(7, p);
+    let mut m = Moves::new();
+    m.insert(a, MoveRec { verb: Some("eat".into()), ..Default::default() });
+    crate::process::step(&mut s, &m);
+    assert_eq!(s.processes.procs[&7].state, crate::process::ProcState::Stopped);
+    let g = s.diag.iter().find(|d| d.code == "process.stop_refused").expect("the refusal is recorded");
+    assert!(format!("{g:?}").contains("dig"));
 }
 
 #[test]

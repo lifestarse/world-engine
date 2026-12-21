@@ -207,7 +207,9 @@ pub fn pass(s: &mut Scene) -> Percepts {
                 }
             }
             if let Some(v) = s.perception.spoke.get(&o.id) {
-                let sig = sound::level_at(sound::voice_db(*v), d, wall.map_or(0.0, |b| b.sound_loss_db));
+                // barrier plus the water-surface loss between the two heads (s08 3.11, once per path)
+                let losses = wall.map_or(0.0, |b| b.sound_loss_db) + crate::attend::medium_loss_db(s, o.id, me.id);
+                let sig = sound::level_at(sound::voice_db(*v), p.dist(q), losses);
                 let mut lvl = sound::hear_level(sig, bg, me.hearing_loss_db, true);
                 if lvl == HearLevel::Words && !shares_lang(me, o) {
                     lvl = HearLevel::Voice;

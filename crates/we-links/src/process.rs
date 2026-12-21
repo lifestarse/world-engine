@@ -87,7 +87,13 @@ fn stop(s: &mut Scene, id: u64) {
     let Some(p) = s.processes.procs.get(&id).cloned() else { return };
     let mut call = p.call.clone();
     call.primitive = Primitive::Stop;
-    let _ = crate::registry::standard().call_port(s, p.actor, p.port, &call);
+    let reply = crate::registry::standard().call_port(s, p.actor, p.port, &call);
+    if !reply.ok {
+        // the spec has no state for a refused stop: the process still stops (its partial results
+        // persist, w2 3.14), and the refusal is recorded
+        let why = reply.reason.map_or_else(|| "refused".to_string(), |r| format!("{r:?}"));
+        s.gap(LinkId::Acts, "process.stop_refused", format!("{}:{why}", p.verb));
+    }
     if let Some(x) = s.processes.procs.get_mut(&id) {
         x.state = ProcState::Stopped;
     }

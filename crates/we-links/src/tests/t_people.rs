@@ -559,3 +559,66 @@ fn creature_reactions_follow_the_rule_order() {
     assert_eq!((n(&e1), n(&e2)), (1, 0));
     let _ = OfferRow { action: ActionId::Touch, target: Target::None };
 }
+
+fn waist_water(s: &mut Scene, depth_m: f64) {
+    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m, flow_ms: 0.0, flow_to: we_core::units::Compass::new(0.0), temp_c: Some(15.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("sand").unwrap(), kind: we_contracts::keys::PropKey::new("lake").unwrap(), wade: we_contracts::scales::WadeLevel::Waist, lake_depth_m: None, temp_window_full: true });
+}
+
+#[test]
+fn a_head_under_water_is_heard_across_the_surface_loss() {
+    // spec-mind-perc:F13: s08 3.11 medium_loss (30 dB) once on the path between a submerged and an
+    // airborne head; both heads in air (or both under) carry none
+    use we_contracts::scales::{Medium, Posture};
+    let mut s = scene("under_water");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    waist_water(&mut s, 0.6);
+    assert_eq!((attend::head_medium(&s, a), attend::head_medium(&s, b)), (Medium::Air, Medium::Air));
+    let air = attend::hears(&s, a, Volume::Normal, &[]);
+    assert_eq!(air[&b], HearLevel::Words, "a normal voice at 1 m over waist-deep water");
+    s.actors.get_mut(&a).unwrap().posture = Posture::LieDown;
+    assert_eq!(attend::head_medium(&s, a), Medium::Water);
+    assert_eq!(attend::medium_loss_db(&s, a, b), we_perception::senses::sound::medium_loss(Medium::Water, Medium::Air));
+    let under = attend::hears(&s, a, Volume::Normal, &[]);
+    assert!(under[&b] < HearLevel::Words, "the surface takes 30 dB: {:?}", under[&b]);
+    // both under: no surface on the path
+    s.actors.get_mut(&b).unwrap().posture = Posture::LieUp;
+    assert_eq!(attend::medium_loss_db(&s, a, b), 0.0);
+    // the base hearing of the perception pass uses the same path loss
+    s.actors.get_mut(&b).unwrap().posture = Posture::Stand;
+    s.perception.spoke.insert(a, Volume::Normal);
+    let heard_by_b = |s: &mut Scene| {
+        let p = crate::perception::pass(s);
+        p.get(&b).and_then(|l| l.iter().find_map(|x| match x.level {
+            we_contracts::scales::PerceptLevel::Hearing(h) if x.src == we_contracts::perception::PerceptSource::Actor(a) => Some(h),
+            _ => None,
+        }))
+    };
+    let lying_under = heard_by_b(&mut s);
+    s.actors.get_mut(&a).unwrap().posture = Posture::Stand;
+    let standing = heard_by_b(&mut s);
+    assert!(standing.is_some_and(|h| h >= HearLevel::Voice), "{standing:?}");
+    assert!(lying_under.is_none_or(|h| Some(h) < standing), "{lying_under:?} vs {standing:?}");
+}
+
+#[test]
+fn head_medium_follows_the_fight_kernel_head_under_rule() {
+    use we_contracts::fight::{FightPorts, FightWater};
+    use we_contracts::scales::{Medium, Posture};
+    let k = we_fight::kernel::KernelPorts::new(we_core::rng::Stream::root(SEED));
+    for posture in [Posture::Stand, Posture::Kneel, Posture::Sit, Posture::LieDown, Posture::LieUp, Posture::Swim] {
+        for depth in [0.1, 0.29, 0.31, 0.8, 1.2, 1.6, 2.5] {
+            for h in [1.1, 1.75] {
+                let mut s = scene("head_rule");
+                let a = add(&mut s, 1, 5.0, 5.0);
+                s.actors.get_mut(&a).unwrap().posture = posture;
+                s.actors.get_mut(&a).unwrap().sheet.height_m = h;
+                waist_water(&mut s, depth);
+                let x = &s.actors[&a];
+                let under = k.head_under(&x.sheet, &FightWater { depth_m: depth, flow_m_s: we_core::geo::Xy::new(0.0, 0.0) }, posture);
+                let want = if matches!(under, we_core::gap::Known::Value(true)) { Medium::Water } else { Medium::Air };
+                assert_eq!(attend::head_medium(&s, a), want, "{posture:?} {depth} m, {h} m tall");
+            }
+        }
+    }
+}

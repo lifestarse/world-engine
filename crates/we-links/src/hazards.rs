@@ -14,7 +14,6 @@ use crate::registry::{Link, LinkWorld, PortCall, PortFn, PortReply};
 use crate::scene::{DeathCause, Moves, Percepts, Scene, SceneEvent, SceneEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_checks::dice::{DiceScope, DiceSource};
 use we_contracts::effect::Effect;
 use we_contracts::perception::{Percept, PerceptSource, WhatKey};
 use we_contracts::scales::{BearingKey, Channel, HearLevel, Light, PerceptFlag, PerceptLevel, SightLevel, SmellLevel, VibrationLevel};
@@ -42,6 +41,51 @@ pub struct HazardScene {
     pub applied: BTreeMap<String, BTreeSet<PersonId>>,
     /// Thunder in the current hour (the weather flag of the outside env) // set by the host or from env.
     pub thunder: bool,
+    /// The settlement's own hazard facts (we-sim `SiteState.hazard_site`, else derived from the
+    /// planet model like the daily step), copied at scene start. None = unknown: harm is skipped
+    /// with the gap 'hazards.no_site' (never a substituted site, as in the daily step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<hz::Site>,
+    /// The settlement context of the daily step (same disc, same day length) copied at scene start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle: Option<SceneSettle>,
+    /// Hourly weather of the scene's local day from the weather oracle. None = no oracle rows (gap
+    /// 'hazards.no_weather'); the scene harm rules read no weather, so harm still resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<SceneWeather>,
+}
+
+/// The settlement figures the daily hazard step uses (we-sim `hazards::local_day`), so the scene
+/// resolves the same event with the same context.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneSettle {
+    /// Radius of the simulated settlement disc, km (`we_sim::hazards::sim_footprint_km` of the
+    /// residents): the lightning roof-strike area.
+    pub settle_km: f64,
+    /// Length of the local day, min (`SiteState.day_min`).
+    pub day_min: i64,
+}
+
+/// One local day of hourly hazard weather of the scene's settlement (weather oracle rows).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneWeather {
+    pub day: WorldDay,
+    pub hours: Vec<HazardHour>,
+    pub month: MonthClimate,
+}
+
+impl WeatherSource for SceneWeather {
+    /// The rows of the scene's day; another day has none here (the scene never steps days).
+    fn hours(&self, day: WorldDay) -> Vec<HazardHour> {
+        if day == self.day {
+            self.hours.clone()
+        } else {
+            vec![]
+        }
+    }
+    fn month(&self, _day: WorldDay) -> MonthClimate {
+        self.month
+    }
 }
 
 /// The window of the current moment in world minutes: [minute, minute + ceil(step_s / 60)).
@@ -177,16 +221,6 @@ pub fn signs(s: &Scene, p: &mut Percepts) {
     }
 }
 
-struct NoWeather;
-impl WeatherSource for NoWeather {
-    fn hours(&self, _day: WorldDay) -> Vec<HazardHour> {
-        vec![]
-    }
-    fn month(&self, _day: WorldDay) -> MonthClimate {
-        MonthClimate::default()
-    }
-}
-
 fn death_cause(c: hz::DeathCause) -> DeathCause {
     match c {
         hz::DeathCause::CrushedInCollapse => DeathCause::Rubble,
@@ -235,12 +269,33 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     if no_person > 0 {
         s.gap(LinkId::Hazards, "hazards.creature_not_modelled", no_person);
     }
-    let site = hz::Site::flat(we_planet::Biome::Grassland);
-    let tables = hz::tables_for(&site, 1440.0);
-    let dice = DiceSource::new(s.seed, DiceScope::Hazard);
+    // The settlement context of the daily step (we-sim hazards::local_day): the site's own facts,
+    // the site-scoped hazard dice (so the scene draws what the day would have drawn for the same
+    // event, place and person), the simulated settlement disc and the local day length.
+    let (Some(site_id), Some(site)) = (s.site, s.hazards.site.clone()) else {
+        if !starting.is_empty() {
+            s.gap(LinkId::Hazards, "hazards.no_site", format!("{:?}", s.site));
+        }
+        s.hazards.ledger = Some(ledger);
+        return out;
+    };
+    let settle = match s.hazards.settle {
+        Some(x) => x,
+        None => {
+            // a site set by the host without the settlement figures: one-resident disc, 24 h day
+            if !starting.is_empty() {
+                s.gap(LinkId::Hazards, "hazards.no_settle", format!("{site_id:?}"));
+            }
+            SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(1), day_min: 1440 }
+        }
+    };
+    let tables = hz::tables_for(&site, settle.day_min as f64);
+    let dice = we_sim::hazards::site_dice(s.seed, site_id);
     let params = hz::HazardParams::default();
     let places = [PlaceInfo { id: s.place, indoor: !outdoor(s), home: None }];
-    let ctx = SettlementCtx { site: &site, tables: &tables, weather: &NoWeather, day_min: 1440, settle_km: 1.0, tech: s.tech, places: &places, people: &[], hearths: &[], dice: &dice, params: &params };
+    let none = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
+    let weather = s.hazards.weather.clone().unwrap_or(none);
+    let ctx = SettlementCtx { site: &site, tables: &tables, weather: &weather, day_min: settle.day_min, settle_km: settle.settle_km, tech: s.tech, places: &places, people: &[], hearths: &[], dice: &dice, params: &params };
     let fx = hz::scene_resolve(&mut ledger, &ctx, w, &mut actors);
     // fear first (w2 3.6: fear, then harm), for each newly started event
     for a in &actors {
@@ -362,6 +417,27 @@ impl Link for HazardsLink {
             return Ok(());
         };
         s.hazards.ledger = Some(st.hazards.clone());
+        let (lat, lon, day_min) = (st.lat, st.lon, st.day_min);
+        let clock = st.clock(w.state.epoch);
+        let site_facts = match (&st.hazard_site, w.oracles.and_then(|o| o.model.as_ref())) {
+            (Some(x), _) => Some(x.clone()),
+            (None, Some(m)) => hz::site_of(&m.planet, lat, lon).ok(),
+            (None, None) => None,
+        };
+        if site_facts.is_none() {
+            s.gap(LinkId::Hazards, "hazards.no_site", format!("{site:?}"));
+        }
+        s.hazards.site = site_facts;
+        s.hazards.settle = Some(SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(w.state.residents(site).len()), day_min: i64::from(day_min) });
+        let day = clock.local(s.start).day;
+        let hours = day_min.div_ceil(60).max(1);
+        let start = clock.day_start(day);
+        let wx = w.oracles.and_then(|o| o.weather.as_ref());
+        let rows = wx.and_then(|x| Some((x.hazard_hours(lat, lon, start, hours)?, x.month_climate(lat, lon, start)?)));
+        match rows {
+            Some((h, month)) if !h.is_empty() => s.hazards.weather = Some(SceneWeather { day: day.0, hours: h, month }),
+            _ => s.gap(LinkId::Hazards, "hazards.no_weather", format!("{site:?}")),
+        }
         Ok(())
     }
     fn sense(&self, s: &mut Scene, p: &mut Percepts) -> LinkResult<()> {

@@ -278,6 +278,34 @@ impl SceneItem {
     pub fn new(id: ItemId, spec: &str, kind: ItemKind, mass_kg: f64) -> SceneItem {
         SceneItem { id, spec: spec.to_string(), kind, mass_kg, holder: None, slot: None, at: None, state: ItemState::Whole, material: None, wet: false, soak_kg: None, burn_min: None, lumen: None, length_m: None, cap_l: None, water_units: 0, grips: 1, weapon: None, firewood: false, torch: false, closed_light: false, worn: false, substance: None, temp_c: None }
     }
+    /// A scene item of a world item (we-world request pass 4, w3 3.13): id, spec, kind, mass,
+    /// state, grips and soak of the record; the holder ('holder', else the record's person holder)
+    /// and the person slot (worn when the slot is Worn); a place item lies at its position; a
+    /// weapon gets the weapon key of its spec; a "torch" burns as a self-fuel torch. A wet record
+    /// with a soak figure carries that water (else its water share is unknown).
+    pub fn from_item(it: &we_contracts::items::Item, holder: Option<ActorId>) -> SceneItem {
+        let spec = it.spec.as_str();
+        let mut x = SceneItem::new(it.id, spec, it.kind, it.mass_kg);
+        x.holder = holder.or_else(|| it.at.holder_actor());
+        match &it.at {
+            we_contracts::items::ItemAt::Person { slot, .. } => {
+                x.slot = Some(*slot);
+                x.worn = *slot == PersonSlot::Worn;
+            }
+            we_contracts::items::ItemAt::Place { pos, .. } => x.at = *pos,
+        }
+        x.state = it.state;
+        x.wet = it.state == ItemState::Wet;
+        if x.wet {
+            x.soak_kg = it.soak;
+        }
+        x.grips = it.grips;
+        if it.kind == ItemKind::Weapon {
+            x.weapon = WeaponKey::new(spec).ok();
+        }
+        x.torch = spec == "torch";
+        x
+    }
     pub fn lit(&self) -> bool {
         self.state == ItemState::Lit
     }
@@ -544,6 +572,9 @@ pub struct Scene {
     pub perception: crate::perception::PerceptionState,
     pub society: crate::society::SocietyScene,
     pub hazards: crate::hazards::HazardScene,
+    /// Morale inputs from the world (stress, morale config) for the fight's morale port.
+    #[serde(default, skip_serializing_if = "crate::fight::MoraleScene::is_empty")]
+    pub morale: crate::fight::MoraleScene,
     pub knowledge: crate::knowledge::KnowledgeScene,
     pub touch: crate::touch::TouchState,
     pub body: crate::body::BodyScene,
@@ -601,6 +632,7 @@ impl Scene {
             perception: Default::default(),
             society: Default::default(),
             hazards: Default::default(),
+            morale: Default::default(),
             knowledge: Default::default(),
             touch: Default::default(),
             body: Default::default(),

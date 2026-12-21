@@ -22,6 +22,53 @@ use we_fight::ctx::{BeastDrive, FightCtx, Prey};
 use we_fight::kernel::{KernelPorts, WaterZone};
 use we_mind::mind::morale::{fear_intensity, MoraleEventKind, PerceivedMoraleEvent};
 
+/// The mind inputs of the morale port loaded from the world at scene start (w2 3.11 "morale port:
+/// requires info traits/stress/cohesion"; s07 3.4 `+ STRESS_SHIFT * clamp01(stress / 1000)`).
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct MoraleScene {
+    /// Stress 0..1000 of each person fighter at the scene start (we-mind `MindState::stress_at`
+    /// with the world's mood config); a person missing from the world has none (stress 0).
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub stress: BTreeMap<ActorId, i16>,
+    /// The world's morale constants (`WorldOracles.mind.morale`). None = no oracles: the defaults,
+    /// with the gap 'fight.morale.no_config' recorded at scene start.
+    pub config: Option<we_mind::config::MoraleConfig>,
+}
+
+impl MoraleScene {
+    pub fn is_empty(&self) -> bool {
+        self.stress.is_empty() && self.config.is_none()
+    }
+}
+
+/// Loads the morale inputs of the scene's persons from the world (scene start of the fight link):
+/// each person's stress now and the world's morale config. Without oracles the default mind
+/// config is used with the gap 'fight.morale.no_config' (a config the host set is kept).
+pub fn load_morale(s: &mut Scene, w: &crate::registry::LinkWorld<'_>) {
+    let people: Vec<(ActorId, we_core::id::PersonId)> = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, p))).collect();
+    if people.is_empty() {
+        return;
+    }
+    let fallback = we_mind::MindConfig::default();
+    let mind = match w.oracles {
+        Some(o) => {
+            s.morale.config = Some(o.mind.morale.clone());
+            &o.mind
+        }
+        None => {
+            if s.morale.config.is_none() {
+                s.gap(LinkId::Fight, "fight.morale.no_config", s.key.clone());
+            }
+            &fallback
+        }
+    };
+    for (a, p) in people {
+        if let Some(x) = w.state.people.get(p) {
+            s.morale.stress.insert(a, x.mind.stress_at(s.minute, &mind.mood));
+        }
+    }
+}
+
 /// The fight's ports over a scene: the we-checks kernel, with the scene's moment length (C5), the
 /// scene's water and the scene's standing fear as a floor of morale.
 pub struct ScenePorts {
@@ -44,6 +91,10 @@ pub struct ScenePorts {
     /// Personality of each person fighter (we-mind traits of (world seed, person); panic and
     /// bravery shift the fear intensity).
     pub traits: BTreeMap<ActorId, we_mind::Traits>,
+    /// Stress 0..1000 of each person fighter (`Scene.morale`, loaded from the world).
+    pub stress: BTreeMap<ActorId, i16>,
+    /// The world's morale constants (`Scene.morale.config`, else the defaults).
+    pub morale: we_mind::config::MoraleConfig,
 }
 
 /// Fight event codes that count as "an own one fell near" (w2 3.11).
@@ -106,7 +157,9 @@ impl ScenePorts {
         }
         let wounds_before = s.fight.as_ref().map(|f| f.bodies.iter().map(|(a, b)| (*a, b.wounds.len())).collect()).unwrap_or_default();
         let traits = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))).collect();
-        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits }
+        let stress = s.morale.stress.clone();
+        let morale = s.morale.config.clone().unwrap_or_default();
+        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits, stress, morale }
     }
 }
 
@@ -245,7 +298,8 @@ impl FightPorts for ScenePorts {
         let perceived: Vec<PerceivedMoraleEvent> = ev.into_iter().map(|kind| PerceivedMoraleEvent { perceiver: pid, kind }).collect();
         let coh = self.cohesion.get(&actor).copied().unwrap_or(0.0);
         let tr = self.traits.get(&actor).copied().unwrap_or_default();
-        let base = match fear_intensity(pid, &perceived, &tr, 0, coh, &we_mind::config::MoraleConfig::default()) {
+        let stress = self.stress.get(&actor).copied().unwrap_or(0);
+        let base = match fear_intensity(pid, &perceived, &tr, stress, coh, &self.morale) {
             Ok(x) => x,
             Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.morale.intensity")),
         };
@@ -592,6 +646,11 @@ pub struct FightLink;
 impl Link for FightLink {
     fn id(&self) -> LinkId {
         LinkId::Fight
+    }
+    /// Loads the morale inputs (stress, morale config) of the scene's persons from the world.
+    fn scene_start(&self, s: &mut Scene, w: &mut crate::registry::LinkWorld<'_>) -> LinkResult<()> {
+        load_morale(s, w);
+        Ok(())
     }
     /// Keeps the fight arena in step with the scene before the inputs are taken: positions, the
     /// sheets, the light and footing of the moment, grapples out of reach released.

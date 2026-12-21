@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_checks::dice::{DiceScope, DiceSource};
 use we_contracts::keys::LangId;
 use we_contracts::perception::{Percept, PerceptSource};
-use we_contracts::scales::{FearState, HearLevel, LangLevel, PerceptFlag, PerceptLevel, Volume};
+use we_contracts::scales::{FearState, HearLevel, LangLevel, Medium, PerceptFlag, PerceptLevel, Posture, Volume};
 use we_core::id::ActorId;
 use we_perception::senses::attention::{select_attention, Focus};
 use we_perception::senses::recognize::{recognize, Acquaintance, Familiarity};
@@ -45,8 +45,49 @@ pub fn background_db(s: &Scene) -> f64 {
     sound::energy_sum(&[crate::perception::AMBIENT_DB, s.perception.battle_db.unwrap_or(f64::NEG_INFINITY)])
 }
 
+/// Lying head under water from this depth, m (the fight kernel's `head_under`, we-fight kernel.rs).
+pub const HEAD_UNDER_LYING_M: f64 = 0.3;
+/// Upright head under water when the depth exceeds this share of the height (same rule).
+pub const HEAD_UNDER_SHARE: f64 = 0.9;
+
+/// Water depth at a point of the arena, m: the deepest water zone holding it, or the env water
+/// that covers the whole arena (the same water the fight kernel is given).
+pub fn water_depth_at(s: &Scene, p: we_core::geo::Xy) -> f64 {
+    let zone = crate::space::water_at(s, p).map_or(0.0, |z| z.depth_m);
+    let env = s.env.as_ref().and_then(|e| e.water.as_ref()).map_or(0.0, |w| w.depth_m);
+    zone.max(env).max(0.0)
+}
+
+/// Medium of an actor's head (s08 3.11 `medium_loss`): water when the water at his position
+/// covers the head by the fight kernel's `head_under` rule (lying: deeper than 0.3 m; else deeper
+/// than 0.9 x height), or when a fight holds his head under (the kernel's 'head_under' marker);
+/// else air. An actor off the arena is in air.
+pub fn head_medium(s: &Scene, a: ActorId) -> Medium {
+    let Some(x) = s.actor(a) else { return Medium::Air };
+    let Some(p) = x.pos else { return Medium::Air };
+    let depth = water_depth_at(s, p);
+    if depth <= 0.0 {
+        return Medium::Air;
+    }
+    let lying = matches!(x.posture, Posture::LieDown | Posture::LieUp);
+    let covered = if lying { depth > HEAD_UNDER_LYING_M } else { depth > HEAD_UNDER_SHARE * x.height_m() };
+    let held = we_contracts::keys::ConditionKey::new(we_fight::kernel::HEAD_UNDER).is_ok_and(|k| x.sheet.conditions.contains_key(&k));
+    if covered || held {
+        Medium::Water
+    } else {
+        Medium::Air
+    }
+}
+
+/// Path loss of sound between two actors' heads: 30 dB across the water surface, once per path.
+pub fn medium_loss_db(s: &Scene, from: ActorId, to: ActorId) -> f64 {
+    sound::medium_loss(head_medium(s, from), head_medium(s, to))
+}
+
 /// Who hears a speaker at a volume and how well (w2 2.2 'hears'): every other living, conscious
 /// actor on the arena; 'maskers' are other simultaneous speakers (their voices raise the floor).
+/// Each path carries the barrier loss plus the water-surface medium loss of its two heads (s08
+/// 3.11: once per path, the utterance in its own medium).
 pub fn hears(s: &Scene, speaker: ActorId, volume: Volume, maskers: &[(ActorId, Volume)]) -> BTreeMap<ActorId, HearLevel> {
     let mut out = BTreeMap::new();
     let Some(p) = s.pos(speaker) else { return out };
@@ -55,12 +96,12 @@ pub fn hears(s: &Scene, speaker: ActorId, volume: Volume, maskers: &[(ActorId, V
         let mut levels = vec![crate::perception::background_at(s, q)];
         for (m, v) in maskers.iter().filter(|(m, _)| *m != speaker && *m != o.id) {
             if let Some(mp) = s.pos(*m) {
-                levels.push(sound::level_at(sound::voice_db(*v), mp.dist(q).max(0.1), 0.0));
+                levels.push(sound::level_at(sound::voice_db(*v), mp.dist(q), medium_loss_db(s, *m, o.id)));
             }
         }
         let bg = sound::energy_sum(&levels);
         let wall = crate::perception::barrier(s, p, q).map_or(0.0, |b| b.sound_loss_db);
-        let sig = sound::level_at(sound::voice_db(volume), p.dist(q).max(0.1), wall);
+        let sig = sound::level_at(sound::voice_db(volume), p.dist(q), wall + medium_loss_db(s, speaker, o.id));
         out.insert(o.id, sound::hear_level(sig, bg, o.hearing_loss_db, true));
     }
     out
@@ -107,7 +148,7 @@ pub fn follows(s: &mut Scene, speaker: ActorId, listener: ActorId, level: HearLe
 /// The output holds the noticed percepts only.
 pub fn attend(s: &mut Scene, p: &mut Percepts) {
     let root = s.rng;
-    let cfg = PerceptionConfig::default();
+    let cfg: PerceptionConfig = s.config.perception.clone();
     let now = s.start + we_core::time::Span::seconds(s.seconds.floor() as i64);
     let moment = u64::from(s.moment);
     let mut carry_next: BTreeMap<ActorId, Vec<(Percept, u8)>> = BTreeMap::new();

@@ -239,6 +239,25 @@ fn feed_grows_the_stack_and_mixes_moisture() {
 }
 
 #[test]
+fn a_room_fire_step_error_is_a_gap() {
+    // stubs:S18: the building step's error is no longer dropped
+    use crate::registry::Link;
+    let (mut st, mut data) = world();
+    let mut s = room("house_err");
+    let a = add(&mut s, 1, 3.0, 3.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    torch(&mut s, 1, a);
+    fire::collect_held(&mut s);
+    assert!(reg.apply(&mut s, a, &Intent::new(ActionId::FireSet, Target::House)).unwrap().done);
+    assert!(s.fire.room.as_ref().unwrap().any_burning());
+    step(&mut s);
+    assert!(!s.diag.iter().any(|d| d.code == "fire.room_step"));
+    s.step_s = 0.0;
+    crate::fire::acts::FireActsLink.resolve(&mut s, &crate::scene::Moves::new()).unwrap();
+    assert!(s.diag.iter().any(|d| d.code == "fire.room_step"));
+}
+
+#[test]
 fn house_fire_makes_a_room_source_that_only_quenching_ends() {
     let (mut st, mut data) = world();
     let mut s = room("house");

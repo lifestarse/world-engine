@@ -18,7 +18,7 @@ use we_perception::RumorConfig;
 pub struct KnowledgeScene {
     /// Rumors passed at the end of the scene: (from, to, facts passed).
     pub passed: Vec<(ActorId, ActorId, usize)>,
-    /// Talk share of each speaker: moments spoken / moments (for the rumor meeting).
+    /// Moments each speaker spoke in (a record of the scene; the rumor meeting uses the talk trait).
     #[serde(with = "we_contracts::validate::pairs")]
     pub talk: BTreeMap<ActorId, u32>,
     pub moments: u32,
@@ -36,10 +36,11 @@ fn tie(s: &Scene, a: ActorId, b: ActorId) -> Option<Tie> {
     Some(Tie { close: i32::from(close), trust: i32::from(trust), last: None })
 }
 
-/// Pair info for the rumor meeting of teller a and hearer b.
+/// Pair info for the rumor meeting of teller a and hearer b. The talk share is the teller's
+/// talkativeness trait share (s08 3.8 `talk = mind.talk_share(traits_a)`, bug B5: the mind's value);
+/// a creature has no traits (None = 0.5).
 pub fn pair_info(s: &Scene, a: ActorId, b: ActorId) -> Option<PairInfo> {
-    let talk = s.knowledge.talk.get(&a).copied().unwrap_or(0);
-    let share = if s.knowledge.moments > 0 { Some(f64::from(talk) / f64::from(s.knowledge.moments)) } else { None };
+    let share = a.person().map(|p| we_mind::mind::traits::traits_of(s.seed, p).share(we_mind::mind::traits::Trait::Talk));
     Some(PairInfo { teller_ref: person_ref(s, b, a), hearer_ref: person_ref(s, a, b), tie_ab: tie(s, a, b), tie_ba: tie(s, b, a), talk_share: share, hearer_salience: None })
 }
 
@@ -64,12 +65,19 @@ impl Link for KnowledgeLink {
         Ok(vec![])
     }
     fn scene_end(&self, s: &mut Scene, w: &mut LinkWorld<'_>, _l: Option<&we_contracts::scene::SceneLog>) -> LinkResult<()> {
-        let heard = s.perception.heard.clone();
+        // the perception store is keyed by the hearer (who heard whom); the meeting glue wants each
+        // teller with the hearers of his words (s08 3.8 `scene_end`: B heard A's words -> A tells B)
+        let mut heard: BTreeMap<ActorId, std::collections::BTreeSet<ActorId>> = BTreeMap::new();
+        for (hearer, tellers) in &s.perception.heard {
+            for t in tellers {
+                heard.entry(*t).or_default().insert(*hearer);
+            }
+        }
         if heard.is_empty() {
             return Ok(());
         }
         let now = s.start + we_core::time::Span::seconds(s.seconds.floor() as i64);
-        let cfg = RumorConfig::default();
+        let cfg: RumorConfig = s.config.rumor.clone();
         let snap: &Scene = s;
         let mut pair = |a: ActorId, b: ActorId| pair_info(snap, a, b);
         let passed = glue::scene_end(&mut w.state.knowledge, &heard, s.seed, &s.key, now, &cfg, &mut pair).map_err(|e| e.to_string())?;
