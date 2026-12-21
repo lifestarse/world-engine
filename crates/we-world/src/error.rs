@@ -53,6 +53,11 @@ pub enum RollbackError {
     NotKept(EventSeq),
     #[error("snapshot: {0}")]
     Snapshot(String),
+    /// The journal could not be committed (before the rollback: an earlier failed commit that
+    /// still cannot be retried; after it: the `RolledBack` row). The engine refuses inputs until
+    /// a commit succeeds (requests/_external-review.md B3).
+    #[error("journal commit failed: {0}")]
+    Commit(String),
 }
 
 /// `attach` failed (ARCHITECTURE.md 9.4 embodiment rules).
@@ -66,6 +71,10 @@ pub enum AttachError {
     NoBody(PersonId),
     #[error("person {0} is already driven by controller {1:?}")]
     Taken(PersonId, ControllerId),
+    /// The journal could not be committed: the engine is degraded and refuses inputs until a
+    /// commit succeeds (requests/_external-review.md B3).
+    #[error("journal commit failed: {0}")]
+    Commit(String),
 }
 
 /// A controller-port call failed.
@@ -77,6 +86,11 @@ pub enum ControlError {
     Died(ControllerId),
     #[error("observation: {0}")]
     Observation(String),
+    /// The journal could not be committed: the input may be applied in memory but is not
+    /// durable, and the engine refuses further inputs until a commit succeeds
+    /// (requests/_external-review.md B3).
+    #[error("journal commit failed: {0}")]
+    Commit(String),
 }
 
 /// Scene assembly or stepping failed (w3 3.1, 3.2).
@@ -94,6 +108,10 @@ pub enum SceneError {
     Link(String),
     #[error("unknown scene")]
     Unknown,
+    /// The journal could not be committed: the engine refuses inputs until a commit succeeds
+    /// (requests/_external-review.md B3).
+    #[error("journal commit failed: {0}")]
+    Commit(String),
 }
 
 /// Anything else the engine can report.
@@ -107,4 +125,9 @@ pub enum EngineError {
     Snapshot(String),
     #[error("scene: {0}")]
     Scene(#[from] SceneError),
+    /// The journal could not be committed after a step: the world moved in memory but its rows
+    /// are not durable, and the engine refuses further inputs until a commit succeeds
+    /// (requests/_external-review.md B3).
+    #[error("journal commit failed: {0}")]
+    Commit(String),
 }

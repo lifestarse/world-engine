@@ -51,7 +51,7 @@ fn with_a_planet_the_light_is_the_engines_sun_under_the_weathers_cloud() {
         assert!(s.view.is_some() && s.lux_sky.is_some_and(|l| l.is_finite() && l >= 0.0));
         saw_day |= sun.altitude_deg > 0.0;
         saw_night |= sun.altitude_deg < 0.0;
-        e.advance(Span::hours(3));
+        e.advance(Span::hours(3)).unwrap();
     }
     assert!(saw_day && saw_night, "a day has both");
 }
@@ -65,7 +65,7 @@ fn deaths_lists_everyone_who_died_controlled_or_not() {
     let head = e.info().head.unwrap();
     let h0 = e.head();
     assert!(e.god().deaths(EventSeq(1), h0).unwrap().is_empty());
-    e.advance(Span::minutes(22 * we_core::time::MINUTES_PER_YEAR));
+    e.advance(Span::minutes(22 * we_core::time::MINUTES_PER_YEAR)).unwrap();
     let dead = e.god().deaths(h0.next(), e.head()).unwrap();
     assert!(dead.contains(&head), "{dead:?}");
     let mut not_alive: Vec<_> = e.god().state().people.iter().filter(|(_, p)| !p.core.alive).map(|(id, _)| id).collect();

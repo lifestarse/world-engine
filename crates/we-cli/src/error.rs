@@ -4,7 +4,9 @@
 //! \[NEW\] 4 for a runtime failure that is none of those (I/O, a locked save, a failed genesis).
 use serde_json::{json, Value};
 use we_core::record::StoreError;
-use we_world::{AttachError, ControlError, GenesisError, LoadError, RollbackError, SceneError};
+use we_world::{
+    AttachError, ControlError, EngineError, GenesisError, LoadError, RollbackError, SceneError,
+};
 
 /// Everything went well.
 pub const EXIT_OK: i32 = 0;
@@ -116,6 +118,7 @@ impl From<RollbackError> for CliError {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
             RollbackError::Store(s) => CliError::from(s),
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
+            RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
         }
     }
 }
@@ -127,6 +130,7 @@ pub fn attach_code(e: &AttachError) -> &'static str {
         AttachError::Dead(_) => "dead",
         AttachError::NoBody(_) => "no_body",
         AttachError::Taken(..) => "taken",
+        AttachError::Commit(_) => "commit_failed",
     }
 }
 
@@ -136,6 +140,7 @@ pub fn control_code(e: &ControlError) -> &'static str {
         ControlError::NotAttached(_) => "not_attached",
         ControlError::Died(_) => "died",
         ControlError::Observation(_) => "observation",
+        ControlError::Commit(_) => "commit_failed",
     }
 }
 
@@ -148,12 +153,37 @@ pub fn scene_code(e: &SceneError) -> &'static str {
         SceneError::NoPlace(_) => "scene_no_place",
         SceneError::Link(_) => "scene_link",
         SceneError::Unknown => "unknown_scene",
+        SceneError::Commit(_) => "commit_failed",
+    }
+}
+
+/// Stable code of an engine failure (also the protocol error code).
+pub fn engine_code(e: &EngineError) -> &'static str {
+    match e {
+        EngineError::Store(_) => "store",
+        EngineError::Sim(_) => "sim",
+        EngineError::Snapshot(_) => "snapshot",
+        EngineError::Scene(s) => scene_code(s),
+        EngineError::Commit(_) => "commit_failed",
     }
 }
 
 impl From<AttachError> for CliError {
     fn from(e: AttachError) -> CliError {
-        CliError::usage(attach_code(&e), e.to_string())
+        match e {
+            // Not a usage error: the save could not be written.
+            AttachError::Commit(_) => CliError::runtime(attach_code(&e), e.to_string()),
+            _ => CliError::usage(attach_code(&e), e.to_string()),
+        }
+    }
+}
+
+impl From<EngineError> for CliError {
+    fn from(e: EngineError) -> CliError {
+        match e {
+            EngineError::Store(s) => CliError::from(s),
+            other => CliError::runtime(engine_code(&other), other.to_string()),
+        }
     }
 }
 

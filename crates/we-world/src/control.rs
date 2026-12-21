@@ -222,6 +222,7 @@ impl<S: EventStore> Engine<S> {
         who: PersonId,
         mode: ControlMode,
     ) -> Result<ControllerId, AttachError> {
+        self.refuse_if_degraded().map_err(AttachError::Commit)?;
         let p = self
             .st
             .people
@@ -279,6 +280,7 @@ impl<S: EventStore> Engine<S> {
         c: ControllerId,
         controller: Box<dyn Controller>,
     ) -> Result<(), ControlError> {
+        self.refuse_if_degraded().map_err(ControlError::Commit)?;
         let s = self
             .sessions
             .get_mut(&c)
@@ -290,6 +292,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Ends a session: the NPC policy takes the person back.
     pub fn detach(&mut self, c: ControllerId) -> Result<(), ControlError> {
+        self.refuse_if_degraded().map_err(ControlError::Commit)?;
         let s = self
             .sessions
             .remove(&c)
@@ -453,12 +456,15 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Submits the decision of an external controller. Returns what the normalizer changed
-    /// (w3 3.9); an intent outside a decision point is `Stale` and not applied.
+    /// (w3 3.9); an intent outside a decision point is `Stale` and not applied. Refused while
+    /// the engine is degraded; when the journal commit after the intent fails the intent is
+    /// applied in memory but not durable: `ControlError::Commit`, and the engine is degraded.
     pub fn submit(
         &mut self,
         c: ControllerId,
         intent: Intent,
     ) -> Result<Vec<IntentIssue>, ControlError> {
+        self.refuse_if_degraded().map_err(ControlError::Commit)?;
         let s = self.sessions.get(&c).ok_or(ControlError::NotAttached(c))?;
         if s.died {
             return Err(ControlError::Died(c));
@@ -469,9 +475,7 @@ impl<S: EventStore> Engine<S> {
         let obs = self.observe(c)?;
         let issues = self.submit_with(c, intent, &obs)?;
         self.settle();
-        if let Err(e) = self.commit(false, false) {
-            let _ = self.st.gap("world.commit", e.to_string());
-        }
+        self.commit_input().map_err(ControlError::Commit)?;
         Ok(issues)
     }
 
@@ -509,6 +513,7 @@ impl<S: EventStore> Engine<S> {
     /// One-off deferral: the NPC policy drives the person for a standard hour (\[NEW\]) or, in a
     /// scene, for this moment.
     pub fn defer(&mut self, c: ControllerId) -> Result<(), ControlError> {
+        self.refuse_if_degraded().map_err(ControlError::Commit)?;
         if !self.sessions.contains_key(&c) {
             return Err(ControlError::NotAttached(c));
         }
@@ -542,6 +547,7 @@ impl<S: EventStore> Engine<S> {
 
     /// The person waits for `span` (at least a minute) or, in a scene, for this moment.
     pub fn wait(&mut self, c: ControllerId, span: Span) -> Result<(), ControlError> {
+        self.refuse_if_degraded().map_err(ControlError::Commit)?;
         if !self.sessions.contains_key(&c) {
             return Err(ControlError::NotAttached(c));
         }
@@ -582,6 +588,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Switches the autopilot of a session: while on, the NPC policy decides for the person.
     pub fn set_autopilot(&mut self, c: ControllerId, on: bool) -> Result<(), ControlError> {
+        self.refuse_if_degraded().map_err(ControlError::Commit)?;
         let s = self
             .sessions
             .get_mut(&c)

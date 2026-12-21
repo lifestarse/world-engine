@@ -213,7 +213,7 @@ pub fn run_to<S: EventStore>(
         let before = e.now();
         let rest = target.since(before);
         let span = slice.map_or(rest, |s| rest.min(s));
-        let r = if no_defer { e.run_until_decision(span) } else { e.advance(span) };
+        let r = if no_defer { e.run_until_decision(span)? } else { e.advance(span)? };
         calls += 1;
         events += r.events;
         deferred += r.deferred;

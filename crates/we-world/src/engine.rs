@@ -151,6 +151,9 @@ pub struct Engine<S: EventStore> {
     pub(crate) links: &'static LinkRegistry,
     /// Scene failures not yet handed out in a `StepReport` (never serialized).
     pub(crate) failures: Vec<SceneFailure>,
+    /// The last journal commit failed (its text): pending rows are not durable and inputs are
+    /// refused until a commit succeeds (requests/_external-review.md B3). Never serialized.
+    pub(crate) degraded: Option<String>,
 }
 
 fn data_hash() -> Hash128 {
@@ -197,6 +200,7 @@ impl<S: EventStore> Engine<S> {
             events: 0,
             rows_since_snapshot: 0,
             read_only: false,
+            degraded: None,
             free_classes: crate::dispatch::free_classes(),
             links: we_links::registry::standard(),
             failures: Vec::new(),
@@ -381,7 +385,8 @@ impl<S: EventStore> Engine<S> {
         self.log_sim(ev.into_iter().collect());
     }
 
-    /// Commits pending rows; with `snapshot` also the state (kept = a save point).
+    /// Commits pending rows; with `snapshot` also the state (kept = a save point). A failure
+    /// marks the engine degraded (inputs are refused, see `degraded`); a success clears it.
     pub(crate) fn commit(&mut self, snapshot: bool, keep: bool) -> Result<EventSeq, EngineError> {
         if self.replaying {
             return Ok(self.record.head().seq);
@@ -391,6 +396,19 @@ impl<S: EventStore> Engine<S> {
                 "engine opened read-only".into(),
             )));
         }
+        match self.commit_rows(snapshot, keep) {
+            Ok(seq) => {
+                self.degraded = None;
+                Ok(seq)
+            }
+            Err(e) => {
+                self.degraded = Some(e.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    fn commit_rows(&mut self, snapshot: bool, keep: bool) -> Result<EventSeq, EngineError> {
         let due = snapshot || self.rows_since_snapshot >= self.cfg.snapshot_every_rows;
         let snap = if due {
             Some(SnapshotWrite {
@@ -403,11 +421,37 @@ impl<S: EventStore> Engine<S> {
         if snap.is_none() && self.record.pending() == 0 {
             return Ok(self.record.head().seq);
         }
-        if snap.is_some() {
+        let snapped = snap.is_some();
+        // On failure the record restores its head and pending rows, so a later commit retries them.
+        let head = self.record.commit(snap)?;
+        if snapped {
             self.rows_since_snapshot = 0;
         }
-        let head = self.record.commit(snap)?;
         Ok(head.seq)
+    }
+
+    /// The commit that ends an input (a step of the loop, a submitted intent). A read-only
+    /// engine runs in memory only (`open_read_only`): there is nothing to commit, by design.
+    pub(crate) fn commit_input(&mut self) -> Result<(), String> {
+        if self.read_only {
+            return Ok(());
+        }
+        self.commit(false, false).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Refuses an input while the engine is degraded: first retries the failed commit; the input
+    /// goes ahead only when that retry succeeds (requests/_external-review.md B3).
+    pub(crate) fn refuse_if_degraded(&mut self) -> Result<(), String> {
+        if self.degraded.is_none() {
+            return Ok(());
+        }
+        self.commit(false, false).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Why the engine refuses inputs: the error of the last failed journal commit, until a
+    /// commit succeeds (any input retries it first; `save_point` and `close` commit too).
+    pub fn degraded(&self) -> Option<&str> {
+        self.degraded.as_deref()
     }
 
     // ---- derived place graphs -----------------------------------------------------------------
@@ -538,9 +582,11 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Adds or removes a watch point; a watched site is Active (ARCHITECTURE.md 9.3 `watch`).
-    pub fn watch(&mut self, site: SiteId, on: bool) {
+    /// Refused while the engine is degraded (`EngineError::Commit`).
+    pub fn watch(&mut self, site: SiteId, on: bool) -> Result<(), EngineError> {
+        self.refuse_if_degraded().map_err(EngineError::Commit)?;
         if !self.st.sites.contains(site) {
-            return;
+            return Ok(());
         }
         let changed = if on {
             self.watch.insert(site)
@@ -552,6 +598,7 @@ impl<S: EventStore> Engine<S> {
             self.reassign_lod();
             self.refresh_places();
         }
+        Ok(())
     }
 
     // ---- the master loop ----------------------------------------------------------------------
@@ -560,7 +607,9 @@ impl<S: EventStore> Engine<S> {
     /// decision an external controller would have to make on the way is deferred to the NPC policy
     /// (`StepReport.deferred` counts them). Stops early only when a controlled person dies or the
     /// world ends. Use `run_until_decision` to stop at the first decision instead.
-    pub fn advance(&mut self, span: Span) -> StepReport {
+    /// `Err(EngineError::Commit)` when the journal commit at its end fails or the engine is
+    /// degraded by an earlier failed commit that still cannot be retried.
+    pub fn advance(&mut self, span: Span) -> Result<StepReport, EngineError> {
         let target = self
             .st
             .now
@@ -570,7 +619,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Like `advance`, but stops with `NeedDecision` as soon as an external controller has to
     /// decide (nothing is deferred).
-    pub fn run_until_decision(&mut self, span: Span) -> StepReport {
+    pub fn run_until_decision(&mut self, span: Span) -> Result<StepReport, EngineError> {
         let target = self
             .st
             .now
@@ -579,7 +628,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// One slice of the master loop: at most `budget`, at most up to the next fixed instant.
-    pub fn step(&mut self, budget: Span) -> StepReport {
+    pub fn step(&mut self, budget: Span) -> Result<StepReport, EngineError> {
         let target = self.st.now.saturating_add(if budget.is_negative() {
             Span::ZERO
         } else {
@@ -588,7 +637,7 @@ impl<S: EventStore> Engine<S> {
         self.run(target, false)
     }
 
-    pub(crate) fn run(&mut self, target: Instant, many: bool) -> StepReport {
+    pub(crate) fn run(&mut self, target: Instant, many: bool) -> Result<StepReport, EngineError> {
         self.run_mode(target, many, false)
     }
 
@@ -604,7 +653,16 @@ impl<S: EventStore> Engine<S> {
         w.len() as u64
     }
 
-    pub(crate) fn run_mode(&mut self, target: Instant, many: bool, defer: bool) -> StepReport {
+    /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is
+    /// degraded; a failed commit at its end is `EngineError::Commit` (the world moved in memory,
+    /// its rows stay pending and the engine is degraded).
+    pub(crate) fn run_mode(
+        &mut self,
+        target: Instant,
+        many: bool,
+        defer: bool,
+    ) -> Result<StepReport, EngineError> {
+        self.refuse_if_degraded().map_err(EngineError::Commit)?;
         let ev0 = self.events;
         let start = self.st.now;
         let mut deferred = 0u64;
@@ -658,17 +716,15 @@ impl<S: EventStore> Engine<S> {
             let to = self.st.now;
             self.emit(WorldEvent::Advanced { to });
         }
-        if let Err(e) = self.commit(false, false) {
-            let _ = self.st.gap("world.commit", e.to_string());
-        }
-        StepReport {
+        self.commit_input().map_err(EngineError::Commit)?;
+        Ok(StepReport {
             now: self.st.now,
             stopped,
             events: self.events - ev0,
             waiting: self.waiting(),
             deferred,
             failed: std::mem::take(&mut self.failures),
-        }
+        })
     }
 
     /// The next fixed instant after now, not beyond `target`.

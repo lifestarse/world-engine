@@ -103,6 +103,7 @@ impl<S: EventStore> Engine<S> {
             read_only: false,
             links: we_links::registry::standard(),
             failures: Vec::new(),
+            degraded: None,
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(&bytes).map_err(LoadError::Snapshot)?;
@@ -138,7 +139,10 @@ impl<S: EventStore> Engine<S> {
                 continue;
             }
             if row.at > self.st.now {
-                self.run(row.at, true);
+                if let Err(e) = self.run(row.at, true) {
+                    result = Err(LoadError::Replay(format!("row {}: {e}", row.seq.0)));
+                    break;
+                }
             }
             if self.st.now != row.at && !matches!(w, WorldEvent::Advanced { .. }) {
                 result = Err(LoadError::Replay(format!(
@@ -147,14 +151,17 @@ impl<S: EventStore> Engine<S> {
                 )));
                 break;
             }
-            self.apply_input(&w);
+            if let Err(e) = self.apply_input(&w) {
+                result = Err(LoadError::Replay(format!("row {}: {e}", row.seq.0)));
+                break;
+            }
         }
         self.replaying = false;
         result
     }
 
     /// Applies one logged input.
-    fn apply_input(&mut self, w: &WorldEvent) {
+    fn apply_input(&mut self, w: &WorldEvent) -> Result<(), crate::error::EngineError> {
         match w {
             WorldEvent::Attached { controller, person } => {
                 self.next_controller = controller.0.saturating_sub(1);
@@ -192,7 +199,7 @@ impl<S: EventStore> Engine<S> {
             WorldEvent::Autopilot { controller, on } => {
                 let _ = self.set_autopilot(*controller, *on);
             }
-            WorldEvent::Watch { site, on } => self.watch(*site, *on),
+            WorldEvent::Watch { site, on } => self.watch(*site, *on)?,
             WorldEvent::SceneRequested { spec } => {
                 let _ = self.open_scene_inner((**spec).clone(), None);
             }
@@ -206,15 +213,17 @@ impl<S: EventStore> Engine<S> {
             }
             WorldEvent::LongSkip { to, .. } => self.long_skip(*to),
             WorldEvent::Advanced { to } if *to > self.st.now => {
-                self.run(*to, true);
+                self.run(*to, true)?;
             }
             _ => {}
         }
+        Ok(())
     }
 
     /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
     /// in-memory world is untouched when the save point cannot be read.
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError> {
+        self.refuse_if_degraded().map_err(RollbackError::Commit)?;
         if !self.record.save_points()?.contains(&to) {
             return Err(RollbackError::NotKept(to));
         }
@@ -234,8 +243,8 @@ impl<S: EventStore> Engine<S> {
         let fingerprint = self.fingerprint();
         self.emit(WorldEvent::RolledBack { to, fingerprint });
         self.commit(false, false)
-            .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        Ok(())
+            .map(|_| ())
+            .map_err(|e| RollbackError::Commit(e.to_string()))
     }
 }
 

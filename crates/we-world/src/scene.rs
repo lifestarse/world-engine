@@ -183,6 +183,7 @@ pub(crate) fn kind_code<T: Serialize>(k: &T) -> String {
 impl<S: EventStore> Engine<S> {
     /// Opens a scene on request (w3 3.2). The cast must be alive, embodied, free and at one site.
     pub fn open_scene(&mut self, spec: SceneSpec) -> Result<SceneId, SceneError> {
+        self.refuse_if_degraded().map_err(SceneError::Commit)?;
         self.emit(WorldEvent::SceneRequested {
             spec: Box::new(spec.clone()),
         });
@@ -461,6 +462,7 @@ impl<S: EventStore> Engine<S> {
     /// Admits a person to an open scene (w3 8.8): through the door when the place has one, else
     /// at the arena edge. The newcomer acts from the next moment.
     pub fn admit(&mut self, id: SceneId, who: PersonId) -> Result<(), SceneError> {
+        self.refuse_if_degraded().map_err(SceneError::Commit)?;
         let actor = ActorId::Person(who);
         let p = self
             .st

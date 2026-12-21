@@ -121,7 +121,7 @@ fn scenes_on_a_planet_have_an_environment() {
         }
         assert!(run.envc.water_hour.is_some());
     }
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(e.open_scenes().iter().all(|s| e.god().scene(*s).is_some()));
 }
 
@@ -174,7 +174,7 @@ fn fought(seed: u64) -> Fought {
     let mut seen = 0;
     let mut decisions = 0;
     loop {
-        let r = e.run_until_decision(Span::minutes(3));
+        let r = e.run_until_decision(Span::minutes(3)).unwrap();
         if let Some(run) = e.god().scene(id) {
             for ev in &run.scene.events[seen..] {
                 if let we_links::scene::SceneEventKind::Fight { code, .. } = &ev.kind {
@@ -209,7 +209,7 @@ fn fought(seed: u64) -> Fought {
             None => e.submit(c, Intent::wait()).unwrap(),
         };
     }
-    e.run_until_decision(Span::minutes(5));
+    e.run_until_decision(Span::minutes(5)).unwrap();
     assert!(e.open_scenes().is_empty(), "the fight scene is still open");
     let evs = e.god().events_of::<WorldEvent>().unwrap();
     let (end, reason) = evs
@@ -264,7 +264,7 @@ fn controlled(seed: u64) -> String {
     ))
     .unwrap();
     for _ in 0..30 {
-        let r = e.run_until_decision(Span::minutes(30));
+        let r = e.run_until_decision(Span::minutes(30)).unwrap();
         match r.stopped {
             StopReason::NeedDecision => {
                 e.submit(c, Intent::wait()).ok();
