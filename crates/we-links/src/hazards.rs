@@ -473,4 +473,3 @@ impl Link for HazardsLink {
         vec![(PortId::HazardAt, port_at as PortFn)]
     }
 }
-

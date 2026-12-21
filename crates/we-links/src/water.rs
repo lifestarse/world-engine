@@ -368,7 +368,6 @@ impl Link for WaterLink {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

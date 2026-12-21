@@ -205,4 +205,3 @@ impl Link for ActsLink {
         Ok(())
     }
 }
-

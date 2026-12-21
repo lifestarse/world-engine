@@ -854,7 +854,6 @@ pub fn risk_of(rate_per_year: f64, dt_years: f64) -> f64 {
     1.0 - exp(-rate_per_year.max(0.0) * dt_years.max(0.0))
 }
 
-
 /// [NEW] (p5 8.10) Upper bound on how long after its start a drawn event of `kind` can still act
 /// somewhere on a planet of radius `radius_km`: chain tail plus the slowest arrival delay.
 pub fn effective_tail_years(kind: Kind, radius_km: f64) -> f64 {

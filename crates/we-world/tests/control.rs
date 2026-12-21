@@ -45,7 +45,7 @@ fn candidates_are_living_uncontrolled_bodies() {
     );
     e.detach(c).unwrap();
     assert_eq!(e.candidates(&BodyFilter::default()).len(), 5);
-    assert_eq!(e.detach(c), Err(ControlError::NotAttached(c)));
+    assert!(matches!(e.detach(c), Err(ControlError::NotAttached(x)) if x == c));
 }
 
 #[test]

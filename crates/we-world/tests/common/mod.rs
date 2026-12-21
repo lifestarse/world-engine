@@ -30,7 +30,11 @@ pub fn fingerprint_of<S: EventStore>(e: &Engine<S>) -> Hash128 {
     let f = e
         .fingerprint()
         .unwrap_or_else(|err| panic!("the world has no fingerprint: {err}"));
-    assert_ne!(f, Hash128::ZERO, "the zero fingerprint is never a real world");
+    assert_ne!(
+        f,
+        Hash128::ZERO,
+        "the zero fingerprint is never a real world"
+    );
     f
 }
 

@@ -301,7 +301,10 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
         6,
     );
     let id = e.open_scene(spec).unwrap();
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![ca, cb]);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().waiting,
+        vec![ca, cb]
+    );
     let mut hello = Intent::wait();
     hello.speech = Some(Speech {
         act: SpeechAct::Greeting,

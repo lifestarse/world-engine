@@ -469,8 +469,7 @@ impl<S: EventStore> Engine<S> {
         }
         let obs = self.observe(c)?;
         let issues = self.submit_with(c, intent, &obs)?;
-        self.settle()
-            .map_err(|e| ControlError::Engine(e.to_string()))?;
+        self.settle().map_err(ControlError::Engine)?;
         if let Err(e) = self.commit(false, false) {
             let _ = self.st.gap("world.commit", e.to_string());
         }
@@ -515,8 +514,7 @@ impl<S: EventStore> Engine<S> {
             return Err(ControlError::NotAttached(c));
         }
         self.defer_inner(c);
-        self.settle()
-            .map_err(|e| ControlError::Engine(e.to_string()))
+        self.settle().map_err(ControlError::Engine)
     }
 
     pub(crate) fn defer_inner(&mut self, c: ControllerId) {
@@ -548,8 +546,7 @@ impl<S: EventStore> Engine<S> {
             return Err(ControlError::NotAttached(c));
         }
         self.wait_inner(c, span);
-        self.settle()
-            .map_err(|e| ControlError::Engine(e.to_string()))
+        self.settle().map_err(ControlError::Engine)
     }
 
     pub(crate) fn wait_inner(&mut self, c: ControllerId, span: Span) {
