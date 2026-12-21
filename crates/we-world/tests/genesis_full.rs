@@ -84,3 +84,38 @@ fn another_seed_is_another_world() {
     assert_ne!(a.fingerprint(), b.fingerprint());
     assert!(a.god().oracles().model.is_some());
 }
+
+#[test]
+fn polity_facts_come_from_the_polity_simulator() {
+    // C2: army, guard, wars, allies, law and food are read from the we-society polity simulator of
+    // the genesis world, not left at empty values.
+    let e = full(1, 3);
+    let g = e.god();
+    let info = e.info().clone();
+    let home = g.site(info.home_site).expect("home site").polity.expect("home country");
+    let polity = g.oracles().polity.clone().expect("polity oracle");
+    let y0 = info.year.floor() as i64;
+    assert_eq!(polity.facts(home, y0 - 1), None, "the simulator does not run before the home year");
+    let f0 = polity.facts(home, y0).expect("facts at the home year");
+    assert_eq!(f0.polity, home);
+    assert!(f0.population > 0);
+    assert!(f0.law.is_some(), "law code of the state");
+    assert!(f0.food_months.is_some_and(|m| m.is_finite() && m > 0.0), "food stock: {:?}", f0.food_months);
+    let later = polity.facts(home, y0 + 5).expect("facts five years on");
+    assert!(later.army > 0, "the state keeps an army: {later:?}");
+    assert!(later.guard > 0, "the guard is a share of the army: {later:?}");
+    for f in [&f0, &later] {
+        assert!(!f.wars.contains(&home) && !f.allies.contains(&home));
+        assert!(f.wars.is_disjoint(&f.allies));
+    }
+    // Wars and allies name map countries: the enemy of a war reports the war back.
+    let (year, war) = (y0..y0 + 60)
+        .find_map(|y| polity.facts(home, y).filter(|f| !f.wars.is_empty()).map(|f| (y, f)))
+        .expect("the home country fights a war within 60 years (seed 1)");
+    for enemy in &war.wars {
+        let theirs = polity.facts(*enemy, year).expect("the enemy is a map country");
+        assert!(theirs.wars.contains(&home), "{enemy:?} in {year}: {theirs:?}");
+    }
+    // Asking for an earlier year again rebuilds the simulator: same answer as the first time.
+    assert_eq!(polity.facts(home, y0), Some(f0));
+}
