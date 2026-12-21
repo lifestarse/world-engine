@@ -1,5 +1,6 @@
 //! Regression tests of the review pass: day-plan scenes replay, decisions of other scenes
-//! survive a close, repeated NPC lines, NPC-policy speech, text-less speech and the menu floor.
+//! survive a close, repeated NPC lines, NPC-policy speech, text-less speech, the menu floor and the
+//! act registry built once per engine.
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
@@ -195,4 +196,59 @@ fn a_day_plan_scene_replays_from_the_log() {
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!(again.god().open_scenes(), open);
     assert_eq!(again.fingerprint(), fp);
+}
+
+/// The act registry is a cache of the engine (spec-acts ACTS-10): free acts give the same world
+/// whether the registry lives through the whole run or is rebuilt by opening the save in between.
+#[test]
+fn free_acts_give_the_same_world_across_a_reopen() {
+    use we_contracts::control::{Choice, Frame};
+    let free = |e: &mut Engine<MemStore>, c, i: usize| {
+        let obs = e.observe(c).unwrap();
+        assert!(obs.classes.len() > 12, "{}", obs.classes.len());
+        let class = obs.classes[i % obs.classes.len()].clone();
+        e.submit(
+            c,
+            Intent {
+                choice: Choice::Free(Frame {
+                    class,
+                    roles: Default::default(),
+                    amount: None,
+                }),
+                ..Intent::wait()
+            },
+        )
+        .unwrap();
+        e.run_until_decision(Span::std_days(1));
+    };
+    let start = || {
+        let mut e = bare(52, 3);
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        (e, c)
+    };
+    let (mut one, c1) = start();
+    for i in 0..6 {
+        free(&mut one, c1, i * 7);
+    }
+    let (mut two, c2) = start();
+    for i in 0..3 {
+        free(&mut two, c2, i * 7);
+    }
+    let mut two = Engine::open(two.into_store(), None).unwrap();
+    for i in 3..6 {
+        free(&mut two, c2, i * 7);
+    }
+    let acts = |e: &Engine<MemStore>| {
+        e.god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .iter()
+            .filter(|w| matches!(w, WorldEvent::FamilyAct { .. }))
+            .count()
+    };
+    assert_eq!(acts(&one), 6);
+    assert_eq!(acts(&two), 6);
+    assert_eq!(one.god().state().acts, two.god().state().acts);
+    assert_eq!(one.fingerprint(), two.fingerprint());
 }

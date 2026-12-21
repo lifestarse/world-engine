@@ -141,8 +141,9 @@ pub struct Engine<S: EventStore> {
     pub(crate) replaying: bool,
     pub(crate) events: u64,
     pub(crate) rows_since_snapshot: u64,
-    /// Derived: class ids of the act catalogue (free acts offered to controllers).
-    pub(crate) free_classes: Vec<we_contracts::keys::ClassId>,
+    /// Derived: the act families, their catalogue and the free classes offered to controllers,
+    /// built once per engine (never serialized; spec-acts ACTS-10).
+    pub(crate) acts: Arc<crate::dispatch::ActsSetup>,
     /// Opened with `open_read_only`: commits are refused.
     pub(crate) read_only: bool,
     /// The link registry of the scene and daily points (never serialized: code, not state).
@@ -163,6 +164,7 @@ impl<S: EventStore> Engine<S> {
         cfg: EngineConfig,
         store: S,
     ) -> Result<Engine<S>, GenesisError> {
+        let acts = Arc::new(crate::dispatch::ActsSetup::standard().map_err(GenesisError::Acts)?);
         let mut record = Record::open(store)?;
         if record.load_snapshot()?.is_some() {
             return Err(GenesisError::NotEmpty);
@@ -195,7 +197,7 @@ impl<S: EventStore> Engine<S> {
             events: 0,
             rows_since_snapshot: 0,
             read_only: false,
-            free_classes: crate::dispatch::free_classes(),
+            acts,
             links: we_links::registry::standard(),
             failures: Vec::new(),
         };

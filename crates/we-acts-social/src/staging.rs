@@ -257,4 +257,8 @@ impl Stage {
     pub fn staged_len(&self) -> usize {
         self.staged.lock().map(|g| g.len()).unwrap_or(0)
     }
+    /// Finished typed outcomes not yet taken.
+    pub fn done_len(&self) -> usize {
+        self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
+    }
 }
