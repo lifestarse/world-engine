@@ -214,9 +214,9 @@ impl<S: EventStore> Engine<S> {
         let mut bad = Vec::new();
         for it in self.st.items.on(actor) {
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
-                // What the person carries is his (owner and mine), as before the item owner model.
+                // Carrying a thing does not make it his: owner and mine come from the item record.
                 let held = slot == we_contracts::scales::PersonSlot::Hand;
-                match thing_facts(cat, it, Some(actor), true, held, true) {
+                match thing_facts(cat, it, actor, held, true) {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
                         facts.item_kinds.insert(TargetRef::Item(it.id), it.kind);
@@ -318,7 +318,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(crate::scene::kind_code(role));
                     continue;
                 };
-                match thing_facts(&cat, it, it.owner, it.owner == Some(actor), false, reach) {
+                match thing_facts(&cat, it, actor, false, reach) {
                     Ok(f) => {
                         act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -419,13 +419,13 @@ impl<S: EventStore> Engine<S> {
 }
 
 /// The act facts of a thing from its item record (s11 3.8): the spec is its word, the props are the
-/// catalogue union over its kind, word and state ("whole" adds none), the mass is the record's.
-/// `held`: it is in the actor's hand. Err: the item state has no valid state key.
+/// catalogue union over its kind, word and state ("whole" adds none), the mass and the owner are
+/// the record's, and it is `mine` when `actor` owns it. `held`: it is in the actor's hand.
+/// Err: the item state has no valid state key.
 pub(crate) fn thing_facts(
     cat: &ActsCatalog,
     it: &we_contracts::items::Item,
-    owner: Option<ActorId>,
-    mine: bool,
+    actor: ActorId,
     held: bool,
     reach: bool,
 ) -> Result<EntityFacts, String> {
@@ -442,9 +442,9 @@ pub(crate) fn thing_facts(
         reach,
         held,
         mass_kg: Some(it.mass_kg),
-        owner,
+        owner: it.owner,
         state,
-        mine,
+        mine: it.owner == Some(actor),
     })
 }
 
@@ -625,6 +625,52 @@ mod tests {
             facts.item_kinds.get(&TargetRef::Item(bread)),
             Some(&we_contracts::scales::ItemKind::Food)
         );
+    }
+
+    #[test]
+    fn a_carried_thing_keeps_its_owner_and_eating_it_is_theft() {
+        // s11 3.5: grasping or eating a thing owned by another (not mine) is Stole with that owner
+        // as the victim; carrying it does not make it the carrier's.
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, Role};
+        let (mut e, _c, who, mine_bread, _, _) = bread_and_knife(73);
+        let me = ActorId::Person(who);
+        let other = e
+            .st
+            .people
+            .keys()
+            .find(|p| *p != who)
+            .map(ActorId::Person)
+            .unwrap();
+        let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        let theirs = put(&mut e, ItemKind::Food, "bread", 0.5, bag.clone(), Some(other));
+        let found = put(&mut e, ItemKind::Food, "bread", 0.5, bag, None);
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let facts = e.act_facts(who, &cat);
+        let f = &facts.act.entities[&TargetRef::Item(theirs)];
+        assert_eq!((f.owner, f.mine), (Some(other), false));
+        let f = &facts.act.entities[&TargetRef::Item(found)];
+        assert_eq!((f.owner, f.mine), (None, false));
+        let f = &facts.act.entities[&TargetRef::Item(mine_bread)];
+        assert_eq!((f.owner, f.mine), (Some(me), true));
+        let eat = |item| ActFrame {
+            cls: ClassId::new("food.eat").unwrap(),
+            lemma: None,
+            roles: [(Role::Patient, RoleFill::Entity(TargetRef::Item(item)))].into_iter().collect(),
+            unbound: Vec::new(),
+            source: we_contracts::scales::FrameSource::Free,
+        };
+        let quals = |item| {
+            let plan = we_acts::decompose(&cat, &eat(item)).unwrap();
+            we_acts::quals(&cat, &plan, &facts, &Default::default())
+        };
+        let stole = quals(theirs);
+        assert!(
+            stole.iter().any(|o| o.kind == we_contracts::effect::OffenceKind::Stole && o.victim == other),
+            "eating another's bread: {stole:?}"
+        );
+        assert_eq!(quals(mine_bread), Vec::new());
+        assert_eq!(quals(found), Vec::new());
     }
 
     #[test]
