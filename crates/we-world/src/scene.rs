@@ -771,9 +771,8 @@ impl<S: EventStore> Engine<S> {
             let pending = decided.remove(&a);
             if !able {
                 // An actor who can no longer act breaks off his long act.
-                if run.busy.remove(&a).is_some() {
-                    self.interrupt_acts_of(a, Some(&run), at);
-                }
+                run.busy.remove(&a);
+                self.interrupt_acts_of(a, Some(&run), at);
                 continue;
             }
             // A long act is a process of the acts store; one that ended elsewhere is no longer
