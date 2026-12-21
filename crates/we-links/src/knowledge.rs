@@ -168,10 +168,14 @@ impl Link for WorldDataLink {
         refresh_polity(w, &sites, at);
         Ok(())
     }
-    fn daily(&self, w: &mut LinkWorld<'_>, day: i64) -> LinkResult<()> {
+    /// Daily: `_day` is a settlement's local day (w1 7.4), counted on its own solar clock from
+    /// the epoch, so it is not a multiple of world minutes; the ages below are measured from the
+    /// world clock instead (on catch-up every crossed day trims against the same, latest clock,
+    /// which is what the last of them would keep anyway).
+    fn daily(&self, w: &mut LinkWorld<'_>, _day: i64) -> LinkResult<()> {
         // the planet's day length, from the settlements' clocks (all on one planet); none: 1440
         let day_min = w.state.sites.iter().map(|(_, x)| i64::from(x.day_min)).find(|d| *d > 0).unwrap_or(1440);
-        let now = day * day_min;
+        let now = w.state.now.minute().0;
         // a draw or stow never spans a day: the hands are settled
         w.data.hand_moves.clear();
         for list in w.data.features.values_mut() {

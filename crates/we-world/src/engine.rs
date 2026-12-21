@@ -29,8 +29,10 @@ use we_core::time::{Epoch, Instant, Span, MINUTES_PER_YEAR, STD_DAY_MINUTES};
 use we_links::LinkWorldData;
 use we_sim::{SimEvent, WorldOracles, WorldState};
 
-/// Snapshot format of this crate.
-pub const SNAPSHOT_FORMAT: u32 = 2;
+/// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
+/// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
+/// daily again and is refused.
+pub const SNAPSHOT_FORMAT: u32 = 3;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -668,6 +670,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Runs the world layer up to `until` (people in scenes are held by their scene).
     fn advance_world(&mut self, until: Instant) {
+        let before = self.links_day();
         let mut exec = we_sim::ports::LocalExecutor;
         match we_sim::daily::advance_timed(&mut self.st, &self.or, &mut exec, until) {
             Ok(ev) => self.log_sim_at(ev),
@@ -681,23 +684,38 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.advance.short", format!("{:?}", self.st.now));
             self.ended = true;
         }
+        if self.ended {
+            return;
+        }
+        if let Some(day) = self.links_day().filter(|d| before.is_none_or(|b| *d > b)) {
+            let mut w = we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            if let Err(err) = we_links::registry::standard().daily(&mut w, day.0) {
+                self.gap("world.links.daily", format!("{err:?}"));
+            }
+        }
     }
 
-    /// Facade work bound to the fixed grid: hourly scene checks, daily tiers, links and places.
+    /// The local day the links daily belongs to (w1 7.4: one `LocalDay` per settlement): the
+    /// latest local day whose start the we-sim daily pipeline has reached in any settlement
+    /// (the `daily_done` cursor, on the site's own solar clock). The link data are one store for
+    /// the world, so the links daily runs once per local day, when the first settlement enters
+    /// it; the registry's monotone cursor catches up skipped days. None without settlements.
+    fn links_day(&self) -> Option<we_core::time::LocalDay> {
+        self.st
+            .sites
+            .values()
+            .map(|s| s.clock(self.st.epoch).local(s.daily_done).day)
+            .max()
+    }
+
+    /// Facade work bound to the fixed grid: hourly scene checks, daily tiers and places (the
+    /// links daily follows the settlements' local days, in `advance_world`).
     fn grid_hooks(&mut self, at: Instant) {
         if at.ms_in_minute() != 0 {
             return;
         }
         let m = at.minute().0;
         if m.rem_euclid(STD_DAY_MINUTES) == 0 {
-            let day = m.div_euclid(STD_DAY_MINUTES);
-            {
-                let mut w =
-                    we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
-                if let Err(err) = we_links::registry::standard().daily(&mut w, day) {
-                    self.gap("world.links.daily", format!("{err:?}"));
-                }
-            }
             self.reassign_lod();
             self.refresh_places();
             // The registry's movement log is transient (not saved): keep it bounded to the current day.

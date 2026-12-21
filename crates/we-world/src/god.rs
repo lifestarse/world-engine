@@ -52,6 +52,10 @@ impl<'a, S: EventStore> GodView<'a, S> {
     pub fn oracles(&self) -> &'a WorldOracles {
         &self.engine.or
     }
+    /// The world data of the scene links (w2 3.13), with the links daily cursor `last_daily`.
+    pub fn links(&self) -> &'a we_links::LinkWorldData {
+        &self.engine.link
+    }
     /// Life stage of a person now by its own species (`child` / `teen` / `adult` / `elder`).
     pub fn life_stage(&self, id: PersonId) -> Option<&'static str> {
         let p = self.engine.st.people.get(id)?;
