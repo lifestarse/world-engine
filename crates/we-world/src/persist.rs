@@ -6,11 +6,13 @@
 //! decisions, watch points, scene requests, long skips) up to the last committed instant. The
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
+use crate::dispatch::ActsSetup;
 use crate::engine::{versions, Engine, Snapshot, SNAPSHOT_FORMAT};
-use crate::error::{LoadError, RollbackError};
+use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use we_core::canon;
 use we_core::id::EventSeq;
 use we_core::record::{EventStore, Record, Row, RowBody};
@@ -56,6 +58,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let cfg = cfg_override.unwrap_or_else(|| snap.cfg.clone());
+        let acts = Arc::new(ActsSetup::standard(snap.seed).map_err(GenesisError::Acts)?);
         let derived = genesis::derive(snap.seed, &snap.spec, &cfg)?;
         let (or, _gaps) = genesis::oracles(
             snap.seed,
@@ -99,7 +102,7 @@ impl<S: EventStore> Engine<S> {
             replaying: false,
             events: 0,
             rows_since_snapshot: 0,
-            free_classes: crate::dispatch::free_classes(),
+            acts,
             read_only: false,
             acts_ext: Default::default(),
         };
