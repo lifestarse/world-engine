@@ -383,6 +383,9 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
     let dice = DiceSource::new(st.seed, DiceScope::Daily);
     for pid in st.residents(site) {
         let mut fx = Vec::new();
+        // The household purse (integration v3, life:WB-12): off screen a member eats from the
+        // head's larder and cash as it does on screen (`household`).
+        let pooled = crate::household::pooled_econ(st, pid);
         let Some(p) = st.people.get_mut(pid) else { continue };
         if p.scene_held.is_some() {
             continue;
@@ -393,10 +396,16 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
         let (econ0, mind0) = (p.econ.clone(), p.mind.clone());
         let mut day_events = Vec::new();
         let npc_offscreen = !active || p.ext.squad.is_some();
-        if npc_offscreen && p.econ.job.is_some() {
+        // Every resident off screen lives the closed-form day, with or without a job: a dependent
+        // too eats, buys and cooks (integration v3, life:WB-12: jobless residents used to keep
+        // their cash and larder frozen through every skip and fold).
+        if let (true, Some(mut pooled)) = (npc_offscreen, pooled) {
             let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
             let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: LocalDay(day.0 - 1), end_minute: at.minute().0, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
-            let sum = we_mind::agency::background::background_day(&mut p.econ, &mut p.mind, &ctx);
+            // The day is planned with the purse; balances move only through the effects, so the
+            // person keeps its own wallet and larder and takes the day's bookkeeping.
+            let sum = we_mind::agency::background::background_day(&mut pooled, &mut p.mind, &ctx);
+            p.econ = we_mind::Econ { wallet: p.econ.wallet, stock: core::mem::take(&mut p.econ.stock), ..pooled };
             day_events.push(SimEvent::Background { who: pid, day: sum.day, worked: sum.worked, meals: sum.meals });
             // Growth on the day's sleep (s07 3.2; integration v2, F2): the gains are reported.
             for (skill, gain) in &sum.skill_gains {
@@ -410,6 +419,8 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
         }
         // Only the double-entry part goes through the router; needs of an off-screen day are the body system's.
         fx.retain(|e| matches!(e, we_contracts::effect::Effect::Money { .. } | we_contracts::effect::Effect::Thing { .. }));
+        // What a member lacks itself is paid from the head's purse.
+        let fx = crate::household::pay_from_purse(st, pid, fx);
         let applied = if fx.is_empty() { Ok(Vec::new()) } else { apply_effects(st, or, &fx, None, at) };
         match applied {
             Ok(ev) => {

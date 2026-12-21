@@ -777,3 +777,92 @@ fn wspec09_the_body_follows_the_weather_within_the_day() {
     assert!((cc - crate::sky::dress_clo(16.0, 1.0, crate::sky::INDOOR_WIND_M_S)).abs() < 1e-9, "calm {cc}");
     assert!(ch < cc - 0.01, "clothing calm {cc:.3} clo, after the hot hours {ch:.3} clo");
 }
+
+/// life:WB-12 (a): the purse split counts what the member receives earlier in the same batch as
+/// its own. A background day buys groceries (paid from the head), then cooks them: the cooked
+/// groceries leave the member, who holds them, not the head, who never had them.
+#[test]
+fn wb12_the_purse_split_counts_goods_received_in_the_batch() {
+    let or = oracles(false);
+    let (mut st, ids) = world(41, &or);
+    let (head, child) = (ids[0], ids[4]);
+    let home = PlaceId(900);
+    for pid in [head, child] {
+        let p = st.people.get_mut(pid).expect("p");
+        p.ext.home = Some(home);
+        p.econ.stock = Default::default();
+        p.econ.wallet.cash = Money(if pid == head { 1000 } else { 0 });
+        if pid == child {
+            p.core.relation = Some(Relation::Son);
+            p.core.head = Some(head);
+        }
+    }
+    assert_eq!(crate::household::purse_head(&st, child), Some(head));
+    let gro = we_mind::person::money::good(we_mind::person::money::goods::GROCERIES);
+    let me = Party::Person(child);
+    let fx = vec![
+        Effect::Money { from: me, to: Party::World, amount: Money(10) },
+        Effect::Thing { from: Party::World, to: me, good: gro.clone(), count: 2 },
+        Effect::Thing { from: me, to: Party::World, good: gro.clone(), count: 2 },
+    ];
+    let out = crate::household::pay_from_purse(&st, child, fx);
+    assert_eq!(
+        out,
+        vec![
+            Effect::Money { from: Party::Person(head), to: Party::World, amount: Money(10) },
+            Effect::Thing { from: Party::World, to: me, good: gro.clone(), count: 2 },
+            Effect::Thing { from: me, to: Party::World, good: gro, count: 2 },
+        ]
+    );
+    let now = st.now;
+    crate::effects::apply_effects(&mut st, &or, &out, None, now).expect("the split batch is payable");
+    assert_eq!(st.people.get(head).expect("h").econ.wallet.cash, Money(990));
+}
+
+/// life:WB-12 (b): off screen a jobless dependent lives the closed-form background day as a
+/// worker does: it eats its own larder, then the household's purse. Its economy used to stay
+/// frozen through every skip and fold.
+#[test]
+fn wb12_a_jobless_dependent_lives_a_background_economy_off_screen() {
+    use we_core::sched::Lod;
+    use we_mind::person::money::{good, goods};
+    let or = oracles(true);
+    let (mut st, ids) = world(42, &or);
+    let (head, child) = (ids[0], ids[4]);
+    let home = PlaceId(900);
+    for pid in [head, child] {
+        let p = st.people.get_mut(pid).expect("p");
+        p.ext.home = Some(home);
+        if pid == child {
+            p.core.relation = Some(Relation::Son);
+            p.core.head = Some(head);
+            p.econ.job = None;
+            p.econ.wallet.cash = Money(0);
+        } else {
+            // A head without income: its cash only falls, by what the household eats.
+            p.econ.job = None;
+            p.econ.dues.clear();
+            p.econ.wallet.cash = Money(50_000);
+        }
+    }
+    st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
+    assert_eq!(crate::household::purse_head(&st, child), Some(head));
+    let food = |st: &WorldState, pid: PersonId| {
+        let s = &st.people.get(pid).expect("p").econ.stock;
+        s.count(&good(goods::GROCERIES)) + s.count(&good(goods::PORTION))
+    };
+    let (child_food0, head_cash0) = (food(&st, child), st.people.get(head).expect("h").econ.wallet.cash.0);
+    assert!(child_food0 > 0, "a dependent starts with a larder of its own");
+    let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 10).expect("advance");
+    let days: Vec<u32> = ev.iter().filter_map(|e| match e {
+        SimEvent::Background { who, meals, .. } if *who == child => Some(*meals),
+        _ => None,
+    }).collect();
+    assert!(days.len() >= 9, "the dependent lives a background day each day: {days:?}");
+    assert!(days.iter().all(|m| *m == 3), "fed from its larder, then the purse: {days:?}");
+    assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.contains("economy"))), "every day's batch is payable");
+    // Its own larder (8 meals) cannot feed it for 10 days: the rest came from the purse.
+    assert!(food(&st, child) <= child_food0, "the dependent's larder is eaten, never refilled for free");
+    assert!(st.people.get(head).expect("h").econ.wallet.cash.0 < head_cash0, "the head's purse pays the dependent's groceries");
+    assert_eq!(st.people.get(child).expect("c").econ.wallet.cash, Money(0));
+}
