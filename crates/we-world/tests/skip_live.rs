@@ -50,12 +50,12 @@ fn dependents_live_a_background_economy_during_a_skip_as_they_do_live() {
     let start = dependents(&live);
     assert!(start.len() >= 2, "the reference household has dependents: {start:?}");
     for _ in 0..DAYS {
-        live.advance(Span::std_days(1));
+        live.advance(Span::std_days(1)).unwrap();
     }
     // Skip: one advance beyond the skip threshold demotes every site for the whole span.
     let mut skip = bare(SEED, PERSONS);
     assert_eq!(dependents(&skip), start);
-    skip.advance(Span::std_days(DAYS));
+    skip.advance(Span::std_days(DAYS)).unwrap();
     let (live_end, skip_end) = (dependents(&live), dependents(&skip));
     let (live_share, skip_share) = (spent_share(&start, &live_end), spent_share(&start, &skip_end));
     println!("start {start:?}\nlive  {live_end:?} ({live_share:.2})\nskip  {skip_end:?} ({skip_share:.2})");
