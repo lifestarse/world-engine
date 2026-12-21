@@ -13,7 +13,7 @@ use crate::moment;
 use crate::stage::{self, EndFacts};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::actions::{CodeKey, Cost, Outcome, TargetRef, Verdict};
+use we_contracts::actions::{CodeKey, Cost, Outcome, Verdict};
 use we_contracts::control::{FeltItem, HeardItem, OutcomeView};
 use we_contracts::keys::{SceneKey, VerbKey};
 use we_contracts::perception::{Percept, SpeechText};
@@ -1007,7 +1007,10 @@ impl<S: EventStore> Engine<S> {
                             a,
                             moment::MoveSpec {
                                 key: key.clone(),
-                                target: mv.target.as_ref().and_then(TargetRef::actor),
+                                // The settle view of the move, read against the fight rows: an item
+                                // or zone target stays on the MoveRec (the fight gets it) and is
+                                // None here exactly as it is None on the rows the move made.
+                                target: fight_row_target(&target),
                                 forced: false,
                             },
                         );
@@ -1181,10 +1184,7 @@ impl<S: EventStore> Engine<S> {
                 we_links::scene::SceneEventKind::Fight { code, forced, .. } => Some(moment::FightRow::flagged(
                     code,
                     ev.actor,
-                    match ev.target {
-                        Target::Actor(t) => Some(t),
-                        _ => None,
-                    },
+                    fight_row_target(&ev.target),
                     *forced,
                 )),
                 _ => None,
@@ -2745,4 +2745,14 @@ pub(crate) fn moment_print(s: &Scene) -> Result<Hash128, EngineError> {
     canon::to_canon_bytes(&(s.moment, s.minute, rows))
         .map(|b| canon::hash128(&b))
         .map_err(|e| EngineError::Snapshot(format!("scene moment fingerprint: {e}")))
+}
+
+/// The actor a fight row names, from the scene target of its event (moment::FightRow keeps actor
+/// targets only). One mapping for the rows and for the settle view of an NPC's fight move, so a
+/// move and the rows it made always read the same aim.
+fn fight_row_target(t: &Target) -> Option<ActorId> {
+    match t {
+        Target::Actor(a) => Some(*a),
+        _ => None,
+    }
 }

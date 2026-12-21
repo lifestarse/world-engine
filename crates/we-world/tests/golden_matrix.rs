@@ -107,6 +107,11 @@ fn golden_matrix() {
     // far long skip of 999 years more (the sites Statistical). Seed 1 has local hazard events and
     // damaged places within the first month; seed 2 has cataclysm onsets from the first day and a
     // burning place within the year.
+    // The y1000 window pins the far skip as it is implemented today, which is thinner than
+    // ARCHITECTURE 7.2: no site is rolled up (`we_sim::daily::rollup` skips Statistical sites, so
+    // there is no Rollup row and no population growth), no polity or planetary tier runs (no
+    // weather or hazard rows), and natural deaths settle everyone. Its needs are what that far
+    // skip does; when the Statistical tier is built, this window gets Rollup and tier needs.
     let planet_windows = |extra_d30: &'static [&'static str], extra_y1: &'static [&'static str]| {
         [
             Window {

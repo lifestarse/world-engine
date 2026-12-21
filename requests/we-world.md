@@ -170,3 +170,16 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     shrinking the seed set or window would weaken the birth/death checks. `[profile.test]` is already
     `opt-level = 1`; a higher level trades build time and memory (the build limits of wecargo) for test time,
     a workspace decision for the owner.
+
+## Integration v3: goldens v3 (golden matrix, ARCHITECTURE 11.6)
+
+- OPEN (spec deviation, found by tests/golden_matrix.rs): a far long skip (over `far_threshold_years`)
+  demotes every site to Statistical, and then nothing of ARCHITECTURE 7.2 runs for them: `we_sim::daily::rollup`
+  and `rollup_with` skip Statistical sites (no `Rollup` / `RolledUp` row, no `grow_population`), no polity or
+  planetary tier runs (the 999-year window of seeds 1 and 2 has no weather, hazard or polity rows), and only
+  `settle_deaths` acts, so all 8 persons die. The +1000 y matrix keys pin this thin end state. Fix belongs to
+  we-sim (Statistical tier) / we-world (`Engine::long_skip`); the matrix window then needs Rollup and tier events.
+- OPEN: ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release. Debug and
+  release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
+  it, and no aarch64 machine was available.
+
