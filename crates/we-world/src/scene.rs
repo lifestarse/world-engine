@@ -2201,8 +2201,7 @@ impl<S: EventStore> Engine<S> {
             point: e.point,
             error: e.cause.clone(),
         });
-        self.failures
-            .push(crate::engine::SceneFailure::of(id, e));
+        self.failures.push(crate::engine::SceneFailure::of(id, e));
     }
 
     /// Closes a scene (w3 3.18): link end point, fold-back, release of the cast.
