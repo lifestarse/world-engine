@@ -133,12 +133,18 @@ pub fn card(i: &CardInput<'_>) -> SettlementCard {
         crafts,
         market,
         walls,
-        guard: (i.urban as f64 * (0.004 + 0.004 * stability)).floor() as u64,
+        guard: guard_of(i.urban, stability),
         crime_per_1000_y: ((1.2 + 0.9 * math::log10((i.urban as f64).max(10.0))) * (1.5 - stability) * (0.7 + 0.25 * sc)).clamp(0.2, 40.0),
         authority,
         roads: i.roads,
         port: i.reasons.iter().any(|r| matches!(r, Reason::Harbor | Reason::Coast)),
     }
+}
+
+/// Guards of a settlement (s04 B.5): floor(urban x (0.004 + 0.004 x stability)), stability clamped to 0..1.
+pub fn guard_of(urban: u64, stability: f64) -> u64 {
+    let s = if stability.is_finite() { stability.clamp(0.0, 1.0) } else { 0.0 };
+    (urban as f64 * (0.004 + 0.004 * s)).floor() as u64
 }
 
 /// Monthly split of a yearly tax: weights 1 + 2.2 exp(-(circular distance to the peak / 1.3)^2), peak

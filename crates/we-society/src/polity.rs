@@ -2148,20 +2148,47 @@ pub(crate) mod tests {
         assert!(s.log.events.iter().any(|e| e.kind == PKind::HouseChange));
     }
 
+    /// Five centuries (genesis 1000 -> 1500) at three tiers keep the s04 polity invariants (was a
+    /// print-only `probe`).
     #[test]
-    #[ignore]
-    fn probe() {
+    fn five_centuries_at_three_tiers_keep_the_polity_invariants() {
         for tier in [TechTier::Neolithic, TechTier::Medieval, TechTier::Modern] {
             let mut s = sim(tier);
-            let w0 = s.world_population();
-            let a0 = s.alive().len();
+            assert!(!s.alive().is_empty(), "{tier:?}: no state at genesis");
             s.run_to(1500);
+            assert_eq!(s.st.year, 1500, "{tier:?}");
+            let v = s.validate();
+            assert!(v.is_empty(), "{tier:?}: {:?}", &v[..v.len().min(5)]);
+            let world = s.world_population();
+            assert!(world > 0, "{tier:?}: the world died out");
+            assert!(!s.alive().is_empty(), "{tier:?}: no state left");
+            for st in s.st.states.iter().filter(|x| x.alive) {
+                // A treasury may go negative (s04 B.4: "If treasury < 0: army *= 0.97 ..."), but stays finite.
+                assert!(st.treasury.is_finite(), "{tier:?}: state {} treasury {}", st.id, st.treasury);
+                for (what, x) in [("army", st.army), ("people", st.p), ("stability", st.stability)] {
+                    assert!(x.is_finite() && x >= 0.0, "{tier:?}: state {} {what} {x}", st.id);
+                }
+            }
+            for (p, o) in s.st.own.iter().enumerate() {
+                if let Some(o) = o {
+                    assert!(s.state(*o).is_some_and(|x| x.alive), "{tier:?}: province {p} owned by dead state {o}");
+                }
+            }
+            for w in &s.st.wars {
+                assert!(w.start <= s.st.year && w.score.is_finite(), "{tier:?}: war {w:?}");
+                assert!(s.state(w.a).is_some_and(|x| x.alive) && s.state(w.b).is_some_and(|x| x.alive), "{tier:?}: war of a dead state {w:?}");
+                assert!(
+                    s.log.events.iter().any(|e| e.kind == PKind::WarDeclared && e.year == w.start && e.state == Some(w.a) && e.other == Some(w.b)),
+                    "{tier:?}: war {w:?} has no declaration in the log"
+                );
+            }
             let mut kinds: BTreeMap<PKind, usize> = BTreeMap::new();
-            for e in &s.log.events { *kinds.entry(e.kind).or_default() += 1; }
-            let unowned = s.st.own.iter().filter(|o| o.is_none()).count();
-            eprintln!("{tier:?}: provs {} states {a0}->{} pop {w0}->{} unowned {unowned} wars {} treaties {} vassals {} kinds {kinds:?}", s.geo.provs.len(), s.alive().len(), s.world_population(), s.st.wars.len(), s.st.treaties.len(), s.st.states.iter().filter(|x| x.alive && x.overlord.is_some()).count());
-            let st = s.state(s.alive()[0]).unwrap();
-            eprintln!("  sample {:?} tax {} treas {} army {} stab {} legit {} food {}", st.gov, st.tax, st.treasury, st.army, st.stability, st.legitimacy, st.food);
+            for e in &s.log.events {
+                *kinds.entry(e.kind).or_default() += 1;
+                assert!(e.year <= 1500 && e.day < 365, "{tier:?}: {e:?}");
+            }
+            assert!(kinds.values().sum::<usize>() > 0, "{tier:?}: nothing happened in 500 years");
+            assert!(kinds.get(&PKind::WarDeclared).copied().unwrap_or(0) > 0, "{tier:?}: no war in 500 years: {kinds:?}");
         }
     }
 

@@ -94,6 +94,9 @@ pub struct StateCard {
     pub overlord: Option<u32>,
     pub population: u64,
     pub urban: u64,
+    /// \[NEW\] (requests we-sim law) the state's guards: the sum of its settlements' card guards (s04 B.5
+    /// guard = floor(urban x (0.004 + 0.004 x stability))).
+    pub guard: u64,
     pub provinces: Vec<u32>,
     pub cells: usize,
     pub area_km2: f64,
@@ -332,6 +335,7 @@ impl PolityWorld {
         let sites: Vec<usize> = s.provinces.iter().flat_map(|p| g.provs[*p as usize].sites.iter().map(|x| *x as usize)).collect();
         let population = sites.iter().map(|i| self.sim.pop(*i)).sum();
         let urban = sites.iter().map(|i| self.sim.urban_rural(*i).0).sum();
+        let guard = sites.iter().map(|i| card::guard_of(self.sim.urban_rural(*i).0, s.stability)).sum();
         let wars = self.sim.st.wars.iter().filter_map(|w| if w.a == id { Some(w.b) } else if w.b == id { Some(w.a) } else { None }).collect();
         let treaties: Vec<(TreatyKind, u32, Option<Year>)> = self.sim.st.treaties.iter().filter_map(|t| if t.a == id { Some((t.kind, t.b, t.until)) } else if t.b == id { Some((t.kind, t.a, t.until)) } else { None }).collect();
         let allies = treaties.iter().filter(|t| t.0 == TreatyKind::Alliance).map(|t| t.1).collect();
@@ -363,6 +367,7 @@ impl PolityWorld {
             overlord: s.overlord,
             population,
             urban,
+            guard,
             provinces: s.provinces.clone(),
             cells: s.provinces.iter().map(|p| g.provs[*p as usize].cells.len()).sum(),
             area_km2: s.provinces.iter().map(|p| g.provs[*p as usize].area_km2).sum(),
@@ -724,6 +729,16 @@ mod tests {
         assert_eq!(s.urban + s.rural, s.population);
         let sum = w.summary();
         assert_eq!(sum.population, sum.states.iter().map(|l| l.population).sum::<u64>() + sum.unowned_population);
+        // A state's guard is the sum of its settlements' card guards.
+        let n = w.geo().sites.len() as u32;
+        let mut any = false;
+        for id in w.states(true) {
+            let card = w.state_card(id).unwrap();
+            let want: u64 = (0..n).map(|i| w.settlement(i).unwrap()).filter(|s| s.state == Some(id)).map(|s| s.card.guard).sum();
+            assert_eq!(card.guard, want, "state {id}");
+            any |= card.guard > 0;
+        }
+        assert!(any, "some state keeps a guard");
     }
 
     #[test]

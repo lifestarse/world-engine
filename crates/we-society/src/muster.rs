@@ -153,6 +153,17 @@ fn rank_of_level(level: usize) -> Rank {
     }
 }
 
+/// Head count a formation must cover for its leader to take the rank (s04b E.1 step 6: a Hundred at
+/// n >= COMPANY / 2; bug E-1 extends it decimally: a Thousand at ten times that, a Voivode at a hundred times).
+pub fn rank_min_heads(rank: Rank) -> usize {
+    match rank {
+        Rank::Private | Rank::Ten => 0,
+        Rank::Hundred => COMPANY / 2,
+        Rank::Thousand => 10 * COMPANY / 2,
+        Rank::Voivode | Rank::Prince => 100 * COMPANY / 2,
+    }
+}
+
 /// muster (s04b E.1). Draw domains: muster.age, muster.sex, muster.weapon (channels of one key).
 pub fn muster(way: Conscription, norms: Option<&Norms>, s: &MusterSettlement, seed: u64, size: u32, tier: TechTier, pack: &CulturePack) -> Muster {
     let rule = levy_rule(way, norms, pack);
@@ -200,26 +211,35 @@ pub fn muster(way: Conscription, norms: Option<&Norms>, s: &MusterSettlement, se
     chiefs.sort_by(|a, b| people[*b].age.cmp(&people[*a].age).then(a.cmp(b)));
     // Decimal tree above the tens: each formation is led by its most senior child leader.
     let mut formations: Vec<Vec<Formation>> = Vec::new();
+    // Ranks follow the head count a formation covers, not its depth alone: a level is formed only while the
+    // whole troop reaches the level's threshold, and a formation below it (a trailing one-man ten, say) keeps
+    // its leader's rank instead of promoting him.
     let mut level_leaders: Vec<u32> = units.iter().map(|u| u.leader.i).collect();
+    let mut level_heads: Vec<usize> = units.iter().map(|u| u.len as usize).collect();
     let mut level = 0usize;
-    while people.len() >= COMPANY / 2 {
+    while people.len() >= rank_min_heads(rank_of_level(level)) {
         let mut row = Vec::new();
         let mut next = Vec::new();
+        let mut next_heads = Vec::new();
         let mut f = 0usize;
         while f < level_leaders.len() {
             let len = 10.min(level_leaders.len() - f);
-            let lead = level_leaders[f..f + len].iter().copied().max_by(|a, b| people[*a as usize].age.cmp(&people[*b as usize].age).then(b.cmp(a))).unwrap_or(level_leaders[f]);
-            let rank = rank_of_level(level);
-            if people[lead as usize].rank < rank {
-                people[lead as usize].rank = rank;
-                people[lead as usize].occupation = if rank == Rank::Hundred { "hundred_leader".to_string() } else { people[lead as usize].occupation.clone() };
+            let lead = level_leaders[f..f + len].iter().copied().max_by(|a, b| people[*a as usize].rank.cmp(&people[*b as usize].rank).then(people[*a as usize].age.cmp(&people[*b as usize].age)).then(b.cmp(a))).unwrap_or(level_leaders[f]);
+            let heads: usize = level_heads[f..f + len].iter().sum();
+            let level_rank = rank_of_level(level);
+            if heads >= rank_min_heads(level_rank) && people[lead as usize].rank < level_rank {
+                people[lead as usize].rank = level_rank;
+                people[lead as usize].occupation = if level_rank == Rank::Hundred { "hundred_leader".to_string() } else { people[lead as usize].occupation.clone() };
             }
+            let rank = people[lead as usize].rank;
             row.push(Formation { rank, leader: people[lead as usize].id, first: f as u32, len: len as u32 });
             next.push(lead);
+            next_heads.push(heads);
             f += len;
         }
         formations.push(row);
         level_leaders = next;
+        level_heads = next_heads;
         level += 1;
         if level_leaders.len() <= 1 {
             break;
@@ -381,6 +401,45 @@ mod tests {
         let top = &m.people[m.leader.unwrap().i as usize];
         assert_eq!(top.rank, Rank::Voivode);
         assert!(m.people.iter().all(|p| (18..=35).contains(&p.age)));
+    }
+
+    fn top_rank(m: &Muster) -> Rank {
+        m.people.iter().map(|p| p.rank).max().unwrap_or(Rank::Private)
+    }
+
+    #[test]
+    fn ranks_follow_the_head_count_not_the_depth() {
+        let big = MusterSettlement { id: 1, population: 9_000_000, ..Default::default() };
+        let raise = |n: u32| muster(Conscription::Standing, None, &big, 5, n, TechTier::Modern, pack());
+        // ~101 men: a Hundred leads, no Thousand (s04b E.1 step 6).
+        let m = raise(101);
+        assert_eq!(m.people.len(), 101);
+        assert_eq!(top_rank(&m), Rank::Hundred);
+        assert_eq!(m.people.iter().filter(|p| p.rank == Rank::Hundred).count(), 1, "the one-man trailing ten is not a Hundred");
+        assert_eq!(m.people[m.leader.unwrap().i as usize].rank, Rank::Hundred);
+        let trailing = m.units.last().unwrap();
+        assert_eq!(trailing.len, 1);
+        assert_eq!(m.people[trailing.leader.i as usize].rank, Rank::Ten);
+        assert!(m.formations.iter().flatten().all(|f| m.people[f.leader.i as usize].rank == f.rank));
+        // 60 men: one Hundred.
+        let m = raise(60);
+        assert_eq!(m.people.iter().filter(|p| p.rank == Rank::Hundred).count(), 1);
+        assert_eq!(top_rank(&m), Rank::Hundred);
+        // 49 men: nobody above Ten.
+        assert_eq!(top_rank(&raise(49)), Rank::Ten);
+        // 600 men: six Hundreds under a Thousand.
+        let m = raise(600);
+        assert_eq!(top_rank(&m), Rank::Thousand);
+        assert_eq!(m.people.iter().filter(|p| p.rank == Rank::Thousand).count(), 1);
+        assert_eq!(m.people.iter().filter(|p| p.rank >= Rank::Hundred).count(), 6);
+        assert_eq!(m.people[m.leader.unwrap().i as usize].rank, Rank::Thousand);
+        // 499 men: Hundreds only.
+        assert_eq!(top_rank(&raise(499)), Rank::Hundred);
+        // 1005 men: the trailing half-ten under its own formation is never promoted.
+        let m = raise(1005);
+        assert_eq!(top_rank(&m), Rank::Thousand);
+        assert_eq!(m.people.iter().filter(|p| p.rank == Rank::Hundred).count(), 9);
+        assert_eq!(m.people[m.units.last().unwrap().leader.i as usize].rank, Rank::Ten);
     }
 
     #[test]

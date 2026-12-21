@@ -76,3 +76,30 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 
 - RESOLVED: clippy finding - the test module of `lib.rs` is now the last item (it stood before `names_sex` / `contract_sex`).
 - OPEN: items 1-4, 6, 9-12.
+
+## Integration v2 fixer status (2026-12-21)
+
+- NEW (for we-world request 3): `SocietyEngine::try_genesis_polity(planet, conditions, biosphere, spec, home_year) -> PolityWorld`:
+  the polity world of a genesis world (same genesis world, history and population anchor as `try_genesis_map`; a genesis
+  biosphere is allowed). Map country ids are history labels; a map place's state is `PolityWorld::state_of(cell)`.
+  Request to we-world: back `MapPolity::facts` with it (army, wars, allies from `state_card`, guard from `StateCard.guard`,
+  law from `laws.code`, food_months from `food`).
+- NEW (for we-sim law): `StateCard.guard` (sum of the state's settlement card guards, s04 B.5) and
+  `law::{PunishmentKind, punishment_kind, punishment_of, sentence}`: an explicit table for the D.3 punishment keys
+  (fine-type keys are fines; `fine_and_beating` and `blood_feud_or_great_wergild` are no longer long custody; an
+  unknown key is a gap `society.law.punish_key`). Request to we-sim: use these instead of `GUARD_SHARE_OF_ARMY`
+  and the local `sentence_of_key` (which maps blood feud to death). `PolityWorld::state_card_at(id, year)` is not
+  implemented (it needs recorded yearly state snapshots).
+- FIXED: genesis uses the configured tech mode in Schedule and Chronicle mode, and checks `tech_tier(species, year) ==
+  spec.tech` (fire cap included) in every mode (s04b C.5 rule 6). Fixed mode keeps the [NEW] override "spec.tech
+  replaces the fixed tier" (an owner decision for DECISIONS.md is still needed).
+- FIXED: muster ranks follow the head count a formation covers (Hundred >= 50, Thousand >= 500, Voivode >= 5000).
+- FIXED: the print-only ignored `polity::tests::probe` is now a real test (five centuries at three tiers keep the s04
+  polity invariants and see wars).
+- Each fix above was checked by mutation: reverting the implementation (old muster loop, old substring court, Fixed
+  genesis mode, zero state guard) makes its new test fail.
+- OPEN (upstream, not fixable here): item 3 / `Stores::UNKNOWN` (needs PlanetHandle resource columns or
+  `attach_planet` from we-world); known people of a genesis home have no occupation (KnownPerson in we-contracts has
+  no occupation field; we-world genesis gives only the head one); `PolityWorld::state_card_at` (needs recorded
+  yearly state snapshots; we-sim's PolityTimeline records them meanwhile).
+- OPEN: items 1-4, 6, 9-12.

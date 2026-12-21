@@ -309,6 +309,81 @@ pub struct LawCase {
 /// \[NEW\] custody days by severity for prison-like punishments \[unverified\].
 pub const CUSTODY_DAYS: [u32; 3] = [30, 365, 3650];
 
+/// What a punishment key of the culture pack means for the court (s04b D.3 PUNISH rows; w1 3.24 court:
+/// a fine word without a custody word is a fine; prison, penal labour and outlawry are custody; an
+/// execution word asks the code). An explicit table, not a substring guess.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PunishmentKind {
+    /// Compensation to the victim's kin (small wergild, wergild): paid as a fine.
+    Compensation,
+    /// Blood feud or a great wergild: the court can only award the wergild; the feud is the kin's affair.
+    FeudOrCompensation,
+    /// A fine.
+    Fine,
+    /// A fine and a beating: a fine plus corporal punishment, no custody.
+    FineAndCorporal,
+    /// Prison: custody by severity.
+    Custody,
+    /// Execution, or confiscation and exile (outlawry) where the code does not execute.
+    ExecutionOrExile,
+    /// Execution, or penal labour (custody) where the code does not execute.
+    ExecutionOrLabour,
+}
+
+impl PunishmentKind {
+    /// Paid as a share of the offender's cash.
+    pub fn is_fine(self) -> bool {
+        matches!(self, PunishmentKind::Compensation | PunishmentKind::FeudOrCompensation | PunishmentKind::Fine | PunishmentKind::FineAndCorporal)
+    }
+}
+
+/// The punishment table: the D.3 keys of the default pack. None = a key this table does not know (a pack
+/// row outside D.3): the court leaves the sentence undecided (gap `GAP_LAW_PUNISH`).
+pub fn punishment_kind(key: &str) -> Option<PunishmentKind> {
+    Some(match key {
+        "small_wergild" | "wergild" => PunishmentKind::Compensation,
+        "blood_feud_or_great_wergild" => PunishmentKind::FeudOrCompensation,
+        "fine" => PunishmentKind::Fine,
+        "fine_and_beating" => PunishmentKind::FineAndCorporal,
+        "prison" => PunishmentKind::Custody,
+        "execution_or_confiscation_and_exile" => PunishmentKind::ExecutionOrExile,
+        "execution_or_penal_labour" => PunishmentKind::ExecutionOrLabour,
+        _ => return None,
+    })
+}
+
+/// Gap of a punishment key outside the table.
+pub const GAP_LAW_PUNISH: &str = "society.law.punish_key";
+
+/// The punishment key of an offence under its code (PUNISH\[code\]\[severity\]) and its kind.
+pub fn punishment_of(off: &Offence, pack: &CulturePack) -> Option<(String, Option<PunishmentKind>)> {
+    let key = pack.punish.get(&off.code)?.get(usize::from(off.severity.clamp(1, 3) - 1))?.clone();
+    let kind = punishment_kind(&key);
+    Some((key, kind))
+}
+
+/// The court's sentence for a punishment of the given kind (None = unknown key) and severity under the
+/// polity's legal code (a Gap leaves fines and executions undecided), for an offender with 'cash'.
+pub fn sentence(kind: Option<PunishmentKind>, severity: u8, cash: u64, code: &we_core::gap::Known<LegalCode>) -> Sentence {
+    let custody = |sev: u8| Sentence::Custody { days: CUSTODY_DAYS[usize::from(sev.clamp(1, 3) - 1)] };
+    let Some(kind) = kind else { return Sentence::Undecided { gap: GAP_LAW_PUNISH.to_string() } };
+    if kind.is_fine() {
+        return match code.as_ref().value() {
+            Some(c) => Sentence::Fine { cut: c.fine_cut(cash) },
+            None => Sentence::Undecided { gap: we_contracts::social::GAP_LAW_FINE.to_string() },
+        };
+    }
+    match kind {
+        PunishmentKind::Custody => custody(severity),
+        _ => match code.as_ref().value() {
+            Some(c) if c.executes() => Sentence::Execution,
+            Some(_) => Sentence::Custody { days: CUSTODY_DAYS[2] },
+            None => Sentence::Undecided { gap: we_contracts::social::GAP_LAW_DEATH.to_string() },
+        },
+    }
+}
+
 impl LawCase {
     pub fn open(n: u32, minute: i64, deed: Deed, steps: Vec<LawStep>) -> LawCase {
         LawCase { n, minute, deed, steps, done: BTreeSet::new(), held: false, held_day: None, sentence: None, release_day: None, closed: false }
@@ -354,22 +429,7 @@ impl LawCase {
         }
         if self.held && self.sentence.is_none() && self.held_day.is_some_and(|d| day > d) {
             let word = self.steps.last().filter(|s| s.step == StepKind::Punishment).map(|s| s.what.clone()).unwrap_or_default();
-            let fine = ["wergild", "fine", "penalty"].iter().any(|w| word.contains(w));
-            let custody = ["prison", "labour", "exile", "beating", "feud"].iter().any(|w| word.contains(w));
-            let sentence = if fine && !custody && !word.contains("execution") {
-                match code.as_ref().value() {
-                    Some(c) => Sentence::Fine { cut: c.fine_cut(cash) },
-                    None => Sentence::Undecided { gap: we_contracts::social::GAP_LAW_FINE.to_string() },
-                }
-            } else if word.contains("execution") {
-                match code.as_ref().value() {
-                    Some(c) if c.executes() => Sentence::Execution,
-                    Some(_) => Sentence::Custody { days: CUSTODY_DAYS[2] },
-                    None => Sentence::Undecided { gap: we_contracts::social::GAP_LAW_DEATH.to_string() },
-                }
-            } else {
-                Sentence::Custody { days: CUSTODY_DAYS[usize::from(self.severity(pack).clamp(1, 3) - 1)] }
-            };
+            let sentence = sentence(punishment_kind(&word), self.severity(pack), cash, code);
             match &sentence {
                 Sentence::Fine { .. } => {
                     self.held = false;
@@ -474,6 +534,49 @@ mod tests {
         assert!(can_fight(&free));
         assert_eq!(release(rec, "law").unwrap().ended_by.unwrap().as_str(), "release:law");
         assert!(refuse(surrender(a(1), SideId(1), Instant::ZERO, a(2))).is_ok());
+    }
+
+    #[test]
+    fn every_d3_punishment_key_has_an_explicit_kind_and_sentence() {
+        use PunishmentKind as K;
+        let code = Known::Value(LegalCode { death_penalty: false, fine_share: 0.5 });
+        let hang = Known::Value(LegalCode { death_penalty: true, fine_share: 0.5 });
+        let want = [
+            (LawCode::Custom, [K::Compensation, K::Compensation, K::FeudOrCompensation]),
+            (LawCode::Written, [K::Fine, K::FineAndCorporal, K::ExecutionOrExile]),
+            (LawCode::Codified, [K::Fine, K::Custody, K::ExecutionOrLabour]),
+        ];
+        for (c, kinds) in want {
+            for (i, k) in kinds.into_iter().enumerate() {
+                let sev = i as u8 + 1;
+                let off = Offence { offence: "x".into(), severity: sev, code: c };
+                let (key, kind) = punishment_of(&off, pack()).unwrap();
+                assert_eq!(kind, Some(k), "{c:?} sev {sev} key {key}");
+            }
+        }
+        // Fine-type punishments are fines, never long custody (fine_and_beating, blood feud or great wergild).
+        for k in ["small_wergild", "wergild", "blood_feud_or_great_wergild", "fine", "fine_and_beating"] {
+            assert_eq!(sentence(punishment_kind(k), 3, 400, &code), Sentence::Fine { cut: 200 }, "{k}");
+        }
+        assert_eq!(sentence(punishment_kind("prison"), 2, 400, &code), Sentence::Custody { days: CUSTODY_DAYS[1] });
+        for k in ["execution_or_confiscation_and_exile", "execution_or_penal_labour"] {
+            assert_eq!(sentence(punishment_kind(k), 3, 400, &hang), Sentence::Execution);
+            assert_eq!(sentence(punishment_kind(k), 3, 400, &code), Sentence::Custody { days: CUSTODY_DAYS[2] });
+        }
+        let gap: Known<LegalCode> = Known::Gap(we_core::gap::Gap::new("contracts.law.fine_share"));
+        assert_eq!(sentence(punishment_kind("wergild"), 1, 400, &gap), Sentence::Undecided { gap: we_contracts::social::GAP_LAW_FINE.into() });
+        assert_eq!(sentence(punishment_kind("dunk_in_the_pond"), 1, 400, &code), Sentence::Undecided { gap: GAP_LAW_PUNISH.into() });
+        // Through the court: maiming under a written code (fine and beating) and murder under custom
+        // (blood feud or great wergild) end in a fine and release, not in custody.
+        let town = SettlementLaw { guard: 30, area_km2: Some(1.0), authority: Some(Authority::TownCouncil) };
+        for (kind, lc) in [(DeedKind::Wounded, LawCode::Written), (DeedKind::Killed, LawCode::Custom)] {
+            let d = deed(kind);
+            let steps = consequences(&d, &[a(3)], None, &town, lc, false, false, pack());
+            let mut c = LawCase::open(1, 0, d, steps);
+            c.step(60, 0, true, 400, &code, pack());
+            let ev = c.step(3000, 1, true, 400, &code, pack());
+            assert_eq!(ev, vec![CaseEvent::Sentenced(Sentence::Fine { cut: 200 }), CaseEvent::Released], "{kind:?} under {lc:?}");
+        }
     }
 
     #[test]

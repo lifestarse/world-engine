@@ -643,49 +643,82 @@ impl SocietyEngine {
         let w = self.world(h, c, b, self.mode(gifts)?)?;
         let y = year.0.floor() as Year;
         self.check_history(&w, y)?;
-        let lead = self.lead(&w, y);
+        self.polity_of(&w, y, None)
+    }
+
+    /// The polity simulator grafted onto the history of 'w' at year 'y' (see try_polity_world). 'people'
+    /// replaces the history's settlement people (same order as the geo sites), e.g. a genesis map's
+    /// anchored populations.
+    fn polity_of(&self, w: &World, y: Year, people: Option<Vec<f64>>) -> Result<crate::world::PolityWorld, SocietyError> {
+        let lead = self.lead(w, y);
         let sp = &w.species[lead];
         let tier = w.civ.tech_tier(sp.id, y);
-        let (gk, geo) = self.geo(&w, sp, tier);
+        let (gk, geo) = self.geo(w, sp, tier);
         if !geo.has_sites() {
             return Err(SocietyError::NoSites);
         }
-        let anchor = self.origin(&w, sp.id, y).start;
-        let hist = self.history(&w, &gk, &geo, sp.id, anchor, y.max(anchor));
+        let anchor = self.origin(w, sp.id, y).start;
+        let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
         let owners: Vec<Option<u32>> = hist.prov.iter().map(|p| Some(p.owner).filter(|o| hist.states.get(*o as usize).is_some_and(|s| s.alive))).collect();
         let caps: BTreeMap<u32, u32> = hist.alive().map(|s| (s, hist.states[s as usize].cap)).collect();
         let cfg = crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed);
-        let sim = crate::polity::PolitySim::from_owners(geo.clone(), cfg, y, &owners, &caps, Some(&hist.settlement_people()));
+        let people = people.filter(|p| p.len() == geo.sites.len()).unwrap_or_else(|| hist.settlement_people());
+        let sim = crate::polity::PolitySim::from_owners(geo.clone(), cfg, y, &owners, &caps, Some(&people));
         Ok(crate::world::PolityWorld::new(sim))
     }
 
-    /// s04b C.5 rule 6. Schedule mode: the genesis year must have spec.tech. Fixed mode: spec.tech is the
-    /// owner's explicit choice for the genesis world and overrides the fixed tier (Python first_home builds
-    /// at spec.tech directly) \[NEW\]. Chronicle mode: the genesis search lives upstream (w1), not here.
-    fn check_genesis_tier(&self, spec: &GenesisSpec, year: CosmicYear) -> Result<(), SocietyError> {
-        if let TechConfig::Schedule { .. } = &self.tech {
-            if let Some(have) = self.tech.scheduled_tier(year.0.max(0.0).floor() as i64) {
-                if have != spec.tech {
-                    return Err(SocietyError::TechMismatch { want: spec.tech, have });
-                }
-            }
+    /// \[NEW\] (requests we-world 3) the polity world of a genesis world: the same genesis world, history and
+    /// population anchor as try_genesis_map at 'home_year' (settlement people are the genesis map's), run
+    /// on with the full state model (army, treasury, wars, alliances, laws). A genesis biosphere is
+    /// allowed here, unlike try_polity_world. Map country ids are history labels; find a map place's
+    /// state with PolityWorld::state_of(cell).
+    pub fn try_genesis_polity(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<crate::world::PolityWorld, SocietyError> {
+        let (w, _) = self.genesis_world(h, c, b, spec, home_year)?;
+        let y = home_year.0.floor() as Year;
+        let (map, _) = self.map_with(&w, home_year, y, true)?;
+        let people: Vec<f64> = map.settlements.iter().map(|s| s.population as f64).collect();
+        self.polity_of(&w, y, Some(people))
+    }
+
+    /// The civilisation mode of the genesis world (s04b C.5). Schedule and Chronicle: the configured
+    /// mode itself, so the tech_tier query stays the single tier source and a genesis map read at another
+    /// year follows the configured tier changes. Fixed: spec.tech is the owner's explicit choice for the
+    /// genesis world and overrides the fixed tier (Python first_home builds at spec.tech directly) \[NEW\].
+    fn genesis_mode(&self, spec: &GenesisSpec) -> Result<CivMode, SocietyError> {
+        match &self.tech {
+            TechConfig::Fixed(_) => Ok(CivMode::Fixed(spec.tech)),
+            _ => self.mode(&[]),
+        }
+    }
+
+    /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tech in every
+    /// mode (the fire cap included); in Chronicle mode the genesis search walks years upstream (w1) until
+    /// it does.
+    fn check_genesis_tier(&self, w: &World, species: SpeciesId, spec: &GenesisSpec, year: CosmicYear) -> Result<(), SocietyError> {
+        if !year.0.is_finite() || year.0 < 0.0 {
+            return Err(SocietyError::BadYear);
+        }
+        let have = w.civ.tech_tier(species, year.0.floor() as Year);
+        if have != spec.tech {
+            return Err(SocietyError::TechMismatch { want: spec.tech, have });
         }
         Ok(())
     }
 
-    fn genesis_world(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec) -> Result<(World, SpeciesId), SocietyError> {
-        let w = self.world(h, c, b, CivMode::Fixed(spec.tech))?;
+    /// The genesis world and species, with the genesis tier checked at 'home_year'.
+    fn genesis_world(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<(World, SpeciesId), SocietyError> {
+        let w = self.world(h, c, b, self.genesis_mode(spec)?)?;
         let sp = match spec.species {
             Some(id) => w.species.iter().find(|s| s.id == id).ok_or(SocietyError::SpeciesMissing)?.id,
             None => w.species[w.civ.world.lead_order().first().copied().unwrap_or(0)].id,
         };
+        self.check_genesis_tier(&w, sp, spec, home_year)?;
         Ok((w, sp))
     }
 
     /// genesis_map: the same history as the home map, read at another year.
     pub fn try_genesis_map(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyError> {
-        self.check_genesis_tier(spec, home_year)?;
-        let (w, _) = self.genesis_world(h, c, b, spec)?;
+        let (w, _) = self.genesis_world(h, c, b, spec, home_year)?;
         self.map_with(&w, year, home_year.0.max(0.0).floor() as Year, true)
     }
 
@@ -833,8 +866,7 @@ impl SocietyEngine {
     /// caller knows the weather and the body (requests: a home where the body model kills
     /// everybody in the first hot season).
     pub fn try_genesis_home_where(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
-        self.check_genesis_tier(spec, year)?;
-        let (w, species) = self.genesis_world(h, c, b, spec)?;
+        let (w, species) = self.genesis_world(h, c, b, spec, year)?;
         let (map, lore) = self.map_with(&w, year, year.0.max(0.0).floor() as Year, true)?;
         let seed = w.seed;
         let st = stream(seed, DOM_HOME);
@@ -1189,6 +1221,78 @@ pub(crate) mod tests {
         assert_eq!(sched.try_genesis_home(&h, &c, &b, &wrong, CosmicYear(Y)).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Bronze, have: TechTier::Iron });
         let missing = GenesisSpec { species: Some(SpeciesId(99)), ..Default::default() };
         assert_eq!(e.try_genesis_home(&h, &c, &b, &missing, CosmicYear(Y)).unwrap_err(), SocietyError::SpeciesMissing);
+    }
+
+    #[test]
+    fn genesis_follows_the_configured_tech_tier() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        // Schedule: the genesis map read after a scheduled change follows the schedule (s04b C.5: tech_tier
+        // driven by WorldConfig.tech is the only tier source).
+        let sched = engine(TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![(Y as i64 + 10, TechTier::Iron)] });
+        let spec = GenesisSpec { tech: TechTier::Bronze, ..Default::default() };
+        let (home, _) = sched.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y)).unwrap();
+        assert_eq!(home.tech, TechTier::Bronze);
+        let (later, _) = sched.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y + 25.0)).unwrap();
+        assert_eq!(later.tech, TechTier::Iron, "the scheduled change at Y+10 is followed");
+        assert_eq!(population_errors(&later), vec![]);
+        // Rule 6 with the fire cap: a fire-less species cannot found a Medieval genesis world.
+        let mut fireless = b.clone();
+        fireless.species[0].fire = false;
+        let e = engine(TechConfig::default());
+        let medieval = GenesisSpec { tech: TechTier::Medieval, ..Default::default() };
+        assert_eq!(e.try_genesis_map(&h, &c, &fireless, &medieval, CosmicYear(Y), CosmicYear(Y)).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Medieval, have: TechTier::Neolithic });
+        let stone = GenesisSpec { tech: TechTier::Neolithic, ..Default::default() };
+        assert_eq!(e.try_genesis_map(&h, &c, &fireless, &stone, CosmicYear(Y), CosmicYear(Y)).unwrap().0.tech, TechTier::Neolithic);
+        // Chronicle: the chronicle's tier is the genesis tier; exactly one spec.tech fits the year (rule 6:
+        // the genesis search walks years upstream), instead of every tier being built as if Fixed.
+        let chron = engine(TechConfig::Chronicle(Default::default()));
+        let year = CosmicYear(4.0e9 + 900_000.0);
+        let tiers = [TechTier::Neolithic, TechTier::Bronze, TechTier::Iron, TechTier::Medieval, TechTier::EarlyModern, TechTier::Industrial, TechTier::Modern];
+        let mut fits = Vec::new();
+        for t in tiers {
+            match chron.try_genesis_map(&h, &c, &b, &GenesisSpec { tech: t, ..Default::default() }, year, year) {
+                Ok((m, _)) => {
+                    assert_eq!(m.tech, t);
+                    fits.push(t);
+                }
+                Err(SocietyError::TechMismatch { want, have }) => assert!(want == t && have != t),
+                Err(other) => panic!("{t:?}: {other:?}"),
+            }
+        }
+        assert_eq!(fits.len(), 1, "{fits:?}");
+    }
+
+    #[test]
+    fn genesis_polity_has_armies_and_wars() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = Biosphere { genesis: true, ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        let spec = GenesisSpec::default();
+        // A genesis biosphere has no polity through the generic query, but has one through the genesis query.
+        assert_eq!(e.try_polity_world(&h, &c, &b, CosmicYear(Y), &[]).unwrap_err(), SocietyError::GenesisBiosphere);
+        let (map, home) = e.genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        let mut w = e.try_genesis_polity(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+        assert!(w.validate().is_empty(), "{:?}", w.validate());
+        assert_eq!(w.year(), Y.floor() as Year);
+        // The genesis map's population anchor.
+        let diff = (w.sim.world_population() as f64 - map.population as f64).abs();
+        assert!(diff <= map.settlements.len() as f64 + 0.001 * map.population as f64, "{} vs {}", w.sim.world_population(), map.population);
+        // The home lies in a state of the polity world.
+        let home_cell = map.settlements.iter().find(|s| s.settlement_id == home.city_id).unwrap().cell;
+        let home_state = w.state_of(home_cell.0).expect("the home is in a state");
+        assert!(w.state_card(home_state).unwrap().army > 0.0);
+        let armed = w.states(true).into_iter().filter(|s| w.state_card(*s).is_ok_and(|c| c.army > 0.0)).count();
+        assert!(armed > 0);
+        w.advance(100.0).unwrap();
+        assert!(w.validate().is_empty(), "{:?}", w.validate());
+        assert!(w.count(crate::polity::PKind::WarDeclared) > 0, "a century of a genesis world has some war");
+        // Deterministic.
+        let mut again = e.try_genesis_polity(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+        again.advance(100.0).unwrap();
+        assert_eq!(again.fingerprint(), w.fingerprint());
     }
 
     #[test]
