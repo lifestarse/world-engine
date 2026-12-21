@@ -7,7 +7,7 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 - A2 OPEN: we-world scene.rs (~964-966) skips NPC actions whenever fight_live() is true; DefaultController is used only in we-fight tests. The fight_seed5 golden (stage_env.rs) therefore pins a fight in which NPCs never choose moves. Make NPCs act in fights (DefaultController or the NPC chooser), add a test that an NPC opponent moves, then re-bless with a reason.
 
 ## B. Silent error swallowing / fake-zero fallbacks
-- B1 OPEN: we-world engine.rs:~269-274 and scene.rs:~2585-2588 return Hash128::ZERO when snapshot serialization fails. Return an error instead.
+- B1 RESOLVED (131d8e8, fix 5c95c4b + fe61334): Engine::fingerprint returns Result<Hash128, EngineError> (no ZERO fallback); moment_print/scene_log/save_point/settle/run_mode/rollback/replay propagate the error, ControlError::Engine keeps the typed error and we-cli/serve report its code; DECISIONS.md 20; tests an_unserializable_world_has_no_fingerprint, control_engine_errors_keep_the_engine_code (revert proofs).
 - B2 OPEN: we-world persist.rs:~132-134 silently skips undecodable event rows during replay; ~159-202 discard replay errors with `let _ =`. Surface them (error or explicit corruption report).
 - B3 RESOLVED (b555fc3, fix 13af12e): run_mode/submit return Err(EngineError::Commit / ControlError::Commit) on a failed journal commit (no world.commit gap); the engine is degraded and every input refuses until a commit succeeds; tests a_failed_journal_commit_fails_advance_and_refuses_inputs_until_a_commit_succeeds, a_failed_journal_commit_fails_submit.
 - B4 RESOLVED (c86e5a7, fix ea0bf7e): a reg.resolve error now fails the scene via fail_scene (SceneFailed row, StepReport::failed, end SCENE_FAILED) instead of a gap + Vec::new(); test a_link_error_fails_the_scene_loudly.
@@ -26,7 +26,7 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 - D2 NOTE: we-hazards loose bounds tightened in a590f36 (already done).
 - D3 OPEN: we-sim sky.rs relaxes the resting room-temperature check to dress_clo(21.0, 1.0, INDOOR_WIND_M_S) <= 0.5. Restore the spec check or justify with a DECISIONS entry.
 - D4 OPEN: assertion-free probe tests (zz_probe_slices, zz_probe_npc) — make sure none remain anywhere.
-- D5 OPEN: dead-code suppression shims at we-world engine.rs:~846-851, scene.rs:~2590-2591, we-links process.rs:~203, we-links water.rs:~371, we-hazards cataclysm/world.rs:~857. Delete the dead code or use it; no allow(dead_code) shims.
+- D5 RESOLVED (131d8e8, fix 5c95c4b + fe61334): all listed shims deleted (engine.rs _kind/_row, scene.rs _session, we-links process.rs _bearing, water.rs _fire_id_used, hazards.rs const _, we-hazards cataclysm/world.rs _physics_used); no allow(dead_code) left in we-world/we-links/we-hazards/we-sim src; workspace builds with no warnings.
 
 ## E. Status honesty
 - E1 OPEN: requests/we-world.md:~126 marks the performance target PARTLY although the audit shows it misses by orders of magnitude. Mark it NOT MET with the measured numbers.
