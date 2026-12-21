@@ -227,8 +227,10 @@ fn fought(seed: u64) -> Fought {
     let wounds = e
         .god()
         .person(p[1])
-        .and_then(|x| x.body.as_ref().map(|b| b.wounds.len()))
-        .unwrap_or(0);
+        .and_then(|x| x.body.as_ref())
+        .expect("the opponent has a body")
+        .wounds
+        .len();
     Fought {
         fp: e.fingerprint().hex(),
         events: evs.iter().filter(|w| w.scene().is_some()).count(),
@@ -280,14 +282,17 @@ fn controlled(seed: u64) -> String {
 fn scene_goldens() {
     let f = fought(5);
     // The golden pins a real fight (goldens:G4): blows landed, somebody moved, the fight ended it.
-    assert!(f.codes.iter().any(|c| c == "hit"), "no blow landed: {:?}", f.codes);
+    // The controller closes in and lands blows; the NPC is shaken and backs off (forced moves);
+    // the controller's surrender then ends the fight, not the moment limit.
+    for code in ["chosen", "approach", "retreat", "hit", "wound"] {
+        assert!(f.codes.iter().any(|c| c == code), "no {code}: {:?}", f.codes);
+    }
     assert!(f.wounds > 0, "the opponent took no wound");
     assert!(f.moved_m > 0.1, "nobody moved ({} m)", f.moved_m);
-    assert!(
-        matches!(f.end.as_str(), "won" | "fled" | "parted" | "both_out") && f.reason.is_some(),
-        "the fight did not end the scene: end {} reason {:?}",
-        f.end,
-        f.reason
+    assert_eq!(
+        (f.end.as_str(), f.reason),
+        ("won", Some(we_contracts::scales::FightEndReason::Won)),
+        "the fight did not end the scene"
     );
     let again = fought(5);
     assert_eq!((&again.fp, again.events), (&f.fp, f.events));
