@@ -61,21 +61,31 @@ fn every_golden_value_is_the_latest_logged_value_with_a_reason() {
 #[test]
 fn the_bless_switch_needs_exactly_one_test_and_a_reason() {
     let t = "scene_goldens";
-    assert_eq!(bless_decision(None, None, None, t), Ok(false));
-    assert_eq!(bless_decision(None, Some(t), Some("why"), t), Ok(false));
+    assert_eq!(bless_decision(None, None, None, None, t), Ok(false));
+    assert_eq!(bless_decision(None, Some(t), Some("why"), None, t), Ok(false));
     // Any value but "1" is refused, WE_BLESS=0 included.
     for v in ["0", "", "true", "yes", " 1"] {
-        assert!(bless_decision(Some(v), Some(t), Some("why"), t).is_err(), "WE_BLESS={v:?}");
+        assert!(bless_decision(Some(v), Some(t), Some("why"), None, t).is_err(), "WE_BLESS={v:?}");
     }
     // No test name: a whole-suite bless is refused.
-    assert!(bless_decision(Some("1"), None, Some("why"), t).is_err());
-    assert!(bless_decision(Some("1"), Some("  "), Some("why"), t).is_err());
+    assert!(bless_decision(Some("1"), None, Some("why"), None, t).is_err());
+    assert!(bless_decision(Some("1"), Some("  "), Some("why"), None, t).is_err());
     // No reason: refused.
-    assert!(bless_decision(Some("1"), Some(t), None, t).is_err());
-    assert!(bless_decision(Some("1"), Some(t), Some(" \t"), t).is_err());
+    assert!(bless_decision(Some("1"), Some(t), None, None, t).is_err());
+    assert!(bless_decision(Some("1"), Some(t), Some(" \t"), None, t).is_err());
     // The named test blesses; the others only compare.
-    assert_eq!(bless_decision(Some("1"), Some(t), Some("why"), t), Ok(true));
-    assert_eq!(bless_decision(Some("1"), Some(t), Some("why"), "other"), Ok(false));
+    assert_eq!(bless_decision(Some("1"), Some(t), Some("why"), None, t), Ok(true));
+    assert_eq!(bless_decision(Some("1"), Some(t), Some("why"), None, "other"), Ok(false));
+    // Under CI any WE_BLESS is refused, even a complete one; CI without WE_BLESS only compares.
+    for ci in ["true", "1", "yes"] {
+        assert!(bless_decision(Some("1"), Some(t), Some("why"), Some(ci), t).is_err(), "CI={ci:?}");
+        assert!(bless_decision(Some("0"), None, None, Some(ci), t).is_err(), "CI={ci:?}");
+        assert_eq!(bless_decision(None, None, None, Some(ci), t), Ok(false));
+    }
+    // CI unset in effect: the local rules apply.
+    for ci in ["", "0", "false", "FALSE"] {
+        assert_eq!(bless_decision(Some("1"), Some(t), Some("why"), Some(ci), t), Ok(true), "CI={ci:?}");
+    }
 }
 
 #[test]
