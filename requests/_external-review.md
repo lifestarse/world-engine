@@ -9,7 +9,7 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 ## B. Silent error swallowing / fake-zero fallbacks
 - B1 OPEN: we-world engine.rs:~269-274 and scene.rs:~2585-2588 return Hash128::ZERO when snapshot serialization fails. Return an error instead.
 - B2 OPEN: we-world persist.rs:~132-134 silently skips undecodable event rows during replay; ~159-202 discard replay errors with `let _ =`. Surface them (error or explicit corruption report).
-- B3 OPEN: engine.rs:~622-624 turns a failed journal commit into a gap and returns a normal StepReport. A failed commit must be an error.
+- B3 RESOLVED (b555fc3, fix 13af12e): run_mode/submit return Err(EngineError::Commit / ControlError::Commit) on a failed journal commit (no world.commit gap); the engine is degraded and every input refuses until a commit succeeds; tests a_failed_journal_commit_fails_advance_and_refuses_inputs_until_a_commit_succeeds, a_failed_journal_commit_fails_submit.
 - B4 RESOLVED (c86e5a7, fix ea0bf7e): a reg.resolve error now fails the scene via fail_scene (SceneFailed row, StepReport::failed, end SCENE_FAILED) instead of a gap + Vec::new(); test a_link_error_fails_the_scene_loudly.
 
 ## C. Stubbed / disconnected core paths
