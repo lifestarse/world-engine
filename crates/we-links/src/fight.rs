@@ -541,20 +541,23 @@ pub fn with_cx<R>(s: &Scene, f: impl FnOnce(&we_fight::ctx::Cx, &FightState) -> 
 
 /// The moves the default fight rules (s10 10 `DefaultController`, ARCHITECTURE 9.5 "fighters use the
 /// default FightController rules") choose for every fighter of the scene's fight, over the scene's own
-/// ports and context, so they pick from the same options the resolver gates. Empty without a fight.
-pub fn default_moves(s: &Scene) -> BTreeMap<ActorId, Move> {
+/// ports and context, so they pick from the same options the resolver gates. The fight's body copies
+/// are refreshed from the scene sheets first (as `run_moment` does), so a body the scene changed since
+/// the last fight moment (fainted, wounded) is chosen for as it is now. Empty without a fight.
+pub fn default_moves(s: &mut Scene) -> BTreeMap<ActorId, Move> {
+    refresh_bodies(s);
     with_cx(s, |cx, st| we_fight::controller::choose_moves(cx, st, &BTreeMap::new())).unwrap_or_default()
 }
 
-/// The scene target of a fight move's target (the inverse of the mapping in `fight_moves`): None
-/// for none; Err for a target the scene's moves cannot carry (door, exit, body part, good).
+/// The scene target of a fight move's target, the exact inverse of the mapping in `fight_moves`:
+/// None for none; Err for a target the scene's moves cannot carry into the fight (door, exit, place,
+/// body part, good), so the caller reports it instead of the move being dropped silently.
 pub fn scene_target(t: Option<&TargetRef>) -> Result<Target, TargetRef> {
     match t {
         None => Ok(Target::None),
         Some(TargetRef::Actor(a)) => Ok(Target::Actor(*a)),
         Some(TargetRef::Item(i)) => Ok(Target::Item(*i)),
         Some(TargetRef::Zone(z)) => Ok(Target::Zone(*z)),
-        Some(TargetRef::Place(p)) => Ok(Target::Place(*p)),
         Some(other) => Err(other.clone()),
     }
 }

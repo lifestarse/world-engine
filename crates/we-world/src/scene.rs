@@ -975,7 +975,7 @@ impl<S: EventStore> Engine<S> {
                             continue;
                         }
                         let chosen = npc_fight
-                            .get_or_insert_with(|| we_links::fight::default_moves(&run.scene));
+                            .get_or_insert_with(|| we_links::fight::default_moves(&mut run.scene));
                         let Some(mv) = chosen.get(&a).cloned() else {
                             continue;
                         };
@@ -1008,11 +1008,8 @@ impl<S: EventStore> Engine<S> {
                             mi.target = mv.target.clone();
                             intents.push(mi);
                         }
-                        // Holding one's ground is no deed: the moment may still count as idle.
-                        if key != "hold" {
-                            acted = true;
-                        }
                         verb_of.insert(a, key);
+                        acted = true;
                         continue;
                     }
                     if let Some(intent) = we_links::attend::utility_policy(reg, &mut run.scene, a) {
