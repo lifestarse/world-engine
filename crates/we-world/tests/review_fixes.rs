@@ -80,11 +80,11 @@ fn utterances_of(e: &Engine<MemStore>, scene: SceneId, who: PersonId) -> usize {
 #[test]
 fn a_two_person_talk_menu_has_at_least_can_min_rows() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     open_talk(&mut e, "t.menu", &[p[0], p[1]], 6);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     let obs = e.observe(c).unwrap();
     assert!(obs.menu.len() >= CAN_MIN, "{:?}", obs.menu);
     assert!(obs.menu.len() <= we_contracts::scene::CAN_MAX);
@@ -101,11 +101,11 @@ fn a_two_person_talk_menu_has_at_least_can_min_rows() {
 #[test]
 fn an_npc_answers_every_question_even_with_the_same_line() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, "t.ask", &[p[0], p[1]], 20);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     let him = e
         .observe(c)
         .unwrap()
@@ -117,9 +117,9 @@ fn an_npc_answers_every_question_even_with_the_same_line() {
     for q in ["Where is the well", "Who owns the mill", "When is the market"] {
         e.submit(c, speech(SpeechAct::Question, Some(q), Some(him)))
             .unwrap();
-        e.run_until_decision(Span::minutes(5));
+        e.run_until_decision(Span::minutes(5)).unwrap();
         e.submit(c, Intent::wait()).unwrap();
-        e.run_until_decision(Span::minutes(5));
+        e.run_until_decision(Span::minutes(5)).unwrap();
     }
     // Three questions, three answers (all "I do not know."): a line said in another moment is
     // not a simultaneous duplicate.
@@ -129,27 +129,27 @@ fn an_npc_answers_every_question_even_with_the_same_line() {
 #[test]
 fn speech_without_words_is_voiced_by_the_act_line() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, "t.mute", &[p[0], p[1]], 6);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     e.submit(c, speech(SpeechAct::Greeting, None, None)).unwrap();
-    e.run_until_decision(Span::minutes(5));
+    e.run_until_decision(Span::minutes(5)).unwrap();
     assert_eq!(utterances_of(&e, id, p[0]), 1);
 }
 
 #[test]
 fn the_npc_policy_as_a_controller_speaks() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     // A talker who speaks at any urge (this cold, uneasy body would otherwise keep quiet).
     let mut pol = NpcPolicy::new(1.0);
     pol.weights.speak_at = 0.0;
     e.attach(p[0], ControlMode::Scripted(Box::new(pol))).unwrap();
     let id = open_talk(&mut e, "t.policy", &[p[0], p[1]], 6);
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(utterances_of(&e, id, p[0]) >= 1);
     // The average talker is the default.
     assert_eq!(NpcPolicy::default().talkative, 0.5);
@@ -158,14 +158,14 @@ fn the_npc_policy_as_a_controller_speaks() {
 #[test]
 fn closing_one_scene_keeps_the_decisions_given_in_another() {
     let mut e = bare(75, 6);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     assert!(p.len() >= 4);
     let c0 = e.attach(p[0], ControlMode::External).unwrap();
     let c2 = e.attach(p[2], ControlMode::External).unwrap();
     open_talk(&mut e, "t.a", &[p[0], p[1]], 10);
     let b = open_talk(&mut e, "t.b", &[p[2], p[3]], 10);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     let w = e.waiting();
     assert!(w.contains(&c0) && w.contains(&c2), "{w:?}");
     e.submit(c2, Intent::wait()).unwrap();
@@ -188,9 +188,9 @@ fn closing_one_scene_keeps_the_decisions_given_in_another() {
 fn a_day_plan_scene_replays_from_the_log() {
     let mut e = bare(61, 5);
     let who = e.info().head.unwrap();
-    e.run_until_decision(Span::hours(9));
+    e.run_until_decision(Span::hours(9)).unwrap();
     assert!(e.open_planned(who).unwrap().is_some());
-    e.run_until_decision(Span::minutes(1));
+    e.run_until_decision(Span::minutes(1)).unwrap();
     let (open, fp) = (e.god().open_scenes(), fingerprint_of(&e));
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!(again.god().open_scenes(), open);

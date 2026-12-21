@@ -79,7 +79,7 @@ fn a_daily_scene_runs_its_moments_and_gives_the_cast_back() {
     let run = e.god().scene(id).unwrap();
     assert_eq!(run.scene.actors.len(), 2);
     assert!(run.scene.actors.values().all(|a| a.pos.is_some()));
-    let r = e.run_until_decision(Span::minutes(20));
+    let r = e.run_until_decision(Span::minutes(20)).unwrap();
     assert_eq!(r.stopped, StopReason::BudgetSpent);
     assert!(e.open_scenes().is_empty());
     assert!(e.god().state().scenes.is_empty());
@@ -113,7 +113,7 @@ fn a_daily_scene_runs_its_moments_and_gives_the_cast_back() {
         5,
     );
     f.open_scene(spec).unwrap();
-    f.run_until_decision(Span::minutes(20));
+    f.run_until_decision(Span::minutes(20)).unwrap();
     assert_eq!(fingerprint_of(&e), fingerprint_of(&f));
 }
 
@@ -139,7 +139,7 @@ fn scene_specs_are_checked() {
         e.open_scene(good.clone()),
         Err(SceneError::Held(ActorId::Person(p[0])))
     );
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(!e.open_scenes().contains(&id));
     // The clock moved: the old start is in the past now.
     assert_eq!(e.open_scene(good), Err(SceneError::StartBeforeClock));
@@ -160,7 +160,7 @@ fn a_controller_inside_a_scene_decides_every_moment() {
     );
     let id = e.open_scene(spec).unwrap();
     let t0 = e.now();
-    let r = e.run_until_decision(Span::minutes(30));
+    let r = e.run_until_decision(Span::minutes(30)).unwrap();
     assert_eq!(r.stopped, StopReason::NeedDecision);
     assert_eq!(e.now(), t0);
     let obs = e.observe(c).unwrap();
@@ -180,7 +180,7 @@ fn a_controller_inside_a_scene_decides_every_moment() {
         about: None,
     });
     e.submit(c, say).unwrap();
-    let r = e.run_until_decision(Span::minutes(30));
+    let r = e.run_until_decision(Span::minutes(30)).unwrap();
     assert_eq!(r.stopped, StopReason::NeedDecision);
     assert_eq!(e.now(), t0.saturating_add(Span::minutes(1)));
     let evs = e.god().events_of::<WorldEvent>().unwrap();
@@ -217,7 +217,7 @@ fn a_controller_inside_a_scene_decides_every_moment() {
     assert!(evs.iter().any(
         |w| matches!(w, WorldEvent::ActorLeft { actor, .. } if *actor == ActorId::Person(p[0]))
     ));
-    e.run_until_decision(Span::minutes(30));
+    e.run_until_decision(Span::minutes(30)).unwrap();
     assert!(e.open_scenes().is_empty());
 }
 
@@ -235,7 +235,7 @@ fn a_fight_scene_is_deterministic_and_ends() {
             40,
         );
         let id = e.open_scene(spec).unwrap();
-        let r = e.run_until_decision(Span::minutes(5));
+        let r = e.run_until_decision(Span::minutes(5)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
         assert!(
             e.open_scenes().is_empty(),
@@ -276,7 +276,7 @@ fn a_long_skip_closes_open_scenes() {
         min_moments: 0,
     }];
     e.open_scene(spec).unwrap();
-    e.run_until_decision(Span::std_days(31));
+    e.run_until_decision(Span::std_days(31)).unwrap();
     assert!(e.open_scenes().is_empty());
     assert!(e
         .god()
@@ -301,7 +301,7 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
         6,
     );
     let id = e.open_scene(spec).unwrap();
-    assert_eq!(e.run_until_decision(Span::minutes(5)).waiting, vec![ca, cb]);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![ca, cb]);
     let mut hello = Intent::wait();
     hello.speech = Some(Speech {
         act: SpeechAct::Greeting,
@@ -317,7 +317,7 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
     assert!(e.god().scene(id).is_some_and(|r| r.scene.moment == 0));
     e.submit(cb, Intent::wait()).unwrap();
     assert!(e.god().scene(id).is_some_and(|r| r.scene.moment == 1));
-    e.run_until_decision(Span::minutes(1));
+    e.run_until_decision(Span::minutes(1)).unwrap();
     let obs = e.observe(cb).unwrap();
     let heard = obs
         .heard

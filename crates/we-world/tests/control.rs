@@ -54,7 +54,7 @@ fn advance_defers_a_silent_controller_and_runs_to_the_end() {
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     let t0 = e.now();
-    let r = e.advance(Span::hours(6));
+    let r = e.advance(Span::hours(6)).unwrap();
     assert_eq!(r.stopped, StopReason::BudgetSpent);
     assert_eq!(e.now(), t0.saturating_add(Span::hours(6)));
     assert!(r.deferred >= 1, "{r:?}");
@@ -74,7 +74,7 @@ fn an_external_controller_stops_the_clock_until_it_decides() {
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     let t0 = e.now();
-    let r = e.run_until_decision(Span::hours(2));
+    let r = e.run_until_decision(Span::hours(2)).unwrap();
     assert_eq!(r.stopped, StopReason::NeedDecision);
     assert_eq!(r.waiting, vec![c]);
     assert_eq!(e.now(), t0);
@@ -96,7 +96,7 @@ fn an_external_controller_stops_the_clock_until_it_decides() {
     let issues = e.submit(c, Intent::wait()).unwrap();
     assert!(issues.is_empty(), "{issues:?}");
     assert!(e.waiting().is_empty());
-    let r = e.run_until_decision(Span::hours(2));
+    let r = e.run_until_decision(Span::hours(2)).unwrap();
     assert_eq!(r.stopped, StopReason::NeedDecision);
     assert_eq!(e.now(), t0.saturating_add(Span::minutes(30)));
     assert_eq!(e.observe(c).unwrap().tick.n, 1);
@@ -143,7 +143,7 @@ fn menu_moves_run_world_actions_and_go_changes_the_place() {
         .iter()
         .any(|w| matches!(w, WorldEvent::Acted { done: true, .. })));
     // The result is shown at the next decision point.
-    e.run_until_decision(Span::hours(3));
+    e.run_until_decision(Span::hours(3)).unwrap();
     let obs = e.observe(c).unwrap();
     assert_eq!(obs.results.len(), 1);
     assert_eq!(obs.results[0].verb.as_str(), "go");
@@ -181,7 +181,7 @@ fn observations_never_leak_ids_or_numbers() {
             .map(|m| m.id);
         e.submit(c, go.map_or_else(Intent::wait, Intent::pick))
             .unwrap();
-        e.run_until_decision(Span::hours(2));
+        e.run_until_decision(Span::hours(2)).unwrap();
     }
     // Housemates are known by name, strangers are not named.
     let obs = e.observe(c).unwrap();
@@ -227,7 +227,7 @@ fn speech_reaches_the_people_at_the_same_place() {
                 .id;
             e.submit(c, Intent::pick(go)).unwrap();
         }
-        e.run_until_decision(Span::hours(1));
+        e.run_until_decision(Span::hours(1)).unwrap();
     }
     assert_eq!(place(&e, a), place(&e, b));
     let mut say = Intent::wait();
@@ -282,7 +282,7 @@ fn a_scripted_controller_never_blocks_and_is_deterministic() {
         let c = e
             .attach(who, ControlMode::Scripted(Box::new(Walker(turns.clone()))))
             .unwrap();
-        let r = e.run_until_decision(Span::hours(12));
+        let r = e.run_until_decision(Span::hours(12)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
         assert!(e.waiting().is_empty());
         assert!(turns.get() >= 3, "turns {}", turns.get());
@@ -306,10 +306,10 @@ fn autopilot_lets_the_npc_policy_drive() {
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     e.set_autopilot(c, true).unwrap();
-    let r = e.run_until_decision(Span::hours(5));
+    let r = e.run_until_decision(Span::hours(5)).unwrap();
     assert_eq!(r.stopped, StopReason::BudgetSpent);
     e.set_autopilot(c, false).unwrap();
-    let r = e.run_until_decision(Span::std_days(2));
+    let r = e.run_until_decision(Span::std_days(2)).unwrap();
     assert_eq!(r.stopped, StopReason::NeedDecision);
     assert_eq!(r.waiting, vec![c]);
 }
@@ -356,7 +356,7 @@ fn the_npc_policy_answers_needs_and_never_blocks() {
         let who = e.info().head.unwrap();
         e.attach(who, ControlMode::Scripted(Box::new(NpcPolicy::new(0.7))))
             .unwrap();
-        let r = e.run_until_decision(Span::hours(20));
+        let r = e.run_until_decision(Span::hours(20)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
         fingerprint_of(&e)
     };
@@ -401,7 +401,7 @@ fn a_free_act_goes_through_the_family_dispatcher() {
     assert!(!family.is_empty());
     // The person is busy afterwards and the outcome is shown at the next decision point.
     assert!(e.waiting().is_empty());
-    e.run_until_decision(Span::std_days(1));
+    e.run_until_decision(Span::std_days(1)).unwrap();
     let obs = e.observe(c).unwrap();
     assert_eq!(obs.results.len(), 1);
     assert_eq!(obs.results[0].verb.as_str(), class.as_str());

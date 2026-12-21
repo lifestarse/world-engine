@@ -184,18 +184,14 @@ pub fn report_json(r: &StepReport) -> Value {
     val(r)
 }
 
-/// The reply to `step` / `advance`: the report, or the engine error behind a `Fault` stop.
-fn stepped(r: &StepReport) -> Result<Reply, ProtoError> {
-    match &r.fault {
-        Some(fault) => Err(ProtoError::new("engine", fault.clone())),
-        None => Ok(reply(report_json(r))),
-    }
+/// An engine failure as a protocol error: its stable code and text.
+fn engine_error(e: we_world::EngineError) -> ProtoError {
+    ProtoError::new(crate::error::engine_code(&e), e.to_string())
 }
 
 /// The fingerprint of the world, or the snapshot error that leaves it without one.
 fn fingerprint<S: EventStore>(e: &Engine<S>) -> Result<we_core::canon::Hash128, ProtoError> {
-    e.fingerprint()
-        .map_err(|x| ProtoError::new("snapshot", x.to_string()))
+    e.fingerprint().map_err(engine_error)
 }
 
 /// One protocol session over an engine.
@@ -227,24 +223,24 @@ impl<S: EventStore> Server<S> {
 
     /// `step`: first defers the controllers the previous report waited for and that have not
     /// decided since, then steps once.
-    fn do_step(&mut self, span: Span) -> StepReport {
+    fn do_step(&mut self, span: Span) -> Result<StepReport, ProtoError> {
         for c in std::mem::take(&mut self.pending) {
             if self.engine.waiting().contains(&c) {
                 let _ = self.engine.defer(c);
             }
         }
-        let r = self.engine.step(span);
+        let r = self.engine.step(span).map_err(engine_error)?;
         self.pending = r.waiting.clone();
-        r
+        Ok(r)
     }
 
     /// `advance`: runs to the end of `span`; the engine defers every decision met on the way to
     /// the NPC policy itself (ARCHITECTURE.md 9.3), as `we run` does. Stops early only when a
     /// controlled person died or the world ended.
-    fn do_advance(&mut self, span: Span) -> StepReport {
-        let r = self.engine.advance(span);
+    fn do_advance(&mut self, span: Span) -> Result<StepReport, ProtoError> {
+        let r = self.engine.advance(span).map_err(engine_error)?;
         self.pending = r.waiting.clone();
-        r
+        Ok(r)
     }
     pub fn engine(&self) -> &Engine<S> {
         &self.engine
@@ -412,7 +408,7 @@ impl<S: EventStore> Server<S> {
                 if ms < 0 {
                     return Err(ProtoError::new("bad_request", "budget_ms < 0"));
                 }
-                stepped(&self.do_step(Span::ms(ms)))
+                Ok(reply(report_json(&self.do_step(Span::ms(ms))?)))
             }
             "advance" => {
                 let span = match (opt::<i64>(&req, "span_ms")?, req.get("until")) {
@@ -439,7 +435,7 @@ impl<S: EventStore> Server<S> {
                         ))
                     }
                 };
-                stepped(&self.do_advance(span))
+                Ok(reply(report_json(&self.do_advance(span)?)))
             }
             "observe" => {
                 let c = self.controller(&req)?;
@@ -492,13 +488,7 @@ impl<S: EventStore> Server<S> {
                 Ok(reply(json!({"scene": got.map(|s| s.to_string())})))
             }
             "save_point" => {
-                let seq = e.save_point().map_err(|x| {
-                    let code = match x {
-                        we_world::EngineError::Store(_) => "store",
-                        _ => "snapshot",
-                    };
-                    ProtoError::new(code, x.to_string())
-                })?;
+                let seq = e.save_point().map_err(engine_error)?;
                 Ok(reply(json!({"seq": seq.0})))
             }
             "save_points" => {

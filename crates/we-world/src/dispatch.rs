@@ -304,10 +304,9 @@ impl<S: EventStore> Engine<S> {
                     .is_none_or(|d| d <= crate::stage::ARM_REACH_M),
                 _ => true,
             };
-            if let Some(known) = act.entities.get(&id) {
+            if act.entities.contains_key(&id) {
                 // A held thing keeps its facts; the role only names it.
                 roles.insert(*role, RoleFill::Entity(id.clone()));
-                let _ = known;
                 continue;
             }
             act.entities.insert(

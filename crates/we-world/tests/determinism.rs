@@ -42,7 +42,7 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
     assert_ne!(fingerprint_of(&a), fingerprint_of(&c), "another seed is another world");
     assert_eq!(a.info(), b.info());
     for e in [&mut a, &mut b, &mut c] {
-        let r = e.advance(Span::std_days(4));
+        let r = e.advance(Span::std_days(4)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
     }
     assert_eq!(a.now(), b.now());
@@ -56,7 +56,7 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
     assert!(la == lb, "the event logs of two runs of one seed differ");
     // And the run goes on the same way after a long skip (Background tier, daily pipeline).
     for e in [&mut a, &mut b] {
-        e.advance(Span::std_days(45));
+        e.advance(Span::std_days(45)).unwrap();
     }
     assert_eq!(fingerprint_of(&a), fingerprint_of(&b), "a long skip is deterministic too");
     // Every row carries the instant it happened at, not the end of the call that produced it:
@@ -79,7 +79,7 @@ fn the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes() {
         assert!(people.values().all(|p| p.core.sex.is_some() && p.core.name.is_some()));
         assert!(people.values().filter(|p| p.core.occupation.is_some()).count() >= 4);
     }
-    let r = e.advance(Span::std_days(10));
+    let r = e.advance(Span::std_days(10)).unwrap();
     assert_eq!(r.stopped, StopReason::BudgetSpent);
     let ev = sim_events(&e);
     let v = verbs(&ev);
@@ -145,7 +145,7 @@ fn life_run(seed: u64) -> LifeRun {
             births_lo += 1.0 - we_core::math::exp(-BIRTHS_PER_WOMAN_YEAR * years);
         }
     }
-    e.advance(Span::std_days(LIFE_DAYS));
+    e.advance(Span::std_days(LIFE_DAYS)).unwrap();
     assert_eq!(e.now().minute().0, t1, "seed {seed}: the advance did not end at the window end");
     let ev = sim_events(&e);
     let born = ev.iter().filter(|e| matches!(e, SimEvent::PersonBorn { .. })).count();

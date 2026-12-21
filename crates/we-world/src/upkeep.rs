@@ -1334,7 +1334,7 @@ mod tests {
             if left <= Span::ZERO {
                 break;
             }
-            let r = e.advance(left);
+            let r = e.advance(left).unwrap();
             if r.stopped == StopReason::NeedDecision {
                 e.defer(c).unwrap();
             } else {
@@ -1358,7 +1358,7 @@ mod tests {
         let at = e.st.now;
         let ev = we_sim::life::apply_deaths(&mut e.st, &[(p[0], "test".into())], at);
         e.log_sim(ev);
-        let r = e.advance(Span::minutes(5));
+        let r = e.advance(Span::minutes(5)).unwrap();
         assert_eq!(r.stopped, StopReason::ControlledPersonDied(c));
     }
 
@@ -1368,7 +1368,7 @@ mod tests {
             c.skip_threshold_days = 1;
             c.far_threshold_years = 1;
         });
-        let _ = e.advance(Span::hours(400 * 24));
+        e.advance(Span::hours(400 * 24)).unwrap();
         let evs = e.god().events_of::<WorldEvent>().unwrap();
         assert!(evs
             .iter()

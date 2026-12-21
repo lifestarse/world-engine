@@ -76,7 +76,7 @@ fn fight_run(seed: u64) -> (we_core::canon::Hash128, Vec<WorldEvent>, Vec<String
     let id = e.open_scene(spec).unwrap();
     let mut verbs = Vec::new();
     for _ in 0..40 {
-        let r = e.run_until_decision(Span::minutes(3));
+        let r = e.run_until_decision(Span::minutes(3)).unwrap();
         if r.stopped != StopReason::NeedDecision {
             break;
         }
@@ -99,7 +99,7 @@ fn fight_run(seed: u64) -> (we_core::canon::Hash128, Vec<WorldEvent>, Vec<String
             break;
         }
     }
-    e.run_until_decision(Span::minutes(5));
+    e.run_until_decision(Span::minutes(5)).unwrap();
     let evs = e.god().events_of::<WorldEvent>().unwrap();
     (fingerprint_of(&e), evs, verbs)
 }
@@ -156,7 +156,7 @@ fn scene_bodies_advance_in_place_with_the_moments() {
     );
     let t0 = e.now();
     let id = e.open_scene(spec).unwrap();
-    e.run_until_decision(Span::minutes(2));
+    e.run_until_decision(Span::minutes(2)).unwrap();
     // After two moments the bodies of the cast are at the end of the second moment at least.
     let run_moment = e.god().scene(id).map(|r| r.scene.moment).unwrap_or(4);
     assert!(run_moment >= 2);
@@ -171,7 +171,7 @@ fn scene_bodies_advance_in_place_with_the_moments() {
     // Somebody outside the scene keeps the daily cursor.
     let other = e.god().person(p[2]).unwrap();
     assert!(other.cursor <= t0.saturating_add(Span::minutes(1)));
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(e.open_scenes().is_empty());
 }
 
@@ -198,7 +198,7 @@ fn a_still_scene_gets_one_fitting_beat() {
             min_moments: 0,
         }];
         let id = e.open_scene(spec).unwrap();
-        e.run_until_decision(Span::minutes(20));
+        e.run_until_decision(Span::minutes(20)).unwrap();
         let evs = e.god().events_of::<WorldEvent>().unwrap();
         let beats: Vec<String> = evs
             .iter()
@@ -230,9 +230,9 @@ fn a_directory_store_saves_and_reopens_a_world() {
         store,
     )
     .unwrap();
-    e.run_until_decision(Span::hours(5));
+    e.run_until_decision(Span::hours(5)).unwrap();
     let sp = e.save_point().unwrap();
-    e.run_until_decision(Span::hours(2));
+    e.run_until_decision(Span::hours(2)).unwrap();
     let (fp, now) = (fingerprint_of(&e), e.now());
     e.close().unwrap();
     drop(e);
@@ -241,7 +241,7 @@ fn a_directory_store_saves_and_reopens_a_world() {
     assert_eq!((fingerprint_of(&again), again.now()), (fp, now));
     // Rollback to the save point on the reopened store, then the same future again.
     again.rollback(sp).unwrap();
-    again.run_until_decision(Span::hours(2));
+    again.run_until_decision(Span::hours(2)).unwrap();
     assert_eq!(fingerprint_of(&again), fp);
     drop(again);
     let _ = std::fs::remove_dir_all(&dir);
@@ -250,7 +250,7 @@ fn a_directory_store_saves_and_reopens_a_world() {
 #[test]
 fn open_takes_a_config_override() {
     let mut e = bare(75, 3);
-    e.run_until_decision(Span::hours(3));
+    e.run_until_decision(Span::hours(3)).unwrap();
     e.close().unwrap();
     let (fp, now) = (fingerprint_of(&e), e.now());
     let store: MemStore = e.into_store();
@@ -268,7 +268,7 @@ fn open_takes_a_config_override() {
         again.god().state().people.len(),
         same.god().state().people.len()
     );
-    again.run_until_decision(Span::hours(1));
+    again.run_until_decision(Span::hours(1)).unwrap();
 }
 
 mod props {
@@ -281,14 +281,14 @@ mod props {
         #[test]
         fn any_cut_of_the_clock_gives_one_world(cuts in proptest::collection::vec(1i64..120, 1..6)) {
             let mut a = bare(76, 3);
-            a.run_until_decision(Span::hours(6));
+            a.run_until_decision(Span::hours(6)).unwrap();
             let mut b = bare(76, 3);
             let end = b.now().saturating_add(Span::hours(6));
             let mut k = 0;
             while b.now() < end {
                 let left = end.since(b.now()).as_minutes_floor();
                 let m = cuts[k % cuts.len()].min(left.max(1));
-                b.run_until_decision(Span::minutes(m));
+                b.run_until_decision(Span::minutes(m)).unwrap();
                 k += 1;
             }
             prop_assert_eq!(fingerprint_of(&a), fingerprint_of(&b));

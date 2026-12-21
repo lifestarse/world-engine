@@ -212,7 +212,7 @@ pub fn run_to<S: EventStore>(
         let before = e.now();
         let rest = target.since(before);
         let span = slice.map_or(rest, |s| rest.min(s));
-        let r = if no_defer { e.run_until_decision(span) } else { e.advance(span) };
+        let r = if no_defer { e.run_until_decision(span)? } else { e.advance(span)? };
         calls += 1;
         events += r.events;
         deferred += r.deferred;
@@ -236,7 +236,6 @@ pub fn run_to<S: EventStore>(
             }
             StopReason::ControlledPersonDied(c) => died.push(c.0),
             StopReason::WorldEnded => break,
-            StopReason::Fault => return Err(crate::error::fault_error(&r)),
         }
     }
     // A decision met at the very end was deferred: the run reached its end.

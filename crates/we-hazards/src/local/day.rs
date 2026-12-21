@@ -5,13 +5,13 @@ use super::site::Site;
 use super::tables::{HazardTables, QuakeRow, VolcanoRow};
 use super::types::*;
 use crate::physics::ground::{avalanche_p, landslide_p, pick_by_weight, poisson_from_u, rain_exceedance};
-use crate::physics::quake::{aftershock_magnitude, aftershock_n, collapse_share, mmi_at, quake_level, BoundaryKind, FELT_MMI, RJ_B};
+use crate::physics::quake::{aftershock_magnitude, aftershock_n, collapse_share, mmi_at, quake_level, BoundaryKind, FELT_MMI};
 use crate::physics::sky::*;
 use crate::physics::tsunami::{quake_tsunami_coast_m, shallow_wave_speed, wave_death_share};
 use crate::physics::volcano::{ash_collapse_share, ash_thickness_m, pyroclastic_radius_km, RoofClass};
 use crate::physics::EARTH_DAY_MIN;
 use we_checks::{DiceSource, RollKey};
-use we_core::math::{cos, exp, ln, log10, round_to, sqrt, tan, to_rad, PI};
+use we_core::math::{cos, exp, ln, round_to, sqrt, tan, to_rad, PI};
 use we_core::rng::KeyPart;
 
 /// Days ahead that eruption precursors are visible.
@@ -137,7 +137,7 @@ pub fn step_day(
     let max_fires = params.max_fires;
 
     let (mut gust_max, mut gust_h, mut ros_max, mut thunder_h) = (0.0f64, 0usize, 0.0f64, 0u32);
-    let (mut snow_day, mut rain_on_snow, mut melt_day) = (0.0, 0.0, 0.0);
+    let (mut snow_day, mut rain_on_snow) = (0.0, 0.0);
     let mut raw_inputs = Vec::with_capacity(n_h);
     let mut rains = Vec::with_capacity(n_h);
     for (h, row) in hours.iter().enumerate() {
@@ -157,7 +157,6 @@ pub fn step_day(
         let melt = snow.step_hour(&row.to_environ(), flux).unwrap_or(0.0);
         state.swe_mm = snow.swe_mm;
         state.snow_melted = snow.melted;
-        melt_day += melt;
         raw_inputs.push(rain + melt);
         state.rain72.push_back(rain + melt);
         while state.rain72.len() > 72 {
@@ -320,7 +319,6 @@ pub fn step_day(
     }
     // 11. summary
     state.today = DaySummary { ros_max, swe: state.swe_mm, hn3_cm: hn3, stage, gust_max, thunder_h, fuel: state.fuel.clone() };
-    let _ = melt_day;
     state.day = Some(day);
     out.events
 }
@@ -364,7 +362,6 @@ fn step_quakes(state: &mut HazardState, site: &Site, rows: &[QuakeRow], out: &mu
         }
     }
     state.mains = keep;
-    let _ = RJ_B;
 }
 
 /// Whether any rain falls from the eruption hour to the end of the day (s10 item 16).
@@ -401,5 +398,4 @@ fn step_volcano(site: &Site, tables: &HazardTables, hours: &[HazardHour], out: &
             }
         }
     }
-    let _ = log10;
 }

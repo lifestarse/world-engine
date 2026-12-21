@@ -40,10 +40,6 @@ pub enum StopReason {
     NeedDecision,
     ControlledPersonDied(ControllerId),
     WorldEnded,
-    /// The world could not run on: an engine error stopped the loop where it happened (for
-    /// example a scene whose state cannot be serialized for its fingerprint). The error is in
-    /// `StepReport.fault`.
-    Fault,
 }
 
 /// The report of one `advance` / `step` call.
@@ -58,9 +54,6 @@ pub struct StepReport {
     /// Decisions this call deferred to the NPC policy (`advance` only).
     #[serde(default)]
     pub deferred: u64,
-    /// The engine error behind `StopReason::Fault`; None otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fault: Option<String>,
 }
 
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
@@ -525,7 +518,9 @@ impl<S: EventStore> Engine<S> {
     /// decision an external controller would have to make on the way is deferred to the NPC policy
     /// (`StepReport.deferred` counts them). Stops early only when a controlled person dies or the
     /// world ends. Use `run_until_decision` to stop at the first decision instead.
-    pub fn advance(&mut self, span: Span) -> StepReport {
+    /// An engine error on the way (a scene whose fingerprint cannot be computed) is returned; see
+    /// `run_mode` for the state it leaves.
+    pub fn advance(&mut self, span: Span) -> Result<StepReport, EngineError> {
         let target = self
             .st
             .now
@@ -535,7 +530,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Like `advance`, but stops with `NeedDecision` as soon as an external controller has to
     /// decide (nothing is deferred).
-    pub fn run_until_decision(&mut self, span: Span) -> StepReport {
+    pub fn run_until_decision(&mut self, span: Span) -> Result<StepReport, EngineError> {
         let target = self
             .st
             .now
@@ -544,7 +539,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// One slice of the master loop: at most `budget`, at most up to the next fixed instant.
-    pub fn step(&mut self, budget: Span) -> StepReport {
+    pub fn step(&mut self, budget: Span) -> Result<StepReport, EngineError> {
         let target = self.st.now.saturating_add(if budget.is_negative() {
             Span::ZERO
         } else {
@@ -553,7 +548,7 @@ impl<S: EventStore> Engine<S> {
         self.run(target, false)
     }
 
-    pub(crate) fn run(&mut self, target: Instant, many: bool) -> StepReport {
+    pub(crate) fn run(&mut self, target: Instant, many: bool) -> Result<StepReport, EngineError> {
         self.run_mode(target, many, false)
     }
 
@@ -569,43 +564,22 @@ impl<S: EventStore> Engine<S> {
         Ok(w.len() as u64)
     }
 
-    pub(crate) fn run_mode(&mut self, target: Instant, many: bool, defer: bool) -> StepReport {
-        let ev0 = self.events;
-        let start = self.st.now;
-        let mut deferred = 0u64;
-        let (stopped, fault) = match self.run_loop(target, many, defer, &mut deferred) {
-            Ok(stopped) => (stopped, None),
-            Err(e) => (StopReason::Fault, Some(e.to_string())),
-        };
-        if self.st.now > start {
-            let to = self.st.now;
-            self.emit(WorldEvent::Advanced { to });
-        }
-        if let Err(e) = self.commit(false, false) {
-            let _ = self.st.gap("world.commit", e.to_string());
-        }
-        StepReport {
-            now: self.st.now,
-            stopped,
-            events: self.events - ev0,
-            waiting: self.waiting(),
-            deferred,
-            fault,
-        }
-    }
-
-    /// The loop of `run_mode`: why it stopped, or the engine error that stopped it.
-    fn run_loop(
+    /// The loop behind `advance`, `run_until_decision` and `step`. An engine error inside the
+    /// loop stops it where it happened and is returned as is: nothing more is emitted or
+    /// committed, so the journal ends at the last good commit and the world in memory is part-way
+    /// through the failed slice (reopen it from its store).
+    pub(crate) fn run_mode(
         &mut self,
         target: Instant,
         many: bool,
         defer: bool,
-        deferred: &mut u64,
-    ) -> Result<StopReason, EngineError> {
+    ) -> Result<StepReport, EngineError> {
+        let ev0 = self.events;
         let start = self.st.now;
+        let mut deferred = 0u64;
         if defer {
             self.settle()?;
-            *deferred += self.defer_waiting()?;
+            deferred += self.defer_waiting()?;
         }
         let minutes = target.since(start).as_minutes_floor();
         if many
@@ -628,7 +602,7 @@ impl<S: EventStore> Engine<S> {
                     break StopReason::NeedDecision;
                 }
                 let n = self.defer_waiting()?;
-                *deferred += n;
+                deferred += n;
                 // A controller that is still waiting after a deferral cannot be driven: stop.
                 if n == 0 || !self.waiting().is_empty() {
                     break StopReason::NeedDecision;
@@ -649,7 +623,20 @@ impl<S: EventStore> Engine<S> {
                 };
             }
         };
-        Ok(stopped)
+        if self.st.now > start {
+            let to = self.st.now;
+            self.emit(WorldEvent::Advanced { to });
+        }
+        if let Err(e) = self.commit(false, false) {
+            let _ = self.st.gap("world.commit", e.to_string());
+        }
+        Ok(StepReport {
+            now: self.st.now,
+            stopped,
+            events: self.events - ev0,
+            waiting: self.waiting(),
+            deferred,
+        })
     }
 
     /// The next fixed instant after now, not beyond `target`.

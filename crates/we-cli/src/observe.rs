@@ -74,7 +74,7 @@ fn until_decision<S: EventStore>(
             return Ok((true, StopReason::NeedDecision));
         }
         let left = target.since(e.now());
-        let r = e.run_until_decision(if left.is_negative() { Span::ZERO } else { left });
+        let r = e.run_until_decision(if left.is_negative() { Span::ZERO } else { left })?;
         match r.stopped {
             StopReason::NeedDecision => {
                 if r.waiting.contains(&c) {
@@ -88,7 +88,6 @@ fn until_decision<S: EventStore>(
             StopReason::ControlledPersonDied(d) if d == c => return Ok((false, r.stopped)),
             StopReason::ControlledPersonDied(_) => {}
             StopReason::WorldEnded => return Ok((false, r.stopped)),
-            StopReason::Fault => return Err(crate::error::fault_error(&r)),
             StopReason::BudgetSpent => {
                 if e.now() >= target {
                     return Ok((e.waiting().contains(&c), r.stopped));

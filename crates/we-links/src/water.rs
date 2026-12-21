@@ -368,8 +368,6 @@ impl Link for WaterLink {
     }
 }
 
-#[allow(dead_code)]
-fn _fire_id_used(_: FireId) {}
 
 #[cfg(test)]
 mod tests {

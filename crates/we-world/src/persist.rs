@@ -138,8 +138,8 @@ impl<S: EventStore> Engine<S> {
                 continue;
             }
             if row.at > self.st.now {
-                if let Some(fault) = self.run(row.at, true).fault {
-                    result = Err(LoadError::Replay(format!("row {}: {fault}", row.seq.0)));
+                if let Err(e) = self.run(row.at, true) {
+                    result = Err(LoadError::Replay(format!("row {}: {e}", row.seq.0)));
                     break;
                 }
             }
@@ -150,8 +150,8 @@ impl<S: EventStore> Engine<S> {
                 )));
                 break;
             }
-            if let Err(e) = self.apply_input(row.seq, &w) {
-                result = Err(e);
+            if let Err(e) = self.apply_input(&w) {
+                result = Err(LoadError::Replay(format!("row {}: {e}", row.seq.0)));
                 break;
             }
         }
@@ -159,10 +159,9 @@ impl<S: EventStore> Engine<S> {
         result
     }
 
-    /// Applies one logged input (row `seq`); an engine error of the world loop that runs after
-    /// it is returned as a replay error of that row.
-    fn apply_input(&mut self, seq: EventSeq, w: &WorldEvent) -> Result<(), LoadError> {
-        let at_row = |e: String| LoadError::Replay(format!("row {}: {e}", seq.0));
+    /// Applies one logged input; an engine error of the world loop that runs after it is
+    /// returned (the caller names the row).
+    fn apply_input(&mut self, w: &WorldEvent) -> Result<(), crate::error::EngineError> {
         match w {
             WorldEvent::Attached { controller, person } => {
                 self.next_controller = controller.0.saturating_sub(1);
@@ -183,11 +182,11 @@ impl<S: EventStore> Engine<S> {
             } => {
                 let _ = self.observe(*controller);
                 self.apply_intent(*controller, normalized, issues);
-                self.settle().map_err(|e| at_row(e.to_string()))?;
+                self.settle()?;
             }
             WorldEvent::Deferred { controller, .. } => {
                 self.defer_inner(*controller);
-                self.settle().map_err(|e| at_row(e.to_string()))?;
+                self.settle()?;
             }
             WorldEvent::Waited {
                 controller,
@@ -195,7 +194,7 @@ impl<S: EventStore> Engine<S> {
                 ..
             } => {
                 self.wait_inner(*controller, we_core::time::Span::minutes(*minutes));
-                self.settle().map_err(|e| at_row(e.to_string()))?;
+                self.settle()?;
             }
             WorldEvent::Autopilot { controller, on } => {
                 let _ = self.set_autopilot(*controller, *on);
@@ -212,13 +211,9 @@ impl<S: EventStore> Engine<S> {
                     let _ = self.admit(*scene, p);
                 }
             }
-            WorldEvent::LongSkip { to, .. } => {
-                self.long_skip(*to).map_err(|e| at_row(e.to_string()))?;
-            }
+            WorldEvent::LongSkip { to, .. } => self.long_skip(*to)?,
             WorldEvent::Advanced { to } if *to > self.st.now => {
-                if let Some(fault) = self.run(*to, true).fault {
-                    return Err(at_row(fault));
-                }
+                self.run(*to, true)?;
             }
             _ => {}
         }

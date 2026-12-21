@@ -166,21 +166,24 @@ impl From<ControlError> for CliError {
     }
 }
 
-impl From<EngineError> for CliError {
-    fn from(e: EngineError) -> CliError {
-        let d = e.to_string();
-        match e {
-            EngineError::Store(s) => CliError::from(s),
-            EngineError::Scene(s) => CliError::usage(scene_code(&s), d),
-            EngineError::Snapshot(_) => CliError::runtime("snapshot", d),
-            EngineError::Sim(_) => CliError::runtime("engine", d),
-        }
+/// Stable code of an engine failure (also the protocol error code).
+pub fn engine_code(e: &EngineError) -> &'static str {
+    match e {
+        EngineError::Store(_) => "store",
+        EngineError::Sim(_) => "sim",
+        EngineError::Snapshot(_) => "snapshot",
+        EngineError::Scene(s) => scene_code(s),
     }
 }
 
-/// The engine error behind a `StopReason::Fault` report.
-pub fn fault_error(r: &we_world::StepReport) -> CliError {
-    CliError::runtime("engine", r.fault.clone().unwrap_or_else(|| "engine fault".into()))
+/// A failure of the engine itself (a step, a snapshot): never a usage error.
+impl From<EngineError> for CliError {
+    fn from(e: EngineError) -> CliError {
+        match e {
+            EngineError::Store(s) => CliError::from(s),
+            other => CliError::runtime(engine_code(&other), other.to_string()),
+        }
+    }
 }
 
 impl From<std::io::Error> for CliError {
@@ -231,6 +234,20 @@ mod tests {
         assert_eq!(
             CliError::from(GenesisError::Config("c".into())).exit,
             EXIT_USAGE
+        );
+    }
+
+    /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with
+    /// its own code, never a usage error and never a zero hash (external review B1).
+    #[test]
+    fn engine_errors_are_runtime_failures_with_stable_codes() {
+        let snap = CliError::from(EngineError::Snapshot("canon: non-finite number".into()));
+        assert_eq!((snap.exit, snap.code), (EXIT_RUNTIME, "snapshot"));
+        let scene = CliError::from(EngineError::Scene(SceneError::Unknown));
+        assert_eq!((scene.exit, scene.code), (EXIT_RUNTIME, "unknown_scene"));
+        assert_eq!(
+            CliError::from(EngineError::Store(StoreError::Locked)).exit,
+            EXIT_RUNTIME
         );
     }
 }

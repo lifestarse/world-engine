@@ -9,7 +9,7 @@
 
 use crate::error::LinkResult;
 use crate::fear::{self, Threat};
-use crate::ids::{LinkId, PortId, Target};
+use crate::ids::{LinkId, PortId};
 use crate::registry::{Link, LinkWorld, PortCall, PortFn, PortReply};
 use crate::scene::{DeathCause, Moves, Percepts, Scene, SceneEvent, SceneEventKind};
 use serde::{Deserialize, Serialize};
@@ -474,6 +474,3 @@ impl Link for HazardsLink {
     }
 }
 
-const _: fn() = || {
-    let _ = Target::None;
-};

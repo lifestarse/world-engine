@@ -11,7 +11,7 @@ use crate::scene::{Moves, Percepts, Scene, SceneEvent, SceneEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::perception::{Percept, PerceptSource, WhatKey};
-use we_contracts::scales::{BearingKey, PerceptLevel, SightLevel};
+use we_contracts::scales::{PerceptLevel, SightLevel};
 use we_core::id::ActorId;
 
 /// Idle multiple of the moment after which an active process pauses.
@@ -206,5 +206,3 @@ impl Link for ActsLink {
     }
 }
 
-#[allow(dead_code)]
-fn _bearing(_: BearingKey) {}

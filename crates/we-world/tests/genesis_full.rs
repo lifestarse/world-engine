@@ -56,9 +56,9 @@ fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
     // Same inputs, same world; and it lives on the same way.
     let mut f = full(1, 8);
     assert_eq!(fingerprint_of(&f), fp0);
-    e.advance(Span::hours(30));
-    f.advance(Span::hours(13));
-    f.advance(Span::hours(17));
+    e.advance(Span::hours(30)).unwrap();
+    f.advance(Span::hours(13)).unwrap();
+    f.advance(Span::hours(17)).unwrap();
     assert_eq!(fingerprint_of(&e), fingerprint_of(&f));
     let fp1 = fingerprint_of(&e);
 
