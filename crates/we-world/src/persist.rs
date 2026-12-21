@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use we_core::canon;
 use we_core::id::EventSeq;
-use we_core::record::{EventStore, Record, Row, RowBody};
+use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
 use we_core::time::Epoch;
 use we_cosmos::assembly::PlanetMaterialized;
 
@@ -67,24 +67,9 @@ impl<S: EventStore> Engine<S> {
             &derived,
             Epoch::new(derived.start()),
         );
-        let rows = record.live_rows(EventSeq(1))?;
         // The planet of the log must be the planet this build derives (ARCHITECTURE.md 8.1).
         if let Some(model) = derived.model.as_ref() {
-            let mut rec = None;
-            for r in &rows {
-                let RowBody::Event(e) = &r.body else {
-                    continue;
-                };
-                // A planet row that does not decode is corruption, not an absent record.
-                if let Some(p) = e
-                    .decode::<PlanetMaterialized>()
-                    .map_err(|x| LoadError::Replay(format!("row {}: {x}", r.seq.0)))?
-                {
-                    rec = Some(p);
-                    break;
-                }
-            }
-            match rec {
+            match planet_record(&record)? {
                 Some(rec) => model
                     .verify(&rec)
                     .map_err(|e| LoadError::Drift(e.to_string()))?,
@@ -122,12 +107,15 @@ impl<S: EventStore> Engine<S> {
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(&bytes).map_err(LoadError::Snapshot)?;
-        // Rows after the last snapshot mark of the live line are replayed.
-        let cut = rows
-            .iter()
-            .rposition(|r| matches!(r.body, RowBody::Snapshot { .. }))
-            .map_or(0, |i| i + 1);
-        e.replay(&rows[cut..])?;
+        // Only the rows after the mark of the loaded snapshot are read and replayed (T6): the
+        // log before it is not read a second time. The latest mark is always on the live line
+        // (a rollback appends its own after the branch row).
+        let mark = e
+            .record
+            .last_snapshot_seq()
+            .ok_or_else(|| LoadError::Snapshot("snapshot without a mark".into()))?;
+        let tail = e.record.live_rows(mark.next())?;
+        e.replay(&tail)?;
         if read_only {
             e.read_only = true;
             return Ok(e);
@@ -319,6 +307,32 @@ impl<S: EventStore> Engine<S> {
             .map(|_| ())
             .map_err(|e| RollbackError::Commit(e.to_string()))
     }
+}
+
+/// The planet record of a log: the first `PlanetMaterialized` row of the live line. Genesis
+/// writes it among the first rows, so the scan stops after the first segment instead of reading
+/// the whole log. A planet row that does not decode is drift, not "no record".
+fn planet_record<S: EventStore>(record: &Record<S>) -> Result<Option<PlanetMaterialized>, LoadError> {
+    let head = record.head().seq;
+    let mut from = EventSeq(1);
+    while from <= head {
+        let to = EventSeq((from.0 + SEGMENT_ROWS - 1).min(head.0));
+        for row in record.rows(from, to)? {
+            if !record.on_line(row.seq)? {
+                continue;
+            }
+            if let RowBody::Event(ev) = &row.body {
+                if let Some(rec) = ev
+                    .decode::<PlanetMaterialized>()
+                    .map_err(|x| LoadError::Drift(format!("planet record row {}: {x}", row.seq.0)))?
+                {
+                    return Ok(Some(rec));
+                }
+            }
+        }
+        from = to.next();
+    }
+    Ok(None)
 }
 
 impl WorldEvent {

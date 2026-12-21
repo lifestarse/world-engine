@@ -123,7 +123,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - RESOLVED (status corrected): item 2 (events carry their instant) was done in round 1 (`advance_timed`, `Engine::log_sim_at`); round 2 listed it as open by mistake.
 - RESOLVED: we-cli life stage per species - `Embodiable.life_stage`, `we_world::life_stage(or, species, age)`, `GodView::life_stage(pid)`, from the species timing of the biosphere (template human 12 / 18 / 55 otherwise); test `candidates_carry_the_life_stage_of_their_own_species`.
 - RESOLVED (finding from the demo): a scene opened in a house struck by lightning up to 30 days before lit a fresh room fire (`hazard_fires` read `HazardLedger.burning`, kept for `ledger_days`), and the household died of heatstroke at 6-13 C air (extra heat 9 kW). `BurningPlace.until` (end of the fire event) and `BurningPlace::burning_at`; `we_links::fire::acts::hazard_fires` skips a burnt-out place.
-- PARTLY: item 10 (speed) - cataclysm queries: `candidate_chains` filters events by reference (no clone of every event of the 200-year lookback) and tests the latitude gap before the full distance; `CataclysmWorld::day_at` answers the daily step in one scan instead of four. Same results (fingerprints unchanged, test `a_day_query_finds_every_node_the_samples_find`). Release: 30 days of seed 42 (9 people) take about 6.8 s, of which about 2.9 s is the first cataclysm query of a process (building the chains of 200 years); a 40-person year with `run --live` takes about 65 s.
+- NOT MET: item 10 (speed; was marked PARTLY here, corrected in integration v3, finding E1: the target misses by 2-3 orders of magnitude, numbers in the v3 section below). Done in this round: cataclysm queries: `candidate_chains` filters events by reference (no clone of every event of the 200-year lookback) and tests the latitude gap before the full distance; `CataclysmWorld::day_at` answers the daily step in one scan instead of four. Same results (fingerprints unchanged, test `a_day_query_finds_every_node_the_samples_find`). Release: 30 days of seed 42 (9 people) take about 6.8 s, of which about 2.9 s is the first cataclysm query of a process (building the chains of 200 years); a 40-person year with `run --live` takes about 65 s.
 - OPEN: items 3-7 (polity facts for genesis worlds, SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions.
 
 ## Integration v3: act registry cache (spec-acts ACTS-10)
@@ -131,3 +131,42 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - RESOLVED: the act families, their merged catalogue and the free classes are built once per engine (`dispatch::ActsSetup`, held as an `Arc` on the `Engine`, built at genesis and on open; a failed build is `GenesisError::Acts`). Tests `a_free_act_reads_the_family_state_of_the_engine_registry`, `free_acts_leave_no_state_in_the_cached_adapters`.
 - OPEN (tracked here, owner: whoever wires family staging or the land store): the second half of ACTS-10. The cache is never serialized, so it is sound only while the adapters keep nothing past one act. Today nothing in the world stages typed facts, drains residues, takes social typed runs, or calls `MaterialFamily::daily_to`, so the adapters stay empty. When that is wired, the `LandStore` (and any staging that outlives one act) must move into `WorldState` and the snapshot, with the adapter loaded from it (`set_land_store`) before an act and read back after it. Until then the dispatcher checks `ActsSetup::held_state` after every free act and records the gap `world.dispatch.held_state` if an adapter keeps anything.
 - OPEN: C1 props (`props: Vec::new()` in `act_facts` / `dispatch_free_in`) and we-acts `advance_processes` in the world loop are assigned to the acts-thing-props and acts-processes chunks.
+
+## Integration v3 status (2026-12-21)
+
+- NOT MET: item 10 / DECISIONS 10 (about 2 000 people, 1 simulated year, under 60 s on one core). Measured on
+  this branch in a release build of `we` (user CPU; the machine had a load of 13-21, so wall times are noisy):
+  - seed 42, 9 people: `we new` 3.8 s; `we run --days 30` (Active) 12.9 s for 12 738 events, about 150 s per
+    simulated year; `we run --days 365` (one long skip, Background) 36.9 s. Even the 9-person default world
+    misses the 60 s year.
+  - seed 42, 200 people: `we run --days 3 --live` 11.4 s, of which about 4.3 s is opening the save, so about
+    7 s per 3 days, about 850 s per simulated year.
+  - From the audit (finding life:WB-09, same build line): 2 000 people, 1 day live: 157 s (about 57 000 s per
+    year, about 960 times the target); 2 000 people, one Background year: stopped after 13 min 38 s of CPU with
+    no result. Cost grows about as n^1.8 from 200 to 2 000 people.
+  - Structural causes, each its own finding: every resident is materialised (life:WB-10), a FamilyRegistry /
+    ActsCatalog was rebuilt per act (spec-acts:ACTS-10; fixed by the act registry cache above, not re-measured), perception and talk are O(n^2) per tick. No benchmark
+    test with the 60 s budget exists yet: at the present speed it would run for hours.
+- PARTLY: finding truth:T6 (slow open, slow tests).
+  - Measured (release, phases timed inside `Engine::open`): opening a closed save replays nothing; the cost is
+    re-deriving the oracles from the seed. Seed 42 / 9 people, fresh save: `Record::open` 0.09 s,
+    `genesis::derive` 3.35 s, oracles 0.02 s, reading the log 0.1 s, replay 0 s. 200 people after 3 days
+    (39 197 rows): `Record::open` 0.34 s, `genesis::derive` 4.3 s, reading the log 0.44 s, replay 0 s. The
+    finding's cause "persist.rs replays every input row on open" holds only for a save that was not closed (it
+    replays from the last snapshot, written every `snapshot_every_rows` = 50 000 rows, at a save point and at
+    a clean exit, as ARCHITECTURE.md 10.2 says).
+  - Fixed: the load read the whole log a second time and kept a copy of every row in memory to find the planet
+    record and the replay cut. It now reads only the rows after the mark of the loaded snapshot
+    (`Record::last_snapshot_seq`, new in we-core) and finds the planet record by scanning from the start and
+    stopping at the first hit (a planet row that does not decode is now `LoadError::Drift` instead of being
+    skipped). Tests `tests/persist.rs::opening_a_closed_world_reads_its_log_once_and_replays_nothing` (the old load
+    read 677 rows of a 338-row log) and `a_planet_record_that_does_not_decode_is_drift_naming_the_row`.
+  - OPEN, needs a decision: the remaining open cost is `genesis::derive` (planet assembly and the genesis year
+    search), which ARCHITECTURE.md 8.1 rebuilds from the seed on every load ("Derived oracles ... no: rebuilt
+    from the seed"). Caching the derived planet in the save would be a spec deviation (DECISIONS.md entry
+    needed); otherwise the fix is a faster `assemble_world` (we-cosmos / we-life).
+  - OPEN: test time. `tests/determinism.rs` is dominated by `people_age_are_born_and_die_over_a_year`
+    (8 seeds x 40 people x 400 days, already one thread per seed); it is simulation cost (item 10), and
+    shrinking the seed set or window would weaken the birth/death checks. `[profile.test]` is already
+    `opt-level = 1`; a higher level trades build time and memory (the build limits of wecargo) for test time,
+    a workspace decision for the owner.
