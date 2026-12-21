@@ -272,9 +272,18 @@ impl<S: EventStore> Engine<S> {
         if c.need.surface && !ff.things.iter().any(|t| t.at.reach() && t.caps().iter().any(|k| k == "surface")) {
             return Err(format!("food.{cls}: work surfaces of a place are not modelled"));
         }
+        let water = self.place_is_water(person, here);
+        // Drinking from the place itself reads whether its water is clean and fresh; the world
+        // knows neither.
+        let drinkable_thing = ff.things.iter().any(|t| {
+            t.at.reach() && t.food.as_ref().is_some_and(|s| s.keys().iter().any(|k| k == "drinkable"))
+        });
+        if cls == "drink" && water && role_entity(af, Role::Patient).is_none() && !drinkable_thing {
+            return Err(format!("food.{cls}: the water quality of a place is not modelled"));
+        }
         ff.place = food::FoodPlace {
             id: here.map(TargetRef::Place),
-            water: self.place_is_water(person, here),
+            water,
             air_c,
             rh_pct,
             sun: !indoors && !facts.act.place.rain && lux >= SUN_LUX,

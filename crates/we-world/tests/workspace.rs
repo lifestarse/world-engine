@@ -140,9 +140,22 @@ fn crates_depend_only_downwards() {
 #[test]
 fn the_facade_itself_has_no_forbidden_shortcuts() {
     // Determinism policy (ARCHITECTURE.md 5): no wall clock, no hash-order containers, no ambient RNG.
-    let src = root().join("crates/we-world/src");
-    for entry in std::fs::read_dir(src).expect("src") {
-        let path = entry.expect("entry").path();
+    // Every source file, submodule directories included.
+    let mut dirs = vec![root().join("crates/we-world/src")];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).expect("src") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    assert!(files.iter().any(|p| p.ends_with("dispatch/typed.rs")), "submodules are checked");
+    for path in files {
         let text = std::fs::read_to_string(&path).expect("read");
         for banned in [
             "HashMap",

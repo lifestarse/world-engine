@@ -262,14 +262,13 @@ impl<S: EventStore> Engine<S> {
                     }
                     _ => self.gap("world.acts.residue", unrouted(&row.effect)),
                 },
-                MatEffect::Consumed { thing, kg, count } => match item_of(thing) {
+                // A world item is one thing: a use without a mass (whole, or by count) takes it.
+                MatEffect::Consumed { thing, kg, .. } => match item_of(thing) {
                     Some(id) => {
-                        let left = match (kg, count, self.st.items.get(id)) {
-                            (Some(k), _, Some(it)) => it.mass_kg - k.max(0.0),
-                            // A world item is one thing: a whole use, or a count of one, takes it.
+                        let left = match (kg, self.st.items.get(id)) {
+                            (Some(k), Some(it)) => it.mass_kg - k.max(0.0),
                             _ => 0.0,
                         };
-                        let _ = count;
                         if left > MASS_EPS_KG {
                             if let Some(it) = self.st.items.get_mut(id) {
                                 it.mass_kg = left;
