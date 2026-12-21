@@ -296,6 +296,16 @@ impl SocialFamily {
         self.stage.get(actor, c)
     }
 
+    /// [NEW] How many staged acts wait for their run.
+    pub fn staged_len(&self) -> usize {
+        self.stage.staged_len()
+    }
+
+    /// [NEW] How many typed runs of staged acts wait for 'take_outcome'.
+    pub fn outcomes_len(&self) -> usize {
+        self.stage.done_len()
+    }
+
     /// [NEW] The typed run the outcome hook produced for a staged act (taken once).
     pub fn take_outcome(&self, actor: we_core::id::ActorId, c: &ClassId) -> Option<crate::staging::StagedRun> {
         self.stage.take(actor, c)

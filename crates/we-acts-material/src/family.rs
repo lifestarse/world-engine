@@ -300,6 +300,21 @@ impl MaterialFamily {
         std::mem::take(&mut *lock(&self.residue))
     }
 
+    /// [NEW] How many staged facts wait for an act (none once every staged act has run).
+    pub fn staged_len(&self) -> usize {
+        lock(&self.stage).len()
+    }
+
+    /// [NEW] How many residues wait for 'drain_residue'.
+    pub fn residue_len(&self) -> usize {
+        lock(&self.residue).len()
+    }
+
+    /// [NEW] Whether the land store holds anything (plots, herds, traps, a ticked day, ...).
+    pub fn land_is_empty(&self) -> bool {
+        *lock(&self.land) == crate::land::LandStore::default()
+    }
+
     /// A copy of the land store (LAND_ANIMALS owns it; empty for the other families).
     pub fn land_store(&self) -> crate::land::LandStore {
         lock(&self.land).clone()

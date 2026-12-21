@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::events::WorldEvent;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use we_acts::{ActsCatalog, Families, FamilyId};
+use we_acts::{ActFamily, ActsCatalog, Families, FamilyId};
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
@@ -83,6 +83,8 @@ impl FamilyRegistry {
 /// sound only while the adapters hold nothing past one act: the world stages nothing yet and
 /// never ticks or writes the land store (`MaterialFamily::daily_to`). Whoever wires the land
 /// store must save it with the world state (spec-acts ACTS-10), not leave it in this cache.
+/// The dispatcher checks this after every free act (`held_state`) and records the gap
+/// `world.dispatch.held_state` when an adapter keeps something a save would lose.
 pub struct ActsSetup {
     pub registry: FamilyRegistry,
     /// The merged catalogue of the registry.
@@ -102,6 +104,41 @@ impl ActsSetup {
             catalog,
             classes,
         })
+    }
+
+    /// What the adapters keep that the snapshot does not hold: staged facts, undrained
+    /// residues and typed runs, a land store with anything in it. One line per family that
+    /// keeps something, in registry order; empty while the cache is sound.
+    pub fn held_state(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for m in &self.registry.material {
+            let mut parts = Vec::new();
+            if m.staged_len() > 0 {
+                parts.push(format!("{} staged", m.staged_len()));
+            }
+            if m.residue_len() > 0 {
+                parts.push(format!("{} residues", m.residue_len()));
+            }
+            if !m.land_is_empty() {
+                parts.push("land store".to_string());
+            }
+            if !parts.is_empty() {
+                out.push(format!("{}: {}", family_key(&m.id()), parts.join(", ")));
+            }
+        }
+        for f in &self.registry.social {
+            let mut parts = Vec::new();
+            if f.staged_len() > 0 {
+                parts.push(format!("{} staged", f.staged_len()));
+            }
+            if f.outcomes_len() > 0 {
+                parts.push(format!("{} typed runs", f.outcomes_len()));
+            }
+            if !parts.is_empty() {
+                out.push(format!("{}: {}", family_key(&f.id()), parts.join(", ")));
+            }
+        }
+        out
     }
 }
 
@@ -400,6 +437,11 @@ impl<S: EventStore> Engine<S> {
             done,
             seconds,
         });
+        // State an adapter keeps past the act lives only in the cache: a save would lose it.
+        let held = acts.held_state();
+        if !held.is_empty() {
+            self.gap("world.dispatch.held_state", format!("{verb}: {}", held.join("; ")));
+        }
         let minutes = if seconds.is_finite() && seconds > 0.0 {
             (seconds / 60.0).ceil() as i64
         } else {
@@ -523,7 +565,6 @@ mod tests {
     #[test]
     fn a_free_act_reads_the_family_state_of_the_engine_registry() {
         use crate::control::ControlMode;
-        use we_acts::ActFamily;
         use we_acts_material::body_care::{BcFacts, BcFrame};
         use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame};
         use we_acts_material::Typed;
@@ -579,7 +620,11 @@ mod tests {
                 })
                 .collect();
             assert_eq!(done.len(), 1, "{class}: {done:?}");
-            (done[0], fam.staged(&cls, me).is_some())
+            // What the adapters keep past the act is state a save would lose: the dispatcher
+            // records it as a gap.
+            let held = e.acts.held_state();
+            assert_eq!(held_gap(&e), !held.is_empty(), "{class}: {held:?}");
+            (done[0], fam.staged(&cls, me).is_some(), held)
         };
         // Cooking with nothing to cook: the food engine refuses what the table path allows.
         let nothing = |me: ActorId| Typed::Food {
@@ -587,14 +632,71 @@ mod tests {
             facts: FoodFacts::new(FoodActor::human(me)),
         };
         assert!(we_acts_material::judge_typed(&nothing(ActorId::Person(PersonId(1))), None).is_err());
-        assert_eq!(run("food.cook", None), (true, false));
-        assert!(!run("food.cook", Some(&nothing)).0, "the act did not read the staging");
-        // Sitting down staged: done, and the outcome consumed the staging.
+        assert_eq!(run("food.cook", None), (true, false, vec![]));
+        assert_eq!(
+            run("food.cook", Some(&nothing)),
+            (false, true, vec!["food: 1 staged".to_string()]),
+            "the act did not read the staging"
+        );
+        // Sitting down staged: done, and the outcome consumed the staging. Its typed outcome
+        // leaves a residue (effects the act pipeline does not lower) that the world does not
+        // drain yet: the held_state gap reports it.
         let sit = |me: ActorId| Typed::BodyCare {
             frame: BcFrame::new("sit_down"),
             facts: BcFacts::new(me),
         };
-        assert_eq!(run("body_care.sit_down", Some(&sit)), (true, false), "the staging was not consumed");
+        assert_eq!(
+            run("body_care.sit_down", Some(&sit)),
+            (true, false, vec!["body_care: 1 residues".to_string()]),
+            "the staging was not consumed"
+        );
+    }
+
+    /// Whether the engine recorded the `world.dispatch.held_state` gap.
+    fn held_gap<S: EventStore>(e: &Engine<S>) -> bool {
+        e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.dispatch.held_state")
+    }
+
+    /// The registry cache is sound (spec-acts ACTS-10) only while no adapter keeps state past an
+    /// act, since the snapshot does not hold it. Every free class of the catalogue, done once by
+    /// the same person of one world, leaves the engine's adapters empty and records no
+    /// `world.dispatch.held_state` gap.
+    #[test]
+    fn free_acts_leave_no_state_in_the_cached_adapters() {
+        use crate::control::ControlMode;
+        use we_contracts::control::{Choice, Intent};
+        use we_core::id::WorldSeed;
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut e = Engine::genesis(
+            WorldSeed(51),
+            &spec,
+            crate::config::EngineConfig::bare(),
+            we_core::record::MemStore::new(),
+        )
+        .unwrap();
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let classes = e.acts.classes.clone();
+        assert!(classes.len() > 100, "{} free classes", classes.len());
+        let mut acts = 0usize;
+        for cls in classes {
+            let intent = Intent {
+                choice: Choice::Free(Frame {
+                    class: cls.clone(),
+                    roles: Default::default(),
+                    amount: None,
+                }),
+                ..Intent::wait()
+            };
+            if e.submit(c, intent).is_err() {
+                break; // the person can no longer act (dead or gone): what ran so far counts
+            }
+            acts += 1;
+            assert_eq!(e.acts.held_state(), Vec::<String>::new(), "after {cls:?}");
+        }
+        assert!(acts > 100, "only {acts} free acts ran");
+        assert!(!held_gap(&e));
     }
 
     #[test]
