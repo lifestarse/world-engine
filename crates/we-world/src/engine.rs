@@ -889,6 +889,7 @@ impl<S: EventStore> Engine<S> {
         }
         let m = at.minute().0;
         if m.rem_euclid(STD_DAY_MINUTES) == 0 {
+            self.acts_day(at, m.div_euclid(STD_DAY_MINUTES));
             self.reassign_lod();
             self.refresh_places();
             // The registry's movement log is transient (not saved): keep it bounded to the current day.

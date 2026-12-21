@@ -778,12 +778,20 @@ impl<S: EventStore> Engine<S> {
             let ctrl = a.person().and_then(|p| by_person.get(&p).copied());
             let pending = decided.remove(&a);
             if !able {
+                // An actor who can no longer act breaks off his long act.
                 run.busy.remove(&a);
+                self.interrupt_acts_of(a, Some(&run), at);
                 continue;
             }
-            // A long act still running (w3 3.12 step 4): Continue or the same free act goes on;
-            // anything else breaks it off.
-            if let Some((verb, left)) = run.busy.get(&a).cloned() {
+            // A long act is a process of the acts store; one that ended elsewhere is no longer
+            // a continuation.
+            if run.busy.contains_key(&a) && self.going_acts(a).is_empty() {
+                run.busy.remove(&a);
+            }
+            // A long act still running (w3 3.12 step 4): Continue or the same free act goes on
+            // (its process advances in the long-act step of the moment); anything else breaks
+            // it off.
+            if let Some((verb, _left)) = run.busy.get(&a).cloned() {
                 let same = match pending.as_ref().map(|p| &p.kind) {
                     None | Some(MenuKind::Continue) => true,
                     Some(MenuKind::Free { frame }) => frame.class.as_str() == verb,
@@ -796,18 +804,13 @@ impl<S: EventStore> Engine<S> {
                         self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
                         spoke.push(a);
                     }
-                    let left = left - run.spec.step_seconds();
-                    if left > 0.0 {
-                        run.busy.insert(a, (verb.clone(), left));
-                    } else {
-                        run.busy.remove(&a);
-                    }
                     if let Ok(v) = VerbKey::new(&verb) {
                         views.insert(
                             a,
                             OutcomeView {
                                 verb: v.clone(),
-                                feel: if left > 0.0 { Feel::Going } else { Feel::Done },
+                                // Settled by the long-act step below (done, going or stopped).
+                                feel: Feel::Going,
                                 degree: None,
                                 refusal: None,
                                 issues: Vec::new(),
@@ -828,6 +831,7 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
                 run.busy.remove(&a);
+                self.interrupt_acts_of(a, Some(&run), at);
             }
             match (ctrl, pending) {
                 (Some(_), Some(p)) => {
@@ -917,12 +921,13 @@ impl<S: EventStore> Engine<S> {
                             // dispatcher, bounded by the step; a longer act keeps running.
                             if let (Some(c), Some(pid)) = (ctrl, a.person()) {
                                 let r = self.dispatch_free_in(c, pid, frame, Some(&run));
-                                let step = run.spec.step_seconds();
-                                let going = r.done && r.seconds > step;
+                                // An act longer than the step (or durative) runs on as a
+                                // process of the acts store (s11 3.10).
+                                let going = r.going;
                                 if going {
-                                    run.busy.insert(a, (r.verb.clone(), r.seconds - step));
+                                    run.busy.insert(a, (r.verb.clone(), r.seconds));
                                 }
-                                if !r.done {
+                                if !r.done && !going {
                                     self.emit(WorldEvent::MoveFailed {
                                         scene: id,
                                         actor: a,
@@ -932,10 +937,10 @@ impl<S: EventStore> Engine<S> {
                                 rec.verb = Some(r.verb.clone());
                                 view = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                                     verb: v,
-                                    feel: if !r.done {
-                                        Feel::Refused
-                                    } else if going {
+                                    feel: if going {
                                         Feel::Going
+                                    } else if !r.done {
+                                        Feel::Refused
                                     } else {
                                         Feel::Done
                                     },
@@ -1053,6 +1058,35 @@ impl<S: EventStore> Engine<S> {
         if let Some(e) = link_err {
             self.scenes.insert(id, run);
             return self.fail_scene(id, &e);
+        }
+        // Long acts (s11 3.10, 8.6): the processes of the present cast advance by the step;
+        // the view of each actor shows whether his act is done, going on or broken off.
+        for rep in self.advance_acts(&run, at) {
+            let feel = match rep.state {
+                we_acts::ProcState::Going => {
+                    let left = self.st.acts.processes.get(&rep.id).map(|p| p.left_s());
+                    if let (Some(b), Some(left)) = (run.busy.get_mut(&rep.actor), left) {
+                        b.1 = left;
+                    }
+                    Feel::Going
+                }
+                we_acts::ProcState::Done => {
+                    run.busy.remove(&rep.actor);
+                    rep.feel
+                }
+                we_acts::ProcState::Stopped => {
+                    run.busy.remove(&rep.actor);
+                    self.emit(WorldEvent::MoveFailed {
+                        scene: id,
+                        actor: rep.actor,
+                        cause: "act.interrupted".into(),
+                    });
+                    Feel::Stopped
+                }
+            };
+            if let Some(v) = views.get_mut(&rep.actor) {
+                v.feel = feel;
+            }
         }
         // Fighters lying before the packet (w3 3.12 step 5).
         let prone0: BTreeSet<ActorId> = run
@@ -1259,6 +1293,10 @@ impl<S: EventStore> Engine<S> {
             })
             .collect();
         if !dead.is_empty() {
+            for (p, _) in &dead {
+                run.busy.remove(&ActorId::Person(*p));
+                self.interrupt_acts_of(ActorId::Person(*p), Some(&run), at);
+            }
             let ev = we_sim::life::apply_deaths(&mut self.st, &dead, at);
             self.log_sim(ev);
             for (p, _) in &dead {
@@ -1288,6 +1326,7 @@ impl<S: EventStore> Engine<S> {
                     }
                     continue;
                 }
+                // Who leaves chose to: his long act was broken off with the choice (above).
                 run.scene.actors.remove(a);
                 self.release(*a, *to, at);
                 self.emit(WorldEvent::ActorLeft {
@@ -1300,6 +1339,8 @@ impl<S: EventStore> Engine<S> {
         }
         // Leave by schedule (w3 3.14): the outcome event is schedule:leave.
         for (a, to) in self.schedule_leavers(&run, at) {
+            run.busy.remove(&a);
+            self.interrupt_acts_of(a, Some(&run), at);
             run.scene.actors.remove(&a);
             self.release(a, Some(to), at);
             if !run.codes.iter().any(|c| c == "schedule:leave") {
@@ -2260,6 +2301,13 @@ impl<S: EventStore> Engine<S> {
             .unwrap_or_default();
         let mut cast_persons: BTreeSet<PersonId> =
             run.scene.actors.keys().filter_map(|a| a.person()).collect();
+        // The long acts of the cast end with the scene: outside a scene no clock advances them.
+        let mut busy: BTreeSet<ActorId> = run.busy.keys().copied().collect();
+        busy.extend(run.scene.actors.keys().copied());
+        for a in busy {
+            self.interrupt_acts_of(a, Some(&run), at);
+        }
+        run.busy.clear();
         for a in cast {
             if let Some(p) = a.person() {
                 cast_persons.insert(p);

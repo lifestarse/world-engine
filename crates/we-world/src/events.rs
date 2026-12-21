@@ -263,6 +263,23 @@ pub enum WorldEvent {
         done: bool,
         seconds: f64,
     },
+    /// \[NEW\] A long act (a process of the acts store, s11 3.10) ended: `done` (its deferred
+    /// effects were applied) or `stopped` (broken off; `refused` names the re-check that
+    /// failed, s11 8.6, none when the actor left or chose something else).
+    LongAct {
+        actor: ActorId,
+        process: we_contracts::keys::ProcessId,
+        end: String,
+        refused: Option<String>,
+    },
+    /// \[NEW\] The acts of a closed world day (s11 8.9 `close_day`): rows taken out of the acts
+    /// log, their seconds, and the seconds per ATUS major category.
+    ActsDay {
+        day: i64,
+        acts: u64,
+        seconds: f64,
+        by_major: std::collections::BTreeMap<u8, f64>,
+    },
 }
 
 impl EventPayload for WorldEvent {

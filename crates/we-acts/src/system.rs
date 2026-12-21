@@ -14,7 +14,7 @@ use crate::process::{ProcState, Process};
 use crate::timeuse::{time_use, TimeUse};
 use crate::trace::{TraceEnv, TraceRec, TraceStore};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
@@ -630,7 +630,20 @@ impl ActsStore {
     /// As 'advance_processes', and the mid-process re-check (s11 8.6) also runs the owning family's
     /// 'judge_extra', so family-only preconditions are re-checked while the process runs.
     pub fn advance_processes_with(&mut self, cat: &ActsCatalog, rules: &JudgeRules, families: Option<&Families<'_>>, world: &dyn ProcessWorld, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
-        let ids: Vec<ProcessId> = self.processes.iter().filter(|(_, p)| p.state == ProcState::Going).map(|(id, _)| *id).collect();
+        self.advance_going(cat, rules, families, world, None, now, dt_s)
+    }
+
+    /// \[NEW\] As 'advance_processes_with', for the going processes of the given actors only: the
+    /// world runs one scene clock per scene, so a scene moment advances the long acts of its own
+    /// cast and no others.
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance_processes_of(&mut self, cat: &ActsCatalog, rules: &JudgeRules, families: Option<&Families<'_>>, world: &dyn ProcessWorld, actors: &BTreeSet<ActorId>, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
+        self.advance_going(cat, rules, families, world, Some(actors), now, dt_s)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance_going(&mut self, cat: &ActsCatalog, rules: &JudgeRules, families: Option<&Families<'_>>, world: &dyn ProcessWorld, actors: Option<&BTreeSet<ActorId>>, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
+        let ids: Vec<ProcessId> = self.processes.iter().filter(|(_, p)| p.state == ProcState::Going && actors.is_none_or(|a| a.contains(&p.actor))).map(|(id, _)| *id).collect();
         let mut out = Vec::new();
         for id in ids {
             let Some(p) = self.processes.get(&id).cloned() else { continue };

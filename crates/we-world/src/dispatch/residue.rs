@@ -16,7 +16,7 @@
 //! to the body, learning to the knowledge store, a promise to the obligation store.
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_acts::outcome::KnowRef;
 use we_acts::prim::BodyNeed;
 use we_acts::ActEffect;
@@ -29,7 +29,7 @@ use we_contracts::effect::{Effect, FactRef, KnowSource, ThingSpec};
 use we_contracts::keys::{FactId, SpecKey};
 use we_contracts::scales::{ItemKind, ItemSize, ItemState, MemorySource, MoodAxis, NeedKey};
 use we_contracts::simple::SimpleValue;
-use we_core::id::{ActorId, ItemId, PersonId};
+use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
 use we_core::record::EventStore;
 use we_core::time::Instant;
 
@@ -45,6 +45,10 @@ pub struct ActsExt {
     /// waiting for their due second.
     #[serde(default, skip_serializing_if = "router_idle")]
     pub router: ResidueRouter,
+    /// The going long acts staged on a material family: their residue makes the things, so
+    /// the contract of their end must not make them again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub staged_procs: BTreeSet<ProcessId>,
 }
 
 fn router_idle(r: &ResidueRouter) -> bool {
@@ -53,7 +57,7 @@ fn router_idle(r: &ResidueRouter) -> bool {
 
 impl ActsExt {
     pub fn is_empty(&self) -> bool {
-        self.food.is_empty() && self.router.queue.is_empty()
+        self.food.is_empty() && self.router.queue.is_empty() && self.staged_procs.is_empty()
     }
 }
 
