@@ -138,6 +138,8 @@ pub struct Engine<S: EventStore> {
     pub(crate) ended: bool,
     /// Derived: the place graph of every site with materialised people.
     pub(crate) graphs: BTreeMap<SiteId, SiteGraph>,
+    /// Derived: the statistical resident roster of the home settlement (owner decision 10).
+    pub(crate) roster: genesis::Roster,
     pub(crate) record: Record<S>,
     /// Replay of a save: nothing is appended to the record.
     pub(crate) replaying: bool,
@@ -178,6 +180,7 @@ impl<S: EventStore> Engine<S> {
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
         let (st, sim_events, info) = genesis::populate(seed, spec, &cfg, &derived, &or)?;
+        let roster = genesis::roster(seed, spec, &cfg, &derived, &st);
         let mut e = Engine {
             cfg,
             seed,
@@ -195,6 +198,7 @@ impl<S: EventStore> Engine<S> {
             reported_dead: BTreeSet::new(),
             ended: false,
             graphs: BTreeMap::new(),
+            roster,
             record,
             replaying: false,
             events: 0,
@@ -275,6 +279,11 @@ impl<S: EventStore> Engine<S> {
     /// Gives the store back (clean exit should call `close` first).
     pub fn into_store(self) -> S {
         self.record.into_store()
+    }
+    /// The statistical resident roster of the home settlement: every household of it, whether
+    /// materialised yet or not (owner decision 10).
+    pub fn roster(&self) -> &genesis::Roster {
+        &self.roster
     }
     /// Open scenes in id order.
     pub fn open_scenes(&self) -> Vec<SceneId> {
@@ -566,6 +575,43 @@ impl<S: EventStore> Engine<S> {
         for (site, lod) in plan {
             self.set_lod(site, lod);
         }
+        self.materialise_near_observed();
+    }
+
+    /// Materialises the roster households near the observed agents (owner decision 10, w1 8.5):
+    /// a watched home settlement observes the genesis household, a controlled resident its own
+    /// household; every household within `genesis::RESIDENT_WINDOW` roster positions of one of
+    /// them is added. Materialised residents stay (they only become unobserved).
+    pub(crate) fn materialise_near_observed(&mut self) {
+        let site = self.roster.site;
+        let mut anchors = BTreeSet::new();
+        if self.watch.contains(&site) {
+            anchors.insert(0);
+        }
+        for s in self.sessions.values() {
+            if let Some(p) = self.st.people.get(s.person) {
+                if p.core.alive && p.core.site == site {
+                    anchors.insert(genesis::Roster::position(&p.core.natural));
+                }
+            }
+        }
+        let (start, now) = (self.derived.start(), self.st.now);
+        let mut events = Vec::new();
+        let mut new = BTreeSet::new();
+        for i in self.roster.near(&anchors) {
+            match genesis::materialise_household(&mut self.st, &self.or, &self.roster, i, start, now, &mut events) {
+                Ok(ids) => new.extend(ids),
+                Err(e) => {
+                    if let Some(g) = self.st.gap("world.residents.materialise", format!("household {i}:{e}")) {
+                        events.push(g);
+                    }
+                }
+            }
+        }
+        if !new.is_empty() {
+            genesis::settle_new(&mut self.st, &self.or, &self.derived, &new, &mut events);
+        }
+        self.log_sim(events);
     }
 
     pub(crate) fn set_lod(&mut self, site: SiteId, lod: Lod) {

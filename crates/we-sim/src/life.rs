@@ -36,6 +36,15 @@ pub fn contact_years(seed: WorldSeed, pid: PersonId, rel: Relation) -> (f64, f64
     (age, span)
 }
 
+/// Life span of a person created at `age` years (w1 3.4): a household head draws the first-person
+/// span, everyone else the span of its relation; never less than one more year. A pure function of
+/// (seed, id, relation, age), so a lazily materialised resident (w1 8.5) gets the span it would
+/// have drawn at genesis.
+pub fn span_of(seed: WorldSeed, pid: PersonId, rel: Relation, age: f64) -> f64 {
+    let s = if rel == Relation::Head { span_of_first(seed, pid, age) } else { contact_years(seed, pid, rel).1 };
+    s.max(age + 1.0)
+}
+
 /// Converts years to whole minutes (ceil), saturating.
 pub fn years_to_minutes(y: f64) -> i64 {
     if !y.is_finite() {

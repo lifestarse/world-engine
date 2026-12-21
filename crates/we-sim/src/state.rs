@@ -562,8 +562,7 @@ impl WorldState {
             Some(a) if a.is_finite() && a >= 0.0 => {
                 let a = a.min(120.0);
                 // A household head always draws the first-person span (w1 3.2 step 4, 3.4).
-                let s = if rel == Relation::Head { life::span_of_first(self.seed, pid, a) } else { life::contact_years(self.seed, pid, rel).1 };
-                (a, s.max(a + 1.0))
+                (a, life::span_of(self.seed, pid, rel, a))
             }
             _ if rel == Relation::Head => {
                 let (a, _) = life::contact_years(self.seed, pid, Relation::Acquaintance);

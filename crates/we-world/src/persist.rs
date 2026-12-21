@@ -78,6 +78,7 @@ impl<S: EventStore> Engine<S> {
                 None => return Err(LoadError::Drift("no planet record in the log".into())),
             }
         }
+        let roster = genesis::roster(snap.seed, &snap.spec, &cfg, &derived, &snap.state);
         let mut e = Engine {
             cfg,
             seed: snap.seed,
@@ -95,6 +96,7 @@ impl<S: EventStore> Engine<S> {
             reported_dead: BTreeSet::new(),
             ended: false,
             graphs: BTreeMap::new(),
+            roster,
             record,
             replaying: false,
             events: 0,

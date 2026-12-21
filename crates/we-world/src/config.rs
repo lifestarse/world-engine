@@ -180,7 +180,8 @@ pub struct EngineConfig {
     pub first_block_year: i64,
     pub block_years: i64,
     pub first_tries: u32,
-    /// Persons materialised around the genesis household beyond the home people are capped here.
+    /// The resident roster of the home settlement (genesis household included) is capped at this
+    /// many persons; only the roster households near observed agents are materialised.
     pub max_genesis_persons: u32,
 }
 
