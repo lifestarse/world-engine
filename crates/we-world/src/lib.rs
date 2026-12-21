@@ -37,11 +37,11 @@ pub mod upkeep;
 pub use config::{EngineConfig, GenesisMode, SayOverMode, SceneConfig, UrgeWeights};
 pub use control::{life_stage, BodyFilter, ControlMode, Embodiable, Session, LIFE_STAGES};
 pub use dispatch::FamilyRegistry;
-pub use engine::{Engine, StepReport, StopReason};
+pub use engine::{Engine, SceneFailure, StepReport, StopReason};
 pub use error::{
     AttachError, ControlError, EngineError, GenesisError, LoadError, RollbackError, SceneError,
 };
-pub use events::WorldEvent;
+pub use events::{WorldEvent, SCENE_FAILED};
 pub use genesis::GenesisInfo;
 pub use god::{GodView, SkySample};
 pub use policy::{NpcPolicy, PolicyWeights};

@@ -96,6 +96,8 @@ impl<S: EventStore> Engine<S> {
             rows_since_snapshot: 0,
             free_classes: crate::dispatch::free_classes(),
             read_only: false,
+            links: we_links::registry::standard(),
+            failures: Vec::new(),
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(&bytes).map_err(LoadError::Snapshot)?;

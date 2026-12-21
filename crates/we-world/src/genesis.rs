@@ -181,15 +181,30 @@ impl WeatherOracle for ConstWeather {
     }
 }
 
-/// The political map by calendar year as the polity oracle (w1 3.5.1, 3.22.1): the same genesis
-/// history read at another year. Only what the map carries is reported: population; army, wars,
-/// allies and guards are not on the map and stay at their empty values (requests/we-world.md).
+/// The polity oracle of a genesis world (w1 3.5.1, 3.22.1). Two we-society models together:
+/// * the political map by calendar year (the same genesis history read at another year): which
+///   countries exist, their ids (the ids sites and persons carry) and their population;
+/// * the polity simulator of the genesis world (`SocietyEngine::try_genesis_polity`), started at
+///   the home year with the genesis map's people and run only forward (asking for an earlier year
+///   rebuilds it, w1 3.22.1): army, wars, allies, conscription, guard, law code and food stock.
+///
+/// The simulator numbers its own states; a map country is the state that owns its capital's cell
+/// in that year (`PolityWorld::state_of`). A war or alliance is reported against every map country
+/// whose capital lies in the other state; a state that holds no map capital has no map id and so
+/// cannot appear in `wars` / `allies`. Years before the home year are unavailable (None: the
+/// simulator does not run backwards and the caller records a gap), as is a country whose capital
+/// no living state owns in that year.
 pub struct MapPolity {
     pub society: Arc<SocietyEngine>,
     pub model: Arc<PlanetModel>,
     pub spec: GenesisSpec,
     pub home_year: f64,
     cache: Mutex<BTreeMap<i64, Option<Arc<PoliticalMap>>>>,
+    /// The running polity simulator; `Err` = it cannot be built for this world (not retried, the
+    /// build is a pure function of the derived inputs).
+    run: Mutex<Option<Result<we_society::PolityWorld, we_society::SocietyError>>>,
+    /// Facts of the last asked year, by map country.
+    facts: Mutex<Option<(i64, BTreeMap<PolityId, Option<PolityFacts>>)>>,
 }
 
 /// Maps kept by `MapPolity`.
@@ -213,15 +228,14 @@ impl MapPolity {
             spec,
             home_year,
             cache: Mutex::new(cache),
+            run: Mutex::new(None),
+            facts: Mutex::new(None),
         }
     }
 
     /// The map of a timeline year; None when the history cannot be read there.
     pub fn map_at(&self, year: i64) -> Option<Arc<PoliticalMap>> {
-        let mut cache = match self.cache.lock() {
-            Ok(c) => c,
-            Err(p) => p.into_inner(),
-        };
+        let mut cache = lock(&self.cache);
         if let Some(hit) = cache.get(&year) {
             return hit.clone();
         }
@@ -249,21 +263,89 @@ impl MapPolity {
     }
 }
 
-impl PolityOracle for MapPolity {
-    fn facts(&self, polity: PolityId, year: i64) -> Option<PolityFacts> {
-        let map = self.map_at(year)?;
-        let c = map.countries.iter().find(|c| c.country_id == polity)?;
+impl MapPolity {
+    /// The facts of map country `polity` in `year`, from the polity simulator run to that year.
+    fn facts_from_sim(&self, map: &PoliticalMap, polity: PolityId, year: i64) -> Option<PolityFacts> {
+        let c = map.country(polity)?;
+        let mut run = lock(&self.run);
+        let stale = match run.as_ref() {
+            None => true,
+            Some(Ok(w)) => w.year() > year,
+            Some(Err(_)) => false,
+        };
+        if stale {
+            let bio = self.model.biosphere.as_ref()?;
+            *run = Some(self.society.try_genesis_polity(
+                &*self.model.surface,
+                &self.model.conditions,
+                bio,
+                &self.spec,
+                CosmicYear(self.home_year),
+            ));
+        }
+        let w = run.as_mut()?.as_mut().ok()?;
+        if w.year() > year {
+            // The simulator starts at the home year; it cannot answer an earlier one.
+            return None;
+        }
+        if w.year() < year {
+            w.advance((year - w.year()) as f64).ok()?;
+        }
+        let w = &*w;
+        let state_of = |k: &we_contracts::world::Country| {
+            map.settlement(k.capital_id)
+                .and_then(|s| w.state_of(s.cell.0))
+        };
+        let state = state_of(c)?;
+        let card = w.state_card(state).ok()?;
+        let others = |states: &[u32]| {
+            map.countries
+                .iter()
+                .filter(|k| k.country_id != polity)
+                .filter(|k| state_of(k).is_some_and(|s| states.contains(&s)))
+                .map(|k| k.country_id)
+                .collect()
+        };
+        let sim = we_sim::society::facts_of(&card);
         Some(PolityFacts {
             polity,
             population: c.population,
-            army: 0,
-            wars: Default::default(),
-            allies: Default::default(),
-            conscription: we_contracts::world_acts::LevyWay::Levy,
-            guard: 0,
-            law: None,
-            food_months: None,
+            wars: others(&card.wars),
+            allies: others(&card.allies),
+            ..sim
         })
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    }
+}
+
+impl PolityOracle for MapPolity {
+    fn facts(&self, polity: PolityId, year: i64) -> Option<PolityFacts> {
+        if year < self.home_year.floor() as i64 {
+            return None;
+        }
+        if let Some((y, row)) = lock(&self.facts).as_ref() {
+            if *y == year {
+                if let Some(hit) = row.get(&polity) {
+                    return hit.clone();
+                }
+            }
+        }
+        let map = self.map_at(year)?;
+        let got = self.facts_from_sim(&map, polity, year);
+        let mut facts = lock(&self.facts);
+        if facts.as_ref().is_none_or(|(y, _)| *y != year) {
+            *facts = Some((year, BTreeMap::new()));
+        }
+        if let Some((_, row)) = facts.as_mut() {
+            row.insert(polity, got.clone());
+        }
+        got
     }
 }
 

@@ -1455,3 +1455,23 @@ mod props {
         }
     }
 }
+
+#[test]
+fn retreat_walks_its_budget_straight_away_from_the_enemy() {
+    // goldens:G4: a scene retreat was seen moving 0 m. The resolver itself moves the full walk
+    // budget (s10 5.8: L = move_speed * step_s, straight away from the enemy); the 0 m came from the
+    // scene clamping a fighter seated in an arena corner back onto the arena (w2 3.11 resolve).
+    let st = state(&[(1, 1.0, 1.0, 1), (2, 4.0, 5.0, 2)]);
+    let mut ports = StubPorts::default();
+    ports.move_speed = Some(1.2);
+    let c = ctx();
+    let r = run(&st, vec![mv(p(1), MoveKind::Retreat, at(p(2)), TargetKind::Enemy)], &ports, &c);
+    let e = r.events.iter().find(|e| e.code.as_str() == "retreat").expect("a retreat event");
+    let to = r.state.arena.pos[&p(1)];
+    let moved = Xy::new(1.0, 1.0).dist(to);
+    assert!((moved - 3.6).abs() < 1e-9, "moved {moved} m, not 1.2 m/s * 3 s");
+    assert!((e.data.get()["moved_m"].as_f64().unwrap() - moved).abs() < 1e-9, "the event tells the real distance");
+    // straight away: the enemy, the start and the end point are on one line, the end farther off
+    assert!((to.x - (1.0 - 0.6 * 3.6)).abs() < 1e-9 && (to.y - (1.0 - 0.8 * 3.6)).abs() < 1e-9, "{to:?}");
+    assert_eq!(r.state.arena.pos[&p(2)], Xy::new(4.0, 5.0));
+}

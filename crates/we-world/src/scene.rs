@@ -8,7 +8,7 @@
 use crate::control::{MenuKind, Session};
 use crate::engine::Engine;
 use crate::error::SceneError;
-use crate::events::{LeftReason, WorldEvent};
+use crate::events::{LeftReason, WorldEvent, SCENE_FAILED};
 use crate::moment;
 use crate::stage::{self, EndFacts};
 use serde::{Deserialize, Serialize};
@@ -371,7 +371,7 @@ impl<S: EventStore> Engine<S> {
         {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
-            we_links::registry::standard()
+            self.links
                 .scene_start(&mut s, &mut w)
                 .map_err(|e| SceneError::Link(format!("{e:?}")))?;
         }
@@ -674,15 +674,19 @@ impl<S: EventStore> Engine<S> {
                     break;
                 }
                 if !run.ready {
-                    let reg = we_links::registry::standard();
+                    let reg = self.links;
                     let mut percepts = BTreeMap::new();
-                    let r1 = reg.before_inputs(&mut run.scene);
-                    let r2 = reg.perceive(&mut run.scene, &mut percepts);
+                    // The perceive point runs only after a clean before_inputs (w2 3.1).
+                    let r = reg
+                        .before_inputs(&mut run.scene)
+                        .and_then(|()| reg.perceive(&mut run.scene, &mut percepts));
                     run.percepts = percepts;
                     run.ready = true;
                     progress = true;
-                    if let Err(e) = r1.and(r2) {
-                        self.gap("world.scene.perceive", format!("{e:?}"));
+                    if let Err(e) = r {
+                        // The moment never reaches its inputs: the scene fails (w2 3.1).
+                        self.fail_scene(id, &e);
+                        break;
                     }
                 }
                 if !self.scene_decided(id) {
@@ -719,7 +723,7 @@ impl<S: EventStore> Engine<S> {
         let Some(mut run) = self.scenes.remove(&id) else {
             return;
         };
-        let reg = we_links::registry::standard();
+        let reg = self.links;
         let i = run.scene.moment;
         let at = run.next_time();
         let t_end = run.time_of(i + 1);
@@ -765,6 +769,8 @@ impl<S: EventStore> Engine<S> {
         let mut leaving: Vec<(ActorId, Option<PlaceId>)> = Vec::new();
         let mut spoke: Vec<ActorId> = Vec::new();
         let mut acted = false;
+        // The first link error of the moment (w2 3.1): it stops the moment and fails the scene.
+        let mut link_err: Option<we_links::LinkError> = None;
         for a in order {
             let able = run.scene.actors.get(&a).is_some_and(|x| x.able());
             let ctrl = a.person().and_then(|p| by_person.get(&p).copied());
@@ -860,7 +866,10 @@ impl<S: EventStore> Engine<S> {
                                         issues: Vec::new(),
                                     });
                                 }
-                                Err(e) => self.gap("world.scene.apply", format!("{e:?}")),
+                                Err(e) => {
+                                    link_err = Some(e);
+                                    break;
+                                }
                             }
                             verb_of.insert(a, verb);
                             acted = true;
@@ -986,7 +995,10 @@ impl<S: EventStore> Engine<S> {
                                     });
                                 }
                             }
-                            Err(e) => self.gap("world.scene.apply", format!("{e:?}")),
+                            Err(e) => {
+                                link_err = Some(e);
+                                break;
+                            }
                         }
                         if let Ok(v) = VerbKey::new(&verb) {
                             intents.push(MomentIntent::new(a, v, IntentSource::Npc));
@@ -1036,6 +1048,11 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
+        if let Some(e) = link_err {
+            self.scenes.insert(id, run);
+            self.fail_scene(id, &e);
+            return;
+        }
         // Fighters lying before the packet (w3 3.12 step 5).
         let prone0: BTreeSet<ActorId> = run
             .scene
@@ -1069,8 +1086,10 @@ impl<S: EventStore> Engine<S> {
         let events = match reg.resolve(&mut run.scene, &moves) {
             Ok(ev) => ev,
             Err(e) => {
-                self.gap("world.scene.resolve", format!("{e:?}"));
-                Vec::new()
+                // The moment is not resolved on partial events: the scene fails (w2 3.1).
+                self.scenes.insert(id, run);
+                self.fail_scene(id, &e);
+                return;
             }
         };
         let outcomes = events.len() as u32;
@@ -1121,7 +1140,9 @@ impl<S: EventStore> Engine<S> {
             let mut probe = run.scene.clone();
             let mut p = BTreeMap::new();
             if let Err(e) = reg.perceive(&mut probe, &mut p) {
-                self.gap("world.scene.perceive_after", format!("{e:?}"));
+                self.scenes.insert(id, run);
+                self.fail_scene(id, &e);
+                return;
             }
             p
         };
@@ -2165,7 +2186,32 @@ impl<S: EventStore> Engine<S> {
         self.st.schedule_wake(pid, old);
     }
 
+    /// A link error stopped scene `id` (w2 3.1: never swallowed, the scene fails loudly): the
+    /// failure is logged (`SceneFailed`) and kept for the step report, and the scene closes at
+    /// once with the end [`SCENE_FAILED`]. The moment in progress is not resolved.
+    pub(crate) fn fail_scene(&mut self, id: SceneId, e: &we_links::LinkError) {
+        self.note_failure(id, e);
+        self.close_scene(id, SCENE_FAILED, None);
+    }
+
+    fn note_failure(&mut self, id: SceneId, e: &we_links::LinkError) {
+        self.emit(WorldEvent::SceneFailed {
+            scene: id,
+            link: e.link,
+            point: e.point,
+            error: e.cause.clone(),
+        });
+        self.failures.push(crate::engine::SceneFailure::of(id, e));
+    }
+
     /// Closes a scene (w3 3.18): link end point, fold-back, release of the cast.
+    ///
+    /// A failing `scene_end` (w2 3.1: every link still ran it, the first error is returned)
+    /// fails the scene: `SceneFailed`, end [`SCENE_FAILED`] without a fight reason, and no
+    /// pursuit scene follows. The fold-back effects are still applied: they are what the links
+    /// that ended cleanly (and the moments before) handed back, and links write part of their
+    /// fold-back straight into the world, so dropping the queued rest would leave the world half
+    /// folded. The cast is released either way.
     pub(crate) fn close_scene(
         &mut self,
         id: SceneId,
@@ -2182,15 +2228,18 @@ impl<S: EventStore> Engine<S> {
             None
         };
         let log = scene_log(&run, end, fight_reason);
-        {
+        let ended = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
-            if let Err(e) =
-                we_links::registry::standard().scene_end(&mut run.scene, &mut w, log.as_ref())
-            {
-                self.gap("world.scene.end", format!("{e:?}"));
+            self.links.scene_end(&mut run.scene, &mut w, log.as_ref())
+        };
+        let (end, fight_reason, pursuit) = match ended {
+            Ok(()) => (end, fight_reason, pursuit),
+            Err(e) => {
+                self.note_failure(id, &e);
+                (SCENE_FAILED, None, None)
             }
-        }
+        };
         let fx = std::mem::take(&mut run.scene.effects);
         if !fx.is_empty() {
             match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
