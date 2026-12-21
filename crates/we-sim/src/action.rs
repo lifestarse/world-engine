@@ -762,8 +762,6 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
         },
         Handler::Travel => match target_site(req).and_then(|t| site_km(st, or, st.people.get(pid).map(|p| p.core.site)?, t).map(|km| (t, km))) {
             Some((t, km)) => {
-                let day_min = st.people.get(pid).and_then(|p| st.sites.get(p.core.site)).map(|s| s.day_min).unwrap_or(1440);
-                let _ = day_min;
                 let minutes = (km * 1000.0 / (TRAVEL_M_MIN * TRAVEL_DAY_SHARE)).ceil().min(9.0e15) as i64;
                 st.whereabouts.remove(ActorId::Person(pid));
                 if let Some(p) = st.people.get_mut(pid) {

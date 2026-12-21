@@ -1,8 +1,9 @@
 //! Shared fixtures of the workspace tests hosted by we-world.
 #![allow(dead_code)]
 use we_contracts::genesis::GenesisSpec;
+use we_core::canon::Hash128;
 use we_core::id::WorldSeed;
-use we_core::record::MemStore;
+use we_core::record::{EventStore, MemStore};
 use we_world::{Engine, EngineConfig};
 
 /// A genesis spec with `persons` residents.
@@ -21,6 +22,20 @@ pub fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
         MemStore::new(),
     )
     .expect("bare genesis")
+}
+
+/// The fingerprint of `e`. Panics when the snapshot does not serialize or the hash is the zero
+/// hash, so no comparison or golden can pass on a world that has no fingerprint.
+pub fn fingerprint_of<S: EventStore>(e: &Engine<S>) -> Hash128 {
+    let f = e
+        .fingerprint()
+        .unwrap_or_else(|err| panic!("the world has no fingerprint: {err}"));
+    assert_ne!(
+        f,
+        Hash128::ZERO,
+        "the zero fingerprint is never a real world"
+    );
+    f
 }
 
 /// The full chain on a coarse planet (subdivision 2).

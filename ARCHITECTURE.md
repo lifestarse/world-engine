@@ -1658,14 +1658,14 @@ impl Engine {
     // lifecycle
     pub fn genesis(seed: WorldSeed, spec: &GenesisSpec, cfg: EngineConfig, store: impl EventStore) -> Result<Engine, GenesisError>;
     pub fn open(store: impl EventStore, cfg_override: Option<EngineConfig>) -> Result<Engine, LoadError>;
-    pub fn save_point(&mut self) -> Result<EventSeq, StoreError>;
+    pub fn save_point(&mut self) -> Result<EventSeq, EngineError>;       // DECISIONS.md 20
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError>;
-    pub fn fingerprint(&self) -> Hash128;
+    pub fn fingerprint(&self) -> Result<Hash128, EngineError>;         // never a zero hash (DECISIONS.md 20)
 
     // time
     pub fn now(&self) -> Instant;
-    pub fn advance(&mut self, span: Span) -> StepReport;                 // runs to the end, NPC policy for everyone silent
-    pub fn step(&mut self, budget: Span) -> StepReport;                  // stops early at the next decision point
+    pub fn advance(&mut self, span: Span) -> Result<StepReport, EngineError>;  // runs to the end, NPC policy for everyone silent
+    pub fn step(&mut self, budget: Span) -> Result<StepReport, EngineError>;   // stops early at the next decision point
 
     // controller port
     pub fn candidates(&self, filter: &BodyFilter) -> Vec<Embodiable>;    // god-side helper to pick whom to embody

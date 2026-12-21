@@ -78,7 +78,7 @@ pub enum AttachError {
 }
 
 /// A controller-port call failed.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum ControlError {
     #[error("controller {0:?} is not attached")]
     NotAttached(ControllerId),
@@ -91,6 +91,11 @@ pub enum ControlError {
     /// (requests/_external-review.md B3).
     #[error("journal commit failed: {0}")]
     Commit(String),
+    /// The input was applied, but the world could not run on from it (an engine error, such as
+    /// a scene whose state cannot be serialized for its fingerprint).
+    /// The typed error is kept so that callers can report its own stable code.
+    #[error("engine: {0}")]
+    Engine(#[from] EngineError),
 }
 
 /// Scene assembly or stepping failed (w3 3.1, 3.2).

@@ -1284,7 +1284,8 @@ mod tests {
         }
         let plan = e.pursuit_of(&e.scenes[&id]).unwrap();
         assert_eq!(plan.2, vec![(p[0], Some(1)), (p[1], Some(2))]);
-        e.close_scene(id, "fled", Some(we_contracts::scales::FightEndReason::Fled));
+        e.close_scene(id, "fled", Some(we_contracts::scales::FightEndReason::Fled))
+            .expect("the scene closes");
         let open = e.open_scenes();
         assert_eq!(open.len(), 1);
         let run = &e.scenes[&open[0]];

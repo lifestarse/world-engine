@@ -114,7 +114,7 @@ fn a_daily_scene_runs_its_moments_and_gives_the_cast_back() {
     );
     f.open_scene(spec).unwrap();
     f.run_until_decision(Span::minutes(20)).unwrap();
-    assert_eq!(e.fingerprint(), f.fingerprint());
+    assert_eq!(fingerprint_of(&e), fingerprint_of(&f));
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn a_fight_scene_is_deterministic_and_ends() {
         });
         let (end, moments) = closed.expect("closed");
         assert!((1..=40).contains(&moments), "{end} after {moments}");
-        (e.fingerprint(), end, moments)
+        (fingerprint_of(&e), end, moments)
     };
     assert_eq!(run(), run());
 }
@@ -349,9 +349,9 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
     // The run with two controllers and an admission replays from the log.
     e.submit(ca, Intent::wait()).unwrap();
     e.submit(cb, Intent::wait()).unwrap();
-    let (fp, now) = (e.fingerprint(), e.now());
+    let (fp, now) = (fingerprint_of(&e), e.now());
     let again = Engine::open(e.into_store(), None).unwrap();
-    assert_eq!((again.fingerprint(), again.now()), (fp, now));
+    assert_eq!((fingerprint_of(&again), again.now()), (fp, now));
 }
 
 /// A link that rejects the scene at one point from a given moment on (w2 3.1 link errors).

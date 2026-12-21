@@ -21,9 +21,9 @@ use we_contracts::control::Controller;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::keys::ControllerId;
 use we_core::canon::{self, Hash128, Versions};
-use we_core::event::{Event, EventPayload, Scope};
+use we_core::event::{Event, Scope};
 use we_core::id::{ActorId, EventSeq, PersonId, PlaceId, SceneId, SiteId, WorldSeed};
-use we_core::record::{EventStore, Record, RowBody, SnapshotWrite, StoreError};
+use we_core::record::{EventStore, Record, SnapshotWrite, StoreError};
 use we_core::sched::Lod;
 use we_core::time::{Epoch, Instant, Span, MINUTES_PER_YEAR, STD_DAY_MINUTES};
 use we_links::{LinkError, LinkId, LinkRegistry, LinkWorldData, Point};
@@ -308,12 +308,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// BLAKE2b-128 of the canonical snapshot (ARCHITECTURE.md 11 determinism tests). A world
-    /// that cannot be serialized has the zero fingerprint and a gap.
-    pub fn fingerprint(&self) -> Hash128 {
-        match self.snapshot_bytes() {
-            Ok(b) => canon::hash128(&b),
-            Err(_) => Hash128::ZERO,
-        }
+    /// whose snapshot cannot be serialized has no fingerprint: the snapshot error is returned.
+    pub fn fingerprint(&self) -> Result<Hash128, EngineError> {
+        self.snapshot_bytes().map(|b| canon::hash128(&b))
     }
 
     // ---- events -----------------------------------------------------------------------------
@@ -608,7 +605,9 @@ impl<S: EventStore> Engine<S> {
     /// (`StepReport.deferred` counts them). Stops early only when a controlled person dies or the
     /// world ends. Use `run_until_decision` to stop at the first decision instead.
     /// `Err(EngineError::Commit)` when the journal commit at its end fails or the engine is
-    /// degraded by an earlier failed commit that still cannot be retried.
+    /// degraded by an earlier failed commit that still cannot be retried. Any other engine error
+    /// on the way (a scene whose fingerprint cannot be computed) is returned too; see `run_mode`
+    /// for the state it leaves.
     pub fn advance(&mut self, span: Span) -> Result<StepReport, EngineError> {
         let target = self
             .st
@@ -642,20 +641,23 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Defers every waiting external controller; the number deferred.
-    fn defer_waiting(&mut self) -> u64 {
+    fn defer_waiting(&mut self) -> Result<u64, EngineError> {
         let w = self.waiting();
         for c in &w {
             self.defer_inner(*c);
         }
         if !w.is_empty() {
-            self.settle();
+            self.settle()?;
         }
-        w.len() as u64
+        Ok(w.len() as u64)
     }
 
     /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is
     /// degraded; a failed commit at its end is `EngineError::Commit` (the world moved in memory,
-    /// its rows stay pending and the engine is degraded).
+    /// its rows stay pending and the engine is degraded). Any other engine error inside the loop
+    /// stops it where it happened and is returned as is: nothing more is emitted or committed, so
+    /// the journal ends at the last good commit and the world in memory is part-way through the
+    /// failed slice (reopen it from its store).
     pub(crate) fn run_mode(
         &mut self,
         target: Instant,
@@ -667,8 +669,8 @@ impl<S: EventStore> Engine<S> {
         let start = self.st.now;
         let mut deferred = 0u64;
         if defer {
-            self.settle();
-            deferred += self.defer_waiting();
+            self.settle()?;
+            deferred += self.defer_waiting()?;
         }
         let minutes = target.since(start).as_minutes_floor();
         if many
@@ -676,13 +678,13 @@ impl<S: EventStore> Engine<S> {
             && minutes > self.cfg.skip_threshold_days * STD_DAY_MINUTES
             && !self.any_waiting_or_scripted()
         {
-            self.long_skip(target);
+            self.long_skip(target)?;
         }
         let stopped = loop {
             if self.ended {
                 break StopReason::WorldEnded;
             }
-            self.settle();
+            self.settle()?;
             if let Some(c) = self.next_dead() {
                 break StopReason::ControlledPersonDied(c);
             }
@@ -690,7 +692,7 @@ impl<S: EventStore> Engine<S> {
                 if !defer {
                     break StopReason::NeedDecision;
                 }
-                let n = self.defer_waiting();
+                let n = self.defer_waiting()?;
                 deferred += n;
                 // A controller that is still waiting after a deferral cannot be driven: stop.
                 if n == 0 || !self.waiting().is_empty() {
@@ -704,7 +706,7 @@ impl<S: EventStore> Engine<S> {
             self.advance_world(next);
             self.grid_hooks(next);
             if !many {
-                self.settle();
+                self.settle()?;
                 break if self.waiting().is_empty() {
                     StopReason::BudgetSpent
                 } else {
@@ -825,7 +827,7 @@ impl<S: EventStore> Engine<S> {
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
     /// the focus is promoted again at the end; detail inside the skip is folded.
-    pub(crate) fn long_skip(&mut self, target: Instant) {
+    pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
             > self
@@ -839,7 +841,7 @@ impl<S: EventStore> Engine<S> {
         });
         let open: Vec<SceneId> = self.scenes.keys().copied().collect();
         for id in open {
-            self.close_scene(id, "skip", None);
+            self.close_scene(id, "skip", None)?;
         }
         let lod = if far {
             Lod::Statistical
@@ -859,19 +861,17 @@ impl<S: EventStore> Engine<S> {
         self.advance_world(target);
         self.reassign_lod();
         self.refresh_places();
+        Ok(())
     }
 
     // ---- save points and rollback (w1 3.3, 3.32) ---------------------------------------------
 
-    /// Commits a kept snapshot; returns the seq to roll back to.
-    pub fn save_point(&mut self) -> Result<EventSeq, StoreError> {
-        let fingerprint = self.fingerprint();
+    /// Commits a kept snapshot; returns the seq to roll back to. A world whose snapshot cannot
+    /// be serialized has no save point: the snapshot error is returned and nothing is emitted.
+    pub fn save_point(&mut self) -> Result<EventSeq, EngineError> {
+        let fingerprint = self.fingerprint()?;
         self.emit(WorldEvent::SavePoint { fingerprint });
-        match self.commit(true, true) {
-            Ok(seq) => Ok(seq),
-            Err(EngineError::Store(e)) => Err(e),
-            Err(other) => Err(StoreError::Corrupt(other.to_string())),
-        }
+        self.commit(true, true)
     }
 
     /// Clean exit: commits pending rows and a current snapshot.
@@ -957,9 +957,34 @@ impl WorldEvent {
     }
 }
 
-#[allow(dead_code)]
-fn _kind() -> &'static str {
-    WorldEvent::KIND
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::record::MemStore;
+
+    fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
+        let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        s.persons = persons;
+        Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis")
+    }
+
+    /// A world whose snapshot canon refuses (a non-finite number) has no fingerprint and no save
+    /// point: the snapshot error comes back, never the zero hash (external review B1).
+    #[test]
+    fn an_unserializable_world_has_no_fingerprint() {
+        let mut e = bare(7, 4);
+        let good = e.fingerprint().expect("a fresh world serializes");
+        assert_ne!(good, Hash128::ZERO);
+        let home = e.info.home_site;
+        e.st.sites.get_mut(home).expect("home site").lat = f64::NAN;
+        let err = e.fingerprint().expect_err("NaN cannot be canonical");
+        assert!(
+            matches!(&err, EngineError::Snapshot(m) if m.contains("non-finite")),
+            "{err:?}"
+        );
+        let events = e.events;
+        assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
+        assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
 }
-#[allow(dead_code)]
-fn _row(_: RowBody) {}

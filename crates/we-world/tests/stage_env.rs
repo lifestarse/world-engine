@@ -232,7 +232,7 @@ fn fought(seed: u64) -> Fought {
         .wounds
         .len();
     Fought {
-        fp: e.fingerprint().hex(),
+        fp: fingerprint_of(&e).hex(),
         events: evs.iter().filter(|w| w.scene().is_some()).count(),
         codes,
         moved_m,
@@ -275,7 +275,7 @@ fn controlled(seed: u64) -> String {
             _ => break,
         }
     }
-    e.fingerprint().hex()
+    fingerprint_of(&e).hex()
 }
 
 #[test]

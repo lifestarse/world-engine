@@ -5,9 +5,9 @@
 //! A scene holds its cast (`Person::scene_held`): the world layer does not act for them while the
 //! scene is open. The scene clock is `start + i * step`; a moment is resolved when the world clock
 //! reaches its instant and every external controller of the cast has decided.
-use crate::control::{MenuKind, Session};
+use crate::control::MenuKind;
 use crate::engine::Engine;
-use crate::error::SceneError;
+use crate::error::{EngineError, SceneError};
 use crate::events::{LeftReason, WorldEvent, SCENE_FAILED};
 use crate::moment;
 use crate::stage::{self, EndFacts};
@@ -647,7 +647,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Runs every scene moment that is due and decided. Returns whether anything happened.
-    pub(crate) fn run_scenes(&mut self) -> bool {
+    pub(crate) fn run_scenes(&mut self) -> Result<bool, EngineError> {
         let mut progress = false;
         let ids: Vec<SceneId> = self.scenes.keys().copied().collect();
         for id in ids {
@@ -687,18 +687,18 @@ impl<S: EventStore> Engine<S> {
                     progress = true;
                     if let Err(e) = r {
                         // The moment never reaches its inputs: the scene fails (w2 3.1).
-                        self.fail_scene(id, &e);
+                        self.fail_scene(id, &e)?;
                         break;
                     }
                 }
                 if !self.scene_decided(id) {
                     break;
                 }
-                self.resolve_moment(id);
+                self.resolve_moment(id)?;
                 progress = true;
             }
         }
-        progress
+        Ok(progress)
     }
 
     /// External controllers of the cast that still owe a decision for the current moment.
@@ -721,9 +721,9 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    fn resolve_moment(&mut self, id: SceneId) {
+    fn resolve_moment(&mut self, id: SceneId) -> Result<(), EngineError> {
         let Some(mut run) = self.scenes.remove(&id) else {
-            return;
+            return Ok(());
         };
         let reg = self.links;
         let i = run.scene.moment;
@@ -1052,8 +1052,7 @@ impl<S: EventStore> Engine<S> {
         }
         if let Some(e) = link_err {
             self.scenes.insert(id, run);
-            self.fail_scene(id, &e);
-            return;
+            return self.fail_scene(id, &e);
         }
         // Fighters lying before the packet (w3 3.12 step 5).
         let prone0: BTreeSet<ActorId> = run
@@ -1090,8 +1089,7 @@ impl<S: EventStore> Engine<S> {
             Err(e) => {
                 // The moment is not resolved on partial events: the scene fails (w2 3.1).
                 self.scenes.insert(id, run);
-                self.fail_scene(id, &e);
-                return;
+                return self.fail_scene(id, &e);
             }
         };
         let outcomes = events.len() as u32;
@@ -1143,8 +1141,7 @@ impl<S: EventStore> Engine<S> {
             let mut p = BTreeMap::new();
             if let Err(e) = reg.perceive(&mut probe, &mut p) {
                 self.scenes.insert(id, run);
-                self.fail_scene(id, &e);
-                return;
+                return self.fail_scene(id, &e);
             }
             p
         };
@@ -1379,7 +1376,7 @@ impl<S: EventStore> Engine<S> {
         // Ambient events of the world itself (w3 8.8 (a)) and the ambient beat (w3 3.17).
         self.ambient(&mut run, id, at, &mut inbox);
         self.maybe_beat(&mut run, id, at, &mut inbox);
-        let fingerprint = moment_print(&run.scene);
+        let fingerprint = moment_print(&run.scene)?;
         self.emit(WorldEvent::MomentResolved {
             scene: id,
             i,
@@ -1510,8 +1507,9 @@ impl<S: EventStore> Engine<S> {
                 EndKind::BothOut => Some(FightEndReason::BothOut),
                 _ => None,
             };
-            self.close_scene(id, &kind_code(&kind), reason);
+            self.close_scene(id, &kind_code(&kind), reason)?;
         }
+        Ok(())
     }
 
     /// Seconds of a decided act for the resolve order (w3 3.12 step 1 `action_seconds(verb)`,
@@ -2191,9 +2189,14 @@ impl<S: EventStore> Engine<S> {
     /// A link error stopped scene `id` (w2 3.1: never swallowed, the scene fails loudly): the
     /// failure is logged (`SceneFailed`) and kept for the step report, and the scene closes at
     /// once with the end [`SCENE_FAILED`]. The moment in progress is not resolved.
-    pub(crate) fn fail_scene(&mut self, id: SceneId, e: &we_links::LinkError) {
+    /// An engine error of the close itself (its log fingerprint) is returned.
+    pub(crate) fn fail_scene(
+        &mut self,
+        id: SceneId,
+        e: &we_links::LinkError,
+    ) -> Result<(), EngineError> {
         self.note_failure(id, e);
-        self.close_scene(id, SCENE_FAILED, None);
+        self.close_scene(id, SCENE_FAILED, None)
     }
 
     fn note_failure(&mut self, id: SceneId, e: &we_links::LinkError) {
@@ -2219,9 +2222,9 @@ impl<S: EventStore> Engine<S> {
         id: SceneId,
         end: &str,
         fight_reason: Option<FightEndReason>,
-    ) {
+    ) -> Result<(), EngineError> {
         let Some(mut run) = self.scenes.remove(&id) else {
-            return;
+            return Ok(());
         };
         let at = run.next_time().max(self.st.now);
         let pursuit = if fight_reason == Some(FightEndReason::Fled) {
@@ -2229,7 +2232,7 @@ impl<S: EventStore> Engine<S> {
         } else {
             None
         };
-        let log = scene_log(&run, end, fight_reason);
+        let log = scene_log(&run, end, fight_reason)?;
         let ended = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
@@ -2276,7 +2279,7 @@ impl<S: EventStore> Engine<S> {
                 s.pending = None;
             }
         }
-        let fingerprint = moment_print(&run.scene);
+        let fingerprint = moment_print(&run.scene)?;
         self.emit(WorldEvent::SceneClosed {
             scene: id,
             end: end.to_string(),
@@ -2287,6 +2290,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(p) = pursuit {
             self.open_pursuit(p);
         }
+        Ok(())
     }
 
     /// Automatic scene opening (w3 8.10), checked on the hour grid for Active sites: people of
@@ -2486,12 +2490,20 @@ fn log_outcome(v: &OutcomeView) -> Outcome {
     }
 }
 
-/// The scene log handed to the links at the end (w3 2): None when the end is not a valid code.
-fn scene_log(run: &SceneRun, end: &str, fight_reason: Option<FightEndReason>) -> Option<SceneLog> {
+/// The scene log handed to the links at the end (w3 2): None when the end is not a valid code;
+/// an error when the scene's fingerprint cannot be computed.
+fn scene_log(
+    run: &SceneRun,
+    end: &str,
+    fight_reason: Option<FightEndReason>,
+) -> Result<Option<SceneLog>, EngineError> {
     let kind: Option<EndKind> = serde_json::from_value(serde_json::Value::String(end.into())).ok();
     let end = match kind {
         Some(k) => SceneEnd::Kind(k),
-        None => SceneEnd::Fault(CodeKey::new(format!("world.{end}")).ok()?),
+        None => match CodeKey::new(format!("world.{end}")) {
+            Ok(code) => SceneEnd::Fault(code),
+            Err(_) => return Ok(None),
+        },
     };
     let fight_end = matches!(
         end,
@@ -2499,13 +2511,13 @@ fn scene_log(run: &SceneRun, end: &str, fight_reason: Option<FightEndReason>) ->
     );
     let mut moments = run.log.clone();
     moments.truncate(run.spec.max_moments as usize);
-    Some(SceneLog {
+    Ok(Some(SceneLog {
         spec: run.spec.clone(),
         moments,
         end,
-        fingerprint: moment_print(&run.scene),
+        fingerprint: moment_print(&run.scene)?,
         fight_reason: if fight_end { fight_reason } else { None },
-    })
+    }))
 }
 
 /// The fight's own end reason (we-fight outcome over the scene's fight state), if it ended.
@@ -2618,8 +2630,9 @@ pub(crate) fn rel_bearing(
     we_links::geom::rel_deg(p, m.facing, q).map_or(BearingKey::Near, BearingKey::from_relative_deg)
 }
 
-/// Fingerprint of a scene after a moment: clock, positions and vital flags of the cast.
-pub(crate) fn moment_print(s: &Scene) -> Hash128 {
+/// Fingerprint of a scene after a moment: clock, positions and vital flags of the cast. A scene
+/// that cannot be serialized has no fingerprint: the canon error is returned.
+pub(crate) fn moment_print(s: &Scene) -> Result<Hash128, EngineError> {
     let rows: Vec<(ActorId, i64, i64, bool, bool)> = s
         .actors
         .iter()
@@ -2635,8 +2648,5 @@ pub(crate) fn moment_print(s: &Scene) -> Hash128 {
         .collect();
     canon::to_canon_bytes(&(s.moment, s.minute, rows))
         .map(|b| canon::hash128(&b))
-        .unwrap_or(Hash128::ZERO)
+        .map_err(|e| EngineError::Snapshot(format!("scene moment fingerprint: {e}")))
 }
-
-#[allow(dead_code)]
-fn _session(_: &Session) {}

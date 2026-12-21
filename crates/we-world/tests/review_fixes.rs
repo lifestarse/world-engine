@@ -195,10 +195,10 @@ fn a_day_plan_scene_replays_from_the_log() {
     e.run_until_decision(Span::hours(9)).unwrap();
     assert!(e.open_planned(who).unwrap().is_some());
     e.run_until_decision(Span::minutes(1)).unwrap();
-    let (open, fp) = (e.god().open_scenes(), e.fingerprint());
+    let (open, fp) = (e.god().open_scenes(), fingerprint_of(&e));
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!(again.god().open_scenes(), open);
-    assert_eq!(again.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&again), fp);
 }
 
 /// A bare world on a memory store the test keeps a handle to (to make its appends fail).
@@ -227,11 +227,11 @@ fn a_failed_journal_commit_fails_advance_and_refuses_inputs_until_a_commit_succe
     assert!(e.record().pending() > 0, "its rows are kept for a retry");
     // The next input retries the commit first; the store still fails: the input is refused and
     // changes nothing.
-    let (now, fp) = (e.now(), e.fingerprint());
+    let (now, fp) = (e.now(), fingerprint_of(&e));
     let who = e.info().head.unwrap();
     let refused = e.attach(who, ControlMode::External);
     assert!(matches!(refused, Err(AttachError::Commit(_))), "{refused:?}");
-    assert_eq!((e.now(), e.fingerprint()), (now, fp));
+    assert_eq!((e.now(), fingerprint_of(&e)), (now, fp));
     assert!(e.degraded().is_some());
     // The store works again: the next input commits the kept rows first, then runs.
     e.advance(Span::hours(1)).unwrap();
@@ -240,11 +240,11 @@ fn a_failed_journal_commit_fails_advance_and_refuses_inputs_until_a_commit_succe
     assert!(e.head() > head);
     // Everything is durable: the reopened save is the same world.
     e.close().unwrap();
-    let fp = e.fingerprint();
+    let fp = fingerprint_of(&e);
     drop(e);
     let copy = store.0.borrow().clone();
     let again = Engine::open(copy, None).unwrap();
-    assert_eq!(again.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&again), fp);
 }
 
 #[test]
@@ -284,10 +284,10 @@ fn a_rollback_is_refused_while_a_failed_commit_cannot_be_retried() {
     let sp = e.save_point().unwrap();
     store.0.borrow_mut().fail_next_appends(2);
     assert!(matches!(e.advance(Span::hours(1)), Err(EngineError::Commit(_))));
-    let (now, fp) = (e.now(), e.fingerprint());
+    let (now, fp) = (e.now(), fingerprint_of(&e));
     let refused = e.rollback(sp);
     assert!(matches!(refused, Err(RollbackError::Commit(_))), "{refused:?}");
-    assert_eq!((e.now(), e.fingerprint()), (now, fp), "a refused rollback changes nothing");
+    assert_eq!((e.now(), fingerprint_of(&e)), (now, fp), "a refused rollback changes nothing");
     // The store works again: the kept rows are committed first, then the world goes back.
     e.rollback(sp).unwrap();
     assert!(e.degraded().is_none());

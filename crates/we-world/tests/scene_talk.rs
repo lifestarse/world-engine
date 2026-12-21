@@ -213,7 +213,7 @@ fn scenes_with_npc_speech_stay_deterministic() {
                 .unwrap();
         }
         e.run_until_decision(Span::minutes(30)).unwrap();
-        e.fingerprint()
+        fingerprint_of(&e)
     };
     assert_eq!(run(), run());
 }

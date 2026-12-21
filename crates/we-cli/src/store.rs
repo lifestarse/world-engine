@@ -285,12 +285,12 @@ mod tests {
         let sp = e.save_point().unwrap();
         e.advance(we_core::time::Span::hours(1)).unwrap();
         e.close().unwrap();
-        let fp = e.fingerprint();
+        let fp = e.fingerprint().expect("fingerprint");
         let store = e.into_store();
         let copy = copy_store(&store).unwrap();
         assert_eq!(copy.head(), store.head());
         assert_eq!(copy.kept_seqs().unwrap(), vec![sp]);
         let again = open_engine(copy, None).unwrap();
-        assert_eq!(again.fingerprint(), fp);
+        assert_eq!(again.fingerprint().expect("fingerprint"), fp);
     }
 }

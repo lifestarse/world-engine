@@ -1431,9 +1431,11 @@ impl World {
     // construction / persistence
     pub fn genesis(seed: i64, spec: &GenesisSpec, svc: &Services, cfg: &WorldConfig) -> Result<World, GenesisError>;
     pub fn state(&self) -> Snapshot;                       // plain, deterministic field order
-    pub fn fingerprint(&self) -> [u8; 16];                 // blake2b-128 of the canonical snapshot
+    pub fn fingerprint(&self) -> Result<[u8; 16], EngineError>; // blake2b-128 of the canonical snapshot;
+                                                           // a snapshot that does not serialize is an
+                                                           // error, never a zero hash (DECISIONS.md 20)
     pub fn restore(s: Snapshot, svc: &Services, cfg: &WorldConfig) -> Result<World, RestoreError>;
-    pub fn save_point(&mut self, log: &mut dyn EventLog) -> SavePointId;
+    pub fn save_point(&mut self, log: &mut dyn EventLog) -> Result<SavePointId, EngineError>; // DECISIONS.md 20
     pub fn rollback(&mut self, to: SavePointId, log: &mut dyn EventLog) -> Result<(), RollbackError>;
 
     // time

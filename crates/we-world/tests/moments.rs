@@ -101,7 +101,7 @@ fn fight_run(seed: u64) -> (we_core::canon::Hash128, Vec<WorldEvent>, Vec<String
     }
     e.run_until_decision(Span::minutes(5)).unwrap();
     let evs = e.god().events_of::<WorldEvent>().unwrap();
-    (e.fingerprint(), evs, verbs)
+    (fingerprint_of(&e), evs, verbs)
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn a_still_scene_gets_one_fitting_beat() {
                 _ => None,
             })
             .collect();
-        (beats, e.fingerprint())
+        (beats, fingerprint_of(&e))
     };
     let (beats, fp) = run();
     assert!(beats.len() <= 1, "{beats:?}");
@@ -233,16 +233,16 @@ fn a_directory_store_saves_and_reopens_a_world() {
     e.run_until_decision(Span::hours(5)).unwrap();
     let sp = e.save_point().unwrap();
     e.run_until_decision(Span::hours(2)).unwrap();
-    let (fp, now) = (e.fingerprint(), e.now());
+    let (fp, now) = (fingerprint_of(&e), e.now());
     e.close().unwrap();
     drop(e);
     let store = DirStore::open(&dir).unwrap();
     let mut again = Engine::open(store, None).unwrap();
-    assert_eq!((again.fingerprint(), again.now()), (fp, now));
+    assert_eq!((fingerprint_of(&again), again.now()), (fp, now));
     // Rollback to the save point on the reopened store, then the same future again.
     again.rollback(sp).unwrap();
     again.run_until_decision(Span::hours(2)).unwrap();
-    assert_eq!(again.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&again), fp);
     drop(again);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -252,11 +252,11 @@ fn open_takes_a_config_override() {
     let mut e = bare(75, 3);
     e.run_until_decision(Span::hours(3)).unwrap();
     e.close().unwrap();
-    let (fp, now) = (e.fingerprint(), e.now());
+    let (fp, now) = (fingerprint_of(&e), e.now());
     let store: MemStore = e.into_store();
     // The same config as saved: the same world.
     let same = Engine::open(store.clone(), Some(EngineConfig::bare())).unwrap();
-    assert_eq!(same.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&same), fp);
     // Another config: the world state is the saved one, the config is the new one (the config is
     // part of the snapshot, so the fingerprint follows it).
     let mut cfg = EngineConfig::bare();
@@ -291,7 +291,7 @@ mod props {
                 b.run_until_decision(Span::minutes(m)).unwrap();
                 k += 1;
             }
-            prop_assert_eq!(a.fingerprint(), b.fingerprint());
+            prop_assert_eq!(fingerprint_of(&a), fingerprint_of(&b));
         }
     }
 }

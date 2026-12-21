@@ -7,7 +7,7 @@ use super::input::*;
 use super::tiers::{build_tiers, invert_survivor, Tier};
 use super::types::*;
 use crate::lru::Lru;
-use crate::physics::{self, geo::distance_km, DAY_YEARS, HOUR_YEARS};
+use crate::physics::{geo::distance_km, DAY_YEARS, HOUR_YEARS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -852,11 +852,6 @@ pub fn years_of(epoch: &we_core::time::Epoch, at: we_core::time::Instant) -> f64
 /// Daily death risk from an hourly rate helper: 1 - exp(-rate dt).
 pub fn risk_of(rate_per_year: f64, dt_years: f64) -> f64 {
     1.0 - exp(-rate_per_year.max(0.0) * dt_years.max(0.0))
-}
-
-#[allow(dead_code)]
-fn _physics_used() -> f64 {
-    physics::G0
 }
 
 /// [NEW] (p5 8.10) Upper bound on how long after its start a drawn event of `kind` can still act

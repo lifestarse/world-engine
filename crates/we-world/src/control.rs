@@ -5,7 +5,7 @@
 //! Every decision is logged (`IntentSubmitted`, `Deferred`, `Waited`), so a run with controllers
 //! replays from the record without them.
 use crate::engine::Engine;
-use crate::error::{AttachError, ControlError};
+use crate::error::{AttachError, ControlError, EngineError};
 use crate::events::WorldEvent;
 use crate::scene::Inbox;
 use serde::{Deserialize, Serialize};
@@ -374,15 +374,16 @@ impl<S: EventStore> Engine<S> {
 
     /// Runs everything that can run without the clock: due scene moments, expired deferrals and
     /// scripted controllers at their decision points.
-    pub(crate) fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) -> Result<(), EngineError> {
         for _ in 0..4096 {
-            let mut progress = self.run_scenes();
+            let mut progress = self.run_scenes()?;
             progress |= self.restore_deferred();
             progress |= self.drive_scripted();
             if !progress {
                 break;
             }
         }
+        Ok(())
     }
 
     fn restore_deferred(&mut self) -> bool {
@@ -474,7 +475,7 @@ impl<S: EventStore> Engine<S> {
         }
         let obs = self.observe(c)?;
         let issues = self.submit_with(c, intent, &obs)?;
-        self.settle();
+        self.settle().map_err(ControlError::Engine)?;
         self.commit_input().map_err(ControlError::Commit)?;
         Ok(issues)
     }
@@ -518,8 +519,7 @@ impl<S: EventStore> Engine<S> {
             return Err(ControlError::NotAttached(c));
         }
         self.defer_inner(c);
-        self.settle();
-        Ok(())
+        self.settle().map_err(ControlError::Engine)
     }
 
     pub(crate) fn defer_inner(&mut self, c: ControllerId) {
@@ -552,8 +552,7 @@ impl<S: EventStore> Engine<S> {
             return Err(ControlError::NotAttached(c));
         }
         self.wait_inner(c, span);
-        self.settle();
-        Ok(())
+        self.settle().map_err(ControlError::Engine)
     }
 
     pub(crate) fn wait_inner(&mut self, c: ControllerId, span: Span) {

@@ -141,6 +141,7 @@ pub fn control_code(e: &ControlError) -> &'static str {
         ControlError::Died(_) => "died",
         ControlError::Observation(_) => "observation",
         ControlError::Commit(_) => "commit_failed",
+        ControlError::Engine(e) => engine_code(e),
     }
 }
 
@@ -178,6 +179,7 @@ impl From<AttachError> for CliError {
     }
 }
 
+/// A failure of the engine itself (a step, a snapshot): never a usage error.
 impl From<EngineError> for CliError {
     fn from(e: EngineError) -> CliError {
         match e {
@@ -189,7 +191,10 @@ impl From<EngineError> for CliError {
 
 impl From<ControlError> for CliError {
     fn from(e: ControlError) -> CliError {
-        CliError::runtime(control_code(&e), e.to_string())
+        match e {
+            ControlError::Engine(inner) => CliError::from(inner),
+            other => CliError::runtime(control_code(&other), other.to_string()),
+        }
     }
 }
 
@@ -241,6 +246,36 @@ mod tests {
         assert_eq!(
             CliError::from(GenesisError::Config("c".into())).exit,
             EXIT_USAGE
+        );
+    }
+
+    /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with
+    /// its own code, never a usage error and never a zero hash (external review B1).
+    #[test]
+    fn engine_errors_are_runtime_failures_with_stable_codes() {
+        let snap = CliError::from(EngineError::Snapshot("canon: non-finite number".into()));
+        assert_eq!((snap.exit, snap.code), (EXIT_RUNTIME, "snapshot"));
+        let scene = CliError::from(EngineError::Scene(SceneError::Unknown));
+        assert_eq!((scene.exit, scene.code), (EXIT_RUNTIME, "unknown_scene"));
+        assert_eq!(
+            CliError::from(EngineError::Store(StoreError::Locked)).exit,
+            EXIT_RUNTIME
+        );
+    }
+
+    /// An engine failure inside a controller call keeps the engine's own code ("snapshot",
+    /// "sim", a scene code), on the CLI and on the protocol, instead of a generic "engine".
+    #[test]
+    fn control_engine_errors_keep_the_engine_code() {
+        let e = ControlError::Engine(EngineError::Snapshot("canon: non-finite number".into()));
+        assert_eq!(control_code(&e), "snapshot");
+        let cli = CliError::from(e);
+        assert_eq!((cli.exit, cli.code), (EXIT_RUNTIME, "snapshot"));
+        let scene = ControlError::Engine(EngineError::Scene(SceneError::Unknown));
+        assert_eq!(control_code(&scene), "unknown_scene");
+        assert_eq!(
+            CliError::from(ControlError::Engine(EngineError::Sim("x".into()))).code,
+            "sim"
         );
     }
 }

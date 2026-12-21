@@ -117,7 +117,9 @@ impl<S: EventStore> Engine<S> {
             e.read_only = true;
             return Ok(e);
         }
-        let fingerprint = e.fingerprint();
+        let fingerprint = e
+            .fingerprint()
+            .map_err(|x| LoadError::Snapshot(x.to_string()))?;
         e.emit(WorldEvent::Resumed { fingerprint });
         e.commit(false, false)
             .map_err(|x| LoadError::Replay(x.to_string()))?;
@@ -160,7 +162,8 @@ impl<S: EventStore> Engine<S> {
         result
     }
 
-    /// Applies one logged input.
+    /// Applies one logged input; an engine error of the world loop that runs after it is
+    /// returned (the caller names the row).
     fn apply_input(&mut self, w: &WorldEvent) -> Result<(), crate::error::EngineError> {
         match w {
             WorldEvent::Attached { controller, person } => {
@@ -182,11 +185,11 @@ impl<S: EventStore> Engine<S> {
             } => {
                 let _ = self.observe(*controller);
                 self.apply_intent(*controller, normalized, issues);
-                self.settle();
+                self.settle()?;
             }
             WorldEvent::Deferred { controller, .. } => {
                 self.defer_inner(*controller);
-                self.settle();
+                self.settle()?;
             }
             WorldEvent::Waited {
                 controller,
@@ -194,7 +197,7 @@ impl<S: EventStore> Engine<S> {
                 ..
             } => {
                 self.wait_inner(*controller, we_core::time::Span::minutes(*minutes));
-                self.settle();
+                self.settle()?;
             }
             WorldEvent::Autopilot { controller, on } => {
                 let _ = self.set_autopilot(*controller, *on);
@@ -211,7 +214,7 @@ impl<S: EventStore> Engine<S> {
                     let _ = self.admit(*scene, p);
                 }
             }
-            WorldEvent::LongSkip { to, .. } => self.long_skip(*to),
+            WorldEvent::LongSkip { to, .. } => self.long_skip(*to)?,
             WorldEvent::Advanced { to } if *to > self.st.now => {
                 self.run(*to, true)?;
             }
@@ -240,7 +243,9 @@ impl<S: EventStore> Engine<S> {
         self.load_snapshot(&bytes)
             .map_err(RollbackError::Snapshot)?;
         self.rows_since_snapshot = 0;
-        let fingerprint = self.fingerprint();
+        let fingerprint = self
+            .fingerprint()
+            .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
         self.emit(WorldEvent::RolledBack { to, fingerprint });
         self.commit(false, false)
             .map(|_| ())

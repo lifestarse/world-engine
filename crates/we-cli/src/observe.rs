@@ -198,7 +198,7 @@ pub fn observe_on<S: EventStore>(
         "attached": attached,
         "now": val(&e.now()),
         "head": head,
-        "fingerprint": val(&e.fingerprint()),
+        "fingerprint": val(&e.fingerprint()?),
     }))
 }
 
