@@ -29,5 +29,5 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 - D5 RESOLVED (131d8e8, fix 5c95c4b + fe61334): all listed shims deleted (engine.rs _kind/_row, scene.rs _session, we-links process.rs _bearing, water.rs _fire_id_used, hazards.rs const _, we-hazards cataclysm/world.rs _physics_used); no allow(dead_code) left in we-world/we-links/we-hazards/we-sim src; workspace builds with no warnings.
 
 ## E. Status honesty
-- E1 OPEN: requests/we-world.md:~126 marks the performance target PARTLY although the audit shows it misses by orders of magnitude. Mark it NOT MET with the measured numbers.
+- E1 RESOLVED (9bf18d4, fix b2d5ecb): requests/we-world.md round-3 item 10 now NOT MET, with a v3 status section of measured user-CPU numbers (9 people ~150 s/year, 200 people ~850 s/year, 2 000 people ~57 000 s/year, ~960x the 60 s target); documentation only, the speed itself stays open as life:WB-09.
 - E2 OPEN: we-sim changes intentionally break we-world goldens (see requests/we-sim.md); re-bless only with per-field reasons in BLESS_LOG.md after the we-world side is updated.
