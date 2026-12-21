@@ -74,6 +74,8 @@ pub(crate) enum Staged {
     No,
     /// Typed facts on `FamilyRegistry.material[idx]`.
     Material { idx: usize },
+    /// Typed facts on `FamilyRegistry.social[idx]`.
+    Social { idx: usize },
 }
 
 /// One routed residue row.
@@ -137,6 +139,32 @@ pub(crate) fn mat_kind(e: &MatEffect) -> &'static str {
         MatEffect::FoodSet { .. } => "food_set",
         MatEffect::Perceived { .. } => "perceived",
         MatEffect::Port(_) => "port",
+    }
+}
+
+/// The variant name of a pipeline effect (the detail of a `world.acts.effect` gap).
+pub(crate) fn act_kind(e: &ActEffect) -> &'static str {
+    match e {
+        ActEffect::StateChange { .. } => "state_change",
+        ActEffect::Made { .. } => "made",
+        ActEffect::Trace { .. } => "trace",
+        ActEffect::Wound { .. } => "wound",
+        ActEffect::Hold { .. } => "hold",
+        ActEffect::Drop { .. } => "drop",
+        ActEffect::MoveEntity { .. } => "move_entity",
+        ActEffect::MoveSelf { .. } => "move_self",
+        ActEffect::Posture { .. } => "posture",
+        ActEffect::Need { .. } => "need",
+        ActEffect::Signal { .. } => "signal",
+        ActEffect::Learn { .. } => "learn",
+        ActEffect::Practice { .. } => "practice",
+        ActEffect::OwnerChange { .. } => "owner_change",
+        ActEffect::Obligation { .. } => "obligation",
+        ActEffect::Found { .. } => "found",
+        ActEffect::Wait { .. } => "wait",
+        ActEffect::ProcessControl { .. } => "process_control",
+        ActEffect::SkillUsed { .. } => "skill_used",
+        ActEffect::Time { .. } => "time",
     }
 }
 
@@ -348,11 +376,21 @@ impl<S: EventStore> Engine<S> {
         actor: ActorId,
         cls: &we_contracts::keys::ClassId,
         report: &we_acts::system::AttemptReport,
+        facts: &we_acts::Facts,
         at: Instant,
     ) {
         let mut typed_food = false;
+        if let Staged::Social { idx } = staged {
+            match reg.social.get(*idx) {
+                Some(fam) => self.settle_social(fam, actor, cls, report.ledger.ok, at),
+                None => self.gap("world.acts.stage", format!("{}: no social family {idx}", cls.as_str())),
+            }
+        }
         if let Staged::Material { idx } = staged {
-            let Some(fam) = reg.material.get(*idx) else { return };
+            let Some(fam) = reg.material.get(*idx) else {
+                self.gap("world.acts.stage", format!("{}: no material family {idx}", cls.as_str()));
+                return;
+            };
             // Refused before the outcome: the staging was not consumed.
             fam.unstage(cls, actor);
             typed_food = report.ledger.ok && we_acts::ActFamily::id(fam).as_str() == we_acts_material::common::FOOD;
@@ -373,7 +411,7 @@ impl<S: EventStore> Engine<S> {
             }
             self.apply_residue(sink.rows, at);
         }
-        self.route_typed(cls.as_str(), &report.effects, typed_food, at);
+        self.route_typed(cls.as_str(), &report.effects, typed_food, facts, at);
     }
 
     /// Releases the deferred family effects that are due (`ResidueRouter::due`) and applies them.
@@ -390,7 +428,7 @@ impl<S: EventStore> Engine<S> {
     /// Routes the typed-only effects of an attempt (those `we_acts::lower` has no contract
     /// effect for) to their owners. `typed_food`: the act ran a staged food engine, whose
     /// residue already carries the nutrition of what was eaten.
-    pub(crate) fn route_typed(&mut self, verb: &str, effects: &[ActEffect], typed_food: bool, at: Instant) {
+    pub(crate) fn route_typed(&mut self, verb: &str, effects: &[ActEffect], typed_food: bool, facts: &we_acts::Facts, at: Instant) {
         for fx in effects {
             match fx {
                 ActEffect::Need { who: ActorId::Person(p), need, seconds, .. } => match need {
@@ -442,8 +480,16 @@ impl<S: EventStore> Engine<S> {
                         self.gap("world.acts.effect", format!("obligation:{e}"));
                     }
                 }
-                // Lowered by we-acts (`AttemptReport.contract`), or of an owner not wired here yet.
-                _ => {}
+                // The pipeline charged the time itself.
+                ActEffect::Time { .. } | ActEffect::Wait { .. } => {}
+                // Lowered by we-acts (`AttemptReport.contract`), else of an owner not wired here
+                // yet (practice, found things, process control, non-gesture signals, needs and
+                // learning of beings that are not persons, rich item states): recorded, not dropped.
+                other => {
+                    if we_acts::outcome::lower(std::slice::from_ref(other), facts).is_empty() {
+                        self.gap("world.acts.effect", format!("{verb}:{}", act_kind(other)));
+                    }
+                }
             }
         }
     }

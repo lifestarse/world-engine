@@ -1,14 +1,19 @@
-//! Typed family facts from the world state (spec-acts ACTS-1; w2 3.14, s12 2 and 3.1).
+//! Typed family facts from the world state (spec-acts ACTS-1; w2 3.14, s12 2 and 3.1-3.4).
 //!
 //! The act pipeline hands a family only the generic `we_acts::Facts`. The full family engines
-//! (food spoilage and nutrition, craft recipes, ...) read typed facts, which the world builds
-//! here from its own stores and stages on the family adapter right before the attempt
-//! (`MaterialFamily::stage_next`, `SocialFamily::stage`).
+//! (food spoilage and nutrition, craft recipes, body care, trades, ...) read typed facts, which
+//! the world builds here from its own stores and stages on the family adapter right before the
+//! attempt (`MaterialFamily::stage_next`; the social families in `super::social`).
+//!
+//! Families staged: food, craft, body care and trades. Elements (water, ice, ground, fires and
+//! air of a place) and land/animals (plots, herds and trees of the land store, which the world
+//! neither saves nor ticks with `MaterialFamily::daily_to`) are not.
 //!
 //! Rule of this module: an act is staged only when the world holds every fact the typed engine
-//! reads for it. A fact the world does not model (a hearth, a milk animal, lactation, a food
-//! the food table does not know) is never guessed: the act then takes the generic path as
-//! before and the reason is recorded once as a gap (`world.acts.typed`).
+//! reads for it, or when the engine reads a missing fact as unknown (body care and trades:
+//! "absent = unknown, never forbids"). A fact the world does not model (a hearth, a milk animal,
+//! lactation, a food the food table does not know) is never guessed: the act then takes the
+//! generic path as before and the reason is recorded as a gap (`world.acts.typed`).
 use super::residue::Staged;
 use crate::engine::Engine;
 use std::collections::BTreeMap;
@@ -18,7 +23,7 @@ use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::items::Item;
-use we_contracts::keys::{ClassId, StateKey};
+use we_contracts::keys::ClassId;
 use we_contracts::scales::{EntityKind, ItemKind, ItemState, Role};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::record::EventStore;
@@ -75,41 +80,10 @@ fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
 }
 
 impl<S: EventStore> Engine<S> {
-    /// Fills the generic facts of the world items among the entities (s11 3.8): the spec word,
-    /// the props of kind, word and state from the catalogue, the mass, the state and the owner
-    /// of the item registry, and the item kind. Without them every core step with a prop or
-    /// tool need refuses (spec-acts ACTS-3), so no family hook is ever reached.
-    pub(crate) fn fill_thing_facts(&self, cat: &ActsCatalog, actor: ActorId, facts: &mut Facts) {
-        let ids: Vec<ItemId> = facts
-            .act
-            .entities
-            .iter()
-            .filter_map(|(id, e)| match id {
-                TargetRef::Item(i) if e.kind == EntityKind::Thing => Some(*i),
-                _ => None,
-            })
-            .collect();
-        for id in ids {
-            let Some(it) = self.st.items.get(id) else { continue };
-            let Some(e) = facts.act.entities.get_mut(&TargetRef::Item(id)) else { continue };
-            if e.words.is_empty() {
-                e.words = vec![it.spec.as_str().to_string()];
-            }
-            let state = StateKey::new(it.state.key()).ok();
-            e.props = cat.thing_props(Some(it.kind), &e.words, state.as_ref(), &[]);
-            e.mass_kg = Some(it.mass_kg);
-            e.state = state;
-            if e.owner.is_none() {
-                e.owner = it.owner;
-            }
-            e.mine = e.mine || it.owner == Some(actor);
-            facts.item_kinds.insert(TargetRef::Item(id), it.kind);
-        }
-    }
-
     /// Builds the typed facts of the act's family from the world and stages them on the
-    /// family adapter for the next attempt of the actor; the roles the typed engine binds are
-    /// copied into the frame (`MaterialFamily::prebind`). An act the world cannot give typed
+    /// family adapter for the next attempt of the actor (`MaterialFamily::stage_next`,
+    /// `SocialFamily::stage`); the roles a material engine binds are copied into the frame
+    /// (`MaterialFamily::prebind`). An act the world cannot give typed
     /// facts for is left to the generic path and the reason recorded as a gap.
     pub(crate) fn stage_act(
         &mut self,
@@ -118,12 +92,15 @@ impl<S: EventStore> Engine<S> {
         family: Option<&FamilyId>,
         person: PersonId,
         af: &mut ActFrame,
-        facts: &Facts,
+        facts: &mut Facts,
         step_s: Option<f64>,
     ) -> Staged {
         let Some(fid) = family else { return Staged::No };
         let Some(idx) = reg.material.iter().position(|m| &we_acts::ActFamily::id(m) == fid) else {
-            return Staged::No;
+            return match reg.social.iter().position(|m| &we_acts::ActFamily::id(m) == fid) {
+                Some(idx) => self.stage_social(reg, idx, person, af, facts, step_s),
+                None => Staged::No,
+            };
         };
         let fam = &reg.material[idx];
         let typed = match self.material_typed(fid.as_str(), person, af, facts, step_s) {
@@ -157,19 +134,21 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Air temperature and relative humidity (percent) where the actor is: the dwelling air
-    /// indoors, the weather outside. None when the weather is unknown.
-    pub(crate) fn act_air(&self, person: PersonId, indoors: bool) -> Option<(f64, f64)> {
-        let site = self.st.people.get(person)?.core.site;
+    /// (`we_sim::sky::sheltered_env`) indoors, the weather outside. Err says which is unknown;
+    /// the room air is never taken from the weather outside.
+    pub(crate) fn act_air(&self, person: PersonId, indoors: bool) -> Result<(f64, f64), NotStaged> {
+        let site = self.st.people.get(person).ok_or("the actor is not a person of the world")?.core.site;
         let now = self.st.now;
-        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, now)?;
-        let rh = (w.rh * 100.0).clamp(0.0, 100.0);
         if indoors {
-            let air = we_sim::sky::sheltered_env(&self.st, &self.or, site, now)
-                .and_then(|e| e.air_c)
-                .unwrap_or(w.air_c);
-            return Some((air, rh));
+            let env = we_sim::sky::sheltered_env(&self.st, &self.or, site, now)
+                .ok_or("the dwelling air is unknown (no weather)")?;
+            let (Some(air), Some(rh)) = (env.air_c, env.rh) else {
+                return Err("the dwelling air gives no temperature or humidity".into());
+            };
+            return Ok((air, (rh * 100.0).clamp(0.0, 100.0)));
         }
-        Some((w.air_c, rh))
+        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
+        Ok((w.air_c, (w.rh * 100.0).clamp(0.0, 100.0)))
     }
 
     /// Light where the actor is, lx (the 2 % daylight factor of a windowed room indoors).
@@ -263,9 +242,7 @@ impl<S: EventStore> Engine<S> {
         }
         let indoors = facts.act.place.indoors;
         let here = facts.act.place.id;
-        let Some((air_c, rh_pct)) = self.act_air(person, indoors) else {
-            return Err(format!("food.{cls}: the weather is unknown"));
-        };
+        let (air_c, rh_pct) = self.act_air(person, indoors).map_err(|why| format!("food.{cls}: {why}"))?;
         let Some(lux) = self.act_lux(person, indoors) else {
             return Err(format!("food.{cls}: the light is unknown"));
         };
@@ -300,6 +277,171 @@ impl<S: EventStore> Engine<S> {
         Ok(Typed::Food { frame, facts: ff })
     }
 
+    /// The capacities of the actor's body relative to the reference adult (1.0), None without
+    /// a body.
+    pub(crate) fn body_caps(&self, person: PersonId) -> Option<we_checks::actor::Capacities> {
+        let b = self.st.people.get(person)?.body.as_ref()?;
+        let ctx = self.st.step_ctx(person, self.st.now);
+        Some(b.caps(&ctx, &self.or.body))
+    }
+
+    /// The body and place flags the world knows, under the precondition keys the body-care,
+    /// trades and play/art/faith tables share (s12 3.2.1: a key left out is unknown and never
+    /// forbids).
+    pub(crate) fn known_flags(&self, person: PersonId, facts: &Facts) -> BTreeMap<String, bool> {
+        let b = &facts.act.body;
+        let alive = self.st.people.get(person).is_some_and(|p| p.core.alive);
+        let in_water = b.posture == we_contracts::scales::CoarsePosture::InWater;
+        [
+            ("alive", alive),
+            ("awake", !b.asleep),
+            ("conscious", b.conscious),
+            ("not_in_water", !in_water),
+            ("light", facts.act.place.lux_ok),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+    }
+
+    /// The entities the act sees (s11 Facts entities): what the actor holds and the role
+    /// targets bound to what the person perceives.
+    pub(crate) fn visible_of(facts: &Facts) -> std::collections::BTreeSet<TargetRef> {
+        facts.act.entities.keys().cloned().collect()
+    }
+
+    /// Typed facts of a craft act (s12 3.3.1): the actor from the body (hand fitness and lifting
+    /// strength scaled from the family's reference human by the body capacities), the things in
+    /// reach from the item records, the place from the light, the place graph and the lit things.
+    pub(crate) fn craft_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts) -> Result<Typed, NotStaged> {
+        use we_acts_material::craft::{self, CraftActor, CraftFacts, CraftFrame, CraftPlace, CraftThing};
+        if !craft::data().actions.classes.contains_key(cls) {
+            return Err(format!("craft.{cls}: not a class of the craft table"));
+        }
+        let me = ActorId::Person(person);
+        let b = &facts.act.body;
+        let sp = &facts.act.species;
+        let Some(caps) = self.body_caps(person) else {
+            return Err(format!("craft.{cls}: the actor has no body"));
+        };
+        let mut a = CraftActor::human(me);
+        a.able = self.st.people.get(person).is_some_and(|p| p.core.alive) && b.conscious;
+        a.awake = !b.asleep;
+        a.manip = Vec::new();
+        if sp.hands > 0 {
+            a.manip.push("hands".into());
+        }
+        if sp.mouth {
+            a.manip.push("teeth".into());
+        }
+        a.hands_total = sp.hands;
+        a.fine = caps.fine.clamp(0.0, 1.0);
+        a.fine_ok = sp.fine;
+        a.lift_kg = b.lift_kg.unwrap_or(a.lift_kg * caps.strength.max(0.0));
+        a.in_water = b.posture == we_contracts::scales::CoarsePosture::InWater;
+        a.exhausted = b.tired.min(4);
+        a.skill = facts.act.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
+        let mut cf = CraftFacts::new(a);
+        let mut heat: Option<f64> = None;
+        let mut bellows = false;
+        for s in self.seen_items(facts) {
+            if !s.facts.reach {
+                continue;
+            }
+            let it = s.item;
+            let key = it.spec.as_str();
+            let mut t = CraftThing::of(TargetRef::Item(it.id), key, it.mass_kg);
+            t.in_hand = s.facts.held;
+            t.broken = it.state == ItemState::Broken;
+            t.wet = it.state == ItemState::Wet;
+            t.owner = it.owner;
+            t.grips = it.grips.max(1);
+            if it.state == ItemState::Lit {
+                if let Some(c) = CraftPlace::heat_of(key) {
+                    heat = Some(heat.map_or(c, |h: f64| h.max(c)));
+                }
+            }
+            bellows |= key == "bellows";
+            cf.things.push(t);
+        }
+        let indoors = facts.act.place.indoors;
+        let lux = self.act_lux(person, indoors).ok_or_else(|| format!("craft.{cls}: the light is unknown"))?;
+        cf.place = CraftPlace {
+            id: facts.act.place.id.map(TargetRef::Place),
+            heat_c: heat,
+            water: self.place_is_water(person, facts.act.place.id),
+            surface: None,
+            ground: None,
+            lux: Some(lux),
+            room_m2: None,
+            bellows,
+        };
+        let mut frame = CraftFrame::class(cls);
+        frame.patient = role_entity(af, Role::Patient);
+        frame.instrument = role_entity(af, Role::Instrument);
+        frame.material = role_entity(af, Role::Material).into_iter().collect();
+        // Heat of a place (a hearth, a forge of a smithy) is not in the world: an act that needs
+        // more heat than the lit things in reach give is left to the generic path, not refused.
+        if let Err(r) = craft::judge(&frame, &cf) {
+            if r.code == "place.no_heat" && heat.is_none() {
+                return Err(format!("craft.{cls}: hearths and forges of a place are not modelled"));
+            }
+        }
+        Ok(Typed::Craft { frame, facts: cf })
+    }
+
+    /// Typed facts of a body-care act (s12 3.2.1). The things the act needs are named in the
+    /// body-care vocabulary ("cloth", "blade", "water"), which the item records do not carry:
+    /// `have` and the place props stay unknown (never forbidding), the rest comes from the body.
+    pub(crate) fn body_care_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
+        use we_acts_material::body_care::{self, BcFacts, BcFrame};
+        let mut frame = BcFrame::new(cls);
+        if !body_care::data().classes.contains_key(&frame.class) {
+            return Err(format!("body_care.{cls}: not a class of the body-care table"));
+        }
+        let mut x = BcFacts::new(ActorId::Person(person));
+        x.flags = self.known_flags(person, facts);
+        x.hands_free = Some(facts.act.body.free_hands);
+        x.visible = Some(Self::visible_of(facts));
+        x.place_id = facts.act.place.id.map(TargetRef::Place);
+        x.tempo = facts.tempo();
+        x.step_min = step_s.map(|s| s / 60.0);
+        for (r, k) in [(Role::Patient, "patient"), (Role::Instrument, "instrument"), (Role::Material, "material"), (Role::Place, "place")] {
+            if let Some(e) = role_entity(af, r) {
+                frame.roles.insert(k.to_string(), e);
+            }
+        }
+        Ok(Typed::BodyCare { frame, facts: x })
+    }
+
+    /// Typed facts of a trades act (s12 3.4.1): like body care, the body flags, the people at
+    /// the place and the roles; the trades vocabulary of tools, places and domains, rights and
+    /// consent stay unknown (never forbidding).
+    pub(crate) fn trades_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
+        use we_acts_material::trades::{self, TradesFacts};
+        let mut roles = BTreeMap::new();
+        for (r, k) in [(Role::Patient, "patient"), (Role::Instrument, "instrument"), (Role::Material, "material"), (Role::Recipient, "recipient"), (Role::Destination, "destination"), (Role::Source, "source")] {
+            if let Some(e) = role_entity(af, r) {
+                roles.insert(k.to_string(), e);
+            }
+        }
+        let Some(frame) = trades::frame(cls, roles, None) else {
+            return Err(format!("trades.{cls}: not a class of the trades table"));
+        };
+        let me = ActorId::Person(person);
+        let mut x = TradesFacts::new(me);
+        x.flags = self.known_flags(person, facts);
+        x.hands_free = Some(facts.act.body.free_hands);
+        x.visible = Some(Self::visible_of(facts));
+        x.place_id = facts.act.place.id.map(TargetRef::Place);
+        x.people = facts.act.place.id.map(|here| {
+            self.st.whereabouts.who_at(here).into_iter().filter(|a| *a != me).map(TargetRef::Actor).collect()
+        });
+        x.tempo = facts.tempo();
+        x.step_min = step_s.map(|s| s / 60.0);
+        Ok(Typed::Trades { frame, facts: x })
+    }
+
     /// Typed facts of an act of a material family; `Err` says why the world cannot stage it.
     pub(crate) fn material_typed(
         &self,
@@ -313,7 +455,16 @@ impl<S: EventStore> Engine<S> {
         let cls = class_key(&af.cls, family);
         match family {
             k::FOOD => self.food_typed(person, cls, af, facts, step_s),
-            other => Err(format!("{other}: typed facts of this family are not built yet")),
+            k::CRAFT => self.craft_typed(person, cls, af, facts),
+            k::BODY_CARE => self.body_care_typed(person, cls, af, facts, step_s),
+            k::TRADES => self.trades_typed(person, cls, af, facts, step_s),
+            // The element engine reads the water, ice, snow and ground of a place, its fires and
+            // its air supply, none of which the world models.
+            k::ELEMENTS => Err(format!("elements.{cls}: water, ice, ground, fires and air of a place are not modelled")),
+            // Plots, herds and trees live in the land store, which the world neither saves nor
+            // ticks (`MaterialFamily::daily_to`, spec-acts ACTS-10).
+            k::LAND => Err(format!("land_animals.{cls}: the land store is not part of the world state")),
+            other => Err(format!("{other}: typed facts of this family are not built")),
         }
     }
 }

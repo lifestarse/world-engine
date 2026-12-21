@@ -128,7 +128,200 @@ fn unstaged_family_is_reported() {
     let mut e = bare(74, 3);
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
-    let r = e.dispatch_free_in(c, who, &frame("craft.saw"), None);
-    assert_eq!(r.verb, "craft.saw");
-    assert!(gaps(&e, "world.acts.typed").iter().any(|g| g.starts_with("craft")), "{:?}", e.st.gaps);
+    let cls = e.acts.catalog.classes().find(|k| k.family.as_str() == "elements").expect("an element class").id.clone();
+    let r = e.dispatch_free_in(c, who, &Frame { class: cls.clone(), roles: Default::default(), amount: None }, None);
+    assert_eq!(r.verb, cls.as_str());
+    assert!(gaps(&e, "world.acts.typed").iter().any(|g| g.starts_with("elements.")), "{:?}", e.st.gaps);
+}
+
+/// A frame of `class` with roles bound to items through the controller's handles.
+fn frame_on(e: &mut Engine<MemStore>, c: ControllerId, class: &str, roles: &[(we_contracts::scales::Role, ItemId)]) -> Frame {
+    let mut f = frame(class);
+    for (r, id) in roles {
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(*id));
+        f.roles.insert(*r, we_contracts::control::EntityRef::Thing(we_contracts::control::Handle(h)));
+    }
+    f
+}
+
+/// Cutting a stick with a knife runs the craft engine: the stick loses the cut-off part (the
+/// craft table's split, 0.49 of a 1 kg stick stays) and the part is a new item where the maker
+/// stands. The generic path changes no mass and makes nothing.
+#[test]
+fn cut_stick_with_knife_runs_the_craft_engine() {
+    use we_contracts::scales::Role;
+    let mut e = bare(75, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let knife = give(&mut e, who, ItemKind::Tool, "knife", 0.15, PersonSlot::Hand);
+    let stick = give(&mut e, who, ItemKind::Misc, "stick", 1.0, PersonSlot::Bag);
+    let sticks0 = e.st.items.iter().filter(|it| it.spec.as_str() == "stick").count();
+    let f = frame_on(&mut e, c, "craft.cut", &[(Role::Patient, stick), (Role::Instrument, knife)]);
+    // The craft roll may fail (a failed cut changes nothing); the dice of each attempt differ.
+    let mut tries = 0;
+    loop {
+        let before = e.st.items.get(stick).map(|it| it.mass_kg);
+        let r = e.dispatch_free_in(c, who, &f, None);
+        assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
+        if r.done {
+            break;
+        }
+        assert_eq!(e.st.items.get(stick).map(|it| it.mass_kg), before, "a failed cut leaves the stick");
+        tries += 1;
+        assert!(tries < 20, "no cut succeeded: log {:?}", e.st.acts.log.last());
+    }
+    let left = e.st.items.get(stick).expect("the stick is still there").mass_kg;
+    assert!((left - 0.49).abs() < 1e-9, "left {left}");
+    let sticks = e.st.items.iter().filter(|it| it.spec.as_str() == "stick").count();
+    assert_eq!(sticks, sticks0 + 1, "the cut-off part is a new stick: gaps {:?}", e.st.gaps);
+}
+
+/// A body-care act is staged with the body facts of the world and runs the body-care engine:
+/// its symbolic body deltas, which no world store takes yet, are reported, not dropped.
+#[test]
+fn body_care_act_runs_the_body_care_engine() {
+    let mut e = bare(76, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let r = e.dispatch_free_in(c, who, &frame("body_care.sit_down"), None);
+    assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
+    assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
+    // The time of the act is the body-care engine's price, not the class table's.
+    let acts = std::sync::Arc::clone(&e.acts);
+    let typed = {
+        let facts = e.act_facts(who, &acts.catalog);
+        let af = ActFrame {
+            cls: ClassId::new("body_care.sit_down").unwrap(),
+            lemma: None,
+            roles: Default::default(),
+            unbound: Vec::new(),
+            source: we_contracts::scales::FrameSource::Free,
+        };
+        e.body_care_typed(who, "sit_down", &af, &facts, None).unwrap()
+    };
+    let priced = we_acts_material::judge_typed(&typed, None).unwrap().seconds.unwrap();
+    assert!((e.st.acts.log.last().unwrap().seconds - priced).abs() < 1e-6, "log {:?}", e.st.acts.log.last());
+    // Nothing of the staging is left on the engine's family.
+    let fam = e.acts.registry.material_of(&we_acts::FamilyId::new("body_care").unwrap()).unwrap();
+    assert!(fam.staged(&ClassId::new("body_care.sit_down").unwrap(), ActorId::Person(who)).is_none());
+    assert!(fam.drain_residue().is_empty());
+}
+
+/// The body-care facts are the world's own: the body flags (alive, awake, conscious), the free
+/// hands and what the act sees. A sleeping actor is staged as not awake.
+#[test]
+fn body_care_reads_the_body_flags_of_the_world() {
+    let mut e = bare(77, 3);
+    let who = e.info().head.unwrap();
+    let staged = |e: &mut Engine<MemStore>| {
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        let af = ActFrame {
+            cls: ClassId::new("body_care.sit_down").unwrap(),
+            lemma: None,
+            roles: Default::default(),
+            unbound: Vec::new(),
+            source: we_contracts::scales::FrameSource::Free,
+        };
+        match e.body_care_typed(who, "sit_down", &af, &facts, None).unwrap() {
+            we_acts_material::Typed::BodyCare { facts, .. } => facts,
+            other => panic!("{other:?}"),
+        }
+    };
+    let x = staged(&mut e);
+    assert_eq!(x.flags.get("awake"), Some(&true));
+    assert_eq!(x.flags.get("alive"), Some(&true));
+    assert!(x.hands_free.is_some() && x.visible.is_some());
+    let ctx = e.st.step_ctx(who, e.st.now);
+    let mut ev = Vec::new();
+    e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().fall_asleep(Some(60.0), None, &ctx, &mut ev);
+    assert_eq!(staged(&mut e).flags.get("awake"), Some(&false));
+}
+
+/// A play/art/faith act is staged on the social family: the typed engine runs, the outcome is
+/// taken back by the world, and its symbolic rows (which no world store takes yet) are reported.
+#[test]
+fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
+    let mut e = bare(78, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let r = e.dispatch_free_in(c, who, &frame("play_art_faith.relax_muse"), None);
+    assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
+    assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
+    assert!(
+        gaps(&e, "world.acts.social").iter().any(|g| g.starts_with("play_art_faith.relax_muse:fx")),
+        "{:?}",
+        e.st.gaps
+    );
+    let cls = ClassId::new("play_art_faith.relax_muse").unwrap();
+    let fam = e.acts.registry.social_of(&we_acts::FamilyId::new("play_art_faith").unwrap()).unwrap();
+    assert!(fam.take_outcome(ActorId::Person(who), &cls).is_none(), "the outcome was taken");
+    assert!(fam.staged(ActorId::Person(who), &cls).is_none());
+}
+
+/// Moods and ties of a typed social outcome reach the mind stores.
+#[test]
+fn social_mood_and_tie_rows_reach_the_mind() {
+    use we_acts_social::common::{MoodAxis as SocMood, SocEffect, TieAxis};
+    let mut e = bare(79, 3);
+    let people: Vec<PersonId> = e.st.people.keys().take(2).collect();
+    let (a, b) = (people[0], people[1]);
+    let cls = ClassId::new("talk_society.praise").unwrap();
+    let mood = |e: &Engine<MemStore>| format!("{:?}", e.st.people.get(a).unwrap().mind.mood);
+    let mood0 = mood(&e);
+    e.apply_soc(&cls, &SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Pleasure, delta: 20 }, e.st.now);
+    assert_ne!(mood(&e), mood0, "gaps {:?}", e.st.gaps);
+    let tie0 = e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0);
+    e.apply_soc(&cls, &SocEffect::Tie { who: TargetRef::Actor(ActorId::Person(a)), toward: ActorId::Person(b), axis: TieAxis::Close, delta: 1 }, e.st.now);
+    assert!(e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0) > tie0, "gaps {:?}", e.st.gaps);
+    // A stress mood has no contract axis: reported.
+    e.apply_soc(&cls, &SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Stress, delta: 1 }, e.st.now);
+    assert!(gaps(&e, "world.acts.social").iter().any(|g| g == "talk_society.praise:mood"), "{:?}", e.st.gaps);
+}
+
+/// Indoors, the air of an act is the dwelling's own; a world without weather has none, and the
+/// act is not staged on outdoor air.
+#[test]
+fn indoor_air_is_the_dwelling_air() {
+    let mut e = bare(80, 3);
+    let who = e.info().head.unwrap();
+    let out = e.act_air(who, false).expect("bare weather outside");
+    let inside = e.act_air(who, true).expect("the dwelling air of the bare weather");
+    let site = e.st.people.get(who).unwrap().core.site;
+    let room = we_sim::sky::sheltered_env(&e.st, &e.or, site, e.st.now).unwrap();
+    assert_eq!(Some(inside.0), room.air_c);
+    assert_eq!(Some(inside.1 / 100.0), room.rh.map(|h| h.clamp(0.0, 1.0)));
+    let _ = out;
+    e.or.weather = None;
+    assert!(e.act_air(who, true).is_err());
+}
+
+/// A trades act is staged with the world's body flags and the people at the place, and its
+/// time is the trades engine's own price.
+#[test]
+fn trades_act_runs_the_trades_engine() {
+    let mut e = bare(81, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let acts = std::sync::Arc::clone(&e.acts);
+    let cls = acts.catalog.classes().find(|k| k.family.as_str() == "trades").expect("a trades class").id.clone();
+    // Trades class ids are the bare keys of the trades table ("mine_ore").
+    let key = super::typed::class_key(&cls, "trades").to_string();
+    let typed = {
+        let facts = e.act_facts(who, &acts.catalog);
+        let af = ActFrame { cls: cls.clone(), lemma: None, roles: Default::default(), unbound: Vec::new(), source: we_contracts::scales::FrameSource::Free };
+        e.trades_typed(who, &key, &af, &facts, None).unwrap()
+    };
+    let we_acts_material::Typed::Trades { facts: x, .. } = &typed else { panic!("{typed:?}") };
+    assert_eq!(x.flags.get("awake"), Some(&true));
+    assert!(x.people.is_some(), "the people at the place are known");
+    let r = e.dispatch_free_in(c, who, &Frame { class: cls.clone(), roles: Default::default(), amount: None }, None);
+    assert!(gaps(&e, "world.acts.typed").is_empty(), "{r:?} {:?}", e.st.gaps);
+    if let Ok(v) = we_acts_material::judge_typed(&typed, None) {
+        if let (Some(s), Some(row)) = (v.seconds, e.st.acts.log.last()) {
+            if row.ok && row.process.is_none() {
+                assert!((row.seconds - s).abs() < 1e-6, "log {row:?} typed {s}");
+            }
+        }
+    }
 }

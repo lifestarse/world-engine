@@ -1,6 +1,7 @@
 //! The family dispatcher and registry (w2 3.14): one catalogue over the twelve act families,
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
 mod residue;
+mod social;
 mod typed;
 #[cfg(test)]
 mod tests_typed;
@@ -316,7 +317,7 @@ impl<S: EventStore> Engine<S> {
                 return fail(verb);
             }
         };
-        let mut facts = self.act_facts(person, &cat);
+        let mut facts = self.act_facts(person, cat);
         if let Some(p) = self.st.people.get(person) {
             let site = p.core.site;
             if self.lux_of(site, self.st.now).is_none() {
@@ -369,7 +370,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(crate::scene::kind_code(role));
                     continue;
                 };
-                match thing_facts(&cat, it, it.owner, it.owner == Some(actor), false, reach) {
+                match thing_facts(cat, it, it.owner, it.owner == Some(actor), false, reach) {
                     Ok(f) => {
                         act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -399,7 +400,6 @@ impl<S: EventStore> Engine<S> {
             roles.insert(*role, RoleFill::Entity(id));
         }
         facts.act = act;
-        self.fill_thing_facts(&cat, actor, &mut facts);
         let mut af = ActFrame {
             cls: frame.class.clone(),
             lemma: None,
@@ -422,7 +422,7 @@ impl<S: EventStore> Engine<S> {
             fam_id.as_ref(),
             person,
             &mut af,
-            &facts,
+            &mut facts,
             scene.map(|r| r.spec.step_seconds()),
         );
         let mut sheets = BTreeMap::new();
@@ -463,7 +463,7 @@ impl<S: EventStore> Engine<S> {
                 Err(e) => self.gap("world.dispatch.effects", e.to_string()),
             }
         }
-        self.settle_act(reg, &staged, actor, &af.cls, &report, now);
+        self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
             family,
@@ -885,7 +885,10 @@ mod tests {
             facts: FoodFacts::new(FoodActor::human(me)),
         };
         assert!(we_acts_material::judge_typed(&nothing(ActorId::Person(PersonId(1))), None).is_err());
-        assert_eq!(run("food.cook", None), (true, false));
+        // The world stages its own typed facts on the engine's registry (spec-acts ACTS-1): a
+        // cook with nothing to cook is refused by the food engine, which only a staging read
+        // from that registry can do (the class table alone allows it), and nothing is left.
+        assert_eq!(run("food.cook", None), (false, false), "the act did not read the world's staging");
         assert!(!run("food.cook", Some(&nothing)).0, "the act did not read the staging");
         // Sitting down staged: done, and the outcome consumed the staging.
         let sit = |me: ActorId| Typed::BodyCare {
