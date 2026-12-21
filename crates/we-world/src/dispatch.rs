@@ -1,5 +1,14 @@
 //! The family dispatcher and registry (w2 3.14): one catalogue over the twelve act families,
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
+mod residue;
+mod social;
+mod typed;
+#[cfg(test)]
+mod tests_typed;
+
+pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
+pub use typed::{food_state_of, spoiled_from, SUN_LUX};
+
 use crate::control::HKey;
 use crate::engine::Engine;
 use crate::events::WorldEvent;
@@ -47,6 +56,25 @@ impl FamilyRegistry {
         })
     }
 
+    /// The standard families with the dice of the staged family outcomes keyed under the
+    /// world seed (`MaterialFamily::with_root`; the default root is world seed 0).
+    pub fn seeded(seed: we_core::id::WorldSeed) -> Result<FamilyRegistry, String> {
+        let mut reg = FamilyRegistry::standard()?;
+        let root = we_core::rng::Stream::root(seed);
+        reg.material = reg.material.into_iter().map(|m| m.with_root(root)).collect();
+        Ok(reg)
+    }
+
+    /// The material family adapter with this id.
+    pub fn material_of(&self, id: &FamilyId) -> Option<&MaterialFamily> {
+        self.material.iter().find(|m| &m.id() == id)
+    }
+
+    /// The social family adapter with this id.
+    pub fn social_of(&self, id: &FamilyId) -> Option<&SocialFamily> {
+        self.social.iter().find(|m| &m.id() == id)
+    }
+
     /// The registered view the act pipeline reads.
     pub fn families(&self) -> Result<Families<'_>, String> {
         let mut f = Families::new();
@@ -80,11 +108,12 @@ impl FamilyRegistry {
 /// engine (spec-acts ACTS-10): the adapters live as long as the engine, so what a family keeps
 /// between the calls of one act (staging, residue) is the state the next call reads. A derived
 /// cache: never serialized, rebuilt from the embedded tables when a save is opened. That is
-/// sound only while the adapters hold nothing past one act: the world stages nothing yet and
-/// never ticks or writes the land store (`MaterialFamily::daily_to`). Whoever wires the land
-/// store must save it with the world state (spec-acts ACTS-10), not leave it in this cache.
-/// The dispatcher checks this after every free act (`held_state`) and records the gap
-/// `world.dispatch.held_state` when an adapter keeps something a save would lose.
+/// sound only while the adapters hold nothing past one act: the world stages typed facts right
+/// before an attempt and takes the residue and outcomes right after it (spec-acts ACTS-1), and
+/// it never stages land acts nor ticks the land store (`MaterialFamily::daily_to`). Whoever
+/// wires the land store must save it with the world state (spec-acts ACTS-10), not leave it
+/// in this cache. The dispatcher checks this after every free act (`held_state`) and records
+/// the gap `world.dispatch.held_state` when an adapter keeps something a save would lose.
 pub struct ActsSetup {
     pub registry: FamilyRegistry,
     /// The merged catalogue of the registry.
@@ -94,9 +123,10 @@ pub struct ActsSetup {
 }
 
 impl ActsSetup {
-    /// The standard registry and its catalogue; an error of either is the error of the setup.
-    pub fn standard() -> Result<ActsSetup, String> {
-        let registry = FamilyRegistry::standard()?;
+    /// The standard registry of a world (family dice keyed under its seed, `FamilyRegistry::
+    /// seeded`) and its catalogue; an error of either is the error of the setup.
+    pub fn standard(seed: we_core::id::WorldSeed) -> Result<ActsSetup, String> {
+        let registry = FamilyRegistry::seeded(seed)?;
         let catalog = registry.catalog()?;
         let classes = free_classes(&catalog);
         Ok(ActsSetup {
@@ -323,7 +353,7 @@ impl<S: EventStore> Engine<S> {
                 return fail(verb);
             }
         };
-        let mut facts = self.act_facts(person, &cat);
+        let mut facts = self.act_facts(person, cat);
         if let Some(p) = self.st.people.get(person) {
             let site = p.core.site;
             if self.lux_of(site, self.st.now).is_none() {
@@ -376,7 +406,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(crate::scene::kind_code(role));
                     continue;
                 };
-                match thing_facts(&cat, it, actor, false, reach) {
+                match thing_facts(cat, it, actor, false, reach) {
                     Ok(f) => {
                         act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -406,18 +436,31 @@ impl<S: EventStore> Engine<S> {
             roles.insert(*role, RoleFill::Entity(id));
         }
         facts.act = act;
-        let af = ActFrame {
+        let mut af = ActFrame {
             cls: frame.class.clone(),
             lemma: None,
             roles,
             unbound,
             source: we_contracts::scales::FrameSource::Free,
         };
-        let family = reg
-            .route(cat, &frame.class)
-            .map(|f| family_key(&f))
+        let fam_id = reg.route(cat, &frame.class);
+        let family = fam_id
+            .as_ref()
+            .map(family_key)
             .unwrap_or_else(|| "core".to_string());
         let now = self.st.now;
+        // A new act: the actor has left any attended work still in progress.
+        self.acts_ext.router.cancel(actor);
+        // The typed family facts of the world, staged on the family for this attempt (ACTS-1).
+        let staged = self.stage_act(
+            reg,
+            cat,
+            fam_id.as_ref(),
+            person,
+            &mut af,
+            &mut facts,
+            scene.map(|r| r.spec.step_seconds()),
+        );
         let mut sheets = BTreeMap::new();
         if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
             sheets.insert(actor, sheet);
@@ -445,12 +488,18 @@ impl<S: EventStore> Engine<S> {
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
         let seconds = report.ledger.seconds;
-        if !report.contract.is_empty() {
-            match we_sim::apply_effects(&mut self.st, &self.or, &report.contract, None, now) {
+        let mut contract = report.contract.clone();
+        if matches!(staged, residue::Staged::Material { .. }) {
+            // The things a staged act makes come with their mass and food state in the residue.
+            contract.retain(|e| !matches!(e, we_contracts::effect::Effect::ItemMade { .. }));
+        }
+        if !contract.is_empty() {
+            match we_sim::apply_effects(&mut self.st, &self.or, &contract, None, now) {
                 Ok(ev) => self.log_sim(ev),
                 Err(e) => self.gap("world.dispatch.effects", e.to_string()),
             }
         }
+        self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
             family,
@@ -926,22 +975,24 @@ mod tests {
             facts: FoodFacts::new(FoodActor::human(me)),
         };
         assert!(we_acts_material::judge_typed(&nothing(ActorId::Person(PersonId(1))), None).is_err());
-        assert_eq!(run("food.cook", None), (true, false, vec![]));
+        // The world stages its own typed facts on the engine's registry (spec-acts ACTS-1): a
+        // cook with nothing to cook is refused by the food engine, which only a staging read
+        // from that registry can do (the class table alone allows it), and nothing is left.
         assert_eq!(
-            run("food.cook", Some(&nothing)),
-            (false, true, vec!["food: 1 staged".to_string()]),
-            "the act did not read the staging"
+            run("food.cook", None),
+            (false, false, vec![]),
+            "the act did not read the world's staging"
         );
-        // Sitting down staged: done, and the outcome consumed the staging. Its typed outcome
-        // leaves a residue (effects the act pipeline does not lower) that the world does not
-        // drain yet: the held_state gap reports it.
+        assert!(!run("food.cook", Some(&nothing)).0, "the act did not read the staging");
+        // Sitting down staged: done, the outcome consumed the staging and the world drained
+        // the residue of its typed outcome (settle_act), so the adapters keep nothing.
         let sit = |me: ActorId| Typed::BodyCare {
             frame: BcFrame::new("sit_down"),
             facts: BcFacts::new(me),
         };
         assert_eq!(
             run("body_care.sit_down", Some(&sit)),
-            (true, false, vec!["body_care: 1 residues".to_string()]),
+            (true, false, vec![]),
             "the staging was not consumed"
         );
     }

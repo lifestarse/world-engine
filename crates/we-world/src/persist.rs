@@ -36,7 +36,6 @@ impl<S: EventStore> Engine<S> {
     }
 
     fn open_with(store: S, cfg_override: Option<EngineConfig>, read_only: bool) -> Result<Engine<S>, LoadError> {
-        let acts = Arc::new(ActsSetup::standard().map_err(GenesisError::Acts)?);
         let record = Record::open(store)?;
         let have = record.versions()?.ok_or(LoadError::Empty)?;
         let want = versions();
@@ -59,6 +58,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let cfg = cfg_override.unwrap_or_else(|| snap.cfg.clone());
+        let acts = Arc::new(ActsSetup::standard(snap.seed).map_err(GenesisError::Acts)?);
         let derived = genesis::derive(snap.seed, &snap.spec, &cfg)?;
         let (or, _gaps) = genesis::oracles(
             snap.seed,
@@ -104,6 +104,7 @@ impl<S: EventStore> Engine<S> {
             links: we_links::registry::standard(),
             failures: Vec::new(),
             degraded: None,
+            acts_ext: Default::default(),
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(&bytes).map_err(LoadError::Snapshot)?;
