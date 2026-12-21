@@ -56,7 +56,10 @@ pub fn full_cfg() -> EngineConfig {
 //   WE_BLESS_REASON="<why>"         (what changed in the model and why the new value is right).
 // Under CI (the `CI` variable set to anything but "", "0" or "false", as every CI runner sets it)
 // any WE_BLESS is refused: a CI run only compares, so no CI job can bless a golden.
-// A bless prints the old -> new diff and appends one row per changed key to <repo>/BLESS_LOG.md;
+// WE_BLESS_REASON is either one text for every changed key or a JSON object of per-key reasons
+// ({"<key>": "<why this key moved>", ...}); a per-key reason must name every changed key, and may
+// also name unchanged keys, which are then logged as reviewed (a row with old = new).
+// A bless prints the old -> new diff and appends one row per logged key to <repo>/BLESS_LOG.md;
 // `tests/golden_log.rs` fails when a golden value is not the latest value logged for its key.
 // Empty or all-zero fingerprints are never written.
 // ---------------------------------------------------------------------------------------------
@@ -81,7 +84,8 @@ pub fn golden_file(file: &str) -> (std::path::PathBuf, String) {
 
 /// The header of a new bless log.
 pub const BLESS_LOG_HEADER: &str = "# Bless log of the determinism goldens\n\n\
-One row per golden key whose value changed. Rows are appended by the bless helper \
+One row per golden key whose value changed, or that a per-key bless reason named for review \
+(old = new: the unchanged value was checked). Rows are appended by the bless helper \
 (`check_golden` in `crates/we-world/tests/common/mod.rs`), never edited. A golden value that \
 is not the latest `new` of its key here fails `crates/we-world/tests/golden_log.rs`. \
 Values are JSON (`-` = absent).\n\n\
@@ -232,6 +236,55 @@ pub fn bless_decision(
     Ok(only == test)
 }
 
+/// The rows a bless logs: (key, old, new, reason) for every changed key of `diff`, and for every
+/// unchanged key of `got` that a per-key `reason` names (a review: old = new). `reason` is one text
+/// for all changed keys, or a JSON object of per-key texts; an error when a per-key reason misses a
+/// changed key, names a key the golden does not have, or is empty for a key.
+pub fn bless_rows_for(
+    old: Option<&serde_json::Value>,
+    got: &serde_json::Value,
+    reason: &str,
+) -> Result<Vec<(String, Option<serde_json::Value>, Option<serde_json::Value>, String)>, String> {
+    let clean = |r: &str| r.replace(['\n', '\r'], " ").replace('|', "/").trim().to_string();
+    let diff = golden_diff(old.unwrap_or(&serde_json::Value::Null), got);
+    let per_key = match serde_json::from_str::<serde_json::Value>(reason.trim()) {
+        Ok(serde_json::Value::Object(m)) => Some(m),
+        _ => None,
+    };
+    let Some(m) = per_key else {
+        let r = clean(reason);
+        if r.is_empty() {
+            return Err("empty bless reason".into());
+        }
+        return Ok(diff.into_iter().map(|(k, o, n)| (k, o, n, r.clone())).collect());
+    };
+    let text = |k: &str| -> Result<String, String> {
+        match m.get(k) {
+            Some(serde_json::Value::String(r)) if !clean(r).is_empty() => Ok(clean(r)),
+            Some(_) => Err(format!("the per-key bless reason of {k} is empty or not a string")),
+            None => Err(format!("the per-key bless reason names no reason for the changed key {k}")),
+        }
+    };
+    let keys = got.as_object().ok_or("the golden is not a JSON object")?;
+    let changed: std::collections::BTreeSet<&String> = diff.iter().map(|(k, _, _)| k).collect();
+    for k in m.keys() {
+        if !keys.contains_key(k) && !changed.contains(k) {
+            return Err(format!("the per-key bless reason names {k}, which the golden does not have"));
+        }
+    }
+    let mut out = Vec::new();
+    for (k, o, n) in &diff {
+        out.push((k.clone(), o.clone(), n.clone(), text(k)?));
+    }
+    for (k, v) in keys {
+        if !changed.contains(k) && m.contains_key(k) {
+            out.push((k.clone(), Some(v.clone()), Some(v.clone()), text(k)?));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
 /// Compares `got` with the golden `file` of test `test`, or blesses it (see the block comment).
 pub fn check_golden(test: &str, file: &str, got: &serde_json::Value) {
     refuse_degenerate(file, got);
@@ -263,17 +316,16 @@ pub fn check_golden(test: &str, file: &str, got: &serde_json::Value) {
         );
         return;
     }
-    // Bless: print the diff, log every changed key with the reason, then write the golden.
-    let reason = std::env::var("WE_BLESS_REASON")
-        .unwrap_or_default()
-        .replace(['\n', '\r'], " ")
-        .replace('|', "/");
+    // Bless: print the diff, log every changed (or reviewed) key with its reason, then write the
+    // golden.
+    let reason = std::env::var("WE_BLESS_REASON").unwrap_or_default();
     let d = golden_diff(old.as_ref().unwrap_or(&serde_json::Value::Null), got);
-    if d.is_empty() {
+    let logged = bless_rows_for(old.as_ref(), got, &reason).unwrap_or_else(|e| panic!("bless {golden}: {e}"));
+    if logged.is_empty() {
         println!("bless {golden}: unchanged, nothing logged");
         return;
     }
-    println!("bless {golden} (old -> new):\n{}\nreason: {reason}", diff_text(&d));
+    println!("bless {golden} (old -> new):\n{}", diff_text(&d));
     let log = bless_log_path();
     let mut rows = match std::fs::read_to_string(&log) {
         Ok(t) if t.is_empty() || t.ends_with('\n') => String::new(),
@@ -281,9 +333,10 @@ pub fn check_golden(test: &str, file: &str, got: &serde_json::Value) {
         Err(_) => BLESS_LOG_HEADER.to_string(),
     };
     let date = utc_now();
-    for (k, o, n) in &d {
+    for (k, o, n, why) in &logged {
+        println!("  {k}: {why}");
         rows.push_str(&format!(
-            "| {date} | we-world::{test} | {golden} | {k} | {} | {} | {reason} |\n",
+            "| {date} | we-world::{test} | {golden} | {k} | {} | {} | {why} |\n",
             log_cell(o.as_ref()),
             log_cell(n.as_ref())
         ));

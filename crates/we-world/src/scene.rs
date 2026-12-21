@@ -773,6 +773,8 @@ impl<S: EventStore> Engine<S> {
         let mut acted = false;
         // The first link error of the moment (w2 3.1): it stops the moment and fails the scene.
         let mut link_err: Option<we_links::LinkError> = None;
+        // The default fight moves of this moment, chosen when the first NPC fighter is reached.
+        let mut npc_fight: Option<BTreeMap<ActorId, we_contracts::fight::Move>> = None;
         for a in order {
             let able = run.scene.actors.get(&a).is_some_and(|x| x.able());
             let ctrl = a.person().and_then(|p| by_person.get(&p).copied());
@@ -978,6 +980,55 @@ impl<S: EventStore> Engine<S> {
                     // NPC policy (w3 3.9): the fight has its own default rules; elsewhere the
                     // utility policy of the links picks an offered action or waits.
                     if run.scene.fight_live() {
+                        // A fighter nobody drives takes the s10 default FightController move
+                        // (ARCHITECTURE 9.5), chosen once per moment over the scene's fight.
+                        let fighting = run
+                            .scene
+                            .fight
+                            .as_ref()
+                            .is_some_and(|f| f.bodies.contains_key(&a));
+                        if !fighting {
+                            continue;
+                        }
+                        let chosen = npc_fight
+                            .get_or_insert_with(|| we_links::fight::default_moves(&mut run.scene));
+                        let Some(mv) = chosen.get(&a).cloned() else {
+                            continue;
+                        };
+                        let target = match we_links::fight::scene_target(mv.target.as_ref()) {
+                            Ok(t) => t,
+                            Err(t) => {
+                                self.gap("world.scene.npc_fight_target", format!("{a:?} {t:?}"));
+                                continue;
+                            }
+                        };
+                        let key = mv.key.as_str().to_string();
+                        fight_moves.insert(
+                            a,
+                            moment::MoveSpec {
+                                key: key.clone(),
+                                // The settle view of the move, read against the fight rows: an item
+                                // or zone target stays on the MoveRec (the fight gets it) and is
+                                // None here exactly as it is None on the rows the move made.
+                                target: fight_row_target(&target),
+                                forced: false,
+                            },
+                        );
+                        moves.insert(
+                            a,
+                            MoveRec {
+                                fight: Some(key.clone()),
+                                target,
+                                ..MoveRec::default()
+                            },
+                        );
+                        if let Ok(v) = VerbKey::new(&key) {
+                            let mut mi = MomentIntent::new(a, v, IntentSource::Npc);
+                            mi.target = mv.target.clone();
+                            intents.push(mi);
+                        }
+                        verb_of.insert(a, key);
+                        acted = true;
                         continue;
                     }
                     if let Some(intent) = we_links::attend::utility_policy(reg, &mut run.scene, a) {
@@ -1133,10 +1184,7 @@ impl<S: EventStore> Engine<S> {
                 we_links::scene::SceneEventKind::Fight { code, forced, .. } => Some(moment::FightRow::flagged(
                     code,
                     ev.actor,
-                    match ev.target {
-                        Target::Actor(t) => Some(t),
-                        _ => None,
-                    },
+                    fight_row_target(&ev.target),
                     *forced,
                 )),
                 _ => None,
@@ -2697,4 +2745,14 @@ pub(crate) fn moment_print(s: &Scene) -> Result<Hash128, EngineError> {
     canon::to_canon_bytes(&(s.moment, s.minute, rows))
         .map(|b| canon::hash128(&b))
         .map_err(|e| EngineError::Snapshot(format!("scene moment fingerprint: {e}")))
+}
+
+/// The actor a fight row names, from the scene target of its event (moment::FightRow keeps actor
+/// targets only). One mapping for the rows and for the settle view of an NPC's fight move, so a
+/// move and the rows it made always read the same aim.
+fn fight_row_target(t: &Target) -> Option<ActorId> {
+    match t {
+        Target::Actor(a) => Some(*a),
+        _ => None,
+    }
 }

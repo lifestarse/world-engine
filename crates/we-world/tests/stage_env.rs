@@ -135,18 +135,23 @@ struct Fought {
     moved_m: f64,
     /// Wounds of the opponent when the scene closed.
     wounds: usize,
+    /// Wounds of the controlled fighter when the scene closed.
+    own_wounds: usize,
+    /// Fight verbs the NPC chose itself (intents with source `Npc`), in order.
+    npc_verbs: Vec<String>,
     end: String,
     reason: Option<we_contracts::scales::FightEndReason>,
 }
 
 /// A fought scene to its end. The controlled fighter (side 1) and the NPC (side 2) start within
 /// arm's reach in the middle of the arena. The controller strikes (or closes in when the other is
-/// out of reach) for `ROUNDS` decisions, then surrenders, which ends the fight as won by side 2.
+/// out of reach) at every decision; the NPC fights back with the s10 default FightController moves
+/// (A2). The fight ends by its own rules when one side is down (`side_stopped`), well before the
+/// scene's 40-moment limit.
 /// The fighters are named by natural key (the first roster household's head controls, the genesis
 /// head is the NPC), not by their place in the candidate list: that order follows the person ids,
 /// so any change to who the genesis households hold would silently swap in other fighters.
 fn fought(seed: u64) -> Fought {
-    const ROUNDS: usize = 10;
     let mut e = bare(seed, 4);
     let who = |key: &str| {
         people(&e)
@@ -179,9 +184,10 @@ fn fought(seed: u64) -> Fought {
         .filter_map(|(a, x)| Some((*a, x.pos?)))
         .collect();
     let mut codes: Vec<String> = Vec::new();
+    let mut npc_verbs: Vec<String> = Vec::new();
     let mut moved_m = 0.0f64;
-    let mut seen = 0;
-    let mut decisions = 0;
+    let (mut seen, mut seen_log) = (0, 0);
+    let npc = ActorId::Person(p[1]);
     loop {
         let r = e.run_until_decision(Span::minutes(3)).unwrap();
         if let Some(run) = e.god().scene(id) {
@@ -191,6 +197,13 @@ fn fought(seed: u64) -> Fought {
                 }
             }
             seen = run.scene.events.len();
+            for m in &run.log[seen_log..] {
+                for i in m.intents.iter().filter(|i| i.actor == npc) {
+                    assert_eq!(i.source, we_contracts::scales::IntentSource::Npc, "{i:?}");
+                    npc_verbs.push(i.verb.as_str().to_string());
+                }
+            }
+            seen_log = run.log.len();
             for (a, x) in &run.scene.actors {
                 if let (Some(s), Some(q)) = (seats.get(a), x.pos) {
                     moved_m = moved_m.max(s.dist(q));
@@ -207,13 +220,7 @@ fn fought(seed: u64) -> Fought {
                 .find(|m| m.verb.as_str() == verb && m.target.is_some() == aimed)
                 .map(|m| m.id)
         };
-        let pick = if decisions < ROUNDS {
-            find("strike", true).or_else(|| find("approach", true))
-        } else {
-            find("surrender", false)
-        };
-        decisions += 1;
-        match pick {
+        match find("strike", true).or_else(|| find("approach", true)) {
             Some(i) => e.submit(c, Intent::pick(i)).unwrap(),
             None => e.submit(c, Intent::wait()).unwrap(),
         };
@@ -233,19 +240,23 @@ fn fought(seed: u64) -> Fought {
             _ => None,
         })
         .expect("the fight scene closed");
-    let wounds = e
-        .god()
-        .person(p[1])
-        .and_then(|x| x.body.as_ref())
-        .expect("the opponent has a body")
-        .wounds
-        .len();
+    let wounds_of = |q: PersonId| {
+        e.god()
+            .person(q)
+            .and_then(|x| x.body.as_ref())
+            .expect("a fighter has a body")
+            .wounds
+            .len()
+    };
+    let (wounds, own_wounds) = (wounds_of(p[1]), wounds_of(p[0]));
     Fought {
         fp: fingerprint_of(&e).hex(),
         events: evs.iter().filter(|w| w.scene().is_some()).count(),
         codes,
         moved_m,
         wounds,
+        own_wounds,
+        npc_verbs,
         end,
         reason,
     }
@@ -291,18 +302,19 @@ fn controlled(seed: u64) -> String {
 fn scene_goldens() {
     let f = fought(5);
     // The golden pins a real fight (goldens:G4): blows landed, somebody moved, the fight ended it.
-    // The controller closes in and lands blows; the NPC is shaken and backs off (forced moves);
-    // the controller's surrender then ends the fight, not the moment limit.
+    // Both fighters choose moves: the controller closes in and strikes, the NPC strikes back and
+    // closes in with its default FightController moves (A2); shaken fighters back off (forced
+    // moves); both land wounds, and the fight ends when one side is down, not at the moment limit.
     for code in ["chosen", "approach", "retreat", "hit", "wound"] {
         assert!(f.codes.iter().any(|c| c == code), "no {code}: {:?}", f.codes);
     }
+    for verb in ["strike", "approach"] {
+        assert!(f.npc_verbs.iter().any(|v| v == verb), "the NPC never chose {verb}: {:?}", f.npc_verbs);
+    }
     assert!(f.wounds > 0, "the opponent took no wound");
+    assert!(f.own_wounds > 0, "the NPC never wounded the controlled fighter");
     assert!(f.moved_m > 0.1, "nobody moved ({} m)", f.moved_m);
-    assert_eq!(
-        (f.end.as_str(), f.reason),
-        ("won", Some(we_contracts::scales::FightEndReason::Won)),
-        "the fight did not end the scene"
-    );
+    assert_eq!((f.end.as_str(), f.reason), ("side_stopped", None), "the fight did not end the scene");
     let again = fought(5);
     assert_eq!((&again.fp, again.events), (&f.fp, f.events));
     let ctl = controlled(9);

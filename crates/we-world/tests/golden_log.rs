@@ -89,6 +89,39 @@ fn the_bless_switch_needs_exactly_one_test_and_a_reason() {
 }
 
 #[test]
+fn a_bless_reason_is_one_text_or_one_text_per_key() {
+    let old = json!({ "a": "x", "b": 1, "c": 2 });
+    let got = json!({ "a": "y", "b": 1, "c": 3 });
+    // One text: every changed key gets it, unchanged keys are not logged.
+    let rows = bless_rows_for(Some(&old), &got, "why|now").unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("a".to_string(), Some(json!("x")), Some(json!("y")), "why/now".to_string()),
+            ("c".to_string(), Some(json!(2)), Some(json!(3)), "why/now".to_string()),
+        ]
+    );
+    assert!(bless_rows_for(Some(&old), &got, " ").is_err());
+    // Per-key texts: each changed key gets its own; a named unchanged key is logged as reviewed.
+    let rows = bless_rows_for(Some(&old), &got, r#"{"a": "a moved", "b": "b reviewed", "c": "c moved"}"#).unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("a".to_string(), Some(json!("x")), Some(json!("y")), "a moved".to_string()),
+            ("b".to_string(), Some(json!(1)), Some(json!(1)), "b reviewed".to_string()),
+            ("c".to_string(), Some(json!(2)), Some(json!(3)), "c moved".to_string()),
+        ]
+    );
+    // A changed key without its reason, an empty reason and an unknown key are refused.
+    assert!(bless_rows_for(Some(&old), &got, r#"{"a": "a moved"}"#).is_err());
+    assert!(bless_rows_for(Some(&old), &got, r#"{"a": "a moved", "c": " "}"#).is_err());
+    assert!(bless_rows_for(Some(&old), &got, r#"{"a": "a", "c": "c", "zz": "no such key"}"#).is_err());
+    // A removed key is a changed key: it needs its reason and is logged as absent.
+    let rows = bless_rows_for(Some(&old), &json!({ "a": "x", "b": 1 }), r#"{"c": "c dropped"}"#).unwrap();
+    assert_eq!(rows, vec![("c".to_string(), Some(json!(2)), None, "c dropped".to_string())]);
+}
+
+#[test]
 fn degenerate_fingerprints_are_refused_and_diffs_are_per_key() {
     for bad in [json!({ "fp": "" }), json!({ "fp": "00000000000000000000000000000000" }), json!({})] {
         assert!(std::panic::catch_unwind(|| refuse_degenerate("t", &bad)).is_err(), "{bad}");
