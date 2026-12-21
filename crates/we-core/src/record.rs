@@ -1329,6 +1329,12 @@ impl<S: EventStore> Record<S> {
         }
     }
 
+    /// Seq of the last `Snapshot` mark: the mark of the current snapshot (None before the first).
+    /// Rows after it are what a load replays.
+    pub fn last_snapshot_seq(&self) -> Option<EventSeq> {
+        self.index.last_snapshot.map(|(seq, _)| seq)
+    }
+
     /// Bytes of a kept snapshot, checked against its mark.
     pub fn kept_snapshot(&self, seq: EventSeq) -> Result<Vec<u8>, StoreError> {
         let Some(mark) = self.index.kept.get(&seq) else { return Err(StoreError::NotKept(seq)) };

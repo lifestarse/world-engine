@@ -138,3 +138,93 @@ fn snapshots_follow_the_row_policy() {
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!((again.fingerprint(), again.now()), (fp, now));
 }
+
+/// A store that counts the rows it hands out, to see how much of the log a load reads.
+struct Counting {
+    inner: MemStore,
+    read: std::cell::Cell<u64>,
+}
+
+impl we_core::record::EventStore for Counting {
+    fn head(&self) -> we_core::record::Head {
+        self.inner.head()
+    }
+    fn append(
+        &mut self,
+        rows: &[we_core::record::Row],
+        snapshot: Option<&we_core::record::SnapshotWrite>,
+    ) -> Result<we_core::record::Head, we_core::record::StoreError> {
+        self.inner.append(rows, snapshot)
+    }
+    fn rows(&self, from: EventSeq, to: EventSeq) -> Result<Vec<we_core::record::Row>, we_core::record::StoreError> {
+        let rows = self.inner.rows(from, to)?;
+        self.read.set(self.read.get() + rows.len() as u64);
+        Ok(rows)
+    }
+    fn current_snapshot(&self) -> Result<Option<Vec<u8>>, we_core::record::StoreError> {
+        self.inner.current_snapshot()
+    }
+    fn kept_snapshot(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, we_core::record::StoreError> {
+        self.inner.kept_snapshot(seq)
+    }
+    fn kept_seqs(&self) -> Result<Vec<EventSeq>, we_core::record::StoreError> {
+        self.inner.kept_seqs()
+    }
+    fn put_checkpoint(&mut self, seq: EventSeq, bytes: &[u8]) -> Result<(), we_core::record::StoreError> {
+        self.inner.put_checkpoint(seq, bytes)
+    }
+    fn checkpoint(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, we_core::record::StoreError> {
+        self.inner.checkpoint(seq)
+    }
+    fn anchor(&self) -> Result<Option<we_core::record::Head>, we_core::record::StoreError> {
+        self.inner.anchor()
+    }
+    fn manifest(&self) -> Result<Option<we_core::canon::Versions>, we_core::record::StoreError> {
+        self.inner.manifest()
+    }
+}
+
+#[test]
+fn opening_a_closed_world_reads_its_log_once_and_replays_nothing() {
+    // requests/_world_cli_findings.json truth:T6: the load re-read the whole log (and kept a copy
+    // of every row in memory) to find the replay cut; only the rows after the snapshot mark are needed.
+    let mut e = bare(75, 5);
+    e.run_until_decision(Span::hours(30));
+    e.close().unwrap();
+    let (fp, now) = (e.fingerprint(), e.now());
+    let store = Counting { inner: e.into_store(), read: std::cell::Cell::new(0) };
+    let head = we_core::record::EventStore::head(&store).seq.0;
+    assert!(head > 100, "the log is too short to tell one read from two: {head} rows");
+    let again = Engine::open(store, None).unwrap();
+    assert_eq!((again.fingerprint(), again.now()), (fp, now));
+    let read = again.record().store().read.get();
+    // Record::open indexes the log once (and reads the anchor row); nothing after the mark.
+    assert!(read <= head + 1, "opening a closed world of {head} rows read {read} rows");
+}
+
+#[test]
+fn a_planet_record_that_does_not_decode_is_drift_naming_the_row() {
+    // A malformed planet record used to be skipped like any other row ("no planet record").
+    use we_core::record::RowBody;
+    let mut e = Engine::genesis(we_core::id::WorldSeed(76), &spec(4), full_cfg(), MemStore::new()).unwrap();
+    e.close().unwrap();
+    let head = e.record().head().seq;
+    let seq = e
+        .record()
+        .rows(EventSeq(1), head)
+        .unwrap()
+        .into_iter()
+        .find(|r| matches!(&r.body, RowBody::Event(ev) if ev.is::<we_cosmos::assembly::PlanetMaterialized>()))
+        .expect("a planet world logs its planet record")
+        .seq;
+    let mut store = e.into_store();
+    store.tamper_row(seq, |row| {
+        if let RowBody::Event(ev) = &mut row.body {
+            ev.body = serde_json::json!("not a planet");
+        }
+    });
+    match Engine::open(store, None) {
+        Err(LoadError::Drift(m)) => assert!(m.contains(&format!("planet record row {}", seq.0)), "{m}"),
+        other => panic!("expected drift, got {:?}", other.map(|_| ())),
+    }
+}
