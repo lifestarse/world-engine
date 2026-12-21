@@ -1327,9 +1327,7 @@ impl<S: EventStore> Engine<S> {
                     }
                     continue;
                 }
-                // Who leaves breaks off his long act.
-                run.busy.remove(a);
-                self.interrupt_acts_of(*a, Some(&run), at);
+                // Who leaves chose to: his long act was broken off with the choice (above).
                 run.scene.actors.remove(a);
                 self.release(*a, *to, at);
                 self.emit(WorldEvent::ActorLeft {

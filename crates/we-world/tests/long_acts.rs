@@ -154,3 +154,24 @@ fn a_long_act_ends_with_its_scene_and_the_day_closes_the_acts_log() {
         "the day boundary takes the closed day's rows out of the acts log"
     );
 }
+
+#[test]
+fn leaving_by_an_exit_breaks_off_a_long_act() {
+    let (mut e, c, p, _) = scene(63, 10);
+    e.submit(c, sweep()).unwrap();
+    assert_eq!(going(&e, p), 1);
+    e.run_until_decision(Span::minutes(5));
+    let leave = e
+        .observe(c)
+        .unwrap()
+        .menu
+        .iter()
+        .find(|m| m.class == we_contracts::scales::MoveClass::Leave && m.target.is_some())
+        .expect("an exit")
+        .id;
+    e.submit(c, Intent::pick(leave)).unwrap();
+    assert!(e.god().person(p).is_some_and(|x| x.scene_held.is_none()), "he left");
+    assert_eq!(going(&e, p), 0, "no long act runs on behind a leaver");
+    assert_eq!(long_act_ends(&e, p), vec!["stopped".to_string()]);
+    assert!(e.god().state().acts.processes.is_empty());
+}

@@ -966,3 +966,283 @@ mod tests {
         assert!(n > 12, "catalogue has {n} classes");
     }
 }
+
+/// The break-offs of a long act that need the engine's inner state to set up (s11 3.10, w3
+/// 3.12 step 4, 3.14): an actor who can no longer act, one who dies, one who leaves by schedule;
+/// and the settling of what an act made.
+#[cfg(test)]
+mod long_act_tests {
+    use super::*;
+    use crate::control::ControlMode;
+    use crate::events::LeftReason;
+    use we_contracts::control::{Choice, Intent};
+    use we_contracts::effect::{Effect, ThingSpec};
+    use we_contracts::keys::{SceneKey, SpecKey};
+    use we_contracts::scales::{CastTier, ItemKind, Role, SceneKind};
+    use we_contracts::scene::{CastRole, SceneSpec};
+    use we_core::id::{SceneId, WorldSeed};
+    use we_core::record::MemStore;
+    use we_core::time::Span;
+
+    /// A daily scene of two controlled persons with a step of `step_s` seconds, both waiting
+    /// for their first move.
+    fn scene_of(
+        seed: u64,
+        step_s: i64,
+    ) -> (Engine<MemStore>, [ControllerId; 2], [PersonId; 2], SceneId) {
+        let mut s: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = 4;
+        let mut e = Engine::genesis(
+            WorldSeed(seed),
+            &s,
+            crate::config::EngineConfig::bare(),
+            MemStore::new(),
+        )
+        .unwrap();
+        let p: Vec<PersonId> = e
+            .st
+            .people
+            .iter()
+            .filter(|(_, x)| x.core.alive && x.body.is_some())
+            .map(|(p, _)| p)
+            .collect();
+        let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+        crate::engine::put(&mut e.st, ActorId::Person(p[1]), place);
+        let role = |p: PersonId| CastRole {
+            actor: ActorId::Person(p),
+            tier: CastTier::Lead,
+            side: None,
+            group: None,
+            at_m: None,
+            face_deg: None,
+        };
+        let c0 = e.attach(p[0], ControlMode::External).unwrap();
+        let c1 = e.attach(p[1], ControlMode::External).unwrap();
+        let spec = SceneSpec {
+            key: SceneKey::new("t.long_act").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(step_s),
+            cast: vec![role(p[0]), role(p[1])],
+            ends: vec![],
+            max_moments: 20,
+            beats: vec![],
+        };
+        let id = e.open_scene(spec).unwrap();
+        let mut waiting = e.run_until_decision(Span::minutes(5)).waiting;
+        waiting.sort();
+        let mut want = vec![c0, c1];
+        want.sort();
+        assert_eq!(waiting, want);
+        (e, [c0, c1], [p[0], p[1]], id)
+    }
+
+    /// A 20 s step: a sweep of 90 work-seconds runs several moments.
+    fn scene(seed: u64) -> (Engine<MemStore>, [ControllerId; 2], [PersonId; 2], SceneId) {
+        scene_of(seed, 20)
+    }
+
+    fn sweep() -> Intent {
+        free("sweep")
+    }
+
+    /// A free act of a core class on oneself.
+    fn free(class: &str) -> Intent {
+        Intent {
+            choice: Choice::Free(Frame {
+                class: ClassId::new(class).unwrap(),
+                roles: [(Role::Patient, EntityRef::Me)].into_iter().collect(),
+                amount: None,
+            }),
+            ..Intent::wait()
+        }
+    }
+
+    fn going(e: &Engine<MemStore>, p: PersonId) -> usize {
+        e.going_acts(ActorId::Person(p)).len()
+    }
+
+    /// The world events of the actor in log order, by kind: "stopped"/"done" for a long act's
+    /// end, "left:<reason>" for leaving the scene.
+    fn ends(e: &Engine<MemStore>, p: PersonId) -> Vec<String> {
+        let me = ActorId::Person(p);
+        e.god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::LongAct { actor, end, .. } if actor == me => Some(end),
+                WorldEvent::ActorLeft { actor, reason, .. } if actor == me => {
+                    Some(format!("left:{reason:?}"))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// p1 starts sweeping (p0 waits); the act is still going after the first moment.
+    fn start(e: &mut Engine<MemStore>, c: [ControllerId; 2], p: [PersonId; 2]) {
+        start_with(e, c, p, sweep());
+    }
+
+    fn start_with(e: &mut Engine<MemStore>, c: [ControllerId; 2], p: [PersonId; 2], act: Intent) {
+        e.submit(c[0], Intent::wait()).unwrap();
+        e.submit(c[1], act).unwrap();
+        assert_eq!(going(e, p[1]), 1, "the act is longer than the step and runs on");
+        assert_eq!(e.run_until_decision(Span::minutes(5)).waiting.len(), 2);
+    }
+
+    /// The next moment: p0 waits, p1 goes on with his act.
+    fn go_on(e: &mut Engine<MemStore>, c: [ControllerId; 2]) {
+        e.submit(c[0], Intent::wait()).unwrap();
+        e.submit(c[1], Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
+    }
+
+    #[test]
+    fn an_actor_who_can_no_longer_act_breaks_off_his_long_act() {
+        let (mut e, c, p, id) = scene(63);
+        start(&mut e, c, p);
+        // He fell asleep between the moments: he can no longer act.
+        e.scenes
+            .get_mut(&id)
+            .unwrap()
+            .scene
+            .actors
+            .get_mut(&ActorId::Person(p[1]))
+            .unwrap()
+            .asleep = true;
+        go_on(&mut e, c);
+        assert_eq!(going(&e, p[1]), 0, "the act of a sleeper does not run on");
+        assert_eq!(ends(&e, p[1]), vec!["stopped".to_string()]);
+        assert!(e.st.acts.processes.is_empty());
+    }
+
+    #[test]
+    fn a_death_breaks_off_the_long_act_before_the_death_is_applied() {
+        // Listening (perceive, 3 s at work 2 = 6 s) in a 2 s step: a mind act, which the
+        // re-check does not refuse to a worn-out body (a sweep would be refused as tired
+        // before the death, and the death path would never be reached).
+        let (mut e, c, p, id) = scene_of(63, 2);
+        start_with(&mut e, c, p, free("listen"));
+        // He is a sip short of a lethal thirst: alive at the long-act step of the next moment,
+        // dead after its body tick.
+        let r = &mut e.st.people.get_mut(p[1]).unwrap().body.as_mut().unwrap().needs.reserves;
+        r.water_def_ml = we_body::needs::LETHAL_TBW_FRAC * r.tbw0_l * 1000.0 - 1e-6;
+        go_on(&mut e, c);
+        assert!(e.st.people.get(p[1]).is_some_and(|x| !x.core.alive), "he died");
+        assert_eq!(going(&e, p[1]), 0);
+        // The act is broken off by the death itself, not by a later moment or the scene's end.
+        assert_eq!(
+            ends(&e, p[1]),
+            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Died)]
+        );
+        assert!(e.scenes.contains_key(&id), "the scene goes on with the living");
+    }
+
+    #[test]
+    fn leaving_by_schedule_breaks_off_the_long_act() {
+        let (mut e, c, p, id) = scene(63);
+        start(&mut e, c, p);
+        // p1 is a second whose shift is due at the next moment, somewhere else.
+        e.scenes.get_mut(&id).unwrap().spec.cast[1].tier = CastTier::Second;
+        let at = e.scenes[&id].next_time();
+        let lt = e.st.clock_of(p[1]).local(at);
+        let job: we_mind::person::work::Job = serde_json::from_value(serde_json::json!({
+            "person": p[1],
+            "occupation": "clerk",
+            "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
+            "shift": {"start": lt.minute, "end": (lt.minute + 300) % lt.day_minutes},
+            "workdays": 127,
+            "wage": 0,
+            "period_days": 7,
+            "paid_to": 0,
+            "state": "employed"
+        }))
+        .unwrap();
+        e.st.people.get_mut(p[1]).unwrap().econ.job = Some(job);
+        assert_eq!(
+            e.schedule_leavers(&e.scenes[&id], at).len(),
+            1,
+            "the set-up: p1 leaves by schedule at the next moment"
+        );
+        go_on(&mut e, c);
+        assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
+        assert_eq!(
+            ends(&e, p[1]),
+            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Schedule)]
+        );
+        assert!(e.st.acts.processes.is_empty());
+    }
+
+    /// What a family re-check of a long act leaves in the engine's cached adapters is state a
+    /// save would lose (ACTS-10): the long-act step records it as a gap, as a free act does.
+    #[test]
+    fn state_left_in_the_adapters_after_a_long_act_step_is_a_gap() {
+        use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame};
+        use we_acts_material::Typed;
+        let (mut e, c, p, _) = scene(63);
+        start(&mut e, c, p);
+        let held = gaps(&e, "world.dispatch.held_state");
+        let acts = Arc::clone(&e.acts);
+        let food = acts
+            .registry
+            .material
+            .iter()
+            .find(|m| family_key(&m.id()) == "food")
+            .unwrap();
+        let cook = ClassId::new("food.cook").unwrap();
+        let me = ActorId::Person(p[1]);
+        let typed = Typed::Food {
+            frame: FoodFrame::new("cook"),
+            facts: FoodFacts::new(FoodActor::human(me)),
+        };
+        food.stage_next(&e.st.acts, &cook, typed).unwrap();
+        // The next moment has no free act: only the long-act step can see the staging.
+        go_on(&mut e, c);
+        assert!(!acts.held_state().is_empty());
+        assert_eq!(gaps(&e, "world.dispatch.held_state"), held + 1);
+    }
+
+    /// How many distinct gaps of a code the world state has seen.
+    fn gaps(e: &Engine<MemStore>, code: &str) -> usize {
+        e.st.gaps.seen().filter(|(c, _)| c.as_str() == code).count()
+    }
+
+    #[test]
+    fn a_made_record_without_its_item_is_a_gap_and_leaves_the_store() {
+        let (mut e, _, p, _) = scene(63);
+        let by = ActorId::Person(p[0]);
+        let place = e.st.whereabouts.place_of(by).unwrap();
+        let kind = SpecKey::new("food.bread").unwrap();
+        let rec = |n: u64| we_acts::system::MadeRec {
+            by,
+            key: we_acts::outcome::MadeKey { n, k: 0 },
+            kind: kind.clone(),
+            at: Some(place),
+        };
+        // Made with its item in the same contract: no gap.
+        e.st.acts.made.push(rec(1));
+        let item = Effect::ItemMade {
+            spec: ThingSpec {
+                spec: kind.clone(),
+                kind: ItemKind::Food,
+                mass_kg: 0.5,
+                from: vec![],
+                state: Default::default(),
+            },
+            by,
+            at: place,
+        };
+        let now = e.st.now;
+        e.apply_act_contract(&[item], now, "t.contract");
+        assert_eq!(gaps(&e, "t.contract"), 0);
+        assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
+        assert!(e.st.acts.made.is_empty());
+        // Made with no item (no mass known): a recorded gap, and the record does not pile up.
+        e.st.acts.made.push(rec(2));
+        e.apply_act_contract(&[], now, "t.contract");
+        assert_eq!(gaps(&e, "world.acts.made_lost"), 1);
+        assert!(e.st.acts.made.is_empty());
+    }
+}
