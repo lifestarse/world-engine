@@ -906,3 +906,40 @@ fn protocol_advance_and_step_defer_a_waiting_controller() {
     assert!(t(5) > t(3), "{out:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_run_reports_everyone_who_died_not_only_controlled_people() {
+    // life:WB-14: a 120-year-old head with nobody controlling them lives at most 21 more years.
+    let dir = tmp("deaths");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = dir.join("spec.json");
+    std::fs::write(&spec, r#"{"persons": 1, "age_years": 120}"#).unwrap();
+    let w = dir.join("w");
+    let (code, v) = we1(&["new", &s(&w), "--seed", "5", "--bare", "--genesis", &s(&spec)]);
+    assert_eq!(code, 0, "{v}");
+    let (code, r) = we1(&["run", &s(&w), "--years", "22", "--quiet"]);
+    assert_eq!(code, 0, "{r}");
+    assert!(r.get("died").is_none(), "renamed: {r}");
+    assert_eq!(r["controlled_died"], json!([]), "{r}");
+    let deaths: Vec<&str> = r["deaths"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
+    let (code, p) = we1(&["inspect", &s(&w), "people"]);
+    assert_eq!(code, 0, "{p}");
+    let mut dead: Vec<&str> = p["result"]["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["alive"] == false)
+        .map(|x| x["person"].as_str().unwrap())
+        .collect();
+    assert!(!dead.is_empty(), "the old head died: {p}");
+    let mut got = deaths.clone();
+    got.sort_unstable();
+    dead.sort_unstable();
+    assert_eq!(got, dead, "{r}");
+    // A later run counts only its own deaths: the earlier ones are not reported again.
+    let (code, r2) = we1(&["run", &s(&w), "--days", "1", "--quiet"]);
+    assert_eq!(code, 0, "{r2}");
+    let again: Vec<&str> = r2["deaths"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
+    assert!(again.iter().all(|d| !deaths.contains(d)), "{r2}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
