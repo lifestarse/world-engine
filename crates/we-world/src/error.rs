@@ -77,6 +77,10 @@ pub enum ControlError {
     Died(ControllerId),
     #[error("observation: {0}")]
     Observation(String),
+    /// The input was applied, but the world could not run on from it (an engine error, such as
+    /// a scene whose state cannot be serialized for its fingerprint).
+    #[error("engine: {0}")]
+    Engine(String),
 }
 
 /// Scene assembly or stepping failed (w3 3.1, 3.2).

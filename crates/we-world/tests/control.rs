@@ -89,9 +89,9 @@ fn an_external_controller_stops_the_clock_until_it_decides() {
         .enumerate()
         .all(|(i, m)| m.id == MoveId(i as u16)));
     // Looking twice changes nothing.
-    let fp = e.fingerprint();
+    let fp = fingerprint_of(&e);
     assert_eq!(e.observe(c).unwrap(), obs);
-    assert_eq!(e.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&e), fp);
     // Wait: the person is busy for the default slot and the clock runs again.
     let issues = e.submit(c, Intent::wait()).unwrap();
     assert!(issues.is_empty(), "{issues:?}");
@@ -295,7 +295,7 @@ fn a_scripted_controller_never_blocks_and_is_deterministic() {
             .iter()
             .any(|w| matches!(w, WorldEvent::IntentSubmitted { .. })));
         let _ = c;
-        (e.fingerprint(), turns.get())
+        (fingerprint_of(&e), turns.get())
     };
     assert_eq!(run(), run());
 }
@@ -358,7 +358,7 @@ fn the_npc_policy_answers_needs_and_never_blocks() {
             .unwrap();
         let r = e.run_until_decision(Span::hours(20));
         assert_eq!(r.stopped, StopReason::BudgetSpent);
-        e.fingerprint()
+        fingerprint_of(&e)
     };
     assert_eq!(run(49), run(49));
 }

@@ -157,7 +157,7 @@ pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
         "seed": a.seed,
         "now": val(&e.now()),
         "head": head,
-        "fingerprint": val(&e.fingerprint()),
+        "fingerprint": val(&e.fingerprint()?),
         "genesis": val(&cfg.genesis),
         "home_site": site_text(info.home_site),
         "info": val(&info),
@@ -236,6 +236,7 @@ pub fn run_to<S: EventStore>(
             }
             StopReason::ControlledPersonDied(c) => died.push(c.0),
             StopReason::WorldEnded => break,
+            StopReason::Fault => return Err(crate::error::fault_error(&r)),
         }
     }
     // A decision met at the very end was deferred: the run reached its end.
@@ -305,7 +306,7 @@ pub fn cmd_run(a: &RunArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let head = close(&mut e)?;
     v["ok"] = json!(true);
     v["head"] = json!(head);
-    v["fingerprint"] = val(&e.fingerprint());
+    v["fingerprint"] = val(&e.fingerprint()?);
     Ok(Outcome::value(v))
 }
 
@@ -454,9 +455,14 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             .map_err(CliError::from)
             .and_then(|s| Engine::open_read_only(s, None).map_err(CliError::from))
         {
-            Ok(e) => {
-                json!({"ok": true, "now": val(&e.now()), "fingerprint": val(&e.fingerprint())})
-            }
+            Ok(e) => match e.fingerprint() {
+                Ok(fp) => json!({"ok": true, "now": val(&e.now()), "fingerprint": val(&fp)}),
+                Err(err) => {
+                    problems.push(json!("replay"));
+                    let err = CliError::from(err);
+                    json!({"ok": false, "error": {"code": err.code, "detail": err.detail}})
+                }
+            },
             Err(err) => {
                 problems.push(json!("replay"));
                 json!({"ok": false, "error": {"code": err.code, "detail": err.detail}})
@@ -527,7 +533,7 @@ pub fn cmd_rollback(a: &RollbackArgs) -> Result<Outcome, CliError> {
         "from": val(&before),
         "now": val(&e.now()),
         "head": head,
-        "fingerprint": val(&e.fingerprint()),
+        "fingerprint": val(&e.fingerprint()?),
     })))
 }
 

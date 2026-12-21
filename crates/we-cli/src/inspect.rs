@@ -140,7 +140,7 @@ pub fn inspect_upto<S: EventStore>(
     head: EventSeq,
 ) -> Result<Value, InspectError> {
     match sel {
-        Selector::World => Ok(world(e, head)),
+        Selector::World => world(e, head),
         Selector::Planet => Ok(planet(e)),
         Selector::Sky { at } => Ok(sky(e, *at)),
         Selector::Weather { at, hours } => Ok(weather(e, *at, *hours)),
@@ -151,7 +151,7 @@ pub fn inspect_upto<S: EventStore>(
         Selector::Events { since, kind, limit } => events(e, *since, kind.as_deref(), *limit, head),
         Selector::Gaps => gaps(e, head),
         Selector::Fingerprint => Ok(json!({
-            "fingerprint": val(&e.fingerprint()),
+            "fingerprint": val(&fingerprint(e)?),
             "now": val(&e.now()),
             "head": head.0,
         })),
@@ -159,7 +159,15 @@ pub fn inspect_upto<S: EventStore>(
     }
 }
 
-fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Value {
+/// The fingerprint of the world, or why it has none.
+fn fingerprint<S: EventStore>(e: &Engine<S>) -> Result<we_core::canon::Hash128, InspectError> {
+    e.fingerprint().map_err(|err| InspectError {
+        code: "snapshot",
+        detail: err.to_string(),
+    })
+}
+
+fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Result<Value, InspectError> {
     let g = e.god();
     let st = g.state();
     let now = e.now();
@@ -179,12 +187,12 @@ fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Value {
         })
         .collect();
     let alive = st.people.values().filter(|p| p.core.alive).count();
-    json!({
+    Ok(json!({
         "now": val(&now),
         "year": now.year(),
         "seed": e.seed().0,
         "head": head.0,
-        "fingerprint": val(&e.fingerprint()),
+        "fingerprint": val(&fingerprint(e)?),
         "versions": val(&we_world::engine::versions()),
         "info": {
             "home_site": site_text(e.info().home_site),
@@ -202,7 +210,7 @@ fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Value {
         "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
         "save_points": e.save_points().map(|v| v.iter().map(|s| s.0).collect::<Vec<_>>()).unwrap_or_default(),
         "pending_config": e.config().pending(),
-    })
+    }))
 }
 
 fn planet<S: EventStore>(e: &Engine<S>) -> Value {

@@ -51,16 +51,16 @@ fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
         .memory(we_core::id::ActorId::Person(head))
         .expect("memory");
     assert!(mem.records.keys().any(|k| k.as_str() == "home.settlement"));
-    let fp0 = e.fingerprint();
+    let fp0 = fingerprint_of(&e);
 
     // Same inputs, same world; and it lives on the same way.
     let mut f = full(1, 8);
-    assert_eq!(f.fingerprint(), fp0);
+    assert_eq!(fingerprint_of(&f), fp0);
     e.advance(Span::hours(30));
     f.advance(Span::hours(13));
     f.advance(Span::hours(17));
-    assert_eq!(e.fingerprint(), f.fingerprint());
-    let fp1 = e.fingerprint();
+    assert_eq!(fingerprint_of(&e), fingerprint_of(&f));
+    let fp1 = fingerprint_of(&e);
 
     // Golden fingerprints: a change here is a determinism break or a deliberate model change.
     let got = serde_json::json!({ "seed": 1, "persons": 8, "subdiv": 2, "genesis": fp0.hex(), "after_30h": fp1.hex(), "year": info.year });
@@ -74,13 +74,13 @@ fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
     // A save reopens against the re-derived planet.
     e.close().unwrap();
     let again = Engine::open(e.into_store(), None).expect("reopen");
-    assert_eq!(again.fingerprint(), fp1);
+    assert_eq!(fingerprint_of(&again), fp1);
 }
 
 #[test]
 fn another_seed_is_another_world() {
     let a = full(2, 3);
     let b = full(3, 3);
-    assert_ne!(a.fingerprint(), b.fingerprint());
+    assert_ne!(fingerprint_of(&a), fingerprint_of(&b));
     assert!(a.god().oracles().model.is_some());
 }

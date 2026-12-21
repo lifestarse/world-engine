@@ -153,7 +153,7 @@ fn fought(seed: u64) -> (String, usize) {
         .iter()
         .filter(|w| w.scene().is_some())
         .count();
-    (e.fingerprint().hex(), n)
+    (fingerprint_of(&e).hex(), n)
 }
 
 /// A controller in a daily scene who waits every moment; then the daily mode.
@@ -189,7 +189,7 @@ fn controlled(seed: u64) -> String {
             _ => break,
         }
     }
-    e.fingerprint().hex()
+    fingerprint_of(&e).hex()
 }
 
 #[test]

@@ -191,8 +191,8 @@ fn a_day_plan_scene_replays_from_the_log() {
     e.run_until_decision(Span::hours(9));
     assert!(e.open_planned(who).unwrap().is_some());
     e.run_until_decision(Span::minutes(1));
-    let (open, fp) = (e.god().open_scenes(), e.fingerprint());
+    let (open, fp) = (e.god().open_scenes(), fingerprint_of(&e));
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!(again.god().open_scenes(), open);
-    assert_eq!(again.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&again), fp);
 }

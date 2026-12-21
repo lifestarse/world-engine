@@ -114,7 +114,9 @@ impl<S: EventStore> Engine<S> {
             e.read_only = true;
             return Ok(e);
         }
-        let fingerprint = e.fingerprint();
+        let fingerprint = e
+            .fingerprint()
+            .map_err(|x| LoadError::Snapshot(x.to_string()))?;
         e.emit(WorldEvent::Resumed { fingerprint });
         e.commit(false, false)
             .map_err(|x| LoadError::Replay(x.to_string()))?;
@@ -136,7 +138,10 @@ impl<S: EventStore> Engine<S> {
                 continue;
             }
             if row.at > self.st.now {
-                self.run(row.at, true);
+                if let Some(fault) = self.run(row.at, true).fault {
+                    result = Err(LoadError::Replay(format!("row {}: {fault}", row.seq.0)));
+                    break;
+                }
             }
             if self.st.now != row.at && !matches!(w, WorldEvent::Advanced { .. }) {
                 result = Err(LoadError::Replay(format!(
@@ -145,14 +150,19 @@ impl<S: EventStore> Engine<S> {
                 )));
                 break;
             }
-            self.apply_input(&w);
+            if let Err(e) = self.apply_input(row.seq, &w) {
+                result = Err(e);
+                break;
+            }
         }
         self.replaying = false;
         result
     }
 
-    /// Applies one logged input.
-    fn apply_input(&mut self, w: &WorldEvent) {
+    /// Applies one logged input (row `seq`); an engine error of the world loop that runs after
+    /// it is returned as a replay error of that row.
+    fn apply_input(&mut self, seq: EventSeq, w: &WorldEvent) -> Result<(), LoadError> {
+        let at_row = |e: String| LoadError::Replay(format!("row {}: {e}", seq.0));
         match w {
             WorldEvent::Attached { controller, person } => {
                 self.next_controller = controller.0.saturating_sub(1);
@@ -173,11 +183,11 @@ impl<S: EventStore> Engine<S> {
             } => {
                 let _ = self.observe(*controller);
                 self.apply_intent(*controller, normalized, issues);
-                self.settle();
+                self.settle().map_err(|e| at_row(e.to_string()))?;
             }
             WorldEvent::Deferred { controller, .. } => {
                 self.defer_inner(*controller);
-                self.settle();
+                self.settle().map_err(|e| at_row(e.to_string()))?;
             }
             WorldEvent::Waited {
                 controller,
@@ -185,7 +195,7 @@ impl<S: EventStore> Engine<S> {
                 ..
             } => {
                 self.wait_inner(*controller, we_core::time::Span::minutes(*minutes));
-                self.settle();
+                self.settle().map_err(|e| at_row(e.to_string()))?;
             }
             WorldEvent::Autopilot { controller, on } => {
                 let _ = self.set_autopilot(*controller, *on);
@@ -202,12 +212,17 @@ impl<S: EventStore> Engine<S> {
                     let _ = self.admit(*scene, p);
                 }
             }
-            WorldEvent::LongSkip { to, .. } => self.long_skip(*to),
+            WorldEvent::LongSkip { to, .. } => {
+                self.long_skip(*to).map_err(|e| at_row(e.to_string()))?;
+            }
             WorldEvent::Advanced { to } if *to > self.st.now => {
-                self.run(*to, true);
+                if let Some(fault) = self.run(*to, true).fault {
+                    return Err(at_row(fault));
+                }
             }
             _ => {}
         }
+        Ok(())
     }
 
     /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
@@ -229,7 +244,9 @@ impl<S: EventStore> Engine<S> {
         self.load_snapshot(&bytes)
             .map_err(RollbackError::Snapshot)?;
         self.rows_since_snapshot = 0;
-        let fingerprint = self.fingerprint();
+        let fingerprint = self
+            .fingerprint()
+            .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
         self.emit(WorldEvent::RolledBack { to, fingerprint });
         self.commit(false, false)
             .map_err(|e| RollbackError::Snapshot(e.to_string()))?;

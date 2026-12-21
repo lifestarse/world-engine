@@ -38,17 +38,17 @@ fn verbs(ev: &[SimEvent]) -> BTreeMap<String, usize> {
 #[test]
 fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
     let (mut a, mut b, mut c) = (full(42, 12), full(42, 12), full(43, 12));
-    assert_eq!(a.fingerprint(), b.fingerprint(), "genesis is a function of the seed");
-    assert_ne!(a.fingerprint(), c.fingerprint(), "another seed is another world");
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&b), "genesis is a function of the seed");
+    assert_ne!(fingerprint_of(&a), fingerprint_of(&c), "another seed is another world");
     assert_eq!(a.info(), b.info());
     for e in [&mut a, &mut b, &mut c] {
         let r = e.advance(Span::std_days(4));
         assert_eq!(r.stopped, StopReason::BudgetSpent);
     }
     assert_eq!(a.now(), b.now());
-    assert_eq!(a.fingerprint(), b.fingerprint(), "two runs of one seed end in the same state");
-    assert_ne!(a.fingerprint(), c.fingerprint());
-    assert_ne!(a.fingerprint(), we_core::canon::Hash128::ZERO);
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&b), "two runs of one seed end in the same state");
+    assert_ne!(fingerprint_of(&a), fingerprint_of(&c));
+    assert_ne!(fingerprint_of(&a), we_core::canon::Hash128::ZERO);
     // Not only the state: the logs are the same row for row.
     let (la, lb) = (sim_events(&a), sim_events(&b));
     assert!(!la.is_empty());
@@ -58,7 +58,7 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
     for e in [&mut a, &mut b] {
         e.advance(Span::std_days(45));
     }
-    assert_eq!(a.fingerprint(), b.fingerprint(), "a long skip is deterministic too");
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&b), "a long skip is deterministic too");
     // Every row carries the instant it happened at, not the end of the call that produced it:
     // the 45 skipped days are spread over the log, and the log never goes back in time.
     let rows = a.god().events(we_core::id::EventSeq(1), we_core::id::EventSeq(u64::MAX)).unwrap();

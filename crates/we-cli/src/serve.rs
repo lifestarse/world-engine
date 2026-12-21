@@ -184,6 +184,20 @@ pub fn report_json(r: &StepReport) -> Value {
     val(r)
 }
 
+/// The reply to `step` / `advance`: the report, or the engine error behind a `Fault` stop.
+fn stepped(r: &StepReport) -> Result<Reply, ProtoError> {
+    match &r.fault {
+        Some(fault) => Err(ProtoError::new("engine", fault.clone())),
+        None => Ok(reply(report_json(r))),
+    }
+}
+
+/// The fingerprint of the world, or the snapshot error that leaves it without one.
+fn fingerprint<S: EventStore>(e: &Engine<S>) -> Result<we_core::canon::Hash128, ProtoError> {
+    e.fingerprint()
+        .map_err(|x| ProtoError::new("snapshot", x.to_string()))
+}
+
 /// One protocol session over an engine.
 pub struct Server<S: EventStore> {
     engine: Engine<S>,
@@ -343,7 +357,7 @@ impl<S: EventStore> Server<S> {
                     "seed": e.seed().0,
                     "now": val(&e.now()),
                     "head": e.head().0,
-                    "fingerprint": val(&e.fingerprint()),
+                    "fingerprint": val(&fingerprint(e)?),
                     "god": self.god,
                     "ops": OPS,
                     "god_ops": GOD_OPS,
@@ -398,7 +412,7 @@ impl<S: EventStore> Server<S> {
                 if ms < 0 {
                     return Err(ProtoError::new("bad_request", "budget_ms < 0"));
                 }
-                Ok(reply(report_json(&self.do_step(Span::ms(ms)))))
+                stepped(&self.do_step(Span::ms(ms)))
             }
             "advance" => {
                 let span = match (opt::<i64>(&req, "span_ms")?, req.get("until")) {
@@ -425,7 +439,7 @@ impl<S: EventStore> Server<S> {
                         ))
                     }
                 };
-                Ok(reply(report_json(&self.do_advance(span))))
+                stepped(&self.do_advance(span))
             }
             "observe" => {
                 let c = self.controller(&req)?;
@@ -478,9 +492,13 @@ impl<S: EventStore> Server<S> {
                 Ok(reply(json!({"scene": got.map(|s| s.to_string())})))
             }
             "save_point" => {
-                let seq = e
-                    .save_point()
-                    .map_err(|x| ProtoError::new("store", x.to_string()))?;
+                let seq = e.save_point().map_err(|x| {
+                    let code = match x {
+                        we_world::EngineError::Store(_) => "store",
+                        _ => "snapshot",
+                    };
+                    ProtoError::new(code, x.to_string())
+                })?;
                 Ok(reply(json!({"seq": seq.0})))
             }
             "save_points" => {
@@ -503,11 +521,11 @@ impl<S: EventStore> Server<S> {
                 Ok(reply(json!({
                     "now": val(&e.now()),
                     "head": e.head().0,
-                    "fingerprint": val(&e.fingerprint()),
+                    "fingerprint": val(&fingerprint(e)?),
                 })))
             }
             "fingerprint" => Ok(reply(json!({
-                "fingerprint": val(&e.fingerprint()),
+                "fingerprint": val(&fingerprint(e)?),
                 "now": val(&e.now()),
                 "head": e.head().0,
             }))),
@@ -515,7 +533,7 @@ impl<S: EventStore> Server<S> {
                 let head = e
                     .close()
                     .map_err(|x| ProtoError::new("store", x.to_string()))?;
-                let body = json!({"head": head.0, "fingerprint": val(&e.fingerprint())});
+                let body = json!({"head": head.0, "fingerprint": val(&fingerprint(e)?)});
                 if op == "quit" {
                     self.done = true;
                 }
@@ -668,7 +686,7 @@ mod tests {
     #[test]
     fn looking_never_changes_the_world() {
         let mut s = server(5, true);
-        let fp = s.engine().fingerprint();
+        let fp = s.engine().fingerprint().expect("fingerprint");
         let looks = [
             json!({"op": "hello"}),
             json!({"op": "info"}),
@@ -683,7 +701,7 @@ mod tests {
             let out = s.handle(&r.to_string());
             assert_eq!(out[0]["ok"], true, "{r} -> {:?}", out);
         }
-        assert_eq!(s.engine().fingerprint(), fp);
+        assert_eq!(s.engine().fingerprint().expect("fingerprint"), fp);
     }
 
     #[test]

@@ -41,16 +41,16 @@ fn bare_genesis_creates_the_household_and_a_first_snapshot() {
 #[test]
 fn same_seed_same_world_other_seed_other_world() {
     let (mut a, mut b, mut c) = (bare(11, 8), bare(11, 8), bare(12, 8));
-    assert_eq!(a.fingerprint(), b.fingerprint());
-    assert_ne!(a.fingerprint(), c.fingerprint());
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&b));
+    assert_ne!(fingerprint_of(&a), fingerprint_of(&c));
     for e in [&mut a, &mut b, &mut c] {
         let r = e.advance(Span::std_days(3));
         assert_eq!(r.stopped, StopReason::BudgetSpent);
     }
     assert_eq!(a.now(), b.now());
-    assert_eq!(a.fingerprint(), b.fingerprint());
-    assert_ne!(a.fingerprint(), c.fingerprint());
-    assert_ne!(a.fingerprint(), we_core::canon::Hash128::ZERO);
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&b));
+    assert_ne!(fingerprint_of(&a), fingerprint_of(&c));
+    assert_ne!(fingerprint_of(&a), we_core::canon::Hash128::ZERO);
 }
 
 #[test]
@@ -78,9 +78,9 @@ fn advance_is_step_size_independent() {
         assert!(guard < 10_000);
     }
     assert_eq!(whole.now(), hours.now());
-    assert_eq!(whole.fingerprint(), hours.fingerprint());
-    assert_eq!(whole.fingerprint(), odd.fingerprint());
-    assert_eq!(whole.fingerprint(), steps.fingerprint());
+    assert_eq!(fingerprint_of(&whole), fingerprint_of(&hours));
+    assert_eq!(fingerprint_of(&whole), fingerprint_of(&odd));
+    assert_eq!(fingerprint_of(&whole), fingerprint_of(&steps));
 }
 
 #[test]
@@ -92,11 +92,11 @@ fn advance_moves_the_clock_and_logs_events() {
     assert!(r.events > 0);
     assert!(r.waiting.is_empty());
     // A zero or negative span does nothing.
-    let fp = e.fingerprint();
+    let fp = fingerprint_of(&e);
     let r = e.advance(Span::ZERO);
     assert_eq!((r.now, r.events), (e.now(), 0));
     e.advance(Span::minutes(-5));
-    assert_eq!(e.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&e), fp);
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn a_long_skip_demotes_and_promotes_again() {
     // Deterministic.
     let mut f = bare(31, 6);
     f.advance(Span::std_days(45));
-    assert_eq!(e.fingerprint(), f.fingerprint());
+    assert_eq!(fingerprint_of(&e), fingerprint_of(&f));
 }
 
 #[test]

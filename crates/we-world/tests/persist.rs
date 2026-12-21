@@ -13,24 +13,24 @@ use we_world::{ControlMode, Engine, LoadError, RollbackError, StopReason, WorldE
 fn rollback_returns_to_the_save_point_and_the_future_repeats() {
     let mut e = bare(71, 5);
     e.run_until_decision(Span::hours(5));
-    let fp0 = e.fingerprint();
+    let fp0 = fingerprint_of(&e);
     let t0 = e.now();
     let sp = e.save_point().unwrap();
     assert_eq!(e.save_points().unwrap(), vec![sp]);
     e.run_until_decision(Span::hours(7));
-    let fp1 = e.fingerprint();
+    let fp1 = fingerprint_of(&e);
     assert_ne!(fp0, fp1);
     e.rollback(sp).unwrap();
     assert_eq!(e.now(), t0);
-    assert_eq!(e.fingerprint(), fp0);
+    assert_eq!(fingerprint_of(&e), fp0);
     e.run_until_decision(Span::hours(7));
-    assert_eq!(e.fingerprint(), fp1);
+    assert_eq!(fingerprint_of(&e), fp1);
     // Only save points are rollback targets; a failed rollback changes nothing.
     assert!(matches!(
         e.rollback(EventSeq(2)),
         Err(RollbackError::NotKept(_))
     ));
-    assert_eq!(e.fingerprint(), fp1);
+    assert_eq!(fingerprint_of(&e), fp1);
     assert!(e
         .god()
         .events_of::<WorldEvent>()
@@ -49,15 +49,15 @@ fn a_closed_world_reopens_identical() {
     let mut e = bare(72, 5);
     e.run_until_decision(Span::hours(9));
     e.close().unwrap();
-    let (fp, now) = (e.fingerprint(), e.now());
+    let (fp, now) = (fingerprint_of(&e), e.now());
     let mut again = Engine::open(e.into_store(), None).unwrap();
-    assert_eq!((again.fingerprint(), again.now()), (fp, now));
+    assert_eq!((fingerprint_of(&again), again.now()), (fp, now));
     // Both continue the same way.
     let mut fresh = bare(72, 5);
     fresh.run_until_decision(Span::hours(9));
     fresh.run_until_decision(Span::hours(4));
     again.run_until_decision(Span::hours(4));
-    assert_eq!(again.fingerprint(), fresh.fingerprint());
+    assert_eq!(fingerprint_of(&again), fingerprint_of(&fresh));
 }
 
 #[test]
@@ -86,11 +86,11 @@ fn an_unclosed_world_is_replayed_from_its_log() {
     e.run_until_decision(Span::hours(2));
     let home = e.info().home_site;
     e.watch(home, true);
-    let (fp, now) = (e.fingerprint(), e.now());
+    let (fp, now) = (fingerprint_of(&e), e.now());
     // No close: the only snapshot is the genesis one; everything after it is replayed.
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!(again.now(), now);
-    assert_eq!(again.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&again), fp);
     assert!(again
         .god()
         .events_of::<WorldEvent>()
@@ -110,10 +110,10 @@ fn a_planned_scene_survives_reopening() {
     e.run_until_decision(Span::minutes(1));
     let open: Vec<_> = e.god().open_scenes();
     assert!(!open.is_empty());
-    let fp = e.fingerprint();
+    let fp = fingerprint_of(&e);
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!(again.god().open_scenes(), open);
-    assert_eq!(again.fingerprint(), fp);
+    assert_eq!(fingerprint_of(&again), fp);
 }
 
 #[test]
@@ -133,8 +133,8 @@ fn snapshots_follow_the_row_policy() {
     let mut e =
         Engine::genesis(we_core::id::WorldSeed(74), &spec(4), cfg, MemStore::new()).unwrap();
     e.run_until_decision(Span::hours(26));
-    let (fp, now) = (e.fingerprint(), e.now());
+    let (fp, now) = (fingerprint_of(&e), e.now());
     // The periodic snapshot is recent: reopening needs only a short replay and lands on the same world.
     let again = Engine::open(e.into_store(), None).unwrap();
-    assert_eq!((again.fingerprint(), again.now()), (fp, now));
+    assert_eq!((fingerprint_of(&again), again.now()), (fp, now));
 }

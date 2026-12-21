@@ -88,6 +88,7 @@ fn until_decision<S: EventStore>(
             StopReason::ControlledPersonDied(d) if d == c => return Ok((false, r.stopped)),
             StopReason::ControlledPersonDied(_) => {}
             StopReason::WorldEnded => return Ok((false, r.stopped)),
+            StopReason::Fault => return Err(crate::error::fault_error(&r)),
             StopReason::BudgetSpent => {
                 if e.now() >= target {
                     return Ok((e.waiting().contains(&c), r.stopped));
@@ -195,7 +196,7 @@ pub fn observe_on<S: EventStore>(
         "attached": attached,
         "now": val(&e.now()),
         "head": head,
-        "fingerprint": val(&e.fingerprint()),
+        "fingerprint": val(&e.fingerprint()?),
     }))
 }
 

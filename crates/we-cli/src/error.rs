@@ -4,7 +4,9 @@
 //! \[NEW\] 4 for a runtime failure that is none of those (I/O, a locked save, a failed genesis).
 use serde_json::{json, Value};
 use we_core::record::StoreError;
-use we_world::{AttachError, ControlError, GenesisError, LoadError, RollbackError, SceneError};
+use we_world::{
+    AttachError, ControlError, EngineError, GenesisError, LoadError, RollbackError, SceneError,
+};
 
 /// Everything went well.
 pub const EXIT_OK: i32 = 0;
@@ -136,6 +138,7 @@ pub fn control_code(e: &ControlError) -> &'static str {
         ControlError::NotAttached(_) => "not_attached",
         ControlError::Died(_) => "died",
         ControlError::Observation(_) => "observation",
+        ControlError::Engine(_) => "engine",
     }
 }
 
@@ -161,6 +164,23 @@ impl From<ControlError> for CliError {
     fn from(e: ControlError) -> CliError {
         CliError::runtime(control_code(&e), e.to_string())
     }
+}
+
+impl From<EngineError> for CliError {
+    fn from(e: EngineError) -> CliError {
+        let d = e.to_string();
+        match e {
+            EngineError::Store(s) => CliError::from(s),
+            EngineError::Scene(s) => CliError::usage(scene_code(&s), d),
+            EngineError::Snapshot(_) => CliError::runtime("snapshot", d),
+            EngineError::Sim(_) => CliError::runtime("engine", d),
+        }
+    }
+}
+
+/// The engine error behind a `StopReason::Fault` report.
+pub fn fault_error(r: &we_world::StepReport) -> CliError {
+    CliError::runtime("engine", r.fault.clone().unwrap_or_else(|| "engine fault".into()))
 }
 
 impl From<std::io::Error> for CliError {
