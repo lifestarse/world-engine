@@ -36,7 +36,7 @@ pub mod upkeep;
 
 pub use config::{EngineConfig, GenesisMode, SayOverMode, SceneConfig, UrgeWeights};
 pub use control::{life_stage, BodyFilter, ControlMode, Embodiable, Session, LIFE_STAGES};
-pub use dispatch::FamilyRegistry;
+pub use dispatch::{ActsSetup, FamilyRegistry};
 pub use engine::{Engine, SceneFailure, StepReport, StopReason};
 pub use error::{
     AttachError, ControlError, EngineError, GenesisError, LoadError, RollbackError, SceneError,

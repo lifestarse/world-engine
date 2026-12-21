@@ -885,7 +885,7 @@ impl<S: EventStore> Engine<S> {
             classes: if fight {
                 Vec::new()
             } else {
-                self.free_classes.clone()
+                self.acts.classes.clone()
             },
             numeric,
         })

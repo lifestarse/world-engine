@@ -90,7 +90,8 @@ impl From<GenesisError> for CliError {
             GenesisError::Store(s) => CliError::from(s),
             GenesisError::Cosmos(_)
             | GenesisError::NoSuitablePlace { .. }
-            | GenesisError::Sim(_) => CliError::runtime("genesis", d),
+            | GenesisError::Sim(_)
+            | GenesisError::Acts(_) => CliError::runtime("genesis", d),
         }
     }
 }

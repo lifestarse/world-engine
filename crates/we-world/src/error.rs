@@ -17,6 +17,9 @@ pub enum GenesisError {
     NoSuitablePlace { tries: u32, last: String },
     #[error("world state: {0}")]
     Sim(String),
+    /// The act families or their merged catalogue could not be built (embedded tables).
+    #[error("act catalogue: {0}")]
+    Acts(String),
     #[error("store: {0}")]
     Store(#[from] StoreError),
     #[error("the store already holds a world")]
