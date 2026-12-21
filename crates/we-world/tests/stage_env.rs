@@ -125,35 +125,119 @@ fn scenes_on_a_planet_have_an_environment() {
     assert!(e.open_scenes().iter().all(|s| e.god().scene(*s).is_some()));
 }
 
-/// A fought scene to its end: fingerprint and the scene events.
-fn fought(seed: u64) -> (String, usize) {
+/// What a fought scene left behind: the golden values and what the fight did.
+struct Fought {
+    fp: String,
+    events: usize,
+    /// Fight codes of the scene, in order.
+    codes: Vec<String>,
+    /// Largest distance any fighter got from the point it was seated at, m.
+    moved_m: f64,
+    /// Wounds of the opponent when the scene closed.
+    wounds: usize,
+    end: String,
+    reason: Option<we_contracts::scales::FightEndReason>,
+}
+
+/// A fought scene to its end. The controlled fighter (side 1) and the NPC (side 2) start within
+/// arm's reach in the middle of the arena. The controller strikes (or closes in when the other is
+/// out of reach) for `ROUNDS` decisions, then surrenders, which ends the fight as won by side 2.
+fn fought(seed: u64) -> Fought {
+    const ROUNDS: usize = 10;
     let mut e = bare(seed, 4);
     let p = people(&e);
+    let c = e.attach(p[0], ControlMode::External).unwrap();
     let place = e
         .god()
         .state()
         .whereabouts
         .place_of(ActorId::Person(p[0]))
         .unwrap();
-    e.open_scene(spec(
-        &e,
-        "g.fight",
-        SceneKind::Fight,
-        place,
-        vec![role(p[0], Some(1)), role(p[1], Some(2))],
-        3,
-        12,
-    ))
-    .unwrap();
-    e.run_until_decision(Span::minutes(5));
-    let n = e
+    let at = |x: f64| Some(we_core::geo::Xy::new(x, 2.4));
+    let mut cast = vec![role(p[0], Some(1)), role(p[1], Some(2))];
+    cast[0].at_m = at(2.0);
+    cast[1].at_m = at(2.6);
+    let id = e
+        .open_scene(spec(&e, "g.fight", SceneKind::Fight, place, cast, 3, 40))
+        .unwrap();
+    let seats: std::collections::BTreeMap<ActorId, we_core::geo::Xy> = e
         .god()
-        .events_of::<WorldEvent>()
+        .scene(id)
         .unwrap()
+        .scene
+        .actors
         .iter()
-        .filter(|w| w.scene().is_some())
-        .count();
-    (e.fingerprint().hex(), n)
+        .filter_map(|(a, x)| Some((*a, x.pos?)))
+        .collect();
+    let mut codes: Vec<String> = Vec::new();
+    let mut moved_m = 0.0f64;
+    let mut seen = 0;
+    let mut decisions = 0;
+    loop {
+        let r = e.run_until_decision(Span::minutes(3));
+        if let Some(run) = e.god().scene(id) {
+            for ev in &run.scene.events[seen..] {
+                if let we_links::scene::SceneEventKind::Fight { code, .. } = &ev.kind {
+                    codes.push(code.clone());
+                }
+            }
+            seen = run.scene.events.len();
+            for (a, x) in &run.scene.actors {
+                if let (Some(s), Some(q)) = (seats.get(a), x.pos) {
+                    moved_m = moved_m.max(s.dist(q));
+                }
+            }
+        }
+        if r.stopped != StopReason::NeedDecision || !e.open_scenes().contains(&id) {
+            break;
+        }
+        let obs = e.observe(c).unwrap();
+        let find = |verb: &str, aimed: bool| {
+            obs.menu
+                .iter()
+                .find(|m| m.verb.as_str() == verb && m.target.is_some() == aimed)
+                .map(|m| m.id)
+        };
+        let pick = if decisions < ROUNDS {
+            find("strike", true).or_else(|| find("approach", true))
+        } else {
+            find("surrender", false)
+        };
+        decisions += 1;
+        match pick {
+            Some(i) => e.submit(c, Intent::pick(i)).unwrap(),
+            None => e.submit(c, Intent::wait()).unwrap(),
+        };
+    }
+    e.run_until_decision(Span::minutes(5));
+    assert!(e.open_scenes().is_empty(), "the fight scene is still open");
+    let evs = e.god().events_of::<WorldEvent>().unwrap();
+    let (end, reason) = evs
+        .iter()
+        .find_map(|w| match w {
+            WorldEvent::SceneClosed {
+                scene,
+                end,
+                fight_reason,
+                ..
+            } if *scene == id => Some((end.clone(), *fight_reason)),
+            _ => None,
+        })
+        .expect("the fight scene closed");
+    let wounds = e
+        .god()
+        .person(p[1])
+        .and_then(|x| x.body.as_ref().map(|b| b.wounds.len()))
+        .unwrap_or(0);
+    Fought {
+        fp: e.fingerprint().hex(),
+        events: evs.iter().filter(|w| w.scene().is_some()).count(),
+        codes,
+        moved_m,
+        wounds,
+        end,
+        reason,
+    }
 }
 
 /// A controller in a daily scene who waits every moment; then the daily mode.
@@ -194,12 +278,22 @@ fn controlled(seed: u64) -> String {
 
 #[test]
 fn scene_goldens() {
-    let (fp, n) = fought(5);
-    assert_eq!(fought(5), (fp.clone(), n));
+    let f = fought(5);
+    // The golden pins a real fight (goldens:G4): blows landed, somebody moved, the fight ended it.
+    assert!(f.codes.iter().any(|c| c == "hit"), "no blow landed: {:?}", f.codes);
+    assert!(f.wounds > 0, "the opponent took no wound");
+    assert!(f.moved_m > 0.1, "nobody moved ({} m)", f.moved_m);
+    assert!(
+        matches!(f.end.as_str(), "won" | "fled" | "parted" | "both_out") && f.reason.is_some(),
+        "the fight did not end the scene: end {} reason {:?}",
+        f.end,
+        f.reason
+    );
+    let again = fought(5);
+    assert_eq!((&again.fp, again.events), (&f.fp, f.events));
     let ctl = controlled(9);
     assert_eq!(controlled(9), ctl);
-    let got =
-        serde_json::json!({ "fight_seed5": fp, "fight_scene_events": n, "controlled_seed9": ctl });
+    let got = serde_json::json!({ "fight_seed5": f.fp, "fight_scene_events": f.events, "controlled_seed9": ctl });
     // A missing golden is a failure; a bless needs WE_BLESS=1, WE_BLESS_ONLY and a reason.
     check_golden("scene_goldens", "scenes.json", &got);
 }
