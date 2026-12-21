@@ -10,7 +10,7 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 - B1 OPEN: we-world engine.rs:~269-274 and scene.rs:~2585-2588 return Hash128::ZERO when snapshot serialization fails. Return an error instead.
 - B2 OPEN: we-world persist.rs:~132-134 silently skips undecodable event rows during replay; ~159-202 discard replay errors with `let _ =`. Surface them (error or explicit corruption report).
 - B3 OPEN: engine.rs:~622-624 turns a failed journal commit into a gap and returns a normal StepReport. A failed commit must be an error.
-- B4 OPEN: scene.rs:~1069-1075 swallows reg.resolve(...) errors into a gap and continues with Vec::new().
+- B4 RESOLVED (c86e5a7, fix ea0bf7e): a reg.resolve error now fails the scene via fail_scene (SceneFailed row, StepReport::failed, end SCENE_FAILED) instead of a gap + Vec::new(); test a_link_error_fails_the_scene_loudly.
 
 ## C. Stubbed / disconnected core paths
 - C1 OPEN: we-world dispatch.rs:~218 and ~318 always set props: Vec::new(); ~252 rebuilds FamilyRegistry::standard() per act (build once per world). we-acts advance_processes is never called outside we-acts tests — wire multi-step processes into the world loop.

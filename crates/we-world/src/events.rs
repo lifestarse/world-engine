@@ -13,6 +13,7 @@ use we_core::event::{Audience, EventPayload};
 use we_core::id::{ActorId, EventSeq, PersonId, PlaceId, SceneId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::Instant;
+use we_links::{LinkId, Point};
 
 /// Why an actor left a scene (w3 3.14).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,10 @@ pub enum LeftReason {
     Fled,
     Died,
 }
+
+/// The `SceneClosed` end of a scene that a link error stopped (w2 3.1). It is no rule kind of
+/// the scene spec: the links see it as the fault `world.failed` (`SceneEnd::Fault`).
+pub const SCENE_FAILED: &str = "failed";
 
 /// The typed payload of the world layer.
 // Events are built once and encoded at once; boxing the intent rows would only add indirection.
@@ -148,6 +153,16 @@ pub enum WorldEvent {
         deed: String,
         actor: ActorId,
         perceivers: Vec<ActorId>,
+    },
+    /// A link failed inside a scene (w2 3.1: a `LinkError` is never swallowed, the scene fails
+    /// loudly). Emitted for the first failure of a moment or of the scene end; the scene is then
+    /// closed with the end [`SCENE_FAILED`] (`SceneClosed`), and the failure is listed in
+    /// `StepReport::failed`.
+    SceneFailed {
+        scene: SceneId,
+        link: LinkId,
+        point: Point,
+        error: String,
     },
     SceneClosed {
         scene: SceneId,
