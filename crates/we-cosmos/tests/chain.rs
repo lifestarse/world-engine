@@ -5,7 +5,7 @@ use we_contracts::genesis::{GenesisSpec, PlanetPreset};
 use we_contracts::ports::PlanetCosmos;
 use we_contracts::world::{LifeConfig, RefineLevel};
 use we_core::id::WorldSeed;
-use we_cosmos::assembly::{assemble, assemble_world};
+use we_cosmos::assembly::{assemble, assemble_world, cell_region_id};
 use we_cosmos::{CosmosConfig, CosmosError, LifeService, Origin, PlanetCosmosService};
 
 fn svc() -> PlanetCosmosService {
@@ -42,6 +42,16 @@ fn default_genesis_models_build_for_seeds_0_to_29() {
         assert_eq!(c.validate(), Vec::<String>::new(), "seed {seed:?}");
         assert!(!c.regions.is_empty() && c.population() == 0.0);
         assert!(c.regions.iter().all(|r| r.radius_km > 0.0 && r.coast_km >= 0.0 && r.lat.abs() <= 90.0));
+        // Every cell of a landmass names that landmass's region; sea cells name none (REQ-COSMOS-10).
+        for l in &m.planet.continents {
+            let want = format!("r{}", l.id);
+            assert!(l.cells.iter().all(|&i| cell_region_id(&m.planet, i).as_deref() == Some(want.as_str())), "seed {seed:?} land {}", l.id);
+        }
+        for sea in m.planet.columns.sea.as_slice().iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i as u32) {
+            assert_eq!(cell_region_id(&m.planet, sea), None, "seed {seed:?} sea cell {sea}");
+        }
+        assert_eq!(cell_region_id(&m.planet, u32::MAX), None);
+        assert!(c.regions.iter().all(|r| m.planet.continents.iter().any(|l| format!("r{}", l.id) == r.id)), "seed {seed:?}");
     }
 }
 
