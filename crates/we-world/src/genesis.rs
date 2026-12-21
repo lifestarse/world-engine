@@ -149,7 +149,7 @@ pub fn derive(
                     .is_some_and(|s| s.country_id.is_some());
                 let pop = we_contracts::consistency::population_errors(&map);
                 if in_country && pop.is_empty() && home.check().is_ok() {
-                    let home_reasons = lore.site_reasons.get(&home.city_id).cloned().unwrap_or_default();
+                    let home_reasons = home_reasons(&lore, home.city_id)?;
                     return Ok(Derived {
                         model: Some(Arc::new(model)),
                         society: Some(Arc::new(society)),
@@ -375,6 +375,15 @@ pub const HH_PARTNER_WORKS: f64 = 0.5;
 pub const HH_ELDER: f64 = 0.15;
 /// Most children of one genesis household \[NEW\] \[unverified\].
 pub const HH_MAX_CHILDREN: u64 = 4;
+/// Site reasons of the home settlement in the map lore. The society engine records reasons for
+/// every settlement of the map, so a home missing there is a broken map, not a site without tags.
+pub fn home_reasons(lore: &we_society::engine::MapLore, home: SiteId) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
+    lore.site_reasons
+        .get(&home)
+        .cloned()
+        .ok_or_else(|| GenesisError::Sim(format!("home settlement {home:?} has no site reasons in the map lore")))
+}
+
 /// Age range of household heads \[NEW\] \[unverified\]: the density falls linearly from the
 /// youngest to zero at the oldest (a pre-modern survival-shaped prior), so the age pyramid
 /// thins out smoothly instead of ending at a cliff (WB-10).
@@ -898,6 +907,61 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// Households of `want` persons at a bare site whose jobs come from `place`.
+    fn households_at(place: &JobPlace, want: u32) -> WorldState {
+        let cfg = EngineConfig::bare();
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        let seed = WorldSeed(77);
+        let d = derive(seed, &spec, &cfg).unwrap();
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let mut st = WorldState::new(seed, d.start());
+        st.add_site(SiteState::new(BARE_SITE, BARE_LAT, BARE_LON, d.start()));
+        add_households(&mut st, &or, BARE_SITE, want, None, place, &mut Vec::new()).unwrap();
+        st
+    }
+
+    #[test]
+    fn genesis_household_heads_take_the_f5_weighted_job_of_their_place() {
+        // A harbour town of rank 2 at the medieval tier: town-only, rank-2 and harbour-tag rows open.
+        let place = JobPlace { tier: 3, rank: 2, in_town: true, reasons: vec![we_society::geo::Reason::Harbor] };
+        let st = households_at(&place, 600);
+        let pack = we_society::household::HouseholdPack::builtin();
+        let rows = pack.job_rows(place.tier, place.rank, place.in_town, &place.reasons);
+        let mut heads = 0;
+        for (_, p) in st.people.iter() {
+            let Some(k) = p.core.natural.strip_prefix("genesis.hh.").and_then(|r| r.strip_suffix(".head")) else { continue };
+            heads += 1;
+            // Each head's job is the F.5 weighted pick of its own "occ" draw (not a uniform pick).
+            let u = we_core::rng::Stream::root(st.seed).domain(DOMAIN_GENESIS).sub(k.parse::<u32>().unwrap()).unit("occ");
+            let want = we_society::household::weighted(&rows, u).map(|j| j.occupation.as_str());
+            assert_eq!(p.core.occupation.as_deref(), want, "head {k}");
+        }
+        assert!(heads > 50, "{heads}");
+        // Town-only, rank-gated and harbour-tag rows are all drawn here.
+        let occs = |st: &WorldState| -> std::collections::BTreeSet<String> { st.people.iter().filter_map(|(_, p)| p.core.occupation.clone()).collect() };
+        let town = occs(&st);
+        for o in ["merchant", "scribe", "smith", "fisher"] {
+            assert!(town.contains(o), "{o}: {town:?}");
+        }
+        // A rank-0 countryside draws only rows open there: no town, rank-gated or harbour row.
+        let village_place = JobPlace { tier: 3, rank: 0, in_town: false, reasons: Vec::new() };
+        let open: std::collections::BTreeSet<&str> = pack.job_rows(3, 0, false, &[]).into_iter().map(|(j, _)| j.occupation.as_str()).collect();
+        let village = occs(&households_at(&village_place, 600));
+        assert!(village.iter().all(|o| open.contains(o.as_str())), "{village:?} not in {open:?}");
+        for o in ["merchant", "scribe", "smith", "fisher", "priest", "guard"] {
+            assert!(!open.contains(o), "{o}");
+        }
+    }
+
+    #[test]
+    fn a_home_missing_from_the_map_lore_is_an_error() {
+        let lore = we_society::engine::MapLore::default();
+        assert!(matches!(home_reasons(&lore, BARE_SITE), Err(GenesisError::Sim(_))));
+        let mut lore = lore;
+        lore.site_reasons.insert(BARE_SITE, vec![we_society::geo::Reason::Coast]);
+        assert_eq!(home_reasons(&lore, BARE_SITE).unwrap(), vec![we_society::geo::Reason::Coast]);
     }
 
     #[test]

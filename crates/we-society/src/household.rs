@@ -200,12 +200,13 @@ pub fn weighted<T: Copy>(rows: &[(T, f64)], u: f64) -> Option<T> {
 
 impl Household {
     /// Draw with the built-in packs.
-    pub fn draw(i: &HomeInput<'_>) -> Household {
+    pub fn draw(i: &HomeInput<'_>) -> Result<Household, PackError> {
         Household::draw_with(i, HouseholdPack::builtin())
     }
 
-    /// Draw with a given pack (validate it first: a pack with no job for the tier falls back to "farmer").
-    pub fn draw_with(i: &HomeInput<'_>, pack: &HouseholdPack) -> Household {
+    /// Draw with a given pack. A pack with no job open at this place is refused with
+    /// [`PackError::NoJob`] ([`HouseholdPack::validate`] rules that out for its tiers).
+    pub fn draw_with(i: &HomeInput<'_>, pack: &HouseholdPack) -> Result<Household, PackError> {
         let life: Stream = stream(i.seed, DOM_HOME).sub("life");
         fn u(s: &Stream, k: impl KeyPart) -> f64 {
             s.unit(k)
@@ -225,8 +226,7 @@ impl Household {
         };
         // Job.
         let rows = pack.job_rows(tier, i.rank, i.in_town, i.reasons);
-        let fallback = JobSpec { occupation: "farmer".into(), workplace: "farm".into(), wage: 0.8, min_rank: 0, item: "sickle".into(), scope: JobScope::Anywhere, first_tier: 0, last_tier: 6 };
-        let job: &JobSpec = weighted(&rows, u(&life, "job")).unwrap_or(&fallback);
+        let job: &JobSpec = weighted(&rows, u(&life, "job")).ok_or_else(|| PackError::NoJob { pack: pack.name.clone(), tier })?;
         // Family.
         let mut people: Vec<HomePerson> = Vec::new();
         for (r, chance, here) in FAMILY {
@@ -288,7 +288,7 @@ impl Household {
         let mut things: Vec<(f64, &str)> = pack.things.iter().map(|t| (u(&life, ("thing", t.as_str())), t.as_str())).collect();
         things.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
         belongings.extend(things.iter().take(2 + (3.0 * u(&life, "things")) as usize).map(|t| t.1.to_string()));
-        Household {
+        Ok(Household {
             place_kind,
             site_tag,
             occupation: job.occupation.clone(),
@@ -303,7 +303,7 @@ impl Household {
             street: (u(&life, "street") * 1000.0) as u32,
             house: 1 + (120.0 * u(&life, "house")) as u32,
             flat: i.in_town.then(|| 1 + (80.0 * u(&life, "flat")) as u32),
-        }
+        })
     }
 }
 
@@ -356,7 +356,7 @@ mod tests {
         };
         custom.validate(0..=6).unwrap();
         let i = HomeInput { seed: 3, tier: TechTier::Medieval, in_town: false, capital: false, rank: 0, reasons: &[], near: 0, country: 1, t_mean_c: 10.0 };
-        let h = Household::draw_with(&i, &custom);
+        let h = Household::draw_with(&i, &custom).unwrap();
         assert_eq!((h.occupation.as_str(), h.workplace.as_str()), ("beekeeper", "apiary"));
         assert!(h.belongings.iter().any(|b| b == "smoker"));
         // Bad packs are refused.
@@ -366,7 +366,40 @@ mod tests {
         let mut gap = custom.clone();
         gap.jobs[0].last_tier = 3;
         assert_eq!(gap.validate(0..=6), Err(PackError::NoJob { pack: "test".into(), tier: 4 }));
+        // A draw at a tier the pack has no job for is refused, not given a made-up farmer.
+        let late = HomeInput { tier: TechTier::Industrial, ..i };
+        assert_eq!(Household::draw_with(&late, &gap), Err(PackError::NoJob { pack: "test".into(), tier: TechTier::Industrial.index() as u8 }));
         assert!(matches!(HouseholdPack::from_json("{"), Err(PackError::Parse(_))));
+    }
+
+    #[test]
+    fn job_rows_follow_the_f5_scope_rank_and_weights() {
+        let row = |o: &str, min_rank: usize, scope: JobScope| JobSpec { occupation: o.into(), workplace: "w".into(), wage: 1.0, min_rank, item: "i".into(), scope, first_tier: 1, last_tier: 4 };
+        let pack = HouseholdPack {
+            name: "t".into(),
+            jobs: vec![
+                row("any", 0, JobScope::Anywhere),
+                row("town", 0, JobScope::Town),
+                row("ranked", 2, JobScope::Anywhere),
+                row("fisher", 0, JobScope::Tag(Reason::Coast)),
+                row("farmer", 0, JobScope::Tag(Reason::Farmland)),
+            ],
+            things: vec![],
+            kit: vec![],
+        };
+        let got = |tier: u8, rank: usize, in_town: bool, reasons: &[Reason]| -> Vec<(String, f64)> { pack.job_rows(tier, rank, in_town, reasons).into_iter().map(|(j, w)| (j.occupation.clone(), w)).collect() };
+        let v = |x: &[(&str, f64)]| -> Vec<(String, f64)> { x.iter().map(|(o, w)| (o.to_string(), *w)).collect() };
+        // Countryside of rank 0 without tags: anywhere rows weigh 2, farmland counts outside a town (3).
+        assert_eq!(got(2, 0, false, &[]), v(&[("any", 2.0), ("farmer", 3.0)]));
+        // A coastal town of rank 2: town and ranked rows open, the coast tag weighs 3, farmland does not.
+        assert_eq!(got(2, 2, true, &[Reason::Coast]), v(&[("any", 2.0), ("town", 2.0), ("ranked", 2.0), ("fisher", 3.0)]));
+        // Outside the tier range nothing is open.
+        assert!(got(5, 2, true, &[Reason::Coast]).is_empty());
+        // The weighted pick walks the cumulative weights: any [0, 0.4), farmer [0.4, 1).
+        let rows = pack.job_rows(2, 0, false, &[]);
+        assert_eq!(weighted(&rows, 0.39).map(|j| j.occupation.as_str()), Some("any"));
+        assert_eq!(weighted(&rows, 0.41).map(|j| j.occupation.as_str()), Some("farmer"));
+        assert!(weighted::<&JobSpec>(&[], 0.5).is_none());
     }
 
     #[test]
@@ -375,8 +408,8 @@ mod tests {
             for seed in 0..40u64 {
                 let reasons = [Reason::Harbor, Reason::Farmland];
                 let i = HomeInput { seed, tier: *tier, in_town: seed % 2 == 0, capital: false, rank: (seed % 6) as usize, reasons: &reasons, near: (seed % 3) as usize, country: 4, t_mean_c: 12.0 };
-                let h = Household::draw(&i);
-                assert_eq!(h, Household::draw(&i));
+                let h = Household::draw(&i).unwrap();
+                assert_eq!(h, Household::draw(&i).unwrap());
                 assert!(h.income > 0 && h.rent >= 0 && h.savings >= 0 && h.rent < h.income);
                 assert_eq!(h.rent > 0, h.rented);
                 assert!(h.people.iter().any(|p| p.away.is_none()));
