@@ -932,6 +932,27 @@ fn long_acts_run_as_processes() {
     assert_eq!(store.processes[&rep.process.unwrap()].done_s, 30.0);
 }
 
+#[test]
+fn advance_processes_of_moves_only_the_named_actors() {
+    // [NEW] One scene clock per scene: a moment advances the long acts of its own cast only.
+    let c = cat();
+    let fams = Families::new();
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let a = ctx(&c, &fams, &roller, Some(60.0), &[]);
+    let mut store = ActsStore::new();
+    let mut ids = IdAlloc::default();
+    let mut f = kitchen().with_entity(item(8), entity(EntityKind::Thing, &["heat_source"]));
+    f.act.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
+    let mine = store.attempt(&a, &mut ids, person(1), &f, &frame("cook", &[(Role::Patient, item(1))])).process.unwrap();
+    let other = store.attempt(&a, &mut ids, person(2), &f, &frame("cook", &[(Role::Patient, item(1))])).process.unwrap();
+    let world = World { facts: f.clone(), tempo: 1.0, obs: vec![] };
+    let only: std::collections::BTreeSet<ActorId> = [person(1)].into_iter().collect();
+    let reps = store.advance_processes_of(&c, &JudgeRules::default(), None, &world, &only, a.now + Span::seconds(60), 60.0);
+    assert_eq!(reps.iter().map(|r| r.id).collect::<Vec<_>>(), vec![mine]);
+    assert_eq!(store.processes[&mine].done_s, 60.0);
+    assert_eq!(store.processes[&other].done_s, 0.0, "another scene's act is not advanced");
+}
+
 struct Smithy {
     classes: Vec<ClassDef>,
 }

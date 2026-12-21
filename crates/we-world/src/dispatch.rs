@@ -3,8 +3,8 @@
 use crate::control::HKey;
 use crate::engine::Engine;
 use crate::events::WorldEvent;
-use std::collections::BTreeMap;
-use we_acts::{ActsCatalog, Families, FamilyId};
+use std::collections::{BTreeMap, BTreeSet};
+use we_acts::{ActsCatalog, Families, FamilyId, ProcState, ProcessReport, ProcessWorld};
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
@@ -12,7 +12,9 @@ use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, RoleFill};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId};
 use we_contracts::scales::EntityKind;
-use we_core::id::{ActorId, PersonId};
+use we_contracts::keys::ProcessId;
+use we_core::id::{ActorId, PersonId, PlaceId};
+use we_core::time::Instant;
 use we_core::record::EventStore;
 
 /// Priority of the families when several could take an act (w2 3.14 `ORDER`).
@@ -245,6 +247,7 @@ impl<S: EventStore> Engine<S> {
         let actor = ActorId::Person(person);
         let fail = |verb: String| FreeRun {
             done: false,
+            going: false,
             minutes: 1,
             seconds: 0.0,
             verb,
@@ -297,33 +300,11 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
             };
-            let reach = match (&id, scene) {
-                (TargetRef::Actor(a), Some(run)) if *a != actor => run
-                    .scene
-                    .dist(actor, *a)
-                    .is_none_or(|d| d <= crate::stage::ARM_REACH_M),
-                _ => true,
-            };
-            if let Some(known) = act.entities.get(&id) {
+            if !act.entities.contains_key(&id) {
                 // A held thing keeps its facts; the role only names it.
-                roles.insert(*role, RoleFill::Entity(id.clone()));
-                let _ = known;
-                continue;
+                act.entities
+                    .insert(id.clone(), role_entity(actor, kind, &id, scene));
             }
-            act.entities.insert(
-                id.clone(),
-                EntityFacts {
-                    kind,
-                    words: Vec::new(),
-                    props: Vec::new(),
-                    reach,
-                    held: false,
-                    mass_kg: None,
-                    owner: None,
-                    state: None,
-                    mine: false,
-                },
-            );
             roles.insert(*role, RoleFill::Entity(id));
         }
         facts.act = act;
@@ -365,13 +346,9 @@ impl<S: EventStore> Engine<S> {
             .acts
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
+        let going = report.observation.going;
         let seconds = report.ledger.seconds;
-        if !report.contract.is_empty() {
-            match we_sim::apply_effects(&mut self.st, &self.or, &report.contract, None, now) {
-                Ok(ev) => self.log_sim(ev),
-                Err(e) => self.gap("world.dispatch.effects", e.to_string()),
-            }
-        }
+        self.apply_act_contract(&report.contract, now, "world.dispatch.effects");
         self.emit(WorldEvent::FamilyAct {
             actor,
             family,
@@ -386,6 +363,7 @@ impl<S: EventStore> Engine<S> {
         };
         FreeRun {
             done,
+            going,
             minutes,
             seconds: if seconds.is_finite() {
                 seconds.max(0.0)
@@ -397,10 +375,291 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
+impl<S: EventStore> Engine<S> {
+    /// Applies the contract effects of an act or of a long-act report to the world state, then
+    /// settles what the act made: every made record of the acts store must have become an item
+    /// (`Effect::ItemMade` of the same contract); one that did not is a recorded gap, never
+    /// silently kept or dropped. The made records are taken out, so the store stays bounded.
+    pub(crate) fn apply_act_contract(
+        &mut self,
+        contract: &[we_contracts::effect::Effect],
+        at: Instant,
+        code: &'static str,
+    ) {
+        if !contract.is_empty() {
+            match we_sim::apply_effects(&mut self.st, &self.or, contract, None, at) {
+                Ok(ev) => self.log_sim(ev),
+                Err(e) => self.gap(code, e.to_string()),
+            }
+        }
+        let mut items: Vec<(ActorId, &str, PlaceId)> = contract
+            .iter()
+            .filter_map(|e| match e {
+                we_contracts::effect::Effect::ItemMade { spec, by, at } => {
+                    Some((*by, spec.spec.as_str(), *at))
+                }
+                _ => None,
+            })
+            .collect();
+        for rec in self.st.acts.drain_made() {
+            let hit = items.iter().position(|(by, kind, at)| {
+                *by == rec.by && *kind == rec.kind.as_str() && rec.at.is_none_or(|p| p == *at)
+            });
+            match hit {
+                Some(i) => {
+                    items.remove(i);
+                }
+                None => self.gap(
+                    "world.acts.made_lost",
+                    format!(
+                        "{:?} made {} at {:?}: no item (no mass known)",
+                        rec.by,
+                        rec.kind.as_str(),
+                        rec.at
+                    ),
+                ),
+            }
+        }
+    }
+
+    /// The going long acts (processes) of an actor, by id.
+    pub(crate) fn going_acts(&self, actor: ActorId) -> Vec<ProcessId> {
+        self.st
+            .acts
+            .procs_of(None, Some(actor), true)
+            .iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    /// The facts of the actor of a long act for its mid-process re-check (s11 8.6): his facts
+    /// now, with the entities the roles of the act name. None for an actor who is not a person
+    /// (no re-check).
+    fn process_facts(
+        &self,
+        actor: ActorId,
+        roles: &BTreeMap<we_contracts::scales::Role, RoleFill>,
+        scene: Option<&crate::scene::SceneRun>,
+    ) -> Option<we_acts::Facts> {
+        let person = actor.person()?;
+        let mut facts = self.act_facts(person);
+        for fill in roles.values() {
+            let RoleFill::Entity(id) = fill else { continue };
+            if facts.act.entities.contains_key(id) {
+                continue;
+            }
+            let kind = match id {
+                TargetRef::Actor(a) if *a == actor => EntityKind::Myself,
+                TargetRef::Actor(_) => EntityKind::Person,
+                TargetRef::Item(_) => EntityKind::Thing,
+                TargetRef::Place(_) => EntityKind::Place,
+                _ => continue,
+            };
+            facts
+                .act
+                .entities
+                .insert(id.clone(), role_entity(actor, kind, id, scene));
+        }
+        Some(facts)
+    }
+
+    /// One scene moment of the long acts of its cast (s11 3.10, 8.6; w3 3.12 step 4): every
+    /// going process of an actor present in the scene advances by the step at his tempo and is
+    /// re-checked against his facts now; each report is applied to the world (a finished act
+    /// commits its deferred effects, an interrupted one its half-done states), then finished
+    /// and stopped processes are swept. Processes of other scenes are not touched.
+    pub(crate) fn advance_acts(
+        &mut self,
+        run: &crate::scene::SceneRun,
+        at: Instant,
+    ) -> Vec<ProcessReport> {
+        let actors: BTreeSet<ActorId> = run
+            .scene
+            .present()
+            .into_iter()
+            .filter(|a| !self.going_acts(*a).is_empty())
+            .collect();
+        if actors.is_empty() {
+            return Vec::new();
+        }
+        let reg = match FamilyRegistry::standard() {
+            Ok(r) => r,
+            Err(e) => {
+                self.gap("world.acts.families", e);
+                return Vec::new();
+            }
+        };
+        let (fams, cat) = match (reg.families(), reg.catalog()) {
+            (Ok(f), Ok(c)) => (f, c),
+            (Err(e), _) | (_, Err(e)) => {
+                self.gap("world.acts.catalog", e);
+                return Vec::new();
+            }
+        };
+        let mut rows = BTreeMap::new();
+        for a in &actors {
+            let roles: Vec<BTreeMap<we_contracts::scales::Role, RoleFill>> = self
+                .st
+                .acts
+                .procs_of(None, Some(*a), true)
+                .iter()
+                .map(|p| p.plan.frame.roles.clone())
+                .collect();
+            // One actor runs one long act at a time in a scene; the roles of all of them are
+            // merged so that the re-check of each sees the entities it names.
+            let mut merged = BTreeMap::new();
+            for r in roles {
+                merged.extend(r);
+            }
+            let facts = self.process_facts(*a, &merged, Some(run));
+            rows.insert(*a, (facts, observers_of(run, *a)));
+        }
+        let world = ProcWorld { rows };
+        let reports = self.st.acts.advance_processes_of(
+            &cat,
+            &we_acts::JudgeRules::default(),
+            Some(&fams),
+            &world,
+            &actors,
+            at,
+            run.spec.step_seconds(),
+        );
+        for rep in &reports {
+            self.apply_act_contract(&rep.contract, at, "world.acts.process");
+            self.emit_long_act(rep);
+        }
+        self.st.acts.sweep_processes();
+        reports
+    }
+
+    /// Breaks off every going long act of an actor (he left the scene, can no longer act, chose
+    /// something else, or the scene closed): deferred state changes become half-done if any
+    /// work was done (s11 3.10), applied to the world; the processes are swept. Returns how
+    /// many were stopped.
+    pub(crate) fn interrupt_acts_of(
+        &mut self,
+        actor: ActorId,
+        scene: Option<&crate::scene::SceneRun>,
+        at: Instant,
+    ) -> usize {
+        let ids = self.going_acts(actor);
+        let mut n = 0;
+        for id in ids {
+            let roles = self
+                .st
+                .acts
+                .processes
+                .get(&id)
+                .map(|p| p.plan.frame.roles.clone())
+                .unwrap_or_default();
+            let facts = self.process_facts(actor, &roles, scene);
+            if let Some(rep) = self.st.acts.interrupt(id, at, facts.as_ref()) {
+                self.apply_act_contract(&rep.contract, at, "world.acts.interrupt");
+                self.emit_long_act(&rep);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.st.acts.sweep_processes();
+        }
+        n
+    }
+
+    /// The end of a long act as a world event (a step of a going one is not logged).
+    fn emit_long_act(&mut self, rep: &ProcessReport) {
+        let end = match rep.state {
+            ProcState::Going => return,
+            ProcState::Done => "done",
+            ProcState::Stopped => "stopped",
+        };
+        self.emit(WorldEvent::LongAct {
+            actor: rep.actor,
+            process: rep.id,
+            end: end.to_string(),
+            refused: rep.refused.as_ref().map(|r| crate::scene::kind_code(&r.reason)),
+        });
+    }
+
+    /// The day boundary of the acts store (s11 3.11, 8.9): traces past their life are dropped,
+    /// the log of the day that ended is closed (only the rows of long acts still going stay)
+    /// and its time use is logged as one world event when anything was done.
+    pub(crate) fn acts_day(&mut self, at: Instant, day: i64) {
+        self.st.acts.decay_traces(at);
+        let cat = match FamilyRegistry::standard().and_then(|r| r.catalog()) {
+            Ok(c) => c,
+            Err(e) => {
+                self.gap("world.acts.catalog", e);
+                return;
+            }
+        };
+        let d = self.st.acts.close_day(&cat, day.saturating_sub(1));
+        if !d.rows.is_empty() {
+            self.emit(WorldEvent::ActsDay {
+                day: d.day,
+                acts: d.time_use.acts,
+                seconds: d.time_use.total_s,
+                by_major: d.time_use.by_major,
+            });
+        }
+    }
+}
+
+/// The facts of an entity a role of a free act names, when the actor does not hold it: its
+/// kind, and whether it is in reach (in a scene an actor beyond arm's reach is not).
+fn role_entity(
+    actor: ActorId,
+    kind: EntityKind,
+    id: &TargetRef,
+    scene: Option<&crate::scene::SceneRun>,
+) -> EntityFacts {
+    let reach = match (id, scene) {
+        (TargetRef::Actor(a), Some(run)) if *a != actor => run
+            .scene
+            .dist(actor, *a)
+            .is_none_or(|d| d <= crate::stage::ARM_REACH_M),
+        _ => true,
+    };
+    EntityFacts {
+        kind,
+        words: Vec::new(),
+        props: Vec::new(),
+        reach,
+        held: false,
+        mass_kg: None,
+        owner: None,
+        state: None,
+        mine: false,
+    }
+}
+
+/// What a scene moment supplies to the long acts of its cast: per actor his facts now (None =
+/// no re-check) and how the others perceive him.
+struct ProcWorld {
+    rows: BTreeMap<ActorId, (Option<we_acts::Facts>, Vec<we_acts::notice::ObserverView>)>,
+}
+
+impl ProcessWorld for ProcWorld {
+    fn tempo(&self, actor: ActorId) -> f64 {
+        self.rows
+            .get(&actor)
+            .and_then(|r| r.0.as_ref())
+            .map_or(1.0, |f| f.tempo())
+    }
+    fn facts(&self, actor: ActorId) -> Option<we_acts::Facts> {
+        self.rows.get(&actor).and_then(|r| r.0.clone())
+    }
+    fn observers(&self, actor: ActorId) -> Vec<we_acts::notice::ObserverView> {
+        self.rows.get(&actor).map(|r| r.1.clone()).unwrap_or_default()
+    }
+}
+
 /// The result of a free act through the dispatcher.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FreeRun {
     pub done: bool,
+    /// The act goes on as a long act (a process of the acts store, s11 3.10): not done yet,
+    /// and not refused.
+    pub going: bool,
     /// Whole minutes charged (at least 1).
     pub minutes: i64,
     /// Seconds the act takes (0 when unknown).

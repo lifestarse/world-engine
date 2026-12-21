@@ -698,6 +698,7 @@ impl<S: EventStore> Engine<S> {
                     self.gap("world.links.daily", format!("{err:?}"));
                 }
             }
+            self.acts_day(at, day);
             self.reassign_lod();
             self.refresh_places();
             // The registry's movement log is transient (not saved): keep it bounded to the current day.
