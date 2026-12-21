@@ -121,7 +121,7 @@ fn scenes_on_a_planet_have_an_environment() {
         }
         assert!(run.envc.water_hour.is_some());
     }
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(e.open_scenes().iter().all(|s| e.god().scene(*s).is_some()));
 }
 
@@ -145,7 +145,7 @@ fn fought(seed: u64) -> (String, usize) {
         12,
     ))
     .unwrap();
-    e.run_until_decision(Span::minutes(5));
+    e.run_until_decision(Span::minutes(5)).unwrap();
     let n = e
         .god()
         .events_of::<WorldEvent>()
@@ -178,7 +178,7 @@ fn controlled(seed: u64) -> String {
     ))
     .unwrap();
     for _ in 0..30 {
-        let r = e.run_until_decision(Span::minutes(30));
+        let r = e.run_until_decision(Span::minutes(30)).unwrap();
         match r.stopped {
             StopReason::NeedDecision => {
                 e.submit(c, Intent::wait()).ok();

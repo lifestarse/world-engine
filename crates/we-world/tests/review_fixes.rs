@@ -1,5 +1,6 @@
 //! Regression tests of the review pass: day-plan scenes replay, decisions of other scenes
-//! survive a close, repeated NPC lines, NPC-policy speech, text-less speech and the menu floor.
+//! survive a close, repeated NPC lines, NPC-policy speech, text-less speech, the menu floor and
+//! failed journal commits (requests/_external-review.md B3).
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
@@ -8,10 +9,13 @@ use we_contracts::keys::SceneKey;
 use we_contracts::perception::SpeechText;
 use we_contracts::scales::{CastTier, EntityKind, MoveClass, SceneKind, SpeechAct, Volume};
 use we_contracts::scene::{CastRole, SceneSpec, CAN_MIN};
-use we_core::id::{ActorId, PersonId, SceneId};
-use we_core::record::MemStore;
+use we_core::id::{ActorId, PersonId, SceneId, WorldSeed};
+use we_core::record::{MemStore, Shared};
 use we_core::time::Span;
-use we_world::{BodyFilter, ControlMode, Engine, NpcPolicy, StopReason, WorldEvent};
+use we_world::{
+    AttachError, BodyFilter, ControlError, ControlMode, Engine, EngineConfig, EngineError,
+    NpcPolicy, StopReason, WorldEvent,
+};
 
 fn lead(p: PersonId) -> CastRole {
     CastRole {
@@ -80,11 +84,11 @@ fn utterances_of(e: &Engine<MemStore>, scene: SceneId, who: PersonId) -> usize {
 #[test]
 fn a_two_person_talk_menu_has_at_least_can_min_rows() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     open_talk(&mut e, "t.menu", &[p[0], p[1]], 6);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     let obs = e.observe(c).unwrap();
     assert!(obs.menu.len() >= CAN_MIN, "{:?}", obs.menu);
     assert!(obs.menu.len() <= we_contracts::scene::CAN_MAX);
@@ -101,11 +105,11 @@ fn a_two_person_talk_menu_has_at_least_can_min_rows() {
 #[test]
 fn an_npc_answers_every_question_even_with_the_same_line() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, "t.ask", &[p[0], p[1]], 20);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     let him = e
         .observe(c)
         .unwrap()
@@ -117,9 +121,9 @@ fn an_npc_answers_every_question_even_with_the_same_line() {
     for q in ["Where is the well", "Who owns the mill", "When is the market"] {
         e.submit(c, speech(SpeechAct::Question, Some(q), Some(him)))
             .unwrap();
-        e.run_until_decision(Span::minutes(5));
+        e.run_until_decision(Span::minutes(5)).unwrap();
         e.submit(c, Intent::wait()).unwrap();
-        e.run_until_decision(Span::minutes(5));
+        e.run_until_decision(Span::minutes(5)).unwrap();
     }
     // Three questions, three answers (all "I do not know."): a line said in another moment is
     // not a simultaneous duplicate.
@@ -129,27 +133,27 @@ fn an_npc_answers_every_question_even_with_the_same_line() {
 #[test]
 fn speech_without_words_is_voiced_by_the_act_line() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, "t.mute", &[p[0], p[1]], 6);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     e.submit(c, speech(SpeechAct::Greeting, None, None)).unwrap();
-    e.run_until_decision(Span::minutes(5));
+    e.run_until_decision(Span::minutes(5)).unwrap();
     assert_eq!(utterances_of(&e, id, p[0]), 1);
 }
 
 #[test]
 fn the_npc_policy_as_a_controller_speaks() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     // A talker who speaks at any urge (this cold, uneasy body would otherwise keep quiet).
     let mut pol = NpcPolicy::new(1.0);
     pol.weights.speak_at = 0.0;
     e.attach(p[0], ControlMode::Scripted(Box::new(pol))).unwrap();
     let id = open_talk(&mut e, "t.policy", &[p[0], p[1]], 6);
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(utterances_of(&e, id, p[0]) >= 1);
     // The average talker is the default.
     assert_eq!(NpcPolicy::default().talkative, 0.5);
@@ -158,14 +162,14 @@ fn the_npc_policy_as_a_controller_speaks() {
 #[test]
 fn closing_one_scene_keeps_the_decisions_given_in_another() {
     let mut e = bare(75, 6);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     assert!(p.len() >= 4);
     let c0 = e.attach(p[0], ControlMode::External).unwrap();
     let c2 = e.attach(p[2], ControlMode::External).unwrap();
     open_talk(&mut e, "t.a", &[p[0], p[1]], 10);
     let b = open_talk(&mut e, "t.b", &[p[2], p[3]], 10);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).stopped, StopReason::NeedDecision);
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
     let w = e.waiting();
     assert!(w.contains(&c0) && w.contains(&c2), "{w:?}");
     e.submit(c2, Intent::wait()).unwrap();
@@ -188,11 +192,87 @@ fn closing_one_scene_keeps_the_decisions_given_in_another() {
 fn a_day_plan_scene_replays_from_the_log() {
     let mut e = bare(61, 5);
     let who = e.info().head.unwrap();
-    e.run_until_decision(Span::hours(9));
+    e.run_until_decision(Span::hours(9)).unwrap();
     assert!(e.open_planned(who).unwrap().is_some());
-    e.run_until_decision(Span::minutes(1));
+    e.run_until_decision(Span::minutes(1)).unwrap();
     let (open, fp) = (e.god().open_scenes(), e.fingerprint());
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!(again.god().open_scenes(), open);
     assert_eq!(again.fingerprint(), fp);
+}
+
+/// A bare world on a memory store the test keeps a handle to (to make its appends fail).
+fn shared_world(seed: u64, persons: u32) -> (Engine<Shared<MemStore>>, Shared<MemStore>) {
+    let store = Shared::new(MemStore::new());
+    let e = Engine::genesis(
+        WorldSeed(seed),
+        &spec(persons),
+        EngineConfig::bare(),
+        store.clone(),
+    )
+    .unwrap();
+    (e, store)
+}
+
+#[test]
+fn a_failed_journal_commit_fails_advance_and_refuses_inputs_until_a_commit_succeeds() {
+    let (mut e, store) = shared_world(42, 4);
+    e.advance(Span::hours(1)).unwrap();
+    let head = e.head();
+    store.0.borrow_mut().fail_next_appends(2);
+    let err = e.advance(Span::hours(1)).unwrap_err();
+    assert!(matches!(err, EngineError::Commit(_)), "{err:?}");
+    assert!(e.degraded().is_some());
+    assert_eq!(e.head(), head, "nothing of the failed step is durable");
+    assert!(e.record().pending() > 0, "its rows are kept for a retry");
+    // The next input retries the commit first; the store still fails: the input is refused and
+    // changes nothing.
+    let (now, fp) = (e.now(), e.fingerprint());
+    let who = e.info().head.unwrap();
+    let refused = e.attach(who, ControlMode::External);
+    assert!(matches!(refused, Err(AttachError::Commit(_))), "{refused:?}");
+    assert_eq!((e.now(), e.fingerprint()), (now, fp));
+    assert!(e.degraded().is_some());
+    // The store works again: the next input commits the kept rows first, then runs.
+    e.advance(Span::hours(1)).unwrap();
+    assert!(e.degraded().is_none());
+    assert_eq!(e.record().pending(), 0);
+    assert!(e.head() > head);
+    // Everything is durable: the reopened save is the same world.
+    e.close().unwrap();
+    let fp = e.fingerprint();
+    drop(e);
+    let copy = store.0.borrow().clone();
+    let again = Engine::open(copy, None).unwrap();
+    assert_eq!(again.fingerprint(), fp);
+}
+
+#[test]
+fn a_failed_journal_commit_fails_submit() {
+    let (mut e, store) = shared_world(42, 4);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let r = e.run_until_decision(Span::hours(2)).unwrap();
+    assert_eq!(r.waiting, vec![c]);
+    let head = e.head();
+    store.0.borrow_mut().fail_next_appends(2);
+    let err = e.submit(c, Intent::wait()).unwrap_err();
+    assert!(matches!(err, ControlError::Commit(_)), "{err:?}");
+    assert!(e.degraded().is_some());
+    assert_eq!(e.head(), head, "the submitted intent is not durable");
+    // Refused while degraded (the retry fails too).
+    let refused = e.defer(c);
+    assert!(matches!(refused, Err(ControlError::Commit(_))), "{refused:?}");
+    // The store works again: the next input commits the kept rows first, then runs.
+    e.run_until_decision(Span::hours(1)).unwrap();
+    assert!(e.degraded().is_none());
+    assert!(e.head() > head);
+    let intents = e
+        .god()
+        .events_of::<WorldEvent>()
+        .unwrap()
+        .into_iter()
+        .filter(|w| matches!(w, WorldEvent::IntentSubmitted { controller, .. } if *controller == c))
+        .count();
+    assert_eq!(intents, 1);
 }

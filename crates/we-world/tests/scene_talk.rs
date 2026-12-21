@@ -69,12 +69,12 @@ fn say(act: SpeechAct, text: &str, to: Option<EntityRef>) -> Intent {
 #[test]
 fn an_npc_answers_a_question_addressed_to_him() {
     let mut e = bare(71, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, &[p[0], p[1]], 12);
     assert_eq!(
-        e.run_until_decision(Span::minutes(10)).stopped,
+        e.run_until_decision(Span::minutes(10)).unwrap().stopped,
         StopReason::NeedDecision
     );
     let obs = e.observe(c).unwrap();
@@ -94,7 +94,7 @@ fn an_npc_answers_a_question_addressed_to_him() {
     // Within the next two moments the NPC answers, to the asker.
     let mut answered = false;
     for _ in 0..2 {
-        e.run_until_decision(Span::minutes(10));
+        e.run_until_decision(Span::minutes(10)).unwrap();
         let obs = e.observe(c).unwrap();
         answered |= obs
             .heard
@@ -114,12 +114,12 @@ fn an_npc_answers_a_question_addressed_to_him() {
 #[test]
 fn a_question_to_a_controller_is_pending_for_him() {
     let mut e = bare(72, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c0 = e.attach(p[0], ControlMode::External).unwrap();
     let c1 = e.attach(p[1], ControlMode::External).unwrap();
     open_talk(&mut e, &[p[0], p[1]], 12);
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     let obs0 = e.observe(c0).unwrap();
     let him = obs0
         .seen
@@ -130,7 +130,7 @@ fn a_question_to_a_controller_is_pending_for_him() {
     e.submit(c0, say(SpeechAct::Question, "Are you well", Some(him)))
         .unwrap();
     e.submit(c1, Intent::wait()).unwrap();
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     let obs1 = e.observe(c1).unwrap();
     assert!(
         obs1.pending
@@ -147,11 +147,11 @@ fn a_question_to_a_controller_is_pending_for_him() {
 #[test]
 fn a_free_act_runs_inside_a_scene_and_the_log_has_per_viewer_outcomes() {
     let mut e = bare(73, 4);
-    e.run_until_decision(Span::hours(11));
+    e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, &[p[0], p[1]], 12);
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     let obs = e.observe(c).unwrap();
     assert!(
         !obs.classes.is_empty(),
@@ -173,7 +173,7 @@ fn a_free_act_runs_inside_a_scene_and_the_log_has_per_viewer_outcomes() {
     let mut i = Intent::wait();
     i.choice = Choice::Free(frame);
     e.submit(c, i).unwrap();
-    e.run_until_decision(Span::minutes(10));
+    e.run_until_decision(Span::minutes(10)).unwrap();
     let evs = e.god().events_of::<WorldEvent>().unwrap();
     assert!(
         evs.iter().any(
@@ -204,7 +204,7 @@ fn scenes_with_npc_speech_stay_deterministic() {
         let c = e.attach(p[0], ControlMode::External).unwrap();
         open_talk(&mut e, &[p[0], p[1], p[2]], 8);
         for _ in 0..8 {
-            if e.run_until_decision(Span::minutes(5)).stopped != StopReason::NeedDecision {
+            if e.run_until_decision(Span::minutes(5)).unwrap().stopped != StopReason::NeedDecision {
                 break;
             }
             let obs = e.observe(c).unwrap();
@@ -212,7 +212,7 @@ fn scenes_with_npc_speech_stay_deterministic() {
             e.submit(c, say(SpeechAct::Greeting, "Good morning", to))
                 .unwrap();
         }
-        e.run_until_decision(Span::minutes(30));
+        e.run_until_decision(Span::minutes(30)).unwrap();
         e.fingerprint()
     };
     assert_eq!(run(), run());

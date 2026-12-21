@@ -44,7 +44,7 @@ fn same_seed_same_world_other_seed_other_world() {
     assert_eq!(a.fingerprint(), b.fingerprint());
     assert_ne!(a.fingerprint(), c.fingerprint());
     for e in [&mut a, &mut b, &mut c] {
-        let r = e.advance(Span::std_days(3));
+        let r = e.advance(Span::std_days(3)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
     }
     assert_eq!(a.now(), b.now());
@@ -60,20 +60,20 @@ fn advance_is_step_size_independent() {
     let mut odd = bare(21, 10);
     let mut steps = bare(21, 10);
     let total = Span::std_days(2);
-    whole.advance(total);
+    whole.advance(total).unwrap();
     for _ in 0..48 {
-        hours.advance(Span::hours(1));
+        hours.advance(Span::hours(1)).unwrap();
     }
     // 2 days = 2880 min = 7 * 411 + 3.
     for _ in 0..7 {
-        odd.advance(Span::minutes(411));
+        odd.advance(Span::minutes(411)).unwrap();
     }
-    odd.advance(Span::minutes(3));
+    odd.advance(Span::minutes(3)).unwrap();
     let target = whole.now();
     let mut guard = 0;
     while steps.now() < target {
         let left = target.since(steps.now());
-        steps.step(left);
+        steps.step(left).unwrap();
         guard += 1;
         assert!(guard < 10_000);
     }
@@ -87,15 +87,15 @@ fn advance_is_step_size_independent() {
 fn advance_moves_the_clock_and_logs_events() {
     let mut e = bare(5, 5);
     let t0 = e.now();
-    let r = e.advance(Span::hours(30));
+    let r = e.advance(Span::hours(30)).unwrap();
     assert_eq!(r.now, t0.saturating_add(Span::hours(30)));
     assert!(r.events > 0);
     assert!(r.waiting.is_empty());
     // A zero or negative span does nothing.
     let fp = e.fingerprint();
-    let r = e.advance(Span::ZERO);
+    let r = e.advance(Span::ZERO).unwrap();
     assert_eq!((r.now, r.events), (e.now(), 0));
-    e.advance(Span::minutes(-5));
+    e.advance(Span::minutes(-5)).unwrap();
     assert_eq!(e.fingerprint(), fp);
 }
 
@@ -103,9 +103,9 @@ fn advance_moves_the_clock_and_logs_events() {
 fn watch_points_drive_the_tiers() {
     let mut e = bare(9, 4);
     let home = e.info().home_site;
-    e.watch(home, false);
+    e.watch(home, false).unwrap();
     assert_eq!(e.god().site(home).map(|s| s.lod), Some(Lod::Background));
-    e.watch(home, true);
+    e.watch(home, true).unwrap();
     assert_eq!(e.god().site(home).map(|s| s.lod), Some(Lod::Active));
     // Unknown sites are ignored.
     e.watch(
@@ -114,7 +114,7 @@ fn watch_points_drive_the_tiers() {
             nth: 3,
         },
         true,
-    );
+    ).unwrap();
     assert_eq!(e.god().watched(), vec![home]);
 }
 
@@ -122,7 +122,7 @@ fn watch_points_drive_the_tiers() {
 fn a_long_skip_demotes_and_promotes_again() {
     let mut e = bare(31, 6);
     let home = e.info().home_site;
-    let r = e.advance(Span::std_days(45));
+    let r = e.advance(Span::std_days(45)).unwrap();
     assert_eq!(r.stopped, StopReason::BudgetSpent);
     assert_eq!(e.god().site(home).map(|s| s.lod), Some(Lod::Active));
     let evs = e.god().events_of::<WorldEvent>().unwrap();
@@ -138,7 +138,7 @@ fn a_long_skip_demotes_and_promotes_again() {
     )));
     // Deterministic.
     let mut f = bare(31, 6);
-    f.advance(Span::std_days(45));
+    f.advance(Span::std_days(45)).unwrap();
     assert_eq!(e.fingerprint(), f.fingerprint());
 }
 
