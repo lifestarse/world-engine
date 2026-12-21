@@ -54,6 +54,8 @@ pub fn full_cfg() -> EngineConfig {
 //   WE_BLESS=1                      (exactly "1"; any other value is refused),
 //   WE_BLESS_ONLY=<test name>       (one test per run; other goldens are compared as usual),
 //   WE_BLESS_REASON="<why>"         (what changed in the model and why the new value is right).
+// Under CI (the `CI` variable set to anything but "", "0" or "false", as every CI runner sets it)
+// any WE_BLESS is refused: a CI run only compares, so no CI job can bless a golden.
 // A bless prints the old -> new diff and appends one row per changed key to <repo>/BLESS_LOG.md;
 // `tests/golden_log.rs` fails when a golden value is not the latest value logged for its key.
 // Empty or all-zero fingerprints are never written.
@@ -204,14 +206,19 @@ fn diff_text(d: &[KeyChange]) -> String {
 
 /// Whether this run blesses the golden of `test`, from WE_BLESS, WE_BLESS_ONLY and
 /// WE_BLESS_REASON; an error for a bless request that is not exactly WE_BLESS=1 with a test name
-/// and a reason (so a stray WE_BLESS=0 or a reasonless whole-suite bless fails loudly).
+/// and a reason (so a stray WE_BLESS=0 or a reasonless whole-suite bless fails loudly), and for
+/// any WE_BLESS under CI (`ci` = the `CI` variable).
 pub fn bless_decision(
     we_bless: Option<&str>,
     only: Option<&str>,
     reason: Option<&str>,
+    ci: Option<&str>,
     test: &str,
 ) -> Result<bool, String> {
     let Some(v) = we_bless else { return Ok(false) };
+    if let Some(c) = ci.map(str::trim).filter(|c| !c.is_empty() && *c != "0" && !c.eq_ignore_ascii_case("false")) {
+        return Err(format!("WE_BLESS={v:?} under CI={c:?}: CI only compares goldens; bless locally with a reason"));
+    }
     if v != "1" {
         return Err(format!("WE_BLESS={v:?}: only WE_BLESS=1 blesses; unset it to compare"));
     }
@@ -237,6 +244,7 @@ pub fn check_golden(test: &str, file: &str, got: &serde_json::Value) {
         env("WE_BLESS").as_deref(),
         env("WE_BLESS_ONLY").as_deref(),
         env("WE_BLESS_REASON").as_deref(),
+        env("CI").as_deref(),
         test,
     )
     .unwrap_or_else(|e| panic!("{e}"));
