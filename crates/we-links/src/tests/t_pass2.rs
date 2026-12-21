@@ -529,6 +529,29 @@ fn install_rebuilds_world_data_and_daily_takes_new_cases() {
 }
 
 #[test]
+fn daily_trims_by_the_world_clock_not_by_the_day_index() {
+    // spec-world:WSPEC-12: the day handed to the links daily is a settlement's local day, counted
+    // from the epoch on its solar clock; ages of features and queued law cases are world minutes.
+    let (mut st, mut data) = world();
+    site(&mut st, 1, None);
+    st.now = Instant::at_minute(1_000_000);
+    let now = st.now.minute().0;
+    let keep = crate::knowledge::FEATURE_KEEP_DAYS * 1440;
+    let feature = |minute: i64| crate::registry::Feature { kind: "ditch".into(), by: ActorId::Person(PersonId(1)), frac: 0.5, minute };
+    data.features.insert(PlaceId(1), vec![feature(now - keep - 1), feature(now - 10)]);
+    let case = |minute: i64| crate::registry::LawCase { minute, offence: "stole".into(), actor: ActorId::Person(PersonId(1)), victim: None, witnesses: vec![], self_defence: false };
+    data.law_queue = vec![case(now - crate::knowledge::LAW_KEEP_DAYS * 1440 - 1), case(now - 10)];
+    let reg = crate::registry::standard();
+    let mut w = LinkWorld::new(&mut st, &mut data);
+    // local day 3 of the settlement: far from `now / 1440`
+    reg.daily(&mut w, 3).unwrap();
+    let kept: Vec<i64> = w.data.features[&PlaceId(1)].iter().map(|f| f.minute).collect();
+    assert_eq!(kept, vec![now - 10], "the silted-up ditch is dropped, the fresh one stays");
+    let queued: Vec<i64> = w.data.law_queue.iter().map(|c| c.minute).collect();
+    assert_eq!(queued, vec![now - 10]);
+}
+
+#[test]
 fn same_seed_same_chase_through_water() {
     let run = || {
         let mut s = scene("det-ford");

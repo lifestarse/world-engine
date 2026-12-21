@@ -119,6 +119,45 @@ fn watch_points_drive_the_tiers() {
 }
 
 #[test]
+fn links_daily_runs_on_the_settlement_local_day() {
+    // spec-world:WSPEC-12, w1 7.4: the links daily belongs to the settlement's own local day (its
+    // solar clock with the longitude phase), not to the standard 1440-minute UTC day. The bare
+    // home lies at 10 E: its local midnight comes 40 minutes before the UTC one.
+    let mut e = bare(41, 4);
+    let home = e.info().home_site;
+    let clock = {
+        let g = e.god();
+        g.site(home).unwrap().clock(g.state().epoch)
+    };
+    let first = clock.local(e.now()).day;
+    assert_eq!(e.god().links().last_daily, None);
+    let (mut local_only, mut crossings) = (0, 0);
+    for _ in 0..(3 * 24 * 6) {
+        let before = e.now();
+        e.advance(Span::minutes(10));
+        let now = e.now();
+        let today = clock.local(now).day;
+        let last = e.god().links().last_daily;
+        if today == first {
+            assert_eq!(last, None, "no local day began yet at {now:?}");
+        } else {
+            assert_eq!(last, Some(today.0), "links day = local day at {now:?}");
+        }
+        if clock.days_between(before, now).next().is_some() {
+            crossings += 1;
+            let utc = |t: we_core::time::Instant| t.minute().0.div_euclid(1440);
+            if utc(before) == utc(now) {
+                local_only += 1;
+            }
+        }
+    }
+    // Every local midnight ran one links day, in slices that did not reach the UTC midnight.
+    assert_eq!(crossings, 3);
+    assert_eq!(local_only, 3, "the test must separate local and UTC midnights");
+    assert_eq!(e.god().links().days_done, 3);
+}
+
+#[test]
 fn a_long_skip_demotes_and_promotes_again() {
     let mut e = bare(31, 6);
     let home = e.info().home_site;
