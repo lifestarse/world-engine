@@ -28,6 +28,9 @@ pub enum SimEvent {
     Law { case: u32, step: String },
     /// Attendance of a work day was judged (w1 3.25).
     Attendance { who: PersonId, day: LocalDay, arrived: Option<u32>, strikes: u16, fired: bool },
+    /// \[NEW\] The part of a work fine the worker could not pay (w1 3.25; integration v2, S8):
+    /// owed to `to` (an obligation when `to` is a person).
+    FineUnpaid { who: PersonId, to: we_contracts::effect::Party, amount: we_core::units::Money },
     /// An obligation was broken (w1 3.29).
     ObligationBroken { debtor: String, creditor: String },
     /// A new war was seen by a site (w1 3.22.2).
@@ -96,6 +99,7 @@ impl SimEvent {
             SimEvent::Mind(_) => "sim.mind",
             SimEvent::Law { .. } => "sim.law",
             SimEvent::Attendance { .. } => "sim.attendance",
+            SimEvent::FineUnpaid { .. } => "sim.fine_unpaid",
             SimEvent::ObligationBroken { .. } => "sim.obligation_broken",
             SimEvent::WarDeclared { .. } => "sim.war_declared",
             SimEvent::WarEnded { .. } => "sim.war_ended",
@@ -145,6 +149,7 @@ impl SimEvent {
             | SimEvent::FellIll { who, .. }
             | SimEvent::Materialised { who, .. }
             | SimEvent::Attendance { who, .. }
+            | SimEvent::FineUnpaid { who, .. }
             | SimEvent::Drafted { who, .. }
             | SimEvent::Enlisted { who, .. }
             | SimEvent::Displaced { who, .. }

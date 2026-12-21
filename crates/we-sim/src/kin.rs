@@ -1,6 +1,9 @@
-//! Kinship bases of ties (w1 3.18, s07 ties): household kin do not drift to strangers. The
-//! decay of the close and trust scales runs toward a base; for kin that base is a share of the
-//! we-mind start tie of the relation, for everybody else 0.
+//! Kinship bases of ties (w1 3.18, s07 ties): for kin, the value a close or trust tie has before
+//! anything was stored for the pair is a share of the we-mind start tie of the relation; for
+//! everybody else 0. Under s07 (line 729) close and trust do not decay, so the bases act where a
+//! tie is first created or read (talk, action effects, the agent's view of its partners), not in
+//! the daily decay (they are inert there: the decaying axes, fear, respect and grudge, have no
+//! kin base).
 use crate::state::{Relation, WorldState};
 use std::collections::BTreeMap;
 use we_core::id::{PersonId, SiteId};
@@ -64,6 +67,45 @@ pub fn kin_bases(st: &WorldState, site: SiteId) -> BTreeMap<(PersonId, PersonId)
                 out.insert((*a, *b), scaled(sib(*b)));
                 out.insert((*b, *a), scaled(sib(*a)));
             }
+        }
+    }
+    out
+}
+
+/// The kin bases of one pair (both directions): `kin_bases` restricted to `a` and `b`, without
+/// scanning the whole site (used per talk and per action batch).
+pub fn pair_bases(st: &WorldState, a: PersonId, b: PersonId) -> BTreeMap<(PersonId, PersonId), (i8, i8)> {
+    let mut out = BTreeMap::new();
+    let (Some(pa), Some(pb)) = (st.people.get(a), st.people.get(b)) else { return out };
+    if a == b {
+        return out;
+    }
+    // head - member
+    for (m, h, pm) in [(a, b, pa), (b, a, pb)] {
+        if pm.core.head == Some(h) {
+            if let Some(kind) = pm.core.relation.and_then(kin_kind) {
+                let v = scaled(kind);
+                out.insert((m, h), v);
+                out.insert((h, m), v);
+            }
+        }
+    }
+    // children of one head are siblings
+    let child = |r: Option<Relation>| matches!(r, Some(Relation::Son | Relation::Daughter));
+    if pa.core.head.is_some() && pa.core.head == pb.core.head && pa.core.head != Some(a) && pb.core.head != Some(b) && child(pa.core.relation) && child(pb.core.relation) {
+        let sib = |r: Option<Relation>| if r == Some(Relation::Daughter) { RelationKind::Sister } else { RelationKind::Brother };
+        out.insert((a, b), scaled(sib(pb.core.relation)));
+        out.insert((b, a), scaled(sib(pa.core.relation)));
+    }
+    out
+}
+
+/// Kin bases of every pair among `ids`.
+pub fn bases_among(st: &WorldState, ids: &[PersonId]) -> BTreeMap<(PersonId, PersonId), (i8, i8)> {
+    let mut out = BTreeMap::new();
+    for (i, a) in ids.iter().enumerate() {
+        for b in ids.iter().skip(i + 1) {
+            out.extend(pair_bases(st, *a, *b));
         }
     }
     out

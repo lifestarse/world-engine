@@ -249,18 +249,31 @@ pub fn enlist(st: &mut WorldState, site: SiteId, at: Instant) -> Vec<SimEvent> {
         // Ages in years at the enlistment instant; `we_society::muster::enlist` cuts tens in id order,
         // the oldest of a ten is its boss and the oldest boss leads (Hundred when n >= COMPANY / 2).
         let drafted: Vec<(ActorId, f64)> = pids.iter().map(|p| (ActorId::Person(*p), st.people.get(*p).map(|x| x.core.age_years(at)).unwrap_or(0.0))).collect();
-        let mut rows: Vec<(PersonId, SquadMembership)> = Vec::new();
+        // Kit (w1 3.22.4): the gear rows of the site's muster of len(pids), soldier i (in id order)
+        // gets row i; no muster model (no country facts) or no row -> gap and no kit
+        // (integration v2, spec-world:WSPEC-08: a hard-coded spear used to stand in for it).
+        let kits = muster_gear(st, site, pids.len());
+        if kits.is_none() {
+            out.extend(st.gap("sim.polity.no_muster", format!("{site:?}:{}", enemy.0)));
+        }
+        let mut sorted = pids.clone();
+        sorted.sort();
+        let kit_of = |pid: PersonId| -> Option<Vec<String>> {
+            let i = sorted.iter().position(|p| *p == pid)?;
+            kits.as_ref()?.get(i).cloned()
+        };
+        let mut rows: Vec<(PersonId, SquadMembership, Option<Vec<String>>)> = Vec::new();
         for slot in we_society::muster::enlist(&drafted) {
             let (Some(pid), Some(leader)) = (slot.who.person(), slot.leader.person()) else { continue };
-            rows.push((pid, SquadMembership { unit: format!("{}:{}", enemy.0, slot.unit), rank: rank_of(slot.rank), leader, enemy, kit: true }));
+            let kit = kit_of(pid);
+            rows.push((pid, SquadMembership { unit: format!("{}:{}", enemy.0, slot.unit), rank: rank_of(slot.rank), leader, enemy, kit: kit.is_some() }, kit));
         }
-        for (pid, m) in rows {
+        for (pid, m, kit) in rows {
             let Some(p) = st.people.get_mut(pid) else { continue };
             if p.ext.squad.is_some() {
                 continue;
             }
-            let kit: Vec<String> = p.card.as_ref().map(|c| c.gear.clone()).unwrap_or_else(|| vec!["iron:spear".to_string()]);
-            for thing in things_of(&kit) {
+            for thing in things_of(kit.as_deref().unwrap_or(&[])) {
                 if let Ok(g) = we_contracts::keys::GoodId::new(thing) {
                     *p.econ.stock.0.entry(g).or_insert(0) += 1;
                 }
@@ -272,6 +285,19 @@ pub fn enlist(st: &mut WorldState, site: SiteId, at: Instant) -> Vec<SimEvent> {
         }
     }
     out
+}
+
+/// The gear rows of the muster of `n` soldiers of a site (w1 3.22.2 `muster_of(n)`): the
+/// we-society muster generator on the site's population, tech and conscription law (default
+/// culture pack), in recruit order. None without the site's country facts.
+pub fn muster_gear(st: &WorldState, site: SiteId, n: usize) -> Option<Vec<Vec<String>>> {
+    let s = st.sites.get(site)?;
+    let way = s.polity_now.as_ref()?.conscription;
+    let sn = crate::guests::settlement_no(site);
+    let ms = we_society::muster::MusterSettlement { id: sn, population: s.population, urban: s.urban.then_some(s.population), size_tier: None, capital: false, iron_price: None };
+    let size = u32::try_from(n).unwrap_or(u32::MAX);
+    let m = we_society::muster::muster(conscription_of(way), None, &ms, st.seed.0, size, s.tech, we_society::culture::CulturePack::default_pack());
+    Some(m.people.into_iter().map(|r| r.gear).collect())
 }
 
 /// Stance between two persons (w1 3.23).

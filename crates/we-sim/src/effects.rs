@@ -13,7 +13,7 @@ use we_contracts::scales::NeedKey;
 use we_contracts::validate::Record;
 use we_core::id::{ActorId, PersonId};
 use we_core::time::Instant;
-use we_mind::person::ties::{NoBases, Tie};
+use we_mind::person::ties::Tie;
 use we_mind::{EffectSource, Econ, MindState, MindStores};
 
 fn persons_of(effects: &[Effect]) -> BTreeSet<PersonId> {
@@ -167,9 +167,16 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 day_min = st.sites.get(p.core.site).map(|s| s.day_min).unwrap_or(1440);
             }
         }
+        // A tie touched for the first time between kin starts from its kin base (s07 ties, w1
+        // 3.18; integration v2, F12), not from a stranger's 0.
+        let tied: Vec<PersonId> = effects.iter().flat_map(|e| match e {
+            Effect::Tie { a, b, .. } => vec![*a, *b],
+            _ => Vec::new(),
+        }).collect::<BTreeSet<PersonId>>().into_iter().collect();
+        let bases = crate::kin::bases_among(st, &tied);
         let events = {
             let mut stores = MindStores { minds: &mut minds, econs: &mut econs, accounts: &mut st.accounts, ties: &mut st.ties, obligations: &mut st.obligations };
-            we_mind::apply_action_effects(effects, src, &mut stores, now, st.seed, &NoBases, day_min, &or.mind).map_err(|e| SimError::Effects(e.to_string()))?
+            we_mind::apply_action_effects(effects, src, &mut stores, now, st.seed, &bases, day_min, &or.mind).map_err(|e| SimError::Effects(e.to_string()))?
         };
         for (id, m) in minds {
             if let Some(p) = st.people.get_mut(id) {
@@ -193,8 +200,22 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 match need {
                     NeedKey::Hunger => {
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
-                            b.eat(f64::from(*delta), 0.0);
-                            p.ext.ate_kcal += i64::from(*delta);
+                            // A person eats until sated (integration v2, life:WB-01): the verb's
+                            // energy is the most a meal gives; it takes no more than brings the
+                            // short-term store (we-body `food_cap`) up to full, counting what the
+                            // body has spent since its last step (the daily tick steps it later)
+                            // and what is still in the gut. Otherwise every meal of an on-screen
+                            // day on top of a full store was laid down as fat.
+                            let minutes = at.since(p.cursor).as_seconds_f64().max(0.0) / 60.0;
+                            let met = crate::daily::mean_met(p.ext.met_min, p.ext.met_cover_min, minutes).unwrap_or(1.0);
+                            let r = &b.needs.reserves;
+                            let spent = r.spend_kcal(minutes, met, 0.0);
+                            let room = (r.food_cap(ctx.day_min, &or.body) - (r.store_kcal - spent) - r.gut_kcal).max(0.0);
+                            let kcal = f64::from(*delta).min(room).round();
+                            if kcal > 0.0 {
+                                b.eat(kcal, 0.0);
+                                p.ext.ate_kcal += kcal as i64;
+                            }
                         }
                         p.ext.last_meal = now;
                     }

@@ -32,6 +32,21 @@ pub fn settle_km(population: u64) -> f64 {
     ((population as f64 / SETTLED_PER_KM2) / core::f64::consts::PI).sqrt().max(MIN_SETTLE_KM)
 }
 
+/// Radius of the simulated part of a settlement, km \[NEW\] (integration v2, life:WB-05): the disc
+/// whose area is the plots of the `residents` materialised persons at `SETTLED_PER_KM2` (at least
+/// one plot). Every hazard outcome of the stepper lands on one of their homes, so the lightning
+/// catch area and the reach of a fire front are those of the simulated homes, not of the whole
+/// statistical population (which concentrated a town's strike rate on a handful of houses).
+pub fn sim_footprint_km(residents: usize) -> f64 {
+    ((residents.max(1) as f64 / SETTLED_PER_KM2) / core::f64::consts::PI).sqrt()
+}
+
+/// Hazard dice of one site \[NEW\] (integration v2, life:WB-04): the world's hazard scope under
+/// the site key, so two sites never draw the same uniforms for the same (day, tag, hour) key.
+pub fn site_dice(seed: we_core::id::WorldSeed, site: SiteId) -> DiceSource {
+    DiceSource::from_root(we_core::rng::Stream::root(seed).sub(site), DiceScope::Hazard)
+}
+
 /// Hourly rows of one local day of a site read through the oracle.
 struct OracleDays<'a> {
     wx: &'a dyn WeatherOracle,
@@ -40,11 +55,19 @@ struct OracleDays<'a> {
     clock: DayClock,
     hours: u32,
     month: MonthClimate,
+    /// Catch-up days the oracle had no hourly rows for (reported as gaps after the step).
+    missing: core::cell::RefCell<Vec<WorldDay>>,
 }
 
 impl hz::WeatherSource for OracleDays<'_> {
     fn hours(&self, day: WorldDay) -> Vec<HazardHour> {
-        self.wx.hazard_hours(self.lat, self.lon, self.clock.day_start(LocalDay(day)), self.hours).unwrap_or_default()
+        match self.wx.hazard_hours(self.lat, self.lon, self.clock.day_start(LocalDay(day)), self.hours) {
+            Some(rows) if !rows.is_empty() => rows,
+            _ => {
+                self.missing.borrow_mut().push(day);
+                Vec::new()
+            }
+        }
     }
     fn month(&self, day: WorldDay) -> MonthClimate {
         self.wx.month_climate(self.lat, self.lon, self.clock.day_start(LocalDay(day))).unwrap_or(self.month)
@@ -55,7 +78,7 @@ impl hz::WeatherSource for OracleDays<'_> {
 pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(s) = st.sites.get(site) else { return out };
-    let (lat, lon, day_min, tech, pop) = (s.lat, s.lon, s.day_min, s.tech, s.population);
+    let (lat, lon, day_min, tech) = (s.lat, s.lon, s.day_min, s.tech);
     let clock = s.clock(st.epoch);
     let Some(wx) = or.weather.as_ref() else {
         out.extend(st.gap("sim.hazards.no_weather", format!("{site:?}")));
@@ -90,7 +113,7 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
         out.extend(st.gap("sim.hazards.no_hourly_weather", format!("{site:?}")));
         return out;
     }
-    let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month };
+    let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month, missing: core::cell::RefCell::new(Vec::new()) };
     // Settlement graph: one indoor place per home, residents at home unless held by a scene.
     let residents = st.residents(site);
     let mut homes: BTreeSet<PlaceId> = BTreeSet::new();
@@ -105,16 +128,16 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     }
     let places: Vec<PlaceInfo> = homes.iter().map(|h| PlaceInfo { id: *h, indoor: true, home: Some(*h) }).collect();
     let tables = hz::tables_for(&hsite, f64::from(day_min));
-    let dice = DiceSource::new(st.seed, DiceScope::Hazard);
+    let dice = site_dice(st.seed, site);
     let params = hz::HazardParams::default();
     let mut ledger = st.sites.get_mut(site).map(|s| core::mem::take(&mut s.hazards)).unwrap_or_default();
-    // Days the stepper did not see (rollups, a site that just became simulated) are not replayed here.
-    if ledger.state.day.is_some_and(|d| d < wd - 1) {
-        out.extend(st.gap("sim.hazards.skipped_days", format!("{site:?}")));
-        ledger.state.day = Some(wd - 1);
-    }
-    let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &src, day_min: i64::from(day_min), settle_km: settle_km(pop), tech, places: &places, people: &people, hearths: NO_HEARTHS, dice: &dice, params: &params };
+    // Days the stepper did not see (rollups, a site that just became simulated) are caught up day
+    // by day by `hz::daily` (w1 3.28: at most `catch_up_days`; beyond that it reports a gap).
+    let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &src, day_min: i64::from(day_min), settle_km: sim_footprint_km(residents.len()), tech, places: &places, people: &people, hearths: NO_HEARTHS, dice: &dice, params: &params };
     let fx = hz::daily(&mut ledger, &ctx, wd);
+    for d in src.missing.take() {
+        out.extend(st.gap("sim.hazards.no_hourly_weather", format!("{site:?}:d{d}")));
+    }
     if let Some(s) = st.sites.get_mut(site) {
         s.hazards = ledger;
     }

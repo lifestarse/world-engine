@@ -14,7 +14,7 @@ use we_core::id::{ActorId, CellId, PersonId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
 
-struct Mild;
+pub(crate) struct Mild;
 impl WeatherOracle for Mild {
     fn at(&self, lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
         let h = (at.minute().0.rem_euclid(1440)) as f64 / 60.0;
@@ -22,14 +22,14 @@ impl WeatherOracle for Mild {
     }
 }
 
-fn site_a() -> SiteId {
+pub(crate) fn site_a() -> SiteId {
     SiteId { cell: CellId(1), nth: 0 }
 }
-fn site_b() -> SiteId {
+pub(crate) fn site_b() -> SiteId {
     SiteId { cell: CellId(2), nth: 0 }
 }
 
-fn oracles(weather: bool) -> WorldOracles {
+pub(crate) fn oracles(weather: bool) -> WorldOracles {
     let mut or = WorldOracles::bare();
     if weather {
         or.weather = Some(Arc::new(Mild));
@@ -37,7 +37,7 @@ fn oracles(weather: bool) -> WorldOracles {
     or
 }
 
-fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
+pub(crate) fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
     let now = Instant::at_minute(10_000);
     let mut st = WorldState::new(WorldSeed(seed), now);
     let mut a = SiteState::new(site_a(), 45.0, 10.0, now);
@@ -72,10 +72,10 @@ fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
     (st, ids)
 }
 
-fn req(actor: PersonId, verb: &str) -> ActionRequest {
+pub(crate) fn req(actor: PersonId, verb: &str) -> ActionRequest {
     ActionRequest::new(ActorId::Person(actor), VerbKey::new(verb).expect("verb"))
 }
-fn with_args(mut r: ActionRequest, json: serde_json::Value) -> ActionRequest {
+pub(crate) fn with_args(mut r: ActionRequest, json: serde_json::Value) -> ActionRequest {
     r.args = SimpleValue::of(&json).expect("args");
     r
 }
@@ -387,7 +387,7 @@ fn house_fire_displaces_the_household_once() {
 }
 
 /// Weather with hourly detail for the local hazard stepper: dry hot afternoons with storms.
-struct Stormy;
+pub(crate) struct Stormy;
 impl WeatherOracle for Stormy {
     fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
         Mild.at(lat, lon, at)
@@ -410,7 +410,7 @@ impl WeatherOracle for Stormy {
     }
 }
 
-fn stormy_world(seed: u64) -> (WorldState, WorldOracles) {
+pub(crate) fn stormy_world(seed: u64) -> (WorldState, WorldOracles) {
     let mut or = WorldOracles::bare();
     or.weather = Some(Arc::new(Stormy));
     let (mut st, _) = world(seed, &or);

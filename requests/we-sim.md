@@ -127,3 +127,83 @@ we-space place graphs); daily illness exposure from people in the same place.
 - RESOLVED: item 8 (doc line on `DailyWorld::view`).
 - RESOLVED (findings from the demo): (a) `sim.work.deduction_failed` - a fine now takes at most the cash on hand; (b) the real cause: no NPC was ever walked to its workplace, so every employed NPC was judged absent every workday (strikes in the hundreds) and fined. An NPC's finished `work` act now counts as its arrival (`arrived_work`); in a 40-person year 4872 attendances arrived, 9 absent.
 - OPEN: law bridge, polity facts by year (2, 19), guard strength (18), patch perception (7), item 23 (gear truth), 26 (per-site food deficit), 27-30.
+
+
+## Integration v2, we-sim fixer attempt 1 (2026-12-21)
+
+Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; checked on a
+`git archive HEAD` copy):
+- life:WB-01: `daily::ration` closes the loop on the body's store (spend over the span in standard
+  days, capped per kg, less store and gut); a meal is eaten only up to a full store
+  (`effects` NeedKey::Hunger); `Cost.effort_kcal` from `we_body::needs::effort_kcal`.
+- life:WB-02: the free ration only on off-screen days (`offscreen_fed && !onscreen`); household
+  purse (`household`: a member plans with and pays from its own then the head's cash and goods;
+  the NPC planner sees the pooled economy).
+- life:WB-04 (`hazards::site_dice`), life:WB-05 (`hazards::sim_footprint_km`), stubs:S12 (catch-up
+  through `hz::daily`, missing hourly weather on a catch-up day is a gap; outdoor places still open).
+- stubs:S8 (`SimEvent::FineUnpaid` + an obligation to a boss who is a person; WorkIncident events),
+  stubs:S11 (handler post-steps after the batch: talk ties with TieChanged events, rent paid-to,
+  sleep growth), stubs:S13 (turn/knock/ring/look_out answer no_engine), stubs:S14 (economy day
+  rolled back on a refused batch), F2 (sleep growth on the household path and the background
+  day's gains reported), F3 (traits, partner_close), F4 (decayed fear; `flee` verb + Role::Flee),
+  F12 (kin bases where a tie is created: talk and the router's mind batch), WSPEC-02
+  (`contest_after` through we-checks contests), WSPEC-06 (`agents::role_road_minutes`),
+  WSPEC-08 (`polity::muster_gear`), WSPEC-10 (no place events -> not judged; the NPC fake arrival is removed).
+
+Behaviour changes other crates will see (goldens may move): fed only off screen, eat-to-satiety,
+hazard dice per site and the simulated footprint, hazard catch-up, attendance
+not judged for jobs without a workplace (gap `sim.work.no_place_events`), contest verbs can fail,
+new catalogue verb `flee`, new event `SimEvent::FineUnpaid` (kind `sim.fine_unpaid`). With these,
+we-world `tests/golden/scenes.json` (controlled_seed9, fight_seed5) and the genesis_full golden
+no longer match; they were not re-blessed here (outside we-sim).
+
+New requests:
+31. we-body / we-checks (tests:TW-09): the body's heat balance makes a resting nude person neutral
+    near 20.5 C (`we_checks::cold` SUSTAINED_FACTOR 1.3, TISSUE_R 0.09, no respiratory or skin
+    diffusion losses), against about 28-29 C in people. An ISO 7730 comfort rule for `dress_clo`
+    (PMV = 0: 1.09 clo at 21 C, 1.2 met, still air; 2.8 clo at 14 C at rest) was tried: in hourly
+    steps a resting adult at 14 C then sweats about 6 l a day and dies of thirst on day 2, so it
+    was reverted. Please add the evaporative and respiratory heat losses (ISO 7730 terms) or fix
+    the constants, so that clothing can follow a comfort reference.
+32. we-links / we-world (F4): raise fear (`we_mind::effects::raise_fear`) from fight morale, scene
+    threats and hazard harm; we-sim now reads the decayed fear and has a `flee` verb.
+33. we-world (WSPEC-05): a trip port for `travel` (society `trip`: same-landmass check, rail by
+    tech, minutes and mode) and a transit between sites; we-sim has no political map.
+34. we-links / we-body (REQ-LINKS-11): a population port (PopulationParams of a site and the
+    parents' profiles) for `make_profile` in `add_person` and births.
+35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
+    cached site place graph in WorldState, so hazards can place people outdoors and at work.
+36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
+    s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
+37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
+    fuel) and clothing from owned gear instead of the universal hearth floor and `dress_clo`
+    optimiser; w1 7.3 says one outside sample also indoors, so the sheltered day needs an owner
+    decision recorded in DECISIONS.md (outside this crate). (The WSPEC-09 half is done in attempt 2.)
+
+
+## Integration v2, we-sim fixer attempt 2 (2026-12-21)
+
+Fixed inside we-sim (tests in `src/tests_v2.rs`):
+- spec-world:WSPEC-09: the daily body tick lives the day in slices of at most 60 min
+  (`sky::shelter_slices`, `daily::step_sheltered`): the dwelling's air and water vapour follow
+  each slice's outside sample as a first-order lag (`DWELLING_TAU_H` 24 h [unverified]) from the
+  day's mean; the day's gut contents are released slice by slice in proportion to time (else
+  the whole day's food is absorbed in the first hour and overflows into fat). The heatstroke of
+  the earlier try came from putting the noon vapour of a hot humid day into the cooler room
+  (rh 1.0); with lagged vapour the we-world `determinism` tests pass (4 passed).
+  Test `wspec09_the_body_follows_the_weather_within_the_day`.
+- spec-world:WSPEC-04: `law::consequences` is `we_society::law::consequences` recomputed at intake
+  with the tellers and `law::settlement_law` (guard, settled area of the residents);
+  the interim 30 min / 90 min table is gone. Test `wspec04_law_steps_come_from_the_society_chain`.
+- spec-mind-perc:F10: `vital::person_name` goes through `NameService::person_name` /
+  `person_names_unique` with the kin graph (father's and mother's lines and given names,
+  grandparents as namesakes, the spouse's family name, unique given names among living siblings);
+  births record the parents before naming. Language: `LanguageId::base` of the site's `name_lang`;
+  nothing in the workspace calls `split_language`, so no site has a daughter language to pick.
+- requests:REQ-LINKS-11 (births half): `PersonInit.mother/father`; `add_person` passes the recorded
+  parents to `make_profile` (heredity). Test `f10_a_newborn_is_named_and_built_from_its_parents`.
+
+Still open (new):
+38. we-world / we-sim (life:WB-03 sinks): a tax rate in `PolityFacts` (we-society `StateCard.tax`) so
+    a household can pay its polity; adding the field breaks the struct literals in we-world
+    genesis.rs and we-links tests, and w1 has no person-level tax rule (owner decision).

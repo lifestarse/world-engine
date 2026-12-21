@@ -1,7 +1,7 @@
 //! Law bridge (w1 3.24, 8.10): raw offences -> cases -> report -> guard -> court -> sentence,
 //! the captive state machine and witnesses. Qualification and punishments come from
 //! `we_society::law::qualify` and the default culture pack under the site's law code; the
-//! consequence delays and the custody/fine/execution mechanics are this crate's.
+//! consequence chain is `we_society::law::consequences`; the custody/fine/execution mechanics are this crate's.
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::life::apply_deaths;
@@ -15,7 +15,7 @@ use we_contracts::effect::{Effect, OffenceKind, Party};
 use we_contracts::keys::PolityId;
 use we_core::id::{ActorId, PersonId, SiteId};
 use we_society::culture::{CulturePack, DeedKind, LawCode};
-use we_society::law::{Deed, Offence};
+use we_society::law::{Deed, LawAgent, Offence, SettlementLaw, StepKind as SocStep};
 use we_core::time::{Instant, LocalDay, Span};
 use we_core::units::Money;
 
@@ -288,25 +288,65 @@ pub fn sentence_for(raw: &RawCase, code: LawCode) -> Sentence {
     sentence_of_key(&key)
 }
 
-/// Consequence chain (interim rule of w1 3.24 `consequences`). Delays \[unverified\]: a witness or a
-/// living victim reports within 30 min, the guard comes an hour after the report, rumour spreads in
-/// a day; a search starts after a day when the actor left.
-pub fn consequences(raw: &RawCase, guard: u32) -> Vec<LawStep> {
-    let mut steps = Vec::new();
-    let reported = !raw.witnesses.is_empty() || (raw.victim.is_some() && raw.victim_alive);
-    if reported {
-        steps.push(LawStep { kind: LawStepKind::Report, after: Some(Span::minutes(30)) });
-        steps.push(LawStep { kind: LawStepKind::Rumor, after: Some(Span::std_days(1)) });
-        if guard > 0 {
-            steps.push(LawStep { kind: LawStepKind::Guard, after: Some(Span::minutes(90)) });
+/// What the law knows about a settlement (w1 3.24 `settlement_ctx`): the guard of the country facts
+/// (`polity_now.guard`, 0 without facts), the settled area of the site's living local people
+/// (`we_environ::consts::settlement_area_km2`, the s09 6 rule) and no authority record (the pack's
+/// default judge).
+pub fn settlement_law(st: &WorldState, site: SiteId) -> SettlementLaw {
+    let guard = st.sites.get(site).and_then(|s| s.polity_now.as_ref()).map(|p| u64::from(p.guard)).unwrap_or(0);
+    let people = st.residents(site).len();
+    let area_km2 = (people > 0).then(|| we_environ::consts::settlement_area_km2(people as f64));
+    SettlementLaw { guard, area_km2, authority: None }
+}
+
+/// The society chain (s04b D.3, `we_society::law::consequences`) of a raw case told by `witnesses`.
+fn society_steps(raw: &RawCase, witnesses: &[PersonId], ctx: &SettlementLaw, code: LawCode, victim_alive: bool, actor_left: bool) -> Vec<we_society::law::LawStep> {
+    let Some(d) = deed_of(raw) else { return Vec::new() };
+    let w: Vec<ActorId> = witnesses.iter().copied().map(ActorId::Person).collect();
+    we_society::law::consequences(&d, &w, None, ctx, code, victim_alive, actor_left, CulturePack::default_pack())
+}
+
+/// Tellers of a case (w1 3.24 take_new): the union of `who` of the report and rumour steps of the
+/// chain computed when the offence was recorded (`consequences(event, witnesses, None, {}, laws,
+/// victim_alive, actor_left)`): the witnesses, and the victim while alive.
+pub fn tellers(raw: &RawCase, code: LawCode) -> Vec<PersonId> {
+    let mut out = std::collections::BTreeSet::new();
+    for s in society_steps(raw, &raw.witnesses, &SettlementLaw::default(), code, raw.victim_alive, raw.actor_left) {
+        if matches!(s.step, SocStep::Report | SocStep::Rumour) {
+            for a in s.who {
+                if let LawAgent::Person(ActorId::Person(p)) = a {
+                    out.insert(p);
+                }
+            }
         }
-        if raw.actor_left {
-            steps.push(LawStep { kind: LawStepKind::Search, after: Some(Span::std_days(1)) });
-        }
-        steps.push(LawStep { kind: LawStepKind::Court, after: None });
-        steps.push(LawStep { kind: LawStepKind::Punishment, after: None });
     }
-    steps
+    out.into_iter().collect()
+}
+
+/// Consequence chain of a case being taken (w1 3.24 take_new): `we_society::law::consequences`
+/// recomputed with the tellers and the settlement, `victim_alive = false, actor_left = true`
+/// [PY-BUG 7.7]. Delays come from the guard distance (Clark & Evans 1954, walking 1.4 m/s): the
+/// report reaches the guard after the walk, the guard comes after twice that, and the search
+/// starts with it; without a guard or an area only a rumour spreads (no report, no detention). The
+/// offence row itself is not a step of the case.
+pub fn consequences(raw: &RawCase, tellers: &[PersonId], ctx: &SettlementLaw, code: LawCode) -> Vec<LawStep> {
+    society_steps(raw, tellers, ctx, code, false, true)
+        .into_iter()
+        .filter_map(|s| {
+            let kind = match s.step {
+                SocStep::Offence => return None,
+                SocStep::Rumour => LawStepKind::Rumor,
+                SocStep::Report => LawStepKind::Report,
+                SocStep::GuardArrives => LawStepKind::Guard,
+                SocStep::Search => LawStepKind::Search,
+                SocStep::Trial => LawStepKind::Court,
+                SocStep::Punishment => LawStepKind::Punishment,
+            };
+            // after_min has 0.1 min resolution: whole seconds are exact.
+            let after = s.after_min.map(|m| Span::seconds(we_core::math::round_to(m * 60.0, 0) as i64));
+            Some(LawStep { kind, after })
+        })
+        .collect()
 }
 
 /// Records an offence (w1 3.24 `law_case`). Returns the raw index, or None when it is no offence.
@@ -328,9 +368,10 @@ pub fn take_new(st: &mut WorldState) -> Vec<SimEvent> {
         let raw = st.society.raw[st.society.seen_raw].clone();
         st.society.seen_raw += 1;
         let Some(site) = st.people.get(raw.actor).map(|p| p.core.site) else { continue };
-        let guard = st.sites.get(site).and_then(|s| s.polity_now.as_ref()).map(|p| p.guard).unwrap_or(0);
+        let code = code_of(st, site);
+        let told = tellers(&raw, code);
+        let steps = consequences(&raw, &told, &settlement_law(st, site), code);
         let n = st.society.cases.len() as u32 + 1;
-        let steps = consequences(&raw, guard);
         out.push(SimEvent::Offence { case: n, actor: raw.actor });
         st.society.cases.push(LawCase { n, raw, site, steps, done: Vec::new(), held: false, held_day: None, sentence: None, fine: None, release_day: None, death: false, closed: false });
     }
@@ -362,7 +403,7 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
             out.push(SimEvent::Law { case: case.n, step: format!("{:?}", s.kind).to_lowercase() });
             match s.kind {
                 LawStepKind::Report => {
-                    for w in &case.raw.witnesses {
+                    for w in &tellers(&case.raw, code) {
                         if let Ok(fact) = we_contracts::keys::FactId::new(format!("law.case{}.reported", case.n)) {
                             let l = we_perception::knowledge::Learn { conf: 1.0, imp: 0.5, ..we_perception::knowledge::Learn::new(fact, we_perception::knowledge::Value::text(case.raw.kind.key()), at) };
                             if st.knowledge.learn(we_core::id::ActorId::Person(*w), l).is_err() {
@@ -486,7 +527,11 @@ mod tests {
         let raw = RawCase { at: Instant::ZERO, kind: OffenceKind::Struck, actor: PersonId(1), victim: Some(PersonId(2)), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: true, at_war_with_victim: false };
         assert!(!qualify(&raw));
         assert!(qualify(&RawCase { self_defence: false, ..raw.clone() }));
-        assert!(consequences(&RawCase { self_defence: false, victim_alive: false, ..raw }, 2).is_empty());
+        // No witness and a dead victim: nobody tells, so the chain has no step even with a guard.
+        let silent = RawCase { self_defence: false, victim_alive: false, ..raw };
+        assert!(tellers(&silent, LawCode::default()).is_empty());
+        let ctx = SettlementLaw { guard: 2, area_km2: Some(1.0), authority: None };
+        assert!(consequences(&silent, &tellers(&silent, LawCode::default()), &ctx, LawCode::default()).is_empty());
     }
 
     #[test]

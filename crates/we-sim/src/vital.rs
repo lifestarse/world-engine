@@ -38,15 +38,113 @@ pub fn partner_of(st: &WorldState, pid: PersonId) -> Option<PersonId> {
     }
 }
 
-/// A generated person name in the language of a site; None when the names service refuses.
-pub fn person_name(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> Option<String> {
-    let lang = st.sites.get(site).and_then(|s| s.name_lang).unwrap_or(0);
-    let nsex = match sex {
+/// Generations of kin a name looks through (the parents' given names and the grandparents'
+/// namesakes, s05 8.5).
+const NAME_DEPTH: u8 = 2;
+/// Steps followed up a patriline or matriline to its root ancestor.
+const LINE_DEPTH: usize = 64;
+
+fn name_sex(sex: Sex) -> we_names::Sex {
+    match sex {
         Sex::Female => we_names::Sex::F,
         Sex::Male => we_names::Sex::M,
+    }
+}
+
+/// The line key of a person (s05 8.5): the root ancestor reached through fathers (patriline) or
+/// mothers (matriline). A person with no known parent on that side heads their own line, which is
+/// the names service's fallback `Family(own id)`, so a root and their descendants share one name.
+fn line_of(st: &WorldState, mut pid: PersonId, by_father: bool) -> we_names::NameKey {
+    for _ in 0..LINE_DEPTH {
+        let up = st.people.get(pid).and_then(|p| if by_father { p.core.father } else { p.core.mother });
+        match up {
+            Some(u) if st.people.get(u).is_some() => pid = u,
+            _ => break,
+        }
+    }
+    we_names::NameKey::Family(pid.0)
+}
+
+fn part_of(r: &we_names::NameRecord, role: we_names::PartRole) -> Option<we_names::NameDraft> {
+    r.draft.parts.iter().find(|p| p.role == role).map(|p| p.draft.clone())
+}
+
+/// The given name of a record: its `Given` part, or the whole of a single-word name.
+fn given_of(r: &we_names::NameRecord) -> we_names::NameDraft {
+    part_of(r, we_names::PartRole::Given).unwrap_or_else(|| r.draft.clone())
+}
+
+/// The kin-aware request for a person (s05 B3, 8.5): father's and mother's lines and given names
+/// from the kin graph, the grandparents as namesakes (in kin order: father's father, father's
+/// mother, mother's father, mother's mother), and the spouse's family name when partnered.
+fn name_request(st: &WorldState, or: &WorldOracles, lang: we_names::LanguageId, pid: PersonId, sex: Sex, depth: u8, with_spouse: bool) -> we_names::PersonNameRequest {
+    let mut r = we_names::PersonNameRequest::new(lang, we_names::NameKey::person(pid), name_sex(sex));
+    let Some(core) = st.people.get(pid).map(|p| &p.core) else { return r };
+    if depth == 0 {
+        return r;
+    }
+    let known = |x: Option<PersonId>| x.filter(|x| st.people.get(*x).is_some());
+    let given = |x: PersonId| -> Option<we_names::NameDraft> {
+        let s = st.people.get(x)?.core.sex?;
+        let rec = or.names.person_name(st.names.languages(), &name_request(st, or, lang, x, s, depth - 1, false)).ok()?;
+        Some(given_of(&rec))
     };
-    let req = we_names::NameRequest::person(we_names::LanguageId::base(st.seed, lang), we_names::NameKey::person(pid), nsex);
-    or.names.make(&req).ok().map(|r| r.display().to_string())
+    let (father, mother) = (known(core.father), known(core.mother));
+    if let Some(f) = father {
+        r.father_line = Some(line_of(st, f, true));
+        r.father_given = given(f);
+    }
+    if let Some(m) = mother {
+        r.mother_line = Some(line_of(st, m, false));
+        r.mother_given = given(m);
+    }
+    for parent in [father, mother].into_iter().flatten() {
+        let pc = st.people.get(parent).map(|p| (p.core.father, p.core.mother));
+        for g in pc.into_iter().flat_map(|(a, b)| [a, b]).flatten() {
+            if let Some(d) = known(Some(g)).and_then(given) {
+                r.namesakes.push(d);
+            }
+        }
+    }
+    if with_spouse {
+        if let Some(sp) = partner_of(st, pid) {
+            if let Some(s) = st.people.get(sp).and_then(|p| p.core.sex) {
+                let rec = or.names.person_name(st.names.languages(), &name_request(st, or, lang, sp, s, depth, false)).ok();
+                r.spouse_family = rec.as_ref().and_then(|x| part_of(x, we_names::PartRole::Family));
+                r.married = r.spouse_family.is_some();
+            }
+        }
+    }
+    r
+}
+
+/// A generated person name in the language of a site; None when the names service refuses.
+/// Kin-aware (s05 B3, 8.5, through `NameService::person_name`): the surname follows the line of the
+/// real parents, a patronymic or matronymic is made from the parent's given name, a wife takes or
+/// keeps her husband's family name by the convention, a grandparent may be a namesake, and no two
+/// living siblings share a given name (`person_names_unique` in id order, s05 8.6). The language is
+/// the site's base language (a site does not record a history-split daughter).
+pub fn person_name(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> Option<String> {
+    name_record(st, or, site, pid, sex).map(|r| r.display().to_string())
+}
+
+/// The name record behind `person_name`.
+pub(crate) fn name_record(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> Option<std::sync::Arc<we_names::NameRecord>> {
+    let lang = we_names::LanguageId::base(st.seed, st.sites.get(site).and_then(|s| s.name_lang).unwrap_or(0));
+    let core = &st.people.get(pid)?.core;
+    // Siblings: the living children of the same mother (else of the same father), and this person.
+    let kin_of = |o: &crate::state::PersonCore| match (core.mother, core.father) {
+        (Some(m), _) => o.mother == Some(m),
+        (None, Some(f)) => o.father == Some(f),
+        _ => false,
+    };
+    let mut group: Vec<(PersonId, Sex)> = st.people.iter().filter(|(id, o)| *id != pid && o.core.alive && kin_of(&o.core)).filter_map(|(id, o)| o.core.sex.map(|s| (id, s))).collect();
+    group.push((pid, sex));
+    group.sort_by_key(|(id, _)| *id);
+    let reqs: Vec<we_names::PersonNameRequest> = group.iter().map(|(id, s)| name_request(st, or, lang, *id, *s, NAME_DEPTH, true)).collect();
+    let recs = or.names.person_names_unique(st.names.languages(), &reqs).ok()?;
+    let i = group.iter().position(|(id, _)| *id == pid)?;
+    recs.get(i).cloned()
 }
 
 /// Births of the local day `day` of `site` that ended at `at`: every partnered fertile woman
@@ -100,6 +198,8 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
         init.age = Some(0.0);
         init.sex = Some(sex);
         init.species = species;
+        init.mother = Some(mother);
+        init.father = Some(father);
         let who = match st.add_person_at(or, init, at) {
             Ok((who, ev)) => {
                 out.extend(ev.into_iter().filter(|e| !matches!(e, SimEvent::Materialised { .. })));
@@ -110,11 +210,10 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
                 continue;
             }
         };
+        // The kin graph is recorded by add_person_at, so the name sees the real parents.
         let name = person_name(st, or, site, who, sex);
         let place = st.whereabouts.place_of(ActorId::Person(mother));
         if let Some(c) = st.people.get_mut(who) {
-            c.core.mother = Some(mother);
-            c.core.father = Some(father);
             c.core.name = name.clone();
             c.core.origin = Some(Origin { parents: [m_nat, f_nat.unwrap_or_else(|| format!("anc:{}:f", c.core.natural))], born_province: province, born_site: Some(site), native: lang.into_iter().collect() });
             c.ext.address = address;

@@ -415,11 +415,15 @@ pub struct PersonInit {
     pub occupation: Option<String>,
     pub name: Option<String>,
     pub control: ControlKind,
+    /// \[NEW\] Parents known at creation (a birth): recorded as the kin graph's mother and father
+    /// and handed to `make_profile` for the heredity of stature and build (we-links request 11).
+    pub mother: Option<PersonId>,
+    pub father: Option<PersonId>,
 }
 
 impl PersonInit {
     pub fn new(natural: impl Into<String>, site: SiteId) -> PersonInit {
-        PersonInit { natural: natural.into(), site, relation: None, head: None, age: None, sex: None, species: None, occupation: None, name: None, control: ControlKind::Npc }
+        PersonInit { natural: natural.into(), site, relation: None, head: None, age: None, sex: None, species: None, occupation: None, name: None, control: ControlKind::Npc, mother: None, father: None }
     }
 }
 
@@ -570,7 +574,11 @@ impl WorldState {
         let (born, dies) = life::born_dies(now, age, span);
         let lt = site.clock(self.epoch).local(now);
         let ctx = StepCtx { day_min: f64::from(lt.day_minutes), local_min: f64::from(lt.minute) };
-        let body = match we_body::profile::make_profile(self.seed, pid, age, init.sex, None, false, &we_body::profile::PopulationParams::default(), &[], &or.body)
+        // Heredity from the recorded parents (h2 of stature and build, we-body); the population
+        // parameters of the site are still the defaults (we-links request 11, population port).
+        let (mother, father) = (init.mother.filter(|m| self.people.contains(*m)), init.father.filter(|f| self.people.contains(*f)));
+        let parents: Vec<PersonId> = [mother, father].into_iter().flatten().collect();
+        let body = match we_body::profile::make_profile(self.seed, pid, age, init.sex, None, false, &we_body::profile::PopulationParams::default(), &parents, &or.body)
             .and_then(|prof| Body::new(ActorId::Person(pid), self.seed, prof, now, &ctx, &or.body))
         {
             Ok(b) => Some(b),
@@ -594,7 +602,7 @@ impl WorldState {
         let m = now.minute().0;
         let occupation = init.occupation.clone().or_else(|| econ.job.as_ref().map(|j| j.occupation.clone()));
         let person = Person {
-            core: PersonCore { id: pid, natural: init.natural.clone(), name: init.name, species: init.species, sex: init.sex, born, dies, alive: true, site: init.site, relation: init.relation, head: init.head, origin: None, occupation, mother: None, father: None },
+            core: PersonCore { id: pid, natural: init.natural.clone(), name: init.name, species: init.species, sex: init.sex, born, dies, alive: true, site: init.site, relation: init.relation, head: init.head, origin: None, occupation, mother, father },
             body,
             mind: MindState::fresh(self.seed, pid, m),
             econ,

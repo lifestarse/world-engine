@@ -9,7 +9,7 @@
 //! * `patch`: the wild patch simulation (s10 2.7, 4.2-4.8, 6.2).
 //! * `oracles`: `WorldOracles` (8.4); `weather`: the `WeatherOracle` adapter over the planet's weather engine.
 //! * `hazards`: local hazards of a settlement through we-hazards plus daily cataclysm consequences;
-//!   `kin`: kinship bases of ties.
+//!   `kin`: kinship bases of ties; `household`: the shared purse of a household.
 //! * `events`: `SimEvent` and its envelope for the shared event log (`to_event`, `emit_all`).
 //!
 //! No hero and no anchoring: any person may be driven externally; all others by the built-in policy.
@@ -28,6 +28,7 @@ pub mod gear;
 pub mod guests;
 pub mod hazards;
 pub mod homes;
+pub mod household;
 pub mod kin;
 pub mod langs;
 pub mod law;
@@ -55,6 +56,8 @@ mod tests_pass3;
 mod tests_pass4;
 #[cfg(test)]
 mod tests_pass5;
+#[cfg(test)]
+mod tests_v2;
 
 pub use action::{judge, menu, run, ActExecutor, CatalogEntry, NoExecutor, PortCall, RefusalCode, CATALOG};
 pub use agents::{run_npcs, step_people};

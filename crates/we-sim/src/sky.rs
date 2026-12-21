@@ -114,6 +114,13 @@ pub fn sheltered_env(st: &WorldState, or: &WorldOracles, site: SiteId, at: Insta
 /// vapour pressure of the samples (a room holds the water of the air that fills it) as relative
 /// humidity at the room's temperature.
 pub fn shelter_at(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, day_min: u32, at: Instant) -> Option<BodyEnv> {
+    let (air, wind, vap) = day_means(wx, lat, lon, day_min, at)?;
+    Some(room(air, wind, vap))
+}
+
+/// Mean outside air (C), wind (m/s) and vapour pressure (kPa) of four samples a quarter of the
+/// local day ending at `at` apart.
+fn day_means(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, day_min: u32, at: Instant) -> Option<(f64, f64, f64)> {
     let day_min = i64::from(day_min.max(1));
     let (mut sum, mut wind, mut vap, mut n) = (0.0, 0.0, 0.0, 0.0);
     for k in 1..=4i64 {
@@ -125,13 +132,66 @@ pub fn shelter_at(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, da
             n += 1.0;
         }
     }
-    if n == 0.0 {
-        return None;
+    (n > 0.0).then(|| (sum / n, wind / n, vap / n))
+}
+
+/// A room whose unheated air would be `air` C, with the outside wind and vapour pressure.
+fn room(air: f64, wind: f64, vap_kpa: f64) -> BodyEnv {
+    let air = air.max(HEARTH_C);
+    let rh = (vap_kpa / we_body::thermal::p_sat_kpa(air).max(1e-9)).clamp(0.0, 1.0);
+    let draught = if air > VENT_FROM_C { wind.clamp(INDOOR_WIND_M_S, VENT_WIND_M_S) } else { INDOOR_WIND_M_S };
+    BodyEnv { air_c: Some(air), rh: Some(rh), wind_m_s: Some(draught), depth_m: Some(0.0), ..BodyEnv::default() }
+}
+
+/// \[NEW\] Thermal time constant of a dwelling, hours \[unverified\]: heavy pre-industrial houses
+/// (earth, stone, timber with a hearth mass) follow the outside air with a lag of the order of a
+/// day, so the room swings a fraction of the outside daily range.
+pub const DWELLING_TAU_H: f64 = 24.0;
+/// Longest body slice of the daily tick, minutes (w1 7.3: weather-driven terms in sub-steps of at
+/// most 60 minutes).
+pub const SLICE_MIN: i64 = 60;
+
+/// One slice of the day in a dwelling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomSlice {
+    pub from: Instant,
+    pub to: Instant,
+    pub env: BodyEnv,
+}
+
+/// \[NEW\] The dwelling's air slice by slice (at most `SLICE_MIN` each) over the local day of
+/// `day_min` minutes that ends at `at`, so the daily body tick follows the day's weather (w1 7.3):
+/// the unheated room starts at the day's mean outside air (`shelter_at`) and follows the outside
+/// air of each slice (sampled at its middle) as a first-order lag of `DWELLING_TAU_H`, and so does
+/// the room's water vapour (it starts at the day's mean vapour pressure: the walls and the stored
+/// goods buffer moisture as the mass buffers heat; the noon vapour of a hot humid day put into a
+/// cooler room would saturate it); the hearth floor, the draught of an opened house and the
+/// relative humidity at the room's air are those of `shelter_at`, per slice.
+/// A slice without a sample keeps the room's air with the day's mean wind and vapour. None when
+/// the day has no weather at all.
+pub fn shelter_slices(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, day_min: u32, at: Instant) -> Option<Vec<RoomSlice>> {
+    let (mean, mean_wind, mean_vap) = day_means(wx, lat, lon, day_min, at)?;
+    let start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min.max(1))));
+    let (mut inside, mut vap_in) = (mean, mean_vap);
+    let mut out = Vec::new();
+    let mut t = start;
+    while t < at {
+        let next = t.saturating_add(we_core::time::Span::minutes(SLICE_MIN)).min(at);
+        let secs = next.since(t).as_seconds_f64();
+        let mid = t.saturating_add(we_core::time::Span::seconds((secs / 2.0) as i64));
+        let wind = match wx.at(lat, lon, mid) {
+            Some(w) => {
+                let k = 1.0 - we_core::math::exp(-secs / 3600.0 / DWELLING_TAU_H);
+                inside += (w.air_c - inside) * k;
+                vap_in += (w.rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(w.air_c) - vap_in) * k;
+                w.wind_m_s.max(0.0)
+            }
+            None => mean_wind,
+        };
+        out.push(RoomSlice { from: t, to: next, env: room(inside, wind, vap_in) });
+        t = next;
     }
-    let air = (sum / n).max(HEARTH_C);
-    let rh = (vap / n / we_body::thermal::p_sat_kpa(air).max(1e-9)).clamp(0.0, 1.0);
-    let draught = if air > VENT_FROM_C { (wind / n).clamp(INDOOR_WIND_M_S, VENT_WIND_M_S) } else { INDOOR_WIND_M_S };
-    Some(BodyEnv { air_c: Some(air), rh: Some(rh), wind_m_s: Some(draught), depth_m: Some(0.0), ..BodyEnv::default() })
+    Some(out)
 }
 
 /// \[NEW\] Clothing (and bedding) a person puts on for the air around them and the effort of the

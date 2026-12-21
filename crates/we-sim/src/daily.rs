@@ -148,22 +148,90 @@ pub fn mean_met(met_min: i64, cover_min: i64, span_min: f64) -> Option<f64> {
 /// (FAO/WHO/UNU 2004: 1.40-1.69 is a sedentary or light lifestyle).
 pub const OFFSCREEN_PAL: f64 = 1.4;
 
-/// The food and water of `days` off-screen days (w1 3.15 e), less what was already eaten and
-/// drunk: the reference amounts per kg, never less than the body's own norm, plus what it owes.
-fn ration(b: &mut Body, cfg: &crate::oracles::SimConfig, params: &we_body::params::BodyParams, days: f64, ate: f64, drank: f64) {
+/// The food and water of an off-screen span of `minutes` world minutes (w1 3.15 e). Food brings
+/// the body's short-term store up to what the body spends over the span (we-body `spend_kcal`:
+/// BMR per *standard* day plus the effort of the mean MET `met`), never more than the reference
+/// ration per kg (or `OFFSCREEN_PAL` x BMR for small bodies) per standard day; what is already in
+/// the store or in the gut (the day's tracked meals) counts against it, and a debt in the store is
+/// paid back. The estimate does not know when the body will sleep (MET 1), so it is an upper bound;
+/// counting the store closes the loop, and an overestimate is eaten the next day instead of being
+/// laid down as fat. Water is the reference per kg (never less than the body's own norm) per
+/// standard day, less what is in the gut, plus the deficit.
+/// (Integration v2, life:WB-01: the ration used to be a fixed norm per *local* day on top of the
+/// store, so on a 1130-minute day everybody was fed about 850 kcal a day too much and gained fat
+/// without limit.)
+pub(crate) fn ration(b: &mut Body, cfg: &crate::oracles::SimConfig, params: &we_body::params::BodyParams, minutes: f64, met: Option<f64>) {
     let r = &b.needs.reserves;
-    let (owed_kcal, owed_ml) = (r.owed_kcal(), r.owed_water_ml());
-    // [NEW] Never less than the body's own expenditure at a light activity level: the per-kg
-    // adult figure starves infants and children (their need per kg is 2-3 times higher).
-    let norm_kcal = (cfg.offscreen_kcal_per_kg * b.profile.kg).max(r.bmr() * OFFSCREEN_PAL);
-    let kcal = norm_kcal * days + owed_kcal - ate;
-    let ml = (cfg.offscreen_ml_per_kg * b.profile.kg).max(r.water_norm_ml_day) * days + owed_ml - drank;
+    let minutes = if minutes.is_finite() { minutes.max(0.0) } else { 0.0 };
+    let std_days = minutes / we_body::needs::EARTH_DAY_MIN;
+    // The per-kg adult figure starves infants and children (their need per kg is 2-3 times
+    // higher), so the cap is never below a light activity level of the body's own BMR.
+    let cap_kcal = (cfg.offscreen_kcal_per_kg * r.kg).max(r.bmr() * OFFSCREEN_PAL) * std_days;
+    let spent = r.spend_kcal(minutes, met.unwrap_or(1.0), 0.0);
+    let kcal = spent.min(cap_kcal) - r.store_kcal - r.gut_kcal;
+    let ml = (cfg.offscreen_ml_per_kg * r.kg).max(r.water_norm_ml_day) * std_days + r.water_def_ml - r.gut_ml;
     if kcal > 0.0 {
         b.eat(kcal, 0.0);
     }
     if ml > 0.0 {
         b.drink(ml, false, false, params);
     }
+}
+
+/// \[NEW\] Steps a body from `from` to `to` in its dwelling (w1 7.3: weather in slices of at most
+/// an hour): through the room slices of the day (`sky::shelter_slices`), dressed for the air of each
+/// slice; a span before the first slice (a cursor left behind) is lived in the day's mean room
+/// `day_env`, and so is the whole span when the day has no slices.
+/// What is in the gut at `from` is the span's intake (the day's meals and drinks, which the body
+/// takes to arrive evenly over a step): it is released to the gut slice by slice in proportion to
+/// the time, so slicing the day does not move the whole day's food into the first hour (where it
+/// would overflow the short-term store into fat).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day_env: &BodyEnv, from: Instant, to: Instant, met: Option<f64>, ctx: &StepCtx, params: &we_body::params::BodyParams, sink: &mut Vec<we_body::types::BodyEvent>) {
+    let span = to.since(from).as_seconds_f64();
+    if span <= 0.0 {
+        return;
+    }
+    let r = &mut b.needs.reserves;
+    let (gut_kcal0, gut_ml0) = (r.gut_kcal.max(0.0), r.gut_ml.max(0.0));
+    r.gut_kcal -= gut_kcal0;
+    r.gut_ml -= gut_ml0;
+    // Intake not yet released to the gut.
+    let mut held = (gut_kcal0, gut_ml0);
+    let mut live = |b: &mut Body, a: Instant, z: Instant, env: &BodyEnv, held: &mut (f64, f64)| {
+        let dt = z.since(a).as_seconds_f64();
+        if dt <= 0.0 {
+            return;
+        }
+        let left = (to.since(z).as_seconds_f64() / span).clamp(0.0, 1.0);
+        let (k, ml) = (gut_kcal0 * left, gut_ml0 * left);
+        b.needs.reserves.gut_kcal += held.0 - k;
+        b.needs.reserves.gut_ml += held.1 - ml;
+        *held = (k, ml);
+        if let Some(air) = env.air_c {
+            b.clothing.clo = crate::sky::dress_clo(air, met.unwrap_or(1.0), env.wind_m_s.unwrap_or(0.0));
+            b.clothing.worn = b.clothing.clo > 0.0;
+        }
+        let act = BodyAction { met, ..BodyAction::default() };
+        b.step(dt, env, &act, ctx, params, sink);    };
+    let first = slices.first().map_or(to, |s| s.from.max(from).min(to));
+    live(b, from, first, day_env, &mut held);
+    let mut reached = first;
+    for s in slices {
+        if !b.vit.alive {
+            break;
+        }
+        let (a, z) = (s.from.max(from), s.to.min(to));
+        live(b, a, z, &s.env, &mut held);
+        reached = reached.max(z);
+    }
+    // A span past the last slice is lived in the day's mean room.
+    if b.vit.alive && reached < to {
+        live(b, reached, to, day_env, &mut held);
+    }
+    // Whatever was not released (a death on the way) stays in the gut.
+    b.needs.reserves.gut_kcal += held.0;
+    b.needs.reserves.gut_ml += held.1;
 }
 
 /// Ages of the reference bodies of `livable`, years \[NEW\]: an adult and a small child.
@@ -190,15 +258,13 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
     for d in 1..=i64::from(days) {
         let at = from.saturating_add(we_core::time::Span::minutes(d * i64::from(day_min)));
         let env = crate::sky::shelter_at(wx.as_ref(), lat, lon, day_min, at)?;
+        let slices = crate::sky::shelter_slices(wx.as_ref(), lat, lon, day_min, at)?;
+        let start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
         for b in &mut people {
-            if let Some(air) = env.air_c {
-                b.clothing.clo = crate::sky::dress_clo(air, 1.0, env.wind_m_s.unwrap_or(0.0));
-                b.clothing.worn = b.clothing.clo > 0.0;
-            }
             let mut sink = Vec::new();
-            ration(b, &or.cfg, &or.body, 1.0, 0.0, 0.0);
+            ration(b, &or.cfg, &or.body, dt / 60.0, None);
             b.fall_asleep(None, None, &ctx, &mut sink);
-            b.step(dt, &env, &BodyAction::default(), &ctx, &or.body, &mut sink);
+            step_sheltered(b, &slices, &env, start, at, None, &ctx, &or.body, &mut sink);
             if !b.vit.alive {
                 return Some(false);
             }
@@ -210,10 +276,13 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
 fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
     let Some(s) = st.sites.get(site) else { return };
     let day_min = s.day_min;
+    let (lat, lon) = (s.lat, s.lon);
     let active = s.lod == Lod::Active || s.lod == Lod::Scene;
     // One sample for everybody (w1 3.15 step 2); no weather -> gap and no thermal load.
     // [NEW] The day is lived in and around a dwelling, dressed for its air: the sheltered
     // environment, not a night in the open (which killed a whole settlement in its first winter).
+    // [NEW] (w1 7.3) The day is lived in slices of at most an hour, each in the dwelling's air of
+    // its own outside sample (`sky::shelter_slices`, the room lagging the outside air).
     let env = match crate::sky::sheltered_env(st, or, site, at) {
         Some(e) => e,
         None => {
@@ -221,6 +290,7 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
             BodyEnv::default()
         }
     };
+    let slices = or.weather.as_ref().and_then(|wx| crate::sky::shelter_slices(wx.as_ref(), lat, lon, day_min, at)).unwrap_or_default();
     let ctx = StepCtx { day_min: f64::from(day_min), local_min: 0.0 };
     let day_start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
@@ -242,8 +312,8 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
         let onscreen = active && p.ext.onscreen.is_some_and(|t| t >= day_start);
         let met_min = core::mem::take(&mut p.ext.met_min);
         let met_cover = core::mem::take(&mut p.ext.met_cover_min);
-        let (ate, drank) = (core::mem::take(&mut p.ext.ate_kcal), core::mem::take(&mut p.ext.drank_ml));
-        let npc = p.control == crate::state::ControlKind::Npc;
+        // The day's tracked meals and drinks are in the gut; the counters restart with the day.
+        let _ = (core::mem::take(&mut p.ext.ate_kcal), core::mem::take(&mut p.ext.drank_ml));
         let cursor = p.cursor;
         let Some(b) = p.body.as_mut() else { continue };
         let dt = at.since(cursor).as_seconds_f64();
@@ -251,24 +321,18 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
             continue;
         }
         let mean_met = mean_met(met_min, met_cover, dt / 60.0);
-        if let Some(air) = env.air_c {
-            b.clothing.clo = crate::sky::dress_clo(air, mean_met.unwrap_or(1.0), env.wind_m_s.unwrap_or(0.0));
-            b.clothing.worn = b.clothing.clo > 0.0;
-        }
         let mut sink = Vec::new();
-        if or.cfg.offscreen_fed && (!onscreen || npc) {
-            // A day without a single action counts as lived off screen: fed, watered, slept (w1 3.15 e).
-            // [NEW] An NPC's tracked meals and drinks are counted and only the shortfall is supplied
-            // (sips, snacks, water in food are not modelled as actions); an externally driven person
-            // who acted gets nothing for free. The amount is the reference per kg, never less than
-            // the body's own water norm, plus what the body already owes.
-            ration(b, &or.cfg, &or.body, dt / (f64::from(day_min) * 60.0), ate as f64, drank as f64);
-            if !onscreen {
-                b.fall_asleep(None, None, &ctx, &mut sink);
-            }
+        if or.cfg.offscreen_fed && !onscreen {
+            // A day without a single action counts as lived off screen: fed, watered, slept (w1
+            // 3.15 e, 887-895). Whoever acted on screen that day (NPC or driven) lives by its
+            // actions: it eats and drinks what it bought, cooked and drank, through the household
+            // purse when it has one (`household`), and goes hungry when nobody can pay
+            // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
+            // Meals and drinks of the day are in the gut and count against the ration.
+            ration(b, &or.cfg, &or.body, dt / 60.0, mean_met);
+            b.fall_asleep(None, None, &ctx, &mut sink);
         }
-        let act = BodyAction { met: mean_met, ..BodyAction::default() };
-        b.step(dt, &env, &act, &ctx, &or.body, &mut sink);
+        step_sheltered(b, &slices, &env, cursor, at, mean_met, &ctx, &or.body, &mut sink);
         let dead = !b.vit.alive;
         let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
         p.cursor = at;
@@ -323,24 +387,41 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
         if p.scene_held.is_some() {
             continue;
         }
+        // The day's bookkeeping (rent paid-to, pay dates, growth) is committed only with its money
+        // and goods (integration v2, stubs:S14): a refused batch restores the person's economy and
+        // mind as they were.
+        let (econ0, mind0) = (p.econ.clone(), p.mind.clone());
+        let mut day_events = Vec::new();
         let npc_offscreen = !active || p.ext.squad.is_some();
         if npc_offscreen && p.econ.job.is_some() {
             let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
             let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: LocalDay(day.0 - 1), end_minute: at.minute().0, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
             let sum = we_mind::agency::background::background_day(&mut p.econ, &mut p.mind, &ctx);
-            out.push(SimEvent::Background { who: pid, day: sum.day, worked: sum.worked, meals: sum.meals });
+            day_events.push(SimEvent::Background { who: pid, day: sum.day, worked: sum.worked, meals: sum.meals });
+            // Growth on the day's sleep (s07 3.2; integration v2, F2): the gains are reported.
+            for (skill, gain) in &sum.skill_gains {
+                day_events.push(SimEvent::Mind(we_mind::events::MindEvent::SkillGained(we_mind::events::SkillGained { pid, skill: *skill, gain: *gain })));
+            }
             fx = sum.effects;
         } else {
             let (f, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day);
-            out.extend(ev.into_iter().map(SimEvent::Mind));
+            day_events.extend(ev.into_iter().map(SimEvent::Mind));
             fx.extend(f);
         }
         // Only the double-entry part goes through the router; needs of an off-screen day are the body system's.
         fx.retain(|e| matches!(e, we_contracts::effect::Effect::Money { .. } | we_contracts::effect::Effect::Thing { .. }));
-        if !fx.is_empty() {
-            match apply_effects(st, or, &fx, None, at) {
-                Ok(ev) => out.extend(ev),
-                Err(e) => out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}"))),
+        let applied = if fx.is_empty() { Ok(Vec::new()) } else { apply_effects(st, or, &fx, None, at) };
+        match applied {
+            Ok(ev) => {
+                out.extend(day_events);
+                out.extend(ev);
+            }
+            Err(e) => {
+                if let Some(p) = st.people.get_mut(pid) {
+                    p.econ = econ0;
+                    p.mind = mind0;
+                }
+                out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}")));
             }
         }
     }

@@ -77,7 +77,10 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
                 "sit" => Posture::Sit,
                 "stand" => Posture::Stand,
                 "lie" => Posture::LieDown,
-                _ => return Some(ok(Vec::new())),
+                // Facing is not a state of this layer (no Posture for it): "turn" has no local
+                // consequence, so it is not done here (never success without consequences;
+                // integration v2, stubs:S13). An arena executor above may implement it.
+                _ => return Some(HookResult::no_engine()),
             };
             ok(vec![Effect::Posture { who: me, to }])
         }
@@ -99,7 +102,9 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
                 "unlock" => DoorState::Closed,
                 "break" if rolled_fail(call) => return Some(fail("door.holds")),
                 "break" => DoorState::Open,
-                _ => return Some(ok(Vec::new())),
+                // knock, ring (a sound at the other side) and look_out (a percept of it) need the
+                // scene's sound and perception engines: not done here (integration v2, stubs:S13).
+                _ => return Some(HookResult::no_engine()),
             };
             if to == now {
                 return Some(fail("door.already"));
