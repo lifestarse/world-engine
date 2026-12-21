@@ -373,8 +373,8 @@ fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, 
     }
 }
 
-/// `folded`: the day is part of a rollup, nobody acted, so every worker lives the closed-form
-/// background day whatever the site's tier.
+/// `folded`: the day is part of a rollup, nobody acted, so every resident (worker or dependent)
+/// lives the closed-form background day whatever the site's tier.
 fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, folded: bool, out: &mut Vec<SimEvent>) {
     let Some(s) = st.sites.get(site) else { return };
     let active = !folded && (s.lod == Lod::Active || s.lod == Lod::Scene);
@@ -383,6 +383,9 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
     let dice = DiceSource::new(st.seed, DiceScope::Daily);
     for pid in st.residents(site) {
         let mut fx = Vec::new();
+        // The household purse (integration v3, life:WB-12): off screen a member eats from the
+        // head's larder and cash as it does on screen (`household`).
+        let pooled = crate::household::pooled_econ(st, pid);
         let Some(p) = st.people.get_mut(pid) else { continue };
         if p.scene_held.is_some() {
             continue;
@@ -393,10 +396,16 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
         let (econ0, mind0) = (p.econ.clone(), p.mind.clone());
         let mut day_events = Vec::new();
         let npc_offscreen = !active || p.ext.squad.is_some();
-        if npc_offscreen && p.econ.job.is_some() {
+        // Every resident off screen lives the closed-form day, with or without a job: a dependent
+        // too eats, buys and cooks (integration v3, life:WB-12: jobless residents used to keep
+        // their cash and larder frozen through every skip and fold).
+        if let (true, Some(mut pooled)) = (npc_offscreen, pooled) {
             let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
             let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: LocalDay(day.0 - 1), end_minute: at.minute().0, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
-            let sum = we_mind::agency::background::background_day(&mut p.econ, &mut p.mind, &ctx);
+            // The day is planned with the purse; balances move only through the effects, so the
+            // person keeps its own wallet and larder and takes the day's bookkeeping.
+            let sum = we_mind::agency::background::background_day(&mut pooled, &mut p.mind, &ctx);
+            p.econ = we_mind::Econ { wallet: p.econ.wallet, stock: core::mem::take(&mut p.econ.stock), ..pooled };
             day_events.push(SimEvent::Background { who: pid, day: sum.day, worked: sum.worked, meals: sum.meals });
             // Growth on the day's sleep (s07 3.2; integration v2, F2): the gains are reported.
             for (skill, gain) in &sum.skill_gains {
@@ -410,6 +419,8 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
         }
         // Only the double-entry part goes through the router; needs of an off-screen day are the body system's.
         fx.retain(|e| matches!(e, we_contracts::effect::Effect::Money { .. } | we_contracts::effect::Effect::Thing { .. }));
+        // What a member lacks itself is paid from the head's purse.
+        let fx = crate::household::pay_from_purse(st, pid, fx);
         let applied = if fx.is_empty() { Ok(Vec::new()) } else { apply_effects(st, or, &fx, None, at) };
         match applied {
             Ok(ev) => {
@@ -585,18 +596,85 @@ fn resident_cash(st: &WorldState, site: SiteId) -> i64 {
     st.residents(site).into_iter().filter_map(|p| st.people.get(p)).map(|p| p.econ.wallet.cash.0).fold(0i64, i64::saturating_add)
 }
 
+/// The sampled economy of `rest` folded days of `site` from `first` \[NEW\] (the part of a fold
+/// beyond `ROLLUP_EXACT_DAYS`): every resident, with or without a job, lives `ROLLUP_SAMPLE_DAYS`
+/// background days on a copy of its household economy (`household::pooled_econ`, as the exact
+/// part does: integration v3, life:WB-12, jobless dependents used to be skipped), and its net cash,
+/// scaled to `rest`, is moved once at `to`. A loss is capped at what the person can still pay
+/// from its own cash and its purse when its move is applied, and what a member lacks is paid by
+/// the head (`household::pay_from_purse`). Moves are applied person by person, so one member's
+/// share never overdraws the purse another has already spent.
+pub(crate) fn sampled_economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, first: LocalDay, rest: u32, to: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some(s) = st.sites.get(site) else { return out };
+    let (clock, ref_income) = (s.clock(st.epoch), s.ref_income);
+    let cal = crate::time::week_calendar(st.seed);
+    let dice = DiceSource::new(st.seed, DiceScope::Daily);
+    let n = ROLLUP_SAMPLE_DAYS.min(rest);
+    if n == 0 {
+        return out;
+    }
+    // Every share is sampled on the economies as the fold found them, then applied in id order.
+    let mut shares: Vec<(PersonId, i64)> = Vec::new();
+    for pid in st.residents(site) {
+        let Some(p) = st.people.get(pid) else { continue };
+        if !p.core.alive || p.scene_held.is_some() {
+            continue;
+        }
+        let Some(mut econ) = crate::household::pooled_econ(st, pid) else { continue };
+        let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
+        let mut mind = p.mind.clone();
+        let mut net = 0i64;
+        for k in 0..n {
+            let d = LocalDay(first.0 + i64::from(k));
+            let end = clock.day_start(LocalDay(d.0 + 1)).minute().0;
+            let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: d, end_minute: end, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
+            let sum = we_mind::agency::background::background_day(&mut econ, &mut mind, &ctx);
+            for e in &sum.effects {
+                if let we_contracts::effect::Effect::Money { from, to, amount } = e {
+                    if *to == Party::Person(pid) {
+                        net += amount.0;
+                    }
+                    if *from == Party::Person(pid) {
+                        net -= amount.0;
+                    }
+                }
+            }
+        }
+        let scaled = (i128::from(net) * i128::from(rest) / i128::from(n)).clamp(i128::from(i64::MIN / 2), i128::from(i64::MAX / 2)) as i64;
+        if scaled != 0 {
+            shares.push((pid, scaled));
+        }
+    }
+    for (pid, scaled) in shares {
+        let mv = if scaled > 0 {
+            we_contracts::effect::Effect::Money { from: Party::World, to: Party::Person(pid), amount: we_core::units::Money(scaled) }
+        } else {
+            let Some(purse) = crate::household::pooled_econ(st, pid) else { continue };
+            let loss = (-scaled).min(purse.wallet.cash.0.max(0));
+            if loss == 0 {
+                continue;
+            }
+            we_contracts::effect::Effect::Money { from: Party::Person(pid), to: Party::World, amount: we_core::units::Money(loss) }
+        };
+        let fx = crate::household::pay_from_purse(st, pid, vec![mv]);
+        match apply_effects(st, or, &fx, None, to) {
+            Ok(ev) => out.extend(ev),
+            Err(e) => out.extend(st.gap("sim.rollup.economy", format!("{site:?}:{pid:?}:{e}"))),
+        }
+    }
+    out
+}
+
 /// Rollup with the statistical part \[NEW\] (ARCHITECTURE.md 7.2 long skips): before the days are
 /// folded, the daily Economy system runs for each of the first `ROLLUP_EXACT_DAYS` folded days of
 /// every rolled site (closed-form background days, keyed dice), so the money moved equals what the
-/// full pipeline would move. Days beyond that are sampled: every working resident lives
-/// `ROLLUP_SAMPLE_DAYS` background days on a copy of their economy and the net cash, scaled, is
-/// moved once (a loss is capped at the cash held). Population follows `grow_population`.
+/// full pipeline would move. Days beyond that are sampled (`sampled_economy`). Population follows
+/// `grow_population`.
 pub fn rollup_with(st: &mut WorldState, or: &WorldOracles, to: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut stats: Vec<(SiteId, u32, u64, i64)> = Vec::new();
     let ids: Vec<SiteId> = st.sites.keys().collect();
-    let cal = crate::time::week_calendar(st.seed);
-    let dice = DiceSource::new(st.seed, DiceScope::Daily);
     for id in ids {
         let Some(s) = st.sites.get(id) else { continue };
         if s.lod == Lod::Statistical {
@@ -608,7 +686,7 @@ pub fn rollup_with(st: &mut WorldState, or: &WorldOracles, to: Instant) -> Vec<S
             continue;
         }
         let days = (last - first + 1) as u32;
-        let (ref_income, pop) = (s.ref_income, s.population);
+        let pop = s.population;
         let cash0 = resident_cash(st, id);
         // 1. Exact part: the Economy system day by day (its per-day reports are folded away).
         let exact = days.min(ROLLUP_EXACT_DAYS);
@@ -622,51 +700,7 @@ pub fn rollup_with(st: &mut WorldState, or: &WorldOracles, to: Instant) -> Vec<S
         // 2. Sampled part of a very long fold.
         let rest = days - exact;
         if rest > 0 {
-            let first = first + i64::from(exact);
-            let mut moves: Vec<we_contracts::effect::Effect> = Vec::new();
-            for pid in st.residents(id) {
-                let Some(p) = st.people.get(pid) else { continue };
-                if !p.core.alive || p.scene_held.is_some() || p.econ.job.is_none() {
-                    continue;
-                }
-                let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
-                let (mut econ, mut mind) = (p.econ.clone(), p.mind.clone());
-                let mut net = 0i64;
-                let n = ROLLUP_SAMPLE_DAYS.min(rest);
-                for k in 0..n {
-                    let d = LocalDay(first + i64::from(k));
-                    let end = clock.day_start(LocalDay(d.0 + 1)).minute().0;
-                    let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: d, end_minute: end, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
-                    let sum = we_mind::agency::background::background_day(&mut econ, &mut mind, &ctx);
-                    for e in &sum.effects {
-                        if let we_contracts::effect::Effect::Money { from, to, amount } = e {
-                            if *to == Party::Person(pid) {
-                                net += amount.0;
-                            }
-                            if *from == Party::Person(pid) {
-                                net -= amount.0;
-                            }
-                        }
-                    }
-                }
-                if n == 0 {
-                    continue;
-                }
-                let scaled = (i128::from(net) * i128::from(rest) / i128::from(n)).clamp(i128::from(i64::MIN / 2), i128::from(i64::MAX / 2)) as i64;
-                let cash = p.econ.wallet.cash.0.max(0);
-                let scaled = scaled.max(-cash);
-                if scaled > 0 {
-                    moves.push(we_contracts::effect::Effect::Money { from: Party::World, to: Party::Person(pid), amount: we_core::units::Money(scaled) });
-                } else if scaled < 0 {
-                    moves.push(we_contracts::effect::Effect::Money { from: Party::Person(pid), to: Party::World, amount: we_core::units::Money(-scaled) });
-                }
-            }
-            if !moves.is_empty() {
-                match apply_effects(st, or, &moves, None, to) {
-                    Ok(ev) => out.extend(ev),
-                    Err(e) => out.extend(st.gap("sim.rollup.economy", format!("{id:?}:{e}"))),
-                }
-            }
+            out.extend(sampled_economy(st, or, id, LocalDay(first + i64::from(exact)), rest, to));
         }
         let net_site = resident_cash(st, id).saturating_sub(cash0);
         stats.push((id, days, pop, net_site));

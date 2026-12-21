@@ -56,7 +56,9 @@ pub fn pooled_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
 /// Rewrites the payments of a member's household verb onto the purse: money and goods that leave
 /// the member beyond what it holds itself come from the head. Effects of a person without a
 /// purse head are returned unchanged. The split is exact, so the batch stays double-entry and the
-/// router still refuses an overdraft of the whole household.
+/// router still refuses an overdraft of the whole household. What the member receives earlier in
+/// the batch is its own when a later effect spends it (a background day buys groceries, then cooks
+/// them, then eats the portions: integration v3, life:WB-12).
 pub fn pay_from_purse(st: &WorldState, pid: PersonId, fx: Vec<Effect>) -> Vec<Effect> {
     let Some(h) = purse_head(st, pid) else { return fx };
     let Some(p) = st.people.get(pid) else { return fx };
@@ -88,6 +90,15 @@ pub fn pay_from_purse(st: &WorldState, pid: PersonId, fx: Vec<Effect>) -> Vec<Ef
                 if count > own {
                     out.push(Effect::Thing { from: Party::Person(h), to, good, count: count - own });
                 }
+            }
+            Effect::Money { from, to, amount } if to == me && from != me => {
+                cash = cash.saturating_add(amount.0.max(0));
+                out.push(Effect::Money { from, to, amount });
+            }
+            Effect::Thing { from, to, good, count } if to == me && from != me && count > 0 => {
+                let n = stock.0.entry(good.clone()).or_insert(0);
+                *n = n.saturating_add(count.unsigned_abs());
+                out.push(Effect::Thing { from, to, good, count });
             }
             other => out.push(other),
         }
