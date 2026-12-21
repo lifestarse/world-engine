@@ -1,10 +1,18 @@
 //! The family dispatcher and registry (w2 3.14): one catalogue over the twelve act families,
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
+mod residue;
+mod typed;
+#[cfg(test)]
+mod tests_typed;
+
+pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
+pub use typed::{food_state_of, spoiled_from, SUN_LUX};
+
 use crate::control::HKey;
 use crate::engine::Engine;
 use crate::events::WorldEvent;
 use std::collections::BTreeMap;
-use we_acts::{ActsCatalog, Families, FamilyId};
+use we_acts::{ActFamily, ActsCatalog, Families, FamilyId};
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
@@ -44,6 +52,25 @@ impl FamilyRegistry {
             material: MaterialFamily::all()?,
             social: SocialFamily::all()?,
         })
+    }
+
+    /// The standard families with the dice of the staged family outcomes keyed under the
+    /// world seed (`MaterialFamily::with_root`; the default root is world seed 0).
+    pub fn seeded(seed: we_core::id::WorldSeed) -> Result<FamilyRegistry, String> {
+        let mut reg = FamilyRegistry::standard()?;
+        let root = we_core::rng::Stream::root(seed);
+        reg.material = reg.material.into_iter().map(|m| m.with_root(root)).collect();
+        Ok(reg)
+    }
+
+    /// The material family adapter with this id.
+    pub fn material_of(&self, id: &FamilyId) -> Option<&MaterialFamily> {
+        self.material.iter().find(|m| &m.id() == id)
+    }
+
+    /// The social family adapter with this id.
+    pub fn social_of(&self, id: &FamilyId) -> Option<&SocialFamily> {
+        self.social.iter().find(|m| &m.id() == id)
     }
 
     /// The registered view the act pipeline reads.
@@ -249,7 +276,7 @@ impl<S: EventStore> Engine<S> {
             seconds: 0.0,
             verb,
         };
-        let reg = match FamilyRegistry::standard() {
+        let reg = match FamilyRegistry::seeded(self.seed) {
             Ok(r) => r,
             Err(e) => {
                 self.gap("world.dispatch.families", e);
@@ -327,18 +354,32 @@ impl<S: EventStore> Engine<S> {
             roles.insert(*role, RoleFill::Entity(id));
         }
         facts.act = act;
-        let af = ActFrame {
+        self.fill_thing_facts(&cat, actor, &mut facts);
+        let mut af = ActFrame {
             cls: frame.class.clone(),
             lemma: None,
             roles,
             unbound,
             source: we_contracts::scales::FrameSource::Free,
         };
-        let family = reg
-            .route(&cat, &frame.class)
-            .map(|f| family_key(&f))
+        let fam_id = reg.route(&cat, &frame.class);
+        let family = fam_id
+            .as_ref()
+            .map(family_key)
             .unwrap_or_else(|| "core".to_string());
         let now = self.st.now;
+        // A new act: the actor has left any attended work still in progress.
+        self.acts_ext.router.cancel(actor);
+        // The typed family facts of the world, staged on the family for this attempt (ACTS-1).
+        let staged = self.stage_act(
+            &reg,
+            &cat,
+            fam_id.as_ref(),
+            person,
+            &mut af,
+            &facts,
+            scene.map(|r| r.spec.step_seconds()),
+        );
         let mut sheets = BTreeMap::new();
         if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
             sheets.insert(actor, sheet);
@@ -366,12 +407,18 @@ impl<S: EventStore> Engine<S> {
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
         let seconds = report.ledger.seconds;
-        if !report.contract.is_empty() {
-            match we_sim::apply_effects(&mut self.st, &self.or, &report.contract, None, now) {
+        let mut contract = report.contract.clone();
+        if matches!(staged, residue::Staged::Material { .. }) {
+            // The things a staged act makes come with their mass and food state in the residue.
+            contract.retain(|e| !matches!(e, we_contracts::effect::Effect::ItemMade { .. }));
+        }
+        if !contract.is_empty() {
+            match we_sim::apply_effects(&mut self.st, &self.or, &contract, None, now) {
                 Ok(ev) => self.log_sim(ev),
                 Err(e) => self.gap("world.dispatch.effects", e.to_string()),
             }
         }
+        self.settle_act(&reg, &staged, actor, &af.cls, &report, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
             family,

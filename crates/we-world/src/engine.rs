@@ -73,6 +73,13 @@ pub(crate) struct Snapshot {
     pub next_controller: u64,
     pub reported_dead: Vec<ControllerId>,
     pub ended: bool,
+    /// World-side state of the act families (absent while empty).
+    #[serde(default)]
+    pub acts_ext: crate::dispatch::ActsExt,
+}
+
+fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
+    x.is_empty()
 }
 
 #[derive(Serialize)]
@@ -90,6 +97,8 @@ struct SnapshotRef<'a> {
     next_controller: u64,
     reported_dead: Vec<ControllerId>,
     ended: bool,
+    #[serde(skip_serializing_if = "acts_ext_idle")]
+    acts_ext: &'a crate::dispatch::ActsExt,
 }
 
 /// The engine facade.
@@ -121,6 +130,9 @@ pub struct Engine<S: EventStore> {
     pub(crate) free_classes: Vec<we_contracts::keys::ClassId>,
     /// Opened with `open_read_only`: commits are refused.
     pub(crate) read_only: bool,
+    /// Family state the contract records cannot carry: food states of items and the deferred
+    /// family effects (`dispatch::ActsExt`; saved in the snapshot).
+    pub(crate) acts_ext: crate::dispatch::ActsExt,
 }
 
 fn data_hash() -> Hash128 {
@@ -168,6 +180,7 @@ impl<S: EventStore> Engine<S> {
             rows_since_snapshot: 0,
             read_only: false,
             free_classes: crate::dispatch::free_classes(),
+            acts_ext: Default::default(),
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
@@ -260,6 +273,7 @@ impl<S: EventStore> Engine<S> {
             next_controller: self.next_controller,
             reported_dead: self.reported_dead.iter().copied().collect(),
             ended: self.ended,
+            acts_ext: &self.acts_ext,
         };
         canon::to_canon_bytes(&snap).map_err(|e| EngineError::Snapshot(e.to_string()))
     }
@@ -643,6 +657,13 @@ impl<S: EventStore> Engine<S> {
         let next_grid =
             Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid));
         let mut next = target.min(next_grid);
+        // A deferred family effect lands at its own instant, not at the next grid point.
+        if let Some(due) = self.acts_ext.router.next_due() {
+            let t = crate::dispatch::due_instant(due);
+            if t > now && t < next {
+                next = t;
+            }
+        }
         for s in self.scenes.values() {
             let t = s.next_time();
             if t > now && t < next {
@@ -681,6 +702,8 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.advance.short", format!("{:?}", self.st.now));
             self.ended = true;
         }
+        // Deferred family effects whose time has come (the passive phase of an act).
+        self.residue_due();
     }
 
     /// Facade work bound to the fixed grid: hourly scene checks, daily tiers, links and places.
@@ -797,6 +820,7 @@ impl<S: EventStore> Engine<S> {
         self.next_controller = snap.next_controller;
         self.reported_dead = snap.reported_dead.into_iter().collect();
         self.ended = snap.ended;
+        self.acts_ext = snap.acts_ext;
         self.scripted.clear();
         for s in self.sessions.values_mut() {
             s.scripted = false;
