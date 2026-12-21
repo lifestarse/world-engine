@@ -49,6 +49,8 @@ pub struct Derived {
     pub attempts: u32,
     /// Language index of every province of the map (map lore), for the names of residents.
     pub prov_lang: Vec<u32>,
+    /// Site reasons of the home settlement (map lore): the tag-scoped jobs of its households.
+    pub home_reasons: Vec<we_society::geo::Reason>,
     /// \[NEW\] No settlement passed the livability test (`we_sim::daily::livable`); the home is
     /// the untested choice and the world says so with a gap.
     pub harsh_home: bool,
@@ -95,6 +97,7 @@ pub fn derive(
             year: 0.0,
             attempts: 0,
             prov_lang: Vec::new(),
+            home_reasons: Vec::new(),
             harsh_home: false,
         });
     }
@@ -146,6 +149,7 @@ pub fn derive(
                     .is_some_and(|s| s.country_id.is_some());
                 let pop = we_contracts::consistency::population_errors(&map);
                 if in_country && pop.is_empty() && home.check().is_ok() {
+                    let home_reasons = lore.site_reasons.get(&home.city_id).cloned().unwrap_or_default();
                     return Ok(Derived {
                         model: Some(Arc::new(model)),
                         society: Some(Arc::new(society)),
@@ -153,6 +157,7 @@ pub fn derive(
                         home: Some(home),
                         year,
                         attempts: attempt + 1,
+                        home_reasons,
                         prov_lang: lore.prov_lang,
                         harsh_home,
                     });
@@ -370,6 +375,36 @@ pub const HH_PARTNER_WORKS: f64 = 0.5;
 pub const HH_ELDER: f64 = 0.15;
 /// Most children of one genesis household \[NEW\] \[unverified\].
 pub const HH_MAX_CHILDREN: u64 = 4;
+/// Age range of household heads \[NEW\] \[unverified\]: the density falls linearly from the
+/// youngest to zero at the oldest (a pre-modern survival-shaped prior), so the age pyramid
+/// thins out smoothly instead of ending at a cliff (WB-10).
+pub const HEAD_AGE_MIN: f64 = 18.0;
+pub const HEAD_AGE_MAX: f64 = 78.0;
+/// Oldest person a genesis household holds \[NEW\] \[unverified\].
+pub const HH_MAX_AGE: f64 = 85.0;
+/// Fertile window of a mother: children are born when she is 17 to 45 \[NEW\] \[unverified\].
+pub const MOTHER_FIRST: f64 = 17.0;
+pub const MOTHER_LAST: f64 = 45.0;
+/// Children at home are younger than this; grown children have left the household.
+pub const CHILD_LEAVES: f64 = 18.0;
+/// \[NEW\] \[unverified\] Before the industrial tier children from this age work in the family
+/// trade (the head's occupation).
+pub const CHILD_WORK_AGE: f64 = 12.0;
+
+/// A head age from `u` in [0, 1): the inverse of the linear-falling density on
+/// [`HEAD_AGE_MIN`, `HEAD_AGE_MAX`].
+pub fn head_age(u: f64) -> f64 {
+    HEAD_AGE_MAX - (HEAD_AGE_MAX - HEAD_AGE_MIN) * (1.0 - u.clamp(0.0, 1.0)).sqrt()
+}
+
+/// Where the jobs of the genesis households come from: the F.5 job rows open at the home
+/// settlement (tech tier, size rank, town or countryside, site reasons).
+pub struct JobPlace {
+    pub tier: u8,
+    pub rank: usize,
+    pub in_town: bool,
+    pub reasons: Vec<we_society::geo::Reason>,
+}
 
 /// \[NEW\] Fills the home settlement up to `want` persons with whole households: a working
 /// head, usually a partner, children and sometimes a parent of the head. Every draw is keyed by
@@ -380,32 +415,19 @@ fn add_households(
     site: SiteId,
     want: u32,
     species: Option<we_contracts::keys::SpeciesId>,
+    place: &JobPlace,
     events: &mut Vec<SimEvent>,
 ) -> Result<(), GenesisError> {
     use we_contracts::scales::Sex;
-    // Jobs of the settlement's tech tier from the household pack of the society model (the
-    // same table the first household's occupation comes from); town-only jobs need a town.
-    let (tier, urban) = st
-        .sites
-        .get(site)
-        .map(|s| (s.tech.index() as u8, s.urban))
-        .unwrap_or((0, false));
-    let mut occs: Vec<String> = we_society::household::HouseholdPack::builtin()
-        .jobs
-        .iter()
-        .filter(|j| j.first_tier <= tier && tier <= j.last_tier && j.min_rank <= usize::from(urban) * 2)
-        .filter(|j| match j.scope {
-            we_society::household::JobScope::Anywhere => true,
-            we_society::household::JobScope::Town => urban,
-            we_society::household::JobScope::Tag(_) => false,
-        })
-        .map(|j| j.occupation.clone())
-        .collect();
-    occs.sort();
-    occs.dedup();
-    if occs.is_empty() {
-        occs.push("farmer".to_string());
-    }
+    // Jobs of the settlement from the household pack of the society model (the same table and
+    // weights the first household's occupation comes from).
+    let rows = we_society::household::HouseholdPack::builtin().job_rows(place.tier, place.rank, place.in_town, &place.reasons);
+    let job = |u: f64| -> Result<String, GenesisError> {
+        we_society::household::weighted(&rows, u)
+            .map(|j| j.occupation.clone())
+            .ok_or_else(|| GenesisError::Sim(format!("no household job at tech tier {}", place.tier)))
+    };
+    let children_work = usize::from(place.tier) < we_contracts::genesis::TechTier::Industrial.index();
     let mut k = 0u32;
     while (st.people.len() as u32) < want && k < want.saturating_mul(2) {
         let s = we_core::rng::Stream::root(st.seed)
@@ -419,17 +441,18 @@ fn add_households(
         } else {
             Sex::Male
         };
-        let head_age = 20.0 + 40.0 * s.unit("age");
+        let head_age = head_age(s.unit("age"));
+        let head_occ = job(s.unit("occ"))?;
         let mut init = PersonInit::new(format!("{key}.head"), site);
         init.relation = Some(Relation::Head);
         init.species = species;
         init.sex = Some(head_sex);
         init.age = Some(head_age);
-        init.occupation = s.pick("occ", &occs).cloned();
+        init.occupation = Some(head_occ.clone());
         let hid = add(st, or, init, events)?;
         left -= 1;
         if left > 0 && s.unit("partnered") < HH_PARTNERED {
-            let age = (head_age + 10.0 * (s.unit("partner_age") - 0.5)).clamp(17.0, 80.0);
+            let age = (head_age + 10.0 * (s.unit("partner_age") - 0.5)).clamp(MOTHER_FIRST, HH_MAX_AGE);
             let mut init = PersonInit::new(format!("{key}.partner"), site);
             init.relation = Some(if head_sex == Sex::Male {
                 Relation::Wife
@@ -440,15 +463,15 @@ fn add_households(
             init.species = species;
             init.age = Some(age);
             if s.unit("partner_works") < HH_PARTNER_WORKS {
-                init.occupation = s.pick("partner_occ", &occs).cloned();
+                init.occupation = Some(job(s.unit("partner_occ"))?);
             }
             add(st, or, init, events)?;
             left -= 1;
-            // Children: the mother was at least 17 when the eldest was born; grown children
-            // (18 and older) have left the household.
+            // Children at home: born inside the mother's fertile window and not yet grown.
             let mother_age = if head_sex == Sex::Female { head_age } else { age };
-            let span = (mother_age - 17.0).min(18.0);
-            let kids = if span > 0.5 {
+            let lo = (mother_age - MOTHER_LAST).max(0.0);
+            let hi = (mother_age - MOTHER_FIRST).min(CHILD_LEAVES);
+            let kids = if hi - lo > 0.5 {
                 s.below("kids", HH_MAX_CHILDREN + 1).min(u64::from(left)) as u32
             } else {
                 0
@@ -463,12 +486,18 @@ fn add_households(
                 });
                 init.head = Some(hid);
                 init.species = species;
-                init.age = Some((span * c.unit("age")).max(0.1));
+                let age = (lo + (hi - lo) * c.unit("age")).max(0.1);
+                init.age = Some(age);
+                if children_work && age >= CHILD_WORK_AGE {
+                    init.occupation = Some(head_occ.clone());
+                }
                 add(st, or, init, events)?;
                 left -= 1;
             }
         }
-        if left > 0 && s.unit("elder") < HH_ELDER {
+        // A parent of the head lives in only while the head is young enough to have one alive.
+        let elder_age = head_age + 18.0 + 12.0 * s.unit("elder_age");
+        if left > 0 && s.unit("elder") < HH_ELDER && elder_age <= HH_MAX_AGE {
             let mut init = PersonInit::new(format!("{key}.elder"), site);
             init.relation = Some(if s.unit("elder_sex") < 0.5 {
                 Relation::Mother
@@ -477,7 +506,7 @@ fn add_households(
             });
             init.head = Some(hid);
             init.species = species;
-            init.age = Some((head_age + 18.0 + 12.0 * s.unit("elder_age")).min(85.0));
+            init.age = Some(elder_age);
             add(st, or, init, events)?;
         }
     }
@@ -529,7 +558,7 @@ pub fn populate(
     let mut st = WorldState::new(seed, now);
     let mut events = Vec::new();
     let want = spec.persons.clamp(1, cfg.max_genesis_persons.max(1));
-    let (home_site, head) = match (&d.model, &d.map, &d.home) {
+    let (home_site, head, place) = match (&d.model, &d.map, &d.home) {
         (Some(model), Some(map), Some(home)) => {
             st.planet = Some(model.refs.clone());
             let day_min = we_sim::time::day_minutes(
@@ -557,6 +586,17 @@ pub fn populate(
                 home_state.ref_income = home.monthly_income;
             }
             let (hlat, hlon) = (home_state.lat, home_state.lon);
+            let home_urban = map
+                .settlements
+                .iter()
+                .find(|s| s.settlement_id == home.city_id)
+                .map_or(0, |s| s.urban);
+            let place = JobPlace {
+                tier: map.tech.index() as u8,
+                rank: we_society::tech::tier_of(home_urban).rank(),
+                in_town: home_state.urban,
+                reasons: d.home_reasons.clone(),
+            };
             st.add_site(home_state);
             for k in &home.people {
                 if let Some(s) = site_of(k.settlement_id, Lod::Background) {
@@ -624,7 +664,7 @@ pub fn populate(
                 init.species = spec.species;
                 add(&mut st, or, init, &mut events)?;
             }
-            (home.city_id, head)
+            (home.city_id, head, place)
         }
         _ => {
             let mut site = SiteState::new(BARE_SITE, BARE_LAT, BARE_LON, now);
@@ -639,12 +679,18 @@ pub fn populate(
             init.species = spec.species;
             init.name = spec.name.clone();
             let head = add(&mut st, or, init, &mut events)?;
-            (BARE_SITE, head)
+            let place = JobPlace {
+                tier: spec.tech.index() as u8,
+                rank: 0,
+                in_town: false,
+                reasons: Vec::new(),
+            };
+            (BARE_SITE, head, place)
         }
     };
     // Further residents of the home settlement, materialised from natural keys (w1 3.16) as
     // whole households ([NEW], owner decision 10: one Active settlement around the first persons).
-    add_households(&mut st, or, home_site, want, spec.species, &mut events)?;
+    add_households(&mut st, or, home_site, want, spec.species, &place, &mut events)?;
     name_people(&mut st, or);
     we_sim::homes::assign(&mut st);
     let radius_km = d
@@ -720,6 +766,7 @@ mod tests {
             year: 1.5,
             attempts: 0,
             prov_lang: Vec::new(),
+            home_reasons: Vec::new(),
             harsh_home: false,
         };
         assert_eq!(d.start().minute().0, 788_400);
@@ -780,5 +827,89 @@ mod tests {
             derive(seed, &spec, &cfg),
             Err(GenesisError::Spec(_))
         ));
+    }
+
+    #[test]
+    fn head_ages_fall_off_smoothly_from_the_youngest_to_the_oldest() {
+        assert_eq!(head_age(0.0), HEAD_AGE_MIN);
+        assert!((head_age(1.0) - HEAD_AGE_MAX).abs() < 1e-9);
+        // Median of the linear-falling density: max - span * sqrt(1/2).
+        assert!((head_age(0.5) - (HEAD_AGE_MAX - 60.0 * 0.5f64.sqrt())).abs() < 1e-9);
+        let mut last = head_age(0.0);
+        for i in 1..=100 {
+            let a = head_age(f64::from(i) / 100.0);
+            assert!(a > last);
+            last = a;
+        }
+    }
+
+    fn bare_households(persons: u32) -> WorldState {
+        let cfg = EngineConfig::bare();
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = persons;
+        let seed = WorldSeed(1234);
+        let d = derive(seed, &spec, &cfg).unwrap();
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        populate(seed, &spec, &cfg, &d, &or).unwrap().0
+    }
+
+    #[test]
+    fn the_genesis_age_pyramid_has_no_cliff_past_sixty() {
+        // WB-10: heads used to be drawn uniformly from 20 to 60, so the pyramid fell from 262
+        // people aged 50-59 to 36 aged 60-69 in a 2,000-person settlement.
+        let st = bare_households(1000);
+        let mut decade = [0u32; 10];
+        for (_, p) in st.people.iter() {
+            let a = p.core.age_years(st.now);
+            assert!(a <= HH_MAX_AGE + 1.0, "{a}");
+            decade[((a / 10.0) as usize).min(9)] += 1;
+        }
+        // From the twenties to the sixties no decade holds less than a third of the one before.
+        for d in 2..6 {
+            assert!(decade[d + 1] * 3 >= decade[d], "decade {d}: {decade:?}");
+        }
+        assert!(decade[6] >= 40 && decade[7] > 0, "{decade:?}");
+    }
+
+    #[test]
+    fn genesis_households_draw_from_the_whole_pre_industrial_job_table() {
+        // WB-10: only 5 occupations and most working-age people jobless.
+        let st = bare_households(1000);
+        let occs: std::collections::BTreeSet<&str> = st.people.iter().filter_map(|(_, p)| p.core.occupation.as_deref()).collect();
+        assert!(occs.len() >= 12, "{occs:?}");
+        // Village jobs: no town-only row in a countryside settlement of rank 0.
+        assert!(!occs.contains("merchant") && !occs.contains("baker"), "{occs:?}");
+        for (_, p) in st.people.iter() {
+            let age = p.core.age_years(st.now);
+            match p.core.relation {
+                // The bare world's first head has no drawn job; every household head has one.
+                Some(Relation::Head) if p.core.natural.starts_with("genesis.hh.") => assert!(p.core.occupation.is_some()),
+                // Pre-industrial children from twelve work in the head's trade.
+                Some(Relation::Son | Relation::Daughter) => {
+                    let head = p.core.head.and_then(|h| st.people.get(h)).unwrap();
+                    if age >= CHILD_WORK_AGE + 0.01 {
+                        assert_eq!(p.core.occupation, head.core.occupation);
+                    } else if age < CHILD_WORK_AGE - 0.01 {
+                        assert_eq!(p.core.occupation, None);
+                    }
+                    // Born inside the mother's fertile window.
+                    assert!(age <= CHILD_LEAVES);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn every_pre_industrial_household_job_has_an_occupation_row() {
+        let table = we_mind::OccupationTable::builtin();
+        let missing: Vec<&str> = we_society::household::HouseholdPack::builtin()
+            .jobs
+            .iter()
+            .filter(|j| j.first_tier <= 4)
+            .map(|j| j.occupation.as_str())
+            .filter(|o| table.get(o).is_none())
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }

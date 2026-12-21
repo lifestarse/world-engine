@@ -138,6 +138,21 @@ impl HouseholdPack {
         self.kit.extend(other.kit);
     }
 
+    /// The job rows open at a settlement with their F.5 weights: tier range and minimum rank met;
+    /// anywhere (weight 2), in town only (weight 2), at a site tag (weight 3; farmland also counts
+    /// outside a town). Pack order is kept, so a weighted draw over the result is deterministic.
+    pub fn job_rows(&self, tier: u8, rank: usize, in_town: bool, reasons: &[Reason]) -> Vec<(&JobSpec, f64)> {
+        self.jobs
+            .iter()
+            .filter(|r| r.first_tier <= tier && tier <= r.last_tier && r.min_rank <= rank)
+            .filter_map(|r| match r.scope {
+                JobScope::Anywhere => Some((r, 2.0)),
+                JobScope::Town => in_town.then_some((r, 2.0)),
+                JobScope::Tag(t) => (reasons.contains(&t) || (t == Reason::Farmland && !in_town)).then_some((r, 3.0)),
+            })
+            .collect()
+    }
+
     /// Keys must be valid property / good keys, wages positive, tier ranges ordered, and every tier from
     /// 'tiers' must have at least one rank-0 job anywhere (so every draw finds a job).
     pub fn validate(&self, tiers: impl IntoIterator<Item = u8>) -> Result<(), PackError> {
@@ -170,7 +185,8 @@ const TAG_ORDER: [Reason; 11] = [Reason::Harbor, Reason::Estuary, Reason::Coast,
 const FAMILY: [(&str, f64, f64); 6] = [("mother", 0.90, 0.55), ("father", 0.78, 0.50), ("brother", 0.42, 0.45), ("sister", 0.42, 0.45), ("grandmother", 0.45, 0.40), ("grandfather", 0.25, 0.40)];
 
 
-fn weighted<T: Copy>(rows: &[(T, f64)], u: f64) -> Option<T> {
+/// A weighted pick: `u` in [0, 1) walks the cumulative weights (None for no rows).
+pub fn weighted<T: Copy>(rows: &[(T, f64)], u: f64) -> Option<T> {
     let sum: f64 = rows.iter().map(|r| r.1).sum();
     let mut roll = u * sum;
     for (x, w) in rows {
@@ -208,16 +224,7 @@ impl Household {
             "countryside"
         };
         // Job.
-        let rows: Vec<(&JobSpec, f64)> = pack
-            .jobs
-            .iter()
-            .filter(|r| r.first_tier <= tier && tier <= r.last_tier && r.min_rank <= i.rank)
-            .filter_map(|r| match r.scope {
-                JobScope::Anywhere => Some((r, 2.0)),
-                JobScope::Town => i.in_town.then_some((r, 2.0)),
-                JobScope::Tag(t) => (i.reasons.contains(&t) || (t == Reason::Farmland && !i.in_town)).then_some((r, 3.0)),
-            })
-            .collect();
+        let rows = pack.job_rows(tier, i.rank, i.in_town, i.reasons);
         let fallback = JobSpec { occupation: "farmer".into(), workplace: "farm".into(), wage: 0.8, min_rank: 0, item: "sickle".into(), scope: JobScope::Anywhere, first_tier: 0, last_tier: 6 };
         let job: &JobSpec = weighted(&rows, u(&life, "job")).unwrap_or(&fallback);
         // Family.

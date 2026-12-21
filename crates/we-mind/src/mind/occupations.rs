@@ -118,6 +118,33 @@ pub const OCCUPATIONS: &[OccupationRow] = &[
     occ!("student", [ATTENTION, INSIGHT, PERSUASION, CRAFT], 0, true, School),
     occ!("scholar", [ATTENTION, INSIGHT, PERSUASION, COMPOSURE], 1200, true, School),
     occ!("engineer", [ATTENTION, CRAFT, INSIGHT, COMPOSURE, CLIMBING], 1400, true, Workshop),
+    // [NEW] Pre-industrial rows of the we-society household pack that had no skill row (WB-10:
+    // genesis households draw these occupations). Income levels as above. // [unverified]
+    occ!("herder", [ATHLETICS, ATTENTION, CRAFT, INSIGHT], 750, false, Field),
+    occ!("ploughman", [ATHLETICS, CRAFT, ATTENTION, COMPOSURE], 800, false, Field),
+    occ!("woodcutter", [ATHLETICS, CRAFT, CLIMBING, ATTENTION], 750, false, Wild),
+    occ!("charcoal_burner", [CRAFT, ATTENTION, ATHLETICS, COMPOSURE], 700, false, Wild),
+    occ!("beekeeper", [CRAFT, ATTENTION, COMPOSURE, CLIMBING], 800, false, Field),
+    occ!("thatcher", [CRAFT, CLIMBING, ATHLETICS, ATTENTION], 800, false, Road),
+    occ!("potter", [CRAFT, ATTENTION, INSIGHT, COMPOSURE], 850, false, Workshop),
+    occ!("carpenter", [CRAFT, ATHLETICS, ATTENTION, INSIGHT], 950, false, Workshop),
+    occ!("tanner", [CRAFT, ATHLETICS, ATTENTION, COMPOSURE], 800, false, Workshop),
+    occ!("shoemaker", [CRAFT, ATTENTION, INSIGHT, PERSUASION], 850, false, Workshop),
+    occ!("tailor", [CRAFT, ATTENTION, INSIGHT, PERSUASION], 850, false, Workshop),
+    occ!("cooper", [CRAFT, ATHLETICS, ATTENTION, INSIGHT], 950, false, Workshop),
+    occ!("wheelwright", [CRAFT, ATHLETICS, ATTENTION, INSIGHT, COMPOSURE], 1050, false, Workshop),
+    occ!("mason", [CRAFT, ATHLETICS, CLIMBING, ATTENTION], 1000, false, Road),
+    occ!("miller", [CRAFT, ATTENTION, PERSUASION, INSIGHT, ATHLETICS], 1100, false, Workshop),
+    occ!("brewer", [CRAFT, ATTENTION, INSIGHT, PERSUASION], 950, false, Kitchen),
+    occ!("baker", [CRAFT, ATTENTION, ATHLETICS, PERSUASION], 900, false, Kitchen),
+    occ!("butcher", [CRAFT, MELEE, ATHLETICS, ATTENTION], 950, false, Shop),
+    occ!("innkeeper", [PERSUASION, INSIGHT, ATTENTION, CRAFT, COMPOSURE], 1100, false, Kitchen),
+    occ!("healer", [SURGERY, INSIGHT, ATTENTION, PERSUASION], 950, false, Home),
+    occ!("midwife", [SURGERY, ATTENTION, INSIGHT, COMPOSURE], 900, false, Home),
+    occ!("ferryman", [ATHLETICS, CRAFT, ATTENTION, PERSUASION], 800, false, Water),
+    occ!("carter", [ATHLETICS, CRAFT, ATTENTION, PERSUASION], 800, false, Road),
+    occ!("miner", [ATHLETICS, CRAFT, CLIMBING, ATTENTION, COMPOSURE], 950, false, Wild),
+    occ!("salt_boiler", [CRAFT, ATHLETICS, ATTENTION, COMPOSURE], 800, false, Workshop),
 ];
 
 /// Row of an occupation id.
