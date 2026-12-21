@@ -258,6 +258,57 @@ fn a_fight_scene_is_deterministic_and_ends() {
     assert_eq!(run(), run());
 }
 
+/// A2 / spec-world:WSPEC-01: a fighter nobody controls takes the s10 default FightController
+/// moves (w3 4 "missing actors = NPC policy", ARCHITECTURE 9.5). The controlled person only waits,
+/// so every fight row by the NPC comes from the default rules: it closes in and strikes.
+#[test]
+fn an_npc_opponent_closes_in_and_strikes_in_a_fight() {
+    use we_contracts::actions::TargetRef;
+    use we_contracts::scales::IntentSource;
+    let mut e = bare(64, 4);
+    let p = people(&e);
+    let (me, npc) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
+    let c = e.attach(p[0], ControlMode::External).unwrap();
+    let spec = spec_for(
+        &e,
+        "t.npc_fight",
+        SceneKind::Fight,
+        vec![role(p[0], Some(1)), role(p[1], Some(2))],
+        3,
+        40,
+    );
+    let id = e.open_scene(spec).unwrap();
+    let mut npc_verbs: Vec<String> = Vec::new();
+    let mut seen = 0;
+    for _ in 0..60 {
+        let r = e.run_until_decision(Span::minutes(3)).unwrap();
+        if let Some(run) = e.god().scene(id) {
+            for m in &run.log[seen..] {
+                for i in m.intents.iter().filter(|i| i.actor == npc) {
+                    assert_eq!(i.source, IntentSource::Npc);
+                    if matches!(i.verb.as_str(), "approach" | "strike") {
+                        assert_eq!(i.target, Some(TargetRef::Actor(me)), "{i:?}");
+                    }
+                    npc_verbs.push(i.verb.as_str().to_string());
+                }
+            }
+            seen = run.log.len();
+        }
+        if r.stopped != StopReason::NeedDecision || !e.open_scenes().contains(&id) {
+            break;
+        }
+        e.submit(c, Intent::wait()).unwrap();
+    }
+    assert!(
+        npc_verbs.iter().any(|v| v == "approach"),
+        "the NPC closes in: {npc_verbs:?}"
+    );
+    assert!(
+        npc_verbs.iter().any(|v| v == "strike"),
+        "the NPC strikes: {npc_verbs:?}"
+    );
+}
+
 #[test]
 fn a_long_skip_closes_open_scenes() {
     let mut e = bare(65, 3);

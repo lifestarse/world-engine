@@ -566,3 +566,40 @@ fn scene_clock_is_moment_times_step_without_drift() {
     assert_eq!(s.seconds, 600.0 * 0.1);
     assert_eq!(s.minute, start().minute().0 + 1);
 }
+
+// ---------------------------------------------------------------- default fight moves (A2, WSPEC-01)
+
+#[test]
+fn default_fight_moves_are_chosen_over_the_scene_and_reach_the_fight_as_chosen() {
+    use we_contracts::actions::TargetRef;
+    let mut s = scene("fight-default");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    let b = add_side(&mut s, 2, 18.0, 18.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let chosen = crate::fight::default_moves(&mut s);
+    // far apart, unhurt: each fighter approaches the other (s10 10 default rules)
+    for (me, foe) in [(a, b), (b, a)] {
+        let m = chosen.get(&me).expect("a default move for every able fighter");
+        assert_eq!(m.key.as_str(), "approach", "{me:?}");
+        assert_eq!(m.target, Some(TargetRef::Actor(foe)));
+    }
+    // carried as scene moves, the fight reads the same key, target and target kind back
+    let moves: Moves = chosen
+        .iter()
+        .map(|(x, m)| {
+            let target = crate::fight::scene_target(m.target.as_ref()).unwrap();
+            (*x, MoveRec { fight: Some(m.key.as_str().to_string()), target, ..MoveRec::default() })
+        })
+        .collect();
+    let back = crate::fight::fight_moves(&s, &moves);
+    assert_eq!(back, chosen);
+    // a target the scene moves cannot carry is refused, not dropped
+    let place = TargetRef::Place(we_core::id::PlaceId(1));
+    assert_eq!(crate::fight::scene_target(Some(&place)), Err(place));
+    // a body the scene changed since the last fight moment is chosen for as it is now
+    let fainted = we_contracts::keys::ConditionKey::new(we_fight::ops::cond::FAINTED).unwrap();
+    s.actors.get_mut(&b).unwrap().sheet.conditions.insert(fainted, we_contracts::fight::SheetCondition { level: 1, until_s: None });
+    let chosen = crate::fight::default_moves(&mut s);
+    assert!(!chosen.contains_key(&b), "a fainted fighter chooses nothing: {chosen:?}");
+    assert!(chosen.contains_key(&a));
+}
