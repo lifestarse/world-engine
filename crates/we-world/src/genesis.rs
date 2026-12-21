@@ -349,6 +349,175 @@ impl PolityOracle for MapPolity {
     }
 }
 
+/// \[NEW\] Years of the society's tech timeline turned into cataclysm tech epochs, counted from the
+/// genesis year (p5 2.3, DECISIONS.md 19). Past the horizon the schedule uses the p5 default
+/// epoch. \[unverified\]
+pub const TECH_HORIZON_YEARS: i64 = 1000;
+
+/// \[NEW\] \[unverified\] The cataclysm tech parameters of a tech tier over [t0, t1) (p5 2.3,
+/// stubs:S16, DECISIONS.md 19). Modern: the TECH of the p5 tests, the Earth reference of p5 3.3
+/// (4000 warheads of 100 kt at 0.02 nuclear wars a year, 400 reactors, 2 stations of 420 t,
+/// bio-lab index 1, epidemics at 20 000 km/yr, a sky survey). Every older tier: the p5 default
+/// epoch (no warheads, reactors, stations, bio-labs or sky survey; epidemics at 1000 km/yr).
+pub fn tech_epoch(
+    tier: we_contracts::genesis::TechTier,
+    t0: f64,
+    t1: f64,
+) -> we_hazards::cataclysm::TechEpoch {
+    use we_contracts::genesis::TechTier;
+    use we_hazards::cataclysm::TechEpoch;
+    match tier {
+        TechTier::Modern => TechEpoch {
+            t0,
+            t1,
+            warheads: 4000,
+            warhead_kt: 100.0,
+            war_risk: 0.02,
+            reactors: 400,
+            stations: 2,
+            station_mass_t: 420.0,
+            biolab: 1.0,
+            grid: 1.0,
+            spread_km_yr: 20_000.0,
+            telescopes: true,
+            ..TechEpoch::default()
+        },
+        TechTier::Neolithic
+        | TechTier::Bronze
+        | TechTier::Iron
+        | TechTier::Medieval
+        | TechTier::EarlyModern
+        | TechTier::Industrial => TechEpoch {
+            t0,
+            t1,
+            ..TechEpoch::default()
+        },
+    }
+}
+
+/// The cataclysm tech epochs of a timeline: the tier at the start, then each (calendar year, tier)
+/// step in ascending year order, up to the calendar year `end` (cataclysm years from `epoch`,
+/// p5 2.3). A step at or before the start sets the starting tier; steps at or after `end` are
+/// past the span. An epoch never has zero length. Steps out of order are an error.
+pub fn tech_epochs(
+    epoch: &Epoch,
+    at_start: we_contracts::genesis::TechTier,
+    steps: &[(i64, we_contracts::genesis::TechTier)],
+    end: i64,
+) -> Result<Vec<we_hazards::cataclysm::TechEpoch>, String> {
+    let t_of = |y: i64| {
+        Minute::from_years_ceil(y as f64)
+            .map(|m| we_hazards::cataclysm::years_of(epoch, Instant::from_minute(m)))
+            .map_err(|e| format!("year {y}: {e:?}"))
+    };
+    let t_end = t_of(end)?;
+    let (mut t0, mut tier) = (0.0, at_start);
+    let mut out = Vec::new();
+    let mut last = f64::NEG_INFINITY;
+    for &(y, next) in steps {
+        let t = t_of(y)?;
+        if t < last {
+            return Err(format!("tech step at year {y} is out of order"));
+        }
+        last = t;
+        if t >= t_end {
+            break;
+        }
+        if t > t0 {
+            out.push(tech_epoch(tier, t0, t));
+            t0 = t;
+        }
+        tier = next;
+    }
+    if t_end > t0 {
+        out.push(tech_epoch(tier, t0, t_end));
+    }
+    Ok(out)
+}
+
+/// Persons of a political map per cataclysm region (REQ-COSMOS-10): every settlement counts on
+/// the region of the landmass of its cell. Returns the map and the persons on no landmass.
+pub fn region_population(
+    planet: &we_planet::planet::Planet,
+    map: &PoliticalMap,
+) -> (BTreeMap<String, f64>, u64) {
+    let mut by_id = BTreeMap::new();
+    let mut off_land = 0u64;
+    for st in &map.settlements {
+        match we_cosmos::assembly::cell_region_id(planet, st.cell.0) {
+            Some(id) => *by_id.entry(id).or_insert(0.0) += st.population as f64,
+            None => off_land += st.population,
+        }
+    }
+    (by_id, off_land)
+}
+
+/// The cataclysm schedule of a planet world (ARCHITECTURE.md C1): the plain-number planet input
+/// through the typed adapter of we-hazards (requests/we-world.md 8), its regions peopled from the
+/// genesis map (REQ-COSMOS-10), and the tech epochs of the society's timeline (stubs:S16). What
+/// cannot be filled is a gap.
+fn cataclysm_world(
+    seed: WorldSeed,
+    spec: &GenesisSpec,
+    d: &Derived,
+    model: &PlanetModel,
+    epoch: &Epoch,
+    gaps: &mut Vec<String>,
+) -> Option<we_hazards::cataclysm::CataclysmWorld> {
+    let mut planet = model.cataclysm_planet(0.0);
+    match &d.map {
+        Some(map) => {
+            let (by_id, off_land) = region_population(&model.planet, map);
+            let unlisted = planet.set_population(&by_id);
+            if !unlisted.is_empty() {
+                let persons: f64 = unlisted.iter().filter_map(|id| by_id.get(id)).sum();
+                gaps.push(format!(
+                    "world.cataclysm.population.unlisted:{persons} persons in {}",
+                    unlisted.join(",")
+                ));
+            }
+            if off_land > 0 {
+                gaps.push(format!(
+                    "world.cataclysm.population.off_land:{off_land} persons"
+                ));
+            }
+        }
+        None => gaps.push("world.cataclysm.population:no political map".to_string()),
+    }
+    let tech = match (&d.society, model.biosphere.as_ref()) {
+        (Some(soc), Some(bio)) => {
+            let from = d.year.floor() as i64;
+            let end = from + TECH_HORIZON_YEARS;
+            soc.try_genesis_tech(
+                &*model.surface,
+                &model.conditions,
+                bio,
+                spec,
+                CosmicYear(d.year),
+                end,
+            )
+            .map_err(|e| e.to_string())
+            .and_then(|(at, steps)| tech_epochs(epoch, at, &steps, end))
+        }
+        _ => Err("no society".to_string()),
+    };
+    let tech = match tech {
+        Ok(t) => t,
+        Err(e) => {
+            gaps.push(format!("world.cataclysm.tech:{e}"));
+            Vec::new()
+        }
+    };
+    let input = we_hazards::cataclysm::PlanetInput::from(&planet);
+    match we_hazards::cataclysm::CataclysmWorld::new(seed.0, input, tech, Vec::new()) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            gaps.push(format!("world.cataclysm.input:{e}"));
+            None
+        }
+    }
+}
+
 /// The read-only oracle bundle of a derived world (ARCHITECTURE.md 8.4).
 pub fn oracles(
     seed: WorldSeed,
@@ -372,11 +541,8 @@ pub fn oracles(
         Some(model) => {
             or.model = Some(model.clone());
             or.weather = Some(Arc::new(we_sim::EngineWeather::from_model(model, epoch)));
-            // Plain-number planet input of the cataclysm schedule (ARCHITECTURE.md C1), through
-            // the typed adapter of we-hazards (requests/we-world.md 8).
-            let input = we_hazards::cataclysm::PlanetInput::from(&model.cataclysm_planet(0.0));            match we_hazards::cataclysm::CataclysmWorld::new(seed.0, input, Vec::new(), Vec::new()) {
-                Ok(w) => or.cataclysm = Some(Arc::new(w)),
-                Err(e) => gaps.push(format!("world.cataclysm.input:{e}")),
+            if let Some(w) = cataclysm_world(seed, spec, d, model, &epoch, &mut gaps) {
+                or.cataclysm = Some(Arc::new(w));
             }
             if let Some(soc) = &d.society {
                 or.polity = Some(Arc::new(MapPolity::new(
@@ -780,6 +946,65 @@ pub fn populate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tech_epochs_follow_the_timeline_steps() {
+        use we_contracts::genesis::TechTier;
+        // The world starts at calendar year 100 (cataclysm t = 0); Julian years per 365-day year.
+        let epoch = Epoch::new(Instant::from_minute(
+            Minute::from_years_ceil(100.0).unwrap(),
+        ));
+        let k = 365.0 / 365.25;
+        // The step at year 50 is before the start: it sets the starting tier (Modern, not Bronze).
+        let steps = [
+            (50, TechTier::Modern),
+            (110, TechTier::Industrial),
+            (130, TechTier::Modern),
+            (400, TechTier::Medieval),
+        ];
+        let got = tech_epochs(&epoch, TechTier::Bronze, &steps, 200).unwrap();
+        let spans = [
+            (TechTier::Modern, 0.0, 10.0 * k),
+            (TechTier::Industrial, 10.0 * k, 30.0 * k),
+            (TechTier::Modern, 30.0 * k, 100.0 * k),
+        ];
+        assert_eq!(got.len(), spans.len(), "{got:?}");
+        for (e, (tier, t0, t1)) in got.iter().zip(spans) {
+            assert!(
+                (e.t0 - t0).abs() < 1e-9 && (e.t1 - t1).abs() < 1e-9,
+                "{e:?}"
+            );
+            assert_eq!(*e, tech_epoch(tier, e.t0, e.t1));
+        }
+        we_hazards::cataclysm::validate_tech(&got).unwrap();
+        // Only Modern carries technogenic hazards.
+        for e in [&got[0], &got[2]] {
+            assert!(e.warheads > 0 && e.reactors > 0 && e.telescopes, "{e:?}");
+        }
+        let quiet = &got[1];
+        assert!(quiet.warheads == 0 && quiet.reactors == 0 && quiet.stations == 0);
+        assert_eq!(quiet.biolab, 0.0);
+        // A step exactly at the start year also sets the starting tier.
+        let at_start = tech_epochs(&epoch, TechTier::Bronze, &[(100, TechTier::Modern)], 200);
+        let at_start = at_start.unwrap();
+        assert_eq!(at_start.len(), 1, "{at_start:?}");
+        let e = &at_start[0];
+        assert_eq!(*e, tech_epoch(TechTier::Modern, 0.0, e.t1));
+        assert!((e.t1 - 100.0 * k).abs() < 1e-9, "{e:?}");
+        // No steps: one epoch over the whole span; an empty span: none.
+        assert_eq!(
+            tech_epochs(&epoch, TechTier::Modern, &[], 200)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(tech_epochs(&epoch, TechTier::Modern, &[], 100)
+            .unwrap()
+            .is_empty());
+        // Steps out of order are an error, not a silent reorder.
+        let unordered = [(130, TechTier::Modern), (110, TechTier::Industrial)];
+        assert!(tech_epochs(&epoch, TechTier::Bronze, &unordered, 200).is_err());
+    }
 
     #[test]
     fn first_year_is_1400_years_into_a_block_at_or_after_the_snapshot() {

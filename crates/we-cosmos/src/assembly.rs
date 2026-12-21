@@ -454,6 +454,19 @@ fn sea_hops(p: &Planet) -> Vec<u32> {
     d
 }
 
+/// The id of the cataclysm region of a landmass (the id [`landmass_regions`] gives it).
+fn landmass_region_id(land: u32) -> String {
+    format!("r{land}")
+}
+
+/// The id of the cataclysm region of the landmass a planet cell belongs to; None for a sea cell or
+/// an id out of the grid. The region may be missing from [`landmass_regions`] (only the
+/// `MAX_REGIONS` largest landmasses are listed).
+pub fn cell_region_id(p: &Planet, cell: u32) -> Option<String> {
+    let land = *p.columns.land_id.as_slice().get(cell as usize)?;
+    u32::try_from(land).ok().map(landmass_region_id)
+}
+
 /// [NEW] Regions from the landmasses (largest first, at most [`MAX_REGIONS`], ids "r<landmass id>"):
 /// area-weighted centroid, disc radius sqrt(area / pi), mean land elevation, mean distance to the
 /// coast (BFS hops x mean cell spacing), population 0, default storage. A planet with no land
@@ -489,7 +502,7 @@ pub fn landmass_regions(p: &Planet) -> Vec<CataclysmRegion> {
             };
             let w = w.max(1e-300);
             CataclysmRegion {
-                id: format!("r{}", l.id),
+                id: landmass_region_id(l.id),
                 lat,
                 lon,
                 population: 0.0,

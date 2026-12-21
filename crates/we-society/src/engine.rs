@@ -722,6 +722,23 @@ impl SocietyEngine {
         self.map_with(&w, year, home_year.0.max(0.0).floor() as Year, true)
     }
 
+    /// \[NEW\] (stubs:S16) The tech timeline of the genesis world: the tier of the genesis species at
+    /// 'home_year' and its steps in (floor(home_year), to], from the same tech_tier query as the maps
+    /// (Fixed: spec.tech, no steps). we-world turns it into the cataclysm tech epochs (p5 2.3).
+    pub fn try_genesis_tech(
+        &self,
+        h: &dyn PlanetHandle,
+        c: &PlanetConditions,
+        b: &Biosphere,
+        spec: &GenesisSpec,
+        home_year: CosmicYear,
+        to: Year,
+    ) -> Result<(TechTier, Vec<(Year, TechTier)>), SocietyError> {
+        let (w, sp) = self.genesis_world(h, c, b, spec, home_year)?;
+        let from = home_year.0.floor() as Year;
+        Ok((w.civ.tech_tier(sp, from), w.civ.tech_changes(sp, from, to)))
+    }
+
     // ------------------------------------------------------------------ places (F.3)
 
     fn settlement(m: &PoliticalMap, id: SiteId) -> Option<&Settlement> {
@@ -1236,6 +1253,32 @@ pub(crate) mod tests {
         assert_eq!(home.tech, TechTier::Bronze);
         let (later, _) = sched.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y + 25.0)).unwrap();
         assert_eq!(later.tech, TechTier::Iron, "the scheduled change at Y+10 is followed");
+        // The tech timeline of the same genesis world names the same step.
+        let (at, steps) = sched
+            .try_genesis_tech(&h, &c, &b, &spec, CosmicYear(Y), Y as i64 + 100)
+            .unwrap();
+        assert_eq!(
+            (at, steps),
+            (TechTier::Bronze, vec![(Y as i64 + 10, TechTier::Iron)])
+        );
+        let fixed = engine(TechConfig::default())
+            .try_genesis_tech(
+                &h,
+                &c,
+                &b,
+                &GenesisSpec {
+                    tech: TechTier::Iron,
+                    ..Default::default()
+                },
+                CosmicYear(Y),
+                Y as i64 + 100,
+            )
+            .unwrap();
+        assert_eq!(
+            fixed,
+            (TechTier::Iron, vec![]),
+            "Fixed: spec.tech for the whole span"
+        );
         assert_eq!(population_errors(&later), vec![]);
         // Rule 6 with the fire cap: a fire-less species cannot found a Medieval genesis world.
         let mut fireless = b.clone();
