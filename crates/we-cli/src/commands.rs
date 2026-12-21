@@ -200,8 +200,9 @@ pub fn run_to<S: EventStore>(
     mut progress: impl FnMut(&Value) -> Result<(), CliError>,
 ) -> Result<Value, CliError> {
     let from = e.now();
+    let head_before = e.head();
     let (mut events, mut deferred, mut calls) = (0u64, 0u64, 0u64);
-    let mut died: Vec<u64> = Vec::new();
+    let mut controlled_died: Vec<u64> = Vec::new();
     let mut stopped = StopReason::BudgetSpent;
     let mut stalled = false;
     while e.now() < target {
@@ -234,7 +235,7 @@ pub fn run_to<S: EventStore>(
                     deferred += 1;
                 }
             }
-            StopReason::ControlledPersonDied(c) => died.push(c.0),
+            StopReason::ControlledPersonDied(c) => controlled_died.push(c.0),
             StopReason::WorldEnded => break,
         }
     }
@@ -242,6 +243,8 @@ pub fn run_to<S: EventStore>(
     if stopped == StopReason::NeedDecision && !no_defer && e.now() >= target {
         stopped = StopReason::BudgetSpent;
     }
+    // Everyone who died during the run, NPCs included (life:WB-14), from the committed record.
+    let deaths = e.god().deaths(head_before.next(), e.head())?;
     Ok(json!({
         "from": val(&from),
         "target": val(&target),
@@ -250,7 +253,8 @@ pub fn run_to<S: EventStore>(
         "events": events,
         "calls": calls,
         "deferred": deferred,
-        "died": died,
+        "controlled_died": controlled_died,
+        "deaths": deaths.iter().map(|p| crate::json::person_text(*p)).collect::<Vec<_>>(),
         "stalled": stalled,
         "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
     }))

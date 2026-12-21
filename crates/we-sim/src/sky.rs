@@ -247,6 +247,17 @@ mod tests {
         assert!((lux_outdoor(-6.0, 0.0) - 3.4).abs() < 1e-6);
         assert!(lux_outdoor(45.0, 1.0) < 0.3 * lux_outdoor(45.0, 0.0));
     }
+
+    /// The w1 3.27 reference points: 400 lx at the horizon, 0.001 lx (starlight) at -18 deg and
+    /// below, 105 000 lx at the clear zenith and k = 1 - 0.75 = 0.25 of it under full overcast.
+    #[test]
+    fn light_reference_values() {
+        let close = |got: f64, want: f64| (got - want).abs() <= 1e-6 * want;
+        for (e, c, want) in [(0.0, 0.0, 400.0), (-18.0, 0.0, 0.001), (-30.0, 0.0, 0.001), (90.0, 0.0, 105_000.0), (90.0, 1.0, 26_250.0)] {
+            let got = lux_outdoor(e, c);
+            assert!(close(got, want), "lux_outdoor({e}, {c}) = {got}, want {want}");
+        }
+    }
 }
 
 #[cfg(test)]

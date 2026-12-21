@@ -124,4 +124,17 @@ impl<'a, S: EventStore> GodView<'a, S> {
             .filter_map(|(_, e)| e.decode::<E>().ok().flatten())
             .collect())
     }
+    /// People who died (`sim.person_died`) in committed events with seq in `[from, to]`, in record
+    /// order, controlled or not. A `sim.event` row whose body does not decode is `Corrupt`.
+    pub fn deaths(&self, from: EventSeq, to: EventSeq) -> Result<Vec<PersonId>, StoreError> {
+        let mut out = Vec::new();
+        for (seq, e) in self.events(from, to)? {
+            match e.decode::<we_sim::SimEvent>() {
+                Ok(Some(we_sim::SimEvent::PersonDied { who, .. })) => out.push(who),
+                Ok(_) => {}
+                Err(err) => return Err(StoreError::Corrupt(format!("event {}: {err}", seq.0))),
+            }
+        }
+        Ok(out)
+    }
 }
