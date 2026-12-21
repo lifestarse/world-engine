@@ -268,15 +268,20 @@ impl PolityOracle for MapPolity {
 }
 
 /// \[NEW\] Years of the society's tech timeline turned into cataclysm tech epochs, counted from the
-/// genesis year (p5 2.3). Past the horizon the schedule uses the p5 default epoch. \[unverified\]
+/// genesis year (p5 2.3, DECISIONS.md 19). Past the horizon the schedule uses the p5 default
+/// epoch. \[unverified\]
 pub const TECH_HORIZON_YEARS: i64 = 1000;
 
 /// \[NEW\] \[unverified\] The cataclysm tech parameters of a tech tier over [t0, t1) (p5 2.3,
-/// stubs:S16). Modern: the TECH of the p5 tests, the Earth reference of p5 3.3 (4000 warheads of
-/// 100 kt at 0.02 nuclear wars a year, 400 reactors, 2 stations of 420 t, bio-lab index 1,
-/// epidemics at 20 000 km/yr, a sky survey). Every older tier: the p5 default epoch (no warheads,
-/// reactors, stations, bio-labs or sky survey; epidemics at 1000 km/yr).
-pub fn tech_epoch(tier: we_contracts::genesis::TechTier, t0: f64, t1: f64) -> we_hazards::cataclysm::TechEpoch {
+/// stubs:S16, DECISIONS.md 19). Modern: the TECH of the p5 tests, the Earth reference of p5 3.3
+/// (4000 warheads of 100 kt at 0.02 nuclear wars a year, 400 reactors, 2 stations of 420 t,
+/// bio-lab index 1, epidemics at 20 000 km/yr, a sky survey). Every older tier: the p5 default
+/// epoch (no warheads, reactors, stations, bio-labs or sky survey; epidemics at 1000 km/yr).
+pub fn tech_epoch(
+    tier: we_contracts::genesis::TechTier,
+    t0: f64,
+    t1: f64,
+) -> we_hazards::cataclysm::TechEpoch {
     use we_contracts::genesis::TechTier;
     use we_hazards::cataclysm::TechEpoch;
     match tier {
@@ -309,8 +314,9 @@ pub fn tech_epoch(tier: we_contracts::genesis::TechTier, t0: f64, t1: f64) -> we
 }
 
 /// The cataclysm tech epochs of a timeline: the tier at the start, then each (calendar year, tier)
-/// step, up to the calendar year `end` (cataclysm years from `epoch`, p5 2.3). Steps outside
-/// (start, end) are dropped; an epoch never has zero length.
+/// step in ascending year order, up to the calendar year `end` (cataclysm years from `epoch`,
+/// p5 2.3). A step at or before the start sets the starting tier; steps at or after `end` are
+/// past the span. An epoch never has zero length. Steps out of order are an error.
 pub fn tech_epochs(
     epoch: &Epoch,
     at_start: we_contracts::genesis::TechTier,
@@ -325,13 +331,21 @@ pub fn tech_epochs(
     let t_end = t_of(end)?;
     let (mut t0, mut tier) = (0.0, at_start);
     let mut out = Vec::new();
+    let mut last = f64::NEG_INFINITY;
     for &(y, next) in steps {
         let t = t_of(y)?;
-        if !(t > t0 && t < t_end) {
-            continue;
+        if t < last {
+            return Err(format!("tech step at year {y} is out of order"));
         }
-        out.push(tech_epoch(tier, t0, t));
-        (t0, tier) = (t, next);
+        last = t;
+        if t >= t_end {
+            break;
+        }
+        if t > t0 {
+            out.push(tech_epoch(tier, t0, t));
+            t0 = t;
+        }
+        tier = next;
     }
     if t_end > t0 {
         out.push(tech_epoch(tier, t0, t_end));
@@ -381,7 +395,9 @@ fn cataclysm_world(
                 ));
             }
             if off_land > 0 {
-                gaps.push(format!("world.cataclysm.population.off_land:{off_land} persons"));
+                gaps.push(format!(
+                    "world.cataclysm.population.off_land:{off_land} persons"
+                ));
             }
         }
         None => gaps.push("world.cataclysm.population:no political map".to_string()),
@@ -390,9 +406,16 @@ fn cataclysm_world(
         (Some(soc), Some(bio)) => {
             let from = d.year.floor() as i64;
             let end = from + TECH_HORIZON_YEARS;
-            soc.try_genesis_tech(&*model.surface, &model.conditions, bio, spec, CosmicYear(d.year), end)
-                .map_err(|e| e.to_string())
-                .and_then(|(at, steps)| tech_epochs(epoch, at, &steps, end))
+            soc.try_genesis_tech(
+                &*model.surface,
+                &model.conditions,
+                bio,
+                spec,
+                CosmicYear(d.year),
+                end,
+            )
+            .map_err(|e| e.to_string())
+            .and_then(|(at, steps)| tech_epochs(epoch, at, &steps, end))
         }
         _ => Err("no society".to_string()),
     };
@@ -846,23 +869,59 @@ mod tests {
     fn tech_epochs_follow_the_timeline_steps() {
         use we_contracts::genesis::TechTier;
         // The world starts at calendar year 100 (cataclysm t = 0); Julian years per 365-day year.
-        let epoch = Epoch::new(Instant::from_minute(Minute::from_years_ceil(100.0).unwrap()));
+        let epoch = Epoch::new(Instant::from_minute(
+            Minute::from_years_ceil(100.0).unwrap(),
+        ));
         let k = 365.0 / 365.25;
-        let steps = [(50, TechTier::Iron), (110, TechTier::Industrial), (130, TechTier::Modern), (400, TechTier::Medieval)];
+        // The step at year 50 is before the start: it sets the starting tier (Modern, not Bronze).
+        let steps = [
+            (50, TechTier::Modern),
+            (110, TechTier::Industrial),
+            (130, TechTier::Modern),
+            (400, TechTier::Medieval),
+        ];
         let got = tech_epochs(&epoch, TechTier::Bronze, &steps, 200).unwrap();
-        let spans: Vec<(TechTier, f64, f64)> = vec![(TechTier::Bronze, 0.0, 10.0 * k), (TechTier::Industrial, 10.0 * k, 30.0 * k), (TechTier::Modern, 30.0 * k, 100.0 * k)];
+        let spans = [
+            (TechTier::Modern, 0.0, 10.0 * k),
+            (TechTier::Industrial, 10.0 * k, 30.0 * k),
+            (TechTier::Modern, 30.0 * k, 100.0 * k),
+        ];
         assert_eq!(got.len(), spans.len(), "{got:?}");
         for (e, (tier, t0, t1)) in got.iter().zip(spans) {
-            assert!((e.t0 - t0).abs() < 1e-9 && (e.t1 - t1).abs() < 1e-9, "{e:?}");
+            assert!(
+                (e.t0 - t0).abs() < 1e-9 && (e.t1 - t1).abs() < 1e-9,
+                "{e:?}"
+            );
             assert_eq!(*e, tech_epoch(tier, e.t0, e.t1));
         }
         we_hazards::cataclysm::validate_tech(&got).unwrap();
         // Only Modern carries technogenic hazards.
-        assert!(got[2].warheads > 0 && got[2].reactors > 0 && got[2].telescopes);
-        assert!(got[..2].iter().all(|e| e.warheads == 0 && e.reactors == 0 && e.stations == 0 && e.biolab == 0.0));
+        for e in [&got[0], &got[2]] {
+            assert!(e.warheads > 0 && e.reactors > 0 && e.telescopes, "{e:?}");
+        }
+        let quiet = &got[1];
+        assert!(quiet.warheads == 0 && quiet.reactors == 0 && quiet.stations == 0);
+        assert_eq!(quiet.biolab, 0.0);
+        // A step exactly at the start year also sets the starting tier.
+        let at_start = tech_epochs(&epoch, TechTier::Bronze, &[(100, TechTier::Modern)], 200);
+        let at_start = at_start.unwrap();
+        assert_eq!(at_start.len(), 1, "{at_start:?}");
+        let e = &at_start[0];
+        assert_eq!(*e, tech_epoch(TechTier::Modern, 0.0, e.t1));
+        assert!((e.t1 - 100.0 * k).abs() < 1e-9, "{e:?}");
         // No steps: one epoch over the whole span; an empty span: none.
-        assert_eq!(tech_epochs(&epoch, TechTier::Modern, &[], 200).unwrap().len(), 1);
-        assert!(tech_epochs(&epoch, TechTier::Modern, &[], 100).unwrap().is_empty());
+        assert_eq!(
+            tech_epochs(&epoch, TechTier::Modern, &[], 200)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(tech_epochs(&epoch, TechTier::Modern, &[], 100)
+            .unwrap()
+            .is_empty());
+        // Steps out of order are an error, not a silent reorder.
+        let unordered = [(130, TechTier::Modern), (110, TechTier::Industrial)];
+        assert!(tech_epochs(&epoch, TechTier::Bronze, &unordered, 200).is_err());
     }
 
     #[test]

@@ -94,8 +94,19 @@ fn the_cataclysm_input_carries_the_map_population_and_the_tech_timeline() {
     let cfg = full_cfg();
     let s = spec(3);
     let d = derive(WorldSeed(1), &s, &cfg).expect("full genesis");
-    let (or, gaps) = oracles(WorldSeed(1), &s, &cfg, &d, we_core::time::Epoch::new(d.start()));
-    assert!(!gaps.iter().any(|g| g.starts_with("world.cataclysm.input") || g.starts_with("world.cataclysm.tech")), "{gaps:?}");
+    let (or, gaps) = oracles(
+        WorldSeed(1),
+        &s,
+        &cfg,
+        &d,
+        we_core::time::Epoch::new(d.start()),
+    );
+    assert!(
+        !gaps.iter().any(
+            |g| g.starts_with("world.cataclysm.input") || g.starts_with("world.cataclysm.tech")
+        ),
+        "{gaps:?}"
+    );
     let state = or.cataclysm.as_ref().expect("a cataclysm schedule").state();
     let map = d.map.as_ref().expect("a genesis map");
     let model = d.model.as_ref().expect("a planet model");
@@ -104,12 +115,37 @@ fn the_cataclysm_input_carries_the_map_population_and_the_tech_timeline() {
     let listed: f64 = state.planet.regions.iter().map(|r| r.population).sum();
     assert!(listed > 0.0, "the regions are peopled");
     for r in &state.planet.regions {
-        assert_eq!(r.population, by_id.get(&r.id).copied().unwrap_or(0.0), "region {}", r.id);
+        assert_eq!(
+            r.population,
+            by_id.get(&r.id).copied().unwrap_or(0.0),
+            "region {}",
+            r.id
+        );
     }
-    let unlisted: f64 = by_id.iter().filter(|(id, _)| !state.planet.regions.iter().any(|r| &r.id == *id)).map(|(_, p)| p).sum();
-    assert_eq!(listed + unlisted + off_land as f64, map.settlements.iter().map(|s| s.population as f64).sum::<f64>());
-    assert_eq!(unlisted > 0.0, gaps.iter().any(|g| g.starts_with("world.cataclysm.population.unlisted")), "{gaps:?}");
-    assert_eq!(off_land > 0, gaps.iter().any(|g| g.starts_with("world.cataclysm.population.off_land")), "{gaps:?}");
+    let unlisted: f64 = by_id
+        .iter()
+        .filter(|(id, _)| !state.planet.regions.iter().any(|r| &r.id == *id))
+        .map(|(_, p)| p)
+        .sum();
+    assert_eq!(
+        listed + unlisted + off_land as f64,
+        map.settlements
+            .iter()
+            .map(|s| s.population as f64)
+            .sum::<f64>()
+    );
+    assert_eq!(
+        unlisted > 0.0,
+        gaps.iter()
+            .any(|g| g.starts_with("world.cataclysm.population.unlisted")),
+        "{gaps:?}"
+    );
+    assert_eq!(
+        off_land > 0,
+        gaps.iter()
+            .any(|g| g.starts_with("world.cataclysm.population.off_land")),
+        "{gaps:?}"
+    );
     // The default (Fixed Medieval) world: one epoch from the start over the horizon, at the tier's numbers.
     assert_eq!(s.tech, TechTier::Medieval);
     assert_eq!(state.tech.len(), 1, "{:?}", state.tech);
@@ -127,13 +163,39 @@ fn a_modern_world_has_technogenic_cataclysms() {
     let mut s = spec(3);
     s.tech = TechTier::Modern;
     let e = Engine::genesis(WorldSeed(1), &s, full_cfg(), MemStore::new()).expect("modern genesis");
-    let w = e.god().oracles().cataclysm.clone().expect("a cataclysm schedule");
+    let w = e
+        .god()
+        .oracles()
+        .cataclysm
+        .clone()
+        .expect("a cataclysm schedule");
     let state = w.state();
-    assert!(state.tech.iter().all(|t| t.warheads > 0 && t.reactors > 0 && t.telescopes), "{:?}", state.tech);
-    let tiers = |st: &we_hazards::cataclysm::CataclysmState| we_hazards::cataclysm::tiers::build_tiers(&st.planet, &st.tech, &st.options.rates);
-    let kinds: Vec<Kind> = tiers(&state).iter().filter(|t| t.tech_window.is_some()).map(|t| t.kind).collect();
-    assert!(kinds.contains(&Kind::NuclearWar) && kinds.contains(&Kind::ReactorAccident), "{kinds:?}");
+    assert!(
+        state
+            .tech
+            .iter()
+            .all(|t| t.warheads > 0 && t.reactors > 0 && t.telescopes),
+        "{:?}",
+        state.tech
+    );
+    let tiers = |st: &we_hazards::cataclysm::CataclysmState| {
+        we_hazards::cataclysm::tiers::build_tiers(&st.planet, &st.tech, &st.options.rates)
+    };
+    let kinds: Vec<Kind> = tiers(&state)
+        .iter()
+        .filter(|t| t.tech_window.is_some())
+        .map(|t| t.kind)
+        .collect();
+    assert!(
+        kinds.contains(&Kind::NuclearWar) && kinds.contains(&Kind::ReactorAccident),
+        "{kinds:?}"
+    );
     let medieval = full(1, 3);
-    let m = medieval.god().oracles().cataclysm.clone().expect("a cataclysm schedule");
+    let m = medieval
+        .god()
+        .oracles()
+        .cataclysm
+        .clone()
+        .expect("a cataclysm schedule");
     assert!(tiers(&m.state()).iter().all(|t| t.tech_window.is_none()));
 }
