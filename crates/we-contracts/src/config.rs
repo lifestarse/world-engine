@@ -661,7 +661,8 @@ impl Default for FightConfig {
     }
 }
 
-/// Building layout (s09 2.10 \[NEW\] defaults).
+/// Building layout. Defaults are the s09 2.10 \[NEW\] proposals, not unset (DECISIONS.md 22: s09 wins over the
+/// s01 3.19 "all Option" sketch); a world may set a key to None, which makes it pending and the mechanic reports a gap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LayoutConfig {
@@ -674,7 +675,7 @@ impl Default for LayoutConfig {
     }
 }
 
-/// Residents of buildings.
+/// Residents of buildings. s09 2.10 \[NEW\] defaults (DECISIONS.md 22), None = unset and pending.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ResidentsConfig {
@@ -688,7 +689,8 @@ impl Default for ResidentsConfig {
     }
 }
 
-/// Places: hiding spots, cover and opening hours per kind (empty = unset, gap).
+/// Places: hiding spots, cover and opening hours per kind. s09 2.10 / 8.4 \[NEW\] defaults (DECISIONS.md 22);
+/// an empty map = unset, pending, gap.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PlacesConfig {
@@ -1070,6 +1072,58 @@ mod tests {
         assert_eq!(c.scene.step_s, 3.0);
         assert_eq!(c.scene.calm_step_s, 60.0);
         assert_eq!(c.body.max_volume_by_breath[&Breath::Heavy], Some(Volume::Loud));
+    }
+
+    /// DECISIONS.md 22 (spec-society:CON-1): space.layout.*, space.residents.* and space.places.* default to the
+    /// s09 2.10 / 8.4 [NEW] proposals, not to the unset values of the s01 3.19 sketch; unsetting one makes it pending.
+    #[test]
+    fn space_defaults_follow_s09() {
+        use PlaceKind::*;
+        let c = WorldConfig::default();
+        assert_eq!(c.space.layout, LayoutConfig { floors_town: Some(5), floors_big_city: Some(9) });
+        assert_eq!(c.space.residents, ResidentsConfig { flats_per_floor: Some(4), per_flat_mean: Some(2.5) });
+        let s09: [(PlaceKind, u32, f64); 13] = [
+            (Room, 2, 0.2),
+            (Hall, 1, 0.1),
+            (Stairs, 1, 0.1),
+            (Yard, 4, 0.3),
+            (Street, 10, 0.1),
+            (Shop, 4, 0.2),
+            (Cafe, 6, 0.3),
+            (Market, 30, 0.4),
+            (Station, 10, 0.2),
+            (Pier, 6, 0.2),
+            (Clinic, 4, 0.2),
+            (Work, 6, 0.3),
+            (Water, 0, 0.0),
+        ];
+        assert_eq!(c.space.places.hide_spots, s09.iter().map(|(k, h, _)| (*k, *h)).collect::<BTreeMap<_, _>>());
+        assert_eq!(c.space.places.cover, s09.iter().map(|(k, _, v)| (*k, *v)).collect::<BTreeMap<_, _>>());
+        assert_eq!(c.space.places.hours, [(Station, (5, 24)), (Market, (6, 14)), (Clinic, (8, 18))].into_iter().collect::<BTreeMap<_, _>>());
+        let space_keys = [
+            "space.layout.floors_town",
+            "space.layout.floors_big_city",
+            "space.residents.flats_per_floor",
+            "space.residents.per_flat_mean",
+            "space.places.hide_spots",
+            "space.places.cover",
+            "space.places.hours",
+        ];
+        let pending: Vec<&str> = c.pending().iter().map(|p| p.key).collect();
+        for k in space_keys {
+            assert!(!pending.contains(&k), "{k} has an s09 default");
+        }
+        let mut unset = WorldConfig::default();
+        unset.space.layout = LayoutConfig { floors_town: None, floors_big_city: None };
+        unset.space.residents = ResidentsConfig { flats_per_floor: None, per_flat_mean: None };
+        unset.space.places = PlacesConfig { hide_spots: BTreeMap::new(), cover: BTreeMap::new(), hours: BTreeMap::new() };
+        assert_eq!(unset.validate(), vec![]);
+        let pending: Vec<&str> = unset.pending().iter().map(|p| p.key).collect();
+        for k in space_keys {
+            assert!(pending.contains(&k), "{k} unset is pending");
+        }
+        let back: WorldConfig = serde_json::from_str(&we_core::canon::to_canon_string(&unset).unwrap()).unwrap();
+        assert_eq!(back, unset, "an unset space key survives a save");
     }
 
     #[test]
