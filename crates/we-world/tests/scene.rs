@@ -353,3 +353,203 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!((again.fingerprint(), again.now()), (fp, now));
 }
+
+/// A link that rejects the scene at one point from a given moment on (w2 3.1 link errors).
+struct Rejects {
+    point: we_links::Point,
+    from_moment: u32,
+}
+
+impl we_links::Link for Rejects {
+    fn id(&self) -> we_links::LinkId {
+        // Perception runs at every scene point (before_inputs, sense, perceive, resolve, end).
+        we_links::LinkId::Perception
+    }
+    fn before_inputs(&self, s: &mut we_links::Scene) -> Result<(), String> {
+        self.check(we_links::Point::BeforeInputs, s)
+    }
+    fn sense(&self, s: &mut we_links::Scene, _p: &mut we_links::Percepts) -> Result<(), String> {
+        self.check(we_links::Point::Perceive, s)
+    }
+    fn resolve(
+        &self,
+        s: &mut we_links::Scene,
+        _m: &we_links::Moves,
+    ) -> Result<Vec<we_links::SceneEvent>, String> {
+        self.check(we_links::Point::Resolve, s).map(|()| Vec::new())
+    }
+    fn scene_end(
+        &self,
+        s: &mut we_links::Scene,
+        _w: &mut we_links::LinkWorld<'_>,
+        _l: Option<&we_contracts::scene::SceneLog>,
+    ) -> Result<(), String> {
+        self.check(we_links::Point::SceneEnd, s)
+    }
+}
+
+impl Rejects {
+    fn check(&self, at: we_links::Point, s: &we_links::Scene) -> Result<(), String> {
+        if at == self.point && s.moment >= self.from_moment {
+            Err(format!("rejects moment {}", s.moment))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Runs a two-person daily scene of 5 moments on a registry with one rejecting link.
+fn run_rejected(
+    point: we_links::Point,
+    from_moment: u32,
+) -> (Engine<MemStore>, we_core::id::SceneId, we_world::StepReport, Vec<PersonId>) {
+    let links: Vec<Box<dyn we_links::Link>> = vec![Box::new(Rejects { point, from_moment })];
+    let reg = we_links::LinkRegistry::build(links).unwrap();
+    let mut e = bare(61, 4);
+    e.set_links(Box::leak(Box::new(reg)));
+    let p = people(&e);
+    let spec = spec_for(
+        &e,
+        "t.reject",
+        SceneKind::Daily,
+        vec![role(p[0], None), role(p[1], None)],
+        60,
+        5,
+    );
+    let id = e.open_scene(spec).unwrap();
+    let r = e.run_until_decision(Span::minutes(20));
+    (e, id, r, p)
+}
+
+fn scene_rows(e: &Engine<MemStore>, id: we_core::id::SceneId) -> Vec<WorldEvent> {
+    e.god()
+        .events_of::<WorldEvent>()
+        .unwrap()
+        .into_iter()
+        .filter(|w| w.scene() == Some(id))
+        .collect()
+}
+
+fn scene_gaps(e: &Engine<MemStore>) -> Vec<String> {
+    e.god()
+        .events_of::<we_sim::SimEvent>()
+        .unwrap()
+        .into_iter()
+        .filter_map(|s| match s {
+            we_sim::SimEvent::Gap { code } if code.starts_with("world.scene.") => Some(code),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_link_error_fails_the_scene_loudly() {
+    use we_links::{LinkId, Point};
+    // Control: the same registry without a rejection ends the scene by its own rule.
+    let (e, id, r, _) = run_rejected(Point::Resolve, u32::MAX);
+    assert!(r.failed.is_empty());
+    let rows = scene_rows(&e, id);
+    assert!(!rows.iter().any(|w| matches!(w, WorldEvent::SceneFailed { .. })));
+    assert!(rows.iter().any(
+        |w| matches!(w, WorldEvent::SceneClosed { end, .. } if end != we_world::SCENE_FAILED)
+    ));
+    for (point, from, resolved) in [
+        // resolve of moment 1 fails: moment 0 stands, moment 1 is not resolved on empty events.
+        (Point::Resolve, 1, 1),
+        // before_inputs / perceive of moment 0: the scene never resolves a moment.
+        (Point::BeforeInputs, 0, 0),
+        (Point::Perceive, 0, 0),
+    ] {
+        let (e, id, r, p) = run_rejected(point, from);
+        let rows = scene_rows(&e, id);
+        let failed: Vec<&WorldEvent> = rows
+            .iter()
+            .filter(|w| matches!(w, WorldEvent::SceneFailed { .. }))
+            .collect();
+        assert_eq!(
+            failed,
+            vec![&WorldEvent::SceneFailed {
+                scene: id,
+                link: LinkId::Perception,
+                point,
+                error: format!("rejects moment {from}"),
+            }],
+            "{point:?}"
+        );
+        let moments = rows
+            .iter()
+            .filter(|w| matches!(w, WorldEvent::MomentResolved { .. }))
+            .count();
+        assert_eq!(moments, resolved, "{point:?}");
+        // The scene closed at once with the failed end, after the failure row.
+        let closed: Vec<(usize, &str, u32)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| match w {
+                WorldEvent::SceneClosed { end, moments, .. } => Some((i, end.as_str(), *moments)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed.len(), 1, "{point:?}");
+        assert_eq!(closed[0].1, we_world::SCENE_FAILED, "{point:?}");
+        assert_eq!(closed[0].2, from, "{point:?}");
+        let at_fail = rows
+            .iter()
+            .position(|w| matches!(w, WorldEvent::SceneFailed { .. }))
+            .unwrap();
+        assert!(at_fail < closed[0].0);
+        // Surfaced in the step report, not as a gap.
+        assert_eq!(
+            r.failed,
+            vec![we_world::SceneFailure {
+                scene: id,
+                link: LinkId::Perception,
+                point,
+                error: format!("rejects moment {from}"),
+            }]
+        );
+        assert_eq!(scene_gaps(&e), Vec::<String>::new(), "{point:?}");
+        // The cast is back in the world.
+        assert!(e.open_scenes().is_empty());
+        assert!(p
+            .iter()
+            .all(|x| e.god().person(*x).is_some_and(|q| q.scene_held.is_none())));
+        // A failure is reported once.
+        let mut e = e;
+        assert!(e.run_until_decision(Span::minutes(5)).failed.is_empty());
+    }
+}
+
+#[test]
+fn a_failing_scene_end_fails_the_scene_but_releases_the_cast() {
+    use we_links::{LinkId, Point};
+    let (e, id, r, p) = run_rejected(Point::SceneEnd, 0);
+    let rows = scene_rows(&e, id);
+    // Every moment ran; the end point failed.
+    let moments = rows
+        .iter()
+        .filter(|w| matches!(w, WorldEvent::MomentResolved { .. }))
+        .count();
+    assert!(moments >= 1);
+    let failed: Vec<&WorldEvent> = rows
+        .iter()
+        .filter(|w| matches!(w, WorldEvent::SceneFailed { .. }))
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert!(matches!(
+        failed[0],
+        WorldEvent::SceneFailed { link: LinkId::Perception, point: Point::SceneEnd, .. }
+    ));
+    assert!(rows.iter().any(|w| matches!(
+        w,
+        WorldEvent::SceneClosed { end, fight_reason: None, .. } if end == we_world::SCENE_FAILED
+    )));
+    assert_eq!(r.failed.len(), 1);
+    assert_eq!(r.failed[0].point, Point::SceneEnd);
+    assert_eq!(scene_gaps(&e), Vec::<String>::new());
+    assert!(e.open_scenes().is_empty());
+    assert!(e.god().state().scenes.is_empty());
+    assert!(p
+        .iter()
+        .all(|x| e.god().person(*x).is_some_and(|q| q.scene_held.is_none())));
+}
