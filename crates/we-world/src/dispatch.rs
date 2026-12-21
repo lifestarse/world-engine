@@ -79,7 +79,10 @@ impl FamilyRegistry {
 /// The act families of a world with their merged catalogue and the free classes, built once per
 /// engine (spec-acts ACTS-10): the adapters live as long as the engine, so what a family keeps
 /// between the calls of one act (staging, residue) is the state the next call reads. A derived
-/// cache: never serialized, rebuilt from the embedded tables when a save is opened.
+/// cache: never serialized, rebuilt from the embedded tables when a save is opened. That is
+/// sound only while the adapters hold nothing past one act: the world stages nothing yet and
+/// never ticks or writes the land store (`MaterialFamily::daily_to`). Whoever wires the land
+/// store must save it with the world state (spec-acts ACTS-10), not leave it in this cache.
 pub struct ActsSetup {
     pub registry: FamilyRegistry,
     /// The merged catalogue of the registry.
@@ -512,65 +515,86 @@ mod tests {
         assert_eq!(priority("nope"), 12);
     }
 
-    /// One registry per engine (spec-acts ACTS-10): the typed facts staged on the engine's food
-    /// family before a free act are what that act's family hooks read, and the act consumes them.
-    /// With a registry rebuilt for every act the staging was never seen and stayed behind.
+    /// One registry per engine (spec-acts ACTS-10): typed facts staged on a family of the
+    /// engine's registry before a free act are what that act's family hooks read. A staged
+    /// refusal refuses an act the table path allows, and a staged success is consumed by the
+    /// act's outcome. With a registry rebuilt for every act the act never saw the staging: it
+    /// was done by the table path and the staging stayed behind.
     #[test]
     fn a_free_act_reads_the_family_state_of_the_engine_registry() {
         use crate::control::ControlMode;
         use we_acts::ActFamily;
-        use we_acts_material::food::{new_state, FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
+        use we_acts_material::body_care::{BcFacts, BcFrame};
+        use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame};
         use we_acts_material::Typed;
         use we_contracts::control::{Choice, Intent};
-        use we_core::id::{ItemId, WorldSeed};
-        let mut spec: we_contracts::genesis::GenesisSpec =
-            serde_json::from_str("{}").unwrap();
-        spec.persons = 3;
-        let mut e = Engine::genesis(
-            WorldSeed(50),
-            &spec,
-            crate::config::EngineConfig::bare(),
-            we_core::record::MemStore::new(),
-        )
-        .unwrap();
-        let who = e.info().head.unwrap();
-        let me = ActorId::Person(who);
-        let c = e.attach(who, ControlMode::External).unwrap();
-        let cls = ClassId::new("food.cut").unwrap();
-        let mut f = FoodFacts::new(FoodActor::human(me));
-        f.things.push(FoodThing::food(
-            TargetRef::Item(ItemId(1)),
-            new_state("meat", &[], 0.0),
-            Where::Near,
-            1.0,
-        ));
-        f.things.push(FoodThing::tool(TargetRef::Item(ItemId(2)), "knife", Where::Hand));
-        let typed = Typed::Food {
-            frame: FoodFrame::new("cut"),
-            facts: f,
-        };
-        let acts = Arc::clone(&e.acts);
-        let food = acts
-            .registry
-            .material
-            .iter()
-            .find(|m| family_key(&m.id()) == "food")
+        use we_core::id::WorldSeed;
+        // One free act of the head person of a fresh world; `typed` is staged on the engine's
+        // family of the class first. Whether the act was done and whether the staging is left.
+        let run = |class: &str, typed: Option<&dyn Fn(ActorId) -> Typed>| {
+            let cls = ClassId::new(class).unwrap();
+            let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+            spec.persons = 3;
+            let mut e = Engine::genesis(
+                WorldSeed(50),
+                &spec,
+                crate::config::EngineConfig::bare(),
+                we_core::record::MemStore::new(),
+            )
             .unwrap();
-        food.stage_next(&e.st.acts, &cls, typed).unwrap();
-        assert!(food.staged(&cls, me).is_some());
-        let intent = Intent {
-            choice: Choice::Free(Frame {
-                class: cls.clone(),
-                roles: Default::default(),
-                amount: None,
-            }),
-            ..Intent::wait()
+            let who = e.info().head.unwrap();
+            let me = ActorId::Person(who);
+            let c = e.attach(who, ControlMode::External).unwrap();
+            let acts = Arc::clone(&e.acts);
+            let key = class.split('.').next().unwrap();
+            let fam = acts
+                .registry
+                .material
+                .iter()
+                .find(|m| family_key(&m.id()) == key)
+                .unwrap();
+            if let Some(t) = typed {
+                fam.stage_next(&e.st.acts, &cls, t(me)).unwrap();
+                assert!(fam.staged(&cls, me).is_some());
+            }
+            let intent = Intent {
+                choice: Choice::Free(Frame {
+                    class: cls.clone(),
+                    roles: Default::default(),
+                    amount: None,
+                }),
+                ..Intent::wait()
+            };
+            e.submit(c, intent).unwrap();
+            // The engine still holds the registry the staging was put on.
+            assert!(Arc::ptr_eq(&acts, &e.acts));
+            let done: Vec<bool> = e
+                .god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .iter()
+                .filter_map(|w| match w {
+                    WorldEvent::FamilyAct { done, .. } => Some(*done),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(done.len(), 1, "{class}: {done:?}");
+            (done[0], fam.staged(&cls, me).is_some())
         };
-        e.submit(c, intent).unwrap();
-        // The engine still holds the same registry, and its act consumed the staging.
-        assert!(Arc::ptr_eq(&acts, &e.acts));
-        assert!(food.staged(&cls, me).is_none(), "the act did not see the staging");
-        assert_eq!(food.drain_residue().len(), 1);
+        // Cooking with nothing to cook: the food engine refuses what the table path allows.
+        let nothing = |me: ActorId| Typed::Food {
+            frame: FoodFrame::new("cook"),
+            facts: FoodFacts::new(FoodActor::human(me)),
+        };
+        assert!(we_acts_material::judge_typed(&nothing(ActorId::Person(PersonId(1))), None).is_err());
+        assert_eq!(run("food.cook", None), (true, false));
+        assert!(!run("food.cook", Some(&nothing)).0, "the act did not read the staging");
+        // Sitting down staged: done, and the outcome consumed the staging.
+        let sit = |me: ActorId| Typed::BodyCare {
+            frame: BcFrame::new("sit_down"),
+            facts: BcFacts::new(me),
+        };
+        assert_eq!(run("body_care.sit_down", Some(&sit)), (true, false), "the staging was not consumed");
     }
 
     #[test]
