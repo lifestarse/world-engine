@@ -386,7 +386,6 @@ impl<S: EventStore> Engine<S> {
             .acts
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
-        eprintln!("PROBE {verb}: {:?}", report.observation);
         let seconds = report.ledger.seconds;
         if !report.contract.is_empty() {
             match we_sim::apply_effects(&mut self.st, &self.or, &report.contract, None, now) {
@@ -639,6 +638,94 @@ mod tests {
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
         let (done, _, _) = e.dispatch_free(c, who, &eat);
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
+
+    /// A new item of `spec` at `at`, owned by `owner`.
+    fn put(
+        e: &mut Engine<we_core::record::MemStore>,
+        kind: we_contracts::scales::ItemKind,
+        spec: &str,
+        mass_kg: f64,
+        at: we_contracts::items::ItemAt,
+        owner: Option<ActorId>,
+    ) -> we_core::id::ItemId {
+        e.st.items.create(
+            &mut e.st.ids,
+            kind,
+            we_contracts::keys::SpecKey::new(spec).unwrap(),
+            mass_kg,
+            we_contracts::scales::ItemSize::Small,
+            at,
+            owner,
+        )
+    }
+
+    #[test]
+    fn a_thing_named_by_a_role_off_the_body_has_the_props_of_its_item() {
+        // Bread on the ground where the person stands (not carried, so not in act_facts): the
+        // role path must give it the catalogue props, or "cut" refuses it as unfit.
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PlaceSlot, Role};
+        let (mut e, c, who, _, _, knife) = bread_and_knife(71);
+        let me = ActorId::Person(who);
+        let here = e.st.whereabouts.place_of(me).unwrap();
+        let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: here, pos: None };
+        let loaf = put(&mut e, ItemKind::Food, "bread", 0.8, floor, None);
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(loaf));
+        let cut = frame(
+            "cut",
+            &[
+                (Role::Patient, EntityRef::Thing(we_contracts::control::Handle(h))),
+                (Role::Instrument, knife),
+            ],
+        );
+        let (done, _, _) = e.dispatch_free(c, who, &cut);
+        assert!(done, "cut the bread on the ground: gaps {:?}", e.st.gaps);
+    }
+
+    #[test]
+    fn mixing_held_flour_in_a_pot_makes_a_mixture_item_with_mass() {
+        // lower() makes an Effect::ItemMade only when the sources have a mass > 0 (s11 3.8):
+        // the item records give it.
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(72);
+        let me = ActorId::Person(who);
+        // Empty the hands (bread and knife) for the flour and the pot.
+        let in_hand: Vec<_> = e
+            .st
+            .items
+            .on(me)
+            .iter()
+            .filter(|it| matches!(it.at, ItemAt::Person { slot: PersonSlot::Hand, .. }))
+            .map(|it| it.id)
+            .collect();
+        for id in in_hand {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        let flour = put(&mut e, ItemKind::Food, "flour", 0.4, hand.clone(), Some(me));
+        let pot = put(&mut e, ItemKind::Misc, "pot", 1.2, hand, Some(me));
+        let s = e.sessions.get_mut(&c).unwrap();
+        let (hf, hp) = (s.handle(HKey::Item(flour)), s.handle(HKey::Item(pot)));
+        let mix = frame(
+            "mix",
+            &[
+                (Role::Material, EntityRef::Thing(we_contracts::control::Handle(hf))),
+                (Role::Destination, EntityRef::Thing(we_contracts::control::Handle(hp))),
+            ],
+        );
+        let (done, _, _) = e.dispatch_free(c, who, &mix);
+        assert!(done, "mix flour in the pot: gaps {:?}", e.st.gaps);
+        let made: Vec<f64> = e
+            .st
+            .items
+            .iter()
+            .filter(|it| it.spec.as_str() == "mixture")
+            .map(|it| it.mass_kg)
+            .collect();
+        assert_eq!(made.len(), 1, "one mixture made: gaps {:?}", e.st.gaps);
+        assert!(made[0] > 0.0, "mixture mass {made:?}");
     }
 
     #[test]
