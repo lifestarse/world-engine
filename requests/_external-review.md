@@ -16,7 +16,7 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 - C1 OPEN: we-world dispatch.rs:~218 and ~318 always set props: Vec::new(); ~252 rebuilds FamilyRegistry::standard() per act (build once per world). we-acts advance_processes is never called outside we-acts tests — wire multi-step processes into the world loop.
 - C2 RESOLVED (3c27cdc, fix 89f0cad): MapPolity::facts now reads army, guard, law, conscription, food, wars and allies from the we-society polity simulator (try_genesis_polity + facts_of, matched by capital cell); years before home year return None -> sim.polity.unavailable; test polity_facts_come_from_the_polity_simulator.
 - C3 OPEN: hazards.rs:~238-243 resolves scene hazards with Site::flat(Biome::Grassland) and &NoWeather. Use the real site and weather.
-- C4 OPEN: we-cli commands.rs:~237 only records ControlledPersonDied in `died`; NPC deaths are missing from `we run`'s summary.
+- C4 RESOLVED (fec02df, fix 40bc44e): `we run` now reports `deaths` for everyone who died, built from the committed sim.person_died rows in the run's seq window via GodView::deaths (Corrupt on an undecodable row); the controller-id list is renamed `controlled_died`; test a_run_reports_everyone_who_died_not_only_controlled_people.
 - C5 OPEN: we-acts-social family.rs:206 and :316 fall back to PersonId(0) (we-acts-material was fixed in 4db2e32). Fix the same way.
 - C6 OPEN: we-sim action.rs:862 `let _ = won;` (comment says superseded by contest_after) — remove dead value or use it.
 - C7 OPEN: we-body body.rs:~995-1027 minor audit note (hold_in_water separate from faint_from_fight) still applies.
