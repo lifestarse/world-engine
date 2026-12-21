@@ -221,6 +221,7 @@ impl<S: EventStore> Engine<S> {
     /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
     /// in-memory world is untouched when the save point cannot be read.
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError> {
+        self.refuse_if_degraded().map_err(RollbackError::Commit)?;
         if !self.record.save_points()?.contains(&to) {
             return Err(RollbackError::NotKept(to));
         }
@@ -240,8 +241,8 @@ impl<S: EventStore> Engine<S> {
         let fingerprint = self.fingerprint();
         self.emit(WorldEvent::RolledBack { to, fingerprint });
         self.commit(false, false)
-            .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        Ok(())
+            .map(|_| ())
+            .map_err(|e| RollbackError::Commit(e.to_string()))
     }
 }
 

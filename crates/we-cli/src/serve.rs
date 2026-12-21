@@ -16,7 +16,7 @@
 //! `[god]` `inspect {select, ...}`, `events {since?, kind?, limit?}`, `subscribe {kinds?}`,
 //! `unsubscribe`, `watch {site, on?}`, `open_scene {spec}`, `admit {scene, person}`, and
 //! `day_plan` / `open_planned` by `person`.
-use crate::error::{attach_code, control_code, scene_code, CliError};
+use crate::error::{attach_code, control_code, engine_code, scene_code, CliError};
 use crate::inspect::{event_json, inspect, Selector};
 use crate::json::{de_opt_site, de_person, de_site, parse_instant, person_text, render, val};
 use serde::de::DeserializeOwned;
@@ -213,24 +213,35 @@ impl<S: EventStore> Server<S> {
 
     /// `step`: first defers the controllers the previous report waited for and that have not
     /// decided since, then steps once.
-    fn do_step(&mut self, span: Span) -> StepReport {
-        for c in std::mem::take(&mut self.pending) {
-            if self.engine.waiting().contains(&c) {
-                let _ = self.engine.defer(c);
+    fn do_step(&mut self, span: Span) -> Result<StepReport, ProtoError> {
+        let pending = std::mem::take(&mut self.pending);
+        for (i, c) in pending.iter().enumerate() {
+            if self.engine.waiting().contains(c) {
+                if let Err(x) = self.engine.defer(*c) {
+                    // Not deferred: the next step tries this one and the rest again.
+                    self.pending = pending[i..].to_vec();
+                    return Err(ProtoError::new(control_code(&x), x.to_string()));
+                }
             }
         }
-        let r = self.engine.step(span);
+        let r = self
+            .engine
+            .step(span)
+            .map_err(|x| ProtoError::new(engine_code(&x), x.to_string()))?;
         self.pending = r.waiting.clone();
-        r
+        Ok(r)
     }
 
     /// `advance`: runs to the end of `span`; the engine defers every decision met on the way to
     /// the NPC policy itself (ARCHITECTURE.md 9.3), as `we run` does. Stops early only when a
     /// controlled person died or the world ended.
-    fn do_advance(&mut self, span: Span) -> StepReport {
-        let r = self.engine.advance(span);
+    fn do_advance(&mut self, span: Span) -> Result<StepReport, ProtoError> {
+        let r = self
+            .engine
+            .advance(span)
+            .map_err(|x| ProtoError::new(engine_code(&x), x.to_string()))?;
         self.pending = r.waiting.clone();
-        r
+        Ok(r)
     }
     pub fn engine(&self) -> &Engine<S> {
         &self.engine
@@ -383,7 +394,8 @@ impl<S: EventStore> Server<S> {
                     .attach(who, ControlMode::External)
                     .map_err(|x| ProtoError::new(attach_code(&x), x.to_string()))?;
                 if auto {
-                    let _ = e.set_autopilot(c, true);
+                    e.set_autopilot(c, true)
+                        .map_err(|x| ProtoError::new(control_code(&x), x.to_string()))?;
                 }
                 Ok(reply(
                     json!({"controller": c.0, "person": person_text(who)}),
@@ -398,7 +410,7 @@ impl<S: EventStore> Server<S> {
                 if ms < 0 {
                     return Err(ProtoError::new("bad_request", "budget_ms < 0"));
                 }
-                Ok(reply(report_json(&self.do_step(Span::ms(ms)))))
+                Ok(reply(report_json(&self.do_step(Span::ms(ms))?)))
             }
             "advance" => {
                 let span = match (opt::<i64>(&req, "span_ms")?, req.get("until")) {
@@ -425,7 +437,7 @@ impl<S: EventStore> Server<S> {
                         ))
                     }
                 };
-                Ok(reply(report_json(&self.do_advance(span))))
+                Ok(reply(report_json(&self.do_advance(span)?)))
             }
             "observe" => {
                 let c = self.controller(&req)?;
@@ -496,6 +508,7 @@ impl<S: EventStore> Server<S> {
                 e.rollback(EventSeq(to)).map_err(|x| {
                     let code = match x {
                         we_world::RollbackError::NotKept(_) => "not_kept",
+                        we_world::RollbackError::Commit(_) => "commit_failed",
                         _ => "rollback",
                     };
                     ProtoError::new(code, x.to_string())
@@ -562,7 +575,8 @@ impl<S: EventStore> Server<S> {
                 if e.god().site(site).is_none() {
                     return Err(ProtoError::new("not_found", format!("no site {site}")));
                 }
-                e.watch(site, on);
+                e.watch(site, on)
+                    .map_err(|x| ProtoError::new(engine_code(&x), x.to_string()))?;
                 Ok(reply(json!({
                     "watched": e.god().watched().into_iter().map(crate::json::site_text).collect::<Vec<_>>(),
                 })))
@@ -737,5 +751,44 @@ mod tests {
         }
         let out = s.handle(&json!({"op": "day_plan", "person": 1}).to_string());
         assert_eq!(out[0]["error"]["code"], "god_only");
+    }
+
+    #[test]
+    fn a_failed_journal_commit_is_a_protocol_error_until_a_commit_succeeds() {
+        use we_core::record::Shared;
+        let store = Shared::new(MemStore::new());
+        let spec = we_contracts::genesis::GenesisSpec {
+            persons: 3,
+            ..Default::default()
+        };
+        let e = Engine::genesis(
+            we_core::id::WorldSeed(3),
+            &spec,
+            EngineConfig::bare(),
+            store.clone(),
+        )
+        .unwrap();
+        let mut s = Server::new(e, false);
+        let ok = s.handle(&json!({"id": 1, "op": "advance", "span_ms": 600_000}).to_string());
+        assert_eq!(ok[0]["ok"], true, "{ok:?}");
+        let head = s.engine().head();
+        // The advance moves the world but its commit fails; the step after it retries the commit
+        // first and is refused while the store still fails.
+        store.0.borrow_mut().fail_next_appends(2);
+        for req in [
+            json!({"id": 2, "op": "advance", "span_ms": 600_000}),
+            json!({"id": 3, "op": "step", "budget_ms": 600_000}),
+        ] {
+            let op = req["op"].clone();
+            let out = s.handle(&req.to_string());
+            assert_eq!(out[0]["ok"], false, "{op}: {out:?}");
+            assert_eq!(out[0]["error"]["code"], "commit_failed", "{op}: {out:?}");
+        }
+        assert_eq!(s.engine().head(), head);
+        // The store works again: the next step commits the kept rows, then runs.
+        let out = s.handle(&json!({"id": 4, "op": "step", "budget_ms": 600_000}).to_string());
+        assert_eq!(out[0]["ok"], true, "{out:?}");
+        assert!(s.engine().head() > head);
+        assert!(s.engine().degraded().is_none());
     }
 }

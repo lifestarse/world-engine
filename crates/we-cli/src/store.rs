@@ -281,9 +281,9 @@ mod tests {
             MemStore::new(),
         )
         .unwrap();
-        e.advance(we_core::time::Span::hours(2));
+        e.advance(we_core::time::Span::hours(2)).unwrap();
         let sp = e.save_point().unwrap();
-        e.advance(we_core::time::Span::hours(1));
+        e.advance(we_core::time::Span::hours(1)).unwrap();
         e.close().unwrap();
         let fp = e.fingerprint();
         let store = e.into_store();

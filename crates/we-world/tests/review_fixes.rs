@@ -14,7 +14,7 @@ use we_core::record::{MemStore, Shared};
 use we_core::time::Span;
 use we_world::{
     AttachError, BodyFilter, ControlError, ControlMode, Engine, EngineConfig, EngineError,
-    NpcPolicy, StopReason, WorldEvent,
+    NpcPolicy, RollbackError, StopReason, WorldEvent,
 };
 
 fn lead(p: PersonId) -> CastRole {
@@ -275,4 +275,33 @@ fn a_failed_journal_commit_fails_submit() {
         .filter(|w| matches!(w, WorldEvent::IntentSubmitted { controller, .. } if *controller == c))
         .count();
     assert_eq!(intents, 1);
+}
+
+#[test]
+fn a_rollback_is_refused_while_a_failed_commit_cannot_be_retried() {
+    let (mut e, store) = shared_world(42, 4);
+    e.advance(Span::hours(1)).unwrap();
+    let sp = e.save_point().unwrap();
+    store.0.borrow_mut().fail_next_appends(2);
+    assert!(matches!(e.advance(Span::hours(1)), Err(EngineError::Commit(_))));
+    let (now, fp) = (e.now(), e.fingerprint());
+    let refused = e.rollback(sp);
+    assert!(matches!(refused, Err(RollbackError::Commit(_))), "{refused:?}");
+    assert_eq!((e.now(), e.fingerprint()), (now, fp), "a refused rollback changes nothing");
+    // The store works again: the kept rows are committed first, then the world goes back.
+    e.rollback(sp).unwrap();
+    assert!(e.degraded().is_none());
+    assert_eq!(e.record().pending(), 0);
+}
+
+#[test]
+fn a_read_only_engine_advances_in_memory_without_a_commit_error() {
+    let mut e = bare(42, 4);
+    e.close().unwrap();
+    let mut ro = Engine::open_read_only(e.into_store(), None).unwrap();
+    let t0 = ro.now();
+    let r = ro.advance(Span::hours(1)).unwrap();
+    assert_eq!(r.now, t0.saturating_add(Span::hours(1)));
+    assert!(ro.degraded().is_none(), "nothing is committed by design: not degraded");
+    assert!(ro.close().is_err(), "an explicit commit is still refused");
 }

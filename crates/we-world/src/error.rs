@@ -53,6 +53,11 @@ pub enum RollbackError {
     NotKept(EventSeq),
     #[error("snapshot: {0}")]
     Snapshot(String),
+    /// The journal could not be committed (before the rollback: an earlier failed commit that
+    /// still cannot be retried; after it: the `RolledBack` row). The engine refuses inputs until
+    /// a commit succeeds (requests/_external-review.md B3).
+    #[error("journal commit failed: {0}")]
+    Commit(String),
 }
 
 /// `attach` failed (ARCHITECTURE.md 9.4 embodiment rules).

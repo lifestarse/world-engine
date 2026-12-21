@@ -74,7 +74,7 @@ fn until_decision<S: EventStore>(
             return Ok((true, StopReason::NeedDecision));
         }
         let left = target.since(e.now());
-        let r = e.run_until_decision(if left.is_negative() { Span::ZERO } else { left });
+        let r = e.run_until_decision(if left.is_negative() { Span::ZERO } else { left })?;
         match r.stopped {
             StopReason::NeedDecision => {
                 if r.waiting.contains(&c) {
@@ -176,12 +176,15 @@ pub fn observe_on<S: EventStore>(
     };
     let res = session();
     // Whatever happened, a session the user did not ask to keep leaves no controller behind.
-    if !keep {
-        let _ = e.detach(c);
-    }
+    let detached = if keep { Ok(()) } else { e.detach(c) };
     if let Err(err) = res {
         let _ = close(e);
         return Err(err);
+    }
+    // A refused detach (the journal could not be committed) is the result of the session.
+    if let Err(err) = detached {
+        close(e)?;
+        return Err(err.into());
     }
     let attached = keep && e.person_of(c).is_some();
     let head = close(e)?;

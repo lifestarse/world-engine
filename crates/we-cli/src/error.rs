@@ -118,6 +118,7 @@ impl From<RollbackError> for CliError {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
             RollbackError::Store(s) => CliError::from(s),
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
+            RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
         }
     }
 }
