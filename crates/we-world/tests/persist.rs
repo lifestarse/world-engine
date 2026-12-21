@@ -4,10 +4,14 @@ mod common;
 use common::*;
 use we_contracts::control::Intent;
 use we_contracts::scales::MoveClass;
-use we_core::id::EventSeq;
-use we_core::record::MemStore;
+use we_contracts::keys::{ControllerId, SceneKey};
+use we_contracts::scales::{CastTier, SceneKind};
+use we_contracts::scene::{CastRole, SceneSpec};
+use we_core::event::{Audience, Event, Scope};
+use we_core::id::{ActorId, EventSeq};
+use we_core::record::{MemStore, Record};
 use we_core::time::Span;
-use we_world::{ControlMode, Engine, LoadError, RollbackError, StopReason, WorldEvent};
+use we_world::{ControlMode, Engine, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
 
 #[test]
 fn rollback_returns_to_the_save_point_and_the_future_repeats() {
@@ -137,4 +141,323 @@ fn snapshots_follow_the_row_policy() {
     // The periodic snapshot is recent: reopening needs only a short replay and lands on the same world.
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!((fingerprint_of(&again), again.now()), (fp, now));
+}
+
+/// Appends rows to a closed save, as a damaged or foreign writer would; the hash chain stays valid.
+fn append(store: MemStore, events: Vec<Event>) -> MemStore {
+    let mut r = Record::open(store).unwrap();
+    r.add_events(events);
+    r.commit(None).unwrap();
+    r.into_store()
+}
+
+fn replay_error(r: Result<Engine<MemStore>, LoadError>) -> String {
+    match r {
+        Err(LoadError::Replay(m)) => m,
+        Err(e) => panic!("expected a replay error, got {e}"),
+        Ok(_) => panic!("expected a replay error, the save opened"),
+    }
+}
+
+#[test]
+fn a_world_row_that_does_not_decode_fails_the_open() {
+    let mut e = bare(75, 4);
+    e.run_until_decision(Span::hours(2)).unwrap();
+    let at = e.now();
+    let seq = e.record().head().seq.0 + 1;
+    // A row of this crate's kind whose body is no world event.
+    let bad = Event {
+        at,
+        scope: Scope::World,
+        kind: "world.event".into(),
+        audience: Audience::Engine,
+        actor: None,
+        place: None,
+        cause: None,
+        body: serde_json::json!({ "no_such_event": { "x": 1 } }),
+    };
+    // A row of another crate's kind is not read by the world and does not matter.
+    let foreign = Event {
+        kind: "elsewhere.event".into(),
+        body: serde_json::json!({ "anything": true }),
+        ..bad.clone()
+    };
+    let store = append(e.into_store(), vec![foreign, bad]);
+    let m = replay_error(Engine::open(store, None));
+    assert!(m.starts_with(&format!("row {}:", seq + 1)), "{m}");
+}
+
+#[test]
+fn a_logged_input_that_no_longer_applies_fails_the_open() {
+    let mut e = bare(76, 4);
+    let who = e.info().head.unwrap();
+    e.run_until_decision(Span::hours(2)).unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    // Commits the attachment (a zero span runs nothing).
+    e.run_until_decision(Span::ZERO).unwrap();
+    let at = e.now();
+    let seq = e.record().head().seq.0 + 1;
+    // A second attachment of a person who is already driven cannot be re-applied.
+    let twice = WorldEvent::Attached {
+        controller: ControllerId(c.0 + 1),
+        person: who,
+    };
+    let store = append(
+        e.into_store(),
+        vec![Event::new(at, Scope::World, &twice).unwrap()],
+    );
+    let m = replay_error(Engine::open(store, None));
+    assert!(m.starts_with(&format!("row {seq}: attach:")), "{m}");
+    assert!(m.contains("already driven"), "{m}");
+}
+
+#[test]
+fn a_session_input_without_a_session_fails_the_open() {
+    let mut e = bare(77, 4);
+    e.run_until_decision(Span::hours(1)).unwrap();
+    let at = e.now();
+    let seq = e.record().head().seq.0 + 1;
+    let ghost = WorldEvent::Autopilot {
+        controller: ControllerId(99),
+        on: true,
+    };
+    let store = append(
+        e.into_store(),
+        vec![Event::new(at, Scope::World, &ghost).unwrap()],
+    );
+    let m = replay_error(Engine::open(store, None));
+    assert!(m.starts_with(&format!("row {seq}: autopilot:")), "{m}");
+}
+
+fn spec_at(e: &Engine<MemStore>, start: we_core::time::Instant) -> SceneSpec {
+    let who = e.info().head.unwrap();
+    let place = e
+        .god()
+        .state()
+        .whereabouts
+        .place_of(ActorId::Person(who))
+        .unwrap();
+    SceneSpec {
+        key: SceneKey::new("t.request").unwrap(),
+        kind: SceneKind::Daily,
+        place,
+        start,
+        step: Span::seconds(60),
+        cast: vec![CastRole {
+            actor: ActorId::Person(who),
+            tier: CastTier::Lead,
+            side: None,
+            group: None,
+            at_m: None,
+            face_deg: None,
+        }],
+        ends: vec![],
+        max_moments: 3,
+        beats: vec![],
+    }
+}
+
+#[test]
+fn a_scene_request_that_failed_when_logged_replays_as_a_failure() {
+    let mut e = bare(78, 4);
+    let t0 = e.now();
+    e.run_until_decision(Span::hours(1)).unwrap();
+    // Logged, refused: the scene would start before the clock.
+    let early = spec_at(&e, t0);
+    assert_eq!(e.open_scene(early), Err(SceneError::StartBeforeClock));
+    let ok = spec_at(&e, e.now());
+    let id = e.open_scene(ok).unwrap();
+    // Runs the scene a minute, which commits both requests.
+    e.run_until_decision(Span::minutes(1)).unwrap();
+    let (fp, now) = (e.fingerprint().unwrap(), e.now());
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint().unwrap(), again.now()), (fp, now));
+    assert_eq!(again.god().open_scenes(), vec![id]);
+}
+
+#[test]
+fn a_scene_request_whose_outcome_differs_on_replay_fails_the_open() {
+    let mut e = bare(79, 4);
+    let t0 = e.now();
+    e.run_until_decision(Span::hours(1)).unwrap();
+    let at = e.now();
+    let seq = e.record().head().seq.0 + 1;
+    // The log claims that a request which cannot succeed opened a scene.
+    let early = spec_at(&e, t0);
+    let site = e.info().home_site;
+    let rows = vec![
+        WorldEvent::SceneRequested {
+            spec: Box::new(early.clone()),
+        },
+        WorldEvent::SceneOpened {
+            scene: we_core::id::SceneId(1 << 40),
+            key: early.key.as_str().to_string(),
+            kind: early.kind,
+            site,
+            place: early.place,
+            cast: early.cast.iter().map(|c| c.actor).collect(),
+            auto: None,
+        },
+    ];
+    let rows = rows
+        .iter()
+        .map(|w| Event::new(at, Scope::World, w).unwrap())
+        .collect();
+    let m = replay_error(Engine::open(append(e.into_store(), rows), None));
+    assert!(m.starts_with(&format!("row {seq}: scene request failed on replay")), "{m}");
+}
+
+#[test]
+fn an_admission_by_the_visitor_upkeep_is_not_replayed_as_an_input() {
+    let mut e = bare(80, 4);
+    let who = e.info().head.unwrap();
+    e.run_until_decision(Span::hours(1)).unwrap();
+    let at = e.now();
+    let seq = e.record().head().seq.0 + 1;
+    let scene = we_core::id::SceneId(1 << 40);
+    let actor = ActorId::Person(who);
+    let admitted = WorldEvent::ActorAdmitted {
+        scene,
+        actor,
+        door: false,
+    };
+    let row = |w: &WorldEvent| Event::new(at, Scope::World, w).unwrap();
+    let base = e.into_store();
+    // Followed by the visitor's "in" row of the same instant: regenerated by the run, skipped.
+    let visitor = WorldEvent::Visitor {
+        scene,
+        actor,
+        state: "in".into(),
+        waited: 0,
+    };
+    let store = append(base.clone(), vec![row(&admitted), row(&visitor)]);
+    assert!(Engine::open(store, None).is_ok());
+    // Alone it is an `Engine::admit` call, re-applied: the scene does not exist.
+    let store = append(base, vec![row(&admitted)]);
+    let m = replay_error(Engine::open(store, None));
+    assert!(m.starts_with(&format!("row {seq}: admit:")), "{m}");
+}
+
+/// The head of a world at 08:30 of the first day, driven by a controller who has to decide,
+/// and the id of the first exit of his menu.
+fn at_the_first_exit(seed: u64) -> (Engine<MemStore>, ControllerId, we_contracts::control::MoveId) {
+    let mut e = bare(seed, 6);
+    let who = e.info().head.unwrap();
+    e.run_until_decision(Span::hours(8)).unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    assert_eq!(e.run_until_decision(Span::hours(1)).unwrap().stopped, StopReason::NeedDecision);
+    let go = e
+        .observe(c)
+        .unwrap()
+        .menu
+        .iter()
+        .find(|m| m.verb.as_str() == "go" && m.target.is_some())
+        .map(|m| m.id)
+        .expect("an exit");
+    (e, c, go)
+}
+
+#[test]
+fn a_save_in_which_the_visitor_upkeep_admitted_someone_reopens_identical() {
+    let seed = 84;
+    // Where the exit leads: a dry run of the same world.
+    let (mut dry, c, go) = at_the_first_exit(seed);
+    let who = dry.info().head.unwrap();
+    let from = dry.god().state().whereabouts.place_of(ActorId::Person(who));
+    dry.submit(c, Intent::pick(go)).unwrap();
+    dry.run_until_decision(Span::minutes(1)).unwrap();
+    let dest = dry.god().state().whereabouts.place_of(ActorId::Person(who)).unwrap();
+    assert_ne!(Some(dest), from, "the exit moved nobody");
+    // A scene at that place with somebody else, then the head walks in: the visitor upkeep
+    // admits him (the scene has no door).
+    let (mut e, c, go) = at_the_first_exit(seed);
+    let host = e
+        .god()
+        .state()
+        .people
+        .iter()
+        .map(|(p, _)| p)
+        .find(|p| *p != who)
+        .unwrap();
+    let mut s = spec_at(&e, e.now());
+    s.place = dest;
+    s.cast[0].actor = ActorId::Person(host);
+    s.max_moments = 30;
+    let id = e.open_scene(s).unwrap();
+    e.submit(c, Intent::pick(go)).unwrap();
+    for _ in 0..5 {
+        if e.run_until_decision(Span::minutes(1)).unwrap().stopped == StopReason::NeedDecision {
+            e.submit(c, Intent::wait()).unwrap();
+        }
+    }
+    let log = e.god().events_of::<WorldEvent>().unwrap();
+    let head = ActorId::Person(who);
+    let admitted = log.iter().position(|w| {
+        matches!(w, WorldEvent::ActorAdmitted { scene, actor, .. } if *scene == id && *actor == head)
+    });
+    let came_in = log.iter().position(|w| {
+        matches!(w, WorldEvent::Visitor { scene, actor, state, .. } if *scene == id && *actor == head && state == "in")
+    });
+    assert!(
+        matches!((admitted, came_in), (Some(a), Some(v)) if a < v),
+        "the upkeep did not admit the head: {admitted:?} {came_in:?}"
+    );
+    let (fp, now, open) = (e.fingerprint().unwrap(), e.now(), e.god().open_scenes());
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint().unwrap(), again.now()), (fp, now));
+    assert_eq!(again.god().open_scenes(), open);
+}
+
+/// A world with a scene just opened at the clock, whose first moment is due now.
+fn scene_due_now(seed: u64) -> Engine<MemStore> {
+    let mut e = bare(seed, 4);
+    e.run_until_decision(Span::hours(1)).unwrap();
+    e.open_scene(spec_at(&e, e.now())).unwrap();
+    e
+}
+
+#[test]
+fn a_run_that_does_not_move_the_clock_at_the_last_instant_is_replayed() {
+    let mut e = scene_due_now(81);
+    let (t, fp0) = (e.now(), e.fingerprint().unwrap());
+    // The due moment runs; the clock stays.
+    e.step(Span::ZERO).unwrap();
+    assert_eq!(e.now(), t);
+    assert_ne!(e.fingerprint().unwrap(), fp0, "the zero-time run changed nothing");
+    let fp = e.fingerprint().unwrap();
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint().unwrap(), again.now()), (fp, t));
+}
+
+#[test]
+fn a_run_that_does_not_move_the_clock_is_replayed_before_the_next_input() {
+    let mut e = scene_due_now(82);
+    let t = e.now();
+    e.run_until_decision(Span::ZERO).unwrap();
+    assert_eq!(e.now(), t);
+    // An input of the same instant after the run: replayed after the run, not before it.
+    let home = e.info().home_site;
+    e.watch(home, true).unwrap();
+    e.step(Span::ZERO).unwrap();
+    let fp = e.fingerprint().unwrap();
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint().unwrap(), again.now()), (fp, t));
+}
+
+#[test]
+fn a_logged_run_that_the_replay_cannot_finish_fails_the_open() {
+    let mut e = bare(83, 4);
+    e.run_until_decision(Span::hours(1)).unwrap();
+    let at = e.now();
+    let seq = e.record().head().seq.0 + 1;
+    // A run logged as ending before the instant the world is already at.
+    let back = WorldEvent::Advanced {
+        to: we_core::time::Instant::at_minute(at.minute().0 - 30),
+    };
+    let store = append(
+        e.into_store(),
+        vec![Event::new(at, Scope::World, &back).unwrap()],
+    );
+    let m = replay_error(Engine::open(store, None));
+    assert!(m.starts_with(&format!("row {seq}: run to")), "{m}");
 }

@@ -373,8 +373,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Runs everything that can run without the clock: due scene moments, expired deferrals and
-    /// scripted controllers at their decision points.
-    pub(crate) fn settle(&mut self) -> Result<(), EngineError> {
+    /// scripted controllers at their decision points. True when anything ran.
+    pub(crate) fn settle(&mut self) -> Result<bool, EngineError> {
+        let mut any = false;
         for _ in 0..4096 {
             let mut progress = self.run_scenes()?;
             progress |= self.restore_deferred();
@@ -382,8 +383,9 @@ impl<S: EventStore> Engine<S> {
             if !progress {
                 break;
             }
+            any = true;
         }
-        Ok(())
+        Ok(any)
     }
 
     fn restore_deferred(&mut self) -> bool {
@@ -519,7 +521,7 @@ impl<S: EventStore> Engine<S> {
             return Err(ControlError::NotAttached(c));
         }
         self.defer_inner(c);
-        self.settle().map_err(ControlError::Engine)
+        self.settle().map(|_| ()).map_err(ControlError::Engine)
     }
 
     pub(crate) fn defer_inner(&mut self, c: ControllerId) {
@@ -552,7 +554,7 @@ impl<S: EventStore> Engine<S> {
             return Err(ControlError::NotAttached(c));
         }
         self.wait_inner(c, span);
-        self.settle().map_err(ControlError::Engine)
+        self.settle().map(|_| ()).map_err(ControlError::Engine)
     }
 
     pub(crate) fn wait_inner(&mut self, c: ControllerId, span: Span) {

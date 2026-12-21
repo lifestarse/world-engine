@@ -67,10 +67,20 @@ impl<S: EventStore> Engine<S> {
         let rows = record.live_rows(EventSeq(1))?;
         // The planet of the log must be the planet this build derives (ARCHITECTURE.md 8.1).
         if let Some(model) = derived.model.as_ref() {
-            let rec = rows.iter().find_map(|r| match &r.body {
-                RowBody::Event(e) => e.decode::<PlanetMaterialized>().ok().flatten(),
-                _ => None,
-            });
+            let mut rec = None;
+            for r in &rows {
+                let RowBody::Event(e) = &r.body else {
+                    continue;
+                };
+                // A planet row that does not decode is corruption, not an absent record.
+                if let Some(p) = e
+                    .decode::<PlanetMaterialized>()
+                    .map_err(|x| LoadError::Replay(format!("row {}: {x}", r.seq.0)))?
+                {
+                    rec = Some(p);
+                    break;
+                }
+            }
             match rec {
                 Some(rec) => model
                     .verify(&rec)
@@ -128,56 +138,74 @@ impl<S: EventStore> Engine<S> {
         Ok(e)
     }
 
-    /// Re-applies logged inputs in order and runs the clock up to each of them.
+    /// Re-applies logged inputs in order and runs the clock up to each of them. A row of this
+    /// crate that does not decode, or an input that no longer applies to the replayed world, is
+    /// corruption of the save (or divergence of the replay) and fails the load with the row seq.
     fn replay(&mut self, rows: &[Row]) -> Result<(), LoadError> {
         self.replaying = true;
-        let mut result = Ok(());
-        for row in rows {
-            let RowBody::Event(ev) = &row.body else {
-                continue;
-            };
-            let Ok(Some(w)) = ev.decode::<WorldEvent>() else {
-                continue;
-            };
-            if !w.is_input() {
-                continue;
-            }
-            if row.at > self.st.now {
-                if let Err(e) = self.run(row.at, true) {
-                    result = Err(LoadError::Replay(format!("row {}: {e}", row.seq.0)));
-                    break;
-                }
-            }
-            if self.st.now != row.at && !matches!(w, WorldEvent::Advanced { .. }) {
-                result = Err(LoadError::Replay(format!(
-                    "row {} at {:?}, world at {:?}",
-                    row.seq.0, row.at, self.st.now
-                )));
-                break;
-            }
-            if let Err(e) = self.apply_input(&w) {
-                result = Err(LoadError::Replay(format!("row {}: {e}", row.seq.0)));
-                break;
-            }
-        }
+        let result = self.replay_rows(rows);
         self.replaying = false;
         result
     }
 
-    /// Applies one logged input; an engine error of the world loop that runs after it is
-    /// returned (the caller names the row).
-    fn apply_input(&mut self, w: &WorldEvent) -> Result<(), crate::error::EngineError> {
+    fn replay_rows(&mut self, rows: &[Row]) -> Result<(), LoadError> {
+        // Every world row, decoded; another crate's kind is not ours to read (Ok(None)).
+        let mut log: Vec<(&Row, WorldEvent)> = Vec::new();
+        for row in rows {
+            let RowBody::Event(ev) = &row.body else {
+                continue;
+            };
+            match ev.decode::<WorldEvent>() {
+                Ok(Some(w)) => log.push((row, w)),
+                Ok(None) => {}
+                Err(e) => return Err(replay_error(row, e)),
+            }
+        }
+        let regenerated = visitor_admissions(&log);
+        for (i, (row, w)) in log.iter().enumerate() {
+            if !w.is_input() || regenerated.contains(&i) {
+                continue;
+            }
+            // A logged run is replayed as exactly one run (its own input below).
+            if row.at > self.st.now && !matches!(w, WorldEvent::Advanced { .. }) {
+                self.run(row.at, true).map_err(|e| replay_error(row, e))?;
+            }
+            if self.st.now != row.at && !matches!(w, WorldEvent::Advanced { .. }) {
+                return Err(replay_error(
+                    row,
+                    format!("at {:?}, world at {:?}", row.at, self.st.now),
+                ));
+            }
+            self.apply_input(w, row.at, &log[i + 1..])
+                .map_err(|e| replay_error(row, e))?;
+        }
+        Ok(())
+    }
+
+    /// Applies one logged input of instant `at`; `after` are the world rows that follow it in
+    /// the log. The error says why the input does not apply as it did when it was logged.
+    fn apply_input(
+        &mut self,
+        w: &WorldEvent,
+        at: we_core::time::Instant,
+        after: &[(&Row, WorldEvent)],
+    ) -> Result<(), String> {
         match w {
             WorldEvent::Attached { controller, person } => {
                 self.next_controller = controller.0.saturating_sub(1);
-                let _ = self.attach(*person, crate::control::ControlMode::External);
+                let c = self
+                    .attach(*person, crate::control::ControlMode::External)
+                    .map_err(|e| format!("attach: {e}"))?;
+                if c != *controller {
+                    return Err(format!("attach gave controller {c:?}, the log {controller:?}"));
+                }
             }
             WorldEvent::Detached {
                 controller,
                 died: false,
                 ..
             } => {
-                let _ = self.detach(*controller);
+                self.detach(*controller).map_err(|e| format!("detach: {e}"))?;
             }
             WorldEvent::IntentSubmitted {
                 controller,
@@ -185,44 +213,79 @@ impl<S: EventStore> Engine<S> {
                 issues,
                 ..
             } => {
-                let _ = self.observe(*controller);
+                self.observe(*controller)
+                    .map_err(|e| format!("intent: {e}"))?;
                 self.apply_intent(*controller, normalized, issues);
-                self.settle()?;
+                self.settle().map_err(|e| format!("settle: {e}"))?;
             }
             WorldEvent::Deferred { controller, .. } => {
+                self.attached(*controller, "defer")?;
                 self.defer_inner(*controller);
-                self.settle()?;
+                self.settle().map_err(|e| format!("settle: {e}"))?;
             }
             WorldEvent::Waited {
                 controller,
                 minutes,
                 ..
             } => {
+                self.attached(*controller, "wait")?;
                 self.wait_inner(*controller, we_core::time::Span::minutes(*minutes));
-                self.settle()?;
+                self.settle().map_err(|e| format!("settle: {e}"))?;
             }
             WorldEvent::Autopilot { controller, on } => {
-                let _ = self.set_autopilot(*controller, *on);
+                self.set_autopilot(*controller, *on)
+                    .map_err(|e| format!("autopilot: {e}"))?;
             }
-            WorldEvent::Watch { site, on } => self.watch(*site, *on)?,
+            WorldEvent::Watch { site, on } => {
+                // A watch row is logged only when the watch set changed.
+                if !self.st.sites.contains(*site) || self.watch.contains(site) == *on {
+                    return Err(format!("watch {site:?} {on} changes nothing"));
+                }
+                self.watch(*site, *on).map_err(|e| format!("watch: {e}"))?;
+            }
             WorldEvent::SceneRequested { spec } => {
-                let _ = self.open_scene_inner((**spec).clone(), None);
+                // A failed request is logged too (it may have left gaps): the replayed outcome
+                // must be the logged one.
+                let got = self.open_scene_inner((**spec).clone(), None);
+                let logged = opened_by(at, after, |auto, _| auto.is_none());
+                same_outcome("scene request", got.map(Some), logged)?;
             }
             WorldEvent::PlannedRequested { person } => {
-                let _ = self.open_planned_inner(*person);
+                let got = self.open_planned_inner(*person);
+                let lead = we_core::id::ActorId::Person(*person);
+                let logged = opened_by(at, after, |auto, cast| {
+                    auto.is_some_and(|a| a.starts_with("plan.")) && cast.first() == Some(&lead)
+                });
+                same_outcome("planned scene request", got, logged)?;
             }
             WorldEvent::ActorAdmitted { scene, actor, .. } => {
-                if let Some(p) = actor.person() {
-                    let _ = self.admit(*scene, p);
-                }
+                let p = actor
+                    .person()
+                    .ok_or_else(|| format!("admitted {actor:?} is not a person"))?;
+                self.admit(*scene, p).map_err(|e| format!("admit: {e}"))?;
             }
-            WorldEvent::LongSkip { to, .. } => self.long_skip(*to)?,
-            WorldEvent::Advanced { to } if *to > self.st.now => {
-                self.run(*to, true)?;
+            WorldEvent::LongSkip { to, .. } => self
+                .long_skip(*to)
+                .map_err(|e| format!("long skip: {e}"))?,
+            WorldEvent::Advanced { to } => {
+                // One run, as logged; a run that moved nothing still settles the world.
+                self.run(*to, true).map_err(|e| format!("run to {to:?}: {e}"))?;
+                if self.st.now != *to {
+                    return Err(format!("run to {to:?} stopped at {:?}", self.st.now));
+                }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Replay of a session input: the controller must be attached.
+    fn attached(&self, c: we_contracts::keys::ControllerId, what: &str) -> Result<(), String> {
+        if self.sessions.contains_key(&c) {
+            Ok(())
+        } else {
+            Err(format!("{what}: controller {c:?} is not attached"))
+        }
     }
 
     /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
@@ -273,5 +336,68 @@ impl WorldEvent {
                 | WorldEvent::LongSkip { .. }
                 | WorldEvent::Advanced { .. }
         )
+    }
+}
+
+/// A replay failure at `row`.
+fn replay_error(row: &Row, e: impl std::fmt::Display) -> LoadError {
+    LoadError::Replay(format!("row {}: {e}", row.seq.0))
+}
+
+/// Indices (in `log`) of admissions made by the visitor upkeep: each is followed, at the same
+/// instant, by the `Visitor` "in" row of the same scene and actor. They are regenerated by the
+/// replayed run, not inputs (only [`Engine::admit`] calls are).
+fn visitor_admissions(log: &[(&Row, WorldEvent)]) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for (j, (row, w)) in log.iter().enumerate() {
+        let WorldEvent::Visitor {
+            scene, actor, state, ..
+        } = w
+        else {
+            continue;
+        };
+        if state != "in" {
+            continue;
+        }
+        let found = log[..j].iter().rposition(|(r, x)| {
+            r.at == row.at
+                && matches!(x, WorldEvent::ActorAdmitted { scene: s, actor: a, .. } if s == scene && a == actor)
+        });
+        if let Some(i) = found {
+            out.insert(i);
+        }
+    }
+    out
+}
+
+/// The scene a logged request of instant `at` opened: the first matching `SceneOpened` among
+/// the rows of that instant before the next input. None when the request opened nothing.
+fn opened_by(
+    at: we_core::time::Instant,
+    after: &[(&Row, WorldEvent)],
+    want: impl Fn(Option<&str>, &[we_core::id::ActorId]) -> bool,
+) -> Option<we_core::id::SceneId> {
+    after
+        .iter()
+        .take_while(|(r, w)| r.at == at && !w.is_input())
+        .find_map(|(_, w)| match w {
+            WorldEvent::SceneOpened {
+                scene, auto, cast, ..
+            } if want(auto.as_deref(), cast) => Some(*scene),
+            _ => None,
+        })
+}
+
+/// Compares the replayed outcome of a scene request with the logged one.
+fn same_outcome(
+    what: &str,
+    got: Result<Option<we_core::id::SceneId>, crate::error::SceneError>,
+    logged: Option<we_core::id::SceneId>,
+) -> Result<(), String> {
+    match (got, logged) {
+        (Ok(Some(a)), Some(b)) if a == b => Ok(()),
+        (Ok(None), None) | (Err(_), None) => Ok(()),
+        (Ok(a), b) => Err(format!("{what} opened {a:?} on replay, the log {b:?}")),
+        (Err(e), Some(b)) => Err(format!("{what} failed on replay ({e}), the log opened {b:?}")),
     }
 }
