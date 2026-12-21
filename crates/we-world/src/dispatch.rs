@@ -10,7 +10,7 @@ use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, RoleFill};
 use we_contracts::control::{EntityRef, Frame};
-use we_contracts::keys::{ClassId, ControllerId};
+use we_contracts::keys::{ClassId, ControllerId, StateKey};
 use we_contracts::scales::EntityKind;
 use we_core::id::{ActorId, PersonId};
 use we_core::record::EventStore;
@@ -126,7 +126,10 @@ impl<S: EventStore> Engine<S> {
     /// human adjusted by the body (consciousness, sleep, posture, fatigue, pain, cold and hurt
     /// hands, free hands after what is held), the needs, the place (indoors, light, rain, wind),
     /// the skill levels of the sheet and the things the person holds.
-    pub(crate) fn act_facts(&self, person: PersonId) -> we_acts::Facts {
+    ///
+    /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its mass,
+    /// owner and state, and its props as the union the catalogue gives for its kind, word and state.
+    pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
         let actor = ActorId::Person(person);
         let mut facts = we_acts::Facts::human();
         let mut act: ActFacts = facts.act.clone();
@@ -208,23 +211,22 @@ impl<S: EventStore> Engine<S> {
                 act.skills.insert(*k, f64::from(*v));
             }
         }
+        let mut bad = Vec::new();
         for it in self.st.items.on(actor) {
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
-                act.entities.insert(
-                    TargetRef::Item(it.id),
-                    EntityFacts {
-                        kind: EntityKind::Thing,
-                        words: vec![it.spec.as_str().to_string()],
-                        props: Vec::new(),
-                        reach: true,
-                        held: slot == we_contracts::scales::PersonSlot::Hand,
-                        mass_kg: None,
-                        owner: Some(actor),
-                        state: None,
-                        mine: true,
-                    },
-                );
+                // What the person carries is his (owner and mine), as before the item owner model.
+                let held = slot == we_contracts::scales::PersonSlot::Hand;
+                match thing_facts(cat, it, Some(actor), true, held, true) {
+                    Ok(f) => {
+                        act.entities.insert(TargetRef::Item(it.id), f);
+                        facts.item_kinds.insert(TargetRef::Item(it.id), it.kind);
+                    }
+                    Err(e) => bad.push(e),
+                }
             }
+        }
+        for e in bad {
+            self.gap("world.dispatch.thing", e);
         }
         facts.act = act;
         facts
@@ -263,7 +265,7 @@ impl<S: EventStore> Engine<S> {
                 return fail(verb);
             }
         };
-        let mut facts = self.act_facts(person);
+        let mut facts = self.act_facts(person, &cat);
         if let Some(p) = self.st.people.get(person) {
             let site = p.core.site;
             if self.lux_of(site, self.st.now).is_none() {
@@ -304,10 +306,29 @@ impl<S: EventStore> Engine<S> {
                     .is_none_or(|d| d <= crate::stage::ARM_REACH_M),
                 _ => true,
             };
-            if let Some(known) = act.entities.get(&id) {
+            if act.entities.contains_key(&id) {
                 // A held thing keeps its facts; the role only names it.
                 roles.insert(*role, RoleFill::Entity(id.clone()));
-                let _ = known;
+                continue;
+            }
+            if let TargetRef::Item(i) = id {
+                // A thing named by a role has the facts of its item record (s11 3.8).
+                let Some(it) = self.st.items.get(i) else {
+                    self.gap("world.dispatch.item", format!("{i:?}: named by a role, not in the item registry"));
+                    unbound.push(crate::scene::kind_code(role));
+                    continue;
+                };
+                match thing_facts(&cat, it, it.owner, it.owner == Some(actor), false, reach) {
+                    Ok(f) => {
+                        act.entities.insert(id.clone(), f);
+                        facts.item_kinds.insert(id.clone(), it.kind);
+                        roles.insert(*role, RoleFill::Entity(id));
+                    }
+                    Err(e) => {
+                        self.gap("world.dispatch.thing", e);
+                        unbound.push(crate::scene::kind_code(role));
+                    }
+                }
                 continue;
             }
             act.entities.insert(
@@ -365,6 +386,7 @@ impl<S: EventStore> Engine<S> {
             .acts
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
+        eprintln!("PROBE {verb}: {:?}", report.observation);
         let seconds = report.ledger.seconds;
         if !report.contract.is_empty() {
             match we_sim::apply_effects(&mut self.st, &self.or, &report.contract, None, now) {
@@ -395,6 +417,36 @@ impl<S: EventStore> Engine<S> {
             verb,
         }
     }
+}
+
+/// The act facts of a thing from its item record (s11 3.8): the spec is its word, the props are the
+/// catalogue union over its kind, word and state ("whole" adds none), the mass is the record's.
+/// `held`: it is in the actor's hand. Err: the item state has no valid state key.
+pub(crate) fn thing_facts(
+    cat: &ActsCatalog,
+    it: &we_contracts::items::Item,
+    owner: Option<ActorId>,
+    mine: bool,
+    held: bool,
+    reach: bool,
+) -> Result<EntityFacts, String> {
+    let words = vec![it.spec.as_str().to_string()];
+    let state = match it.state {
+        we_contracts::scales::ItemState::Whole => None,
+        s => Some(StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?),
+    };
+    let props = cat.thing_props(Some(it.kind), &words, state.as_ref(), &[]);
+    Ok(EntityFacts {
+        kind: EntityKind::Thing,
+        words,
+        props,
+        reach,
+        held,
+        mass_kg: Some(it.mass_kg),
+        owner,
+        state,
+        mine,
+    })
 }
 
 /// The result of a free act through the dispatcher.
@@ -479,6 +531,115 @@ pub(crate) fn observers_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world with one person holding bread and a knife in the hands (s11 3.8: the things have
+    /// the facts of their item records), the controller attached and the handles of both things.
+    fn bread_and_knife(
+        seed: u64,
+    ) -> (
+        Engine<we_core::record::MemStore>,
+        ControllerId,
+        PersonId,
+        we_core::id::ItemId,
+        EntityRef,
+        EntityRef,
+    ) {
+        use we_contracts::items::ItemAt;
+        use we_contracts::keys::SpecKey;
+        use we_contracts::scales::{ItemKind, ItemSize, PersonSlot};
+        let mut s: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = 2;
+        let mut e = Engine::genesis(
+            we_core::id::WorldSeed(seed),
+            &s,
+            crate::config::EngineConfig::bare(),
+            we_core::record::MemStore::new(),
+        )
+        .unwrap();
+        let who = e.info().head.unwrap();
+        let me = ActorId::Person(who);
+        // Free hands: whatever genesis put in them goes to the bag.
+        let ids: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in ids {
+            if let Some(it) = e.st.items.get_mut(id) {
+                if matches!(it.at, ItemAt::Person { slot: PersonSlot::Hand, .. }) {
+                    it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+                }
+            }
+        }
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        let bread = e.st.items.create(
+            &mut e.st.ids,
+            ItemKind::Food,
+            SpecKey::new("bread").unwrap(),
+            0.5,
+            ItemSize::Small,
+            hand.clone(),
+            Some(me),
+        );
+        let knife = e.st.items.create(
+            &mut e.st.ids,
+            ItemKind::Weapon,
+            SpecKey::new("knife").unwrap(),
+            0.3,
+            ItemSize::Small,
+            hand,
+            Some(me),
+        );
+        let c = e.attach(who, crate::control::ControlMode::External).unwrap();
+        let obs = e.observe(c).unwrap();
+        let h = |id| {
+            let s = e.sessions.get(&c).unwrap();
+            obs.me
+                .held
+                .iter()
+                .find(|v| s.resolve(v.thing.0) == Some(HKey::Item(id)))
+                .map(|v| EntityRef::Thing(v.thing))
+                .unwrap()
+        };
+        let (b, k) = (h(bread), h(knife));
+        (e, c, who, bread, b, k)
+    }
+
+    fn frame(class: &str, roles: &[(we_contracts::scales::Role, EntityRef)]) -> Frame {
+        Frame {
+            class: ClassId::new(class).unwrap(),
+            roles: roles.iter().cloned().collect(),
+            amount: None,
+        }
+    }
+
+    #[test]
+    fn held_things_have_the_props_mass_and_kind_of_their_items() {
+        let (mut e, _c, who, bread, _, _) = bread_and_knife(70);
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let facts = e.act_facts(who, &cat);
+        let f = &facts.act.entities[&TargetRef::Item(bread)];
+        let props: Vec<&str> = f.props.iter().map(|p| p.as_str()).collect();
+        for p in ["grabbable", "edible", "cuttable", "cookable"] {
+            assert!(props.contains(&p), "bread props {props:?}");
+        }
+        assert_eq!(f.words, vec!["bread".to_string()]);
+        assert_eq!(f.mass_kg, Some(0.5));
+        assert!(f.held && f.mine);
+        assert_eq!(
+            facts.item_kinds.get(&TargetRef::Item(bread)),
+            Some(&we_contracts::scales::ItemKind::Food)
+        );
+    }
+
+    #[test]
+    fn a_person_holding_bread_and_a_knife_cuts_the_bread_and_eats_it() {
+        use we_contracts::scales::Role;
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let cut = frame("cut", &[(Role::Patient, bread.clone()), (Role::Instrument, knife)]);
+        let (done, _, verb) = e.dispatch_free(c, who, &cut);
+        assert_eq!(verb, "cut");
+        assert!(done, "cut bread with knife: gaps {:?}", e.st.gaps);
+        let eat = frame("food.eat", &[(Role::Patient, bread)]);
+        let (done, _, _) = e.dispatch_free(c, who, &eat);
+        assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
 
     #[test]
     fn registry_holds_twelve_families_in_order() {
