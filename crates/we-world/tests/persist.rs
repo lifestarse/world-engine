@@ -337,3 +337,127 @@ fn an_admission_by_the_visitor_upkeep_is_not_replayed_as_an_input() {
     let m = replay_error(Engine::open(store, None));
     assert!(m.starts_with(&format!("row {seq}: admit:")), "{m}");
 }
+
+/// The head of a world at 08:30 of the first day, driven by a controller who has to decide,
+/// and the id of the first exit of his menu.
+fn at_the_first_exit(seed: u64) -> (Engine<MemStore>, ControllerId, we_contracts::control::MoveId) {
+    let mut e = bare(seed, 6);
+    let who = e.info().head.unwrap();
+    e.run_until_decision(Span::hours(8));
+    let c = e.attach(who, ControlMode::External).unwrap();
+    assert_eq!(e.run_until_decision(Span::hours(1)).stopped, StopReason::NeedDecision);
+    let go = e
+        .observe(c)
+        .unwrap()
+        .menu
+        .iter()
+        .find(|m| m.verb.as_str() == "go" && m.target.is_some())
+        .map(|m| m.id)
+        .expect("an exit");
+    (e, c, go)
+}
+
+#[test]
+fn a_save_in_which_the_visitor_upkeep_admitted_someone_reopens_identical() {
+    let seed = 84;
+    // Where the exit leads: a dry run of the same world.
+    let (mut dry, c, go) = at_the_first_exit(seed);
+    let who = dry.info().head.unwrap();
+    let from = dry.god().state().whereabouts.place_of(ActorId::Person(who));
+    dry.submit(c, Intent::pick(go)).unwrap();
+    dry.run_until_decision(Span::minutes(1));
+    let dest = dry.god().state().whereabouts.place_of(ActorId::Person(who)).unwrap();
+    assert_ne!(Some(dest), from, "the exit moved nobody");
+    // A scene at that place with somebody else, then the head walks in: the visitor upkeep
+    // admits him (the scene has no door).
+    let (mut e, c, go) = at_the_first_exit(seed);
+    let host = e
+        .god()
+        .state()
+        .people
+        .iter()
+        .map(|(p, _)| p)
+        .find(|p| *p != who)
+        .unwrap();
+    let mut s = spec_at(&e, e.now());
+    s.place = dest;
+    s.cast[0].actor = ActorId::Person(host);
+    s.max_moments = 30;
+    let id = e.open_scene(s).unwrap();
+    e.submit(c, Intent::pick(go)).unwrap();
+    for _ in 0..5 {
+        if e.run_until_decision(Span::minutes(1)).stopped == StopReason::NeedDecision {
+            e.submit(c, Intent::wait()).unwrap();
+        }
+    }
+    let log = e.god().events_of::<WorldEvent>().unwrap();
+    let head = ActorId::Person(who);
+    let admitted = log.iter().position(|w| {
+        matches!(w, WorldEvent::ActorAdmitted { scene, actor, .. } if *scene == id && *actor == head)
+    });
+    let came_in = log.iter().position(|w| {
+        matches!(w, WorldEvent::Visitor { scene, actor, state, .. } if *scene == id && *actor == head && state == "in")
+    });
+    assert!(
+        matches!((admitted, came_in), (Some(a), Some(v)) if a < v),
+        "the upkeep did not admit the head: {admitted:?} {came_in:?}"
+    );
+    let (fp, now, open) = (e.fingerprint(), e.now(), e.god().open_scenes());
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint(), again.now()), (fp, now));
+    assert_eq!(again.god().open_scenes(), open);
+}
+
+/// A world with a scene just opened at the clock, whose first moment is due now.
+fn scene_due_now(seed: u64) -> Engine<MemStore> {
+    let mut e = bare(seed, 4);
+    e.run_until_decision(Span::hours(1));
+    e.open_scene(spec_at(&e, e.now())).unwrap();
+    e
+}
+
+#[test]
+fn a_run_that_does_not_move_the_clock_at_the_last_instant_is_replayed() {
+    let mut e = scene_due_now(81);
+    let (t, fp0) = (e.now(), e.fingerprint());
+    // The due moment runs; the clock stays.
+    e.step(Span::ZERO);
+    assert_eq!(e.now(), t);
+    assert_ne!(e.fingerprint(), fp0, "the zero-time run changed nothing");
+    let fp = e.fingerprint();
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint(), again.now()), (fp, t));
+}
+
+#[test]
+fn a_run_that_does_not_move_the_clock_is_replayed_before_the_next_input() {
+    let mut e = scene_due_now(82);
+    let t = e.now();
+    e.run_until_decision(Span::ZERO);
+    assert_eq!(e.now(), t);
+    // An input of the same instant after the run: replayed after the run, not before it.
+    let home = e.info().home_site;
+    e.watch(home, true);
+    e.step(Span::ZERO);
+    let fp = e.fingerprint();
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!((again.fingerprint(), again.now()), (fp, t));
+}
+
+#[test]
+fn a_logged_run_that_the_replay_cannot_finish_fails_the_open() {
+    let mut e = bare(83, 4);
+    e.run_until_decision(Span::hours(1));
+    let at = e.now();
+    let seq = e.record().head().seq.0 + 1;
+    // A run logged as ending before the instant the world is already at.
+    let back = WorldEvent::Advanced {
+        to: we_core::time::Instant::at_minute(at.minute().0 - 30),
+    };
+    let store = append(
+        e.into_store(),
+        vec![Event::new(at, Scope::World, &back).unwrap()],
+    );
+    let m = replay_error(Engine::open(store, None));
+    assert!(m.starts_with(&format!("row {seq}: run to")), "{m}");
+}

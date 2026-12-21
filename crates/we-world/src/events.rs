@@ -235,7 +235,8 @@ pub enum WorldEvent {
     PlannedRequested {
         person: PersonId,
     },
-    /// End of an `advance` / `step` call that moved the clock (replay runs up to here).
+    /// End of an `advance` / `step` / `run_until_decision` call that moved the clock or changed
+    /// the world (input: replay runs one run up to here).
     Advanced {
         to: Instant,
     },

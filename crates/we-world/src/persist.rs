@@ -159,7 +159,8 @@ impl<S: EventStore> Engine<S> {
             if !w.is_input() || regenerated.contains(&i) {
                 continue;
             }
-            if row.at > self.st.now {
+            // A logged run is replayed as exactly one run (its own input below).
+            if row.at > self.st.now && !matches!(w, WorldEvent::Advanced { .. }) {
                 self.run(row.at, true);
             }
             if self.st.now != row.at && !matches!(w, WorldEvent::Advanced { .. }) {
@@ -257,8 +258,12 @@ impl<S: EventStore> Engine<S> {
                 self.admit(*scene, p).map_err(|e| format!("admit: {e}"))?;
             }
             WorldEvent::LongSkip { to, .. } => self.long_skip(*to),
-            WorldEvent::Advanced { to } if *to > self.st.now => {
+            WorldEvent::Advanced { to } => {
+                // One run, as logged; a run that moved nothing still settles the world.
                 self.run(*to, true);
+                if self.st.now != *to {
+                    return Err(format!("run to {to:?} stopped at {:?}", self.st.now));
+                }
             }
             _ => {}
         }

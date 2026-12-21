@@ -569,8 +569,10 @@ impl<S: EventStore> Engine<S> {
         let ev0 = self.events;
         let start = self.st.now;
         let mut deferred = 0u64;
+        // Whether the run changed the world without moving the clock (see `Advanced` below).
+        let mut changed = false;
         if defer {
-            self.settle();
+            changed |= self.settle();
             deferred += self.defer_waiting();
         }
         let minutes = target.since(start).as_minutes_floor();
@@ -585,8 +587,9 @@ impl<S: EventStore> Engine<S> {
             if self.ended {
                 break StopReason::WorldEnded;
             }
-            self.settle();
+            changed |= self.settle();
             if let Some(c) = self.next_dead() {
+                changed = true;
                 break StopReason::ControlledPersonDied(c);
             }
             if !self.waiting().is_empty() {
@@ -615,7 +618,10 @@ impl<S: EventStore> Engine<S> {
                 };
             }
         };
-        if self.st.now > start {
+        // A run that did not move the clock is logged too when it changed the world (due scene
+        // moments, expired deferrals, scripted controllers, a deferral, a death report): replay
+        // has to run it at the same place among the inputs. A run that did nothing is not.
+        if self.st.now > start || changed || deferred > 0 {
             let to = self.st.now;
             self.emit(WorldEvent::Advanced { to });
         }
