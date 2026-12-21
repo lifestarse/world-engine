@@ -13,7 +13,7 @@ use crate::moment;
 use crate::stage::{self, EndFacts};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::actions::{CodeKey, Cost, Outcome, Verdict};
+use we_contracts::actions::{CodeKey, Cost, Outcome, TargetRef, Verdict};
 use we_contracts::control::{FeltItem, HeardItem, OutcomeView};
 use we_contracts::keys::{SceneKey, VerbKey};
 use we_contracts::perception::{Percept, SpeechText};
@@ -765,6 +765,8 @@ impl<S: EventStore> Engine<S> {
         let mut leaving: Vec<(ActorId, Option<PlaceId>)> = Vec::new();
         let mut spoke: Vec<ActorId> = Vec::new();
         let mut acted = false;
+        // The default fight moves of this moment, chosen when the first NPC fighter is reached.
+        let mut npc_fight: Option<BTreeMap<ActorId, we_contracts::fight::Move>> = None;
         for a in order {
             let able = run.scene.actors.get(&a).is_some_and(|x| x.able());
             let ctrl = a.person().and_then(|p| by_person.get(&p).copied());
@@ -962,6 +964,55 @@ impl<S: EventStore> Engine<S> {
                     // NPC policy (w3 3.9): the fight has its own default rules; elsewhere the
                     // utility policy of the links picks an offered action or waits.
                     if run.scene.fight_live() {
+                        // A fighter nobody drives takes the s10 default FightController move
+                        // (ARCHITECTURE 9.5), chosen once per moment over the scene's fight.
+                        let fighting = run
+                            .scene
+                            .fight
+                            .as_ref()
+                            .is_some_and(|f| f.bodies.contains_key(&a));
+                        if !fighting {
+                            continue;
+                        }
+                        let chosen = npc_fight
+                            .get_or_insert_with(|| we_links::fight::default_moves(&run.scene));
+                        let Some(mv) = chosen.get(&a).cloned() else {
+                            continue;
+                        };
+                        let target = match we_links::fight::scene_target(mv.target.as_ref()) {
+                            Ok(t) => t,
+                            Err(t) => {
+                                self.gap("world.scene.npc_fight_target", format!("{a:?} {t:?}"));
+                                continue;
+                            }
+                        };
+                        let key = mv.key.as_str().to_string();
+                        fight_moves.insert(
+                            a,
+                            moment::MoveSpec {
+                                key: key.clone(),
+                                target: mv.target.as_ref().and_then(TargetRef::actor),
+                                forced: false,
+                            },
+                        );
+                        moves.insert(
+                            a,
+                            MoveRec {
+                                fight: Some(key.clone()),
+                                target,
+                                ..MoveRec::default()
+                            },
+                        );
+                        if let Ok(v) = VerbKey::new(&key) {
+                            let mut mi = MomentIntent::new(a, v, IntentSource::Npc);
+                            mi.target = mv.target.clone();
+                            intents.push(mi);
+                        }
+                        // Holding one's ground is no deed: the moment may still count as idle.
+                        if key != "hold" {
+                            acted = true;
+                        }
+                        verb_of.insert(a, key);
                         continue;
                     }
                     if let Some(intent) = we_links::attend::utility_policy(reg, &mut run.scene, a) {
