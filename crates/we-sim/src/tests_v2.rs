@@ -866,3 +866,50 @@ fn wb12_a_jobless_dependent_lives_a_background_economy_off_screen() {
     assert!(st.people.get(head).expect("h").econ.wallet.cash.0 < head_cash0, "the head's purse pays the dependent's groceries");
     assert_eq!(st.people.get(child).expect("c").econ.wallet.cash, Money(0));
 }
+
+/// life:WB-12 (c): the sampled part of a very long fold (beyond `ROLLUP_EXACT_DAYS`) covers
+/// jobless residents as the exact part does: a dependent's sampled groceries are paid from the
+/// head's purse. Jobless residents used to be skipped, so the household's cash never moved.
+#[test]
+fn wb12_the_sampled_fold_charges_a_dependents_living_to_the_purse() {
+    let or = oracles(true);
+    let run = |child_lives: bool| -> (i64, i64, Vec<SimEvent>) {
+        let (mut st, ids) = world(42, &or);
+        let (head, child) = (ids[0], ids[4]);
+        let home = PlaceId(900);
+        for pid in [head, child] {
+            let p = st.people.get_mut(pid).expect("p");
+            p.ext.home = Some(home);
+            p.econ.job = None;
+            p.econ.dues.clear();
+            p.econ.stock = Default::default();
+            if pid == child {
+                p.core.relation = Some(Relation::Son);
+                p.core.head = Some(head);
+                p.core.alive = child_lives;
+                p.econ.wallet.cash = Money(0);
+            } else {
+                p.econ.wallet.cash = Money(50_000);
+            }
+        }
+        // Only the household lives at the site.
+        for pid in st.residents(site_a()) {
+            if pid != head && pid != child {
+                st.people.get_mut(pid).expect("p").core.alive = false;
+            }
+        }
+        let first = LocalDay(first_day(&st, site_a()) + 1);
+        let to = day_end(&st, site_a(), first.0 + 69);
+        let ev = crate::daily::sampled_economy(&mut st, &or, site_a(), first, 70, to);
+        let cash = |pid: PersonId| st.people.get(pid).expect("p").econ.wallet.cash.0;
+        (50_000 - cash(head), cash(child), ev)
+    };
+    let (alone, _, ev_alone) = run(false);
+    let (with_child, child_cash, ev) = run(true);
+    for e in ev.iter().chain(&ev_alone) {
+        assert!(!matches!(e, SimEvent::Gap { .. }), "every sampled share is payable: {e:?}");
+    }
+    assert!(alone > 0, "a jobless head lives the sampled days too: it buys its food ({alone})");
+    assert!(with_child > alone, "the dependent's sampled living is paid from the purse: {with_child} vs head alone {alone}");
+    assert_eq!(child_cash, 0, "the dependent holds no cash; the head pays");
+}
