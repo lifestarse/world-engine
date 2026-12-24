@@ -3,10 +3,13 @@
 1. RESOLVED (spec-body-env:SPEC5-02) - we-links read `burning` as row presence, so a fire already out was still listed
    until `daily` dropped its row at the end of the day. we-hazards now has `burning_at(ledger, place, at)`, and
    `place_fires(ledger, at)` lists only fires still burning at `at`. The `hazard.at` port, the world query
-   `place_fires(&World, site, at)` and the scene fire layer (`fire::acts::hazard_fires`) use them; we-sim reads no
-   burning rows. `at` is a ledger minute (`we_links::hazards::ledger_minute`), never the world minute.
+   `place_fires(&World, site, at)` and the scene fire layer (`fire::acts::hazard_fires`) use them, and
+   we-sim `action::shelter_of` (called by `flee_target`) uses `burning_at` too, so nobody flees into a burning home.
+   `at` is a ledger minute, never the world minute: we-links takes it from `we_links::hazards::ledger_minute`, we-sim
+   from the local clock of the site.
    Tests: we-links `a_fire_that_is_out_is_not_burning_on_the_same_day`,
-   `fire::acts::tests::hazard_fires_are_read_on_the_ledger_clock_of_the_site`.
+   `fire::acts::tests::hazard_fires_are_read_on_the_ledger_clock_of_the_site`; we-sim
+   `nobody_flees_into_a_ruined_or_burning_home`.
 2. RESOLVED (stubs:S7, life:WB-05) - the simulated footprint `sim_footprint_km(residents)` stays as the disc of the
    stepper; there is no return to the whole-settlement disc. The roof-strike thinning (`local::consequence::roof_strike`)
    is independent of it: a strike lands on a given modelled building with probability `ROOF_COLLECT_KM2 / (pi settle_km^2)`

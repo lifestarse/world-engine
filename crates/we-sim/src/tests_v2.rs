@@ -1131,7 +1131,7 @@ fn f4_a_person_caught_by_a_hazard_is_frightened() {
 /// Nothing touches the plans or the needs by hand after the hazard.
 #[test]
 fn f4_a_person_caught_in_a_quake_flees_home() {
-    use we_hazards::local::{HazardEvent, HazardKind};
+    use we_hazards::local::{burning_at, HazardEvent, HazardKind};
     let (mut fled, mut kept_calm, mut broke_sleep, mut homeless) = (0, 0, 0, 0);
     for seed in 40..100 {
         let (mut st, or) = stormy_world(seed);
@@ -1171,7 +1171,7 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
             let here = st.whereabouts.place_of(ActorId::Person(me));
             let ledger = &st.sites.get(site_a()).expect("site").hazards;
             let home = p.ext.home.expect("home");
-            let standing = p.ext.displaced.is_none() && !ledger.burning.contains_key(&home) && ledger.damage.get(&home).is_none_or(|d| d.level < crate::wide::DISPLACE_LEVEL);
+            let standing = p.ext.displaced.is_none() && !burning_at(ledger, home, (d0 + 1) * day_min) && ledger.damage.get(&home).is_none_or(|d| d.level < crate::wide::DISPLACE_LEVEL);
             let scared = p.mind.fear.at(pm, &or.mind.morale) >= limit;
             if scared && standing {
                 assert_eq!(flights(me), vec![at], "seed {seed} {me:?} flees at the minute of the fear: {ev:?}");
