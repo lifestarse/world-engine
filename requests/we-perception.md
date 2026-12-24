@@ -38,3 +38,14 @@
 
 - NEW API for we-sim request 7: `we_perception::senses::plain::{perceive, perceive_in, Segment, Walls}`. You pass an observer, sources and wall segments in plain metres, plus the ambient lux (None means 0 lx; lamps among the sources still give light). It calls `perceive_one` through a segment geometry. Sight and smell are blocked by any crossed segment, and the sound losses of all crossed segments add up. Tests are in `senses/plain.rs`. The patch side is still OPEN in we-sim: `PatchRun::sense` has to be replaced by this call.
 - s08 8.2 bridge: `learn_percepts` now also skips percepts carrying `PerceptFlag::Stale`, not only `Noticed.stale`. New `bridge::learn_noticed(&[Percept])` and `bridge::SceneNoticed` gather the best non-stale percept per (observer, source, channel) over a scene and run one bridge pass with `learn_into`. The wiring is still OPEN in we-links. `PerceptionLink::perceive` should call `SceneNoticed::note` after `attend`, and a scene-end hook with `LinkWorld` should call `learn_into(&mut w.state.knowledge, ..)`.
+
+## Integration v3 round 1 status (branch fix/r1-effects-contract)
+
+- NEW (REQ-TRACEKEY, DECISIONS.md 24): `we_perception::senses::traces::perceive_traces(&Senses, lux, &[TraceAt]) -> Vec<TraceView>`
+  (also exported from `senses`) decides which traces a person perceives at the place he is in. A sight trace needs known
+  light and `SightLevel::Figure` or better, with its freshness as contrast; a smell trace needs a smell above threshold and
+  no light. The result has the exact `TraceKey`, the channel and a freshness band, one entry per channel and key (the freshest).
+  The size, distance and smell strength constants are [NEW] [unverified]. Tests are in `senses/traces.rs`.
+- WIRED: we-world `observe.rs` (`traces_seen`) passes the rows of the acts trace store with the person's own senses and puts the
+  result in `WhereView.traces`; a person who is asleep, unconscious, dead or without a body gets none (test
+  `a_trace_left_at_the_place_is_perceived_by_its_exact_key`). Nothing is open here.

@@ -87,6 +87,10 @@ unchanged against them):
   instead of its own. Still OPEN (each needs a coordinated breaking change, see below): Signature kind
   widening, goods obligations, Need by duration/source, Learn without a FactRef, estimates, stress mood,
   records, fx.
+  RESOLVED since (integration v3 round 1, branch fix/r1-effects-contract): we-sim `effects.rs` applies both effects
+  (EntityState to `WorldState.entity_states`, ItemOwner to the item record's `owner`; test
+  `entity_state_owner_and_trace_key_are_applied`), we-acts-social re-exports the contract `IdSource` / `SeqIds`,
+  and stress mood is `MoodAxis::Stress`. The rest of the OPEN list stands.
 - s01 3.9 / 3.19 `env.mud_rain_mm`: default is now None (owner decision "no value"), so it is pending and
   rain alone never makes mud until a world sets it. Still OPEN: `space.layout.*`, `space.residents.*`,
   `space.places.*` keep the s09 [NEW] defaults; s01 3.19 says unset. Needs a DECISIONS.md entry (s09 vs s01).
@@ -105,7 +109,8 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   freshness band): we-world `observe.rs` reads the acts trace store and calls we-perception
   `senses::perceive_traces` (`senses/traces.rs`), which decides what the person sees and smells.
 - RESOLVED (same round): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
-  Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, `Item.owner`).
+  Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, `Item.owner`);
+  we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
 - BodyCaps / ActFacts / EntityFacts / ActFrame fields (we-acts 1, we-acts-material 5): literals in we-acts

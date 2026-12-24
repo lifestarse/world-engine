@@ -26,6 +26,9 @@ grows them (we-sim's `apply_effects` would route them):
   lit). The transformation rules produce open `StateKey`s (cut, cooked, hot, shaped, coated, worn, treated, half,
   spoiled...). Wanted: `Effect::EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey }`. Today
   only broken / wet / lit / whole are lowered for items; place and door states are lowered fully.
+  RESOLVED (integration v3 round 1): `lower` sends every open key of a non-place entity to `Effect::EntityState`, and we-sim keeps
+  it in `WorldState.entity_states`. Closed item keys still go to `ItemState`, door open / closed to `Door` (test
+  `state_changes_lower_in_batch_order`).
 * **Need served**: `ActEffect::Need { who, need: food|relief|breath|rest|sleep, seconds, source }`. `Effect::Need`
   wants a numeric delta the pipeline does not know (the food value belongs to we-body). Wanted: a variant that
   names the need, the duration and the source entity, or we-body consumes `ActEffect::Need` directly.
@@ -33,6 +36,8 @@ grows them (we-sim's `apply_effects` would route them):
   ready `FactRef`.
 * **Obligation**: `ActEffect::Obligation { from, to, topic }`; `ObligationOp::Create` wants an id and an amount.
 * **Owner change**: lowered to `ItemMoved` into the recipient's hand; ownership itself has no effect variant.
+  RESOLVED (integration v3 round 1): an owner change of an item to an actor lowers to `ItemMoved` and `Effect::ItemOwner`; we-sim
+  writes the item record's `owner`.
 * **Signals other than gestures** (say, show, sound, express, command, permit, declare, rite, touch): the contract
   `Signature` carries only a `GestureKind`.
 * **Things made**: lowered to `ItemMade` only when the mass of the inputs is known (`ThingSpec.mass_kg` must be

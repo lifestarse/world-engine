@@ -969,16 +969,15 @@ mod trace_tests {
     use super::*;
     use crate::control::ControlMode;
     use we_contracts::effect::{Effect, TraceKind};
-    use we_contracts::keys::TraceKey;
+    use we_contracts::keys::{ControllerId, TraceKey};
     use we_contracts::scales::Channel;
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
     use we_core::time::Span;
 
-    /// REQ-TRACEKEY end to end: a trace left at a place reaches the observation of a person there
-    /// by its exact key, with its channel and a freshness band.
-    #[test]
-    fn a_trace_left_at_the_place_is_perceived_by_its_exact_key() {
+    /// A bare world of two persons with a controller on the head: (engine, session, head, the
+    /// other person, the head's place).
+    fn watched() -> (Engine<MemStore>, ControllerId, PersonId, PersonId, PlaceId) {
         let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
         spec.persons = 2;
         let mut e = Engine::genesis(
@@ -993,7 +992,49 @@ mod trace_tests {
         let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
         let c = e.attach(who, ControlMode::External).unwrap();
         assert!(e.observe(c).unwrap().place.traces.is_empty());
+        (e, c, who, other, here)
+    }
 
+    /// A trace elsewhere, a trace whose life is over and a trace not yet left are not at hand; the
+    /// same key left here and now is.
+    #[test]
+    fn a_trace_elsewhere_or_expired_is_not_perceived() {
+        let (mut e, c, who, other, here) = watched();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let next = e.graphs[&site].neighbours(here)[0].0;
+        assert_ne!(next, here);
+        let now = e.st.now;
+        let lay = |e: &mut Engine<MemStore>, place: PlaceId, at| {
+            e.st.acts.leave_trace(
+                place,
+                TraceKind::Debris,
+                TraceKey::new("lock_scratches").unwrap(),
+                ActorId::Person(other),
+                at,
+                we_acts::trace::TraceEnv::default(),
+                we_acts::catalog::FamilyId::core(),
+                Some(Some(Span::hours(1))),
+                we_contracts::simple::SimpleValue::NULL,
+            );
+        };
+        lay(&mut e, next, now);
+        assert!(e.observe(c).unwrap().place.traces.is_empty(), "another place");
+        lay(&mut e, here, now - Span::hours(1));
+        assert!(e.observe(c).unwrap().place.traces.is_empty(), "its life is over");
+        lay(&mut e, here, now + Span::hours(1));
+        assert!(e.observe(c).unwrap().place.traces.is_empty(), "not yet left");
+        lay(&mut e, here, now);
+        let obs = e.observe(c).unwrap();
+        let keys: Vec<&str> = obs.place.traces.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(keys, ["lock_scratches"]);
+        assert!(obs.boundary_leaks(ObservationDetail::Coarse).is_empty());
+    }
+
+    /// REQ-TRACEKEY end to end: a trace left at a place reaches the observation of a person there
+    /// by its exact key, with its channel and a freshness band.
+    #[test]
+    fn a_trace_left_at_the_place_is_perceived_by_its_exact_key() {
+        let (mut e, c, who, other, here) = watched();
         let now = e.st.now;
         let old = now - Span::minutes(50);
         let mut lay = |place: PlaceId, kind: TraceKind, key: &str, at| {

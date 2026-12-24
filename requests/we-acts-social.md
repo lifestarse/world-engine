@@ -89,3 +89,26 @@ Pass 5 (review fixes):
 - NOTE: the light mover view has no age (MActor carries none), so it uses a reference adult of 30. A body port that
   supplies the full MoverView (age, speed caps, effort) would make drag and wade exact for the young, the old and the injured.
 - OPEN: items 1-3, 6, 11.
+
+## Integration v3 round 1 status (branch fix/r1-effects-contract)
+
+- RESOLVED: item 1 - `Effect::Trace` and `ActEffect::Trace` carry `key: TraceKey` next to the coarse kind. `family::lower_trace`
+  and `contract::lower_outcome` keep the exact key, and the observation shows it in `WhereView.traces`. A key that is no valid
+  `TraceKey` is never coarsened: `lower_outcome` leaves it in `Lowered.kept_traces`, the family hook in the typed outcome (tests `traces_keep_their_exact_key`,
+  `generic_traces_name_the_actor_or_nobody`).
+- PARTLY: item 3 - now lowered by `contract.rs`: Stress mood (`mood_axis` is total; we-mind sends it to `mood.stress_add`), Owner of
+  an item (`Effect::ItemOwner`, also to nobody) and, in `lower_outcome_in`, open states of items and other entities
+  (`Effect::EntityState`; place states stay `PlaceState`, closed item keys `ItemState`). `IdSource` / `SeqIds` are re-exported from
+  we-contracts. we-sim applies the new effects.
+  Still kept in `Lowered.kept` even with a context: Estimate, Perceive, Rehearse, Record, Fx, Request, goods obligations and
+  goods settlements, a money settlement whose obligation `IdSource` does not know, states that are cleared or carry values,
+  unfinished moves and moves to anything but a place, unknown need keys, rows whose key is no valid contract key, things made
+  with no known place, things made on something (except a text written on an item), and mind rows (tie, mood, skill, need,
+  knowledge) of an actor that is not a person.
+- NOTE: we-world does not call `lower_outcome` / `lower_outcome_in`. It takes the typed outcome (`take_outcome`) and
+  `dispatch/social.rs` routes Mood, Tie and an Owner given up to nobody; a row it cannot route is the gap `world.acts.social`.
+- FIXED (C5): `family::actor_of` no longer falls back to `PersonId(0)`. It returns the Myself entity, else the doer of the core
+  outcome's own effects, else None. With None the hooks find no staged act and lay no trace (tests
+  `generic_traces_name_the_actor_or_nobody`, `hooks_without_an_actor_find_no_staging`). Telling the hook its actor and the
+  roll number n is still requested (requests/we-acts-material.md 10).
+- OPEN: items 2, 3 (the kept rows above), 6, 11.

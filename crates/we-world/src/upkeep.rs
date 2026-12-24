@@ -1206,6 +1206,31 @@ mod tests {
         assert!(with >= e.patience(p[2], &[]));
     }
 
+    /// The seating takes its acuity from the same senses the observation uses: a drunk sees worse,
+    /// a sleeper sees nothing, and without a body both are unknown.
+    #[test]
+    fn the_seat_sight_is_the_sight_of_the_persons_senses() {
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let sober = e.person_senses(p).unwrap();
+        assert!(sober.sight > 0.0 && sober.smell > 0.0);
+        assert_eq!(e.seat_sight(p), Some(sober.sight));
+
+        e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().intox.bac_g_l = 2.0;
+        let drunk = e.seat_sight(p).unwrap();
+        assert!(drunk < sober.sight, "{drunk} < {}", sober.sight);
+
+        let ctx = e.st.step_ctx(p, e.st.now);
+        let mut ev = Vec::new();
+        let body = e.st.people.get_mut(p).unwrap().body.as_mut().unwrap();
+        body.fall_asleep(Some(60.0), None, &ctx, &mut ev);
+        assert_eq!(e.seat_sight(p), Some(0.0));
+
+        e.st.people.get_mut(p).unwrap().body = None;
+        assert!(e.person_senses(p).is_none());
+        assert_eq!(e.seat_sight(p), None);
+    }
+
     #[test]
     fn a_fight_faint_reaches_the_body_and_the_sheet() {
         let mut e = bare(7, 4, |_| {});
