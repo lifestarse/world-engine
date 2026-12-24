@@ -59,18 +59,29 @@ the same wave can be built in parallel.
 Allowed external crates: serde, serde_json, thiserror, blake2, libm, smallvec, indexmap, clap (we-cli only),
 proptest (dev only).
 
-## Full check run
+## Full test run
 
-`cargo test --workspace` is the default suite. [../scripts/check.sh](../scripts/check.sh) is the full run; the
-repository has no CI service, so run it before a release or a merge of a large change:
+`cargo test --workspace` is the default suite. [../scripts/check.sh](../scripts/check.sh) is the full test run;
+the repository has no CI service, so run it before a release or a merge of a large change:
 
 | Stage | Runs |
 |---|---|
 | `default` | `cargo test --workspace` |
 | `nbody` | `we-astro` with `--features nbody` |
-| `ignored` | every `#[ignore]` test, in release: slow sweeps and wall-clock performance targets |
+| `ignored` | every `#[ignore]` test (the `nbody` one of `we-astro` included), in release: slow sweeps and wall-clock performance targets |
 | `release-goldens` | the golden tests of `we-world` in release, against the same json as the default stage |
 
 `scripts/check.sh` runs all stages, `scripts/check.sh <stage>...` some of them. It exits non-zero when any stage
 fails, refuses to start when `WE_BLESS` is set, and sets `CI=1` so that the golden harness refuses a bless too.
-`CARGO=/path/to/wrapper scripts/check.sh` runs it through a cargo wrapper; `CARGO_TARGET_DIR` works as usual.
+`CARGO=/path/to/wrapper scripts/check.sh` runs it through a cargo wrapper; a relative `CARGO` or
+`CARGO_TARGET_DIR` is taken from the caller's directory.
+
+Two we-acts tests (`*_on_reference_corpora`) read corpora kept outside this repository
+(`../books/ryu-an/engine/sim/acts/data/sources`, next to the checkout) and pass without checking anything when
+a file is missing, as in a plain clone or a worktree elsewhere. The summary then has a `NOT CHECKED in full`
+line under `default`; the exit code does not change.
+
+The script runs tests only, so a green run says nothing about formatting or lints, and nothing else runs those
+checks. Run `cargo fmt --check` and `cargo clippy --workspace -- -D warnings` (ARCHITECTURE.md 11) by hand: the
+workspace clippy lints, such as the ban on `HashMap` and `f64::mul_add`, are set to `warn`, so only clippy with
+`-D warnings` fails on them.

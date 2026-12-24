@@ -184,3 +184,12 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   against the same json (checked by hand before; release-goldens run through the script: pending the build step).
   There is no CI service, so the script has to be started. No aarch64 machine was available for the other match.
 
+## Full test run: gaps outside scripts/check.sh
+
+- OPEN: ARCHITECTURE.md 11 plans `#[ignore]` wall-clock budget tests for planet generation, one simulated day of
+  a 500-person settlement and a 20-fighter moment. None exists and no budget numbers are set. The only budget
+  test is `performance_targets` in we-sky, so a passing `ignored` stage says nothing about these three. The
+  DECISIONS.md item 10 target (2,000 people, 1 year, under 60 s) has no benchmark test either (item 10 above).
+- OPEN, needs a clippy run: ARCHITECTURE.md 11 lists `std::time::SystemTime::now` and `std::env::var` under clippy
+  `disallowed-methods`, but clippy.toml has neither. Add both, with a justified allow in the test code that uses
+  them (`tests/common/mod.rs`, `tests/check_script.rs`), or remove the two names from ARCHITECTURE.md 11.
