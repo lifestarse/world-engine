@@ -352,6 +352,55 @@ fn intimidate_has_one_row_per_enemy_and_only_in_a_fight() {
 }
 
 #[test]
+fn the_persuader_is_the_we_checks_persuasion_check() {
+    use we_society::address::{address_group, AddressKind, Hearer, PersuadeError};
+    let hearers: Vec<Hearer> = (10..210u64).map(|i| Hearer { id: ActorId(i), trust: 0, conformity_t: 50.0, heard: true, understood: true, refusals: 0 }).collect();
+    let persuader = |skill: u8| social::ChecksPersuader {
+        judge: crate::fear::judge(),
+        dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
+        speaker: we_checks::actor::sheet(ActorId(1), 30.0, &[(we_core::scale::SkillId::PERSUASION, skill)], &[]).unwrap(),
+        hearers: hearers.iter().map(|h| (h.id, we_checks::actor::sheet(h.id, 30.0, &[], &[]).unwrap())).collect(),
+        key: we_checks::RollKey::new("address-test"),
+    };
+    let agreed = |skill: u8, hs: &[Hearer]| address_group(0.8, hs, AddressKind::Hearten, &persuader(skill)).unwrap().values().filter(|r| r.agreed).count();
+    // The speaker's persuasion skill decides through the check (a keyed draw ignores it).
+    let (good, poor) = (agreed(90, &hearers), agreed(5, &hearers));
+    assert!(good > poor + 40, "skill 90: {good}, skill 5: {poor} of {}", hearers.len());
+    // Earlier refusals of the same exhortation make it harder (the repeat penalty).
+    let tired: Vec<Hearer> = hearers.iter().cloned().map(|mut h| {
+        h.refusals = 4;
+        h
+    }).collect();
+    assert!(agreed(90, &tired) < good);
+    // The same key gives the same verdicts.
+    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)), address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)));
+    // A listener without a check sheet is an error, never a made-up verdict.
+    let mut p = persuader(90);
+    p.hearers.remove(&ActorId(10));
+    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &p), Err(PersuadeError::NoSheet(ActorId(10))));
+}
+
+#[test]
+fn heartening_in_a_scene_uses_the_speakers_persuasion_skill() {
+    let calmed = |skill: u8| {
+        let mut n = 0;
+        for k in 0..40 {
+            let (mut s, boss, man, _) = squad("hearten_skill");
+            assert!(crate::fight::open_fight(&mut s));
+            s.actors.get_mut(&boss).unwrap().sheet.skills.insert(we_core::scale::SkillId::PERSUASION, skill);
+            s.seconds = f64::from(k) * 7.0;
+            assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).is_ok());
+            if social::fear_shift(&s, man) < 0.0 {
+                n += 1;
+            }
+        }
+        n
+    };
+    let (good, poor) = (calmed(95), calmed(0));
+    assert!(good > poor + 10, "skill 95: {good}, skill 0: {poor} of 40");
+}
+
+#[test]
 fn captives_from_surrender_to_release() {
     let (mut st, mut data) = world();
     let (mut s, boss, _man, foe) = squad("captive");

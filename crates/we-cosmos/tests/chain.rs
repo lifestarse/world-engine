@@ -25,7 +25,7 @@ fn default_genesis_models_build_for_seeds_0_to_29() {
         let seed = WorldSeed(seed);
         let m = assemble_world(&cosmos, &life, seed, &g).unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
         assert_eq!(m.consistency(), Vec::<String>::new(), "seed {seed:?}");
-        assert_eq!(m.refs, cosmos.genesis_world(seed, &g));
+        assert_eq!(m.refs, cosmos.genesis_world(seed, &g).unwrap());
         assert!(m.conditions.has_life, "seed {seed:?}");
         let bio = m.biosphere.as_ref().expect("a genesis biosphere");
         assert!(!bio.species.is_empty() && bio.genesis);
@@ -138,10 +138,10 @@ fn ports_work_end_to_end() {
     let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
     let g = spec(PlanetPreset::Earth);
     let seed = WorldSeed(42);
-    let r = PlanetCosmos::genesis_world(&cosmos, seed, &g);
-    assert!(cosmos.may_host(&r));
-    let c = cosmos.conditions(&r);
-    let h = cosmos.planet(&r);
+    let r = PlanetCosmos::genesis_world(&cosmos, seed, &g).unwrap();
+    assert!(cosmos.may_host(&r).unwrap());
+    let c = cosmos.conditions(&r).unwrap();
+    let h = cosmos.planet(&r).unwrap();
     let card = h.card();
     assert_eq!(card.fingerprint, c.fingerprint);
     assert_eq!(card.cells, 162);
@@ -155,10 +155,10 @@ fn ports_work_end_to_end() {
     assert_eq!((patch.n, patch.elev_m.len(), patch.land.len()), (9, 81, 81));
     // Rows run from the north: the centre is the middle sample.
     assert!((patch.elev_m[40] - h.sample(10.0, 20.0).elev_m).abs() < 1.0e-6);
-    let w = cosmos.window(&r);
-    assert!(w.minds_from.unwrap().0 < cosmos.snapshot_year(&r).0 && cosmos.snapshot_year(&r).0 < w.life_until.unwrap().0);
-    let year = cosmos.snapshot_year(&r).0;
-    let bio = life.genesis_biosphere(&c, &g, year);
+    let w = cosmos.window(&r).unwrap();
+    let year = cosmos.snapshot_year(&r).unwrap().0;
+    assert!(w.minds_from.unwrap().0 < year && year < w.life_until.unwrap().0);
+    let bio = life.genesis_biosphere(&c, &g, year).unwrap();
     assert!(bio.species.iter().any(|s| s.is_human), "Earth's genesis biosphere has the template species: {c:?} {bio:?} {}", we_cosmos::life::human_can_live(&c));
     // The cheap filter: false guarantees the natural biosphere of the epoch has no template.
     let natural = life.biosphere(&c, year);
@@ -180,9 +180,9 @@ fn determinism_across_services() {
     let (a, b) = (svc(), svc());
     for seed in [0u64, 9, 23] {
         let seed = WorldSeed(seed);
-        let (ra, rb) = (a.genesis_world(seed, &g), b.genesis_world(seed, &g));
+        let (ra, rb) = (a.genesis_world(seed, &g).unwrap(), b.genesis_world(seed, &g).unwrap());
         assert_eq!(ra, rb);
-        assert_eq!(a.conditions(&ra), b.conditions(&rb));
+        assert_eq!(a.conditions(&ra).unwrap(), b.conditions(&rb).unwrap());
         assert_eq!(a.far(&ra).unwrap(), b.far(&rb).unwrap());
     }
 }

@@ -9,9 +9,14 @@ use super::chronicle::SpaceTarget;
 use super::CivWorld;
 use crate::{stream, DOM_SPACE};
 
+/// Why a target provider could not list the targets of a world.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("space targets: {0}")]
+pub struct TargetError(pub String);
+
 /// The colonisation targets of a world (fetched once per Civ, C.3.4 "targets() is fetched once").
 pub trait TargetProvider: Send + Sync + Debug {
-    fn targets(&self, world: &CivWorld) -> Vec<SpaceTarget>;
+    fn targets(&self, world: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError>;
 }
 
 /// \[NEW\] Synthetic targets. Counts and distances are invented \[unverified\]: 1-3 same-system bodies at
@@ -29,7 +34,7 @@ pub const SYSTEMS_MAX: u64 = 15;
 pub const NATIVES_P: f64 = 0.05;
 
 impl TargetProvider for SyntheticTargets {
-    fn targets(&self, w: &CivWorld) -> Vec<SpaceTarget> {
+    fn targets(&self, w: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
         let st = stream(w.seed, DOM_SPACE).sub(w.planet);
         let base = w.minds_from.unwrap_or(0.0);
         let n_same = 1 + st.u64("same") % SAME_MAX;
@@ -56,7 +61,7 @@ impl TargetProvider for SyntheticTargets {
         }
         // Nearest first: the launch pool takes the first fitting ones.
         out.sort_by(|a, b| a.ly.total_cmp(&b.ly).then(a.key.cmp(&b.key)));
-        out
+        Ok(out)
     }
 }
 
@@ -72,8 +77,8 @@ mod tests {
     #[test]
     fn synthetic_targets_are_deterministic_and_sane() {
         let w = world();
-        let a = SyntheticTargets.targets(&w);
-        assert_eq!(a, SyntheticTargets.targets(&w));
+        let a = SyntheticTargets.targets(&w).unwrap();
+        assert_eq!(a, SyntheticTargets.targets(&w).unwrap());
         assert!(a.len() >= 5 && a.len() as u64 <= SAME_MAX + SYSTEMS_MAX);
         assert!(a.iter().any(|t| t.same) && a.iter().any(|t| !t.same));
         assert!(a.windows(2).all(|p| p[0].ly <= p[1].ly));
@@ -93,7 +98,7 @@ mod tests {
         for seed in 0..8u64 {
             let mut w = world();
             w.seed = seed;
-            let t = SyntheticTargets.targets(&w);
+            let t = SyntheticTargets.targets(&w).unwrap();
             let prof = w.profile(0);
             let base = Civ::new(CivMode::Chronicle { gifts: vec![], doom: false, targets: vec![] }, w.clone()).chronicle(0).unwrap();
             let mut h = base.legacy();

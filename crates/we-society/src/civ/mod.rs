@@ -6,7 +6,7 @@ pub mod space;
 pub mod tree;
 
 use crate::tech::{tech, tier_from_rung, Species, CIV_BASE_YIELD, FIRE_MIN_O2_BAR};
-use crate::{stream, DOM_CIV, DOM_CIV_BODY, DOM_CIV_STEP};
+use crate::{stream, DOM_CIV, DOM_CIV_STEP};
 use chronicle::{fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, SpaceTarget, BIO_EPOCH, RUIN_EPOCHS};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ use tree::{KnowMask, Tag, TagMask};
 use we_contracts::genesis::{TechConfig, TechTier};
 use we_contracts::keys::SpeciesId;
 use we_contracts::scales::Habitat;
-use we_contracts::world::{Biosphere, PlanetConditions};
+use we_contracts::world::{Biosphere, PlanetConditions, SpeciesProfile};
 use we_core::math;
 
 pub type Year = i64;
@@ -24,6 +24,14 @@ pub type Year = i64;
 pub struct Body {
     pub grip: f64,
     pub cap: u8,
+}
+
+impl Body {
+    /// The body of a species profile (s04b C.3.1 step 2, \[NEW\]: read from the profile, which
+    /// carries the manipulator grade and the tech ceiling).
+    pub fn of(p: &SpeciesProfile) -> Body {
+        Body { grip: p.manipulator, cap: p.tech_cap }
+    }
 }
 
 /// Everything the civilisation needs to know about its planet and minds.
@@ -63,18 +71,8 @@ impl CivWorld {
     pub fn new(c: &PlanetConditions, b: &Biosphere, stores: Stores) -> CivWorld {
         let seed = c.planet.seed.0;
         let species: Vec<Species> = b.species.iter().map(Species::from_profile).collect();
-        let bodies = b
-            .species
-            .iter()
-            .map(|p| {
-                if p.is_human {
-                    Body { grip: 0.9, cap: 16 }
-                } else {
-                    let u = stream(seed, DOM_CIV_BODY).unit(p.species_id);
-                    Body { grip: 0.3 + 0.6 * u, cap: if p.fire { 12 + (5.0 * u).floor() as u8 } else { 9 } }
-                }
-            })
-            .collect();
+        // C.3.1 step 2 [NEW]: the species' own manipulator grade and tech ceiling (s03 3.30).
+        let bodies = b.species.iter().map(Body::of).collect();
         CivWorld {
             seed,
             planet: c.planet.planet_id.0,

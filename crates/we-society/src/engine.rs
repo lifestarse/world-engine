@@ -107,6 +107,9 @@ pub enum SocietyError {
     /// The household pack has no job open at the home (F.5 job draw).
     #[error("household: {0}")]
     Household(#[from] crate::household::PackError),
+    /// The space-branch target provider could not list the targets (s04b C.3.4).
+    #[error(transparent)]
+    Targets(#[from] crate::civ::space::TargetError),
 }
 
 /// Earth 2026 people and land area (s04b F.4 step 2): 55.0 people per km2 of land.
@@ -235,7 +238,7 @@ impl SocietyEngine {
         let cw = CivWorld::new(c, b, surface.stores());
         if let (CivMode::Chronicle { targets, .. }, TechConfig::Chronicle(cfg)) = (&mut mode, &self.tech) {
             if cfg.space {
-                *targets = self.targets.targets(&cw);
+                *targets = self.targets.targets(&cw)?;
             }
         }
         let ck = format!("{}|{:?}|{:?}", surface.fingerprint.hex(), mode, cw);
@@ -1070,6 +1073,7 @@ pub(crate) mod tests {
             sea_fraction: card.sea_fraction,
             land_fraction: card.land_fraction,
             ice_fraction: card.ice_fraction,
+            hydrothermal_vents: false,
             solar_day_h: card.solar_day_h,
             year_days: card.year_days,
             has_life: true,
@@ -1085,6 +1089,7 @@ pub(crate) mod tests {
         SpeciesProfile {
             species_id: SpeciesId(id), is_human: human, solo_mind: false, name: format!("sp{id}"), habitat, diet: prop(if human { "omnivore" } else { "filter" }), fire: human,
             density: 1.0, communication: we_contracts::scales::Communication::ALL[0], lifespan_y: 70.0, maturity_y: 16.0, o2_min_bar: 0.1, t_min_c: -15.0, t_max_c: 40.0, p_min_bar: 0.3, p_max_bar: 3.0,
+            mass_kg: 70.0, sex_system: we_contracts::scales::SexSystem::Two, manipulator: if human { 0.9 } else { 0.5 }, tech_cap: if human { 16 } else { 9 },
         }
     }
 

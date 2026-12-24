@@ -279,6 +279,10 @@ pub fn human_profile() -> SpeciesProfile {
         t_max_c: 38.0,
         p_min_bar: 0.3,
         p_max_bar: 3.0,
+        mass_kg: 70.0,
+        sex_system: we_contracts::scales::SexSystem::Two,
+        manipulator: 1.0,
+        tech_cap: 16,
     }
 }
 
@@ -340,6 +344,10 @@ impl Species {
             t_max_c: row.temp_c.1,
             p_min_bar: p_min,
             p_max_bar: p_max,
+            mass_kg: self.mass_kg,
+            sex_system: self.sex_system.to_contract(),
+            manipulator: self.grip,
+            tech_cap: self.tech_cap,
         }
     }
     pub fn has(&self, s: Sense) -> bool {
@@ -546,6 +554,7 @@ pub(crate) mod tests {
             sea_fraction: 0.7,
             land_fraction: 0.3,
             ice_fraction: 0.05,
+            hydrothermal_vents: false,
             solar_day_h: 24.0,
             year_days: 365.25,
             has_life: true,

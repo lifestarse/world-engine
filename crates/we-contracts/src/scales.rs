@@ -17,6 +17,13 @@ scale!(
     /// Biological sex of a body.
     Sex { Female => "female", Male => "male" });
 scale!(
+    /// \[NEW\] Sex system of a species (s03 3.30): which body sexes it has. The `Sex` of a body
+    /// stays the two-valued contract scale; this says how many the species really has.
+    SexSystem {
+        Two => "two", Hermaphrodite => "hermaphrodite", Unisex => "unisex", Three => "three", Four => "four",
+        Sequential => "sequential", Swarm => "swarm", Colony => "colony"
+    });
+scale!(
     /// Where a species lives (s01 3.4).
     Habitat { Land => "land", Water => "water", Underground => "underground" });
 scale!(

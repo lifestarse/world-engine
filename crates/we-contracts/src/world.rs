@@ -53,6 +53,8 @@ pub struct PlanetConditions {
     pub sea_fraction: f64,
     pub land_fraction: f64,
     pub ice_fraction: f64,
+    /// Hydrothermal vents under a sea (s03 8.10: plate tectonics or strong volcanism, and a sea).
+    pub hydrothermal_vents: bool,
     pub solar_day_h: f64,
     /// In Earth days.
     pub year_days: f64,
@@ -109,7 +111,18 @@ pub struct SpeciesProfile {
     pub t_max_c: f64,
     pub p_min_bar: f64,
     pub p_max_bar: f64,
+    /// Typical adult body mass, kg (s03 3.30).
+    pub mass_kg: f64,
+    /// The species' own sex system (s03 3.30).
+    pub sex_system: SexSystem,
+    /// Manipulator grade (grip, dexterity) 0..1 (s03 3.30; s04b C.3.1 step 2).
+    pub manipulator: f64,
+    /// Highest tech tier the body allows, 0..=16 (s03 3.30, 8.10; s04b C.3.1 step 2).
+    pub tech_cap: u8,
 }
+
+/// Highest tech tier of the scale (`SpeciesProfile::tech_cap` <= this).
+pub const TECH_CAP_MAX: u8 = 16;
 
 impl Record for SpeciesProfile {
     fn errors(&self) -> Vec<ContractError> {
@@ -126,6 +139,9 @@ impl Record for SpeciesProfile {
         e.nonneg("species.p_min_bar", self.p_min_bar);
         e.nonneg("species.p_max_bar", self.p_max_bar);
         e.rule(self.p_min_bar > self.p_max_bar, "species.p_min_bar", "empty pressure window");
+        e.positive("species.mass_kg", self.mass_kg);
+        e.share("species.manipulator", self.manipulator);
+        e.rule(self.tech_cap > TECH_CAP_MAX, "species.tech_cap", "above the highest tech tier");
         e.finish()
     }
 }

@@ -15,7 +15,7 @@ pub use biology::{
 };
 pub use fauna::{animal_fits, diet_prey, fauna, Animal};
 pub use perception::{can_signal, detect, recognizes, shared_channel, SenseMap, SenseSet};
-pub use service::{Always, BiosphereBuild, LifeEnv, LifeService, Never, Placement, Scaled, Uniform};
+pub use service::{Always, BiosphereBuild, LifeService, Never, Placement, Scaled, Uniform};
 pub use species::{
     biocard, epoch_of, human, human_can_live, human_profile, is_template, make_species, minds, plan_can_live, plan_fits, world_of, BioCard, Species,
     BIO_EPOCH_YEARS, HUMAN_ID,

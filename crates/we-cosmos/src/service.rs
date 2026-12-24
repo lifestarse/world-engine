@@ -9,6 +9,7 @@ use crate::habitat::{life_span_with, HabitatOptions, LifeSpan};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use we_contracts::error::PortResult;
 use we_contracts::genesis::{GenesisSpec, PlanetPreset};
 use we_contracts::keys::BiomeKey;
 use we_contracts::ports::{PlanetCosmos, PlanetHandle};
@@ -421,6 +422,7 @@ pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan) -> Pla
         sea_fraction: s.sea_fraction.clamp(0.0, 1.0),
         land_fraction: s.land_fraction.clamp(0.0, 1.0),
         ice_fraction: s.ice_fraction.clamp(0.0, 1.0),
+        hydrothermal_vents: hydrothermal_vents(&handle.planet),
         solar_day_h: handle.solar_day_h(),
         year_days: b.year_days,
         has_life: a.life,
@@ -432,67 +434,52 @@ pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan) -> Pla
     }
 }
 
-fn fail(what: &str, e: CosmosError) -> ! {
-    panic!("cosmos port: {what}: {e}")
+/// Does the planet have hydrothermal vents (s03 8.10): plate tectonics or strong volcanism, and a
+/// sea for the vents to be under.
+pub fn hydrothermal_vents(planet: &Planet) -> bool {
+    let i = &planet.interior;
+    let own = planet.has_hydrothermal_vents();
+    debug_assert_eq!(own, i.plate_tectonics || matches!(i.volcanism, we_planet::Volcanism::High | we_planet::Volcanism::Extreme));
+    planet.has_sea() && own
 }
 
-/// The infallible port. Bad paths are folded into the tree (each component modulo its fan-out);
-/// a forged ref or a planet that cannot be generated is a programming error and panics with the
-/// cause. Use the `try_*` methods to handle errors.
+/// The port: every error reaches the caller (`PortError`); a path outside the tree is refused,
+/// never folded into another planet, and a forged ref is `ForgedRef`, never a panic.
 impl PlanetCosmos for PlanetCosmosService {
-    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PlanetRef {
-        match self.try_genesis_world(seed, spec) {
-            Ok(r) => r,
-            Err(_) => {
-                let folded = match &spec.planet_preset {
-                    PlanetPreset::Path(p) => GenesisSpec { planet_preset: PlanetPreset::Path(fold_path(seed, *p)), ..spec.clone() },
-                    _ => spec.clone(),
-                };
-                self.try_genesis_world(seed, &folded).unwrap_or_else(|e| fail("genesis_world", e))
-            }
-        }
+    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PortResult<PlanetRef> {
+        Ok(self.try_genesis_world(seed, spec)?)
     }
-    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PlanetRef {
-        self.try_planet_ref(seed, fold_path(seed, path)).unwrap_or_else(|e| fail("planet_ref", e))
+    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef> {
+        Ok(self.try_planet_ref(seed, path)?)
     }
-    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> Vec<PlanetRef> {
-        let f = fold_path(seed, [system[0], system[1], system[2], system[3], 0]);
-        self.try_planets_of(seed, [f[0], f[1], f[2], f[3]]).unwrap_or_else(|e| fail("planets_of", e))
+    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> PortResult<Vec<PlanetRef>> {
+        Ok(self.try_planets_of(seed, system)?)
     }
-    fn may_host(&self, r: &PlanetRef) -> bool {
-        self.try_may_host(r).unwrap_or_else(|e| fail("may_host", e))
+    fn may_host(&self, r: &PlanetRef) -> PortResult<bool> {
+        Ok(self.try_may_host(r)?)
     }
-    fn conditions(&self, r: &PlanetRef) -> PlanetConditions {
-        self.try_conditions(r).unwrap_or_else(|e| fail("conditions", e))
+    fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions> {
+        Ok(self.try_conditions(r)?)
     }
-    fn planet(&self, r: &PlanetRef) -> Arc<dyn PlanetHandle> {
-        self.try_planet(r).unwrap_or_else(|e| fail("planet", e))
+    fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>> {
+        Ok(self.try_planet(r)?)
     }
     fn cache_info(&self) -> CacheInfo {
         self.planets_cached()
     }
-    fn snapshot_year(&self, r: &PlanetRef) -> CosmicYear {
-        CosmicYear(self.try_snapshot_year(r).unwrap_or_else(|e| fail("snapshot_year", e)))
+    fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear> {
+        Ok(CosmicYear(self.try_snapshot_year(r)?))
     }
-    fn window(&self, r: &PlanetRef) -> LifeWindow {
-        let w = self.life_span(r).unwrap_or_else(|e| fail("window", e));
-        LifeWindow { minds_from: w.minds_from.map(CosmicYear), life_until: w.life_until.map(CosmicYear) }
+    fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow> {
+        let w = self.life_span(r)?;
+        Ok(LifeWindow { minds_from: w.minds_from.map(CosmicYear), life_until: w.life_until.map(CosmicYear) })
     }
-}
-
-/// Fold any signed path into the tree: each component modulo its parent's fan-out.
-pub fn fold_path(seed: WorldSeed, path: [i64; 5]) -> [i64; 5] {
-    let mut out = [0u64; 5];
-    for i in 0..5 {
-        let f = address::fanout(seed, &out[..i]).max(1);
-        out[i] = (i128::from(path[i]).rem_euclid(i128::from(f))) as u64;
-    }
-    path_to_i64(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_contracts::error::PortError;
     use we_contracts::validate::Record;
 
     fn svc() -> PlanetCosmosService {
@@ -508,7 +495,7 @@ mod tests {
     fn refs_and_refusals() {
         let s = svc();
         let r = s.try_planet_ref(S, [1, 2, 3, 4, 0]).unwrap();
-        assert_eq!(r, s.planet_ref(S, [1, 2, 3, 4, 0]));
+        assert_eq!(r, s.planet_ref(S, [1, 2, 3, 4, 0]).unwrap());
         assert!(s.try_planet_ref(S, [1, 2, 3, 100_000_000_000, 0]).is_err(), "star index 1e11");
         assert!(s.try_planet_ref(S, [1, 2, 3, 4, 12]).is_err());
         assert!(s.try_planet_ref(S, [-1, 2, 3, 4, 0]).is_err());
@@ -520,9 +507,16 @@ mod tests {
         assert_eq!(s.far(&forged), Err(CosmosError::ForgedRef));
         assert_eq!(s.try_planet(&forged).err(), Some(CosmosError::ForgedRef));
         assert_eq!(s.try_may_host(&forged), Err(CosmosError::ForgedRef));
-        // The port folds bad paths instead of failing.
-        let folded = s.planet_ref(S, [-1, 200, 3, 4, 99]);
-        assert!(s.check_ref(&folded).is_ok());
+        // The port refuses bad paths and forged refs with the cause (no folding, no panic).
+        assert!(matches!(s.planet_ref(S, [-1, 200, 3, 4, 99]), Err(PortError::BadAddress(_))));
+        assert!(matches!(s.planets_of(S, [1, 2, 3, -4]), Err(PortError::BadAddress(_))));
+        assert_eq!(PlanetCosmos::conditions(&s, &forged), Err(PortError::ForgedRef));
+        assert_eq!(PlanetCosmos::may_host(&s, &forged), Err(PortError::ForgedRef));
+        assert!(PlanetCosmos::planet(&s, &forged).is_err());
+        assert_eq!(PlanetCosmos::window(&s, &forged), Err(PortError::ForgedRef));
+        assert_eq!(PlanetCosmos::snapshot_year(&s, &forged), Err(PortError::ForgedRef));
+        let bad_path = GenesisSpec { planet_preset: PlanetPreset::Path([-1, 0, 0, 0, 0]), ..GenesisSpec::default() };
+        assert!(matches!(PlanetCosmos::genesis_world(&s, S, &bad_path), Err(PortError::BadAddress(_))));
     }
 
     #[test]
@@ -558,8 +552,9 @@ mod tests {
             assert_eq!(serde_json::from_str::<PlanetConditions>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
             assert_eq!(c.fingerprint, p.fingerprint);
             assert!(c.solar_day_h > 0.0, "a locked planet has a numeric day too");
-            assert_eq!(PlanetCosmos::conditions(&s, &r), c);
-            assert_eq!(PlanetCosmos::planet(&s, &r).fingerprint(), p.fingerprint);
+            assert_eq!(PlanetCosmos::conditions(&s, &r).unwrap(), c);
+            assert_eq!(PlanetCosmos::planet(&s, &r).unwrap().fingerprint(), p.fingerprint);
+            assert_eq!(c.hydrothermal_vents, hydrothermal_vents(&p.planet), "the vents travel in the conditions");
         }
     }
 
@@ -598,7 +593,7 @@ mod tests {
                 minded += 1;
                 assert!(bio < m && m < until);
             }
-            let port = PlanetCosmos::window(&s, &r);
+            let port = PlanetCosmos::window(&s, &r).unwrap();
             assert_eq!(port.minds_from.map(|y| y.0), w.minds_from);
         }
         assert!(alive > 10 && minded > 0, "{alive} / {minded}");
@@ -643,6 +638,5 @@ mod tests {
         let p = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Path(other.path), ..GenesisSpec::default() }).unwrap();
         assert_eq!(p, other);
         assert_eq!(s.far(&first).unwrap(), plain_first);
-        assert_eq!(fold_path(S, [3, 4, 5, 6, 0]), [3, 4, 5, 6, 0]);
     }
 }

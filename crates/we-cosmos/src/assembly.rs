@@ -7,7 +7,7 @@
 use crate::chain::{Origin, Resolved, SystemStar};
 use crate::error::{CosmosError, CosmosResult};
 use crate::habitat::LifeSpan;
-use crate::life::service::{BiosphereResolved, LifeEnv, LifeService};
+use crate::life::service::{BiosphereResolved, LifeService};
 use crate::service::{PlanetCosmosService, SurfaceHandle};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use we_core::event::{Audience, EventPayload};
 use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::rng::{Domain, Stream};
-use we_planet::{Boundary, Planet, Volcanism};
+use we_planet::{Boundary, Planet};
 use we_sky::calendar::{Calendar, CalendarConfig};
 use we_sky::weather::climate::ClimateColumns;
 use we_sky::weather::engine::WeatherEngine;
@@ -78,7 +78,6 @@ pub struct PlanetModel {
     pub weather: Arc<WeatherEngine>,
     pub conditions: PlanetConditions,
     pub window: LifeSpan,
-    pub env: LifeEnv,
     /// Set by [`PlanetModel::with_life`].
     pub biosphere: Option<Biosphere>,
     pub fingerprints: ModelFingerprints,
@@ -207,15 +206,6 @@ pub fn mirror_system(seed: WorldSeed, res: &Resolved, sky: &PlanetSystem) -> Sta
     }
 }
 
-/// Does the planet have hydrothermal vents (s03 8.10): plate tectonics or strong volcanism, and a sea.
-pub fn life_env(planet: &Planet) -> LifeEnv {
-    let i = &planet.interior;
-    // The planet model's own vent rule (s03 8.10), plus a sea for the vents to be under.
-    let own = planet.has_hydrothermal_vents();
-    debug_assert_eq!(own, i.plate_tectonics || matches!(i.volcanism, Volcanism::High | Volcanism::Extreme));
-    LifeEnv { vents: planet.has_sea() && own }
-}
-
 /// Assemble the model of a planet. Fails with `NoSky` for the rare planet whose star or orbit is
 /// outside the sky model's ranges.
 pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<PlanetModel> {
@@ -239,7 +229,6 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
         star: res.star.clone(),
         host: res.star.host.clone(),
         system,
-        env: life_env(&planet),
         surface,
         planet,
         sky,
@@ -258,7 +247,7 @@ pub fn assemble_world(cosmos: &PlanetCosmosService, life: &LifeService, seed: Wo
     let r = cosmos.try_genesis_world(seed, spec)?;
     let mut model = assemble(cosmos, &r)?;
     let year = model.window.snapshot;
-    model.with_life(life, spec, year);
+    model.with_life(life, spec, year)?;
     Ok(model)
 }
 
@@ -575,10 +564,10 @@ fn boundary_kind(b: Boundary) -> Option<CataclysmBoundaryKind> {
 }
 
 impl PlanetModel {
-    /// Resolve the genesis biosphere (the model's vents are told to the life service first).
-    pub fn with_life(&mut self, life: &LifeService, spec: &GenesisSpec, year: f64) {
-        life.set_env(self.refs.planet_id, self.env);
-        self.biosphere = Some(life.genesis_biosphere(&self.conditions, spec, year));
+    /// Resolve the genesis biosphere (the planet's vents travel in `conditions`).
+    pub fn with_life(&mut self, life: &LifeService, spec: &GenesisSpec, year: f64) -> CosmosResult<()> {
+        self.biosphere = Some(life.genesis_biosphere(&self.conditions, spec, year)?);
+        Ok(())
     }
 
     /// The audit record to log at first materialization.

@@ -5,6 +5,7 @@
 
 use crate::consistency::{home_setup_errors, population_errors};
 use crate::control::Observation;
+use crate::error::{PortError, PortResult};
 use crate::genesis::{GenesisSpec, GiftKey, HomeSpec, TechTier};
 use crate::keys::*;
 use crate::ports::*;
@@ -133,25 +134,37 @@ impl ToyCosmos {
 }
 
 impl PlanetCosmos for ToyCosmos {
-    fn genesis_world(&self, seed: WorldSeed, _spec: &GenesisSpec) -> PlanetRef {
+    fn genesis_world(&self, seed: WorldSeed, _spec: &GenesisSpec) -> PortResult<PlanetRef> {
         // The first hosting planet of system 0.
-        (0..).map(|k| self.planet_ref(seed, [0, 0, 0, 0, k])).find(|r| self.may_host(r)).expect("some planet hosts")
+        for k in 0..64 {
+            let r = self.planet_ref(seed, [0, 0, 0, 0, k])?;
+            if self.may_host(&r)? {
+                return Ok(r);
+            }
+        }
+        Err(PortError::Unavailable { what: "genesis world", reason: "no hosting planet in system 0".into() })
     }
-    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PlanetRef {
-        let h = fp(&(seed, path)).low_u64() >> 1; // 63-bit hash id
-        PlanetRef { seed, path, planet_id: PlanetId(h) }
+    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef> {
+        if path.iter().any(|c| *c < 0) {
+            return Err(PortError::BadAddress(format!("{path:?}")));
+        }
+        Ok(ToyCosmos::make_ref(seed, path))
     }
-    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> Vec<PlanetRef> {
+    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> PortResult<Vec<PlanetRef>> {
+        if system.iter().any(|c| *c < 0) {
+            return Err(PortError::BadAddress(format!("{system:?}")));
+        }
         let n = Stream::root(seed).sub("planets").below(fp(&system).low_u64(), 6) as i64 + 1;
-        (0..n).map(|k| self.planet_ref(seed, [system[0], system[1], system[2], system[3], k])).collect()
+        Ok((0..n).map(|k| ToyCosmos::make_ref(seed, [system[0], system[1], system[2], system[3], k])).collect())
     }
-    fn may_host(&self, r: &PlanetRef) -> bool {
-        r.path[4] % 2 == 1
+    fn may_host(&self, r: &PlanetRef) -> PortResult<bool> {
+        ToyCosmos::check(r)?;
+        Ok(r.path[4] % 2 == 1)
     }
-    fn conditions(&self, r: &PlanetRef) -> PlanetConditions {
-        let life = self.may_host(r);
-        let card = self.planet(r).card();
-        PlanetConditions {
+    fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions> {
+        let life = self.may_host(r)?;
+        let card = self.planet(r)?.card();
+        Ok(PlanetConditions {
             planet: r.clone(),
             world_type: card.world_type,
             star_class: "G2V".into(),
@@ -164,6 +177,7 @@ impl PlanetCosmos for ToyCosmos {
             sea_fraction: card.sea_fraction,
             land_fraction: card.land_fraction,
             ice_fraction: 0.0,
+            hydrothermal_vents: false,
             solar_day_h: card.solar_day_h,
             year_days: card.year_days,
             has_life: life,
@@ -172,30 +186,48 @@ impl PlanetCosmos for ToyCosmos {
             minds_from: life.then_some(CosmicYear(4.0e9)),
             life_until: life.then_some(CosmicYear(5.5e9)),
             fingerprint: card.fingerprint,
-        }
+        })
     }
-    fn planet(&self, r: &PlanetRef) -> Arc<dyn PlanetHandle> {
+    fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>> {
+        ToyCosmos::check(r)?;
         let mut c = self.cache.borrow_mut();
         if let Some(p) = c.get(r) {
-            return p.clone();
+            return Ok(p.clone());
         }
         if c.len() >= self.limit {
-            let first = c.keys().next().cloned().expect("non-empty");
-            c.remove(&first);
+            if let Some(first) = c.keys().next().cloned() {
+                c.remove(&first);
+            }
         }
         let p = Arc::new(ToyPlanet { r: r.clone(), cells: 16 });
         c.insert(r.clone(), p.clone());
-        p
+        Ok(p)
     }
     fn cache_info(&self) -> CacheInfo {
         CacheInfo { planets: self.cache.borrow().len(), limit: self.limit }
     }
-    fn snapshot_year(&self, _r: &PlanetRef) -> CosmicYear {
-        CosmicYear(4.6e9)
+    fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear> {
+        ToyCosmos::check(r)?;
+        Ok(CosmicYear(4.6e9))
     }
-    fn window(&self, r: &PlanetRef) -> LifeWindow {
-        let life = self.may_host(r);
-        LifeWindow { minds_from: life.then_some(CosmicYear(4.0e9)), life_until: life.then_some(CosmicYear(5.5e9)) }
+    fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow> {
+        let life = self.may_host(r)?;
+        Ok(LifeWindow { minds_from: life.then_some(CosmicYear(4.0e9)), life_until: life.then_some(CosmicYear(5.5e9)) })
+    }
+}
+
+impl ToyCosmos {
+    fn make_ref(seed: WorldSeed, path: [i64; 5]) -> PlanetRef {
+        let h = fp(&(seed, path)).low_u64() >> 1; // 63-bit hash id
+        PlanetRef { seed, path, planet_id: PlanetId(h) }
+    }
+    /// A ref whose id does not match its path is forged.
+    fn check(r: &PlanetRef) -> PortResult<()> {
+        if ToyCosmos::make_ref(r.seed, r.path) == *r {
+            Ok(())
+        } else {
+            Err(PortError::ForgedRef)
+        }
     }
 }
 
@@ -221,6 +253,10 @@ fn human() -> SpeciesProfile {
         t_max_c: 45.0,
         p_min_bar: 0.5,
         p_max_bar: 3.0,
+        mass_kg: 65.0,
+        sex_system: SexSystem::Two,
+        manipulator: 0.9,
+        tech_cap: 16,
     }
 }
 
@@ -240,39 +276,44 @@ fn draft(p: &SpeciesProfile, sex: Sex, age: f64) -> BodyDraft {
 }
 
 impl Life for ToyLife {
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> bool {
-        ToyCosmos::new().window(r).minds_from.is_some_and(|m| m.0 <= year.0)
+    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool> {
+        Ok(ToyCosmos::new().window(r)?.minds_from.is_some_and(|m| m.0 <= year.0))
     }
-    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> Option<Biosphere> {
-        let minds = c.minds_from?;
-        (year.0 >= minds.0 && c.life_until.is_none_or(|u| year.0 < u.0)).then(|| Biosphere {
+    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>> {
+        let Some(minds) = c.minds_from else { return Ok(None) };
+        Ok((year.0 >= minds.0 && c.life_until.is_none_or(|u| year.0 < u.0)).then(|| Biosphere {
             planet: c.planet.clone(),
             epoch: 0,
             year,
             species: vec![human()],
             shares: vec![1.0],
             genesis: false,
-        })
+        }))
     }
-    fn genesis_biosphere(&self, c: &PlanetConditions, _spec: &GenesisSpec, year: CosmicYear) -> Biosphere {
-        Biosphere { planet: c.planet.clone(), epoch: 0, year, species: vec![human()], shares: vec![1.0], genesis: true }
+    fn genesis_biosphere(&self, c: &PlanetConditions, _spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere> {
+        Ok(Biosphere { planet: c.planet.clone(), epoch: 0, year, species: vec![human()], shares: vec![1.0], genesis: true })
     }
-    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> BodyFacts {
+    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> PortResult<BodyFacts> {
+        if !(age_years.is_finite() && age_years >= 0.0) {
+            return Err(PortError::BadArg(format!("age {age_years}")));
+        }
         let imprint = Stream::root(seed).sub("imprint").unit(p.species_id.0);
-        BodyFacts { species_id: p.species_id, is_human: p.is_human, solo_mind: p.solo_mind, imprint, age_years }
+        Ok(BodyFacts { species_id: p.species_id, is_human: p.is_human, solo_mind: p.solo_mind, imprint, age_years })
     }
-    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> BodyDraft {
+    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> PortResult<BodyDraft> {
         let sex = if rng.chance("sex", 0.5) { Sex::Female } else { Sex::Male };
-        draft(p, sex, rng.range_f64("age", 0.0, p.maturity_y))
+        Ok(draft(p, sex, rng.range_f64("age", 0.0, p.maturity_y)))
     }
-    fn genesis_body(&self, spec: &GenesisSpec, rng: Stream) -> BodyDraft {
-        let p = human();
+    fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft> {
         let sex = spec.sex.unwrap_or(if rng.chance("sex", 0.5) { Sex::Female } else { Sex::Male });
         let age = spec.age_years.unwrap_or_else(|| rng.range_f64("age", p.maturity_y, 40.0));
-        draft(&p, sex, age)
+        Ok(draft(p, sex, age))
     }
-    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> f64 {
-        (age_years / p.maturity_y).clamp(0.0, 1.0)
+    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64> {
+        if !(age_years.is_finite() && age_years >= 0.0) {
+            return Err(PortError::BadArg(format!("age {age_years}")));
+        }
+        Ok((age_years / p.maturity_y).clamp(0.0, 1.0))
     }
 }
 
@@ -482,38 +523,42 @@ impl ScenePort for ToyScenes {
 
 fn world() -> (ToyCosmos, PlanetRef, PlanetConditions, Biosphere) {
     let cos = ToyCosmos::new();
-    let r = cos.genesis_world(WorldSeed(42), &GenesisSpec::default());
-    let c = cos.conditions(&r);
-    let b = ToyLife.biosphere(&c, cos.snapshot_year(&r)).expect("minds");
+    let r = cos.genesis_world(WorldSeed(42), &GenesisSpec::default()).unwrap();
+    let c = cos.conditions(&r).unwrap();
+    let b = ToyLife.biosphere(&c, cos.snapshot_year(&r).unwrap()).unwrap().expect("minds");
     (cos, r, c, b)
 }
 
 #[test]
 fn planet_and_cosmos_contracts() {
     let (cos, r, c, _) = world();
-    assert!(cos.may_host(&r));
+    assert!(cos.may_host(&r).unwrap());
     assert!(c.check().is_ok(), "{:?}", c.errors());
     // Same ref -> same fingerprint, through the cache and after eviction.
-    let fp1 = cos.planet(&r).fingerprint();
+    let fp1 = cos.planet(&r).unwrap().fingerprint();
     for k in 0..4 {
-        cos.planet(&cos.planet_ref(WorldSeed(42), [9, 9, 9, 9, k]));
+        cos.planet(&cos.planet_ref(WorldSeed(42), [9, 9, 9, 9, k]).unwrap()).unwrap();
     }
     assert!(cos.cache_info().planets <= cos.cache_info().limit);
-    assert_eq!(cos.planet(&r).fingerprint(), fp1);
-    assert_eq!(ToyCosmos::new().planet(&r).fingerprint(), fp1);
+    assert_eq!(cos.planet(&r).unwrap().fingerprint(), fp1);
+    assert_eq!(ToyCosmos::new().planet(&r).unwrap().fingerprint(), fp1);
     // A different seed gives a different planet.
-    assert_ne!(cos.planet_ref(WorldSeed(43), r.path).planet_id, r.planet_id);
+    assert_ne!(cos.planet_ref(WorldSeed(43), r.path).unwrap().planet_id, r.planet_id);
     // may_host false GUARANTEES no life.
-    for pr in cos.planets_of(WorldSeed(42), [0, 0, 0, 0]) {
-        if !cos.may_host(&pr) {
-            let pc = cos.conditions(&pr);
+    for pr in cos.planets_of(WorldSeed(42), [0, 0, 0, 0]).unwrap() {
+        if !cos.may_host(&pr).unwrap() {
+            let pc = cos.conditions(&pr).unwrap();
             assert!(!pc.has_life && pc.minds_from.is_none());
-            assert!(ToyLife.biosphere(&pc, CosmicYear(4.6e9)).is_none());
-            assert!(!ToyLife.may_have_humans(&pr, CosmicYear(4.6e9)));
-            assert_eq!(cos.window(&pr), LifeWindow::default());
+            assert!(ToyLife.biosphere(&pc, CosmicYear(4.6e9)).unwrap().is_none());
+            assert!(!ToyLife.may_have_humans(&pr, CosmicYear(4.6e9)).unwrap());
+            assert_eq!(cos.window(&pr).unwrap(), LifeWindow::default());
         }
     }
-    let p = cos.planet(&r);
+    // Bad input is an error, never folded into another planet or a panic.
+    assert!(matches!(cos.planet_ref(WorldSeed(42), [-1, 0, 0, 0, 0]), Err(PortError::BadAddress(_))));
+    let forged = PlanetRef { planet_id: PlanetId(r.planet_id.0 ^ 1), ..r.clone() };
+    assert_eq!(cos.conditions(&forged), Err(PortError::ForgedRef));
+    let p = cos.planet(&r).unwrap();
     let card = p.card();
     assert!(card.check().is_ok());
     assert!(p.cell(CellId(card.cells)).is_none());
@@ -529,26 +574,28 @@ fn life_contracts() {
     let (_, r, c, b) = world();
     assert!(b.check().is_ok());
     assert!(b.has_human());
-    assert!(ToyLife.may_have_humans(&r, b.year));
+    assert!(ToyLife.may_have_humans(&r, b.year).unwrap());
     let p = &b.species[0];
+    assert!(p.check().is_ok(), "{:?}", p.errors());
     let st = Stream::root(WorldSeed(7)).sub("young");
-    let d1 = ToyLife.young_body(p, st);
-    assert_eq!(d1, ToyLife.young_body(p, st), "same stream, same body");
+    let d1 = ToyLife.young_body(p, st).unwrap();
+    assert_eq!(d1, ToyLife.young_body(p, st).unwrap(), "same stream, same body");
     assert!(d1.check().is_ok());
     let spec = GenesisSpec { sex: Some(Sex::Female), age_years: Some(30.0), ..GenesisSpec::default() };
-    let g = ToyLife.genesis_body(&spec, st);
+    let g = ToyLife.genesis_body(p, &spec, st).unwrap();
     assert_eq!((g.sex, g.age_years, g.stage), (Sex::Female, 30.0, LifeStage::Adult));
-    assert!(ToyLife.genesis_biosphere(&c, &spec, b.year).genesis);
-    let f = ToyLife.body_facts(p, WorldSeed(7), 30.0);
+    assert!(ToyLife.genesis_biosphere(&c, &spec, b.year).unwrap().genesis);
+    let f = ToyLife.body_facts(p, WorldSeed(7), 30.0).unwrap();
     assert!(f.check().is_ok());
-    assert_eq!(f, ToyLife.body_facts(p, WorldSeed(7), 30.0));
-    assert_eq!(ToyLife.brain_power(p, 40.0), 1.0);
+    assert_eq!(f, ToyLife.body_facts(p, WorldSeed(7), 30.0).unwrap());
+    assert_eq!(ToyLife.brain_power(p, 40.0).unwrap(), 1.0);
+    assert!(ToyLife.brain_power(p, f64::NAN).is_err(), "a bad age is an error, not a made-up value");
 }
 
 #[test]
 fn society_contracts() {
     let (cos, r, c, b) = world();
-    let planet = cos.planet(&r);
+    let planet = cos.planet(&r).unwrap();
     let m = ToySociety.political_map(planet.as_ref(), &c, &b, b.year, &[]);
     assert_eq!(population_errors(&m), vec![], "MUST pass population_errors");
     assert!(m.check().is_ok());
@@ -575,14 +622,14 @@ fn society_contracts() {
 #[test]
 fn scene_contracts() {
     let (cos, r, c, b) = world();
-    let planet = cos.planet(&r);
+    let planet = cos.planet(&r).unwrap();
     let (_, home) = ToySociety.genesis_home(planet.as_ref(), &c, &b, &GenesisSpec::default(), b.year);
     let req = SceneRequest {
         seed: WorldSeed(42),
         minute: Minute(600),
         place_key: SceneKey::new("street").unwrap(),
         point: home.point.clone(),
-        body: ToyLife.genesis_body(&GenesisSpec::default(), Stream::root(WorldSeed(42)).sub("body")),
+        body: ToyLife.genesis_body(&b.species[0], &GenesisSpec::default(), Stream::root(WorldSeed(42)).sub("body")).unwrap(),
         roster: vec![SpeciesCount { species_id: b.species[0].species_id, people: 3 }],
         contacts: vec![],
         spot: None,

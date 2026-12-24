@@ -51,3 +51,23 @@ impl ContractError {
 }
 
 pub type ContractResult<T> = Result<T, ContractError>;
+
+/// Why a subsystem port (`PlanetCosmos`, `Life`) could not answer. Ports never fold bad input into
+/// some other value and never panic: the caller gets the cause.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum PortError {
+    /// An address path outside the tree (a component outside its fan-out, a negative index...).
+    #[error("bad address: {0}")]
+    BadAddress(String),
+    /// A planet ref whose id does not match its path.
+    #[error("planet ref is forged: the id does not match the path")]
+    ForgedRef,
+    /// An argument outside its domain (a non-finite year, a negative age...).
+    #[error("bad argument: {0}")]
+    BadArg(String),
+    /// The model behind the port failed to build what was asked (planet, sky, biosphere...).
+    #[error("{what} unavailable: {reason}")]
+    Unavailable { what: &'static str, reason: String },
+}
+
+pub type PortResult<T> = Result<T, PortError>;

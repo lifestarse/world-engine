@@ -5,6 +5,7 @@
 use crate::actions::{ActionRequest, Outcome, Verdict};
 use crate::body::Wound;
 use crate::control::Observation;
+use crate::error::PortResult;
 use crate::genesis::{GenesisSpec, GiftKey};
 use crate::keys::*;
 use crate::scales::*;
@@ -35,34 +36,36 @@ pub trait PlanetHandle {
 
 /// The cosmos: planets by reference.
 pub trait PlanetCosmos {
-    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PlanetRef;
-    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PlanetRef;
-    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> Vec<PlanetRef>;
+    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PortResult<PlanetRef>;
+    /// A path outside the tree is an error (never folded into another planet).
+    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef>;
+    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> PortResult<Vec<PlanetRef>>;
     /// Cheap; false GUARANTEES no life.
-    fn may_host(&self, r: &PlanetRef) -> bool;
-    fn conditions(&self, r: &PlanetRef) -> PlanetConditions;
+    fn may_host(&self, r: &PlanetRef) -> PortResult<bool>;
+    fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions>;
     /// Lazy + cached; the same ref gives the same fingerprint.
-    fn planet(&self, r: &PlanetRef) -> Arc<dyn PlanetHandle>;
+    fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>>;
     fn cache_info(&self) -> CacheInfo;
-    fn snapshot_year(&self, r: &PlanetRef) -> CosmicYear;
+    fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear>;
     /// Without surface generation.
-    fn window(&self, r: &PlanetRef) -> LifeWindow;
+    fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow>;
 }
 
 /// Life on a planet.
 pub trait Life {
     /// False GUARANTEES no human species.
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> bool;
+    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;
     /// None = no minds.
-    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> Option<Biosphere>;
-    fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> Biosphere;
-    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> BodyFacts;
+    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;
+    fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;
+    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> PortResult<BodyFacts>;
     /// Deterministic by the stream key.
-    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> BodyDraft;
-    /// Sex and age from the spec when given; drawn from the stream otherwise.
-    fn genesis_body(&self, spec: &GenesisSpec, rng: Stream) -> BodyDraft;
+    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> PortResult<BodyDraft>;
+    /// A genesis body of the species `p` (a species of the genesis biosphere): sex and age from the
+    /// spec when given; drawn from the stream otherwise.
+    fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft>;
     /// Does not affect memory.
-    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> f64;
+    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64>;
 }
 
 /// Society on a planet.

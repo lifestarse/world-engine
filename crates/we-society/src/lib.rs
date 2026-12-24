@@ -53,11 +53,9 @@ pub const DOM_CULTURE: Domain = Domain("society.culture");
 pub const DOM_HIST: Domain = Domain("society.hist");
 pub const DOM_POLITY: Domain = Domain("society.polity");
 pub const DOM_CIV: Domain = Domain("society.civ");
-pub const DOM_CIV_BODY: Domain = Domain("society.civ.body");
 pub const DOM_CIV_STEP: Domain = Domain("society.civ.tech-step");
 pub const DOM_MUSTER: Domain = Domain("society.muster");
 pub const DOM_ORDER: Domain = Domain("society.order");
-pub const DOM_ADDRESS: Domain = Domain("society.address");
 pub const DOM_HOME: Domain = Domain("society.home");
 pub const DOM_PLACE: Domain = Domain("society.place");
 pub const DOM_LAW: Domain = Domain("society.law");
@@ -65,7 +63,7 @@ pub const DOM_SPACE: Domain = Domain("society.civ.space");
 
 /// Every RNG domain of this crate (unique across the workspace by the "society." prefix).
 pub const DOMAINS: &[Domain] = &[
-    DOM_SEED, DOM_SITE, DOM_CULTURE, DOM_HIST, DOM_POLITY, DOM_CIV, DOM_CIV_BODY, DOM_CIV_STEP, DOM_MUSTER, DOM_ORDER, DOM_ADDRESS, DOM_HOME,
+    DOM_SEED, DOM_SITE, DOM_CULTURE, DOM_HIST, DOM_POLITY, DOM_CIV, DOM_CIV_STEP, DOM_MUSTER, DOM_ORDER, DOM_HOME,
     DOM_PLACE, DOM_LAW, DOM_SPACE,
 ];
 /// Event kinds this crate defines, with their audiences (ARCHITECTURE.md 11 item 10). It emits none of its own (we-sim logs polity rows).

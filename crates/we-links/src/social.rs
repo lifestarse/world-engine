@@ -14,8 +14,12 @@ use we_contracts::keys::{GroupId, SideId, SignKey};
 use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{Feel, HearLevel, ItemKind, PersonSlot, Volume};
 use we_contracts::social::{SideSign, SideSpec};
+use we_checks::dice::{DiceScope, DiceSource, RollKey};
+use we_checks::ids::{GroundId, TopicId};
+use we_checks::social::{Ask, Attitude, Refusal};
+use we_checks::Judge;
 use we_core::id::ActorId;
-use we_society::address::{address_group, AddressKind, Hearer, KeyedPersuader};
+use we_society::address::{address_group, AddressKind, Ground, GroundKind, Hearer, PersuadeError, PersuadeVerdict, Persuader};
 use we_society::culture::CulturePack;
 use we_society::scene as soc;
 use we_society::sides::Stance;
@@ -325,6 +329,60 @@ fn weight(s: &Scene, a: ActorId, hearers: &[ActorId]) -> f64 {
     w / hearers.len() as f64
 }
 
+/// The persuasion check of a group address (s04b E.4): p6 `persuade` of we-checks per listener,
+/// with the speaker's and the listener's check sheets, the listener's trust as the attitude and its
+/// earlier refusals of the same exhortation as the standing refusal (each costs the repeat penalty).
+pub struct ChecksPersuader {
+    pub judge: &'static Judge,
+    pub dice: DiceSource,
+    pub speaker: we_checks::Actor,
+    pub hearers: BTreeMap<ActorId, we_checks::Actor>,
+    /// Key of this address; each listener's roll is keyed under it.
+    pub key: RollKey,
+}
+
+impl ChecksPersuader {
+    /// The persuader of a scene address: sheets of the speaker and the listeners, scene dice.
+    pub fn of_scene(s: &Scene, speaker: ActorId, hearers: &[ActorId], key: RollKey) -> Result<ChecksPersuader, PersuadeError> {
+        let sheet = |id: ActorId| -> Result<we_checks::Actor, PersuadeError> {
+            let a = s.actors.get(&id).ok_or(PersuadeError::NoSheet(id))?;
+            we_fight::kernel::actor_of(&a.sheet).map_err(|e| PersuadeError::Check(format!("{id:?}: {e}")))
+        };
+        let mut sheets = BTreeMap::new();
+        for h in hearers {
+            sheets.insert(*h, sheet(*h)?);
+        }
+        Ok(ChecksPersuader { judge: crate::fear::judge(), dice: DiceSource::from_root(s.rng, DiceScope::Scene), speaker: sheet(speaker)?, hearers: sheets, key })
+    }
+}
+
+impl Persuader for ChecksPersuader {
+    fn persuade(&self, h: &Hearer, grounds: &[Ground], topic: &str, cost: u32) -> Result<PersuadeVerdict, PersuadeError> {
+        let target = self.hearers.get(&h.id).ok_or(PersuadeError::NoSheet(h.id))?;
+        let topic = TopicId::named(topic);
+        let mut attitude = Attitude::new(h.trust);
+        if h.refusals > 0 {
+            attitude.refusals.insert(topic, Refusal { attempts: h.refusals, ..Refusal::default() });
+        }
+        let grounds: Vec<we_checks::social::Ground> = grounds
+            .iter()
+            .map(|g| we_checks::social::Ground {
+                kind: match g.kind {
+                    GroundKind::Argument => we_checks::social::GroundKind::Argument,
+                    GroundKind::Pressure => we_checks::social::GroundKind::Pressure,
+                },
+                id: GroundId::named(g.source),
+                weight: g.strength,
+            })
+            .collect();
+        let ask = Ask { topic, cost: f64::from(cost) };
+        let (r, _) = self.judge.persuade(&self.speaker, target, &attitude, &ask, &grounds, &self.dice, &self.key.sub(h.id)).map_err(|e| PersuadeError::Check(e.to_string()))?;
+        // Degrees of success of the roll; an agreement without a roll (goodwill) has degree 0.
+        let degree = r.check.as_ref().filter(|c| c.success()).map_or(0, |c| i32::from(c.degree().value()));
+        Ok(PersuadeVerdict { agreed: r.agreed(), degree })
+    }
+}
+
 /// Group address (w2 3.9): hearers = the own side (or the single target of an intimidation), with
 /// trust from their ties, heard as words and understood; per hearer a fear delta (accumulated,
 /// the fight morale reads it as a shift) and tie shifts. Key "society:{seconds}:{actor}:{kind}".
@@ -348,9 +406,20 @@ fn address(s: &mut Scene, a: ActorId, i: &Intent, kind: AddressKind, name: &str)
         hearers.push(Hearer { id: *h, trust, conformity_t: 50.0, heard: lvl == HearLevel::Words, understood, refusals: s.society.refusals.get(h).copied().unwrap_or(0) });
     }
     let w = weight(s, a, &hearers_ids);
-    let st = s.key_stream(("society", s.seconds.floor() as i64, a, name));
-    let persuader = KeyedPersuader { seed: st.u64("seed"), nonce: st.u64("nonce") };
-    let res = address_group(w, &hearers, kind, &persuader);
+    let persuader = match ChecksPersuader::of_scene(s, a, &hearers_ids, RollKey::new(("society", s.seconds.floor() as i64, a, name))) {
+        Ok(p) => p,
+        Err(e) => {
+            s.gap(LinkId::Society, "society.address.sheet", e);
+            return ActionResult::refused(PortFail::NoBody);
+        }
+    };
+    let res = match address_group(w, &hearers, kind, &persuader) {
+        Ok(r) => r,
+        Err(e) => {
+            s.gap(LinkId::Society, "society.address.check", e);
+            return ActionResult::refused(PortFail::NoBody);
+        }
+    };
     let mut any = false;
     for (h, r) in &res {
         if r.agreed {

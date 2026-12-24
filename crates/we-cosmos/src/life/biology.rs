@@ -129,9 +129,13 @@ pub fn speed_at(sp: &Species, age: Option<f64>) -> f64 {
 
 /// sexes[min(len - 1, floor(roll * len))].
 pub fn pick_sex(sp: &Species, roll: f64) -> SexName {
-    let n = sp.sexes.len().max(1);
-    let i = ((clamp(roll, 0.0, 1.0) * n as f64).floor() as usize).min(n - 1);
-    sp.sexes.get(i).copied().unwrap_or(SexName::Unisex)
+    sp.sexes.get(sex_index(sp.sexes.len(), roll)).copied().unwrap_or(SexName::Unisex)
+}
+
+/// Index of the sex a unit roll picks among `n` sexes (n = 0 counts as one).
+pub fn sex_index(n: usize, roll: f64) -> usize {
+    let n = n.max(1);
+    ((clamp(roll, 0.0, 1.0) * n as f64).floor() as usize).min(n - 1)
 }
 
 /// Age and life span of a new body of a phase from three unit draws.

@@ -150,6 +150,34 @@ impl ReproMode {
 }
 
 impl SexSystem {
+    /// The contract scale value of the same system.
+    pub fn to_contract(self) -> we_contracts::scales::SexSystem {
+        use we_contracts::scales::SexSystem as C;
+        match self {
+            SexSystem::Two => C::Two,
+            SexSystem::Hermaphrodite => C::Hermaphrodite,
+            SexSystem::Unisex => C::Unisex,
+            SexSystem::Three => C::Three,
+            SexSystem::Four => C::Four,
+            SexSystem::Sequential => C::Sequential,
+            SexSystem::Swarm => C::Swarm,
+            SexSystem::Colony => C::Colony,
+        }
+    }
+    /// The system of a contract scale value.
+    pub fn from_contract(c: we_contracts::scales::SexSystem) -> SexSystem {
+        use we_contracts::scales::SexSystem as C;
+        match c {
+            C::Two => SexSystem::Two,
+            C::Hermaphrodite => SexSystem::Hermaphrodite,
+            C::Unisex => SexSystem::Unisex,
+            C::Three => SexSystem::Three,
+            C::Four => SexSystem::Four,
+            C::Sequential => SexSystem::Sequential,
+            C::Swarm => SexSystem::Swarm,
+            C::Colony => SexSystem::Colony,
+        }
+    }
     /// The sexes of the system.
     pub fn sexes(self) -> &'static [SexName] {
         match self {
