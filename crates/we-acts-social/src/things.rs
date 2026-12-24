@@ -703,7 +703,7 @@ pub fn class(cls: XCls) -> XClass {
 
 keyed_enum!(
     /// Refusal reasons (stable dotted keys).
-    XReason { Unknown => "frame.unknown", NoPatient => "frame.no_patient", NoRecipient => "frame.no_recipient", NoPerson => "frame.no_person",
+    XReason { Unknown => "frame.unknown", NoPatient => "frame.no_patient", WrongPatient => "frame.wrong_patient", NoRecipient => "frame.no_recipient", NoPerson => "frame.no_person",
         SelfTarget => "frame.self", Whose => "frame.whose", Unseen => "sense.unseen", NoSuch => "world.no_such", Asleep => "body.asleep",
         NoGrasp => "species.no_grasp", NoHands => "species.no_hands", NoFine => "species.no_fine", NoSpeech => "species.no_speech",
         NoTrade => "species.no_trade", OutOfReach => "place.out_of_reach", CannotHold => "body.cannot_hold", TooBigForMouth => "body.too_big_for_mouth",
@@ -852,6 +852,22 @@ pub fn consents(p: &Party, received: f64, given: f64) -> bool {
     received >= given * (1.0 - p.generosity.clamp(0.0, 1.0))
 }
 
+/// s13 6.3.1 roles gate: may this kind of entity be the patient of the class? (Tie of a person and
+/// Break of a door are delegated before the gate.)
+fn patient_kind_ok(cls: XCls, e: &XEnt) -> bool {
+    use XCls as C;
+    let item = matches!(e, XEnt::Item(_));
+    match cls {
+        C::Take | C::TakeOut | C::Weigh | C::Give | C::Gift | C::Lend | C::Return | C::Buy | C::Sell | C::Haggle | C::Steal | C::Share => item || matches!(e, XEnt::Counted(_) | XEnt::Cash),
+        C::Discard | C::Barter => item || matches!(e, XEnt::Counted(_)),
+        // The own bag counts as a container: the openable / lockable preconditions answer for it.
+        C::Open | C::Close | C::Lock | C::Unlock => item || matches!(e, XEnt::Door(_) | XEnt::OwnBag),
+        C::Put | C::PutIn | C::Pack | C::Unpack | C::Hide | C::Tie | C::Untie | C::Break | C::Appropriate => item,
+        // The patient is optional here and only narrows the act.
+        C::Search | C::Find | C::Pay | C::Borrow => true,
+    }
+}
+
 /// Judge a frame.
 pub fn judge(f: &XFrame, x: &XFacts) -> XVerdict {
     let c = class(f.cls);
@@ -889,6 +905,9 @@ pub fn judge(f: &XFrame, x: &XFacts) -> XVerdict {
             }
             XEnt::Door(d) if !x.doors.contains_key(d) => return XVerdict::no(XReason::NoSuch),
             _ => {}
+        }
+        if !patient_kind_ok(f.cls, e) {
+            return XVerdict::no(XReason::WrongPatient);
         }
     }
     // Species gate.
@@ -1522,6 +1541,12 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
         return out;
     }
     // Roll.
+    // s13 invariant 7: a missing skill sheet is a Gap, never a guessed roll; the act does nothing.
+    let no_sheet = |missing: &str| {
+        let mut out = blank(false, Some("gap".to_string()), 0.0, c.met);
+        out.gaps.push(Gap::new("sheet", &[missing]));
+        out
+    };
     let mut degree: Option<i8> = None;
     let mut detected = Vec::new();
     if let Some(ch) = &v.check {
@@ -1530,22 +1555,22 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             let mut ws: Vec<&Watcher> = x.watchers.iter().filter(|w| w.sees && w.id != me).collect();
             ws.sort_by_key(|w| w.id);
             for w in ws {
-                if let Some((d, det)) = phys.stealth_vs_attention(me, w.id, false, &roll.key(&format!("watch.{}", actor_key(w.id)))) {
-                    first.get_or_insert(d.value());
-                    if det {
-                        detected.push(w.id);
-                    }
+                // A watcher without an answer is not a watcher who saw nothing.
+                let Some((d, det)) = phys.stealth_vs_attention(me, w.id, false, &roll.key(&format!("watch.{}", actor_key(w.id)))) else {
+                    return no_sheet("stealth");
+                };
+                first.get_or_insert(d.value());
+                if det {
+                    detected.push(w.id);
                 }
             }
+            // Nobody watches: a plain check.
             degree = first.or_else(|| phys.check(me, &ch.spec, &roll.key("check")).map(Degree::value));
         } else if f.cls != XCls::Haggle {
             degree = phys.check(me, &ch.spec, &roll.key("check")).map(Degree::value);
         }
-        // s13 invariant 7: a missing skill sheet is a Gap, never a guessed roll.
         if degree.is_none() && f.cls != XCls::Haggle {
-            let mut out = blank(false, Some("gap".to_string()), 0.0, c.met);
-            out.gaps.push(Gap::new("sheet", &["skill"]));
-            return out;
+            return no_sheet("skill");
         }
     }
     let failed = degree.is_some_and(|d| d < 1) && !matches!(f.cls, XCls::Search | XCls::Hide | XCls::Appropriate | XCls::Steal);
@@ -2066,4 +2091,84 @@ pub fn offer(x: &XFacts) -> Vec<OfferRow> {
     }
     sort_offers(&mut rows);
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::{PersonId, WorldSeed};
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+    fn rc(cls: XCls) -> RollCtx {
+        RollCtx::new(FAMILY, cls.key(), p(1), None, 1000, 7)
+    }
+    /// Person 1 next to a mug of person 2, seen by the given watchers.
+    fn mug_watched_by(watchers: &[u64]) -> XFacts {
+        let here = PlaceId(5);
+        let mut x = XFacts::new(p(1)).with(ItemId(1), XItem::new("mug", ItemKind::Misc, Slot::Place, Ent::Place(here), 0.3).owned(p(2)));
+        x.place = Some(here);
+        x.present = vec![p(1), p(2), p(3), p(4)];
+        x.watchers = watchers.iter().map(|w| Watcher { id: p(*w), sees: true }).collect();
+        x
+    }
+    fn sheets(ids: &[u64]) -> JudgePhysics {
+        ids.iter().fold(JudgePhysics::new(WorldSeed(3)), |ph, i| ph.with_sheet(p(*i), 30.0, &[(SkillId::STEALTH, 60), (SkillId::ATTENTION, 30)]))
+    }
+
+    #[test]
+    fn a_watcher_without_a_sheet_is_a_gap_not_a_blind_watcher() {
+        for cls in [XCls::Steal, XCls::Hide, XCls::Appropriate] {
+            let f = XFrame::new(cls, p(1)).p(XEnt::Item(ItemId(1)));
+            // One watcher without a sheet; then two, of whom only one (the first or the second) has a sheet.
+            for (watchers, with_sheet) in [(vec![3], vec![1]), (vec![3, 4], vec![1, 3]), (vec![3, 4], vec![1, 4])] {
+                let r = run(&f, &mug_watched_by(&watchers), &sheets(&with_sheet), &rc(cls));
+                assert!(!r.ok, "{r:?}");
+                assert_eq!(r.reason.as_deref(), Some("gap"), "{r:?}");
+                assert_eq!(r.gaps, vec![Gap::new("sheet", &["stealth"])]);
+                assert!(r.effects.is_empty() && r.offences.is_empty(), "the act did nothing: {r:?}");
+            }
+            // Every sheet present, and nobody watching: the act is rolled.
+            for (watchers, with_sheet) in [(vec![3, 4], vec![1, 3, 4]), (vec![], vec![1])] {
+                let r = run(&f, &mug_watched_by(&watchers), &sheets(&with_sheet), &rc(cls));
+                assert!(r.gaps.is_empty() && r.degree.is_some(), "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn weighing_what_has_no_item_mass_is_refused_without_an_estimate() {
+        let mut x = mug_watched_by(&[]);
+        x.doors.insert(DoorId(1), XDoor { state: DoorState::Closed, inside: false, lockable: true, owner: None });
+        let phys = FixedPhysics::degree(Degree::Success);
+        for e in [XEnt::Person(p(2)), XEnt::Door(DoorId(1)), XEnt::Place(PlaceId(5)), XEnt::OwnBag] {
+            // Alone, and next to a thing that can be weighed.
+            for f in [XFrame::new(XCls::Weigh, p(1)).p(e.clone()), XFrame::new(XCls::Weigh, p(1)).p(XEnt::Item(ItemId(1))).p(e.clone())] {
+                let r = run(&f, &x, &phys, &rc(XCls::Weigh));
+                assert!(!r.ok, "{e:?}: {r:?}");
+                assert_eq!(r.reason.as_deref(), Some("frame.wrong_patient"));
+                assert_eq!(r.seconds, 0.0, "a wrong frame is no attempt");
+                assert!(!r.effects.iter().any(|s| matches!(s, SocEffect::Estimate { .. })), "{r:?}");
+            }
+        }
+        for e in [XEnt::Item(ItemId(1)), XEnt::Counted("grain".into()), XEnt::Cash] {
+            let r = run(&XFrame::new(XCls::Weigh, p(1)).p(e), &x, &phys, &rc(XCls::Weigh));
+            assert!(r.ok && r.effects.iter().any(|s| matches!(s, SocEffect::Estimate { .. })), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_patient_of_a_wrong_kind_is_refused_and_delegates_stay() {
+        let mut x = mug_watched_by(&[]);
+        x.doors.insert(DoorId(1), XDoor { state: DoorState::Closed, inside: false, lockable: true, owner: None });
+        for cls in [XCls::Take, XCls::Unpack, XCls::Hide, XCls::Steal, XCls::Appropriate, XCls::Open] {
+            let v = judge(&XFrame::new(cls, p(1)).p(XEnt::Person(p(2))), &x);
+            assert_eq!(v.refusal.map(|r| (r.reason, r.attempt)), Some((XReason::WrongPatient, false)), "{}", cls.key());
+        }
+        assert!(judge(&XFrame::new(XCls::Tie, p(1)).p(XEnt::Person(p(2))), &x).delegate.is_some());
+        assert!(judge(&XFrame::new(XCls::Break, p(1)).p(XEnt::Door(DoorId(1))), &x).delegate.is_some());
+        assert!(judge(&XFrame::new(XCls::Open, p(1)).p(XEnt::Door(DoorId(1))), &x).ok());
+        assert!(judge(&XFrame::new(XCls::Search, p(1)).p(XEnt::Person(p(2))), &x).ok());
+    }
 }

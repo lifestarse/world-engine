@@ -266,8 +266,7 @@ fn merge_empty_id() {
     assert_eq!(l.state().resolve(empty), target);
     assert!(l.state().entities().all(|e| e.id != empty));
     // an id with history is not merged
-    let hist = promote(&mut r, &mut l, json!(["h", 1]), json!({"x": 1}), 4);
-    let _ = hist;
+    promote(&mut r, &mut l, json!(["h", 1]), json!({"x": 1}), 4);
     assert!(matches!(
         l.prepare_promote(EntityKind::Person, nat(json!(["h", 1])), None, json!(null), Some(target), at(5)),
         Err(LedgerError::HasHistory(_))
@@ -301,8 +300,7 @@ fn addresses() {
     edit(&mut r, &mut l, "rename", a, 1, vec![replace("/name", json!("Bridge"))], 4).unwrap();
     assert!(l.state().map_token(PlanetId(77)) > t0);
     // alias of an address refused; repeat promote with other doc refused
-    let who = promote(&mut r, &mut l, json!(["mass", 1]), json!(null), 5);
-    let _ = who;
+    promote(&mut r, &mut l, json!(["mass", 1]), json!(null), 5);
     assert_eq!(l.prepare_promote(EntityKind::Address, nat(json!([[1, 2], 4])), planet, json!(null), Some(a), at(6)), Err(LedgerError::BadAddress));
     assert!(l.prepare_promote(EntityKind::Address, nat(json!([[1, 2], 3])), planet, json!({"name": "Other"}), None, at(6)).is_err());
     assert_eq!(l.state().places(PlanetId(77)).count(), 1);

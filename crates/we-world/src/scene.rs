@@ -121,9 +121,10 @@ pub struct SceneRun {
     /// Visitors waiting at the closed door, with the moments waited (w3 8.8).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub at_door: BTreeMap<ActorId, u32>,
-    /// \[NEW\] Long acts still running (w3 3.12 step 4 "continuation if busy"): verb and seconds left.
+    /// \[NEW\] The verbs of the long acts still running (w3 3.12 step 4 "continuation if busy").
+    /// The time left is the act's own (`left_s` of its process in the acts store).
     #[serde(default, with = "we_contracts::validate::pairs")]
-    pub busy: BTreeMap<ActorId, (String, f64)>,
+    pub busy: BTreeMap<ActorId, String>,
     /// Speech addressed to a cast member that he must answer (w3 3.11 "must speak"): who asked
     /// and the act.
     #[serde(default, with = "we_contracts::validate::pairs")]
@@ -331,7 +332,6 @@ impl<S: EventStore> Engine<S> {
         let mut envc = crate::upkeep::EnvCache::default();
         self.refresh_env(&mut s, site, medium == PlaceMedium::Water, &mut envc, now);
         let placed = self.seat_cast(&spec, s.env.as_ref(), side_m);
-        let params = self.or.body.clone();
         for c in &spec.cast {
             let Some(pid) = c.actor.person() else {
                 continue;
@@ -343,27 +343,10 @@ impl<S: EventStore> Engine<S> {
                 },
                 0.0,
             ));
-            let mut a = SceneActor::person(c.actor, pos);
+            let mut a = self.load_actor(pid, pos, now)?;
             a.facing = c.face_deg.unwrap_or(we_core::units::Compass::new(face));
             a.side = c.side;
             a.group = c.group;
-            if let Some(p) = self.st.people.get(pid) {
-                if let Some(b) = p.body.as_ref() {
-                    we_links::population::apply_profile(&mut a, &b.profile);
-                    let ctx = self.st.step_ctx(pid, now);
-                    a.posture = b.posture;
-                    a.asleep = b.asleep();
-                    a.pain = crate::observe::pain01(b.pain);
-                    let nv = b.needs_view(&ctx, &params);
-                    a.needs = Some(we_links::scene::NeedsSnap {
-                        hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0),
-                        thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0),
-                        sleep_debt_h: 0.0,
-                    });
-                }
-                a.job = p.core.occupation.clone();
-            }
-            self.load_actor(&mut a, pid);
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
         }
@@ -475,8 +458,7 @@ impl<S: EventStore> Engine<S> {
         if p.scene_held.is_some() {
             return Err(SceneError::Held(actor));
         }
-        let profile = p.body.as_ref().map(|b| (b.profile.clone(), b.posture));
-        let run = self.scenes.get_mut(&id).ok_or(SceneError::Unknown)?;
+        let run = self.scenes.get(&id).ok_or(SceneError::Unknown)?;
         if p.core.site != run.site {
             return Err(SceneError::Spec("the person is at another site".into()));
         }
@@ -490,7 +472,8 @@ impl<S: EventStore> Engine<S> {
         let taken: Vec<we_core::geo::Xy> =
             run.scene.actors.values().filter_map(|x| x.pos).collect();
         let pos = stage::wall_spot(door_at, &taken, side);
-        let mut a = SceneActor::person(actor, pos);
+        let now = self.st.now;
+        let mut a = self.load_actor(who, pos, now)?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
             we_core::geo::Xy {
@@ -498,12 +481,10 @@ impl<S: EventStore> Engine<S> {
                 y: side / 2.0,
             },
         ));
-        if let Some((prof, posture)) = profile {
-            we_links::population::apply_profile(&mut a, &prof);
-            a.posture = posture;
+        // The needs noted into pain, as the body link does for the cast at the scene start (w2 3.10).
+        if let Some(n) = &a.needs {
+            a.pain = a.pain.max(we_links::body::needs_pain(n));
         }
-        let now = self.st.now;
-        self.load_actor(&mut a, who);
         let Some(run) = self.scenes.get_mut(&id) else {
             return Err(SceneError::Unknown);
         };
@@ -535,36 +516,17 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
-    /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
-    /// consciousness of the body, the skill sheet of the mind, the languages.
-    fn load_actor(&self, a: &mut SceneActor, pid: PersonId) {
-        let Some(p) = self.st.people.get(pid) else {
-            return;
-        };
-        if let Some(b) = p.body.as_ref() {
-            a.alive = b.vit.alive;
-            a.unconscious = b.vit.loc_cause.is_some();
-            if b.blood.lost_l.is_finite() {
-                a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
-            }
-            // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
-            a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-        }
-        let years = p.econ.job.as_ref().and_then(|j| j.years);
-        if let Ok(sk) = we_mind::mind::skills::skill_sheet(
-            self.seed,
-            pid,
-            p.core.occupation.as_deref(),
-            years,
-            &p.mind.learned,
-        ) {
-            a.sheet.skills = we_mind::mind::skills::all_skills()
-                .filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l)))
-                .collect();
-        }
-        a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
-        a.native = p.langs.first().map(|l| l.lang);
-        a.home_lang = a.native;
+    /// A scene actor at `pos` read from the world person at `now` (w3 3.2, `population::actor_of`),
+    /// for the cast at the open and for a newcomer alike. Facing, side and group are the caller's.
+    /// A person without a body, or whose skills cannot be read, is refused.
+    fn load_actor(
+        &self,
+        pid: PersonId,
+        pos: we_core::geo::Xy,
+        now: Instant,
+    ) -> Result<SceneActor, SceneError> {
+        we_links::population::actor_of(&self.st, &self.or, pid, pos, now)
+            .map_err(|e| SceneError::Spec(e.to_string()))
     }
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
@@ -792,7 +754,7 @@ impl<S: EventStore> Engine<S> {
             // A long act still running (w3 3.12 step 4): Continue or the same free act goes on
             // (its process advances in the long-act step of the moment); anything else breaks
             // it off.
-            if let Some((verb, _left)) = run.busy.get(&a).cloned() {
+            if let Some(verb) = run.busy.get(&a).cloned() {
                 let same = match pending.as_ref().map(|p| &p.kind) {
                     None | Some(MenuKind::Continue) => true,
                     Some(MenuKind::Free { frame }) => frame.class.as_str() == verb,
@@ -926,7 +888,7 @@ impl<S: EventStore> Engine<S> {
                                 // process of the acts store (s11 3.10).
                                 let going = r.going;
                                 if going {
-                                    run.busy.insert(a, (r.verb.clone(), r.seconds));
+                                    run.busy.insert(a, r.verb.clone());
                                 }
                                 if !r.done && !going {
                                     self.emit(WorldEvent::MoveFailed {
@@ -1113,13 +1075,7 @@ impl<S: EventStore> Engine<S> {
         // the view of each actor shows whether his act is done, going on or broken off.
         for rep in self.advance_acts(&run, at) {
             let feel = match rep.state {
-                we_acts::ProcState::Going => {
-                    let left = self.st.acts.processes.get(&rep.id).map(|p| p.left_s());
-                    if let (Some(b), Some(left)) = (run.busy.get_mut(&rep.actor), left) {
-                        b.1 = left;
-                    }
-                    Feel::Going
-                }
+                we_acts::ProcState::Going => Feel::Going,
                 we_acts::ProcState::Done => {
                     run.busy.remove(&rep.actor);
                     rep.feel
@@ -2753,5 +2709,152 @@ fn fight_row_target(t: &Target) -> Option<ActorId> {
     match t {
         Target::Actor(a) => Some(*a),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_core::scale::SkillId;
+
+    /// A bare world of five and its living people; everybody is at the place of the first.
+    fn world() -> (Engine<MemStore>, Vec<PersonId>) {
+        let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = 5;
+        let mut e =
+            Engine::genesis(WorldSeed(61), &s, EngineConfig::bare(), MemStore::new()).unwrap();
+        let p: Vec<PersonId> = e
+            .st
+            .people
+            .iter()
+            .filter(|(_, x)| x.core.alive && x.body.is_some())
+            .map(|(p, _)| p)
+            .collect();
+        let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+        for x in &p {
+            crate::engine::put(&mut e.st, ActorId::Person(*x), place);
+        }
+        (e, p)
+    }
+
+    fn open(e: &mut Engine<MemStore>, cast: &[PersonId]) -> Result<SceneId, SceneError> {
+        let place = e.st.whereabouts.place_of(ActorId::Person(cast[0])).unwrap();
+        e.open_scene(SceneSpec {
+            key: SceneKey::new("t.load").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(60),
+            cast: cast
+                .iter()
+                .map(|p| CastRole {
+                    actor: ActorId::Person(*p),
+                    tier: CastTier::Lead,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        })
+    }
+
+    /// Asleep, in pain `pain` (0..100), short of water, with an occupation.
+    fn sleeper(e: &mut Engine<MemStore>, who: PersonId, pain: f64) {
+        let ctx = e.st.step_ctx(who, e.st.now);
+        let p = e.st.people.get_mut(who).unwrap();
+        p.core.occupation = Some("clerk".into());
+        let b = p.body.as_mut().unwrap();
+        b.fall_asleep(None, None, &ctx, &mut Vec::new());
+        assert!(b.asleep());
+        b.pain = pain;
+        let r = &mut b.needs.reserves;
+        r.water_def_ml = 0.5 * we_body::needs::LETHAL_TBW_FRAC * r.tbw0_l * 1000.0;
+    }
+
+    #[test]
+    fn a_newcomer_enters_as_the_body_is_and_as_the_cast_does() {
+        // Pain above and below what the thirst alone hurts.
+        for pain in [60.0, 0.0] {
+            let read = |admitted: bool| {
+                let (mut e, p) = world();
+                sleeper(&mut e, p[2], pain);
+                let id = if admitted {
+                    let id = open(&mut e, &p[..2]).unwrap();
+                    e.admit(id, p[2]).unwrap();
+                    id
+                } else {
+                    open(&mut e, &p[..3]).unwrap()
+                };
+                e.scenes[&id].scene.actors[&ActorId::Person(p[2])].clone()
+            };
+            let (new, cast) = (read(true), read(false));
+            assert!(new.asleep, "a sleeper is admitted asleep");
+            assert!(!new.able());
+            assert_eq!(new.job.as_deref(), Some("clerk"));
+            let needs = new.needs.as_ref().expect("the needs of the body");
+            assert!(needs.thirst > 0.0);
+            let noted = we_links::body::needs_pain(needs);
+            assert!(noted > 0.0);
+            assert_eq!(new.pain, (pain / 100.0).max(noted));
+            let view = |a: &SceneActor| {
+                serde_json::to_value((
+                    (a.asleep, a.pain, &a.needs, &a.job, a.posture),
+                    (a.alive, a.unconscious, &a.sheet, &a.langs),
+                ))
+                .unwrap()
+            };
+            assert_eq!(view(&new), view(&cast), "one loader for both ways in");
+        }
+    }
+
+    fn refused_for_skills<T: core::fmt::Debug>(r: Result<T, SceneError>) {
+        match r {
+            Err(SceneError::Spec(m)) => assert!(m.starts_with("skills of "), "{m}"),
+            other => panic!("not refused for the skills: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_person_whose_skills_cannot_be_read_is_refused_not_unskilled() {
+        type Spoil = fn(&mut Engine<MemStore>, PersonId);
+        let bad_years: Spoil = |e, who| {
+            let job = serde_json::from_value(serde_json::json!({
+                "person": who,
+                "occupation": "clerk",
+                "hirer": we_contracts::effect::Party::World,
+                "wage": 0,
+                "period_days": 7,
+                "paid_to": 0,
+                "state": "employed",
+                "years": -1.0
+            }))
+            .unwrap();
+            e.st.people.get_mut(who).unwrap().econ.job = Some(job);
+        };
+        let unknown_skill: Spoil = |e, who| {
+            let learned = &mut e.st.people.get_mut(who).unwrap().mind.learned;
+            learned.insert(SkillId(u16::MAX), 50);
+        };
+        for spoil in [bad_years, unknown_skill] {
+            let (mut e, p) = world();
+            spoil(&mut e, p[2]);
+            // Cast at the open: no scene, nobody is held.
+            refused_for_skills(open(&mut e, &p[..3]));
+            assert!(e.scenes.is_empty());
+            assert!(p.iter().all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
+            // Admitted later: the scene goes on without him.
+            let id = open(&mut e, &p[..2]).unwrap();
+            refused_for_skills(e.admit(id, p[2]));
+            assert_eq!(e.scenes[&id].scene.actors.len(), 2);
+            assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
+        }
     }
 }

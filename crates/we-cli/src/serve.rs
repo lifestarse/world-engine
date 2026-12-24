@@ -179,7 +179,7 @@ struct PersonIn(#[serde(deserialize_with = "de_person")] PersonId);
 struct SiteIn(#[serde(deserialize_with = "de_site")] SiteId);
 
 /// The JSON of a step report: its derived serde form (`now`, `stopped`, `events`, `waiting`,
-/// `deferred`).
+/// `deferred`, and `failed` when a link error stopped a scene since the last report).
 pub fn report_json(r: &StepReport) -> Value {
     val(r)
 }

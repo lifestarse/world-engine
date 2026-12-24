@@ -279,8 +279,7 @@ fn a_scripted_controller_never_blocks_and_is_deterministic() {
         let mut e = bare(46, 4);
         let who = e.info().head.unwrap();
         let turns = std::rc::Rc::new(std::cell::Cell::new(0));
-        let c = e
-            .attach(who, ControlMode::Scripted(Box::new(Walker(turns.clone()))))
+        e.attach(who, ControlMode::Scripted(Box::new(Walker(turns.clone()))))
             .unwrap();
         let r = e.run_until_decision(Span::hours(12)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
@@ -294,7 +293,6 @@ fn a_scripted_controller_never_blocks_and_is_deterministic() {
         assert!(evs
             .iter()
             .any(|w| matches!(w, WorldEvent::IntentSubmitted { .. })));
-        let _ = c;
         (fingerprint_of(&e), turns.get())
     };
     assert_eq!(run(), run());

@@ -698,8 +698,8 @@ fn check_interval(t0: f64, t1: f64) -> SkyResult<()> {
     Ok(())
 }
 
-/// High and low waters in the half-open window [t0, t1) (p3 3.9; the step cap applies per call window, larger windows are
-/// refused above MAX_TOTAL_SCAN_STEPS).
+/// High and low waters in the half-open window [t0, t1) (p3 3.9; a window of more than
+/// MAX_TOTAL_SCAN_STEPS steps is refused).
 pub fn tide_extrema(sys: &PlanetSystem, c: &CoastResponse, t0: f64, t1: f64) -> SkyResult<Vec<TideExtremum>> {
     check_interval(t0, t1)?;
     let fastest = c

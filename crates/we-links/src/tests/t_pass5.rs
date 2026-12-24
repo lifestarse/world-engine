@@ -4,8 +4,8 @@
 use crate::fire::acts::new_source;
 use crate::fire::{self, FireBody, FireLabel, PlaceFire};
 use crate::fixtures::*;
-use crate::ids::{ActionId, FireId, LinkId, PortId, Target};
-use crate::registry::{HandMove, Link, LinkWorld, PortCall};
+use crate::ids::{ActionId, FireId, PortId, Target};
+use crate::registry::{Link, LinkWorld, PortCall};
 use crate::scene::{Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use we_contracts::keys::{ItemId, SideId, WoundId, ZoneId};
 use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Volume, WoundKind};
@@ -276,17 +276,16 @@ fn a_held_candle_is_seen_as_a_candle() {
 #[test]
 fn no_air_temperature_no_ignition_and_a_gap() {
     let mut s = scene("no-air");
-    let a = add(&mut s, 1, 5.0, 5.0);
+    add(&mut s, 1, 5.0, 5.0);
     campfire(&mut s, 1, 5.0, 5.3, 20.0);
     let mut it = crate::scene::SceneItem::new(ItemId(7), "rag", ItemKind::Misc, 0.2);
     it.material = Some("cotton".into());
     it.at = Some(Xy::new(5.0, 5.35));
     s.items.insert(ItemId(7), it);
     s.env = None;
-    let _ = reg().resolve(&mut s, &Moves::new());
+    reg().resolve(&mut s, &Moves::new()).unwrap();
     assert!(!s.items.get(&ItemId(7)).is_some_and(|x| x.lit()), "nothing catches on a guessed temperature");
     assert!(s.has_gap("fire.items.air_c"));
-    let _ = a;
 }
 
 // ---------------------------------------------------------------- body
@@ -347,7 +346,7 @@ fn scene_start_keeps_what_the_host_set() {
 #[test]
 fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     let mut s = scene("zone");
-    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 1, 5.0, 5.0, 1);
     let b = add_side(&mut s, 2, 5.5, 5.0, 2);
     assert!(crate::fight::open_fight(&mut s));
     let z = ZoneId(1);
@@ -362,7 +361,6 @@ fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     assert!(ev.iter().any(|e| matches!(e.kind, SceneEventKind::ZoneTaken { side } if side == SideId(1))));
     assert_eq!(s.space.objective_done, Some(SideId(1)));
     assert!(s.space.contested.is_empty());
-    let _ = a;
 }
 
 #[test]
@@ -412,7 +410,6 @@ fn a_draw_cut_off_by_the_scene_end_is_complete_in_the_next_scene() {
     assert!(s2.actors[&a].holds(ItemId(3)), "the draw is complete");
     // and it can be stowed again
     assert!(offered(&s2, a, ActionId::Stow).contains(&Target::Item(ItemId(3))));
-    let _ = HandMove { actor: a, draw: true, ready_s: None, from: None };
 }
 
 #[test]
@@ -554,7 +551,6 @@ fn same_seed_same_moments_with_the_new_wiring() {
         (serde_json::to_string(&out).unwrap(), s.actors[&b].asleep, s.body.wake_n)
     };
     assert_eq!(run(), run());
-    let _ = LinkId::Perception;
 }
 
 #[test]

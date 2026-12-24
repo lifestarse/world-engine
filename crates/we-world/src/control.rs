@@ -176,6 +176,22 @@ pub fn life_stage(or: &we_sim::oracles::WorldOracles, species: Option<SpeciesId>
     LIFE_STAGES[timing.stage_index(age_y).min(3)]
 }
 
+/// The request of a world verb chosen from a menu row. The target of a contest verb (hide, lie,
+/// wrestle) is also its opponent: the judge refuses a contest without one (`versus.none`, w1 3.7.3).
+pub(crate) fn world_request(
+    actor: ActorId,
+    verb: VerbKey,
+    target: Option<ActorId>,
+) -> ActionRequest {
+    let contest = we_sim::action::entry(verb.as_str()).is_some_and(|c| c.contest.is_some());
+    let mut req = ActionRequest::new(actor, verb);
+    req.target = target.map(TargetRef::Actor);
+    if contest {
+        req.versus = target;
+    }
+    req
+}
+
 impl<S: EventStore> Engine<S> {
     /// Living, embodied, uncontrolled persons matching the filter, in id order.
     pub fn candidates(&self, f: &BodyFilter) -> Vec<Embodiable> {
@@ -710,8 +726,7 @@ impl<S: EventStore> Engine<S> {
                 }
                 MenuKind::World { verb, target } => {
                     if let Ok(v) = VerbKey::new(&verb) {
-                        let mut req = ActionRequest::new(actor, v.clone());
-                        req.target = target.map(TargetRef::Actor);
+                        let req = world_request(actor, v.clone(), target);
                         let mut exec = we_sim::ports::LocalExecutor;
                         let (out, ev) =
                             we_sim::action::run(&mut self.st, &self.or, &mut exec, &req, Some(now));
@@ -723,9 +738,22 @@ impl<S: EventStore> Engine<S> {
                             done: out.done,
                             minutes: out.cost.minutes,
                         });
+                        // A contest that was held and lost is an attempt that failed, not a refusal.
+                        let lost = out
+                            .check
+                            .as_ref()
+                            .and_then(|m| m.get("won"))
+                            .and_then(|w| w.get().as_bool())
+                            == Some(false);
                         result = Some(OutcomeView {
                             verb: v,
-                            feel: if out.done { Feel::Done } else { Feel::Refused },
+                            feel: if out.done {
+                                Feel::Done
+                            } else if lost {
+                                Feel::Partial
+                            } else {
+                                Feel::Refused
+                            },
                             degree: out.degree,
                             refusal: None,
                             issues: issues.to_vec(),
@@ -834,5 +862,85 @@ impl<S: EventStore> Engine<S> {
             listeners: there.len() as u32,
             cut,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_core::scale::SkillId;
+
+    /// Applies the menu row `verb` against `target`; the feel of its result and the number of
+    /// actions the world ran for it (a refused one consumes no number).
+    fn choose(
+        e: &mut Engine<MemStore>,
+        c: ControllerId,
+        verb: &str,
+        target: Option<ActorId>,
+    ) -> (Feel, u64) {
+        let n = e.st.act.n;
+        e.sessions.get_mut(&c).unwrap().menu = vec![MenuEntry {
+            id: MoveId(0),
+            kind: MenuKind::World {
+                verb: verb.into(),
+                target,
+            },
+        }];
+        e.apply_intent(c, &Intent::pick(MoveId(0)), &[]);
+        let results = &e.sessions[&c].inbox.results;
+        assert_eq!(results.len(), 1, "{verb}: {results:?}");
+        assert_eq!(results[0].verb.as_str(), verb);
+        (results[0].feel, e.st.act.n - n)
+    }
+
+    /// C6: a contest row of the menu is run against its target. A lost contest is shown as a failed
+    /// attempt; only a contest that could not be held is a refusal.
+    #[test]
+    fn a_contest_row_is_opposed_by_its_target() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 9;
+        let mut e =
+            Engine::genesis(WorldSeed(45), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let adults = e.candidates(&BodyFilter {
+            min_age: Some(18.0),
+            ..BodyFilter::default()
+        });
+        assert!(adults.len() >= 2, "two adults of nine");
+        let (me, other) = (adults[0].person, adults[1].person);
+        e.st.people.get_mut(me).unwrap().mind.learned.extend([
+            (SkillId::STEALTH, 60),
+            (SkillId::DECEPTION, 60),
+            (SkillId::WRESTLING, 50),
+        ]);
+        e.st.people.get_mut(other).unwrap().mind.learned.extend([
+            (SkillId::ATTENTION, 40),
+            (SkillId::INSIGHT, 40),
+            (SkillId::WRESTLING, 50),
+        ]);
+        let c = e.attach(me, ControlMode::External).unwrap();
+        let versus = Some(ActorId::Person(other));
+        let (mut won, mut lost) = (0, 0);
+        for verb in ["hide", "lie", "wrestle"] {
+            assert_eq!(choose(&mut e, c, verb, None), (Feel::Refused, 0), "{verb}");
+            for _ in 0..40 {
+                let (feel, ran) = choose(&mut e, c, verb, versus);
+                assert_eq!(ran, 1, "{verb}: the contest was not held");
+                match feel {
+                    Feel::Done => won += 1,
+                    Feel::Partial => lost += 1,
+                    other => panic!("{verb}: {other:?}"),
+                }
+                if verb == "lie" {
+                    let l = e.st.marks.lies.last().expect("the listener was lied to");
+                    assert_eq!((l.speaker, Some(l.listener)), (ActorId::Person(me), versus));
+                    assert_eq!(l.believed, feel == Feel::Done);
+                }
+            }
+        }
+        assert!(won > 0 && lost > 0, "both outcomes occur: {won} won, {lost} lost");
     }
 }

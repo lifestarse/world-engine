@@ -249,8 +249,6 @@ pub struct LinkRegistry {
     links: BTreeMap<LinkId, Box<dyn Link>>,
     actions: BTreeMap<ActionId, (LinkId, ActionDecl)>,
     ports: BTreeMap<PortId, (LinkId, PortFn)>,
-    /// Ports families request (missing_ports reports those without an executor).
-    requested: Vec<PortId>,
 }
 
 impl LinkRegistry {
@@ -281,7 +279,7 @@ impl LinkRegistry {
                 ports.insert(p, (*id, f));
             }
         }
-        Ok(LinkRegistry { links: map, actions, ports, requested: PortId::ALL.to_vec() })
+        Ok(LinkRegistry { links: map, actions, ports })
     }
 
     /// The standard registry with every link of this crate.
@@ -311,12 +309,6 @@ impl LinkRegistry {
             // The standard set is fixed at compile time; a duplicate is a programming error caught by tests.
             Err(e) => panic!("standard link registry: {e}"),
         }
-    }
-
-    /// Sets the ports families request (missing_ports checks against them).
-    pub fn with_requested(mut self, ports: Vec<PortId>) -> LinkRegistry {
-        self.requested = ports;
-        self
     }
 
     pub fn link_ids(&self) -> Vec<LinkId> {
@@ -474,12 +466,11 @@ impl LinkRegistry {
         }
     }
 
-    /// Requested or declared ports without an executor (fight.move is served by the fight resolver).
+    /// Declared ports without an executor, in declaration order (fight.move is served by the fight
+    /// resolver). A family can only request a `PortId`, so the "requested but not declared" part of
+    /// w2 3.1 is empty by type.
     pub fn missing_ports(&self) -> Vec<PortId> {
-        let mut out: Vec<PortId> = self.requested.iter().chain(PortId::ALL.iter()).copied().filter(|p| *p != PortId::FightMove && !self.ports.contains_key(p)).collect();
-        out.sort();
-        out.dedup();
-        out
+        PortId::ALL.into_iter().filter(|p| *p != PortId::FightMove && !self.ports.contains_key(p)).collect()
     }
 
     /// Every action id the registry knows (hidden included).

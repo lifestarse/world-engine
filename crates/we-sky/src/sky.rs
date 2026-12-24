@@ -1,5 +1,5 @@
 //! Sun and moon positions, light state, events, daylight, insolation, seasons, phases and eclipses
-//! (p3 3.5-3.8; eclipses, unified moon horizon and chunked scans are p3 8 [NEW]).
+//! (p3 3.5-3.8; eclipses and the unified moon horizon are p3 8 [NEW]).
 //!
 //! Time `t` is seconds since the world epoch (`TimeBase::sky_t`). Everything is closed form in t.
 
@@ -295,8 +295,8 @@ fn check_interval(t0: f64, t1: f64) -> SkyResult<()> {
 }
 
 /// Every crossing of `altitude_deg` (default: the horizon) in [t0, t1], to about a second (p3 3.6).
-/// The 200 000-step cap of the source is lifted by chunking (p3 7.9); a total above
-/// `MAX_TOTAL_SCAN_STEPS` is still refused.
+/// The 200 000-step cap of the source is lifted (p3 7.9): the scan is one loop with no per-step buffer,
+/// bounded only by `MAX_TOTAL_SCAN_STEPS`.
 pub fn sun_events(
     sys: &PlanetSystem,
     lat_deg: f64,
@@ -327,7 +327,6 @@ pub fn sun_events(
         return Err(SkyError::ScanTooLong { steps: if count.is_finite() { count as u64 } else { u64::MAX } });
     }
     let count = count as u64;
-    let _chunks = count.div_ceil(MAX_SCAN_STEPS); // chunking is implicit: the loop keeps no per-call buffer
     let f = |t: f64| sun_alt(sys, lat, lon, t) - level;
     let mut events = Vec::new();
     let mut a = k0 * step;

@@ -3,7 +3,7 @@ use crate::creatures::{self, Reaction};
 use crate::fixtures::*;
 use crate::ids::{ActionId, PortId, Target};
 use crate::registry::{LinkWorld, PortCall, Primitive};
-use crate::scene::{BeastInfo, Intent, MoveRec, Moves, OfferRow, Percepts, Scene, SceneEventKind};
+use crate::scene::{BeastInfo, Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use crate::social::{self, SideGuess};
 use crate::touch::{self, BreathSign};
 use std::collections::BTreeMap;
@@ -557,7 +557,6 @@ fn creature_reactions_follow_the_rule_order() {
     let e2 = reg().resolve(&mut s, &Moves::new()).unwrap();
     let n = |e: &[crate::scene::SceneEvent]| e.iter().filter(|x| matches!(&x.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks")).count();
     assert_eq!((n(&e1), n(&e2)), (1, 0));
-    let _ = OfferRow { action: ActionId::Touch, target: Target::None };
 }
 
 fn waist_water(s: &mut Scene, depth_m: f64) {

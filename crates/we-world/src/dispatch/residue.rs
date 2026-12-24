@@ -9,7 +9,8 @@
 //! item masses and removals on the item registry, food states in `ActsExt.food`. A row whose
 //! owner has no store in the world yet (food poisoning, creature records, element ports,
 //! symbolic body-care deltas) is not dropped silently: it is recorded as the gap
-//! `world.acts.residue`.
+//! `world.acts.residue`. So is the work a family engine left undone (a chained trades step, a
+//! delegated act, an engine error); that gap names the class and what is missing.
 //!
 //! The typed-only effects of the pipeline itself (`AttemptReport.effects` variants the
 //! contract `Effect` has no lowering for) are routed here too by `ActEffect::owner()`: needs
@@ -24,6 +25,7 @@ use we_acts_material::common::{MadeThing, MatEffect, NeedKind};
 use we_acts_material::food::{self, FoodState, SpoilLevel};
 use we_acts_material::family::Residue;
 use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
+use we_acts_material::typed::{DELEGATED, FAILED, REF_STEP};
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, FactRef, KnowSource, ThingSpec};
 use we_contracts::keys::{FactId, SpecKey};
@@ -352,6 +354,10 @@ impl<S: EventStore> Engine<S> {
                         // A qualification with no law key is a label, not an offence.
                         _ => {}
                     }
+                }
+                // Work the family engine left to the world, which has no runner for it yet.
+                MatEffect::Symbolic { what, key, delta, .. } if [REF_STEP, DELEGATED, FAILED].contains(&what.as_str()) => {
+                    self.gap("world.acts.residue", format!("{delta}:{what}:{key}"));
                 }
                 // Owners the world has no store for yet (see the module doc).
                 MatEffect::Intox { .. }

@@ -341,7 +341,6 @@ impl<S: EventStore> Engine<S> {
             done: false,
             going: false,
             minutes: 1,
-            seconds: 0.0,
             verb,
         };
         // The registry of the engine (built once, ACTS-10); the Arc keeps it borrowable while
@@ -503,11 +502,6 @@ impl<S: EventStore> Engine<S> {
             done,
             going,
             minutes,
-            seconds: if seconds.is_finite() {
-                seconds.max(0.0)
-            } else {
-                0.0
-            },
             verb,
         }
     }
@@ -871,8 +865,6 @@ pub(crate) struct FreeRun {
     pub going: bool,
     /// Whole minutes charged (at least 1).
     pub minutes: i64,
-    /// Seconds the act takes (0 when unknown).
-    pub seconds: f64,
     pub verb: String,
 }
 

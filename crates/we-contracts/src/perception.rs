@@ -697,8 +697,22 @@ mod tests {
 
     #[test]
     fn a_bad_part_function_names_the_part() {
-        let v = SensesBodyView { part_functions: Some(SensesPartFunctions { right_eye: Some(0.7), ears: Some(2.0), ..Default::default() }), ..Default::default() };
-        assert_eq!(v.check().unwrap_err().field(), Some("senses_body.part_functions.ears"));
+        // One bad part at a time, the others in range: a swapped or missing name shows up.
+        let ok = SensesPartFunctions { eyes: Some(0.7), left_eye: Some(0.7), right_eye: Some(0.7), ears: Some(0.7), head: Some(0.7) };
+        let bad = Some(2.0);
+        let cases = [
+            (ok.clone(), None),
+            (SensesPartFunctions { eyes: bad, ..ok.clone() }, Some("senses_body.part_functions.eyes")),
+            (SensesPartFunctions { left_eye: bad, ..ok.clone() }, Some("senses_body.part_functions.left_eye")),
+            (SensesPartFunctions { right_eye: bad, ..ok.clone() }, Some("senses_body.part_functions.right_eye")),
+            (SensesPartFunctions { ears: bad, ..ok.clone() }, Some("senses_body.part_functions.ears")),
+            (SensesPartFunctions { head: bad, ..ok }, Some("senses_body.part_functions.head")),
+        ];
+        for (parts, want) in cases {
+            let errs = SensesBodyView { part_functions: Some(parts), ..Default::default() }.errors();
+            let got: Vec<_> = errs.iter().map(|e| e.field()).collect();
+            assert_eq!(got, want.map(Some).into_iter().collect::<Vec<_>>());
+        }
     }
 
     #[test]

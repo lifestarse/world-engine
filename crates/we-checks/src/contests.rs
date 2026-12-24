@@ -116,17 +116,6 @@ pub struct ForceResult {
     pub b_check: Option<CheckResult>,
 }
 
-impl ForceResult {
-    /// Degree of the active side's own check (Success / Failure when decided by physics).
-    pub fn a_degree(&self) -> Degree {
-        match &self.a_check {
-            Some(c) => c.degree(),
-            None if self.a_wins => Degree::Success,
-            None => Degree::Failure,
-        }
-    }
-}
-
 impl Judge {
     /// Stealth vs attention (p6 3.13). The hider's stealth check is keyed `key.sub("hide")`. If no sense
     /// of the observer can reach the hider, nothing is detected. Otherwise the observer notices without
@@ -145,7 +134,26 @@ impl Judge {
         env: Option<&Env>,
         hider_tool: Option<&Tool>,
     ) -> Result<StealthResult, CheckError> {
-        let hide_ctx = CheckCtx { env: env.cloned(), tool: hider_tool.cloned(), ..CheckCtx::default() };
+        let own = CheckCtx { tool: hider_tool.cloned(), ..CheckCtx::default() };
+        self.stealth_vs_attention_with(hider, observer, src, key, signal, active, env, &own)
+    }
+
+    /// [`Judge::stealth_vs_attention`] with the hider's own check context: difficulty, tool, advantages
+    /// and modifier of the hide check (w1 8.7, fixes w1 7.10). `env` replaces `own.env`; the observer's
+    /// side does not see `own`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stealth_vs_attention_with(
+        &self,
+        hider: &Actor,
+        observer: &Actor,
+        src: &DiceSource,
+        key: &RollKey,
+        signal: Option<&Signal>,
+        active: bool,
+        env: Option<&Env>,
+        own: &CheckCtx,
+    ) -> Result<StealthResult, CheckError> {
+        let hide_ctx = CheckCtx { env: env.cloned(), ..own.clone() };
         let hide = self.check(hider, SkillId::STEALTH, src, &key.sub("hide"), &hide_ctx)?;
         let mut out = StealthResult {
             hider: hider.id,
@@ -190,6 +198,23 @@ impl Judge {
         plausibility: f64,
         evidence: f64,
     ) -> Result<LieResult, CheckError> {
+        self.lie_vs_insight_with(liar, listener, src, key, plausibility, evidence, &CheckCtx::default())
+    }
+
+    /// [`Judge::lie_vs_insight`] with the liar's own check context (w1 8.7, fixes w1 7.10): the
+    /// plausibility is added to `own.modifier` and the check clamps the sum to -60..60. The listener's
+    /// side does not see `own`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lie_vs_insight_with(
+        &self,
+        liar: &Actor,
+        listener: &Actor,
+        src: &DiceSource,
+        key: &RollKey,
+        plausibility: f64,
+        evidence: f64,
+        own: &CheckCtx,
+    ) -> Result<LieResult, CheckError> {
         let plaus = clamp_finite(plausibility, -40.0, 40.0, "plausibility")?;
         let evid = clamp_finite(evidence, 0.0, 40.0, "evidence")?;
         let mut out =
@@ -198,7 +223,7 @@ impl Judge {
             out.barrier = Some(b);
             return Ok(out);
         }
-        let lie = self.check(liar, SkillId::DECEPTION, src, &key.sub("lie"), &CheckCtx::default().with_modifier(plaus))?;
+        let lie = self.check(liar, SkillId::DECEPTION, src, &key.sub("lie"), &own.clone().with_modifier(own.modifier + plaus))?;
         let probe = self.check(listener, SkillId::INSIGHT, src, &key.sub("probe"), &CheckCtx::default().with_modifier(evid))?;
         out.believed = lie.success() && opposed(&lie, &probe, true).active_won;
         out.lie = Some(lie);
@@ -211,6 +236,13 @@ impl Judge {
     /// `shift = clamp(15 log2(fa/fb), -45, 45)` (a: `key.sub("a")`, +shift; b: `key.sub("b")`, -shift);
     /// a wins the opposed check.
     pub fn force_vs_force(&self, a: &Actor, b: &Actor, src: &DiceSource, key: &RollKey) -> Result<ForceResult, CheckError> {
+        self.force_vs_force_with(a, b, src, key, &CheckCtx::default())
+    }
+
+    /// [`Judge::force_vs_force`] with a's own check context (w1 8.7, fixes w1 7.10): the force shift is
+    /// added to `own.modifier` and the check clamps the sum to -60..60. b's side does not see `own`, and
+    /// a contest decided by physics does not use it.
+    pub fn force_vs_force_with(&self, a: &Actor, b: &Actor, src: &DiceSource, key: &RollKey, own: &CheckCtx) -> Result<ForceResult, CheckError> {
         let (fa, fb) = (effective_force_n(a), effective_force_n(b));
         let mut out = ForceResult {
             a: a.id,
@@ -233,7 +265,7 @@ impl Judge {
             return Ok(out);
         }
         let shift = math::clamp(15.0 * math::log2(fa / fb), -45.0, 45.0);
-        let ca = self.check(a, SkillId::WRESTLING, src, &key.sub("a"), &CheckCtx::default().with_modifier(shift))?;
+        let ca = self.check(a, SkillId::WRESTLING, src, &key.sub("a"), &own.clone().with_modifier(own.modifier + shift))?;
         let cb = self.check(b, SkillId::WRESTLING, src, &key.sub("b"), &CheckCtx::default().with_modifier(-shift))?;
         out.auto = false;
         out.a_wins = opposed(&ca, &cb, true).active_won;
@@ -250,6 +282,7 @@ mod tests {
     use crate::body_ref::{blood_volume_l, Body};
     use crate::dice::DiceScope;
     use we_core::id::WorldSeed;
+    use we_core::scale::Difficulty;
 
     fn src(seed: u64) -> DiceSource {
         DiceSource::new(WorldSeed(seed), DiceScope::Test)
@@ -356,6 +389,54 @@ mod tests {
         let weak = adult(2).with_skill(SkillId::WRESTLING, 10).unwrap();
         let wins = (0..1000u64).filter(|&i| j.force_vs_force(&strong, &weak, &src(6), &RollKey::new(i)).unwrap().a_wins).count();
         assert!(wins > 550, "{wins}");
+    }
+
+    /// w1 7.10 / 8.7: the active side's own context reaches its check and only its check; a default
+    /// context is the plain contest.
+    #[test]
+    fn the_own_context_reaches_only_the_active_side() {
+        let j = Judge::standard();
+        let me = adult(1).with_skill(SkillId::STEALTH, 50).unwrap().with_skill(SkillId::DECEPTION, 50).unwrap().with_skill(SkillId::WRESTLING, 50).unwrap();
+        let other = adult(2).with_skill(SkillId::ATTENTION, 40).unwrap().with_skill(SkillId::INSIGHT, 40).unwrap().with_skill(SkillId::WRESTLING, 50).unwrap();
+        let s = src(8);
+        // (won, own check, opponent's check) of each contest under a context.
+        let hide = |k: &RollKey, own: &CheckCtx| {
+            let r = j.stealth_vs_attention_with(&me, &other, &s, k, None, true, None, own).unwrap();
+            (!r.detected, r.hide, r.seek.unwrap())
+        };
+        let lie = |k: &RollKey, own: &CheckCtx| {
+            let r = j.lie_vs_insight_with(&me, &other, &s, k, 5.0, 5.0, own).unwrap();
+            (r.believed, r.lie.unwrap(), r.probe.unwrap())
+        };
+        let force = |k: &RollKey, own: &CheckCtx| {
+            let r = j.force_vs_force_with(&me, &other, &s, k, own).unwrap();
+            (r.a_wins, r.a_check.unwrap(), r.b_check.unwrap())
+        };
+        type Contest<'a> = &'a dyn Fn(&RollKey, &CheckCtx) -> (bool, CheckResult, CheckResult);
+        let contests: [(&str, Contest<'_>); 3] = [("hide", &hide), ("lie", &lie), ("force", &force)];
+        let plain = CheckCtx::default();
+        for (what, run) in contests {
+            let k = RollKey::new(("own", what));
+            let (_, base, base_other) = run(&k, &plain);
+            for own in [CheckCtx::at(Difficulty::Hard), plain.clone().with_modifier(-20.0)] {
+                let (_, mine, theirs) = run(&k, &own);
+                assert!(mine.plan.target < base.plan.target, "{what}: {own:?}");
+                assert_eq!(theirs, base_other, "{what}: {own:?}");
+            }
+            let (_, mine, theirs) = run(&k, &plain.clone().with_dice(2, 0));
+            assert_eq!(mine.plan.advantage, base.plan.advantage + 2, "{what}");
+            assert_eq!(theirs, base_other, "{what}");
+            let wins = |own: &CheckCtx| (0..600u64).filter(|i| run(&RollKey::new((what, *i)), own).0).count();
+            let (easy, hard) = (wins(&CheckCtx::at(Difficulty::Routine)), wins(&CheckCtx::at(Difficulty::Extreme)));
+            assert!(easy > hard + 60, "{what}: {easy} {hard}");
+        }
+        let k = RollKey::new("plain");
+        assert_eq!(
+            j.stealth_vs_attention_with(&me, &other, &s, &k, None, true, None, &plain).unwrap(),
+            j.stealth_vs_attention(&me, &other, &s, &k, None, true, None, None).unwrap()
+        );
+        assert_eq!(j.lie_vs_insight_with(&me, &other, &s, &k, 5.0, 5.0, &plain).unwrap(), j.lie_vs_insight(&me, &other, &s, &k, 5.0, 5.0).unwrap());
+        assert_eq!(j.force_vs_force_with(&me, &other, &s, &k, &plain).unwrap(), j.force_vs_force(&me, &other, &s, &k).unwrap());
     }
 
     #[test]

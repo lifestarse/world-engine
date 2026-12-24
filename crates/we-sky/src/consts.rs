@@ -48,9 +48,10 @@ pub const FLUID_K2: f64 = 0.94;
 pub const PAIR_GAP_HILL: f64 = 2.0 * 1.732_050_807_568_877_2;
 /// Mutual Hill spacing for systems of three or more (Chambers et al. 1996).
 pub const MULTI_GAP_HILL: f64 = 8.0;
-/// Hard bound on the steps of one scan window; longer scans are chunked (p3 7.9 fixed).
+/// Hard bound on the syzygies one `eclipses_between` call may scan per moon.
 pub const MAX_SCAN_STEPS: u64 = 200_000;
-/// Hard bound on the total steps of a chunked scan (a runaway request is still refused). [NEW]
+/// Hard bound on the steps of one sun, tide, spring/neap or calendar scan; replaces the 200 000-step
+/// cap of the source (p3 7.9 fixed), a runaway request is still refused. [NEW]
 pub const MAX_TOTAL_SCAN_STEPS: u64 = 50_000_000;
 /// Atmospheric refraction at the horizon, degrees (p3 2.1).
 pub const DEFAULT_REFRACTION_DEG: f64 = 0.567;

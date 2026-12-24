@@ -337,11 +337,21 @@ fn hold_and_cover() {
     let pc = r.state.arena.pos[&p(2)];
     assert!(pc.y.abs() < 1e-9 && pc.x < 2.0, "{pc:?}");
     assert_eq!(r.state.covers.get(&p(3)), Some(&p(2)));
-    // the cover takes the blow next moment (share 1)
-    let r2 = run(&r.state, vec![mv(p(1), MoveKind::Strike, at(p(3)), TargetKind::Enemy)], &ports, &c);
-    let _ = r2; // covers are cleared at the start of a moment (they live one moment)
+    // the enemy steps up to fist reach of the ward, with the coverer still on the line
     let mut st3 = r.state.clone();
     st3.arena.pos.insert(p(1), Xy::new(1.4, 0.0));
+    let blow = mv(p(1), MoveKind::Strike, at(p(3)), TargetKind::Enemy);
+    let struck = |r: &MomentResult| r.events.iter().find(|e| e.code.as_str() == Code::Dodged.key() && e.actor == Some(p(1))).expect("a dodged blow").target.clone();
+    // a cover lives one moment: not renewed, it is gone and the blow goes to the ward
+    let r2 = run(&st3, vec![blow.clone()], &ports, &c);
+    assert_eq!(has(&r2, Code::CoverTaken, None), 0);
+    assert_eq!(struck(&r2), at(p(3)));
+    assert!(r2.state.covers.is_empty(), "{:?}", r2.state.covers);
+    // renewed, the cover takes the blow in the same moment (share 1)
+    let r3 = run(&st3, vec![blow, mv(p(2), MoveKind::Cover, at(p(3)), TargetKind::AllyUp)], &ports, &c);
+    assert_eq!(has(&r3, Code::CoverTaken, Some(p(2))), 1);
+    assert_eq!(struck(&r3), at(p(2)));
+    // the strike itself against a standing cover, the coverer without a reaction
     let cxx = cx(&ports, &c, 1);
     let mut nb = BTreeMap::new();
     nb.insert(p(2), TurnBudget { action: 1, reaction: 0, move_m: 0.0 });

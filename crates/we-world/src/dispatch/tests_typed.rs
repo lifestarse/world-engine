@@ -285,15 +285,36 @@ fn social_mood_and_tie_rows_reach_the_mind() {
 fn indoor_air_is_the_dwelling_air() {
     let mut e = bare(80, 3);
     let who = e.info().head.unwrap();
-    let out = e.act_air(who, false).expect("bare weather outside");
+    e.act_air(who, false).expect("bare weather outside");
     let inside = e.act_air(who, true).expect("the dwelling air of the bare weather");
     let site = e.st.people.get(who).unwrap().core.site;
     let room = we_sim::sky::sheltered_env(&e.st, &e.or, site, e.st.now).unwrap();
     assert_eq!(Some(inside.0), room.air_c);
     assert_eq!(Some(inside.1 / 100.0), room.rh.map(|h| h.clamp(0.0, 1.0)));
-    let _ = out;
     e.or.weather = None;
     assert!(e.act_air(who, true).is_err());
+}
+
+/// Work a family engine leaves undone is a gap that names the class and the missing step.
+#[test]
+fn unrun_steps_of_an_act_are_named_in_the_gap() {
+    use we_acts_material::common::MatEffect;
+    use we_acts_material::typed::{DELEGATED, FAILED, REF_STEP};
+    let mut e = bare(84, 3);
+    let who = ActorId::Person(e.info().head.unwrap());
+    let rows = [(REF_STEP, "body_care:shave_other", "tr.shave_client"), (DELEGATED, "tr.shift", "tr.shift"), (FAILED, "tempo must be > 0", "body_care.wash_hands"), ("set", "clean", "+1")]
+        .into_iter()
+        .map(|(what, key, delta)| residue::Row {
+            owner: we_acts_material::Owner::Body,
+            actor: who,
+            effect: MatEffect::Symbolic { who: None, role: "actor".into(), what: what.into(), key: key.into(), delta: delta.into() },
+        })
+        .collect();
+    e.apply_residue(rows, e.st.now);
+    let seen = gaps(&e, "world.acts.residue");
+    for want in ["tr.shave_client:ref:body_care:shave_other", "tr.shift:delegate:tr.shift", "body_care.wash_hands:failed:tempo must be > 0", "body:symbolic"] {
+        assert!(seen.iter().any(|g| g == want), "{want}: {seen:?}");
+    }
 }
 
 /// A trades act is staged with the world's body flags and the people at the place, and its

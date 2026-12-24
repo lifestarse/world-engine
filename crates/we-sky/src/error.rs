@@ -19,7 +19,7 @@ pub enum SkyError {
     /// p3 4: moon index not among the survivors.
     #[error("unknown moon {0}")]
     UnknownMoon(usize),
-    /// A scan would need more steps than the hard bound (p3 3.6, 3.9; chunked in this port, see sky.rs).
+    /// A scan would need more steps than the hard bound (p3 3.6, 3.9; the bounds are in consts.rs).
     #[error("scan too long: {steps} steps")]
     ScanTooLong { steps: u64 },
     /// p3 3.6: daily insolation of a slow or locked rotator needs a longitude.

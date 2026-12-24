@@ -11,7 +11,7 @@ use we_contracts::keys::{FactId, SpecKey};
 use we_contracts::scales::{ItemKind, ItemState, NeedKey};
 use we_core::id::{ActorId, CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::sched::Lod;
-use we_core::time::{Instant, Span};
+use we_core::time::Instant;
 
 fn site() -> SiteId {
     SiteId { cell: CellId(11), nth: 0 }
@@ -98,6 +98,21 @@ fn mean_met_fills_the_rest_of_the_day_with_rest() {
     assert!((mean_met(40 * 120, 120, 1440.0).expect("met") - 1.25).abs() < 1e-12);
     assert_eq!(mean_met(0, 0, 1440.0), None);
     assert_eq!(mean_met(100, 10, 0.0), None);
+}
+
+/// `ate_kcal` and `drank_ml` count since the last body step: the daily tick restarts them.
+#[test]
+fn the_intake_counters_restart_with_the_day() {
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(58, &or, 1, 500);
+    // More than anybody eats or drinks in the two days below.
+    const OLD: i64 = 1_000_000_000;
+    let p = st.people.get_mut(ids[0]).expect("p");
+    (p.ext.ate_kcal, p.ext.drank_ml) = (OLD, OLD);
+    advance_minutes(&mut st, &or, &mut NoExecutor, 2 * 1440).expect("advance");
+    let p = st.people.get(ids[0]).expect("p");
+    assert!(p.core.alive);
+    assert!(p.ext.ate_kcal < OLD && p.ext.drank_ml < OLD, "{} kcal, {} ml", p.ext.ate_kcal, p.ext.drank_ml);
 }
 
 #[test]
@@ -227,7 +242,6 @@ fn a_head_with_an_age_draws_the_first_person_span() {
     let span = crate::life::span_of_first(st.seed, pid, 40.0).max(41.0);
     let lived = p.core.dies.since(p.core.born).as_minutes_floor() as f64 / we_core::time::STD_YEAR_MIN as f64;
     assert!((lived - span).abs() < 0.01, "{lived} vs {span}");
-    let _ = Span::ZERO;
 }
 
 #[test]

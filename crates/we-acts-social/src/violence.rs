@@ -1802,14 +1802,14 @@ fn choke(f: &VFrame, x: &VFacts, k: &VKit, spec: Option<&CheckSpec>, ligature: b
         raw.ok = Some(true);
         return Ok(());
     }
-    let won = contest_then(f, k, spec, raw)?;
+    contest_then(f, k, spec, raw)?;
     let mut vent = vent_by_degree(raw.degree.unwrap_or(1));
     if ligature && vent < 1.0 {
         vent = vent.min(VENT_LIGATURE);
     } else if !x.actor.beast && x.actor.free() < 2 {
         vent = (vent + VENT_ONE_HAND_ADD).min(1.0);
     }
-    if raw.versus_won == Some(false) || (!won && raw.versus_won.is_none() && vent >= 1.0) {
+    if raw.versus_won == Some(false) {
         vent = 1.0;
     }
     raw.vent = Some(vent);

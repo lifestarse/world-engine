@@ -136,40 +136,46 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
     }
 }
 
+/// Why a world person cannot be read as a scene actor.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum ActorError {
+    #[error("unknown person {0:?}")]
+    Unknown(PersonId),
+    #[error("{0:?} cannot act")]
+    NoBody(PersonId),
+    #[error("skills of {0:?}: {1}")]
+    Skills(PersonId, we_mind::MindError),
+}
 
-/// A scene actor of a world person (we-world request 4, w3 3.2): standing at 'pos', with the
+/// A scene actor of a world person at `now` (we-world request 4, w3 3.2): standing at 'pos', with the
 /// stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain, needs,
 /// life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the
 /// languages. Scene placement (facing, side, group), gear and ties are the host's (they come
-/// from the scene spec and the item and tie books). None for an unknown person.
-pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: we_core::geo::Xy, now: we_core::time::Instant) -> Option<SceneActor> {
-    let p = st.people.get(pid)?;
-    let id = we_core::id::ActorId::Person(pid);
-    let mut a = SceneActor::person(id, pos);
-    if let Some(b) = p.body.as_ref() {
-        apply_profile(&mut a, &b.profile);
-        let ctx = st.step_ctx(pid, now);
-        a.posture = b.posture;
-        a.asleep = b.asleep();
-        a.pain = if b.pain.is_finite() { (b.pain / 100.0).clamp(0.0, 1.0) } else { 0.0 };
-        let nv = b.needs_view(&ctx, &or.body);
-        a.needs = Some(crate::scene::NeedsSnap { hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0), thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0), sleep_debt_h: 0.0 });
-        a.alive = b.vit.alive;
-        a.unconscious = b.vit.loc_cause.is_some();
-        if b.blood.lost_l.is_finite() {
-            a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
-        }
-        a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-    } else {
-        a.alive = p.core.alive;
-    }
-    a.job = p.core.occupation.clone();
+/// from the scene spec and the item and tie books). A person whose skills cannot be read (bad job
+/// years, an unknown learned skill) is an error: he never plays as an unskilled one.
+pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: we_core::geo::Xy, now: we_core::time::Instant) -> Result<SceneActor, ActorError> {
+    let p = st.people.get(pid).ok_or(ActorError::Unknown(pid))?;
+    let b = p.body.as_ref().ok_or(ActorError::NoBody(pid))?;
     let years = p.econ.job.as_ref().and_then(|j| j.years);
-    if let Ok(sk) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned) {
-        a.sheet.skills = we_mind::mind::skills::all_skills().filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l))).collect();
+    let skills = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned).map_err(|e| ActorError::Skills(pid, e))?;
+    let mut a = SceneActor::person(we_core::id::ActorId::Person(pid), pos);
+    apply_profile(&mut a, &b.profile);
+    a.posture = b.posture;
+    a.asleep = b.asleep();
+    a.pain = if b.pain.is_finite() { (b.pain / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    let nv = b.needs_view(&st.step_ctx(pid, now), &or.body);
+    a.needs = Some(crate::scene::NeedsSnap { hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0), thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0), sleep_debt_h: 0.0 });
+    a.alive = b.vit.alive;
+    a.unconscious = b.vit.loc_cause.is_some();
+    if b.blood.lost_l.is_finite() {
+        a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
     }
+    // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
+    a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
+    a.sheet.skills = we_mind::mind::skills::all_skills().filter_map(|s| skills.0.get(usize::from(s.0)).map(|l| (s, *l))).collect();
+    a.job = p.core.occupation.clone();
     a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
     a.native = p.langs.first().map(|l| l.lang);
     a.home_lang = a.native;
-    Some(a)
+    Ok(a)
 }

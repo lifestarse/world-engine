@@ -389,7 +389,7 @@ pub fn day_phase(hour: f64, day_h: f64) -> DayPhase {
 mod tests {
     use super::*;
     use crate::arena::tests::{arena, p};
-    use crate::graph::tests_support::{plain, two_link_graph};
+    use crate::graph::tests_support::two_link_graph;
     use we_contracts::arena::{Exit, Pos};
     use we_contracts::keys::ExitId;
 
@@ -436,7 +436,6 @@ mod tests {
         let mut b = arena(vec![(p(1), Pos::at(1.0, 1.0)), (p(2), Pos::at(1.0, 3.0)), (p(3), Pos::at(3.0, 1.0))]);
         b.place = PlaceId(1);
         assert_eq!(facing_other(&b, p(1)), Some(p(2)));
-        let _ = plain(1, PlaceKind::Room, None);
     }
 
     #[test]

@@ -3,8 +3,8 @@
 
 use crate::error::LinkResult;
 use crate::ids::{FireId, LinkId, PortFail, PortId, Target};
-use crate::registry::{Feature, Link, LinkWorld, PortCall, PortFn, PortReply, Primitive};
-use crate::scene::{Intent, Scene};
+use crate::registry::{Feature, Link, LinkRegistry, LinkWorld, PortCall, PortFn, PortReply, Primitive};
+use crate::scene::Scene;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, TraceKind};
@@ -138,6 +138,16 @@ fn port_carry(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
     }
 }
 
+/// Water on a fire is the fire.quench port. A registry without that executor is a wiring fault, not a
+/// missing fire: the refusal stays NoPort and is recorded.
+fn quench(reg: &LinkRegistry, s: &mut Scene, a: ActorId, target: Target) -> PortReply {
+    let reply = reg.call_port(s, a, PortId::FireQuench, &PortCall { patient: target, ..Default::default() });
+    if reply.reason == Some(PortFail::NoPort) {
+        s.gap(LinkId::WaterActs, "water.pour_no_quench", "fire.quench has no executor");
+    }
+    reply
+}
+
 /// water.pour: onto a fire (quench), onto a body (clothes soak), or onto the ground.
 fn port_pour(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     let items = water_items(s, a);
@@ -158,11 +168,7 @@ fn port_pour(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
                 lit.iter().find(|(_, id)| offered.contains(&Target::Fire(*id))).or(lit.first()).map_or(Target::None, |(_, id)| Target::Fire(*id))
             }
         };
-        let r = crate::registry::standard().apply(s, a, &Intent::new(crate::ids::ActionId::FireQuench, target));
-        return match r {
-            Ok(r) => PortReply { ok: r.done, reason: r.reason, finished: true, ..Default::default() },
-            Err(_) => PortReply::fail(PortFail::NoFire),
-        };
+        return quench(crate::registry::standard(), s, a, target);
     }
     let n = have.min((c.amount.unwrap_or(f64::from(have)).round() as u32).max(1));
     let mut left = n;
@@ -371,6 +377,37 @@ impl Link for WaterLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fire::{acts::new_source, FireBody, FireLabel, PlaceFire};
+    use crate::fixtures::{add, give, scene};
+    use we_contracts::scales::ItemKind;
+    use we_core::geo::Xy;
+    use we_environ::fire::sources::SourceKind;
+
+    #[test]
+    fn a_missing_quench_executor_is_no_port_and_recorded_not_no_fire() {
+        let mut s = scene("pour-wiring");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        let fire = FireId::Kindled(1);
+        let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
+        src.power_w = Some(500.0);
+        s.fire.fires.insert(fire, PlaceFire { body: FireBody::Source(src), at: Xy::new(5.5, 5.0), label: FireLabel::Campfire, radius_m: 0.0 });
+        let flask = give(&mut s, 1, "flask", ItemKind::Container, 1.0, a);
+        s.items.get_mut(&flask).unwrap().water_units = 2;
+
+        let unwired = LinkRegistry::build(vec![]).unwrap();
+        let r = quench(&unwired, &mut s, a, Target::Fire(fire));
+        assert_eq!((r.ok, r.reason), (false, Some(PortFail::NoPort)));
+        assert!(s.has_gap("water.pour_no_quench"));
+        assert!(s.fire.fires[&fire].lit());
+        assert_eq!(s.items[&flask].water_units, 2);
+
+        // wired: the same pour puts the fire out and records nothing
+        s.diag.clear();
+        let r = port_pour(&mut s, a, &PortCall { destination: Target::Fire(fire), ..Default::default() });
+        assert!(r.ok && r.finished, "{r:?}");
+        assert!(!s.fire.fires[&fire].lit());
+        assert!(!s.has_gap("water.pour_no_quench"));
+    }
 
     #[test]
     fn rain_and_sun() {

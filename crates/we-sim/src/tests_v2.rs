@@ -288,10 +288,11 @@ fn wspec02_a_lie_seen_through_is_not_done() {
     assert!(st.marks.lies.iter().any(|l| !l.believed), "the seen-through lie is recorded");
 }
 
-/// The check record and the degrees of one contest action, next to the contest recomputed from the
-/// same sheets and the same dice key.
+/// The check record, the degrees and the consequence (effects, failure reason) of one contest action,
+/// next to the contest recomputed from the same sheets and the same dice key.
 fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str, me: PersonId, other: PersonId, key: String) -> (Option<we_core::scale::Degree>, bool) {
-    use we_checks::{DiceScope, DiceSource, RollKey};
+    use we_checks::resolve::{act_key, Role};
+    use we_checks::{DiceScope, DiceSource};
     let mut r = with_args(req(me, verb), serde_json::json!({"plausibility": 0, "evidence": 0}));
     r.versus = Some(ActorId::Person(other));
     r.key = key;
@@ -301,7 +302,7 @@ fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str
     let (out, ev) = action::run(st, or, &mut NoExecutor, &r, None);
     assert!(out.n > 0, "{verb}: {:?}", out.verdict);
     let dice = DiceSource::new(st.seed, DiceScope::Act);
-    let roll = RollKey::new("a").sub(out.n).sub("contest");
+    let roll = act_key(out.n, Role::Actor).expect("a numbered action");
     let (own, versus, won) = match verb {
         "hide" => {
             let c = or.judge.stealth_vs_attention(&mine, &theirs, &dice, &roll, None, false, None, None).expect("hide");
@@ -325,21 +326,35 @@ fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str
     let n = out.n;
     assert_eq!(check.get("won").and_then(|v| v.get().as_bool()), Some(won), "{verb} {n}: won");
     assert_eq!(out.done, won, "{verb} {n}: {:?}", out.verdict);
+    // What the contest did: the effect of a win, the reason of a loss (only a lie leaves an effect
+    // when lost: the listener knows it was lied to).
+    let (me, other) = (ActorId::Person(me), ActorId::Person(other));
+    let (effect, lost_reason) = match verb {
+        "hide" => (won.then_some(Effect::Hidden { who: me, from: Some(other), hidden: true }), "detected"),
+        "lie" => (Some(Effect::Lie { speaker: me, listener: other, believed: won }), "seen_through"),
+        "wrestle" => (won.then_some(Effect::Grab { who: me, target: other, on: true }), "overpowered"),
+        _ => panic!("not a contest verb: {verb}"),
+    };
+    // The pipeline adds one Time effect to every action.
+    let did: Vec<&Effect> = out.effects.iter().filter(|e| !matches!(e, Effect::Time { .. })).collect();
+    assert_eq!(did, effect.iter().collect::<Vec<_>>(), "{verb} {n}: effects, won {won}");
+    assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), (!won).then_some(lost_reason), "{verb} {n}: reason");
     assert_eq!(out.degree, own, "{verb} {n}: degree");
     assert_eq!(recorded("degree"), own.map(|d| i64::from(d.value())), "{verb} {n}: recorded degree");
     assert_eq!(check.contains_key("degree"), own.is_some());
     assert_eq!(recorded("versus_degree"), versus.map(|d| i64::from(d.value())), "{verb} {n}: versus degree");
     assert_eq!(check.contains_key("versus_degree"), versus.is_some());
     let logged = ev.iter().find_map(|e| match e {
-        SimEvent::Action { n: k, degree, .. } if *k == n => Some(*degree),
+        SimEvent::Action { n: k, degree, check, .. } if *k == n => Some((*degree, check.clone())),
         _ => None,
     });
-    assert_eq!(logged, Some(own), "{verb} {n}: logged degree");
+    assert_eq!(logged, Some((own, out.check.clone())), "{verb} {n}: logged degree and record");
     (own, won)
 }
 
 /// C6 / stubs:S19: the record of a contest verb (won, both degrees) is the contest that decided it
-/// (w1 3.7.1 step 5), not a second, independent opposed roll.
+/// (w1 3.7.1 step 5), not a second, independent opposed roll, and its effects and failure reason
+/// follow from that contest.
 #[test]
 fn c6_a_contest_verb_records_the_contest_that_decided_it() {
     use we_core::scale::SkillId;
@@ -355,9 +370,7 @@ fn c6_a_contest_verb_records_the_contest_that_decided_it() {
             assert!(own.is_some(), "{verb}: two adults roll");
             wins += usize::from(won);
         }
-        if verb == "lie" {
-            assert!(wins > 0 && wins < 60, "both outcomes of a lie occur: {wins} of 60 believed");
-        }
+        assert!(wins > 0 && wins < 60, "{verb}: both outcomes occur: {wins} of 60 won");
     }
 }
 
@@ -372,6 +385,34 @@ fn c6_a_force_contest_without_dice_records_no_degree() {
     let (own, won) = contest_matches_its_record(&mut st, &or, "wrestle", ids[2], baby, "grab_baby".to_string());
     assert_eq!(own, None, "no dice were rolled");
     assert!(won, "an adult holds a baby");
+}
+
+/// C6: a lie to a listener who cannot understand it is no contest (p6 3.13 speech barrier): the action
+/// fails, and its record names the skill but neither a degree nor a winner.
+#[test]
+fn c6_a_lie_that_is_not_understood_records_no_contest() {
+    use we_checks::contests::{speech_barrier, Barrier};
+    let or = oracles(false);
+    let (mut st, ids) = world(29, &or);
+    let me = ids[2];
+    let mut init = crate::state::PersonInit::new("baby", site_a());
+    init.age = Some(0.5);
+    let (baby, _) = st.add_person(&or, init).expect("baby");
+    let mine = action::sheet_of(&st, &or, me, st.now).expect("my sheet");
+    let theirs = action::sheet_of(&st, &or, baby, st.now).expect("the baby's sheet");
+    assert_eq!(speech_barrier(&mine, &theirs), Some(Barrier::ListenerCannotUnderstand));
+    let mut r = with_args(req(me, "lie"), serde_json::json!({"plausibility": 40, "evidence": 0}));
+    r.versus = Some(ActorId::Person(baby));
+    let (out, ev) = action::run(&mut st, &or, &mut NoExecutor, &r, None);
+    assert!(out.n > 0, "the lie was told: {:?}", out.verdict);
+    assert!(!out.done);
+    assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some("not_understood"));
+    assert_eq!(out.degree, None, "no dice were rolled");
+    let check = out.check.as_ref().expect("check record");
+    assert_eq!(check.keys().map(String::as_str).collect::<Vec<_>>(), ["skill"], "no degree and no winner");
+    assert!(out.effects.is_empty(), "{:?}", out.effects);
+    assert!(st.marks.lies.is_empty(), "a lie that was not understood is not remembered");
+    assert!(ev.iter().any(|e| matches!(e, SimEvent::Action { n, done: false, degree: None, .. } if *n == out.n)), "{ev:?}");
 }
 
 /// life:WB-02 (a): an on-screen NPC with no food and no money is not fed for free.
@@ -613,10 +654,9 @@ fn s13_turn_knock_ring_look_out_are_not_silent_successes() {
         if verb != "turn" {
             r.target = Some(we_contracts::actions::TargetRef::Door(we_contracts::keys::DoorId(5)));
         }
-        let (out, ev) = action::run(&mut st, &or, &mut ex, &r, None);
+        let (out, _) = action::run(&mut st, &or, &mut ex, &r, None);
         assert!(!out.done, "{verb} succeeded with no consequence");
         assert!(out.effects.is_empty(), "{verb}");
-        let _ = ev;
     }
     // A door verb with a local consequence still works.
     let mut r = req(me, "open");

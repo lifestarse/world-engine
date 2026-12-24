@@ -776,10 +776,12 @@ mod tests {
         let general = f.iter().find(|c| c.role == Role::General).unwrap().clone();
         assert!(w.fix_figure(id, general.id));
         w.advance(200.0).unwrap();
-        let later = w.figures(id);
-        if let Ok(later) = later {
-            let _ = later;
-        }
+        // Two centuries on, new office holders sit (or the state is dead and only its last ruler is
+        // left): their deaths and term ends are hidden by the new "now", not by the old one.
+        let y = w.year();
+        let later = w.figures(id).unwrap();
+        assert_eq!(later[0].role, Role::Ruler);
+        assert!(later.iter().all(|c| c.death.is_none_or(|d| d <= y) && c.until.is_none_or(|u| u <= y)), "year {y}: {later:?}");
         assert_eq!(w.pinned.get(&general.id).map(|c| c.name.clone()), Some(general.name.clone()));
     }
 

@@ -12,8 +12,24 @@ use we_core::time::{Instant, LocalDay};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SimEvent {
-    /// One judged and executed action (w1 3.7.1 step 10). Refusals are never logged.
-    Action { n: u64, actor: ActorId, verb: VerbKey, key: String, done: bool, code: Option<String>, cost: Cost, degree: Option<Degree>, start: Instant, end: Instant, forced: bool },
+    /// One judged and executed action (w1 3.7.1 step 10). Refusals are never logged. `check` is the
+    /// record of its roll, the same value as `Outcome::check` (skill, degree, and for a contest
+    /// versus_degree and won); None for a verb without a check.
+    Action {
+        n: u64,
+        actor: ActorId,
+        verb: VerbKey,
+        key: String,
+        done: bool,
+        code: Option<String>,
+        cost: Cost,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<we_contracts::simple::SimpleMap>,
+        degree: Option<Degree>,
+        start: Instant,
+        end: Instant,
+        forced: bool,
+    },
     /// A person died (w1 3.4).
     PersonDied { who: PersonId, at: Instant, cause: String },
     /// A person caught an illness from people in the same place at the daily tick (w1 3.15 d).

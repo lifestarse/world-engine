@@ -10,7 +10,8 @@
 //! * otherwise the NPC policy decides (`defer`, logged like any decision).
 //!
 //! \[NEW\] Other external controllers of the save that the engine waits for meanwhile are
-//! deferred to the NPC policy, so a stale session never blocks the clock. At the end the session
+//! deferred to the NPC policy, so a stale session never blocks the clock. The final object lists
+//! under `failed` every scene a link error stopped during the session (w2 3.1). At the end the session
 //! is detached (unless `--keep`) and the world is closed (snapshot); with `--dry-run` all of it
 //! happens on an in-memory copy.
 use crate::commands::{close, Io, Outcome};
@@ -22,7 +23,7 @@ use we_contracts::keys::ControllerId;
 use we_core::id::PersonId;
 use we_core::record::EventStore;
 use we_core::time::Span;
-use we_world::{ControlMode, Engine, StopReason};
+use we_world::{ControlMode, Engine, SceneFailure, StopReason};
 
 /// \[NEW\] Most `advance` calls spent waiting for one decision before the step gives up.
 pub const MAX_WAIT_CALLS: u32 = 10_000;
@@ -61,12 +62,14 @@ pub fn parse_answer(line: &str) -> Result<Answer, String> {
 }
 
 /// Runs until the engine waits for `c` (true), or the person died, the world ended or the
-/// budget ran out (false, with the reason).
+/// budget ran out (false, with the reason). Every scene a link error stopped meanwhile is added to
+/// `failed`: the engine reports a failure once.
 fn until_decision<S: EventStore>(
     e: &mut Engine<S>,
     c: ControllerId,
     budget: Span,
     others: &mut u64,
+    failed: &mut Vec<SceneFailure>,
 ) -> Result<(bool, StopReason), CliError> {
     let target = e.now().saturating_add(budget);
     for _ in 0..MAX_WAIT_CALLS {
@@ -75,6 +78,7 @@ fn until_decision<S: EventStore>(
         }
         let left = target.since(e.now());
         let r = e.run_until_decision(if left.is_negative() { Span::ZERO } else { left })?;
+        failed.extend(r.failed);
         match r.stopped {
             StopReason::NeedDecision => {
                 if r.waiting.contains(&c) {
@@ -110,11 +114,12 @@ pub fn observe_on<S: EventStore>(
 ) -> Result<Value, CliError> {
     let c = e.attach(who, ControlMode::External)?;
     let mut others = 0u64;
+    let mut failed: Vec<SceneFailure> = Vec::new();
     let mut done = 0u32;
     let mut end = "steps";
     let mut session = || -> Result<(), CliError> {
     'steps: for step in 0..steps {
-        let (ready, why) = until_decision(e, c, budget, &mut others)?;
+        let (ready, why) = until_decision(e, c, budget, &mut others, &mut failed)?;
         if !ready {
             io.line(&json!({"step": step, "now": val(&e.now()), "stopped": val(&why)}))?;
             match why {
@@ -195,6 +200,7 @@ pub fn observe_on<S: EventStore>(
         "decisions": done,
         "end": end,
         "deferred_others": others,
+        "failed": val(&failed),
         "attached": attached,
         "now": val(&e.now()),
         "head": head,
@@ -228,6 +234,20 @@ pub fn cmd_observe(a: &crate::args::ObserveArgs, io: &mut Io<'_>) -> Result<Outc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scene fails while the observed person, who is not in it, lives on.
+    #[test]
+    fn the_final_result_lists_the_scenes_a_link_error_stopped() {
+        let (mut e, want, outsider) = crate::commands::tests::engine_with_a_failing_scene();
+        let mut input: &[u8] = b"";
+        let mut out: Vec<u8> = Vec::new();
+        let mut io = Io { input: &mut input, out: &mut out, pretty: false };
+        let v = observe_on(&mut e, outsider, 5, false, Span::minutes(30), false, &mut io).unwrap();
+        assert_eq!(v["failed"], json!([val(&want)]), "{v}");
+        // A later session lists only its own failures; the key is there when there are none.
+        let v = observe_on(&mut e, outsider, 1, false, Span::minutes(5), false, &mut io).unwrap();
+        assert_eq!(v["failed"], json!([]), "{v}");
+    }
 
     #[test]
     fn answers_parse() {

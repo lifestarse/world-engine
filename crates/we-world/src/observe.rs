@@ -9,19 +9,18 @@ use crate::error::ControlError;
 use crate::stage;
 use std::collections::BTreeMap;
 use we_contracts::control::{
-    EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView, KnownFact, MenuItem, MoveId,
-    NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem, PerceivedTime, SeenEntity,
-    SelfView, TickMode, WhereView, WoundView,
+    has_id_text, redact_ids, EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView,
+    MenuItem, MoveId, NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem,
+    PerceivedTime, SeenEntity, SelfView, TickMode, WhereView, WoundView,
 };
 use we_contracts::keys::{TopicKey, VerbKey};
 use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{
-    Band3, Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView,
-    MemoryTopic, MoveClass, NeedKey, PainBand, PerceptLevel, Posture, SceneKind, SightLevel,
-    TargetKind, ThingClass,
+    Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView, MoveClass,
+    NeedKey, PainBand, PerceptLevel, Posture, SceneKind, SightLevel, TargetKind, ThingClass,
 };
 use we_contracts::scene::{move_class, move_rank};
-use we_core::id::{ActorId, PersonId, PlaceId};
+use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId};
 use we_core::record::EventStore;
 use we_links::Target;
 
@@ -75,6 +74,40 @@ struct Draft {
     cost: CostClass,
     urgent: bool,
     kind: MenuKind,
+}
+
+/// The world entity named by one word of a fact key (the text form of its id); None for any
+/// other word.
+fn world_key(word: &str) -> Option<HKey> {
+    if let Ok(p) = word.parse::<PersonId>() {
+        return Some(HKey::Actor(ActorId::Person(p)));
+    }
+    if let Ok(c) = word.parse::<CreatureId>() {
+        return Some(HKey::Actor(ActorId::Creature(c)));
+    }
+    if let Ok(i) = word.parse::<ItemId>() {
+        return Some(HKey::Item(i));
+    }
+    word.parse::<PlaceId>().ok().map(HKey::Place)
+}
+
+/// A fact key as its knower may see it: the observer's own id is "me", another entity is "n" and
+/// its session handle (the label form of `PersonRef::slug`), and the id of something a session
+/// has no handle for (a site, a scene) is "_".
+fn handle_key(s: &mut Session, me: ActorId, key: &str) -> String {
+    const SEPARATORS: [char; 3] = ['.', ':', '-'];
+    let mut out = String::with_capacity(key.len());
+    for part in key.split_inclusive(SEPARATORS) {
+        let word = part.trim_end_matches(SEPARATORS);
+        match world_key(word) {
+            Some(HKey::Actor(a)) if a == me => out.push_str("me"),
+            Some(k) => out.push_str(&format!("n{}", s.handle(k))),
+            None if has_id_text(word) => out.push('_'),
+            None => out.push_str(word),
+        }
+        out.push_str(&part[word.len()..]);
+    }
+    out
 }
 
 impl<S: EventStore> Engine<S> {
@@ -305,56 +338,49 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    fn knowledge_view(&self, pid: PersonId, names: BTreeMap<Handle, String>) -> KnowledgeView {
-        let mut facts = Vec::new();
-        if let Some(mem) = self.st.knowledge.memory(ActorId::Person(pid)) {
-            for (fact, recs) in &mem.records {
-                let Some(r) = recs.last() else { continue };
-                let text = match &r.value {
-                    we_perception::knowledge::Value::Str(t) => {
-                        FactValue::Text(we_contracts::control::redact_ids(t))
+    /// What the person remembers (ARCHITECTURE.md 9.2): the top-ranked facts of the sealed
+    /// `AgentPort` of this moment. The port knows people by the slug inside a fact key and the
+    /// world keys them by actor id; here every such id becomes a handle of this session, in
+    /// `about` and in the key. `names` are the names already perceived in this observation.
+    fn knowledge_view(
+        &self,
+        s: &mut Session,
+        pid: PersonId,
+        mut names: BTreeMap<Handle, String>,
+    ) -> Result<KnowledgeView, ControlError> {
+        let me = ActorId::Person(pid);
+        let port = self.st.knowledge.port(me, self.st.now);
+        let mut view = port.knowledge_view(self.cfg.knowledge_limit, &mut |slug: &str| {
+            match world_key(slug)? {
+                HKey::Actor(a) if a == me => Some(EntityRef::Me),
+                HKey::Actor(ActorId::Person(p)) => {
+                    let (who, name) = self.person_ref(s, pid, p);
+                    if let (EntityRef::Known(h), Some(n)) = (who, name) {
+                        names.insert(h, n);
                     }
-                    we_perception::knowledge::Value::Bool(b) => FactValue::Flag(*b),
-                    we_perception::knowledge::Value::Int(n) => FactValue::Count(*n),
-                    we_perception::knowledge::Value::Blurred => FactValue::Blurred,
-                    _ => continue,
-                };
-                let key = fact.as_str();
-                let topic = if key.starts_with("home.") {
-                    MemoryTopic::Home
-                } else if key.starts_with("work.") {
-                    MemoryTopic::Work
-                } else if key.starts_with("money.") {
-                    MemoryTopic::Money
-                } else if key.starts_with("person.") || key.starts_with("people.") {
-                    MemoryTopic::People
-                } else if key.starts_with("self.") {
-                    MemoryTopic::Myself
-                } else {
-                    MemoryTopic::Things
-                };
-                let Ok(tk) = TopicKey::new(key) else { continue };
-                let confidence = if r.conf >= 0.75 {
-                    Band3::High
-                } else if r.conf >= 0.4 {
-                    Band3::Mid
-                } else {
-                    Band3::Low
-                };
-                facts.push(KnownFact {
-                    topic,
-                    key: tk,
-                    value: text,
-                    about: None,
-                    source: r.source,
-                    confidence,
-                });
-                if facts.len() >= self.cfg.knowledge_limit {
-                    break;
+                    Some(who)
                 }
+                k @ HKey::Actor(ActorId::Creature(_)) => {
+                    Some(EntityRef::Stranger(Handle(s.handle(k))))
+                }
+                HKey::Item(_) | HKey::Place(_) => None,
+            }
+        });
+        for f in &mut view.facts {
+            if has_id_text(f.key.as_str()) {
+                f.key = TopicKey::new(handle_key(s, me, f.key.as_str()))
+                    .map_err(|e| ControlError::Observation(format!("fact key: {e:?}")))?;
+            }
+            if let FactValue::Text(t) = &mut f.value {
+                *t = redact_ids(t);
             }
         }
-        KnowledgeView { facts, names }
+        for n in view.names.values_mut() {
+            *n = redact_ids(n);
+        }
+        // A name perceived now wins over a remembered one.
+        view.names.extend(names);
+        Ok(view)
     }
 
     /// Ranks the drafts (w3 3.10): class order of the scene kind, stable inside a class; the cap
@@ -856,7 +882,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        let knowledge = self.knowledge_view(pid, names);
+        let knowledge = self.knowledge_view(s, pid, names)?;
         let numeric = (self.cfg.detail == ObservationDetail::Numeric)
             .then_some(NumericDetail { values: numeric });
         Ok(Observation {
@@ -909,5 +935,117 @@ mod pain_scale_tests {
         assert_eq!(pain_band(pain01(80.0)), PainBand::Severe);
         assert_eq!(pain01(250.0), 1.0);
         assert_eq!(pain01(f64::NAN), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod knowledge_tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::ControlMode;
+    use we_contracts::keys::FactId;
+    use we_contracts::scales::{MemorySource, MemoryTopic};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_core::time::LocalDay;
+    use we_perception::knowledge::{Learn, PersonRef, Provenance, TellerRef, Value};
+
+    /// A bare world with an attached person: the engine, the person, another resident, a session.
+    fn world(seed: u64) -> (Engine<MemStore>, PersonId, PersonId, Session) {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut e =
+            Engine::genesis(WorldSeed(seed), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let other = e.st.people.iter().map(|(p, _)| p).find(|p| *p != who).unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let s = e.sessions.get(&c).cloned().unwrap();
+        (e, who, other, s)
+    }
+
+    fn learn(e: &mut Engine<MemStore>, who: PersonId, l: Learn) {
+        e.st.knowledge.learn(ActorId::Person(who), l).unwrap();
+    }
+
+    fn seen(e: &Engine<MemStore>, key: &str, value: Value) -> Learn {
+        Learn::new(FactId::new(key).unwrap(), value, e.st.now)
+    }
+
+    /// More remembered hazards than the view holds do not hide the home and the work: the view is
+    /// cut by rank (importance and recall), not by the alphabet.
+    #[test]
+    fn the_view_is_ranked_not_alphabetical() {
+        let (mut e, who, _, mut s) = world(81);
+        let site = e.st.people.get(who).unwrap().core.site;
+        let now = e.st.now;
+        let limit = e.cfg.knowledge_limit;
+        for d in 0..limit as i64 + 2 {
+            let imp = we_sim::hazards::RUMOUR_IMPORTANCE;
+            we_sim::wide::rumor(&mut e.st, site, "flood", LocalDay(d), imp, now);
+        }
+        // Importances of the starting facts of s08 (home.city 0.95, work.place 0.8).
+        for (key, imp) in [("home.city", 0.95), ("work.place", 0.8)] {
+            let l = seen(&e, key, Value::text("x")).with_imp(imp);
+            learn(&mut e, who, l);
+        }
+        let facts = e.build_observation(&mut s).unwrap().knowledge.facts;
+        assert_eq!(facts.len(), limit);
+        let head: Vec<(&str, MemoryTopic)> =
+            facts.iter().take(2).map(|f| (f.key.as_str(), f.topic)).collect();
+        assert_eq!(head, [("home.city", MemoryTopic::Home), ("work.place", MemoryTopic::Work)]);
+        assert!(facts[2..].iter().all(|f| f.key.as_str().starts_with("hazard.flood.")));
+    }
+
+    /// A lie about another resident reaches the controller as hearsay, tied to that person's
+    /// handle, with no world id in the key or in the value.
+    #[test]
+    fn a_lie_shows_as_heard_and_people_are_handles() {
+        let (mut e, who, other, mut s) = world(82);
+        let teller = TellerRef::new(Some(ActorId::Person(other)), PersonRef::Someone);
+        let lie = seen(&e, &format!("about.{other}.work.debt"), Value::text(format!("owes {who}")))
+            .with_source(MemorySource::Lie)
+            .with_from(Provenance::One(teller))
+            .with_imp(1.0);
+        learn(&mut e, who, lie);
+        let mine = seen(&e, &format!("about.{who}.work.skill"), Value::Bool(true)).with_imp(1.0);
+        learn(&mut e, who, mine);
+        let obs = e.build_observation(&mut s).unwrap();
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+        let find = |end: &str| {
+            let f = obs.knowledge.facts.iter().find(|f| f.key.as_str().ends_with(end));
+            f.unwrap_or_else(|| panic!("no fact {end}: {:?}", obs.knowledge.facts))
+        };
+        let f = find("work.debt");
+        assert_eq!(f.source, MemorySource::Heard);
+        assert_eq!(f.topic, MemoryTopic::People);
+        assert_eq!(f.value, FactValue::Text("owes ?".into()));
+        let h = f.about.and_then(EntityRef::handle).expect("the fact is about a tracked person");
+        assert_eq!(s.resolve(h.0), Some(HKey::Actor(ActorId::Person(other))));
+        assert_eq!(f.key.as_str(), format!("about.n{}.work.debt", h.0));
+        let f = find("work.skill");
+        assert_eq!(f.about, Some(EntityRef::Me));
+        assert_eq!(f.key.as_str(), "about.me.work.skill");
+    }
+
+    /// A value the controller vocabulary has no variant for is given as text, not dropped.
+    #[test]
+    fn a_fractional_value_is_kept() {
+        let (mut e, who, _, mut s) = world(83);
+        let l = seen(&e, "work.share", Value::float(0.25).unwrap()).with_imp(1.0);
+        learn(&mut e, who, l);
+        let facts = e.build_observation(&mut s).unwrap().knowledge.facts;
+        let f = facts.iter().find(|f| f.key.as_str() == "work.share").expect("the fact is shown");
+        assert_eq!(f.value, FactValue::Text("0.25".into()));
+    }
+
+    #[test]
+    fn a_key_loses_every_world_id() {
+        let (_, who, _, mut s) = world(84);
+        let me = ActorId::Person(who);
+        let item = ItemId(9);
+        let key = handle_key(&mut s, me, &format!("seen_by.{item}:s_4_1-act.steal"));
+        let h = s.handle(HKey::Item(item));
+        assert_eq!(key, format!("seen_by.n{h}:_-act.steal"));
+        assert_eq!(handle_key(&mut s, me, "home.address"), "home.address");
     }
 }

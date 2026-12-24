@@ -657,6 +657,7 @@ fn a_scene_item_is_built_from_a_world_item() {
 #[test]
 fn a_scene_actor_is_built_from_a_world_person() {
     // we-world request 4: population::actor_of(st, or, pid, pos, now)
+    use crate::population::ActorError;
     let or = we_sim::WorldOracles::bare();
     let (mut st, _data) = world_with(vec![]);
     let who = st.add_person(&or, we_sim::PersonInit::new("actor.of", site())).unwrap().0;
@@ -678,7 +679,14 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
     assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
-    assert!(crate::population::actor_of(&st, &or, we_core::id::PersonId(u64::MAX), pos, st.now).is_none());
+    let nobody = we_core::id::PersonId(u64::MAX);
+    assert_eq!(crate::population::actor_of(&st, &or, nobody, pos, st.now).err(), Some(ActorError::Unknown(nobody)));
+    // Skills that cannot be read are an error, not an actor without skills.
+    let odd = we_core::scale::SkillId(u16::MAX);
+    st.people.get_mut(who).unwrap().mind.learned.insert(odd, 50);
+    assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).err(), Some(ActorError::Skills(who, we_mind::MindError::UnknownSkill(odd))));
+    st.people.get_mut(who).unwrap().body = None;
+    assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).err(), Some(ActorError::NoBody(who)));
 }
 
 #[test]

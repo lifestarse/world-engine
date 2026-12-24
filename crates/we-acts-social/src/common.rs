@@ -522,12 +522,9 @@ pub trait Physics {
     /// Persuasion: agreed?
     fn persuade(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, key: &RollKey) -> Option<bool>;
     /// Persuasion with grounds (p6 3.16): agreed? None = no answer (a missing sheet: a gap).
-    /// The default ignores the grounds; a port that can weigh them overrides it.
+    /// Every port answers it itself: a default could only drop the grounds unseen.
     #[allow(clippy::too_many_arguments)]
-    fn persuade_with(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, grounds: &[we_checks::social::Ground], key: &RollKey) -> Option<bool> {
-        let _ = grounds;
-        self.persuade(actor, target, trust, topic, cost, key)
-    }
+    fn persuade_with(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, grounds: &[we_checks::social::Ground], key: &RollKey) -> Option<bool>;
     /// A keyed die 1..=sides.
     fn die(&self, key: &RollKey, sides: u32) -> u32;
 }
@@ -635,6 +632,10 @@ impl Physics for FixedPhysics {
         Some((self.default.unwrap_or(Degree::Success), det))
     }
     fn persuade(&self, _actor: ActorId, _target: ActorId, _trust: i32, _topic: &str, _cost: f64, _key: &RollKey) -> Option<bool> {
+        self.agreed
+    }
+    /// The answer is fixed, so the grounds do not move it.
+    fn persuade_with(&self, _actor: ActorId, _target: ActorId, _trust: i32, _topic: &str, _cost: f64, _grounds: &[we_checks::social::Ground], _key: &RollKey) -> Option<bool> {
         self.agreed
     }
     fn die(&self, key: &RollKey, sides: u32) -> u32 {

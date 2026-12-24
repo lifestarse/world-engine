@@ -897,8 +897,6 @@ fn protocol_advance_and_step_defer_a_waiting_controller() {
     ]);
     let (code, out) = we(&["serve", &s(&dir), "--dry-run"], &reqs);
     assert_eq!(code, 0, "{out:?}");
-    let m0 = out[0]["now"].as_object().map(|_| ());
-    let _ = m0;
     let t = |i: usize| out[i]["now"]["minute"].as_i64().unwrap();
     assert_eq!(out[1]["stopped"], "budget_spent", "{out:?}");
     assert_eq!(t(2) - t(1), 1440, "{out:?}");

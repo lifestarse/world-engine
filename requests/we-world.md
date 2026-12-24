@@ -183,3 +183,16 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+## Review pass 1 of chunk r1-dead-won (C6)
+
+- OPEN: the daily menu never offers hide, lie or wrestle. `Engine::build_observation` takes its rows from
+  `we_sim::action::menu`, which judges every verb without an opponent, so a contest verb is always refused with
+  `versus.none` and skipped. The run side is ready: `control::world_request` makes the target of a contest row its
+  opponent (test `a_contest_row_is_opposed_by_its_target`). Wanted: one row per contest verb and present person,
+  judged with that request. Needs a choice first: up to 3 x `SEEN_MAX` rows compete for a menu of `can_max` rows,
+  and w3 3.10 does not list these verbs. It changes the menu order and so possibly the controlled-scene goldens.
+- OPEN, needs a decision: `SceneRun.busy` holds only the verb now (the time left is the process's own), so a save
+  made while a long act ran in an open scene no longer loads (it fails with a snapshot error, not silently).
+  `SNAPSHOT_FORMAT` was not raised, because that would refuse every older save.
+- OPEN: work a trades act leaves to another class (chained step, delegated shift) or an engine error is now named in
+  the gap `world.acts.residue` ("class:ref:step"); no runner executes those steps yet.

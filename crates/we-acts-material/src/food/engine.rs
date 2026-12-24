@@ -1204,16 +1204,13 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
     match result {
         "drink" if pid.is_none() => {
             // From the place: 0.25 L of water; risk when the water is not clean; sea water.
-            let water = new_state("water", &[], 0.0);
             o.now.push(MatEffect::Need { who: EntityId::Actor(me), need: if facts.place.salt_water { NeedKind::SeaMl } else { NeedKind::Ml }, delta: 250.0 });
             if !facts.place.water_clean {
                 let risk = data().tools.dirty_water_risk as u16;
                 let ill = dice.die(":ill", 1000).unwrap_or(1000);
                 let sev = dice.die(":sev", 100).unwrap_or(100);
                 let on = dice.die(":onset", 100).unwrap_or(100);
-                let mut w = water.clone();
-                w.labels.remove(&FoodLabel::Cooked);
-                if let Some(pz) = poison(risk, ill, sev, on, &w, facts.now_min) {
+                if let Some(pz) = poison(risk, ill, sev, on, &new_state("water", &[], 0.0), facts.now_min) {
                     o.now.push(MatEffect::Poison { who: EntityId::Actor(me), poison: pz });
                 }
             }

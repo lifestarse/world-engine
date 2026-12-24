@@ -546,7 +546,6 @@ mod port_trait {
     use we_contracts::scales::Sex;
     use we_contracts::simple::SimpleValue;
     use we_contracts::world::*;
-    use we_core::canon::Hash128;
     use we_core::units::Money;
 
     fn home() -> HomeSetup {
@@ -607,7 +606,6 @@ mod port_trait {
         assert_eq!(l.check_alive(a(1), Instant::at_minute(30)), Err(KnowledgeError::Dead));
         k.body_gained(&mut l, a(1), Instant::at_minute(40));
         assert!(l.check_alive(a(1), Instant::at_minute(40)).is_ok());
-        let _ = Hash128::ZERO;
     }
 
     #[test]

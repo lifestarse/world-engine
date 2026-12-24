@@ -21,7 +21,7 @@ use we_contracts::genesis::GenesisSpec;
 use we_core::id::{EventSeq, WorldSeed};
 use we_core::record::{DirStore, EventStore, Record};
 use we_core::time::{Instant, Span};
-use we_world::{Engine, StopReason};
+use we_world::{Engine, SceneFailure, StopReason};
 
 /// \[NEW\] Most `advance` calls one `we run` makes (each deferral of a waiting controller costs
 /// one); beyond it the run stops and reports `stalled`.
@@ -191,7 +191,9 @@ pub fn run_target(span: &crate::args::SpanArgs, now: Instant) -> Result<Instant,
 }
 
 /// Advances an engine to `target`, deferring waiting controllers to the NPC policy unless
-/// `no_defer`; `progress` receives one JSON line per `advance` call.
+/// `no_defer`; `progress` receives one JSON line per `advance` call. The returned object sums up
+/// every call: `failed` lists each scene a link error stopped (w2 3.1). The engine reports a
+/// failure once, so it is collected here whatever `progress` does with its line.
 pub fn run_to<S: EventStore>(
     e: &mut Engine<S>,
     target: Instant,
@@ -203,6 +205,7 @@ pub fn run_to<S: EventStore>(
     let head_before = e.head();
     let (mut events, mut deferred, mut calls) = (0u64, 0u64, 0u64);
     let mut controlled_died: Vec<u64> = Vec::new();
+    let mut failed: Vec<SceneFailure> = Vec::new();
     let mut stopped = StopReason::BudgetSpent;
     let mut stalled = false;
     while e.now() < target {
@@ -219,6 +222,7 @@ pub fn run_to<S: EventStore>(
         deferred += r.deferred;
         stopped = r.stopped;
         progress(&json!({"progress": crate::serve::report_json(&r)}))?;
+        failed.extend(r.failed);
         match r.stopped {
             StopReason::BudgetSpent => {
                 if e.now() <= before && r.events == 0 {
@@ -255,6 +259,7 @@ pub fn run_to<S: EventStore>(
         "deferred": deferred,
         "controlled_died": controlled_died,
         "deaths": deaths.iter().map(|p| crate::json::person_text(*p)).collect::<Vec<_>>(),
+        "failed": val(&failed),
         "stalled": stalled,
         "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
     }))
@@ -556,4 +561,97 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
         v["pending"] = json!(cfg.pending());
     }
     Ok(Outcome::value(v))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use we_contracts::keys::SceneKey;
+    use we_contracts::scales::{CastTier, SceneKind};
+    use we_contracts::scene::{CastRole, SceneSpec};
+    use we_core::id::{ActorId, PersonId};
+    use we_core::record::MemStore;
+    use we_links::{Link, LinkId, LinkRegistry, Point, Scene};
+    use we_world::{BodyFilter, EngineConfig};
+
+    /// A link that rejects every scene from its second moment on (w2 3.1 link errors).
+    struct RejectsSecondMoment;
+
+    impl Link for RejectsSecondMoment {
+        fn id(&self) -> LinkId {
+            // Perception runs at every scene point.
+            LinkId::Perception
+        }
+        fn before_inputs(&self, s: &mut Scene) -> Result<(), String> {
+            if s.moment >= 1 {
+                Err("rejected".to_string())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// An engine with an open scene of two that a link error stops at its second moment, the
+    /// failure it will report, and a person outside the scene.
+    pub(crate) fn engine_with_a_failing_scene() -> (Engine<MemStore>, SceneFailure, PersonId) {
+        let spec = GenesisSpec {
+            persons: 4,
+            ..Default::default()
+        };
+        let mut e =
+            Engine::genesis(WorldSeed(61), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let links: Vec<Box<dyn Link>> = vec![Box::new(RejectsSecondMoment)];
+        e.set_links(Box::leak(Box::new(LinkRegistry::build(links).unwrap())));
+        let people: Vec<PersonId> = e
+            .candidates(&BodyFilter::default())
+            .into_iter()
+            .map(|c| c.person)
+            .collect();
+        let cast = [ActorId::Person(people[0]), ActorId::Person(people[1])];
+        let scene = e
+            .open_scene(SceneSpec {
+                key: SceneKey::new("t.reject").unwrap(),
+                kind: SceneKind::Daily,
+                place: e.god().state().whereabouts.place_of(cast[0]).unwrap(),
+                start: e.now(),
+                step: Span::minutes(1),
+                cast: cast
+                    .iter()
+                    .map(|a| CastRole {
+                        actor: *a,
+                        tier: CastTier::Lead,
+                        side: None,
+                        group: None,
+                        at_m: None,
+                        face_deg: None,
+                    })
+                    .collect(),
+                ends: vec![],
+                max_moments: 5,
+                beats: vec![],
+            })
+            .unwrap();
+        let failure = SceneFailure {
+            scene,
+            link: LinkId::Perception,
+            point: Point::BeforeInputs,
+            error: "rejected".to_string(),
+        };
+        (e, failure, people[2])
+    }
+
+    #[test]
+    fn the_final_result_of_a_run_lists_the_scenes_a_link_error_stopped() {
+        let (mut e, want, _) = engine_with_a_failing_scene();
+        // Many calls, and the progress lines are thrown away as `--quiet` does: the failure of an
+        // early call is still in the final object.
+        let target = e.now().checked_add(Span::minutes(20)).unwrap();
+        let v = run_to(&mut e, target, false, Some(Span::minutes(1)), |_| Ok(())).unwrap();
+        assert!(v["calls"].as_u64().unwrap() > 2, "{v}");
+        assert_eq!(v["failed"], json!([val(&want)]), "{v}");
+        // A later run lists only its own failures; the key is there when there are none.
+        let target = e.now().checked_add(Span::minutes(5)).unwrap();
+        let v = run_to(&mut e, target, false, None, |_| Ok(())).unwrap();
+        assert_eq!(v["failed"], json!([]), "{v}");
+    }
 }

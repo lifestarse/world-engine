@@ -383,7 +383,7 @@ impl<S: EventStore> Engine<S> {
         // Heat of a place (a hearth, a forge of a smithy) is not in the world: an act that needs
         // more heat than the lit things in reach give is left to the generic path, not refused.
         if let Err(r) = craft::judge(&frame, &cf) {
-            if r.code == "place.no_heat" && heat.is_none() {
+            if matches!(r.code.as_str(), "place.no_heat" | "place.heat_low") {
                 return Err(format!("craft.{cls}: hearths and forges of a place are not modelled"));
             }
         }
@@ -465,6 +465,71 @@ impl<S: EventStore> Engine<S> {
             // ticks (`MaterialFamily::daily_to`, spec-acts ACTS-10).
             k::LAND => Err(format!("land_animals.{cls}: the land store is not part of the world state")),
             other => Err(format!("{other}: typed facts of this family are not built")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use we_acts_material::craft;
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::items::ItemAt;
+    use we_contracts::keys::SpecKey;
+    use we_contracts::scales::{FrameSource, ItemSize, PersonSlot};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    fn give(e: &mut Engine<MemStore>, who: PersonId, kind: ItemKind, spec: &str, kg: f64, slot: PersonSlot) -> ItemId {
+        let me = ActorId::Person(who);
+        let at = ItemAt::Person { slot, holder: me };
+        e.st.items.create(&mut e.st.ids, kind, SpecKey::new(spec).unwrap(), kg, ItemSize::Small, at, Some(me))
+    }
+
+    /// Forging iron needs 900 C. The forge of a place is not modelled, so with no fire at all and
+    /// with only a lit candle (300 C) in reach the act is not staged, for the same reason: a
+    /// candle must not turn the missing fact into a refusal. A lit thing hot enough stages it.
+    #[test]
+    fn a_lit_candle_does_not_hide_the_unmodelled_forge() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut e = Engine::genesis(WorldSeed(82), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let hammer = give(&mut e, who, ItemKind::Tool, "hammer", 1.5, PersonSlot::Hand);
+        give(&mut e, who, ItemKind::Tool, "anvil", 50.0, PersonSlot::Bag);
+        // Enough iron for every forge recipe, so that the anvil is never taken as material.
+        let iron = give(&mut e, who, ItemKind::Misc, "iron", 1.2, PersonSlot::Bag);
+        let af = ActFrame {
+            cls: ClassId::new("craft.forge").unwrap(),
+            lemma: None,
+            roles: [(Role::Patient, iron), (Role::Instrument, hammer)]
+                .into_iter()
+                .map(|(r, i)| (r, RoleFill::Entity(TargetRef::Item(i))))
+                .collect(),
+            unbound: Vec::new(),
+            source: FrameSource::Free,
+        };
+        let staged = |e: &mut Engine<MemStore>| {
+            let acts = std::sync::Arc::clone(&e.acts);
+            let facts = e.act_facts(who, &acts.catalog);
+            e.craft_typed(who, "forge", &af, &facts)
+        };
+        let why = "craft.forge: hearths and forges of a place are not modelled";
+        assert_eq!(staged(&mut e).unwrap_err(), why, "no fire in reach");
+
+        let candle = give(&mut e, who, ItemKind::Light, "candle", 0.1, PersonSlot::Belt);
+        e.st.items.get_mut(candle).unwrap().state = ItemState::Lit;
+        assert_eq!(staged(&mut e).unwrap_err(), why, "a lit candle in reach");
+
+        let forge = give(&mut e, who, ItemKind::Misc, "forge", 0.5, PersonSlot::Bag);
+        e.st.items.get_mut(forge).unwrap().state = ItemState::Lit;
+        match staged(&mut e).unwrap() {
+            Typed::Craft { frame, facts } => {
+                assert_eq!(facts.place.heat_c, craft::CraftPlace::heat_of("forge"));
+                assert!(craft::judge(&frame, &facts).is_ok(), "{:?}", craft::judge(&frame, &facts));
+            }
+            other => panic!("{other:?}"),
         }
     }
 }

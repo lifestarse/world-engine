@@ -404,7 +404,7 @@ mod tests {
     use super::*;
     use crate::person::money::{good, Home, Housing, Stock, Wallet};
     use crate::person::work::{Job, JobState, Shift, WeekMask};
-    use we_core::id::{PlaceId, WorldSeed};
+    use we_core::id::PlaceId;
 
     fn econ() -> Econ {
         Econ {
@@ -495,6 +495,5 @@ mod tests {
         poor.wallet.cash = Money(0);
         let ctx2 = OpenCtx { minute: 600, ..ctx };
         assert_eq!(precheck(&vkey("buy"), &VerbArgs { good: Some(good("soap")), ..VerbArgs::default() }, Some(&poor), 0, &ctx2), Err(ResourceLaw::CostMoney));
-        let _ = WorldSeed(0);
     }
 }

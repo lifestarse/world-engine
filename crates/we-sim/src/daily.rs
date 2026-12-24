@@ -313,7 +313,8 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
         let met_min = core::mem::take(&mut p.ext.met_min);
         let met_cover = core::mem::take(&mut p.ext.met_cover_min);
         // The day's tracked meals and drinks are in the gut; the counters restart with the day.
-        let _ = (core::mem::take(&mut p.ext.ate_kcal), core::mem::take(&mut p.ext.drank_ml));
+        p.ext.ate_kcal = 0;
+        p.ext.drank_ml = 0;
         let cursor = p.cursor;
         let Some(b) = p.body.as_mut() else { continue };
         let dt = at.since(cursor).as_seconds_f64();

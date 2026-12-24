@@ -158,26 +158,49 @@ fn carried_gear_becomes_items_idempotently() {
     assert_eq!(swords(&st), 1);
 }
 
+/// A contest verb is won by the p6 3.12 opposed rule over the two checks of its contest: the active
+/// side must succeed and beat the passive side (the rule itself is tested in we-checks).
 #[test]
 fn contests_use_opposed_rolls() {
-    use we_checks::resolve::{opposed, Rolled};
-    use we_core::scale::Degree;
-    struct R(ActorId, Degree, Option<i32>);
-    impl Rolled for R {
-        fn actor(&self) -> ActorId {
-            self.0
+    use we_checks::resolve::{act_key, opposed, Role};
+    use we_checks::{DiceScope, DiceSource};
+    use we_core::scale::SkillId;
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(8, &or, 2);
+    let (me, other) = (ids[0], ids[1]);
+    st.people.get_mut(me).expect("me").mind.learned.extend([(SkillId::DECEPTION, 60), (SkillId::WRESTLING, 50)]);
+    st.people.get_mut(other).expect("other").mind.learned.extend([(SkillId::INSIGHT, 50), (SkillId::WRESTLING, 50)]);
+    for verb in ["lie", "wrestle"] {
+        let (mut wins, mut beaten, mut better_failure) = (0, 0, 0);
+        for _ in 0..100 {
+            let mut r = crate::tests::req(me, verb);
+            r.versus = Some(ActorId::Person(other));
+            let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
+            let mine = crate::action::sheet_of(&st, &or, me, start).expect("my sheet");
+            let theirs = crate::action::sheet_of(&st, &or, other, start).expect("their sheet");
+            let (out, _) = crate::action::run(&mut st, &or, &mut NoExecutor, &r, None);
+            assert!(out.n > 0, "{verb}: {:?}", out.verdict);
+            let dice = DiceSource::new(st.seed, DiceScope::Act);
+            let key = act_key(out.n, Role::Actor).expect("a numbered action");
+            let (a, b) = if verb == "lie" {
+                let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &key, 0.0, 0.0).expect("lie");
+                (c.lie, c.probe)
+            } else {
+                let c = or.judge.force_vs_force(&mine, &theirs, &dice, &key).expect("wrestle");
+                (c.a_check, c.b_check)
+            };
+            let (a, b) = (a.expect("the active side rolls"), b.expect("the passive side rolls"));
+            let won = opposed(&a, &b, true).active_won;
+            assert_eq!(out.done, won, "{verb} {}: {:?}", out.n, out.verdict);
+            let recorded = out.check.as_ref().and_then(|c| c.get("won")).and_then(|v| v.get().as_bool());
+            assert_eq!(recorded, Some(won), "{verb} {}: recorded", out.n);
+            wins += usize::from(won);
+            beaten += usize::from(a.success() && !won);
+            better_failure += usize::from(opposed(&a, &b, false).active_won && !won);
         }
-        fn degree(&self) -> Degree {
-            self.1
-        }
-        fn margin(&self) -> Option<i32> {
-            self.2
-        }
+        // The cases that tell the opposed rule from "own success" and from "higher roll wins".
+        assert!(wins > 0 && beaten > 0 && better_failure > 0, "{verb}: {wins} won, {beaten} succeeded but were beaten, {better_failure} failed less badly");
     }
-    let (a, b) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)));
-    assert!(opposed(&R(a, Degree::Success, Some(10)), &R(b, Degree::Success, Some(3)), true).active_won);
-    assert!(!opposed(&R(a, Degree::Success, Some(3)), &R(b, Degree::Success, Some(3)), true).active_won, "a tie keeps the status quo");
-    assert!(!opposed(&R(a, Degree::Failure, Some(-1)), &R(b, Degree::Fumble, Some(-50)), true).active_won, "the active side must succeed");
 }
 
 #[test]
