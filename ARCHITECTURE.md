@@ -1831,8 +1831,9 @@ myworld/
 * The configuration of a save is the one in its current snapshot. Opening with a changed configuration writes a
   snapshot together with the `Resumed` row, and a rollback to a save point of another configuration writes one
   together with the `RolledBack` row (the engine keeps its own configuration), so later rows are replayed under
-  the configuration they were made with. Only the tail logged before the override may diverge. A read-only open
-  writes nothing.
+  the configuration they were made with. If the commit of the `RolledBack` row fails, the snapshot stays due and
+  is written with the retry, before any further input is accepted. Only the tail logged before the override may
+  diverge. A read-only open writes nothing.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
@@ -1867,13 +1868,18 @@ format, error code `version_mismatch`, or of another names generator, error code
 snapshot or a commit; DECISIONS.md 20). All output is JSON or JSON lines unless `--pretty` is given; there is
 no prose output.
 
+`run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
+the configuration of `--config` / `--save-every`.
+
 `verify` reports the snapshot format (`version_mismatch`) and the names generator (`names_generator`) with
 exit 3 also without `--replay`, which adds a full read-only open of the world. A save without a snapshot is the
 problem `empty` (exit 2). A snapshot of this format whose format number, names hash, seed, spec or cfg does not
-decode is the problem `snapshot` (exit 2), with the texts in `snapshot_errors`. The `match` fields of
+decode is the problem `snapshot` (exit 2), with the texts in `snapshot_errors`. The snapshot of a save whose
+manifest versions are not those of this build (problem `version` or `data`, exit 3) is not decoded: its format,
+names generator, seed, spec and cfg are neither compared nor reported as `snapshot`. The `match` fields of
 `versions.snapshot_format` and `versions.names_generator` and the `*_match` fields of `world_file` are null when
-nothing could be compared (a snapshot that is damaged, missing or of another format, a field that does not
-decode, or a save whose manifest.json disagrees with the log). Save points that cannot be listed are the problem
+nothing could be compared (a snapshot that is damaged, missing, or of another build or format, a field that does
+not decode, or a save whose manifest.json disagrees with the log). Save points that cannot be listed are the problem
 `kept_missing`, with the text in `record.save_points.error`.
 
 A manifest.json that names this build but disagrees with the manifest row of the log is a damaged save, not a

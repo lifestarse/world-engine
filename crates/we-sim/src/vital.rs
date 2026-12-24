@@ -438,10 +438,11 @@ mod tests {
         st.sites.get(site_a()).expect("site").clock(st.epoch).local(st.now).day.0
     }
 
-    /// The first birth of a couple under `or`: the child, its stored name, the name in the event and
-    /// the name gaps of the day.
-    fn first_birth(or: &WorldOracles) -> (PersonId, Option<String>, Option<String>, Vec<String>) {
+    /// The first birth of a couple under `or` at a site whose names are in the base language `lang`: the
+    /// child, its stored name, the name in the event and the name gaps of the day.
+    fn first_birth(or: &WorldOracles, lang: u32) -> (PersonId, Option<String>, Option<String>, Vec<String>) {
         let (mut st, ids) = couple(or);
+        st.sites.get_mut(site_a()).expect("site").name_lang = Some(lang);
         let from = today(&st);
         let (_, child, told, gaps) = birth_from(&mut st, or, ids[1], from);
         (child, st.people.get(child).expect("child").core.name.clone(), told, gaps)
@@ -449,21 +450,37 @@ mod tests {
 
     #[test]
     fn a_newborn_the_names_service_cannot_name_is_a_gap() {
-        // One syllable of at most two phonemes in one attempt: no root and morpheme fit.
-        let (child, stored, told, gaps) = first_birth(&oracles_named(NamesSettings { max_syllables: 1, max_phonemes: 2, attempts: 1, ..NamesSettings::default() }));
-        assert_eq!((stored, told), (None, None));
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert!(gaps[0].starts_with(&format!("{NAME_GAP}:{child:?}:cannot compose a name")), "{gaps:?}");
+        let plain = oracles(false);
+        // One syllable of at most two phonemes in one attempt. A short root with a short morpheme can
+        // still fit ("An"), so the language is one in which this child's given name does not.
+        let tight = oracles_named(NamesSettings { max_syllables: 1, max_phonemes: 2, attempts: 1, ..NamesSettings::default() });
+        // Who is born, and of which sex, does not depend on the names.
+        let (mut st, ids) = couple(&plain);
+        let from = today(&st);
+        let (_, child, _, _) = birth_from(&mut st, &plain, ids[1], from);
+        let sex = st.people.get(child).and_then(|p| p.core.sex).expect("sex");
+        let (lang, full, error) = (0..400u32)
+            .find_map(|k| {
+                let id = LanguageId::base(st.seed, k);
+                // Without a patronymic the given name is the first word asked for.
+                if Convention::draw(id).patronymic != ParentName::None {
+                    return None;
+                }
+                st.sites.get_mut(site_a()).expect("site").name_lang = Some(k);
+                let full = name_record(&st, &plain, site_a(), child, sex).ok()?.display().to_string();
+                let error = tight.names.word(id, NameKind::Person, &NameKey::person(child), Some(name_sex(sex))).err()?;
+                Some((k, full, error))
+            })
+            .expect("a language in which only the tight settings leave the child without a given name");
+        assert!(matches!(&error, we_names::NameError::Exhausted { .. }), "{error:?}");
+        assert_eq!(first_birth(&tight, lang), (child, None, None, vec![format!("{NAME_GAP}:{child:?}:{error}")]));
         // With the default settings the same child has a name and no gap.
-        let (same, stored, told, gaps) = first_birth(&oracles(false));
-        assert_eq!(same, child);
-        assert!(stored.is_some() && stored == told, "{stored:?} {told:?}");
-        assert_eq!(gaps, Vec::<String>::new());
+        assert_eq!(first_birth(&plain, lang), (child, Some(full.clone()), Some(full), Vec::new()));
     }
 
     #[test]
     fn a_world_without_names_reports_no_name_gap() {
-        let (_, stored, told, gaps) = first_birth(&oracles_named(NamesSettings { enabled: false, ..NamesSettings::default() }));
+        let (_, stored, told, gaps) = first_birth(&oracles_named(NamesSettings { enabled: false, ..NamesSettings::default() }), 0);
         assert_eq!((stored, told, gaps), (None, None, Vec::new()));
     }
 

@@ -118,12 +118,27 @@ the pack). The `lang-ru` feature is not declared.
     compares the snapshot with `we_world::engine::names_generator()`).
   - Golden keys expected to move (derived from the code; no test was run). The reason is the same for
     each: SNAPSHOT_FORMAT 3 -> 4 and the new snapshot field names_generator (s05 8.10), whose value also
-    contains GENERATOR_VERSION (now 4). In most worlds no world state changes. Four cases change person names
-    too, which is a second reason for the same keys: a world whose settlement language draws
-    `SurnameRule::House` (one house name per household); a person whose patronymic cannot be composed
-    (unnamed with a gap, before: named without it); a person married under a `Take` language whose own line's
-    surname cannot be composed (named, before: unnamed); and a person with a sibling who cannot be named
-    (named, before: unnamed). Which golden worlds are concerned is not known before a run.
+    contains GENERATOR_VERSION (now 4). In most worlds no world state changes. Six cases change person names
+    too, which is a second reason for the same keys. Which golden worlds are concerned is not known before a run.
+    1. A world whose settlement language draws `SurnameRule::House`: one house name per household.
+    2. A person whose patronymic or matronymic cannot be composed from the parent's given name: unnamed with a
+       gap; before, named without it.
+    3. A person married under a `Take` language whose own line's surname cannot be composed: named; before,
+       unnamed.
+    4. A person with a sibling who cannot be named: named; before, unnamed.
+    5. A person whose name uses a word of a relative that cannot be composed: unnamed with a gap; before, named
+       without that word. The word is the spouse's family name under `Take` or `Double` (before: the own
+       surname only), the given name of the parent in a patronymic or matronymic (before: no such part), or the
+       given name of the grandparent drawn as namesake (before: another grandparent's name or a new word). Test:
+       `a_relative_who_cannot_be_named_matters_only_where_the_name_uses_him`.
+    6. A person whose name uses a word of a relative that composes, while another word of that relative's name
+       does not (a matronymic from a mother whose own surname cannot be composed; under `Take` or `Double` the
+       surname of a spouse whose given name cannot be composed): the name now has the relative's word;
+       before, one failed word dropped the relative entirely. In the same way a grandparent who cannot be named
+       now counts in the namesake draw, so the draw can give another result.
+    In each case the given name of a sibling with a larger id can change too, because given names are kept apart
+    in id order (s05 8.6). Where the namesake draw of case 6 gives a person another given name, the patronymic or
+    matronymic of the children and the given name of a grandchild named after that person follow it. The keys:
     - `crates/we-world/tests/golden/genesis.json`: `genesis`, `after_30h`.
     - `crates/we-world/tests/golden/scenes.json`: `controlled_seed9`, `fight_seed5`.
     - `crates/we-world/tests/golden/matrix.json`:

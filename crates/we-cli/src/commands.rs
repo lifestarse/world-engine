@@ -2,7 +2,7 @@
 //! compact JSON lines, the final object compact or, with `--pretty`, indented.
 use crate::args::{
     Cmd, ConfigArgs, InspectArgs, InspectWhat, NewArgs, RollbackArgs, RunArgs, ServeArgs,
-    VerifyArgs,
+    SpanArgs, VerifyArgs,
 };
 use crate::error::{CliError, EXIT_OK, EXIT_VERIFY, EXIT_VERSION};
 use crate::inspect::{inspect_upto, Selector};
@@ -168,28 +168,45 @@ pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
     })))
 }
 
-/// The absolute end of a run.
-pub fn run_target(span: &crate::args::SpanArgs, now: Instant) -> Result<Instant, CliError> {
-    let usage = |e: String| CliError::usage("span", e);
-    let d = if let Some(d) = span.days {
-        days_span(d).map_err(usage)?
-    } else if let Some(y) = span.years {
-        years_span(y).map_err(usage)?
-    } else if let Some(m) = span.minutes {
-        if m < 0 {
-            return Err(CliError::usage("span", "--minutes must be >= 0"));
+/// Where a run ends, as the command line says it: checked without the world, whose clock only
+/// `RunEnd::target` needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RunEnd {
+    After(Span),
+    At(Instant),
+}
+
+impl RunEnd {
+    pub fn parse(span: &SpanArgs) -> Result<RunEnd, CliError> {
+        let usage = |e: String| CliError::usage("span", e);
+        if let Some(d) = span.days {
+            days_span(d).map(RunEnd::After).map_err(usage)
+        } else if let Some(y) = span.years {
+            years_span(y).map(RunEnd::After).map_err(usage)
+        } else if let Some(m) = span.minutes {
+            if m < 0 {
+                return Err(CliError::usage("span", "--minutes must be >= 0"));
+            }
+            Ok(RunEnd::After(Span::minutes(m)))
+        } else if let Some(u) = &span.until {
+            parse_instant(u).map(RunEnd::At).map_err(usage)
+        } else {
+            Err(CliError::usage(
+                "span",
+                "give one of --days, --years, --minutes, --until",
+            ))
         }
-        Span::minutes(m)
-    } else if let Some(u) = &span.until {
-        return parse_instant(u).map_err(usage);
-    } else {
-        return Err(CliError::usage(
-            "span",
-            "give one of --days, --years, --minutes, --until",
-        ));
-    };
-    now.checked_add(d)
-        .ok_or_else(|| CliError::usage("span", "the run ends beyond the clock range"))
+    }
+
+    /// The absolute end of a run that starts at `now`.
+    pub fn target(self, now: Instant) -> Result<Instant, CliError> {
+        match self {
+            RunEnd::At(t) => Ok(t),
+            RunEnd::After(d) => now
+                .checked_add(d)
+                .ok_or_else(|| CliError::usage("span", "the run ends beyond the clock range")),
+        }
+    }
 }
 
 /// Advances an engine to `target`, deferring waiting controllers to the NPC policy unless
@@ -283,7 +300,10 @@ pub fn refuse_world_keys(
 
 /// `we run`.
 pub fn cmd_run(a: &RunArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
-    // Opened first: the saved configuration is read under the writer lock, after an interrupted
+    // Before the save is touched: opening the engine stores a changed configuration at once, so a
+    // refused command must be refused before that.
+    let end = RunEnd::parse(&a.span)?;
+    // Opened next: the saved configuration is read under the writer lock, after an interrupted
     // commit was finished, so it is the one the engine opens with.
     let store = open_dir(&a.dir)?;
     let over = if a.save_every.is_some() || a.config.is_some() {
@@ -301,7 +321,7 @@ pub fn cmd_run(a: &RunArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
         None
     };
     let mut e = open_engine(store, over)?;
-    let target = run_target(&a.span, e.now())?;
+    let target = end.target(e.now())?;
     let quiet = a.quiet;
     let slice = a.live.then(|| Span::minutes(e.config().skip_threshold_days.max(1) * 1440));
     let mut v = run_to(&mut e, target, a.no_defer, slice, |line| {
@@ -434,7 +454,8 @@ fn replay_failed(e: &CliError) -> Value {
 /// world. Exit 2 on any problem, 3 when another build wrote the save: the problems `version` and
 /// `data` (manifest), `version_mismatch` (snapshot format) and `names_generator`. A save without a
 /// snapshot is the problem `empty`, one whose fields do not decode `snapshot` (the texts are in
-/// `snapshot_errors`). A `match` that could not be compared is null, never true.
+/// `snapshot_errors`); the snapshot of a save with the problem `version` or `data` is not decoded,
+/// so it has neither. A `match` that could not be compared is null, never true.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -451,10 +472,12 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     if let Some(p) = manifest_problem {
         problems.push(json!(p));
     }
-    // Whether the stamps of the current snapshot are believed. The checks are those of
-    // `Engine::open` before it decodes a snapshot, in its order: the log and manifest.json agree on
-    // the build that wrote the save, and the snapshot is the one the log names.
-    let mut snapshot_sound = false;
+    let manifest_ok = version_ok && data_ok;
+    // Whether the fields of the current snapshot are read. The checks are those of `Engine::open`
+    // before it decodes a snapshot: the log and manifest.json agree on the build that wrote the
+    // save, that build is this one (`manifest_ok`; the fields of another build need not decode
+    // here), and the snapshot is the one the log names.
+    let mut snapshot_readable = false;
     let report = match Record::open(store) {
         Ok(rec) => {
             let rep = rec.verify();
@@ -464,7 +487,8 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             }
             // `rec.verify()` lists every error of the first check as `manifest_mismatch` or
             // `manifest_missing` and every error of the second as `snapshot_hash`.
-            snapshot_sound = rec.versions().is_ok() && rec.load_snapshot().is_ok();
+            snapshot_readable =
+                rec.versions().is_ok() && manifest_ok && rec.load_snapshot().is_ok();
             // An error here is the problem `kept_missing` of `rec.verify()`.
             let save_points = match rec.save_points() {
                 Ok(v) => json!(v.iter().map(|s| s.0).collect::<Vec<_>>()),
@@ -485,10 +509,10 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"ok": false, "error": err.to_string()})
         }
     };
-    // Stamps that are not believed are not reported either: the save already has its problem above
-    // (`manifest_mismatch`, `manifest_missing`, `snapshot_hash` or `open`), whatever format number
-    // or hash its snapshot shows.
-    let facts = if snapshot_sound {
+    // Fields that are not read are not reported either, whatever format number or hash the snapshot
+    // shows: the save already has its problem above (`manifest_mismatch`, `manifest_missing`,
+    // `snapshot_hash` or `open`) or gets it below (`version` or `data`).
+    let facts = if snapshot_readable {
         SnapshotFacts::read(saved_snapshot(&a.dir))
     } else {
         SnapshotFacts::default()
@@ -509,7 +533,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
         Ok(None) => json!({"present": false}),
         Ok(Some(w)) => {
             // Only what the snapshot gave is compared: a snapshot that is damaged, missing or of
-            // another format is no problem of world.json.
+            // another build or format is no problem of world.json.
             let seed_match = facts
                 .seed
                 .map(|s| w.get("seed").and_then(Value::as_u64) == Some(s));
@@ -540,7 +564,6 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"present": true, "error": e.detail})
         }
     };
-    let manifest_ok = version_ok && data_ok;
     let mut replay_version_ok = true;
     let replay = if a.replay {
         match DirStore::open_read_only(&a.dir)
@@ -683,7 +706,6 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::SpanArgs;
     use crate::error::{EXIT_RUNTIME, EXIT_USAGE};
     use std::path::PathBuf;
     use we_core::canon;
@@ -715,6 +737,17 @@ mod tests {
         let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
         change(&mut snap);
         let bytes = canon::to_canon_bytes(&snap).unwrap();
+        record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .unwrap();
+    }
+
+    /// A save at `dir` whose manifest.json and log both name `versions`, with the snapshot `snap`.
+    fn save_of_build(dir: &Path, versions: &canon::Versions, snap: &Value) {
+        let _ = std::fs::remove_dir_all(dir);
+        let mut record = Record::open(DirStore::create(dir, versions).unwrap()).unwrap();
+        record.stamp(versions.clone()).unwrap();
+        let bytes = canon::to_canon_bytes(snap).unwrap();
         record
             .commit(Some(SnapshotWrite { bytes, keep: false }))
             .unwrap();
@@ -818,14 +851,7 @@ mod tests {
             if let Some((key, value)) = stamp {
                 snap[key] = value;
             }
-            let bytes = canon::to_canon_bytes(&snap).unwrap();
-            let _ = std::fs::remove_dir_all(&older);
-            let mut record = Record::open(DirStore::create(&older, &versions).unwrap()).unwrap();
-            record.stamp(versions.clone()).unwrap();
-            record
-                .commit(Some(SnapshotWrite { bytes, keep: false }))
-                .unwrap();
-            drop(record);
+            save_of_build(&older, &versions, &snap);
             std::fs::copy(current.join("manifest.json"), older.join("manifest.json")).unwrap();
 
             let (exit, v) = verify(&older, false);
@@ -897,6 +923,46 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&current);
         let _ = std::fs::remove_dir_all(&older);
+    }
+
+    /// An intact save of another build is a version mismatch and nothing else: its snapshot has the
+    /// keys and the names generator of that build, which are neither decoded nor compared here.
+    #[test]
+    fn an_intact_save_of_another_build_is_not_reported_as_damaged() {
+        let current = new_save("other-build-source");
+        let other = std::env::temp_dir()
+            .join(format!("we-cli-cmd-{}-other-build", std::process::id()));
+        let mut snap = saved_snapshot(&current).unwrap().expect("a snapshot");
+        snap["cfg"]["gone_key"] = json!(1);
+        snap["names_generator"] = json!("5a".repeat(16));
+        let this = we_world::engine::versions();
+        let another_engine = canon::Versions {
+            engine: "another-engine".into(),
+            ..this.clone()
+        };
+        let another_data = canon::Versions {
+            data: Hash128::ZERO,
+            ..this.clone()
+        };
+        assert_ne!(another_data, this);
+        for (versions, problem) in [(another_engine, "version"), (another_data, "data")] {
+            save_of_build(&other, &versions, &snap);
+            std::fs::copy(current.join("world.json"), other.join("world.json")).unwrap();
+            for replay in [false, true] {
+                let (exit, v) = verify(&other, replay);
+                assert_eq!(exit, EXIT_VERSION, "{v}");
+                assert_eq!(v["problems"], json!([problem]), "{v}");
+                assert_eq!(v["record"]["ok"], true, "{v}");
+                assert_eq!(v["snapshot_errors"], json!([]), "{v}");
+                for stamp in ["snapshot_format", "names_generator"] {
+                    let stamp = &v["versions"][stamp];
+                    assert_eq!((&stamp["save"], &stamp["match"]), (&Value::Null, &Value::Null), "{v}");
+                }
+                assert_eq!(v["world_file"], uncompared_world_file(), "{v}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&current);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     /// A replay refused for another reason than the build that wrote the save is a verification
@@ -1097,6 +1163,55 @@ mod tests {
         assert_eq!(cfg.skip_threshold_days, committed_days);
         let (exit, v) = verify(&dir, true);
         assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run refused for its span writes nothing: the changed configuration it came with is not
+    /// stored for the runs after it.
+    #[test]
+    fn a_run_with_a_bad_span_keeps_the_saved_config() {
+        let dir = new_save("bad-span");
+        let saved = saved_config(&dir).unwrap();
+        let head = || DirStore::open_read_only(&dir).unwrap().head().seq;
+        let before = head();
+        let (every, days) = (saved.snapshot_every_rows + 1, saved.skip_threshold_days + 1);
+        let file = dir.with_extension("cfg.json");
+        std::fs::write(&file, json!({"skip_threshold_days": days}).to_string()).unwrap();
+        let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
+        let mut io = Io {
+            input: &mut input,
+            out: &mut out,
+            pretty: false,
+        };
+        let span = |days, years, minutes, until: Option<&str>| SpanArgs {
+            days,
+            years,
+            minutes,
+            until: until.map(String::from),
+        };
+        let mut args = RunArgs {
+            config: Some(file.clone()),
+            ..run_args(&dir, 1, Some(every))
+        };
+        for bad in [
+            span(Some(-1.0), None, None, None),
+            span(None, Some(f64::NAN), None, None),
+            span(None, None, Some(-1), None),
+            span(None, None, None, Some("garbage")),
+            span(None, None, None, None),
+        ] {
+            args.span = bad;
+            let err = cmd_run(&args, &mut io).unwrap_err();
+            assert_eq!((err.exit, err.code), (EXIT_USAGE, "span"), "{:?}: {err}", args.span);
+            assert_eq!(saved_config(&dir).unwrap(), saved, "{:?}", args.span);
+            assert_eq!(head(), before, "{:?}", args.span);
+        }
+        // With a good span the same changes are stored.
+        args.span = span(None, None, Some(1), None);
+        cmd_run(&args, &mut io).unwrap();
+        let cfg = saved_config(&dir).unwrap();
+        assert_eq!((cfg.snapshot_every_rows, cfg.skip_threshold_days), (every, days));
+        let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

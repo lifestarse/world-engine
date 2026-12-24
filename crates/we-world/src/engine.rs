@@ -396,7 +396,8 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         self.events += 1;
-        self.rows_since_snapshot += 1;
+        // A due snapshot holds the count at the row limit, which may be u64::MAX.
+        self.rows_since_snapshot = self.rows_since_snapshot.saturating_add(1);
         self.record.add_events([ev]);
     }
 

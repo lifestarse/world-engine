@@ -289,7 +289,8 @@ impl<S: EventStore> Engine<S> {
     /// nor the in-memory world. A save point of another snapshot format or names generator is
     /// refused with the same typed errors as in `open` (ARCHITECTURE.md 10.2). The engine keeps its
     /// own configuration: if the save point has another one, a snapshot with the engine's is
-    /// committed with the `RolledBack` row. An engine opened with `open_read_only` refuses every
+    /// committed with the `RolledBack` row, or with the retry of that commit if it fails
+    /// (`RollbackError::Commit`). An engine opened with `open_read_only` refuses every
     /// rollback (`StoreError::ReadOnly`): the rewind itself writes to the record.
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError> {
         if self.read_only {
@@ -309,13 +310,15 @@ impl<S: EventStore> Engine<S> {
         let bytes = self.record.rewind(to, at)?;
         self.load_snapshot(&bytes)
             .map_err(RollbackError::Snapshot)?;
-        self.rows_since_snapshot = 0;
+        // The rewind made the save point's bytes, with their configuration, the current snapshot. If
+        // the engine has another one, a snapshot is due now, as if the row limit were reached: the
+        // count is reset only by a committed snapshot, so the retry of a failed commit writes it too.
+        self.rows_since_snapshot = if reconfigured { self.cfg.snapshot_every_rows } else { 0 };
         let fingerprint = self
             .fingerprint()
             .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
         self.emit(WorldEvent::RolledBack { to, fingerprint });
-        // The rewind made the save point's bytes, with their configuration, the current snapshot.
-        self.commit(reconfigured, false)
+        self.commit(false, false)
             .map(|_| ())
             .map_err(|e| RollbackError::Commit(e.to_string()))
     }
@@ -489,9 +492,9 @@ fn same_outcome(
 mod tests {
     use super::*;
     use we_contracts::genesis::GenesisSpec;
-    use we_core::canon;
+    use we_core::canon::{self, Versions};
     use we_core::id::WorldSeed;
-    use we_core::record::{MemStore, SnapshotWrite};
+    use we_core::record::{Head, MemStore, SnapshotWrite};
     use we_core::time::Span;
 
     fn bare(seed: u64) -> Engine<MemStore> {
@@ -510,6 +513,102 @@ mod tests {
         assert_eq!(e.record.pending(), pending, "a refused rollback commits no pending row");
         assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback keeps the world");
         err
+    }
+
+    /// A store that fails one append, after `fail_after` more successful ones.
+    struct FailsLater {
+        inner: MemStore,
+        fail_after: Option<u32>,
+    }
+
+    impl EventStore for FailsLater {
+        fn head(&self) -> Head {
+            self.inner.head()
+        }
+        fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
+            let left = self.fail_after;
+            self.fail_after = left.and_then(|n| n.checked_sub(1));
+            if left == Some(0) {
+                return Err(StoreError::Io("injected append failure".into()));
+            }
+            self.inner.append(rows, snapshot)
+        }
+        fn rows(&self, from: EventSeq, to: EventSeq) -> Result<Vec<Row>, StoreError> {
+            self.inner.rows(from, to)
+        }
+        fn current_snapshot(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.current_snapshot()
+        }
+        fn kept_snapshot(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.kept_snapshot(seq)
+        }
+        fn kept_seqs(&self) -> Result<Vec<EventSeq>, StoreError> {
+            self.inner.kept_seqs()
+        }
+        fn put_checkpoint(&mut self, seq: EventSeq, bytes: &[u8]) -> Result<(), StoreError> {
+            self.inner.put_checkpoint(seq, bytes)
+        }
+        fn checkpoint(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.checkpoint(seq)
+        }
+        fn anchor(&self) -> Result<Option<Head>, StoreError> {
+            self.inner.anchor()
+        }
+        fn manifest(&self) -> Result<Option<Versions>, StoreError> {
+            self.inner.manifest()
+        }
+    }
+
+    /// An engine with `cfg` after a rollback to a save point of the bare configuration: the rewind is
+    /// appended, the `RolledBack` row with the snapshot of the engine's configuration is not.
+    fn failed_rollback_commit(cfg: &EngineConfig) -> Engine<FailsLater> {
+        let mut e = bare(15);
+        let sp = e.save_point().expect("save point");
+        e.close().expect("close");
+        let store = FailsLater { inner: e.into_store(), fail_after: None };
+        let mut e = Engine::open(store, Some(cfg.clone())).expect("open with another configuration");
+
+        e.record.store_mut().fail_after = Some(1);
+        match e.rollback(sp) {
+            Err(RollbackError::Commit(m)) => assert!(m.contains("injected"), "{m}"),
+            other => panic!("expected a failed commit after the rewind, got {other:?}"),
+        }
+        assert!(e.degraded().is_some());
+        assert!(e.record.pending() > 0, "the RolledBack row waits for the retry");
+        e
+    }
+
+    /// The retry before the next input must write the snapshot of the engine's configuration too:
+    /// without it the rows that follow are replayed under the configuration of the save point.
+    #[test]
+    fn the_retry_of_a_failed_rollback_commit_stores_the_config_of_the_engine() {
+        let mut cfg = EngineConfig::bare();
+        cfg.sim.offscreen_fed = !cfg.sim.offscreen_fed;
+        let mut e = failed_rollback_commit(&cfg);
+
+        // The store works again: the next input commits the kept row first, then runs.
+        e.advance(Span::hours(72)).expect("advance");
+        assert!(e.degraded().is_none());
+        // Left without `close`: the save holds only what the retry and the run committed.
+        let (fp, now) = (e.fingerprint().expect("fingerprint"), e.now());
+        let again = Engine::open(e.into_store(), None).expect("reopen");
+        assert_eq!(again.config(), &cfg);
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, now));
+    }
+
+    /// The largest row limit (`--save-every` takes any u64) leaves no room above the count of a due
+    /// snapshot: the rows logged while it waits must not overflow it.
+    #[test]
+    fn a_due_snapshot_with_the_largest_row_limit_does_not_overflow_the_row_count() {
+        let mut cfg = EngineConfig::bare();
+        cfg.snapshot_every_rows = u64::MAX;
+        let mut e = failed_rollback_commit(&cfg);
+        // `save_point` logs its row before the commit that retries the failed one.
+        let sp = e.save_point().expect("save point");
+        assert!(e.degraded().is_none());
+        assert!(e.save_points().expect("save points").contains(&sp));
+        let again = Engine::open(e.into_store(), None).expect("reopen");
+        assert_eq!(again.config(), &cfg);
     }
 
     /// The names generator is compared before the world is derived (seconds for a planet). The

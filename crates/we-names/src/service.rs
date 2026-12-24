@@ -244,6 +244,12 @@ struct GeneratorFacts<'a> {
     bank: Option<Hash128>,
 }
 
+/// The hash of generator facts, or why they have none. Not `fingerprint`: that hashes the error text of a
+/// value without a canonical form, so two different generators would compare equal.
+fn facts_hash<T: Serialize>(facts: &T) -> Result<Hash128, CanonError> {
+    facts.try_fingerprint()
+}
+
 impl NameService {
     /// A service with the default plugins (Latin orthography, no inflection, no bank).
     pub fn new(settings: NamesSettings) -> Result<NameService, NameError> {
@@ -331,8 +337,7 @@ impl NameService {
     /// the snapshot; a mismatch on load means names would differ. Fails if the facts have no canonical form,
     /// so a hash that is returned always identifies the generator.
     pub fn generator_hash(&self) -> Result<Hash128, CanonError> {
-        self.generator_facts(&MEANINGS_TSV, crate::GENERATOR_VERSION, RNG_VERSION)
-            .try_fingerprint()
+        facts_hash(&self.generator_facts(&MEANINGS_TSV, crate::GENERATOR_VERSION, RNG_VERSION))
     }
 
     /// The facts behind [`NameService::generator_hash`]. The build-time inputs are parameters, so a test can
@@ -1175,16 +1180,8 @@ mod tests {
 
     #[test]
     fn facts_without_a_canonical_form_are_an_error_not_a_hash() {
-        // The rule `generator_hash` relies on. Both values are refused with the same error text, so a hash
-        // of that text (`fingerprint`) would make two different generators compare equal.
-        assert_eq!(
-            ("a", f64::NAN).try_fingerprint(),
-            Err(CanonError::NonFinite)
-        );
-        assert_eq!(
-            ("b", f64::NAN).try_fingerprint(),
-            Err(CanonError::NonFinite)
-        );
+        // No field of `GeneratorFacts` can fail today, so the hashing step gets a value that does.
+        assert_eq!(facts_hash(&("a", f64::NAN)), Err(CanonError::NonFinite));
     }
 
     /// The meaning table with another text under the same name.
@@ -1201,9 +1198,7 @@ mod tests {
     fn generator_hash_tracks_the_meaning_table_and_the_versions() {
         let s = NameService::default_service();
         let hash = |t: &Embedded, generator: u32, rng: u32| {
-            s.generator_facts(t, generator, rng)
-                .try_fingerprint()
-                .unwrap()
+            facts_hash(&s.generator_facts(t, generator, rng)).unwrap()
         };
         let (generator, rng) = (crate::GENERATOR_VERSION, RNG_VERSION);
         let real = s.generator_hash().unwrap();
