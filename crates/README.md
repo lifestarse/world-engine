@@ -11,8 +11,8 @@ the same wave can be built in parallel.
 | 1 | `we-contracts` | Shared vocabulary: records, scales, port traits, WorldConfig, GenesisSpec, Effect, controller types (Observation, Intent) | s01-contracts | core |
 | 1 | `we-astro` | Stars (cosmology, stellar evolution, galaxy, transients) and orbits (system generator, secular theory, small bodies) | p1-stars, p2-orbits | core |
 | 1 | `we-sky` | Spin, moons, calendar, sun and moon positions, tides, sky light, weather | p3-clock-tides, p4-weather, p6-checks | core |
-| 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion | p6-checks | core |
-| 1 | `we-names` | Procedural languages and names, name registry | s05-names | core |
+| 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion, approximate quantities | p6-checks, s05-names (3.12 approximate quantities) | core |
+| 1 | `we-names` | Procedural languages and names, name registry | s05-names (all but the approximate quantities of 3.12) | core |
 | 1 | `we-planet` | Planet generation and surface queries | s03-planet-life | core |
 | 2 | `we-cosmos` | Address tree, planet service, life and species, assembly of one consistent PlanetModel | s02-core-laws-cosmos, s03-planet-life | core, contracts, astro, sky, planet |
 | 2 | `we-body` | Physiology of one organism | s06-body | core, contracts, checks |
