@@ -4,10 +4,11 @@
 use crate::action::{self, ActExecutor};
 use crate::error::{bad, SimResult};
 use crate::events::SimEvent;
-use crate::oracles::WorldOracles;
+use crate::oracles::{WalkPace, WorldOracles, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
+use crate::sky::{MUD_GAP, SNOW_GAP};
 use crate::state::{ControlKind, WorldState};
-use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell, RefMut};
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::ActionRequest;
 use we_contracts::body::BodyEnv;
 use we_contracts::keys::VerbKey;
@@ -44,6 +45,15 @@ pub fn road_lead(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant)
     role_road_minutes(st, or, pid, Role::Work, at)
 }
 
+/// \[NEW\] `road_lead` in the `outside` of his site at `at` (`sky::outside_body_env`), for a caller that
+/// asks for many people of one site at one moment. `outside` is called only when there is a road to walk.
+pub fn road_lead_in<'a>(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant, outside: impl FnOnce() -> &'a BodyEnv) -> u32 {
+    if or.roads.is_none() {
+        return 0;
+    }
+    role_road(st, pid, Role::Work).map_or(0, |(from, to)| whole_minutes(or.road_minutes_in(st, pid, from, to, at, outside())))
+}
+
 /// Road minutes as whole minutes of a plan; an unknown road is 0 (w1 3.14).
 fn whole_minutes(road: Option<f64>) -> u32 {
     match road {
@@ -57,6 +67,16 @@ fn whole_minutes(road: Option<f64>) -> u32 {
 /// for an unknown road (w1 3.14): `action::run` moves nobody whose body does not carry him.
 pub(crate) fn road_between(st: &WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId, at: Instant) -> u32 {
     whole_minutes(or.road_minutes(st, pid, from, to, at))
+}
+
+/// \[NEW\] Does the known road between two places of a person's site cross open ground? The road is asked
+/// for a walker who moves on floors only (`RoadOracle`: a pace that does not get there has no minutes),
+/// so the rule for what lies inside stays the one of the road itself (`oracles::walk_minutes`). Only
+/// such a road depends on mud and snow. True also for a road nobody knows: nothing says that it stays inside.
+pub fn road_outside(st: &WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId) -> bool {
+    let floors_only = WalkPace { outdoors_ms: 0.0, indoors_ms: 1.0 };
+    let inside = or.roads.as_ref().zip(st.people.get(pid)).and_then(|(roads, p)| roads.road_minutes(p.core.site, from, to, &floors_only));
+    !inside.is_some_and(f64::is_finite)
 }
 
 /// Road minutes a role costs before its request runs (w1 3.14, line 813: "run the chosen request
@@ -86,6 +106,9 @@ fn role_road(st: &WorldState, pid: PersonId, role: Role) -> Option<(we_core::id:
     (to != here).then_some((here, to))
 }
 
+/// A gap of the ground of a road: code and subject (`WorldOracles::road_ground_gaps`).
+type RoadGap = (&'static str, &'static str);
+
 struct Daily<'a> {
     st: &'a mut WorldState,
     or: &'a WorldOracles,
@@ -100,8 +123,11 @@ struct Daily<'a> {
     /// The outside of each site as its roads read it. The queue pops its turns in time order, so the
     /// last minute of a site is enough.
     outside: RefCell<BTreeMap<SiteId, Outside>>,
-    /// The road of the turn being judged crosses undecided mud (`WorldOracles::road_mud_unknown`).
-    mud_unknown: Cell<bool>,
+    /// What is undecided on the road of the turn being judged (`Daily::undecided_ground`).
+    ground_gaps: RefCell<Vec<RoadGap>>,
+    /// The gaps of roads the world already reported. Each is told once, so no further road is examined
+    /// for it.
+    told: BTreeSet<RoadGap>,
 }
 
 /// The outside of a site at personal minute `pm`, and its terrain slope, which never changes.
@@ -109,12 +135,16 @@ struct Outside {
     slope_deg: Option<f64>,
     pm: i64,
     env: BodyEnv,
+    /// `WorldOracles::road_ground_gaps` of the site at that minute; None = not asked yet.
+    gaps: Option<Vec<RoadGap>>,
 }
 
 impl<'a> Daily<'a> {
     fn new(st: &'a mut WorldState, or: &'a WorldOracles, exec: &'a mut dyn ActExecutor, actors: Vec<PersonId>) -> Daily<'a> {
         let pooled = Self::pool(st, &actors);
-        Daily { st, or, exec, events: Vec::new(), actors, pooled, lead: Cell::new(None), outside: RefCell::default(), mud_unknown: Cell::new(false) }
+        let seen = |(code, about): &RoadGap| st.gaps.seen().any(|(c, a)| c.as_str() == *code && a == Some(*about));
+        let told = [(MUD_GAP, ROAD_MUD_ABOUT), (SNOW_GAP, ROAD_SNOW_ABOUT)].into_iter().filter(seen).collect();
+        Daily { st, or, exec, events: Vec::new(), actors, pooled, lead: Cell::new(None), outside: RefCell::default(), ground_gaps: RefCell::default(), told }
     }
     /// `road_lead` of a person who sets out at personal minute `pm`.
     fn lead(&self, pid: PersonId, pm: i64) -> u32 {
@@ -131,17 +161,31 @@ impl<'a> Daily<'a> {
     /// site read once per minute for everybody.
     fn road(&self, pid: PersonId, role: Role, pm: i64) -> u32 {
         let (Some((from, to)), Some(site)) = (role_road(self.st, pid, role), self.st.people.get(pid).map(|p| p.core.site)) else { return 0 };
-        let at = Instant::at_minute(pm);
-        let read = |slope_deg: Option<f64>| crate::sky::outside_body_env_on(self.st, self.or, site, at, slope_deg);
-        let mut kept = self.outside.borrow_mut();
-        let out = kept.entry(site).or_insert_with(|| {
-            let slope_deg = crate::sky::site_slope(self.st, self.or, site);
-            Outside { slope_deg, pm, env: read(slope_deg) }
-        });
+        let out = self.outside_at(site, pm);
+        whole_minutes(self.or.road_minutes_in(self.st, pid, from, to, Instant::at_minute(pm), &out.env))
+    }
+    /// The outside of a site at personal minute `pm`, read when the kept one is of another minute.
+    fn outside_at(&self, site: SiteId, pm: i64) -> RefMut<'_, Outside> {
+        let read = |slope_deg: Option<f64>| Outside { slope_deg, pm, env: crate::sky::outside_body_env_on(self.st, self.or, site, Instant::at_minute(pm), slope_deg), gaps: None };
+        let mut out = RefMut::map(self.outside.borrow_mut(), |kept| kept.entry(site).or_insert_with(|| read(crate::sky::site_slope(self.st, self.or, site))));
         if out.pm != pm {
-            (out.pm, out.env) = (pm, read(out.slope_deg));
+            let slope_deg = out.slope_deg;
+            *out = read(slope_deg);
         }
-        whole_minutes(self.or.road_minutes_in(self.st, pid, from, to, at, &out.env))
+        out
+    }
+    /// The gaps, not told yet, of the open ground that the road of `role` crosses at personal minute `pm`
+    /// (undecided mud, s01 3.9; older snow, s09 3.16). The weather is asked once per site and minute, the
+    /// road only when there is something to tell.
+    fn undecided_ground(&self, pid: PersonId, role: Role, pm: i64) -> Vec<RoadGap> {
+        let (Some((from, to)), Some(site)) = (role_road(self.st, pid, role), self.st.people.get(pid).map(|p| p.core.site)) else { return Vec::new() };
+        let mut out = self.outside_at(site, pm);
+        let gaps = out.gaps.get_or_insert_with(|| self.or.road_ground_gaps(self.st, pid, Instant::at_minute(pm)));
+        let open: Vec<RoadGap> = gaps.iter().copied().filter(|g| !self.told.contains(g)).collect();
+        if open.is_empty() || !road_outside(self.st, self.or, pid, from, to) {
+            return Vec::new();
+        }
+        open
     }
     fn pool(st: &WorldState, ids: &[PersonId]) -> BTreeMap<PersonId, Econ> {
         ids.iter().filter_map(|id| crate::household::pooled_econ(st, *id).map(|e| (*id, e))).collect()
@@ -226,8 +270,8 @@ impl DailyWorld for Daily<'_> {
             Role::Work => self.lead(pid, pm),
             _ => self.road(pid, role, pm),
         };
-        // The queue asks just before it runs the turn, so the flag belongs to that turn (`run`).
-        self.mud_unknown.set(road > 0 && self.or.road_mud_unknown(self.st, pid, Instant::at_minute(pm)));
+        // The queue asks just before it runs the turn, so the gaps belong to that turn (`run`).
+        *self.ground_gaps.borrow_mut() = if road > 0 { self.undecided_ground(pid, role, pm) } else { Vec::new() };
         road
     }
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32 {
@@ -250,16 +294,17 @@ impl DailyWorld for Daily<'_> {
         PlanInputs { ref_income, cal: crate::time::week_calendar(self.st.seed), day: lt.day, minute: lt.minute, day_minutes: lt.day_minutes, to_wake: None, to_shift_end: None }
     }
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {
-        let mud = self.mud_unknown.take();
+        let undecided = self.ground_gaps.take();
         let (out, ev) = action::run(self.st, self.or, self.exec, req, Some(Instant::at_minute(at)));
         self.events.extend(ev);
         if out.n > 0 {
             self.repool(pid);
             // It may have moved or hurt somebody. A refusal (n = 0) changes nothing.
             self.lead.set(None);
-            // He walked a road whose mud is undecided at the minute he set out (s01 3.9).
-            if mud {
-                self.events.extend(self.st.gap(crate::sky::MUD_GAP, crate::oracles::ROAD_MUD_ABOUT));
+            // He walked a road whose ground was undecided at the minute he set out.
+            for (code, about) in undecided {
+                self.events.extend(self.st.gap(code, about));
+                self.told.insert((code, about));
             }
         }
         if out.n > 0 {
@@ -316,7 +361,7 @@ mod tests {
     use super::*;
     use crate::action::NoExecutor;
     use crate::daily::advance_minutes;
-    use crate::oracles::{GraphRoads, RoadOracle, WalkPace, WeatherOracle, WeatherSample};
+    use crate::oracles::{GraphRoads, RoadOracle, WeatherOracle, WeatherSample};
     use crate::tests::{oracles, req, site_a, world};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
@@ -530,33 +575,108 @@ mod tests {
         assert_eq!(count(), before, "no shift, no commute");
     }
 
-    /// Everybody of a site walks in one reading of its outside a minute, on the roads of a fresh reading.
+    /// The same precipitation every hour, snow in frost and else rain, with a count of the readings.
+    struct Wet {
+        air_c: f64,
+        mm_h: f64,
+        asked: AtomicU32,
+    }
+    impl Wet {
+        fn new(air_c: f64, mm_h: f64) -> Arc<Wet> {
+            Arc::new(Wet { air_c, mm_h, asked: AtomicU32::new(0) })
+        }
+    }
+    impl WeatherOracle for Wet {
+        fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            Some(WeatherSample { air_c: self.air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: self.mm_h, snow_mm_h: if self.air_c < 0.0 { self.mm_h } else { 0.0 } })
+        }
+    }
+
+    /// s01 3.9, s09 3.16: only the open ground of a road can be mud or lie under snow. A way to work inside
+    /// one building tells no gap; one over the street tells it, and no road is asked about it again.
+    #[test]
+    fn only_a_commute_over_open_ground_tells_its_undecided_state() {
+        let mut inner = roads();
+        for g in inner.graphs.values_mut() {
+            g.places.iter_mut().for_each(|p| p.light = Light::Indoor);
+            g.links.iter_mut().for_each(|l| l.kind = LinkKind::Door);
+        }
+        let (mud, snow) = ((MUD_GAP, ROAD_MUD_ABOUT), (SNOW_GAP, ROAD_SNOW_ABOUT));
+        let cases = [(roads(), true, 10.0, 2.0, mud), (inner.clone(), false, 10.0, 2.0, mud), (roads(), true, -10.0, 0.0, snow), (inner, false, -10.0, 0.0, snow)];
+        for (graph, outside, air_c, mm_h, gap) in cases {
+            let mut or = oracles(false);
+            or.roads = Some(Arc::new(graph));
+            let (mut st, me) = commuter(67, &or, HOME);
+            or.weather = Some(Wet::new(air_c, mm_h));
+            assert_eq!(road_outside(&st, &or, me, HOME, WORK), outside);
+            let pm = on_shift(&st, me);
+            assert_eq!(or.road_ground_gaps(&st, me, Instant::at_minute(pm)), [gap], "the open ground of the site is undecided");
+            let mut exec = NoExecutor;
+            let mut d = Daily::new(&mut st, &or, &mut exec, vec![me]);
+            assert!(d.told.is_empty());
+            let road = d.road_minutes(me, Role::Work, pm);
+            assert!(road > 0, "a road of 1200 m");
+            d.run(me, &req(me, "work"), pm + i64::from(road)).expect("work");
+            let text = format!("{}:{}", gap.0, gap.1);
+            let told = d.events.iter().filter(|e| matches!(e, SimEvent::Gap { code } if *code == text)).count();
+            let want: BTreeSet<RoadGap> = outside.then_some(gap).into_iter().collect();
+            assert_eq!((told, &d.told), (want.len(), &want), "{:?}", d.events);
+            drop(d);
+            // Home again on the same ground: the world remembers what it told.
+            let d = Daily::new(&mut st, &or, &mut exec, vec![me]);
+            assert_eq!(d.told, want);
+            assert!(d.road_minutes(me, Role::Sleep, pm) > 0);
+            assert!(d.ground_gaps.borrow().is_empty());
+        }
+    }
+
+    /// Everybody of a site walks in one reading of its outside a minute, on the roads of a fresh reading;
+    /// so does the question what is undecided about its ground.
     #[test]
     fn the_outside_of_a_site_is_read_once_a_minute() {
-        struct CountedSnow(AtomicU32);
-        impl WeatherOracle for CountedSnow {
-            fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Some(WeatherSample { air_c: -10.0, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: 2.0, snow_mm_h: 2.0 })
-            }
+        for (mud_rain_mm, air_c) in [(Some(5.0), -10.0), (None, -10.0), (None, 10.0)] {
+            outside_is_read_once(mud_rain_mm, air_c);
         }
+    }
+
+    /// The lead in an outside read before is the lead, and without a road to walk nothing is read.
+    #[test]
+    fn a_road_lead_in_a_known_outside_is_the_road_lead() {
         let mut or = oracles(false);
         or.roads = Some(Arc::new(roads()));
-        // Decided, so that only the pace reads the weather.
-        or.cfg.mud_rain_mm = Some(5.0);
+        let (mut st, me) = commuter(68, &or, HOME);
+        let now = st.now;
+        let dry = road_lead(&st, &or, me, now);
+        or.weather = Some(Wet::new(-10.0, 2.0));
+        let snow = crate::sky::outside_body_env(&st, &or, site_a(), now);
+        let lead = road_lead(&st, &or, me, now);
+        assert!(lead > dry && dry > 0, "snow {lead} vs dry {dry}");
+        assert_eq!(road_lead_in(&st, &or, me, now, || &snow), lead);
+        put(&mut st, &or, me, WORK);
+        assert_eq!(road_lead_in(&st, &or, me, now, || panic!("he is at work")), 0);
+        put(&mut st, &or, me, HOME);
+        or.roads = None;
+        assert_eq!(road_lead_in(&st, &or, me, now, || panic!("no roads known")), 0);
+    }
+
+    fn outside_is_read_once(mud_rain_mm: Option<f64>, air_c: f64) {
+        let mut or = oracles(false);
+        or.roads = Some(Arc::new(roads()));
+        or.cfg.mud_rain_mm = mud_rain_mm;
         let (mut st, me) = commuter(66, &or, HOME);
         let other = st.people.iter().find(|(id, p)| *id != me && p.core.site == site_a() && p.econ.job.is_some()).map(|(id, _)| id).expect("a second worker");
         st.people.get_mut(other).and_then(|p| p.econ.job.as_mut()).expect("job").place = Some(WORK);
         put(&mut st, &or, other, HOME);
-        let sky = Arc::new(CountedSnow(AtomicU32::new(0)));
+        let sky = Wet::new(air_c, 2.0);
         or.weather = Some(sky.clone());
         let pm = st.now.minute().0;
         let fresh = [me, other].map(|p| role_road_minutes(&st, &or, p, Role::Work, Instant::at_minute(pm)));
         assert!(fresh.iter().all(|m| *m > 0), "{fresh:?}");
         let mut exec = NoExecutor;
         let d = Daily::new(&mut st, &or, &mut exec, vec![me, other]);
-        let before = sky.0.load(Ordering::Relaxed);
-        let reads = || sky.0.load(Ordering::Relaxed) - before;
+        let before = sky.asked.load(Ordering::Relaxed);
+        let reads = || sky.asked.load(Ordering::Relaxed) - before;
         assert_eq!(d.road_minutes(me, Role::Work, pm), fresh[0]);
         let one = reads();
         assert!(one > 0);

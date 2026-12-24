@@ -287,6 +287,13 @@ pub fn chase_speed(s: &Scene, a: ActorId) -> Option<f64> {
     Some(if t.is_finite() && t > 0.0 && l > 0.0 { l / t } else { 0.0 })
 }
 
+/// Run speed of an actor who can run, m/s. None = he does not run a step: the speed is unknown (no
+/// body) or 0 (a leg that carries nobody, DECISIONS.md 26). Wherever he stands, at the edge of the
+/// arena or in the doorway too, his flight takes him nowhere.
+fn run_speed(s: &Scene, a: ActorId) -> Option<f64> {
+    s.actor(a)?.run_ms.filter(|v| v.is_finite() && *v > 0.0)
+}
+
 /// The quarry "stays" this moment (w2 3.7 chase): lying, held by the body, or fleeing by a fight
 /// move (the fight resolver moves it then, not the chase).
 pub fn quarry_stays(s: &Scene, q: ActorId, moves: &Moves) -> bool {
@@ -375,7 +382,8 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
                 s.space.chase_moved.insert(*a);
             }
         }
-        if runs {
+        // off the edge goes only who moves: a quarry with no speed may have stood there all along
+        if runs && speeds.get(&q).is_some_and(|v| *v > 0.0) {
             let np = s.pos(q).unwrap_or(qq);
             if np.x <= 0.0 || np.y <= 0.0 || np.x >= s.side_m || np.y >= s.side_m {
                 if let Some(x) = s.actor_mut(q) {
@@ -443,18 +451,18 @@ pub fn escaped(s: &mut Scene, pursuer: ActorId, quarry: ActorId) -> bool {
     !chase_sees(s, pursuer, quarry) && !chase_hears(s, pursuer, quarry)
 }
 
-/// Fleeing actors run away from the nearest enemy; off the arena they are gone.
+/// Fleeing actors run away from the nearest enemy; off the arena they are gone. Who cannot run stays
+/// where he is, at the edge of the arena too.
 pub fn flee_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     for (a, m) in moves {
         if m.verb.as_deref() != Some("flee") || s.space.chase_moved.contains(a) || crate::society::holds_ground(s, *a) {
             continue;
         }
-        let Some(p) = s.pos(*a) else { continue };
+        let (Some(p), Some(v)) = (s.pos(*a), run_speed(s, *a)) else { continue };
         let side = s.actor(*a).and_then(|x| x.side);
         let threat = s.nearest_where(*a, |o| o.able() && (o.side != side || o.beast.is_some()));
         let src = threat.and_then(|(o, _)| s.pos(o)).unwrap_or(Xy::new(s.side_m / 2.0, s.side_m / 2.0));
-        let v = s.actor(*a).and_then(|x| x.run_ms).unwrap_or(0.0);
         let np = geom::away(p, src, v * s.step_s);
         s.set_pos(*a, np);
         if np.x <= 0.0 || np.y <= 0.0 || np.x >= s.side_m || np.y >= s.side_m {
@@ -467,9 +475,10 @@ pub fn flee_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     out
 }
 
-/// Who is fleeing this moment: a fight move "flee", a flight verb, or fleeing a fire.
+/// Who is fleeing this moment: a fight move "flee", a flight verb, or fleeing a fire (which is offered to
+/// nobody who cannot run).
 pub fn fleeing(s: &Scene, moves: &Moves) -> BTreeSet<ActorId> {
-    moves.iter().filter(|(a, _)| !crate::society::holds_ground(s, **a)).filter(|(_, m)| m.fight.as_deref() == Some("flee") || matches!(m.verb.as_deref(), Some("flee") | Some("run") | Some("run_away")) || m.action == Some(crate::ids::ActionId::FireFlee)).map(|(a, _)| *a).collect()
+    moves.iter().filter(|(a, _)| !crate::society::holds_ground(s, **a)).filter(|(a, m)| m.fight.as_deref() == Some("flee") || matches!(m.verb.as_deref(), Some("flee") | Some("run") | Some("run_away")) || m.action == Some(crate::ids::ActionId::FireFlee) && run_speed(s, **a).is_some()).map(|(a, _)| *a).collect()
 }
 
 /// Flight contagion (w2 3.7.5): each observer that sees own-side actors fleeing records
@@ -574,8 +583,9 @@ pub fn zones(s: &mut Scene) -> Vec<SceneEvent> {
 
 fn offer_chase(s: &Scene, a: ActorId) -> Vec<Target> {
     let Some(me) = s.actor(a) else { return vec![] };
-    // offered only in fight scenes or in a chase scene (w2 3.7)
-    if !me.able() || me.run_ms.is_none() || me.bound || (s.fight.is_none() && s.kind != SceneKind::Chase) {
+    // offered only in fight scenes or in a chase scene (w2 3.7), and to who gets on where he stands
+    let runs = chase_speed(s, a).is_some_and(|v| v > 0.0);
+    if !me.able() || !runs || me.bound || (s.fight.is_none() && s.kind != SceneKind::Chase) {
         return vec![];
     }
     s.actors.values().filter(|o| o.id != a && o.alive && o.pos.is_some()).map(|o| Target::Actor(o.id)).collect()
@@ -612,8 +622,8 @@ impl Link for SpaceLink {
         // the planned leavers first, then the fight's fleers near the door (late leavers: they use
         // what capacity is left of the moment's plan, w2 3.7.4)
         let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.pos(**a).is_some()).map(|(a, _)| *a).collect();
-        let door_reach = |s: &Scene, a: ActorId| match (s.pos(a), s.door_xy) {
-            (Some(p), Some(d)) => p.dist(d) <= geom::FIST_REACH_M + s.actor(a).map_or(0.2, |x| x.r_body()) + s.actor(a).and_then(|x| x.run_ms).unwrap_or(0.0) * s.step_s,
+        let door_reach = |s: &Scene, a: ActorId| match (s.pos(a), s.door_xy, run_speed(s, a)) {
+            (Some(p), Some(d), Some(v)) => p.dist(d) <= geom::FIST_REACH_M + s.actor(a).map_or(0.2, |x| x.r_body()) + v * s.step_s,
             _ => false,
         };
         let late: Vec<ActorId> = moves.iter().filter(|(a, m)| m.fight.as_deref() == Some("flee") && !leavers.contains(a) && !crate::society::holds_ground(s, **a) && door_reach(s, **a)).map(|(a, _)| *a).collect();
@@ -644,9 +654,62 @@ impl Link for SpaceLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{add_side, scene};
+    use crate::scene::MoveRec;
 
     #[test]
     fn door_flow_positive() {
         assert!(crowd::flow_rate(2.0, DOOR_W_M, crowd::WEIDMANN_V0) > 0.0);
+    }
+
+    /// An enemy (person 1, in the middle) and a person with the given run speed at 'at', near the door
+    /// in the middle of the east wall (20, 10).
+    fn at_the_wall(at: Xy, run_ms: Option<f64>) -> (Scene, ActorId, ActorId) {
+        let mut s = scene("at-the-wall");
+        assert_eq!(s.door_xy, Some(Xy::new(20.0, 10.0)), "the set-up");
+        let foe = add_side(&mut s, 1, 10.0, 10.0, 1);
+        let me = add_side(&mut s, 2, at.x, at.y, 2);
+        s.actors.get_mut(&me).unwrap().run_ms = run_ms;
+        (s, foe, me)
+    }
+
+    fn got_away(ev: &[SceneEvent], a: ActorId) -> bool {
+        ev.iter().any(|e| e.kind == SceneEventKind::GotAway && e.actor == Some(a))
+    }
+
+    #[test]
+    fn who_cannot_run_does_not_get_away_from_the_edge_he_stands_on() {
+        let wall = Xy::new(20.0, 10.0);
+        for (run_ms, gone) in [(Some(0.0), false), (None, false), (Some(1.0), true)] {
+            let (mut s, _, me) = at_the_wall(wall, run_ms);
+            let moves = Moves::from([(me, MoveRec { verb: Some("flee".into()), ..Default::default() })]);
+            let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
+            assert_eq!(got_away(&ev, me), gone, "run {run_ms:?}: {ev:?}");
+            assert_eq!(s.pos(me), (!gone).then_some(wall), "run {run_ms:?}");
+        }
+    }
+
+    #[test]
+    fn a_fighter_who_cannot_run_does_not_flee_through_the_door_beside_him() {
+        let beside = Xy::new(19.8, 10.0);
+        for (run_ms, gone) in [(Some(0.0), false), (None, false), (Some(1.0), true)] {
+            let (mut s, _, me) = at_the_wall(beside, run_ms);
+            let moves = Moves::from([(me, MoveRec { fight: Some("flee".into()), ..Default::default() })]);
+            SpaceLink.resolve(&mut s, &moves).unwrap();
+            assert_eq!(s.space.exited.contains(&me), gone, "run {run_ms:?}");
+            assert_eq!(s.pos(me), (!gone).then_some(beside), "run {run_ms:?}");
+        }
+    }
+
+    #[test]
+    fn a_chased_man_who_cannot_run_is_caught_at_the_edge() {
+        let wall = Xy::new(20.0, 10.0);
+        let (mut s, foe, me) = at_the_wall(wall, Some(0.0));
+        s.space.chases.insert(foe, me);
+        let moves = Moves::from([(me, MoveRec { verb: Some("flee".into()), ..Default::default() })]);
+        let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
+        assert!(!got_away(&ev, me), "{ev:?}");
+        assert!(ev.iter().any(|e| e.kind == SceneEventKind::Caught && e.actor == Some(foe) && e.target == Target::Actor(me)), "{ev:?}");
+        assert_eq!(s.pos(me), Some(wall));
     }
 }

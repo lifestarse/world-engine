@@ -12,6 +12,7 @@ use crate::events::{LeftReason, WorldEvent, SCENE_FAILED};
 use crate::moment;
 use crate::stage::{self, EndFacts};
 use serde::{Deserialize, Serialize};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::{CodeKey, Cost, Outcome, Verdict};
 use we_contracts::control::{FeltItem, HeardItem, OutcomeView};
@@ -28,7 +29,7 @@ use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
-use we_links::scene::{MoveRec, Moves, Scene, SceneActor};
+use we_links::scene::{MoveRec, Moves, Scene};
 use we_links::Target;
 use we_sim::state::SceneSlot;
 
@@ -195,10 +196,32 @@ fn body_env_in(
     }
 }
 
-/// Is it the body that keeps an actor where he is (walking speed 0: a leg that carries nobody)? An unknown
-/// speed is no obstacle.
-pub(crate) fn cannot_walk(x: &SceneActor) -> bool {
-    x.walk_ms.is_some_and(|v| v <= 0.0)
+/// The ground and the light a cast member moves on (w3 3.6.1); dry ground indoors is a floor
+/// (s06 3.6 TERRAIN_ETA), as in a fight. The load is not in it: the mover carries it
+/// (`Body::mover_view`), so it counts once.
+fn ground_in(
+    s: &Scene,
+    b: &we_body::body::Body,
+    outside: impl FnOnce() -> we_contracts::body::BodyEnv,
+) -> we_body::locomotion::MoveEnv {
+    let env = body_env_in(s, b, outside);
+    let ground = we_body::locomotion::MoveEnv::from_body_env(&env);
+    if s.indoors {
+        ground.on_floor()
+    } else {
+        ground
+    }
+}
+
+/// How the leave of a cast member ended for him, when he did not go.
+fn leave_view(feel: Feel, refusal: Option<RefuseReason>) -> Option<OutcomeView> {
+    VerbKey::new("leave").ok().map(|verb| OutcomeView {
+        verb,
+        feel,
+        degree: None,
+        refusal,
+        issues: Vec::new(),
+    })
 }
 
 /// The kind code and the cause code of a body event, as `moment::body_cue` and the world event
@@ -591,25 +614,15 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The ground and the light a cast member moves on (w3 3.6.1); dry ground indoors is a floor
-    /// (s06 3.6 TERRAIN_ETA), as in a fight. The load is not in it: the mover carries it
-    /// (`Body::mover_view`), so it counts once.
-    fn ground_in(
-        &self,
-        s: &Scene,
-        site: SiteId,
-        b: &we_body::body::Body,
-        at: Instant,
-    ) -> we_body::locomotion::MoveEnv {
-        let env = body_env_in(s, b, || {
-            we_sim::sky::outside_body_env(&self.st, &self.or, site, at)
-        });
-        let ground = we_body::locomotion::MoveEnv::from_body_env(&env, 0.0);
-        if s.indoors {
-            ground.on_floor()
-        } else {
-            ground
-        }
+    /// Is it the body that keeps `a` where he is (DECISIONS.md 26): legs that carry nobody, a speed
+    /// capacity of 0 (a leg wound of severity 5, a tourniquet on a leg)? The place has no say in it: the
+    /// speed of a sound non-swimmer in deep water is 0 too (`SceneActor.walk_ms`), and he may leave.
+    /// Without a body nothing is known to hold him.
+    pub(crate) fn cannot_walk(&self, a: ActorId, at: Instant) -> bool {
+        a.person().is_some_and(|pid| {
+            let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
+            body.is_some_and(|b| b.caps(&self.st.step_ctx(pid, at), &self.or.body).speed <= 0.0)
+        })
     }
 
     /// Walk, run and swim speeds of the persons of a scene (w2 3.12 `walk_speed(view)`): the body's own
@@ -621,6 +634,10 @@ impl<S: EventStore> Engine<S> {
         use we_body::locomotion::{speed_ms, swim_speed, Gait};
         let pb = &self.or.body;
         let scene: &Scene = s;
+        // One reading for the whole cast, and none for a scene with a point of its own.
+        let outside = LazyCell::new(|| {
+            we_sim::sky::outside_body_env(&self.st, &self.or, site, at)
+        });
         let rows: Vec<(ActorId, [Option<f64>; 3])> = scene
             .actors
             .iter()
@@ -629,7 +646,7 @@ impl<S: EventStore> Engine<S> {
                 let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
                     return Some((*a, [None; 3]));
                 };
-                let ground = self.ground_in(scene, site, b, at);
+                let ground = ground_in(scene, b, || (*outside).clone());
                 let load_kg = we_sim::gear::gear_kg(&self.st, pid);
                 let mut mover = b.mover_view(load_kg, &self.st.step_ctx(pid, at), pb);
                 mover.lying = x.lying();
@@ -950,11 +967,23 @@ impl<S: EventStore> Engine<S> {
                             acted = true;
                         }
                         MenuKind::Leave { to } | MenuKind::Go { to } => {
-                            rec.verb = Some("leave".into());
-                            rec.target = Target::Place(*to);
-                            leaving.push((a, Some(*to)));
                             verb_of.insert(a, "leave".into());
                             acted = true;
+                            if self.cannot_walk(a, at) {
+                                // Who cannot walk stays, as outside a scene (DECISIONS.md 26; nobody
+                                // is carried in a scene). The links never hear of a leaver: they
+                                // would take him off the arena and count him at the door.
+                                self.emit(WorldEvent::MoveFailed {
+                                    scene: id,
+                                    actor: a,
+                                    cause: "exit.cannot_walk".into(),
+                                });
+                                view = leave_view(Feel::Refused, Some(RefuseReason::BodyPosture));
+                            } else {
+                                rec.verb = Some("leave".into());
+                                rec.target = Target::Place(*to);
+                                leaving.push((a, Some(*to)));
+                            }
                         }
                         MenuKind::World { verb, .. } => {
                             rec.verb = Some(verb.clone());
@@ -982,7 +1011,11 @@ impl<S: EventStore> Engine<S> {
                                         cause: "act.refused".into(),
                                     });
                                 }
-                                rec.verb = Some(r.verb.clone());
+                                // The links read the verb as a deed: a refused flight takes him
+                                // nowhere, a refused surrender makes no captive.
+                                if r.done || going {
+                                    rec.verb = Some(r.verb.clone());
+                                }
                                 view = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                                     verb: v,
                                     feel: if going {
@@ -1402,33 +1435,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        // Leaving (w3 3.14): who cannot walk stays, as outside a scene (DECISIONS.md 26; nobody is
-        // carried in a scene), and an exit can be held by somebody in reach.
-        let leave_view = |feel: Feel, refusal: Option<RefuseReason>| {
-            VerbKey::new("leave").ok().map(|verb| OutcomeView {
-                verb,
-                feel,
-                degree: None,
-                refusal,
-                issues: Vec::new(),
-            })
-        };
-        let lame: BTreeSet<ActorId> = leaving
-            .iter()
-            .map(|l| l.0)
-            .filter(|a| run.scene.actors.get(a).is_some_and(cannot_walk))
-            .collect();
-        leaving.retain(|l| !lame.contains(&l.0));
-        for a in lame {
-            self.emit(WorldEvent::MoveFailed {
-                scene: id,
-                actor: a,
-                cause: "exit.cannot_walk".into(),
-            });
-            if let Some(v) = leave_view(Feel::Refused, Some(RefuseReason::BodyPosture)) {
-                views.insert(a, v);
-            }
-        }
+        // Leaving (w3 3.14): the door lets only so many through in a moment, the others are held.
         if !leaving.is_empty() {
             let who: Vec<ActorId> = leaving.iter().map(|l| l.0).collect();
             let held: BTreeSet<ActorId> = we_links::space::exit_held(&mut run.scene, &who);
@@ -1698,7 +1705,9 @@ impl<S: EventStore> Engine<S> {
         };
         let pb = &self.or.body;
         let ctx = self.st.step_ctx(pid, at);
-        let ground = self.ground_in(&run.scene, run.site, b, at);
+        let ground = ground_in(&run.scene, b, || {
+            we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at)
+        });
         let load_kg = we_sim::gear::gear_kg(&self.st, pid);
         let view = b.timing_view(load_kg, &ground, self.reaction_of(a, at), &ctx, pb);
         let mut s = stage::action_kind(&verb)
@@ -1802,16 +1811,14 @@ impl<S: EventStore> Engine<S> {
         let outside = match run.scene.env {
             Some(_) => we_contracts::body::BodyEnv::default(),
             None => {
+                let (env, ground) =
+                    we_sim::sky::outside_body_env_ground(&self.st, &self.or, run.site, at);
                 // Outdoors that ground is the scene's: what is undecided in it is a gap, as in
                 // `refresh_env`.
-                let ground = Some(run.site)
-                    .filter(|_| run.scene.light == Light::Outdoor)
-                    .and_then(|site| self.st.sites.get(site))
-                    .and_then(|s| we_sim::sky::outside_ground(&self.or, s.lat, s.lon, at));
-                if let Some(g) = ground {
+                if let Some(g) = ground.filter(|_| run.scene.light == Light::Outdoor) {
                     self.ground_gaps(&g);
                 }
-                we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at)
+                env
             }
         };
         let params = self.or.body.clone();
@@ -2857,6 +2864,20 @@ pub(crate) mod fixture {
             .collect()
     }
 
+    /// A leg wound that carries nobody (severity 5) and does not bleed.
+    pub(crate) fn lame_leg(e: &mut Engine<MemStore>, who: PersonId) {
+        let now = e.st.now;
+        let body = e.st.people.get_mut(who).and_then(|x| x.body.as_mut());
+        body.unwrap().wounds.push(we_body::types::Wound::new(
+            we_core::id::WoundId(1),
+            we_core::scale::BodyPart::LeftLeg,
+            we_contracts::scales::WoundKind::Cut,
+            5,
+            0.0,
+            now,
+        ));
+    }
+
     /// Opens a scene of the cast (with sides) where its first member is, in steps of 6 s.
     pub(crate) fn open(
         e: &mut Engine<MemStore>,
@@ -2895,7 +2916,7 @@ pub(crate) mod fixture {
 
 #[cfg(test)]
 mod tests {
-    use super::fixture::{bare, open, people};
+    use super::fixture::{bare, lame_leg, open, people};
     use super::*;
     use crate::control::Pending;
     use we_body::types::{BodyEvent, BodyEventKind, Cause};
@@ -3069,13 +3090,12 @@ mod tests {
     fn a_fight_moves_on_the_ground_the_scene_is_walked_on() {
         for on_street in [true, false] {
             let (e, mut run, me) = rainy_scene(on_street);
-            let at = run.next_time();
             for (slope_deg, surface) in [(0.0, Surface::Dry), (12.0, Surface::Dry), (0.0, Surface::Mud)] {
                 dry_day(&mut run);
                 let ground = &mut run.scene.env.as_mut().unwrap().ground;
                 (ground.slope_deg, ground.surface) = (slope_deg, surface);
                 let b = e.st.people.get(me.person().unwrap()).unwrap().body.as_ref().unwrap();
-                let walked = e.ground_in(&run.scene, run.site, b, at);
+                let walked = ground_in(&run.scene, b, || unreachable!("the scene has a point"));
                 let fought = we_links::fight::ScenePorts::of(&run.scene).ground;
                 assert_eq!(fought, walked, "street {on_street}");
                 let floor = walked.ground == we_body::locomotion::Ground::Floor;
@@ -3107,6 +3127,49 @@ mod tests {
         }
     }
 
+    /// A scene in the home of the first of two people, each with a controller.
+    fn driven_scene() -> (Engine<MemStore>, SceneId, [(ActorId, we_contracts::keys::ControllerId); 2]) {
+        let (mut e, run, me) = rainy_scene(false);
+        let other = run.scene.actors.keys().copied().find(|a| *a != me).unwrap();
+        let id = run.id;
+        e.scenes.insert(id, run);
+        let driven = [me, other].map(|a| {
+            let who = a.person().unwrap();
+            (a, e.attach(who, crate::control::ControlMode::External).unwrap())
+        });
+        for (a, _) in driven {
+            assert!(e.scenes[&id].scene.actors[&a].able(), "{a:?}");
+        }
+        (e, id, driven)
+    }
+
+    /// All of `who` pick the way to the street in the same moment, which is then resolved.
+    /// Returns the causes of the moves that failed.
+    fn leave_together(
+        e: &mut Engine<MemStore>,
+        id: SceneId,
+        who: &[(ActorId, we_contracts::keys::ControllerId)],
+    ) -> BTreeMap<ActorId, String> {
+        let to = e.graphs[&e.scenes[&id].site].street;
+        for (_, c) in who {
+            e.sessions.get_mut(c).unwrap().pending = Some(Pending {
+                kind: MenuKind::Leave { to },
+                say: None,
+                to: None,
+            });
+        }
+        e.resolve_moment(id).unwrap();
+        e.commit_input().unwrap();
+        let events = e.god().events_of::<WorldEvent>().unwrap();
+        events
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::MoveFailed { actor, cause, .. } => Some((actor, cause)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Who cannot walk stays in the scene he wants to leave, and is told so (DECISIONS.md 26).
     #[test]
     fn who_cannot_walk_does_not_leave_the_scene() {
@@ -3117,16 +3180,7 @@ mod tests {
             let me = ActorId::Person(p[0]);
             let c = e.attach(p[0], ControlMode::External).unwrap();
             if lame {
-                let now = e.st.now;
-                let body = e.st.people.get_mut(p[0]).and_then(|x| x.body.as_mut());
-                body.unwrap().wounds.push(we_body::types::Wound::new(
-                    we_core::id::WoundId(1),
-                    we_core::scale::BodyPart::LeftLeg,
-                    we_contracts::scales::WoundKind::Cut,
-                    5,
-                    0.0,
-                    now,
-                ));
+                lame_leg(&mut e, p[0]);
             }
             let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
             let here = e.st.whereabouts.place_of(me);
@@ -3151,6 +3205,170 @@ mod tests {
                     && v.refusal == Some(RefuseReason::BodyPosture)
             });
             assert_eq!(refused, lame);
+            if lame {
+                // He is still in the scene with all his body: seen, stepped and asked again.
+                let run = &e.scenes[&id];
+                assert!(run.scene.actors[&me].pos.is_some());
+                assert!(run.scene.present().contains(&me));
+                let next = run.next_time();
+                assert_eq!(e.st.people.get(p[0]).unwrap().cursor, next, "his body lived the moment");
+                e.run_until_decision(Span::minutes(1)).unwrap();
+                assert!(e.waiting().contains(&c), "his next decision is awaited");
+            }
+        }
+    }
+
+    /// Refused the exit, a person the scene does not turn on is no ghost in it: he keeps his place on
+    /// the arena, is present and can act.
+    #[test]
+    fn who_cannot_walk_and_is_not_the_lead_stays_on_the_arena() {
+        let (mut e, id, [lead, other]) = driven_scene();
+        assert_eq!(e.scenes[&id].spec.cast[0].actor, lead.0);
+        lame_leg(&mut e, other.0.person().unwrap());
+        let failed = leave_together(&mut e, id, &[other]);
+        assert_eq!(failed.get(&other.0).map(String::as_str), Some("exit.cannot_walk"));
+        assert_eq!(e.st.people.get(other.0.person().unwrap()).unwrap().scene_held, Some(id));
+        let s = &e.scenes[&id].scene;
+        assert!(s.actors[&other.0].pos.is_some());
+        assert!(!s.space.exited.contains(&other.0), "the door did not count him");
+        assert!(s.present().contains(&other.0) && s.actors[&other.0].able());
+    }
+
+    /// The water a sound person cannot swim in is not a leg that carries nobody.
+    #[test]
+    fn who_cannot_swim_leaves_deep_water_and_who_cannot_walk_does_not() {
+        use we_contracts::keys::PropKey;
+        for lame in [false, true] {
+            let (mut e, id, [me, _]) = driven_scene();
+            let who = me.0.person().unwrap();
+            e.st.people.get_mut(who).and_then(|x| x.body.as_mut()).unwrap().profile.swim = 0.0;
+            if lame {
+                lame_leg(&mut e, who);
+            }
+            let mut run = e.scenes.remove(&id).unwrap();
+            run.scene.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt {
+                depth_m: 3.0,
+                flow_ms: 0.0,
+                flow_to: we_core::units::Compass::new(0.0),
+                temp_c: Some(18.0),
+                temp_gap: None,
+                temp_hours_needed: None,
+                bottom: PropKey::new("sand").unwrap(),
+                kind: PropKey::new("lake").unwrap(),
+                wade: we_contracts::scales::WadeLevel::Swim,
+                lake_depth_m: None,
+                temp_window_full: true,
+            });
+            let at = run.next_time();
+            e.load_speeds(&mut run.scene, run.site, at);
+            assert_eq!(run.scene.actors[&me.0].walk_ms, Some(0.0), "he does not swim");
+            e.scenes.insert(id, run);
+            let failed = leave_together(&mut e, id, &[me]);
+            assert_eq!(e.st.people.get(who).unwrap().scene_held, lame.then_some(id));
+            assert_eq!(
+                failed.get(&me.0).map(String::as_str),
+                lame.then_some("exit.cannot_walk")
+            );
+        }
+    }
+
+    /// Who never goes through the door does not hold it against the others.
+    #[test]
+    fn who_cannot_walk_does_not_hold_the_door_against_a_healthy_leaver() {
+        let (mut e, id, [me, other]) = driven_scene();
+        lame_leg(&mut e, me.0.person().unwrap());
+        let failed = leave_together(&mut e, id, &[me, other]);
+        let want = BTreeMap::from([(me.0, "exit.cannot_walk".to_string())]);
+        assert_eq!(failed, want);
+        let held = |a: ActorId| e.st.people.get(a.person().unwrap()).unwrap().scene_held;
+        assert_eq!((held(me.0), held(other.0)), (Some(id), None));
+    }
+
+    /// Two at once are more than the door of a home lets through in a moment: they stay and are told.
+    #[test]
+    fn who_is_held_at_the_exit_stays_and_is_told() {
+        let (mut e, id, driven) = driven_scene();
+        let failed = leave_together(&mut e, id, &driven);
+        for (a, c) in driven {
+            assert_eq!(failed.get(&a).map(String::as_str), Some("exit.held"));
+            assert_eq!(e.st.people.get(a.person().unwrap()).unwrap().scene_held, Some(id));
+            assert!(e.scenes[&id].scene.present().contains(&a));
+            let told: Vec<&OutcomeView> = e.sessions[&c]
+                .inbox
+                .results
+                .iter()
+                .filter(|v| v.verb.as_str() == "leave")
+                .collect();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert_eq!((told[0].feel, told[0].refusal), (Feel::Stopped, None));
+        }
+    }
+
+    /// A free act that was refused is no deed for the links: who was refused the flight stands where
+    /// he would have stood waiting.
+    #[test]
+    fn a_refused_free_flight_moves_nobody() {
+        let after = |kind: MenuKind| {
+            let (mut e, id, [me, _]) = driven_scene();
+            e.sessions.get_mut(&me.1).unwrap().pending = Some(Pending {
+                kind,
+                say: None,
+                to: None,
+            });
+            e.resolve_moment(id).unwrap();
+            e.commit_input().unwrap();
+            let refused = e.god().events_of::<WorldEvent>().unwrap().into_iter().any(|w| {
+                matches!(w, WorldEvent::MoveFailed { actor, cause, .. } if actor == me.0 && cause == "act.refused")
+            });
+            let x = &e.scenes[&id].scene.actors[&me.0];
+            assert!(x.run_ms.is_some_and(|v| v > 0.0), "he could run: {:?}", x.run_ms);
+            (refused, x.pos)
+        };
+        let flee = MenuKind::Free {
+            frame: we_contracts::control::Frame {
+                class: we_contracts::keys::ClassId::new("flee").unwrap(),
+                roles: BTreeMap::new(),
+                amount: None,
+            },
+        };
+        let (refused, stands) = after(flee);
+        assert!(refused, "no class of the catalogue is called so");
+        assert!(stands.is_some());
+        assert_eq!(stands, after(MenuKind::Wait).1);
+    }
+
+    /// A scene without a point of its own reads the weather outside once for its whole cast, and
+    /// one with a point not at all.
+    #[test]
+    fn a_moment_reads_the_ground_outside_once_for_the_cast() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use we_sim::oracles::{WeatherOracle, WeatherSample};
+        struct Counted(AtomicU32, WeatherSample);
+        impl WeatherOracle for Counted {
+            fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(self.1)
+            }
+        }
+        for on_street in [true, false] {
+            let (mut e, mut run, _) = rainy_scene(on_street);
+            assert!(run.scene.actors.len() > 1);
+            let sky = std::sync::Arc::new(Counted(AtomicU32::new(0), e.cfg.bare_weather.unwrap()));
+            e.or.weather = Some(sky.clone());
+            let read = || sky.0.swap(0, Ordering::Relaxed);
+            let at = run.next_time();
+            e.load_speeds(&mut run.scene, run.site, at);
+            idle_tick(&mut e, &mut run);
+            assert_eq!(read(), 0, "the scene has its own point");
+            run.scene.env = None;
+            let env = we_sim::sky::outside_body_env(&e.st, &e.or, run.site, at);
+            assert!(env.air_c.is_some());
+            let once = read();
+            assert!(once > 0);
+            e.load_speeds(&mut run.scene, run.site, at);
+            assert_eq!(read(), once, "the speeds of the cast");
+            idle_tick(&mut e, &mut run);
+            assert_eq!(read(), once, "the body tick");
         }
     }
 

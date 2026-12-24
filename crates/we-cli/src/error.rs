@@ -117,6 +117,7 @@ impl From<RollbackError> for CliError {
         let d = e.to_string();
         match e {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
+            RollbackError::VersionMismatch { .. } => CliError::new(EXIT_VERSION, "version_mismatch", d),
             RollbackError::Store(s) => CliError::from(s),
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
             RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
@@ -248,6 +249,17 @@ mod tests {
             CliError::from(GenesisError::Config("c".into())).exit,
             EXIT_USAGE
         );
+    }
+
+    #[test]
+    fn rollback_errors_keep_version_and_verification_apart() {
+        let vm = CliError::from(RollbackError::VersionMismatch {
+            save: "a".into(),
+            engine: "b".into(),
+        });
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
+        let bad = CliError::from(RollbackError::Snapshot("x".into()));
+        assert_eq!((bad.exit, bad.code), (EXIT_VERIFY, "snapshot"));
     }
 
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with

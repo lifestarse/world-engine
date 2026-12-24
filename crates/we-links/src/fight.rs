@@ -20,7 +20,7 @@ use we_core::id::ActorId;
 use we_core::rng::Stream;
 use we_core::scale::{Difficulty, SkillId};
 use we_fight::ctx::{BeastDrive, FightCtx, Prey};
-use we_fight::kernel::{KernelPorts, WaterZone};
+use we_fight::kernel::KernelPorts;
 use we_mind::mind::morale::{fear_intensity, MoraleEventKind, PerceivedMoraleEvent};
 
 /// The mind inputs of the morale port loaded from the world at scene start (w2 3.11 "morale port:
@@ -70,6 +70,30 @@ pub fn load_morale(s: &mut Scene, w: &crate::registry::LinkWorld<'_>) {
     }
 }
 
+/// The water of a scene's fight: the scene's water zones by their exact outline (as in the chase) and the
+/// water of the scene's env, which covers the whole arena. The one water rule of the fight: options,
+/// speeds, forced moves, the body step and morale all ask it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SceneWater {
+    zones: Vec<we_contracts::arena::Zone>,
+    all: Option<FightWater>,
+}
+
+impl SceneWater {
+    fn of(s: &Scene) -> SceneWater {
+        let zones = s.space.water.iter().filter(|z| z.depth_m > 0.0).cloned().collect();
+        // the whole arena is water of the env depth (no water map in the scene) // [NEW]
+        let all = s.env.as_ref().and_then(|e| e.water.as_ref()).filter(|w| w.depth_m > 0.0).map(|w| FightWater { depth_m: w.depth_m, flow_m_s: Xy::new(w.flow_ms, 0.0) });
+        SceneWater { zones, all }
+    }
+    /// The deepest water at a point; None = dry ground.
+    pub fn at(&self, p: Xy) -> Option<FightWater> {
+        let zones = self.zones.iter().filter(|z| we_space::zones::in_zone(z, p)).map(|z| FightWater { depth_m: z.depth_m, flow_m_s: Xy::new(0.0, 0.0) });
+        // of equal depths the last one wins: the env water, which knows its flow
+        zones.chain(self.all.clone()).max_by(|a, b| a.depth_m.total_cmp(&b.depth_m))
+    }
+}
+
 /// The fight's ports over a scene: the we-checks kernel, with the scene's moment length (C5), the
 /// scene's water and the scene's standing fear as a floor of morale.
 pub struct ScenePorts {
@@ -98,12 +122,17 @@ pub struct ScenePorts {
     pub morale: we_mind::config::MoraleConfig,
     /// The ground and light everybody in the fight moves on (w2 3.11 "locomotion env"), without water.
     pub ground: MoveEnv,
-    /// The water each actor stands in as the moment starts (`water_under`); absent = dry ground.
-    pub water: BTreeMap<ActorId, FightWater>,
+    /// The water of the scene.
+    pub water: SceneWater,
+    /// Where each actor stands as the moment starts (the speed port gets a sheet, not a place).
+    pub at: BTreeMap<ActorId, Xy>,
+    /// Swimming speed of each actor in still water, m/s (`SceneActor.swim_ms`: the host reads it from the
+    /// body, by its own swim skill, wounds and effort); absent = unknown.
+    pub swim_ms: BTreeMap<ActorId, f64>,
     /// Mass of the armour each fighter wears, kg (w2 3.11 "worn armour mass"); absent = none.
     pub armor_kg: BTreeMap<ActorId, f64>,
     /// Locomotion constants of the body.
-    pub body: we_body::params::BodyParams,
+    pub body: &'static we_body::params::BodyParams,
 }
 
 /// Fight event codes that count as "an own one fell near" (w2 3.11).
@@ -127,22 +156,6 @@ impl ScenePorts {
                 if let Some(l) = crate::creatures::hide_layer_of(a.sheet.mass_kg, a.id) {
                     kernel.catalog.armor.insert(l.name.clone(), l);
                 }
-            }
-        }
-        for z in &s.space.water {
-            if let Some(r) = z.extent() {
-                let c = Xy::new((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
-                let (dx, dy) = (r.x1 - r.x0, r.y1 - r.y0);
-                let half = 0.5 * we_core::math::sqrt(dx * dx + dy * dy);
-                if z.depth_m > 0.0 {
-                    kernel.water.push(WaterZone { center: c, r_m: half, depth_m: z.depth_m, flow_m_s: Xy::new(0.0, 0.0) });
-                }
-            }
-        }
-        if let Some(w) = s.env.as_ref().and_then(|e| e.water.as_ref()) {
-            if w.depth_m > 0.0 {
-                // the whole arena is water of the env depth (no water map in the scene) // [NEW]
-                kernel.water.push(WaterZone { center: Xy::new(s.side_m / 2.0, s.side_m / 2.0), r_m: s.side_m, depth_m: w.depth_m, flow_m_s: Xy::new(w.flow_ms, 0.0) });
             }
         }
         let fear = s.actors.values().map(|a| (a.id, a.fear)).collect();
@@ -174,8 +187,9 @@ impl ScenePorts {
                 *armor_kg.entry(h).or_insert(0.0) += i.mass_kg.max(0.0);
             }
         }
-        let water = s.actors.values().filter_map(|a| water_under(s, a.pos?).map(|w| (a.id, w))).collect();
-        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits, stress, morale, ground: fight_ground(s), water, armor_kg, body: we_body::params::BodyParams::default() }
+        let at = s.actors.values().filter_map(|a| a.pos.map(|p| (a.id, p))).collect();
+        let swim_ms = s.actors.values().filter_map(|a| a.swim_ms.map(|v| (a.id, v))).collect();
+        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits, stress, morale, ground: fight_ground(s), water: SceneWater::of(s), at, swim_ms, armor_kg, body: crate::body::params() }
     }
 }
 
@@ -247,11 +261,15 @@ impl FightPorts for ScenePorts {
     fn env_advance(&self, sheet: &ActorSheet, env: &BodyEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
         self.kernel.env_advance(sheet, env, seconds, rng, effort_met)
     }
-    fn water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater> {
-        self.kernel.water_at(env, pos)
+    fn water_at(&self, _env: &FightEnv, pos: Xy) -> Option<FightWater> {
+        self.water.at(pos)
     }
-    fn swim_speed_m_s(&self, sheet: &ActorSheet, water: &FightWater) -> Known<f64> {
-        self.kernel.swim_speed_m_s(sheet, water)
+    /// The swim speed of the body (s06 3.6), the one the chase uses: wounds and effort are already in it.
+    fn swim_speed_m_s(&self, sheet: &ActorSheet, _water: &FightWater) -> Known<f64> {
+        match self.swim_ms.get(&sheet.actor) {
+            Some(v) => Known::Value(*v),
+            None => Known::Gap(we_core::gap::Gap::new("fight.swim_speed")),
+        }
     }
     fn head_under(&self, sheet: &ActorSheet, water: &FightWater, posture: Posture) -> Known<bool> {
         self.kernel.head_under(sheet, water, posture)
@@ -259,8 +277,7 @@ impl FightPorts for ScenePorts {
     /// w2 3.11: the locomotion speed (s06 3.6) on the fight's ground and in its light, with the worn
     /// armour. Wounds, blood loss and exhaustion act once, through the speed capacity of the sheet;
     /// the held, the unconscious and the dead do not move; the prone crawl. In the water he stands in he
-    /// wades; from the swim depth on he swims in every gait, by the skill of the sheet (`swim_speed_m_s`)
-    /// and as lame as he is on land (s06 3.6 swim speed).
+    /// wades; from the swim depth on he swims in every gait (`swim_speed_m_s`).
     fn move_speed_m_s(&self, sheet: &ActorSheet, mode: MoveMode) -> Known<f64> {
         // a sheet the checks refuse: the kernel names the gap
         let Ok(a) = we_fight::kernel::actor_of(sheet) else { return self.kernel.move_speed_m_s(sheet, mode) };
@@ -278,10 +295,9 @@ impl FightPorts for ScenePorts {
             load_frac: armor_kg / a.body.mass_kg.max(1.0),
             ..MoverView::light(sheet.age_years, a.body.height_m, a.body.mass_kg)
         };
-        let water = self.water.get(&sheet.actor);
-        if let Some(w) = water.filter(|w| !mover.lying && w.depth_m >= self.body.cfg.swim_depth_frac * mover.height_m) {
-            let lame = if mover.healthy_speed_cap > 0.0 { (mover.speed_cap / mover.healthy_speed_cap).min(1.0) } else { 0.0 };
-            return self.swim_speed_m_s(sheet, w).map(|v| v * lame);
+        let water = self.at.get(&sheet.actor).and_then(|p| self.water.at(*p));
+        if let Some(w) = water.as_ref().filter(|w| !mover.lying && w.depth_m >= self.body.cfg.swim_depth_frac * mover.height_m) {
+            return self.swim_speed_m_s(sheet, w);
         }
         let ground = MoveEnv { depth_m: water.map_or(0.0, |w| w.depth_m), ..self.ground.clone() };
         let gait = match mode {
@@ -289,7 +305,7 @@ impl FightPorts for ScenePorts {
             MoveMode::Run => Gait::Run,
             MoveMode::Sprint => Gait::Sprint,
         };
-        Known::Value(speed_ms(&mover, gait, &ground, &self.body))
+        Known::Value(speed_ms(&mover, gait, &ground, self.body))
     }
     fn rel_angle(&self, arena: &FightArena, observer: ActorId, other: ActorId) -> Option<RelRaw> {
         self.kernel.rel_angle(arena, observer, other)
@@ -326,7 +342,7 @@ impl FightPorts for ScenePorts {
         if self.lux.is_some_and(|l| we_checks::resolve::light_modifier(l) < 0.0) {
             ev.push(MoraleEventKind::Dark);
         }
-        if state.arena.pos.get(&actor).and_then(|p| self.kernel.water_at(&state.env, *p)).is_some_and(|w| w.depth_m > 0.0) {
+        if state.arena.pos.get(&actor).and_then(|p| self.water.at(*p)).is_some() {
             ev.push(MoraleEventKind::Water);
         }
         let before = self.wounds_before.get(&actor).copied().unwrap_or(0);
@@ -384,9 +400,9 @@ fn fight_body_env(s: &Scene) -> BodyEnv {
 
 /// The ground and light the fighters move on (w2 3.11 "locomotion env"): the slope, surface and light of
 /// `fight_body_env`; dry ground indoors is a floor. The slope has no direction, so it slows every way
-/// alike. The water is not here: it differs from place to place (`water_under`).
+/// alike. The water is not here: it differs from place to place (`SceneWater`).
 fn fight_ground(s: &Scene) -> MoveEnv {
-    let g = MoveEnv::from_body_env(&fight_body_env(s), 0.0);
+    let g = MoveEnv::from_body_env(&fight_body_env(s));
     if s.indoors {
         g.on_floor()
     } else {
@@ -394,12 +410,16 @@ fn fight_ground(s: &Scene) -> MoveEnv {
     }
 }
 
-/// The water at a point of the scene: the deeper of the scene's own water zone there (its exact outline,
-/// as in the chase) and the water of the scene's env, which covers the whole arena. None = dry ground.
-fn water_under(s: &Scene, p: Xy) -> Option<FightWater> {
-    let zone = crate::space::water_at(s, p).map(|z| FightWater { depth_m: z.depth_m, flow_m_s: Xy::new(0.0, 0.0) });
-    let all = s.env.as_ref().and_then(|e| e.water.as_ref()).filter(|w| w.depth_m > 0.0).map(|w| FightWater { depth_m: w.depth_m, flow_m_s: Xy::new(w.flow_ms, 0.0) });
-    zone.into_iter().chain(all).max_by(|a, b| a.depth_m.total_cmp(&b.depth_m))
+/// \[NEW\] What a fight in a scene without an env point does not know: the light and, outdoors, the ground
+/// (it is fought on level dry earth; a floor is level whatever the weather).
+fn note_no_env(s: &mut Scene) {
+    if s.env.is_some() {
+        return;
+    }
+    s.gap(LinkId::Fight, "fight.no_lux", s.place);
+    if !s.indoors {
+        s.gap(LinkId::Fight, "fight.no_ground", s.place);
+    }
 }
 
 /// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
@@ -426,9 +446,7 @@ pub fn open_fight(s: &mut Scene) -> bool {
         moment: s.moment,
         time_s: s.seconds,
     };
-    if s.lux().is_none() {
-        s.gap(LinkId::Fight, "fight.no_lux", s.place);
-    }
+    note_no_env(s);
     for a in s.actors.values().filter(|a| a.alive && a.pos.is_some()) {
         let (Some(side), Some(pos)) = (a.side, a.pos) else { continue };
         st.arena.pos.insert(a.id, pos);
@@ -759,8 +777,8 @@ impl Link for FightLink {
         let lux = s.lux();
         let footing = s.env.as_ref().map(|e| e.ground.footing);
         let seen = s.env.as_ref().map(|_| fight_body_env(s));
-        if s.fight.is_some() && lux.is_none() {
-            s.gap(LinkId::Fight, "fight.no_lux", s.place);
+        if s.fight.is_some() {
+            note_no_env(s);
         }
         refresh_bodies(s);
         if let Some(f) = s.fight.as_mut() {
@@ -950,23 +968,57 @@ mod tests {
         // the depth is no part of the fight's body env: it would start the kernel's thermal model
         assert_eq!(wade.fight.as_ref().unwrap().env.body.depth_m, None);
 
-        // no footing at 2 m: every gait is the swim of the sheet's own skill, slowed by a lame leg
+        // no footing at 2 m: every gait is the swim of the body, whatever the athletics or the wounds of the
+        // sheet say (the wounds are in `swim_ms` already)
         let (mut deep, _) = at(2.0);
-        let mut swims = vec![];
-        for skill in [0u8, 60] {
-            deep.actors.get_mut(&a).unwrap().sheet.skills.insert(SkillId::ATHLETICS, skill);
-            let p = ScenePorts::of(&deep);
-            let swim = p.swim_speed_m_s(&deep.actors[&a].sheet, &p.water[&a]).value().expect("a known swim speed");
-            for v in speeds(&deep, a) {
-                assert!((v - swim).abs() < 1e-12, "skill {skill}: {v}, a swim of {swim}");
+        for athletics in [0u8, 60] {
+            let x = deep.actors.get_mut(&a).unwrap();
+            x.sheet.skills.insert(SkillId::ATHLETICS, athletics);
+            x.sheet.wounds = vec![Wound::new(WoundId(7), Some(BodyPart::LeftLeg), WoundKind::Cut, 3, we_core::time::Instant::at_minute(0))];
+            for swim in [0.0, 0.2, 1.6] {
+                deep.actors.get_mut(&a).unwrap().swim_ms = Some(swim);
+                assert_eq!(speeds(&deep, a), [swim; 3], "athletics {athletics}");
             }
-            swims.push(swim);
         }
-        assert!(0.0 < swims[0] && swims[0] < swims[1], "{swims:?}");
-        deep.actors.get_mut(&a).unwrap().sheet.wounds.push(Wound::new(WoundId(7), Some(BodyPart::LeftLeg), WoundKind::Cut, 3, we_core::time::Instant::at_minute(0)));
-        for v in speeds(&deep, a) {
-            assert!((v - we_checks::actor::WOUND_FACTOR[3] * swims[1]).abs() < 1e-9, "a lame swimmer: {v} of {}", swims[1]);
+        // an unknown swim is told, not made up
+        deep.actors.get_mut(&a).unwrap().swim_ms = None;
+        let p = ScenePorts::of(&deep);
+        for mode in MODES {
+            assert_eq!(p.move_speed_m_s(&deep.actors[&a].sheet, mode).gap(), Some(&we_core::gap::Gap::new("fight.swim_speed")));
         }
+    }
+
+    #[test]
+    fn a_current_sweeps_who_swims_slower_than_it() {
+        let (mut s, a) = field();
+        flood(&mut s, 2.0);
+        s.env.as_mut().unwrap().water.as_mut().unwrap().flow_ms = 0.5;
+        assert!(open_fight(&mut s));
+        // good athletics do not hold a poor or lame swimmer
+        s.actors.get_mut(&a).unwrap().sheet.skills.insert(SkillId::ATHLETICS, 60);
+        for (swim, cause) in [(0.0, Some(ForcedCause::Swept)), (0.2, Some(ForcedCause::Swept)), (1.0, None)] {
+            s.actors.get_mut(&a).unwrap().swim_ms = Some(swim);
+            refresh_bodies(&mut s);
+            let forced = with_cx(&s, |cx, st| we_fight::forced::forced_for(cx, st, a, None)).expect("a fight").value().expect("a known swim speed");
+            assert_eq!(forced.map(|f| f.cause), cause, "a swim of {swim} m/s in a current of 0.5");
+        }
+    }
+
+    #[test]
+    fn a_fight_without_an_env_names_the_unknown_ground() {
+        let (mut s, _) = field();
+        assert!(open_fight(&mut s));
+        assert!(!s.has_gap("fight.no_ground") && !s.has_gap("fight.no_lux"));
+        s.env = None;
+        FightLink.before_inputs(&mut s).unwrap();
+        assert!(s.has_gap("fight.no_ground") && s.has_gap("fight.no_lux"), "{:?}", s.diag);
+        // the floor of a room is level: only its light is unknown
+        let mut r = room("fight-no-env");
+        add_side(&mut r, 1, 2.0, 2.0, 1);
+        add_side(&mut r, 2, 4.0, 2.0, 2);
+        r.env = None;
+        assert!(open_fight(&mut r));
+        assert!(r.has_gap("fight.no_lux") && !r.has_gap("fight.no_ground"), "{:?}", r.diag);
     }
 
     #[test]
@@ -975,10 +1027,14 @@ mod tests {
         let (mut s, a) = field();
         let b = crate::fixtures::pid(2);
         let (a0, b0) = (speeds(&s, a), speeds(&s, b));
-        // b stands 5 m off the ford, inside the disc the kernel makes of it
+        // b stands 5 m off the ford, inside the disc around it
         s.space.water.push(Zone { id: ZoneId(1), kind: ZoneKind::Ford, rect: Some(Rect::new(0.0, 0.0, 12.0, 20.0)), polygon: vec![], crossing_m: 0.0, depth_m: 0.8, beyond: None });
         let (a1, b1) = (speeds(&s, a), speeds(&s, b));
         assert_eq!(b1, b0, "on the bank");
+        // the options, the body step and the forced moves see the same water as the speed
+        assert!(open_fight(&mut s));
+        let wet = |who: ActorId| with_cx(&s, |cx, st| we_fight::options::in_water(cx, st, who).map(|w| w.depth_m)).expect("a fight");
+        assert_eq!((wet(a), wet(b)), (Some(0.8), None));
         for (i, mode) in MODES.iter().enumerate() {
             assert!(a1[i] > 0.0 && a1[i] < a0[i], "{mode}: {} m/s in the ford, {} on dry ground", a1[i], a0[i]);
         }

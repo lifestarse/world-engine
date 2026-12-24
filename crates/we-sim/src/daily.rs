@@ -390,14 +390,14 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
 
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor
 /// to the boundary, resting, in the outside environment (no rations: wild animals are not fed). They
-/// live in the open: the outside sample, not the dwelling's. The body step does not read the ground, so
-/// an undecided mud (`sky::MUD_GAP`) changes nothing here and is not reported.
+/// live in the open: the one outside sample of the boundary, not the dwelling's. The body step reads no
+/// light, slope or ground surface, so they are not sampled and stay unknown.
 fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, ctx: &StepCtx, out: &mut Vec<SimEvent>) {
     let ids: Vec<we_core::id::CreatureId> = st.creatures.iter().filter(|(_, c)| c.site == site && c.alive).map(|(id, _)| id).collect();
     if ids.is_empty() {
         return;
     }
-    let env = crate::sky::outside_env(st, or, site, at).map(|(_, e)| e).unwrap_or_default();
+    let env = crate::sky::outside_weather(st, or, site, at).map(|w| crate::sky::body_env(&w, None, None, None)).unwrap_or_default();
     for id in ids {
         let Some(c) = st.creatures.get_mut(id) else { continue };
         let Some(cursor) = c.cursor else {
@@ -828,7 +828,8 @@ pub fn advance(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecuto
 }
 
 /// The instant an event of one advance slice `(from, to]` happened at \[NEW\]: a death at its own
-/// time, an action at its start (NPC turns run in time order, so the stamps never go back),
+/// time, an action at its start (NPC turns run in time order, so the stamps never go back; the
+/// events of what it did follow its `Action`, see `action::run`),
 /// anything else at `carry` (the instant of the event before it).
 fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -> Instant {
     let t = match ev {
@@ -1194,5 +1195,61 @@ mod body_age_tests {
         assert_eq!((one.0, two.0), (70.0, 70.0));
         assert!((one.1 - two.1).abs() < 1e-9, "cm: {} in one fold, {} in two", one.1, two.1);
         assert!((one.2 - two.2).abs() < 1e-9, "kg: {} in one fold, {} in two", one.2, two.2);
+    }
+}
+
+/// The daily tick of creatures lives by one outside weather sample.
+#[cfg(test)]
+mod creature_env_tests {
+    use super::*;
+    use crate::oracles::{WeatherOracle, WeatherSample};
+    use crate::state::Creature;
+    use crate::tests::{oracles, site_a, world};
+    use std::sync::{Arc, Mutex};
+    use we_core::id::CreatureId;
+    use we_core::time::Span;
+
+    /// Cold rain at every hour; keeps the instants it was asked for.
+    #[derive(Default)]
+    struct Asked(Mutex<Vec<Instant>>);
+    impl WeatherOracle for Asked {
+        fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
+            self.0.lock().expect("asked").push(at);
+            Some(WeatherSample { air_c: 4.0, rh: 0.9, wind_m_s: 3.0, cloud: 1.0, precip_mm_h: 2.0, snow_mm_h: 0.0 })
+        }
+    }
+
+    #[test]
+    fn creatures_read_one_weather_sample_and_miss_nothing_of_the_ground() {
+        let mut or = oracles(false);
+        let (mut st, ids) = world(75, &or);
+        let wx = Arc::new(Asked::default());
+        or.weather = Some(wx.clone());
+        or.cfg.mud_rain_mm = Some(5.0);
+        let (from, at) = (st.now, st.now.saturating_add(Span::minutes(60)));
+        let ctx = StepCtx { day_min: 1440.0, local_min: 0.0 };
+        let start = st.people.get(ids[0]).and_then(|p| p.body.clone()).expect("body");
+        let stepped = |env: &BodyEnv| {
+            let mut b = start.clone();
+            b.step(at.since(from).as_seconds_f64(), env, &BodyAction::default(), &ctx, &or.body, &mut Vec::new());
+            b
+        };
+        // The full outside environment: 6 mm of rain in the hours before made mud.
+        let full = crate::sky::outside_body_env(&st, &or, site_a(), at);
+        assert_eq!(full.surface, Some(we_contracts::scales::Surface::Mud));
+        let want = stepped(&full);
+        assert_ne!(want, stepped(&BodyEnv::default()), "the weather reaches the body");
+
+        for n in 0..2 {
+            let id = CreatureId(77 + n);
+            st.creatures.insert(id, Creature { id, species: None, site: site_a(), alive: true, body: Some(start.clone()), cursor: Some(from) });
+        }
+        wx.0.lock().expect("asked").clear();
+        creatures(&mut st, &or, site_a(), at, &ctx, &mut Vec::new());
+        assert_eq!(*wx.0.lock().expect("asked"), vec![at], "one sample for all creatures, none of the hours before");
+        for n in 0..2 {
+            let c = st.creatures.get(CreatureId(77 + n)).expect("creature");
+            assert_eq!(c.body.as_ref(), Some(&want), "the ground changes nothing in the body step");
+        }
     }
 }

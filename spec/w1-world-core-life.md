@@ -810,8 +810,8 @@ guests without a core record never act.
 verbs)` (None -> stop); if the role's place label differs from `plan.where`, first **walk there**: run the verb
 "go to place" for the person at minute `pm` with target = `place graph id of the label` (3.21.2); if it succeeded
 with `road > 0` minutes set `plan.where = label` (failure or missing verb = instantaneous relocation, the legacy
-behaviour) [Rust, DECISIONS.md 26: a person whose body cannot walk is not relocated; `flee` and a shift that needs a
-commute are refused with `body.impossible`, any other verb is done where he stands]; then run the chosen request at `pm + road` with `commit = false`. Success (`out.n > 0`, i.e. it passed
+behaviour) [Rust, DECISIONS.md 26: a person whose body cannot walk is not relocated; `flee`, `go_to_place` and a shift that
+needs a commute are refused with `body.impossible`, any other verb is done where he stands]; then run the chosen request at `pm + road` with `commit = false`. Success (`out.n > 0`, i.e. it passed
 the judge) -> return `(role, road + out.cost.minutes)`; a judge refusal adds the verb to `refused` and retries.
 After 3 refusals the person just waits `MIN_MINUTES` without a log row.
 
@@ -1095,7 +1095,10 @@ arrivals `[{person, place, t}]`, mirrored.
 effort, carried gear) on the ground and in the light outside at `at`, the minute he sets out, never the world clock;
 links between two inside places are walked on a level dry floor (s06 3.6 TERRAIN_ETA floor 1.0; dry earth outside 1.1).
 Rain on the ground outside while `env.mud_rain_mm` has no value is walked as an unknown surface, and the walk records
-the gap `env.mud_rain_mm` once (s01 3.9). No bicycle yet.]
+the gap `env.mud_rain_mm` once (s01 3.9); older snow that neither the snowpack of the site nor the weather window decides
+is walked the same way and is the gap `env.snow_cover`. Stairs links carry vertical metres and take 0.2 of the level pace
+(`STAIR_RISE_PER_PACE`, [unverified]). A water link with one end in a water place is the dry way to the shore and is
+walked; a link that crosses water has no walking speed (DECISIONS.md 27). No bicycle yet.]
 `speed_fn(kind, medium, env)`: only on land; walking = `locomotion.speed_ms({age}, "walk", env)`; on links of kind
 street or road the maximum of walking and **bicycle** speed if the person owns a bicycle (thing "велосипед") and it is
 parked at the departure place: `transport.bike_speed_ms(power = exertion.critical_power_w(effort_of_view(view)),
@@ -1109,6 +1112,9 @@ H2O 0.018015, CH4 0.016043; if gases without a molar mass exceed 1 % of the tota
 `road = ceil(travel.minutes)` computed up front (negative/NaN -> error; infinite -> error "no route"). Handler
 `whereabouts.start_move` port: unknown label -> "no such place"; already there -> "already here"; starts the transit
 and returns effect `{what: "transit", key: to, delta: transit}` and `minutes = road`. Price = `Cost(road)`.
+[Rust: `go_to_place` takes its minutes from `WorldOracles::road_minutes` at the person's own pace, never from the caller; an
+unknown road costs 0 minutes; who cannot walk is refused with `body.impossible` (DECISIONS.md 26); no commute home comes
+first. The person is moved at once, no transit is started yet.]
 
 #### 3.21.6 Opening hours, weekday, ecology
 `weekday = (local_day + week_of(seed)) % 7`; `open_now(place) = public.open_at(place, local_minute, weekday,

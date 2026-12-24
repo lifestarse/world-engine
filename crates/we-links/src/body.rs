@@ -47,7 +47,8 @@ pub fn sleep_level(n: Option<&crate::scene::NeedsSnap>) -> u8 {
     n.map_or(0, |n| (n.sleep_debt_h / 8.0).floor().clamp(0.0, 3.0) as u8)
 }
 
-fn params() -> &'static we_body::params::BodyParams {
+/// The body constants of the scene links (the defaults: `Scene` does not carry the world's own).
+pub(crate) fn params() -> &'static we_body::params::BodyParams {
     static P: std::sync::OnceLock<we_body::params::BodyParams> = std::sync::OnceLock::new();
     P.get_or_init(we_body::params::BodyParams::default)
 }

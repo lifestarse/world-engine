@@ -172,23 +172,24 @@ impl Default for MoveEnv {
 }
 
 impl MoveEnv {
-    /// The ground and light of a body environment, for a mover carrying `load_kg` on top of its own
-    /// `MoverView.load_frac`.
+    /// The ground and light of a body environment. No extra load: what the mover carries belongs in its
+    /// `MoverView.load_frac` (`Body::mover_view`), and `speed_ms` adds `load_kg` on top of that. A load
+    /// the mover's view does not count is written `MoveEnv { load_kg, ..MoveEnv::from_body_env(env) }`.
     ///
     /// `BodyEnv.slope_deg` is the unsigned inclination of the ground (0..90), so the slope is taken as
     /// uphill (positive rise/run). A caller that knows the mover's heading overrides it:
-    /// `MoveEnv { slope: signed, ..MoveEnv::from_body_env(env, load_kg) }`. At 90 degrees the tangent is
-    /// huge but finite and the walking speed is 0.
+    /// `MoveEnv { slope: signed, ..MoveEnv::from_body_env(env) }`. At 90 degrees the tangent is huge but
+    /// finite and the walking speed is 0.
     ///
     /// Unknown inputs: no surface = the ground of `MoveEnv::default`, no slope = level, no depth = no
     /// water (as `Body::step` reads it), no lux = still unknown (`None`, no darkness factor).
-    pub fn from_body_env(env: &BodyEnv, load_kg: f64) -> MoveEnv {
+    pub fn from_body_env(env: &BodyEnv) -> MoveEnv {
         MoveEnv {
             slope: env.slope_deg.map_or(0.0, |d| math::tan(d.to_radians())),
             ground: env.surface.map_or(MoveEnv::default().ground, Ground::from),
             depth_m: env.depth_m.unwrap_or(0.0),
             lux: env.lux,
-            load_kg,
+            load_kg: 0.0,
         }
     }
 
@@ -569,7 +570,7 @@ mod tests {
     fn body_env_sets_the_move_cost() {
         let p = BodyParams::default();
         let v = adult();
-        let walk = |env: &BodyEnv, load_kg: f64| speed_ms(&v, Gait::Walk, &MoveEnv::from_body_env(env, load_kg), &p);
+        let walk = |env: &BodyEnv, load_kg: f64| speed_ms(&v, Gait::Walk, &MoveEnv { load_kg, ..MoveEnv::from_body_env(env) }, &p);
         let base = walk(&dry_level(), 0.0);
         assert_eq!(base, speed_ms(&v, Gait::Walk, &MoveEnv::default(), &p));
 
@@ -593,7 +594,7 @@ mod tests {
     fn body_env_cliff_has_no_speed_and_no_nan() {
         let p = BodyParams::default();
         for depth_m in [0.0, 0.5] {
-            let env = MoveEnv::from_body_env(&BodyEnv { slope_deg: Some(90.0), depth_m: Some(depth_m), ..dry_level() }, 10.0);
+            let env = MoveEnv { load_kg: 10.0, ..MoveEnv::from_body_env(&BodyEnv { slope_deg: Some(90.0), depth_m: Some(depth_m), ..dry_level() }) };
             assert!(env.slope.is_finite() && env.slope > 1e6, "{}", env.slope);
             for mode in [Gait::Walk, Gait::Run, Gait::Sprint] {
                 let s = speed_ms(&adult(), mode, &env, &p);
@@ -605,26 +606,27 @@ mod tests {
     #[test]
     fn body_env_unknowns_and_every_surface() {
         // nothing known: the default environment, and the darkness stays unknown
-        assert_eq!(MoveEnv::from_body_env(&BodyEnv::default(), 0.0), MoveEnv::default());
+        assert_eq!(MoveEnv::from_body_env(&BodyEnv::default()), MoveEnv::default());
         let full = BodyEnv { slope_deg: Some(45.0), surface: Some(Surface::Mud), depth_m: Some(0.3), lux: Some(5.0), ..BodyEnv::default() };
-        let m = MoveEnv::from_body_env(&full, 12.0);
+        let m = MoveEnv::from_body_env(&full);
         assert!((m.slope - 1.0).abs() < 1e-12, "{}", m.slope);
-        assert_eq!((m.ground, m.depth_m, m.lux, m.load_kg), (Ground::Mud, 0.3, Some(5.0), 12.0));
+        assert_eq!((m.ground, m.depth_m, m.lux, m.load_kg), (Ground::Mud, 0.3, Some(5.0), 0.0));
 
         let want = [Ground::Dirt, Ground::Mud, Ground::Snow, Ground::Ice, Ground::Riverbed];
-        let got: Vec<Ground> = Surface::ALL.iter().map(|&s| MoveEnv::from_body_env(&BodyEnv { surface: Some(s), ..dry_level() }, 0.0).ground).collect();
+        let got: Vec<Ground> = Surface::ALL.iter().map(|&s| MoveEnv::from_body_env(&BodyEnv { surface: Some(s), ..dry_level() }).ground).collect();
         assert_eq!(got, want);
     }
 
     #[test]
     fn dry_ground_indoors_is_a_floor_and_nothing_else_changes() {
         for &s in Surface::ALL.iter() {
-            let open = MoveEnv::from_body_env(&BodyEnv { surface: Some(s), slope_deg: Some(5.0), depth_m: Some(0.1), lux: Some(3.0), ..BodyEnv::default() }, 7.0);
+            let env = BodyEnv { surface: Some(s), slope_deg: Some(5.0), depth_m: Some(0.1), lux: Some(3.0), ..BodyEnv::default() };
+            let open = MoveEnv { load_kg: 7.0, ..MoveEnv::from_body_env(&env) };
             let want = MoveEnv { ground: if s == Surface::Dry { Ground::Floor } else { open.ground }, ..open.clone() };
             assert_eq!(open.on_floor(), want, "{s}");
         }
         let p = BodyParams::default();
-        let earth = MoveEnv::from_body_env(&dry_level(), 0.0);
+        let earth = MoveEnv::from_body_env(&dry_level());
         let walk = |env: &MoveEnv| speed_ms(&adult(), Gait::Walk, env, &p);
         assert!(walk(&earth.clone().on_floor()) > walk(&earth));
     }

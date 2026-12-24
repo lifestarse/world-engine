@@ -81,8 +81,9 @@ pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> Wea
 /// planet model: it has no terrain, so its ground is level by definition; a world with a planet
 /// passes the slope it has. The rain of the hour alone never makes mud (s01 3.9): the caller reports
 /// `ground.mud_unknown` as the gap `we_sim::sky::MUD_GAP`. A contract point must name a surface, so
-/// one the weather window does not show is `Dry`, the start of the s09 3.16 rule; the caller reports
-/// `ground.snow_unknown` as the gap `we_sim::sky::SNOW_GAP`, so that this `Dry` does not pass for a
+/// one nothing tells of is `Dry`, the start of the s09 3.16 rule; the caller reports
+/// `ground.snow_unknown` (the snowpack of the site, `HazardState::swe_mm`, is unknown and the weather
+/// window does not decide) as the gap `we_sim::sky::SNOW_GAP`, so that this `Dry` does not pass for a
 /// known one. The footing is the one `ground_at` gave the level ground; a slope a walker slips on
 /// makes it poor.
 pub fn outside_point(h: &WeatherHour, lux: f64, ground: OutsideGround, slope_deg: Option<f64>) -> EnvPoint {

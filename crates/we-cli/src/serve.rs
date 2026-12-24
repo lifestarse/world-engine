@@ -510,6 +510,7 @@ impl<S: EventStore> Server<S> {
                 e.rollback(EventSeq(to)).map_err(|x| {
                     let code = match x {
                         we_world::RollbackError::NotKept(_) => "not_kept",
+                        we_world::RollbackError::VersionMismatch { .. } => "version_mismatch",
                         we_world::RollbackError::Commit(_) => "commit_failed",
                         _ => "rollback",
                     };

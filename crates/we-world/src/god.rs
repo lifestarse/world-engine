@@ -77,7 +77,7 @@ impl<'a, S: EventStore> GodView<'a, S> {
         let t_s = st.epoch.seconds(at);
         let cloud = or.weather.as_ref().and_then(|w| w.at(lat, lon, at)).map(|w| w.cloud);
         let Some(m) = or.model.as_ref() else {
-            let lux = self.engine.cfg.bare_lux.filter(|l| l.is_finite() && *l >= 0.0);
+            let lux = or.bare_lux.filter(|l| l.is_finite() && *l >= 0.0);
             return Some(SkySample { t_s, sun: None, view: None, cloud, lux, lux_sky: None });
         };
         let sun = we_sky::sky::sun_at(&m.sky, lat, lon, t_s).ok()?;

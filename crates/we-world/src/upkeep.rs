@@ -11,10 +11,11 @@ use crate::scene::{SceneRun, AUTO_CAST_MAX};
 use crate::stage::{self, PlannedScene, Seat, Standing};
 use crate::surround;
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::env::{EnvPoint, WaterAt};
 use we_contracts::keys::{SceneKey, SideId};
-use we_contracts::scales::{CastTier, FightStatus, SceneKind, SightLevel};
+use we_contracts::scales::{CastTier, FightStatus, Light, SceneKind, SightLevel};
 use we_contracts::scene::{CastRole, SceneSpec};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
@@ -78,7 +79,7 @@ impl<S: EventStore> Engine<S> {
             // The sample and the ground read the same weather: without it both are None and
             // `ground_of` has recorded the gap.
             let sample = we_sim::sky::outside_weather(&self.st, &self.or, site, at);
-            let ground = self.ground_of(lat, lon, at);
+            let ground = self.ground_of(s.light, site, at);
             let lux = self.lux_of(site, at);
             if lux.is_none() {
                 self.gap("world.scene.env", "no light");
@@ -119,7 +120,7 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.scene.env", "no ground slope");
             return;
         };
-        let Some(ground) = self.ground_of(lat, lon, at) else {
+        let Some(ground) = self.ground_of(s.light, site, at) else {
             return;
         };
         let out = surround::outside_point(&wh, lux, ground, Some(slope));
@@ -138,24 +139,28 @@ impl<S: EventStore> Engine<S> {
         s.outside = Some(out);
     }
 
-    /// The open ground at a point for the scene environment. Without weather there is none (gap
-    /// `world.scene.env`); what is undecided in it is a gap of its own (`ground_gaps`).
+    /// The open ground at the point of a scene in `light`, for its environment. Without weather there
+    /// is none (gap `world.scene.env`). What is undecided in it is a gap of its own (`ground_gaps`)
+    /// only for a scene outdoors: the floor of a room is dry whatever lies outside
+    /// (`surround::inside_point`).
     fn ground_of(
         &mut self,
-        lat: f64,
-        lon: f64,
+        light: Light,
+        site: SiteId,
         at: Instant,
     ) -> Option<we_sim::sky::OutsideGround> {
-        let ground = we_sim::sky::outside_ground(&self.or, lat, lon, at);
+        let ground = we_sim::sky::outside_ground(&self.st, &self.or, site, at);
         match &ground {
             None => self.gap("world.scene.env", "no weather sample"),
-            Some(g) => self.ground_gaps(g),
+            Some(g) if light == Light::Outdoor => self.ground_gaps(g),
+            Some(_) => {}
         }
         ground
     }
 
     /// The gaps of the open ground a scene lies on: rain without the owner's mud threshold is
-    /// `MUD_GAP` (s01 3.9), older snow the weather window cannot rule out is `SNOW_GAP`. Both can be.
+    /// `MUD_GAP` (s01 3.9), older snow that neither the snowpack of the site nor the weather window
+    /// decides is `SNOW_GAP`. Both can be.
     pub(crate) fn ground_gaps(&mut self, g: &we_sim::sky::OutsideGround) {
         if g.mud_unknown {
             self.gap(we_sim::sky::MUD_GAP, MUD_ABOUT);
@@ -615,10 +620,10 @@ impl<S: EventStore> Engine<S> {
         (s.sight.is_finite() && s.sight >= 0.0).then_some(s.sight)
     }
 
-    /// Outdoor light at a site (w1 3.27 lux_at), or the constant light of a bare world.
+    /// Outdoor light at a site (w1 3.27 lux_at); in a bare world its constant light
+    /// (`WorldOracles::bare_lux`).
     pub(crate) fn lux_of(&self, site: SiteId, at: Instant) -> Option<f64> {
         we_sim::sky::lux_at(&self.st, &self.or, site, at)
-            .or(self.cfg.bare_lux.filter(|l| l.is_finite() && *l >= 0.0))
     }
 
     /// How many moments a visitor waits at a closed door (w3 8.8, \[NEW\] derived instead of the
@@ -675,6 +680,15 @@ impl<S: EventStore> Engine<S> {
             .map(|c| c.actor)
             .collect();
         let cal = we_sim::time::week_calendar(self.seed);
+        // The outside the roads to work are walked in: the scene's own outside point, built once a
+        // minute (`refresh_env`). A scene without one reads the site, once for everybody.
+        let outside = OnceCell::new();
+        let read_outside = || {
+            outside.get_or_init(|| match &run.scene.outside {
+                Some(e) => e.body_env(None),
+                None => we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at),
+            })
+        };
         for a in run.scene.present() {
             if leads.contains(&a) {
                 continue;
@@ -683,7 +697,7 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             // Who cannot walk goes nowhere, as in the daily commute (DECISIONS.md 26).
-            if !x.able() || x.asleep || crate::scene::cannot_walk(x) {
+            if !x.able() || x.asleep || self.cannot_walk(a, at) {
                 continue;
             }
             let Some(pid) = a.person() else { continue };
@@ -703,8 +717,19 @@ impl<S: EventStore> Engine<S> {
             if !cal.is_workday(lt.day, job.workdays) {
                 continue;
             }
-            let road = we_sim::agents::road_lead(&self.st, &self.or, pid, at);
-            if stage::schedule_due(lt.minute, shift.start, shift.end, road, lt.day_minutes) {
+            let due = |road: u32| {
+                stage::schedule_due(lt.minute, shift.start, shift.end, road, lt.day_minutes)
+            };
+            // Inside the shift he is due whatever the road, so it is not asked for.
+            if due(0)
+                || due(we_sim::agents::road_lead_in(
+                    &self.st,
+                    &self.or,
+                    pid,
+                    at,
+                    read_outside,
+                ))
+            {
                 out.push((a, street));
             }
         }
@@ -982,7 +1007,7 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::engine::StopReason;
-    use crate::scene::fixture::{bare, open, people};
+    use crate::scene::fixture::{bare, lame_leg, open, people};
     use crate::ControlMode;
 
     #[test]
@@ -1179,17 +1204,27 @@ mod tests {
         assert_eq!(both, ((false, false), row(&["no light", "no weather sample"])));
     }
 
+    /// Opens a daily scene of two people on the street or in the home of the first.
+    fn open_at(e: &mut Engine<we_core::record::MemStore>, on_street: bool) -> SceneId {
+        let p = people(e);
+        let graph = e.graphs.values().find(|g| g.home_of.contains_key(&p[0])).unwrap();
+        let place = if on_street { graph.street } else { graph.home_of[&p[0]] };
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(p[0]), place));
+        let id = open(e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        assert_eq!(e.scenes[&id].scene.light == Light::Outdoor, on_street);
+        id
+    }
+
     #[test]
     fn rain_makes_mud_in_a_scene_only_from_the_decided_threshold() {
         use we_contracts::scales::Surface;
         // The surface outside the scene, and whether the undecided mud was reported.
-        let ground = |precip_mm_h: f64, mud_rain_mm: Option<f64>| {
+        let ground = |on_street: bool, precip_mm_h: f64, mud_rain_mm: Option<f64>| {
             let mut e = bare(68, 3, |c| {
                 c.bare_weather.as_mut().unwrap().precip_mm_h = precip_mm_h;
                 c.sim.mud_rain_mm = mud_rain_mm;
             });
-            let p = people(&e);
-            let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+            let id = open_at(&mut e, on_street);
             let out = e.scenes[&id].scene.outside.as_ref().expect("an outside point");
             let gap = e
                 .st
@@ -1198,22 +1233,24 @@ mod tests {
                 .any(|(c, about)| c.as_str() == we_sim::sky::MUD_GAP && about == Some(MUD_ABOUT));
             (out.ground.surface, gap)
         };
-        assert_eq!(ground(3.0, None), (Surface::Dry, true));
-        assert_eq!(ground(0.0, None), (Surface::Dry, false), "no rain, nothing undecided");
-        assert_eq!(ground(3.0, Some(5.0)), (Surface::Mud, false), "9 mm in the window");
-        assert_eq!(ground(1.0, Some(5.0)), (Surface::Dry, false), "3 mm in the window");
+        assert_eq!(ground(true, 3.0, None), (Surface::Dry, true));
+        assert_eq!(ground(true, 0.0, None), (Surface::Dry, false), "no rain, nothing undecided");
+        assert_eq!(ground(true, 3.0, Some(5.0)), (Surface::Mud, false), "9 mm in the window");
+        assert_eq!(ground(true, 1.0, Some(5.0)), (Surface::Dry, false), "3 mm in the window");
+        // The outside point of a room lies in the same rain, but nobody there stands on that ground.
+        assert_eq!(ground(false, 3.0, None), (Surface::Dry, false), "a room has a floor");
+        assert_eq!(ground(false, 3.0, Some(5.0)), (Surface::Mud, false), "the mud at the door");
     }
 
     #[test]
     fn frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided() {
         use we_contracts::scales::{Footing, Surface};
-        let ground = |air_c: f64, precip_mm_h: f64| {
+        let ground = |on_street: bool, air_c: f64, precip_mm_h: f64| {
             let mut e = bare(68, 3, |c| {
                 let w = c.bare_weather.as_mut().unwrap();
                 (w.air_c, w.precip_mm_h) = (air_c, precip_mm_h);
             });
-            let p = people(&e);
-            let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+            let id = open_at(&mut e, on_street);
             let out = e.scenes[&id].scene.outside.as_ref().expect("an outside point");
             let gap = e
                 .st
@@ -1222,9 +1259,12 @@ mod tests {
                 .any(|(c, about)| c.as_str() == we_sim::sky::SNOW_GAP && about == Some(SNOW_ABOUT));
             (out.ground.surface, out.ground.footing, gap)
         };
-        assert_eq!(ground(-10.0, 0.0), (Surface::Dry, Footing::Good, true), "older snow may lie");
-        assert_eq!(ground(10.0, 0.0), (Surface::Dry, Footing::Good, false), "no sign of snow");
-        assert_eq!(ground(-10.0, 0.1), (Surface::Snow, Footing::Poor, false), "the snow is seen");
+        let dry = (Surface::Dry, Footing::Good);
+        assert_eq!(ground(true, -10.0, 0.0), (dry.0, dry.1, true), "older snow may lie");
+        assert_eq!(ground(true, 10.0, 0.0), (dry.0, dry.1, false), "no sign of snow");
+        let snow = (Surface::Snow, Footing::Poor, false);
+        assert_eq!(ground(true, -10.0, 0.1), snow, "the snow is seen");
+        assert_eq!(ground(false, -10.0, 0.0), (dry.0, dry.1, false), "a room has a floor");
     }
 
     #[test]
@@ -1569,14 +1609,15 @@ mod tests {
             assert_eq!(leave, vec![(ActorId::Person(p[1]), street)]);
         }
         // A leg that carries nobody keeps him here.
-        let actor = ActorId::Person(p[1]);
-        let walk = |e: &mut Engine<we_core::record::MemStore>, v: Option<f64>| {
-            let x = e.scenes.get_mut(&id).and_then(|r| r.scene.actors.get_mut(&actor)).unwrap();
-            std::mem::replace(&mut x.walk_ms, v)
-        };
-        let sound = walk(&mut e, Some(0.0));
+        lame_leg(&mut e, p[1]);
         assert!(e.schedule_leavers(&e.scenes[&id], at).is_empty());
-        walk(&mut e, sound);
+        let body = e.st.people.get_mut(p[1]).and_then(|x| x.body.as_mut()).unwrap();
+        assert!(body.wounds.pop().is_some());
+        // The place does not: a sound non-swimmer in deep water has the speed 0 too.
+        let actor = ActorId::Person(p[1]);
+        let x = e.scenes.get_mut(&id).and_then(|r| r.scene.actors.get_mut(&actor)).unwrap();
+        x.walk_ms = Some(0.0);
+        assert_eq!(e.schedule_leavers(&e.scenes[&id], at), leave);
         // Without the shift nobody leaves; the lead never leaves by schedule.
         let mut late = job;
         late.shift = Some(we_mind::person::work::Shift {
@@ -1585,5 +1626,94 @@ mod tests {
         });
         e.st.people.get_mut(p[1]).unwrap().econ.job = Some(late);
         assert!(e.schedule_leavers(&e.scenes[&id], at).is_empty());
+    }
+
+    /// The road counts in who leaves, but a moment does not sample the world for every person: the
+    /// roads are walked in the outside of the scene, or in one reading of the site, and inside the
+    /// shift no road is asked for.
+    #[test]
+    fn a_moment_reads_the_outside_once_for_all_who_may_leave() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+        use we_sim::oracles::{RoadOracle, WalkPace, WeatherOracle, WeatherSample};
+        struct Sky(AtomicU32, WeatherSample);
+        impl WeatherOracle for Sky {
+            fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(self.1)
+            }
+        }
+        struct Roads(AtomicU32);
+        impl RoadOracle for Roads {
+            fn road_minutes(&self, _: SiteId, _: PlaceId, _: PlaceId, _: &WalkPace) -> Option<f64> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(13.0)
+            }
+        }
+        let mut e = bare(61, 4, |_| {});
+        let id = open_at(&mut e, false);
+        let p = people(&e);
+        let lead = e.scenes[&id].spec.cast[0].actor;
+        let place = e.scenes[&id].spec.place;
+        // Two more people of the scene, both sound and awake, work on the street.
+        let sound = e.scenes[&id].scene.actors[&lead].clone();
+        let workers = [p[1], p[2]];
+        crate::engine::put(&mut e.st, ActorId::Person(p[2]), place);
+        let run = e.scenes.get_mut(&id).unwrap();
+        run.spec.cast[1].tier = CastTier::Second;
+        for w in workers {
+            let mut x = sound.clone();
+            x.id = ActorId::Person(w);
+            (x.alive, x.asleep, x.unconscious) = (true, false, false);
+            x.walk_ms = Some(1.0);
+            run.scene.actors.insert(ActorId::Person(w), x);
+        }
+        let at = e.scenes[&id].next_time();
+        let lt = e.st.clock_of(p[1]).local(at);
+        let street = e.graphs[&e.scenes[&id].site].street;
+        let shift_in = |e: &mut Engine<we_core::record::MemStore>, minutes: u32| {
+            for w in workers {
+                let job = serde_json::from_value(serde_json::json!({
+                    "person": w,
+                    "occupation": "clerk",
+                    "place": street,
+                    "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
+                    "shift": {"start": lt.minute + minutes, "end": lt.minute + 300},
+                    "workdays": 127,
+                    "wage": 0,
+                    "period_days": 7,
+                    "paid_to": 0,
+                    "state": "employed"
+                }))
+                .unwrap();
+                e.st.people.get_mut(w).unwrap().econ.job = Some(job);
+            }
+        };
+        let sky = Arc::new(Sky(AtomicU32::new(0), e.cfg.bare_weather.unwrap()));
+        let roads = Arc::new(Roads(AtomicU32::new(0)));
+        e.or.weather = Some(sky.clone());
+        e.or.roads = Some(roads.clone());
+        // Who leaves, the weather samples and the roads one moment asks for.
+        let moment = |e: &Engine<we_core::record::MemStore>| {
+            sky.0.store(0, Ordering::Relaxed);
+            roads.0.store(0, Ordering::Relaxed);
+            let gone: BTreeSet<ActorId> =
+                e.schedule_leavers(&e.scenes[&id], at).into_iter().map(|(a, _)| a).collect();
+            (gone, sky.0.load(Ordering::Relaxed), roads.0.load(Ordering::Relaxed))
+        };
+        let both = BTreeSet::from(workers.map(ActorId::Person));
+        assert!(e.scenes[&id].scene.outside.is_some(), "the scene knows its outside");
+        shift_in(&mut e, 10);
+        assert_eq!(moment(&e), (both.clone(), 0, 2), "10 minutes to the shift, 13 to walk");
+        shift_in(&mut e, 20);
+        assert_eq!(moment(&e), (BTreeSet::new(), 0, 2), "time enough");
+        // Without an outside point of the scene the site is read once, not once for each.
+        e.scenes.get_mut(&id).unwrap().scene.outside = None;
+        we_sim::sky::outside_body_env(&e.st, &e.or, e.scenes[&id].site, at);
+        let one = sky.0.load(Ordering::Relaxed);
+        assert!(one > 0);
+        assert_eq!(moment(&e), (BTreeSet::new(), one, 2));
+        shift_in(&mut e, 0);
+        assert_eq!(moment(&e), (both, 0, 0), "due whatever the road");
     }
 }

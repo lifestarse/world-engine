@@ -7,13 +7,12 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{snapshot_format, versions, Engine, Snapshot, SNAPSHOT_FORMAT};
+use crate::engine::{versions, Engine, Snapshot, SnapshotError, SNAPSHOT_FORMAT};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use we_core::canon;
 use we_core::id::EventSeq;
 use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
 use we_core::time::Epoch;
@@ -47,17 +46,15 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        // The format is read before the rest: a healthy save of another format is a version
-        // mismatch (ARCHITECTURE.md 10.3), also when its shape no longer decodes here.
-        let format = snapshot_format(&bytes).map_err(LoadError::Snapshot)?;
-        if format != SNAPSHOT_FORMAT {
-            return Err(LoadError::VersionMismatch {
-                save: format!("snapshot format {format}"),
+        // A healthy save of another format is a version mismatch (ARCHITECTURE.md 10.2), also when
+        // its shape no longer decodes here.
+        let snap = Snapshot::decode(&bytes).map_err(|e| match e {
+            SnapshotError::Format(f) => LoadError::VersionMismatch {
+                save: format!("snapshot format {f}"),
                 engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
-            });
-        }
-        let snap: Snapshot =
-            canon::from_json_bytes(&bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
+            },
+            SnapshotError::Decode(m) => LoadError::Snapshot(m),
+        })?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -295,11 +292,16 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe: Snapshot =
-            canon::from_json_bytes(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        if probe.format != SNAPSHOT_FORMAT || probe.seed != self.seed {
+        let probe = Snapshot::decode(&kept).map_err(|e| match e {
+            SnapshotError::Format(f) => RollbackError::VersionMismatch {
+                save: format!("snapshot format {f}"),
+                engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+            },
+            SnapshotError::Decode(m) => RollbackError::Snapshot(m),
+        })?;
+        if probe.seed != self.seed || probe.spec != self.spec {
             return Err(RollbackError::Snapshot(
-                "save point of another world or format".into(),
+                "save point of another world".into(),
             ));
         }
         let at = self.st.now;
@@ -431,6 +433,7 @@ fn same_outcome(
 mod tests {
     use super::*;
     use we_contracts::genesis::GenesisSpec;
+    use we_core::canon;
     use we_core::id::WorldSeed;
     use we_core::record::{MemStore, SnapshotWrite};
 

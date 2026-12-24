@@ -77,7 +77,7 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 
 Code and tests are written; the branch had not been compiled or run when this was written.
 
-- DONE: item 2 - `MoveEnv::from_body_env(&BodyEnv, load_kg)` and `From<Surface> for Ground` (tests
+- DONE: item 2 - `MoveEnv::from_body_env(&BodyEnv)` and `From<Surface> for Ground` (tests
   `body_env_sets_the_move_cost`, `body_env_cliff_has_no_speed_and_no_nan`, `body_env_unknowns_and_every_surface`).
   `Body::timing_view` takes the `MoveEnv`; we-world `pending_seconds` passes the ground and
   light of the scene (test `the_ground_and_light_of_the_scene_set_the_seconds_of_a_step`) and the carried gear as
@@ -86,8 +86,8 @@ Code and tests are written; the branch had not been compiled or run when this wa
   the metres they cover (test `an_approach_covers_the_metres_of_this_body_on_this_ground`). we-links
   `ScenePorts::move_speed_m_s` walks, runs and sprints through `speed_ms` on the ground and light of the fight plus the
   worn armour (tests `ground_light_and_armour_slow_a_fighter`, `a_floor_is_easier_than_dry_earth`,
-  `wounds_and_conditions_count_once_in_the_speed`). we-sim `WalkPace` does the same for the roads of a settlement. we-sim `sky::body_env` and
-  `outside_env`, we-links `open_fight` and we-world `outside_point` fill lux, slope and surface (an unknown lux or
+  `wounds_and_conditions_count_once_in_the_speed`). we-sim `WalkPace` does the same for the roads of a settlement. we-sim `sky::outside_body_env`
+  (and `outside_body_env_ground`, with the ground it was read from), we-links `open_fight` and we-world `outside_point` fill lux, slope and surface (an unknown lux or
   slope stays None in the first three; `outside_point` without a slope is a bare world, whose
   ground is level).
   The dwelling (`sky::room`, behind `sheltered_env` and `shelter_slices`) fills only slope (level) and surface (dry):
@@ -115,11 +115,21 @@ Code and tests are written; the branch had not been compiled or run when this wa
 - DONE: we-sim 29 (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
   persons and creatures and from the scene body tick for held persons (tests `req_sim_29_*`,
   `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`).
-- OPEN: snow older than the `MOIST_H` window needs a snowpack state per site. Until then a scene on open ground whose
-  window shows no surface but a sign of snow (frost, snow that a thaw reached, an hour without a temperature) reports the
-  gap `env.snow_cover` (`sky::SNOW_GAP`; we-world tests `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
-  `a_body_tick_in_frost_leaves_the_snow_outside_undecided`). Old snow after a whole window above 0 C is not reported, and
-  the roads of the daily life and of `go` do not report it at all.
+- DONE, not yet built: snow older than the `MOIST_H` window. `sky::outside_ground` starts from the snowpack of the site
+  (`SiteState.hazards.state.swe_mm`) and carries it over today's hours (we-sim tests
+  `the_snowpack_of_the_site_decides_what_the_window_leaves_open`,
+  `old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside`). The gap `env.snow_cover` (`sky::SNOW_GAP`)
+  remains where that state was never stepped or is stale, or where there is no hourly weather, and the window shows no
+  surface but a sign of snow (frost, snow that a thaw reached, an hour without a temperature). Scenes on open ground report
+  it (we-world tests `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
+  `a_body_tick_in_frost_leaves_the_snow_outside_undecided`) and so do roads (`WorldOracles::road_ground_gaps`).
+- DONE, not yet built: in deep water a fighter swims at `SceneActor.swim_ms` (unknown = the gap `fight.swim_speed`), also
+  for the `swim` move and against a current (tests `standing_water_is_waded_and_deep_water_is_swum`,
+  `a_current_sweeps_who_swims_slower_than_it`). One rule tells where the water is, `SceneWater`, by the exact outline of the
+  zone (test `a_ford_slows_only_who_stands_in_it`).
+- OPEN, fight: an outdoor scene without an env point is fought on level dry earth, and says so with the gap
+  `fight.no_ground` (test `a_fight_without_an_env_names_the_unknown_ground`). The full fix needs the host's body
+  environment on `Scene`.
 - OPEN, fight: it uses `BodyParams::default()`, because `Scene` does not carry the world's body constants; beasts move by
   the human locomotion model, not by `BeastInfo.speed_m_min`; the metres budget of `start_turn`, which shove and rescue
   read directly, ignores the ground.

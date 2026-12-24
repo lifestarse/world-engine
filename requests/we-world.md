@@ -192,8 +192,10 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   (`BodyEnv.rh`; every scene body stood in saturated air), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
   (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Scene goldens may move; none was blessed.
   w3 3.6.1 now reads `rh: env.humidity?` with a note that the Python value was in percent; this is a unit note, not a
-  DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 4, because a format-3 save holds percent (test
-  `a_save_with_humidity_in_percent_is_refused`).
+  DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 5: 4 is main's layout with
+  `NameService::generator_hash` (r1-names), and saves of formats 3 and 4 both hold percent (test
+  `a_save_with_humidity_in_percent_is_refused`). Keep 5 when main is merged; if main has taken 5 by then, take the next
+  free number.
 - FIXED, not yet built: `outside_point` takes the footing of `we_sim::sky::OutsideGround` (the s09 3.16 `ground_at`
   verdict, so any lying snow is Poor; the 1 mm threshold `SNOW_POOR_MM` is gone) and makes it poor on a slope a walker
   slips on (test `the_footing_of_a_point_is_the_one_of_ground_at`). Scene goldens may move.
@@ -204,7 +206,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `rain_makes_mud_in_a_scene_only_from_the_decided_threshold`, `a_body_tick_on_the_undecided_ground_outside_is_a_gap`).
   An unknown surface with a sign of older snow in the window is the gap `env.snow_cover` (`Engine::ground_gaps`, tests
   `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
-  `a_body_tick_in_frost_leaves_the_snow_outside_undecided`). Without weather an outdoor scene keeps the slope of its site
+  `a_body_tick_in_frost_leaves_the_snow_outside_undecided`). Both ground gaps are reported only for a scene outdoors
+  (`Light::Outdoor`), at the environment refresh and in the body tick alike; the floor of a room is dry whatever lies
+  outside. Without weather an outdoor scene keeps the slope of its site
   (test `a_street_on_a_hill_without_weather_keeps_its_slope`).
 - DONE, not yet built: the open and `admit` build every scene person with `we_links::population::actor_of`; a newcomer
   now also brings his sleep, pain, needs and occupation. Scene goldens with an admission may move.
@@ -221,8 +225,23 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   also move through the resolve order, where the seconds of an act break ties. None was blessed.
 - OPEN: an indoor scene without an env point still gets the outdoor wind in the body tick.
 - FIXED, not yet built: `MenuKind::Go` / `Leave` in the daily mode refuse a person whose body does not carry him
-  (`Engine::go_minutes`: `Feel::Refused`, `body.posture`, 1 minute, not moved). An unknown road takes the link length at his
-  own outdoor pace (test `control::tests::who_cannot_walk_does_not_go`). In a scene he stays too, with the failed move
-  `exit.cannot_walk` (test `who_cannot_walk_does_not_leave_the_scene`). DECISIONS.md 26.
+  (`Engine::go_road`: `Feel::Refused`, `body.posture`, 1 minute, not moved; test
+  `control::tests::who_cannot_walk_does_not_go`). An offered exit without a known road is refused without a body reason,
+  costs the minute and is the gap `world.go.road` (test `a_road_nobody_knows_is_refused_and_told`); the way starts at the
+  place whose exits the menu offers (test `somebody_off_the_graph_walks_from_the_street`). A walk over open ground records
+  undecided mud and snow (`Engine::go_ground_gaps`, test `a_walk_records_the_undecided_mud_and_snow`). A free act that
+  carries him to another place follows the same road (test `a_free_act_to_another_place_takes_the_minutes_of_the_way`).
+  In a scene he stays too, with the failed move `exit.cannot_walk`: `Engine::cannot_walk` reads the body and not
+  `walk_ms`, and before the links resolve, so he keeps his position and does not count at the door (tests
+  `who_cannot_walk_does_not_leave_the_scene`, `who_cannot_swim_leaves_deep_water_and_who_cannot_walk_does_not`,
+  `who_cannot_walk_does_not_hold_the_door_against_a_healthy_leaver`). Who is held at the exit is told so (test
+  `who_is_held_at_the_exit_stays_and_is_told`). DECISIONS.md 26.
+- DONE, not yet built: a scene reads the ground outside once a moment for its whole cast (test
+  `a_moment_reads_the_ground_outside_once_for_the_cast`).
+- FIXED, not yet built: a refused free act no longer reaches the links as a verb, so a refused `flee` moves nobody (test
+  `a_refused_free_flight_moves_nobody`). Scene goldens with a refused free act may move.
+- DONE, not yet built: a rollback to a save point of another snapshot format is `RollbackError::VersionMismatch`, in the CLI
+  exit 3 and code `version_mismatch` (tests `an_older_snapshot_layout_is_a_version_mismatch`,
+  `rollback_errors_keep_version_and_verification_apart`).
 - OPEN: `surround::under_water` keeps its own copy of the deeper-than-the-ankle rule of `ground_at`; sharing it needs the
   body height in `inside_point`.

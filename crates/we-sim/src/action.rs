@@ -1,5 +1,6 @@
 //! World-level action pipeline (w1 3.7, 8.7): static catalogue, typed refusal codes, pure
-//! `decide`, and `run` = judge -> number -> roll -> handler -> effects -> one event.
+//! `decide`, and `run` = judge -> number -> roll -> handler -> effects -> one action event, followed
+//! by the events of what it did.
 //! Every action has a duration and an actor-local start time; nothing here moves the world
 //! clock (w1 8.1).
 use crate::effects::apply_effects;
@@ -189,6 +190,8 @@ const D: Option<ActTargetKind> = Some(ActTargetKind::Door);
 
 /// The verb of the Flee role (we-mind planner step "flee").
 pub const FLEE: &str = "flee";
+/// The verb "go to place" (w1 3.21.5): the person walks to the target place.
+pub const GO_TO_PLACE: &str = "go_to_place";
 
 /// Where a person flees to: its home, when it stands somewhere else (integration v2, F4).
 pub fn flee_target(st: &WorldState, pid: PersonId) -> Option<we_core::id::PlaceId> {
@@ -264,7 +267,7 @@ pub static CATALOG: &[CatalogEntry] = &[
     port("leave_transport", "transport.ride", "leave", 0, None, None),
     port("wait_transport", "transport.wait", "", 0, None, None),
     port("buy_ticket", "transport.ticket", "", 0, None, None),
-    CatalogEntry { target_kind: Some(ActTargetKind::Place), ..e("go_to_place", Handler::GoPlace) },
+    CatalogEntry { target_kind: Some(ActTargetKind::Place), ..e(GO_TO_PLACE, Handler::GoPlace) },
     // items and exchange
     port("take", "item_act", "take", 1, None, Some("take")),
     port("put", "item_act", "put", 0, None, None),
@@ -559,6 +562,9 @@ fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, entry: Opti
             Some(home) => f.impossible |= cannot_walk(st, or, pid, home, start),
         }
     }
+    if let (Handler::GoPlace, Some(TargetRef::Place(place))) = (entry.handler, &req.target) {
+        f.impossible |= cannot_walk(st, or, pid, *place, start);
+    }
     // A shift is worked at the workplace: whoever cannot walk there does not work.
     if entry.verb == verbs::verb::WORK {
         f.impossible |= commute_target(st, pid, entry.verb).is_some_and(|to| cannot_walk(st, or, pid, to, start));
@@ -748,11 +754,11 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
         check = Some(m);
     }
     // Daily commute (w1 3.14): an NPC walks to its workplace for a shift of work and back home from it
-    // for any other verb but drink, talk and flee. The queue runs the request at `pm + road`
+    // for any other verb but drink, talk, flee and "go to place". The queue runs the request at `pm + road`
     // (`agents::role_road_minutes`, the agency's `DailyWorld::road_minutes`), so `start` is the
     // arrival. Arriving at the workplace is the attendance record. Whoever cannot walk home does the
     // verb where it stands (`facts_of` already refused a shift it cannot walk to).
-    // The gap of an undecided mud on this road is the queue's: it knows the minute he set out.
+    // The gaps of undecided mud or snow on this road are the queue's: it knows the minute he set out.
     let mut road_events = Vec::new();
     if let Some(to) = commute_target(st, pid, req.verb.as_str()).filter(|to| entry.verb == verbs::verb::WORK || !cannot_walk(st, or, pid, *to, start)) {
         let mv = [Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: to, pos: None } }];
@@ -785,14 +791,13 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
             }
             None => Done::fail("place.unknown"),
         },
-        Handler::GoPlace => match &req.target {
-            Some(TargetRef::Place(place)) => {
-                if st.whereabouts.place_of(ActorId::Person(pid)) == Some(*place) {
-                    Done::fail("already_here")
-                } else {
-                    let road = arg(req, "road_min").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
-                    Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: *place, pos: None } }], Span::minutes(road))
-                }
+        Handler::GoPlace => match (&req.target, st.whereabouts.place_of(ActorId::Person(pid))) {
+            (Some(TargetRef::Place(place)), Some(here)) if here == *place => Done::fail("already_here"),
+            (Some(TargetRef::Place(place)), here) => {
+                // Whoever stands nowhere yet is placed: no road leads from there.
+                let (road, told) = here.map_or((Span::ZERO, Vec::new()), |here| walk(st, or, pid, here, *place, start));
+                road_events.extend(told);
+                Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: *place, pos: None } }], road)
             }
             _ => Done::fail("no_such_place"),
         },
@@ -804,12 +809,9 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
         Handler::ContestAfter => contest_after(st, or, n, entry, req, &j),
         Handler::Flee => match (flee_target(st, pid), st.whereabouts.place_of(ActorId::Person(pid))) {
             (Some(home), Some(here)) => {
-                // 0 is an unknown road here: `facts_of` refused whoever cannot walk it.
-                let road = crate::agents::road_between(st, or, pid, here, home, start);
-                if road > 0 && or.road_mud_unknown(st, pid, start) {
-                    road_events.extend(st.gap(crate::sky::MUD_GAP, crate::oracles::ROAD_MUD_ABOUT));
-                }
-                Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: home, pos: None } }], Span::minutes(i64::from(road)))
+                let (road, told) = walk(st, or, pid, here, home, start);
+                road_events.extend(told);
+                Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: home, pos: None } }], road)
             }
             _ => Done::fail("flee.nowhere"),
         },
@@ -871,7 +873,11 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
     // The generic opposed roll is the check record; the outcome of a contest verb is its own p6
     // contest rule (`contest_after`).
     let _ = won;
-    events.push(SimEvent::Action { n, actor: req.actor, verb: req.verb.clone(), key: req.key.clone(), done: ok, code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()), cost: cost.clone(), degree, start, end, forced: req.forced });
+    // The action comes first, then what happened on the way and what it did. An event without a time of
+    // its own (a gap, a tie) is logged at the instant of the event before it (`daily::advance_timed`), so
+    // it gets the time of this action, not of an unrelated earlier event; and an arrival at the end of the
+    // action does not come before its start.
+    events.insert(0, SimEvent::Action { n, actor: req.actor, verb: req.verb.clone(), key: req.key.clone(), done: ok, code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()), cost: cost.clone(), degree, start, end, forced: req.forced });
     (Outcome { done: ok, n, verdict: out_verdict, check, degree, cost, effects, event: SimpleValue::NULL, seq: None }, events)
 }
 
@@ -1003,6 +1009,12 @@ fn exchange(st: &WorldState, me: PersonId, other: Option<PersonId>, req: &Action
 /// and when his place or his speed is unknown.
 fn cannot_walk(st: &WorldState, or: &WorldOracles, pid: PersonId, to: we_core::id::PlaceId, at: Instant) -> bool {
     let Some(here) = st.whereabouts.place_of(ActorId::Person(pid)) else { return false };
+    // Whose legs carry him gets on in any weather, so nothing outside is read for him. Only a configured
+    // walking speed of 0 on ice stops a sound walker: then the road decides.
+    let carried = |p: WalkPace| p.outdoors_ms > 0.0 && p.indoors_ms > 0.0 && or.body.cfg.ice_speed.walk > 0.0;
+    if WalkPace::on_slope(st, or, pid, at).is_none_or(carried) {
+        return false;
+    }
     match or.road_time(st, pid, here, to, at) {
         RoadTime::Minutes(_) => false,
         RoadTime::CannotWalk => true,
@@ -1010,8 +1022,19 @@ fn cannot_walk(st: &WorldState, or: &WorldOracles, pid: PersonId, to: we_core::i
     }
 }
 
+/// \[NEW\] The road of a verb that is itself a walk (`flee`, "go to place"): its time at the person's own
+/// pace when he sets out at `at`, and the gaps of its open ground (`WorldOracles::road_ground_gaps`). 0 is an
+/// unknown road here: `facts_of` refused whoever cannot walk it.
+fn walk(st: &mut WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId, at: Instant) -> (Span, Vec<SimEvent>) {
+    let road = crate::agents::road_between(st, or, pid, from, to, at);
+    let gaps = if road > 0 && crate::agents::road_outside(st, or, pid, from, to) { or.road_ground_gaps(st, pid, at) } else { Vec::new() };
+    let told = gaps.into_iter().filter_map(|(code, about)| st.gap(code, about)).collect();
+    (Span::minutes(i64::from(road)), told)
+}
+
 /// Where an NPC's daily verb takes it (w1 3.14 commute): its workplace for `work` when it is elsewhere;
-/// home from the workplace for any other verb but drink and talk. None = it stays where it is (or it is
+/// home from the workplace for any other verb but drink and talk, and but `flee` and "go to place",
+/// which walk their own road from where the person stands. None = it stays where it is (or it is
 /// not an NPC, has no such place, or is not placed: travellers are not moved).
 pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str) -> Option<we_core::id::PlaceId> {
     use we_mind::person::verbs::verb;
@@ -1024,7 +1047,7 @@ pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str) -> Option<we_c
     if verb == verb::WORK {
         return work.filter(|w| *w != here);
     }
-    if verb == verb::DRINK || verb == verb::TALK || verb == FLEE {
+    if verb == verb::DRINK || verb == verb::TALK || verb == FLEE || verb == GO_TO_PLACE {
         return None;
     }
     let home = p.ext.home?;
@@ -1034,7 +1057,7 @@ pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str) -> Option<we_c
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oracles::RoadOracle;
+    use crate::oracles::{RoadOracle, WeatherOracle, WeatherSample};
     use crate::tests::{oracles, req, world};
     use we_body::types::Wound;
     use we_contracts::effect::Location;
@@ -1113,6 +1136,123 @@ mod tests {
         }
     }
 
+    fn go_to(me: PersonId, place: PlaceId) -> ActionRequest {
+        ActionRequest { target: Some(TargetRef::Place(place)), ..req(me, GO_TO_PLACE) }
+    }
+
+    #[test]
+    fn whoever_cannot_walk_does_not_go_to_a_place() {
+        for (or, known) in [(with_roads(), true), (oracles(false), false)] {
+            let (st, me) = postman(&or, HOME);
+            for mut hurt in lamed(&st, me) {
+                let (out, _) = run(&mut hurt, &or, &mut NoExecutor, &go_to(me, MARKET), None);
+                assert!(!out.done && out.n == 0, "{out:?}");
+                assert_eq!(out.code().map(|c| c.as_str()), Some("body.impossible"));
+                assert_eq!(place_of(&hurt, me), Some(HOME));
+            }
+            let mut well = st;
+            let now = well.now;
+            let road = crate::agents::road_between(&well, &or, me, HOME, MARKET, now);
+            assert_eq!(road > 0, known);
+            let (out, _) = run(&mut well, &or, &mut NoExecutor, &go_to(me, MARKET), Some(now));
+            assert!(out.done, "{out:?}");
+            assert_eq!(out.cost.minutes, road, "the road at his own pace");
+            assert_eq!(place_of(&well, me), Some(MARKET));
+        }
+    }
+
+    /// The walk starts where the person stands: no free commute home from the workplace comes first.
+    #[test]
+    fn going_to_a_place_from_work_takes_its_own_road() {
+        let or = with_roads();
+        for to in [HOME, MARKET] {
+            let (mut st, me) = postman(&or, WORK);
+            let (out, ev) = run(&mut st, &or, &mut NoExecutor, &go_to(me, to), None);
+            assert!(out.done && out.cost.minutes > 1, "{out:?}");
+            let arrived: Vec<PlaceId> = ev.iter().filter_map(|e| match e {
+                SimEvent::Arrived { place, .. } => Some(*place),
+                _ => None,
+            }).collect();
+            assert_eq!(arrived, [to]);
+            assert_eq!(place_of(&st, me), Some(to));
+        }
+    }
+
+    /// Warm rain at every place and time.
+    struct Rain;
+    impl WeatherOracle for Rain {
+        fn at(&self, _: f64, _: f64, _: Instant) -> Option<WeatherSample> {
+            Some(WeatherSample { air_c: 10.0, rh: 0.8, wind_m_s: 1.0, cloud: 0.9, precip_mm_h: 4.0, snow_mm_h: 0.0 })
+        }
+    }
+
+    /// The undecided mud of a flight is logged at the minute he set out, however the advance is cut:
+    /// not at the start of the slice, and not at his arrival.
+    #[test]
+    fn the_mud_gap_of_a_flight_has_the_time_of_the_flight() {
+        let mut or = with_roads();
+        or.weather = Some(std::sync::Arc::new(Rain));
+        let mud = format!("{}:{}", crate::sky::MUD_GAP, crate::oracles::ROAD_MUD_ABOUT);
+        // One call; a cut before the flight; a cut while he is on the road.
+        for steps in [&[120][..], &[10, 110], &[23, 97]] {
+            let (mut st, me) = postman(&or, MARKET);
+            let flight = st.now.saturating_add(Span::minutes(20));
+            // Only he acts, and only out of fear.
+            let everybody: Vec<PersonId> = st.people.iter().map(|(id, _)| id).collect();
+            for id in everybody {
+                let p = st.people.get_mut(id).expect("person");
+                p.plan.busy_until = flight.minute().0 + if id == me { 0 } else { 10_000 };
+            }
+            let p = st.people.get_mut(me).expect("me");
+            p.econ.job = None;
+            p.mind.fear = we_mind::mind::morale::FearAnchor { m: flight.minute().0, v: 100.0 };
+            let mut log = Vec::new();
+            for m in steps {
+                let until = st.now.saturating_add(Span::minutes(*m));
+                log.extend(crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, until).expect("advance"));
+            }
+            let fled: Vec<(Instant, Instant, Instant)> = log
+                .iter()
+                .filter_map(|(t, e)| match e {
+                    SimEvent::Action { actor, verb, done: true, start, end, .. } if *actor == ActorId::Person(me) && verb.as_str() == FLEE => Some((*t, *start, *end)),
+                    _ => None,
+                })
+                .collect();
+            let [(logged, start, end)] = fled[..] else { panic!("{steps:?}: one flight, not {fled:?}") };
+            assert_eq!((logged, start), (flight, flight), "{steps:?}");
+            assert!(end > flight.saturating_add(Span::minutes(3)), "the last cut finds him on the road: {end:?}");
+            let told: Vec<Instant> = log.iter().filter(|(_, e)| matches!(e, SimEvent::Gap { code } if *code == mud)).map(|(t, _)| *t).collect();
+            assert_eq!(told, [flight], "{steps:?}");
+        }
+    }
+
+    /// s01 3.9: a walk in the rain tells the undecided mud when its road crosses open ground, and only then.
+    #[test]
+    fn a_walk_tells_the_undecided_mud_of_open_ground_only() {
+        /// 60 m of floor between any two places.
+        struct Corridor;
+        impl RoadOracle for Corridor {
+            fn road_minutes(&self, _: SiteId, _: PlaceId, _: PlaceId, pace: &WalkPace) -> Option<f64> {
+                (pace.indoors_ms > 0.0).then(|| 60.0 / pace.indoors_ms / 60.0)
+            }
+        }
+        let want = format!("{}:{}", crate::sky::MUD_GAP, crate::oracles::ROAD_MUD_ABOUT);
+        let roads: [(std::sync::Arc<dyn RoadOracle>, usize); 2] = [(std::sync::Arc::new(Street), 1), (std::sync::Arc::new(Corridor), 0)];
+        for (road, told) in roads {
+            let mut or = oracles(false);
+            or.roads = Some(road);
+            let (st, me) = postman(&or, MARKET);
+            or.weather = Some(std::sync::Arc::new(Rain));
+            for request in [go_to(me, HOME), req(me, FLEE)] {
+                let mut st = st.clone();
+                let (out, ev) = run(&mut st, &or, &mut NoExecutor, &request, None);
+                assert!(out.done && out.cost.minutes > 0, "{out:?}");
+                let gaps = ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if *code == want)).count();
+                assert_eq!(gaps, told, "{:?}: {ev:?}", request.verb);
+            }
+        }
+    }
+
     #[test]
     fn whoever_cannot_walk_does_not_commute_to_work() {
         let or = with_roads();
@@ -1127,6 +1267,34 @@ mod tests {
         let mut well = st;
         assert!(run(&mut well, &or, &mut NoExecutor, &req(me, verbs::verb::WORK), None).0.done);
         assert_eq!(place_of(&well, me), Some(WORK));
+    }
+
+    /// Everybody's shift asks whether he can walk to it: the weather outside is read only for a leg that
+    /// does not carry him, and for nobody else.
+    #[test]
+    fn the_weather_is_not_read_for_who_can_walk() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct Counted(AtomicU32);
+        impl WeatherOracle for Counted {
+            fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Rain.at(lat, lon, at)
+            }
+        }
+        let mut or = with_roads();
+        let (st, me) = postman(&or, HOME);
+        let sky = std::sync::Arc::new(Counted(AtomicU32::new(0)));
+        or.weather = Some(sky.clone());
+        assert!(!cannot_walk(&st, &or, me, WORK, st.now));
+        assert_eq!(sky.0.load(Ordering::Relaxed), 0);
+        for hurt in lamed(&st, me) {
+            assert!(cannot_walk(&hurt, &or, me, WORK, hurt.now));
+        }
+        // A configured walking speed of 0 on ice may stop a sound walker: the road is asked.
+        or.body.cfg.ice_speed.walk = 0.0;
+        let before = sky.0.load(Ordering::Relaxed);
+        assert!(!cannot_walk(&st, &or, me, WORK, st.now), "no ice in warm rain");
+        assert!(sky.0.load(Ordering::Relaxed) > before);
     }
 
     #[test]

@@ -286,6 +286,28 @@ impl EngineConfig {
         if self.bare_lux.is_some_and(|x| !(x.is_finite() && x >= 0.0)) {
             e.push("bare_lux: a finite number >= 0".to_string());
         }
+        if let Some(w) = &self.bare_weather {
+            if !w.air_c.is_finite() {
+                e.push("bare_weather.air_c: a finite number".to_string());
+            }
+            for (key, x) in [("rh", w.rh), ("cloud", w.cloud)] {
+                if !(0.0..=1.0).contains(&x) {
+                    e.push(format!("bare_weather.{key}: 0..=1"));
+                }
+            }
+            for (key, x) in [("wind_m_s", w.wind_m_s), ("precip_mm_h", w.precip_mm_h)] {
+                if !(x.is_finite() && x >= 0.0) {
+                    e.push(format!("bare_weather.{key}: a finite number >= 0"));
+                }
+            }
+            // Snow is a part of the precipitation: more of it than falls in all is a mistake of the
+            // owner, not a dry day.
+            if !(w.snow_mm_h.is_finite() && w.snow_mm_h >= 0.0) {
+                e.push("bare_weather.snow_mm_h: a finite number >= 0".to_string());
+            } else if w.precip_mm_h >= 0.0 && w.snow_mm_h > w.precip_mm_h {
+                e.push("bare_weather.snow_mm_h: at most precip_mm_h, which includes the snow".to_string());
+            }
+        }
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
         }
@@ -409,6 +431,57 @@ mod tests {
         c.scene.can_max = 2;
         c.scene.idle_moments = 0;
         assert_eq!(c.errors().len(), 6, "{:?}", c.errors());
+    }
+
+    #[test]
+    fn an_impossible_bare_weather_is_reported() {
+        let errors = |set: &dyn Fn(&mut WeatherSample)| {
+            let mut c = EngineConfig::bare();
+            set(c.bare_weather.as_mut().unwrap());
+            c.errors()
+        };
+        let not_finite = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+        for bad in not_finite {
+            assert_eq!(errors(&|w| w.air_c = bad), vec!["bare_weather.air_c: a finite number"], "{bad}");
+        }
+        for bad in not_finite.into_iter().chain([-0.1, 1.1]) {
+            assert_eq!(errors(&|w| w.rh = bad), vec!["bare_weather.rh: 0..=1"], "{bad}");
+            assert_eq!(errors(&|w| w.cloud = bad), vec!["bare_weather.cloud: 0..=1"], "{bad}");
+        }
+        for bad in not_finite.into_iter().chain([-2.0]) {
+            assert_eq!(
+                errors(&|w| w.wind_m_s = bad),
+                vec!["bare_weather.wind_m_s: a finite number >= 0"],
+                "{bad}"
+            );
+            assert_eq!(
+                errors(&|w| w.precip_mm_h = bad),
+                vec!["bare_weather.precip_mm_h: a finite number >= 0"],
+                "{bad}"
+            );
+            assert_eq!(
+                errors(&|w| w.snow_mm_h = bad),
+                vec!["bare_weather.snow_mm_h: a finite number >= 0"],
+                "{bad}"
+            );
+        }
+        // Snow set over the dry preset, whose total stays 0: refused, not a dry day.
+        assert_eq!(
+            errors(&|w| (w.air_c, w.snow_mm_h) = (-5.0, 2.0)),
+            vec!["bare_weather.snow_mm_h: at most precip_mm_h, which includes the snow"]
+        );
+        // The limits themselves are valid: all of it snow, saturated air, a closed sky, no wind.
+        let limits = errors(&|w| {
+            *w = WeatherSample {
+                air_c: -5.0,
+                rh: 1.0,
+                wind_m_s: 0.0,
+                cloud: 1.0,
+                precip_mm_h: 2.0,
+                snow_mm_h: 2.0,
+            };
+        });
+        assert!(limits.is_empty(), "{limits:?}");
     }
 
     #[test]
