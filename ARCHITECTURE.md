@@ -218,7 +218,10 @@ Rules:
    `we-planet` do not know `we-contracts`; adapters live in `we-cosmos` and above.
 5. **Mechanics live in the lowest crate that has the data.** A formula used by two crates of the same layer
    is duplicated only if both are in wave 1 (for example the saturation vapour pressure in planet and
-   weather); from layer 2 up, reuse the lower crate.
+   weather); from layer 2 up, reuse the lower crate. Example: the approximate-quantity bands of s05 3.12
+   (`round_sig`, `ApproxBand`, handfuls) are a perception mechanic, so they live in `we_checks::approx`
+   and we-perception reaches them over its existing `checks` edge (requests/we-names.md 1). we-names does
+   not use them, so no `we-names -> we-checks` edge exists (it would join two layer-1 crates, rule 2).
 6. **One writer per store.** Each table of `WorldState` names the crate whose functions may mutate it;
    everybody else sends typed `Effect`s (section 8).
 

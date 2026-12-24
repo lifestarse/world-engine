@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn table_shape() {
         let m = meanings();
-        // s05 2.5 says 65 rows; the Python file has 64 data rows (65 lines with the header).
+        // DECISIONS 17: 64 rows (s05 1 and 2.5); the Python file has 65 lines because of its header.
         assert_eq!(m.len(), 64);
         assert_eq!(m[0].key, "water");
         assert!(m[0].for_places && m[0].for_people);

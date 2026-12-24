@@ -12,13 +12,12 @@
 //! * `ortho` / `inflect`: orthography and inflection plugin traits; default Latin, no inflection. The
 //!   Russian plugin is not built (decision 7).
 //! * `service`: `NameService` (config + immutable caches), `registry`: `NameRegistry` world component with
-//!   events, `approx`: approximate-quantity bands.
+//!   events. Approximate-quantity bands (s05 3.12) live in `we_checks::approx`, where perception reaches them.
 //!
 //! Layer 1: takes plain numbers and core ids only (no `we-contracts`). All randomness goes through
 //! `we_core::rng` streams under the domains listed in `DOMAINS`. No Python bit-parity (decision 3).
 #![forbid(unsafe_code)]
 
-pub mod approx;
 pub mod bank;
 pub mod change;
 pub mod convention;
@@ -37,7 +36,6 @@ pub mod rule;
 pub mod service;
 pub mod word;
 
-pub use approx::{approx_band, handful_count, round_sig, units_count, ApproxBand};
 pub use bank::{BankIssue, CultureCode, NamingConvention, RealNameBank};
 pub use change::{SoundChange, SoundChangeKind};
 pub use convention::{Convention, MarriageRule, ParentName, PersonNameRequest, SurnameRule};

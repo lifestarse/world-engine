@@ -74,3 +74,14 @@ the pack). The `lang-ru` feature is not declared.
 - OPEN: item 1. Moving `approx` to we-checks needs edits in we-checks, we-perception and ARCHITECTURE.md section 4 / DECISIONS (a new we-names -> we-checks edge if the re-export at we-names lib.rs:40 is kept). we-names alone cannot fix it.
 - OPEN: item 2 (s05 8.10). `NameService::generator_hash()` (service.rs:317) exists and is tested (tests/names.rs:568), but we-world does not store it in Snapshot/SnapshotRef or check it in `Engine::open`. The fix is in we-world (a new field, a SNAPSHOT_FORMAT bump, a stated re-bless).
 - OPEN: spec s05 section 1 (line 14) still says "65-entry meaning list". Section 2.5 and DECISIONS 17 say 64, and data/meanings.tsv has 64 rows. The fix is a one-word edit to the spec, which this crate does not own.
+
+## Integration v3, coordinator round 1 status (2026-12-21, chunk r1-names)
+
+- RESOLVED: item 1. `approx` moved to `we_checks::approx`; the we-names module and its re-export are
+  deleted (we-names never used them), so no `we-names -> we-checks` edge is added (ARCHITECTURE.md 4,
+  rule 5 example). we-perception reaches it over its existing `checks` edge (tests/approx.rs).
+- RESOLVED: item 2 (s05 8.10). The we-world snapshot stores `names_generator`
+  (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` is 4, and `Engine::open` refuses a save of
+  another generator with `LoadError::NamesGenerator { save, engine }`; rollback refuses such a save
+  point too. The format bump moves the we-world fingerprint goldens; they are not re-blessed here.
+- RESOLVED: spec s05 section 1 now says "64-entry meaning list, DECISIONS 17".

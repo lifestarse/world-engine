@@ -13,7 +13,9 @@
 //! * perception and contests (`senses`, `contests`);
 //! * the combat kernel: hit location, penetration, tolerances, bleeding, initiative, turns (`combat`);
 //! * saves (`saves`) and persuasion (`social`);
-//! * the number-free observation filter (`observe`) and typed event payloads (`events`).
+//! * the number-free observation filter (`observe`) and typed event payloads (`events`);
+//! * approximate quantities for a glance estimate (`approx`, s05 3.12), moved here from we-names so
+//!   that we-perception (layer 2) can use them (requests/we-names.md 1).
 //!
 //! Layer 1: plain numbers in, plain numbers out; no dependency on we-contracts (ARCHITECTURE.md 4, rule 4).
 #![forbid(unsafe_code)]
@@ -21,6 +23,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod actor;
+pub mod approx;
 pub mod body_ref;
 pub mod cold;
 pub mod combat;

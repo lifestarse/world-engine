@@ -2,6 +2,7 @@
 use we_contracts::keys::ControllerId;
 use we_core::id::{EventSeq, PersonId};
 use we_core::record::StoreError;
+use we_core::canon::Hash128;
 
 /// Genesis failed (w1 3.2).
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +46,10 @@ pub enum LoadError {
     Replay(String),
     #[error("the configuration would change genesis-defining keys of the saved world: {0}")]
     WorldKeys(String),
+    /// The names generator of this build differs from the one that wrote the save (s05 8.10):
+    /// names are re-derived, never stored, so every generated name would change.
+    #[error("names generator mismatch: save {save}, engine {engine}")]
+    NamesGenerator { save: Hash128, engine: Hash128 },
 }
 
 /// Rollback failed; the in-memory world is unchanged (w1 3.32.3).

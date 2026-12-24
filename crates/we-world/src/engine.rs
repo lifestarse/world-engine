@@ -31,8 +31,8 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused.
-pub const SNAPSHOT_FORMAT: u32 = 3;
+/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10).
+pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +87,9 @@ impl SceneFailure {
 pub(crate) struct Snapshot {
     pub format: u32,
     pub seed: WorldSeed,
+    /// `NameService::generator_hash` of the run that wrote the snapshot (s05 8.10): names are not
+    /// stored, so a build whose generator differs would rename everybody; `Engine::open` refuses it.
+    pub names_generator: Hash128,
     pub spec: GenesisSpec,
     pub cfg: EngineConfig,
     pub info: GenesisInfo,
@@ -112,6 +115,7 @@ fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
 struct SnapshotRef<'a> {
     format: u32,
     seed: WorldSeed,
+    names_generator: Hash128,
     spec: &'a GenesisSpec,
     cfg: &'a EngineConfig,
     info: &'a GenesisInfo,
@@ -316,6 +320,7 @@ impl<S: EventStore> Engine<S> {
         let snap = SnapshotRef {
             format: SNAPSHOT_FORMAT,
             seed: self.seed,
+            names_generator: self.or.names.generator_hash(),
             spec: &self.spec,
             cfg: &self.cfg,
             info: &self.info,
@@ -1065,5 +1070,48 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// A names generator that differs from the standard one (another reserved substring).
+    fn other_names() -> Arc<we_names::NameService> {
+        let settings = we_names::NamesSettings {
+            reserved_substrings: vec!["zor".into()],
+            ..we_names::NamesSettings::default()
+        };
+        Arc::new(we_names::NameService::new(settings).expect("names service"))
+    }
+
+    /// s05 8.10: the snapshot stores the names generator hash, and a save written by another
+    /// generator is refused on open, naming both hashes (names are re-derived, never stored).
+    #[test]
+    fn a_save_of_another_names_generator_is_refused() {
+        let mut e = bare(8, 4);
+        let engine = e.or.names.generator_hash();
+        e.or.names = other_names();
+        let save = e.or.names.generator_hash();
+        assert_ne!(save, engine);
+        e.close().expect("close writes a snapshot");
+        match Engine::open(e.into_store(), None) {
+            Err(crate::error::LoadError::NamesGenerator { save: s, engine: g }) => {
+                assert_eq!((s, g), (save, engine));
+            }
+            other => panic!("expected a names generator mismatch, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    /// The same check guards rollback: a save point written under another generator is not loaded.
+    #[test]
+    fn a_save_point_of_another_names_generator_is_not_restored() {
+        let mut e = bare(9, 4);
+        let sp = e.save_point().expect("save point");
+        e.or.names = other_names();
+        let fp = e.fingerprint().expect("fingerprint");
+        match e.rollback(sp) {
+            Err(crate::error::RollbackError::Snapshot(m)) => {
+                assert!(m.contains("names generator"), "{m}");
+            }
+            other => panic!("expected a refused rollback, got {other:?}"),
+        }
+        assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback changes nothing");
     }
 }

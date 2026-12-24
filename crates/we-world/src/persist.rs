@@ -67,6 +67,12 @@ impl<S: EventStore> Engine<S> {
             &derived,
             Epoch::new(derived.start()),
         );
+        // Names are re-derived from the generator, never stored (s05 8.10): a different generator
+        // would rename the saved world.
+        let names = or.names.generator_hash();
+        if snap.names_generator != names {
+            return Err(LoadError::NamesGenerator { save: snap.names_generator, engine: names });
+        }
         // The planet of the log must be the planet this build derives (ARCHITECTURE.md 8.1).
         if let Some(model) = derived.model.as_ref() {
             match planet_record(&record)? {
@@ -294,6 +300,13 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::Snapshot(
                 "save point of another world or format".into(),
             ));
+        }
+        let names = self.or.names.generator_hash();
+        if probe.names_generator != names {
+            return Err(RollbackError::Snapshot(format!(
+                "save point of another names generator: save {}, engine {names}",
+                probe.names_generator
+            )));
         }
         let at = self.st.now;
         let bytes = self.record.rewind(to, at)?;
