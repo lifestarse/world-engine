@@ -846,6 +846,13 @@ fn verify_separates_manifest_data_and_version_problems() {
     let (code, v) = we1(&["verify", &s(&dir)]);
     assert_eq!(code, 3, "{v}");
     assert_eq!(v["ok"], false);
+    let has = |v: &Value, p: &str| v["problems"].as_array().unwrap().contains(&json!(p));
+    assert!(has(&v, "data") && !has(&v, "version"), "{v}");
+    // The replay is refused for the same reason: the mismatch is not reported a second time.
+    let (code, r) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{r}");
+    assert_eq!(r["replay"]["error"]["code"], "version_mismatch", "{r}");
+    assert_eq!(r["problems"], v["problems"], "{r}");
     // A garbage manifest and a missing one are verification failures, not version mismatches.
     std::fs::write(&man, "not json").unwrap();
     let (code, v) = we1(&["verify", &s(&dir)]);
@@ -856,6 +863,75 @@ fn verify_separates_manifest_data_and_version_problems() {
     assert!(v["problems"].to_string().contains("manifest"));
     std::fs::write(&man, m).unwrap();
     assert_eq!(we1(&["verify", &s(&dir)]).0, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Commits the current snapshot of the save again, changed by `change` (a valid record commit).
+fn recommit_snapshot(dir: &Path, change: impl FnOnce(&mut Value)) {
+    use we_core::record::{DirStore, Record, SnapshotWrite};
+    let mut record = Record::open(DirStore::open(dir).unwrap()).unwrap();
+    let bytes = record.load_snapshot().unwrap().expect("a snapshot");
+    let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
+    change(&mut snap);
+    let bytes = we_core::canon::to_canon_bytes(&snap).unwrap();
+    record.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    // Dropping the record releases the writer lock.
+}
+
+/// A save of an older snapshot format is a version mismatch (exit 3), not a corrupt save, although
+/// its manifest names this build.
+#[test]
+fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
+    let dir = tmp("snapshot-format");
+    new_bare(&dir, 77, 2);
+    recommit_snapshot(&dir, |snap| {
+        let format = snap["format"].as_u64().expect("the format is stored");
+        snap["format"] = json!(format - 1);
+        snap.as_object_mut().unwrap().remove("names_generator").expect("the hash is stored");
+    });
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+    let (code, v) = we1(&["inspect", &s(&dir), "fingerprint"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["error"]["code"], "version_mismatch", "{v}");
+    assert!(v["error"]["detail"].as_str().unwrap().contains("snapshot format"), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// s05 8.10: a save of another names generator is a version mismatch (exit 3) for `verify --replay`
+/// and for every command that opens the world.
+#[test]
+fn a_save_of_another_names_generator_exits_with_the_version_code() {
+    let dir = tmp("names-generator");
+    new_bare(&dir, 76, 2);
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 0, "{v}");
+
+    // A valid commit of the same snapshot with another generator hash.
+    let save = "5a".repeat(16);
+    let mut engine = String::new();
+    recommit_snapshot(&dir, |snap| {
+        engine = snap["names_generator"].as_str().expect("the hash is stored").to_string();
+        snap["names_generator"] = json!(save);
+    });
+    assert_ne!(save, engine);
+
+    // The record itself is sound; only a replay computes the generator hash of this build.
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["problems"], json!(["names_generator"]), "{v}");
+    assert_eq!(v["replay"]["ok"], false, "{v}");
+    assert_eq!(v["replay"]["error"]["code"], "names_generator", "{v}");
+
+    let (code, v) = we1(&["inspect", &s(&dir), "fingerprint"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["error"]["code"], "names_generator", "{v}");
+    let detail = v["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains(&save) && detail.contains(&engine), "{detail}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

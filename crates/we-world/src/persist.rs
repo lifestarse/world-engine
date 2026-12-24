@@ -7,7 +7,7 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{versions, Engine, Snapshot};
+use crate::engine::{versions, Engine, Snapshot, SnapshotError, SNAPSHOT_FORMAT};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
@@ -22,8 +22,8 @@ impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
     /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). The save's
-    /// format, engine, RNG and embedded-data versions and its names generator hash (s05 8.10) must
-    /// be this build's. Appends a `Resumed` row.
+    /// record and snapshot formats, engine, RNG and embedded-data versions and its names generator
+    /// hash (s05 8.10) must be this build's. Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
     }
@@ -46,7 +46,13 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        let snap = Snapshot::decode(&bytes).map_err(LoadError::Snapshot)?;
+        let snap = Snapshot::decode(&bytes).map_err(|e| match e {
+            SnapshotError::Format(format) => LoadError::VersionMismatch {
+                save: format!("snapshot format {format}"),
+                engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+            },
+            SnapshotError::Decode(m) => LoadError::Snapshot(m),
+        })?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -65,7 +71,10 @@ impl<S: EventStore> Engine<S> {
         );
         // Names are re-derived from the generator, never stored (s05 8.10): a different generator
         // would rename the saved world.
-        let names = or.names.generator_hash();
+        let names = or
+            .names
+            .generator_hash()
+            .map_err(|e| LoadError::Snapshot(e.to_string()))?;
         if snap.names_generator != names {
             return Err(LoadError::NamesGenerator { save: snap.names_generator, engine: names });
         }
@@ -290,11 +299,15 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe = Snapshot::decode(&kept).map_err(RollbackError::Snapshot)?;
+        let probe = Snapshot::decode(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
         if probe.seed != self.seed {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
-        let names = self.or.names.generator_hash();
+        let names = self
+            .or
+            .names
+            .generator_hash()
+            .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
         if probe.names_generator != names {
             return Err(RollbackError::Snapshot(format!(
                 "save point of another names generator: save {}, engine {names}",

@@ -2,6 +2,8 @@
 //!
 //! Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (all from 10.3), and
 //! \[NEW\] 4 for a runtime failure that is none of those (I/O, a locked save, a failed genesis).
+//! Exit 3 covers a save written by another record or snapshot format, engine, RNG or embedded-data
+//! version (`version_mismatch`) or by another names generator (`names_generator`, s05 8.10).
 use serde_json::{json, Value};
 use we_core::record::StoreError;
 use we_world::{
@@ -14,7 +16,8 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
 /// The save failed verification (10.3).
 pub const EXIT_VERIFY: i32 = 2;
-/// The save was written by another format, engine or RNG version (10.3).
+/// The save was written by another record or snapshot format, engine, RNG or embedded-data version
+/// (10.3), or by another names generator (s05 8.10).
 pub const EXIT_VERSION: i32 = 3;
 /// \[NEW\] A runtime failure: I/O, a locked save, a genesis that found no place.
 pub const EXIT_RUNTIME: i32 = 4;
@@ -249,7 +252,7 @@ mod tests {
             save: we_core::canon::Hash128::ZERO,
             engine: we_core::canon::Hash128::ZERO,
         });
-        assert_eq!((ng.exit, ng.code.as_ref()), (EXIT_VERSION, "names_generator"));
+        assert_eq!((ng.exit, ng.code), (EXIT_VERSION, "names_generator"));
         assert_eq!(CliError::from(LoadError::Empty).exit, EXIT_RUNTIME);
         assert_eq!(
             CliError::from(GenesisError::Config("c".into())).exit,

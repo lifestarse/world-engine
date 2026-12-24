@@ -382,8 +382,10 @@ pub fn cmd_serve(a: &ServeArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
 
 /// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
 /// manifest (`Record::verify`), the versions of this build, the world file and, with
-/// `--replay`, a full open of the world on an in-memory copy. Exit 2 on any problem, 3 on a
-/// version mismatch.
+/// `--replay`, a full read-only open of the world. Exit 2 on any problem, 3 on a version mismatch.
+/// The snapshot format and the names generator of the save (s05 8.10) are checked only with
+/// `--replay`, by the open itself (the generator hash needs the oracles of the opened world); a
+/// mismatch is the problem `version_mismatch` or `names_generator`, exit 3.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -453,6 +455,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"present": true, "error": e.detail})
         }
     };
+    // A replay refused because another build wrote the save is a version mismatch (exit 3), not a
+    // verification failure.
+    let mut replay_version_ok = true;
     let replay = if a.replay {
         match DirStore::open_read_only(&a.dir)
             .map_err(CliError::from)
@@ -467,7 +472,16 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                 }
             },
             Err(err) => {
-                problems.push(json!("replay"));
+                if err.exit == EXIT_VERSION {
+                    replay_version_ok = false;
+                    // The engine checks the manifest versions first: when they differ, this error
+                    // repeats the problem "version" / "data" reported below.
+                    if version_ok && data_ok {
+                        problems.push(json!(err.code));
+                    }
+                } else {
+                    problems.push(json!("replay"));
+                }
                 json!({"ok": false, "error": {"code": err.code, "detail": err.detail}})
             }
         }
@@ -486,7 +500,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let ok = rec_ok && version_ok && data_ok && problems.is_empty();
     let exit = if have.is_none() {
         EXIT_VERIFY
-    } else if !version_ok || !data_ok {
+    } else if !version_ok || !data_ok || !replay_version_ok {
         EXIT_VERSION
     } else if !ok {
         EXIT_VERIFY

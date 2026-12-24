@@ -1759,7 +1759,7 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Class | Examples | Where | How |
 |---|---|---|---|
 | Physical constants, small numeric tables | age tables, MET table, stellar lifetime table, VEI rates, skill table, primitive table (65 rows), fight move catalog | Rust `const` / `static` arrays indexed by enums | compiled in |
-| Structured small tables | body plans (13), biomes, resources, food (35), craft things (160), recipes (50), materials, crops, beasts, class tables of the action families, lexicon of 65 meanings | `crates/<crate>/data/*.json` or `*.tsv` | `include_str!` + `we_core::data`, parsed once, validated by a unit test and at first use |
+| Structured small tables | body plans (13), biomes, resources, food (35), craft things (160), recipes (50), materials, crops, beasts, class tables of the action families, lexicon of 64 meanings (DECISIONS.md 17) | `crates/<crate>/data/*.json` or `*.tsv` | `include_str!` + `we_core::data`, parsed once, validated by a unit test and at first use |
 | Large or licensed tables | O*NET work activities for trades (DWA 2 087 rows, IWA, GWA, rules; CC BY 4.0), the Earth real-name bank (Wikidata CC0) | `data/<pack>/` at the workspace root, outside the binaries | optional `DataPack` given with `--data-dir`; listed hashes are verified; a missing pack disables the feature and logs a gap |
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
@@ -1777,19 +1777,30 @@ myworld/
   manifest.json        { format, engine, rng, data, seed, genesis: GenesisSpec, config: EngineConfig }
   head.anchor          { seq, hash }                       written tmp + fsync + rename after every commit
   log/000001.jsonl     one canonical-JSON row per line: { seq, at, body, hash }   (segments of 64 MiB)
-  snapshot.json        canonical JSON of Snapshot { state: WorldState, scenes, controllers, scheduler }
+  snapshot.json        canonical JSON of Snapshot { format, names_generator, state: WorldState, scenes,
+                       controllers, scheduler }
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model
   LOCK
 ~~~
 
-* Load = read manifest, check `Versions`, verify anchor and chain tail, load `snapshot.json`, rebuild
-  oracles from the seed, compare logged oracle fingerprints (`cosmos.planet_materialized` and friends),
-  replay the rows after the snapshot's mark if any.
+* The snapshot carries two stamps of its own besides the manifest: `format`, the number of its layout
+  (`we_world::engine::SNAPSHOT_FORMAT`), and `names_generator`, the hash of everything that decides which
+  names exist (`NameService::generator_hash`, s05 8.10). Generated names are re-derived, never stored, so
+  another names generator would rename the people and places of a saved world.
+* Load = read manifest, check `Versions`, verify anchor and chain tail, load `snapshot.json` (its `format`
+  must be this build's), rebuild oracles from the seed, compare the names generator hash of the snapshot
+  with that of the rebuilt oracles (a difference is refused with
+  `LoadError::NamesGenerator { save, engine }`), compare logged oracle fingerprints
+  (`cosmos.planet_materialized` and friends), replay the rows after the snapshot's mark if any. `rollback`
+  makes the same two snapshot checks on the save point and refuses it before the world is touched.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
-* Compatibility: `format` bumps on any change of state layout, RNG version, domain names or data hash;
-  version 1 offers no migration, only a clear `VersionMismatch`.
+* Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
+  `format` bumps on any change of the record layout or of the RNG domain names, next to the engine, RNG and
+  data stamps of `Versions`. Version 1 offers no migration, only a clear refusal:
+  `LoadError::VersionMismatch` naming both sides for the manifest or for another snapshot format,
+  `LoadError::NamesGenerator` naming both hashes for another names generator.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
   without touching hashes, which are always over uncompressed bytes.
 
@@ -1808,8 +1819,9 @@ we rollback <dir> --to <seq>
 we config   [--pending] [--defaults]                           # undecided keys; dump default config
 ~~~
 
-Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch. All output is JSON or JSON lines
-unless `--pretty` is given; there is no prose output.
+Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another names
+generator, error code `names_generator`). All output is JSON or JSON lines unless `--pretty` is given; there
+is no prose output.
 
 ### 10.4 Headless JSON-lines API (`we serve`)
 

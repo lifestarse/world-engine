@@ -568,17 +568,17 @@ fn guesses() {
 fn generator_hash_tracks_inputs() {
     let a = svc();
     let b = svc();
-    assert_eq!(a.generator_hash(), b.generator_hash());
+    assert_eq!(a.generator_hash().unwrap(), b.generator_hash().unwrap());
     let c = NameService::new(NamesSettings {
         reserved_substrings: vec!["zor".into()],
         ..NamesSettings::default()
     })
     .unwrap();
-    assert_ne!(a.generator_hash(), c.generator_hash());
+    assert_ne!(a.generator_hash().unwrap(), c.generator_hash().unwrap());
     let d = svc().with_canonical_orthography(Arc::new(LatinOrthography::with_forbidden(vec![])));
-    assert_ne!(a.generator_hash(), d.generator_hash());
+    assert_ne!(a.generator_hash().unwrap(), d.generator_hash().unwrap());
     let e = svc().with_display_orthography(Arc::new(IpaOrthography));
-    assert_eq!(a.generator_hash(), e.generator_hash());
+    assert_eq!(a.generator_hash().unwrap(), e.generator_hash().unwrap());
 }
 
 #[test]
@@ -607,7 +607,7 @@ fn real_name_bank_through_the_service() {
                given,m,Ivan,Ivan,,0,5,label\ngiven,f,Anna,Anna,,0,5,label\nfamily,,Petrov,Petrov,,0,5,label\nfamily,,Popov,Popov,,0,4,label\n";
     let bank = Arc::new(RealNameBank::from_texts(conv, &[("aa", csv)]).unwrap());
     let s = svc().with_bank(bank.clone());
-    assert_ne!(s.generator_hash(), svc().generator_hash());
+    assert_ne!(s.generator_hash().unwrap(), svc().generator_hash().unwrap());
     let aa = CultureCode::new("aa").unwrap();
     let lang = LanguageId::base(WorldSeed(42), 0);
     let p = s

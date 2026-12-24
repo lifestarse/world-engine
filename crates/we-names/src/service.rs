@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
-use we_core::canon::{self, hash128, Hash128};
+use we_core::canon::{self, hash128, CanonError, Hash128};
 use we_core::config::{ConfigError, Validate};
 use we_core::data::data_hash;
 use we_core::error::InvalidReason;
@@ -229,6 +229,13 @@ struct GeneratorFacts<'a> {
     bank: Option<Hash128>,
 }
 
+/// Hash of the canonical bytes of `facts`. Facts that canon refuses are an error, never a hash of the
+/// error text: two different generators would then compare equal.
+fn facts_hash<T: Serialize>(facts: &T) -> Result<Hash128, CanonError> {
+    let bytes = canon::to_canon_bytes(facts)?;
+    Ok(hash128(&bytes))
+}
+
 impl NameService {
     /// A service with the default plugins (Latin orthography, no inflection, no bank).
     pub fn new(settings: NamesSettings) -> Result<NameService, NameError> {
@@ -313,8 +320,9 @@ impl NameService {
 
     /// \[NEW\] Hash of everything that decides which names exist (s05 5, 8.10): generator and RNG versions,
     /// the meaning table, the canonical orthography and its filters, limits and the bank data. Store it in
-    /// the snapshot; a mismatch on load means names would differ.
-    pub fn generator_hash(&self) -> Hash128 {
+    /// the snapshot; a mismatch on load means names would differ. Fails if the facts have no canonical form,
+    /// so a hash that is returned always identifies the generator.
+    pub fn generator_hash(&self) -> Result<Hash128, CanonError> {
         let facts = GeneratorFacts {
             generator: crate::GENERATOR_VERSION,
             rng: we_core::rng::RNG_VERSION,
@@ -327,10 +335,7 @@ impl NameService {
             attempts: self.limits.attempts,
             bank: self.bank.as_ref().map(|b| b.hash()),
         };
-        match canon::to_canon_bytes(&facts) {
-            Ok(b) => hash128(&b),
-            Err(e) => hash128(e.to_string().as_bytes()),
-        }
+        facts_hash(&facts)
     }
 
     /// Proto-language of a family.
@@ -995,5 +1000,22 @@ impl NameService {
     /// Whether a wife keeps her surname in a bank culture.
     pub fn wife_keeps(&self, c: &CultureCode) -> bool {
         self.convention(c).is_some_and(|v| v.wife_keeps_surname)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_hash_refuses_facts_without_a_canonical_form() {
+        // Both fail with the same error text, so hashing that text would make them equal.
+        assert_eq!(facts_hash(&("a", f64::NAN)), Err(CanonError::NonFinite));
+        assert_eq!(facts_hash(&("b", f64::NAN)), Err(CanonError::NonFinite));
+    }
+
+    #[test]
+    fn facts_hash_is_the_hash_of_the_canonical_bytes() {
+        assert_eq!(facts_hash(&(1u32, "a")), Ok(hash128(b"[1,\"a\"]")));
     }
 }

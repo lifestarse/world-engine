@@ -2,11 +2,11 @@
 //! of a world (configuration and genesis spec files).
 //!
 //! * A writable open takes the save's writer lock (`DirStore::open`).
-//! * Read-only commands (`inspect`, `config --dir`, `verify --replay`, `--dry-run`) never
-//!   touch the directory: the committed log, the current snapshot, the kept snapshots and the
-//!   checkpoints are copied into a `MemStore` and the engine is opened over that copy (`fork`).
-//!   Opening an engine appends a `Resumed` row, so this is the only way to look at a save
-//!   without writing to it (requests/we-cli.md item 2).
+//! * Read-only commands (`inspect`, `verify --replay`) open the save itself with
+//!   `Engine::open_read_only`, which writes nothing (requests/we-cli.md item 2).
+//! * `--dry-run` (`serve`, `observe`) never touches the directory: the committed log, the
+//!   current snapshot, the kept snapshots and the checkpoints are copied into a `MemStore` and
+//!   the engine runs over that copy (`fork`).
 use crate::error::CliError;
 use serde_json::Value;
 use std::path::Path;

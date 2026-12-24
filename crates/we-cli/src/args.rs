@@ -194,7 +194,7 @@ pub struct ServeArgs {
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
     pub dir: PathBuf,
-    /// \[NEW\] Also open the world on an in-memory copy (snapshot load, oracle drift, replay).
+    /// \[NEW\] Also open the world read-only (snapshot load, names generator, oracle drift, replay).
     #[arg(long)]
     pub replay: bool,
 }

@@ -84,4 +84,7 @@ the pack). The `lang-ru` feature is not declared.
   (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` is 4, and `Engine::open` refuses a save of
   another generator with `LoadError::NamesGenerator { save, engine }`; rollback refuses such a save
   point too. The format bump moves the we-world fingerprint goldens; they are not re-blessed here.
+  `generator_hash()` returns `Result<Hash128, CanonError>`: facts without a canonical form are an
+  error, no longer a hash of the error text. A save of another snapshot format is
+  `LoadError::VersionMismatch` (exit 3 of the CLI, like `NamesGenerator`).
 - RESOLVED: spec s05 section 1 now says "64-entry meaning list, DECISIONS 17".
