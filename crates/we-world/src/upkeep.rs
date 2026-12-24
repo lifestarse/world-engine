@@ -73,8 +73,9 @@ impl<S: EventStore> Engine<S> {
             );
             let lux = self.lux_of(site, at);
             if let (Some(w), Some(elev), Some(lux)) = (sample, elev, lux) {
-                // A bare world has no relief: its ground is level by definition.
-                let out = surround::outside_point(&surround::sample_hour(&w, elev), lux, 0.0);
+                // None here: a bare world has no terrain.
+                let slope = we_sim::sky::slope_deg(&self.or, lat, lon);
+                let out = surround::outside_point(&surround::sample_hour(&w, elev), lux, slope);
                 s.env = Some(surround::inside_point(&out, s.light, None));
                 s.outside = Some(out);
             }
@@ -105,7 +106,7 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.scene.env", "no ground slope");
             return;
         };
-        let out = surround::outside_point(&wh, lux, slope);
+        let out = surround::outside_point(&wh, lux, Some(slope));
         let height = s
             .actors
             .values()

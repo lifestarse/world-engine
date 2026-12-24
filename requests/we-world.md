@@ -187,9 +187,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 - DONE, not yet built: `pending_seconds` uses `Body::timing_view` on the scene's ground and light instead of its own
   `TimingView` on flat dry ground (Pass 4 item); `outside_point` takes the site's slope.
-- OPEN (found by reading, not fixed here): `surround::outside_point` writes `EnvPoint.humidity` in percent (0..100),
-  but the contract field is a share 0..1 (`EnvPoint::errors` checks `opt_share`) and every reader takes a share:
-  `EnvPoint::body_env` (`BodyEnv.rh` of every scene body), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
-  (drying). Fix: drop the `* 100.0`. It moves scene goldens, so it needs its own change.
-- OPEN: `outside_point` decides the footing from the surface alone; a steep slope does not make it poor, as
-  `we_environ::ground::slope_slips` would.
+- FIXED, not yet built: `surround::outside_point` wrote `EnvPoint.humidity` in percent (0..100), but the contract field
+  is a share 0..1 (`EnvPoint::errors` checks `opt_share`) and every reader takes a share: `EnvPoint::body_env`
+  (`BodyEnv.rh`; every scene body stood in saturated air), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
+  (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Scene goldens may move; none was blessed.
+- FIXED, not yet built: a slope a walker slips on (`we_environ::ground::slope_slips`) makes the footing of
+  `outside_point` poor (test `a_slope_that_slips_makes_the_footing_poor`). Scene goldens may move.

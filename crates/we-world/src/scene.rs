@@ -171,6 +171,26 @@ impl SceneRun {
     }
 }
 
+/// The body environment of a cast member: the scene's own point; a scene without one takes the
+/// site's `outside`, and with no weather either every field is unknown.
+fn body_env_in(
+    point: Option<&we_contracts::env::EnvPoint>,
+    b: &we_body::body::Body,
+    outside: impl FnOnce() -> Option<we_contracts::body::BodyEnv>,
+) -> we_contracts::body::BodyEnv {
+    match point {
+        Some(e) => e.body_env(Some(b.bsa_m2())),
+        None => outside().unwrap_or_default(),
+    }
+}
+
+/// The kind code and the cause code of a body event, as `moment::body_cue` and the world event
+/// read them. The contract event has no cause, so that one comes from the body's own event.
+fn body_event_codes(e: &we_body::types::BodyEvent) -> (String, Option<String>) {
+    let kind = we_contracts::body::BodyEvent::from(e).kind;
+    (kind.key().to_string(), e.cause.as_ref().map(kind_code))
+}
+
 /// Code of a scene event kind (its serde tag).
 pub(crate) fn kind_code<T: Serialize>(k: &T) -> String {
     match serde_json::to_value(k) {
@@ -1626,13 +1646,9 @@ impl<S: EventStore> Engine<S> {
         };
         let pb = &self.or.body;
         let ctx = self.st.step_ctx(pid, at);
-        // The environment of the scene; without one the site's outside, as in the body tick.
-        let env = match run.scene.env.as_ref() {
-            Some(e) => e.body_env(Some(b.bsa_m2())),
-            None => we_sim::sky::outside_env(&self.st, &self.or, run.site, at)
-                .map(|x| x.1)
-                .unwrap_or_default(),
-        };
+        let env = body_env_in(run.scene.env.as_ref(), b, || {
+            we_sim::sky::outside_env(&self.st, &self.or, run.site, at).map(|x| x.1)
+        });
         let ground = we_body::locomotion::MoveEnv::from_body_env(&env, 0.0);
         let view = b.timing_view(0.0, &ground, self.reaction_of(a, at), &ctx, pb);
         let mut s = stage::action_kind(&verb)
@@ -1818,13 +1834,10 @@ impl<S: EventStore> Engine<S> {
             let Some(pid) = a.person() else { continue };
             let ctx0 = self.st.step_ctx(pid, at);
             let ctx = self.st.step_ctx(pid, t_end);
-            let env = match (
-                run.scene.env.as_ref(),
-                self.st.people.get(pid).and_then(|p| p.body.as_ref()),
-            ) {
-                (Some(e), Some(b)) => e.body_env(Some(b.bsa_m2())),
-                _ => outside.clone().unwrap_or_default(),
+            let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
+                continue;
             };
+            let env = body_env_in(run.scene.env.as_ref(), b, || outside.clone());
             let verb = verb_of.get(a).map(String::as_str);
             let extra_heat = run.scene.actors.get(a).map_or(0.0, |x| x.extra_heat_w);
             let fight_live = run.scene.fight_live();
@@ -1915,9 +1928,8 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             for e in evs {
-                let kind = we_contracts::scales::BodyEventKind::from(&e.kind);
-                let cause = e.cause.as_ref().map(kind_code);
-                cues.push((*a, kind.key().to_string(), cause));
+                let (kind, cause) = body_event_codes(&e);
+                cues.push((*a, kind, cause));
             }
         }
         // A wound outside the schema is a gap of the world (w1 3.15 c), as in the daily tick, which
@@ -2743,5 +2755,138 @@ fn fight_row_target(t: &Target) -> Option<ActorId> {
     match t {
         Target::Actor(a) => Some(*a),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::Pending;
+    use we_body::types::{BodyEvent, BodyEventKind, Cause};
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::scales::{Posture, Surface};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    /// A bare world with rain falling and a scene of two people, taken out of the engine as
+    /// in the moment loop; the first of them stands.
+    fn rainy_scene() -> (Engine<MemStore>, SceneRun, ActorId) {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut cfg = EngineConfig::bare();
+        cfg.bare_weather.as_mut().unwrap().precip_mm_h = 3.0;
+        let mut e = Engine::genesis(WorldSeed(65), &spec, cfg, MemStore::new()).unwrap();
+        let cast: Vec<PersonId> = e
+            .st
+            .people
+            .iter()
+            .filter(|(_, p)| p.core.alive && p.body.is_some())
+            .map(|(p, _)| p)
+            .take(2)
+            .collect();
+        let me = ActorId::Person(cast[0]);
+        let place = e.st.whereabouts.place_of(me).unwrap();
+        for p in &cast {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(*p), place));
+        }
+        let spec = SceneSpec {
+            key: SceneKey::new("t.rain").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(6),
+            cast: cast
+                .iter()
+                .map(|p| CastRole {
+                    actor: ActorId::Person(*p),
+                    tier: CastTier::Lead,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        };
+        let id = e.open_scene(spec).unwrap();
+        let run = e.scenes.remove(&id).unwrap();
+        let body = e.st.people.get_mut(cast[0]).and_then(|x| x.body.as_mut());
+        body.unwrap().posture = Posture::Stand;
+        (e, run, me)
+    }
+
+    #[test]
+    fn a_step_is_timed_on_the_scene_ground_or_else_on_the_ground_outside() {
+        let (mut e, mut run, me) = rainy_scene();
+        let at = run.next_time();
+        let step = Pending {
+            kind: MenuKind::World {
+                verb: "step".into(),
+                target: None,
+            },
+            say: None,
+            to: None,
+        };
+        let point = run.scene.env.as_mut().expect("a bare scene has an env");
+        point.lux = 1000.0;
+        point.ground.slope_deg = 0.0;
+        point.ground.surface = Surface::Dry;
+        let dry = e.pending_seconds(&run, me, &step, at);
+        assert!(dry > 0.0 && dry < 60.0, "{dry}");
+        // Without a point of its own the scene lies on the ground outside: mud in this rain.
+        run.scene.env = None;
+        let mud = e.pending_seconds(&run, me, &step, at);
+        assert!(mud > dry && mud < 60.0, "{mud} vs {dry}");
+        // Without weather nothing is known of the ground: no mud is made up.
+        e.or.weather = None;
+        let unknown = e.pending_seconds(&run, me, &step, at);
+        assert!(unknown < mud, "{unknown} vs {mud}");
+    }
+
+    #[test]
+    fn body_events_give_the_cues_of_the_perception_rules() {
+        use crate::moment::BodyCue;
+        let at = Instant::default();
+        for (kind, cause, want) in [
+            (BodyEventKind::Vomit, None, Some(BodyCue::Vomit)),
+            (BodyEventKind::Seizure, None, Some(BodyCue::Seizure)),
+            (BodyEventKind::Faint, None, Some(BodyCue::Faint)),
+            (BodyEventKind::FellAsleep, None, Some(BodyCue::FellAsleep)),
+            (
+                BodyEventKind::Woke,
+                Some(Cause::BloodLoss),
+                Some(BodyCue::ComesTo),
+            ),
+            (
+                BodyEventKind::Woke,
+                Some(Cause::Sound),
+                Some(BodyCue::WokeSleep),
+            ),
+            (BodyEventKind::Woke, None, Some(BodyCue::WokeSleep)),
+            // A kind with a payload has a plain key and is no cue.
+            (BodyEventKind::Shock { class: 2 }, None, None),
+        ] {
+            let e = BodyEvent {
+                kind,
+                cause,
+                at,
+                at_s: 0.0,
+            };
+            let (code, why) = body_event_codes(&e);
+            assert_eq!(moment::body_cue(&code, why.as_deref()), want, "{e:?}");
+        }
+        let shock = BodyEvent {
+            kind: BodyEventKind::Shock { class: 2 },
+            cause: Some(Cause::BloodLoss),
+            at,
+            at_s: 0.0,
+        };
+        assert_eq!(
+            body_event_codes(&shock),
+            ("shock".to_string(), Some("blood_loss".to_string()))
+        );
     }
 }

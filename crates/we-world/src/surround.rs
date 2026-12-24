@@ -8,6 +8,7 @@
 use we_contracts::env::{EnvPoint, GroundAt, WaterAt};
 use we_contracts::scales::{Footing, Light, Surface};
 use we_core::units::Compass;
+use we_environ::ground::{slope_slips, worst, GroundKind};
 use we_environ::water::{Hydro, WaterCell};
 use we_environ::water_temp::{hours_needed, WaterTempState};
 use we_environ::weather::WeatherHour;
@@ -81,9 +82,12 @@ pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> Wea
 }
 
 /// The outside point of an hour of weather with the sky's illuminance (w3 3.6.1), on ground
-/// inclined by `slope_deg` (degrees 0..=90). The surface is read from the hour by the rule of the
-/// daily body environment (`we_sim::sky::surface_of`) \[NEW\].
-pub fn outside_point(h: &WeatherHour, lux: f64, slope_deg: f64) -> EnvPoint {
+/// inclined by `slope_deg` (degrees, clamped to 0..=90). None is a bare world without a planet
+/// model: it has no terrain, so its ground is level by definition; a world with a planet passes
+/// the slope it has. The surface is read from the hour by the rule of the daily body environment
+/// (`we_sim::sky::surface_of`) \[NEW\]. Snow and mud make the footing poor, and so does a slope a
+/// walker slips on for that surface (s09 3.16).
+pub fn outside_point(h: &WeatherHour, lux: f64, slope_deg: Option<f64>) -> EnvPoint {
     let lux = if lux.is_finite() { lux.max(0.0) } else { 0.0 };
     let snow = if h.snow_mm.is_finite() {
         h.snow_mm.max(0.0)
@@ -95,12 +99,16 @@ pub fn outside_point(h: &WeatherHour, lux: f64, slope_deg: f64) -> EnvPoint {
     } else {
         0.0
     };
+    let slope_deg = slope_deg.map_or(0.0, |s| s.clamp(0.0, 90.0));
     let surface = we_sim::sky::surface_of(rain, snow, h.temp_c);
-    let footing = if surface == Surface::Snow && snow >= SNOW_POOR_MM || surface == Surface::Mud {
+    let mut footing = if surface == Surface::Snow && snow >= SNOW_POOR_MM || surface == Surface::Mud {
         Footing::Poor
     } else {
         Footing::Good
     };
+    if slope_slips(slope_deg, surface, GroundKind::Earth, false) {
+        footing = worst(footing, Footing::Poor);
+    }
     EnvPoint {
         air_c: h.temp_c,
         wind_ms: h.wind_ms.max(0.0),
@@ -122,7 +130,7 @@ pub fn outside_point(h: &WeatherHour, lux: f64, slope_deg: f64) -> EnvPoint {
         gust_ms: h.gust_ms.max(h.wind_ms).max(0.0),
         cloud: h.cloud.clamp(0.0, 1.0),
         fog: h.fog,
-        humidity: h.rh.map(|r| (r * 100.0).clamp(0.0, 100.0)),
+        humidity: h.rh.map(|r| r.clamp(0.0, 1.0)),
         feels_like_c: h.feels_like_c,
         sun_elev_deg: Some(h.sun_elev_deg),
         smoke: None,
@@ -291,7 +299,7 @@ mod tests {
     #[test]
     fn indoors_takes_the_daylight_factor_and_keeps_the_day() {
         let h = WeatherHour::calm(12.0, 30.0);
-        let out = outside_point(&h, 20_000.0, 0.0);
+        let out = outside_point(&h, 20_000.0, None);
         assert!(out.is_day && !out.indoors);
         let inner = inside_point(&out, Light::Indoor, None);
         assert!(inner.indoors && inner.is_day);
@@ -299,16 +307,65 @@ mod tests {
         assert_eq!(inner.wind_ms, 0.0);
         let win = inside_point(&out, Light::Window, None);
         assert!((win.lux - 400.0).abs() < 1e-9);
-        let night = outside_point(&WeatherHour::calm(5.0, -30.0), 0.002, 0.0);
+        let night = outside_point(&WeatherHour::calm(5.0, -30.0), 0.002, None);
         assert!(!night.is_day);
     }
 
     #[test]
+    fn the_humidity_of_a_point_is_a_share() {
+        use we_contracts::validate::Record;
+        let mut h = WeatherHour::calm(12.0, 30.0);
+        h.rh = Some(0.6);
+        let out = outside_point(&h, 20_000.0, None);
+        for e in [&out, &inside_point(&out, Light::Indoor, None)] {
+            assert_eq!(e.humidity, Some(0.6));
+            assert_eq!(e.body_env(None).rh, Some(0.6), "the body breathes the same air");
+            assert!(e.check().is_ok(), "{:?}", e.check());
+        }
+        h.rh = None;
+        assert_eq!(outside_point(&h, 20_000.0, None).humidity, None, "unknown stays unknown");
+    }
+
+    #[test]
     fn the_slope_of_the_site_is_the_ground_outdoors_only() {
-        let out = outside_point(&WeatherHour::calm(12.0, 30.0), 20_000.0, 7.0);
-        assert_eq!((out.ground.slope_deg, out.ground.surface), (7.0, Surface::Dry));
-        assert_eq!(inside_point(&out, Light::Outdoor, None).ground.slope_deg, 7.0);
-        assert_eq!(inside_point(&out, Light::Window, None).ground.slope_deg, 0.0, "a floor is level");
+        let h = WeatherHour::calm(12.0, 30.0);
+        let out = outside_point(&h, 20_000.0, Some(12.0));
+        assert_eq!((out.ground.slope_deg, out.ground.surface), (12.0, Surface::Dry));
+        let outdoors = inside_point(&out, Light::Outdoor, None);
+        assert_eq!(outdoors.ground.slope_deg, 12.0);
+        assert_eq!(outdoors.body_env(None).slope_deg, Some(12.0));
+        for light in [Light::Window, Light::Indoor] {
+            let floor = inside_point(&out, light, None);
+            assert_eq!(floor.ground.slope_deg, 0.0, "a floor is level");
+            assert_eq!(floor.body_env(None).slope_deg, Some(0.0));
+        }
+        assert_eq!(outside_point(&h, 20_000.0, None).ground.slope_deg, 0.0, "a bare world has no terrain");
+        assert_eq!(outside_point(&h, 20_000.0, Some(120.0)).ground.slope_deg, 90.0);
+    }
+
+    #[test]
+    fn a_slope_that_slips_makes_the_footing_poor() {
+        let ground = |temp_c: f64, rain_mm: f64, snow_mm: f64, slope: Option<f64>| {
+            let mut h = WeatherHour::calm(temp_c, 30.0);
+            h.rain_mm = rain_mm;
+            h.snow_mm = snow_mm;
+            let g = outside_point(&h, 20_000.0, slope).ground;
+            (g.surface, g.footing)
+        };
+        // Less snow than SNOW_POOR_MM is good footing on the level: only the slope makes it poor.
+        let light_snow = SNOW_POOR_MM / 2.0;
+        assert_eq!(ground(-5.0, 0.0, light_snow, Some(0.0)), (Surface::Snow, Footing::Good));
+        assert_eq!(ground(-5.0, 0.0, light_snow, Some(12.0)), (Surface::Snow, Footing::Poor));
+        // Dry earth holds a walker up to about 15.3 degrees.
+        assert_eq!(ground(12.0, 0.0, 0.0, None), (Surface::Dry, Footing::Good));
+        assert_eq!(ground(12.0, 0.0, 0.0, Some(0.0)), (Surface::Dry, Footing::Good));
+        assert_eq!(ground(12.0, 0.0, 0.0, Some(12.0)), (Surface::Dry, Footing::Good));
+        assert_eq!(ground(12.0, 0.0, 0.0, Some(20.0)), (Surface::Dry, Footing::Poor));
+        // Mud and lying snow are poor on the level and stay poor on a slope.
+        for slope in [0.0, 12.0] {
+            assert_eq!(ground(12.0, 2.0, 0.0, Some(slope)), (Surface::Mud, Footing::Poor));
+            assert_eq!(ground(-5.0, 0.0, SNOW_POOR_MM, Some(slope)), (Surface::Snow, Footing::Poor));
+        }
     }
 
     #[test]
