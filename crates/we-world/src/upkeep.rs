@@ -541,9 +541,16 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The acuity of a person for the seating (s08 3.9 senses_of): age, blood alcohol, pain,
-    /// fatigue and sleep of the body; None without a body or when the senses refuse the view.
+    /// The acuity of a person for the seating; None when his senses are unknown.
     pub(crate) fn seat_sight(&self, pid: PersonId) -> Option<f64> {
+        self.person_senses(pid)
+            .map(|s| s.sight)
+            .filter(|x| x.is_finite() && *x >= 0.0)
+    }
+
+    /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue and sleep of
+    /// the body; None without a body or when the senses refuse the view.
+    pub(crate) fn person_senses(&self, pid: PersonId) -> Option<we_contracts::perception::Senses> {
         let p = self.st.people.get(pid)?;
         let b = p.body.as_ref()?;
         let ctx = self.st.step_ctx(pid, self.st.now);
@@ -557,13 +564,12 @@ impl<S: EventStore> Engine<S> {
             fatigue: Some(f64::from(nv.exhausted.min(3)) / 3.0),
             ..Default::default()
         };
-        let s = we_perception::senses::observer::senses_of(
+        we_perception::senses::observer::senses_of(
             &view,
             &we_perception::senses::observer::SenseTraits::default(),
             None,
         )
-        .ok()?;
-        (s.sight.is_finite() && s.sight >= 0.0).then_some(s.sight)
+        .ok()
     }
 
     /// Outdoor light at a site (w1 3.27 lux_at), or the constant light of a bare world.

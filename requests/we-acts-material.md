@@ -54,7 +54,7 @@ The element ports remain a contract to the fire, water and hazard subsystems. `e
 ## Integration round 2 status (2026-12-20)
 
 - RESOLVED: the OffenceKind part of the material offences - `common` now maps "robbed" to `OffenceKind::Robbed`, wounded / medical harm to `Wounded` and abducted to `Abducted` (new contract variants).
-- OPEN: items 1-5, 8, 9 (ActEffect family variants, typed family facts, family state / daily tick, exact trace keys, EntityFacts food / craft fields, act number in outcome_extra, role binding before the core judge) and 7 (regex crate). Too large for this round; the local workarounds stay.
+- OPEN: items 1-3, 5, 8, 9 (ActEffect family variants, typed family facts, family state / daily tick, EntityFacts food / craft fields, act number in outcome_extra, role binding before the core judge) and 7 (regex crate). Too large for this round; the local workarounds stay.
 
 ## Integration round 3 status (2026-12-20)
 

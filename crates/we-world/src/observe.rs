@@ -13,10 +13,10 @@ use we_contracts::control::{
     NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem, PerceivedTime, SeenEntity,
     SelfView, TickMode, TraceView, WhereView, WoundView,
 };
-use we_contracts::keys::{TopicKey, TraceKey, VerbKey};
+use we_contracts::keys::{TopicKey, VerbKey};
 use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{
-    Band3, Band4, BearingKey, Breath, Channel, CostClass, EntityKind, FearState, HearLevel, LightView,
+    Band3, Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView,
     MemoryTopic, MoveClass, NeedKey, PainBand, PerceptLevel, Posture, SceneKind, SightLevel,
     TargetKind, ThingClass,
 };
@@ -24,6 +24,7 @@ use we_contracts::scene::{move_class, move_rank};
 use we_core::id::{ActorId, PersonId, PlaceId};
 use we_core::record::EventStore;
 use we_links::Target;
+use we_perception::senses::{perceive_traces, TraceAt};
 
 /// Most people shown at a place in the daily mode (\[NEW\]: the nearest by id; a crowd is not a list).
 pub const SEEN_MAX: usize = 12;
@@ -59,18 +60,6 @@ pub fn pain_band(p: f64) -> PainBand {
         PainBand::Moderate
     } else {
         PainBand::Severe
-    }
-}
-
-/// Freshness band of a trace from its freshness 1..0 (\[NEW\]: thirds of its life; a permanent
-/// trace stays fresh).
-pub fn fresh_band(fresh: f64) -> Band3 {
-    if fresh >= 2.0 / 3.0 {
-        Band3::High
-    } else if fresh >= 1.0 / 3.0 {
-        Band3::Mid
-    } else {
-        Band3::Low
     }
 }
 
@@ -231,40 +220,40 @@ impl<S: EventStore> Engine<S> {
         visible_at(&all, ViewRange::of_sight(level))
     }
 
-    /// \[NEW\] The traces the person perceives at the place he is in (s11 3.11): by eye unless it is
-    /// dark, by smell in any light, nothing while asleep or unconscious. One entry per key and
-    /// channel, the freshest, in key order: neither the author nor the number or order of the
-    /// traces is told.
+    /// \[NEW\] The traces the person perceives at the place he is in (s11 3.11), by his own senses
+    /// (`perceive_traces`); `lux` is the light at the place, None = unknown. Nothing while asleep,
+    /// unconscious or dead, nor for a person without a body: his senses are unknown.
     fn traces_seen(
         &self,
-        me: ActorId,
+        pid: PersonId,
         here: PlaceId,
-        light: LightView,
+        lux: Option<f64>,
         scene: Option<&we_links::scene::SceneActor>,
     ) -> Vec<TraceView> {
         let awake = match scene {
             Some(a) => a.alive && !a.asleep && !a.unconscious,
-            None => me
-                .person()
-                .and_then(|p| self.st.people.get(p))
+            None => self
+                .st
+                .people
+                .get(pid)
                 .and_then(|p| p.body.as_ref())
-                .is_none_or(|b| b.vit.alive && b.vit.conscious() && !b.asleep()),
+                .is_some_and(|b| b.vit.alive && b.vit.conscious() && !b.asleep()),
         };
         if !awake {
             return Vec::new();
         }
-        let mut freshest: BTreeMap<(TraceKey, Channel), f64> = BTreeMap::new();
-        for t in self.st.acts.traces.present(here, self.st.now) {
-            if t.channel == Channel::Sight && light == LightView::Dark {
-                continue;
-            }
-            let f = freshest.entry((t.key, t.channel)).or_insert(t.fresh);
-            *f = f.max(t.fresh);
-        }
-        freshest
+        let Some(senses) = self.person_senses(pid) else {
+            return Vec::new();
+        };
+        let present: Vec<TraceAt> = self
+            .st
+            .acts
+            .traces
+            .present(here, self.st.now)
             .into_iter()
-            .map(|((key, channel), fresh)| TraceView { key, channel, fresh: fresh_band(fresh) })
-            .collect()
+            .map(|t| TraceAt { key: t.key, channel: t.channel, fresh: t.fresh })
+            .collect();
+        perceive_traces(&senses, lux, &present)
     }
 
     fn where_view(&self, s: &mut Session, pid: PersonId, here: PlaceId) -> Option<WhereView> {
@@ -273,11 +262,18 @@ impl<S: EventStore> Engine<S> {
         let place = g.place(here)?;
         let indoors = g.indoors(here);
         let now = self.st.now;
-        let lux = self.lux_of(p.core.site, now);
-        let open = lux.map(stage::light_view);
-        // Indoors the daylight factor of a windowed room is about 2 % (CIBSE LG10) [unverified].
-        let light = match (open, indoors, lux) {
-            (Some(_), true, Some(l)) => stage::light_view(l * 0.02),
+        let outside = self.lux_of(p.core.site, now);
+        // The light at the place: the daylight factor of a windowed room indoors, the share of the
+        // sky under a canopy (no share = open sky).
+        let lux = outside.map(|l| {
+            if indoors {
+                l * crate::surround::DF_WINDOW
+            } else {
+                l * place.sky_light.unwrap_or(1.0)
+            }
+        });
+        let light = match (outside.map(stage::light_view), indoors, lux) {
+            (Some(_), true, Some(l)) => stage::light_view(l),
             (Some(o), false, _) => place
                 .sky_light
                 .map_or(o, |share| stage::canopy_light(o, share)),
@@ -339,7 +335,7 @@ impl<S: EventStore> Engine<S> {
                 }
             })
             .collect();
-        let traces = self.traces_seen(me, here, light, run.and_then(|r| r.scene.actors.get(&me)));
+        let traces = self.traces_seen(pid, here, lux, run.and_then(|r| r.scene.actors.get(&me)));
         Some(WhereView {
             here: EntityRef::Place(Handle(s.handle(HKey::Place(here)))),
             kind: place.kind,
@@ -973,6 +969,8 @@ mod trace_tests {
     use super::*;
     use crate::control::ControlMode;
     use we_contracts::effect::{Effect, TraceKind};
+    use we_contracts::keys::TraceKey;
+    use we_contracts::scales::Channel;
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
     use we_core::time::Span;
@@ -1029,6 +1027,10 @@ mod trace_tests {
 
         // In the dark only the smell is left.
         e.cfg.bare_lux = Some(0.0);
+        assert_eq!(e.observe(c).unwrap().place.traces, vec![smell.clone()]);
+
+        // Unknown light is a gap: nothing is seen by eye, the smell stays.
+        e.cfg.bare_lux = None;
         assert_eq!(e.observe(c).unwrap().place.traces, vec![smell]);
 
         // A sleeper perceives none.
@@ -1037,12 +1039,10 @@ mod trace_tests {
         let body = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
         body.fall_asleep(Some(60.0), None, &ctx, &mut ev);
         assert!(e.observe(c).unwrap().place.traces.is_empty());
-    }
 
-    #[test]
-    fn freshness_is_banded_in_thirds() {
-        let bands = [1.0, 0.67, 0.5, 0.34, 0.33, 0.01].map(fresh_band);
-        use Band3::{High, Low, Mid};
-        assert_eq!(bands, [High, High, Mid, Mid, Low, Low]);
+        // Without a body the senses are unknown: nothing is perceived, not even by daylight.
+        e.cfg.bare_lux = Some(10_000.0);
+        e.st.people.get_mut(who).unwrap().body = None;
+        assert!(e.observe(c).unwrap().place.traces.is_empty());
     }
 }

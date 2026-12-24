@@ -102,7 +102,8 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   (the exact family key; `TraceKey::from(TraceKind)` for a core trace), carried through `we_acts::ActEffect::Trace`,
   the acts `TraceRec` / `TraceSeen` / `ActEvent::TraceLeft`, we-acts-social and we-acts-material lowering, we-links
   water earthworks and we-sim. The observation renders it: `WhereView.traces` (`TraceView`: exact key, channel,
-  freshness band), filled by we-world `observe.rs` from the acts trace store. we-perception itself has no trace path.
+  freshness band): we-world `observe.rs` reads the acts trace store and calls we-perception
+  `senses::perceive_traces` (`senses/traces.rs`), which decides what the person sees and smells.
 - RESOLVED (same round): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
   Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, `Item.owner`).
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
