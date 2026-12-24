@@ -147,7 +147,7 @@ impl<S: EventStore> Engine<S> {
             };
             return Ok((air, (rh * 100.0).clamp(0.0, 100.0)));
         }
-        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
+        let w = we_sim::sky::outside_weather(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
         Ok((w.air_c, (w.rh * 100.0).clamp(0.0, 100.0)))
     }
 

@@ -16,7 +16,7 @@ use crate::needs::{Needs, NeedsView, Reserves, StepLosses};
 use crate::pain::{band, pain_level, PainStates};
 use crate::params::BodyParams;
 use crate::pharma::{Dose, Pharma};
-use crate::profile::BodyProfile;
+use crate::profile::{deurenberg_fat, BodyProfile, GROWTH_END_Y};
 use crate::sleep::{inertia_min, sleep_mods, sleep_stage, wake_chance, wake_threshold_db, DozePosture, Woke};
 use crate::swim::{buoyancy_n, gear_in_water_kg, float_share, head_support_n, swim_met, Floater, Lungs};
 use crate::thermal::{self, step_thermal, ThermalIn, ThermalSignal, ThermalState};
@@ -1128,9 +1128,13 @@ impl Body {
     /// person ages, e.g. at the daily tick or on a birthday). The profile regrows along its
     /// percentiles (`BodyProfile::grow`) and everything built from the age follows it:
     /// * reserves: age and height. A child (younger than `GROWTH_END_Y` before the call) adds the
-    ///   growth of its curve mass as tissue, lean and fat at the new fat share, and raises the
-    ///   reference masses `kg0` and `lean0_kg` by the same amounts, so a deficit or surplus of the
-    ///   ledger is kept. An adult's mass stays the ledger's: it changes only by energy balance.
+    ///   growth of its curve mass up to `GROWTH_END_Y` as tissue. The fat part is the change of the
+    ///   fat of the reference body (`kg0` at the Deurenberg share of its height and age), the rest is
+    ///   lean, and `kg0` and `lean0_kg` follow, so a deficit or surplus of the ledger is kept and the
+    ///   result does not depend on how the years are split into calls. The share is the one
+    ///   `make_profile` gives, with its step at 16 (child to adult formula): there tissue changes from
+    ///   fat to lean or back at the same mass. From `GROWTH_END_Y` on, also inside one call, the
+    ///   height stays and the mass is the ledger's: it changes only by energy balance.
     /// * total body water `tbw0_l` (Watson) and the water norm (`water_norm_for`) of the new age.
     /// * effort: VO2max of the new age, W'0 of the mass (the W' balance keeps its share).
     /// * the physical body (`phys`) of the new profile, whose mass is the ledger's mass.
@@ -1141,17 +1145,25 @@ impl Body {
     /// reserves, so a caller that retries every day does not add the same growth again.
     pub fn grow_to(&mut self, new_age: f64) -> Result<(), CheckError> {
         self.sync_mass();
-        let mut np = self.profile.grow(new_age)?;
+        let growing = self.profile.age < GROWTH_END_Y;
+        // The growth ends inside this call: grow up to its end first, then age as an adult.
+        let grown = self.profile.grow(if growing && new_age > GROWTH_END_Y { GROWTH_END_Y } else { new_age })?;
         let mut r = self.needs.reserves.clone();
-        if self.profile.age < crate::profile::GROWTH_END_Y {
-            let dk = np.kg - self.profile.kg;
-            let ff = np.fat_frac;
-            r.fat_kg = (r.fat_kg + dk * ff).max(0.0);
-            r.lean_kg = (r.lean_kg + dk * (1.0 - ff)).max(0.0);
+        if growing {
+            let fat_ref = |kg0: f64, at: &BodyProfile| kg0 * deurenberg_fat(kg0 / (at.cm / 100.0 * at.cm / 100.0), at.age, at.sex);
+            let dk = grown.kg - self.profile.kg;
+            let kg0 = (r.kg0 + dk).max(1e-3);
+            let d_fat = fat_ref(kg0, &grown) - fat_ref(r.kg0, &self.profile);
+            // A body with less fat than its reference sheds gives up only what it has; the mass still
+            // grows by dk. (Only then can the split of the years show in fat and lean.)
+            let fat_gain = d_fat.max(-r.fat_kg);
+            r.fat_kg += fat_gain;
+            r.lean_kg = (r.lean_kg + dk - fat_gain).max(0.0);
             r.kg = r.fat_kg + r.lean_kg;
-            r.kg0 = (r.kg0 + dk).max(1e-3);
-            r.lean0_kg = (r.lean0_kg + dk * (1.0 - ff)).max(1e-3);
+            r.kg0 = kg0;
+            r.lean0_kg = (r.lean0_kg + dk - d_fat).max(1e-3);
         }
+        let mut np = if grown.age < new_age { grown.grow(new_age)? } else { grown };
         r.age = np.age;
         r.cm = np.cm;
         r.tbw0_l = crate::needs::tbw_l(r.kg0, r.cm, r.age, r.sex);
@@ -1224,11 +1236,6 @@ impl Body {
             reaction_ms,
             mover,
         }
-    }
-    /// \[NEW\] Seconds this body takes for a timed action now (`timing::action_seconds` over
-    /// `timing_view`, whose doc says what `load_kg` and `env` mean).
-    pub fn action_seconds(&self, kind: &crate::timing::ActionKind, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> f64 {
-        crate::timing::action_seconds(kind, &self.timing_view(load_kg, env, reaction_ms, ctx, p), p)
     }
     /// Stable-partitions the wounds so the ones that fit the schema come first and returns their
     /// count; records `DataGap::WoundRow` when any does not fit (w1 3.15 c).
@@ -1806,6 +1813,86 @@ mod tests {
         let _ = p;
     }
 
+    /// The masses and the height `grow_to` sets.
+    fn build(b: &Body) -> [(&'static str, f64); 7] {
+        let r = &b.needs.reserves;
+        [("cm", b.profile.cm), ("reserves cm", r.cm), ("kg", r.kg), ("kg0", r.kg0), ("fat", r.fat_kg), ("lean", r.lean_kg), ("lean0", r.lean0_kg)]
+    }
+
+    fn assert_same_build(a: &Body, b: &Body, tol: f64, what: &str) {
+        for ((name, x), (_, y)) in build(a).into_iter().zip(build(b)) {
+            assert!((x - y).abs() < tol, "{what}: {name} {x} vs {y}");
+        }
+    }
+
+    #[test]
+    fn growth_ends_at_20_also_inside_one_call() {
+        for sex in [Sex::Male, Sex::Female] {
+            let start = person(8, 15.0, sex, 1440.0);
+            let mut one = start.clone();
+            one.grow_to(35.0).unwrap();
+            let mut two = start.clone();
+            two.grow_to(20.0).unwrap();
+            let at_20 = two.clone();
+            two.grow_to(35.0).unwrap();
+            assert_eq!((one.profile.age, one.needs.reserves.age), (35.0, 35.0));
+            assert_same_build(&one, &two, 1e-9, "15 to 35 against 15 to 20 to 35");
+            assert_same_build(&one, &at_20, 1e-9, "35 against 20");
+            assert!((one.needs.reserves.bmr() - two.needs.reserves.bmr()).abs() < 1e-9);
+            assert!(at_20.needs.reserves.kg > start.needs.reserves.kg);
+        }
+    }
+
+    #[test]
+    fn growth_tissue_follows_the_curve_whatever_the_step() {
+        for sex in [Sex::Male, Sex::Female] {
+            let start = person(8, 10.0, sex, 1440.0);
+            let daily = |mut b: Body| {
+                for d in 1..=3650_u32 {
+                    b.grow_to(10.0 + f64::from(d) / 365.0).unwrap();
+                }
+                b
+            };
+            let mut one = start.clone();
+            one.grow_to(20.0).unwrap();
+            let many = daily(start.clone());
+            assert_same_build(&one, &many, 1e-6, "one call against daily calls");
+            // the same person generated at 20
+            let adult = person(8, 20.0, sex, 1440.0);
+            assert_same_build(&many, &adult, 1e-6, "grown against generated");
+            assert!((many.profile.fat_frac - adult.profile.fat_frac).abs() < 1e-6);
+            // a deficit of the ledger is neither healed nor deepened by growth
+            let mut thin = start.clone();
+            let r = &mut thin.needs.reserves;
+            r.fat_kg -= 1.0;
+            r.lean_kg -= 0.5;
+            r.kg = r.fat_kg + r.lean_kg;
+            let mut thin_one = thin.clone();
+            thin_one.grow_to(20.0).unwrap();
+            let thin_many = daily(thin);
+            assert_same_build(&thin_one, &thin_many, 1e-6, "thin: one call against daily calls");
+            let r = &thin_many.needs.reserves;
+            assert!((r.kg0 - r.kg - 1.5).abs() < 1e-6 && (r.lean0_kg - r.lean_kg - 0.5).abs() < 1e-6, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn growth_takes_no_more_fat_than_the_body_has() {
+        // the adult formula gives a boy less fat than the child one: at 16 his curve sheds some
+        let mut boy = person(8, 15.9, Sex::Male, 1440.0);
+        let r = &mut boy.needs.reserves;
+        r.lean_kg = r.kg - 0.5;
+        r.fat_kg = r.kg - r.lean_kg;
+        let kg = r.kg;
+        let dk = boy.profile.grow(16.1).unwrap().kg - kg;
+        assert!(dk > 0.0);
+        boy.grow_to(16.1).unwrap();
+        let r = &boy.needs.reserves;
+        assert_eq!(r.fat_kg, 0.0);
+        assert!((r.kg - (kg + dk)).abs() < 1e-9, "{} vs {}", r.kg, kg + dk);
+        assert_eq!(boy.phys.mass_kg, r.kg);
+    }
+
     #[test]
     fn a_refused_grow_to_changes_nothing() {
         let mut kid = person(8, 2.0, Sex::Male, 1440.0);
@@ -1888,8 +1975,7 @@ mod tests {
         let env = crate::locomotion::MoveEnv::default();
         let v = b.timing_view(0.0, &env, 240.0, &ctx, &p);
         assert!(v.walk_ms > 0.8 && v.sprint_ms > v.walk_ms);
-        let door = b.action_seconds(&crate::timing::ActionKind::DoorOpen, 0.0, &env, 240.0, &ctx, &p);
-        assert_eq!(door, crate::timing::action_seconds(&crate::timing::ActionKind::DoorOpen, &v, &p));
+        let door = crate::timing::action_seconds(&crate::timing::ActionKind::DoorOpen, &v, &p);
         assert!(door.is_finite() && door > 0.0);
     }
 
@@ -1900,7 +1986,7 @@ mod tests {
         let p = BodyParams::default();
         let ctx = StepCtx::default();
         let b = body(13);
-        let secs = |kind: &ActionKind, load_kg: f64, env: &MoveEnv| b.action_seconds(kind, load_kg, env, 240.0, &ctx, &p);
+        let secs = |kind: &ActionKind, load_kg: f64, env: &MoveEnv| crate::timing::action_seconds(kind, &b.timing_view(load_kg, env, 240.0, &ctx, &p), &p);
         let step = ActionKind::Step { n: 1 };
         let flat = MoveEnv { slope: 0.0, ground: Ground::Dirt, depth_m: 0.0, lux: None, load_kg: 0.0 };
         let hill = MoveEnv { slope: 0.3, ..flat.clone() };

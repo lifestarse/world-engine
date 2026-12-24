@@ -235,16 +235,18 @@ impl<S: EventStore> Engine<S> {
                 .map_or(o, |share| stage::canopy_light(o, share)),
             _ => LightView::Dim,
         };
-        let weather = we_sim::sky::outside_env(&self.st, &self.or, p.core.site, now).map(|w| w.0);
+        let weather = we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now);
         let warmth = weather.map(|w| stage::warmth_view(w.air_c));
         let (wind, precip) = if indoors {
             (None, None)
         } else {
             (
                 weather.map(|w| stage::wind_view(w.wind_m_s)),
-                // The weather sample carries no snow share (requests/we-world.md): all of it
-                // counts as rain, and the air rule turns it to snow in frost.
-                weather.and_then(|w| stage::precip_view(w.snow_mm_h, (w.precip_mm_h - w.snow_mm_h).max(0.0), Some(w.air_c))),
+                // The rain and snow of the one split every reader of a sample uses.
+                weather.and_then(|w| {
+                    let (rain, snow) = we_sim::sky::rain_and_snow(&w);
+                    stage::precip_view(snow, rain, Some(w.air_c))
+                }),
             )
         };
         // Exits (w3 3.4): the door state of the link (the scene door as the scene has it) and,

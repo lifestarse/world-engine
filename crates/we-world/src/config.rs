@@ -280,6 +280,9 @@ impl EngineConfig {
         if self.scene.idle_moments == 0 {
             e.push("scene.idle_moments: >= 1".to_string());
         }
+        if self.sim.mud_rain_mm.is_some_and(|x| !(x.is_finite() && x > 0.0)) {
+            e.push("sim.mud_rain_mm: a finite number > 0".to_string());
+        }
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
         }
@@ -295,8 +298,14 @@ impl EngineConfig {
         if self.sim.death_penalty.is_none() {
             out.push("sim.death_penalty");
         }
+        if self.sim.mud_rain_mm.is_none() {
+            out.push("sim.mud_rain_mm");
+        }
         if self.genesis == GenesisMode::Bare && self.bare_weather.is_none() {
             out.push("bare_weather");
+        }
+        if self.genesis == GenesisMode::Bare && self.bare_lux.is_none() {
+            out.push("bare_lux");
         }
         out
     }
@@ -353,16 +362,34 @@ mod tests {
     fn bad_values_are_reported() {
         let mut c = EngineConfig::bare();
         assert!(c.errors().is_empty());
-        // The owner decisions still open in a bare world: the two law knobs; its weather is set.
-        assert_eq!(c.pending(), vec!["sim.fine_permille", "sim.death_penalty"]);
-        c.bare_weather = None;
+        // The owner decisions still open in a bare world: the two law knobs and the rain that makes
+        // mud; its weather and light are set.
         assert_eq!(
             c.pending(),
-            vec!["sim.fine_permille", "sim.death_penalty", "bare_weather"]
+            vec!["sim.fine_permille", "sim.death_penalty", "sim.mud_rain_mm"]
+        );
+        c.bare_weather = None;
+        c.bare_lux = None;
+        assert_eq!(
+            c.pending(),
+            vec![
+                "sim.fine_permille",
+                "sim.death_penalty",
+                "sim.mud_rain_mm",
+                "bare_weather",
+                "bare_lux"
+            ]
         );
         c.sim.fine_permille = Some(100);
         c.sim.death_penalty = Some(false);
-        assert_eq!(c.pending(), vec!["bare_weather"]);
+        c.sim.mud_rain_mm = Some(5.0);
+        assert_eq!(c.pending(), vec!["bare_weather", "bare_lux"]);
+        assert!(c.errors().is_empty(), "{:?}", c.errors());
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            c.sim.mud_rain_mm = Some(bad);
+            assert_eq!(c.errors(), vec!["sim.mud_rain_mm: a finite number > 0"], "{bad}");
+        }
+        c.sim.mud_rain_mm = None;
         c.cosmos_subdiv = 1;
         c.human_share = 1.5;
         c.skip_threshold_days = 0;

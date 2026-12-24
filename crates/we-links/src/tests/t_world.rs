@@ -678,6 +678,15 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
     assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
+    // The speeds are the body's: a toddler walks slower, nobody knows the speed of a person without a body.
+    assert!(a.run_ms.is_some() && a.swim_ms.is_some());
+    let walk = a.walk_ms.expect("a walk speed");
+    st.people.get_mut(who).unwrap().body.as_mut().unwrap().profile.age = 3.0;
+    let small = crate::population::actor_of(&st, &or, who, pos, st.now).unwrap().walk_ms.expect("a walk speed");
+    assert!(small > 0.0 && small < walk, "{small} vs {walk}");
+    st.people.get_mut(who).unwrap().body = None;
+    let bare = crate::population::actor_of(&st, &or, who, pos, st.now).unwrap();
+    assert_eq!((bare.walk_ms, bare.run_ms, bare.swim_ms), (None, None, None));
     assert!(crate::population::actor_of(&st, &or, we_core::id::PersonId(u64::MAX), pos, st.now).is_none());
 }
 

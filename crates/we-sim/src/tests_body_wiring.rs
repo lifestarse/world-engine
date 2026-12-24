@@ -123,12 +123,17 @@ fn wb07_folded_days_age_the_body() {
     assert!(!ev.iter().any(|e| matches!(e, SimEvent::Background { .. })), "no day was lived in full");
     assert_body_age(&st, ids[4], last_boundary(&st));
 
-    // A long advance: a fold, then full days.
-    or.cfg.max_catchup_days = 5;
+    // The fold inside an advance. With no catch-up days the fold reaches the end of the call, so no
+    // daily tick runs after it: a later tick would set the same absolute age and hide a fold that
+    // aged nobody. The end is past the last boundary, an age only the fold sets.
     let (mut st, ids) = quiet_world(64, &or);
-    let ev = advance_minutes(&mut st, &or, &mut NoExecutor, DAY * 60).expect("advance");
+    let (until, cm0) = (st.now.saturating_add(Span::minutes(DAY * 60 + 300)), body(&st, ids[4]).profile.cm);
+    let ev = advance_minutes(&mut st, &or, &mut NoExecutor, DAY * 60 + 300).expect("advance");
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Rollup { .. })));
-    assert_body_age(&st, ids[4], last_boundary(&st));
+    assert_eq!(st.now, until);
+    assert!(last_boundary(&st) < until, "the end is inside a day");
+    assert_body_age(&st, ids[4], until);
+    assert!(body(&st, ids[4]).profile.cm > cm0);
 }
 
 #[test]

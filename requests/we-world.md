@@ -91,7 +91,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 ## Pass 4 (we-world)
 
 - we-sim: a sky for bare worlds is still absent by design (`sun_elevation` is None without a planet model). we-world now uses `EngineConfig.bare_lux` (constant overcast daylight, 10 000 lx in `EngineConfig::bare()`) for the scene environment and light. A `WorldOracles` light oracle (lux and sun elevation per site) would let bare worlds have a day and night.
-- we-body: a public `TimingView` builder from a Body (`Body::timing_view(ctx, params)`). we-world builds it itself for `action_seconds` in the resolve order (walk speed from `locomotion::speed_ms` on flat dry ground, `rise_seconds`, `arousal.fine_motor`, `exertion::max_force_n`).
+- RESOLVED (code written, not yet built): we-body has `Body::timing_view(load_kg, env, reaction_ms, ctx, params)` and we-world `pending_seconds` uses it on the ground and light of the scene; the hand-built `TimingView` on flat dry ground is gone. See the r1-body-wiring section at the end of this file.
 - we-body / we-perception: a `Body -> SensesBodyView` builder. we-world fills age, alcohol, pain, fatigue and sleep for the seating acuity and leaves the rest as gaps.
 - we-links: `SceneItem::from_item(&we_contracts::items::Item, holder)` and a scene-end fold-back of scene items into the world item registry. we-world now loads the cast's gear (hands, worn, carried) into `Scene.items` and `SceneActor.hands` at scene start and admit; hand transfers (draw/stow ready_s) are still not modelled.
 - we-contracts: `Speech.to` for a visitor behind a closed door. we-world uses a Stranger handle of the visitor in `Observation.pending` (kind Request, what "open_door") so that a controller can address him.
@@ -191,5 +191,24 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   is a share 0..1 (`EnvPoint::errors` checks `opt_share`) and every reader takes a share: `EnvPoint::body_env`
   (`BodyEnv.rh`; every scene body stood in saturated air), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
   (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Scene goldens may move; none was blessed.
+  w3 3.6.1 now reads `rh: env.humidity?` with a note that the Python value was in percent; this is a unit note, not a
+  DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 4, because a format-3 save holds percent (test
+  `a_save_with_humidity_in_percent_is_refused`).
 - FIXED, not yet built: a slope a walker slips on (`we_environ::ground::slope_slips`) makes the footing of
   `outside_point` poor (test `a_slope_that_slips_makes_the_footing_poor`). Scene goldens may move.
+- DONE, not yet built: `outside_point` takes `we_sim::sky::OutsideGround` (s09 3.16 `ground_at` over `MOIST_H` hours; no
+  mud while `sim.mud_rain_mm` is unset, s01 3.9, and then the gap `env.mud_rain_mm`), and `inside_point` gives a water
+  place the surface ShallowWater, with Poor footing when deeper than the ankle (tests
+  `the_rain_of_the_hour_makes_no_mud_of_its_own`, `the_ground_of_a_water_place_is_the_water`,
+  `rain_makes_mud_in_a_scene_only_from_the_decided_threshold`, `a_body_tick_on_the_undecided_ground_outside_is_a_gap`).
+- DONE, not yet built: `Engine::load_speeds` sets `SceneActor.walk_ms`, `run_ms` and `swim_ms` of every person from the
+  body, carried gear, ground and light of the scene and the scene posture, at the open, at admit and before the inputs
+  of every moment; the constants 1.4 / 4.0 / 0.8 m/s of `SceneActor::person` no longer reach a world scene.
+  `pending_seconds` counts the carried gear (`gear_kg`). An indoor scene without an env point has a level dry floor and
+  unknown light (`body_env_in`). Tests: `an_approach_covers_the_metres_of_this_body_on_this_ground`,
+  `the_speeds_of_the_cast_are_read_at_the_open_and_before_every_moment`,
+  `carried_gear_slows_a_timed_step_but_not_hand_work`, `a_room_without_a_point_keeps_its_own_floor_and_light`.
+- Expected golden failures of this branch: the list in requests/we-sim.md, "Goldens this branch moves". scenes.json may
+  also move through the resolve order, where the seconds of an act break ties. None was blessed.
+- OPEN: an indoor scene without an env point still gets the outdoor wind in the body tick.
+- OPEN: `MenuKind::Go` with an unknown road (also a person who cannot walk) falls back to the link length at 1.4 m/s.

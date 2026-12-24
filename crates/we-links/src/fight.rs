@@ -7,6 +7,7 @@ use crate::ids::{LinkId, Target};
 use crate::registry::Link;
 use crate::scene::{Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
 use std::collections::{BTreeMap, BTreeSet};
+use we_body::locomotion::{speed_ms, Gait, Ground, MoveEnv, MoverView};
 use we_contracts::actions::TargetRef;
 use we_contracts::body::{BodyEnv, Wound};
 use we_contracts::fight::*;
@@ -95,6 +96,12 @@ pub struct ScenePorts {
     pub stress: BTreeMap<ActorId, i16>,
     /// The world's morale constants (`Scene.morale.config`, else the defaults).
     pub morale: we_mind::config::MoraleConfig,
+    /// The ground and light everybody in the fight moves on (w2 3.11 "locomotion env").
+    pub ground: MoveEnv,
+    /// Mass of the armour each fighter wears, kg (w2 3.11 "worn armour mass"); absent = none.
+    pub armor_kg: BTreeMap<ActorId, f64>,
+    /// Locomotion constants of the body.
+    pub body: we_body::params::BodyParams,
 }
 
 /// Fight event codes that count as "an own one fell near" (w2 3.11).
@@ -159,7 +166,13 @@ impl ScenePorts {
         let traits = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))).collect();
         let stress = s.morale.stress.clone();
         let morale = s.morale.config.clone().unwrap_or_default();
-        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits, stress, morale }
+        let mut armor_kg: BTreeMap<ActorId, f64> = BTreeMap::new();
+        for i in s.items.values().filter(|i| i.worn && i.kind == ItemKind::Armor) {
+            if let Some(h) = i.holder {
+                *armor_kg.entry(h).or_insert(0.0) += i.mass_kg.max(0.0);
+            }
+        }
+        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits, stress, morale, ground: fight_ground(s), armor_kg, body: we_body::params::BodyParams::default() }
     }
 }
 
@@ -240,8 +253,32 @@ impl FightPorts for ScenePorts {
     fn head_under(&self, sheet: &ActorSheet, water: &FightWater, posture: Posture) -> Known<bool> {
         self.kernel.head_under(sheet, water, posture)
     }
+    /// w2 3.11: the locomotion speed (s06 3.6) on the fight's ground and in its light, with the worn
+    /// armour. Wounds, blood loss and exhaustion act once, through the speed capacity of the sheet;
+    /// the held, the unconscious and the dead do not move; the prone crawl.
     fn move_speed_m_s(&self, sheet: &ActorSheet, mode: MoveMode) -> Known<f64> {
-        self.kernel.move_speed_m_s(sheet, mode)
+        // a sheet the checks refuse: the kernel names the gap
+        let Ok(a) = we_fight::kernel::actor_of(sheet) else { return self.kernel.move_speed_m_s(sheet, mode) };
+        if we_checks::combat::effective_speed(&a) <= 0.0 {
+            return Known::Value(0.0);
+        }
+        let caps = we_checks::actor::capacities(&a);
+        let armor_kg = self.armor_kg.get(&sheet.actor).copied().unwrap_or(0.0);
+        let mover = MoverView {
+            speed_cap: caps.speed,
+            healthy_speed_cap: we_checks::actor::Capacities::of_body(&a.body).speed,
+            lying: a.has(we_checks::actor::Condition::Prone),
+            agility: caps.agility,
+            strength: caps.strength,
+            load_frac: armor_kg / a.body.mass_kg.max(1.0),
+            ..MoverView::light(sheet.age_years, a.body.height_m, a.body.mass_kg)
+        };
+        let gait = match mode {
+            MoveMode::Walk => Gait::Walk,
+            MoveMode::Run => Gait::Run,
+            MoveMode::Sprint => Gait::Sprint,
+        };
+        Known::Value(speed_ms(&mover, gait, &self.ground, &self.body))
     }
     fn rel_angle(&self, arena: &FightArena, observer: ActorId, other: ActorId) -> Option<RelRaw> {
         self.kernel.rel_angle(arena, observer, other)
@@ -332,6 +369,17 @@ impl FightPorts for ScenePorts {
 fn fight_body_env(s: &Scene) -> BodyEnv {
     let ground = s.env.as_ref().map(|e| &e.ground);
     BodyEnv { lux: s.lux(), slope_deg: ground.map(|g| g.slope_deg), surface: ground.map(|g| g.surface), ..BodyEnv::default() }
+}
+
+/// The ground and light the fighters move on (w2 3.11 "locomotion env"): the slope, surface and light of
+/// `fight_body_env`; dry ground indoors is a floor. The slope has no direction, so it slows every way
+/// alike. Water stays with the fight's own water zones (`water_at`, swimming).
+fn fight_ground(s: &Scene) -> MoveEnv {
+    let mut g = MoveEnv::from_body_env(&fight_body_env(s), 0.0);
+    if s.indoors && g.ground == Ground::Dirt {
+        g.ground = Ground::Floor;
+    }
+    g
 }
 
 /// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
@@ -789,5 +837,100 @@ impl Link for BeastLink {
         let ev = BeastLink::step(s);
         s.events.extend(ev);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{add_side, give, room, scene};
+    use we_core::scale::BodyPart;
+
+    const MODES: [MoveMode; 3] = [MoveMode::Walk, MoveMode::Run, MoveMode::Sprint];
+
+    /// Two enemies 15 m apart on level dry ground in daylight.
+    fn field() -> (Scene, ActorId) {
+        let mut s = scene("fight-speed");
+        let a = add_side(&mut s, 1, 2.0, 10.0, 1);
+        add_side(&mut s, 2, 17.0, 10.0, 2);
+        (s, a)
+    }
+    fn speeds(s: &Scene, a: ActorId) -> [f64; 3] {
+        let p = ScenePorts::of(s);
+        MODES.map(|m| p.move_speed_m_s(&s.actors[&a].sheet, m).value().expect("a known speed"))
+    }
+    fn budgets(s: &Scene, a: ActorId) -> [f64; 3] {
+        with_cx(s, |cx, st| MODES.map(|m| we_fight::turns::move_budget(cx, st, &mut we_fight::turns::Budgets::new(), a, m).value().expect("a known budget"))).expect("a fight")
+    }
+
+    #[test]
+    fn ground_light_and_armour_slow_a_fighter() {
+        let (mut flat, a) = field();
+        assert!(open_fight(&mut flat));
+        let (v0, m0) = (speeds(&flat, a), budgets(&flat, a));
+        assert!(0.0 < v0[0] && v0[0] < v0[1] && v0[1] < v0[2], "{v0:?}");
+
+        let slower = |what: &str, change: &dyn Fn(&mut Scene)| {
+            let (mut s, a) = field();
+            change(&mut s);
+            assert!(open_fight(&mut s));
+            let (v, m) = (speeds(&s, a), budgets(&s, a));
+            for (i, mode) in MODES.iter().enumerate() {
+                assert!(v[i] > 0.0 && v[i] < v0[i], "{what}, {mode}: {} m/s, level dry ground {}", v[i], v0[i]);
+                assert!(m[i] > 0.0 && m[i] < m0[i], "{what}, {mode}: {} m, level dry ground {}", m[i], m0[i]);
+            }
+        };
+        slower("a 20 degree slope", &|s| s.env.as_mut().unwrap().ground.slope_deg = 20.0);
+        for surface in [Surface::Mud, Surface::Snow, Surface::Ice, Surface::ShallowWater] {
+            slower(surface.key(), &move |s| s.env.as_mut().unwrap().ground.surface = surface);
+        }
+        slower("darkness", &|s| s.env.as_mut().unwrap().lux = 0.1);
+        slower("25 kg of worn mail", &|s| {
+            let a = crate::fixtures::pid(1);
+            let i = give(s, 50, "mail", ItemKind::Armor, 25.0, a);
+            s.items.get_mut(&i).unwrap().worn = true;
+        });
+    }
+
+    #[test]
+    fn a_floor_is_easier_than_dry_earth() {
+        let (out, a) = field();
+        let mut inside = room("fight-floor");
+        let b = add_side(&mut inside, 1, 2.0, 2.0, 1);
+        let (vo, vi) = (speeds(&out, a), speeds(&inside, b));
+        for (i, mode) in MODES.iter().enumerate() {
+            assert!(vi[i] > vo[i], "{mode}: floor {}, earth {}", vi[i], vo[i]);
+        }
+    }
+
+    #[test]
+    fn wounds_and_conditions_count_once_in_the_speed() {
+        let (mut s, a) = field();
+        s.env.as_mut().unwrap().ground.slope_deg = 10.0;
+        let well = speeds(&s, a);
+        let healthy = s.actors[&a].sheet.clone();
+        let sheet = |s: &mut Scene, change: &dyn Fn(&mut ActorSheet)| {
+            let mut x = healthy.clone();
+            change(&mut x);
+            s.actors.get_mut(&a).unwrap().sheet = x;
+        };
+
+        sheet(&mut s, &|x| x.wounds.push(Wound::new(WoundId(7), Some(BodyPart::LeftLeg), WoundKind::Cut, 3, we_core::time::Instant::at_minute(0))));
+        let lame = speeds(&s, a);
+        let factor = we_checks::actor::WOUND_FACTOR[3];
+        for (i, mode) in MODES.iter().enumerate() {
+            assert!((lame[i] - factor * well[i]).abs() < 1e-9, "{mode}: {} of {}", lame[i], well[i]);
+        }
+
+        let with = |key: &'static str| move |x: &mut ActorSheet| {
+            x.conditions.insert(ConditionKey::new(key).unwrap(), SheetCondition { level: 1, until_s: None });
+        };
+        sheet(&mut s, &with("grabbed"));
+        assert_eq!(speeds(&s, a), [0.0; 3], "held: no step");
+        sheet(&mut s, &with("prone"));
+        let crawl = we_checks::combat::effective_speed(&we_fight::kernel::actor_of(&s.actors[&a].sheet).unwrap());
+        for v in speeds(&s, a) {
+            assert!(v > 0.0 && (v - crawl).abs() < 1e-12, "prone: a crawl, {v} vs {crawl}");
+        }
     }
 }

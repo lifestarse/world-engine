@@ -165,7 +165,7 @@ fn patch_kill_of_the_focus_reaches_the_world_and_rows_reach_knowledge() {
 
 struct FixedRoad(f64);
 impl RoadOracle for FixedRoad {
-    fn road_minutes(&self, _who: PersonId, _site: SiteId, _from: PlaceId, _to: PlaceId) -> Option<f64> {
+    fn road_minutes(&self, _site: SiteId, _from: PlaceId, _to: PlaceId, _pace: &crate::oracles::WalkPace) -> Option<f64> {
         Some(self.0)
     }
 }
@@ -176,18 +176,18 @@ fn commute_lead_comes_from_the_road() {
     let (mut st, ids) = small_world(56, &or, 1, 500);
     let me = ids[0];
     let now = st.now;
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0, "no workplace or road known");
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0, "no workplace or road known");
     let work = PlaceId(70);
     let j = st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job");
     j.place = Some(work);
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: PlaceId(71), pos: None } }], None, now).expect("move");
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0, "no road oracle");
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0, "no road oracle");
     or.roads = Some(Arc::new(FixedRoad(12.2)));
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 13);
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 13);
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: work, pos: None } }], None, now).expect("move");
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0, "already at work");
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0, "already at work");
     or.roads = Some(Arc::new(FixedRoad(f64::INFINITY)));
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0);
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0);
 }
 
 #[test]

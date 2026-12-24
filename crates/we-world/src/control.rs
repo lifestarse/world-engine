@@ -733,12 +733,11 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
                 MenuKind::Go { to } | MenuKind::Leave { to } => {
-                    let site = self.st.people.get(person).map(|p| p.core.site);
-                    let from = self.st.whereabouts.place_of(actor);
-                    let road = match (site, from, self.or.roads.as_ref()) {
-                        (Some(site), Some(from), Some(r)) => r.road_minutes(person, site, from, to),
-                        _ => None,
-                    };
+                    let road = self
+                        .st
+                        .whereabouts
+                        .place_of(actor)
+                        .and_then(|from| self.or.road_minutes(&self.st, person, from, to, now));
                     // Unknown road: the length of the link at 1.4 m/s walking pace (Bohannon 1997).
                     let link_m = self.place_of(person).and_then(|(g, here)| {
                         g.graph

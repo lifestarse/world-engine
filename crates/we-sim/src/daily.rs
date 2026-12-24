@@ -385,15 +385,19 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
     }
     out.extend(apply_deaths(st, &deaths, at));
     out.extend(settle_deaths(st, at));
-    // Wild creatures live in the open: the outside sample, not the dwelling's.
-    let wild = crate::sky::outside_env(st, or, site, at).map(|(_, e)| e).unwrap_or_default();
-    creatures(st, or, site, at, &wild, &ctx, out);
+    creatures(st, or, site, at, &ctx, out);
 }
 
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor
-/// to the boundary, resting, in the outside environment (no rations: wild animals are not fed).
-fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, env: &BodyEnv, ctx: &StepCtx, out: &mut Vec<SimEvent>) {
+/// to the boundary, resting, in the outside environment (no rations: wild animals are not fed). They
+/// live in the open: the outside sample, not the dwelling's. The body step does not read the ground, so
+/// an undecided mud (`sky::MUD_GAP`) changes nothing here and is not reported.
+fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, ctx: &StepCtx, out: &mut Vec<SimEvent>) {
     let ids: Vec<we_core::id::CreatureId> = st.creatures.iter().filter(|(_, c)| c.site == site && c.alive).map(|(id, _)| id).collect();
+    if ids.is_empty() {
+        return;
+    }
+    let env = crate::sky::outside_env(st, or, site, at).map(|(_, e)| e).unwrap_or_default();
     for id in ids {
         let Some(c) = st.creatures.get_mut(id) else { continue };
         let Some(cursor) = c.cursor else {
@@ -407,7 +411,7 @@ fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, 
             continue;
         }
         let mut sink = Vec::new();
-        b.step(dt, env, &BodyAction::default(), ctx, &or.body, &mut sink);
+        b.step(dt, &env, &BodyAction::default(), ctx, &or.body, &mut sink);
         let unfit = wound_row_gap(ActorId::Creature(id), b);
         if !b.vit.alive {
             let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
@@ -1065,5 +1069,95 @@ mod livable_tests {
         assert_eq!(livable(&world(40.0, 0.9), 10.0, 10.0, 1440, from, 30), Some(false));
         // Unknown weather is unknown, not livable by default.
         assert_eq!(livable(&WorldOracles::bare(), 0.0, 0.0, 1440, from, 5), None);
+    }
+}
+
+/// The ageing of bodies in folded time (life:WB-07): the skipped days of `catch_up` and `rollup`.
+#[cfg(test)]
+mod body_age_tests {
+    use super::*;
+    use crate::tests::{oracles, world};
+    use we_core::time::{Span, MINUTES_PER_YEAR};
+
+    fn body(st: &WorldState, pid: PersonId) -> &Body {
+        st.people.get(pid).and_then(|p| p.body.as_ref()).expect("body")
+    }
+
+    fn age_gaps(ev: &[SimEvent]) -> Vec<String> {
+        ev.iter().filter_map(|e| match e {
+            SimEvent::Gap { code } if code.starts_with(BODY_AGE_GAP) => Some(code.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn a_child_folded_past_the_end_of_growth_does_not_depend_on_the_split() {
+        let or = oracles(false);
+        let years = |y: i64| Span::minutes(y * MINUTES_PER_YEAR);
+        // The 8-year-old of the shared world, sure to live through the fold.
+        let start = || {
+            let (mut st, ids) = world(71, &or);
+            let core = &mut st.people.get_mut(ids[4]).expect("child").core;
+            core.dies = core.born.saturating_add(years(90));
+            let born = core.born;
+            (st, ids[4], born)
+        };
+        let (mut one, child, born) = start();
+        rollup(&mut one, born.saturating_add(years(47)));
+        let (mut two, _, _) = start();
+        rollup(&mut two, born.saturating_add(years(20)));
+        let grown = body(&two, child).clone();
+        assert_eq!(grown.profile.age, 20.0);
+        rollup(&mut two, born.saturating_add(years(47)));
+        let (a, b) = (body(&one, child), body(&two, child));
+        assert_eq!((a.profile.age, b.profile.age), (47.0, 47.0));
+        let (ra, rb, rg) = (&a.needs.reserves, &b.needs.reserves, &grown.needs.reserves);
+        for (what, one, two, at_20) in [
+            ("cm", a.profile.cm, b.profile.cm, grown.profile.cm),
+            ("reserves cm", ra.cm, rb.cm, rg.cm),
+            ("kg", ra.kg, rb.kg, rg.kg),
+            ("kg0", ra.kg0, rb.kg0, rg.kg0),
+            ("lean0", ra.lean0_kg, rb.lean0_kg, rg.lean0_kg),
+            ("fat", ra.fat_kg, rb.fat_kg, rg.fat_kg),
+        ] {
+            assert!((one - two).abs() < 1e-9, "{what}: {one} in one fold, {two} in two");
+            assert!((one - at_20).abs() < 1e-9, "{what}: growth ended at 20 with {at_20}, now {one}");
+        }
+    }
+
+    #[test]
+    fn a_body_a_fold_cannot_age_is_a_gap() {
+        let mut or = oracles(false);
+        or.cfg.max_catchup_days = 0;
+        // Outside the -1..=1 the physical body accepts: `grow_to` refuses it.
+        let start = || {
+            let (mut st, ids) = world(72, &or);
+            st.people.get_mut(ids[2]).and_then(|p| p.body.as_mut()).expect("body").profile.fitness = 2.0;
+            let to = st.now.saturating_add(Span::std_days(30));
+            (st, vec![format!("{BODY_AGE_GAP}:{:?}:fitness", ids[2])], to)
+        };
+        let (mut st, want, to) = start();
+        assert_eq!(age_gaps(&rollup(&mut st, to)), want, "rollup");
+        let (mut st, want, to) = start();
+        assert_eq!(age_gaps(&catch_up(&mut st, &or, to)), want, "the skipped days of a catch-up");
+    }
+
+    #[test]
+    fn nobody_ages_past_the_death_inside_skipped_days() {
+        let mut or = oracles(false);
+        or.cfg.max_catchup_days = 0;
+        let (mut st, ids) = world(73, &or);
+        let who = ids[2];
+        let dies = st.now.saturating_add(Span::std_days(3));
+        st.people.get_mut(who).expect("person").core.dies = dies;
+        let until = st.now.saturating_add(Span::std_days(30));
+        let age0 = body(&st, who).profile.age;
+        catch_up(&mut st, &or, until);
+        let core = &st.people.get(who).expect("person").core;
+        assert!(!core.alive);
+        assert_eq!(core.dies, dies);
+        let age = body(&st, who).profile.age;
+        assert!(age > age0, "aged up to the death: {age0} -> {age}");
+        assert!((age - core.age_years(dies)).abs() < 1e-9, "{age} vs {} at death", core.age_years(dies));
     }
 }

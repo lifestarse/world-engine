@@ -34,29 +34,20 @@ pub fn actors(st: &WorldState, site: Option<SiteId>) -> Vec<PersonId> {
         .collect()
 }
 
-/// Commute lead (w1 3.14 `road_lead`): minutes from where the person stands to the workplace;
+/// Commute lead (w1 3.14 `road_lead`): minutes from where the person stands to the workplace when he
+/// sets out at `at` (his own pace on the ground and in the light of that moment);
 /// 0 when already at work, without a workplace, nowhere, in transit, or when the road is unknown.
-pub fn road_lead(st: &WorldState, or: &WorldOracles, pid: PersonId) -> u32 {
+pub fn road_lead(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> u32 {
     let Some(p) = st.people.get(pid) else { return 0 };
     let Some(work) = p.econ.job.as_ref().and_then(|j| j.place) else { return 0 };
     let Some(here) = st.whereabouts.place_of(we_core::id::ActorId::Person(pid)) else { return 0 };
-    if here == work {
-        return 0;
-    }
-    let Some(roads) = or.roads.as_ref() else { return 0 };
-    match roads.road_minutes(pid, p.core.site, here, work) {
-        Some(m) if m.is_finite() && m > 0.0 => m.ceil().min(f64::from(u32::MAX)) as u32,
-        _ => 0,
-    }
+    road_between(st, or, pid, here, work, at)
 }
 
-/// Road minutes between two places of a person's site; 0 when the road is unknown.
-pub(crate) fn road_between(st: &WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId) -> u32 {
-    let (Some(p), Some(roads)) = (st.people.get(pid), or.roads.as_ref()) else { return 0 };
-    if from == to {
-        return 0;
-    }
-    match roads.road_minutes(pid, p.core.site, from, to) {
+/// Road minutes between two places of a person's site when he sets out at `at`; 0 when they are the
+/// same place or the road or his speed is unknown.
+pub(crate) fn road_between(st: &WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId, at: Instant) -> u32 {
+    match or.road_minutes(st, pid, from, to, at) {
         Some(m) if m.is_finite() && m > 0.0 => m.ceil().min(f64::from(u32::MAX)) as u32,
         _ => 0,
     }
@@ -65,10 +56,10 @@ pub(crate) fn road_between(st: &WorldState, or: &WorldOracles, pid: PersonId, fr
 /// Road minutes a role costs before its request runs (w1 3.14, line 813: "run the chosen request
 /// at pm + road"): the commute to the workplace for work, the way home from the workplace for the
 /// roles done at home (the places `action::commute_target` moves the person to). Drinking and
-/// talking happen where the person stands; fleeing pays its own road (`flee`).
-pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role: Role) -> u32 {
+/// talking happen where the person stands; fleeing pays its own road (`flee`). The person sets out at `at`.
+pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role: Role, at: Instant) -> u32 {
     match role {
-        Role::Work => road_lead(st, or, pid),
+        Role::Work => road_lead(st, or, pid, at),
         Role::Drink | Role::Talk | Role::Flee => 0,
         _ => {
             let Some(p) = st.people.get(pid) else { return 0 };
@@ -78,7 +69,7 @@ pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role
             let (Some(here), Some(home)) = (st.whereabouts.place_of(we_core::id::ActorId::Person(pid)), p.ext.home) else { return 0 };
             let work = p.econ.job.as_ref().and_then(|j| j.place);
             if work == Some(here) && home != here {
-                road_between(st, or, pid, here, home)
+                road_between(st, or, pid, here, home, at)
             } else {
                 0
             }
@@ -130,7 +121,7 @@ pub(crate) fn agent_view(st: &WorldState, or: &WorldOracles, actors: &[PersonId]
         pm,
         day_minutes: lt.day_minutes,
         workday: job.is_some_and(|j| cal.is_workday(lt.day, j.workdays)),
-        shift_std: crate::time::shift_with_road(job.and_then(|j| j.shift.as_ref()).map(|s| s.to_std(lt.day_minutes)), road_lead(st, or, pid), lt.day_minutes),
+        shift_std: crate::time::shift_with_road(job.and_then(|j| j.shift.as_ref()).map(|s| s.to_std(lt.day_minutes)), road_lead(st, or, pid, at), lt.day_minutes),
         awake_min: p.and_then(|p| since(p.ext.woke)),
         food_min: p.and_then(|p| since(p.ext.last_meal)),
         drink_min: p.and_then(|p| since(p.ext.last_drink)),
@@ -170,8 +161,8 @@ impl DailyWorld for Daily<'_> {
     fn view(&self, pid: PersonId, pm: i64) -> AgentView {
         agent_view(self.st, self.or, &self.actors, pid, pm)
     }
-    fn road_minutes(&self, pid: PersonId, role: Role) -> u32 {
-        role_road_minutes(self.st, self.or, pid, role)
+    fn road_minutes(&self, pid: PersonId, role: Role, pm: i64) -> u32 {
+        role_road_minutes(self.st, self.or, pid, role, Instant::at_minute(pm))
     }
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32 {
         self.st.clock_of(pid).local(Instant::at_minute(pm)).minute

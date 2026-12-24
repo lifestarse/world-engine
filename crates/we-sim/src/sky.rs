@@ -6,10 +6,14 @@ use crate::oracles::{WeatherSample, WorldOracles};
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use we_contracts::body::BodyEnv;
+use we_contracts::env::SWIM_DEPTH_FRAC;
 use we_contracts::scales::Surface;
 use we_core::id::SiteId;
 use we_core::math;
 use we_core::time::Instant;
+use we_environ::cell::CellClimate;
+use we_environ::ground::{ground_at, FootingReason, GroundCell, GroundCtx};
+use we_environ::weather::MOIST_H;
 
 /// Sun above this elevation = day (USNO: disc radius 16' + refraction 34'), degrees (s10 4.7).
 pub const DAY_ELEV_DEG: f64 = -0.833;
@@ -86,30 +90,75 @@ pub fn slope_deg(or: &WorldOracles, lat: f64, lon: f64) -> Option<f64> {
     g.slope_deg.is_finite().then(|| g.slope_deg.clamp(0.0, 90.0))
 }
 
-/// \[NEW\] The ground surface an hour of weather makes (rain and snow in mm water equivalent): snow
-/// falling at or below freezing lies, rain makes mud, otherwise the ground is dry.
-pub fn surface_of(rain_mm: f64, snow_mm: f64, air_c: f64) -> Surface {
-    if snow_mm > 0.0 && air_c <= 0.0 {
-        Surface::Snow
-    } else if rain_mm > 0.0 {
-        Surface::Mud
+/// \[NEW\] Rain and snow of a sample, mm/h water equivalent: the one split for every reader of a
+/// `WeatherSample`. A `snow_mm_h` above 0 is the sample's own split. 0 means that it gives none (the
+/// planet's weather always has a snow part at or below 0 C, so only constant and older saved samples
+/// come without): then all of it is snow at or below 0 C and rain otherwise. Precipitation that is
+/// not a finite number counts as none.
+pub fn rain_and_snow(w: &WeatherSample) -> (f64, f64) {
+    let p = if w.precip_mm_h.is_finite() { w.precip_mm_h.max(0.0) } else { 0.0 };
+    if w.snow_mm_h > 0.0 {
+        let snow = w.snow_mm_h.min(p);
+        (p - snow, snow)
+    } else if w.air_c <= 0.0 {
+        (0.0, p)
     } else {
-        Surface::Dry
+        (p, 0.0)
     }
 }
 
-/// Body environment outdoors from a weather sample, the light and the slope at the point (None =
-/// unknown). The surface follows from the sample's precipitation, split by its own `snow_mm_h` or,
-/// without one, as rain above 0 C and as snow at or below.
-pub fn body_env(w: &WeatherSample, lux: Option<f64>, slope_deg: Option<f64>) -> BodyEnv {
-    let p = w.precip_mm_h.max(0.0);
-    let (rain, snow) = if w.snow_mm_h > 0.0 {
-        ((p - w.snow_mm_h).max(0.0), w.snow_mm_h.min(p))
-    } else if w.air_c > 0.0 {
-        (p, 0.0)
-    } else {
-        (0.0, p)
-    };
+/// \[NEW\] What the weather of the last `MOIST_H` hours tells about open earth at a point.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct OutsideGround {
+    /// Snow, ice or mud the window shows; None = unknown. Never `Dry`: snow older than the window may
+    /// still lie, and no state of the snowpack is kept to rule it out.
+    pub surface: Option<Surface>,
+    /// Snow of the window that still lies, mm water equivalent: the least there is, older snow is unknown.
+    pub snow_we_mm: f64,
+    /// Rain fell on the earth and `env.mud_rain_mm` has no value, so whether it is mud is undecided
+    /// (s01 3.9: never mud then, and a gap). The user of the ground records `MUD_GAP`.
+    pub mud_unknown: bool,
+}
+
+/// Snow share of an hour's precipitation from which it is snow alone: the limit of the weather
+/// engine's `precip_kind`. Its split never reaches 1 (a logistic of the wet bulb), so the little that
+/// is left as rain in a snowfall does not wet the ground, or every snowfall in frost would be ice.
+pub const SNOW_ALONE_SHARE: f64 = 0.9;
+
+/// Gap code of `OutsideGround::mud_unknown`: the unset owner value (s01 3.9).
+pub const MUD_GAP: &str = "env.mud_rain_mm";
+
+/// \[NEW\] The open ground at a point (s09 3.16 `ground_at` on earth, over the `MOIST_H` hours that end
+/// with the hour of `at`). None when the weather of that hour is unknown.
+pub fn outside_ground(or: &WorldOracles, lat: f64, lon: f64, at: Instant) -> Option<OutsideGround> {
+    let wx = or.weather.as_ref()?.as_ref();
+    let now = wx.at(lat, lon, at)?;
+    Some(ground_over(wx, lat, lon, at, &now, or.cfg.mud_rain_mm))
+}
+
+/// `outside_ground` with the sample `now` of `at` already read. Snow counts as lying while no hour
+/// since its fall was above freezing; a thaw or an hour without a sample leaves its remainder unknown.
+fn ground_over(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, at: Instant, now: &WeatherSample, mud_rain_mm: Option<f64>) -> OutsideGround {
+    let mut cell = CellClimate::default();
+    for back in (0..MOIST_H as i64).rev() {
+        let hour = if back == 0 { Some(*now) } else { wx.at(lat, lon, at.saturating_add(we_core::time::Span::minutes(-60 * back))) };
+        let Some(w) = hour else {
+            cell.snow.swe_mm = 0.0;
+            continue;
+        };
+        let (rain, snow) = rain_and_snow(&w);
+        cell.rain.push(if snow >= SNOW_ALONE_SHARE * (rain + snow) { 0.0 } else { rain });
+        cell.snow.swe_mm = if w.air_c > 0.0 { 0.0 } else { cell.snow.swe_mm + snow };
+    }
+    // Dry land: the body height only grades the depth of water.
+    let ctx = GroundCtx { water_depth_m: 0.0, height_m: 0.0, swim_frac: SWIM_DEPTH_FRAC, air_c: Some(now.air_c), indoors: false, mud_rain_mm };
+    let g = ground_at(&GroundCell::default(), &cell, &ctx);
+    OutsideGround { surface: (g.at.surface != Surface::Dry).then_some(g.at.surface), snow_we_mm: g.at.snow_we_mm, mud_unknown: g.reasons.contains(&FootingReason::MudUnknown) }
+}
+
+/// Body environment outdoors from a weather sample and the light, the slope and the ground surface
+/// at the point (None = unknown).
+pub fn body_env(w: &WeatherSample, lux: Option<f64>, slope_deg: Option<f64>, surface: Option<Surface>) -> BodyEnv {
     BodyEnv {
         air_c: Some(w.air_c),
         rh: Some(w.rh.clamp(0.0, 1.0)),
@@ -117,17 +166,27 @@ pub fn body_env(w: &WeatherSample, lux: Option<f64>, slope_deg: Option<f64>) -> 
         depth_m: Some(0.0),
         lux,
         slope_deg,
-        surface: Some(surface_of(rain, snow, w.air_c)),
+        surface,
         ..BodyEnv::default()
     }
 }
 
-/// One outside weather sample for a site (w1 3.15 step 2, 3.27 `outside_env`).
+/// The outside weather sample at a site alone, for callers that need no light and no ground
+/// (`outside_env` also samples the terrain, the sun and the hours before).
+pub fn outside_weather(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<WeatherSample> {
+    let s = st.sites.get(site)?;
+    or.weather.as_ref()?.at(s.lat, s.lon, at)
+}
+
+/// One outside weather sample for a site with the body environment it makes (w1 3.15 step 2, 3.27
+/// `outside_env`).
 pub fn outside_env(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<(WeatherSample, BodyEnv)> {
     let s = st.sites.get(site)?;
-    let w = or.weather.as_ref()?.at(s.lat, s.lon, at)?;
+    let wx = or.weather.as_ref()?.as_ref();
+    let w = wx.at(s.lat, s.lon, at)?;
     let lux = sun_elevation(st, or, s.lat, s.lon, at).map(|e| lux_outdoor(e, w.cloud));
-    Some((w, body_env(&w, lux, slope_deg(or, s.lat, s.lon))))
+    let ground = ground_over(wx, s.lat, s.lon, at, &w, or.cfg.mud_rain_mm);
+    Some((w, body_env(&w, lux, slope_deg(or, s.lat, s.lon), ground.surface)))
 }
 
 /// Air temperature a hearth keeps in a dwelling through the cold season, C \[NEW\] \[unverified\]
@@ -403,37 +462,113 @@ mod ground_tests {
             .expect("sloping land")
     }
 
-    #[test]
-    fn body_env_carries_light_and_slope_and_reads_the_surface_from_the_weather() {
-        let e = body_env(&sample(10.0, 2.0, 0.0), Some(123.0), Some(7.5));
-        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(123.0), Some(7.5), Some(Surface::Mud)));
-        let e = body_env(&sample(-5.0, 2.0, 0.0), None, None);
-        assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, Some(Surface::Snow)), "unknown stays unknown");
-        // (air C, precipitation, its snow part) -> surface.
-        for (air, p, snow, want) in [
-            (10.0, 0.0, 0.0, Surface::Dry),
-            (-5.0, 0.0, 0.0, Surface::Dry),
-            (0.0, 1.0, 0.0, Surface::Snow),
-            (0.1, 1.0, 0.0, Surface::Mud),
-            // The sample's own split: sleet is mud above freezing and lies at or below it; pure
-            // snow above freezing melts as it falls and leaves no rain.
-            (1.0, 2.0, 0.5, Surface::Mud),
-            (-1.0, 2.0, 0.5, Surface::Snow),
-            (1.0, 2.0, 2.0, Surface::Dry),
-        ] {
-            assert_eq!(body_env(&sample(air, p, snow), None, None).surface, Some(want), "{air} C, {p} mm/h, snow {snow}");
+    /// Hourly weather back from `now`: the first sample is the current hour; None or beyond the list
+    /// = unknown.
+    struct Hours {
+        now: Instant,
+        back: Vec<Option<WeatherSample>>,
+    }
+    impl crate::oracles::WeatherOracle for Hours {
+        fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
+            let h = usize::try_from((self.now.minute().0 - at.minute().0) / 60).ok()?;
+            self.back.get(h).copied().flatten()
         }
     }
 
+    /// The ground at the end of the hours (current hour first) under a mud threshold.
+    fn ground(back: &[Option<WeatherSample>], mud_rain_mm: Option<f64>) -> OutsideGround {
+        let now = Instant::at_minute(10_000);
+        let mut or = WorldOracles::bare();
+        or.cfg.mud_rain_mm = mud_rain_mm;
+        or.weather = Some(Arc::new(Hours { now, back: back.to_vec() }));
+        outside_ground(&or, 45.0, 10.0, now).expect("the current hour is known")
+    }
+
     #[test]
-    fn outside_env_of_a_bare_world_knows_the_surface_but_not_the_light_or_the_slope() {
+    fn body_env_carries_light_slope_and_surface_and_keeps_the_unknown() {
+        let w = sample(10.0, 2.0, 0.0);
+        let e = body_env(&w, Some(123.0), Some(7.5), Some(Surface::Ice));
+        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(123.0), Some(7.5), Some(Surface::Ice)));
+        let e = body_env(&w, None, None, None);
+        assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, None));
+    }
+
+    #[test]
+    fn precipitation_is_split_by_the_sample_or_else_by_the_air() {
+        // (air C, precipitation, its snow part) -> (rain, snow).
+        for (air, p, snow, want) in [
+            (10.0, 2.0, 0.0, (2.0, 0.0)),
+            (0.1, 2.0, 0.0, (2.0, 0.0)),
+            (0.0, 2.0, 0.0, (0.0, 2.0)),
+            (-1.0, 2.0, 0.0, (0.0, 2.0)),
+            (1.0, 2.0, 0.5, (1.5, 0.5)),
+            (-1.0, 2.0, 0.5, (1.5, 0.5)),
+            (1.0, 2.0, 3.0, (0.0, 2.0)),
+            (10.0, -1.0, 0.0, (0.0, 0.0)),
+            (10.0, f64::NAN, 0.0, (0.0, 0.0)),
+            (10.0, f64::INFINITY, 0.0, (0.0, 0.0)),
+            // Without a temperature there is no frost to make it snow.
+            (f64::NAN, 2.0, 0.0, (2.0, 0.0)),
+        ] {
+            assert_eq!(rain_and_snow(&sample(air, p, snow)), want, "{air} C, {p} mm/h, snow {snow}");
+        }
+    }
+
+    /// s01 3.9: without `env.mud_rain_mm` rain never makes mud, and the undecided mud is reported.
+    #[test]
+    fn rain_makes_mud_only_from_the_decided_threshold_over_the_moist_window() {
+        let (rain, calm) = (Some(sample(10.0, 2.0, 0.0)), Some(sample(10.0, 0.0, 0.0)));
+        let unknown = OutsideGround { surface: None, snow_we_mm: 0.0, mud_unknown: false };
+        for p in [0.1, 2.0, 50.0] {
+            assert_eq!(ground(&[Some(sample(10.0, p, 0.0)), calm, calm], None), OutsideGround { surface: None, snow_we_mm: 0.0, mud_unknown: true }, "{p} mm");
+        }
+        let mud = OutsideGround { surface: Some(Surface::Mud), snow_we_mm: 0.0, mud_unknown: false };
+        assert_eq!(ground(&[rain, rain, rain], Some(5.0)), mud, "6 mm in three hours");
+        assert_eq!(ground(&[rain, rain, calm], Some(5.0)), unknown, "4 mm");
+        assert_eq!(ground(&[calm, calm, Some(sample(10.0, 6.0, 0.0))], Some(5.0)), mud, "the window, not the current hour");
+        assert_eq!(ground(&[calm, calm, calm, Some(sample(10.0, 6.0, 0.0))], Some(5.0)), unknown, "rain before the window");
+        assert_eq!(ground(&[calm, calm, calm], None), unknown, "no rain, nothing undecided");
+    }
+
+    #[test]
+    fn snow_and_ice_outlast_the_hour_they_formed_in_and_bare_ground_is_never_claimed() {
+        let (frost, snow) = (Some(sample(-10.0, 0.0, 0.0)), Some(sample(-10.0, 2.0, 2.0)));
+        let surface = |back: &[Option<WeatherSample>]| ground(back, None).surface;
+        assert_eq!(surface(&[snow, frost, frost]), Some(Surface::Snow));
+        assert_eq!(surface(&[Some(sample(0.0, 1.0, 0.0)), frost, frost]), Some(Surface::Snow), "precipitation at freezing without a split");
+        assert_eq!(surface(&[frost, frost, snow]), Some(Surface::Snow), "it stopped snowing, the snow lies");
+        assert_eq!(ground(&[frost, snow, snow], None).snow_we_mm, 4.0);
+        // The weather engine leaves a trace of rain in every snowfall: that is snow, not ice.
+        for air in [-1.0, -5.0, -10.0] {
+            let part = we_sky::weather::physics::snow_fraction(air);
+            assert!(part < 1.0, "{air} C: {part}");
+            let fall = Some(sample(air, 2.0, 2.0 * part));
+            assert_eq!(surface(&[fall, fall, fall]), Some(Surface::Snow), "{air} C, snow share {part}");
+        }
+        assert_eq!(surface(&[frost, frost, frost, snow]), None, "older snow is unknown, not dry ground");
+        assert_eq!(surface(&[frost, Some(sample(5.0, 0.0, 0.0)), snow]), None, "a thaw leaves an unknown rest");
+        assert_eq!(surface(&[frost, None, snow]), None, "so does an unknown hour");
+        assert_eq!(surface(&[Some(sample(1.0, 2.0, 2.0)), frost, frost]), None, "snow falling above freezing");
+        let rain = Some(sample(3.0, 1.0, 0.0));
+        assert_eq!(surface(&[frost, frost, rain]), Some(Surface::Ice), "rain, then frost");
+        assert_eq!(surface(&[Some(sample(-1.0, 2.0, 0.5)), None, None]), Some(Surface::Ice), "freezing rain needs no earlier hour");
+    }
+
+    #[test]
+    fn outside_env_of_a_bare_world_reads_the_ground_but_not_the_light_or_the_slope() {
         let mut or = WorldOracles::bare();
         let (st, site) = world_at(45.0, 10.0);
         assert!(outside_env(&st, &or, site, st.now).is_none(), "no weather, no environment");
-        or.weather = Some(Arc::new(Const(sample(10.0, 1.0, 0.0))));
-        let (_, e) = outside_env(&st, &or, site, st.now).expect("env");
-        assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, Some(Surface::Mud)));
+        assert!(outside_weather(&st, &or, site, st.now).is_none() && outside_ground(&or, 45.0, 10.0, st.now).is_none());
+        let w = sample(10.0, 2.0, 0.0);
+        or.weather = Some(Arc::new(Const(w)));
+        let (got, e) = outside_env(&st, &or, site, st.now).expect("env");
+        assert_eq!((got, outside_weather(&st, &or, site, st.now)), (w, Some(w)));
+        assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, None), "no mud without env.mud_rain_mm");
         assert_eq!(slope_deg(&or, 45.0, 10.0), None);
+        or.cfg.mud_rain_mm = Some(5.0);
+        let (_, e) = outside_env(&st, &or, site, st.now).expect("env");
+        assert_eq!(e.surface, Some(Surface::Mud), "6 mm in the window");
     }
 
     #[test]
@@ -451,7 +586,7 @@ mod ground_tests {
         let (st, site) = world_at(lat, lon);
         let (_, e) = outside_env(&st, &or, site, st.now).expect("env");
         let elev = sun_elevation(&st, &or, lat, lon, st.now).expect("sun");
-        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(lux_outdoor(elev, w.cloud)), Some(want), Some(Surface::Dry)));
+        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(lux_outdoor(elev, w.cloud)), Some(want), None));
     }
 
     #[test]

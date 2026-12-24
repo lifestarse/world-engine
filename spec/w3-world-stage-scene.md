@@ -346,11 +346,13 @@ None. `daylight() = outside.is_day` (one formula of day for the whole engine); N
 
 Body environment for the body tick:
 ~~~
-body_env = { in_water: false, air_c: env.air_c?, rh: env.humidity/100? } + body_water(env)
+body_env = { in_water: false, air_c: env.air_c?, rh: env.humidity? } + body_water(env)
 body_water(env) = { water_c: env.water.temp_c? ;
                     depth_m: env.water.depth_m  only if > 0 ; flow_ms: env.water.flow_ms only if depth present }
 // depth 0 or None both mean "no water data"
 ~~~
+[PY: `humidity` is in percent, so `rh = humidity/100`. Rust: `EnvPoint.humidity` is already a share 0..1 (w2
+`Scene.env`), the unit of `BodyEnv.rh` (s01 3.7), so it is passed on undivided.]
 Per actor (`env_of`): wet if `place.medium == water`, else if the fight env has a water zone at the actor's xy
 (`water_at`) -> `depth_m`, `flow_ms = hypot(flow vector)` of that point replace the general ones. Wet ->
 `in_water = true` and `water_clean = place.kind in {well, spring}` (when the kind is known; absent key = body

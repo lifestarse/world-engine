@@ -31,8 +31,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused.
-pub const SNAPSHOT_FORMAT: u32 = 3;
+/// daily again and is refused. 4: `EnvPoint.humidity` of an open scene (`Scene.env`,
+/// `Scene.outside`) is a share 0..1; format 3 stored percent, and the scene would read 60 % as the
+/// share 60.0 until the next world minute, so a format-3 save is refused.
+pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1039,6 +1041,7 @@ impl WorldEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{LoadError, RollbackError};
     use we_core::record::MemStore;
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -1065,5 +1068,29 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// A format-3 save holds the humidity of its open scenes in percent. The shape is the same,
+    /// so only the format number keeps it from being read as a share: it is refused, both as a
+    /// save to open and as a save point to return to.
+    #[test]
+    fn a_save_with_humidity_in_percent_is_refused() {
+        let mut e = bare(8, 4);
+        let bytes = e.snapshot_bytes().expect("a fresh world serializes");
+        let mut old: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
+        old["format"] = 3.into();
+        let bytes = canon::to_canon_bytes(&old).expect("canonical");
+        let kept = e
+            .record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the store takes any bytes")
+            .seq;
+        let back = e.rollback(kept).expect_err("a format-3 save point");
+        assert!(matches!(back, RollbackError::Snapshot(_)), "{back:?}");
+        match Engine::open(e.into_store(), None) {
+            Err(LoadError::Snapshot(m)) => assert_eq!(m, "format 3"),
+            Err(other) => panic!("refused for another reason: {other:?}"),
+            Ok(_) => panic!("a format-3 save was opened"),
+        }
     }
 }

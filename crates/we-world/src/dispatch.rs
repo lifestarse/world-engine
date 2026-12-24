@@ -292,7 +292,7 @@ impl<S: EventStore> Engine<S> {
             // Unknown light is not enough light (gaps are never guessed); the caller records the gap.
             act.place.lux_ok = lux.is_some_and(|l| l >= LUX_OK);
             if let Some(w) =
-                we_sim::sky::outside_env(&self.st, &self.or, p.core.site, now).map(|w| w.0)
+                we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now)
             {
                 act.place.rain = !act.place.indoors && w.precip_mm_h > 0.0;
                 act.place.wind = !act.place.indoors && w.wind_m_s >= WINDY_M_S;

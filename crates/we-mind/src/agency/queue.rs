@@ -77,8 +77,10 @@ pub trait DailyWorld {
     fn econ(&self, pid: PersonId) -> Option<&Econ>;
     /// Planner inputs at pm.
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs;
-    /// Road minutes to where the role is done (0 = here).
-    fn road_minutes(&self, _pid: PersonId, _role: Role) -> u32 {
+    /// Road minutes to where the role is done (0 = here) for a person who sets out at personal minute
+    /// `pm`. The road may depend on the weather: read it at `pm`, never at the world clock, which
+    /// depends on how the run was cut into steps.
+    fn road_minutes(&self, _pid: PersonId, _role: Role, _pm: i64) -> u32 {
         0
     }
     /// Judge (and, if the world wants, commit) a request starting at `at`; Ok(minutes) or Err(law key).
@@ -177,7 +179,7 @@ pub fn step_people(world: &mut dyn DailyWorld, plans: &mut BTreeMap<PersonId, Pl
                 _ => pick(world, pid, &view, cfg),
             };
             let Some(c) = cand else { break };
-            let road = world.road_minutes(pid, c.role);
+            let road = world.road_minutes(pid, c.role, pm);
             match world.run(pid, &c.req, pm + i64::from(road)) {
                 Ok(min) => {
                     let target = c.req.target.as_ref().and_then(|t| t.actor()).and_then(|a| a.person());

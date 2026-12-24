@@ -215,6 +215,53 @@ Still open (new):
   `req_sim_29_an_unfit_wound_is_one_gap_of_the_world`, `req_sim_29_an_unfit_wound_of_a_creature_is_one_gap`
   (`src/tests_body_wiring.rs`) and we-world `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`.
 - life:WB-07 DONE, not yet built: `daily::age_body` ages each living person's body after its daily step and at the end
-  of a fold (tests `wb07_*` in the same file, not yet run). Goldens may move; none was blessed.
+  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 24). Goldens will move, see the list below; none was blessed.
+- DONE, not yet built (REQ-BODY-2): roads are walked at the pace of the person (`oracles::WalkPace`,
+  `WorldOracles::road_minutes`), no longer at `WALK_KMH`. `road_lead`, `role_road_minutes` and we-mind
+  `DailyWorld::road_minutes` take the minute the person sets out: the road depends on the weather, and the world clock
+  depends on how an advance is cut (test `a_commute_reads_the_weather_of_its_own_minute`).
+- DONE, not yet built: `SimConfig.mud_rain_mm` (owner value, None by default; pending key `sim.mud_rain_mm`).
+  OPEN: `WorldConfig.env.mud_rain_mm` of we-contracts is a second home of the value; nothing maps a `WorldConfig` to
+  `EngineConfig` yet.
+- OPEN, cost: every plan of an NPC away from its workplace reads the terrain slope, the sun and three weather hours for
+  its commute. Measure it on a planet; the slope of a site is constant and can be cached.
 - Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN. Branch
   fix/r1-hazards-places changes the hazards code.
+
+### Goldens this branch moves (for the build step; from reading the code, nothing was run)
+
+Three we-world tests will fail in `check_golden` until the dedicated bless step. They passed
+before this branch (commit messages of e2419f1 and 8b28c41).
+
+| test | golden | keys that change |
+|---|---|---|
+| `tests/golden_matrix.rs::golden_matrix` | matrix.json | all 14: `bare_s3_p40`, `planet_s1_p8`, `planet_s2_p8` |
+| `tests/genesis_full.rs::full_genesis_builds_a_home_in_a_country_and_is_deterministic` | genesis.json | `genesis`, `after_30h` |
+| `tests/stage_env.rs::scene_goldens` | scenes.json | `fight_seed5`, `controlled_seed9`; `fight_scene_events` may |
+
+Causes:
+1. Every fingerprint, the `genesis` ones included: `SNAPSHOT_FORMAT` 3 -> 4 (we-world engine.rs, humidity as a share).
+   The number is the `format` field of the snapshot, and the fingerprint is the hash of the snapshot. The new
+   serialized field `SimConfig.mud_rain_mm` (inside `EngineConfig`) does the same.
+2. `d1`, `d30`, `y1`, `y1000` and `after_30h`: life:WB-07. `daily::age_body` runs at every local-day boundary and
+   rewrites the age, height, body water, effort and `phys` of every living resident no scene holds; a child also gains
+   mass. The bodies are in the snapshot. No seed escapes it. In `y1000` everybody dies in the skip, but the dead keep
+   the body they had aged to. The commute minutes of
+   NPCs change too (`WalkPace`).
+3. scenes.json: the air of a scene body has its real humidity (it was read as saturated), and the speeds of the cast
+   and of the fight follow the ground, the light and the load (requests/we-world.md, `load_speeds`, `fight_ground`).
+
+What must hold; anything else is a regression, not a golden to bless:
+- Cause 1 is the only one that reaches the `genesis` keys: nobody is aged or stepped before the first advance. Check it
+  before the bless: a throwaway local run with `SNAPSHOT_FORMAT` set back to 3 and `SimConfig.mud_rain_mm` marked
+  `#[serde(skip)]` must give the old values: `17b64aad...` (`planet_s1_p8.genesis` and `genesis` of genesis.json),
+  `a23f1dfa...` (`planet_s2_p8.genesis`), `a45d7792...` (`bare_s3_p40.genesis`). Do not commit that run.
+- `planet_s1_p8.genesis` and `genesis` of genesis.json are the same world and stay equal to each other. `year`, `seed`,
+  `persons` and `subdiv` of genesis.json do not change.
+- The three tests assert determinism, window events and the course of the fight before `check_golden`. A failure there
+  is a bug. The save-and-reopen check of the genesis test comes after `check_golden`, so it runs only once that golden
+  is blessed.
+- `tests/golden_log.rs` keeps passing, since no golden file was edited.
+
+Bless later, in the dedicated step and not on this branch: one test per run, `WE_BLESS=1`, `WE_BLESS_ONLY=<test>` and
+`WE_BLESS_REASON` with a reason per key.

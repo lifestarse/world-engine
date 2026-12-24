@@ -849,9 +849,10 @@ each actor's consecutive `pm` satisfy `pm_next = pm + max(cost.minutes, 30)`; `(
      continue;
    * else if `clock > daily_m`: `deaths += body_tick(pid, daily_m, clock, dice, weather)`; `daily_m = clock`.
    So the body integrates **continuously on every clock move**, not once a day.
-   [Rust: after its step each living person's body is aged to the identity age, `Body::grow_to` (s06 8.10; daily,
-   finer than its birthday or monthly step), so children grow; also at the end of a folded stretch (the skipped days
-   of a catch-up, the rollup), where no body steps. A body held by a scene is left alone and catches up at the next
+   [Rust, DECISIONS.md 24: after its step each living person's body, adults included, is aged to the absolute identity
+   age, `Body::grow_to` (s06 8.10), every day and not at birthdays or monthly, so children grow and the age-bound
+   norms of adults follow; also at the end of a folded stretch (the skipped days of a catch-up, the rollup), where no
+   body steps. A body held by a scene is left alone and catches up at the next
    daily tick. A body that refuses the age is the gap `sim.body.age`. Wild creatures have no identity age and are
    not aged.]
 4. Knowledge upkeep (only if the head has a body): `got = upkeep.tick(ledger, clock, state, minutes_per_year, day_min)`;
@@ -897,7 +898,8 @@ e. **Reserves and water**. `onscreen = onscreen_m >= t1 - day_min` (the person a
    * If on-screen, or the owner decision `world.daily.offscreen_fed` is false: take `intake` (kcal, ml, met) and
      `sweat_ml` off the body, add `diuresis_ml`, add insensible loss
      `thermal.insensible_ml(M = MET_W_M2 * met (default met 1.0), p_a = humidity/100 * p_sat_kpa(air_c) * 1000 Pa,
-     A = bsa_m2(phys), seconds)` (no weather -> gap "no weather for insensible loss", term omitted), then
+     A = bsa_m2(phys), seconds)` (no weather -> gap "no weather for insensible loss", term omitted)
+     [Rust: humidity is a share 0..1 (`WeatherSample.rh`, `BodyEnv.rh`), so `p_a = rh * p_sat_kpa(air_c) * 1000 Pa`], then
      `(reserves, events) = starvation.step_reserves(reserves, minutes, intake)`; events that are death strings
      (Python: start with "смерть") are deaths.
    * Else (**off-screen day**, proposed default `offscreen_fed = true`: "a day without a single action counts as lived
@@ -1088,6 +1090,9 @@ arrivals `[{person, place, t}]`, mirrored.
 #### 3.21.4 Road time and speed
 `road_minutes(pid, from?, to)`: from defaults to where the person stands; same place -> 0; no route -> +inf; else
 `travel.minutes(travel.route(graph, from, to), speed_fn, None, graph, body_view = {age})`; unknown speed -> None.
+[Rust: `WorldOracles::road_minutes(st, who, from, to, at)` walks at the pace of the person's own body (age, wounds,
+effort, carried gear) on the ground and in the light outside at `at`, the minute he sets out, never the world clock;
+links between two inside places are walked on a level dry floor. No bicycle yet.]
 `speed_fn(kind, medium, env)`: only on land; walking = `locomotion.speed_ms({age}, "walk", env)`; on links of kind
 street or road the maximum of walking and **bicycle** speed if the person owns a bicycle (thing "велосипед") and it is
 parked at the departure place: `transport.bike_speed_ms(power = exertion.critical_power_w(effort_of_view(view)),

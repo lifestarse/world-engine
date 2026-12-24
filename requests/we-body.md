@@ -64,12 +64,14 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 - NEW (we-sim 29): `Wound::fits_schema` and `DataGap::WoundRow`. A wound outside the schema neither bleeds nor
   heals, stays after the valid wounds, and `Body::step` records the gap in `Body::gaps` (test
   `a_wound_outside_the_schema_neither_bleeds_nor_heals`). **Request to we-sim:** report the gap as the w1 3.15 c
-  gap.
-- NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, env, reaction_ms, ctx, params)` and
-  `Body::action_seconds(kind, ..)`. The port is still OPEN: it needs a we-contracts `BodyTiming` port and a we-links
+  gap. Done in we-sim: see the r1-body-wiring section below.
+- NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, env, reaction_ms, ctx, params)`. A caller times an
+  action with `timing::action_seconds(kind, &body.timing_view(..), params)`; the wrapper `Body::action_seconds` was
+  deleted, since only its own tests used it. The port is still OPEN: it needs a we-contracts `BodyTiming` port and a we-links
   implementation.
 - FIXED: the `hold_in_water` doc line sits on `hold_in_water` again (round 4 had put it on `faint_from_fight`).
-- OPEN: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10.
+- OPEN on 2026-12-20: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10. The current list ends the
+  r1-body-wiring section below.
 
 ## r1-body-wiring status (2026-12-25)
 
@@ -77,9 +79,21 @@ Code and tests are written; the branch had not been compiled or run when this wa
 
 - DONE: item 2 - `MoveEnv::from_body_env(&BodyEnv, load_kg)` and `From<Surface> for Ground` (tests
   `body_env_sets_the_move_cost`, `body_env_cliff_has_no_speed_and_no_nan`, `body_env_unknowns_and_every_surface`).
-  `Body::timing_view` and `Body::action_seconds` take the `MoveEnv`; we-world `pending_seconds` passes the ground and
-  light of the scene (test `the_ground_and_light_of_the_scene_set_the_seconds_of_a_step`). we-sim `sky::body_env`,
-  `outside_env` and the dwelling, we-links `open_fight` and we-world `outside_point` fill lux, slope and surface.
+  `Body::timing_view` takes the `MoveEnv`; we-world `pending_seconds` passes the ground and
+  light of the scene (test `the_ground_and_light_of_the_scene_set_the_seconds_of_a_step`) and the carried gear as
+  `load_kg` (test `carried_gear_slows_a_timed_step_but_not_hand_work`). we-world `Engine::load_speeds` uses the same
+  `MoveEnv` for the walk and run speeds of the people in a scene, so slope, surface, light, age, wounds and load change
+  the metres they cover (test `an_approach_covers_the_metres_of_this_body_on_this_ground`). we-links
+  `ScenePorts::move_speed_m_s` walks, runs and sprints through `speed_ms` on the ground and light of the fight plus the
+  worn armour (tests `ground_light_and_armour_slow_a_fighter`, `a_floor_is_easier_than_dry_earth`,
+  `wounds_and_conditions_count_once_in_the_speed`). we-sim `WalkPace` does the same for the roads of a settlement. we-sim `sky::body_env` and
+  `outside_env`, we-links `open_fight` and we-world `outside_point` fill lux, slope and surface (an unknown lux or
+  slope stays None in the first three; `outside_point` without a slope is a bare world, whose
+  ground is level).
+  The dwelling (`sky::room`, behind `sheltered_env` and `shelter_slices`) fills only slope (level) and surface (dry):
+  its lux stays None, and `from_body_env` reads an unknown lux as no slowing by darkness.
+  The outdoor surface follows s09 3.16 `ground_at` over the `MOIST_H` window (`sky::outside_ground`): an unknown surface
+  stays None in the BodyEnv, and rain makes mud only from `SimConfig.mud_rain_mm` (unset = the gap `env.mud_rain_mm`).
   The slope of a BodyEnv is unsigned, so it is read as uphill. we-links `travel_minutes` still walks on flat dry
   ground: it covers a whole route, and links carry no ground.
 - DONE: item 5 - `types` has the total `From<&BodyEvent> for we_contracts::body::BodyEvent` and
@@ -90,7 +104,16 @@ Code and tests are written; the branch had not been compiled or run when this wa
   a we-body event; Unconscious, IllDeath, PoisonDeath, Panic, Shaken and Hangover have no we-body kind.
 - DONE: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the skipped days of a catch-up and the
   rollup (tests `wb07_*` in crates/we-sim/src/tests_body_wiring.rs). A refusal is the gap `sim.body.age`. `grow_to` is
-  now all or nothing (test `a_refused_grow_to_changes_nothing`).
+  now all or nothing (test `a_refused_grow_to_changes_nothing`), stops the growth at `GROWTH_END_Y` also inside one call,
+  and splits growth tissue by the change of the reference body's Deurenberg fat, so the result does not depend on how
+  the years are split, except for a body that runs out of fat (tests `growth_ends_at_20_also_inside_one_call`,
+  `growth_tissue_follows_the_curve_whatever_the_step`, `growth_takes_no_more_fat_than_the_body_has`). Daily ageing is
+  DECISIONS.md 24.
 - DONE: we-sim 29 (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
   persons and creatures and from the scene body tick for held persons (tests `req_sim_29_*`,
   `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`).
+- OPEN: snow older than the `MOIST_H` window needs a snowpack state per site.
+- OPEN, fight: it uses `BodyParams::default()`, because `Scene` does not carry the world's body constants; beasts move by
+  the human locomotion model, not by `BeastInfo.speed_m_min`; the metres budget of `start_turn`, which shove and rescue
+  read directly, ignores the ground.
+- OPEN: items 4, 7, 9 (ron/toml is an owner decision), 10.

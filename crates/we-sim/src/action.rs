@@ -795,7 +795,7 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
         Handler::ContestAfter => contest_after(st, or, n, entry, req, &j),
         Handler::Flee => match (flee_target(st, pid), st.whereabouts.place_of(ActorId::Person(pid))) {
             (Some(home), Some(here)) => {
-                let road = crate::agents::road_between(st, or, pid, here, home);
+                let road = crate::agents::road_between(st, or, pid, here, home, start);
                 Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: home, pos: None } }], Span::minutes(i64::from(road)))
             }
             _ => Done::fail("flee.nowhere"),

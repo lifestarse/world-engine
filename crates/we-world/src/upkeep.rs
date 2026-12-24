@@ -40,13 +40,20 @@ pub const DEFAULT_HEIGHT_M: f64 = 1.7;
 /// observer's own senses are read by the perception pass, not at the open).
 pub const SEAT_SIGHT: f64 = 1.0;
 
+/// Sun elevation the constant light of a bare world stands for, degrees (\[NEW\] \[unverified\]).
+const BARE_SUN_DEG: f64 = 30.0;
+/// Subject of the gap `we_sim::sky::MUD_GAP` of a scene: one for the world, so it is reported once.
+pub(crate) const MUD_ABOUT: &str = "rain on the ground of a scene";
+
 /// A pursuit to open after a fight scene closed in flight (w3 8.10).
 pub(crate) type Pursuit = (SiteId, PlaceId, Vec<(PersonId, Option<u64>)>);
 
 impl<S: EventStore> Engine<S> {
     /// Builds the outside and inside points of a scene place for `at` (w3 3.6.1), once per world
     /// minute. Without a planet model (bare worlds) the points come from the coarse weather sample and
-    /// the light of the site, on level ground; with no sample either the scene keeps no environment.
+    /// the constant light of the world, on level ground. Any missing input (bare: the weather or the
+    /// light; planet: the weather hour, the sky or the ground slope) is the gap `world.scene.env`,
+    /// and the scene keeps what it had: at the open, no environment.
     pub(crate) fn refresh_env(
         &mut self,
         s: &mut Scene,
@@ -66,19 +73,23 @@ impl<S: EventStore> Engine<S> {
         let Some(model) = self.or.model.clone() else {
             // A bare world (no planet model): the coarse weather oracle and the sky light of the
             // site, without water detail (w3 3.6.1, \[NEW\] fallback).
-            let sample = we_sim::sky::outside_env(&self.st, &self.or, site, at).map(|w| w.0);
-            let elev = we_sim::sky::sun_elevation(&self.st, &self.or, lat, lon, at).or(
-                // The constant light of a bare world reads as a sun above the horizon.
-                self.cfg.bare_lux.map(|_| 30.0),
-            );
+            // The sample and the ground read the same weather: without it both are None and
+            // `ground_of` has recorded the gap.
+            let sample = we_sim::sky::outside_weather(&self.st, &self.or, site, at);
+            let ground = self.ground_of(lat, lon, at);
             let lux = self.lux_of(site, at);
-            if let (Some(w), Some(elev), Some(lux)) = (sample, elev, lux) {
-                // None here: a bare world has no terrain.
-                let slope = we_sim::sky::slope_deg(&self.or, lat, lon);
-                let out = surround::outside_point(&surround::sample_hour(&w, elev), lux, slope);
-                s.env = Some(surround::inside_point(&out, s.light, None));
-                s.outside = Some(out);
+            if lux.is_none() {
+                self.gap("world.scene.env", "no light");
             }
+            let (Some(w), Some(ground), Some(lux)) = (sample, ground, lux) else {
+                return;
+            };
+            // No sky: the constant light of a bare world reads as a sun above the horizon. No
+            // terrain: the slope is None, level ground.
+            let hour = surround::sample_hour(&w, BARE_SUN_DEG);
+            let out = surround::outside_point(&hour, lux, ground, None);
+            s.env = Some(surround::inside_point(&out, s.light, None));
+            s.outside = Some(out);
             return;
         };
         let wx = we_sim::EngineWeather::from_model(&model, self.st.epoch);
@@ -106,7 +117,10 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.scene.env", "no ground slope");
             return;
         };
-        let out = surround::outside_point(&wh, lux, Some(slope));
+        let Some(ground) = self.ground_of(lat, lon, at) else {
+            return;
+        };
+        let out = surround::outside_point(&wh, lux, ground, Some(slope));
         let height = s
             .actors
             .values()
@@ -120,6 +134,23 @@ impl<S: EventStore> Engine<S> {
         };
         s.env = Some(surround::inside_point(&out, s.light, w));
         s.outside = Some(out);
+    }
+
+    /// The open ground at a point for the scene environment. Without weather there is none (gap
+    /// `world.scene.env`); rain without the owner's mud threshold is the gap `MUD_GAP` (s01 3.9).
+    fn ground_of(
+        &mut self,
+        lat: f64,
+        lon: f64,
+        at: Instant,
+    ) -> Option<we_sim::sky::OutsideGround> {
+        let ground = we_sim::sky::outside_ground(&self.or, lat, lon, at);
+        match &ground {
+            None => self.gap("world.scene.env", "no weather sample"),
+            Some(g) if g.mud_unknown => self.gap(we_sim::sky::MUD_GAP, MUD_ABOUT),
+            Some(_) => {}
+        }
+        ground
     }
 
     /// The water of a water place for the weather hour of `at` (w3 3.16), cached per hour.
@@ -659,7 +690,7 @@ impl<S: EventStore> Engine<S> {
             if !cal.is_workday(lt.day, job.workdays) {
                 continue;
             }
-            let road = we_sim::agents::road_lead(&self.st, &self.or, pid);
+            let road = we_sim::agents::road_lead(&self.st, &self.or, pid, at);
             if stage::schedule_due(lt.minute, shift.start, shift.end, road, lt.day_minutes) {
                 out.push((a, street));
             }
@@ -679,7 +710,7 @@ impl<S: EventStore> Engine<S> {
         let job = p.econ.job.as_ref().filter(|j| j.employed());
         let workday = job.is_some_and(|j| cal.is_workday(lt.day, j.workdays));
         let shift = job.and_then(|j| j.shift.as_ref()).map(|s| (s.start, s.end));
-        let road = we_sim::agents::road_lead(&self.st, &self.or, pid);
+        let road = we_sim::agents::road_lead(&self.st, &self.or, pid, now);
         // The blocks from the life agent's schedule (we-mind schedule_window over the day, in
         // standard minutes), with the road around work; the job rule is the fallback.
         let dm = lt.day_minutes.max(1);
@@ -938,62 +969,8 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::engine::StopReason;
+    use crate::scene::fixture::{bare, open, people};
     use crate::ControlMode;
-    use we_contracts::genesis::GenesisSpec;
-    use we_core::id::WorldSeed;
-    use we_core::record::MemStore;
-
-    fn bare(seed: u64, persons: u32, f: impl FnOnce(&mut EngineConfig)) -> Engine<MemStore> {
-        let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
-        s.persons = persons;
-        let mut cfg = EngineConfig::bare();
-        f(&mut cfg);
-        Engine::genesis(WorldSeed(seed), &s, cfg, MemStore::new()).unwrap()
-    }
-
-    fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
-        e.st.people
-            .iter()
-            .filter(|(_, p)| p.core.alive && p.body.is_some())
-            .map(|(p, _)| p)
-            .collect()
-    }
-
-    fn open(
-        e: &mut Engine<MemStore>,
-        kind: SceneKind,
-        cast: &[(PersonId, Option<u64>)],
-    ) -> SceneId {
-        let place =
-            e.st.whereabouts
-                .place_of(ActorId::Person(cast[0].0))
-                .unwrap();
-        for (p, _) in cast {
-            crate::engine::put(&mut e.st, ActorId::Person(*p), place);
-        }
-        let spec = SceneSpec {
-            key: SceneKey::new(format!("t.{}", crate::scene::kind_code(&kind))).unwrap(),
-            kind,
-            place,
-            start: e.st.now,
-            step: Span::seconds(6),
-            cast: cast
-                .iter()
-                .map(|(p, side)| CastRole {
-                    actor: ActorId::Person(*p),
-                    tier: CastTier::Lead,
-                    side: side.map(SideId),
-                    group: None,
-                    at_m: None,
-                    face_deg: None,
-                })
-                .collect(),
-            ends: Vec::new(),
-            max_moments: 20,
-            beats: Vec::new(),
-        };
-        e.open_scene(spec).unwrap()
-    }
 
     #[test]
     fn a_visitor_waits_at_a_closed_door_and_goes() {
@@ -1152,6 +1129,66 @@ mod tests {
         assert!(run.codes.contains(&"light.dawn".to_string()));
         assert!(run.codes.contains(&"weather.rain_stop".to_string()));
         assert_eq!(run.amb.day, Some(true));
+    }
+
+    #[test]
+    fn a_bare_scene_without_weather_or_light_has_no_env_and_says_so() {
+        let gaps = |f: fn(&mut EngineConfig)| {
+            let mut e = bare(67, 3, f);
+            let p = people(&e);
+            let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+            let s = &e.scenes[&id].scene;
+            let has_env = (s.env.is_some(), s.outside.is_some());
+            let about: Vec<String> = e
+                .st
+                .gaps
+                .seen()
+                .filter(|(c, _)| c.as_str() == "world.scene.env")
+                .map(|(_, about)| about.unwrap_or("").to_string())
+                .collect();
+            (has_env, about)
+        };
+        let row = |about: &[&str]| about.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(gaps(|_| {}), ((true, true), row(&[])));
+        assert_eq!(
+            gaps(|c| c.bare_weather = None),
+            ((false, false), row(&["no weather sample"]))
+        );
+        assert_eq!(
+            gaps(|c| c.bare_lux = None),
+            ((false, false), row(&["no light"]))
+        );
+        let mut both = gaps(|c| {
+            c.bare_weather = None;
+            c.bare_lux = None;
+        });
+        both.1.sort();
+        assert_eq!(both, ((false, false), row(&["no light", "no weather sample"])));
+    }
+
+    #[test]
+    fn rain_makes_mud_in_a_scene_only_from_the_decided_threshold() {
+        use we_contracts::scales::Surface;
+        // The surface outside the scene, and whether the undecided mud was reported.
+        let ground = |precip_mm_h: f64, mud_rain_mm: Option<f64>| {
+            let mut e = bare(68, 3, |c| {
+                c.bare_weather.as_mut().unwrap().precip_mm_h = precip_mm_h;
+                c.sim.mud_rain_mm = mud_rain_mm;
+            });
+            let p = people(&e);
+            let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+            let out = e.scenes[&id].scene.outside.as_ref().expect("an outside point");
+            let gap = e
+                .st
+                .gaps
+                .seen()
+                .any(|(c, about)| c.as_str() == we_sim::sky::MUD_GAP && about == Some(MUD_ABOUT));
+            (out.ground.surface, gap)
+        };
+        assert_eq!(ground(3.0, None), (Surface::Dry, true));
+        assert_eq!(ground(0.0, None), (Surface::Dry, false), "no rain, nothing undecided");
+        assert_eq!(ground(3.0, Some(5.0)), (Surface::Mud, false), "9 mm in the window");
+        assert_eq!(ground(1.0, Some(5.0)), (Surface::Dry, false), "3 mm in the window");
     }
 
     #[test]
