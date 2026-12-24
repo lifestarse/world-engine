@@ -432,8 +432,9 @@ equals the continuous-safe level), `d* ≥ r_fire + r_body`; move toward that po
 2. *Building for spread*: if place kind maps to a use (`fire_spread.KIND_USE`): room = scene place (area side², ceiling
    `ceiling_m(stature)`), plus sibling places (same parent) with known `area_m2` (unknown → gap, excluded); joins = graph
    links between them with `open = door.state == open`.
-3. *Hazard fires* if `fire_ok`: `link_hazards.place_fires(world)[place]`: place is a room of the building → `ignite_room`
-   (room fire); else → cells via `add_entries` (label burning grass if fuel = grass else room fire).
+3. *Hazard fires* if `fire_ok`: `hazards::place_fires(world, site, at)[place]` with `at` = the scene's start minute, so only
+   a fire still burning at scene start is lit (a burnt-out one is not lit again): place is a room of the building →
+   `ignite_room` (room fire); else → cells via `add_entries` (label burning grass if fuel = grass else room fire).
 
 **Resolve per moment** (order matters):
 1. `follow`: carried fires move to their person.
@@ -785,7 +786,7 @@ impl LinkRegistry {
 }
 // queries other subsystems call
 fire::power_of(&Scene, FireId) -> f64; fire::flux_at(&Scene, ActorId) -> (f64, Option<FireId>); fire::sources(&Scene) -> Vec<PerceptSource>;
-hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World); hazards::price_factor(&World, Good) -> f64;
+hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World, site, at); hazards::price_factor(&World, Good) -> f64;
 space::exit_held(&mut Scene, &[ActorId]) -> BTreeSet<ActorId>; space::push_fight_positions(&mut Scene, &[ActorId]);
 perception::door_width_m(&Scene); perception::understood(&Scene, spk, lst, &Utterance, HearLevel) -> Understanding; perception::crowd_policy(...)
 society::side_guess(&Scene, obs, other) -> SideGuess; society::orders_for(&Scene, pid); society::fear_shift(&Scene, pid);

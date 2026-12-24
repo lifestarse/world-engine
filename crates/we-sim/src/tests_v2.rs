@@ -915,12 +915,14 @@ fn wb12_the_sampled_fold_charges_a_dependents_living_to_the_purse() {
 }
 
 /// life:WB-05: the lightning roof-strike roll of a big town with a handful of materialised
-/// residents is made for the disc of their plots (`sim_footprint_km`), not for the whole town's
-/// settlement disc (`settle_km(population)`, 110 km2 for 330 000 people): the roll's strike count
-/// scales with the disc area, so the whole-town disc rolls a roof strike on almost every thunder
-/// day while the footprint of five plots rolls almost none.
+/// residents is made for the disc of their plots (`sim_footprint_km`), not for the disc of the
+/// whole town (110 km2 for 330 000 people at `SETTLED_PER_KM2`): the chance of a strike in a
+/// thunder hour is 1 - exp(-flashes per km2 x disc area x 0.2), about 70 % for the whole-town disc
+/// and about 2e-5 for the footprint of five plots. The whole-town disc is stepped beside the
+/// site over the same days, weather and dice as the positive control: it does roll strikes.
 #[test]
 fn wb05_roof_strikes_are_rolled_for_the_simulated_footprint() {
+    use we_hazards::local as hz;
     let mut or = WorldOracles::bare();
     or.weather = Some(Arc::new(SomeThunder));
     let (mut st, _) = world(42, &or);
@@ -933,6 +935,16 @@ fn wb05_roof_strikes_are_rolled_for_the_simulated_footprint() {
         st.people.get_mut(pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
     }
     let d0 = first_day(&st, site_a());
+    // Positive control: the day stepper with the whole-town radius on the same kind of site.
+    let hsite = hz::Site::flat(we_planet::Biome::Grassland);
+    let (lat, lon, day_min) = st.sites.get(site_a()).map(|s| (s.lat, s.lon, s.day_min)).expect("site");
+    let clock = st.sites.get(site_a()).expect("site").clock(st.epoch);
+    let tables = hz::tables_for(&hsite, f64::from(day_min));
+    let dice = crate::hazards::site_dice(st.seed, site_a());
+    let params = hz::HazardParams::default();
+    let town_km = (330_000.0 / crate::hazards::SETTLED_PER_KM2 / core::f64::consts::PI).sqrt();
+    let mut town = hz::new_state();
+    let mut town_strikes = 0usize;
     let mut strikes = 0usize;
     let mut thunder_days = 0usize;
     for d in d0..d0 + 365 {
@@ -945,13 +957,22 @@ fn wb05_roof_strikes_are_rolled_for_the_simulated_footprint() {
                 strikes += 1;
             }
         }
+        let start = clock.day_start(LocalDay(d));
+        let rows = SomeThunder.hazard_hours(lat, lon, start, day_min.div_ceil(60)).expect("hourly rows");
+        let month = SomeThunder.month_climate(lat, lon, start).expect("month");
+        let evs = hz::step_day(&mut town, &hsite, &tables, &rows, &month, d, i64::from(day_min), town_km, &dice, &params);
+        town_strikes += evs.iter().filter(|e| matches!(e.data, hz::HazardKind::LightningFire { .. })).count();
     }
     let residents = st.residents(site_a()).len();
     assert!(thunder_days > 50, "{thunder_days} thunder days");
     // pi r^2 of the footprint is residents / SETTLED_PER_KM2 km2.
-    let area = core::f64::consts::PI * crate::hazards::sim_footprint_km(residents).powi(2);
+    let r = crate::hazards::sim_footprint_km(residents);
+    let area = core::f64::consts::PI * r * r;
     assert!((area - residents as f64 / crate::hazards::SETTLED_PER_KM2).abs() < 1e-12);
     assert!(strikes * 10 < thunder_days, "{strikes} roof strikes rolled on {thunder_days} thunder days for {residents} residents");
+    // The same roll over the whole town breaks that limit by far (about 0.7 x the dry thunder days),
+    // so few strikes above mean a small disc, not wet roofs or a roll that never fires.
+    assert!(town_strikes * 3 > thunder_days, "the whole-town disc rolls only {town_strikes} roof strikes on {thunder_days} thunder days");
 }
 
 /// spec-body-env:SPEC5-05: the daily hazard graph gives each home the building class of its
@@ -1083,6 +1104,35 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
         }
     }
     assert!(fled > 0 && kept_calm > fled, "{fled} fled, {kept_calm} kept calm");
+}
+
+/// spec-mind-perc:F4: a risk under the d100 resolution (`MIN_ROLLED_RISK`) is stored as it is and
+/// never becomes a panic; at the limit the fear save is rolled and some people do panic.
+#[test]
+fn f4_a_risk_under_the_d100_resolution_is_stored_but_not_rolled() {
+    let or = oracles(false);
+    let (mut st, ids) = world(44, &or);
+    let at = st.now;
+    let now = at.minute().0;
+    // the same 200 save keys for every person at both intensities
+    let mut fears = |x: f64| -> Vec<f64> {
+        let mut v = Vec::new();
+        for k in 0..200 {
+            for who in &ids {
+                st.people.get_mut(*who).expect("p").mind.fear = we_mind::mind::morale::FearAnchor { m: now, v: 0.0 };
+            }
+            crate::hazards::frighten(&mut st, &or, at, &format!("risk{k}"), ids.iter().map(|who| (*who, x)));
+            v.extend(ids.iter().map(|who| st.people.get(*who).expect("p").mind.fear.at(now, &or.mind.morale)));
+        }
+        v
+    };
+    let limit = 100.0 * we_checks::saves::MIN_ROLLED_RISK;
+    let under = limit - 0.001;
+    let calm = fears(under);
+    assert!(calm.iter().all(|f| (f - under).abs() < 1e-9), "{calm:?}");
+    let rolled = fears(limit);
+    assert!(rolled.iter().all(|f| (f - limit).abs() < 1e-9 || *f == 90.0), "{rolled:?}");
+    assert!(rolled.contains(&90.0) && rolled.iter().any(|f| *f < 90.0), "some panic, some do not");
 }
 
 /// spec-mind-perc:F4: the household fires of the daily pass (`wide::house_fires`, the only house

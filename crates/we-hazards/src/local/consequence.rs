@@ -140,8 +140,8 @@ pub fn strength_of(k: &HazardKind) -> Option<Strength> {
 
 /// \[NEW\] (s10 9.8 "fragility curves per building class") Structural class of a building, from its
 /// wall material (`we_environ::dwelling::wall_material`). The event-level collapse shares (quake
-/// `collapse`, eruption ash `collapse`) and the wind curve of `wind_collapse_fragility` are those of
-/// light timber, the default class, so a graph without classes behaves as before.
+/// `collapse`, eruption ash `collapse`) are those of light timber, the default class, so a graph
+/// without classes behaves as before.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildingClass {
@@ -182,9 +182,10 @@ impl BuildingClass {
         }
     }
     /// \[NEW\] \[unverified\] Lognormal wind collapse curve (median gust m/s, beta). Timber is the
-    /// EF FR12 "exterior walls collapsed" 132 mph / 0.07 of `wind_collapse_fragility`; earth walls
-    /// fail lower (110 mph), masonry at the "most walls collapsed" 152 mph and concrete at 200 mph,
-    /// with a wider spread (0.1) for the classes without their own EF damage indicator.
+    /// EF FR12 "exterior walls collapsed" threshold 132 mph as the median, with beta 0.07 so that the
+    /// next threshold (152 mph, level 4) gives about 0.98; earth walls fail lower (110 mph), masonry
+    /// at the "most walls collapsed" 152 mph and concrete at 200 mph, with a wider spread (0.1) for
+    /// the classes without their own EF damage indicator.
     pub fn wind_curve(self) -> (f64, f64) {
         match self {
             BuildingClass::Timber => (132.0 * MPH, 0.07),
@@ -372,8 +373,10 @@ fn collapse_share_of(ev: &HazardEvent, class: BuildingClass, roof: RoofClass, g:
 /// graph holds only the modelled buildings (indoor places grouped by `home`). Building `i` of
 /// the sorted buildings is hit when `u01(eid,"place",0)` falls in `[i q, (i + 1) q)` with
 /// `q = min(ROOF_COLLECT_KM2 / disc, 1 / n)`; a uniform above `n q` lands on an unmodelled roof.
-/// So a modelled building burns at `flash * ROOF_COLLECT_KM2 * LCC_SHARE` whatever the disc, and
-/// a disc no larger than its modelled buildings keeps the old pick over the indoor places.
+/// So below the `1 / n` cap, and while a strike in one hour is unlikely (the roll is
+/// `1 - exp(-flash * disc * LCC_SHARE)`, at most one strike an hour), a modelled building burns at
+/// about `flash * ROOF_COLLECT_KM2 * LCC_SHARE` whatever the disc; a disc no larger than its
+/// modelled buildings keeps the old pick over the indoor places.
 fn roof_strike(ev: &HazardEvent, places: &[PlaceInfo], settle_km: f64, dice: &DiceSource) -> BTreeSet<PlaceId> {
     let mut out = BTreeSet::new();
     let mut bldgs: BTreeMap<PlaceId, Vec<PlaceId>> = BTreeMap::new();

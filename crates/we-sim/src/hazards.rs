@@ -21,21 +21,15 @@ use we_environ::dwelling::{roof_material, wall_material, DwellingClimate, Housin
 use we_hazards::local::{self as hz, BuildingClass, HazardHour, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect};
 use we_hazards::physics::volcano::RoofClass;
 
-/// Settled people per km2 used to size the settlement disc of the stepper \[NEW\] \[unverified\].
+/// Settled people per km2: the plot area per resident that sizes the disc of the stepper
+/// (`sim_footprint_km`) \[NEW\] \[unverified\].
 pub const SETTLED_PER_KM2: f64 = 3000.0;
-/// Smallest settlement radius, km \[NEW\] \[unverified\].
-pub const MIN_SETTLE_KM: f64 = 0.3;
 /// Importance of an eyewitness hazard rumour (w1 3.28) \[unverified\].
 pub const RUMOUR_IMPORTANCE: f64 = 0.7;
 
 /// No hearths for the house-fire roll of `we_hazards::local::daily`: household fires are rolled
 /// per address in `wide` (an empty list switches the hazards roll off by its contract).
 const NO_HEARTHS: &[we_hazards::local::Hearth] = &[];
-
-/// Radius of a settlement disc from its population (area = pop / density) \[NEW\].
-pub fn settle_km(population: u64) -> f64 {
-    ((population as f64 / SETTLED_PER_KM2) / core::f64::consts::PI).sqrt().max(MIN_SETTLE_KM)
-}
 
 /// Radius of the simulated part of a settlement, km \[NEW\] (integration v2, life:WB-05): the disc
 /// whose area is the plots of the `residents` materialised persons at `SETTLED_PER_KM2` (at least
@@ -419,9 +413,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settlement_disc_grows_with_population() {
-        assert_eq!(settle_km(0), MIN_SETTLE_KM);
-        assert!(settle_km(1_000_000) > settle_km(10_000));
-        assert!((settle_km(3_000_000) - (1000.0 / core::f64::consts::PI).sqrt()).abs() < 1e-9);
+    fn simulated_footprint_is_the_plots_of_the_residents() {
+        let area = |residents: usize| {
+            let r = sim_footprint_km(residents);
+            core::f64::consts::PI * r * r
+        };
+        for residents in [1usize, 5, 3_000, 330_000] {
+            let want = residents as f64 / SETTLED_PER_KM2;
+            assert!((area(residents) / want - 1.0).abs() < 1e-12, "{residents} residents: {} km2, want {want}", area(residents));
+        }
+        assert!(sim_footprint_km(5) > sim_footprint_km(1) && sim_footprint_km(330_000) > sim_footprint_km(5));
+        // nobody materialised: the disc of one plot, never a zero area
+        assert_eq!(sim_footprint_km(0), sim_footprint_km(1));
     }
 }

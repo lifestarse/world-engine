@@ -1,26 +1,30 @@
 # Requests from we-hazards (integration v2 fixer)
 
-1. we-links (`src/hazards.rs` `port_at`, line ~321): `burning` is read as `l.burning.contains_key(&s.place)`.
-   we-hazards now drops a burnt-out row at the end of the day its fire ended (`daily`), but inside that day a row
-   whose fire is already out is still listed. Use the fire's end like the scene fire layer does:
-   `l.burning.get(&s.place).is_some_and(|b| b.burning_at(w.0))` (spec-body-env:SPEC5-02).
-2. we-sim (`src/hazards.rs`): the lightning roof-strike scale mismatch (stubs:S7) is now handled inside we-hazards:
-   a roof strike rolled for the settlement disc lands on a given modelled building only with probability
-   `ROOF_COLLECT_KM2 / (pi settle_km^2)` (`local::consequence::roof_strike`), so a modelled house burns at
-   `flash * ROOF_COLLECT_KM2 * LCC_SHARE` whatever disc is passed. `sim_footprint_km(residents)` (life:WB-05)
-   is no longer needed for the strike rate; the owner may return to the whole-settlement disc `settle_km(pop)` if the
-   wildfire reach and ignition distance should use the real settlement size.
-3. we-sim / we-links + we-hazards API (spec-body-env:SPEC5-05, s10 9.8 "fragility curves per building class"):
-   `PlaceInfo` has no building class. Proposed: `PlaceInfo.class: BuildingClass` (`#[serde(default)]` = Timber) with
-   a per-class (median gust, beta) table in `HazardParams` (Timber = the current 132 mph / 0.07) and the class's
-   `RoofClass` for ash collapse. Adding the field breaks the struct literals in we-sim/src/hazards.rs:129 and
-   we-links/src/hazards.rs:242, so it needs the coordinator's go-ahead and both callers updated in one change.
+1. RESOLVED (spec-body-env:SPEC5-02) - we-links read `burning` as row presence, so a fire already out was still listed
+   until `daily` dropped its row at the end of the day. we-hazards now has `burning_at(ledger, place, at)`, and
+   `place_fires(ledger, at)` lists only fires still burning at `at`. The `hazard.at` port, the world query
+   `place_fires(&World, site, at)` and the scene fire layer (`fire::acts::hazard_fires`) use them; we-sim reads no
+   burning rows. Test: we-links `a_fire_that_is_out_is_not_burning_on_the_same_day`.
+2. RESOLVED (stubs:S7, life:WB-05) - the simulated footprint `sim_footprint_km(residents)` stays as the disc of the
+   stepper; there is no return to the whole-settlement disc. The roof-strike thinning (`local::consequence::roof_strike`)
+   is independent of it: a strike lands on a given modelled building with probability `ROOF_COLLECT_KM2 / (pi settle_km^2)`
+   (at most 1 / buildings), so below that cap, and while a strike in one hour is unlikely, a modelled house burns at
+   about `flash * ROOF_COLLECT_KM2 * LCC_SHARE` whatever disc is passed. The footprint decides how many strikes are
+   rolled, and also the wildfire reach and nearest ignition distance. Recorded in DECISIONS 24.
+   Test: we-sim `wb05_roof_strikes_are_rolled_for_the_simulated_footprint`.
+3. RESOLVED (spec-body-env:SPEC5-05, s10 9.8) - `PlaceInfo` has `class: BuildingClass` and `roof: RoofClass` (serde default
+   Timber / Timber). The class sets the quake intensity shift, the wind curve and the ember factor, the roof the ash
+   collapse. The curves are methods of `BuildingClass`, not a table in `HazardParams` as first proposed. we-sim
+   (`hazards::building_class`) fills both from the s09 3.2 materials, and the we-links scene uses the same function.
+   Numbers and tests in DECISIONS 24 (owner to confirm).
 4. we-sky (life:WB-06): the storm that collapsed 18 of 79 homes in k200 was a 30.9 m/s sustained wind with a rain gust
    factor of 1.8 (`weather/engine.rs:1008`, speed*(1.45+0.35)), i.e. a 55.6 m/s gust 11 days into the run. Please
    check the frequency of such winds and the gust factor against reanalysis return periods; the we-hazards wind
    fragility (median 132 mph = EF FR12 "most walls collapsed") gives ~0.2 collapse at that gust by design.
-5. Spec owner (s10 3.10 / 9.4): record as [NEW] (a) the roof-strike thinning above with
-   `ROOF_COLLECT_KM2 = 4.65e-4 km2` (IEC 62305-2 Annex A collection area of a 10x7x4 m house, location factor 0.5,
-   [unverified]); (b) `burning` lists only places on fire: a fire that is out by the end of its day is dropped and the
-   place may catch fire again (the old no-relight behaviour had no spec rule); (c) expected lethality of outdoor slides
-   reads `HazardParams.burial_death` like the harm roll.
+5. Spec owner (s10 3.10 / 9.4), to record as [NEW]:
+   (a) RESOLVED: the roof-strike thinning with `ROOF_COLLECT_KM2 = 4.65e-4 km2` (IEC 62305-2 Annex A collection area of a
+   10x7x4 m house, location factor 0.5, [unverified]) is in DECISIONS 24 (owner to confirm).
+   (b) OPEN: `burning` lists only places on fire: a fire that is out by the end of its day is dropped and the place may
+   catch fire again (the old no-relight behaviour had no spec rule). s10 6.1 now has `burning_at` and `place_fires(ledger,
+   at)`, but the relight rule itself is not recorded.
+   (c) OPEN: expected lethality of outdoor slides reads `HazardParams.burial_death` like the harm roll.

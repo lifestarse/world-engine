@@ -287,9 +287,7 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         Some(x) => x,
         None => {
             // a site set by the host without the settlement figures: one-resident disc, 24 h day
-            if !starting.is_empty() {
-                s.gap(LinkId::Hazards, "hazards.no_settle", format!("{site_id:?}"));
-            }
+            s.gap(LinkId::Hazards, "hazards.no_settle", format!("{site_id:?}"));
             SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(1), day_min: 1440 }
         }
     };
@@ -298,9 +296,7 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     let params = hz::HazardParams::default();
     let Some((class, roof)) = s.hazards.building else {
         // the site's facts were set by the host without the building: no class to resolve with
-        if !starting.is_empty() {
-            s.gap(LinkId::Hazards, "hazards.no_building", format!("{:?}", s.place));
-        }
+        s.gap(LinkId::Hazards, "hazards.no_building", format!("{:?}", s.place));
         s.hazards.ledger = Some(ledger);
         return out;
     };

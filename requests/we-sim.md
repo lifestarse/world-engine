@@ -167,6 +167,11 @@ New requests:
     the constants, so that clothing can follow a comfort reference.
 32. we-links / we-world (F4): raise fear (`we_mind::effects::raise_fear`) from fight morale, scene
     threats and hazard harm; we-sim now reads the decayed fear and has a `flee` verb.
+    - Hazard harm: DONE in we-sim (`hazards::frighten`, called for local hazards, household fires and
+      cataclysms; DECISIONS 24, owner to confirm; `f4_*` tests in `src/tests_v2.rs`,
+      `cataclysm_survivors_are_frightened` in `src/tests_pass3.rs`).
+    - OPEN (we-links / we-world): fight morale and scene threats. That includes hazards inside a scene:
+      the scene makes its own fear check, but the stored fear of its people is not raised.
 33. we-world (WSPEC-05): a trip port for `travel` (society `trip`: same-landmass check, rail by
     tech, minutes and mode) and a transit between sites; we-sim has no political map.
 34. we-links / we-body (REQ-LINKS-11): a population port (PopulationParams of a site and the

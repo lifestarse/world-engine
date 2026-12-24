@@ -187,7 +187,8 @@ gust 1, trees 3, depth 2, rise 3, flow 2, wave 2, death 4, ash 4, loss 3, spi3 2
 
 ```rust
 struct PlaceDamage { level: u8 /*1..4*/, cause: HazardCause, day: WorldDay }   // keeps max level
-struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay }
+struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay,
+                      until: Option<AbsMinute> /*[NEW] end of the fire; None = old save*/ }
 struct Displaced { day: WorldDay, cause: HazardCause, home: PlaceId }
 struct PriceShock { good: Good /*Grain*/, factor: f64, since: WorldDay }
 enum HarmOutcome { None, Wounds(Vec<Wound>), Death(DeathCause) }
@@ -587,10 +588,14 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   indoor places only), deduplicated; house fire → its place.
 - Collapse per place (outdoor never): slides → place ∈ hit; quake/eruption share = event.collapse; storm share
   {level 3: 0.5, level 4: 1.0} (EF threshold = median, half the houses fail); collapsed if `u01(eid, place, "col") < share`.
+  [NEW] (DECISIONS 24) The share is per building class: `event.collapse` is the share of the default class (timber walls
+  for a quake, timber roof for ash); another class is computed from the event's MMI (shifted), ash load or gust. Storms
+  use the lognormal wind curve of the class by default; the level shares above are `WindFragility::Legacy`.
 - Place damage level: collapsed → 4; quake/storm min(3, level); flood depth 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
   tsunami 4 if wave > site.elev else 0; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
 - Burning: lightning/house fire → hit place burns timber at current timber moisture; wildfire reach → outdoor
-  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p` (damage 4).
+  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p * ember_factor`
+  (damage 4), `ember_factor` of the building class [NEW] (DECISIONS 24): timber 1, earthen and masonry 0.5, concrete 0.2.
 - People in the settlement graph (living, at a place, not held by an active scene): `u = u01(eid, who, "harm")`
   - collapsed: u < 0.1 → death (crushed); u < 0.1·(1+3) = 0.4 → crush wound (severity 4, body part from
     `pick_part(1 + floor(u01(eid,who,"part")*100))`); else knock-down fall wound from centre-of-mass height
@@ -606,6 +611,9 @@ Processed in (abs minute, id) order once the world clock passes the event start;
 - Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered).
 - Expected lethality (threat intensity for fear response in a scene): collapsed 0.1; tsunami death; eruption
   death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1.
+  `collapse` is the share of the person's building class. [NEW] (DECISIONS 24) Outside scenes the daily pass reports the
+  same figure as `WorldEffect::Threat` for everyone the event threatened and did not kill (at least the home-fire death
+  share where the event set their place burning), and the world raises their stored fear from it (s07 8.5).
 - Scene-time hazards: events whose [start, start+dur) intersects the scene window feed cue percepts (3.10a) and
   apply harm to scene actors at the start minute (once per actor per event; the daily pass then skips them).
 
@@ -993,6 +1001,10 @@ pub fn step_day(state: &mut HazardState, site: &Site, tables: &HazardTables, hou
 pub fn house_fire_p_day(tech: TechEra, temps_c: &[f64], dark_awake_h: f64, cook_h: f64) -> f64;
 pub fn house_fires(day, homes: &[HomeId], p_day: f64, day_min, dice) -> Vec<HazardEvent>;
 
+/// A place of the settlement graph; class and roof [NEW] (9 item 8, DECISIONS 24), default Timber / Timber
+pub struct PlaceInfo { id: PlaceId, indoor: bool, home: Option<PlaceId>, class: BuildingClass, roof: RoofClass }
+pub enum BuildingClass { Timber, Earthen, Masonry, Concrete }     // from the s09 3.2 wall material
+
 /// Consequence engine [NEW as a module; Python had it in world glue]
 pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day window*/, done: BTreeSet<EventId>,
     applied: BTreeMap<EventId, BTreeSet<PersonId>>, damage: BTreeMap<PlaceId, PlaceDamage>,
@@ -1001,12 +1013,13 @@ pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day 
 pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Vec<WorldEffect>;
      // catch-up ≤ 366 days (older skipped with a gap record); runs step_day + house fires; prunes > 30 days;
      // applies due consequences → WorldEffect::{PlaceDamaged, PlaceBurning, Wound, Death, Displaced, Fled,
-     //   PriceShock, Rumour}
+     //   Threat { event, person, lethality } [NEW], PriceShock, Rumour}
 pub fn events_between(ledger, m0: AbsMinute, m1: AbsMinute) -> Vec<&HazardEvent>;   // start < m1 && start+dur >= m0
 pub fn scene_cues(ledger, window, place: &PlaceView, outside: &OutsideWeather) -> Vec<HazardCue>;
 pub fn scene_resolve(ledger, window, place, actors: &mut [SceneActor], dice) -> Vec<SceneHazardEffect>;
 pub fn damage_of(ledger, place) -> Option<PlaceDamage>;
-pub fn place_fires(ledger) -> BTreeMap<PlaceId, BurningPlace>;
+pub fn place_fires(ledger, at: AbsMinute) -> BTreeMap<PlaceId, BurningPlace>;   // only fires still burning at `at`
+pub fn burning_at(ledger, place, at: AbsMinute) -> bool;
 pub fn price_factor(ledger, good) -> f64;   // 1.0 default
 ```
 Events emitted: HazardEvent (above) into the world event log; WorldEffect records for the ledger.
@@ -1218,7 +1231,7 @@ Fight:
    only the nearest future eruption can be signalled; a second eruption within 60 days is hidden. Rust: emit per
    future eruption, deduplicate by (vent, day).
 8. **Collapse share for wind is ad hoc** ({3: 0.5, 4: 1.0}) and quake collapse = death share / 0.1 (circular).
-   Rust: fragility curves (lognormal) per building class [NEW], keep defaults.
+   Rust: fragility curves (lognormal) per building class [NEW], keep defaults. Classes and numbers: DECISIONS 24.
 9. **Scene predation** (`ATTACK = 0.004/min` per same-tile pair) is a probability hack that `fight/beast.py` was written to
    replace; both coexist. Rust: scene hunting delegates to the beast-attack rule (hungry, diet, noticed) and opens a
    fight when a predator commits; keep the per-minute hazard as a fallback for unobserved fauna.

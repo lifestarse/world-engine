@@ -696,6 +696,83 @@ fn a_host_set_site_without_settlement_figures_is_a_gap() {
     assert!(s.diag.iter().any(|d| d.code == "hazards.no_settle"));
 }
 
+#[test]
+fn a_host_set_site_without_a_building_skips_harm_with_a_gap() {
+    // spec-body-env:SPEC5-05: no stand-in building class; the event is announced, nobody is harmed
+    // and the ledger goes back to the scene.
+    let ev = event("tsunami.d0.0", 600, 30, HazardKind::Tsunami { wave_m: 12.0, death: 1.0, mw: 9.0 });
+    let (mut st, mut data) = world_with(vec![ev]);
+    let mut s = scene("tsunami_no_building");
+    s.site = Some(site());
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    assert!(s.hazards.building.is_some(), "scene start copies the building with the site");
+    s.hazards.building = None;
+    let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+    assert!(evs.iter().any(|e| matches!(&e.kind, SceneEventKind::Hazard { kind, .. } if kind == "tsunami")), "still announced");
+    assert!(evs.iter().all(|e| !matches!(e.kind, SceneEventKind::Death { .. })));
+    assert!(s.actors[&a].alive);
+    assert!(s.diag.iter().any(|d| d.code == "hazards.no_building"));
+    let ledger = s.hazards.ledger.as_ref().expect("the ledger is put back");
+    assert!(ledger.events.iter().any(|e| e.id == "tsunami.d0.0"));
+    // the skipped harm is not recorded as applied: the daily step still owes it
+    assert!(!ledger.applied.contains_key("tsunami.d0.0") && s.hazards.applied.is_empty());
+}
+
+#[test]
+fn thunder_alone_reports_the_missing_scene_facts() {
+    // thunder starts no public event, but its lightning harm needs the same facts: a missing one is
+    // a gap, not a silent skip or default.
+    let (mut st, mut data) = world_with(vec![event("thunder.d0.all", 600, 60, HazardKind::Thunder { hours: 1, ng: 0.054 })]);
+    let mut s = scene("thunder_no_facts");
+    s.site = Some(site());
+    add(&mut s, 1, 5.0, 5.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    s.hazards.settle = None;
+    s.hazards.building = None;
+    let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+    assert!(evs.iter().all(|e| !matches!(e.kind, SceneEventKind::Hazard { .. })), "thunder is not announced");
+    for code in ["hazards.no_settle", "hazards.no_building"] {
+        assert!(s.has_gap(code), "{code}");
+    }
+}
+
+#[test]
+fn the_same_storm_harms_by_the_building_class_of_the_scene() {
+    // spec-body-env:SPEC5-05: a 70 m/s gust is above the timber wall median (132 mph = 59 m/s,
+    // collapse share about 0.99) and below the concrete one (200 mph = 89 m/s, about 0.01). The
+    // dice are keyed by event, place and person, so only the class differs between the two runs.
+    use we_contracts::effect::Effect;
+    use we_hazards::local::BuildingClass;
+    use we_hazards::physics::volcano::RoofClass;
+    let outcomes = |building: (BuildingClass, RoofClass)| -> Vec<String> {
+        (0..32u32)
+            .map(|k| {
+                let ev = event(&format!("storm.d0.{k}"), 600, 60, HazardKind::Storm { gust_ms: 70.0, level: 4, trees: 0.0, cover: 0.0 });
+                let (mut st, mut data) = world_with(vec![ev]);
+                let mut s = room(&format!("storm_class_{k}"));
+                s.site = Some(site());
+                let a = add(&mut s, 1, 3.0, 3.0);
+                let reg = begin(&mut s, &mut st, &mut data);
+                s.hazards.building = Some(building);
+                let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+                let dead = evs.iter().any(|e| matches!(e.kind, SceneEventKind::Death { .. }) && e.actor == Some(a));
+                let wounds = s.effects.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { (*who == a).then(|| wound.clone()) } else { None }).collect();
+                outcome(dead, wounds)
+            })
+            .collect()
+    };
+    let unharmed = outcome(false, vec![]);
+    let timber = outcomes((BuildingClass::Timber, RoofClass::Timber));
+    let concrete = outcomes((BuildingClass::Concrete, RoofClass::RcOld));
+    let hurt = |v: &[String]| v.iter().filter(|o| **o != unharmed).count();
+    assert!(hurt(&timber) > hurt(&concrete), "timber {timber:?}, concrete {concrete:?}");
+    // what brings concrete down brings timber down too, with the same harm
+    for (t, c) in timber.iter().zip(&concrete) {
+        assert!(*c == unharmed || c == t, "concrete {c}, timber {t}");
+    }
+}
+
 /// Review fix (spec-body-env:SPEC5-02): a ledger row whose fire ended earlier the same day (the
 /// daily step drops it only at the end of the day) is not a burning place for the hazard.at port
 /// or the world fire query; a fire still burning is.
