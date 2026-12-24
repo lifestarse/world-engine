@@ -7,7 +7,9 @@ use crate::consistency::{home_setup_errors, population_errors};
 use crate::control::Observation;
 use crate::genesis::{GenesisSpec, GiftKey, HomeSpec, TechTier};
 use crate::keys::*;
+use crate::polity::*;
 use crate::ports::*;
+use crate::world_acts::LevyWay;
 use crate::scales::*;
 use crate::simple::SimpleValue;
 use crate::validate::Record;
@@ -113,6 +115,32 @@ impl PlanetHandle for ToyPlanet {
             },
             land: elev.iter().map(|e| *e > 0.0).collect(),
             elev_m: elev,
+        }
+    }
+    /// Equal cell areas; land cells carry middling soil and water, every third land cell some ore; a
+    /// river runs east along the land.
+    fn columns(&self) -> PlanetColumns {
+        let n = self.cells as usize;
+        let land: Vec<bool> = (0..self.cells).map(|i| self.elev(i) > 0.0).collect();
+        let on = |i: usize, x: f64| if land[i] { x } else { 0.0 };
+        let ore = |i: usize| if land[i] && i % 3 == 0 { 0.4 } else { 0.0 };
+        PlanetColumns {
+            area_frac: vec![1.0 / n as f64; n],
+            sea: land.iter().map(|l| !l).collect(),
+            lake: vec![false; n],
+            ice: vec![false; n],
+            river: land.clone(),
+            flow_km3y: (0..n).map(|i| on(i, 1.0)).collect(),
+            next: (0..n).map(|i| land[i].then(|| CellId(((i + 1) % n) as u32))).collect(),
+            boundary: vec![PlateBoundary::None; n],
+            volcano: vec![0.0; n],
+            fertile_soil: (0..n).map(|i| on(i, 0.6)).collect(),
+            fresh_water: (0..n).map(|i| on(i, 0.7)).collect(),
+            iron: (0..n).map(ore).collect(),
+            copper: (0..n).map(ore).collect(),
+            tin: vec![0.0; n],
+            salt: (0..n).map(|i| on(i, 0.1)).collect(),
+            coal: (0..n).map(|i| on(i, 0.2)).collect(),
         }
     }
     fn fingerprint(&self) -> Hash128 {
@@ -329,37 +357,16 @@ impl ToySociety {
     }
 }
 
-impl Society for ToySociety {
-    fn political_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, _gifts: &[GiftKey]) -> PoliticalMap {
-        self.map_of(planet, c, b, year, TechTier::DEFAULT)
-    }
-    fn genesis_home(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear) -> (PoliticalMap, HomeSetup) {
-        let m = self.map_of(planet, c, b, year, spec.tech);
-        let city = m.settlements[0].clone();
-        let point = self.scene_point(planet, &m, &PlaceQuery { settlement_id: city.settlement_id, roll: 0.0 });
-        let home = HomeSetup {
-            city_id: city.settlement_id,
-            city_kind: city.tier.clone(),
-            housing: PropKey::new("house").unwrap(),
-            occupation: PropKey::new("farmer").unwrap(),
-            workplace: PropKey::new("field").unwrap(),
-            address: "1 Mill Lane".into(),
-            currency: CurrencyKey::new("coin").unwrap(),
-            monthly_income: Money(100),
-            monthly_rent: Money(10),
-            savings: Money(0),
-            people: vec![KnownPerson { person_id: PersonId(2), name: "Ana".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: city.settlement_id, city: city.name.clone(), sex: Some(crate::scales::Sex::Female) }],
-            belongings: vec![GoodId::new("knife").unwrap()],
-            point,
-        };
-        (m, home)
-    }
-    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> ScenePoint {
-        let s = m.settlement(q.settlement_id).expect("settlement of the map");
-        let cell = planet.cell(s.cell).expect("cell");
-        let p = m.province(s.province_id).expect("province");
+impl ToySociety {
+    fn point_of(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault> {
+        if !(0.0..1.0).contains(&q.roll) {
+            return Err(SocietyFault::BadRoll);
+        }
+        let s = m.settlement(q.settlement_id).ok_or(SocietyFault::UnknownSettlement)?;
+        let cell = planet.cell(s.cell).ok_or(SocietyFault::UnknownSettlement)?;
+        let p = m.province(s.province_id).ok_or(SocietyFault::UnknownSettlement)?;
         let country = s.country_id.and_then(|id| m.country(id));
-        ScenePoint {
+        Ok(ScenePoint {
             planet: m.planet.clone(),
             year: m.year,
             lat: s.lat,
@@ -378,19 +385,138 @@ impl Society for ToySociety {
             // The roll picks a spot; denser near the centre.
             local_people: ((1.0 - q.roll) * s.population as f64).ceil() as u64,
             tech: m.tech,
+        })
+    }
+    fn lore(m: &PoliticalMap) -> MapLore {
+        MapLore { prov_lang: vec![0; 2], site_reasons: m.settlements.iter().map(|s| (s.settlement_id, vec![SiteReason::Farmland])).collect(), ..MapLore::default() }
+    }
+}
+
+/// One state that owns the cells of the toy map's settlements; its army grows by one per year.
+struct ToyPolity {
+    year: i64,
+    cells: Vec<CellId>,
+    population: u64,
+}
+
+impl PolityQuery for ToyPolity {
+    fn now(&self) -> f64 {
+        self.year as f64
+    }
+    fn year(&self) -> i64 {
+        self.year
+    }
+    fn advance(&mut self, years: f64) -> Result<(), SocietyFault> {
+        if !(years.is_finite() && years >= 0.0) {
+            return Err(SocietyFault::Polity("time only runs forward".into()));
         }
+        self.year += years.floor() as i64;
+        Ok(())
     }
-    fn genesis_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, _home_year: CosmicYear, year: CosmicYear) -> PoliticalMap {
-        self.map_of(planet, c, b, year, spec.tech)
+    fn state_of(&self, cell: CellId) -> Option<u32> {
+        self.cells.contains(&cell).then_some(0)
     }
-    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, _lat: f64, lon: f64) -> ScenePoint {
-        let s = m.settlements.iter().min_by(|a, b| (a.lon - lon).abs().total_cmp(&(b.lon - lon).abs()).then(a.settlement_id.cmp(&b.settlement_id))).expect("settlements");
-        self.scene_point(planet, m, &PlaceQuery { settlement_id: s.settlement_id, roll: 0.5 })
+    fn states(&self, _alive_only: bool) -> Vec<u32> {
+        vec![0]
+    }
+    fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault> {
+        if id != 0 {
+            return Err(SocietyFault::Polity(format!("unknown state {id}")));
+        }
+        Ok(PolityCard {
+            id,
+            name: "Realm".into(),
+            alive: true,
+            population: self.population,
+            urban: self.population / 2,
+            army: self.year as f64,
+            guard: 1,
+            tax: 0.1,
+            treasury: 0.0,
+            stability: 0.5,
+            legitimacy: 0.5,
+            food: 6.0,
+            conscription: LevyWay::Levy,
+            law: LawCode::Custom,
+            capital: 0,
+            founded: 0,
+            died: None,
+            overlord: None,
+            provinces: vec![0],
+            vassals: vec![],
+            wars: vec![],
+            allies: vec![],
+            neighbours: vec![],
+        })
+    }
+    fn events_for(&self, _place: PolityPlace, _t0: f64, _t1: f64) -> Vec<PEvent> {
+        Vec::new()
+    }
+    fn ledger(&self, _id: u32, _year: i64) -> Option<LedgerRow> {
+        None
+    }
+}
+
+impl Society for ToySociety {
+    fn political_map(&self, w: &SocietyWorld<'_>, year: CosmicYear, _gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault> {
+        if w.biosphere.species.is_empty() {
+            return Err(SocietyFault::NoSpecies);
+        }
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, TechTier::DEFAULT);
+        let lore = Self::lore(&m);
+        Ok((m, lore))
+    }
+    fn genesis_home(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault> {
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tech);
+        let city = m.settlements.iter().find(|s| site_ok.is_none_or(|f| f(s.lat, s.lon))).ok_or(SocietyFault::NoHome)?.clone();
+        let point = self.point_of(w.planet, &m, &PlaceQuery { settlement_id: city.settlement_id, roll: 0.0 })?;
+        let home = HomeSetup {
+            city_id: city.settlement_id,
+            city_kind: city.tier.clone(),
+            housing: PropKey::new("house").unwrap(),
+            occupation: PropKey::new("farmer").unwrap(),
+            workplace: PropKey::new("field").unwrap(),
+            address: "1 Mill Lane".into(),
+            currency: CurrencyKey::new("coin").unwrap(),
+            monthly_income: Money(100),
+            monthly_rent: Money(10),
+            savings: Money(0),
+            people: vec![KnownPerson { person_id: PersonId(2), name: "Ana".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: city.settlement_id, city: city.name.clone(), sex: Some(crate::scales::Sex::Female), occupation: Some(PropKey::new("weaver").unwrap()) }],
+            belongings: vec![GoodId::new("knife").unwrap()],
+            point,
+        };
+        let lore = Self::lore(&m);
+        Ok((m, home, lore))
+    }
+    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault> {
+        self.point_of(planet, m, q)
+    }
+    fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, _home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault> {
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tech);
+        let lore = Self::lore(&m);
+        Ok((m, lore))
+    }
+    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, _lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault> {
+        let s = m.settlements.iter().min_by(|a, b| (a.lon - lon).abs().total_cmp(&(b.lon - lon).abs()).then(a.settlement_id.cmp(&b.settlement_id))).ok_or(SocietyFault::NoSettlement)?;
+        self.point_of(planet, m, &PlaceQuery { settlement_id: s.settlement_id, roll: 0.5 })
     }
     fn trip(&self, _planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip, NoLandRoute> {
         let to = m.settlement(settlement).ok_or(NoLandRoute { to: settlement })?;
         let km = (to.lon - from.lon).abs() * 111.32;
         Ok(Trip { km, minutes: (km / 5.0 * 60.0).round() as u32, mode: TravelMode::Foot })
+    }
+    fn polity(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Box<dyn PolityQuery>, SocietyFault> {
+        let (m, _) = self.political_map(w, year, gifts)?;
+        Ok(Box::new(ToyPolity { year: year.0.floor() as i64, cells: m.settlements.iter().map(|s| s.cell).collect(), population: m.population }))
+    }
+    fn genesis_polity(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear) -> Result<Box<dyn PolityQuery>, SocietyFault> {
+        let (m, _) = self.genesis_map(w, spec, home_year, home_year)?;
+        Ok(Box::new(ToyPolity { year: home_year.0.floor() as i64, cells: m.settlements.iter().map(|s| s.cell).collect(), population: m.population }))
+    }
+    fn coexistence(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault> {
+        let (m, _) = self.political_map(w, year, gifts)?;
+        let species = w.biosphere.species.iter().map(|p| SpeciesPolity { species_id: p.species_id, tier: m.tech, provinces: 1, sites: m.settlements.len() as u32, states: 1, people: m.population as f64, history: String::new() }).collect();
+        Ok(Coexistence { year: year.0.floor() as i64, species, contacts: vec![] })
     }
 }
 
@@ -522,6 +648,10 @@ fn planet_and_cosmos_contracts() {
     let patch = p.refine(0.0, 10.0, RefineLevel::City, REFINE_N);
     assert!(patch.check().is_ok());
     assert_eq!(patch, p.refine(0.0, 10.0, RefineLevel::City, REFINE_N));
+    let cols = p.columns();
+    assert_eq!(cols.errors(), vec![], "MUST pass PlanetColumns::errors");
+    assert_eq!(cols.cells(), card.cells as usize);
+    assert_eq!(cols, p.columns(), "columns are a pure function of the planet");
 }
 
 #[test]
@@ -549,23 +679,41 @@ fn life_contracts() {
 fn society_contracts() {
     let (cos, r, c, b) = world();
     let planet = cos.planet(&r);
-    let m = ToySociety.political_map(planet.as_ref(), &c, &b, b.year, &[]);
+    let tech = crate::genesis::TechConfig::default();
+    let w = SocietyWorld { planet: planet.as_ref(), conditions: &c, biosphere: &b, tech: &tech };
+    let (m, lore) = ToySociety.political_map(&w, b.year, &[]).unwrap();
     assert_eq!(population_errors(&m), vec![], "MUST pass population_errors");
     assert!(m.check().is_ok());
+    assert!(m.settlements.iter().all(|s| lore.site_reasons.contains_key(&s.settlement_id)), "lore covers every settlement");
     let spec = GenesisSpec::default();
-    let (gm, home) = ToySociety.genesis_home(planet.as_ref(), &c, &b, &spec, b.year);
+    let (gm, home, _) = ToySociety.genesis_home(&w, &spec, b.year, None).unwrap();
     let hs = HomeSpec { species_id: b.species[0].species_id, tech: spec.tech };
     assert_eq!(home_setup_errors(&hs, &home, &gm), vec![]);
     assert!(home.check().is_ok());
-    assert_eq!(ToySociety.genesis_map(planet.as_ref(), &c, &b, &spec, b.year, b.year), gm, "same history as genesis_home");
-    let pt = ToySociety.point_at(planet.as_ref(), &gm, 0.0, home.point.lon);
+    assert_eq!(ToySociety.genesis_map(&w, &spec, b.year, b.year).unwrap().0, gm, "same history as genesis_home");
+    // A site test that refuses every settlement gives an error, not a degenerate home.
+    let never = |_: f64, _: f64| false;
+    assert_eq!(ToySociety.genesis_home(&w, &spec, b.year, Some(&never)).err(), Some(SocietyFault::NoHome));
+    let pt = ToySociety.point_at(planet.as_ref(), &gm, 0.0, home.point.lon).unwrap();
     assert_eq!(pt.settlement_id, home.city_id);
     assert!(pt.check().is_ok());
+    let bad_roll = PlaceQuery { settlement_id: home.city_id, roll: 1.0 };
+    assert_eq!(ToySociety.scene_point(planet.as_ref(), &gm, &bad_roll), Err(SocietyFault::BadRoll));
     let other = gm.settlements[1].settlement_id;
     let t = ToySociety.trip(planet.as_ref(), &gm, &home.point, other).unwrap();
     assert!(t.km > 0.0 && t.minutes > 0);
     let nowhere = SiteId { cell: CellId(999), nth: 0 };
     assert_eq!(ToySociety.trip(planet.as_ref(), &gm, &home.point, nowhere), Err(NoLandRoute { to: nowhere }));
+    // The polity facade: time runs forward only; the home cell belongs to a state with a card.
+    let mut pw = ToySociety.genesis_polity(&w, &spec, b.year).unwrap();
+    let state = pw.state_of(home.point.cell).expect("home cell has a state");
+    let y0 = pw.year();
+    pw.advance(2.0).unwrap();
+    assert_eq!(pw.year(), y0 + 2);
+    assert!(pw.advance(-1.0).is_err());
+    assert!(pw.state_card(state).unwrap().alive);
+    let co = ToySociety.coexistence(&w, b.year, &[]).unwrap();
+    assert_eq!(co.species.len(), b.species.len());
     // A broken map is caught.
     let mut bad = m.clone();
     bad.settlements[0].urban += 1;
@@ -573,10 +721,27 @@ fn society_contracts() {
 }
 
 #[test]
+fn planet_columns_catch_bad_rows() {
+    let (cos, r, _, _) = world();
+    let good = cos.planet(&r).columns();
+    let mut short = good.clone();
+    short.iron.pop();
+    assert!(!short.errors().is_empty(), "a short column is refused");
+    let mut rich = good.clone();
+    rich.coal[0] = 1.5;
+    assert!(!rich.errors().is_empty(), "a resource outside 0..1 is refused");
+    let mut area = good;
+    area.area_frac[0] += 0.5;
+    assert!(!area.errors().is_empty(), "cell areas must sum to 1");
+}
+
+#[test]
 fn scene_contracts() {
     let (cos, r, c, b) = world();
     let planet = cos.planet(&r);
-    let (_, home) = ToySociety.genesis_home(planet.as_ref(), &c, &b, &GenesisSpec::default(), b.year);
+    let tech = crate::genesis::TechConfig::default();
+    let w = SocietyWorld { planet: planet.as_ref(), conditions: &c, biosphere: &b, tech: &tech };
+    let (_, home, _) = ToySociety.genesis_home(&w, &GenesisSpec::default(), b.year, None).unwrap();
     let req = SceneRequest {
         seed: WorldSeed(42),
         minute: Minute(600),

@@ -562,7 +562,7 @@ mod port_trait {
             monthly_income: Money(1200),
             monthly_rent: Money(300),
             savings: Money(50),
-            people: vec![KnownPerson { person_id: PersonId(77), name: "Ivo".into(), relation: RelationKey::new("brother").unwrap(), settlement_id: site, city: "Oakford".into(), sex: None }],
+            people: vec![KnownPerson { person_id: PersonId(77), name: "Ivo".into(), relation: RelationKey::new("brother").unwrap(), settlement_id: site, city: "Oakford".into(), sex: None, occupation: None }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point: ScenePoint {
                 planet: PlanetRef { seed: WorldSeed(1), path: [0, 0, 0, 0, 1], planet_id: PlanetId(9) },

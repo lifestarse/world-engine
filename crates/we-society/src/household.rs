@@ -307,6 +307,23 @@ impl Household {
     }
 }
 
+/// \[NEW\] \[unverified\] (truth:T3) Whether a known person of a genesis home has an occupation: the
+/// parents, siblings, partner and cousin do; children and grandparents do not (the home record knows
+/// no ages, and these are the relations most likely too young or too old to work).
+pub fn relative_works(relation: &str) -> bool {
+    matches!(relation, "mother" | "father" | "brother" | "sister" | "husband" | "wife" | "partner" | "cousin")
+}
+
+/// \[NEW\] (truth:T3) The occupation of a known person of a genesis home: the F.5 weighted job draw
+/// over the built-in pack's rows open where the person lives, keyed by the person
+/// (`draw[home]("job", pid)`), so it never moves the household's own draws.
+pub fn person_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rank: usize, in_town: bool, reasons: &[Reason]) -> Result<String, PackError> {
+    let pack = HouseholdPack::builtin();
+    let rows = pack.job_rows(tier, rank, in_town, reasons);
+    let u = crate::stream(seed, crate::DOM_HOME).unit(("job", pid));
+    weighted(&rows, u).map(|j| j.occupation.clone()).ok_or_else(|| PackError::NoJob { pack: pack.name.clone(), tier })
+}
+
 /// s04b F.5 person_sex: fixed for gendered relation terms, else draw\[home.sex\](pid) < 0.5 -> female.
 /// (s01 KnownPerson has no sex field yet; callers that build persons from a HomeSetup use this.)
 pub fn person_sex(seed: u64, relation: &str, pid: we_core::id::PersonId) -> we_contracts::scales::Sex {

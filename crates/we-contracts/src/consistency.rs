@@ -389,7 +389,7 @@ pub(crate) mod tests {
             monthly_income: Money(100),
             monthly_rent: Money(10),
             savings: Money(0),
-            people: vec![KnownPerson { person_id: PersonId(5), name: "x".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: site(1), city: "s1".into(), sex: None }],
+            people: vec![KnownPerson { person_id: PersonId(5), name: "x".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: site(1), city: "s1".into(), sex: None, occupation: None }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point: point(site(1)),
         }

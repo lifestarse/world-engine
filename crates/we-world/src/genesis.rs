@@ -27,6 +27,9 @@ use we_perception::knowledge::{Learn, Value};
 use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
 use we_sim::{SimEvent, WeatherSample, WorldOracles, WorldState};
+use we_contracts::genesis::TechConfig;
+use we_contracts::polity::{MapLore, PolityQuery, SocietyFault, SocietyWorld};
+use we_contracts::ports::Society;
 use we_society::engine::SocietyEngine;
 
 /// The site of a `Bare` world: cell 1, 45 N 10 E (\[NEW\], arbitrary but fixed).
@@ -137,9 +140,10 @@ pub fn derive(
         let year_days = (model.calendar.year_s / 60.0 / f64::from(day_min.max(1))).ceil();
         let days = if year_days.is_finite() { year_days.clamp(1.0, f64::from(cfg.sim.max_catchup_days.max(1))) as u32 } else { cfg.sim.max_catchup_days.max(1) };
         let livable = |lat: f64, lon: f64| we_sim::daily::livable(&probe, lat, lon, day_min, start, days).unwrap_or(true);
-        let tested = society.try_genesis_home_where(&*model.surface, &model.conditions, bio, spec, CosmicYear(year), Some(&livable));
-        let harsh_home = matches!(tested, Err(we_society::engine::SocietyError::NoHome));
-        let got = if harsh_home { society.try_genesis_home(&*model.surface, &model.conditions, bio, spec, CosmicYear(year)) } else { tested };
+        let world = SocietyWorld { planet: &*model.surface, conditions: &model.conditions, biosphere: bio, tech: &cfg.tech };
+        let tested = society.genesis_home(&world, spec, CosmicYear(year), Some(&livable));
+        let harsh_home = matches!(tested, Err(SocietyFault::NoHome));
+        let got = if harsh_home { society.genesis_home(&world, spec, CosmicYear(year), None) } else { tested };
         match got {
             Ok((map, home, lore)) => {
                 let in_country = map
@@ -200,14 +204,16 @@ impl WeatherOracle for ConstWeather {
 /// simulator does not run backwards and the caller records a gap), as is a country whose capital
 /// no living state owns in that year.
 pub struct MapPolity {
-    pub society: Arc<SocietyEngine>,
+    pub society: Arc<dyn Society + Send + Sync>,
     pub model: Arc<PlanetModel>,
     pub spec: GenesisSpec,
+    /// `WorldConfig.tech` of the world.
+    pub tech: TechConfig,
     pub home_year: f64,
     cache: Mutex<BTreeMap<i64, Option<Arc<PoliticalMap>>>>,
     /// The running polity simulator; `Err` = it cannot be built for this world (not retried, the
     /// build is a pure function of the derived inputs).
-    run: Mutex<Option<Result<we_society::PolityWorld, we_society::SocietyError>>>,
+    run: Mutex<Option<Result<Box<dyn PolityQuery>, SocietyFault>>>,
     /// Facts of the last asked year, by map country.
     facts: Mutex<Option<(i64, BTreeMap<PolityId, Option<PolityFacts>>)>>,
 }
@@ -217,9 +223,10 @@ pub const MAP_CACHE: usize = 8;
 
 impl MapPolity {
     pub fn new(
-        society: Arc<SocietyEngine>,
+        society: Arc<dyn Society + Send + Sync>,
         model: Arc<PlanetModel>,
         spec: GenesisSpec,
+        tech: TechConfig,
         home_year: f64,
         first: Option<Arc<PoliticalMap>>,
     ) -> MapPolity {
@@ -231,6 +238,7 @@ impl MapPolity {
             society,
             model,
             spec,
+            tech,
             home_year,
             cache: Mutex::new(cache),
             run: Mutex::new(None),
@@ -247,14 +255,7 @@ impl MapPolity {
         let bio = self.model.biosphere.as_ref()?;
         let got = self
             .society
-            .try_genesis_map(
-                &*self.model.surface,
-                &self.model.conditions,
-                bio,
-                &self.spec,
-                CosmicYear(self.home_year),
-                CosmicYear(year as f64),
-            )
+            .genesis_map(&self.world(bio), &self.spec, CosmicYear(self.home_year), CosmicYear(year as f64))
             .ok()
             .map(|(m, _)| Arc::new(m));
         while cache.len() >= MAP_CACHE {
@@ -269,6 +270,10 @@ impl MapPolity {
 }
 
 impl MapPolity {
+    fn world<'a>(&'a self, bio: &'a we_contracts::world::Biosphere) -> SocietyWorld<'a> {
+        SocietyWorld { planet: &*self.model.surface, conditions: &self.model.conditions, biosphere: bio, tech: &self.tech }
+    }
+
     /// The facts of map country `polity` in `year`, from the polity simulator run to that year.
     fn facts_from_sim(&self, map: &PoliticalMap, polity: PolityId, year: i64) -> Option<PolityFacts> {
         let c = map.country(polity)?;
@@ -280,13 +285,7 @@ impl MapPolity {
         };
         if stale {
             let bio = self.model.biosphere.as_ref()?;
-            *run = Some(self.society.try_genesis_polity(
-                &*self.model.surface,
-                &self.model.conditions,
-                bio,
-                &self.spec,
-                CosmicYear(self.home_year),
-            ));
+            *run = Some(self.society.genesis_polity(&self.world(bio), &self.spec, CosmicYear(self.home_year)));
         }
         let w = run.as_mut()?.as_mut().ok()?;
         if w.year() > year {
@@ -296,10 +295,10 @@ impl MapPolity {
         if w.year() < year {
             w.advance((year - w.year()) as f64).ok()?;
         }
-        let w = &*w;
+        let w = &**w;
         let state_of = |k: &we_contracts::world::Country| {
             map.settlement(k.capital_id)
-                .and_then(|s| w.state_of(s.cell.0))
+                .and_then(|s| w.state_of(s.cell))
         };
         let state = state_of(c)?;
         let card = w.state_card(state).ok()?;
@@ -554,6 +553,7 @@ pub fn oracles(
                     soc.clone(),
                     model.clone(),
                     spec.clone(),
+                    cfg.tech.clone(),
                     d.year,
                     d.map.clone(),
                 )));
@@ -625,7 +625,7 @@ pub const HH_ELDER: f64 = 0.15;
 pub const HH_MAX_CHILDREN: u64 = 4;
 /// Site reasons of the home settlement in the map lore. The society engine records reasons for
 /// every settlement of the map, so a home missing there is a broken map, not a site without tags.
-pub fn home_reasons(lore: &we_society::engine::MapLore, home: SiteId) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
+pub fn home_reasons(lore: &MapLore, home: SiteId) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
     lore.site_reasons
         .get(&home)
         .cloned()
@@ -1162,6 +1162,7 @@ pub fn populate(
                 if k.sex.is_some() {
                     init.sex = k.sex;
                 }
+                init.occupation = k.occupation.as_ref().map(|o| o.as_str().to_string());
                 init.species = spec.species;
                 add(&mut st, or, init, &mut events)?;
             }

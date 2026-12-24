@@ -37,15 +37,8 @@ pub enum PolityError {
     Decode(String),
 }
 
-/// A place for 'events_for' and 'observe'.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlaceRef {
-    World,
-    State(u32),
-    Province(u32),
-    Settlement(u32),
-}
+/// A place for 'events_for' and 'observe' (the contract type of the polity port).
+pub use we_contracts::polity::PolityPlace as PlaceRef;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SettlementView {
@@ -105,6 +98,50 @@ pub struct StateCard {
     pub allies: Vec<u32>,
     pub treaties: Vec<(TreatyKind, u32, Option<Year>)>,
     pub neighbours: Vec<u32>,
+}
+
+/// The levy way of a conscription law (the contract scale of the polity port).
+impl From<crate::culture::Conscription> for we_contracts::world_acts::LevyWay {
+    fn from(c: crate::culture::Conscription) -> Self {
+        use crate::culture::Conscription as C;
+        use we_contracts::world_acts::LevyWay as L;
+        match c {
+            C::Levy => L::Levy,
+            C::Feudal => L::Feudal,
+            C::Standing => L::Standing,
+        }
+    }
+}
+
+/// The port's view of a state card (s04 B.5): the numbers and links other systems read.
+impl From<&StateCard> for we_contracts::polity::PolityCard {
+    fn from(c: &StateCard) -> Self {
+        we_contracts::polity::PolityCard {
+            id: c.id,
+            name: c.name.clone(),
+            alive: c.alive,
+            population: c.population,
+            urban: c.urban,
+            army: c.army,
+            guard: c.guard,
+            tax: c.tax,
+            treasury: c.treasury,
+            stability: c.stability,
+            legitimacy: c.legitimacy,
+            food: c.food,
+            conscription: c.laws.conscription.into(),
+            law: c.laws.code,
+            capital: c.capital,
+            founded: c.founded,
+            died: c.died,
+            overlord: c.overlord,
+            provinces: c.provinces.clone(),
+            vassals: c.vassals.clone(),
+            wars: c.wars.clone(),
+            allies: c.allies.clone(),
+            neighbours: c.neighbours.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

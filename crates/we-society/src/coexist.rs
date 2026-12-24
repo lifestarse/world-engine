@@ -4,66 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-use we_contracts::genesis::TechTier;
-use we_contracts::keys::SpeciesId;
-
 use crate::geo::PolityGeo;
 use crate::surface::Surface;
 
-/// A contact edge between a province of one species and a province of another.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Contact {
-    /// Indices into Coexistence.species, a < b.
-    pub a: usize,
-    pub b: usize,
-    pub prov_a: u32,
-    pub prov_b: u32,
-    /// Cells of province a that touch province b (shared or adjacent).
-    pub cells: u32,
-    /// Both provinces lie in the same cells somewhere (e.g. land dwellers over a lake people).
-    pub overlap: bool,
-}
-
-/// One species' own polity layer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SpeciesPolity {
-    pub species_id: SpeciesId,
-    pub tier: TechTier,
-    pub provinces: u32,
-    pub sites: u32,
-    /// Living states of its history at the year (0 without a history: no sites).
-    pub states: u32,
-    /// People of its history at the year.
-    pub people: f64,
-    /// History fingerprint (hex), empty without a history.
-    pub history: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Coexistence {
-    pub year: i64,
-    /// Lead order (share-descending, then id).
-    pub species: Vec<SpeciesPolity>,
-    /// Sorted by (a, b, prov_a, prov_b).
-    pub contacts: Vec<Contact>,
-}
-
-impl Coexistence {
-    /// Contact edges of one species pair.
-    pub fn between(&self, a: usize, b: usize) -> impl Iterator<Item = &Contact> + '_ {
-        let (a, b) = (a.min(b), a.max(b));
-        self.contacts.iter().filter(move |c| c.a == a && c.b == b)
-    }
-
-    /// \[NEW\] contact pressure of a species pair: touching cells over the smaller species' cell count,
-    /// in [0, 1]. A consumer (diplomacy, war between species, trade) can scale its rates by it.
-    pub fn pressure(&self, a: usize, b: usize, cells: &[u32]) -> f64 {
-        let touch: u32 = self.between(a, b).map(|c| c.cells).sum();
-        let small = cells.get(a).copied().unwrap_or(0).min(cells.get(b).copied().unwrap_or(0)).max(1);
-        (f64::from(touch) / f64::from(small)).clamp(0.0, 1.0)
-    }
-}
+pub use we_contracts::polity::{Coexistence, Contact, SpeciesPolity};
 
 /// Province of each cell of a geo (cells outside any province are absent).
 fn cell_owner(g: &PolityGeo) -> BTreeMap<u32, u32> {

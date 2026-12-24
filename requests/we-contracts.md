@@ -114,3 +114,10 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   we-perception, we-world, we-environ.
 - Port signatures (we-fight 4/6, we-body 10, we-cosmos 1/2/6, we-society 1/2/9/12): FightPorts, PlanetCosmos,
   Life and Society are implemented in we-fight, we-links, we-cosmos and we-society; changing a method is breaking.
+
+## Integration v3 round 1 (chunk r1-society-port-planet)
+
+- DONE: we-society 1/2/9/12 port change (new module `polity`, `Society` methods take `SocietyWorld` and
+  return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`),
+  truth:T3 (`KnownPerson.occupation`, serde default, skipped when None). Implemented in we-society, we-cosmos
+  and the port stubs; used by we-world genesis.

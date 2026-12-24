@@ -42,15 +42,8 @@ pub enum LandLaw {
     Private,
 }
 
-/// Law code of a polity (laws.code).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum LawCode {
-    #[default]
-    Custom,
-    Written,
-    Codified,
-}
+/// Law code of a polity (laws.code; the contract type of the polity port).
+pub use we_contracts::polity::LawCode;
 
 /// Conscription law of a polity (laws.conscription).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]

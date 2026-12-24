@@ -103,3 +103,26 @@ Upstream API needs found while implementing we-society. Each has a local workaro
   no occupation field; we-world genesis gives only the head one); `PolityWorld::state_card_at` (needs recorded
   yearly state snapshots; we-sim's PolityTimeline records them meanwhile).
 - OPEN: items 1-4, 6, 9-12.
+
+## Integration v3 round 1 (chunk r1-society-port-planet, 2026-12-21)
+
+- RESOLVED: item 1 - the `Society` port is fallible (`Result<_, we_contracts::polity::SocietyFault>`); the
+  degenerate-home / empty-map / clamped-roll fallbacks of the port impl are gone (`empty_map` deleted).
+- RESOLVED: item 2 - port methods take `SocietyWorld { planet, conditions, biosphere, tech }` (tech =
+  `WorldConfig.tech`) and return the lore: `MapLore`, `StateLore`, `HistoryOrigin`, `RestartCause` and the site
+  reason enum (`SiteReason`, re-exported as `geo::Reason`) moved to `we_contracts::polity` unchanged.
+  `SocietyEngine::new(tech)` remains the tech of the inherent `try_*` API only.
+- RESOLVED: item 3 / spec-society:SOC-6 - `PlanetHandle::columns() -> PlanetColumns` (cell areas, sea, lake, ice,
+  river, flow, next, plate boundary, volcano, seven resources; validated by `PlanetColumns::errors`), implemented
+  by we-cosmos `SurfaceHandle` over the we-planet columns. `Surface::from_handle` reads them (fallible:
+  `SocietyError::Planet`); the estimates, `Surface.rich`, `Stores::UNKNOWN`, `Surface::from_planet` and
+  `SocietyEngine::attach_planet` are deleted. we-planet is now a dev-dependency of we-society.
+- RESOLVED: items 9 and 12 - port methods `polity`, `genesis_polity` (-> `Box<dyn PolityQuery>`: now, year,
+  advance, state_of, states, state_card -> `PolityCard`, events_for, ledger) and `coexistence`. `PEvent`,
+  `PKind`, `Scope`, `PCause`, `LedgerRow`, `LawCode`, `PlaceRef` (= `PolityPlace`) and the coexistence records
+  moved to `we_contracts::polity` (same serde form). Not on the port: monthly/daily rows, figures, LOD views
+  (still `PolityWorld` inherent).
+- RESOLVED: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
+  partner and cousin from the F.5 job rows open where they live (`household::person_job`, keyed
+  `("job", pid)`), none for children and grandparents ([NEW] [unverified] - needs a DECISIONS.md entry).
+- OPEN: items 4, 6, 10, 11; `try_genesis_tech` is still an inherent call from we-world (not a port method).

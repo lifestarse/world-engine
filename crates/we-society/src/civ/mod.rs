@@ -54,10 +54,6 @@ pub struct Stores {
     pub fertile: f64,
 }
 
-impl Stores {
-    /// \[NEW, unverified\] when the planet handle exposes no resource columns: Earth-like middling stores.
-    pub const UNKNOWN: Stores = Stores { metal: 0.5, fuel: 0.5, fertile: 0.5 };
-}
 
 impl CivWorld {
     pub fn new(c: &PlanetConditions, b: &Biosphere, stores: Stores) -> CivWorld {

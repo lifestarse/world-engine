@@ -405,6 +405,9 @@ pub struct KnownPerson {
     /// s04b F.5 `person_sex`; None = not given by the source (older saves, stubs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sex: Option<crate::scales::Sex>,
+    /// s04b F.5 occupation of the person; None = none (a child, an elder) or not given by the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occupation: Option<PropKey>,
 }
 
 /// The starting household of ANY person (Python FirstHome, generalised).
@@ -633,6 +636,91 @@ pub struct CellInfo {
     pub neighbors: Vec<CellId>,
 }
 
+scale!(
+    /// Plate boundary kind of a cell (s03 plates; index order = the we-planet boundary codes 0..6).
+    PlateBoundary { None => "none", Collision => "collision", Subduction => "subduction", IslandArc => "island_arc", Ridge => "ridge", Rift => "rift", Transform => "transform" });
+
+/// The per-cell planet columns the society reads (s04b B.2: resources, rivers, lakes, ice, volcanoes,
+/// plate boundaries, cell area). Every vector has one entry per cell, indexed by `CellId`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanetColumns {
+    /// Share of the planet's surface area in the cell (sums to 1).
+    pub area_frac: Vec<f64>,
+    /// Ocean cell (lakes are not sea).
+    pub sea: Vec<bool>,
+    pub lake: Vec<bool>,
+    pub ice: Vec<bool>,
+    pub river: Vec<bool>,
+    /// Mean annual discharge leaving the cell, km3 per year.
+    pub flow_km3y: Vec<f64>,
+    /// Downstream (flow receiver) cell, None at a sink or on the sea.
+    pub next: Vec<Option<CellId>>,
+    pub boundary: Vec<PlateBoundary>,
+    /// Hotspot intensity 0..1.
+    pub volcano: Vec<f64>,
+    /// Resource richness 0..1 (s03 resources).
+    pub fertile_soil: Vec<f64>,
+    pub fresh_water: Vec<f64>,
+    pub iron: Vec<f64>,
+    pub copper: Vec<f64>,
+    pub tin: Vec<f64>,
+    pub salt: Vec<f64>,
+    pub coal: Vec<f64>,
+}
+
+impl PlanetColumns {
+    /// Number of cells (length of the area column).
+    pub fn cells(&self) -> usize {
+        self.area_frac.len()
+    }
+}
+
+impl Record for PlanetColumns {
+    fn errors(&self) -> Vec<ContractError> {
+        let mut e = Errs::new();
+        let n = self.cells();
+        let lens = [
+            self.sea.len(),
+            self.lake.len(),
+            self.ice.len(),
+            self.river.len(),
+            self.flow_km3y.len(),
+            self.next.len(),
+            self.boundary.len(),
+            self.volcano.len(),
+            self.fertile_soil.len(),
+            self.fresh_water.len(),
+            self.iron.len(),
+            self.copper.len(),
+            self.tin.len(),
+            self.salt.len(),
+            self.coal.len(),
+        ];
+        e.rule(n == 0, "columns.area_frac", "no cells");
+        e.rule(lens.iter().any(|l| *l != n), "columns", "one entry per cell in every column");
+        e.rule(self.area_frac.iter().any(|a| !(a.is_finite() && *a >= 0.0)), "columns.area_frac", "finite and non-negative");
+        let total: f64 = self.area_frac.iter().sum();
+        e.rule(n > 0 && (total - 1.0).abs() > 1e-6, "columns.area_frac", "sums to 1");
+        e.rule(self.flow_km3y.iter().any(|f| !(f.is_finite() && *f >= 0.0)), "columns.flow_km3y", "finite and non-negative");
+        e.rule(self.next.iter().flatten().any(|c| c.0 as usize >= n), "columns.next", "a cell of the planet");
+        let share = |v: &[f64]| v.iter().any(|x| !(0.0..=1.0).contains(x));
+        e.rule(share(&self.volcano), "columns.volcano", "within 0..1");
+        for (field, v) in [
+            ("columns.fertile_soil", &self.fertile_soil),
+            ("columns.fresh_water", &self.fresh_water),
+            ("columns.iron", &self.iron),
+            ("columns.copper", &self.copper),
+            ("columns.tin", &self.tin),
+            ("columns.salt", &self.salt),
+            ("columns.coal", &self.coal),
+        ] {
+            e.rule(share(v), field, "within 0..1");
+        }
+        e.finish()
+    }
+}
+
 /// Surface sample at a point (includes lake depth; None = unknown or not a lake, never guessed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -739,6 +827,18 @@ mod tests {
         let r = parse::<PlanetRef>(r#"{"seed":1,"path":[1,2,3,4,5],"planet_id":3}"#).unwrap();
         assert_eq!(r.path, [1, 2, 3, 4, 5]);
         assert!(parse::<PlanetRef>(r#"{"seed":1,"path":[1,2,3,4,true],"planet_id":3}"#).is_err());
+    }
+
+    #[test]
+    fn known_person_occupation_is_optional_and_round_trips() {
+        let old = r#"{"person_id":5,"name":"Ana","relation":"mother","settlement_id":{"cell":1,"nth":0},"city":"Oak"}"#;
+        let k: KnownPerson = serde_json::from_str(old).unwrap();
+        assert_eq!(k.occupation, None, "an older record has no occupation");
+        assert!(!serde_json::to_string(&k).unwrap().contains("occupation"), "None is not written");
+        let with = KnownPerson { occupation: Some(PropKey::new("weaver").unwrap()), ..k };
+        let text = serde_json::to_string(&with).unwrap();
+        assert!(text.contains(r#""occupation":"weaver""#), "{text}");
+        assert_eq!(serde_json::from_str::<KnownPerson>(&text).unwrap(), with);
     }
 
     #[test]

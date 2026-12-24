@@ -118,6 +118,43 @@ fn geo(lat: f64, lon: f64) -> GeoPoint {
     GeoPoint::new(lat, lon).unwrap_or(GeoPoint { lat_deg: 0.0, lon_deg: 0.0 })
 }
 
+fn boundary_of(b: we_planet::Boundary) -> cw::PlateBoundary {
+    use we_planet::Boundary as B;
+    match b {
+        B::None => cw::PlateBoundary::None,
+        B::Collision => cw::PlateBoundary::Collision,
+        B::Subduction => cw::PlateBoundary::Subduction,
+        B::IslandArc => cw::PlateBoundary::IslandArc,
+        B::Ridge => cw::PlateBoundary::Ridge,
+        B::Rift => cw::PlateBoundary::Rift,
+        B::Transform => cw::PlateBoundary::Transform,
+    }
+}
+
+/// The s04b B.2 columns of a planet (`PlanetHandle::columns`).
+pub fn columns_of(planet: &Planet) -> cw::PlanetColumns {
+    let c = &planet.columns;
+    let res = |r: we_planet::Resource| c.res[r as usize].as_slice().to_vec();
+    cw::PlanetColumns {
+        area_frac: planet.grid().frac.clone(),
+        sea: c.sea.as_slice().to_vec(),
+        lake: c.lake.as_slice().iter().map(|x| *x >= 0).collect(),
+        ice: c.ice.as_slice().to_vec(),
+        river: c.river.as_slice().iter().map(|x| *x >= 0).collect(),
+        flow_km3y: c.flow_km3y.as_slice().to_vec(),
+        next: c.next.as_slice().iter().map(|x| u32::try_from(*x).ok().map(CellId)).collect(),
+        boundary: c.boundary.as_slice().iter().map(|b| boundary_of(*b)).collect(),
+        volcano: c.volcano.as_slice().to_vec(),
+        fertile_soil: res(we_planet::Resource::FertileSoil),
+        fresh_water: res(we_planet::Resource::FreshWater),
+        iron: res(we_planet::Resource::Iron),
+        copper: res(we_planet::Resource::Copper),
+        tin: res(we_planet::Resource::Tin),
+        salt: res(we_planet::Resource::Salt),
+        coal: res(we_planet::Resource::Coal),
+    }
+}
+
 /// A generated planet behind the `PlanetHandle` port: the planet, its card (computed once) and
 /// its fingerprint.
 pub struct SurfaceHandle {
@@ -213,6 +250,11 @@ impl PlanetHandle for SurfaceHandle {
             }
         }
         cw::RefinedPatch { center: at, level, n, spacing_m: lv.spacing_km() * 1000.0, elev_m: elev, land }
+    }
+    /// The we-planet columns as they are: grid cell areas, sea / lake / ice / river flags, flow
+    /// receivers, plate boundaries, volcanoes and the resource fields.
+    fn columns(&self) -> cw::PlanetColumns {
+        columns_of(&self.planet)
     }
     fn fingerprint(&self) -> Hash128 {
         self.fingerprint
@@ -644,5 +686,26 @@ mod tests {
         assert_eq!(p, other);
         assert_eq!(s.far(&first).unwrap(), plain_first);
         assert_eq!(fold_path(S, [3, 4, 5, 6, 0]), [3, 4, 5, 6, 0]);
+    }
+
+    #[test]
+    fn columns_carry_the_planet_resources_and_rivers() {
+        let s = svc();
+        let r = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Earth, ..GenesisSpec::default() }).unwrap();
+        let h = s.try_planet(&r).unwrap();
+        let cols = h.columns();
+        assert_eq!(cols.errors(), vec![], "MUST pass PlanetColumns::errors");
+        assert_eq!(cols.cells(), h.card().cells as usize);
+        let res = |x: we_planet::Resource| h.planet.columns.res[x as usize].as_slice().to_vec();
+        assert_eq!(cols.iron, res(we_planet::Resource::Iron));
+        assert_eq!(cols.coal, res(we_planet::Resource::Coal));
+        assert_eq!(cols.fertile_soil, res(we_planet::Resource::FertileSoil));
+        assert!(cols.iron.iter().any(|x| *x > 0.0), "an Earth has iron somewhere");
+        assert!(cols.river.iter().any(|x| *x), "an Earth has rivers");
+        assert!(cols.next.iter().any(|x| x.is_some()), "rivers flow somewhere");
+        assert!(cols.boundary.iter().any(|b| *b != cw::PlateBoundary::None), "an Earth has plate boundaries");
+        for i in 0..cols.cells() {
+            assert_eq!(cols.sea[i], !h.cell(CellId(i as u32)).unwrap().is_land, "cell {i}: sea agrees with CellInfo");
+        }
     }
 }

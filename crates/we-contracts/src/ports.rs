@@ -7,6 +7,7 @@ use crate::body::Wound;
 use crate::control::Observation;
 use crate::genesis::{GenesisSpec, GiftKey};
 use crate::keys::*;
+use crate::polity::{Coexistence, MapLore, PolityQuery, SocietyFault, SocietyWorld};
 use crate::scales::*;
 use crate::world::*;
 use std::sync::Arc;
@@ -30,6 +31,9 @@ pub trait PlanetHandle {
     fn sample(&self, lat: f64, lon: f64) -> SurfaceSample;
     /// level City, n 33 by default.
     fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch;
+    /// The per-cell columns of s04b B.2 (resources, rivers, lakes, plate boundaries, cell areas).
+    /// MUST pass `PlanetColumns::errors` and have `card().cells` entries.
+    fn columns(&self) -> PlanetColumns;
     fn fingerprint(&self) -> Hash128;
 }
 
@@ -65,18 +69,29 @@ pub trait Life {
     fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> f64;
 }
 
-/// Society on a planet.
+/// Society on a planet. An input with no answer is an error (s04b F.2-F.4: no species, a genesis
+/// biosphere, no settlement sites at the tech, unknown settlement, roll outside [0, 1), no home), never
+/// an empty map or a degenerate home. `SocietyWorld.tech` is `WorldConfig.tech`.
 pub trait Society {
-    /// MUST pass population_errors.
-    fn political_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> PoliticalMap;
-    /// MUST pass population_errors and home_setup_errors.
-    fn genesis_home(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear) -> (PoliticalMap, HomeSetup);
-    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> ScenePoint;
+    /// The map at `year` with its lore. MUST pass population_errors.
+    fn political_map(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault>;
+    /// MUST pass population_errors and home_setup_errors. `site_ok(lat, lon)`, when given, must accept
+    /// the home settlement's centre (the caller knows the weather and the body; the society does not).
+    fn genesis_home(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault>;
+    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
     /// Same history as genesis_home at home_year.
-    fn genesis_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> PoliticalMap;
+    fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault>;
     /// Nearest settlement + local density here.
-    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> ScenePoint;
+    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault>;
     fn trip(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip, NoLandRoute>;
+    /// The s04 B.5 polity world at `year`: ownership, capitals and people from the history behind
+    /// `political_map`, run on from there with the full state model.
+    fn polity(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    /// The polity world of a genesis world: the same history and settlement people as genesis_map at
+    /// home_year (a genesis biosphere is allowed). A map place's state is `PolityQuery::state_of(cell)`.
+    fn genesis_polity(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    /// s04 8.9 multi-species coexistence: per-species polity layers and contact edges at `year`.
+    fn coexistence(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault>;
 }
 
 /// An open scene.
