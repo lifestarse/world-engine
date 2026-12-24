@@ -18,7 +18,7 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 - C3 RESOLVED (098fd19, fix b90570a): scene hazards now use the real site (st.hazard_site or hz::site_of) and the weather oracle in crates/we-links/src/hazards.rs, reporting gaps hazards.no_site / hazards.no_weather; no Site::flat/NoWeather stand-in outside tests; verified by we-links --lib t_world 23/23.
 - C4 RESOLVED (fec02df, fix 40bc44e): `we run` now reports `deaths` for everyone who died, built from the committed sim.person_died rows in the run's seq window via GodView::deaths (Corrupt on an undecodable row); the controller-id list is renamed `controlled_died`; test a_run_reports_everyone_who_died_not_only_controlled_people.
 - C5 OPEN: we-acts-social family.rs:206 and :316 fall back to PersonId(0) (we-acts-material was fixed in 4db2e32). Fix the same way.
-- C6 OPEN: we-sim action.rs:862 `let _ = won;` (comment says superseded by contest_after) — remove dead value or use it.
+- C6 OPEN until built and tested (fix ebcc8ad): the second opposed roll, `won` and `contest_won` are deleted; the check record and degrees of hide/lie/wrestle come from the p6 contest that decides the outcome (w1 3.7.1 step 5); tests c6_a_contest_verb_records_the_contest_that_decided_it, c6_a_force_contest_without_dice_records_no_degree. History: we-sim action.rs:862 `let _ = won;` (comment says superseded by contest_after) — remove dead value or use it.
 - C7 OPEN: we-body body.rs:~995-1027 minor audit note (hold_in_water separate from faint_from_fight) still applies.
 
 ## D. Test weakening / spec deviations / probes
