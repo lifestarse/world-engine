@@ -1,8 +1,16 @@
 # Resume the integration
-Current run (started 2026-12-24): workflow world-engine-integrate-v6, runId wf_fe601865-ac9, same session.
-Script: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/workflows/scripts/world-engine-integrate-v6-wf_fe601865-ac9.js
-Journal: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/subagents/workflows/wf_fe601865-ac9/journal.jsonl
-v6 (owner agreed): agents read and fix the next branch while the current one builds; before the merge only affected crates are tested, the full suite runs once right before the merge on the exact tree that becomes main. Order: r1-hazards-places, r1-effects-contract, r1-fight-ports, r1-act-facts-fields, r1-species-profile, r1-fight-records, r1-family-state-world, r1-society-port-planet, r1-dead-won, r1-check-script, r1-body-wiring, r1-far-skip-rollup, r1-space-place-graph. v6 builds nothing until /mnt/D/we-wt/.locks/v5-names-done exists (gate.py writes it when r1-names is finished).
+Current runs (started 2026-12-24 23:49, v7, same session; owner agreed: read all branches at once, build one at a time):
+- read-contracts (wf_2e86e0f3-f7e): r1-effects-contract -> r1-act-facts-fields -> r1-family-state-world
+- read-fight (wf_d447d365-b04): r1-fight-ports -> r1-fight-records; r1-dead-won
+- read-species (wf_2569071b-4b2): r1-species-profile -> r1-society-port-planet
+- read-space (wf_607f575e-25b): r1-body-wiring -> r1-space-place-graph
+- read-hazards (wf_9f938a07-41c): r1-hazards-places -> r1-far-skip-rollup; r1-check-script
+- build (wf_17ecc0b8-54e): waits for /mnt/D/we-wt/.locks/read-<branch>.json, then builds, tests, proves and merges one branch at a time; builds nothing until /mnt/D/we-wt/.locks/v5-names-done exists (gate.py writes it when r1-names is finished).
+"A -> B": B builds on branch A because both edit the same files; B is merged only after A.
+Scripts: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/workflows/scripts/world-engine-{read,build}-v7*.js
+Journals: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/subagents/workflows/<runId>/journal.jsonl
+Stopped and replaced: v6 wf_fe601865-ac9.
+Still to do after these merges: the 6 problems found by verify:merged-by-hand (journal of wf_4d0cc7e4-660: DECISIONS 21 cause, s01 line 1391, silent fallbacks in we-space, space.transport test, WorldActionContext space config, stale status notes).
 Finishing r1-names only: workflow world-engine-integrate-v5-wide, runId wf_4d0cc7e4-660 (session f79e0268-5c56-49e9-9b0c-13ccbfa5c113, launched from /root).
 Script: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/workflows/scripts/world-engine-integrate-v5-wide-wf_4d0cc7e4-660.js
 Journal: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/subagents/workflows/wf_4d0cc7e4-660/journal.jsonl
