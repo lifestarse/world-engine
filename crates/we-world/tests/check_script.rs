@@ -197,7 +197,9 @@ fn every_we_world_json_golden_also_runs_in_release() {
     let (_, calls) = check("goldens", &["release-goldens"], &[]);
     let run: Vec<&str> = calls[0].split(" --test ").skip(1).collect();
     let mut goldens = Vec::new();
-    for path in rs_files(&repo_root().join("crates")).iter().filter(|p| p.parent().unwrap().ends_with("we-world/tests")) {
+    let tests = repo_root().join("crates/we-world/tests");
+    // Not tests/common, which defines `check_golden` and is no test target.
+    for path in rs_files(&tests).iter().filter(|p| p.parent() == Some(tests.as_path())) {
         let stem = path.file_stem().unwrap().to_str().unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         if text.contains(concat!("check_", "golden(")) {

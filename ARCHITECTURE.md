@@ -1879,12 +1879,14 @@ Workspace level (`we-world/tests`, `we-cli/tests`):
     places, every death emitted once, no gap code of class "must not happen".
 
 Lints for every crate (`[workspace.lints]`): `unsafe_code = forbid`, clippy `disallowed-types` (HashMap,
-HashSet), `disallowed-methods` (std float transcendentals, `f64::mul_add`, `std::time::SystemTime::now`,
-`std::env::var`), `unwrap_used = warn`.
+HashSet) and `disallowed-methods` (std float transcendentals, `f64::mul_add`), `unwrap_used = warn`. The two
+`disallowed` lists are in `clippy.toml`. Bans on `std::time::SystemTime::now` and `std::env::var` are planned but
+not yet in `clippy.toml` (open in `requests/we-world.md`), so clippy does not catch either call.
 
 There is no CI service. `scripts/check.sh` is the full test run: the default suite (`cargo test --workspace`),
 the `nbody` feature of `we-astro`, every `#[ignore]` test, and the goldens of item 6 in the release profile.
-It does not lint: run `cargo fmt --check` and `cargo clippy --workspace -- -D warnings` by hand.
+It does not lint: run `cargo fmt --check` and `cargo clippy --workspace -- -D warnings` by hand. The tree does
+not pass `cargo fmt --check` yet (open in `requests/we-world.md`).
 
 Performance budgets are `#[ignore]` tests, not part of the default run. The only one so far is
 `performance_targets` in `we-sky` (24 weather hours at a fresh site, `planet_month`), run by the `ignored`

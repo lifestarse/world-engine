@@ -190,6 +190,18 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   a 500-person settlement and a 20-fighter moment. None exists and no budget numbers are set. The only budget
   test is `performance_targets` in we-sky, so a passing `ignored` stage says nothing about these three. The
   DECISIONS.md item 10 target (2,000 people, 1 year, under 60 s) has no benchmark test either (item 10 above).
-- OPEN, needs a clippy run: ARCHITECTURE.md 11 lists `std::time::SystemTime::now` and `std::env::var` under clippy
-  `disallowed-methods`, but clippy.toml has neither. Add both, with a justified allow in the test code that uses
-  them (`tests/common/mod.rs`, `tests/check_script.rs`), or remove the two names from ARCHITECTURE.md 11.
+- OPEN, needs a clippy run: ARCHITECTURE.md 11 plans clippy bans on `std::time::SystemTime::now` and
+  `std::env::var`, but clippy.toml has neither. Add both to `disallowed-methods`, with a justified allow in the
+  test code that uses them (`tests/common/mod.rs`, `tests/check_script.rs`), and then drop the "planned but not
+  yet" wording from ARCHITECTURE.md 11.
+- OPEN, needs a decision by the owner: ARCHITECTURE.md 11 and crates/README.md (the section on `scripts/check.sh`)
+  say to run `cargo fmt --check` by hand, but the tree fails it before any new change: 545 of the 610 `.rs` files,
+  in 22 of the 23 crates (all but we-names), differ from the default style (counted with `rustfmt --check -l`,
+  rustfmt 1.11.0, edition 2021; the repo has no rustfmt.toml). Until this is settled, a failing `cargo fmt --check`
+  says nothing about the change under test. Options:
+  - one format-only commit for the whole workspace, made when no other branch is open (it touches almost every file
+    and would conflict with parallel branches); after it the check can become a stage of `scripts/check.sh`;
+  - a rustfmt.toml close to the style in use. It does not replace the format commit: `max_width` 100, 110 or 120,
+    each with and without `use_small_heuristics = "Max"`, still leaves 522 to 565 files different;
+  - drop the `cargo fmt --check` step from ARCHITECTURE.md 11, crates/README.md and the header of
+    `scripts/check.sh`.
