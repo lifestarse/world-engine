@@ -65,7 +65,8 @@ pub use word::WordTrace;
 
 /// Version of the generator algorithms; enters `NameService::generator_hash`. Bump on any change of output.
 /// 3: bank feminine surnames also change the native `src` (B2), invalid plugin forms are frozen.
-pub const GENERATOR_VERSION: u32 = 3;
+/// 4: a patronymic or an epithet that cannot be composed is an error; the name used to come back without it.
+pub const GENERATOR_VERSION: u32 = 4;
 
 /// RNG domains of this crate (ARCHITECTURE.md 5.3).
 pub mod domains {

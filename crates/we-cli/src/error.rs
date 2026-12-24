@@ -1,9 +1,12 @@
 //! Exit codes and the JSON error envelope of the CLI (ARCHITECTURE.md 10.3).
 //!
-//! Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (all from 10.3), and
-//! \[NEW\] 4 for a runtime failure that is none of those (I/O, a locked save, a failed genesis).
+//! Exit codes (all from 10.3): 0 ok, 1 usage, 2 verification failed, 3 version mismatch, 4 runtime
+//! failure (I/O, a locked save, a genesis that found no place, an engine error; DECISIONS.md 20).
 //! Exit 3 covers a save written by another record or snapshot format, engine, RNG or embedded-data
-//! version (`version_mismatch`) or by another names generator (`names_generator`, s05 8.10).
+//! version (`version_mismatch`) or by another names generator (`names_generator`, s05 8.10). A
+//! manifest.json that names this build but disagrees with the log is damage: exit 2,
+//! `manifest_mismatch`.
+use crate::inspect::InspectError;
 use serde_json::{json, Value};
 use we_core::record::StoreError;
 use we_world::{
@@ -19,7 +22,7 @@ pub const EXIT_VERIFY: i32 = 2;
 /// The save was written by another record or snapshot format, engine, RNG or embedded-data version
 /// (10.3), or by another names generator (s05 8.10).
 pub const EXIT_VERSION: i32 = 3;
-/// \[NEW\] A runtime failure: I/O, a locked save, a genesis that found no place.
+/// A runtime failure (10.3): I/O, a locked save, a genesis that found no place, an engine error.
 pub const EXIT_RUNTIME: i32 = 4;
 
 /// A failure of one command: an exit code, a stable snake_case code and a detail text.
@@ -67,6 +70,15 @@ impl From<StoreError> for CliError {
     fn from(e: StoreError) -> CliError {
         let d = e.to_string();
         match e {
+            // `found` is manifest.json. If it names this build, the manifest row of the log does
+            // not (`Record::versions`, or the copy of the log for `--dry-run`): the save is
+            // damaged, and no other build would open it.
+            StoreError::VersionMismatch { found } if found == we_world::engine::versions() => {
+                CliError::verify(
+                    "manifest_mismatch",
+                    "manifest.json names this build but differs from the manifest row of the log",
+                )
+            }
             StoreError::VersionMismatch { .. } => {
                 CliError::new(EXIT_VERSION, "version_mismatch", d)
             }
@@ -212,6 +224,17 @@ impl From<EngineError> for CliError {
     }
 }
 
+/// Only a selector that names something unknown is the user's mistake; a log that cannot be read or
+/// a world without a fingerprint is a runtime failure.
+impl From<InspectError> for CliError {
+    fn from(e: InspectError) -> CliError {
+        match e.code {
+            "not_found" => CliError::usage(e.code, e.detail),
+            _ => CliError::runtime(e.code, e.detail),
+        }
+    }
+}
+
 impl From<ControlError> for CliError {
     fn from(e: ControlError) -> CliError {
         match e {
@@ -233,11 +256,12 @@ mod tests {
 
     #[test]
     fn store_errors_map_to_the_spec_exit_codes() {
-        let v = we_world::engine::versions();
-        assert_eq!(
-            CliError::from(StoreError::VersionMismatch { found: v }).exit,
-            EXIT_VERSION
-        );
+        let other = we_core::canon::Versions {
+            engine: "0.0.0".into(),
+            ..we_world::engine::versions()
+        };
+        let vm = CliError::from(StoreError::VersionMismatch { found: other });
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
         assert_eq!(
             CliError::from(StoreError::Corrupt("x".into())).exit,
             EXIT_VERIFY
@@ -252,6 +276,26 @@ mod tests {
         assert_eq!(j["ok"], false);
         assert_eq!(j["exit"], 1);
         assert_eq!(j["error"]["code"], "bad");
+    }
+
+    /// A manifest.json of this build over the log of another one is a damaged save (exit 2) on
+    /// every path that opens a store, not a save to be opened with another build (exit 3).
+    #[test]
+    fn a_manifest_of_this_build_that_disagrees_with_the_log_is_damage() {
+        let mismatch = || StoreError::VersionMismatch {
+            found: we_world::engine::versions(),
+        };
+        let errors = [
+            CliError::from(mismatch()),
+            CliError::from(LoadError::Store(mismatch())),
+            CliError::from(GenesisError::Store(mismatch())),
+            CliError::from(RollbackError::Store(mismatch())),
+            CliError::from(EngineError::Store(mismatch())),
+        ];
+        for e in errors {
+            assert_eq!((e.exit, e.code), (EXIT_VERIFY, "manifest_mismatch"), "{e}");
+            assert!(e.detail.contains("manifest row of the log"), "{e}");
+        }
     }
 
     #[test]

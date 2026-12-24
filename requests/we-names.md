@@ -92,7 +92,8 @@ the pack). The `lang-ru` feature is not declared.
   - Done when: a test through the perception entry point (not through `we_checks`) shows an observer who sees
     37 coins getting `About(40)` and never the exact 37.
   - Owner: we-perception, with we-contracts and we-world (also to be listed in requests/we-perception.md).
-- RESOLVED: item 2 (s05 8.10). The we-world snapshot stores `names_generator`
+- RESOLVED: item 2, the generator hash only (s05 8.10); the use of `WorldState.names` is the next OPEN
+  item. The we-world snapshot stores `names_generator`
   (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` is 4, and `Engine::open` refuses a save of
   another generator with `LoadError::NamesGenerator { save, engine }`; rollback refuses such a save
   point too. The format bump moves the we-world fingerprint goldens; they are not re-blessed here.
@@ -100,21 +101,27 @@ the pack). The `lang-ru` feature is not declared.
   error, no longer a hash of the error text. A save of another snapshot format is
   `LoadError::VersionMismatch` (exit 3 of the CLI, like `NamesGenerator`).
   - Why a refusal: the state stores the generated display names already given to persons and sites
-    (`PersonCore.name`, `SiteState.name`, and the copy of the latter in the `home.settlement` fact of the
-    knowledge ledger) as text (DECISIONS 24). The names of people born or materialised later, and
-    the name parts taken from parents and spouses, come from the generator, so another generator would
+    (`PersonCore.name`, `SiteState.name`, and the copies of the latter in the knowledge ledger: the
+    `home.settlement` facts and the retold `about.<teller>.home.settlement` facts) as text (DECISIONS 24).
+    The names of people born or materialised later, with the parts taken from recorded parents and from the
+    spouse, come from the generator, so another generator would
     give names that do not fit the stored ones. Some do not fit even under the same generator: see the
     OPEN item "kin names from the stored names" below.
   - One service per world: `genesis::Derived.names` is shared by `SocietyEngine::new(tech, names)` and
-    `WorldOracles.names`, so the hash covers the names of the political map and of the genesis home too.
+    `WorldOracles.names`, so the hash covers the names of the political map and of the genesis home too. The
+    names on `PolityWorld` cards (`we_society::polity::make_name`) are outside the hash and are not in the
+    save; moving them to the shared service is OPEN in requests/we-society.md.
   - A person the generator cannot name is the gap `sim.names.person` (`we_sim::vital::NAME_GAP`), at
     genesis, when materialised and at birth; before, the person stayed unnamed without a trace.
   - CLI: every command that opens the world exits 3 with the error code `names_generator`.
     `we verify`, with and without `--replay`, exits 3 too and lists the problem `names_generator` (it
     compares the snapshot with `we_world::engine::names_generator()`).
   - Golden keys expected to move (derived from the code; no test was run). The reason is the same for
-    each: SNAPSHOT_FORMAT 3 -> 4 and the new snapshot field names_generator (s05 8.10); no world state
-    changes.
+    each: SNAPSHOT_FORMAT 3 -> 4 and the new snapshot field names_generator (s05 8.10), whose value also
+    contains GENERATOR_VERSION (now 4). In most worlds no world state changes. Two cases change person names
+    too, which is a second reason for the same keys: a world whose settlement language draws
+    `SurnameRule::House` (one house name per household), and a person whose patronymic cannot be composed
+    (unnamed with a gap, before: named without it). Which golden worlds are concerned is not known before a run.
     - `crates/we-world/tests/golden/genesis.json`: `genesis`, `after_30h`.
     - `crates/we-world/tests/golden/scenes.json`: `controlled_seed9`, `fight_seed5`.
     - `crates/we-world/tests/golden/matrix.json`:
@@ -123,11 +130,46 @@ the pack). The `lang-ru` feature is not declared.
       `planet_s1_p8.y1000`;
       `planet_s2_p8.genesis`, `planet_s2_p8.d1`, `planet_s2_p8.d30`, `planet_s2_p8.y1`,
       `planet_s2_p8.y1000`.
-  - These keys must NOT move: `persons`, `seed`, `subdiv` and `year` of genesis.json, and
-    `fight_scene_events` of scenes.json. If one does, the world itself changed and the reason above
-    does not cover it.
+  - These keys must NOT move: `persons` (the number of people, not their names), `seed`, `subdiv` and
+    `year` of genesis.json, and `fight_scene_events` of scenes.json. If one does, more than person names
+    changed in the world, and the reasons above do not cover it.
   - Nothing was blessed: the golden files and BLESS_LOG.md are unchanged, so the three golden tests fail
     until a bless with this reason.
+- RESOLVED: `SurnameRule::House` gets a real house key (`we_sim::vital::house_of`: the head at the root of the
+  household, DECISIONS 24); before, everybody had a family name of their own. Test:
+  `a_household_shares_its_house_name`. `vital::name_request` also generates only the relatives' words that the
+  convention uses, so a relative who cannot be named fails only the names that need him. Test:
+  `a_relative_who_cannot_be_named_matters_only_where_the_name_uses_him`.
+- CHANGED: `NameService::person_name` returns `NameError::Exhausted` (kind `patronymic` or `epithet`) when that
+  part cannot be composed; before, the name came back without it. `GENERATOR_VERSION` is 4 for this reason;
+  every name that still composes is unchanged. Tests: `a_patronymic_that_cannot_be_composed_is_an_error`,
+  `an_epithet_that_cannot_be_composed_is_an_error` (src/service.rs).
+- OPEN: the people of the entry above stay unnamed (gap `sim.names.person`). Needed: try the spare patronymic
+  morphemes of the language before giving the error. Done when: a test shows a person named with a second
+  morpheme where the first gives only forbidden texts. This changes generated names, so it needs another
+  `GENERATOR_VERSION` bump. Owner: we-names.
+- OPEN: with `MarriageRule::Take` in a procedural language both spouses take each other's surname:
+  `vital::name_request` sets `spouse_family` for both and `NameService::person_name` ignores the sex (the bank
+  path is wife-only). Needed: a rule for who takes whose name, in the convention. Done when: a test shows a
+  couple with one surname in a `Take` language. Owner: we-names with we-sim.
+- OPEN: item 2, the use of `WorldState.names`. The registry is part of the state but nothing outside we-names
+  writes it or reads a name through it: `assign`, `rename`, `revert`, `split_language`,
+  `split_language_with`, `name_of` and `display_of` are called only by the we-names tests and by each other.
+  The only use in the engine is `st.names.languages()` in `we_sim::vital` (`name_request`, `name_record`),
+  which passes a language tree that is always empty. Person and site names are read from the text in
+  `PersonCore.name` and `SiteState.name`, so an override written to the registry would show nowhere.
+  - Needed: (a) one rename path that writes the override and, in the same step, every stored copy of the text
+    (`PersonCore.name`, `SiteState.name`, `home.settlement` and the retold `about.<teller>.home.settlement`:
+    DECISIONS 24), and emits the `NameEvent`;
+    (b) `name_request` / `name_record` ask the registry for an override before they derive a name; (c) a
+    secession in we-society (`PKind::Secession`, polity.rs; today it makes no new language) leads to a
+    `split_language` call (s05 8.3), and a site can record the daughter language
+    (`SiteState.name_lang` is an index of a base language only).
+  - Done when: a we-world test renames a person and a site through that path, and both the observation and a
+    reopened snapshot show the new names; a we-sim test shows that a child of a renamed parent takes the name
+    parts from the override, and that a person born at a site of a split language is named in the daughter
+    language.
+  - Owner: we-sim and we-world, with we-names, and we-society for the splits.
 - OPEN: kin names from the stored names (DECISIONS 24, known limit). `we_sim::vital::name_request` /
   `name_record` re-derive a relative's name and never read `PersonCore.name`, so a newborn's patronymic or
   matronymic, family name or namesake can differ from the name shown for the relative, with the same generator.
@@ -135,19 +177,27 @@ the pack). The `lang-ru` feature is not declared.
     `planet.seed ^ seed`, society person id, no kin; we-world genesis.rs `populate` stores `k.name`);
     (b) a head named by `GenesisSpec.name`; (c) a relative whose given name was moved by sibling uniqueness
     (s05 8.6) or by a namesake seen at full `NAME_DEPTH`; (d) a relative named in another settlement's
-    language who then moved. Sibling uniqueness has the same fault: a newborn is compared with the re-derived
+    language who then moved; (e) genesis kin and roster residents, who have no recorded parents:
+    `Roster::draw` and the genesis kin loop of `populate` (we-world genesis.rs) never set `PersonInit.mother`
+    or `father`, so a roster child gets a family name of his own line, no patronymic and no sibling
+    uniqueness; also, when the head died before the household was materialised, its members have no head and
+    share no house name. Sibling uniqueness has the same fault: a newborn is compared with the re-derived
     names of the siblings, not with the stored ones.
   - Needed: leave `init.name` unset for generated genesis kin, so that `name_people` names them through
     `vital::person_name`; register a spec name as a `NameRegistry` override that `name_request` reads for
     parents and spouse; take a relative's name parts from the record that was given, not from a shallower new
-    derivation.
-  - Done when: a test shows that a newborn of a genesis husband, in a patrilineal language with patronymics,
+    derivation. For (e): set the parents of a child from the head and the partner by sex, and for an elder set
+    the head's mother or father.
+  - Done when: a test shows that a roster child has the head's Family part in a patrilineal language; and a
+    test shows that a newborn of a genesis husband, in a patrilineal language with patronymics,
     has the family name and the patronymic base found in the father's stored name, and the same for a parent
-    named in the spec. This changes generated names, so world-state goldens move for that reason.
+    named in the spec. This changes generated names, and for (e) heredity too (`make_profile`), so world-state
+    goldens move for that reason.
   - Owner: we-world and we-sim, with we-names.
 - OPEN: `SocietyEngine::name` / `person_name` (we-society engine.rs) replace a `NameError` by a placeholder
   ("N" + id, "Street n") without a gap. Persons are renamed or reported by `genesis::name_people`; a
-  settlement, province or country keeps the placeholder unreported. Owner: we-society with we-world.
+  settlement, a province, a country and the home street (`HomeSetup.address`) keep the placeholder unreported.
+  The done-when test is in the matching item of requests/we-society.md. Owner: we-society with we-world.
 - RESOLVED: REQ-NAMES-DEC17. Spec s05 section 1 now says "64-entry meaning list, DECISIONS 17", and the
   data table of ARCHITECTURE.md (10.1) says "lexicon of 64 meanings (DECISIONS.md 17)". The we-names test
   `table_shape` (src/meaning.rs) asserts 64 rows.

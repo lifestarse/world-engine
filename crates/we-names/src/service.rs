@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use we_core::canon::{CanonError, Fingerprint, Hash128};
 use we_core::config::{ConfigError, Validate};
-use we_core::data::data_hash;
+use we_core::data::{data_hash, Embedded};
 use we_core::error::InvalidReason;
 use we_core::id::WorldSeed;
+use we_core::rng::RNG_VERSION;
 use we_core::store::Lru;
 
 use crate::bank::{CultureCode, NamingConvention, RealNameBank};
@@ -185,6 +186,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The error for a part of a person name that no linking consonant makes acceptable. Its stem and morpheme
+/// are fixed, so there is one attempt.
+fn part_exhausted(lang: &Language, part: &str, key: &NameKey) -> NameError {
+    NameError::Exhausted {
+        lang: lang.id.text(),
+        kind: part.to_string(),
+        key: key.canonical(),
+        attempts: 1,
+        links: lang.link_options().len(),
+    }
+}
+
 /// Language cache key: the id and its split path.
 type LangCacheKey = (LanguageId, Vec<SplitNode>);
 /// Record cache key: the request and the split paths of its languages.
@@ -318,10 +331,17 @@ impl NameService {
     /// the snapshot; a mismatch on load means names would differ. Fails if the facts have no canonical form,
     /// so a hash that is returned always identifies the generator.
     pub fn generator_hash(&self) -> Result<Hash128, CanonError> {
-        let facts = GeneratorFacts {
-            generator: crate::GENERATOR_VERSION,
-            rng: we_core::rng::RNG_VERSION,
-            meanings: data_hash(&[&MEANINGS_TSV]),
+        self.generator_facts(&MEANINGS_TSV, crate::GENERATOR_VERSION, RNG_VERSION)
+            .try_fingerprint()
+    }
+
+    /// The facts behind [`NameService::generator_hash`]. The build-time inputs are parameters, so a test can
+    /// show that each of them moves the hash.
+    fn generator_facts(&self, meanings: &Embedded, generator: u32, rng: u32) -> GeneratorFacts<'_> {
+        GeneratorFacts {
+            generator,
+            rng,
+            meanings: data_hash(&[meanings]),
             enabled: self.settings.enabled,
             canonical: self.filter.orthography().id(),
             forbidden: self.filter.substrings(),
@@ -329,8 +349,7 @@ impl NameService {
             max_phonemes: self.limits.max_phonemes,
             attempts: self.limits.attempts,
             bank: self.bank.as_ref().map(|b| b.hash()),
-        };
-        facts.try_fingerprint()
+        }
     }
 
     /// Proto-language of a family.
@@ -706,7 +725,8 @@ impl NameService {
         Ok(out.into_iter().flatten().collect())
     }
 
-    /// \[NEW\] Full person name with kin-aware conventions (s05 8.5).
+    /// \[NEW\] Full person name with kin-aware conventions (s05 8.5). A patronymic or an epithet that the
+    /// request calls for but the language cannot compose is an error, never a name without that part.
     pub fn person_name(
         &self,
         tree: &LanguageTree,
@@ -770,12 +790,19 @@ impl NameService {
                 self.word_for(tree, &r, &[])?.0
             }
         };
-        let patro = match conv.patronymic {
+        let parent = match conv.patronymic {
             ParentName::Father => req.father_given.as_ref(),
             ParentName::Mother => req.mother_given.as_ref(),
             ParentName::None => None,
-        }
-        .and_then(|p| patronymic(&lang, p, req.sex, &self.filter, self.limits));
+        };
+        // Only a parent name without phonemes (a bank or outside name) has no patronymic in this language.
+        let patro = match parent {
+            Some(p) if p.phonemes.is_some() => Some(
+                patronymic(&lang, p, req.sex, &self.filter, self.limits)
+                    .ok_or_else(|| part_exhausted(&lang, "patronymic", &req.key))?,
+            ),
+            _ => None,
+        };
         let mut families: Vec<NameDraft> = Vec::new();
         if conv.surname != SurnameRule::None {
             let line = match conv.surname {
@@ -807,9 +834,10 @@ impl NameService {
             }
         }
         let epi = match req.renown {
-            Some((m, level)) if level >= conv.epithet_permille => {
+            Some((m, level)) if level >= conv.epithet_permille => Some(
                 epithet(&lang, m, req.sex, &self.filter, self.limits)
-            }
+                    .ok_or_else(|| part_exhausted(&lang, "epithet", &req.key))?,
+            ),
             _ => None,
         };
         let mut head = vec![NamePart {
@@ -1001,12 +1029,152 @@ impl NameService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key::Slot;
+    use crate::meaning::meanings;
+    use crate::phoneme::{morph, Phoneme};
+
+    fn has_part(r: &NameRecord, role: PartRole) -> bool {
+        r.draft.parts.iter().any(|p| p.role == role)
+    }
+
+    fn is_exhausted(r: Result<Arc<NameRecord>, NameError>, part: &str) -> bool {
+        matches!(r, Err(NameError::Exhausted { kind, .. }) if kind == part)
+    }
+
+    /// A father's name and a patronymic morpheme that are clean apart can join into a forbidden text
+    /// ("Rebo" + "-a..." holds "eba"). The name must not come back without its patronymic.
+    #[test]
+    fn a_patronymic_that_cannot_be_composed_is_an_error() {
+        use Phoneme::{B, E, O, R, T};
+        let s = NameService::default_service();
+        let lang = (0..400)
+            .map(|k| LanguageId::base(WorldSeed(42), k))
+            .find(|id| {
+                let l = s.language(*id).unwrap();
+                l.convention.patronymic == ParentName::Father
+                    && l.morphemes(Slot::Patronymic)[0].first() == Some(&Phoneme::A)
+            })
+            .expect("a language with a patronymic in a-");
+        let child_of = |father: NameDraft| {
+            let mut r = PersonNameRequest::new(lang, NameKey::Person(1), Sex::M);
+            r.father_given = Some(father);
+            s.person_name(&EMPTY_TREE, &r)
+        };
+        let given = |p: &[Phoneme]| {
+            let display = s.filter().orthography().render(p);
+            assert!(!s.filter().text_hit(&display), "{display} is itself clean");
+            let mut d = NameDraft::simple(&display, &display, Gender::M);
+            d.phonemes = Some(morph(p));
+            d
+        };
+        assert!(is_exhausted(child_of(given(&[R, E, B, O])), "patronymic"));
+        let named = child_of(given(&[R, E, T, O])).unwrap();
+        assert!(has_part(&named, PartRole::Patronymic));
+        // A father's name from outside the generator has no phonemes: there is no patronymic to compose.
+        let outside = child_of(NameDraft::simple("Rebo", "Rebo", Gender::M)).unwrap();
+        assert!(!has_part(&outside, PartRole::Patronymic));
+    }
+
+    #[test]
+    fn an_epithet_that_cannot_be_composed_is_an_error() {
+        let plain = NameService::default_service();
+        // A root and an epithet morpheme that join without a linking consonant have one written form.
+        let (lang, meaning, text) = (0..40)
+            .map(|k| LanguageId::base(WorldSeed(42), k))
+            .find_map(|id| {
+                let l = plain.language(id).unwrap();
+                let m = l.morphemes(Slot::Epithet).first()?;
+                let vowel_start = m.first()?.is_vowel();
+                meanings().iter().find_map(|x| {
+                    let ends_in_consonant = l.root(x.id)?.last()?.is_consonant();
+                    if !(vowel_start && ends_in_consonant) {
+                        return None;
+                    }
+                    let d = epithet(&l, x.id, Sex::M, plain.filter(), plain.limits())?;
+                    Some((id, x.id, d.display))
+                })
+            })
+            .expect("an epithet without a linking consonant");
+        let mut r = PersonNameRequest::new(lang, NameKey::Person(1), Sex::M);
+        r.renown = Some((meaning, 1000));
+        let named = plain.person_name(&EMPTY_TREE, &r).unwrap();
+        assert!(has_part(&named, PartRole::Epithet));
+
+        // The same world with that text reserved.
+        let reserved = NameService::new(NamesSettings {
+            reserved_substrings: vec![text],
+            ..NamesSettings::default()
+        })
+        .unwrap();
+        assert!(is_exhausted(
+            reserved.person_name(&EMPTY_TREE, &r),
+            "epithet"
+        ));
+        r.renown = None;
+        assert!(reserved.person_name(&EMPTY_TREE, &r).is_ok());
+    }
 
     #[test]
     fn facts_without_a_canonical_form_are_an_error_not_a_hash() {
         // The rule `generator_hash` relies on. Both values are refused with the same error text, so a hash
         // of that text (`fingerprint`) would make two different generators compare equal.
-        assert_eq!(("a", f64::NAN).try_fingerprint(), Err(CanonError::NonFinite));
-        assert_eq!(("b", f64::NAN).try_fingerprint(), Err(CanonError::NonFinite));
+        assert_eq!(
+            ("a", f64::NAN).try_fingerprint(),
+            Err(CanonError::NonFinite)
+        );
+        assert_eq!(
+            ("b", f64::NAN).try_fingerprint(),
+            Err(CanonError::NonFinite)
+        );
+    }
+
+    /// The meaning table with another text under the same name.
+    fn table(text: String) -> Embedded {
+        Embedded {
+            text: Box::leak(text.into_boxed_str()),
+            ..MEANINGS_TSV
+        }
+    }
+
+    /// The hash decides whether a save opens, so the inputs fixed at build time must move it too: a changed
+    /// table or version gives other names for the same keys (s05 5: any changed data byte changes it).
+    #[test]
+    fn generator_hash_tracks_the_meaning_table_and_the_versions() {
+        let s = NameService::default_service();
+        let hash = |t: &Embedded, generator: u32, rng: u32| {
+            s.generator_facts(t, generator, rng)
+                .try_fingerprint()
+                .unwrap()
+        };
+        let (generator, rng) = (crate::GENERATOR_VERSION, RNG_VERSION);
+        let real = s.generator_hash().unwrap();
+        assert_eq!(
+            real,
+            hash(&MEANINGS_TSV, generator, rng),
+            "generator_hash must use the real table and versions"
+        );
+
+        let text = MEANINGS_TSV.text;
+        for at in [0, text.len() / 2, text.len() - 1] {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes[at] ^= 1;
+            let edited = table(String::from_utf8(bytes).unwrap());
+            assert_ne!(real, hash(&edited, generator, rng), "table byte {at}");
+        }
+
+        // Row order is part of the RNG contract, so the same rows in another order are another table.
+        let mut rows: Vec<&str> = text.lines().collect();
+        let last = rows.len() - 1;
+        rows.swap(last - 1, last);
+        let reordered = table(rows.join("\n") + "\n");
+        assert_eq!(reordered.text.len(), text.len());
+        assert_ne!(real, hash(&reordered, generator, rng), "table row order");
+
+        assert_ne!(
+            real,
+            hash(&MEANINGS_TSV, generator + 1, rng),
+            "GENERATOR_VERSION"
+        );
+        assert_ne!(real, hash(&MEANINGS_TSV, generator, rng + 1), "RNG_VERSION");
     }
 }

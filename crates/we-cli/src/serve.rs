@@ -2,10 +2,13 @@
 //!
 //! One request per line on stdin, one response per line on stdout, strictly in order; `id` is
 //! echoed (any JSON value, `null` when absent). A response is `{"id":..,"ok":true,...}` or
-//! `{"id":..,"ok":false,"error":{"code":..,"detail":..}}`. The only unsolicited lines are
-//! `{"event":{...,"seq":n}}`, written after the response of the request that committed them,
-//! once a `subscribe` is active. The wire types are the serde forms of the `we-contracts` and
-//! `we-world` types; this module adds only the envelope.
+//! `{"id":..,"ok":false,"error":{"code":..,"detail":..}}`. The only unsolicited lines come once a
+//! `subscribe` is active: `{"event":{...,"seq":n}}`, written after the response of the request that
+//! committed them, and `{"event_error":{"code":"store","detail":..,"from":n,"to":m}}` in their place
+//! when the log cannot be read. The rows `from..=to` are then still undelivered: every later request
+//! tries them again, and their events (those still on the live line) follow the first one that can
+//! read them. The wire types are the serde forms of the `we-contracts` and `we-world` types; this
+//! module adds only the envelope.
 //!
 //! Operations (`[god]` = needs `--god`):
 //! `hello`, `info`, `candidates {filter}`, `attach {person, autopilot?}`, `detach {controller}`,
@@ -194,13 +197,21 @@ fn fingerprint<S: EventStore>(e: &Engine<S>) -> Result<we_core::canon::Hash128, 
     e.fingerprint().map_err(engine_error)
 }
 
+/// The seqs of the save points, or the store error that hides them.
+fn save_points<S: EventStore>(e: &Engine<S>) -> Result<Vec<u64>, ProtoError> {
+    let v = e
+        .save_points()
+        .map_err(|x| ProtoError::new("store", x.to_string()))?;
+    Ok(v.iter().map(|s| s.0).collect())
+}
+
 /// One protocol session over an engine.
 pub struct Server<S: EventStore> {
     engine: Engine<S>,
     god: bool,
     /// Kind prefixes of an active subscription (empty = every kind).
     subs: Option<Vec<String>>,
-    /// Last seq whose events were delivered.
+    /// Last seq whose events were delivered; a failed read of the log leaves it where it was.
     seen: EventSeq,
     done: bool,
     /// Controllers the last `step` / `advance` reported as waiting: a `step` that follows
@@ -288,6 +299,8 @@ impl<S: EventStore> Server<S> {
         out
     }
 
+    /// The events of an active subscription committed since the last delivery, or one
+    /// `event_error` line naming the rows that could not be read; those stay due.
     fn drain_events(&mut self) -> Vec<Value> {
         let Some(kinds) = self.subs.as_ref() else {
             return Vec::new();
@@ -297,10 +310,18 @@ impl<S: EventStore> Server<S> {
             return Vec::new();
         }
         let from = self.seen.next();
-        self.seen = head;
-        let Ok(rows) = self.engine.god().events(from, head) else {
-            return Vec::new();
+        let rows = match self.engine.god().events(from, head) {
+            Ok(rows) => rows,
+            Err(x) => {
+                return vec![json!({"event_error": {
+                    "code": "store",
+                    "detail": x.to_string(),
+                    "from": from.0,
+                    "to": head.0,
+                }})]
+            }
         };
+        self.seen = head;
         rows.into_iter()
             .filter(|(_, e)| {
                 kinds.is_empty() || kinds.iter().any(|k| e.kind.starts_with(k.as_str()))
@@ -369,7 +390,7 @@ impl<S: EventStore> Server<S> {
                 "head": e.head().0,
                 "info": val(e.info()),
                 "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
-                "save_points": e.save_points().map(|v| v.iter().map(|s| s.0).collect::<Vec<_>>()).unwrap_or_default(),
+                "save_points": save_points(e)?,
             }))),
             "candidates" => {
                 let f: FilterIn = opt(&req, "filter")?.unwrap_or_default();
@@ -497,14 +518,7 @@ impl<S: EventStore> Server<S> {
                 let seq = e.save_point().map_err(engine_error)?;
                 Ok(reply(json!({"seq": seq.0})))
             }
-            "save_points" => {
-                let v = e
-                    .save_points()
-                    .map_err(|x| ProtoError::new("store", x.to_string()))?;
-                Ok(reply(
-                    json!({"save_points": v.iter().map(|s| s.0).collect::<Vec<_>>()}),
-                ))
-            }
+            "save_points" => Ok(reply(json!({"save_points": save_points(e)?}))),
             "rollback" => {
                 let to: u64 = take(&req, "to")?;
                 e.rollback(EventSeq(to))
@@ -521,9 +535,7 @@ impl<S: EventStore> Server<S> {
                 "head": e.head().0,
             }))),
             "close" | "quit" => {
-                let head = e
-                    .close()
-                    .map_err(|x| ProtoError::new("store", x.to_string()))?;
+                let head = e.close().map_err(engine_error)?;
                 let body = json!({"head": head.0, "fingerprint": val(&fingerprint(e)?)});
                 if op == "quit" {
                     self.done = true;
@@ -624,20 +636,22 @@ pub fn run<S: EventStore>(
             return Ok(());
         }
     }
-    server
-        .engine_mut()
-        .close()
-        .map_err(|e| CliError::runtime("store", e.to_string()))?;
+    server.engine_mut().close().map_err(CliError::from)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use we_core::record::MemStore;
+    use crate::unreadable::Unreadable;
+    use we_core::record::{MemStore, StoreError};
     use we_world::EngineConfig;
 
     fn server(seed: u64, god: bool) -> Server<MemStore> {
+        server_on(seed, god, MemStore::new())
+    }
+
+    fn server_on<S: EventStore>(seed: u64, god: bool, store: S) -> Server<S> {
         let spec = we_contracts::genesis::GenesisSpec {
             persons: 3,
             ..Default::default()
@@ -646,10 +660,14 @@ mod tests {
             we_core::id::WorldSeed(seed),
             &spec,
             EngineConfig::bare(),
-            MemStore::new(),
+            store,
         )
         .unwrap();
         Server::new(e, god)
+    }
+
+    fn set_broken(s: &Server<Unreadable>, on: bool) {
+        s.engine().record().store().broken.set(on);
     }
 
     fn script(s: &mut Server<MemStore>, reqs: &[Value]) -> Vec<Value> {
@@ -672,6 +690,69 @@ mod tests {
         assert!(a.iter().any(|v| v.get("event").is_some()));
         let c = script(&mut server(4, true), &reqs);
         assert_ne!(a.last(), c.last());
+    }
+
+    #[test]
+    fn events_of_an_unreadable_log_are_reported_and_delivered_later() {
+        let subscribe = json!({"id": 1, "op": "subscribe"}).to_string();
+        let advance = json!({"id": 2, "op": "advance", "span_ms": 5_400_000}).to_string();
+        let waiting = json!({"id": 3, "op": "waiting"}).to_string();
+        // The same session on a sound store.
+        let mut sound = server(3, true);
+        sound.handle(&subscribe);
+        let want = sound.handle(&advance);
+        assert!(want.len() > 1, "the advance commits events: {want:?}");
+
+        let mut s = server_on(3, true, Unreadable::default());
+        s.handle(&subscribe);
+        let before = s.engine().head().0;
+        set_broken(&s, true);
+        let out = s.handle(&advance);
+        let gap = json!({"event_error": {
+            "code": "store",
+            "detail": StoreError::Io("injected read failure".into()).to_string(),
+            "from": before + 1,
+            "to": s.engine().head().0,
+        }});
+        assert_eq!(out, [want[0].clone(), gap.clone()]);
+        // Still due, and still reported, while the log stays unreadable.
+        let out = s.handle(&waiting);
+        assert_eq!(out[0]["ok"], true, "{out:?}");
+        assert_eq!(out[1..], [gap]);
+        // Readable again: every event of the range, once.
+        set_broken(&s, false);
+        assert_eq!(s.handle(&waiting)[1..], want[1..]);
+        assert_eq!(s.handle(&waiting).len(), 1);
+    }
+
+    #[test]
+    fn unreadable_save_points_are_a_store_error_not_an_empty_list() {
+        let mut s = server_on(6, false, Unreadable::default());
+        let made = s.handle(&json!({"op": "save_point"}).to_string());
+        let seq = made[0]["seq"].as_u64().unwrap();
+        for op in ["info", "save_points"] {
+            let req = json!({"id": op, "op": op}).to_string();
+            set_broken(&s, true);
+            let out = s.handle(&req);
+            assert_eq!(out[0]["ok"], false, "{op}: {out:?}");
+            assert_eq!(out[0]["error"]["code"], "store", "{op}: {out:?}");
+            set_broken(&s, false);
+            let out = s.handle(&req);
+            assert_eq!(out[0]["save_points"], json!([seq]), "{op}: {out:?}");
+        }
+    }
+
+    /// The close at the end of the input reports the engine's own error, not a general `store`.
+    #[test]
+    fn a_failed_close_at_the_end_of_the_input_keeps_the_engine_error() {
+        let mut s = server(8, false);
+        s.engine_mut().close().unwrap();
+        let e = Engine::open_read_only(s.engine.into_store(), None).unwrap();
+        let mut s = Server::new(e, false);
+        let mut out: Vec<u8> = Vec::new();
+        let err = run(&mut s, &mut std::io::empty(), &mut out).unwrap_err();
+        assert_eq!(err.code, "read_only", "{err}");
+        assert!(out.is_empty());
     }
 
     #[test]

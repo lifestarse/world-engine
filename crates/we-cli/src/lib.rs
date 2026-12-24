@@ -23,6 +23,8 @@ pub mod json;
 pub mod observe;
 pub mod serve;
 pub mod store;
+#[cfg(test)]
+mod unreadable;
 
 pub use commands::{Io, Outcome};
 pub use error::{CliError, EXIT_OK, EXIT_RUNTIME, EXIT_USAGE, EXIT_VERIFY, EXIT_VERSION};

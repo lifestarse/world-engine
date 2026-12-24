@@ -1401,6 +1401,13 @@ mod tests {
         assert!(seen_dead > 0);
     }
 
+    /// A names service that can name hardly anybody: one syllable of at most two phonemes in one
+    /// attempt.
+    fn tight_names() -> Arc<NameService> {
+        let tight = we_names::NamesSettings { max_syllables: 1, max_phonemes: 2, attempts: 1, ..Default::default() };
+        Arc::new(NameService::new(tight).unwrap())
+    }
+
     /// A genesis person the names service cannot name is reported, not left unnamed in silence.
     #[test]
     fn an_unnameable_genesis_person_is_a_gap() {
@@ -1409,9 +1416,7 @@ mod tests {
         spec.persons = 7;
         let seed = WorldSeed(5);
         let mut d = derive(seed, &spec, &cfg).unwrap();
-        // One syllable of at most two phonemes in one attempt.
-        let tight = we_names::NamesSettings { max_syllables: 1, max_phonemes: 2, attempts: 1, ..Default::default() };
-        d.names = Arc::new(NameService::new(tight).unwrap());
+        d.names = tight_names();
         let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
         let (st, events, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
         let mut unnamed = 0;
@@ -1422,6 +1427,38 @@ mod tests {
             unnamed += usize::from(gap);
         }
         assert!(unnamed > 0, "the settings are too tight for names");
+    }
+
+    /// The same holds for residents materialised after genesis: the gap goes through
+    /// [`settle_new`] and the engine into the event record.
+    #[test]
+    fn an_unnameable_resident_materialised_later_is_a_logged_gap() {
+        use we_core::id::EventSeq;
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 2000;
+        let store = we_core::record::MemStore::new();
+        let mut e = crate::engine::Engine::genesis(WorldSeed(92), &spec, EngineConfig::bare(), store).unwrap();
+        let before: BTreeSet<PersonId> = e.st.people.keys().collect();
+        let head = e.head();
+        e.or.names = tight_names();
+        // Controlling the last materialised household brings in the households after it.
+        let who = we_sim::det::person_id(e.st.seed, &format!("genesis.hh.{}.head", RESIDENT_WINDOW - 1));
+        e.attach(who, crate::control::ControlMode::External).unwrap();
+        e.commit(false, false).unwrap();
+        let mut gaps = Vec::new();
+        for (_, ev) in e.god().events(EventSeq(head.0 + 1), e.head()).unwrap() {
+            if let Some(SimEvent::Gap { code }) = ev.decode::<SimEvent>().unwrap() {
+                gaps.push(code);
+            }
+        }
+        let mut unnamed = 0;
+        for (pid, p) in e.st.people.iter().filter(|(id, _)| !before.contains(id)) {
+            let code = format!("{}:{pid:?}:", we_sim::vital::NAME_GAP);
+            let n = gaps.iter().filter(|c| c.starts_with(&code)).count();
+            assert_eq!(n, usize::from(p.core.name.is_none()), "{pid:?}: {:?} {gaps:?}", p.core.name);
+            unnamed += n;
+        }
+        assert!(unnamed > 0, "somebody new cannot be named");
     }
 
     #[test]

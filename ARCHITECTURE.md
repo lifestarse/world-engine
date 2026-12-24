@@ -1555,7 +1555,8 @@ pub struct WorldState {
     pub knowledge: Ledger,                         // we-perception (per-agent epistemic ledger)
     pub polity: PolityState,                       // we-society (provinces, states, wars, treaties)
     pub society: SocietyStore,                     // we-society (law cases, captives, musters, groups, kin graph)
-    pub names: NameRegistry,                       // we-names (overrides + language splits)
+    pub names: NameRegistry,                       // we-names (overrides + language splits; empty today: nothing in the
+                                                   //   running world writes it, DECISIONS.md 24, OPEN in requests/we-names.md)
     pub acts: ActsStore,                           // we-acts (traces, processes, roll counters)
     pub scenes: Table<SceneId, SceneSlot>,         // opaque to we-sim; the Scene struct lives in we-links
     pub agenda: Agenda<Wake>,
@@ -1795,22 +1796,36 @@ myworld/
   (`we_world::engine::SNAPSHOT_FORMAT`), and `names_generator`, the hash of everything that decides which
   names the world's name service (`WorldOracles.names`) gives (`NameService::generator_hash`, s05 8.10).
   The state stores the generated display names already given to its persons and sites (DECISIONS.md 24); the
-  names of people born or materialised later, and the name parts taken from parents and spouses, come from
-  the generator, so another names generator would give names that do not fit the stored ones. A site name is
-  also copied into the residents' knowledge ledger (`home.settlement`). Even with the same generator, a name
+  names of people born or materialised later, with the parts taken from the recorded parents (only people born
+  in the simulation have them) and from the spouse, come from the generator, so another names generator would
+  give names that do not fit the stored ones. A site name is also copied into the residents' knowledge ledger
+  (`home.settlement`), and from there into the ledger of anyone who learned it by rumor
+  (`about.<teller>.home.settlement`, we-perception `rumor::pass_facts`). Even with the same generator, a name
   part taken from a relative may differ from that relative's stored name, above all for genesis kin and a
   head named in the spec (DECISIONS.md 24, known limit; OPEN in requests/we-names.md).
 * A world has one names service (`we_world::genesis::Derived.names`): `SocietyEngine`, which names the
   political map (the source of `SiteState.name`) and the known people of the genesis home, and
-  `WorldOracles.names` share it, so the one hash covers every generated name.
-* Load = read manifest, check `Versions`, verify anchor and chain tail, load `snapshot.json` (its `format`
-  must be this build's), rebuild oracles from the seed, compare the names generator hash of the snapshot
-  with that of the rebuilt oracles (a difference is refused with
-  `LoadError::NamesGenerator { save, engine }`), compare logged oracle fingerprints
+  `WorldOracles.names` share it, so the one hash covers every generated name kept in the world state.
+  Exception: the running polity simulator (`we_society::PolityWorld`) does not use this service. It makes the
+  names in its cards (state, province, settlement, house, currency, figure) with its own generator,
+  `we_society::polity::make_name` (s04 B.1; DECISIONS.md 24), so a country or settlement has another
+  name there than on the map. The hash does not cover these names and the save does not hold them:
+  `MapPolity` reads only numbers, ids and laws from a state card (`we_sim::society::facts_of`). Until `PolityWorld` takes the shared service (OPEN in
+  requests/we-society.md), no code may show or store a name from its cards.
+* Load = verify anchor and chain tail, compare manifest.json with the manifest row of the log
+  (`Record::versions`; a difference is `LoadError::Store(StoreError::VersionMismatch { found })`, where `found`
+  is what manifest.json says), check `Versions` against this build, load `snapshot.json` (its `format`
+  must be this build's), compare its names generator hash with that of this build
+  (`we_world::engine::names_generator`, which depends on neither seed, spec nor configuration; a difference is
+  refused with `LoadError::NamesGenerator { save, engine }` before anything is derived), rebuild oracles from
+  the seed, compare logged oracle fingerprints
   (`cosmos.planet_materialized` and friends), replay the rows after the snapshot's mark if any. `rollback`
   makes the same two snapshot checks on the save point and refuses it before the world is touched, with
   `RollbackError::VersionMismatch` or `RollbackError::NamesGenerator` (CLI: exit 3 and the same codes as on
   open).
+* A commit writes the snapshot to `snapshot.json.pending`, then the rows, then renames the file. If the rename
+  was interrupted, the last row of the log is the mark of the pending file: a writable open finishes the
+  rename, a read-only open reads the pending file and changes nothing. Any other pending file is an orphan.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
@@ -1840,17 +1855,33 @@ we config   [--pending] [--defaults]                           # undecided keys;
 ~~~
 
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
-format, error code `version_mismatch`, or of another names generator, error code `names_generator`). All
-output is JSON or JSON lines unless `--pretty` is given; there is no prose output.
+format, error code `version_mismatch`, or of another names generator, error code `names_generator`),
+4 runtime failure (I/O, a locked save, a genesis that found no place, an engine that cannot finish a step, a
+snapshot or a commit; DECISIONS.md 20). All output is JSON or JSON lines unless `--pretty` is given; there is
+no prose output.
 
 `verify` reports the snapshot format (`version_mismatch`) and the names generator (`names_generator`) with
-exit 3 also without `--replay`, which adds a full read-only open of the world. A manifest.json that names this
-build but disagrees with the manifest row of the log is a verification failure (exit 2).
+exit 3 also without `--replay`, which adds a full read-only open of the world. A save without a snapshot is the
+problem `empty` (exit 2). A snapshot of this format whose format number, names hash, seed, spec or cfg does not
+decode is the problem `snapshot` (exit 2), with the texts in `snapshot_errors`. The `match` fields of
+`versions.snapshot_format` and `versions.names_generator` and the `*_match` fields of `world_file` are null when
+nothing could be compared (a snapshot that is damaged, missing or of another format, or a field that does not
+decode). Save points that cannot be listed are the problem `kept_missing`, with the text in
+`record.save_points.error`.
+
+A manifest.json that names this build but disagrees with the manifest row of the log is a damaged save, not a
+save of another build: `verify` and every command that opens the world or reads its saved configuration report
+it as `manifest_mismatch`, exit 2.
+The decision is made once, in the conversion of `StoreError::VersionMismatch` to the CLI error
+(`crates/we-cli/src/error.rs`): `found` equal to the versions of this build is `manifest_mismatch`, any other
+`found` is `version_mismatch`, exit 3.
 
 ### 10.4 Headless JSON-lines API (`we serve`)
 
 One request per line on stdin, one response per line on stdout, strictly in order; `id` is echoed.
-Unsolicited lines are only `{"event": ...}` after a `subscribe`.
+Unsolicited lines come only after a `subscribe`: `{"event": ...}`, or
+`{"event_error":{"code":"store","detail":...,"from":n,"to":m}}` when the log rows n..=m cannot be read; those
+rows stay due, and each later request tries them again.
 
 ~~~text
 -> {"id":1,"op":"hello"}

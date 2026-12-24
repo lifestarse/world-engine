@@ -1,10 +1,12 @@
 //! Approximate quantities (s05 3.12): the language-agnostic part of the numerals module, meant for an
 //! agent's glance estimate ("about 40 coins", "a handful"). The Russian number words are not built.
 //! No perception code calls it yet: s05 section 8 item 12 is open (requests/we-names.md).
+//! Every integer rounding here is `we_core::math::div_half_even` (s05 B11).
 
 use crate::error::{in_range, non_negative, Res};
 use serde::{Deserialize, Serialize};
 use we_core::error::{InvalidInput, InvalidReason};
+use we_core::math::div_half_even;
 
 /// Volume of an adult handful in ml (s05 3.12: about 100-150 ml, reference estimate). // [unverified]
 pub const HANDFUL_ML: f64 = 100.0;
@@ -24,19 +26,6 @@ pub enum ApproxBand {
     AboutTen,
     /// About n, n = `round_sig`; About(10/100/1000) are the round-number phrases.
     About(u64),
-}
-
-/// `n / d` rounded to the nearest integer, ties to even: the one rounding rule of this module (s05 B11).
-/// `d` must not be 0.
-fn div_half_even(n: u64, d: u64) -> u64 {
-    let q = n / d;
-    let r = n % d;
-    let up = match (u128::from(r) * 2).cmp(&u128::from(d)) {
-        core::cmp::Ordering::Greater => true,
-        core::cmp::Ordering::Less => false,
-        core::cmp::Ordering::Equal => q % 2 == 1,
-    };
-    q + u64::from(up)
 }
 
 /// Round to one significant digit, half to even (Python `round`; B11 decided for parity):
@@ -133,15 +122,21 @@ mod tests {
         assert_eq!(approx_band(0), ApproxBand::None);
         assert_eq!(approx_band(1), ApproxBand::One);
         assert_eq!(approx_band(2), ApproxBand::Pair);
+        // Both edges of each range (s05 3.12): 3-4, 5-14, then 15 and up.
+        assert_eq!(approx_band(3), ApproxBand::Few);
         assert_eq!(approx_band(4), ApproxBand::Few);
-        assert_eq!(approx_band(7), ApproxBand::AboutTen);
+        assert_eq!(approx_band(5), ApproxBand::AboutTen);
+        assert_eq!(approx_band(14), ApproxBand::AboutTen);
+        assert_eq!(approx_band(15), ApproxBand::About(20));
         assert_eq!(approx_band(37), ApproxBand::About(40));
         assert_eq!(approx_band(1450), ApproxBand::About(1000));
     }
 
     #[test]
     fn handfuls() {
-        assert!([59, 60].contains(&handful_count(1.0, HANDFUL_PACKING).unwrap()));
+        assert_eq!(handful_count(1.0, HANDFUL_PACKING), Ok(60));
+        // 60 / 0.7 = 85.7: a part of a coin is not a coin.
+        assert_eq!(handful_count(0.7, HANDFUL_PACKING), Ok(85));
         // A coin bigger than the hand, or no room for one: still one coin (the spec's max(1, ..)).
         assert_eq!(handful_count(1000.0, HANDFUL_PACKING), Ok(1));
         assert_eq!(handful_count(1.0, 0.0), Ok(1));

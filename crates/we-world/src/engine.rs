@@ -100,9 +100,10 @@ pub(crate) struct Snapshot {
     pub seed: WorldSeed,
     /// `NameService::generator_hash` of the run that wrote the snapshot (s05 8.10). The state keeps
     /// the generated display names of its persons and sites, but the names of people born or
-    /// materialised later, and the name parts they take from their parents, come from the
-    /// generator: another one would give new names that do not fit the stored ones, so
-    /// `Engine::open` and `Engine::rollback` refuse the snapshot.
+    /// materialised later, with the parts taken from the recorded parents (only people born in the
+    /// simulation have them) and from the spouse, come from the generator: another one would give
+    /// new names that do not fit the stored ones, so `Engine::open` and `Engine::rollback` refuse
+    /// the snapshot.
     pub names_generator: Hash128,
     pub spec: GenesisSpec,
     pub cfg: EngineConfig,

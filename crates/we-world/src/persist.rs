@@ -13,10 +13,12 @@ use crate::events::WorldEvent;
 use crate::genesis;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use we_core::canon::Hash128;
 use we_core::id::EventSeq;
 use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
 use we_core::time::Epoch;
 use we_cosmos::assembly::PlanetMaterialized;
+use we_names::NameService;
 
 impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
@@ -46,13 +48,9 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        let snap = Snapshot::decode(&bytes).map_err(|e| match e {
-            SnapshotError::Format(format) => LoadError::VersionMismatch {
-                save: format!("snapshot format {format}"),
-                engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
-            },
-            SnapshotError::Decode(m) => LoadError::Snapshot(m),
-        })?;
+        // Checked before anything is derived: the names generator of a build depends on neither
+        // seed, spec nor configuration, and deriving a planet takes seconds.
+        let snap = decode_for(&bytes, &genesis::world_names())?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -69,16 +67,6 @@ impl<S: EventStore> Engine<S> {
             &derived,
             Epoch::new(derived.start()),
         );
-        // The state keeps the display names already given; later ones (births, residents
-        // materialised later, the parts taken from parents) come from the generator (s05 8.10).
-        // Those of another generator would not fit the stored names, so the save is refused.
-        let names = or
-            .names
-            .generator_hash()
-            .map_err(|e| LoadError::Snapshot(e.to_string()))?;
-        if snap.names_generator != names {
-            return Err(LoadError::NamesGenerator { save: snap.names_generator, engine: names });
-        }
         // The planet of the log must be the planet this build derives (ARCHITECTURE.md 8.1).
         if let Some(model) = derived.model.as_ref() {
             match planet_record(&record)? {
@@ -302,23 +290,9 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe = Snapshot::decode(&kept).map_err(|e| match e {
-            SnapshotError::Format(format) => RollbackError::VersionMismatch {
-                save: format!("snapshot format {format}"),
-                engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
-            },
-            SnapshotError::Decode(m) => RollbackError::Snapshot(m),
-        })?;
+        let probe = decode_for(&kept, &self.or.names)?;
         if probe.seed != self.seed || probe.spec != self.spec {
             return Err(RollbackError::Snapshot("save point of another world".into()));
-        }
-        let names = self
-            .or
-            .names
-            .generator_hash()
-            .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        if probe.names_generator != names {
-            return Err(RollbackError::NamesGenerator { save: probe.names_generator, engine: names });
         }
         let at = self.st.now;
         let bytes = self.record.rewind(to, at)?;
@@ -333,6 +307,60 @@ impl<S: EventStore> Engine<S> {
             .map(|_| ())
             .map_err(|e| RollbackError::Commit(e.to_string()))
     }
+}
+
+/// Why `decode_for` refused a snapshot; `open` and `rollback` report it as their own error.
+enum SnapshotRefusal {
+    /// Written under another `SNAPSHOT_FORMAT`.
+    Version { save: String, engine: String },
+    /// Written by another names generator (s05 8.10).
+    NamesGenerator { save: Hash128, engine: Hash128 },
+    /// The bytes do not decode, or the generator of `names` has no hash to compare with.
+    Unreadable(String),
+}
+
+impl From<SnapshotRefusal> for LoadError {
+    fn from(r: SnapshotRefusal) -> LoadError {
+        match r {
+            SnapshotRefusal::Version { save, engine } => LoadError::VersionMismatch { save, engine },
+            SnapshotRefusal::NamesGenerator { save, engine } => LoadError::NamesGenerator { save, engine },
+            SnapshotRefusal::Unreadable(m) => LoadError::Snapshot(m),
+        }
+    }
+}
+
+impl From<SnapshotRefusal> for RollbackError {
+    fn from(r: SnapshotRefusal) -> RollbackError {
+        match r {
+            SnapshotRefusal::Version { save, engine } => RollbackError::VersionMismatch { save, engine },
+            SnapshotRefusal::NamesGenerator { save, engine } => RollbackError::NamesGenerator { save, engine },
+            SnapshotRefusal::Unreadable(m) => RollbackError::Snapshot(m),
+        }
+    }
+}
+
+/// Decodes a snapshot that a world running on `names` can go on from: one of this build's
+/// `SNAPSHOT_FORMAT`, written by the same names generator (ARCHITECTURE.md 10.2).
+///
+/// The state keeps the display names already given; later ones come from the generator (s05 8.10):
+/// those of newborns, with parts of their parents' names, and of residents materialised later, who
+/// have no recorded parents and take at most the spouse's family name. The names of another
+/// generator would not fit the stored ones, so its snapshot is refused.
+fn decode_for(bytes: &[u8], names: &NameService) -> Result<Snapshot, SnapshotRefusal> {
+    let snap = Snapshot::decode(bytes).map_err(|e| match e {
+        SnapshotError::Format(format) => SnapshotRefusal::Version {
+            save: format!("snapshot format {format}"),
+            engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+        },
+        SnapshotError::Decode(m) => SnapshotRefusal::Unreadable(m),
+    })?;
+    let engine = names
+        .generator_hash()
+        .map_err(|e| SnapshotRefusal::Unreadable(e.to_string()))?;
+    if snap.names_generator != engine {
+        return Err(SnapshotRefusal::NamesGenerator { save: snap.names_generator, engine });
+    }
+    Ok(snap)
 }
 
 /// The planet record of a log: the first `PlanetMaterialized` row of the live line. Genesis
@@ -468,6 +496,36 @@ mod tests {
         assert_eq!(e.record.head(), head, "a refused rollback does not rewind the record");
         assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback keeps the world");
         err
+    }
+
+    /// The names generator is compared before the world is derived (seconds for a planet). The
+    /// stored configuration here cannot be derived from, so an open that derives first reports
+    /// that instead, as it does for a save of this build's generator.
+    #[test]
+    fn another_names_generator_is_refused_before_the_world_is_derived() {
+        let open_edited = |names: Option<Hash128>| {
+            let mut e = bare(13);
+            let mut v: serde_json::Value =
+                canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+            v["cfg"]["cosmos_subdiv"] = 0.into();
+            if let Some(h) = names {
+                v["names_generator"] = serde_json::to_value(h).expect("hash");
+            }
+            let bytes = serde_json::to_vec(&v).expect("bytes");
+            e.record
+                .commit(Some(SnapshotWrite { bytes, keep: false }))
+                .expect("the record takes any snapshot bytes");
+            Engine::open(e.into_store(), None).map(|_| ()).expect_err("refused")
+        };
+        match open_edited(None) {
+            LoadError::Genesis(GenesisError::Config(m)) => assert!(m.contains("cosmos_subdiv"), "{m}"),
+            other => panic!("expected a refused configuration, got {other:?}"),
+        }
+        let engine = genesis::world_names().generator_hash().expect("names generator hash");
+        match open_edited(Some(Hash128::ZERO)) {
+            LoadError::NamesGenerator { save, engine: g } => assert_eq!((save, g), (Hash128::ZERO, engine)),
+            other => panic!("expected a names generator mismatch, got {other:?}"),
+        }
     }
 
     /// A save point of another snapshot format is a version mismatch, as on open, and it is

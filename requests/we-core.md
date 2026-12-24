@@ -47,3 +47,15 @@ we-core declares `rust-version = "1.89"` (`std::fs::File::try_lock`). Suggest
 ## Integration round 3 status (2026-12-20)
 
 - RESOLVED: `id::WoundId` (tag "wd") is the one wound id of the workspace (we-body 6, we-sim 22).
+
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- NEW: `math::div_half_even` and `math::div_half_even_signed`, the one integer rounding half to even (used by
+  we-checks `approx` and we-mind `mood`; the copy `mood::rdiv_even` is deleted).
+- CHANGED: `DirStore::current_snapshot` reads the committed `snapshot.json.pending` of an interrupted commit, and
+  `DirStore::kept_seqs` reports a `kept` directory that cannot be listed (before: an empty list).
+- OPEN: a failed snapshot rename in `DirStore::append` is lost if the same writer then commits rows without a
+  snapshot. The pending file is matched only against the last row of the log, so the next `recover` deletes it
+  as an orphan and the save is `corrupt` (the mark names the deleted snapshot). Needed: match the pending file
+  against the last `Snapshot` mark, or retry the rename before the next append. Done when: a test with a failed
+  rename, a later commit without a snapshot and a reopen loads the marked snapshot. Owner: we-core.

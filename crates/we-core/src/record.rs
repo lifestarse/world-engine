@@ -755,16 +755,11 @@ impl DirStore {
 
     fn recover(&mut self) -> Result<(), StoreError> {
         self.head = self.scan_head(true)?;
-        // A pending snapshot belongs to the last row if that row is its mark; else it is an orphan.
         let tmp = self.snapshot_tmp();
-        if let Some(bytes) = read_opt(&tmp)? {
-            let last = if self.head.seq.0 > 0 { self.rows(self.head.seq, self.head.seq)?.pop() } else { None };
-            let matches = matches!(last.map(|r| r.body), Some(RowBody::Snapshot { hash, .. }) if hash == hash128(&bytes));
-            if matches {
-                std::fs::rename(&tmp, self.snapshot_path()).map_err(io_err)?;
-            } else {
-                std::fs::remove_file(&tmp).map_err(io_err)?;
-            }
+        if self.committed_pending()?.is_some() {
+            std::fs::rename(&tmp, self.snapshot_path()).map_err(io_err)?;
+        } else if tmp.exists() {
+            std::fs::remove_file(&tmp).map_err(io_err)?;
         }
         for sub in ["kept", "checkpoints"] {
             let d = self.dir.join(sub);
@@ -788,6 +783,16 @@ impl DirStore {
             }
         }
         Ok(())
+    }
+
+    /// The bytes of the pending snapshot if it is committed: the last row of the log is its mark, only the
+    /// rename to `snapshot.json` is missing. None without a pending file, and for an orphan of a commit
+    /// that never happened.
+    fn committed_pending(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        let Some(bytes) = read_opt(&self.snapshot_tmp())? else { return Ok(None) };
+        let last = self.rows(self.head.seq, self.head.seq)?.pop();
+        let marked = matches!(last.map(|r| r.body), Some(RowBody::Snapshot { hash, .. }) if hash == hash128(&bytes));
+        Ok(marked.then_some(bytes))
     }
 
     fn write_anchor(&self, h: Head) -> Result<(), StoreError> {
@@ -930,8 +935,13 @@ impl EventStore for DirStore {
         }
         Ok(out)
     }
+    /// `snapshot.json`, or the committed snapshot whose rename was interrupted: a read-only store does not
+    /// finish the rename (`recover`), so it reads the pending file.
     fn current_snapshot(&self) -> Result<Option<Vec<u8>>, StoreError> {
-        read_opt(&self.snapshot_path())
+        match self.committed_pending()? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => read_opt(&self.snapshot_path()),
+        }
     }
     fn kept_snapshot(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, StoreError> {
         if seq > self.head.seq {
@@ -941,11 +951,12 @@ impl EventStore for DirStore {
     }
     fn kept_seqs(&self) -> Result<Vec<EventSeq>, StoreError> {
         let mut out = BTreeSet::new();
-        let d = self.dir.join("kept");
-        if !d.is_dir() {
-            return Ok(Vec::new());
-        }
-        for e in std::fs::read_dir(d).map_err(io_err)? {
+        let entries = match std::fs::read_dir(self.dir.join("kept")) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_err(e)),
+        };
+        for e in entries {
             let e = e.map_err(io_err)?;
             let name = e.file_name().to_string_lossy().to_string();
             if let Some(s) = name.strip_suffix(".json").and_then(|s| s.parse::<u64>().ok()) {
