@@ -96,12 +96,6 @@ fn a_certain_death_needs_no_roll_and_is_recorded_as_applied() {
     reg.scene_end(&mut s, &mut w, None).unwrap();
     let applied = &w.state.sites.get(site()).unwrap().hazards.applied["tsunami.d0.0"];
     assert_eq!(applied.len(), 2);
-    assert_eq!(w.data.hazards_applied["tsunami.d0.0"].len(), 2);
-    // the daily trim keeps records of events the ledger still holds, and drops the rest
-    w.data.hazards_applied.insert("gone.d0.0".into(), vec![a]);
-    reg.daily(&mut w, 1).unwrap();
-    assert!(w.data.hazards_applied.contains_key("tsunami.d0.0"));
-    assert!(!w.data.hazards_applied.contains_key("gone.d0.0"));
 }
 
 #[test]
@@ -185,7 +179,7 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
         let dice = we_sim::hazards::site_dice(st2.seed, site());
         let params = hz::HazardParams::default();
-        let (class, roof) = we_sim::hazards::building_class(ss.tech, &hsite, we_sim::hazards::is_flat(&st2, site(), s.place));
+        let (class, roof) = we_sim::hazards::building_class(ss.tech, &hsite, ss.urban);
         assert_eq!(s.hazards.building, Some((class, roof)), "the scene resolves with the daily step's building");
         let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place), class, roof }];
         let people = [PersonInfo { id: we_core::id::PersonId(1), place: Some(s.place), home: Some(s.place), height_m: h, mass_kg: kg, alive: true, in_scene: false }];
@@ -812,7 +806,7 @@ fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
         let (mut st, mut data) = world_with(vec![]);
         s.site = Some(site());
         add(&mut s, 1, 5.0, 5.0);
-        let row = we_hazards::local::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 0, until: Some(until) };
+        let row = we_hazards::local::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 0, until };
         st.sites.get_mut(site()).unwrap().hazards.burning.insert(s.place, row);
         let reg = begin(&mut s, &mut st, &mut data);
         let w0 = hazards::window(&s).0;

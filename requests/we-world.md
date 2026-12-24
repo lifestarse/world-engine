@@ -195,8 +195,15 @@ Read from the code only; nothing of this was built or run yet.
 - RESOLVED: `we verify` did not look at the snapshot format, so it passed a save this build refuses to open. It now
   reports `snapshot_format` with exit 3 (`engine::snapshot_format`), with and without `--replay`. Test
   `a_save_of_another_snapshot_format_exits_3`.
-- MERGE RULE for `SNAPSHOT_FORMAT` 4: fix/r1-names, fix/r1-effects-contract and fix/r1-species-profile claim the same
-  number for other layouts, and git reports no conflict on the constant. Each later merge takes the next number free on
-  main and adds what changed to the doc comment of the constant (we-world engine.rs), to DECISIONS and to
-  requests/we-sim.md, "goldens".
+- MERGE RULE for `SNAPSHOT_FORMAT` 4: main already uses 4 for the names round (merge 8f1916c), and other branches claim
+  4 or 5 for other layouts; git does not always report a conflict on the constant. Each later merge, this one included,
+  takes the next number free on main and adds what changed to the doc comment of the constant (we-world engine.rs), to
+  DECISIONS and to requests/we-sim.md, "goldens", which also has the command that lists who claims which number.
 - OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 24).
+- OPEN (we-world / we-links): flight from fear in a scene without a fight. A person who enters in Panic (stored fear
+  from 90), or panics there, flees only a fire or its heat: `we_links::attend::utility_policy` knows only `FireFlee` and
+  `FireStepAway`, and `NpcPolicy::utility` adds its weight `flee` to Leave and Retreat rows only while the menu has an
+  enemy. With neither fire nor enemy they do not flee (an NPC without a controller waits). In a fight Panic already
+  forces the flight (s10 5.4). Wanted: in Panic the person leaves the scene by an exit, for both drivers, with a test
+  (stored fear 90, daily scene, no fire, no enemy: the person leaves). s07 8.5 describes the present state and is to be
+  updated with it.

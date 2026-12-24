@@ -224,7 +224,9 @@ fn roof_of(st: &WorldState, pid: PersonId, at: Instant) -> Option<PlaceId> {
 /// home the person has lost (`Displaced.home`): losing a home changes `ext.address` at once, but
 /// `ext.home` names the lost place until the place graph is rebuilt (we-world `refresh_places`,
 /// once per standard day). The damage of a household fire is kept by address, not by place, so
-/// this second rule is what covers it.
+/// this second rule is what covers it. A child born before that rebuild gets the lost place as its
+/// `ext.home` and the record of the loss with it (`vital::births`), so nobody finds the lost home
+/// through the child.
 fn shelter_of(st: &WorldState, pid: PersonId, at: Instant) -> Option<PlaceId> {
     let p = st.people.get(pid)?;
     let home = p.ext.home?;
@@ -1144,7 +1146,7 @@ mod tests {
         let until = st.sites.get(site_a()).expect("site").ledger_minute(st.epoch, now) + 10;
         let ledger = &mut st.sites.get_mut(site_a()).expect("site").hazards;
         ledger.damage.clear();
-        ledger.burning.insert(h, hz::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: day.0, until: Some(until) });
+        ledger.burning.insert(h, hz::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: day.0, until });
         assert_eq!(flee_target(&st, &or, me, now), None, "burning");
         assert_eq!(flee_target(&st, &or, me, now.saturating_add(Span::minutes(11))), Some(h), "the fire is out");
     }
@@ -1164,6 +1166,50 @@ mod tests {
             let (out, _) = run(&mut st, &or, &mut NoExecutor, &req(*me, FLEE), Some(now));
             assert!(!out.done);
             assert_eq!(here(&st, *me), Some(STREET));
+        }
+    }
+
+    /// Review pass 2: `Hazards` runs before `Vital` in the daily pass, so a child can be born at the
+    /// midnight its mother's house burnt. It gets her new address and the burnt place as its home,
+    /// and must not make that place a shelter for itself or for the people it lives with.
+    #[test]
+    fn a_child_born_at_the_midnight_of_the_fire_makes_the_burnt_house_no_shelter() {
+        use we_contracts::scales::Sex;
+        let or = street_oracles();
+        let (mut base, ids) = on_the_street(43, &or);
+        let (father, mother) = (ids[0], ids[1]);
+        for (pid, sex, rel, head) in [(father, Sex::Male, crate::state::Relation::Head, None), (mother, Sex::Female, crate::state::Relation::Wife, Some(father))] {
+            let core = &mut base.people.get_mut(pid).expect("p").core;
+            (core.sex, core.relation, core.head) = (Some(sex), Some(rel), head);
+        }
+        let (now, from, burnt) = (base.now, today(&base).0, home(&base, mother));
+        let p_day = crate::vital::BIRTHS_PER_WOMAN_YEAR * f64::from(base.sites.get(site_a()).expect("site").day_min) / we_core::time::MINUTES_PER_YEAR as f64;
+        let dice = crate::det::stream(base.seed, crate::det::D_VITAL).sub(mother);
+        // a day on which the mother draws a birth and both parents survive the fire
+        let (mut st, day) = (from..from + 200_000)
+            .filter(|d| dice.sub(*d).unit("birth") < p_day)
+            .find_map(|d| {
+                let mut st = base.clone();
+                crate::wide::house_fires(&mut st, &or, site_a(), LocalDay(d), now, 1.0);
+                [father, mother].iter().all(|p| st.people.get(*p).is_some_and(|p| p.core.alive)).then_some((st, LocalDay(d)))
+            })
+            .expect("a birth on the day of a fire");
+        assert_eq!((home(&st, mother), way_home(&st, mother, now)), (burnt, None), "every house of the site burnt");
+        let ev = crate::vital::births(&mut st, &or, site_a(), day, now);
+        let child = ev.iter().find_map(|e| match e { SimEvent::PersonBorn { who, mother: m, .. } if *m == mother => Some(*who), _ => None }).expect("a birth");
+        let address = |p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone());
+        assert!(address(child).is_some() && address(child) == address(mother), "the child lives at the new address");
+        for pid in [mother, child] {
+            put(&mut st, &or, pid, STREET);
+            assert_eq!((flee_target(&st, &or, pid, now), way_home(&st, pid, now)), (None, None), "{pid:?} on the street");
+            put(&mut st, &or, pid, burnt);
+            assert_eq!((flee_target(&st, &or, pid, now), way_home(&st, pid, now)), (Some(STREET), None), "{pid:?} in the burnt house");
+        }
+        // the rebuilt graph names the place of the new address: the loss stands in nobody's way
+        let new = PlaceId(950);
+        for pid in [mother, child] {
+            st.people.get_mut(pid).expect("p").ext.home = Some(new);
+            assert_eq!(way_home(&st, pid, now), Some(new), "{pid:?}");
         }
     }
 
@@ -1219,10 +1265,22 @@ mod tests {
             assert_eq!(commute_target(&st, me, verb, now), None, "{verb}");
         }
         assert_eq!((road(&st, Role::Sleep, now), road(&st, Role::Drink, now)), (WALK, 0));
+        // custody lets a person sleep (a restoring verb), but where it is held; once released it goes home
+        let held = crate::law::accept("guard", crate::law::surrender(me, "", now), now).expect("held");
+        let released = crate::law::release(held.clone(), "law").expect("released");
+        for (rec, to, minutes, place) in [(held, None, 0, STREET), (released, Some(h), WALK, h)] {
+            let mut st = st.clone();
+            let state = rec.state;
+            st.society.captives.insert(me, rec);
+            assert_eq!((commute_target(&st, me, "sleep", now), road(&st, Role::Sleep, now)), (to, minutes), "{state:?}");
+            let (out, _) = run(&mut st, &or, &mut NoExecutor, &req(me, "sleep"), Some(now));
+            assert!(out.done, "{state:?}: {:?}", out.verdict);
+            assert_eq!(here(&st, me), Some(place), "{state:?}");
+        }
         // the home burns for ten more minutes
         let site = st.sites.get(site_a()).expect("site");
         let until = site.ledger_minute(st.epoch, now) + 10;
-        st.sites.get_mut(site_a()).expect("site").hazards.burning.insert(h, hz::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: day.0, until: Some(until) });
+        st.sites.get_mut(site_a()).expect("site").hazards.burning.insert(h, hz::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: day.0, until });
         let out = now.saturating_add(Span::minutes(11));
         assert_eq!((commute_target(&st, me, "sleep", now), road(&st, Role::Sleep, now)), (None, 0), "burning");
         assert_eq!((commute_target(&st, me, "sleep", out), road(&st, Role::Sleep, out)), (Some(h), WALK), "the fire is out");

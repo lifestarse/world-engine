@@ -1211,7 +1211,7 @@ mod tests {
         l.state.fuel.insert(Fuel::Timber, 10.0);
         l.events.push(HazardEvent { id: "house_fire.d10.0".into(), day: 10, minute: 1380, dur_min, near: true, start: 10 * 1440 + 1380, data: HazardKind::HouseFire { place } });
         hz::daily(&mut l, &ctx, 10);
-        assert_eq!(l.burning.get(&place).and_then(|b| b.until), Some(10 * 1440 + 1380 + dur_min), "the daily step wrote the row");
+        assert_eq!(l.burning.get(&place).map(|b| b.until), Some(10 * 1440 + 1380 + dur_min), "the daily step wrote the row");
         l
     }
 

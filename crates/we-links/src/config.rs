@@ -56,18 +56,14 @@ pub struct LinkConfig {
     /// Sound loss through the closed door of the scene room, dB (w2 3.8: from the door's building).
     pub door_loss_db: f64,
     /// Perception \[REG\] numbers of the scene glue (s08 8.6: attention capacity, carry moments, ...),
-    /// loadable from TOML with the documented defaults; read by `attend::attend`.
-    #[serde(skip_serializing_if = "is_default")]
+    /// loadable from TOML with the documented defaults; read by `attend::attend`. A default value is
+    /// left out of the written config (older scene snapshots stay byte-identical).
+    #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
     pub perception: we_perception::PerceptionConfig,
     /// Rumor \[REG\] numbers of the scene-end meeting (s08 8.6: weights, secret prefixes, ...);
-    /// read by the knowledge link.
-    #[serde(skip_serializing_if = "is_default")]
+    /// read by the knowledge link. Left out of the written config when default, like `perception`.
+    #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
     pub rumor: we_perception::RumorConfig,
-}
-
-/// A default value is left out of the written config (older scene snapshots stay byte-identical).
-fn is_default<T: Default + PartialEq>(x: &T) -> bool {
-    *x == T::default()
 }
 
 impl Default for LinkConfig {

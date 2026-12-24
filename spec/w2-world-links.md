@@ -249,8 +249,8 @@ pub struct HazardStore {
     pub applied: BTreeMap<EventId, Vec<ActorId>>,   // harmed in-scene (daily must skip them)
     pub damage: BTreeMap<PlaceId, Damage{level: u8 /*1..4*/, cause: HazardKind, day}>,
     pub burning: BTreeMap<PlaceId, BurnRec{fuel, area_m2: Option<f64>, moisture_pct (1 dp), day,
-        until: Option<AbsMinute>}>,     // [NEW] end of the fire, replaces the raw flag `burning: bool`: on fire at minute m iff
-                                        //   m ≤ until (`burning_at`); None = old save, on fire until the ledger forgets the day
+        until: AbsMinute}>,             // [NEW] required; end of the fire, replaces the raw flag `burning: bool`: on fire at minute m iff
+                                        //   m ≤ until (`burning_at`)
     pub prices: BTreeMap<Good, PriceShift{factor (3 dp), since, cause}>,
     pub displaced: BTreeMap<PersonId, {day, cause, home}>,
     pub fled: BTreeMap<PersonId, {day, cause, from: Option}>,   // [NEW] None = a person without a home
@@ -556,8 +556,9 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   roof that is not modelled (no place hit).
 * For every place p: `collapsed` = (not outdoor) ∧ (slide kinds: p ∈ hit | quake/eruption: `u01(e,p,"col") < share` |
   storm: `u < share`). [NEW] (DECISIONS 24) `share` is that of the place's building class and roof (`collapse_share_of`):
-  quake: `e.collapse` for timber walls, another class `collapse_share(mmi + shift)`; eruption: `e.collapse` for a timber roof, another
-  roof its own ash-load curve; storm: the lognormal gust curve of the class (`WindFragility::Lognormal`, default), or
+  quake: `e.collapse` for timber walls, another class `collapse_share(mmi + shift)`, but 0 for every class below MMI 6
+  (unshifted `mmi`; s10 3.10); eruption: `e.collapse` for a timber roof, another roof its own ash-load curve;
+  storm: the lognormal gust curve of the class (`WindFragility::Lognormal`, default), or
   `{3:0.5, 4:1.0}[level]` for every class under `WindFragility::Legacy` (EF median-damage rule: at the threshold half of houses
   collapse). Class and roof come from `we_sim::hazards::building_class`, for the daily step and for the scene place.
   Damage level: hit (≠lightning_fire) or collapsed → 4; quake/storm → `min(3, level)`; flood depth `0 | <0.5→1 | <2.0→2 | else 3`;
@@ -610,10 +611,11 @@ event; record actor in `applied[eid]` (daily won't harm them again). [NEW] (DECI
 site but not the building) → gap `hazards.no_building`: `Hazard(kind)` is still emitted, fear and harm are skipped and nobody is
 recorded in `applied[eid]`; no default class is assumed. A person a wildfire drives out (`Fled`) is not recorded in `applied[eid]`: the
 daily step settles the loss of the home.
-**scene_end** [NEW] (DECISIONS 24): `applied` goes back into the ledger. When a person leaves (`hazards::leave`) and at the end for the
-rest, the stored fear (`mind.fear`, s07 8.5) of the living the scene's hazards threatened, hurt or burnt is raised to 100 × expected
+**scene_end** [NEW] (DECISIONS 24): when a person leaves (`hazards::leave`) and at the end for the rest, their
+rows of `applied` go back into the ledger (a local midnight while the scene is still open must not settle the event again for who
+left), and the stored fear (`mind.fear`, s07 8.5) of the living the scene's hazards threatened, hurt or burnt is raised to 100 × expected
 lethality (a burn: the intensity of its fear check), at least the panic floor (90) for who is in Panic, calmed for the minutes since the
-threat. The scene has rolled its fear save already; there is no second roll. Each rise is a `FearChanged` in `HazardScene.raised`, which
+threat (from the start of the event, not of its moment). The scene has rolled its fear save already; there is no second roll. Each rise is a `FearChanged` in `HazardScene.raised`, which
 the host logs and acts on. A save that cannot be made → gap `fear.save`; no panic level in the body config → gap `hazards.fear_level`
 (the fear of the threat is still stored).
 **Port hazard.at** → kinds now, burning (`burning_at` the window start), damage, outdoor.
@@ -688,7 +690,7 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **perceive:** for each observer and each perceived present source: best sight step, hearing level → `guess(side_obs, spec,
   sight, heard, specs, relations)` → Own|Enemy|Unknown. Percepts unchanged.
 * **Order** (offer iff someone present is under actor's command by group or job `command_power > 0`): needs speech; addressee by
-  name or all; `heard = hears(actor, present, volume)` (none → gap, fail); understood = heard ∧ language full (or unknown);
+  name or all; `heard = hears(actor, present, volume)` (none → fail [NEW] (DECISIONS 24): an outcome, no gap); understood = heard ∧ language full (or unknown);
   `command.reaches` → recorded with relation word per recipient. Orders fade by `until` and for a recipient after their next move.
 * **Address own (hearten/hold/charge/incite) / intimidate one enemy** (offer only in fight; intimidate one row per enemy):
   hearers = same side (or the single target), with `trust` from ties, heard = level words, understood; `weight =
@@ -730,6 +732,9 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
   own wounds this moment: physics `wound_lethality`, else table `fight.self_wound_lethality = (0.0, 0.05, 0.15, 0.35, 0.6, 0.9)` by
   severity 0..5), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
   clamp [0,100]; `save_fear(sheet, save_input(x), dice, dkey(fight, fear, moment, actor))`; effect ≠ none → returned.
+  [NEW] (DECISIONS 24) A fear check that cannot be made is a gap (`fight.morale.intensity`, `fight.morale.sheet`, `fight.morale.save`;
+  subject `actor:error`); the fear already held in the scene stays in force, and a panic of the fight is not calmed by it. Every `gap`
+  event of a fight moment becomes a `Scene.diag` row of the Fight link.
 * **before_inputs:** fight env `setdefault` lux, surface, slope_deg from place ground.
 * **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach.
 * **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, eats, hungry = alive ∧
@@ -856,7 +861,8 @@ Events emitted: see §2.4. Every event also goes to the world event log/ledger w
   event log.
 * **Config parameters** (Python "owner decisions"): `fire.crackle_db_1m` (dB @1 m, no default), `hazards.grain_demand_elasticity`
   (negative), `body.substances` (table), `perception.meets_by_relation = 10`, `fight.self_wound_lethality` table. Missing → feature off
-  + gap (never a silent default).
+  + gap (never a silent default). Exception: `hazards.grain_demand_elasticity` unset takes the s10 3.10 default -0.3, without a gap,
+  and is listed by `we config --pending` as `sim.hazards.grain_demand_elasticity` (owner to settle, DECISIONS 24; see 3.6).
 
 ---------------------------------------------------------------------------------------------------------------------
 

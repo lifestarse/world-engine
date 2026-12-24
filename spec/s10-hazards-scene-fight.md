@@ -190,7 +190,7 @@ gust 1, trees 3, depth 2, rise 3, flow 2, wave 2, death 4, ash 4, loss 3, spi3 2
 ```rust
 struct PlaceDamage { level: u8 /*1..4*/, cause: HazardCause, day: WorldDay }   // keeps max level
 struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay,
-                      until: Option<AbsMinute> /*[NEW] end of the fire; None = old save*/ }
+                      until: AbsMinute /*[NEW] end of the fire; required*/ }
 struct Displaced { day: WorldDay, cause: HazardCause, home: Option<PlaceId> /*[NEW] (DECISIONS 24) None = a person without a home fled*/ }
 struct PriceShock { good: Good /*Grain*/, factor: f64, since: WorldDay }
 enum HarmOutcome { None, Wounds(Vec<Wound>), Death(DeathCause) }
@@ -586,8 +586,8 @@ HouseFire at `floor(u01("house_fire_m", day, home) * day_min)`, dur 60, place = 
 
 Processed in (abs minute, id) order once the world clock passes the event start; each event once.
 - Drought → grain price factor `(1 - min(0.95, loss))^(1/ε)` with ε = grain demand elasticity (configuration, negative;
-  Python needs an "owner decision" — the engine takes it from a `EconomyParams` config, default [NEW] −0.3); DroughtEnd
-  removes the shock.
+  Python needs an "owner decision" — the engine takes it from a `EconomyParams` config, default [NEW] −0.3; at most −0.01 [NEW] (DECISIONS 24), so that the factor
+  stays finite at a loss of 0.95); DroughtEnd removes the shock.
 - Not `near`, Wildfire (ignition), VolcanoSigns → no physical consequence (rumour only).
 - Flood: only if depth > yesterday's max flood depth or onset (no new victims for a non-rising flood).
 - Hit places: slides/avalanche → `n` places chosen by `u01(eid,"place",k)` over sorted place ids, deduplicated; house

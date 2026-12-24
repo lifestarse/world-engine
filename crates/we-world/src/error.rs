@@ -54,6 +54,10 @@ pub enum RollbackError {
     Store(#[from] StoreError),
     #[error("{0} is not a save point")]
     NotKept(EventSeq),
+    /// The save point is healthy but of another snapshot format than this build's
+    /// (ARCHITECTURE.md 10.3: exit 3, not 2).
+    #[error("version mismatch: save {save}, engine {engine}")]
+    VersionMismatch { save: String, engine: String },
     #[error("snapshot: {0}")]
     Snapshot(String),
     /// The journal could not be committed (before the rollback: an earlier failed commit that

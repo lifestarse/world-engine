@@ -1013,8 +1013,8 @@ fn spec5_05_homes_get_their_building_class() {
 
 /// spec-body-env:SPEC5-05 (DECISIONS 24): flat or house comes from the address of the living
 /// residents, not from the `urban` flag of the site, which only decides for a place nobody lives in.
-/// A modern town and a modern village hold the same flats and houses here: `is_flat` (the class of
-/// a scene) follows the address in both, and the daily pass ruins exactly the same homes in both,
+/// A modern town and a modern village hold the same flats and houses here: the class of a home
+/// (`home_places`) follows the address in both, and the daily pass ruins exactly the same homes in both,
 /// the brick houses by their own wind curve (about 0.62 at 70 m/s) and next to no concrete flat.
 #[test]
 fn spec5_05_the_address_decides_flat_or_house_not_the_urban_flag() {
@@ -1042,14 +1042,12 @@ fn spec5_05_the_address_decides_flat_or_house_not_the_urban_flag() {
             }
         }
         let hsite = st.sites.get(site_a()).and_then(|s| s.hazard_site.clone()).expect("hazard site");
-        for (homes, want, class) in [(&flats, true, BuildingClass::Concrete), (&houses, false, BuildingClass::Masonry)] {
+        let places = crate::hazards::home_places(&st, site_a(), TechTier::Modern, &hsite);
+        for (homes, class) in [(&flats, BuildingClass::Concrete), (&houses, BuildingClass::Masonry)] {
             for h in homes {
-                let flat = crate::hazards::is_flat(&st, site_a(), *h);
-                assert_eq!(flat, want, "urban={urban} {h:?}");
-                assert_eq!(crate::hazards::building_class(TechTier::Modern, &hsite, flat).0, class, "urban={urban} {h:?}");
+                assert_eq!(places.iter().find(|p| p.id == *h).map(|p| p.class), Some(class), "urban={urban} {h:?}");
             }
         }
-        assert_eq!(crate::hazards::is_flat(&st, site_a(), PlaceId(999)), urban, "nobody lives there: the housing of the site");
         let d0 = first_day(&st, site_a());
         let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
         st.sites.get_mut(site_a()).expect("site").hazards.events.push(HazardEvent { id: "storm.test".into(), day: d0, minute: 600, dur_min: 60, near: true, start: d0 * day_min + 600, data: HazardKind::Storm { gust_ms: 70.0, level: 4, trees: 0.0, cover: 0.0 } });
@@ -1126,11 +1124,12 @@ fn f4_a_person_caught_by_a_hazard_is_frightened() {
 /// a minute before it, put there because the evening's household verbs lead everybody home. Then
 /// the daily pass at local midnight applies a quake that brings down half of the houses. The
 /// survivors meet the s06 fear save. Who is frightened past the flee threshold and still has a home
-/// breaks off the current action, wakes, and runs there at that same minute, before the night's sleep
-/// and before the thirst of the hours since supper (`f4_a_panic_comes_before_every_need`). Who lost
-/// the home does not run into its ruins, and the rest keep the fear of the threat itself (5 in a
-/// standing house, 10 in a collapsed one) and do not run. Nothing touches the plans or the needs by
-/// hand after the hazard.
+/// breaks off the current action, also a sleep, and runs there at that same minute, before the night's
+/// sleep and before the thirst of the hours since supper (`f4_a_panic_comes_before_every_need`). The
+/// bodies have ended their sleep on their own clock by then: `f4_a_panic_wakes_a_sleeping_body` covers
+/// the body that has not. Who lost the home does not run into its ruins, and the rest keep the fear
+/// of the threat itself (5 in a standing house, 10 in a collapsed one) and do not run. Nothing
+/// touches the plans or the needs by hand after the hazard.
 #[test]
 fn f4_a_person_caught_in_a_quake_flees_home() {
     use we_hazards::local::{burning_at, HazardEvent, HazardKind};
@@ -1185,7 +1184,6 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
             if scared && standing {
                 assert_eq!(flights(me), vec![at], "seed {seed} {me:?} flees at the minute of the fear: {ev:?}");
                 assert_eq!(here, Some(home), "seed {seed} {me:?}");
-                assert!(!p.body.as_ref().expect("body").asleep(), "seed {seed} {me:?} runs awake");
                 fled += 1;
                 broke_sleep += usize::from(slept(me));
             } else if scared {
@@ -1199,8 +1197,41 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
         }
     }
     assert!(fled > 0 && kept_calm > fled, "{fled} fled, {kept_calm} kept calm");
-    assert!(broke_sleep > 0, "somebody was woken by the panic ({fled} fled)");
+    assert!(broke_sleep > 0, "the panic broke off somebody's sleep action ({fled} fled)");
     assert!(homeless > 0, "somebody panicked in a house that fell");
+}
+
+/// spec-mind-perc:F4 (s07 8.5): a panic wakes the body too, not only the plan. Two people sleep in
+/// the street on their body's own clock when the fear comes: the one the NPC loop drives wakes, the
+/// player's person sleeps on, and so do both when fear has no role in the agency.
+#[test]
+fn f4_a_panic_wakes_a_sleeping_body() {
+    for fear_role in [true, false] {
+        let mut or = oracles(false);
+        or.mind.agency.fear_role = fear_role;
+        let (mut st, ids) = world(69, &or);
+        let (npc, player) = (ids[0], ids[2]);
+        st.set_control(player, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("control");
+        let at = st.now;
+        for (pid, home) in [(npc, PlaceId(900)), (player, PlaceId(901))] {
+            place(&mut st, &or, pid, PlaceId(80));
+            let ctx = st.step_ctx(pid, at);
+            let p = st.people.get_mut(pid).expect("p");
+            p.ext.home = Some(home);
+            p.plan.busy_until = at.minute().0 + 600;
+            let b = p.body.as_mut().expect("body");
+            b.fall_asleep(Some(600.0), None, &ctx, &mut Vec::new());
+            assert!(b.asleep(), "{pid:?} sleeps before the fear");
+        }
+        crate::hazards::frighten(&mut st, &or, at, "test", [(npc, 100.0), (player, 100.0)]);
+        for pid in [npc, player] {
+            assert!(st.people.get(pid).expect("p").mind.fear.at(at.minute().0, &or.mind.morale) >= or.mind.morale.flee_threshold, "{pid:?} panics");
+            assert!(action::flee_target(&st, &or, pid, at).is_some(), "{pid:?} has a home to run to");
+        }
+        let asleep = |pid: PersonId| st.people.get(pid).expect("p").body.as_ref().expect("body").asleep();
+        assert_eq!(asleep(npc), !fear_role, "fear_role={fear_role}: the NPC");
+        assert!(asleep(player), "fear_role={fear_role}: the player's person sleeps on");
+    }
 }
 
 /// spec-mind-perc:F4 (s07 8.5): flight comes before every need. People stand in the street with no

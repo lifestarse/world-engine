@@ -36,7 +36,12 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`), and the
 /// scene run the number of link gaps already logged (`SceneRun.diag_logged`); a format-3 scene has
 /// no offset and would read the ledger on the wrong clock. The place graphs in use are saved while
-/// the state has moved on from them (`Snapshot.places`).
+/// the state has moved on from them (`Snapshot.places`). The world state changed too, with or without
+/// an open scene: `SiteState.hazard_site` carries the required `Site.t_cold_c`, so a format-3 save of
+/// a planet world that has had its first daily hazard pass does not parse; and a displaced person
+/// carries the home place it lost (`we_sim::wide::Displaced.home`), which an older save does not name.
+/// `LinkWorldData.hazards_applied` is gone: the people a scene settled an event for are kept only in
+/// the `applied` of the site ledger.
 ///
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
@@ -146,7 +151,15 @@ impl From<SnapshotReadError> for LoadError {
 
 impl From<SnapshotReadError> for RollbackError {
     fn from(e: SnapshotReadError) -> RollbackError {
-        RollbackError::Snapshot(e.to_string())
+        match e {
+            SnapshotReadError::Format { save, engine } => RollbackError::VersionMismatch {
+                save: format!("snapshot format {save}"),
+                engine: format!("snapshot format {engine}"),
+            },
+            SnapshotReadError::Unreadable(_) | SnapshotReadError::OtherWorld => {
+                RollbackError::Snapshot(e.to_string())
+            }
+        }
     }
 }
 
@@ -1172,6 +1185,33 @@ mod tests {
         };
         assert_eq!(read_snapshot(&old).err(), Some(want.clone()));
         assert_eq!(e.load_snapshot(&old), Err(want));
+    }
+
+    /// A rollback keeps a healthy save point of another format apart from a damaged or foreign one,
+    /// as a load does (ARCHITECTURE.md 10.3: exit 3, not 2).
+    #[test]
+    fn a_rollback_refusal_keeps_the_format_mismatch_apart() {
+        let other = SnapshotReadError::Format {
+            save: 3,
+            engine: SNAPSHOT_FORMAT,
+        };
+        match RollbackError::from(other) {
+            RollbackError::VersionMismatch { save, engine } => {
+                assert_eq!(save, "snapshot format 3");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            e => panic!("expected a version mismatch, got {e:?}"),
+        }
+        for e in [
+            SnapshotReadError::Unreadable("missing field".into()),
+            SnapshotReadError::OtherWorld,
+        ] {
+            let text = e.to_string();
+            match RollbackError::from(e) {
+                RollbackError::Snapshot(d) => assert_eq!(d, text),
+                e => panic!("expected a snapshot error, got {e:?}"),
+            }
+        }
     }
 
     /// The manifest versions of a save do not name the snapshot format, so an older snapshot is found

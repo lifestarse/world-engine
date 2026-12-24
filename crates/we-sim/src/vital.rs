@@ -190,6 +190,9 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
             _ => mother,
         };
         let (address, home, species) = (m.ext.address.clone(), m.ext.home, m.core.species);
+        // The home the child inherits can be the one the mother has just lost: `ext.home` names the lost
+        // place until the place graph is rebuilt. The record of the loss goes with it (`action::shelter_of`).
+        let displaced = m.ext.displaced.clone().filter(|d| home.is_some() && d.home == home);
         let (m_nat, f_nat) = (m.core.natural.clone(), st.people.get(father).map(|f| f.core.natural.clone()));
         let (province, lang) = st.sites.get(site).map(|s| (s.province, s.lang)).unwrap_or((None, None));
         let mut init = PersonInit::new(format!("born.{}.{}", mother.0, day.0), site);
@@ -218,6 +221,7 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
             c.core.origin = Some(Origin { parents: [m_nat, f_nat.unwrap_or_else(|| format!("anc:{}:f", c.core.natural))], born_province: province, born_site: Some(site), native: lang.into_iter().collect() });
             c.ext.address = address;
             c.ext.home = home;
+            c.ext.displaced = displaced;
         }
         if let Some(pl) = place {
             let _ = st.whereabouts.place(ActorId::Person(who), pl, None, None);

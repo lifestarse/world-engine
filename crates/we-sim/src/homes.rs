@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_core::id::{PersonId, SiteId};
 use we_core::time::LocalDay;
+use we_hazards::local::DISPLACE_LEVEL;
 
 /// Largest house number on a street (w1 3.18.1 `HOUSE_MAX`).
 pub const HOUSE_MAX: u64 = 120;
@@ -191,26 +192,16 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
         }
     }
     // Relocation of the displaced (w1 3.18.1): move in with own household kin whose home is not lost, else rent.
-    let lost: BTreeSet<(SiteId, Address)> = st.people.iter().filter_map(|(_, p)| p.ext.displaced.as_ref().map(|d| (p.core.site, d.from.clone()))).collect();
+    let lost = lost_addresses(st);
     let displaced: Vec<PersonId> = st.people.iter().filter(|(_, p)| p.core.alive && p.ext.displaced.is_some()).map(|(id, _)| id).collect();
+    // Until its turn comes, a displaced person's record above is the home it had before any loss, not
+    // where it lives now: it hosts nobody.
+    let mut waiting: BTreeSet<PersonId> = displaced.iter().copied().collect();
     for pid in displaced {
         let Some(p) = st.people.get(pid) else { continue };
         let Some(d) = p.ext.displaced.clone() else { continue };
-        let fam = p.core.head.unwrap_or(pid);
-        let host = st
-            .people
-            .iter()
-            .filter(|(id, x)| *id != pid && x.core.alive && x.core.site == p.core.site && (x.core.head == Some(fam) || *id == fam))
-            .filter_map(|(id, _)| out.get(&id).map(|r| (id, r.clone())))
-            .find(|(_, r)| !lost.contains(&(r.site, r.address.clone())));
-        let rec = match host {
-            Some((_, r)) => {
-                let mut holders = r.holders.clone();
-                holders.push(pid);
-                holders.sort();
-                holders.dedup();
-                HomeRec { holders, with_head: false, moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from.clone() }), ..r }
-            }
+        let rec = match host_home(st, &out, &lost, &waiting, pid) {
+            Some(r) => HomeRec { with_head: false, moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from.clone() }), ..joined(r, pid) },
             None => {
                 let urban = d.from.flat.is_some();
                 let s = stream(st.seed, D_HOME).sub(pid).sub("moved").sub(d.day);
@@ -220,8 +211,58 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
             }
         };
         out.insert(pid, rec);
+        waiting.remove(&pid);
+    }
+    // Who lost no home themselves can still be planned at a lost address: a child born after the loss,
+    // a newcomer hashed onto a ruin. They live where the head they live with does now, else with the
+    // household as above, else at the next address nobody is planned at. Heads come before the members
+    // who live with them.
+    let mut astray: Vec<(bool, PersonId)> = out.iter().filter(|(_, r)| lost.contains(&(r.site, r.address.clone()))).map(|(pid, r)| (r.with_head, *pid)).collect();
+    astray.retain(|(_, pid)| st.people.get(*pid).is_some_and(|p| p.ext.displaced.is_none()));
+    astray.sort_unstable();
+    let mut taken: BTreeSet<(SiteId, Address)> = lost.clone();
+    taken.extend(out.values().map(|r| (r.site, r.address.clone())));
+    for (with_head, pid) in astray {
+        let Some(old) = out.get(&pid).cloned() else { continue };
+        let head = st.people.get(pid).and_then(|p| p.core.head).filter(|_| with_head).and_then(|h| out.get(&h)).filter(|r| !lost.contains(&(r.site, r.address.clone()))).cloned();
+        let rec = match head.or_else(|| host_home(st, &out, &lost, &waiting, pid)) {
+            Some(r) => HomeRec { with_head, moved: None, ..joined(r, pid) },
+            None => HomeRec { address: bump(old.address.clone(), &taken, old.site), holders: vec![pid], ..old },
+        };
+        taken.insert((rec.site, rec.address.clone()));
+        out.insert(pid, rec);
     }
     out
+}
+
+/// The home of the first member of a person's household (its head and whoever is placed by that head)
+/// at the person's site whose planned address is not lost. Who is `waiting` to be rehoused hosts nobody.
+fn host_home(st: &WorldState, out: &BTreeMap<PersonId, HomeRec>, lost: &BTreeSet<(SiteId, Address)>, waiting: &BTreeSet<PersonId>, pid: PersonId) -> Option<HomeRec> {
+    let p = st.people.get(pid)?;
+    let fam = p.core.head.unwrap_or(pid);
+    st.people
+        .iter()
+        .filter(|(id, x)| !waiting.contains(id) && x.core.alive && x.core.site == p.core.site && (x.core.head == Some(fam) || *id == fam))
+        .filter_map(|(id, _)| out.get(&id))
+        .find(|r| !lost.contains(&(r.site, r.address.clone())))
+        .cloned()
+}
+
+/// The home record `r` of a host with `pid` among the holders of its keys.
+fn joined(mut r: HomeRec, pid: PersonId) -> HomeRec {
+    r.holders.push(pid);
+    r.holders.sort();
+    r.holders.dedup();
+    r
+}
+
+/// Addresses nobody can move to: the last home each displaced person lost, and every address whose
+/// damage row (`wide.damage`) has it uninhabitable (`DISPLACE_LEVEL`). `ext.displaced` keeps only the
+/// latest loss of a person; the rows keep the ruins of the earlier ones.
+fn lost_addresses(st: &WorldState) -> BTreeSet<(SiteId, Address)> {
+    let last = st.people.iter().filter_map(|(_, p)| p.ext.displaced.as_ref().map(|d| (p.core.site, d.from.clone())));
+    let ruins = st.sites.iter().flat_map(|(site, s)| s.wide.damage.iter().filter(|(_, d)| d.level >= DISPLACE_LEVEL).filter_map(move |(a, _)| Address::parse(a).map(|a| (site, a))));
+    last.chain(ruins).collect()
 }
 
 /// Mirrors the planned address onto every person (kept in the snapshot so readers need no recompute).
@@ -235,8 +276,8 @@ pub fn assign(st: &mut WorldState) {
 }
 
 /// Addresses for newly materialised persons only (w1 8.5 lazy residents) \[NEW\]: everybody else
-/// keeps the address already stored, and those addresses are taken. A new person gets its
-/// planned address, moved off a taken one; the members of one planned home stay together.
+/// keeps the address already stored, and those addresses are taken, as are the lost ones. A new
+/// person gets its planned address, moved off a taken one; the members of one planned home stay together.
 /// Unlike [`assign`], adding people never moves anybody who already lives somewhere.
 pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) {
     let planned = plan(st);
@@ -246,6 +287,7 @@ pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) {
         .filter(|(id, _)| !new.contains(id))
         .filter_map(|(_, p)| p.ext.address.clone().map(|a| (p.core.site, a)))
         .collect();
+    used.extend(lost_addresses(st));
     let mut moved: BTreeMap<(SiteId, Address), Address> = BTreeMap::new();
     for (pid, rec) in planned {
         if !new.contains(&pid) {
@@ -315,6 +357,127 @@ mod tests {
         // The full recompute would have moved the old resident instead.
         assign(&mut st);
         assert_ne!(st.people.get(old).expect("old").ext.address.as_ref(), Some(&planned));
+    }
+
+    /// A head and a partner who lives with the head, both at one address, in the world of `seed`.
+    fn couple(seed: u64) -> (WorldState, [PersonId; 2]) {
+        let or = crate::tests::oracles(false);
+        let (mut st, _) = crate::tests::world(seed, &or);
+        let site = crate::tests::site_a();
+        let mut init = crate::state::PersonInit::new("couple.head", site);
+        init.relation = Some(Relation::Head);
+        init.age = Some(40.0);
+        let (head, _) = st.add_person(&or, init).expect("head");
+        let mut init = crate::state::PersonInit::new("couple.partner", site);
+        init.relation = Some(Relation::Wife);
+        init.head = Some(head);
+        init.age = Some(38.0);
+        let (partner, _) = st.add_person(&or, init).expect("partner");
+        assign(&mut st);
+        (st, [head, partner])
+    }
+
+    fn address(st: &WorldState, pid: PersonId) -> Address {
+        st.people.get(pid).expect("p").ext.address.clone().expect("address")
+    }
+
+    /// `who` lose the home they live in on local day `day`.
+    fn lose_home(st: &mut WorldState, who: &[PersonId], day: i64) {
+        for pid in who {
+            let from = address(st, *pid);
+            st.people.get_mut(*pid).expect("p").ext.displaced = Some(crate::wide::Displaced { day: LocalDay(day), cause: "quake".to_string(), from, home: None });
+        }
+        assign(st);
+    }
+
+    fn damage(st: &mut WorldState, a: &Address, level: u8) {
+        let row = crate::wide::Damage { level, day: LocalDay(3), cause: "quake".to_string() };
+        st.sites.get_mut(crate::tests::site_a()).expect("site").wide.damage.insert(a.to_string(), row);
+    }
+
+    /// Review pass 2: the base plan of a relative still to be rehoused names the home before the first
+    /// loss; it used to be taken for a standing home, so a second loss led back into the first ruin.
+    #[test]
+    fn a_household_that_loses_its_second_home_does_not_return_to_the_first() {
+        for seed in 1..20 {
+            let (mut st, both) = couple(seed);
+            let mut homes = vec![address(&st, both[0])];
+            assert_eq!(address(&st, both[1]), homes[0], "seed {seed}: one home");
+            let first = both[0].min(both[1]);
+            for day in [3, 9] {
+                let ruin = address(&st, first);
+                lose_home(&mut st, &both, day);
+                // nobody took them in: the first to be rehoused rents, the other one joins
+                assert_eq!(plan(&st)[&first].holders, vec![first], "seed {seed} day {day}");
+                damage(&mut st, &ruin, 4);
+                assign(&mut st);
+                let next = address(&st, both[0]);
+                assert_eq!(address(&st, both[1]), next, "seed {seed} day {day}: the household stays together");
+                assert!(!homes.contains(&next), "seed {seed} day {day}: back in {next} of {homes:?}");
+                homes.push(next);
+            }
+        }
+    }
+
+    /// Review pass 2: an address with an uninhabitable damage row is neither rented nor a host's home,
+    /// also when it is nobody's latest loss; a lighter damage leaves it a home.
+    #[test]
+    fn nobody_is_rehoused_at_a_ruined_address() {
+        // rented: both lost the home, and the dwelling they would rent is an older ruin
+        let (mut st, both) = couple(5);
+        lose_home(&mut st, &both, 3);
+        let rented = address(&st, both[0]);
+        damage(&mut st, &rented, DISPLACE_LEVEL - 1);
+        assign(&mut st);
+        assert_eq!(address(&st, both[0]), rented);
+        damage(&mut st, &rented, DISPLACE_LEVEL);
+        assign(&mut st);
+        assert_ne!(address(&st, both[0]), rented);
+        assert_eq!(address(&st, both[0]), address(&st, both[1]));
+        // hosted: the head lost another home, the partner is registered at the first one
+        let (mut st, [head, partner]) = couple(5);
+        let first = address(&st, partner);
+        st.people.get_mut(head).expect("head").ext.address = Some(Address { house: 1 + first.house % HOUSE_MAX as u16, ..first.clone() });
+        lose_home(&mut st, &[head], 3);
+        assert_eq!(address(&st, head), first, "the partner's home stands");
+        damage(&mut st, &first, DISPLACE_LEVEL);
+        assign(&mut st);
+        assert_ne!(address(&st, head), first);
+    }
+
+    /// Review pass 2: who lost no home themselves gets no lost address either: a child born after the loss
+    /// lives where its head lives now, a newcomer hashed onto a ruin moves on past it.
+    #[test]
+    fn nobody_new_lives_at_a_lost_address() {
+        let or = crate::tests::oracles(false);
+        let site = crate::tests::site_a();
+        let (mut st, [head, partner]) = couple(5);
+        let ruin = address(&st, head);
+        lose_home(&mut st, &[head, partner], 3);
+        let mut init = crate::state::PersonInit::new("couple.child", site);
+        init.relation = Some(Relation::Son);
+        init.head = Some(head);
+        init.age = Some(0.0);
+        let (child, _) = st.add_person(&or, init).expect("child");
+        assign(&mut st);
+        assert_ne!(address(&st, head), ruin);
+        assert_eq!(address(&st, child), address(&st, head), "the child lives with its parents");
+        // a newcomer whose planned address is a ruin is planned at the next one
+        let (mut st, [head, _]) = couple(5);
+        let mut init = crate::state::PersonInit::new("newcomer", site);
+        init.age = Some(30.0);
+        let (who, _) = st.add_person(&or, init).expect("newcomer");
+        let next = |a: &Address| Address { house: 1 + a.house % HOUSE_MAX as u16, ..a.clone() };
+        let first = plan(&st)[&who].address.clone();
+        damage(&mut st, &first, DISPLACE_LEVEL);
+        let second = plan(&st)[&who].address.clone();
+        assert_ne!(second, first);
+        // somebody lives there already, and the house behind it is a ruin too
+        st.people.get_mut(head).expect("head").ext.address = Some(second.clone());
+        damage(&mut st, &next(&second), DISPLACE_LEVEL);
+        assign_new(&mut st, &BTreeSet::from([who]));
+        let got = address(&st, who);
+        assert!(got != first && got != second && got != next(&second), "{got} with ruins at {first} and {}", next(&second));
     }
 
     #[test]

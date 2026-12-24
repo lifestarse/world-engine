@@ -39,9 +39,17 @@
    at)`, but the relight rule itself is not recorded.
    (c) RESOLVED: the expected lethality of outdoor slides reads `HazardParams.burial_death`, like the harm roll; it is in
    DECISIONS 24, "Hazard fear outside scenes" (owner to confirm). Test: we-hazards `burial_death_param_drives_harm_and_threat`.
-6. RESOLVED in code, not built yet: `hazards.grain_demand_elasticity`. `HazardParams::from_config` had no caller, so every
-   world priced a drought with the default. The key is now `SimConfig.hazards` (we-sim), read by `hazards::local_day`; a
-   value that is not finite and negative is refused by the engine configuration (we-world), and in the daily pass it is
-   the gap `sim.hazards.config`. The unread copy in `LinkConfig` is gone. Test: we-sim `the_configured_elasticity_prices_a_drought`.
+6. PARTLY RESOLVED in code, not built yet: `hazards.grain_demand_elasticity`. `HazardParams::from_config` had no caller, so every
+   world computed the drought price factor with the default. The key is now `SimConfig.hazards` (we-sim), read by `hazards::local_day`; a
+   value that is not finite, not negative, or closer to zero than -0.01 is refused by the engine configuration
+   (we-world), and in the daily pass it is the gap `sim.hazards.config`. The unread copy in `LinkConfig` is gone.
+   `WorldConfig.hazards` (we-contracts) has the same type but the engine does not read it (no crate outside we-contracts
+   builds a `WorldConfig`): the live key is `SimConfig.hazards`. The rule itself is written once, in
+   `HazardsConfig::validate` (we-contracts), which both `WorldConfig::validate` and `HazardParams::from_config` call.
+   Test: we-sim `the_configured_elasticity_prices_a_drought`.
+   OPEN: the factor is only stored in the hazard ledger and logged. Food prices come from we-mind
+   `person::money::unit_price` / `meal_price`, shares of the reference income, so no purchase costs more in a drought
+   (requests/we-sim.md 39).
    OPEN, owner: s10 3.10 gives a default of -0.3, w2 3.6 and w2 "Config parameters" say the key has none and a missing one
-   turns the feature off with a gap. The engine follows s10.
+   turns the feature off with a gap. The engine follows s10. While unset, the key is listed by
+   `we config --pending` as `sim.hazards.grain_demand_elasticity` (we-world `EngineConfig::pending`).

@@ -98,40 +98,16 @@ impl RoadOracle for GraphRoads {
         (t.minutes.is_finite() && t.minutes >= 0.0).then_some(t.minutes)
     }
 
-    /// One search from `from` over the lengths of the links (unknown ones estimated by `opts`), up to
-    /// the first place in the open; of places equally far the lowest id. Not by `road_minutes`: travel
-    /// time has a floor of one minute, so the street at the door would tie with the market behind it.
+    /// By the length of the way (`we_space::graph::nearest_where`: unknown lengths estimated by `opts`,
+    /// of places equally far the lowest id). Not by `road_minutes`: travel time has a floor of one
+    /// minute, so the street at the door would tie with the market behind it.
     fn nearest_outdoor(&self, _who: we_core::id::PersonId, site: we_core::id::SiteId, from: we_core::id::PlaceId) -> Option<we_core::id::PlaceId> {
-        use std::collections::BTreeMap;
         use we_contracts::scales::{Light, PlaceMedium};
-        use we_core::id::PlaceId;
         let g = self.graphs.get(&site)?;
         if g.place(from).ok()?.light == Light::Outdoor {
             return None;
         }
-        let adj = we_space::graph::adjacency(g, &self.opts);
-        // Metres from `from` of the places seen and not yet settled.
-        let mut open: BTreeMap<PlaceId, f64> = BTreeMap::from([(from, 0.0)]);
-        let mut done: BTreeSet<PlaceId> = BTreeSet::new();
-        let mut best: Option<(f64, PlaceId)> = None;
-        while let Some((m, p)) = open.iter().map(|(p, m)| (*m, *p)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))) {
-            // Places as far as the best one are still looked at: a link of 0 m can lead to a lower id.
-            if best.is_some_and(|(b, _)| m > b) {
-                break;
-            }
-            open.remove(&p);
-            done.insert(p);
-            if g.place(p).is_ok_and(|x| x.light == Light::Outdoor && x.medium == PlaceMedium::Land) && best.is_none_or(|(_, b)| p < b) {
-                best = Some((m, p));
-            }
-            for (q, (w, _)) in adj.get(&p).into_iter().flatten() {
-                if !done.contains(q) {
-                    let d = open.entry(*q).or_insert(f64::INFINITY);
-                    *d = d.min(m + w);
-                }
-            }
-        }
-        best.map(|(_, p)| p)
+        we_space::graph::nearest_where(g, from, &self.opts, |p| p.light == Light::Outdoor && p.medium == PlaceMedium::Land)
     }
 }
 
@@ -158,13 +134,11 @@ pub struct SimConfig {
     /// Share of drafted soldiers lost per day of an open war \[NEW\] (w1 8.10) \[unverified\].
     pub war_loss_per_day: f64,
     /// Local hazards: the grain demand elasticity (negative) that turns a lost harvest into a price;
-    /// None = the default of s10 3.10, -0.3. A value that is not negative is a gap of every hazard day.
-    #[serde(skip_serializing_if = "is_default")]
+    /// None = the default of s10 3.10, -0.3. The price is stored in the hazard ledger of the site and
+    /// logged; no purchase reads it yet (requests/we-sim.md 39). A value that is not finite and negative
+    /// is refused by the engine configuration (we-world). Without that check no local hazard of any site
+    /// is stepped, with the gap `sim.hazards.config`, reported once for the world.
     pub hazards: we_contracts::config::HazardsConfig,
-}
-
-fn is_default<T: Default + PartialEq>(x: &T) -> bool {
-    *x == T::default()
 }
 
 impl Default for SimConfig {
@@ -204,6 +178,20 @@ mod tests {
     use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
     use we_contracts::space::{Link, Place, PlaceGraph};
     use we_core::id::{CellId, PersonId, PlaceId, SiteId, WorldSeed};
+
+    /// Every key of the written config is there, the undecided ones as null: `we config` prints this form
+    /// (ARCHITECTURE 10.3), and a key left out of it is one the owner cannot find.
+    #[test]
+    fn the_written_config_names_the_undecided_keys() {
+        let v = serde_json::to_value(SimConfig::default()).unwrap();
+        assert_eq!(v["hazards"], serde_json::json!({ "grain_demand_elasticity": null }));
+        for key in ["fine_permille", "death_penalty"] {
+            assert_eq!(v.get(key), Some(&serde_json::Value::Null), "{key}");
+        }
+        assert_eq!(serde_json::from_value::<SimConfig>(v).unwrap(), SimConfig::default());
+        // A config written before the key existed still loads.
+        assert_eq!(serde_json::from_str::<SimConfig>("{}").unwrap(), SimConfig::default());
+    }
 
     const SITE: SiteId = SiteId { cell: CellId(1), nth: 0 };
     const WHO: PersonId = PersonId(1);

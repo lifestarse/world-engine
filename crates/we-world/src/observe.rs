@@ -23,6 +23,7 @@ use we_contracts::scales::{
 use we_contracts::scene::{move_class, move_rank};
 use we_core::id::{ActorId, PersonId, PlaceId};
 use we_core::record::EventStore;
+use we_core::time::Instant;
 use we_links::Target;
 
 /// Most people shown at a place in the daily mode (\[NEW\]: the nearest by id; a crowd is not a list).
@@ -105,18 +106,15 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// \[NEW\] (spec-mind-perc:F4) The fear state a person is in now from its stored fear
+    /// \[NEW\] (spec-mind-perc:F4) The fear state a person is in at `at` from its stored fear
     /// (`mind.fear`, 0..100, halving every 10 minutes): the heaviest state whose arousal bound
     /// (`arousal_fear_level`, 0.7 / 0.9 = 70 / 90) the fear reaches. The hazard writers store at
     /// least the bound of panic for who panics, so that minute reads back as Panic.
-    pub(crate) fn felt_fear(&self, pid: PersonId) -> FearState {
+    pub(crate) fn felt_fear(&self, pid: PersonId, at: Instant) -> FearState {
         let Some(p) = self.st.people.get(pid) else {
             return FearState::Steady;
         };
-        let fear = p
-            .mind
-            .fear
-            .at(self.st.now.minute().0, &self.or.mind.morale);
+        let fear = p.mind.fear.at(at.minute().0, &self.or.mind.morale);
         let level = &self.or.body.cfg.arousal_fear_level;
         FearState::ALL
             .iter()
@@ -165,7 +163,7 @@ impl<S: EventStore> Engine<S> {
                 pain = pain.max(pain_band(a.pain));
                 (a.breath, a.fear)
             }
-            None => (Breath::Even, self.felt_fear(pid)),
+            None => (Breath::Even, self.felt_fear(pid, self.st.now)),
         };
         let coins = self.st.people.get(pid).map_or(0, |p| p.econ.wallet.cash.0);
         // Wounds as the bearer feels them (w3 3.6.8, 8.9): tier by severity, bleeding while the

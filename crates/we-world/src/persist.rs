@@ -440,8 +440,12 @@ mod tests {
             .unwrap();
         let before = e.fingerprint().unwrap();
 
-        let refused = e.rollback(head.seq).unwrap_err().to_string();
-        assert!(refused.contains("snapshot format 3"), "{refused}");
+        match e.rollback(head.seq) {
+            Err(RollbackError::VersionMismatch { save, .. }) => {
+                assert_eq!(save, "snapshot format 3");
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
         assert_eq!(e.record.head().seq, head.seq, "a refused rollback logs nothing");
         assert_eq!(e.fingerprint().unwrap(), before);
 

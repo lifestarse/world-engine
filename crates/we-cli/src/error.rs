@@ -118,9 +118,23 @@ impl From<RollbackError> for CliError {
         match e {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
             RollbackError::Store(s) => CliError::from(s),
+            RollbackError::VersionMismatch { .. } => {
+                CliError::new(EXIT_VERSION, "version_mismatch", d)
+            }
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
             RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
         }
+    }
+}
+
+/// Stable protocol code of a rollback failure. A damaged or foreign save point and a failing store are
+/// the generic `rollback`; one of another snapshot format has the code `open` gives it.
+pub fn rollback_code(e: &RollbackError) -> &'static str {
+    match e {
+        RollbackError::NotKept(_) => "not_kept",
+        RollbackError::Commit(_) => "commit_failed",
+        RollbackError::VersionMismatch { .. } => "version_mismatch",
+        RollbackError::Store(_) | RollbackError::Snapshot(_) => "rollback",
     }
 }
 
@@ -248,6 +262,27 @@ mod tests {
             CliError::from(GenesisError::Config("c".into())).exit,
             EXIT_USAGE
         );
+    }
+
+    /// A save point of another snapshot format is healthy, only not this build's: rollback exits
+    /// as `open` does for it (10.3: 3, not 2), and the protocol answers with the same code. A save
+    /// point that does not parse stays at 2.
+    #[test]
+    fn rollback_errors_keep_version_and_verification_apart() {
+        let other = RollbackError::VersionMismatch {
+            save: "snapshot format 3".into(),
+            engine: "snapshot format 4".into(),
+        };
+        assert_eq!(rollback_code(&other), "version_mismatch");
+        let vm = CliError::from(other);
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
+        let opened = CliError::from(LoadError::VersionMismatch {
+            save: "snapshot format 3".into(),
+            engine: "snapshot format 4".into(),
+        });
+        assert_eq!((vm.exit, vm.code), (opened.exit, opened.code));
+        let bad = CliError::from(RollbackError::Snapshot("missing field".into()));
+        assert_eq!((bad.exit, bad.code), (EXIT_VERIFY, "snapshot"));
     }
 
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with

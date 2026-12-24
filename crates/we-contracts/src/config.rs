@@ -809,12 +809,39 @@ pub struct FireConfig {
     pub crackle_db_1m: Option<f64>,
 }
 
+/// \[NEW\] \[unverified\] Smallest size of the grain demand elasticity. The drought price is
+/// (1 - loss)^(1/e) with a loss of up to 0.95: below about 0.0042 it overflows to infinity, and a ledger
+/// with such a price cannot be saved.
+pub const MIN_GRAIN_ELASTICITY: f64 = 0.01;
+
 /// Hazards.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HazardsConfig {
-    /// Negative.
+    /// Negative, at most -`MIN_GRAIN_ELASTICITY`.
     pub grain_demand_elasticity: Option<f64>,
+}
+
+/// The only copy of the hazard key rules: `WorldConfig` and the hazard engine's own parameters both call it.
+impl Validate for HazardsConfig {
+    fn validate(&self) -> Vec<ConfigError> {
+        let mut e = Vec::new();
+        if let Some(x) = self.grain_demand_elasticity {
+            if !(x.is_finite() && x < 0.0) {
+                e.push(ConfigError::new("hazards.grain_demand_elasticity", InvalidReason::Other("finite and negative")));
+            } else if x > -MIN_GRAIN_ELASTICITY {
+                e.push(ConfigError::new("hazards.grain_demand_elasticity", InvalidReason::Other("at most -0.01")));
+            }
+        }
+        e
+    }
+    fn pending(&self) -> Vec<PendingKey> {
+        let mut p = Vec::new();
+        if self.grain_demand_elasticity.is_none() {
+            p.push(PendingKey { key: "hazards.grain_demand_elasticity", why: "grain price response to famine" });
+        }
+        p
+    }
 }
 
 /// Offscreen daily life.
@@ -934,11 +961,7 @@ impl Validate for WorldConfig {
         if let Some(x) = self.fire.crackle_db_1m {
             rules::range(&mut e, "fire.crackle_db_1m", x, 0.0, 200.0);
         }
-        if let Some(x) = self.hazards.grain_demand_elasticity {
-            if !(x.is_finite() && x < 0.0) {
-                e.push(ConfigError::new("hazards.grain_demand_elasticity", InvalidReason::Other("finite and negative")));
-            }
-        }
+        e.extend(self.hazards.validate());
         rules::range(&mut e, "daily.nutrition", self.daily.nutrition, 0.0, 2.0);
         if let Some(x) = self.law.fine_share {
             rules::share(&mut e, "law.fine_share", x);
@@ -962,6 +985,7 @@ impl Validate for WorldConfig {
     }
     fn pending(&self) -> Vec<PendingKey> {
         let mut p = self.body.pending();
+        p.extend(self.hazards.pending());
         let mut add = |none: bool, key: &'static str, why: &'static str| {
             if none {
                 p.push(PendingKey { key, why });
@@ -977,7 +1001,6 @@ impl Validate for WorldConfig {
         add(self.space.transport.modes.is_empty(), "space.transport.modes", "transport speeds, seats, schedules and fares");
         add(self.env.mud_rain_mm.is_none(), "env.mud_rain_mm", "rain that turns earth to mud");
         add(self.fire.crackle_db_1m.is_none(), "fire.crackle_db_1m", "sound level of a fire at 1 m");
-        add(self.hazards.grain_demand_elasticity.is_none(), "hazards.grain_demand_elasticity", "grain price response to famine");
         add(self.law.death_penalty.is_none(), "law.death_penalty", "world default for capital punishment");
         add(self.law.fine_share.is_none(), "law.fine_share", "share of property taken as a fine");
         p.sort_by(|a, b| a.key.cmp(b.key));
@@ -1179,6 +1202,27 @@ mod tests {
         let keys: Vec<&str> = c.validate().iter().map(|e| e.key).collect();
         for k in ["hazards.grain_demand_elasticity", "law.fine_share", "scene.day_phase_bounds", "body.cold_hand_grip"] {
             assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    /// The hazard section carries its own rule, and the world config reports exactly what the section reports.
+    #[test]
+    fn the_hazard_section_validates_itself() {
+        let key = "hazards.grain_demand_elasticity";
+        let unset = HazardsConfig::default();
+        assert_eq!(unset.validate(), vec![]);
+        assert_eq!(unset.pending().iter().map(|p| p.key).collect::<Vec<_>>(), [key]);
+        for good in [-0.6, -MIN_GRAIN_ELASTICITY] {
+            let set = HazardsConfig { grain_demand_elasticity: Some(good) };
+            assert!(set.validate().is_empty() && set.pending().is_empty(), "{good}");
+        }
+        let sign = "finite and negative";
+        let size = "at most -0.01";
+        for (bad, why) in [(0.0, sign), (0.3, sign), (f64::NAN, sign), (f64::NEG_INFINITY, sign), (-0.001, size), (-1e-300, size)] {
+            let hazards = HazardsConfig { grain_demand_elasticity: Some(bad) };
+            let errs = hazards.validate();
+            assert_eq!(errs, vec![ConfigError::new(key, InvalidReason::Other(why))], "{bad}");
+            assert_eq!(WorldConfig { hazards, ..WorldConfig::default() }.validate(), errs, "{bad}");
         }
     }
 

@@ -46,6 +46,8 @@ pub struct Damage {
 /// Wide-hazard state of a site.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WideState {
+    /// Damage by address (`Address` Display form): household fires, and homes a local hazard brought
+    /// down. Rows at `DISPLACE_LEVEL` or above are ruins nobody is housed in (`homes::plan`).
     pub damage: BTreeMap<String, Damage>,
     pub told: Vec<String>,
 }

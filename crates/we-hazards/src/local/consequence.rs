@@ -68,15 +68,14 @@ pub struct BurningPlace {
     /// a house struck by lightning weeks before used to start a fresh room fire and kill the
     /// household by heatstroke). `daily` drops the row once the fire is out, so `burning` lists
     /// only places on fire and a burnt-out place can catch fire again (s10 3.10 has no
-    /// no-relight rule). None in old saves: burning until the ledger forgets the day.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<AbsMinute>,
+    /// no-relight rule). Required: a row without its end is refused, not read as an endless fire.
+    pub until: AbsMinute,
 }
 
 impl BurningPlace {
     /// Whether the fire still burns at ledger minute `m`.
     pub fn burning_at(&self, m: AbsMinute) -> bool {
-        self.until.is_none_or(|u| m <= u)
+        m <= self.until
     }
 }
 
@@ -322,7 +321,8 @@ impl HazardLedger {
 }
 
 /// Grain price factor of a drought loss: (1 - min(.95, loss))^(1/eps). The elasticity is finite and
-/// negative, as `HazardParams::from_config` checks.
+/// negative, as `HazardParams::from_config` checks; the rule of the config (`HazardsConfig::validate`)
+/// also keeps it at or below -0.01, so the price at `MAX_PRICE_LOSS` is finite.
 pub fn drought_price_factor(loss: f64, elasticity: f64) -> f64 {
     debug_assert!(elasticity.is_finite() && elasticity < 0.0, "grain demand elasticity {elasticity}");
     powf(1.0 - loss.clamp(0.0, MAX_PRICE_LOSS), 1.0 / elasticity)
@@ -382,8 +382,8 @@ fn collapse_share_of(ev: &HazardEvent, class: BuildingClass, roof: RoofClass, g:
     }
 }
 
-/// \[NEW\] (s10 9.4 calibration) The place a lightning roof strike lands on, if any. The day's
-/// roll (`step_day`) is for a strike on any roof of the settlement disc (`settle_km`), while the
+/// \[NEW\] (s10 9.4 calibration) The place a lightning roof strike lands on, if any. The roll of
+/// each thunder hour (`step_day`) is for a strike on any roof of the settlement disc (`settle_km`), while the
 /// graph holds only the modelled buildings (indoor places grouped by `home`). Building `i` of
 /// the sorted buildings is hit when `u01(eid,"place",0)` falls in `[i q, (i + 1) q)` with
 /// `q = min(ROOF_COLLECT_KM2 / disc, 1 / n)`; a uniform above `n q` lands on an unmodelled roof.
@@ -702,7 +702,7 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_s
                 HazardKind::WildfireReach { fuel, .. } if !p.indoor => (*fuel, None),
                 _ => (Fuel::Timber, None),
             };
-            let b = BurningPlace { fuel, area_m2: area, moisture_pct: ledger.state.fuel_m(fuel), day: ev.day, until: Some(ev.end()) };
+            let b = BurningPlace { fuel, area_m2: area, moisture_pct: ledger.state.fuel_m(fuel), day: ev.day, until: ev.end() };
             ledger.burning.insert(p.id, b);
             out.push(WorldEffect::PlaceBurning { event: eid.clone(), place: p.id, burning: b });
         }
@@ -790,9 +790,8 @@ pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> V
         ledger.applied.remove(&g);
     }
     // `burning` lists places on fire: a fire that is out by the end of the day is dropped (so a
-    // later strike, house fire or front can set the place burning again), and an old-save row
-    // without an end is kept until the ledger forgets its day.
-    ledger.burning.retain(|_, b| b.day >= keep_from && b.burning_at(now));
+    // later strike, house fire or front can set the place burning again).
+    ledger.burning.retain(|_, b| b.burning_at(now));
     out
 }
 
@@ -1144,6 +1143,19 @@ mod threat_tests {
         assert_eq!(lost(5, first, 1.0, 4), none, "the home was lost already");
         assert_eq!(lost(6, next, 1.0, 4), row(6, next), "the new home is lost too");
         assert_eq!(l.displaced.get(&who).map(|x| x.home), Some(Some(next)));
+    }
+
+    /// Review fix: a burning row carries the end of its fire. One without it is refused; it used to be
+    /// read as a fire that never goes out.
+    #[test]
+    fn a_burning_row_without_its_end_is_refused() {
+        let row = BurningPlace { fuel: Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 3, until: 5000 };
+        let mut v = serde_json::to_value(row).expect("row");
+        assert_eq!(serde_json::from_value::<BurningPlace>(v.clone()).expect("whole row"), row);
+        assert!(row.burning_at(5000) && !row.burning_at(5001));
+        v.as_object_mut().expect("object").remove("until").expect("the end is written");
+        let e = serde_json::from_value::<BurningPlace>(v).expect_err("a row without its end");
+        assert!(e.to_string().contains("until"), "{e}");
     }
 
     /// Review fix (w2 3.6): a person is driven out once per home they flee, not once in their life;

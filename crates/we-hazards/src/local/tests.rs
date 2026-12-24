@@ -544,7 +544,7 @@ fn house_fires_come_through_daily() {
         WorldEffect::PlaceBurning { place, burning, .. } => Some((*place, *burning)),
         _ => None,
     }).min_by_key(|(_, b)| b.until).expect("a burning place");
-    let until = b.until.expect("the end of the fire");
+    let until = b.until;
     assert!(b.burning_at(until) && !b.burning_at(until + 1));
     assert!(until < 501 * 1440, "a house fire lasts its hour");
     // Review fix (stubs:S7, spec-body-env:SPEC5-02): the burnt-out row is dropped by the end of
@@ -556,10 +556,6 @@ fn house_fires_come_through_daily() {
     l.events.extend(house_fires(502, &hearths, 1.0, 1440, &d));
     let fx = daily(&mut l, &ctx, 502);
     assert!(fx.iter().any(|e| matches!(e, WorldEffect::PlaceBurning { event, place, .. } if *place == pl && event.starts_with("house_fire.d502"))), "a burnt-out house catches fire again: {fx:?}");
-    // Old saves (no end) keep the ledger-days rule.
-    let old: BurningPlace = serde_json::from_str(r#"{"fuel":"timber","area_m2":null,"moisture_pct":10.0,"day":3}"#).expect("old row");
-    assert_eq!(old.until, None);
-    assert!(old.burning_at(i64::MAX));
 }
 
 /// Review fix (s10 3.10): a catch-up applies the events of every stepped day, not only the last
@@ -676,7 +672,7 @@ fn burnt_out_row_is_not_burning() {
     let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &hearths, dice: &d, params: &params };
     let home = PlaceId(1000);
     let front = HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p: 0.0 };
-    let row = |until: i64| BurningPlace { fuel: Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 5, until: Some(until) };
+    let row = |until: i64| BurningPlace { fuel: Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 5, until };
     let reach_start = 5 * 1440 + 600;
     let run = |until: i64| {
         let mut l = HazardLedger::new();

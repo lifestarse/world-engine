@@ -68,12 +68,6 @@ fn is_urban(st: &WorldState, site: SiteId) -> bool {
     st.sites.get(site).is_some_and(|s| s.urban)
 }
 
-/// Whether a place of a site is a flat block, by the rule of the daily pass (`flat_homes`); a place
-/// nobody of the site lives in has the site's housing.
-pub fn is_flat(st: &WorldState, site: SiteId, place: PlaceId) -> bool {
-    flat_homes(st, site).get(&place).copied().unwrap_or_else(|| is_urban(st, site))
-}
-
 /// The settlement graph of the daily pass: one indoor place per home, with its building. A scene
 /// takes a copy when it starts (we-links), so both draw the hits of an event over the same places.
 pub fn home_places(st: &WorldState, site: SiteId, tech: TechTier, hsite: &hz::Site) -> Vec<PlaceInfo> {
@@ -293,7 +287,11 @@ pub fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[Per
 /// event of an earlier day (a catch-up) frightens nobody now: `hz::daily` gives no `Threat` for it
 /// and marks its wounds not `fresh`. Who loses a home without having an address yet (they came from
 /// another site, `Handler::Travel`) gets one first, so the loss is recorded and they are rehoused as
-/// everybody else; a loss that cannot be recorded is a gap and no `Displaced` event.
+/// everybody else; a loss that cannot be recorded is a gap and no `Displaced` event. A home that is
+/// on record as lost already (it burnt in `wide::house_fires` at the same midnight, or its people fled
+/// from it before it fell) is not lost again: the person lives elsewhere by now, and the first record
+/// stands. The address of a home that fell gets a row in `wide.damage`, as one that burnt does, so
+/// `homes::plan` puts nobody there again; a home that was only fled may still stand and gets none.
 pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, fx: &[WorldEffect]) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
@@ -346,18 +344,29 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
             WorldEffect::Death { person, cause, .. } => deaths.push((*person, format!("{cause:?}").to_lowercase())),
             WorldEffect::Displaced { person, displaced, .. } | WorldEffect::Fled { person, displaced, .. } => {
                 let cause = format!("{:?}", displaced.cause).to_lowercase();
-                let mut recorded = false;
-                if let Some(p) = st.people.get_mut(*person) {
-                    if let Some(from) = p.ext.address.clone() {
-                        p.ext.displaced = Some(crate::wide::Displaced { day, cause: cause.clone(), from, home: displaced.home });
-                        recorded = true;
+                let known = st.people.get(*person).and_then(|p| p.ext.displaced.as_ref()).filter(|d| d.home.is_some() && d.home == displaced.home).map(|d| d.from.clone());
+                let first = known.is_none();
+                let Some(from) = known.or_else(|| st.people.get(*person).and_then(|p| p.ext.address.clone())) else {
+                    out.extend(st.gap("sim.hazards.displaced", format!("{person:?}:no address")));
+                    continue;
+                };
+                if matches!(e, WorldEffect::Displaced { .. }) {
+                    if let Some(s) = st.sites.get_mut(site) {
+                        // the effect itself says the home is uninhabitable; the ledger knows how badly
+                        let level = displaced.home.and_then(|h| hz::damage_of(&s.hazards, h)).map_or(hz::DISPLACE_LEVEL, |d| d.level.max(hz::DISPLACE_LEVEL));
+                        let key = from.to_string();
+                        if s.wide.damage.get(&key).is_none_or(|d| d.level < level) {
+                            s.wide.damage.insert(key, crate::wide::Damage { level, day, cause: cause.clone() });
+                            moved = true;
+                        }
                     }
                 }
-                if recorded {
+                if first {
+                    if let Some(p) = st.people.get_mut(*person) {
+                        p.ext.displaced = Some(crate::wide::Displaced { day, cause: cause.clone(), from, home: displaced.home });
+                    }
                     moved = true;
                     out.push(SimEvent::Displaced { who: *person, cause });
-                } else {
-                    out.extend(st.gap("sim.hazards.displaced", format!("{person:?}:no address")));
                 }
             }
             WorldEffect::PriceShock { shock } => out.push(SimEvent::Hazard { site, kind: "price_shock".to_string(), detail: format!("{:?}:{}", shock.good, shock.factor) }),
@@ -510,8 +519,10 @@ pub fn cataclysm_grain_factor(level: f64) -> f64 {
     1.0 + CATACLYSM_GRAIN_MAX * (1.0 - we_core::math::exp(-level))
 }
 
-/// Grain price factor of a site today (1 when there is no open shock), for the economy: the local
-/// hazard shock times the cataclysm food shock.
+/// Grain price factor of a site today (1 when there is no open shock): the local hazard shock times
+/// the cataclysm food shock. No purchase reads it yet: the household prices of we-mind are shares of
+/// the reference income (`person::money::unit_price`), so a shock is stored and logged, but nobody
+/// pays more for food (requests/we-sim.md 39).
 pub fn grain_price_factor(st: &WorldState, site: SiteId) -> f64 {
     let local = st.sites.get(site).and_then(|s| s.hazards.prices.get(&hz::Good::Grain)).map(|p| p.factor).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(1.0);
     let cat = st.sites.get(site).map(|s| s.cataclysm_price).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(1.0);
@@ -641,8 +652,10 @@ mod tests {
         assert!(fresh.iter().all(|f| *f > 0.0), "{fresh:?}");
     }
 
-    /// The grain demand elasticity of the config sets the price of a drought; one that is no demand
-    /// elasticity (not negative) is a gap of the day, never replaced by the default.
+    /// The grain demand elasticity of the config sets the price factor of a drought in the ledger (what
+    /// people pay does not follow it yet, see `grain_price_factor`); one that is no demand elasticity
+    /// (not negative) is never replaced by the default: it is a gap, reported once, and the hazards of the
+    /// day are not stepped.
     #[test]
     fn the_configured_elasticity_prices_a_drought() {
         let run = |elasticity: Option<f64>| {
@@ -749,8 +762,8 @@ mod tests {
     }
 
     /// Review pass 1 (spec-body-env:SPEC5-05): the address of the residents, not the site, says whether
-    /// a home is a house or a flat, for the daily pass and for the scene (`is_flat`) alike; a place
-    /// nobody lives in, or whose residents have no address, has the site's housing.
+    /// a home is a house or a flat, for the daily pass and for the scene, which takes its class from the
+    /// same rows; a home whose residents have no address has the site's housing.
     #[test]
     fn a_home_is_a_flat_or_a_house_by_its_address() {
         let (mut st, _, ids) = calm_village(66);
@@ -764,10 +777,8 @@ mod tests {
             let class = |home: u64| places.iter().find(|p| p.id == PlaceId(home)).expect("home").class;
             let of = |flat: bool| if flat { BuildingClass::Concrete } else { BuildingClass::Masonry };
             for (home, flat) in [(900, false), (901, true), (902, urban)] {
-                assert_eq!(is_flat(&st, site_a(), PlaceId(home)), flat, "home {home}, urban {urban}");
                 assert_eq!(class(home), of(flat), "home {home}, urban {urban}");
             }
-            assert_eq!(is_flat(&st, site_a(), PlaceId(7)), urban, "nobody lives there");
         }
     }
 
@@ -868,6 +879,12 @@ mod tests {
         for before_midnight in [60, 0, -60] {
             let mut or = oracles(false);
             let (mut st, _) = world(70, &or);
+            for (i, pid) in st.residents(site_a()).into_iter().enumerate() {
+                let p = st.people.get_mut(pid).expect("p");
+                p.ext.home = Some(PlaceId(900 + i as u64));
+                // no composure to roll: the fear is the threat itself, never the panic floor
+                p.body = None;
+            }
             let (lat, lon) = st.sites.get(site_a()).map(|s| (s.lat, s.lon)).expect("site");
             let first = LocalDay(today(&st).0 + 1);
             let start = end_of(&st, first).saturating_add(Span::minutes(-before_midnight));
@@ -881,10 +898,15 @@ mod tests {
             // the quake at 01:00 has 23 hours of its first day; a little less for the rounding
             let want = 100.0 * (1.0 - we_core::math::exp(-day_hazard * HOME_SHELTER * 22.9 / 24.0));
             assert!(want > 2.0, "a deadly quake: {want}");
-            or.cataclysm = Some(cw);
+            or.cataclysm = Some(cw.clone());
             let mut strongest: BTreeMap<PersonId, f64> = BTreeMap::new();
+            // the danger at home of the worse of the two days, whole: no fear is above it
+            let mut most = 0.0f64;
             for day in [first, LocalDay(first.0 + 1)] {
                 let at = end_of(&st, day);
+                let (t0, t1) = (years_of(&st.epoch, clock_start(&st, day)), years_of(&st.epoch, at));
+                let hazard: f64 = cw.exposure(lat, lon, t0, t1, None, &Shelter::default()).expect("exposure").iter().map(|x| x.integrated_hazard).sum();
+                most = most.max(100.0 * (1.0 - we_core::math::exp(-hazard * HOME_SHELTER)));
                 cataclysm_day(&mut st, &or, site_a(), day, at);
                 for pid in st.residents(site_a()) {
                     let fear = fear_at(&st, &or, pid, at);
@@ -893,7 +915,8 @@ mod tests {
                 }
             }
             let fear: Vec<f64> = st.residents(site_a()).iter().map(|p| strongest[p]).collect();
-            assert!(!fear.is_empty() && fear.iter().all(|f| *f >= want), "{before_midnight} min before midnight: want {want}, got {fear:?}");
+            // the stored fear has three decimals
+            assert!(!fear.is_empty() && fear.iter().all(|f| *f >= want && *f <= most + 0.001), "{before_midnight} min before midnight: want {want}..{most}, got {fear:?}");
         }
     }
 
@@ -936,6 +959,135 @@ mod tests {
         let ev = apply_world_effects(&mut st, &or, site_a(), day, at, &[WorldEffect::Displaced { event: "quake.test".into(), person: ids[0], displaced }]);
         assert!(has_gap(&ev, "sim.hazards.displaced:"), "{ev:?}");
         assert!(!ev.iter().any(|e| matches!(e, SimEvent::Displaced { .. })), "{ev:?}");
+    }
+
+    /// The head of `calm_village` and a wife, at one address and in the home place 900.
+    fn couple(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
+        use crate::state::Relation;
+        let (mut st, or, ids) = calm_village(seed);
+        let find = |r: Relation| ids.iter().copied().find(|p| st.people.get(*p).is_some_and(|p| p.core.relation == Some(r))).expect("resident");
+        let both = [find(Relation::Head), find(Relation::Mother)];
+        st.people.get_mut(both[1]).expect("p").core.relation = Some(Relation::Wife);
+        crate::homes::assign(&mut st);
+        live_in(&mut st, &both, PlaceId(900));
+        (st, or, both)
+    }
+
+    fn live_in(st: &mut WorldState, who: &[PersonId], home: PlaceId) {
+        for pid in who {
+            st.people.get_mut(*pid).expect("p").ext.home = Some(home);
+        }
+    }
+
+    /// The one address of a household.
+    fn shared_address(st: &WorldState, both: [PersonId; 2]) -> Address {
+        let [a, b] = both.map(|p| st.people.get(p).and_then(|p| p.ext.address.clone()).expect("address"));
+        assert_eq!(a, b, "the household stays together");
+        a
+    }
+
+    /// A quake brings the home place `home` of `who` down: the ledger row and the effects of the stepper.
+    fn fall(st: &mut WorldState, or: &WorldOracles, who: &[PersonId], home: PlaceId) -> Vec<SimEvent> {
+        let (day, at, cause) = (today(st), st.now, hz::HazardCause::Quake);
+        st.sites.get_mut(site_a()).expect("site").hazards.damage.insert(home, hz::PlaceDamage { level: 4, cause, day: day.0 });
+        let displaced = hz::Displaced { day: day.0, cause, home: Some(home) };
+        let fx: Vec<WorldEffect> = who.iter().map(|p| WorldEffect::Displaced { event: "quake.test".into(), person: *p, displaced }).collect();
+        apply_world_effects(st, or, site_a(), day, at, &fx)
+    }
+
+    fn damage_row(st: &WorldState, a: &Address) -> Option<u8> {
+        st.sites.get(site_a()).expect("site").wide.damage.get(&a.to_string()).map(|d| d.level)
+    }
+
+    /// Review pass 2: a home that falls is kept by its address too, so the loss of the next home does not
+    /// lead back into the first ruin, which `ext.displaced` no longer names.
+    #[test]
+    fn a_second_lost_home_does_not_send_the_household_back_to_the_first() {
+        let (mut st, or, both) = couple(61);
+        let mut ruins = vec![shared_address(&st, both)];
+        for home in [900, 950] {
+            // the place graph names the home of the present address
+            live_in(&mut st, &both, PlaceId(home));
+            let ev = fall(&mut st, &or, &both, PlaceId(home));
+            assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::Displaced { .. })).count(), 2, "{ev:?}");
+            let next = shared_address(&st, both);
+            assert!(!ruins.contains(&next), "home {home}: back in {next} of {ruins:?}");
+            for a in &ruins {
+                assert_eq!(damage_row(&st, a), Some(4), "home {home}: {a} is a ruin");
+            }
+            ruins.push(next);
+        }
+    }
+
+    /// Review pass 2: the household fires of a midnight come before its local hazards. A quake that brings
+    /// down the house that has just burnt hits the old address, not the one its people were given since.
+    #[test]
+    fn a_quake_after_a_household_fire_of_the_same_night_keeps_the_new_home() {
+        let (mut st, or, both, burnt) = (61..90)
+            .find_map(|seed| {
+                let (mut st, or, both) = couple(seed);
+                let (burnt, day, at) = (shared_address(&st, both), today(&st), st.now);
+                crate::wide::house_fires(&mut st, &or, site_a(), day, at, 1.0);
+                both.iter().all(|p| st.people.get(*p).is_some_and(|p| p.core.alive)).then_some((st, or, both, burnt))
+            })
+            .expect("a couple that survives the fire");
+        let new = shared_address(&st, both);
+        assert_ne!(new, burnt);
+        let ev = fall(&mut st, &or, &both, PlaceId(900));
+        assert!(!ev.iter().any(|e| matches!(e, SimEvent::Displaced { .. })), "the home is lost once: {ev:?}");
+        assert_eq!(shared_address(&st, both), new);
+        for p in both {
+            assert_eq!(st.people.get(p).and_then(|p| p.ext.displaced.as_ref()).map(|d| d.from.clone()), Some(burnt.clone()));
+        }
+        assert_eq!((damage_row(&st, &burnt), damage_row(&st, &new)), (Some(4), None));
+    }
+
+    /// Review pass 2: a home that was only fled may still stand: the flight is recorded, but the address is
+    /// no ruin.
+    #[test]
+    fn a_home_that_was_only_fled_is_no_ruin() {
+        let (mut st, or, both) = couple(61);
+        let (day, at, home) = (today(&st), st.now, shared_address(&st, both));
+        let displaced = hz::Displaced { day: day.0, cause: hz::HazardCause::Wildfire, home: Some(PlaceId(900)) };
+        let ev = apply_world_effects(&mut st, &or, site_a(), day, at, &[WorldEffect::Fled { event: "wildfire_reach.test".into(), person: both[0], displaced }]);
+        assert!(ev.iter().any(|e| matches!(e, SimEvent::Displaced { who, .. } if *who == both[0])), "{ev:?}");
+        assert_eq!(st.people.get(both[0]).and_then(|p| p.ext.displaced.as_ref()).map(|d| d.from.clone()), Some(home.clone()));
+        assert_eq!(damage_row(&st, &home), None);
+    }
+
+    /// Review pass 2, through the whole hazard day: a quake on each of three days brings every house down,
+    /// and the place graph is rebuilt in between. Nobody is ever rehoused in a ruin of the days before.
+    #[test]
+    fn a_household_never_returns_to_a_ruin_it_left() {
+        let mut whole = 0;
+        for seed in 61..69 {
+            let (mut st, or, _) = calm_village(seed);
+            let d0 = today(&st).0;
+            let mut ruins: BTreeSet<Address> = BTreeSet::new();
+            for k in 0..3 {
+                // the rebuilt graph: a new home place for each address
+                let mut homes: BTreeMap<Address, PlaceId> = BTreeMap::new();
+                for pid in st.residents(site_a()) {
+                    let p = st.people.get_mut(pid).expect("p");
+                    let a = p.ext.address.clone().expect("address");
+                    let new = PlaceId(1000 * (k + 1) + homes.len() as u64);
+                    p.ext.home = Some(*homes.entry(a).or_insert(new));
+                }
+                ruins.extend(homes.into_keys());
+                let day = LocalDay(d0 + k as i64);
+                quake(&mut st, day);
+                let at = end_of(&st, day);
+                local_day(&mut st, &or, site_a(), day, at);
+                for pid in st.residents(site_a()) {
+                    let p = st.people.get(pid).expect("p");
+                    let (left, now) = (&p.ext.displaced.as_ref().expect("displaced").from, p.ext.address.as_ref().expect("address"));
+                    assert!(damage_row(&st, left).is_some_and(|l| l >= hz::DISPLACE_LEVEL), "seed {seed} day {k}: {left} is a ruin");
+                    assert!(!ruins.contains(now), "seed {seed} day {k}: {pid:?} is back in {now}");
+                }
+            }
+            whole += usize::from(!st.residents(site_a()).is_empty());
+        }
+        assert!(whole > 0, "somebody lives through all three quakes");
     }
 
     /// Stormy hours on every day, but no month climate on odd standard days.

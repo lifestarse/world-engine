@@ -958,6 +958,16 @@ mod tests {
         kind: SceneKind,
         cast: &[(PersonId, Option<u64>)],
     ) -> SceneId {
+        open_with_step(e, kind, cast, 6)
+    }
+
+    /// A scene of at most 20 moments of `step_s` seconds at the place of the first of the cast.
+    fn open_with_step(
+        e: &mut Engine<MemStore>,
+        kind: SceneKind,
+        cast: &[(PersonId, Option<u64>)],
+        step_s: i64,
+    ) -> SceneId {
         let place =
             e.st.whereabouts
                 .place_of(ActorId::Person(cast[0].0))
@@ -970,7 +980,7 @@ mod tests {
             kind,
             place,
             start: e.st.now,
-            step: Span::seconds(6),
+            step: Span::seconds(step_s),
             cast: cast
                 .iter()
                 .map(|(p, side)| CastRole {
@@ -1363,8 +1373,9 @@ mod tests {
         assert_eq!(r.stopped, StopReason::ControlledPersonDied(c));
     }
 
-    /// A gap a link notes in a scene reaches the event log, once: here a tsunami strikes a scene whose
-    /// building class is unknown, so the hazards link skips its harm (ARCHITECTURE.md principle 5).
+    /// A gap a link notes in a scene reaches the event log, once: here two tsunami waves strike a
+    /// scene in two moments. Its building class is unknown, so the hazards link skips the harm of
+    /// each (ARCHITECTURE.md principle 5) and meets the same gap twice.
     #[test]
     fn a_gap_of_a_link_is_logged_once() {
         use we_hazards::local::{HazardEvent, HazardKind, Site};
@@ -1373,7 +1384,8 @@ mod tests {
         let site = e.st.people.get(p[0]).unwrap().core.site;
         e.st.sites.get_mut(site).unwrap().hazard_site =
             Some(Site::flat(we_planet::Biome::Grassland));
-        let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        // Moments of a minute: the second wave starts in the second moment.
+        let id = open_with_step(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)], 60);
         let run = e.scenes.get_mut(&id).unwrap();
         let start = we_links::hazards::window(&run.scene).0;
         let place = run.scene.place;
@@ -1395,8 +1407,18 @@ mod tests {
                 },
             });
         }
-        e.advance(Span::minutes(5)).unwrap();
-        assert!(!e.open_scenes().contains(&id), "20 moments of 6 s are over");
+        let fired = |e: &Engine<MemStore>| -> Vec<String> {
+            e.scenes[&id].scene.hazards.fired.iter().cloned().collect()
+        };
+        e.settle().unwrap();
+        assert_eq!(fired(&e), ["tsunami.test.0"], "moment 0");
+        e.advance(Span::minutes(1)).unwrap();
+        assert_eq!(fired(&e), ["tsunami.test.0", "tsunami.test.1"], "moment 1");
+        for q in [p[0], p[1]] {
+            assert!(e.st.people.get(q).unwrap().core.alive, "no harm without a class");
+        }
+        e.advance(Span::minutes(20)).unwrap();
+        assert!(!e.open_scenes().contains(&id), "at most 20 moments of 60 s");
         // The event log holds a gap as `core.gap`, not as a `SimEvent`.
         let gaps: Vec<Option<String>> = e
             .god()
@@ -1409,11 +1431,8 @@ mod tests {
         assert_eq!(
             gaps,
             [Some(format!("Hazards: {place:?}"))],
-            "two waves, one missing building"
+            "two waves struck, one missing building"
         );
-        for q in [p[0], p[1]] {
-            assert!(e.st.people.get(q).unwrap().core.alive, "no harm without a class");
-        }
     }
 
     #[test]
