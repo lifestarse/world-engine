@@ -7,7 +7,7 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{versions, Engine, Snapshot, SNAPSHOT_FORMAT};
+use crate::engine::{snapshot_format, versions, Engine, Snapshot, SNAPSHOT_FORMAT};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
@@ -23,7 +23,8 @@ impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
     /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). The save's
-    /// format, engine, RNG and embedded-data versions must be this build's. Appends a `Resumed` row.
+    /// format, engine, RNG and embedded-data versions and its snapshot format must be this
+    /// build's (`LoadError::VersionMismatch`). Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
     }
@@ -46,11 +47,17 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
+        // The format is read before the rest: a healthy save of another format is a version
+        // mismatch (ARCHITECTURE.md 10.3), also when its shape no longer decodes here.
+        let format = snapshot_format(&bytes).map_err(LoadError::Snapshot)?;
+        if format != SNAPSHOT_FORMAT {
+            return Err(LoadError::VersionMismatch {
+                save: format!("snapshot format {format}"),
+                engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+            });
+        }
         let snap: Snapshot =
             canon::from_json_bytes(&bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(LoadError::Snapshot(format!("format {}", snap.format)));
-        }
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -417,5 +424,60 @@ fn same_outcome(
         (Ok(None), None) | (Err(_), None) => Ok(()),
         (Ok(a), b) => Err(format!("{what} opened {a:?} on replay, the log {b:?}")),
         (Err(e), Some(b)) => Err(format!("{what} failed on replay ({e}), the log opened {b:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::id::WorldSeed;
+    use we_core::record::{MemStore, SnapshotWrite};
+
+    /// Opens a bare world whose last snapshot was changed by `change`; the error of the load.
+    fn open_changed(change: impl FnOnce(&mut serde_json::Value)) -> LoadError {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 2;
+        let mut e = Engine::genesis(WorldSeed(9), &spec, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis");
+        let bytes = e.snapshot_bytes().expect("a fresh world serializes");
+        let mut snap: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
+        change(&mut snap);
+        let bytes = canon::to_canon_bytes(&snap).expect("canonical");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("the store takes any bytes");
+        match Engine::open(e.into_store(), None) {
+            Err(err) => err,
+            Ok(_) => panic!("the changed snapshot was opened"),
+        }
+    }
+
+    fn drop_state(snap: &mut serde_json::Value) {
+        let had = snap.as_object_mut().and_then(|o| o.remove("state"));
+        assert!(had.is_some(), "a snapshot has a state");
+    }
+
+    /// A save of another snapshot format is a version mismatch, not a corrupt save, whether or
+    /// not its shape still decodes. A snapshot of this format that does not decode is corrupt.
+    #[test]
+    fn another_snapshot_format_is_a_version_mismatch() {
+        let is_mismatch = |err: LoadError, format: u32| match err {
+            LoadError::VersionMismatch { save, engine } => {
+                assert_eq!(save, format!("snapshot format {format}"));
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("format {format}: {other:?}"),
+        };
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            is_mismatch(open_changed(|s| s["format"] = format.into()), format);
+            let other_shape = open_changed(|s| {
+                s["format"] = format.into();
+                drop_state(s);
+            });
+            is_mismatch(other_shape, format);
+        }
+        let corrupt = open_changed(drop_state);
+        assert!(matches!(corrupt, LoadError::Snapshot(_)), "{corrupt:?}");
     }
 }

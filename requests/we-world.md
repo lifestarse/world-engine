@@ -99,7 +99,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 ## Pass 5 (we-world, review fixes)
 
 - we-links: `Scene::advance_clock` accumulates `seconds += step_s` (and derives `minute` from it), which drifts for non-integer steps (600 steps of 0.1 s give 60.00000000000058). w3 invariant 1 says `t_s = moment * step_s`, never accumulated. Wanted: `seconds = moment as f64 * step_s` and `minute` from that. we-world no longer reads `Scene.seconds`: the Time end rule uses `moment * spec.step_seconds()`.
-- we-sim: `WeatherSample` has only `precip_mm_h`, with no snow/rain split, so the w3 3.7 precipitation words (sleet when `snow/pr >= 0.5` above 0 C) cannot use the physics split. we-world implements the full rule in `stage::precip_view(snow, rain, air)` and passes all precipitation as rain (frost still gives snow). Wanted: `snow_mm_h` (or `snow_share`) on `WeatherSample`.
+- RESOLVED: `WeatherSample.snow_mm_h` exists (the snow part of `precip_mm_h`, filled from the hourly weather; requests/we-sim.md, integration round 2). Every reader splits a sample with `we_sim::sky::rain_and_snow` (a sample without its own split is all snow at or below 0 C and all rain above), and `observe.rs` gives both parts to `stage::precip_view(snow, rain, air)`, so sleet (w3 3.7) follows the physics split.
 - we-sim: `state::Relation` has `Husband` but no `Wife` and no neutral `Spouse`, so genesis maps "wife" and "spouse" to `Husband` (the person's own sex still holds the gender). Wanted: `Relation::Spouse`, or `Wife`.
 - we-body: `Body::hold_in_water(by)` returns nothing. w3 3.12.4 wants a failure cause (`hold_failed{cause}`). we-world checks the causes itself (`self`, `not_in_water`, `holder_unable`, `held_by_other`) before it calls. Wanted: `hold_in_water(by) -> Result<(), HoldError>` with the body's own reasons (grip, strength).
 - we-acts / we-world: the free-act family MET (w3 3.12.3 `act.met = max(family_met, act.met)`) is not handed back by the family dispatcher, so a running free act ticks the body at the verb's MET only. Wanted: the attempt's MET (`cost::attempt_met`) on the family outcome, so the dispatcher can return it with the seconds.
@@ -194,13 +194,22 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   w3 3.6.1 now reads `rh: env.humidity?` with a note that the Python value was in percent; this is a unit note, not a
   DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 4, because a format-3 save holds percent (test
   `a_save_with_humidity_in_percent_is_refused`).
-- FIXED, not yet built: a slope a walker slips on (`we_environ::ground::slope_slips`) makes the footing of
-  `outside_point` poor (test `a_slope_that_slips_makes_the_footing_poor`). Scene goldens may move.
+- FIXED, not yet built: `outside_point` takes the footing of `we_sim::sky::OutsideGround` (the s09 3.16 `ground_at`
+  verdict, so any lying snow is Poor; the 1 mm threshold `SNOW_POOR_MM` is gone) and makes it poor on a slope a walker
+  slips on (test `the_footing_of_a_point_is_the_one_of_ground_at`). Scene goldens may move.
 - DONE, not yet built: `outside_point` takes `we_sim::sky::OutsideGround` (s09 3.16 `ground_at` over `MOIST_H` hours; no
   mud while `sim.mud_rain_mm` is unset, s01 3.9, and then the gap `env.mud_rain_mm`), and `inside_point` gives a water
   place the surface ShallowWater, with Poor footing when deeper than the ankle (tests
   `the_rain_of_the_hour_makes_no_mud_of_its_own`, `the_ground_of_a_water_place_is_the_water`,
   `rain_makes_mud_in_a_scene_only_from_the_decided_threshold`, `a_body_tick_on_the_undecided_ground_outside_is_a_gap`).
+  An unknown surface with a sign of older snow in the window is the gap `env.snow_cover` (`Engine::ground_gaps`, tests
+  `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
+  `a_body_tick_in_frost_leaves_the_snow_outside_undecided`). Without weather an outdoor scene keeps the slope of its site
+  (test `a_street_on_a_hill_without_weather_keeps_its_slope`).
+- DONE, not yet built: the open and `admit` build every scene person with `we_links::population::actor_of`; a newcomer
+  now also brings his sleep, pain, needs and occupation. Scene goldens with an admission may move.
+- FIXED, not yet built: food counts as sunlit only without any precipitation (test
+  `a_place_under_falling_snow_is_not_sunlit`); `place.rain` is the rain part alone.
 - DONE, not yet built: `Engine::load_speeds` sets `SceneActor.walk_ms`, `run_ms` and `swim_ms` of every person from the
   body, carried gear, ground and light of the scene and the scene posture, at the open, at admit and before the inputs
   of every moment; the constants 1.4 / 4.0 / 0.8 m/s of `SceneActor::person` no longer reach a world scene.
@@ -211,4 +220,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - Expected golden failures of this branch: the list in requests/we-sim.md, "Goldens this branch moves". scenes.json may
   also move through the resolve order, where the seconds of an act break ties. None was blessed.
 - OPEN: an indoor scene without an env point still gets the outdoor wind in the body tick.
-- OPEN: `MenuKind::Go` with an unknown road (also a person who cannot walk) falls back to the link length at 1.4 m/s.
+- FIXED, not yet built: `MenuKind::Go` / `Leave` in the daily mode refuse a person whose body does not carry him
+  (`Engine::go_minutes`: `Feel::Refused`, `body.posture`, 1 minute, not moved). An unknown road takes the link length at his
+  own outdoor pace (test `control::tests::who_cannot_walk_does_not_go`). In a scene he stays too, with the failed move
+  `exit.cannot_walk` (test `who_cannot_walk_does_not_leave_the_scene`). DECISIONS.md 26.
+- OPEN: `surround::under_water` keeps its own copy of the deeper-than-the-ankle rule of `ground_at`; sharing it needs the
+  body height in `inside_point`.

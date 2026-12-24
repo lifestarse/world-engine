@@ -44,6 +44,8 @@ pub const SEAT_SIGHT: f64 = 1.0;
 const BARE_SUN_DEG: f64 = 30.0;
 /// Subject of the gap `we_sim::sky::MUD_GAP` of a scene: one for the world, so it is reported once.
 pub(crate) const MUD_ABOUT: &str = "rain on the ground of a scene";
+/// Subject of the gap `we_sim::sky::SNOW_GAP` of a scene: one for the world, so it is reported once.
+pub(crate) const SNOW_ABOUT: &str = "snow on the ground of a scene";
 
 /// A pursuit to open after a fight scene closed in flight (w3 8.10).
 pub(crate) type Pursuit = (SiteId, PlaceId, Vec<(PersonId, Option<u64>)>);
@@ -137,7 +139,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The open ground at a point for the scene environment. Without weather there is none (gap
-    /// `world.scene.env`); rain without the owner's mud threshold is the gap `MUD_GAP` (s01 3.9).
+    /// `world.scene.env`); what is undecided in it is a gap of its own (`ground_gaps`).
     fn ground_of(
         &mut self,
         lat: f64,
@@ -147,10 +149,20 @@ impl<S: EventStore> Engine<S> {
         let ground = we_sim::sky::outside_ground(&self.or, lat, lon, at);
         match &ground {
             None => self.gap("world.scene.env", "no weather sample"),
-            Some(g) if g.mud_unknown => self.gap(we_sim::sky::MUD_GAP, MUD_ABOUT),
-            Some(_) => {}
+            Some(g) => self.ground_gaps(g),
         }
         ground
+    }
+
+    /// The gaps of the open ground a scene lies on: rain without the owner's mud threshold is
+    /// `MUD_GAP` (s01 3.9), older snow the weather window cannot rule out is `SNOW_GAP`. Both can be.
+    pub(crate) fn ground_gaps(&mut self, g: &we_sim::sky::OutsideGround) {
+        if g.mud_unknown {
+            self.gap(we_sim::sky::MUD_GAP, MUD_ABOUT);
+        }
+        if g.snow_unknown {
+            self.gap(we_sim::sky::SNOW_GAP, SNOW_ABOUT);
+        }
     }
 
     /// The water of a water place for the weather hour of `at` (w3 3.16), cached per hour.
@@ -670,7 +682,8 @@ impl<S: EventStore> Engine<S> {
             let Some(x) = run.scene.actors.get(&a) else {
                 continue;
             };
-            if !x.able() || x.asleep {
+            // Who cannot walk goes nowhere, as in the daily commute (DECISIONS.md 26).
+            if !x.able() || x.asleep || crate::scene::cannot_walk(x) {
                 continue;
             }
             let Some(pid) = a.person() else { continue };
@@ -1192,6 +1205,29 @@ mod tests {
     }
 
     #[test]
+    fn frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided() {
+        use we_contracts::scales::{Footing, Surface};
+        let ground = |air_c: f64, precip_mm_h: f64| {
+            let mut e = bare(68, 3, |c| {
+                let w = c.bare_weather.as_mut().unwrap();
+                (w.air_c, w.precip_mm_h) = (air_c, precip_mm_h);
+            });
+            let p = people(&e);
+            let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+            let out = e.scenes[&id].scene.outside.as_ref().expect("an outside point");
+            let gap = e
+                .st
+                .gaps
+                .seen()
+                .any(|(c, about)| c.as_str() == we_sim::sky::SNOW_GAP && about == Some(SNOW_ABOUT));
+            (out.ground.surface, out.ground.footing, gap)
+        };
+        assert_eq!(ground(-10.0, 0.0), (Surface::Dry, Footing::Good, true), "older snow may lie");
+        assert_eq!(ground(10.0, 0.0), (Surface::Dry, Footing::Good, false), "no sign of snow");
+        assert_eq!(ground(-10.0, 0.1), (Surface::Snow, Footing::Poor, false), "the snow is seen");
+    }
+
+    #[test]
     fn the_ground_and_light_of_the_scene_set_the_seconds_of_a_step() {
         use we_contracts::scales::Surface;
         let mut e = bare(65, 3, |_| {});
@@ -1532,6 +1568,15 @@ mod tests {
         if e.scenes[&id].spec.place != street {
             assert_eq!(leave, vec![(ActorId::Person(p[1]), street)]);
         }
+        // A leg that carries nobody keeps him here.
+        let actor = ActorId::Person(p[1]);
+        let walk = |e: &mut Engine<we_core::record::MemStore>, v: Option<f64>| {
+            let x = e.scenes.get_mut(&id).and_then(|r| r.scene.actors.get_mut(&actor)).unwrap();
+            std::mem::replace(&mut x.walk_ms, v)
+        };
+        let sound = walk(&mut e, Some(0.0));
+        assert!(e.schedule_leavers(&e.scenes[&id], at).is_empty());
+        walk(&mut e, sound);
         // Without the shift nobody leaves; the lead never leaves by schedule.
         let mut late = job;
         late.shift = Some(we_mind::person::work::Shift {

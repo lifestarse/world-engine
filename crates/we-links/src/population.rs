@@ -18,7 +18,6 @@
 
 use crate::registry::LinkWorldData;
 use crate::scene::SceneActor;
-use we_body::locomotion::{speed_ms, swim_speed, Gait, MoveEnv};
 use we_body::profile::{make_profile, population_params, BodyProfile, Occupation, PopulationParams};
 use we_core::id::PersonId;
 use we_sim::{Relation, WorldState};
@@ -141,13 +140,16 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
 /// A scene actor of a world person (we-world request 4, w3 3.2): standing at 'pos', with the
 /// stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain, needs,
 /// life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the
-/// languages, and the walk, run and swim speeds of the body with its gear on the ground and in the light
-/// outside (unknown without a body). Scene placement (facing, side, group), gear and ties are the host's (they come
-/// from the scene spec and the item and tie books). None for an unknown person.
+/// languages. Scene placement (facing, side, group), gear and ties are the host's (they come
+/// from the scene spec and the item and tie books). So are the walk, run and swim speeds: they need
+/// the ground, the light and the posture of the scene, which a person alone does not have. They are
+/// None (unknown, not the figures of the bare `SceneActor::person`) until the host reads them from
+/// the body in the scene. None for an unknown person.
 pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: we_core::geo::Xy, now: we_core::time::Instant) -> Option<SceneActor> {
     let p = st.people.get(pid)?;
     let id = we_core::id::ActorId::Person(pid);
     let mut a = SceneActor::person(id, pos);
+    (a.walk_ms, a.run_ms, a.swim_ms) = (None, None, None);
     if let Some(b) = p.body.as_ref() {
         apply_profile(&mut a, &b.profile);
         let ctx = st.step_ctx(pid, now);
@@ -162,17 +164,8 @@ pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: 
             a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
         }
         a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-        // The gear is in the mover, so it counts once.
-        let mover = b.mover_view(we_sim::gear::gear_kg(st, pid), &ctx, &or.body);
-        let outside = we_sim::sky::outside_env(st, or, p.core.site, now).map(|x| x.1).unwrap_or_default();
-        let ground = MoveEnv::from_body_env(&outside, 0.0);
-        let known = |v: f64| Some(v).filter(|v| v.is_finite());
-        a.walk_ms = known(speed_ms(&mover, Gait::Walk, &ground, &or.body));
-        a.run_ms = known(speed_ms(&mover, Gait::Run, &ground, &or.body));
-        a.swim_ms = known(swim_speed(&mover, &or.body));
     } else {
         a.alive = p.core.alive;
-        (a.walk_ms, a.run_ms, a.swim_ms) = (None, None, None);
     }
     a.job = p.core.occupation.clone();
     let years = p.econ.job.as_ref().and_then(|j| j.years);

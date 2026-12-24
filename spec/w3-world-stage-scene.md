@@ -813,6 +813,8 @@ and is not his own `stow` -> `(item, slot, t_s)` recorded; reported once in the 
       = (local >= start + day_minutes or local < end)   otherwise (departure before midnight wraps)
   ~~~
   using the same Go mechanics; outcome event `schedule:leave`.
+* [Rust, DECISIONS.md 26: who cannot walk (walking speed 0) does not leave: a Go fails with `exit.cannot_walk` and he
+  stays in the scene; he does not leave by schedule either.]
 * `present = cast - gone + visitors + (visitor let in)`.
 
 ### 3.15 Consciousness, fight sheets and drowning flags (`stage_faint`, `stage_fight_sync`)

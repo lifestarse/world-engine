@@ -74,8 +74,15 @@ The owner asked for a pure world engine, bold and complete, no book. Defaults ch
 
 ## Decisions 2026-12-25 (chunk r1-body-wiring; owner to confirm)
 
-24. **Bodies age every day, to the absolute age of the person (s06 8.10, w1 3.15 step 3; life:WB-07).** s06 8.10 recomputes the body medians "on each birthday (or monthly)". we-sim `daily::age_body` instead calls `Body::grow_to` for every living person, adults included, after the body step of each local day, and once at the end of a folded stretch (the skipped days of a catch-up, the rollup).
+25. **Bodies age every day, to the absolute age of the person (s06 8.10, w1 3.15 step 3; life:WB-07).** s06 8.10 recomputes the body medians "on each birthday (or monthly)". we-sim `daily::age_body` instead calls `Body::grow_to` for every living person, adults included, after the body step of each local day, and once at the end of a folded stretch (the skipped days of a catch-up, the rollup).
     - Why: the age is absolute, so the result does not depend on how the time is cut into calls, and a child grows without yearly or monthly jumps in mass. No "last birthday" cursor has to be saved.
     - Growth ends at `GROWTH_END_Y` (20) also inside one long call: a fold from 15 to 35 gives the body of 15 to 20 to 35. Nobody ages past the scheduled death.
     - A body held by a scene is left alone and catches up at the next daily tick. A body that refuses the age is the gap `sim.body.age`. Wild creatures have no identity age and are not aged.
     - Tests: we-sim `wb07_*` and `daily::body_age_tests`, we-body `growth_ends_at_20_also_inside_one_call` and `growth_tissue_follows_the_curve_whatever_the_step`.
+26. **A person whose body cannot walk is not relocated (w1 3.14 `one(pid, pm)`, w3 3.14; requests:REQ-BODY-2).** w1 3.14 calls a failed walk an instantaneous relocation (the legacy behaviour). The engine deviates when the reason is the body: a walking speed of 0, for example a leg wound of severity 5 or a tourniquet on a leg.
+    - Daily life (we-sim `action::cannot_walk`, `WorldOracles::road_time`): `flee` and a `work` shift that needs a commute are refused with `body.impossible`; any other verb is done where the person stands.
+    - A controller's `go` / `leave` (we-world `Engine::go_minutes`) and leaving a scene (`MoveFailed` with the cause `exit.cannot_walk`) are refused with `body.posture`; nobody leaves a scene by schedule on such a leg.
+    - Why: a road at the person's own pace has no minutes for him, and the old rule turned that into an arrival in 0 minutes.
+    - An unknown road is still no obstacle: it costs 0 minutes in daily life, and the person is moved.
+    - Open: being carried or helped along does not exist yet, so such a person stays until the leg bears him again.
+    - Tests: we-sim `action::tests::whoever_cannot_walk_*`, `agents::tests::who_cannot_walk_neither_flees_nor_commutes` and `oracles::tests::a_road_time_tells_the_lame_from_the_unknown_road`; we-world `control::tests::who_cannot_walk_does_not_go`, `scene::tests::who_cannot_walk_does_not_leave_the_scene` and `upkeep::tests::a_second_leaves_when_his_shift_is_due`.

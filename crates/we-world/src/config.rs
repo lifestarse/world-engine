@@ -283,6 +283,9 @@ impl EngineConfig {
         if self.sim.mud_rain_mm.is_some_and(|x| !(x.is_finite() && x > 0.0)) {
             e.push("sim.mud_rain_mm: a finite number > 0".to_string());
         }
+        if self.bare_lux.is_some_and(|x| !(x.is_finite() && x >= 0.0)) {
+            e.push("bare_lux: a finite number >= 0".to_string());
+        }
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
         }
@@ -390,6 +393,15 @@ mod tests {
             assert_eq!(c.errors(), vec!["sim.mud_rain_mm: a finite number > 0"], "{bad}");
         }
         c.sim.mud_rain_mm = None;
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            c.bare_lux = Some(bad);
+            assert_eq!(c.errors(), vec!["bare_lux: a finite number >= 0"], "{bad}");
+        }
+        // Darkness is a decided value: neither an error nor pending.
+        c.bare_lux = Some(0.0);
+        assert!(c.errors().is_empty(), "{:?}", c.errors());
+        assert!(!c.pending().contains(&"bare_lux"));
+        c.bare_lux = None;
         c.cosmos_subdiv = 1;
         c.human_share = 1.5;
         c.skip_threshold_days = 0;

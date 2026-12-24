@@ -94,8 +94,11 @@ Code and tests are written; the branch had not been compiled or run when this wa
   its lux stays None, and `from_body_env` reads an unknown lux as no slowing by darkness.
   The outdoor surface follows s09 3.16 `ground_at` over the `MOIST_H` window (`sky::outside_ground`): an unknown surface
   stays None in the BodyEnv, and rain makes mud only from `SimConfig.mud_rain_mm` (unset = the gap `env.mud_rain_mm`).
-  The slope of a BodyEnv is unsigned, so it is read as uphill. we-links `travel_minutes` still walks on flat dry
-  ground: it covers a whole route, and links carry no ground.
+  The slope of a BodyEnv is unsigned, so it is read as uphill. we-links `travel_minutes` (and
+  `start_move` through it) walks a route at `WalkPace` by the rule of the settlement roads, `we_sim::oracles::walk_minutes`:
+  the ground and light outside at the site for open links, a level floor for indoor ones. A person without a known speed, or who
+  cannot walk there, gets no minutes instead of a default speed (test
+  `a_world_move_takes_the_road_minutes_of_the_settlement`).
 - DONE: item 5 - `types` has the total `From<&BodyEvent> for we_contracts::body::BodyEvent` and
   `From<&BodyEventKind> for we_contracts::scales::BodyEventKind`, without a catch-all arm (tests
   `every_body_event_becomes_a_valid_contract_event`, `mapped_and_contract_only_kinds_cover_the_scale`). we-world's
@@ -108,11 +111,15 @@ Code and tests are written; the branch had not been compiled or run when this wa
   and splits growth tissue by the change of the reference body's Deurenberg fat, so the result does not depend on how
   the years are split, except for a body that runs out of fat (tests `growth_ends_at_20_also_inside_one_call`,
   `growth_tissue_follows_the_curve_whatever_the_step`, `growth_takes_no_more_fat_than_the_body_has`). Daily ageing is
-  DECISIONS.md 24.
+  DECISIONS.md 25.
 - DONE: we-sim 29 (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
   persons and creatures and from the scene body tick for held persons (tests `req_sim_29_*`,
   `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`).
-- OPEN: snow older than the `MOIST_H` window needs a snowpack state per site.
+- OPEN: snow older than the `MOIST_H` window needs a snowpack state per site. Until then a scene on open ground whose
+  window shows no surface but a sign of snow (frost, snow that a thaw reached, an hour without a temperature) reports the
+  gap `env.snow_cover` (`sky::SNOW_GAP`; we-world tests `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
+  `a_body_tick_in_frost_leaves_the_snow_outside_undecided`). Old snow after a whole window above 0 C is not reported, and
+  the roads of the daily life and of `go` do not report it at all.
 - OPEN, fight: it uses `BodyParams::default()`, because `Scene` does not carry the world's body constants; beasts move by
   the human locomotion model, not by `BeastInfo.speed_m_min`; the metres budget of `start_turn`, which shove and rescue
   read directly, ignores the ground.

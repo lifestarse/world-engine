@@ -19,7 +19,7 @@ use we_contracts::keys::{SceneKey, VerbKey};
 use we_contracts::perception::{Percept, SpeechText};
 use we_contracts::scales::{
     CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, Light, PlaceMedium,
-    SceneKind, SoundKind, SpeechAct, Volume,
+    RefuseReason, SceneKind, SoundKind, SpeechAct, Volume,
 };
 use we_contracts::scene::{CastRole, Moment, MomentIntent, SceneEnd, SceneLog, SceneSpec};
 use we_contracts::simple::SimpleValue;
@@ -172,18 +172,18 @@ impl SceneRun {
 }
 
 /// The body environment of a cast member: the scene's own point; a scene without one takes the
-/// site's `outside`, and with no weather either every field is unknown. A room without a point
+/// site's `outside`, where only the slope is known without weather. A room without a point
 /// still has a level, dry floor (as `surround::inside_point` and the dwelling of `we_sim::sky`),
 /// and its light is unknown: the ground and the light outside are not those of the room.
 fn body_env_in(
     s: &Scene,
     b: &we_body::body::Body,
-    outside: impl FnOnce() -> Option<we_contracts::body::BodyEnv>,
+    outside: impl FnOnce() -> we_contracts::body::BodyEnv,
 ) -> we_contracts::body::BodyEnv {
     if let Some(e) = s.env.as_ref() {
         return e.body_env(Some(b.bsa_m2()));
     }
-    let out = outside().unwrap_or_default();
+    let out = outside();
     if s.light == Light::Outdoor {
         return out;
     }
@@ -193,6 +193,12 @@ fn body_env_in(
         lux: None,
         ..out
     }
+}
+
+/// Is it the body that keeps an actor where he is (walking speed 0: a leg that carries nobody)? An unknown
+/// speed is no obstacle.
+pub(crate) fn cannot_walk(x: &SceneActor) -> bool {
+    x.walk_ms.is_some_and(|v| v <= 0.0)
 }
 
 /// The kind code and the cause code of a body event, as `moment::body_cue` and the world event
@@ -362,7 +368,6 @@ impl<S: EventStore> Engine<S> {
         let mut envc = crate::upkeep::EnvCache::default();
         self.refresh_env(&mut s, site, medium == PlaceMedium::Water, &mut envc, now);
         let placed = self.seat_cast(&spec, s.env.as_ref(), side_m);
-        let params = self.or.body.clone();
         for c in &spec.cast {
             let Some(pid) = c.actor.person() else {
                 continue;
@@ -374,27 +379,11 @@ impl<S: EventStore> Engine<S> {
                 },
                 0.0,
             ));
-            let mut a = SceneActor::person(c.actor, pos);
+            let mut a = we_links::population::actor_of(&self.st, &self.or, pid, pos, now)
+                .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
             a.facing = c.face_deg.unwrap_or(we_core::units::Compass::new(face));
             a.side = c.side;
             a.group = c.group;
-            if let Some(p) = self.st.people.get(pid) {
-                if let Some(b) = p.body.as_ref() {
-                    we_links::population::apply_profile(&mut a, &b.profile);
-                    let ctx = self.st.step_ctx(pid, now);
-                    a.posture = b.posture;
-                    a.asleep = b.asleep();
-                    a.pain = crate::observe::pain01(b.pain);
-                    let nv = b.needs_view(&ctx, &params);
-                    a.needs = Some(we_links::scene::NeedsSnap {
-                        hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0),
-                        thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0),
-                        sleep_debt_h: 0.0,
-                    });
-                }
-                a.job = p.core.occupation.clone();
-            }
-            self.load_actor(&mut a, pid, now);
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
         }
@@ -507,7 +496,6 @@ impl<S: EventStore> Engine<S> {
         if p.scene_held.is_some() {
             return Err(SceneError::Held(actor));
         }
-        let profile = p.body.as_ref().map(|b| (b.profile.clone(), b.posture));
         let run = self.scenes.get_mut(&id).ok_or(SceneError::Unknown)?;
         if p.core.site != run.site {
             return Err(SceneError::Spec("the person is at another site".into()));
@@ -522,7 +510,10 @@ impl<S: EventStore> Engine<S> {
         let taken: Vec<we_core::geo::Xy> =
             run.scene.actors.values().filter_map(|x| x.pos).collect();
         let pos = stage::wall_spot(door_at, &taken, side);
-        let mut a = SceneActor::person(actor, pos);
+        // The same reading of the person as at the open: also his sleep, pain, needs and trade.
+        let now = self.st.now;
+        let mut a = we_links::population::actor_of(&self.st, &self.or, who, pos, now)
+            .ok_or_else(|| SceneError::Spec(format!("unknown person {who:?}")))?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
             we_core::geo::Xy {
@@ -530,12 +521,6 @@ impl<S: EventStore> Engine<S> {
                 y: side / 2.0,
             },
         ));
-        if let Some((prof, posture)) = profile {
-            we_links::population::apply_profile(&mut a, &prof);
-            a.posture = posture;
-        }
-        let now = self.st.now;
-        self.load_actor(&mut a, who, now);
         let Some(run) = self.scenes.get_mut(&id) else {
             return Err(SceneError::Unknown);
         };
@@ -567,39 +552,6 @@ impl<S: EventStore> Engine<S> {
             door,
         });
         Ok(())
-    }
-
-    /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
-    /// consciousness of the body, the skill sheet of the mind, the languages.
-    fn load_actor(&self, a: &mut SceneActor, pid: PersonId, now: Instant) {
-        let Some(p) = self.st.people.get(pid) else {
-            return;
-        };
-        if let Some(b) = p.body.as_ref() {
-            a.alive = b.vit.alive;
-            a.unconscious = b.vit.loc_cause.is_some();
-            if b.blood.lost_l.is_finite() {
-                a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
-            }
-            // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
-            a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-        }
-        let years = p.econ.job.as_ref().and_then(|j| j.years);
-        if let Ok(sk) = we_mind::mind::skills::skill_sheet(
-            self.seed,
-            pid,
-            p.core.occupation.as_deref(),
-            years,
-            &p.mind.learned,
-        ) {
-            a.sheet.skills = we_mind::mind::skills::all_skills()
-                .filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l)))
-                .collect();
-        }
-        a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
-        a.native = p.langs.first().map(|l| l.lang);
-        a.home_lang = a.native;
-        let _ = now;
     }
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
@@ -639,8 +591,9 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The ground and the light a cast member moves on (w3 3.6.1). The load is not in it: the
-    /// mover carries it (`Body::mover_view`), so it counts once.
+    /// The ground and the light a cast member moves on (w3 3.6.1); dry ground indoors is a floor
+    /// (s06 3.6 TERRAIN_ETA), as in a fight. The load is not in it: the mover carries it
+    /// (`Body::mover_view`), so it counts once.
     fn ground_in(
         &self,
         s: &Scene,
@@ -649,15 +602,21 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> we_body::locomotion::MoveEnv {
         let env = body_env_in(s, b, || {
-            we_sim::sky::outside_env(&self.st, &self.or, site, at).map(|x| x.1)
+            we_sim::sky::outside_body_env(&self.st, &self.or, site, at)
         });
-        we_body::locomotion::MoveEnv::from_body_env(&env, 0.0)
+        let ground = we_body::locomotion::MoveEnv::from_body_env(&env, 0.0);
+        if s.indoors {
+            ground.on_floor()
+        } else {
+            ground
+        }
     }
 
     /// Walk, run and swim speeds of the persons of a scene (w2 3.12 `walk_speed(view)`): the body's own
     /// (age, wounds, effort, carried gear) on the ground and in the light of the scene, in the
-    /// posture he has in the scene; swimming is by his own skill in still water. Read when he enters and before the inputs of every moment, after
-    /// the body tick of the last one. A person without a body has no known speed.
+    /// posture he has in the scene; swimming is by his own skill in still water. Read when he enters
+    /// and before the inputs of every moment, after the body tick of the last one. A person without
+    /// a body has no known speed.
     fn load_speeds(&self, s: &mut Scene, site: SiteId, at: Instant) {
         use we_body::locomotion::{speed_ms, swim_speed, Gait};
         let pb = &self.or.body;
@@ -1443,7 +1402,33 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        // Leaving (w3 3.14): an exit can be held by somebody in reach.
+        // Leaving (w3 3.14): who cannot walk stays, as outside a scene (DECISIONS.md 26; nobody is
+        // carried in a scene), and an exit can be held by somebody in reach.
+        let leave_view = |feel: Feel, refusal: Option<RefuseReason>| {
+            VerbKey::new("leave").ok().map(|verb| OutcomeView {
+                verb,
+                feel,
+                degree: None,
+                refusal,
+                issues: Vec::new(),
+            })
+        };
+        let lame: BTreeSet<ActorId> = leaving
+            .iter()
+            .map(|l| l.0)
+            .filter(|a| run.scene.actors.get(a).is_some_and(cannot_walk))
+            .collect();
+        leaving.retain(|l| !lame.contains(&l.0));
+        for a in lame {
+            self.emit(WorldEvent::MoveFailed {
+                scene: id,
+                actor: a,
+                cause: "exit.cannot_walk".into(),
+            });
+            if let Some(v) = leave_view(Feel::Refused, Some(RefuseReason::BodyPosture)) {
+                views.insert(a, v);
+            }
+        }
         if !leaving.is_empty() {
             let who: Vec<ActorId> = leaving.iter().map(|l| l.0).collect();
             let held: BTreeSet<ActorId> = we_links::space::exit_held(&mut run.scene, &who);
@@ -1456,8 +1441,8 @@ impl<S: EventStore> Engine<S> {
                         actor: *a,
                         cause: "exit.held".into(),
                     });
-                    if let Some(v) = views.get_mut(a) {
-                        v.feel = Feel::Stopped;
+                    if let Some(v) = leave_view(Feel::Stopped, None) {
+                        views.insert(*a, v);
                     }
                     continue;
                 }
@@ -1815,18 +1800,18 @@ impl<S: EventStore> Engine<S> {
         // The outside env samples the terrain and the sun: read once, and only for a scene without a
         // point of its own (`body_env_in`).
         let outside = match run.scene.env {
-            Some(_) => None,
+            Some(_) => we_contracts::body::BodyEnv::default(),
             None => {
-                // Outdoors that ground is the scene's: an undecided mud is a gap, as in `refresh_env`.
-                let undecided = run.scene.light == Light::Outdoor
-                    && self.st.sites.get(run.site).is_some_and(|s| {
-                        we_sim::sky::outside_ground(&self.or, s.lat, s.lon, at)
-                            .is_some_and(|g| g.mud_unknown)
-                    });
-                if undecided {
-                    self.gap(we_sim::sky::MUD_GAP, crate::upkeep::MUD_ABOUT);
+                // Outdoors that ground is the scene's: what is undecided in it is a gap, as in
+                // `refresh_env`.
+                let ground = Some(run.site)
+                    .filter(|_| run.scene.light == Light::Outdoor)
+                    .and_then(|site| self.st.sites.get(site))
+                    .and_then(|s| we_sim::sky::outside_ground(&self.or, s.lat, s.lon, at));
+                if let Some(g) = ground {
+                    self.ground_gaps(&g);
                 }
-                we_sim::sky::outside_env(&self.st, &self.or, run.site, at).map(|x| x.1)
+                we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at)
             }
         };
         let params = self.or.body.clone();
@@ -2140,7 +2125,8 @@ impl<S: EventStore> Engine<S> {
     /// Ambient events generated by the world (w3 8.8 (a), \[NEW\]): rain starting or stopping
     /// and dusk or dawn (a change of the reading since the last moment), and the noise of awake
     /// neighbours in the places next door (a Poisson process of stage::NOISE_MEAN_S per person,
-    /// drawn from the scene stream). Every present person hears the sounds.
+    /// drawn from the scene stream). Every present person hears the sounds. Only the rain part of
+    /// the precipitation is heard: snow falls without a sound.
     pub(crate) fn ambient(
         &mut self,
         run: &mut SceneRun,
@@ -2150,7 +2136,7 @@ impl<S: EventStore> Engine<S> {
     ) {
         let site = run.site;
         let rain = we_sim::sky::outside_weather(&self.st, &self.or, site, at)
-            .map(|w| w.precip_mm_h >= stage::RAIN_HEARD_MM_H);
+            .map(|w| we_sim::sky::rain_and_snow(&w).0 >= stage::RAIN_HEARD_MM_H);
         let day = match run.scene.env.as_ref() {
             Some(e) => Some(e.is_day),
             None => self.st.sites.get(site).and_then(|s| {
@@ -2961,6 +2947,22 @@ mod tests {
         point.ground.surface = Surface::Dry;
     }
 
+    /// The body tick of the next moment, in which nobody does anything.
+    fn idle_tick(e: &mut Engine<MemStore>, run: &mut SceneRun) {
+        let (id, at) = (run.id, run.next_time());
+        e.body_tick(
+            run,
+            id,
+            at,
+            at.saturating_add(Span::seconds(6)),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Moves::new(),
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
+        );
+    }
+
     #[test]
     fn a_step_is_timed_on_the_scene_ground_or_else_on_the_ground_outside() {
         let (mut e, mut run, me) = rainy_scene(true);
@@ -2988,25 +2990,167 @@ mod tests {
             let (mut e, mut run, _) = rainy_scene(on_street);
             e.or.cfg.mud_rain_mm = None;
             run.scene.env = None;
-            let (id, at) = (run.id, run.next_time());
             let seen = |e: &Engine<MemStore>| {
                 e.st.gaps.seen().any(|(c, about)| {
                     c.as_str() == we_sim::sky::MUD_GAP && about == Some(crate::upkeep::MUD_ABOUT)
                 })
             };
             assert!(!seen(&e), "the scene opened with a threshold");
-            e.body_tick(
-                &mut run,
-                id,
-                at,
-                at.saturating_add(Span::seconds(6)),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                &Moves::new(),
-                &BTreeMap::new(),
-                &mut BTreeMap::new(),
-            );
+            idle_tick(&mut e, &mut run);
             assert_eq!(seen(&e), on_street, "the mud outside is not on the floor of a room");
+        }
+    }
+
+    #[test]
+    fn a_body_tick_in_frost_leaves_the_snow_outside_undecided() {
+        for (on_street, air_c, want) in [(true, -10.0, true), (false, -10.0, false), (true, 10.0, false)] {
+            let (mut e, mut run, _) = rainy_scene(on_street);
+            let dry = we_sim::oracles::WeatherSample {
+                air_c,
+                rh: 0.6,
+                wind_m_s: 1.0,
+                cloud: 0.4,
+                precip_mm_h: 0.0,
+                snow_mm_h: 0.0,
+            };
+            e.or.weather = Some(std::sync::Arc::new(crate::genesis::ConstWeather(dry)));
+            run.scene.env = None;
+            let seen = |e: &Engine<MemStore>| {
+                e.st.gaps.seen().any(|(c, about)| {
+                    c.as_str() == we_sim::sky::SNOW_GAP && about == Some(crate::upkeep::SNOW_ABOUT)
+                })
+            };
+            assert!(!seen(&e), "the scene opened in the rain");
+            idle_tick(&mut e, &mut run);
+            assert_eq!(seen(&e), want, "street {on_street}, {air_c} C");
+        }
+    }
+
+    /// Without weather the known slope of the site still slows a scene on it.
+    #[test]
+    fn a_street_on_a_hill_without_weather_keeps_its_slope() {
+        use we_core::id::WorldSeed;
+        let (mut e, mut run, me) = rainy_scene(true);
+        let at = run.next_time();
+        run.scene.env = None;
+        e.or.weather = None;
+        let walk = |e: &Engine<MemStore>, run: &mut SceneRun| {
+            e.load_speeds(&mut run.scene, run.site, at);
+            run.scene.actors[&me].walk_ms.unwrap()
+        };
+        let level = walk(&e, &mut run);
+        let cosmos = we_cosmos::PlanetCosmosService::new(we_cosmos::CosmosConfig {
+            subdiv: 2,
+            planet_cache: 2,
+            card_cache: 256,
+            ..we_cosmos::CosmosConfig::default()
+        })
+        .expect("cosmos");
+        let genesis = cosmos
+            .try_genesis_world(WorldSeed(1), &we_contracts::genesis::GenesisSpec::default())
+            .expect("a genesis planet");
+        let model = std::sync::Arc::new(we_cosmos::assemble(&cosmos, &genesis).expect("model"));
+        let planet = &model.planet;
+        let (lat, lon) = (0..planet.n_cells() as u32)
+            .filter_map(|i| planet.cell(i).ok())
+            .filter(|c| c.land)
+            .map(|c| (c.lat, c.lon))
+            .find(|&(lat, lon)| planet.gradient(lat, lon, 1.0).is_ok_and(|g| g.slope_deg > 0.0))
+            .expect("sloping land");
+        let site = e.st.sites.get_mut(run.site).unwrap();
+        (site.lat, site.lon) = (lat, lon);
+        e.or.model = Some(model);
+        let hill = walk(&e, &mut run);
+        assert!(hill > 0.0 && hill < level, "{hill} vs {level}");
+    }
+
+    /// A fight opens on the ground and in the light the scene is walked in: one rule for both.
+    #[test]
+    fn a_fight_moves_on_the_ground_the_scene_is_walked_on() {
+        for on_street in [true, false] {
+            let (e, mut run, me) = rainy_scene(on_street);
+            let at = run.next_time();
+            for (slope_deg, surface) in [(0.0, Surface::Dry), (12.0, Surface::Dry), (0.0, Surface::Mud)] {
+                dry_day(&mut run);
+                let ground = &mut run.scene.env.as_mut().unwrap().ground;
+                (ground.slope_deg, ground.surface) = (slope_deg, surface);
+                let b = e.st.people.get(me.person().unwrap()).unwrap().body.as_ref().unwrap();
+                let walked = e.ground_in(&run.scene, run.site, b, at);
+                let fought = we_links::fight::ScenePorts::of(&run.scene).ground;
+                assert_eq!(fought, walked, "street {on_street}");
+                let floor = walked.ground == we_body::locomotion::Ground::Floor;
+                assert_eq!(floor, !on_street && surface == Surface::Dry);
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_and_the_gear_set_the_speeds_of_the_cast() {
+        let (mut e, mut run, me) = rainy_scene(true);
+        let at = run.next_time();
+        let speeds = |e: &Engine<MemStore>, run: &mut SceneRun| {
+            e.load_speeds(&mut run.scene, run.site, at);
+            let a = &run.scene.actors[&me];
+            [a.walk_ms.unwrap(), a.run_ms.unwrap()]
+        };
+        dry_day(&mut run);
+        let day = speeds(&e, &mut run);
+        run.scene.env.as_mut().unwrap().lux = 0.5;
+        let night = speeds(&e, &mut run);
+        dry_day(&mut run);
+        let p = e.st.people.get_mut(me.person().unwrap()).unwrap();
+        p.ext.gear.insert("mail".into(), 3);
+        let loaded = speeds(&e, &mut run);
+        for i in 0..2 {
+            assert!(night[i] > 0.0 && night[i] < day[i], "{night:?} vs {day:?}");
+            assert!(loaded[i] > 0.0 && loaded[i] < day[i], "{loaded:?} vs {day:?}");
+        }
+    }
+
+    /// Who cannot walk stays in the scene he wants to leave, and is told so (DECISIONS.md 26).
+    #[test]
+    fn who_cannot_walk_does_not_leave_the_scene() {
+        use crate::control::ControlMode;
+        for lame in [false, true] {
+            let mut e = bare(65, 3, |_| {});
+            let p = people(&e);
+            let me = ActorId::Person(p[0]);
+            let c = e.attach(p[0], ControlMode::External).unwrap();
+            if lame {
+                let now = e.st.now;
+                let body = e.st.people.get_mut(p[0]).and_then(|x| x.body.as_mut());
+                body.unwrap().wounds.push(we_body::types::Wound::new(
+                    we_core::id::WoundId(1),
+                    we_core::scale::BodyPart::LeftLeg,
+                    we_contracts::scales::WoundKind::Cut,
+                    5,
+                    0.0,
+                    now,
+                ));
+            }
+            let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+            let here = e.st.whereabouts.place_of(me);
+            e.run_until_decision(Span::minutes(30)).unwrap();
+            e.observe(c).unwrap();
+            let leave = e.sessions[&c]
+                .menu
+                .iter()
+                .find(|m| matches!(m.kind, MenuKind::Leave { .. }))
+                .expect("an exit")
+                .id;
+            e.submit(c, we_contracts::control::Intent::pick(leave)).unwrap();
+            assert_eq!(e.st.whereabouts.place_of(me) == here, lame);
+            assert_eq!(e.st.people.get(p[0]).unwrap().scene_held, lame.then_some(id));
+            let failed = e.god().events_of::<WorldEvent>().unwrap().into_iter().any(|w| {
+                matches!(w, WorldEvent::MoveFailed { actor, cause, .. } if actor == me && cause == "exit.cannot_walk")
+            });
+            assert_eq!(failed, lame);
+            let refused = e.sessions[&c].inbox.results.iter().any(|v| {
+                v.verb.as_str() == "leave"
+                    && v.feel == Feel::Refused
+                    && v.refusal == Some(RefuseReason::BodyPosture)
+            });
+            assert_eq!(refused, lame);
         }
     }
 
@@ -3028,13 +3172,13 @@ mod tests {
             lux: Some(0.001),
             ..Default::default()
         };
-        let room = body_env_in(&run.scene, b, || Some(hill.clone()));
+        let room = body_env_in(&run.scene, b, || hill.clone());
         assert_eq!(
             (room.air_c, room.slope_deg, room.surface, room.lux),
             (Some(4.0), Some(0.0), Some(Surface::Dry), None)
         );
         run.scene.light = Light::Outdoor;
-        assert_eq!(body_env_in(&run.scene, b, || Some(hill.clone())), hill);
+        assert_eq!(body_env_in(&run.scene, b, || hill.clone()), hill);
     }
 
     #[test]
@@ -3113,6 +3257,110 @@ mod tests {
         e.run_scenes().unwrap();
         let after = e.scenes[&id].scene.actors[&me].walk_ms.unwrap();
         assert!(after > 0.0 && after < before, "{after} vs {before}");
+    }
+
+    #[test]
+    fn a_newcomer_has_the_speeds_of_his_own_body_before_his_first_moment() {
+        let (mut e, run, _) = rainy_scene(true);
+        let id = run.id;
+        let who = people(&e)
+            .into_iter()
+            .find(|p| !run.scene.actors.contains_key(&ActorId::Person(*p)))
+            .expect("a third person");
+        e.scenes.insert(id, run);
+        let body = e.st.people.get_mut(who).and_then(|x| x.body.as_mut()).unwrap();
+        body.posture = Posture::Stand;
+        body.profile.age = 3.0;
+        body.profile.swim = 90.0;
+        body.pain = 50.0;
+        e.admit(id, who).unwrap();
+        let a = &e.scenes[&id].scene.actors[&ActorId::Person(who)];
+        assert_eq!((a.pain, a.needs.is_some()), (0.5, true), "his state comes in with him");
+        // Not the figures of the bare actor sheet (1.4, 4.0 and 0.8 m/s): a toddler walks 0.9 m/s
+        // at most, and this one swims well.
+        let (walk, run, swim) = (a.walk_ms.unwrap(), a.run_ms.unwrap(), a.swim_ms.unwrap());
+        assert!(walk > 0.0 && walk < 0.9, "{walk}");
+        assert!(run > 0.0 && run < 4.0, "{run}");
+        assert!(swim > 0.8, "{swim}");
+    }
+
+    #[test]
+    fn who_lies_in_the_scene_crawls_though_his_body_row_stands() {
+        let (e, mut run, me) = rainy_scene(true);
+        let at = run.next_time();
+        dry_day(&mut run);
+        let speeds = |run: &mut SceneRun, posture: Posture| {
+            run.scene.actors.get_mut(&me).unwrap().posture = posture;
+            e.load_speeds(&mut run.scene, run.site, at);
+            let a = &run.scene.actors[&me];
+            (a.walk_ms.unwrap(), a.run_ms.unwrap())
+        };
+        let (_, up) = speeds(&mut run, Posture::Stand);
+        let (walk, down) = speeds(&mut run, Posture::LieDown);
+        let b = e.st.people.get(me.person().unwrap()).unwrap().body.as_ref().unwrap();
+        assert_eq!(b.posture, Posture::Stand);
+        assert_eq!(walk, down, "one crawl speed");
+        assert!(down > 0.0 && down < up, "{down} vs {up}");
+    }
+
+    #[test]
+    fn a_dry_room_is_walked_as_a_floor_and_not_as_earth() {
+        use we_body::locomotion::{speed_ms, Gait, Ground, MoveEnv};
+        let (e, mut run, me) = rainy_scene(false);
+        assert!(run.scene.indoors);
+        let at = run.next_time();
+        dry_day(&mut run);
+        let pid = me.person().unwrap();
+        let b = e.st.people.get(pid).unwrap().body.as_ref().unwrap();
+        let load_kg = we_sim::gear::gear_kg(&e.st, pid);
+        let mover = b.mover_view(load_kg, &e.st.step_ctx(pid, at), &e.or.body);
+        let on = |ground: Ground| {
+            let env = MoveEnv {
+                ground,
+                lux: Some(1000.0),
+                ..MoveEnv::default()
+            };
+            Some(speed_ms(&mover, Gait::Walk, &env, &e.or.body))
+        };
+        let step = act("step");
+        e.load_speeds(&mut run.scene, run.site, at);
+        assert_eq!(run.scene.actors[&me].walk_ms, on(Ground::Floor));
+        let room_s = e.pending_seconds(&run, me, &step, at);
+        // The same dry, level, lit point in the open is earth.
+        run.scene.indoors = false;
+        run.scene.light = Light::Outdoor;
+        e.load_speeds(&mut run.scene, run.site, at);
+        assert_eq!(run.scene.actors[&me].walk_ms, on(Ground::Dirt));
+        assert!(on(Ground::Dirt) < on(Ground::Floor));
+        assert!(e.pending_seconds(&run, me, &step, at) > room_s);
+    }
+
+    #[test]
+    fn rain_starts_with_a_sound_and_snow_does_not() {
+        // Whether the scene hears rain start when 2 mm/h begin to fall at this air temperature.
+        let heard = |air_c: f64, snow_mm_h: f64| {
+            let mut e = bare(65, 3, |c| {
+                let w = c.bare_weather.as_mut().unwrap();
+                (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, 2.0, snow_mm_h);
+            });
+            let p = people(&e);
+            let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+            let mut run = e.scenes.remove(&id).unwrap();
+            let at = run.next_time();
+            run.amb.rain = Some(false);
+            let mut inbox = BTreeMap::new();
+            e.ambient(&mut run, id, at, &mut inbox);
+            let rain = |h: &HeardRaw| h.item.sound == Some(SoundKind::Rain);
+            let sound = inbox.values().any(|i| i.heard.iter().any(rain));
+            let code = run.codes.iter().any(|k| k == "weather.rain_start");
+            assert_eq!(sound, code, "{air_c} C");
+            code
+        };
+        assert!(heard(10.0, 0.0));
+        assert!(!heard(-10.0, 0.0), "a sample without a split");
+        assert!(!heard(-10.0, 1.95), "a sample with its own split");
+        // Sleet: the rain part is loud enough.
+        assert!(heard(1.0, 1.0));
     }
 
     #[test]

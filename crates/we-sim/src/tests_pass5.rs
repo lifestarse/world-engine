@@ -190,6 +190,71 @@ fn commute_lead_comes_from_the_road() {
     assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0);
 }
 
+struct Falling(f64);
+impl crate::oracles::WeatherOracle for Falling {
+    fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<crate::oracles::WeatherSample> {
+        Some(crate::oracles::WeatherSample { air_c: 10.0, rh: 0.8, wind_m_s: 1.0, cloud: 0.9, precip_mm_h: self.0, snow_mm_h: 0.0 })
+    }
+}
+
+/// How often the events report the undecided mud of a road.
+fn road_mud_gaps(ev: &[SimEvent]) -> usize {
+    let want = format!("{}:{}", crate::sky::MUD_GAP, crate::oracles::ROAD_MUD_ABOUT);
+    ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if *code == want)).count()
+}
+
+#[test]
+fn a_commute_in_the_rain_records_the_undecided_mud_once() {
+    let (home, work) = (PlaceId(71), PlaceId(70));
+    let go = |rain_mm_h: f64, mud_rain_mm: Option<f64>, steps: &[i64]| {
+        let mut or = WorldOracles::bare();
+        or.roads = Some(Arc::new(FixedRoad(12.2)));
+        or.weather = Some(Arc::new(Falling(rain_mm_h)));
+        or.cfg.mud_rain_mm = mud_rain_mm;
+        let (mut st, ids) = small_world(59, &or, 1, 500);
+        let me = ids[0];
+        let now = st.now;
+        let day_minutes = st.clock_of(me).local(now).day_minutes;
+        let p = st.people.get_mut(me).expect("me");
+        p.ext.home = Some(home);
+        let job = p.econ.job.as_mut().expect("a cook has a job");
+        job.place = Some(work);
+        job.workdays = we_mind::person::work::WeekMask(0x7f);
+        job.shift = we_mind::person::work::Shift::new(day_minutes / 3, day_minutes / 3 * 2, day_minutes);
+        crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: home, pos: None } }], None, now).expect("move");
+        let ev: Vec<SimEvent> = steps.iter().flat_map(|m| advance_minutes(&mut st, &or, &mut NoExecutor, *m).expect("advance")).collect();
+        assert!(ev.iter().any(|e| matches!(e, SimEvent::Arrived { who, place, .. } if *who == ActorId::Person(me) && *place == work)), "he went to work");
+        road_mud_gaps(&ev)
+    };
+    let days = 3 * 1440;
+    assert_eq!(go(4.0, None, &[days]), 1);
+    assert_eq!(go(4.0, None, &[700, 1, 1500, days - 2201]), 1, "one gap however the run is cut");
+    assert_eq!(go(0.0, None, &[days]), 0, "no rain");
+    assert_eq!(go(4.0, Some(5.0), &[days]), 0, "a decided threshold");
+}
+
+#[test]
+fn a_flight_in_the_rain_records_the_undecided_mud_once() {
+    for (rain_mm_h, mud_rain_mm, want) in [(4.0, None, 1), (0.0, None, 0), (4.0, Some(5.0), 0)] {
+        let mut or = WorldOracles::bare();
+        or.roads = Some(Arc::new(FixedRoad(12.2)));
+        or.weather = Some(Arc::new(Falling(rain_mm_h)));
+        or.cfg.mud_rain_mm = mud_rain_mm;
+        let (mut st, ids) = small_world(60, &or, 1, 500);
+        let (me, now) = (ids[0], st.now);
+        st.people.get_mut(me).expect("me").ext.home = Some(PlaceId(71));
+        let mut ev = Vec::new();
+        for _ in 0..2 {
+            crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: PlaceId(72), pos: None } }], None, now).expect("move");
+            let (out, got) = crate::action::run(&mut st, &or, &mut NoExecutor, &crate::tests::req(me, crate::action::FLEE), None);
+            assert!(out.done, "{out:?}");
+            assert_eq!(out.cost.minutes, 13);
+            ev.extend(got);
+        }
+        assert_eq!(road_mud_gaps(&ev), want, "{rain_mm_h} mm/h, threshold {mud_rain_mm:?}");
+    }
+}
+
 #[test]
 fn an_npc_commutes_to_work_and_home_again() {
     use crate::action::commute_target;

@@ -21,8 +21,6 @@ pub const DF_WINDOW: f64 = 0.02;
 pub const DF_INNER: f64 = 0.002;
 /// Weather rows read at once for the water temperature (w3 3.16: chunks of at most one year).
 pub const WEATHER_CHUNK_H: usize = 366 * 24;
-/// Lying snow (water equivalent) that turns the footing poor, mm (\[NEW\] \[unverified\]).
-pub const SNOW_POOR_MM: f64 = 1.0;
 
 /// Daylight factor of a place by its light class; None outdoors (the full sky).
 pub fn daylight_factor(light: Light) -> Option<f64> {
@@ -83,8 +81,10 @@ pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> Wea
 /// planet model: it has no terrain, so its ground is level by definition; a world with a planet
 /// passes the slope it has. The rain of the hour alone never makes mud (s01 3.9): the caller reports
 /// `ground.mud_unknown` as the gap `we_sim::sky::MUD_GAP`. A contract point must name a surface, so
-/// one the weather window does not show is `Dry`, the start of the s09 3.16 rule. Ice makes the
-/// footing icy; mud, lying snow and a slope a walker slips on make it poor.
+/// one the weather window does not show is `Dry`, the start of the s09 3.16 rule; the caller reports
+/// `ground.snow_unknown` as the gap `we_sim::sky::SNOW_GAP`, so that this `Dry` does not pass for a
+/// known one. The footing is the one `ground_at` gave the level ground; a slope a walker slips on
+/// makes it poor.
 pub fn outside_point(h: &WeatherHour, lux: f64, ground: OutsideGround, slope_deg: Option<f64>) -> EnvPoint {
     let lux = if lux.is_finite() { lux.max(0.0) } else { 0.0 };
     let snow = if h.snow_mm.is_finite() {
@@ -99,12 +99,6 @@ pub fn outside_point(h: &WeatherHour, lux: f64, ground: OutsideGround, slope_deg
     };
     let slope_deg = slope_deg.map_or(0.0, |s| s.clamp(0.0, 90.0));
     let surface = ground.surface.unwrap_or(Surface::Dry);
-    let footing = match surface {
-        Surface::Ice => Footing::Ice,
-        Surface::Mud => Footing::Poor,
-        Surface::Snow if ground.snow_we_mm >= SNOW_POOR_MM => Footing::Poor,
-        Surface::Snow | Surface::Dry | Surface::ShallowWater => Footing::Good,
-    };
     EnvPoint {
         air_c: h.temp_c,
         wind_ms: h.wind_ms.max(0.0),
@@ -115,7 +109,7 @@ pub fn outside_point(h: &WeatherHour, lux: f64, ground: OutsideGround, slope_deg
         is_day: we_sky::light::is_day(lux).unwrap_or(false),
         water: None,
         ground: GroundAt {
-            footing: footing_on_slope(footing, slope_deg, surface),
+            footing: footing_on_slope(ground.footing, slope_deg, surface),
             slope_deg,
             surface,
             snow_we_mm: ground.snow_we_mm,
@@ -184,13 +178,6 @@ pub fn inside_point(out: &EnvPoint, light: Light, water: Option<WaterAt>) -> Env
         e.water = water;
     }
     e
-}
-
-/// The body environment of a water place when the water is known (w3 3.6.1 `body_water`):
-/// depth 0 or None mean "no water data".
-pub fn body_water(e: &EnvPoint) -> Option<(f64, Option<f64>, f64)> {
-    let w = e.water.as_ref()?;
-    (w.depth_m > 0.0).then_some((w.depth_m, w.temp_c, w.flow_ms))
 }
 
 /// The weather window of the water temperature (w3 3.16 `temp_of`): hours needed `W`, chunk
@@ -319,7 +306,13 @@ mod tests {
     use super::*;
 
     /// Open earth on which the weather window shows no snow, ice or mud.
-    const BARE: OutsideGround = OutsideGround { surface: None, snow_we_mm: 0.0, mud_unknown: false };
+    const BARE: OutsideGround = OutsideGround {
+        surface: None,
+        footing: Footing::Good,
+        snow_we_mm: 0.0,
+        mud_unknown: false,
+        snow_unknown: false,
+    };
 
     /// The hour of a scene and the ground of the daily tick split a sample alike, broken numbers too:
     /// an unknown air temperature is the hour's mild 10 C, so its precipitation is rain.
@@ -390,29 +383,55 @@ mod tests {
         assert_eq!(outside_point(&h, 20_000.0, BARE, Some(120.0)).ground.slope_deg, 90.0);
     }
 
+    /// The point and `ground_at` (s09 3.16) name the same footing for the same ground and slope: any
+    /// lying snow is poor, however thin.
     #[test]
-    fn a_slope_that_slips_makes_the_footing_poor() {
-        let ground = |surface: Option<Surface>, snow_we_mm: f64, slope: Option<f64>| {
-            let state = OutsideGround { surface, snow_we_mm, mud_unknown: false };
-            let g = outside_point(&WeatherHour::calm(0.0, 30.0), 20_000.0, state, slope).ground;
-            assert_eq!(g.snow_we_mm, snow_we_mm);
-            (g.surface, g.footing)
+    fn the_footing_of_a_point_is_the_one_of_ground_at() {
+        use we_environ::cell::CellClimate;
+        use we_environ::ground::{ground_at, GroundCell, GroundCtx};
+        let report = |swe_mm: f64, rain_mm: f64, air_c: f64, slope_deg: f64| {
+            let mut climate = CellClimate::default();
+            climate.snow.swe_mm = swe_mm;
+            climate.rain.push(rain_mm);
+            let cell = GroundCell { slope_deg: Some(slope_deg), ..GroundCell::default() };
+            let ctx = GroundCtx {
+                water_depth_m: 0.0,
+                height_m: 1.71,
+                swim_frac: we_contracts::env::SWIM_DEPTH_FRAC,
+                air_c: Some(air_c),
+                indoors: false,
+                mud_rain_mm: Some(5.0),
+            };
+            ground_at(&cell, &climate, &ctx).at
         };
-        // Less snow than SNOW_POOR_MM is good footing on the level: only the slope makes it poor.
-        let (snow, light_snow) = (Some(Surface::Snow), SNOW_POOR_MM / 2.0);
-        assert_eq!(ground(snow, light_snow, Some(0.0)), (Surface::Snow, Footing::Good));
-        assert_eq!(ground(snow, light_snow, Some(12.0)), (Surface::Snow, Footing::Poor));
-        // Dry earth holds a walker up to about 15.3 degrees.
-        assert_eq!(ground(None, 0.0, None), (Surface::Dry, Footing::Good));
-        assert_eq!(ground(None, 0.0, Some(0.0)), (Surface::Dry, Footing::Good));
-        assert_eq!(ground(None, 0.0, Some(12.0)), (Surface::Dry, Footing::Good));
-        assert_eq!(ground(None, 0.0, Some(20.0)), (Surface::Dry, Footing::Poor));
-        // Mud, lying snow and ice are bad on the level and stay so on a slope.
-        for slope in [0.0, 12.0] {
-            assert_eq!(ground(Some(Surface::Mud), 0.0, Some(slope)), (Surface::Mud, Footing::Poor));
-            assert_eq!(ground(snow, SNOW_POOR_MM, Some(slope)), (Surface::Snow, Footing::Poor));
-            assert_eq!(ground(Some(Surface::Ice), 0.0, Some(slope)), (Surface::Ice, Footing::Ice));
+        let (dry, snow, mud, ice) = (Surface::Dry, Surface::Snow, Surface::Mud, Surface::Ice);
+        for (swe_mm, rain_mm, air_c, slope_deg, want) in [
+            (0.0, 0.0, 10.0, 0.0, (dry, Footing::Good)),
+            // Dry earth holds a walker up to about 15.3 degrees.
+            (0.0, 0.0, 10.0, 12.0, (dry, Footing::Good)),
+            (0.0, 0.0, 10.0, 20.0, (dry, Footing::Poor)),
+            (0.01, 0.0, -5.0, 0.0, (snow, Footing::Poor)),
+            (0.5, 0.0, -5.0, 0.0, (snow, Footing::Poor)),
+            (20.0, 0.0, -5.0, 12.0, (snow, Footing::Poor)),
+            (0.0, 6.0, 10.0, 0.0, (mud, Footing::Poor)),
+            (0.0, 6.0, 10.0, 12.0, (mud, Footing::Poor)),
+            (0.0, 1.0, -2.0, 0.0, (ice, Footing::Ice)),
+            (0.0, 1.0, -2.0, 12.0, (ice, Footing::Ice)),
+        ] {
+            let level = report(swe_mm, rain_mm, air_c, 0.0);
+            let state = OutsideGround {
+                surface: (level.surface != dry).then_some(level.surface),
+                footing: level.footing,
+                snow_we_mm: level.snow_we_mm,
+                ..BARE
+            };
+            let h = WeatherHour::calm(air_c, 30.0);
+            let got = outside_point(&h, 20_000.0, state, Some(slope_deg)).ground;
+            assert_eq!((got.surface, got.footing), want, "{swe_mm} {rain_mm} {air_c} {slope_deg}");
+            assert_eq!(got, report(swe_mm, rain_mm, air_c, slope_deg));
         }
+        let level = outside_point(&WeatherHour::calm(10.0, 30.0), 20_000.0, BARE, None).ground;
+        assert_eq!((level.surface, level.footing), (dry, Footing::Good), "a bare world");
     }
 
     /// s01 3.9: without `env.mud_rain_mm` rain never makes mud, however much falls in the hour.
@@ -459,7 +478,7 @@ mod tests {
         // The wet bottom holds a walker up to about 5.4 degrees, dry earth would hold at 10.
         assert_eq!(ground(0.05, BARE, 10.0, Light::Outdoor), (wet, Footing::Poor));
         // The ice of the land around is not in the water.
-        let ice = OutsideGround { surface: Some(Surface::Ice), ..BARE };
+        let ice = OutsideGround { surface: Some(Surface::Ice), footing: Footing::Ice, ..BARE };
         assert_eq!(ground(0.05, ice, 0.0, Light::Outdoor), (wet, Footing::Good));
         // No water at the point, or a floor above it: the ground stays what it was.
         assert_eq!(ground(0.0, ice, 0.0, Light::Outdoor), (Surface::Ice, Footing::Ice));

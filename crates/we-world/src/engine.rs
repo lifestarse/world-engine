@@ -34,7 +34,22 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// daily again and is refused. 4: `EnvPoint.humidity` of an open scene (`Scene.env`,
 /// `Scene.outside`) is a share 0..1; format 3 stored percent, and the scene would read 60 % as the
 /// share 60.0 until the next world minute, so a format-3 save is refused.
+///
+/// A save of another format is intact, only not readable by this build: opening it is a
+/// `LoadError::VersionMismatch` (ARCHITECTURE.md 10.2), never a damaged snapshot.
 pub const SNAPSHOT_FORMAT: u32 = 4;
+
+/// The format number of snapshot bytes, read without decoding the rest: the state layout of
+/// another format need not decode as this build's `Snapshot`, so the format is compared first.
+pub(crate) fn snapshot_format(bytes: &[u8]) -> Result<u32, String> {
+    #[derive(Deserialize)]
+    struct Head {
+        format: u32,
+    }
+    canon::from_json_bytes::<Head>(bytes)
+        .map(|h| h.format)
+        .map_err(|e| e.to_string())
+}
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -966,13 +981,11 @@ impl<S: EventStore> Engine<S> {
 
     /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
     pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(format!(
-                "snapshot format {} (engine {})",
-                snap.format, SNAPSHOT_FORMAT
-            ));
+        let format = snapshot_format(bytes)?;
+        if format != SNAPSHOT_FORMAT {
+            return Err(format!("snapshot format {format} (engine {SNAPSHOT_FORMAT})"));
         }
+        let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
@@ -1070,27 +1083,57 @@ mod tests {
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
     }
 
+    /// Commits `old` as the current, kept snapshot of the world; returns its save point.
+    fn commit_snapshot(e: &mut Engine<MemStore>, old: &serde_json::Value) -> EventSeq {
+        let bytes = canon::to_canon_bytes(old).expect("canonical");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the store takes any bytes")
+            .seq
+    }
+
+    /// Opening the store must fail as a version mismatch that names both snapshot formats.
+    fn assert_format_3_mismatch(store: MemStore) {
+        match Engine::open(store, None) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 3");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            Err(other) => panic!("refused for another reason: {other:?}"),
+            Ok(_) => panic!("a format-3 save was opened"),
+        }
+    }
+
     /// A format-3 save holds the humidity of its open scenes in percent. The shape is the same,
     /// so only the format number keeps it from being read as a share: it is refused, both as a
-    /// save to open and as a save point to return to.
+    /// save to open (a version mismatch: the save is not damaged) and as a save point to return to.
     #[test]
     fn a_save_with_humidity_in_percent_is_refused() {
         let mut e = bare(8, 4);
         let bytes = e.snapshot_bytes().expect("a fresh world serializes");
         let mut old: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
         old["format"] = 3.into();
-        let bytes = canon::to_canon_bytes(&old).expect("canonical");
-        let kept = e
-            .record
-            .commit(Some(SnapshotWrite { bytes, keep: true }))
-            .expect("the store takes any bytes")
-            .seq;
+        let kept = commit_snapshot(&mut e, &old);
         let back = e.rollback(kept).expect_err("a format-3 save point");
         assert!(matches!(back, RollbackError::Snapshot(_)), "{back:?}");
-        match Engine::open(e.into_store(), None) {
-            Err(LoadError::Snapshot(m)) => assert_eq!(m, "format 3"),
-            Err(other) => panic!("refused for another reason: {other:?}"),
-            Ok(_) => panic!("a format-3 save was opened"),
-        }
+        assert_format_3_mismatch(e.into_store());
+    }
+
+    /// The state layout of an older format may not decode as this build's `Snapshot`. That is
+    /// still a version mismatch, not a damaged snapshot: the format is read before the rest.
+    #[test]
+    fn an_older_snapshot_layout_is_a_version_mismatch() {
+        let mut e = bare(9, 4);
+        let bytes = e.snapshot_bytes().expect("a fresh world serializes");
+        assert_eq!(snapshot_format(&bytes), Ok(SNAPSHOT_FORMAT));
+        let mut old: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
+        old["format"] = 3.into();
+        old.as_object_mut()
+            .expect("a snapshot is an object")
+            .remove("next_controller")
+            .expect("a required field of this format");
+        commit_snapshot(&mut e, &old);
+        assert_format_3_mismatch(e.into_store());
+        assert!(snapshot_format(b"{}").is_err(), "no format is a damaged snapshot");
     }
 }

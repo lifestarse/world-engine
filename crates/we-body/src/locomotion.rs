@@ -191,6 +191,13 @@ impl MoveEnv {
             load_kg,
         }
     }
+
+    /// The same place inside a building: dry ground there is a floor (s06 3.6 TERRAIN_ETA 1.0), not the
+    /// earth (1.1) that `Surface::Dry` means in the open. A muddy, snowy, icy or wet surface stays.
+    pub fn on_floor(self) -> MoveEnv {
+        let ground = if self.ground == Ground::Dirt { Ground::Floor } else { self.ground };
+        MoveEnv { ground, ..self }
+    }
 }
 
 /// Tobler 1993: exp(-3.5 (|slope + 0.05| - 0.05)).
@@ -607,6 +614,19 @@ mod tests {
         let want = [Ground::Dirt, Ground::Mud, Ground::Snow, Ground::Ice, Ground::Riverbed];
         let got: Vec<Ground> = Surface::ALL.iter().map(|&s| MoveEnv::from_body_env(&BodyEnv { surface: Some(s), ..dry_level() }, 0.0).ground).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn dry_ground_indoors_is_a_floor_and_nothing_else_changes() {
+        for &s in Surface::ALL.iter() {
+            let open = MoveEnv::from_body_env(&BodyEnv { surface: Some(s), slope_deg: Some(5.0), depth_m: Some(0.1), lux: Some(3.0), ..BodyEnv::default() }, 7.0);
+            let want = MoveEnv { ground: if s == Surface::Dry { Ground::Floor } else { open.ground }, ..open.clone() };
+            assert_eq!(open.on_floor(), want, "{s}");
+        }
+        let p = BodyParams::default();
+        let earth = MoveEnv::from_body_env(&dry_level(), 0.0);
+        let walk = |env: &MoveEnv| speed_ms(&adult(), Gait::Walk, env, &p);
+        assert!(walk(&earth.clone().on_floor()) > walk(&earth));
     }
 
     #[test]

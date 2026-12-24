@@ -294,7 +294,9 @@ impl<S: EventStore> Engine<S> {
             if let Some(w) =
                 we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now)
             {
-                act.place.rain = !act.place.indoors && w.precip_mm_h > 0.0;
+                // Rain alone (s11 3.11 WASH): snow washes no trace away.
+                let (rain, _) = we_sim::sky::rain_and_snow(&w);
+                act.place.rain = !act.place.indoors && rain > 0.0;
                 act.place.wind = !act.place.indoors && w.wind_m_s >= WINDY_M_S;
             }
         }
@@ -1042,6 +1044,39 @@ mod tests {
             facts.item_kinds.get(&TargetRef::Item(bread)),
             Some(&we_contracts::scales::ItemKind::Food)
         );
+    }
+
+    #[test]
+    fn snowfall_is_no_rain_for_an_act_and_washes_no_footprint_away() {
+        use we_acts::trace::{life_of, TraceEnv};
+        use we_contracts::effect::TraceKind;
+        // Whether an act in the open (or at home) has rain when 2 mm/h fall at this air temperature,
+        // and the life of a footprint it leaves.
+        let act = |air_c: f64, snow_mm_h: f64, open: bool| {
+            let mut e = crate::scene::fixture::bare(74, 2, |c| {
+                let w = c.bare_weather.as_mut().unwrap();
+                (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, 2.0, snow_mm_h);
+            });
+            let who = e.info().head.unwrap();
+            let site = e.st.people.get(who).unwrap().core.site;
+            let g = e.graphs.get(&site).unwrap();
+            let place = if open { g.street } else { g.home_of[&who] };
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), place));
+            let acts = Arc::clone(&e.acts);
+            let at = e.act_facts(who, &acts.catalog).act.place;
+            assert_eq!((at.id, at.indoors), (Some(place), !open));
+            let env = TraceEnv { indoors: at.indoors, rain: at.rain, wind: at.wind };
+            (at.rain, life_of(TraceKind::Footprint, env))
+        };
+        let dry = life_of(TraceKind::Footprint, TraceEnv::default());
+        let (rain, washed) = act(10.0, 0.0, true);
+        assert!(rain && washed < dry, "{washed:?}");
+        assert_eq!(act(-10.0, 0.0, true), (false, dry), "a sample without a split");
+        assert_eq!(act(-10.0, 2.0, true), (false, dry), "a sample with its own split");
+        // Sleet: its rain part washes.
+        assert_eq!(act(1.0, 1.0, true), (true, washed));
+        // No rain falls under a roof.
+        assert!(!act(10.0, 0.0, false).0);
     }
 
     #[test]

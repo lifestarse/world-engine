@@ -17,11 +17,12 @@ use we_contracts::control::{
 };
 use we_contracts::keys::{ControllerId, SpeciesId, VerbKey};
 use we_contracts::perception::SpeechText;
-use we_contracts::scales::{Feel, Sex, Volume};
+use we_contracts::scales::{Feel, RefuseReason, Sex, Volume};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
 use we_links::{ActionId, Target};
+use we_sim::oracles::{RoadTime, WalkPace, ROAD_MUD_ABOUT};
 use we_sim::state::ControlKind;
 
 /// How a controller is driven (ARCHITECTURE.md 9.3).
@@ -733,25 +734,14 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
                 MenuKind::Go { to } | MenuKind::Leave { to } => {
-                    let road = self
-                        .st
-                        .whereabouts
-                        .place_of(actor)
-                        .and_then(|from| self.or.road_minutes(&self.st, person, from, to, now));
-                    // Unknown road: the length of the link at 1.4 m/s walking pace (Bohannon 1997).
-                    let link_m = self.place_of(person).and_then(|(g, here)| {
-                        g.graph
-                            .links
-                            .iter()
-                            .find(|l| (l.a == here && l.b == to) || (l.b == here && l.a == to))
-                            .and_then(|l| l.length_m)
-                    });
-                    minutes = road
-                        .filter(|m| m.is_finite() && *m > 0.0)
-                        .or(link_m.map(|m| m / 1.4 / 60.0))
-                        .map_or(1, |m| m.ceil() as i64)
-                        .max(1);
-                    let done = crate::engine::put(&mut self.st, actor, to);
+                    // Who cannot walk there stays where he is: the attempt costs the minute.
+                    let walk = self.go_minutes(person, to, now);
+                    minutes = walk.unwrap_or(1);
+                    let mud = self.go_mud_unknown(person, to, now);
+                    let done = walk.is_some() && crate::engine::put(&mut self.st, actor, to);
+                    if done && mud {
+                        self.gap(we_sim::sky::MUD_GAP, ROAD_MUD_ABOUT);
+                    }
                     self.emit(WorldEvent::Acted {
                         person,
                         verb: "go".into(),
@@ -762,7 +752,7 @@ impl<S: EventStore> Engine<S> {
                         verb: v,
                         feel: if done { Feel::Done } else { Feel::Refused },
                         degree: None,
-                        refusal: None,
+                        refusal: walk.is_none().then_some(RefuseReason::BodyPosture),
                         issues: issues.to_vec(),
                     });
                 }
@@ -779,6 +769,45 @@ impl<S: EventStore> Engine<S> {
             s.inbox.results.push(r);
         }
         self.busy(person, minutes);
+    }
+
+    /// Whole minutes (at least 1) `person` walks to the neighbouring place `to` when he sets out at
+    /// `at`. None = his body does not carry him there (walking speed 0: a leg wound of severity 5
+    /// or a tourniquet on a leg), whether the road is known or not.
+    fn go_minutes(&self, person: PersonId, to: PlaceId, at: Instant) -> Option<i64> {
+        let whole = |m: f64| (m.ceil() as i64).max(1);
+        let from = self.st.whereabouts.place_of(ActorId::Person(person));
+        let road = from.map_or(RoadTime::Unknown, |from| {
+            self.or.road_time(&self.st, person, from, to, at)
+        });
+        match road {
+            RoadTime::Minutes(m) => return Some(whole(m)),
+            RoadTime::CannotWalk => return None,
+            RoadTime::Unknown => {}
+        }
+        // Unknown road: the length of the link at his own pace outside; a link without a length
+        // takes the minute. Without a body his pace is unknown: that of a healthy adult, 1.4 m/s
+        // (Bohannon 1997).
+        let ms = WalkPace::of(&self.st, &self.or, person, at).map_or(1.4, |p| p.outdoors_ms);
+        if ms <= 0.0 {
+            return None;
+        }
+        let link_m = self.place_of(person).and_then(|(g, here)| {
+            g.graph
+                .links
+                .iter()
+                .find(|l| (l.a == here && l.b == to) || (l.b == here && l.a == to))
+                .and_then(|l| l.length_m)
+        });
+        Some(link_m.map_or(1, |m| whole(m / ms / 60.0)))
+    }
+
+    /// Does the way of `person` to the neighbouring place `to` cross open ground whose mud is undecided
+    /// at `at` (rain without `env.mud_rain_mm`, s01 3.9)? A way between two inside places does not.
+    fn go_mud_unknown(&self, person: PersonId, to: PlaceId, at: Instant) -> bool {
+        self.place_of(person)
+            .is_some_and(|(g, here)| !(g.indoors(here) && g.indoors(to)))
+            && self.or.road_mud_unknown(&self.st, person, at)
     }
 
     /// Speech outside a scene: everybody at the same place hears the words (rooms and yards are
@@ -833,5 +862,216 @@ impl<S: EventStore> Engine<S> {
             listeners: there.len() as u32,
             cut,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::fixture::bare;
+    use std::sync::Arc;
+    use we_core::id::WoundId;
+    use we_core::record::MemStore;
+    use we_sim::oracles::{GraphRoads, WeatherSample};
+
+    /// What came of a walk.
+    struct Walk {
+        done: bool,
+        /// Minutes of the act in the record.
+        minutes: u32,
+        /// Minutes the walker is busy after it.
+        busy: i64,
+        /// What the road oracle told before he set out.
+        road: Option<f64>,
+        /// The gap of an undecided mud on a road was recorded.
+        mud_gap: bool,
+        view: OutcomeView,
+    }
+
+    /// The head of a household picks the exit of his dwelling, a 600 m road, after `change` was
+    /// made to him or to the world.
+    fn go_out(road_known: bool, change: impl FnOnce(&mut Engine<MemStore>, PersonId)) -> Walk {
+        let mut e = bare(43, 4, |_| {});
+        let who = e.info().head.unwrap();
+        // First: it rebuilds the place graphs and the roads.
+        let c = e.attach(who, ControlMode::External).unwrap();
+        for g in e.graphs.values_mut() {
+            for l in &mut g.graph.links {
+                l.length_m = Some(600.0);
+            }
+        }
+        let graphs = e.graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect();
+        e.or.roads = None;
+        if road_known {
+            e.or.roads = Some(Arc::new(GraphRoads {
+                graphs,
+                opts: Default::default(),
+            }));
+        }
+        change(&mut e, who);
+        let now = e.st.now;
+        let from = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        e.observe(c).unwrap();
+        let menu = &e.sessions[&c].menu;
+        let (go, exit) = menu
+            .iter()
+            .find_map(|m| match m.kind {
+                MenuKind::Go { to } => Some((m.id, to)),
+                _ => None,
+            })
+            .unwrap();
+        let road = e.or.road_minutes(&e.st, who, from, exit, now);
+        e.submit(c, Intent::pick(go)).unwrap();
+        let acts: Vec<(bool, u32)> = e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::Acted {
+                    person,
+                    verb,
+                    done,
+                    minutes,
+                } if person == who && verb == "go" => Some((done, minutes)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        let to = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let (done, minutes) = acts[0];
+        assert_eq!(to, if done { exit } else { from }, "he moves exactly when the act is done");
+        Walk {
+            done,
+            minutes,
+            busy: e.st.people.get(who).unwrap().plan.busy_until - now.minute().0,
+            road,
+            mud_gap: e.st.gaps.seen().any(|(c, about)| {
+                c.as_str() == we_sim::sky::MUD_GAP && about == Some(ROAD_MUD_ABOUT)
+            }),
+            view: e.sessions[&c].inbox.results.last().unwrap().clone(),
+        }
+    }
+
+    /// `go_out` with a leg wound of `severity` (0 = none).
+    fn go_out_wounded(severity: u8, road_known: bool) -> (bool, u32, OutcomeView) {
+        let w = go_out(road_known, |e, who| {
+            if severity == 0 {
+                return;
+            }
+            let now = e.st.now;
+            let body = e.st.people.get_mut(who).and_then(|p| p.body.as_mut());
+            body.unwrap().wounds.push(we_body::types::Wound::new(
+                WoundId(1),
+                we_core::scale::BodyPart::LeftLeg,
+                we_contracts::scales::WoundKind::Cut,
+                severity,
+                0.0,
+                now,
+            ));
+        });
+        (w.done, w.minutes, w.view)
+    }
+
+    /// requests:REQ-BODY-2: the move of the menu takes the minutes of the road oracle, so the age of
+    /// the walker and the ground outside set the minutes of the act and the time he is busy.
+    #[test]
+    fn the_go_move_takes_the_walkers_own_minutes_on_the_ground_of_the_moment() {
+        // Everybody is unloaded, so only the age and the ground differ.
+        let walk = |age: f64, rain_mm_h: f64| {
+            let w = go_out(true, |e, who| {
+                let p = e.st.people.get_mut(who).unwrap();
+                p.ext.gear.clear();
+                p.body.as_mut().unwrap().profile.age = age;
+                e.or.cfg.mud_rain_mm = Some(5.0);
+                e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(WeatherSample {
+                    air_c: 16.0,
+                    rh: 0.6,
+                    wind_m_s: 2.0,
+                    cloud: 0.4,
+                    precip_mm_h: rain_mm_h,
+                    snow_mm_h: 0.0,
+                })));
+            });
+            let what = format!("age {age}, rain {rain_mm_h} mm/h");
+            let road = w.road.expect("the road is known");
+            assert!(w.done, "{what}");
+            assert_eq!(i64::from(w.minutes), (road.ceil() as i64).max(1), "{what}: road {road}");
+            assert_eq!(w.busy, i64::from(w.minutes), "{what}");
+            w.minutes
+        };
+        let adult = walk(30.0, 0.0);
+        let child = walk(3.0, 0.0);
+        let mud = walk(30.0, 3.0);
+        assert!(child > adult, "a child of 3: {child} vs {adult} min");
+        assert!(mud > adult, "mud: {mud} vs {adult} min");
+    }
+
+    /// s01 3.9: a walk over open ground in the rain records that its mud is undecided; without rain,
+    /// with the owner's threshold, on the way between two rooms, or when nobody went it does not.
+    #[test]
+    fn a_walk_in_the_rain_records_the_undecided_mud() {
+        let walk = |rain_mm_h: f64, mud_rain_mm: Option<f64>, roofed: bool, lame: bool| {
+            let w = go_out(true, |e, who| {
+                e.or.cfg.mud_rain_mm = mud_rain_mm;
+                let p = e.st.people.get_mut(who).unwrap();
+                let site = p.core.site;
+                if lame {
+                    p.body.as_mut().unwrap().wounds.push(we_body::types::Wound::new(
+                        WoundId(1),
+                        we_core::scale::BodyPart::LeftLeg,
+                        we_contracts::scales::WoundKind::Cut,
+                        5,
+                        0.0,
+                        e.st.now,
+                    ));
+                }
+                if roofed {
+                    for p in &mut e.graphs.get_mut(&site).unwrap().graph.places {
+                        p.light = we_contracts::scales::Light::Indoor;
+                        p.medium = we_contracts::scales::PlaceMedium::Land;
+                    }
+                }
+                e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(WeatherSample {
+                    air_c: 16.0,
+                    rh: 0.6,
+                    wind_m_s: 2.0,
+                    cloud: 0.4,
+                    precip_mm_h: rain_mm_h,
+                    snow_mm_h: 0.0,
+                })));
+            });
+            assert_eq!(w.done, !lame);
+            w.mud_gap
+        };
+        assert!(walk(3.0, None, false, false));
+        assert!(!walk(0.0, None, false, false), "no rain");
+        assert!(!walk(3.0, Some(5.0), false, false), "a decided threshold");
+        assert!(!walk(3.0, None, true, false), "no open ground on the way");
+        assert!(!walk(3.0, None, false, true), "nobody walked");
+    }
+
+    /// A worse leg makes the way longer, and the worst one stops it: it never falls back to the
+    /// pace of a healthy adult, on a known road or on an unknown one.
+    #[test]
+    fn who_cannot_walk_does_not_go() {
+        for road_known in [true, false] {
+            let (done, healthy, view) = go_out_wounded(0, road_known);
+            assert!(done && healthy > 1, "road {road_known}: {healthy} min");
+            assert_eq!((view.feel, view.refusal), (Feel::Done, None));
+
+            let (done, lame, view) = go_out_wounded(4, road_known);
+            assert!(done, "road {road_known}: a lame leg still walks");
+            assert!(lame > 2 * healthy, "road {road_known}: {lame} vs {healthy} min");
+            assert_eq!((view.feel, view.refusal), (Feel::Done, None));
+
+            let (done, tried, view) = go_out_wounded(5, road_known);
+            assert!(!done, "road {road_known}: nobody arrives without a speed");
+            assert_eq!(tried, 1, "the attempt costs the minute");
+            assert_eq!(
+                (view.feel, view.refusal),
+                (Feel::Refused, Some(RefuseReason::BodyPosture))
+            );
+        }
     }
 }

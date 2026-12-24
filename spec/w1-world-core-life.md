@@ -810,7 +810,8 @@ guests without a core record never act.
 verbs)` (None -> stop); if the role's place label differs from `plan.where`, first **walk there**: run the verb
 "go to place" for the person at minute `pm` with target = `place graph id of the label` (3.21.2); if it succeeded
 with `road > 0` minutes set `plan.where = label` (failure or missing verb = instantaneous relocation, the legacy
-behaviour); then run the chosen request at `pm + road` with `commit = false`. Success (`out.n > 0`, i.e. it passed
+behaviour) [Rust, DECISIONS.md 26: a person whose body cannot walk is not relocated; `flee` and a shift that needs a
+commute are refused with `body.impossible`, any other verb is done where he stands]; then run the chosen request at `pm + road` with `commit = false`. Success (`out.n > 0`, i.e. it passed
 the judge) -> return `(role, road + out.cost.minutes)`; a judge refusal adds the verb to `refused` and retries.
 After 3 refusals the person just waits `MIN_MINUTES` without a log row.
 
@@ -849,7 +850,7 @@ each actor's consecutive `pm` satisfy `pm_next = pm + max(cost.minutes, 30)`; `(
      continue;
    * else if `clock > daily_m`: `deaths += body_tick(pid, daily_m, clock, dice, weather)`; `daily_m = clock`.
    So the body integrates **continuously on every clock move**, not once a day.
-   [Rust, DECISIONS.md 24: after its step each living person's body, adults included, is aged to the absolute identity
+   [Rust, DECISIONS.md 25: after its step each living person's body, adults included, is aged to the absolute identity
    age, `Body::grow_to` (s06 8.10), every day and not at birthdays or monthly, so children grow and the age-bound
    norms of adults follow; also at the end of a folded stretch (the skipped days of a catch-up, the rollup), where no
    body steps. A body held by a scene is left alone and catches up at the next
@@ -1092,7 +1093,9 @@ arrivals `[{person, place, t}]`, mirrored.
 `travel.minutes(travel.route(graph, from, to), speed_fn, None, graph, body_view = {age})`; unknown speed -> None.
 [Rust: `WorldOracles::road_minutes(st, who, from, to, at)` walks at the pace of the person's own body (age, wounds,
 effort, carried gear) on the ground and in the light outside at `at`, the minute he sets out, never the world clock;
-links between two inside places are walked on a level dry floor. No bicycle yet.]
+links between two inside places are walked on a level dry floor (s06 3.6 TERRAIN_ETA floor 1.0; dry earth outside 1.1).
+Rain on the ground outside while `env.mud_rain_mm` has no value is walked as an unknown surface, and the walk records
+the gap `env.mud_rain_mm` once (s01 3.9). No bicycle yet.]
 `speed_fn(kind, medium, env)`: only on land; walking = `locomotion.speed_ms({age}, "walk", env)`; on links of kind
 street or road the maximum of walking and **bicycle** speed if the person owns a bicycle (thing "велосипед") and it is
 parked at the departure place: `transport.bike_speed_ms(power = exertion.critical_power_w(effort_of_view(view)),

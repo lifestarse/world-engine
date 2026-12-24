@@ -215,16 +215,30 @@ Still open (new):
   `req_sim_29_an_unfit_wound_is_one_gap_of_the_world`, `req_sim_29_an_unfit_wound_of_a_creature_is_one_gap`
   (`src/tests_body_wiring.rs`) and we-world `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`.
 - life:WB-07 DONE, not yet built: `daily::age_body` ages each living person's body after its daily step and at the end
-  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 24). Goldens will move, see the list below; none was blessed.
+  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 25). Goldens will move, see the list below; none was blessed.
 - DONE, not yet built (REQ-BODY-2): roads are walked at the pace of the person (`oracles::WalkPace`,
   `WorldOracles::road_minutes`), no longer at `WALK_KMH`. `road_lead`, `role_road_minutes` and we-mind
   `DailyWorld::road_minutes` take the minute the person sets out: the road depends on the weather, and the world clock
-  depends on how an advance is cut (test `a_commute_reads_the_weather_of_its_own_minute`).
+  depends on how an advance is cut (tests `a_commute_reads_the_weather_of_its_own_minute`,
+  `a_flight_reads_the_weather_of_its_own_minute`; on the scheduler's path in agents.rs
+  `the_queue_reads_the_commute_at_the_personal_minute`, `commutes_in_changing_weather_are_step_size_independent`; in
+  we-mind agency/queue.rs `the_road_is_read_at_the_departure_minute_of_each_turn`).
+  Roads inside a building are walked on `Ground::Floor` (`MoveEnv::on_floor`, shared with scenes and fights).
+  A commute, a flight or a `go` in the rain without `mud_rain_mm` records the gap `env.mud_rain_mm`
+  (`WorldOracles::road_mud_unknown`, subject `ROAD_MUD_ABOUT`; tests `a_commute_in_the_rain_records_the_undecided_mud_once`,
+  `a_flight_in_the_rain_records_the_undecided_mud_once`, we-world `a_walk_in_the_rain_records_the_undecided_mud`).
+  Whoever cannot walk the road neither flees nor commutes (`action::cannot_walk`, DECISIONS.md 26, test
+  `who_cannot_walk_neither_flees_nor_commutes`).
 - DONE, not yet built: `SimConfig.mud_rain_mm` (owner value, None by default; pending key `sim.mud_rain_mm`).
   OPEN: `WorldConfig.env.mud_rain_mm` of we-contracts is a second home of the value; nothing maps a `WorldConfig` to
   `EngineConfig` yet.
-- OPEN, cost: every plan of an NPC away from its workplace reads the terrain slope, the sun and three weather hours for
-  its commute. Measure it on a planet; the slope of a site is constant and can be cached.
+- DONE, not yet built (cost): the commute lead is computed once per person and minute, and only when there is a shift
+  (`Daily::lead`, test `a_decision_reads_its_commute_once`). Within one `run_npcs` call the slope of a site is read once
+  and its outside environment once a minute for everybody (`Daily::outside`, test
+  `the_outside_of_a_site_is_read_once_a_minute`).
+  OPEN, cost: the way home is routed again on a retry; `action::cannot_walk` computes the road of a flight, a shift or a
+  way home a second time, without the cache; the check for undecided mud reads the weather window again on every turn with
+  a road while `mud_rain_mm` is unset. Measure on a planet.
 - Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN. Branch
   fix/r1-hazards-places changes the hazards code.
 
@@ -245,11 +259,16 @@ Causes:
    serialized field `SimConfig.mud_rain_mm` (inside `EngineConfig`) does the same.
 2. `d1`, `d30`, `y1`, `y1000` and `after_30h`: life:WB-07. `daily::age_body` runs at every local-day boundary and
    rewrites the age, height, body water, effort and `phys` of every living resident no scene holds; a child also gains
-   mass. The bodies are in the snapshot. No seed escapes it. In `y1000` everybody dies in the skip, but the dead keep
-   the body they had aged to. The commute minutes of
-   NPCs change too (`WalkPace`).
+   mass. The bodies are in the snapshot. No seed escapes it. In `y1000` everybody dies in the skip; `rollup` ages each
+   body to the scheduled death before it settles the deaths, so the dead keep the body of their age at death (tests
+   `nobody_ages_past_the_death_inside_skipped_days`,
+   `a_child_who_dies_inside_a_rollup_leaves_the_body_of_its_death_whatever_the_split` in `src/daily.rs`, not yet run).
+   The commute minutes of NPCs change too (`WalkPace`), and a world where an NPC walks a road in the rain holds the extra
+   gap `env.mud_rain_mm` in its snapshot.
 3. scenes.json: the air of a scene body has its real humidity (it was read as saturated), and the speeds of the cast
    and of the fight follow the ground, the light and the load (requests/we-world.md, `load_speeds`, `fight_ground`).
+   Any lying snow is Poor footing, a newcomer brings his sleep, pain and needs, and a scene in frost records the gap
+   `env.snow_cover`.
 
 What must hold; anything else is a regression, not a golden to bless:
 - Cause 1 is the only one that reaches the `genesis` keys: nobody is aged or stepped before the first advance. Check it

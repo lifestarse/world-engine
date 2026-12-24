@@ -771,8 +771,8 @@ pub fn rollup_with(st: &mut WorldState, or: &WorldOracles, to: Instant) -> Vec<S
 }
 
 /// Folds every local day up to `to` into one `Rollup` per site: no per-day systems run, cursors
-/// and plans jump, bodies age to the end of the fold (`age_body`), natural deaths are settled. Used
-/// for skips longer than `max_catchup_days`.
+/// and plans jump, bodies age to the end of the fold or to the death inside it (`age_body`), then
+/// natural deaths are settled. Used for skips longer than `max_catchup_days`.
 pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let ids: Vec<SiteId> = st.sites.keys().collect();
@@ -793,25 +793,29 @@ pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
             s.daily_done = t;
         }
     }
-    out.extend(settle_deaths(st, to));
-    let pids: Vec<PersonId> = st.people.keys().collect();
+    // Bodies age before the deaths are settled, as in `catch_up_timed`: whoever dies inside the fold
+    // leaves a body of the age of the death, not of the age before the fold.
+    let pids: Vec<PersonId> = st.people.iter().filter(|(_, p)| p.core.alive).map(|(id, _)| id).collect();
     let mut unaged: Vec<String> = Vec::new();
+    for &pid in &pids {
+        let Some(p) = st.people.get_mut(pid) else { continue };
+        unaged.extend(age_body(p, p.cursor.max(to)).err());
+    }
+    for about in unaged {
+        out.extend(st.gap(BODY_AGE_GAP, about));
+    }
+    out.extend(settle_deaths(st, to));
     for pid in pids {
         let Some(p) = st.people.get_mut(pid) else { continue };
         if !p.core.alive {
             continue;
         }
-        let lived = p.cursor.max(to);
-        p.cursor = lived;
-        unaged.extend(age_body(p, lived).err());
+        p.cursor = p.cursor.max(to);
         let old = p.plan.busy_until;
         if old < to.minute().0 {
             p.plan.busy_until = to.minute().0;
             st.schedule_wake(pid, Some(old));
         }
-    }
-    for about in unaged {
-        out.extend(st.gap(BODY_AGE_GAP, about));
     }
     out
 }
@@ -1146,18 +1150,49 @@ mod body_age_tests {
     fn nobody_ages_past_the_death_inside_skipped_days() {
         let mut or = oracles(false);
         or.cfg.max_catchup_days = 0;
-        let (mut st, ids) = world(73, &or);
-        let who = ids[2];
-        let dies = st.now.saturating_add(Span::std_days(3));
-        st.people.get_mut(who).expect("person").core.dies = dies;
-        let until = st.now.saturating_add(Span::std_days(30));
-        let age0 = body(&st, who).profile.age;
-        catch_up(&mut st, &or, until);
-        let core = &st.people.get(who).expect("person").core;
-        assert!(!core.alive);
-        assert_eq!(core.dies, dies);
-        let age = body(&st, who).profile.age;
-        assert!(age > age0, "aged up to the death: {age0} -> {age}");
-        assert!((age - core.age_years(dies)).abs() < 1e-9, "{age} vs {} at death", core.age_years(dies));
+        for path in ["catch_up", "rollup"] {
+            let (mut st, ids) = world(73, &or);
+            let who = ids[2];
+            let dies = st.now.saturating_add(Span::std_days(3));
+            st.people.get_mut(who).expect("person").core.dies = dies;
+            let until = st.now.saturating_add(Span::std_days(30));
+            let age0 = body(&st, who).profile.age;
+            if path == "rollup" {
+                rollup(&mut st, until);
+            } else {
+                catch_up(&mut st, &or, until);
+            }
+            let core = &st.people.get(who).expect("person").core;
+            assert!(!core.alive, "{path}");
+            assert_eq!(core.dies, dies, "{path}");
+            let age = body(&st, who).profile.age;
+            assert!(age > age0, "{path}: aged up to the death: {age0} -> {age}");
+            assert!((age - core.age_years(dies)).abs() < 1e-9, "{path}: {age} vs {} at death", core.age_years(dies));
+        }
+    }
+
+    #[test]
+    fn a_child_who_dies_inside_a_rollup_leaves_the_body_of_its_death_whatever_the_split() {
+        let or = oracles(false);
+        let years = |y: i64| Span::minutes(y * MINUTES_PER_YEAR);
+        // The 8-year-old of the shared world dies at 70; the folds end at the given ages.
+        let fold = |ends: &[i64]| {
+            let (mut st, ids) = world(74, &or);
+            let core = &mut st.people.get_mut(ids[4]).expect("child").core;
+            let born = core.born;
+            core.dies = born.saturating_add(years(70));
+            let cm0 = body(&st, ids[4]).profile.cm;
+            for &y in ends {
+                rollup(&mut st, born.saturating_add(years(y)));
+            }
+            assert!(!st.people.get(ids[4]).expect("child").core.alive);
+            let b = body(&st, ids[4]);
+            assert!(b.profile.cm > cm0, "grew up before the death: {cm0} -> {}", b.profile.cm);
+            (b.profile.age, b.profile.cm, b.needs.reserves.kg)
+        };
+        let (one, two) = (fold(&[100]), fold(&[40, 100]));
+        assert_eq!((one.0, two.0), (70.0, 70.0));
+        assert!((one.1 - two.1).abs() < 1e-9, "cm: {} in one fold, {} in two", one.1, two.1);
+        assert!((one.2 - two.2).abs() < 1e-9, "kg: {} in one fold, {} in two", one.2, two.2);
     }
 }

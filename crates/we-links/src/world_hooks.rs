@@ -11,6 +11,7 @@ use we_contracts::scales::{PlaceKind, TravelMode};
 use we_contracts::space::{Place, PlaceGraph, Transit};
 use we_core::id::{ActorId, PersonId};
 use we_core::time::{Instant, Span};
+use we_sim::oracles::{walk_minutes, WalkPace};
 use we_sim::{WorldOracles, WorldState};
 use we_space::graph::PathOpts;
 use we_space::public::DayAt;
@@ -35,7 +36,7 @@ pub enum HookRefusal {
     UnknownTarget,
     /// The actor is already at the target place.
     AlreadyThere,
-    /// No path (or an infinite one) to the target.
+    /// No path (or an infinite one) to the target, or the actor cannot walk it.
     NoPath,
 }
 
@@ -184,35 +185,15 @@ impl<'a> WorldActionContext<'a> {
         }
     }
 
-    /// Walking speed of the person, m/s: the body's walk on flat ground with the carried gear,
-    /// else the default walk (we-space `WALK_KMH`).
-    pub fn walk_ms(&self, actor: PersonId, at: Instant) -> f64 {
-        let fallback = we_space::transport::WALK_KMH / 3.6;
-        let Some(body) = self.st.people.get(actor).and_then(|p| p.body.as_ref()) else { return fallback };
-        let view = body.mover_view(we_sim::gear::gear_kg(self.st, actor), &self.st.step_ctx(actor, at), &self.or.body);
-        let v = we_body::locomotion::speed_ms(&view, we_body::locomotion::Gait::Walk, &we_body::locomotion::MoveEnv::default(), &self.or.body);
-        if v.is_finite() && v > 0.0 {
-            v
-        } else {
-            fallback
-        }
-    }
-
-    /// `travel.minutes(from, to)` (w2 10): road minutes over the place graph at the person's
-    /// walking speed; 0 when from == to; None without a graph or a route.
+    /// `travel.minutes(from, to)` (w2 10): road minutes over the place graph at the person's own pace
+    /// at `at` (`WalkPace`: his body and gear, the ground, weather and light outside), by the same rule
+    /// as the roads of a settlement (`we_sim::oracles::walk_minutes`). 0 when from == to; None without a
+    /// graph or a route, and for a person whose speed is unknown or who cannot walk there.
     pub fn travel_minutes(&self, actor: PersonId, from: PlaceId, to: PlaceId, at: Instant) -> Option<f64> {
         if from == to {
             return Some(0.0);
         }
-        let g = self.graph?;
-        let r = we_space::route::route(g, from, to, &self.path);
-        if !r.ok {
-            return None;
-        }
-        let v = self.walk_ms(actor, at);
-        let speed = move |_k: we_contracts::scales::LinkKind, _m: we_contracts::scales::PlaceMedium, _p: &Place| Some(v);
-        let t = we_space::route::route_minutes(g, &r, &speed, None, None, &self.path).ok()?;
-        (t.minutes.is_finite() && t.minutes >= 0.0).then_some(t.minutes)
+        walk_minutes(self.graph?, from, to, &WalkPace::of(self.st, self.or, actor, at)?, &self.path)
     }
 
     /// `whereabouts.start_move` (w2 10): resolves the target place; the minutes are the fixed
@@ -245,7 +226,98 @@ impl<'a> WorldActionContext<'a> {
         out.insert("hands", format!("{:?}", self.species_hands(actor)));
         out.insert("place", format!("{:?}", self.place_of(actor)));
         out.insert("species", format!("{:?}", self.species_of(actor)));
-        out.insert("walk_ms", format!("{:.3}", self.walk_ms(actor, at)));
+        out.insert("walk_pace", format!("{:?}", WalkPace::of(self.st, self.or, actor, at)));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use we_body::types::LocCause;
+    use we_contracts::scales::{Light, LinkKind, PlaceMedium};
+    use we_contracts::space::Link;
+    use we_core::id::{CellId, SiteId};
+    use we_sim::oracles::GraphRoads;
+    use we_sim::{PersonInit, SiteState, WeatherOracle, WeatherSample};
+
+    const ROOM: PlaceId = PlaceId(1);
+    const HALL: PlaceId = PlaceId(2);
+    const STREET: PlaceId = PlaceId(3);
+    const SHOP: PlaceId = PlaceId(4);
+
+    /// Constant weather of 0.6 humidity and a light wind; all its precipitation is snow.
+    struct Still {
+        air_c: f64,
+        snow_mm_h: f64,
+    }
+
+    impl WeatherOracle for Still {
+        fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
+            Some(WeatherSample { air_c: self.air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: self.snow_mm_h, snow_mm_h: self.snow_mm_h })
+        }
+    }
+
+    fn spot(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
+        Place { id, kind, name: String::new(), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None }
+    }
+
+    /// room - hall - street - shop, 300 m each.
+    fn town(site: SiteId) -> PlaceGraph {
+        let link = |a: PlaceId, b: PlaceId, kind: LinkKind| Link { a, b, kind, length_m: Some(300.0), door_id: None };
+        PlaceGraph {
+            seed: crate::fixtures::SEED,
+            settlement: site,
+            places: vec![spot(ROOM, PlaceKind::Room, Light::Indoor), spot(HALL, PlaceKind::Hall, Light::Indoor), spot(STREET, PlaceKind::Street, Light::Outdoor), spot(SHOP, PlaceKind::Shop, Light::Indoor)],
+            links: vec![link(ROOM, HALL, LinkKind::Door), link(HALL, STREET, LinkKind::Door), link(STREET, SHOP, LinkKind::Street)],
+            doors: Vec::new(),
+            home: None,
+            work: None,
+        }
+    }
+
+    /// The hook and the settlement roads of we-sim give one answer for one road: in dry weather, in
+    /// snow and for a body that cannot walk, which gets no transit at some default speed.
+    #[test]
+    fn a_world_move_takes_the_road_minutes_of_the_settlement() {
+        let (mut st, _) = crate::fixtures::world();
+        let site = SiteId { cell: CellId(1), nth: 0 };
+        st.add_site(SiteState::new(site, 50.0, 10.0, st.now));
+        let mut or = WorldOracles::bare();
+        let mut init = PersonInit::new("hook.pace", site);
+        init.age = Some(30.0);
+        let (me, _) = st.add_person(&or, init).expect("person");
+        st.whereabouts.place(ActorId::Person(me), ROOM, None, None).expect("placed");
+        let g = town(site);
+        or.roads = Some(Arc::new(GraphRoads { graphs: [(site, g.clone())].into_iter().collect(), opts: PathOpts::default() }));
+        let now = st.now;
+        // (the whole way, the indoor link, the arrival of a move over the whole way)
+        let ask = |st: &WorldState, or: &WorldOracles| {
+            let cx = WorldActionContext::new(st, or, Some(&g));
+            for (a, b) in [(ROOM, SHOP), (SHOP, ROOM), (ROOM, HALL), (HALL, STREET), (SHOP, SHOP)] {
+                assert_eq!(cx.travel_minutes(me, a, b, now), or.road_minutes(st, me, a, b, now), "{a:?} -> {b:?}");
+            }
+            let arrive = cx.start_move(me, &MoveTarget::Place(SHOP), None, now).map(|e| match e {
+                Effect::Transit { transit, .. } => transit.arrive,
+                e => panic!("not a transit: {e:?}"),
+            });
+            (cx.travel_minutes(me, ROOM, SHOP, now), cx.travel_minutes(me, ROOM, HALL, now), arrive)
+        };
+
+        or.weather = Some(Arc::new(Still { air_c: 10.0, snow_mm_h: 0.0 }));
+        let (dry, dry_in, _) = ask(&st, &or);
+        or.weather = Some(Arc::new(Still { air_c: -10.0, snow_mm_h: 2.0 }));
+        let (snow, snow_in, arrive) = ask(&st, &or);
+        let (dry, snow) = (dry.expect("a dry road"), snow.expect("a snowy road"));
+        assert!(snow > dry, "snow {snow} vs dry {dry}");
+        assert!(dry_in.is_some());
+        assert_eq!(snow_in, dry_in, "no snow inside");
+        assert_eq!(arrive, Ok(now.saturating_add(Span::minutes(snow.ceil() as i64))));
+
+        st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("body").vit.loc_cause = Some(LocCause::Shock);
+        assert_eq!(ask(&st, &or), (None, None, Err(HookRefusal::NoPath)), "unconscious");
+        st.people.get_mut(me).expect("me").body = None;
+        assert_eq!(ask(&st, &or), (None, None, Err(HookRefusal::NoPath)), "no body, no known speed");
     }
 }
