@@ -90,7 +90,8 @@ impl Record for PlanetConditions {
     }
 }
 
-/// One species of a biosphere. Fields name..p_max_bar equal society's SPECIES_KEYS.
+/// One species of a biosphere. Society copies the fields it needs by name (we-society
+/// `tech::Species::from_profile`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpeciesProfile {

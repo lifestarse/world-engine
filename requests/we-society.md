@@ -107,7 +107,7 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
 Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 24.
+blessed. Decision and deviations: DECISIONS.md 25.
 
 - RESOLVED: item 4 - `we_links::social::ChecksPersuader` implements `address::Persuader` over the we-checks `persuade`.
   `KeyedPersuader` is removed. `Persuader::persuade` returns a `Result`, and a check without an answer fails the whole

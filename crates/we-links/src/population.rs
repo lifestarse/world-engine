@@ -138,8 +138,9 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
 
 /// Puts a person's standing on a scene actor, the inputs of the status rule (w2 3.9): occupation,
 /// monthly income (the unit of `SiteState::ref_income`, which gives the median) and the rank of the
-/// squad he serves in, numbered as `social::post_of` reads it (w1 3.22.4: Sergeant = Ten,
-/// Captain = Hundred; a private has no post).
+/// squad he serves in. The income is the person's own (`Econ.income`: wage or dues), not that of the
+/// household; zero adds no income term to the status. The rank is numbered as `social::post_of`
+/// reads it (w1 3.22.4: Sergeant = Ten, Captain = Hundred; a private has no post).
 pub fn apply_standing(a: &mut SceneActor, p: &we_sim::Person) {
     use we_sim::polity::Rank;
     a.job = p.core.occupation.clone();

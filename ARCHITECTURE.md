@@ -1785,10 +1785,14 @@ myworld/
   replay the rows after the snapshot's mark if any.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
-* Compatibility: `format` bumps on any change of state layout, RNG version, domain names or data hash;
-  version 1 offers no migration, only a clear `VersionMismatch`. The stamped `format` covers both the
-  we-core rows and files and the we-world snapshot: `SAVE_FORMAT` = we-core `FORMAT_VERSION` - 1 +
-  `SNAPSHOT_FORMAT` (DECISIONS.md 24).
+* Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`
+  (`we_world::engine`), the number stored in the snapshot itself; the manifest `format` (we-core
+  `FORMAT_VERSION`) bumps on any change of the record layout or of the RNG domain names, next to the engine,
+  RNG and data stamps of `Versions`. `SNAPSHOT_FORMAT` covers everything the snapshot embeds, the we-sim
+  `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
+  a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
+  it, so a change there bumps both.) Version 1 offers no migration, only a clear `VersionMismatch`
+  naming both sides, for the manifest or for another snapshot format.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
   without touching hashes, which are always over uncompressed bytes.
 
@@ -1817,7 +1821,7 @@ Unsolicited lines are only `{"event": ...}` after a `subscribe`.
 
 ~~~text
 -> {"id":1,"op":"hello"}
-<- {"id":1,"ok":true,"engine":"0.1.0","format":4,"now":{"minute":7257600000,"ms":0},"fingerprint":"9f..."}
+<- {"id":1,"ok":true,"engine":"0.1.0","format":1,"now":{"minute":7257600000,"ms":0},"fingerprint":"9f..."}
 -> {"id":2,"op":"candidates","filter":{"site":"...","adult":true,"limit":5}}
 <- {"id":2,"ok":true,"people":[{"person":"p_00c3...","age_band":"adult","site":"..."}]}
 -> {"id":3,"op":"attach","person":"p_00c3..."}

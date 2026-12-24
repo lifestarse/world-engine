@@ -220,3 +220,5 @@ Still open (new):
     profile up in `WorldOracles.model` by the person's species, and take mass and sex from it (`Life::genesis_body` /
     `young_body`, or a species argument of `make_profile`). `we_links::population::profile_of` also calls `make_profile`
     and must follow the same rule. Genesis reports the gap `world.genesis.species_body` for a native species until then.
+    In the same change switch we-world `control::life_stage` from the human timing to that of the species (we-cosmos
+    `timing_of`), and let speech, swimming, digging and the mouth of `dispatch::species_caps` follow the profile.

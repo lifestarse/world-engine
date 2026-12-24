@@ -113,8 +113,8 @@ pub fn age_years(born: Instant, now: Instant) -> f64 {
 
 /// \[NEW\] Coarse age band of the envelope [unverified]: child under 12, teen 12 to 17, adult 18
 /// to 54, elder from 55 standard years: the s03 `stage(sp, age)` values of the template human.
-/// Other species time their stages differently; the band is human-only until the facade exposes
-/// the life stage (requests/we-cli.md).
+/// The engine's `life_stage` uses the same bands for every species while the person model gives
+/// human ages (requests/we-sim.md item 39).
 pub fn age_band(years: f64) -> &'static str {
     if years < 12.0 {
         "child"

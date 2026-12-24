@@ -7,13 +7,12 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{versions, Engine, Snapshot};
+use crate::engine::{versions, Engine, Snapshot, SnapshotError, SNAPSHOT_FORMAT};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use we_core::canon;
 use we_core::id::EventSeq;
 use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
 use we_core::time::Epoch;
@@ -23,7 +22,7 @@ impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
     /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). The save's
-    /// format, engine, RNG and embedded-data versions must be this build's. Appends a `Resumed` row.
+    /// record and snapshot formats, engine, RNG and embedded-data versions must be this build's. Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
     }
@@ -46,8 +45,7 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        let snap: Snapshot =
-            canon::from_json_bytes(&bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
+        let snap = decode_for(&bytes)?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -277,16 +275,17 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
-    /// in-memory world is untouched when the save point cannot be read.
+    /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line. The save
+    /// point is checked before the record is rewound, so a refused one changes neither the record
+    /// nor the in-memory world. A save point of another snapshot format is refused with the same
+    /// typed error as in `open` (ARCHITECTURE.md 10.2).
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError> {
         self.refuse_if_degraded().map_err(RollbackError::Commit)?;
         if !self.record.save_points()?.contains(&to) {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe: Snapshot =
-            canon::from_json_bytes(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
+        let probe = decode_for(&kept)?;
         if probe.seed != self.seed {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
@@ -303,6 +302,44 @@ impl<S: EventStore> Engine<S> {
             .map(|_| ())
             .map_err(|e| RollbackError::Commit(e.to_string()))
     }
+}
+
+/// Why `decode_for` refused a snapshot; `open` and `rollback` report it as their own error.
+enum SnapshotRefusal {
+    /// Written under another `SNAPSHOT_FORMAT`.
+    Version { save: String, engine: String },
+    /// The bytes do not decode.
+    Unreadable(String),
+}
+
+impl From<SnapshotRefusal> for LoadError {
+    fn from(r: SnapshotRefusal) -> LoadError {
+        match r {
+            SnapshotRefusal::Version { save, engine } => LoadError::VersionMismatch { save, engine },
+            SnapshotRefusal::Unreadable(m) => LoadError::Snapshot(m),
+        }
+    }
+}
+
+impl From<SnapshotRefusal> for RollbackError {
+    fn from(r: SnapshotRefusal) -> RollbackError {
+        match r {
+            SnapshotRefusal::Version { save, engine } => RollbackError::VersionMismatch { save, engine },
+            SnapshotRefusal::Unreadable(m) => RollbackError::Snapshot(m),
+        }
+    }
+}
+
+/// Decodes a snapshot that this build can go on from: one of its `SNAPSHOT_FORMAT`
+/// (ARCHITECTURE.md 10.2).
+fn decode_for(bytes: &[u8]) -> Result<Snapshot, SnapshotRefusal> {
+    Snapshot::decode(bytes).map_err(|e| match e {
+        SnapshotError::Format(format) => SnapshotRefusal::Version {
+            save: format!("snapshot format {format}"),
+            engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+        },
+        SnapshotError::Decode(m) => SnapshotRefusal::Unreadable(m),
+    })
 }
 
 /// The planet record of a log: the first `PlanetMaterialized` row of the live line. Genesis

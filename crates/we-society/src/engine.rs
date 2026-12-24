@@ -130,6 +130,8 @@ pub struct MapLore {
     pub history: String,
     /// Where (and why) the history behind this map starts.
     pub origin: Option<HistoryOrigin>,
+    /// The genesis species the home was placed for; None for a map without a home.
+    pub species: Option<SpeciesId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -738,10 +740,11 @@ impl SocietyEngine {
         Ok(())
     }
 
-    /// The genesis world and species, with the genesis tier checked at 'home_year'.
+    /// The genesis world and species (`GenesisSpec::wanted_species`, else the lead species), with the
+    /// genesis tier checked at 'home_year'.
     fn genesis_world(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<(World, SpeciesId), SocietyError> {
         let w = self.world(h, c, b, self.genesis_mode(spec)?)?;
-        let sp = match spec.species {
+        let sp = match spec.wanted_species() {
             Some(id) => w.species.iter().find(|s| s.id == id).ok_or(SocietyError::SpeciesMissing)?.id,
             None => w.species[w.civ.world.lead_order().first().copied().unwrap_or(0)].id,
         };
@@ -917,7 +920,8 @@ impl SocietyEngine {
     /// everybody in the first hot season).
     pub fn try_genesis_home_where(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
         let (w, species) = self.genesis_world(h, c, b, spec, year)?;
-        let (map, lore) = self.map_with(&w, year, year.0.max(0.0).floor() as Year, true)?;
+        let (map, mut lore) = self.map_with(&w, year, year.0.max(0.0).floor() as Year, true)?;
+        lore.species = Some(species);
         let seed = w.seed;
         let st = stream(seed, DOM_HOME);
         let in_town = st.unit("in-town") < tech(map.tech).urban;
@@ -1325,6 +1329,32 @@ pub(crate) mod tests {
         assert_eq!(sched.try_genesis_home(&h, &c, &b, &wrong, CosmicYear(Y)).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Bronze, have: TechTier::Iron });
         let missing = GenesisSpec { species: Some(SpeciesId(99)), ..Default::default() };
         assert_eq!(e.try_genesis_home(&h, &c, &b, &missing, CosmicYear(Y)).unwrap_err(), SocietyError::SpeciesMissing);
+    }
+
+    /// The home belongs to the wanted species: the human on the Earth preset also where a native
+    /// outweighs them, the lead species elsewhere, and the named one wherever a species is named.
+    #[test]
+    fn the_genesis_home_is_placed_for_the_wanted_species() {
+        use we_contracts::genesis::PlanetPreset;
+        let h = handle();
+        let c = conditions(&h);
+        let native = SpeciesProfile { fire: true, tech_cap: 16, ..profile(2, false, Habitat::Land) };
+        let b = Biosphere { species: vec![profile(1, true, Habitat::Land), native], shares: vec![0.3, 0.7], ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        for (planet_preset, species, want) in [
+            (PlanetPreset::Earth, None, SpeciesId(1)),
+            (PlanetPreset::Earth, Some(SpeciesId(2)), SpeciesId(2)),
+            (PlanetPreset::default(), None, SpeciesId(2)),
+            (PlanetPreset::default(), Some(SpeciesId(1)), SpeciesId(1)),
+        ] {
+            let spec = GenesisSpec { planet_preset, species, ..Default::default() };
+            let (m, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+            assert_eq!(lore.species, Some(want), "{spec:?}");
+            let city = m.settlements.iter().find(|s| s.settlement_id == home.city_id).unwrap();
+            assert!(city.species.iter().any(|x| x.species_id == want && x.people > 0), "{spec:?}: {:?}", city.species);
+            // A map alone has no home, so it names no species.
+            assert_eq!(e.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y)).unwrap().1.species, None);
+        }
     }
 
     #[test]

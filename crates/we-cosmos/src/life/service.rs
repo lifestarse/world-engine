@@ -140,15 +140,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The first violated rule of a contract record, as a `BadArg` that names the field.
-fn check_record<T: Record>(r: &T, what: &'static str) -> CosmosResult<()> {
-    r.check().map_err(|e| CosmosError::BadArg(e.field().unwrap_or(what)))
-}
-
 /// Conditions the life model may answer for: a valid record without a non-finite number anywhere
 /// (the record rules leave the years of the life window unchecked).
 fn check_conditions(c: &PlanetConditions) -> CosmosResult<()> {
-    check_record(c, "planet conditions")?;
+    c.check()?;
     c.try_fingerprint().map(drop).map_err(|_| CosmosError::BadArg("planet conditions hold a non-finite number"))
 }
 
@@ -271,6 +266,11 @@ impl LifeService {
         Some(Biosphere { planet: c.planet.clone(), epoch: b.epoch, year: CosmicYear(year), species: b.profiles.clone(), shares: b.shares.clone(), genesis: false })
     }
 
+    /// The template alone, shares (1.0); it asks nothing about the planet.
+    fn template_only(c: &PlanetConditions, year: f64) -> Biosphere {
+        Biosphere { planet: c.planet.clone(), epoch: epoch_of(year), year: CosmicYear(year), species: vec![human_profile()], shares: vec![1.0], genesis: true }
+    }
+
     /// The founder biosphere: the template only, shares (1.0). Refused where the template cannot live.
     pub fn founder_biosphere(&self, c: &PlanetConditions, year: f64) -> CosmosResult<Biosphere> {
         if !year.is_finite() {
@@ -279,31 +279,37 @@ impl LifeService {
         if !human_can_live(c) {
             return Err(CosmosError::FounderUnfit);
         }
-        Ok(Biosphere { planet: c.planet.clone(), epoch: epoch_of(year), year: CosmicYear(year), species: vec![human_profile()], shares: vec![1.0], genesis: true })
+        Ok(LifeService::template_only(c, year))
     }
 
     /// [NEW] The biosphere a genesis starts from (DECISIONS.md: no canon, "species None = the lead
-    /// sapient species of the biosphere"). In order: the natural biosphere of the year when it
-    /// exists (and holds the requested species, if one is requested); the template alone when the
-    /// template is requested or the planet suits it; otherwise the native species the planet would
-    /// grow if this epoch had minds; as the last resort the template alone. A non-finite year and
-    /// invalid conditions are errors.
+    /// sapient species of the biosphere"). The natives are the natural biosphere of the year or,
+    /// when it has none, the species a living planet would grow if this epoch had minds.
+    /// * The template is requested (by id or by the Earth preset): the natural biosphere when it
+    ///   holds the template, else the template alone, whatever the planet.
+    /// * Another species is requested: the natives, which must hold it (`MissingSpecies`).
+    /// * No request: the natural biosphere, else the founder biosphere, else the natives; a planet
+    ///   that has none of them is `FounderUnfit`.
+    ///
+    /// A non-finite year and invalid conditions are errors.
     pub fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: f64) -> CosmosResult<Biosphere> {
         if !year.is_finite() {
             return Err(CosmosError::Life("year must be finite"));
         }
         check_conditions(c)?;
-        // [NEW] The Earth preset means the template species unless another one is requested.
-        let wanted = spec.species.or(matches!(spec.planet_preset, we_contracts::genesis::PlanetPreset::Earth).then_some(HUMAN_ID));
-        let template_only = || Biosphere { planet: c.planet.clone(), epoch: epoch_of(year), year: CosmicYear(year), species: vec![human_profile()], shares: vec![1.0], genesis: true };
-        Ok(match self.biosphere(c, year) {
-            Some(b) if wanted.is_none_or(|id| b.species(id).is_some()) => Biosphere { genesis: true, ..b },
-            _ if wanted == Some(HUMAN_ID) || human_can_live(c) => template_only(),
-            _ => match self.build_uncached(c, epoch_of(year), true) {
-                Some(b) if c.has_life => Biosphere { planet: c.planet.clone(), epoch: b.epoch, year: CosmicYear(year), species: b.profiles, shares: b.shares, genesis: true },
-                _ => template_only(),
-            },
-        })
+        // The society engine places the home for the same species (`GenesisSpec::wanted_species`).
+        let wanted = spec.wanted_species();
+        let natural = self.biosphere(c, year).map(|b| Biosphere { genesis: true, ..b });
+        let grown = || {
+            let b = c.has_life.then(|| self.build_uncached(c, epoch_of(year), true)).flatten()?;
+            Some(Biosphere { planet: c.planet.clone(), epoch: b.epoch, year: CosmicYear(year), species: b.profiles, shares: b.shares, genesis: true })
+        };
+        match (wanted, natural) {
+            (Some(HUMAN_ID), natural) => Ok(natural.filter(|b| b.species(HUMAN_ID).is_some()).unwrap_or_else(|| LifeService::template_only(c, year))),
+            (Some(id), natural) => natural.or_else(grown).filter(|b| b.species(id).is_some()).ok_or(CosmosError::MissingSpecies(id)),
+            (None, Some(b)) => Ok(b),
+            (None, None) => self.founder_biosphere(c, year).or_else(|unfit| grown().ok_or(unfit)),
+        }
     }
 
     /// The audit record of a biosphere (s03 4.3).
@@ -331,11 +337,10 @@ impl LifeService {
     /// Facts about a body of a profile at an age (development is the Python "imprint"). Like every
     /// method on a profile, it refuses an invalid one.
     pub fn body_facts(&self, p: &SpeciesProfile, age_years: f64) -> CosmosResult<BodyFacts> {
-        check_record(p, "species profile")?;
+        p.check()?;
         let age = biology::check_age(age_years)?;
-        let template = is_template(p);
         let t = timing_of(p);
-        Ok(BodyFacts { species_id: p.species_id, is_human: template, solo_mind: p.solo_mind, imprint: t.development(age), age_years: age })
+        Ok(BodyFacts { species_id: p.species_id, is_human: t.template, solo_mind: p.solo_mind, imprint: t.development(age), age_years: age })
     }
 
     /// A young body of a profile, drawn from the species' own sexes (the profile carries its sex
@@ -346,7 +351,7 @@ impl LifeService {
 
     /// Brain power of a profile at an age ([`biology::brain_power`] with the profile's own mass).
     pub fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> CosmosResult<f64> {
-        check_record(p, "species profile")?;
+        p.check()?;
         let age = biology::check_age(age_years)?;
         Ok(biology::brain_power(p.mass_kg, timing_of(p).maturity(Some(age))))
     }
@@ -378,7 +383,7 @@ pub fn profile_sexes(p: &SpeciesProfile) -> &'static [SexName] {
 /// `Timing::of` of the full record (same teen and old rules).
 pub fn timing_of(p: &SpeciesProfile) -> Timing {
     if is_template(p) {
-        Timing::of(&human())
+        Timing::of(&HUMAN)
     } else {
         Timing::of_profile(p.maturity_y, p.lifespan_y)
     }
@@ -389,7 +394,7 @@ pub fn timing_of(p: &SpeciesProfile) -> Timing {
 /// has the span of s03 3.33 `genesis_body_of`: the species' life, or a year more than an age past it (so
 /// the body is alive), never the span drawn for another age.
 fn profile_body(p: &SpeciesProfile, phase: Phase, sex: Option<usize>, age: Option<f64>, rng: Stream) -> CosmosResult<BodyDraft> {
-    check_record(p, "species profile")?;
+    p.check()?;
     let t = timing_of(p);
     let (age, span) = match age {
         Some(a) => (a, t.life_y.max(a + 1.0)),
@@ -596,17 +601,35 @@ mod tests {
         let rng = Stream::root(WorldSeed(1));
         let spec = GenesisSpec::default();
         assert!(Life::brain_power(&s, &good, 40.0).is_ok() && Life::young_body(&s, &good, rng).is_ok());
-        for (bad, field) in [
-            (SpeciesProfile { maturity_y: f64::NAN, ..good.clone() }, "species.maturity_y"),
-            (SpeciesProfile { maturity_y: 0.0, ..good.clone() }, "species.maturity_y"),
-            (SpeciesProfile { lifespan_y: f64::NAN, ..good.clone() }, "species.lifespan_y"),
-            (SpeciesProfile { mass_kg: f64::INFINITY, ..good.clone() }, "species.mass_kg"),
+        // The message names the field and the rule, so three bad values of one field read differently.
+        for (bad, field, rule) in [
+            (SpeciesProfile { maturity_y: f64::NAN, ..good.clone() }, "species.maturity_y", "not finite"),
+            (SpeciesProfile { maturity_y: 0.0, ..good.clone() }, "species.maturity_y", "0 outside [0, "),
+            (SpeciesProfile { maturity_y: 80.0, lifespan_y: 70.0, ..good.clone() }, "species.maturity_y", "maturity at or after the lifespan"),
+            (SpeciesProfile { lifespan_y: f64::NAN, ..good.clone() }, "species.lifespan_y", "not finite"),
+            (SpeciesProfile { mass_kg: f64::INFINITY, ..good.clone() }, "species.mass_kg", "not finite"),
+            (SpeciesProfile { tech_cap: 17, ..good.clone() }, "species.tech_cap", "above the highest tech tier"),
         ] {
-            let refused = |e: Option<PortError>| assert!(matches!(&e, Some(PortError::BadArg(m)) if m.contains(field)), "{field}: {e:?}");
+            let refused = |e: Option<PortError>| {
+                assert!(matches!(&e, Some(PortError::BadArg(m)) if m.contains(field) && m.contains(rule)), "{field}, {rule}: {e:?}");
+                let text = e.map(|e| e.to_string()).unwrap_or_default();
+                assert_eq!(text.matches("bad argument").count(), 1, "{text}");
+            };
             refused(Life::brain_power(&s, &bad, 40.0).err());
             refused(Life::body_facts(&s, &bad, WorldSeed(1), 40.0).err());
             refused(Life::young_body(&s, &bad, rng).err());
             refused(Life::genesis_body(&s, &bad, &spec, rng).err());
+        }
+        let capped = Life::brain_power(&s, &SpeciesProfile { tech_cap: 17, ..good }, 40.0).unwrap_err();
+        assert_eq!(capped.to_string(), "bad argument: species.tech_cap: above the highest tech tier");
+    }
+
+    #[test]
+    fn invalid_conditions_are_refused_with_the_broken_rule() {
+        let s = svc(0.0);
+        let bad = PlanetConditions { o2_bar: 2.0, pressure_bar: 1.0, ..addressed(8, 3) };
+        for e in [Life::biosphere(&s, &bad, CosmicYear(Y)).err(), Life::genesis_biosphere(&s, &bad, &GenesisSpec::default(), CosmicYear(Y)).err()] {
+            assert_eq!(e, Some(PortError::BadArg("o2_bar: partial pressure above total".to_string())));
         }
     }
 
@@ -710,7 +733,7 @@ mod tests {
         let mut heavy = c.clone();
         heavy.gravity_g = 1.9;
         assert_eq!(s.founder_biosphere(&heavy, Y), Err(CosmosError::FounderUnfit));
-        // Genesis: always some biosphere, marked as genesis, valid.
+        // Genesis on a living Earth-like world: always some biosphere, marked as genesis, valid.
         let spec = GenesisSpec::default();
         for i in 0..80 {
             let c = earthlike(13, i);
@@ -743,6 +766,56 @@ mod tests {
         let there = addressed(1, 1);
         assert!(Life::genesis_biosphere(&s, &there, &spec, CosmicYear(Y)).is_ok());
         assert!(matches!(Life::genesis_biosphere(&s, &there, &spec, CosmicYear(f64::INFINITY)), Err(PortError::BadArg(_))));
+    }
+
+    /// Too hot for the template, not for every native plan.
+    fn hot(c: PlanetConditions) -> PlanetConditions {
+        PlanetConditions { t_surface_k: 273.15 + 50.0, ..c }
+    }
+
+    /// A planet without life (a valid record).
+    fn lifeless(c: PlanetConditions) -> PlanetConditions {
+        PlanetConditions { has_life: false, land_plants: false, biosphere_from: None, minds_from: None, life_until: None, ..c }
+    }
+
+    #[test]
+    fn a_requested_species_is_on_the_planet_or_an_error() {
+        let s = svc(0.0);
+        let ask = |id| GenesisSpec { species: Some(id), ..GenesisSpec::default() };
+        let nobody = SpeciesId(12345);
+        let (mut natural, mut grown) = (0, 0);
+        for i in 0..60 {
+            let c = addressed(13, i);
+            for c in [c.clone(), hot(c.clone()), lifeless(c.clone())] {
+                assert_eq!(s.genesis_biosphere(&c, &ask(nobody), Y), Err(CosmosError::MissingSpecies(nobody)));
+                let port = Life::genesis_biosphere(&s, &c, &ask(nobody), CosmicYear(Y));
+                assert!(matches!(&port, Err(PortError::BadArg(m)) if m.contains(&nobody.to_string())), "{port:?}");
+            }
+            // A native is found whether or not the epoch has minds of its own, also on a planet
+            // that suits the template.
+            let there = s.biosphere(&c, Y);
+            *(if there.is_some() { &mut natural } else { &mut grown }) += 1;
+            let native = s.build_uncached(&c, epoch_of(Y), true).expect("an Earth-like world can grow minds");
+            for p in &native.profiles {
+                let g = s.genesis_biosphere(&c, &ask(p.species_id), Y).unwrap();
+                assert!(g.genesis && g.check().is_ok(), "{:?}", g.errors());
+                assert_eq!((&g.species, &g.shares), (&native.profiles, &native.shares));
+            }
+        }
+        assert!(natural > 0 && grown > 0, "{natural} {grown}");
+    }
+
+    #[test]
+    fn a_planet_nobody_can_live_on_has_no_genesis_biosphere() {
+        let s = svc(1.0);
+        let c = lifeless(addressed(13, 2));
+        assert!(c.check().is_ok(), "{:?}", c.errors());
+        let spec = GenesisSpec::default();
+        assert_eq!(s.genesis_biosphere(&c, &spec, Y), Err(CosmosError::FounderUnfit));
+        assert!(matches!(Life::genesis_biosphere(&s, &c, &spec, CosmicYear(Y)), Err(PortError::Unavailable { what: "biosphere", .. })));
+        // Only an explicit request puts the template there.
+        let asked = GenesisSpec { species: Some(HUMAN_ID), ..GenesisSpec::default() };
+        assert_eq!(s.genesis_biosphere(&c, &asked, Y).unwrap().species, vec![human_profile()]);
     }
 
     #[test]

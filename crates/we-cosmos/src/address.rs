@@ -150,7 +150,7 @@ pub fn validate(seed: WorldSeed, path: &[u64]) -> CosmosResult<Path> {
     for (index, &value) in path.iter().enumerate() {
         let f = fanout(seed, &path[..index]);
         if value >= f {
-            return Err(CosmosError::BadComponent { index, value: i128::from(value), fanout: f });
+            return Err(CosmosError::BadComponent { index, value, fanout: f });
         }
     }
     Ok(Path::from_slice(path))
@@ -160,7 +160,7 @@ pub fn validate(seed: WorldSeed, path: &[u64]) -> CosmosResult<Path> {
 pub fn path_from_i64<const N: usize>(path: [i64; N]) -> CosmosResult<[u64; N]> {
     let mut out = [0u64; N];
     for (index, &v) in path.iter().enumerate() {
-        out[index] = u64::try_from(v).map_err(|_| CosmosError::BadComponent { index, value: i128::from(v), fanout: 0 })?;
+        out[index] = u64::try_from(v).map_err(|_| CosmosError::NegativeComponent { index, value: v })?;
     }
     Ok(out)
 }
@@ -460,7 +460,7 @@ mod tests {
         assert!(validate(S, &[0, 0, 0, 5, n - 1]).is_ok());
         assert!(validate(S, &[0, 0, 0, 5, n]).is_err());
         assert!(matches!(validate(S, &[0; 10]), Err(CosmosError::PathTooLong(10))));
-        assert!(path_from_i64([0, -1, 0]).is_err());
+        assert_eq!(path_from_i64([0, -1, 0]), Err(CosmosError::NegativeComponent { index: 1, value: -1 }));
         assert_eq!(path_to_i64(path_from_i64([3, 4, 5]).unwrap()), [3, 4, 5]);
         assert_eq!(key(&[4, 70, 868]), "4/70/868");
         assert_eq!(key(&[]), "");

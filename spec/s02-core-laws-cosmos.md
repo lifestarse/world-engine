@@ -243,7 +243,7 @@ pub struct PlanetConditions {   // summary of the real physical planet; sole sou
     pub r#ref: PlanetRef, pub world_type: String, pub star_class: String, pub star_mass_sun: f64, pub star_age_gyr: f64,
     pub gravity_g: f64, pub pressure_bar: f64, pub o2_bar: f64, pub t_surface_k: f64,
     pub sea_fraction: f64, pub land_fraction: f64, pub ice_fraction: f64,
-    pub hydrothermal_vents: bool,   // [NEW] (plate tectonics or volcanism >= High) and a sea; see 3.9, s03 8.10, DECISIONS.md 24
+    pub hydrothermal_vents: bool,   // [NEW] (plate tectonics or volcanism >= High) and a sea; see 3.9, s03 8.10, DECISIONS.md 25
     pub solar_day_h: f64,    // = rotation_h when tidally locked (card solar_day_h is None)
     pub year_days: f64, pub has_life: bool, pub land_plants: bool,
     pub biosphere_from: Option<f64>, pub minds_from: Option<f64>, pub life_until: Option<f64>, pub fingerprint: String }
@@ -747,7 +747,7 @@ Service methods:
   solar_day_h or rotation_h if None), fingerprint = planet.fingerprint(). Round-trips through plain JSON.
   [NEW] hydrothermal_vents = (interior.plate_tectonics || interior.volcanism >= High) && the generated surface has at
   least one sea cell. It travels in the conditions, so life takes it from there and needs no side channel to the planet
-  (s03 3.30, 8.10; DECISIONS.md 24).
+  (s03 3.30, 8.10; DECISIONS.md 25).
 - snapshot_year(ref) = window.snapshot (timeline year the physical card corresponds to).
 - tube(query) -> iterator of TubeStar.
 - cache_info() = {planets: n, limit}.

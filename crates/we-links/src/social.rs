@@ -22,7 +22,7 @@ use we_checks::Judge;
 use we_core::id::ActorId;
 use we_mind::mind::traits::{traits_of, Trait, Traits};
 use we_society::address::{address_group, AddressKind, AddressOutcome, Ground, GroundKind, Hearer, PersuadeError, PersuadeVerdict, Persuader};
-use we_society::culture::CulturePack;
+use we_society::culture::{CulturePack, LandLaw};
 use we_society::scene as soc;
 use we_society::sides::Stance;
 use we_society::status::{self, AddressForm, Status, StatusCtx, StatusError, StatusInput};
@@ -311,28 +311,37 @@ fn offer_intimidate(s: &Scene, a: ActorId) -> Vec<Target> {
     }
 }
 
+/// The land law the statuses of the scene are judged by. An unknown one is a gap, and then the
+/// customary (communal) law stands in, under which nobody has an estate.
+fn land_law(s: &mut Scene) -> LandLaw {
+    if s.society.land_law.is_none() {
+        s.gap(LinkId::Society, "society.no_land_law", format!("{:?}", s.site));
+    }
+    s.society.land_law.unwrap_or_default()
+}
+
 /// Status of an actor by the society rules, from what the scene knows: job, post (the rank), income
-/// against the settlement median, age, sex. Estates exist under the default (customary) land law; a
-/// town scene is urban.
-fn status_in(s: &Scene, x: ActorId) -> Result<Status, StatusError> {
+/// against the settlement median, age, sex. Estates (and the scores of clergy and nobility) exist
+/// only under a feudal land law (s04b D.1); a town scene is urban.
+fn status_in(s: &Scene, x: ActorId, land_law: LandLaw) -> Result<Status, StatusError> {
     let me = s.actor(x);
     let job = s.society.prof.get(&x).and_then(|p| p.job.clone()).or_else(|| me.and_then(|p| p.job.clone()));
     let input = StatusInput { occupation: job, post: me.and_then(|p| post_of(p.rank)), income: me.and_then(|p| p.income), age_y: me.map(|p| p.sheet.age_years), sex: me.and_then(|p| p.sheet.sex), ..Default::default() };
-    let ctx = StatusCtx { urban: s.place_tags.contains("urban"), median_income: s.society.median_income, ..StatusCtx::default() };
+    let ctx = StatusCtx { land_law, urban: s.place_tags.contains("urban"), median_income: s.society.median_income, ..StatusCtx::default() };
     status::status_of(&input, &ctx, CulturePack::default_pack())
 }
 
 /// Status weight of a speaker among those addressed (w2 3.9 `status.weight(speaker, hearers)`).
-fn weight(s: &Scene, a: ActorId, hearers: &[ActorId]) -> Result<f64, StatusError> {
-    let others = hearers.iter().map(|h| status_in(s, *h)).collect::<Result<Vec<Status>, StatusError>>()?;
-    Ok(status::weight(&status_in(s, a)?, &others))
+fn weight(s: &Scene, a: ActorId, hearers: &[ActorId], land_law: LandLaw) -> Result<f64, StatusError> {
+    let others = hearers.iter().map(|h| status_in(s, *h, land_law)).collect::<Result<Vec<Status>, StatusError>>()?;
+    Ok(status::weight(&status_in(s, a, land_law)?, &others))
 }
 
 /// The persuasion check of a group address (s04b E.4): p6 `persuade` of we-checks per listener,
 /// with the speaker's and the listener's check sheets, the listener's trust as the attitude and its
 /// earlier refusals of the same kind of address from the same speaker as the standing refusal.
 ///
-/// \[NEW\] (bug E-5, DECISIONS.md 24) The standing refusal is a count of attempts only: each earlier
+/// \[NEW\] (bug E-5, DECISIONS.md 25) The standing refusal is a count of attempts only: each earlier
 /// refusal costs the repeat penalty, but the rejected grounds are not remembered, so the same grounds
 /// (status, crowd) may be tried again.
 pub struct ChecksPersuader {
@@ -410,6 +419,9 @@ fn can_speak(speaker: &we_checks::Actor) -> bool {
 /// No words, no refusal: a speaker who cannot speak says nothing (refused, no public event, no
 /// speech), and words that no listener could take in were said but answered by nobody. Both give the
 /// reason `NoWords`; a listener's own refusal gives none.
+///
+/// The event and the speech are only returned here (`public`, `delegate`): the caller of
+/// `LinkRegistry::apply` brings them to the others in the scene (we-world `Engine::apply_link`).
 fn address(s: &mut Scene, a: ActorId, i: &Intent, kind: AddressKind, name: &str) -> ActionResult {
     let hearers_ids: Vec<ActorId> = match kind {
         AddressKind::Intimidate => match i.target.actor().filter(|t| enemies(s, a).contains(t)) {
@@ -434,7 +446,8 @@ fn address(s: &mut Scene, a: ActorId, i: &Intent, kind: AddressKind, name: &str)
         let trust = s.actor(*h).and_then(|x| x.ties.get(&a)).map_or(0, |t| i32::from(t.1));
         hearers.push(Hearer { id: *h, trust, conformity_t: conformity_t(s, *h), heard: lvl == HearLevel::Words, understood, refusals: s.society.refusals.get(&(a, *h, kind)).copied().unwrap_or(0) });
     }
-    let w = match weight(s, a, &hearers_ids) {
+    let law = land_law(s);
+    let w = match weight(s, a, &hearers_ids, law) {
         Ok(w) => w,
         Err(e) => {
             s.gap(LinkId::Society, "society.address.status", e);
@@ -538,13 +551,14 @@ pub fn post_of(rank: u8) -> Option<we_society::culture::Rank> {
 
 /// How a addresses b in the scene (w2 4 address_form): both statuses are derived by the society
 /// rules from what the scene knows (job, post, income against the settlement median, age, sex,
-/// urban place), then the culture's rule: polite and titled only upward and never between kin
+/// urban place, land law), then the culture's rule: polite and titled only upward and never between kin
 /// (the kin term comes from the world at scene start, `society::load_kin`). A status that
 /// cannot be derived is a gap and the plain form.
 pub fn address_form(s: &mut Scene, a: ActorId, b: ActorId) -> AddressForm {
     // what b is to a (the kin term silences titles between kin)
     let kin = s.actor(a).and_then(|x| x.kin.get(&b).copied());
-    match (status_in(s, a), status_in(s, b)) {
+    let law = land_law(s);
+    match (status_in(s, a, law), status_in(s, b, law)) {
         (Ok(sa), Ok(sb)) => status::address_form(&sa, &sb, None, kin, CulturePack::default_pack()),
         _ => {
             s.gap(LinkId::Society, "society.no_status", a);
@@ -702,7 +716,7 @@ mod tests {
         let mut s = base.clone();
         s.actor_mut(boss).unwrap().job = Some("hundred_leader".into());
         s.actor_mut(man).unwrap().job = Some("farmer".into());
-        assert_eq!((weight(&s, boss, &[man]), weight(&s, man, &[boss])), (Ok(1.0), Ok(0.0)));
+        assert_eq!((weight(&s, boss, &[man], LandLaw::Communal), weight(&s, man, &[boss], LandLaw::Communal)), (Ok(1.0), Ok(0.0)));
         // the farmer has no ground before the leader, however well he speaks
         let agreed = |who: ActorId| (0..20).filter(|k| said(&s, who, ActionId::Hearten, *k).1.done).count();
         assert_eq!(agreed(man), 0);
@@ -712,12 +726,58 @@ mod tests {
         s.society.median_income = Some(100.0);
         s.actor_mut(boss).unwrap().income = Some(800.0);
         s.actor_mut(man).unwrap().income = Some(50.0);
-        assert_eq!((weight(&s, boss, &[man]), weight(&s, man, &[boss])), (Ok(1.0), Ok(0.0)));
+        assert_eq!((weight(&s, boss, &[man], LandLaw::Communal), weight(&s, man, &[boss], LandLaw::Communal)), (Ok(1.0), Ok(0.0)));
         // a status that cannot be derived is a gap and no address, not a middling weight
         s.actor_mut(man).unwrap().income = Some(f64::NAN);
         let (after, r) = said(&s, boss, ActionId::Hearten, 0);
         assert_eq!(r.reason, Some(PortFail::NoBody));
         assert!(after.has_gap("society.address.status") && !asked(&after, boss, man));
+    }
+
+    #[test]
+    fn a_priest_stands_above_farmers_only_under_feudal_land_law() {
+        let (mut s, priest) = fight_with("land_law", &[2, 4]);
+        let farmers = [pid(2), pid(4)];
+        s.actor_mut(priest).unwrap().job = Some("priest".into());
+        for f in farmers {
+            s.actor_mut(f).unwrap().job = Some("farmer".into());
+        }
+        for (law, w, title) in [(LandLaw::Feudal, 1.0, Some("father")), (LandLaw::Communal, 0.5, None), (LandLaw::Private, 0.5, None)] {
+            s.society.land_law = Some(law);
+            let of_scene = land_law(&mut s);
+            assert_eq!(weight(&s, priest, &farmers, of_scene), Ok(w), "{law:?}");
+            assert_eq!(address_form(&mut s, farmers[0], priest).title.as_deref(), title, "{law:?}");
+            assert!(!said(&s, priest, ActionId::Hearten, 0).0.has_gap("society.no_land_law"), "{law:?}");
+        }
+        // an unknown land law is a gap, for the ground of an address and for the form of address
+        s.society.land_law = None;
+        assert!(said(&s, priest, ActionId::Hearten, 0).0.has_gap("society.no_land_law"));
+        assert!(!s.has_gap("society.no_land_law"));
+        assert_eq!(address_form(&mut s, farmers[0], priest).title, None);
+        assert!(s.has_gap("society.no_land_law"));
+    }
+
+    /// The land law makes the status argument worth 30 points or 15 (s04b E.4), so with the same dice
+    /// it changes who is heartened.
+    #[test]
+    fn the_land_law_of_the_scene_moves_the_verdicts_of_an_address() {
+        let (mut s, priest) = fight_with("land_law_verdict", &[2]);
+        s.actor_mut(priest).unwrap().job = Some("priest".into());
+        s.actor_mut(pid(2)).unwrap().job = Some("farmer".into());
+        // a middling speaker: at a high skill both targets would lie near the ceiling of the check
+        s.actor_mut(priest).unwrap().sheet.skills.insert(SkillId::PERSUASION, 40);
+        let agreed = |law: LandLaw| -> BTreeSet<u32> {
+            let heartened = |k: u32| {
+                let mut s = s.clone();
+                s.society.land_law = Some(law);
+                s.seconds = f64::from(k) * 7.0;
+                apply_hearten(&mut s, priest, &Intent::new(ActionId::Hearten, Target::All)).done
+            };
+            (0..100).filter(|k| heartened(*k)).collect()
+        };
+        let (feudal, communal) = (agreed(LandLaw::Feudal), agreed(LandLaw::Communal));
+        assert!(communal.is_subset(&feudal), "{communal:?} {feudal:?}");
+        assert!(communal.len() < feudal.len(), "{communal:?} {feudal:?}");
     }
 
     #[test]

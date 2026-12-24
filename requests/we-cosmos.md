@@ -112,7 +112,7 @@ Nothing here blocks the crate; each item is worked around locally as noted.
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
 Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 24.
+blessed. Decision and deviations: DECISIONS.md 25.
 
 - RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult` (`PortError`:
   `BadAddress`, `ForgedRef`, `BadArg`, `Unavailable`). A bad path is refused instead of folded, a forged ref is an error
@@ -122,8 +122,10 @@ blessed. Decision and deviations: DECISIONS.md 24.
   `Spec` / `Cosmos` split only, since genesis already took the fallible `try_genesis_world`: we-world
   `genesis::tests::a_planet_path_outside_the_tree_is_a_spec_error`, we-cli `tests/e2e.rs`
   `a_planet_path_outside_the_tree_is_a_usage_error`.
-- OPEN (test, we-world): no test reaches the error path of `PlanetModel::with_life` in genesis. (The other new one, a
-  broken star map, has `genesis::tests::a_broken_star_map_ends_genesis_at_the_first_year`.)
+- RESOLVED: the two new error paths of genesis have tests. A refusal of the life model in `PlanetModel::with_life`: we-world
+  `genesis::tests::conditions_the_life_model_refuses_end_genesis_with_its_error`, we-cosmos
+  `assembly::tests::{with_life_hands_on_a_refusal_and_sets_no_biosphere, a_model_says_what_its_failed_search_met}`. A broken
+  star map: we-world `genesis::tests::a_broken_star_map_ends_genesis_at_the_first_year`.
 - RESOLVED: items 2 and 11 - `Life::genesis_body(&SpeciesProfile, &GenesisSpec, Stream)` depends on its arguments alone.
   The remembered lead species and `genesis_body_for` are gone. Test
   `life::service::tests::genesis_bodies_are_pure_in_their_arguments`.
@@ -141,7 +143,9 @@ blessed. Decision and deviations: DECISIONS.md 24.
   height, age and span, and everybody but that head gets one of two sexes from an even draw or the relation word. Genesis
   records this as the gap `world.genesis.species_body`. Needed: a species body reference in `make_profile` and
   `BodyProfile::grow`, then the profile passed in from `add_person_at`, then `Roster::draw` and `vital::births` by sex
-  system. (`manipulator` and `tech_cap` do reach the world, through the we-society tech tree. `hydrothermal_vents` reaches
+  system. (`manipulator` and `tech_cap` do reach the world, through the we-society tech tree; `manipulator` also
+  through the species gate of the act pipeline, we-world
+  `dispatch::tests::the_grip_of_the_species_gates_the_acts_of_its_people`. `hydrothermal_vents` reaches
   the species profiles, but its cap of 2 changes nothing in society, because a species without fire stays Neolithic: s04b
   C.5 rule 1.)
 - RESOLVED: item 4 - `PlanetConditions.hydrothermal_vents` is filled by `service::hydrothermal_vents` (plate tectonics or

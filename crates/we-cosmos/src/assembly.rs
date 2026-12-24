@@ -716,6 +716,62 @@ impl PlanetModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::MAX_CHART_ATTEMPTS;
+    use crate::service::CosmosConfig;
+    use we_contracts::genesis::PlanetPreset;
+    use we_contracts::world::LifeConfig;
+
+    fn svc() -> PlanetCosmosService {
+        PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 64, ..CosmosConfig::default() }).unwrap()
+    }
+
+    /// The first of a few seeds whose genesis world assembles after a search that failed (`forced`)
+    /// or not, with what the resolver says of that search.
+    fn first_model(cosmos: &PlanetCosmosService, spec: &GenesisSpec, forced: bool) -> (Option<ChartFailure>, PlanetModel) {
+        let mut passed = Vec::new();
+        for s in 0..16u64 {
+            let r = cosmos.try_genesis_world(WorldSeed(s), spec).unwrap();
+            match cosmos.resolve(&r).and_then(|res| Ok((res.forced.clone(), assemble(cosmos, &r)?))) {
+                Ok(found) if found.0.is_some() == forced => return found,
+                Ok((f, _)) => passed.push(format!("seed {s}: forced {f:?}")),
+                Err(e) => passed.push(format!("seed {s}: {e}")),
+            }
+        }
+        panic!("no such genesis world among the seeds: {passed:?}");
+    }
+
+    #[test]
+    fn a_model_says_what_its_failed_search_met() {
+        let cosmos = svc();
+        // Around a host younger than 1 Gyr no planet has oxygenic photosynthesis yet, so none has
+        // land plants: every attempt is turned down on every seed, and the conditions are forced.
+        let young = GenesisSpec { planet_preset: PlanetPreset::Random { host_age_gyr: 0.8 }, ..GenesisSpec::default() };
+        let (resolved, model) = first_model(&cosmos, &young, true);
+        assert_eq!(model.forced, resolved);
+        let f = model.forced.expect("the model of a forced world says so");
+        assert_eq!(f.unsuited + f.bad_land + f.failed, MAX_CHART_ATTEMPTS, "{f}");
+        // A world the search found was not forced, and its model does not claim it was.
+        let (_, model) = first_model(&cosmos, &GenesisSpec::default(), false);
+        assert_eq!(model.forced, None);
+    }
+
+    #[test]
+    fn with_life_hands_on_a_refusal_and_sets_no_biosphere() {
+        let (cosmos, spec) = (svc(), GenesisSpec::default());
+        let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
+        let (_, mut m) = first_model(&cosmos, &spec, false);
+        let year = m.window.snapshot;
+        assert!(matches!(m.with_life(&life, &spec, f64::NAN), Err(CosmosError::Life(_))));
+        assert!(m.biosphere.is_none());
+        let age = std::mem::replace(&mut m.conditions.star_age_gyr, f64::NAN);
+        let refused = m.with_life(&life, &spec, year).unwrap_err();
+        assert!(refused.to_string().contains("star_age_gyr"), "{refused}");
+        assert!(m.biosphere.is_none());
+        // The same model with its own age and year gets its biosphere.
+        m.conditions.star_age_gyr = age;
+        m.with_life(&life, &spec, year).unwrap();
+        assert!(m.biosphere.is_some());
+    }
 
     #[test]
     fn plate_poles_are_keyed_and_in_range() {

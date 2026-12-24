@@ -519,8 +519,8 @@ mod tests {
         assert_eq!(s.try_planet(&forged).err(), Some(CosmosError::ForgedRef));
         assert_eq!(s.try_may_host(&forged), Err(CosmosError::ForgedRef));
         // The port refuses bad paths and forged refs with the cause (no folding, no panic).
-        assert!(matches!(s.planet_ref(S, [-1, 200, 3, 4, 99]), Err(PortError::BadAddress(_))));
-        assert!(matches!(s.planets_of(S, [1, 2, 3, -4]), Err(PortError::BadAddress(_))));
+        assert_eq!(s.planet_ref(S, [-1, 200, 3, 4, 99]), Err(PortError::BadAddress("address component 0 = -1 is negative".into())));
+        assert_eq!(s.planets_of(S, [1, 2, 3, -4]), Err(PortError::BadAddress("address component 3 = -4 is negative".into())));
         assert_eq!(PlanetCosmos::conditions(&s, &forged), Err(PortError::ForgedRef));
         assert_eq!(PlanetCosmos::may_host(&s, &forged), Err(PortError::ForgedRef));
         assert!(PlanetCosmos::planet(&s, &forged).is_err());
@@ -535,7 +535,10 @@ mod tests {
         assert!(matches!(PlanetCosmos::window(&s, &outside), Err(PortError::BadAddress(_))));
         assert!(matches!(PlanetCosmos::snapshot_year(&s, &outside), Err(PortError::BadAddress(_))));
         let bad_path = GenesisSpec { planet_preset: PlanetPreset::Path([-1, 0, 0, 0, 0]), ..GenesisSpec::default() };
-        assert!(matches!(PlanetCosmos::genesis_world(&s, S, &bad_path), Err(PortError::BadAddress(_))));
+        match PlanetCosmos::genesis_world(&s, S, &bad_path) {
+            Err(PortError::BadAddress(m)) => assert_eq!(m, "address component 0 = -1 is negative"),
+            other => panic!("{:?}", other.err()),
+        }
     }
 
     #[test]
@@ -579,7 +582,7 @@ mod tests {
         }
     }
 
-    /// DECISIONS.md 24: (plate tectonics or volcanism >= High) and at least one sea cell. Every
+    /// DECISIONS.md 25: (plate tectonics or volcanism >= High) and at least one sea cell. Every
     /// planet is the Earth preset with the interior and the water set for its row.
     #[test]
     fn vents_need_a_driven_interior_and_a_sea() {

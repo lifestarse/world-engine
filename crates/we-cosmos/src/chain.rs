@@ -328,10 +328,10 @@ pub struct Resolved {
     pub sky_error: Option<String>,
     /// The generated (or catalogue) orbit system of a charted world, judged moons and spin written back.
     pub orbits: Option<StarSystem>,
-    /// Attempt of the charted search that was accepted.
+    /// Attempt of the charted search that was accepted, or that the conditions were forced on.
     pub attempt: u32,
-    /// Set when the charted search failed and Earth-like air and water were forced on attempt 0:
-    /// what the search met.
+    /// Set when the charted search failed and Earth-like air and water were forced on
+    /// `attempt`: what the search met.
     pub forced: Option<ChartFailure>,
     /// [NEW] For a sibling: the name of the body of the genesis orbit system its slot holds.
     pub system_body: Option<String>,
@@ -475,8 +475,7 @@ fn chart_candidate(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempt: u32) -
     }
 }
 
-/// The first accepted candidate of `attempts`, else attempt 0 with Earth-like conditions forced
-/// and the account of the failed search in `Resolved::forced`.
+/// The first accepted candidate of `attempts`, else the last resort [`chart_forced`].
 fn chart_search(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempts: u32) -> CosmosResult<Resolved> {
     let mut failure = ChartFailure::default();
     for attempt in 0..attempts {
@@ -485,7 +484,22 @@ fn chart_search(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempts: u32) -> 
             Err(why) => failure.count(why),
         }
     }
-    chart_attempt(seed, pid, host_age_gyr, 0, Some(failure))
+    chart_forced(seed, pid, host_age_gyr, attempts, &failure)
+}
+
+/// [NEW] The last resort of a failed search: Earth-like conditions forced on the first attempt
+/// that can be built with them, and the account of the search in `Resolved::forced`. Forcing gives
+/// a planet air and water but not a living star: an attempt whose host has left fusion has no
+/// orbit system, so the next one is taken. An error with the same account when none can be built.
+fn chart_forced(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempts: u32, failure: &ChartFailure) -> CosmosResult<Resolved> {
+    let mut last = String::new();
+    for attempt in 0..attempts {
+        match chart_attempt(seed, pid, host_age_gyr, attempt, Some(failure.clone())) {
+            Ok(r) => return Ok(r),
+            Err(e) => last = format!("; with Earth-like conditions forced: {e}"),
+        }
+    }
+    Err(CosmosError::Astro(format!("none of {attempts} attempts gives a charted system: {failure}{last}")))
 }
 
 /// Resolve a generated habitable world (PlanetPreset::Random) around a host star of the asked age:
@@ -677,19 +691,73 @@ mod tests {
 
     #[test]
     fn forced_charted_fallback_is_habitable() {
-        // The last-resort path of resolve_charted: Earth-like air and water forced on attempt 0.
+        // The last-resort path of resolve_charted: Earth-like air and water forced on an attempt.
         let mut suits = 0;
         for s in 0..8u64 {
             let seed = WorldSeed(s);
             let pid = address::planet_id(seed, &address::first_path(seed)).0;
-            let r = chart_search(seed, pid, 4.6, 0).unwrap();
+            let forced = || chart_forced(seed, pid, 4.6, 1, &ChartFailure::default()).unwrap();
+            let r = forced();
             assert!(r.forced.is_some() && r.attempt == 0 && r.origin == Origin::Charted);
-            assert_eq!(r, chart_search(seed, pid, 4.6, 0).unwrap());
+            assert_eq!(r, forced());
             assert_eq!(r.overrides.water_fraction, PlanetOverrides::earth().water_fraction);
             assert!(r.far.atmosphere.partial(Gas::O2) > 0.0, "forced photosynthesis gives oxygen");
             suits += usize::from(far_suits_template(&r.far));
         }
         assert!(suits >= 4, "forced worlds mostly suit the template: {suits}/8");
+    }
+
+    #[test]
+    fn a_dead_star_at_attempt_0_does_not_end_the_last_resort() {
+        // Hosts of 12 Gyr: the heavier part of the mass range has left fusion.
+        let (age, attempts) = (12.0, 8);
+        let met = ChartFailure { unsuited: 5, bad_land: 1, failed: 2, last_error: Some(CosmosError::NoSky("no orbit".into())) };
+        let mut found = 0;
+        for s in 0..48u64 {
+            if found == 3 {
+                break;
+            }
+            let seed = WorldSeed(s);
+            let pid = address::planet_id(seed, &address::first_path(seed)).0;
+            let force = |a: u32| chart_attempt(seed, pid, age, a, Some(met.clone()));
+            let Err(dead) = force(0) else { continue };
+            if !dead.to_string().contains("does not shine by fusion") {
+                continue;
+            }
+            // Nothing else to take: the error tells what the search met, not only the last error.
+            let e = chart_search(seed, pid, age, 1).unwrap_err().to_string();
+            assert!(e.contains("0 unsuited, 0 with a bad land share, 1 failed") && e.contains(&dead.to_string()), "{e}");
+            // The first attempt that can be built takes the forced conditions.
+            let Some(first) = (1..attempts).find(|a| force(*a).is_ok()) else { continue };
+            found += 1;
+            let r = chart_forced(seed, pid, age, attempts, &met).unwrap();
+            assert_eq!((r.attempt, r.forced.as_ref()), (first, Some(&met)), "seed {s}");
+            assert!(r.star.state.shining_by_fusion);
+            assert_eq!(r.overrides.water_fraction, PlanetOverrides::earth().water_fraction);
+        }
+        assert!(found > 0, "no seed with a dead star at attempt 0 and a living one later");
+    }
+
+    #[test]
+    fn a_chart_failure_counts_each_reason_apart() {
+        let mut f = ChartFailure::default();
+        let error = |s: &str| CosmosError::NoSky(s.to_string());
+        for r in [
+            Rejected::Unsuited,
+            Rejected::BadLand,
+            Rejected::Failed(error("first")),
+            Rejected::Unsuited,
+            Rejected::Failed(error("second")),
+            Rejected::BadLand,
+            Rejected::Unsuited,
+            Rejected::Failed(error("third")),
+            Rejected::Failed(error("last")),
+        ] {
+            f.count(r);
+        }
+        assert_eq!(f, ChartFailure { unsuited: 3, bad_land: 2, failed: 4, last_error: Some(error("last")) });
+        assert_eq!(f.to_string(), format!("3 unsuited, 2 with a bad land share, 4 failed (last error: {})", error("last")));
+        assert_eq!(ChartFailure::default().to_string(), "0 unsuited, 0 with a bad land share, 0 failed");
     }
 
     #[test]
@@ -705,10 +773,14 @@ mod tests {
             let pid = address::planet_id(seed, &address::first_path(seed)).0;
             let tried: Vec<_> = (0..attempts).map(|a| chart_candidate(seed, pid, age, a)).collect();
             let accepted = tried.iter().find_map(|t| t.as_ref().ok());
-            // The last resort is attempt 0: when its own star is dead the search ends in that error.
-            let Ok(r) = chart_search(seed, pid, age, attempts) else {
-                assert!(accepted.is_none(), "seed {s}: a suitable attempt was passed over");
-                continue;
+            let r = match chart_search(seed, pid, age, attempts) {
+                Ok(r) => r,
+                Err(e) => {
+                    // Only a search without a single buildable attempt may end in an error.
+                    assert!(tried.iter().all(|t| matches!(t, Err(Rejected::Failed(_)))), "seed {s}: {e}");
+                    assert!(e.to_string().contains(&format!("{attempts} failed")), "seed {s}: {e}");
+                    continue;
+                }
             };
             let Some(f) = &r.forced else {
                 assert_eq!(Some(&r), accepted, "seed {s}");
@@ -716,6 +788,8 @@ mod tests {
             };
             assert!(accepted.is_none(), "seed {s}: a suitable attempt was passed over");
             assert_eq!(f.unsuited + f.bad_land + f.failed, attempts, "every attempt is accounted for");
+            assert_eq!(f.unsuited as usize, tried.iter().filter(|t| matches!(t, Err(Rejected::Unsuited))).count());
+            assert_eq!(f.bad_land as usize, tried.iter().filter(|t| matches!(t, Err(Rejected::BadLand))).count());
             let errors: Vec<&CosmosError> = tried.iter().filter_map(|t| if let Err(Rejected::Failed(e)) = t { Some(e) } else { None }).collect();
             assert_eq!(f.failed as usize, errors.len());
             assert_eq!(f.last_error.as_ref(), errors.last().copied());

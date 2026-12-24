@@ -11,6 +11,7 @@ use we_core::event::{Audience, Event, Scope};
 use we_core::id::{ActorId, EventSeq};
 use we_core::record::{MemStore, Record, SnapshotWrite};
 use we_core::time::Span;
+use we_world::engine::SNAPSHOT_FORMAT;
 use we_world::{ControlMode, Engine, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
 
 #[test]
@@ -427,11 +428,11 @@ fn rewrite_snapshot(store: MemStore, change: impl FnOnce(&mut serde_json::Value)
     r.into_store()
 }
 
-/// A real save of format 3 also has the old version stamp and is refused before its snapshot is read
-/// (`engine::tests::a_save_stamped_before_the_snapshot_format_counted_is_a_version_mismatch`). Here
-/// the stamp is this build's, so the format inside the snapshot has to speak.
+/// Up to format 4 the refusal counts of a scene were keyed by the hearer alone (DECISIONS.md 25). The
+/// manifest stamp does not hold the snapshot format, so the number inside the snapshot refuses such
+/// a save: another version (ARCHITECTURE.md 10.2, exit 3 of the CLI), not damage.
 #[test]
-fn a_snapshot_of_format_3_under_this_builds_stamp_is_refused_by_its_format() {
+fn a_save_with_the_old_refusal_counts_is_a_version_mismatch() {
     let mut e = scene_due_now(85);
     let who = ActorId::Person(e.info().head.unwrap());
     e.close().unwrap();
@@ -440,21 +441,60 @@ fn a_snapshot_of_format_3_under_this_builds_stamp_is_refused_by_its_format() {
     // The rewriting itself breaks nothing: the same snapshot under a new mark opens.
     let same = Engine::open(rewrite_snapshot(store.clone(), |_| {}), None).unwrap();
     assert_eq!(fingerprint_of(&same), fp);
-    let refused = |store: MemStore| match Engine::open(store, None) {
-        Err(LoadError::Snapshot(m)) => assert!(m.contains("snapshot format 3 (engine "), "{m}"),
-        Err(e) => panic!("expected the format error, got {e}"),
-        Ok(_) => panic!("a format-3 save opened"),
-    };
-    // A format-3 save that still parses must not go on under another society.
-    refused(rewrite_snapshot(store.clone(), |v| v["format"] = 3.into()));
-    // One with the old refusal counts (hearer -> count) in an open scene does not parse as
-    // today's scene: the error still names the format, not the field.
-    refused(rewrite_snapshot(store, |v| {
-        v["format"] = 3.into();
+    let old_counts = |v: &mut serde_json::Value| {
         let refusals = &mut v["scenes"][0]["scene"]["society"]["refusals"];
         assert!(refusals.is_array(), "no open scene in the snapshot: {refusals}");
         *refusals = serde_json::json!([[who, 2]]);
+    };
+    // Under this build's format number the old counts are damage: they do not parse.
+    match Engine::open(rewrite_snapshot(store.clone(), old_counts), None) {
+        Err(LoadError::Snapshot(_)) => {}
+        other => panic!("expected a snapshot error, got {:?}", other.map(|_| ())),
+    }
+    let refused = |store: MemStore| match Engine::open(store, None) {
+        Err(LoadError::VersionMismatch { save, engine }) => {
+            assert_eq!(save, "snapshot format 4");
+            assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+        }
+        other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+    };
+    // A format-4 save that still parses must not go on under another society.
+    refused(rewrite_snapshot(store.clone(), |v| v["format"] = 4.into()));
+    // One with the old counts does not parse as today's scene: the error still names the format.
+    refused(rewrite_snapshot(store, |v| {
+        v["format"] = 4.into();
+        old_counts(v);
     }));
+}
+
+/// Rollback checks the format of the save point as open checks that of the current snapshot, and
+/// before the world or the record is touched.
+#[test]
+fn a_save_point_of_another_snapshot_format_is_not_restored() {
+    let mut e = bare(86, 4);
+    e.run_until_decision(Span::hours(2)).unwrap();
+    e.close().unwrap();
+    let mut r = Record::open(e.into_store()).unwrap();
+    let good = r.load_snapshot().unwrap().expect("a closed world has a snapshot");
+    let mut v: serde_json::Value = serde_json::from_slice(&good).unwrap();
+    v["format"] = 4.into();
+    let old = we_core::canon::value_bytes(&v).unwrap();
+    // A save point of the old format, then the current snapshot of this build.
+    r.commit(Some(SnapshotWrite { bytes: old, keep: true })).unwrap();
+    r.commit(Some(SnapshotWrite { bytes: good, keep: false })).unwrap();
+    let mut e = Engine::open(r.into_store(), None).unwrap();
+    let points = e.save_points().unwrap();
+    assert_eq!(points.len(), 1, "{points:?}");
+    e.run_until_decision(Span::hours(1)).unwrap();
+    let (fp, now, head) = (fingerprint_of(&e), e.now(), e.head());
+    match e.rollback(points[0]) {
+        Err(RollbackError::VersionMismatch { save, engine }) => {
+            assert_eq!(save, "snapshot format 4");
+            assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+        }
+        other => panic!("expected a version mismatch, got {other:?}"),
+    }
+    assert_eq!((fingerprint_of(&e), e.now(), e.head()), (fp, now, head), "a refused rollback changes nothing");
 }
 
 #[test]

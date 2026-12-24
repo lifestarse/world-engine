@@ -1,6 +1,6 @@
 //! Society in the scene (w2 3.10, link_society): orders and morale words (order, hearten, hold, charge,
-//! incite, intimidate), how people are addressed, captives, and at the end the engagement tally and
-//! the law cases.
+//! incite, intimidate), the kin terms of the cast (how people are addressed is
+//! `social::address_form`), captives, and at the end the engagement tally and the law cases.
 
 use crate::error::LinkResult;
 use crate::geom;
@@ -102,6 +102,11 @@ pub struct SocietyScene {
     /// Median (reference) monthly income of the scene's settlement for the status rule.
     #[serde(default)]
     pub median_income: Option<f64>,
+    /// Land law of the state the scene's settlement belongs to, for the status rule (s04b D.1:
+    /// estates exist only under feudal law). A settlement of no state has the communal law; None =
+    /// unknown (a gap when a status is asked).
+    #[serde(default)]
+    pub land_law: Option<we_society::culture::LandLaw>,
     /// Wound ids of every actor at scene start (the tally counts only wounds gained since).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub start_wounds: BTreeMap<ActorId, std::collections::BTreeSet<we_contracts::keys::WoundId>>,
@@ -158,8 +163,8 @@ pub fn kin_term(st: &we_sim::WorldState, a: we_core::id::PersonId, b: we_core::i
     None
 }
 
-/// Loads the kin terms between the scene's persons and the settlement's median income from the
-/// world (society scene start).
+/// Loads the kin terms between the scene's persons, the settlement's median income and the land law
+/// of its state from the world (society scene start).
 pub fn load_kin(s: &mut Scene, st: &we_sim::WorldState) {
     let ids: Vec<ActorId> = s.actors.keys().copied().collect();
     for a in &ids {
@@ -176,7 +181,9 @@ pub fn load_kin(s: &mut Scene, st: &we_sim::WorldState) {
             }
         }
     }
-    s.society.median_income = s.site.and_then(|site| st.sites.get(site)).map(|x| x.ref_income.0 as f64);
+    let site = s.site.and_then(|site| st.sites.get(site));
+    s.society.median_income = site.map(|x| x.ref_income.0 as f64);
+    s.society.land_law = site.and_then(|x| if x.polity.is_none() { Some(we_society::culture::LandLaw::Communal) } else { x.land_law });
 }
 
 /// One deed of the fight that the law may judge (w2 3.9 `LAW_OF_CODE`: hit -> struck, wound ->
@@ -299,20 +306,6 @@ pub fn record_case(s: &Scene, st: &mut we_sim::WorldState, c: &LawCase) -> Optio
     let at = s.start + we_core::time::Span::minutes((c.minute - s.start.minute().0).max(0));
     let raw = we_sim::law::RawCase { at, kind, actor, victim, witnesses: c.witnesses.iter().filter_map(|w| w.person()).collect(), victim_alive, actor_left, self_defence: c.self_defence, at_war_with_victim: at_war };
     we_sim::law::record_offence(st, raw)
-}
-
-/// How a speaker addresses a listener (w2 3.10): by name when known, by rank when above, else plain.
-pub fn address(s: &Scene, speaker: ActorId, listener: ActorId) -> &'static str {
-    let (Some(a), Some(b)) = (s.actor(speaker), s.actor(listener)) else { return "plain" };
-    if b.rank > a.rank {
-        "honorific"
-    } else if a.known.contains_key(&listener) {
-        "name"
-    } else if b.rank + 1 < a.rank {
-        "familiar"
-    } else {
-        "plain"
-    }
 }
 
 fn surrendered(s: &Scene, b: ActorId) -> bool {

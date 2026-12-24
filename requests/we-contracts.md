@@ -127,7 +127,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
 Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 24.
+blessed. Decision and deviations: DECISIONS.md 25.
 
 Of the "Not done here" list in the v2 section:
 

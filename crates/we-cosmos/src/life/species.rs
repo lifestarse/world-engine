@@ -4,6 +4,7 @@
 use super::tables::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use we_contracts::keys::{PropKey, SpeciesId};
 use we_contracts::scales::{Communication, Habitat as ProfileHabitat};
 use we_contracts::world::{PlanetConditions, PlanetRef, SpeciesProfile};
@@ -39,7 +40,7 @@ pub const MIND_WORLDS: f64 = 0.62;
 pub const MIND_EPOCH: f64 = 0.68;
 
 /// Id of the template (human) species. Generated ids never collide with it.
-pub const HUMAN_ID: SpeciesId = SpeciesId(1);
+pub const HUMAN_ID: SpeciesId = we_contracts::keys::HUMAN_SPECIES;
 
 /// Epoch of a year.
 pub fn epoch_of(year: f64) -> i64 {
@@ -259,15 +260,22 @@ pub fn human() -> Species {
     }
 }
 
-/// The template profile: the view of [`human`], the only record of the template's body.
+/// The shared record of [`human`], built once: read it where no owned copy is needed (a body fact or
+/// a life stage is asked per person).
+pub static HUMAN: LazyLock<Species> = LazyLock::new(human);
+
+/// The shared template profile: the view of [`HUMAN`], the only record of the template's body.
+static HUMAN_PROFILE: LazyLock<SpeciesProfile> = LazyLock::new(|| HUMAN.profile());
+
+/// An owned copy of the template profile.
 pub fn human_profile() -> SpeciesProfile {
-    human().profile()
+    HUMAN_PROFILE.clone()
 }
 
 /// Is this profile the template? Whole-record equality: a profile that merely claims the flag or
 /// the id (another lifespan, a flipped flag) is not the template (s03 6.5).
 pub fn is_template(p: &SpeciesProfile) -> bool {
-    p.is_human && p.species_id == HUMAN_ID && *p == human_profile()
+    p.is_human && p.species_id == HUMAN_ID && *p == *HUMAN_PROFILE
 }
 
 fn prop(s: &str) -> PropKey {
@@ -376,7 +384,7 @@ pub fn species_id(seed: WorldSeed, world: u64, epoch: i64, slot: u32) -> Species
 /// Generate one species (Python species._make). `vents`: the planet has hydrothermal vents an
 /// aquatic species with good grip can use as a heat source (s03 8.10). They raise its `tech_cap` from 0 to 2,
 /// but are not fire: `fire` stays false, and in the society a species without fire stays Neolithic whatever its
-/// cap (s04b C.5 rule 1, DECISIONS.md 24).
+/// cap (s04b C.5 rule 1, DECISIONS.md 25).
 pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &PlanRow, card: &BioCard, vents: bool) -> Species {
     let k = Stream::root(seed).domain(KIND_DOMAIN).sub((world, epoch, slot));
     let unit = |f: &str| k.unit(f);

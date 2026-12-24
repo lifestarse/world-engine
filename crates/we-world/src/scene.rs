@@ -28,8 +28,8 @@ use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
-use we_links::scene::{MoveRec, Moves, Scene, SceneActor};
-use we_links::Target;
+use we_links::scene::{Delegate, MoveRec, Moves, Scene, SceneActor, SceneEvent};
+use we_links::{ActionId, Target};
 use we_sim::state::SceneSlot;
 
 /// Most cast members of an automatically opened scene (\[NEW\]: the scene model is O(n^2)).
@@ -67,6 +67,17 @@ pub struct SaidNow {
     pub text: String,
     /// Listeners who heard it as words.
     pub hearers: Vec<ActorId>,
+}
+
+/// A line said in a moment: words, volume, act.
+type Say = (SpeechText, Volume, SpeechAct);
+
+/// What an applied link action leaves to the moment loop.
+struct LinkMove {
+    /// How the actor feels about it.
+    feel: Feel,
+    /// What the actor says in the moment: his own words, or the line of an action that is speech.
+    say: Option<Say>,
 }
 
 /// An open scene.
@@ -143,6 +154,11 @@ pub struct SceneRun {
     /// \[NEW\] Consecutive moments in which no chaser perceived any quarry (chase scenes).
     #[serde(default)]
     pub quarry_unseen: u32,
+    /// Entries of `scene.diag` already handed to the world gaps (the list only grows). Not saved:
+    /// after a load the list is handed over once more and the world, which keeps each gap once,
+    /// ignores it.
+    #[serde(skip)]
+    gaps_told: usize,
 }
 
 /// The last ambient reading of a scene: rain heard, daylight (None = not read yet).
@@ -331,7 +347,6 @@ impl<S: EventStore> Engine<S> {
         let mut envc = crate::upkeep::EnvCache::default();
         self.refresh_env(&mut s, site, medium == PlaceMedium::Water, &mut envc, now);
         let placed = self.seat_cast(&spec, s.env.as_ref(), side_m);
-        let params = self.or.body.clone();
         for c in &spec.cast {
             let Some(pid) = c.actor.person() else {
                 continue;
@@ -343,37 +358,25 @@ impl<S: EventStore> Engine<S> {
                 },
                 0.0,
             ));
-            let mut a = SceneActor::person(c.actor, pos);
+            let mut a = self.actor_at(pid, pos, now)?;
             a.facing = c.face_deg.unwrap_or(we_core::units::Compass::new(face));
             a.side = c.side;
             a.group = c.group;
-            if let Some(p) = self.st.people.get(pid) {
-                if let Some(b) = p.body.as_ref() {
-                    we_links::population::apply_profile(&mut a, &b.profile);
-                    let ctx = self.st.step_ctx(pid, now);
-                    a.posture = b.posture;
-                    a.asleep = b.asleep();
-                    a.pain = crate::observe::pain01(b.pain);
-                    let nv = b.needs_view(&ctx, &params);
-                    a.needs = Some(we_links::scene::NeedsSnap {
-                        hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0),
-                        thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0),
-                        sleep_debt_h: 0.0,
-                    });
-                }
-            }
-            self.load_actor(&mut a, pid, now);
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
         }
         self.load_ties(&mut s, now);
         we_links::society::load_kin(&mut s, &self.st);
-        {
+        let started = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
-            self.links
-                .scene_start(&mut s, &mut w)
-                .map_err(|e| SceneError::Link(format!("{e:?}")))?;
+            self.links.scene_start(&mut s, &mut w)
+        };
+        if let Err(e) = started {
+            // The scene is dropped here: what its links missed, and what failed while the started
+            // ones were rolled back, is in its diagnostics only (w2 3.1).
+            self.scene_gaps(&s);
+            return Err(SceneError::Link(format!("{e:?}")));
         }
         let fight_opened = spec.kind == SceneKind::Fight && we_links::fight::open_fight(&mut s);
         let cast: Vec<ActorId> = spec.cast.iter().map(|c| c.actor).collect();
@@ -452,6 +455,7 @@ impl<S: EventStore> Engine<S> {
                 called: BTreeSet::new(),
                 fight_hits: 0,
                 quarry_unseen: 0,
+                gaps_told: 0,
                 amb: Ambient::default(),
             },
         );
@@ -474,7 +478,6 @@ impl<S: EventStore> Engine<S> {
         if p.scene_held.is_some() {
             return Err(SceneError::Held(actor));
         }
-        let profile = p.body.as_ref().map(|b| (b.profile.clone(), b.posture));
         let run = self.scenes.get_mut(&id).ok_or(SceneError::Unknown)?;
         if p.core.site != run.site {
             return Err(SceneError::Spec("the person is at another site".into()));
@@ -489,7 +492,8 @@ impl<S: EventStore> Engine<S> {
         let taken: Vec<we_core::geo::Xy> =
             run.scene.actors.values().filter_map(|x| x.pos).collect();
         let pos = stage::wall_spot(door_at, &taken, side);
-        let mut a = SceneActor::person(actor, pos);
+        let now = self.st.now;
+        let mut a = self.actor_at(who, pos, now)?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
             we_core::geo::Xy {
@@ -497,12 +501,6 @@ impl<S: EventStore> Engine<S> {
                 y: side / 2.0,
             },
         ));
-        if let Some((prof, posture)) = profile {
-            we_links::population::apply_profile(&mut a, &prof);
-            a.posture = posture;
-        }
-        let now = self.st.now;
-        self.load_actor(&mut a, who, now);
         let Some(run) = self.scenes.get_mut(&id) else {
             return Err(SceneError::Unknown);
         };
@@ -534,39 +532,16 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
-    /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
-    /// consciousness of the body, the standing (job, income, rank), the skill sheet of the mind,
-    /// the languages.
-    fn load_actor(&self, a: &mut SceneActor, pid: PersonId, now: Instant) {
-        let Some(p) = self.st.people.get(pid) else {
-            return;
-        };
-        if let Some(b) = p.body.as_ref() {
-            a.alive = b.vit.alive;
-            a.unconscious = b.vit.loc_cause.is_some();
-            if b.blood.lost_l.is_finite() {
-                a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
-            }
-            // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
-            a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-        }
-        we_links::population::apply_standing(a, p);
-        let years = p.econ.job.as_ref().and_then(|j| j.years);
-        if let Ok(sk) = we_mind::mind::skills::skill_sheet(
-            self.seed,
-            pid,
-            p.core.occupation.as_deref(),
-            years,
-            &p.mind.learned,
-        ) {
-            a.sheet.skills = we_mind::mind::skills::all_skills()
-                .filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l)))
-                .collect();
-        }
-        a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
-        a.native = p.langs.first().map(|l| l.lang);
-        a.home_lang = a.native;
-        let _ = now;
+    /// The scene actor of a world person standing at `pos` (w3 3.2), for the cast and for people let
+    /// in later. Facing, side, group and gear are the caller's.
+    fn actor_at(
+        &self,
+        pid: PersonId,
+        pos: we_core::geo::Xy,
+        now: Instant,
+    ) -> Result<SceneActor, SceneError> {
+        we_links::population::actor_of(&self.st, &self.or, pid, pos, now)
+            .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))
     }
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
@@ -771,6 +746,8 @@ impl<S: EventStore> Engine<S> {
         let mut intents: Vec<MomentIntent> = Vec::new();
         let mut leaving: Vec<(ActorId, Option<PlaceId>)> = Vec::new();
         let mut spoke: Vec<ActorId> = Vec::new();
+        // What everybody can see of the link actions of the moment, before its resolution.
+        let mut deeds: Vec<SceneEvent> = Vec::new();
         let mut acted = false;
         // The first link error of the moment (w2 3.1): it stops the moment and fails the scene.
         let mut link_err: Option<we_links::LinkError> = None;
@@ -840,36 +817,24 @@ impl<S: EventStore> Engine<S> {
                 (Some(_), Some(p)) => {
                     let mut rec = MoveRec::default();
                     let mut view: Option<OutcomeView> = None;
+                    let mut say = p.say.clone();
+                    let mut to = p.to;
                     match &p.kind {
                         MenuKind::Link { action, target } => {
                             let verb = kind_code(action);
                             rec.action = Some(*action);
                             rec.target = target.clone();
-                            match reg.apply(
-                                &mut run.scene,
-                                a,
-                                &we_links::scene::Intent::new(*action, target.clone()),
-                            ) {
-                                Ok(res) => {
-                                    if !res.done {
-                                        let cause = res
-                                            .reason
-                                            .as_ref()
-                                            .map(kind_code)
-                                            .unwrap_or_else(|| "refused".into());
-                                        self.emit(WorldEvent::MoveFailed {
-                                            scene: id,
-                                            actor: a,
-                                            cause,
-                                        });
-                                    }
+                            if link_words(*action).is_some() {
+                                to = to.or(target.actor());
+                            }
+                            match self
+                                .apply_link(&mut run, id, a, *action, target, say, &mut deeds)
+                            {
+                                Ok(m) => {
+                                    say = m.say;
                                     view = VerbKey::new(&verb).ok().map(|v| OutcomeView {
                                         verb: v,
-                                        feel: res.feel.unwrap_or(if res.done {
-                                            Feel::Done
-                                        } else {
-                                            Feel::Refused
-                                        }),
+                                        feel: m.feel,
                                         degree: None,
                                         refusal: None,
                                         issues: Vec::new(),
@@ -959,9 +924,9 @@ impl<S: EventStore> Engine<S> {
                             verb_of.insert(a, "wait".into());
                         }
                     }
-                    if let Some((text, volume, act)) = p.say.clone() {
+                    if let Some((text, volume, act)) = say.clone() {
                         rec.speech = Some(volume);
-                        self.utter(&mut run, id, a, &text, volume, act, p.to, &mut inbox);
+                        self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
                         spoke.push(a);
                         acted = true;
                     }
@@ -970,9 +935,9 @@ impl<S: EventStore> Engine<S> {
                     }
                     if let Some(v) = verb_of.get(&a).and_then(|v| VerbKey::new(v).ok()) {
                         let mut mi = MomentIntent::new(a, v, IntentSource::Controller);
-                        mi.say = p.say.as_ref().map(|s| s.0.clone());
-                        mi.volume = p.say.as_ref().map(|s| s.1);
-                        mi.act = p.say.as_ref().map(|s| s.2);
+                        mi.say = say.as_ref().map(|s| s.0.clone());
+                        mi.volume = say.as_ref().map(|s| s.1);
+                        mi.act = say.as_ref().map(|s| s.2);
                         intents.push(mi);
                     }
                     moves.insert(a, rec);
@@ -1032,43 +997,52 @@ impl<S: EventStore> Engine<S> {
                         acted = true;
                         continue;
                     }
+                    let mut say: Option<Say> = None;
                     if let Some(intent) = we_links::attend::utility_policy(reg, &mut run.scene, a) {
-                        let rec = MoveRec {
+                        let mut rec = MoveRec {
                             action: Some(intent.action),
                             target: intent.target.clone(),
                             ..MoveRec::default()
                         };
                         let verb = kind_code(&intent.action);
-                        match reg.apply(&mut run.scene, a, &intent) {
-                            Ok(res) => {
-                                if !res.done {
-                                    let cause = res
-                                        .reason
-                                        .as_ref()
-                                        .map(kind_code)
-                                        .unwrap_or_else(|| "refused".into());
-                                    self.emit(WorldEvent::MoveFailed {
-                                        scene: id,
-                                        actor: a,
-                                        cause,
-                                    });
-                                }
-                            }
+                        match self.apply_link(
+                            &mut run,
+                            id,
+                            a,
+                            intent.action,
+                            &intent.target,
+                            None,
+                            &mut deeds,
+                        ) {
+                            Ok(m) => say = m.say,
                             Err(e) => {
                                 link_err = Some(e);
                                 break;
                             }
                         }
+                        if let Some((text, volume, act)) = say.clone() {
+                            rec.speech = Some(volume);
+                            let to = intent.target.actor();
+                            self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
+                            spoke.push(a);
+                        }
                         if let Ok(v) = VerbKey::new(&verb) {
-                            intents.push(MomentIntent::new(a, v, IntentSource::Npc));
+                            let mut mi = MomentIntent::new(a, v, IntentSource::Npc);
+                            mi.say = say.as_ref().map(|s| s.0.clone());
+                            mi.volume = say.as_ref().map(|s| s.1);
+                            mi.act = say.as_ref().map(|s| s.2);
+                            intents.push(mi);
                         }
                         verb_of.insert(a, verb);
                         moves.insert(a, rec);
                         acted = true;
                     }
                     // NPC speech (w3 3.11 "must speak", \[NEW\] lines of stage::npc_reply): a
-                    // visitor just in greets; whoever was addressed answers.
-                    let line = if run.greet.remove(&a) {
+                    // visitor just in greets; whoever was addressed answers. Who already spoke in his
+                    // action does it in his next moment.
+                    let line = if say.is_some() {
+                        None
+                    } else if run.greet.remove(&a) {
                         Some((SpeechAct::Greeting, "Good day.", None))
                     } else if let Some((asker, heard)) = run.asked.remove(&a) {
                         let hostile = match (
@@ -1170,14 +1144,16 @@ impl<S: EventStore> Engine<S> {
             })
             .unwrap_or_default();
         let was_fight = run.scene.fight_live();
-        let events = match reg.resolve(&mut run.scene, &moves) {
-            Ok(ev) => ev,
+        // The events of the moment: the link actions, then what the resolution made of the moves.
+        let mut events = deeds;
+        match reg.resolve(&mut run.scene, &moves) {
+            Ok(ev) => events.extend(ev),
             Err(e) => {
                 // The moment is not resolved on partial events: the scene fails (w2 3.1).
                 self.scenes.insert(id, run);
                 return self.fail_scene(id, &e);
             }
-        };
+        }
         let outcomes = events.len() as u32;
         let rows: Vec<moment::FightRow> = events
             .iter()
@@ -1297,7 +1273,7 @@ impl<S: EventStore> Engine<S> {
                 Err(e) => self.gap("world.scene.effects", e.to_string()),
             }
         }
-        self.scene_gaps(&run.scene);
+        self.tell_gaps(&mut run);
         // Tie shifts from perceived fight deeds (w3 3.12.5) and the salience of the moment.
         let present_now = run.scene.present();
         self.tie_shifts(id, &rows, &after, &present_now, at);
@@ -1601,6 +1577,88 @@ impl<S: EventStore> Engine<S> {
             self.close_scene(id, &kind_code(&kind), reason)?;
         }
         Ok(())
+    }
+
+    /// Applies a link action of `a` (w3 3.12 "link verb row": own feel, public aside). Its public
+    /// event goes to the scene log and to `deeds`, the events of the moment. An action that is
+    /// speech ([`link_words`]) is said aloud: with the actor's own words `said`, else with its
+    /// line. Who has no breath for the first word says nothing, so nobody is addressed.
+    fn apply_link(
+        &mut self,
+        run: &mut SceneRun,
+        id: SceneId,
+        a: ActorId,
+        action: ActionId,
+        target: &Target,
+        said: Option<Say>,
+        deeds: &mut Vec<SceneEvent>,
+    ) -> Result<LinkMove, we_links::LinkError> {
+        let words = link_words(action);
+        let mut intent = we_links::scene::Intent::new(action, target.clone());
+        if let Some((_, line, volume)) = words {
+            let (text, volume) = said
+                .as_ref()
+                .map_or((line, volume), |(t, v, _)| (t.0.as_str(), *v));
+            let budget = a
+                .person()
+                .map_or(0, |p| self.speech_budget(p, run.spec.step_seconds(), volume));
+            if stage::fit_speech(text, budget, self.cfg.scene.say_over).is_none() {
+                self.emit(WorldEvent::MoveFailed {
+                    scene: id,
+                    actor: a,
+                    cause: "speech.no_breath".into(),
+                });
+                return Ok(LinkMove {
+                    feel: Feel::Refused,
+                    say: None,
+                });
+            }
+            // The listeners the link asks are those who hear these words.
+            intent.volume = Some(volume);
+        }
+        let res = self.links.apply(&mut run.scene, a, &intent)?;
+        if !res.done {
+            let cause = res
+                .reason
+                .as_ref()
+                .map(kind_code)
+                .unwrap_or_else(|| "refused".into());
+            self.emit(WorldEvent::MoveFailed {
+                scene: id,
+                actor: a,
+                cause,
+            });
+        }
+        let feel = res.feel.unwrap_or(if res.done {
+            Feel::Done
+        } else {
+            Feel::Refused
+        });
+        if let Some(kind) = res.public {
+            let ev = SceneEvent::new(kind, Some(a), run.scene.moment).on(res.target);
+            deeds.push(run.scene.emit(ev));
+        }
+        let say = match (res.delegate, words, said) {
+            (None, _, said) | (Some(Delegate::Speech { .. }), _, said @ Some(_)) => said,
+            (Some(Delegate::Speech { volume }), Some((act, line, _)), None) => {
+                Some((SpeechText(line.to_string()), volume, act))
+            }
+            (Some(d), _, said) => {
+                // No link hands these over today; one that does needs its path here.
+                self.gap("world.scene.link_delegate", format!("{action:?} {d:?}"));
+                said
+            }
+        };
+        Ok(LinkMove { feel, say })
+    }
+
+    /// Hands what the links missed since the last call to the world gaps.
+    fn tell_gaps(&mut self, run: &mut SceneRun) {
+        let n = run.scene.diag.len();
+        if n > run.gaps_told {
+            self.scene_gaps(&run.scene);
+            run.gaps_told = n;
+        }
     }
 
     /// Seconds of a decided act for the resolve order (w3 3.12 step 1 `action_seconds(verb)`,
@@ -2344,7 +2402,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // Also what a failed moment met before its link error (see `fail_scene`).
-        self.scene_gaps(&run.scene);
+        self.tell_gaps(&mut run);
         let cast: Vec<ActorId> = self
             .st
             .scenes
@@ -2537,6 +2595,29 @@ impl<S: EventStore> Engine<S> {
             }
         }
     }
+}
+
+/// \[NEW\] The link actions that are speech (w2 3.9): the act, the line voiced when the actor gives
+/// no words of his own (like [`stage::act_line`], it only fills the text slot) and the volume.
+/// None = the action is no speech.
+fn link_words(action: ActionId) -> Option<(SpeechAct, &'static str, Volume)> {
+    Some(match action {
+        ActionId::Order => (
+            SpeechAct::Order,
+            stage::act_line(SpeechAct::Order),
+            Volume::Normal,
+        ),
+        ActionId::Hearten => (SpeechAct::Statement, "Take heart!", Volume::Loud),
+        ActionId::Hold => (SpeechAct::Order, "Hold fast!", Volume::Loud),
+        ActionId::Charge => (SpeechAct::Order, "Charge!", Volume::Loud),
+        ActionId::Incite => (SpeechAct::Request, "Rise with me!", Volume::Loud),
+        ActionId::Intimidate => (
+            SpeechAct::Threat,
+            stage::act_line(SpeechAct::Threat),
+            Volume::Loud,
+        ),
+        _ => return None,
+    })
 }
 
 /// Felt kind of a fight contact code (w3 3.12.2).
@@ -2758,5 +2839,205 @@ fn fight_row_target(t: &Target) -> Option<ActorId> {
     match t {
         Target::Actor(a) => Some(*a),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::Pending;
+    use crate::{BodyFilter, ControlMode};
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::keys::{ControllerId, SideId};
+    use we_core::event::GapReported;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_links::{LinkId, LinkWorld, SceneEventKind};
+
+    fn world(seed: u64, persons: u32) -> (Engine<MemStore>, Vec<PersonId>) {
+        let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = persons;
+        let e = Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).unwrap();
+        let p = e
+            .candidates(&BodyFilter::default())
+            .into_iter()
+            .map(|c| c.person)
+            .collect();
+        (e, p)
+    }
+
+    fn spec(e: &Engine<MemStore>, kind: SceneKind, cast: &[(PersonId, Option<u64>)]) -> SceneSpec {
+        SceneSpec {
+            key: SceneKey::new("t.scene").unwrap(),
+            kind,
+            place: e.st.whereabouts.place_of(ActorId::Person(cast[0].0)).unwrap(),
+            start: e.st.now,
+            step: SceneSpec::default_step(kind),
+            cast: cast
+                .iter()
+                .map(|(p, side)| CastRole {
+                    actor: ActorId::Person(*p),
+                    tier: CastTier::Lead,
+                    side: side.map(SideId),
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        }
+    }
+
+    fn decide(e: &mut Engine<MemStore>, c: ControllerId, kind: MenuKind) {
+        e.sessions.get_mut(&c).unwrap().pending = Some(Pending {
+            kind,
+            say: None,
+            to: None,
+        });
+    }
+
+    /// Two controlled comrades against one man; the first heartens the others, the second waits.
+    /// One moment is resolved.
+    fn hearten(
+        change: impl FnOnce(&mut Engine<MemStore>, PersonId),
+    ) -> (Engine<MemStore>, SceneId, [ActorId; 2], ControllerId) {
+        let (mut e, p) = world(66, 5);
+        let ca = e.attach(p[0], ControlMode::External).unwrap();
+        let cb = e.attach(p[1], ControlMode::External).unwrap();
+        let cast = [(p[0], Some(1)), (p[1], Some(1)), (p[2], Some(2))];
+        let sp = spec(&e, SceneKind::Fight, &cast);
+        let id = e.open_scene(sp).unwrap();
+        // The comrades stand together and the enemy in the corner: no clash drowns the words.
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let mid = sc.side_m / 2.0;
+        for (who, x, y) in [(p[0], mid, mid), (p[1], mid + 1.0, mid), (p[2], 0.0, 0.0)] {
+            sc.set_pos(ActorId::Person(who), we_core::geo::Xy { x, y });
+        }
+        change(&mut e, p[0]);
+        let all = MenuKind::Link {
+            action: ActionId::Hearten,
+            target: Target::All,
+        };
+        decide(&mut e, ca, all);
+        decide(&mut e, cb, MenuKind::Wait);
+        e.run_scenes().unwrap();
+        assert_eq!(e.scenes[&id].scene.moment, 1);
+        (e, id, [ActorId::Person(p[0]), ActorId::Person(p[1])], cb)
+    }
+
+    #[test]
+    fn a_group_address_is_heard_and_seen_in_the_world() {
+        let (e, id, [speaker, _], listener) = hearten(|_, _| {});
+        let run = &e.scenes[&id];
+        assert!(run.codes.iter().any(|c| c == "addressed"), "{:?}", run.codes);
+        let seen: Vec<&SceneEvent> = run
+            .scene
+            .events
+            .iter()
+            .filter(|ev| matches!(ev.kind, SceneEventKind::Addressed { .. }))
+            .collect();
+        assert_eq!(seen.len(), 1, "logged once");
+        assert_eq!((seen[0].actor, &seen[0].target), (Some(speaker), &Target::All));
+        // The comrade hears the words, and the links know who spoke and how loud.
+        let heard = &e.sessions[&listener].inbox.heard;
+        let item = heard
+            .iter()
+            .find(|h| h.from == Some(speaker))
+            .expect("the comrade hears him");
+        assert_eq!(item.item.level, HearLevel::Words);
+        assert_eq!(item.item.act, Some(SpeechAct::Statement));
+        assert_eq!(item.item.volume, Some(Volume::Loud));
+        assert_eq!(run.scene.perception.spoke.get(&speaker), Some(&Volume::Loud));
+        assert_eq!(run.spoke_last, [speaker]);
+    }
+
+    /// The speech budget of the body holds for an address too: without breath no word is said, so
+    /// nobody is moved by it.
+    #[test]
+    fn who_has_no_breath_addresses_nobody() {
+        let (e, id, [speaker, _], listener) = hearten(|e, who| {
+            let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+            b.airway = we_body::types::AirwayState::Held;
+        });
+        let run = &e.scenes[&id];
+        assert!(!run.codes.iter().any(|c| c == "addressed"), "{:?}", run.codes);
+        assert!(run.scene.society.fear.is_empty() && run.scene.society.refusals.is_empty());
+        let heard = &e.sessions[&listener].inbox.heard;
+        assert!(heard.iter().all(|h| h.from != Some(speaker)));
+        assert!(run.spoke_last.is_empty());
+    }
+
+    #[test]
+    fn a_person_let_in_brings_pain_and_needs_like_the_cast() {
+        let (mut e, p) = world(61, 4);
+        for who in [p[0], p[1]] {
+            e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().pain = 50.0;
+        }
+        let sp = spec(&e, SceneKind::Daily, &[(p[0], None)]);
+        let id = e.open_scene(sp).unwrap();
+        e.admit(id, p[1]).unwrap();
+        for who in [p[0], p[1]] {
+            let a = &e.scenes[&id].scene.actors[&ActorId::Person(who)];
+            assert_eq!(a.pain, 0.5, "{who:?}");
+            assert!(a.needs.is_some(), "{who:?}");
+        }
+    }
+
+    /// A link that starts with a missing input and cannot be rolled back.
+    struct Stuck;
+    impl we_links::Link for Stuck {
+        fn id(&self) -> LinkId {
+            LinkId::Perception
+        }
+        fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> Result<(), String> {
+            s.gap(self.id(), "test.start", "x");
+            Ok(())
+        }
+        fn scene_end(
+            &self,
+            _s: &mut Scene,
+            _w: &mut LinkWorld<'_>,
+            _l: Option<&SceneLog>,
+        ) -> Result<(), String> {
+            Err("stuck".into())
+        }
+    }
+
+    /// A link that refuses every scene; it starts after `Stuck`.
+    struct Refuses;
+    impl we_links::Link for Refuses {
+        fn id(&self) -> LinkId {
+            LinkId::Touch
+        }
+        fn scene_start(&self, _s: &mut Scene, _w: &mut LinkWorld<'_>) -> Result<(), String> {
+            Err("no start".into())
+        }
+    }
+
+    #[test]
+    fn a_scene_that_does_not_open_leaves_its_gaps_to_the_world() {
+        let (mut e, p) = world(61, 4);
+        let reg = we_links::LinkRegistry::build(vec![Box::new(Stuck), Box::new(Refuses)]).unwrap();
+        e.set_links(Box::leak(Box::new(reg)));
+        let sp = spec(&e, SceneKind::Daily, &[(p[0], None)]);
+        match e.open_scene(sp) {
+            Err(SceneError::Link(why)) => assert!(why.contains("no start"), "{why}"),
+            other => panic!("the scene must not open: {other:?}"),
+        }
+        assert!(e.scenes.is_empty());
+        e.save_point().unwrap();
+        let gaps: Vec<GapReported> = e.god().events_of().unwrap();
+        let of = |code: &str| -> Vec<&str> {
+            gaps.iter()
+                .filter(|g| g.code == code)
+                .filter_map(|g| g.subject.as_deref())
+                .collect()
+        };
+        assert_eq!(of("test.start"), ["x"]);
+        let ends = of("scene_end");
+        assert!(ends.len() == 1 && ends[0].contains("stuck"), "{ends:?}");
     }
 }

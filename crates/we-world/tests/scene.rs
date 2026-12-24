@@ -416,14 +416,15 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
 
 /// A link that rejects the scene at one point from a given moment on (w2 3.1 link errors).
 struct Rejects {
+    /// Perception runs at every scene point (before_inputs, sense, perceive, resolve, end).
+    link: we_links::LinkId,
     point: we_links::Point,
     from_moment: u32,
 }
 
 impl we_links::Link for Rejects {
     fn id(&self) -> we_links::LinkId {
-        // Perception runs at every scene point (before_inputs, sense, perceive, resolve, end).
-        we_links::LinkId::Perception
+        self.link
     }
     fn before_inputs(&self, s: &mut we_links::Scene) -> Result<(), String> {
         self.check(we_links::Point::BeforeInputs, s)
@@ -458,12 +459,16 @@ impl Rejects {
     }
 }
 
-/// Runs a two-person daily scene of 5 moments on a registry with one rejecting link.
+/// Runs a two-person daily scene of 5 moments on a registry of rejecting links.
 fn run_rejected(
+    rejecting: &[we_links::LinkId],
     point: we_links::Point,
     from_moment: u32,
 ) -> (Engine<MemStore>, we_core::id::SceneId, we_world::StepReport, Vec<PersonId>) {
-    let links: Vec<Box<dyn we_links::Link>> = vec![Box::new(Rejects { point, from_moment })];
+    let links = rejecting
+        .iter()
+        .map(|&link| Box::new(Rejects { link, point, from_moment }) as Box<dyn we_links::Link>)
+        .collect();
     let reg = we_links::LinkRegistry::build(links).unwrap();
     let mut e = bare(61, 4);
     e.set_links(Box::leak(Box::new(reg)));
@@ -490,16 +495,24 @@ fn scene_rows(e: &Engine<MemStore>, id: we_core::id::SceneId) -> Vec<WorldEvent>
         .collect()
 }
 
-fn scene_gaps(e: &Engine<MemStore>) -> Vec<String> {
+/// The logged gaps whose code starts with one of `prefixes`, as `code:subject`, in log order. A gap
+/// is in the log as a `core.gap` row, not as a `SimEvent` (we-sim `to_event`).
+fn logged_gaps(e: &Engine<MemStore>, prefixes: &[&str]) -> Vec<String> {
     e.god()
-        .events_of::<we_sim::SimEvent>()
+        .events_of::<we_core::event::GapReported>()
         .unwrap()
         .into_iter()
-        .filter_map(|s| match s {
-            we_sim::SimEvent::Gap { code } if code.starts_with("world.scene.") => Some(code),
-            _ => None,
+        .filter(|g| prefixes.iter().any(|p| g.code.starts_with(p)))
+        .map(|g| match g.subject {
+            Some(about) => format!("{}:{about}", g.code),
+            None => g.code,
         })
         .collect()
+}
+
+/// The gaps of a scene that failed: those of the engine and those of the end point of the links.
+fn scene_gaps(e: &Engine<MemStore>) -> Vec<String> {
+    logged_gaps(e, &["world.scene.", "scene_end"])
 }
 
 /// A link that misses an input in every moment and another one at the end of the scene, and notes
@@ -543,15 +556,7 @@ fn the_missing_inputs_of_a_scene_are_gaps_of_the_world() {
         let spec = spec_for(&e, "t.misses", SceneKind::Daily, cast, 60, 5);
         (e, spec, p)
     };
-    let logged = |e: &Engine<MemStore>| -> Vec<String> {
-        let evs = e.god().events_of::<we_sim::SimEvent>().unwrap();
-        evs.into_iter()
-            .filter_map(|s| match s {
-                we_sim::SimEvent::Gap { code } if code.starts_with("test.") || code.starts_with("beast.") => Some(code),
-                _ => None,
-            })
-            .collect()
-    };
+    let logged = |e: &Engine<MemStore>| logged_gaps(e, &["test.", "beast."]);
     // One moment by hand: the scene is still open.
     let (mut e, spec, p) = world();
     let who = e.attach(p[0], ControlMode::External).unwrap();
@@ -573,7 +578,7 @@ fn the_missing_inputs_of_a_scene_are_gaps_of_the_world() {
 fn a_link_error_fails_the_scene_loudly() {
     use we_links::{LinkId, Point};
     // Control: the same registry without a rejection ends the scene by its own rule.
-    let (e, id, r, _) = run_rejected(Point::Resolve, u32::MAX);
+    let (e, id, r, _) = run_rejected(&[LinkId::Perception], Point::Resolve, u32::MAX);
     assert!(r.failed.is_empty());
     let rows = scene_rows(&e, id);
     assert!(!rows.iter().any(|w| matches!(w, WorldEvent::SceneFailed { .. })));
@@ -587,7 +592,7 @@ fn a_link_error_fails_the_scene_loudly() {
         (Point::BeforeInputs, 0, 0),
         (Point::Perceive, 0, 0),
     ] {
-        let (e, id, r, p) = run_rejected(point, from);
+        let (e, id, r, p) = run_rejected(&[LinkId::Perception], point, from);
         let rows = scene_rows(&e, id);
         let failed: Vec<&WorldEvent> = rows
             .iter()
@@ -650,7 +655,8 @@ fn a_link_error_fails_the_scene_loudly() {
 #[test]
 fn a_failing_scene_end_fails_the_scene_but_releases_the_cast() {
     use we_links::{LinkId, Point};
-    let (e, id, r, p) = run_rejected(Point::SceneEnd, 0);
+    // Two links fail at the end with the same text: the scene fails with the first one.
+    let (e, id, r, p) = run_rejected(&[LinkId::Perception, LinkId::Touch], Point::SceneEnd, 0);
     let rows = scene_rows(&e, id);
     // Every moment ran; the end point failed.
     let moments = rows
@@ -673,7 +679,14 @@ fn a_failing_scene_end_fails_the_scene_but_releases_the_cast() {
     )));
     assert_eq!(r.failed.len(), 1);
     assert_eq!(r.failed[0].point, Point::SceneEnd);
-    assert_eq!(scene_gaps(&e), Vec::<String>::new());
+    // Every failing link is a gap that names it (w2 3.1 "string per error in gaps"): only the first
+    // error is in `SceneFailed`.
+    let why = &r.failed[0].error;
+    assert!(why.starts_with("rejects moment "), "{why}");
+    assert_eq!(
+        scene_gaps(&e),
+        [format!("scene_end:Perception: {why}"), format!("scene_end:Touch: {why}")]
+    );
     assert!(e.open_scenes().is_empty());
     assert!(e.god().state().scenes.is_empty());
     assert!(p

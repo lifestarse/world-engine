@@ -132,7 +132,8 @@ pub const HOST_AGE_RANGE_GYR: (f64, f64) = (0.8, 12.0);
 pub struct GenesisSpec {
     pub sex: Option<Sex>,
     pub age_years: Option<f64>,
-    /// None = the lead sapient species of the biosphere.
+    /// None = the lead sapient species of the biosphere, or the human on the Earth preset (see
+    /// `GenesisSpec::wanted_species`).
     pub species: Option<SpeciesId>,
     /// Tech stage the society must have reached.
     pub tech: TechTier,
@@ -160,6 +161,15 @@ impl Default for GenesisSpec {
             persons: 1,
             active_settlements: 1,
         }
+    }
+}
+
+impl GenesisSpec {
+    /// The species the genesis persons must have; None = the lead species of the biosphere. An Earth
+    /// preset that names no species means the template human. The biosphere of a genesis and the
+    /// placement of its home both ask here, so they agree.
+    pub fn wanted_species(&self) -> Option<SpeciesId> {
+        self.species.or(matches!(self.planet_preset, PlanetPreset::Earth).then_some(HUMAN_SPECIES))
     }
 }
 
@@ -227,6 +237,15 @@ mod tests {
         assert_eq!(parse::<GenesisSpec>("{}").unwrap(), g);
         assert!(parse::<GenesisSpec>(r#"{"persons":0}"#).is_err());
         assert!(parse::<GenesisSpec>(r#"{"hero":true}"#).is_err());
+    }
+
+    #[test]
+    fn the_earth_preset_means_the_human_unless_a_species_is_named() {
+        let wanted = |planet_preset, species| GenesisSpec { planet_preset, species, ..GenesisSpec::default() }.wanted_species();
+        assert_eq!(wanted(PlanetPreset::Earth, None), Some(HUMAN_SPECIES));
+        assert_eq!(wanted(PlanetPreset::Earth, Some(SpeciesId(7))), Some(SpeciesId(7)));
+        assert_eq!(wanted(PlanetPreset::default(), None), None);
+        assert_eq!(wanted(PlanetPreset::Path([0; 5]), Some(SpeciesId(7))), Some(SpeciesId(7)));
     }
 
     #[test]

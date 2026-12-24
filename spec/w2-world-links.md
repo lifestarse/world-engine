@@ -292,6 +292,8 @@ pub struct SocietyScene { prof: BTreeMap<ActorId, SocialProfile{status, langs, n
     guess: BTreeMap<ActorId, BTreeMap<ActorId, SideGuess /*Own|Enemy|Unknown*/>>, seen: BTreeMap<ActorId, BTreeSet<ActorId>>,
     orders: Vec<OrderRec{order, reached: Vec<ActorId>, by, moment, done: BTreeSet<ActorId>, from: BTreeMap<ActorId, CommandRelation>}>,
     fear: BTreeMap<ActorId, f64>,       // fear shift points (0..100 scale)
+    refusals: BTreeMap<(ActorId /*speaker*/, ActorId /*hearer*/, AddressKind), u32>, // [NEW] refused addresses (3.9); no entry = 0
+    land_law: Option<LandLaw>,          // [NEW] (DECISIONS.md 25) of the settlement's state, for the status rule; no state = communal, None = unknown (gap)
     captives: BTreeMap<ActorId, Captive /*state Asked|Held|Released, bound, disarmed, guarded_by*/>,
     specs: SideSpecs, relations: SideRelations, groups: BTreeMap<GroupId, Group{leader, members}>, jobs: Vec<Job> }
 pub struct KnowledgeScene { pairs: BTreeSet<(ActorId /*speaker*/, ActorId /*listener*/)> }
@@ -664,6 +666,11 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
   status.weight(speaker, hearers)`; `group_social.address_group(me, weight, hearers, kind, rng, key
   "society:{seconds}:{actor}:{kind}", persuade)` → per hearer fear delta (accumulated in `fear`, consumed by fight morale as
   `fear_shift`, clamp 0..100 after adding) and tie shifts.
+  [NEW] (DECISIONS.md 25) The Rust signature and the refusal rules are in s04b E.4: each hearer gets its standing count from
+  `refusals` for this (speaker, hearer, kind), and the count after the address is written back when it is > 0; a sleeping hearer is
+  not reached. A speaker who cannot speak is refused with `NoWords` (nothing is said, no public event). When no hearer gave an answer
+  (each was unreached or stopped by a speech barrier), the result still carries the public event and the speech, but the action is not
+  done and its reason is `NoWords`; no refusal is counted.
 * **Captives:** surrender move → Asked; verbs accept (→ Held, tie event "spared"), disarm, bind (`can_fight=false`), guard,
   release (tie "spared"). Persisted to world.
 * **scene_end:** captives to world; fight events from log: engagement tally (`OUT_OF_CODE: died/drowned→dead, wound→wounded,

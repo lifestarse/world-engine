@@ -219,7 +219,7 @@ pub struct PlanetConditions {            // summary of the ONE real planet model
     pub gravity_g: f64, pub pressure_bar: f64, pub o2_bar: f64,
     pub t_surface_k: f64,
     pub sea_fraction: f64, pub land_fraction: f64, pub ice_fraction: f64,   // 0..1
-    pub hydrothermal_vents: bool,        // [NEW] (DECISIONS.md 24) vents under a sea: (plate tectonics or volcanism >= High)
+    pub hydrothermal_vents: bool,        // [NEW] (DECISIONS.md 25) vents under a sea: (plate tectonics or volcanism >= High)
                                          // and the planet has a sea; caps the tech of aquatic species (s03 3.30, 8.10)
     pub solar_day_h: f64, pub year_days: f64,                               // year_days in Earth days
     pub has_life: bool, pub land_plants: bool,
@@ -244,15 +244,15 @@ pub struct SpeciesProfile {
     pub communication: Communication,    // speech | song | sign | chemical | radio
     pub lifespan_y: f64, pub maturity_y: f64,
     pub o2_min_bar: f64, pub t_min_c: f64, pub t_max_c: f64, pub p_min_bar: f64, pub p_max_bar: f64,
-    // [NEW] (DECISIONS.md 24) the body facts life and society need, copied from the species record (s03 3.30):
+    // [NEW] (DECISIONS.md 25) the body facts life and society need, copied from the species record (s03 3.30):
     pub mass_kg: f64,                    // typical adult body mass, finite and > 0
     pub sex_system: SexSystem,           // which body sexes the species has
     pub manipulator: f64,                // manipulator grade (grip, dexterity), 0..1   (s04b C.3.1 step 2)
     pub tech_cap: u8,                    // highest tech tier the body allows, 0..=16 (TECH_CAP_MAX)   (s04b C.3.1 step 2)
 }
-// fields name..p_max_bar must equal society's SPECIES_KEYS (test); the four [NEW] fields after p_max_bar are not in SPECIES_KEYS
+// every field is required and unknown keys are rejected (3.1 rule 3); society copies the fields it needs by name, there is no second key list
 
-// [NEW] (DECISIONS.md 24) scale, wire keys = snake_case of the variant ("two", "hermaphrodite", ...). Sexes per system: s03 3.29.
+// [NEW] (DECISIONS.md 25) scale, wire keys = snake_case of the variant ("two", "hermaphrodite", ...). Sexes per system: s03 3.29.
 // BodyDraft.sex stays the two-valued Sex; the species' own sexes fold onto it by index parity (even = female, odd = male).
 pub enum SexSystem { Two, Hermaphrodite, Unisex, Three, Four, Sequential, Swarm, Colony }
 
@@ -1436,7 +1436,7 @@ pub trait PlanetHandle {                         // the real planet surface mode
     fn refine(&self, lat: f64, lon: f64, level: RefineLevel /*City*/, n: u32 /*33*/) -> RefinedPatch;
     fn fingerprint(&self) -> String;
 }
-// [NEW] (DECISIONS.md 24) PlanetCosmos and Life are fallible. A port never folds bad input into another value and
+// [NEW] (DECISIONS.md 25) PlanetCosmos and Life are fallible. A port never folds bad input into another value and
 // never panics on it: the caller gets the cause and passes it on.
 pub enum PortError {
     BadAddress(String),                              // a path outside the address tree
@@ -1445,7 +1445,7 @@ pub enum PortError {
     Unavailable { what: &'static str, reason: String },   // the model behind the port could not build what was asked
 }
 pub type PortResult<T> = Result<T, PortError>;
-pub trait PlanetCosmos {                          // [NEW] PortResult returns (DECISIONS.md 24)
+pub trait PlanetCosmos {                          // [NEW] PortResult returns (DECISIONS.md 25)
     // Python first_world (planet_preset). Call it once per service and seed, before any query of the genesis star system, and
     // again after loading a save: a PlanetRef does not carry the preset.
     fn genesis_world(&self, seed: u64, spec: &GenesisSpec) -> PortResult<PlanetRef>;
@@ -1460,7 +1460,7 @@ pub trait PlanetCosmos {                          // [NEW] PortResult returns (D
     fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow { minds_from, life_until }>;   // without surface generation
 }
 pub trait Life {                                  // constructed as Life::new(LifeConfig, placement: Option<PlacementFn>)
-    // [NEW] PortResult returns (DECISIONS.md 24); every answer depends only on the config and the arguments, never on earlier calls
+    // [NEW] PortResult returns (DECISIONS.md 25); every answer depends only on the config and the arguments, never on earlier calls
     fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;     // Ok(false) GUARANTEES no is_human species
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;   // Ok(None) = no minds
     fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;

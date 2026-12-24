@@ -118,6 +118,10 @@ impl From<RollbackError> for CliError {
         match e {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
             RollbackError::Store(s) => CliError::from(s),
+            // A save point of another build is a build mismatch, exactly as on open (10.2).
+            RollbackError::VersionMismatch { .. } => {
+                CliError::new(EXIT_VERSION, "version_mismatch", d)
+            }
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
             RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
         }
@@ -250,8 +254,26 @@ mod tests {
         );
     }
 
+    /// Rollback makes the same snapshot check as open (ARCHITECTURE.md 10.2), so a save point of
+    /// another build gets the same exit and code; only a damaged one fails verification.
+    #[test]
+    fn rollback_errors_keep_version_and_verification_apart() {
+        let vm = CliError::from(RollbackError::VersionMismatch {
+            save: "snapshot format 1".into(),
+            engine: "snapshot format 2".into(),
+        });
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
+        assert!(
+            vm.detail.contains("snapshot format 1") && vm.detail.contains("snapshot format 2"),
+            "both sides are named: {}",
+            vm.detail
+        );
+        let damaged = CliError::from(RollbackError::Snapshot("x".into()));
+        assert_eq!((damaged.exit, damaged.code), (EXIT_VERIFY, "snapshot"));
+    }
+
     /// Only the cosmos knows the fan-out of the address tree, so a planet path outside it passes the
-    /// check of the spec file. It is still a bad input file, not a failed genesis (DECISIONS 24).
+    /// check of the spec file. It is still a bad input file, not a failed genesis (DECISIONS.md 25).
     #[test]
     fn a_planet_path_outside_the_tree_is_a_bad_genesis_spec() {
         let spec: we_contracts::genesis::GenesisSpec =
@@ -269,6 +291,26 @@ mod tests {
         // A failure of the model is not blamed on the input file.
         let model = CliError::from(GenesisError::Cosmos("no sky".into()));
         assert_eq!((model.exit, model.code), (EXIT_RUNTIME, "genesis"));
+    }
+
+    /// Nor can the check of the spec file know which species a planet has.
+    #[test]
+    fn a_species_the_planet_does_not_have_is_a_bad_genesis_spec() {
+        let species = we_contracts::keys::SpeciesId(12345);
+        let spec = we_contracts::genesis::GenesisSpec {
+            species: Some(species),
+            ..Default::default()
+        };
+        let cfg = we_world::EngineConfig {
+            cosmos_subdiv: 2,
+            ..we_world::EngineConfig::default()
+        };
+        let Err(e) = we_world::genesis::derive(we_core::id::WorldSeed(1), &spec, &cfg) else {
+            panic!("a world of a species that does not exist");
+        };
+        let cli = CliError::from(e);
+        assert_eq!((cli.exit, cli.code), (EXIT_USAGE, "genesis_spec"), "{cli}");
+        assert!(cli.detail.contains(&species.to_string()), "{cli}");
     }
 
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with
