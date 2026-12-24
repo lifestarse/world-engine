@@ -362,10 +362,11 @@ fn to_dh(gm_star: f64, gm: &[f64], states: &[StateVec]) -> Dh {
 pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> AstroResult<NBodyResult> {
     let (names, gm, states) = initial_states(sys, opts)?;
     let gm_star = MU_SUN * sys.star.mass_msun;
-    let dt = match opts.dt_yr {
-        Some(d) => crate::error::positive("dt_yr", d)?,
+    // The default step too: it underflows to 0 for an extremely small orbit.
+    let dt = crate::error::positive("dt_yr", match opts.dt_yr {
+        Some(d) => d,
         None => default_dt(sys, &states)?,
-    };
+    })?;
     let tolerance = crate::error::positive("tolerance", opts.tolerance)?;
     if times.windows(2).any(|w| w[1] < w[0]) || times.iter().any(|t| !t.is_finite() || *t < opts.t0_yr) {
         return Err(AstroError::BadParam("times must be finite, sorted and >= t0"));
@@ -376,7 +377,7 @@ pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> Ast
     match opts.integrator {
         Integrator::WisdomHolman => {
             // Every t of the run lies in [t0, last time]. EPSILON * |t| is at least the spacing of
-            // f64 at t, so a step of that size always advances t and the loop below ends.
+            // f64 at t, so a step dt > 0 of that size always advances t and the loop below ends.
             let t_max = times.last().map_or(0.0, |t| t.abs()).max(opts.t0_yr.abs());
             crate::error::in_range("dt_yr", dt, f64::EPSILON * t_max, f64::MAX)?;
             let mut dh = to_dh(gm_star, &gm, &states);
@@ -425,6 +426,7 @@ pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> Ast
 #[serde(deny_unknown_fields, default)]
 pub struct CalibOpts {
     pub iterations: usize,
+    /// Integrated span, finite and > 0.
     pub span_yr: f64,
     pub frames: usize,
 }
@@ -437,9 +439,10 @@ impl Default for CalibOpts {
 
 /// \[NEW\] Least-squares rate of lambda(N-body) - lambda(model) per planet, rad/yr, from an
 /// integration started on the model's mean elements with the given a-scales (unwrapped over
-/// frames including (0, 0)).
+/// frames including (0, 0)). `c.span_yr` must be finite and > 0.
 pub fn mean_longitude_drift(sys: &StarSystem, c: &CalibOpts, a_scale: &BTreeMap<String, f64>) -> AstroResult<BTreeMap<String, f64>> {
-    let times: Vec<f64> = (1..=c.frames.max(2)).map(|i| c.span_yr * i as f64 / c.frames.max(2) as f64).collect();
+    let span_yr = crate::error::positive("span_yr", c.span_yr)?;
+    let times: Vec<f64> = (1..=c.frames.max(2)).map(|i| span_yr * i as f64 / c.frames.max(2) as f64).collect();
     let opts = NBodyOpts { a_scale: a_scale.clone(), ..NBodyOpts::default() };
     let res = integrate_nbody(sys, &times, &opts)?;
     let mut out = BTreeMap::new();
@@ -464,7 +467,8 @@ pub fn mean_longitude_drift(sys: &StarSystem, c: &CalibOpts, a_scale: &BTreeMap<
         let my = ys.iter().sum::<f64>() / n;
         let sxy: f64 = xs.iter().zip(&ys).map(|(x, y)| (x - mx) * (y - my)).sum();
         let sxx: f64 = xs.iter().map(|x| (x - mx) * (x - mx)).sum();
-        out.insert(name.clone(), if sxx > 0.0 { sxy / sxx } else { 0.0 });
+        // Not finite if the span is so short that the squares in sxx underflow.
+        out.insert(name.clone(), crate::error::number("span_yr", sxy / sxx)?);
     }
     Ok(out)
 }
@@ -500,8 +504,10 @@ pub struct StabilityReport {
     pub energy_error: f64,
 }
 
-/// Planet stability over a span (WH map), counting frames with orbit crossing.
+/// Planet stability over a span (WH map), counting frames with orbit crossing. `span_yr` must be
+/// finite and > 0.
 pub fn planet_stability(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroResult<StabilityReport> {
+    let span_yr = crate::error::positive("span_yr", span_yr)?;
     let times: Vec<f64> = (1..=frames.max(1)).map(|i| span_yr * i as f64 / frames.max(1) as f64).collect();
     let res = integrate_nbody(sys, &times, &NBodyOpts::default())?;
     let mu = MU_SUN * sys.star.mass_msun;
@@ -680,8 +686,9 @@ pub struct PlanetCheck {
 
 /// \[NEW\] Port of `verify_stability.check_planets`: the `top` systems of the seed range with
 /// the largest secular e bound, integrated by the Wisdom-Holman map for `span_yr` with
-/// `frames` checks of orbit crossing.
+/// `frames` checks of orbit crossing. `span_yr` as in [`planet_stability`].
 pub fn verify_planets(seeds: core::ops::Range<u64>, top: usize, span_yr: f64, frames: usize) -> AstroResult<Vec<PlanetCheck>> {
+    let span_yr = crate::error::positive("span_yr", span_yr)?;
     let mut rows = Vec::new();
     for seed in seeds {
         let sys = super::gen::generate_world_system(we_core::id::WorldSeed(seed))?;
@@ -744,9 +751,11 @@ pub struct SecularComparison {
 
 /// \[NEW\] Port of `compare_rebound`: N-body (Wisdom-Holman) against the analytic secular model
 /// over `span_yr` with `frames` samples: e ranges and the dominant secular frequency of each
-/// planet's e-vector by a Hann-windowed DFT peak (search band [-60, 60] "/yr).
+/// planet's e-vector by a Hann-windowed DFT peak (search band [-60, 60] "/yr). `span_yr` must be
+/// finite and > 0.
 pub fn compare_secular(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroResult<Vec<SecularComparison>> {
     use crate::util::Complex;
+    let span_yr = crate::error::positive("span_yr", span_yr)?;
     let frames = frames.max(16);
     let times: Vec<f64> = (0..frames).map(|i| span_yr * i as f64 / (frames - 1) as f64).collect();
     let res = integrate_nbody(sys, &times, &NBodyOpts::default())?;
@@ -774,16 +783,31 @@ pub fn compare_secular(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroRe
     Ok(out)
 }
 
+/// Steps between frames one [`NBodyEphemeris`] may have: about 400 MB of states for eight planets.
+const EPHEMERIS_MAX_STEPS: f64 = 1e6;
+const EPHEMERIS_STEP_LIMIT: AstroError = AstroError::BadParam("step_yr too small: over 1000000 ephemeris steps in the span");
+
 /// Integrated trajectory with cubic Hermite interpolation between frames.
 pub struct NBodyEphemeris {
     pub result: NBodyResult,
 }
 
 impl NBodyEphemeris {
+    /// Trajectory on [t0, t1] with frames at most `step_yr` apart; a single frame if t1 == t0. It
+    /// is an error if t1 < t0 or the span needs more than 1,000,000 steps.
     pub fn build(sys: &StarSystem, t0: f64, t1: f64, step_yr: f64) -> AstroResult<NBodyEphemeris> {
+        let t0 = crate::error::number("t0", t0)?;
+        let t1 = crate::error::in_range("t1", t1, t0, f64::MAX)?;
         let step = crate::error::positive("step_yr", step_yr)?;
-        let n = (f64::ceil((t1 - t0) / step) as usize).max(1);
-        let times: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        let steps = f64::ceil((t1 - t0) / step);
+        if steps > EPHEMERIS_MAX_STEPS {
+            return Err(EPHEMERIS_STEP_LIMIT);
+        }
+        let n = (steps as usize).max(1);
+        let mut times: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        // Equal times (t1 == t0, or a step below the resolution of f64 at t0) would leave an
+        // interval of length 0 to interpolate in.
+        times.dedup();
         let opts = NBodyOpts { t0_yr: t0, ..NBodyOpts::default() };
         Ok(NBodyEphemeris { result: integrate_nbody(sys, &times, &opts)? })
     }
@@ -792,6 +816,7 @@ impl NBodyEphemeris {
 impl Ephemeris for NBodyEphemeris {
     fn state(&self, body: &str, t: f64) -> AstroResult<StateVec> {
         let k = self.result.names.iter().position(|n| n == body).ok_or_else(|| AstroError::UnknownBody(body.to_string()))?;
+        let t = crate::error::number("t_yr", t)?;
         let fr = &self.result.frames;
         if fr.is_empty() || t < fr[0].t_yr || t > fr[fr.len() - 1].t_yr {
             return Err(AstroError::BadParam("time outside the integrated span"));
@@ -864,7 +889,15 @@ mod tests {
         for tol in [0.0, -1e-10, f64::NAN] {
             assert!(dormand_prince(&f, 0.0, &[1.0], 1.0, tol, 0.1).is_err(), "{tol}");
         }
-        assert!(dormand_prince(&f, 0.0, &[1.0], f64::NAN, 1e-10, 0.1).is_err());
+        // A NaN t0 or t1 used to return the start state as the state at t1.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for (field, t0, t1, h0) in [("t0", bad, 1.0, 0.1), ("t1", 0.0, bad, 0.1), ("h0", 0.0, 1.0, bad)] {
+                match dormand_prince(&f, t0, &[1.0], t1, 1e-10, h0) {
+                    Err(AstroError::Invalid(e)) => assert_eq!(e.field, field, "{bad}"),
+                    other => panic!("{field} = {bad}: {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]
@@ -899,6 +932,14 @@ mod tests {
         let far = |dt_yr| NBodyOpts { dt_yr, a_scale: BTreeMap::from([("Earth".to_string(), 1e200)]), ..NBodyOpts::default() };
         let sys = solar_system();
         assert_eq!(integrate_nbody(&sys, &[0.01], &far(Some(0.01))), Err(AstroError::BadParam("the N-body state is not finite")));
+        // |r|^2 underflows at 1e-200 AU: the energy is infinite from the start. At t = 0 no step is
+        // taken; at t = 0.01 Dormand-Prince would fail with a step underflow if the start passed.
+        for integrator in [Integrator::DormandPrince, Integrator::WisdomHolman] {
+            for t in [0.0, 0.01] {
+                let near = NBodyOpts { integrator, dt_yr: Some(0.01), a_scale: BTreeMap::from([("Earth".to_string(), 1e-200)]), ..NBodyOpts::default() };
+                assert_eq!(integrate_nbody(&sys, &[t], &near), Err(AstroError::BadParam("the N-body state is not finite")), "{integrator:?}, {t}");
+            }
+        }
         // The default step used to skip a planet without an elliptic orbit.
         assert_eq!(integrate_nbody(&sys, &[0.01], &far(None)), Err(AstroError::NotElliptic));
         // Two planets at one point: finite coordinates, infinite energy.
@@ -919,6 +960,13 @@ mod tests {
             }
         }
         assert!(run(1e6, 0.01, 1e6 + 1.0).is_ok());
+        // The default step underflows to 0, and with every time 0 the resolution bound is 0 too: the
+        // loop used to run forever.
+        let tiny = NBodyOpts { a_scale: BTreeMap::from([("Mercury".to_string(), 1e-110)]), ..NBodyOpts::default() };
+        match integrate_nbody(&sys, &[0.0], &tiny) {
+            Err(AstroError::Invalid(e)) => assert_eq!(e.field, "dt_yr"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -936,6 +984,31 @@ mod tests {
             assert!(verify_moons(0..0, orbits).is_err(), "{orbits}");
         }
         assert_eq!(moon_stability(&sys, "Venus", 30.0), Ok(MoonStability::Stable));
+    }
+
+    #[test]
+    fn planet_checks_need_a_positive_span() {
+        // A zero span used to pass: a stable report, a zero drift and a unit a-scale with nothing
+        // integrated.
+        fn rejected<T: core::fmt::Debug>(what: &str, span_yr: f64, res: AstroResult<T>) {
+            match res {
+                Err(AstroError::Invalid(e)) => assert_eq!(e.field, "span_yr", "{what}, {span_yr}"),
+                other => panic!("{what}, {span_yr}: {other:?}"),
+            }
+        }
+        let sys = solar_system();
+        for span_yr in [0.0, -100.0, f64::NAN, f64::INFINITY] {
+            let c = CalibOpts { iterations: 1, span_yr, frames: 2 };
+            rejected("planet_stability", span_yr, planet_stability(&sys, span_yr, 2));
+            rejected("verify_planets", span_yr, verify_planets(0..0, 1, span_yr, 2));
+            rejected("compare_secular", span_yr, compare_secular(&sys, span_yr, 16));
+            rejected("mean_longitude_drift", span_yr, mean_longitude_drift(&sys, &c, &BTreeMap::new()));
+            rejected("calibrate_mean_motions", span_yr, calibrate_mean_motions(&sys, &c));
+            rejected("calibrate_and_apply", span_yr, calibrate_and_apply(&sys, &c));
+        }
+        // Positive, but its square underflows to 0: the fit has no slope.
+        let tiny = CalibOpts { iterations: 1, span_yr: 1e-170, frames: 2 };
+        rejected("mean_longitude_drift", tiny.span_yr, mean_longitude_drift(&sys, &tiny, &BTreeMap::new()));
     }
 
     #[test]
@@ -1063,5 +1136,40 @@ mod tests {
         let a = sys.state("Earth", 1.005).unwrap();
         assert!(v3::norm(v3::sub(s.r, a.r)) < 2e-3, "{:?} {:?}", s.r, a.r);
         assert!(eph.state("Earth", 3.0).is_err());
+        // A NaN time is not outside the span by comparison; it used to give a NaN state.
+        assert!(matches!(eph.state("Earth", f64::NAN), Err(AstroError::Invalid(e)) if e.field == "t_yr"));
+    }
+
+    #[test]
+    fn ephemeris_checks_its_span() {
+        let sys = solar_system();
+        for (field, t0, t1, step) in [
+            ("t0", f64::NAN, 1.0, 0.01),
+            ("t0", f64::NEG_INFINITY, 1.0, 0.01),
+            ("t1", 0.0, f64::NAN, 0.01),
+            // Used to panic with a capacity overflow.
+            ("t1", 0.0, f64::INFINITY, 0.01),
+            ("t1", 0.0, -1.0, 0.01),
+            ("step_yr", 0.0, 1.0, 0.0),
+        ] {
+            match NBodyEphemeris::build(&sys, t0, t1, step).map(|e| e.result) {
+                Err(AstroError::Invalid(e)) => assert_eq!(e.field, field, "{t0}..{t1} by {step}"),
+                other => panic!("{t0}..{t1} by {step}: {other:?}"),
+            }
+        }
+        // Too many frames, also when their number or the span overflows.
+        for (t0, t1, step) in [(0.0, 2.0, 1e-300), (0.0, 2.0, f64::MIN_POSITIVE), (-f64::MAX, f64::MAX, 0.01)] {
+            assert_eq!(NBodyEphemeris::build(&sys, t0, t1, step).map(|e| e.result), Err(EPHEMERIS_STEP_LIMIT), "{t0}..{t1} by {step}");
+        }
+        // An empty span is one frame, and steps below the resolution of t give no equal frames:
+        // both used to interpolate over an interval of length 0 and return NaN.
+        for (t0, t1, step) in [(0.0, 0.0, 0.01), (1e6, 1e6 + 1e-9, 1e-11)] {
+            let eph = NBodyEphemeris::build(&sys, t0, t1, step).unwrap();
+            assert!(eph.result.frames.windows(2).all(|w| w[0].t_yr < w[1].t_yr), "{t0}..{t1}");
+            let (s, a) = (eph.state("Earth", t1).unwrap(), sys.state("Earth", t1).unwrap());
+            assert!(s.r.iter().chain(&s.v).all(|x| x.is_finite()), "{s:?}");
+            assert!(v3::norm(v3::sub(s.r, a.r)) < 2e-3, "{:?} {:?}", s.r, a.r);
+        }
+        assert_eq!(NBodyEphemeris::build(&sys, 0.0, 0.0, 0.01).unwrap().result.frames.len(), 1);
     }
 }

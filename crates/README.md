@@ -82,7 +82,9 @@ a file is missing, as in a plain clone or a worktree elsewhere. The summary then
 line under `default`; the exit code does not change.
 
 The script runs tests only, so a green run says nothing about formatting or lints, and nothing else runs those
-checks. Run `cargo fmt --check` and `cargo clippy --workspace -- -D warnings` (ARCHITECTURE.md 11) by hand: the
-workspace clippy lints, such as the ban on `HashMap` and `f64::mul_add`, are set to `warn`, so only clippy with
-`-D warnings` fails on them. `cargo fmt --check` fails on the current tree in 22 of 23 crates, whatever your change
-is (open in `requests/we-world.md`).
+checks. Run `cargo fmt --check` and `cargo clippy --workspace --features we-astro/nbody -- -D warnings`
+(ARCHITECTURE.md 11) by hand: the workspace clippy lints, such as the ban on `HashMap` and `f64::mul_add`, are set
+to `warn`, so only clippy with `-D warnings` fails on them. Without the feature named, clippy skips
+`crates/we-astro/src/orbits/nbody.rs`: only test builds turn `nbody` on by themselves. The command does not lint
+test code. `cargo fmt --check` fails on the current tree in 22 of 23 crates, whatever your
+change is (open in `requests/we-world.md`).

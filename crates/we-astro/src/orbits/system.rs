@@ -10,7 +10,7 @@ use super::kepler::{position_raw, state_raw, Elements};
 use super::secular::{self, ClimateForcing, CyclePeriods, ObliquityResonance, SecularInput, SecularModel, Spin};
 use super::units::{Au, AuVec, BodyId, BodyKind, BodyRef, Kg, Km, Yr};
 use crate::domains;
-use crate::error::{number, AstroError, AstroResult};
+use crate::error::{number, positive, AstroError, AstroResult};
 use crate::stars::HostStar;
 use crate::util::{v3, wrap_2pi, Complex};
 use serde::{Deserialize, Serialize};
@@ -531,12 +531,13 @@ impl StarSystem {
     /// `scales` are the initial a-scales of [`calibrate_mean_motions`](super::nbody) (feature
     /// "nbody"): an unscaled N-body run drifts against the model at d(lambda)/dt = (3/2) n (scale - 1)
     /// (inverse of scale *= 1 + (2/3) slope / n, p2 3.18), so that rate is added to the planet's
-    /// mean longitude. Pure: returns a new system.
+    /// mean longitude. A scale that is not finite and > 0 is an error, as in `NBodyOpts::a_scale`.
+    /// Pure: returns a new system.
     pub fn with_mean_motion_calibration(&self, scales: &BTreeMap<String, f64>) -> AstroResult<StarSystem> {
         let mut new = self.clone();
         for (name, &scale) in scales {
             let n = self.mean_motion_rad_yr(name, 0.0)?;
-            let scale = number("a_scale", scale)?;
+            let scale = positive("a_scale", scale)?;
             let i = new.planet_index(name)?;
             new.planets[i].n_calibration_deg_yr += 1.5 * n * (scale - 1.0) / DEG;
         }

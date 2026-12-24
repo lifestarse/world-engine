@@ -1885,8 +1885,10 @@ not yet in `clippy.toml` (open in `requests/we-world.md`), so clippy does not ca
 
 There is no CI service. `scripts/check.sh` is the full test run: the default suite (`cargo test --workspace`),
 the `nbody` feature of `we-astro`, every `#[ignore]` test, and the goldens of item 6 in the release profile.
-It does not lint: run `cargo fmt --check` and `cargo clippy --workspace -- -D warnings` by hand. The tree does
-not pass `cargo fmt --check` yet (open in `requests/we-world.md`).
+It does not lint: run `cargo fmt --check` and `cargo clippy --workspace --features we-astro/nbody -- -D warnings`
+by hand. The feature is named because only test builds turn `nbody` on by themselves; without it clippy skips
+`crates/we-astro/src/orbits/nbody.rs`. The tree does not pass `cargo fmt --check` yet (open in
+`requests/we-world.md`).
 
 Performance budgets are `#[ignore]` tests, not part of the default run. The only one so far is
 `performance_targets` in `we-sky` (24 weather hours at a fresh site, `planet_month`), run by the `ignored`
