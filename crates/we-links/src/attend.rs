@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_checks::dice::{DiceScope, DiceSource};
 use we_contracts::keys::LangId;
 use we_contracts::perception::{Percept, PerceptSource};
-use we_contracts::scales::{FearState, HearLevel, LangLevel, Medium, PerceptFlag, PerceptLevel, Posture, Volume};
+use we_contracts::scales::{FearState, HearLevel, LangLevel, Medium, PerceptFlag, PerceptLevel, Volume};
 use we_core::id::ActorId;
+use we_fight::kernel::head_under_at;
 use we_perception::senses::attention::{select_attention, Focus};
 use we_perception::senses::recognize::{recognize, Acquaintance, Familiarity};
 use we_perception::senses::sound;
@@ -45,11 +46,6 @@ pub fn background_db(s: &Scene) -> f64 {
     sound::energy_sum(&[crate::perception::AMBIENT_DB, s.perception.battle_db.unwrap_or(f64::NEG_INFINITY)])
 }
 
-/// Lying head under water from this depth, m (the fight kernel's `head_under`, we-fight kernel.rs).
-pub const HEAD_UNDER_LYING_M: f64 = 0.3;
-/// Upright head under water when the depth exceeds this share of the height (same rule).
-pub const HEAD_UNDER_SHARE: f64 = 0.9;
-
 /// Water depth at a point of the arena, m: the deepest water zone holding it, or the env water
 /// that covers the whole arena (the same water the fight kernel is given).
 pub fn water_depth_at(s: &Scene, p: we_core::geo::Xy) -> f64 {
@@ -59,9 +55,8 @@ pub fn water_depth_at(s: &Scene, p: we_core::geo::Xy) -> f64 {
 }
 
 /// Medium of an actor's head (s08 3.11 `medium_loss`): water when the water at his position
-/// covers the head by the fight kernel's `head_under` rule (lying: deeper than 0.3 m; else deeper
-/// than 0.9 x height), or when the fight has him Under (held or sunk under); else air. An actor
-/// off the arena is in air.
+/// covers the head by the fight kernel's rule (`we_fight::kernel::head_under_at`), or when the
+/// fight has him Under (held or sunk under); else air. An actor off the arena is in air.
 pub fn head_medium(s: &Scene, a: ActorId) -> Medium {
     let Some(x) = s.actor(a) else { return Medium::Air };
     let Some(p) = x.pos else { return Medium::Air };
@@ -69,8 +64,7 @@ pub fn head_medium(s: &Scene, a: ActorId) -> Medium {
     if depth <= 0.0 {
         return Medium::Air;
     }
-    let lying = matches!(x.posture, Posture::LieDown | Posture::LieUp);
-    let covered = if lying { depth > HEAD_UNDER_LYING_M } else { depth > HEAD_UNDER_SHARE * x.height_m() };
+    let covered = head_under_at(&x.sheet, depth, x.posture);
     let held = s.fight.as_ref().is_some_and(|f| f.has_status(a, we_contracts::scales::FightStatus::Under));
     if covered || held {
         Medium::Water

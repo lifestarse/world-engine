@@ -31,8 +31,12 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused.
-pub const SNAPSHOT_FORMAT: u32 = 3;
+/// daily again and is refused. 4 (DECISIONS.md 25): the body-environment state of a fighter in an
+/// open scene is `ActorSheet.body`, no longer sheet conditions (`core_c`, `breath_held`, ...),
+/// `SceneActor.world_body` names the fighters whose world body owns their breath in water,
+/// and the fight's morale save is keyed by its own `("fear", moment, actor)` stream. A format-3
+/// save would parse, but lose that state and replay its fights with other dice, so it is refused.
+pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1065,5 +1069,38 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// A closed save whose snapshot carries the format number given and is otherwise this build's.
+    fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
+        let mut e = bare(8, 4);
+        e.close().expect("closes");
+        let bytes = e.snapshot_bytes().expect("serializes");
+        let mut snap: Snapshot = canon::from_json_bytes(&bytes).expect("reads back");
+        snap.format = format;
+        let bytes = canon::to_canon_bytes(&snap).expect("serializes");
+        let mut r = Record::open(e.into_store()).expect("the record opens");
+        r.commit(Some(SnapshotWrite { bytes: bytes.clone(), keep: false })).expect("commits");
+        (r.into_store(), bytes)
+    }
+
+    /// A format-3 save keeps the body state of its fighters in sheet conditions this build no
+    /// longer reads, and its fights rolled other morale dice (DECISIONS.md 25): it parses, so only
+    /// the format number can refuse it.
+    #[test]
+    fn a_format_3_snapshot_is_refused() {
+        let (store, bytes) = save_of_format(3);
+        let err = Engine::open(store, None).err();
+        assert!(
+            matches!(&err, Some(crate::error::LoadError::Snapshot(m)) if m.contains("format 3")),
+            "{err:?}"
+        );
+        let mut e = bare(8, 4);
+        let err = e.load_snapshot(&bytes).expect_err("another format");
+        assert!(err.contains("snapshot format 3"), "{err}");
+        // the same save under this build's number opens: the number alone was refused
+        let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
+        assert!(Engine::open(store, None).is_ok());
+        assert_eq!(e.load_snapshot(&bytes), Ok(()));
     }
 }

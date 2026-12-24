@@ -151,6 +151,11 @@ pub struct SceneActor {
     /// Monthly income for the status rule (None = unknown).
     #[serde(default)]
     pub income: Option<f64>,
+    /// \[NEW\] A simulated world body stands behind this actor: it owns his breath, his head and his
+    /// drowning in water (w3 3.15), so the fight's body port leaves them alone. False = the fight has no
+    /// other owner for them (a beast, a hand-built actor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub world_body: bool,
 }
 
 impl SceneActor {
@@ -199,6 +204,7 @@ impl SceneActor {
             swim_ms: Some(0.8), // [unverified] leisure breaststroke of an untrained adult
             kin: BTreeMap::new(),
             income: None,
+            world_body: false,
         }
     }
     pub fn height_m(&self) -> f64 {
@@ -392,7 +398,7 @@ pub enum SceneEventKind {
     LawCase { offence: String },
     ProcessDone { kind: String },
     /// A fight row (s10 event): its code, and the fight's own data on it: forced (a forced-phase row),
-    /// the weapon used and the body part struck.
+    /// the weapon used, the body part struck, and the cause the fight gave (of a death, a faint, a sinking).
     Fight {
         code: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -401,6 +407,8 @@ pub enum SceneEventKind {
         weapon: Option<WeaponKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part: Option<we_core::scale::BodyPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<String>,
     },
     Gesture,
     Drank,

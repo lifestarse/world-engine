@@ -461,8 +461,13 @@ pub struct StepAction {
 pub enum Posture { Stand, Kneel, Sit, LieDown, LieUp, Swim }
 pub enum HeadPos { Above, MouthIn, Under }
 pub enum SwimMode { Tread, Swim, HoldOther }
-pub enum BodyEnvEvent { Faint, Death, Drowned, Hypothermia, ReleasedGrip, Gasp, Woke, Aspirate, Heatstroke, ColdShock, HandsNumb, OutOfWater }
+pub enum BodyEnvEvent { Faint, Death, Drowned, Hypothermia, ReleasedGrip, Gasp, Woke, Aspirate, Heatstroke, ColdShock, HandsNumb, OutOfWater, Under, Surfaced }
 // every event carries {kind, cause, at_s}
+// Under / Surfaced come from the fight's body port (env_advance, 3.13; full rules s10 5.3 step 7; DECISIONS 25).
+// Under: an unconscious body sank face down (a dive or a shove under is the fight's own move, not reported here).
+// Surfaced: the head of a body with the status Under came up. The port MUST report it when such a body is out of the
+// water: the fight's body_env step does not clear Under on land by itself.
+pub enum Airway { Open /*default*/, Water /*status Under, in water*/, Compressed /*choked by a holder*/ }  // place_env.airway of env_advance (3.13; DECISIONS 25)
 ~~~
 
 **BodySceneState** (Python `BodyScene`, fields fixed by `BODY_SCENE_FIELDS`):
@@ -941,7 +946,7 @@ pub struct FightState {          // typed version of the Python "Any" fields
     pub covers: BTreeMap<ActorId, ActorId>,       // protected -> protector
     pub formations: BTreeMap<SideId, Formation>,
     pub zones: BTreeMap<ZoneId, ZoneHold>,        // {holder: side, places: [..]}
-    pub env: FightEnv,                            // lux, footing, situation + body_env inputs
+    pub env: FightEnv,                            // lux, footing, situation?, blow_db? (one melee blow at 1 m, dB; None = silent), ambient_db? (background, dB; None = the checks' quiet default) + body_env inputs (DECISIONS 25)
     pub status: BTreeMap<ActorId, BTreeSet<Status>>,  // Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Grabbed, Dead
     pub forced: BTreeMap<ActorId, ForcedMove>,
     pub turns: BTreeMap<ActorId, TurnBudget>,     // start_turn budget {action, reaction, move_m}

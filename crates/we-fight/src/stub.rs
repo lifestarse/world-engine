@@ -153,10 +153,10 @@ impl FightPorts for StubPorts {
         })
     }
     /// Stub: sight works unless the observer is blind or the signal occluded; a sound is heard when it
-    /// is louder at the observer than the background (default 30 dB).
+    /// is louder at the observer than the background (`we_checks::senses::DEFAULT_AMBIENT_DB` when none is given).
     fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, _env: &FightEnv) -> Known<AttentionResult> {
         let seen = !signal.occluded && !self.blind.contains(&observer.actor);
-        let heard = signal.source_db.is_some_and(|db| we_checks::senses::sound_level_db(db, signal.distance_m) > signal.ambient_db.unwrap_or(30.0));
+        let heard = signal.source_db.is_some_and(|db| we_checks::senses::sound_level_db(db, signal.distance_m) > signal.ambient_db.unwrap_or(we_checks::senses::DEFAULT_AMBIENT_DB));
         Known::Value(AttentionResult { possible: seen || heard, score: 0.0 })
     }
     fn effective_force_n(&self, s: &ActorSheet) -> Known<f64> {

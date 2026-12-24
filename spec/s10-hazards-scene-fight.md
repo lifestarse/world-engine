@@ -764,8 +764,10 @@ Loading a snapshot whose format ≠ 1 or key ≠ place_key is an error. Ground p
 
 ### 5.1 Predicates and ordering
 
-- `alive`: sheet exists, vital_status ≠ dead, not Drowned.
-- `able`: sheet exists, vital_status ∉ {dead, unconscious}, sheet.unconscious false, no Out/Drowned/Fainted.
+- `vital_status` of a fighter with the status Dead is dead whatever his sheet says: a body-port or shock death does not
+  show on the sheet (DECISIONS 25). Every rule below that reads vital_status reads it this way.
+- `alive`: sheet exists, vital_status ≠ dead, not Dead/Drowned.
+- `able`: sheet exists, vital_status ∉ {dead, unconscious}, sheet.unconscious false, no Out/Drowned/Fainted/Dead.
 - `willing`: able and none of {Fled, Captive, Surrendered, Out, Drowned}. Panic alone is NOT an exit.
 - enemies/allies: by side, sorted by id, only ids with sheets.
 - `wielded`: first hand item with a weapon record; else beast → its natural weapon with max mass·speed² (ties by
@@ -812,8 +814,8 @@ signal, stand. Cost tags (enum flags exposed to controllers): opens_guard, loses
 takes_blows, back_open, hands_busy, leaves_place, surrounded, leaves_line, shame, tires, stays_open, no_air, captive,
 gives_away.
 
-**Actor gate**: able; posture (prone = condition prone); medium (water iff water_at depth > 0 at position; no port =
-land); hands: free + hands holding the needed item kind ≥ required; needed item in hands or carried; footing → not
+**Actor gate**: able; posture (prone = condition prone); medium (water iff water_at depth > 0 at position; no
+answer = the depth of the fight's body environment, else land); hands: free + hands holding the needed item kind ≥ required; needed item in hands or carried; footing → not
 prone; species action allowed (no species card → allowed); retreat forbidden if held (status captive/surrendered/
 grabbed, condition grabbed, or any other's grab targets you); press needs a formation for the side.
 
@@ -843,20 +845,28 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    Escape → escape(captive, holder, kept = holder chose keep on the captive); strike → beast_attack (beasts) or
    strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
 4. **wounds**: apply all hit ops at once (mutual strikes both land). A grab of a Surrendered body adds Captive.
-5. **shock** (order): newly dead → died. Wounded this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who):
-   faint/collapse → Fainted + prone (events fainted/collapsed); dead → Dead + Out (event died, cause shock); else if Fainted → clear (event shock). Newly prone
-   and not fainted → fell.
+5. **shock** (order): newly dead by the sheet (a mortal wound, the blood share) → Dead + Out (event died). Wounded
+   this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who): faint/collapse → Fainted + prone (events
+   fainted/collapsed); dead → Dead + Out (event died, cause shock); else if Fainted and not choked out (no choke_out_s on the
+   sheet; that faint ends only by the port's woke) → clear (event shock). Newly prone and not fainted → fell.
 6. **drag**: collect drags per body; bandage/tourniquet via aid when able. Destination: body in water → nearest place
    not of kind water/edge and with no water at its pos; on land → nearest exit; ties dice; none → drag_failed{nowhere}.
 7. **body_env** (order, alive): env_advance(sheet, {body_env, statuses, posture, airway}, step_s, key, effort = forced
    verb | chosen key | "still") → new sheet (DECISIONS 25). body_env = the fight's body environment with the depth and
-   flow of the water at the body's position; posture = lying if prone, else standing; airway = Water (Under, in water)
-   | Compressed (choked by a holder) | Open. The body state between steps (core temperature, shivering reserve,
-   immersion, breath, numb hands and choke clocks) rides on the sheet (`ActorSheet.body`), not on conditions. Port
-   events: drowned → Drowned; under (an unconscious body in water deep enough to cover its face when lying) → Under;
-   surfaced (a body that was Under is out of the water) → clear Under; death → Dead + Out (event died). In water the
-   resolver decides surfacing, because the port does not see moves: Under, able, chosen move float or swim → clear
-   Under (event surfaced). Missing port → one gap.
+   flow of the water at the body's position; posture = lying if prone, fainted or unconscious (the vital status of a
+   bled-out body included), else standing; airway =
+   Water (Under, in water) | Compressed (choked by a holder) | Open. The body state between steps (core temperature,
+   shivering reserve, immersion, breath, numb hands and choke clocks) rides on the sheet (`ActorSheet.body`), not on
+   conditions. Port events: drowned → Drowned; under (an unconscious body in water deep enough to cover its face when
+   lying) → Under; surfaced → clear Under; death → Dead + Out (event died). A body the step bled out is told the same
+   way (event died, cause blood_loss). The port reports surfaced for an Under body when it is out of the water, when
+   it is unconscious and the water no longer covers its face when lying, or when it sank unconscious
+   (`ActorSheet.body.sank_unconscious`) and is awake again in water that does not cover a standing head: it raises its
+   head in the step in which it is awake, before it stands up. A chosen dive or a shove under does not end that way,
+   because the port does not see moves; the resolver ends it (event surfaced): Under, able, and the chosen move is
+   float or swim, or a stand that worked in water that does not cover the standing head. A fighter of the world whose
+   breath in water his world body owns (w3 3.15; `KernelPorts.water_breath_elsewhere`) neither sinks nor drowns
+   through this port; his Under and Drowned come from that body. Missing port → one gap.
 8. **fear** (order; able, not Fled/Captive/Out): morale(view, who, events, key "fear",m,who) → Panic{until?} → status Panic + forced Flee
    (cause panic); Shaken/Steady → clear Panic and any panic forced move (event shaken always; steady only if it was
    panicking). Missing port → one gap.
@@ -864,7 +874,8 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    (order, able): forced Swept → swept; forced Flee → flee(forced); withdraw; flee; retreat — each given
    `chasers_of(who)` = actors whose chosen move ∈ {approach, strike, shove, press, grab, keep, drag} targets who, able,
    not Fled/Captive/Surrendered (forced moves never count as chasing).
-10. **breach** (order). 11. **step**: approaches (order), then contested steps/swims (5.8).
+10. **breach** (order). 11. **step**: approaches (order), then contested steps/swims (5.8). Then deaths of phases 9-11
+    (a free strike, a fall): newly dead by the sheet → Dead + Out (event died).
 12. **release_far**: drop grabs with `dist(holder, target) > arm_reach(holder) + (body_r_m or 0)` (gap → untouched).
 13. moment += 1, time_s += step_s, turns cleared.
 
@@ -889,8 +900,11 @@ legs_ran, shoved_back, knocked_down.
 4. Aware = not free and noticed: percepts given → predicate/map (scene rule: sight percept ≠ none, or touch contact;
    hearing alone is not enough); else passive_attention(defender, {distance, size = attacker height, occluded = rear,
    source_db = env.blow_db?, ambient_db = env.ambient_db?}) → possible && detectable. No blow_db = a silent blow, so a
-   rear strike is not noticed; a loud enough one can be. Scenes leave blow_db unset because of the scene rule above
-   (hearing alone is not enough).
+   rear strike is not noticed; a loud enough one can be. Without percepts a body hold between the two, either way, is
+   touch contact and makes the defender aware before the signal is asked. Scenes pass the w3 3.6.6 notice rule as
+   percepts (`we_links::fight::notices`: sight inside the visual field; touch by distance, by a hold, or by a blow felt
+   in the moment before), and leave blow_db unset because hearing alone is not enough (DECISIONS 25). A scene in which no
+   perceive point has run passes none and takes the second branch.
 5. Defense = parry (weapon or shield in hand, not rear) else dodge; only if aware, defender able, not Frozen, and one
    reaction can be spent from its budget (budget lazily = state turn or start_turn).
 6. `strike_wound(att, def, weapon, key("fight","strike",m,att,def), defense, anticipated = aware, advantage 0,
@@ -1084,7 +1098,9 @@ pub fn options(st: &FightState, actor: &FighterId, p: &dyn FightPorts) -> Vec<Mo
 pub fn fill_target(m: Move, st: &FightState, p) -> (Move, Option<FightEvent>);
 pub fn resolve_moment(st: &FightState, moves: &BTreeMap<FighterId, Move>, dice: &dyn Dice, step_s: f64,
                       percepts: Option<&dyn Fn(&FighterId, &FighterId) -> bool>, p: &dyn FightPorts)
-                      -> MomentResult;   // {state, events, ops, effects}; ops = every op of the moment in order (DECISIONS 24)
+                      -> Result<MomentResult, FightError>;
+     // MomentResult {state, events, ops, effects}; ops = every op of the moment in order (DECISIONS 24)
+     // FightError: ActorMismatch{key, actor} (a move filed under another actor) | BadStep(step_s) (not finite or ≤ 0)
 pub fn outcome(st: &FightState, hits: Option<u32>, p) -> Option<FightEnd>;
 pub fn apply(st: &mut FightState, ops: &[Op], p);   // replays MomentResult.ops
 pub fn public_view(e: &FightEvent) -> PublicFightEvent;   // code, actor, target, forced, part, sound, feeling
@@ -1188,7 +1204,8 @@ Fight:
 30. Flee/escape matrix (5.8 tests). Exit far away: chased → no fled; unchased → fled but not Out until the exit.
 31. Strike: out of reach; front noticed → dodge, no hit; rear unnoticed → no defense, aware false, 1 wound; no
     reaction left → hit; striker wound applied to attacker only when present; percept predicate overrides
-    attention; deterministic per dice.
+    attention; deterministic per dice. A loud rear blow (blow_db over the ambient level) is noticed, a silent or masked
+    one is not.
 32. Shove: displacement formula; 3-vs-1 push moves target away (+x) with summed force; held → no movement; order of
     pushers irrelevant; into water when landing in a water place.
 33. Defense: hold → reaction 2, action 0, Holding; intercept share cases; cover geometry.
@@ -1197,6 +1214,8 @@ Fight:
 35. Grapple: grab item from ground into hands; helpless body grabbed without contest; wrest outcome moves item; escape
     from an unconscious holder → released; release_far rule.
 36. Fainted: not able/willing, cannot strike, side stopped → won; sheet unconscious flag → Lie; fainted → Collapse.
+    Fainted in 0.5 m of water → Under; awake again → surfaced, breath clock cleared. In deeper water than he can stand in
+    he stays Under until he floats or swims. Status Dead with an unharmed sheet: not alive, not able, counted as killed.
 37. Outcome table (both fighting → None; panic alone keeps side; panic + fled → fled; capture/surrender → won; parted /
     both_out by hits; fled + out is a retreat; zone taken).
 38. Approach: catalog entry, candidates only beyond reach, prone not offered, exact budget, stop at 2r, no_option when

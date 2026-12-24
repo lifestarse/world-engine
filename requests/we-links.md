@@ -57,3 +57,6 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 - RESOLVED: item 3. The hook is `FightPorts::morale(state, actor, events, rng)` (we-contracts); `ScenePorts::morale` keeps the w2 3.11 person
   rule (fear_intensity, MoraleEventKind, Traits from we-mind, which we-fight may not depend on) and now draws its save on the stream the fight
   passes (`ScenePorts.stream` is gone). Creatures fall back to the kernel rule, which now also reads the moment's events.
+  `self_wounded` takes `we_body::bleeding::wound_lethality` with the fighter's own blood volume, and the severity table only for a wound that
+  cannot be judged (test `own_wounds_frighten_by_the_body_physics_and_the_table_is_the_fallback`).
+- Fight gap events are recorded as scene gaps with their code and subject (test `a_gap_of_the_fight_reaches_the_scene_with_its_code_and_fighter`).

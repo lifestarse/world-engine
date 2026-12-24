@@ -34,8 +34,9 @@ pub fn verb_of(f: &ForcedMove) -> Option<ForcedVerb> {
 /// The forced move of an actor this moment, if any.
 pub fn forced_for(cx: &Cx, st: &FightState, a: ActorId, fear: Option<Option<f64>>) -> Known<Option<ForcedMove>> {
     let Some(s) = st.bodies.get(&a) else { return Known::Value(None) };
-    // A body-port or shock death lives only in the status: the sheet's vital status may still read Ok.
-    if st.has_status(a, FightStatus::Dead) {
+    // Every death of the fight has a status. A body-port or shock death and a drowning have nothing else:
+    // the sheet's vital status may still read Ok (a death by wounds or blood loss shows there too).
+    if st.has_status(a, FightStatus::Dead) || st.has_status(a, FightStatus::Drowned) {
         return Known::Value(None);
     }
     let v = match cx.p.vital_status(s) {
@@ -85,4 +86,70 @@ pub fn forced_for(cx: &Cx, st: &FightState, a: ActorId, fear: Option<Option<f64>
         }
     }
     Known::Value(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codes::Code;
+    use crate::ctx::FightCtx;
+    use crate::resolve::resolve_moment;
+    use crate::stub::{sheet, StubPorts};
+    use std::collections::BTreeMap;
+    use we_contracts::body::BodyEnv;
+    use we_contracts::scales::Footing;
+    use we_core::geo::Xy;
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
+
+    /// One fighter at the origin with these statuses.
+    fn state(a: ActorId, statuses: &[FightStatus]) -> FightState {
+        let mut st = FightState {
+            arena: FightArena::default(),
+            bodies: BTreeMap::from([(a, sheet(a))]),
+            info: BTreeMap::new(),
+            sides: BTreeMap::new(),
+            gear: BTreeMap::new(),
+            items: BTreeMap::new(),
+            grabbed: BTreeMap::new(),
+            covers: BTreeMap::new(),
+            formations: BTreeMap::new(),
+            zones: BTreeMap::new(),
+            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
+            status: BTreeMap::from([(a, statuses.iter().copied().collect())]),
+            forced: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            rear: BTreeMap::new(),
+            carried: vec![],
+            moment: 0,
+            time_s: 0.0,
+        };
+        st.arena.pos.insert(a, Xy::new(0.0, 0.0));
+        st
+    }
+
+    #[test]
+    fn a_drowned_body_has_no_forced_move() {
+        let a = ActorId::Person(PersonId(1));
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let still = StubPorts { water_x_min: Some(-1.0), ..StubPorts::default() };
+        let river = StubPorts { flow: Xy::new(1.0, 0.0), swim_speed: 0.5, ..still.clone() };
+        // The living body: a faint makes the legs give way, a current sweeps it.
+        // The drowned one: neither, though its sheet still reads Ok.
+        for (ports, statuses, alive) in [(&still, vec![FightStatus::Fainted], ForcedCause::Shock), (&river, vec![], ForcedCause::Swept)] {
+            let cx = Cx { p: ports, ctx: &ctx, m: 0 };
+            let mut st = state(a, &statuses);
+            let f = forced_for(&cx, &st, a, None).value().unwrap().expect("a forced move while alive");
+            assert_eq!(f.cause, alive);
+
+            st.forced.insert(a, f);
+            st.status.entry(a).or_default().insert(FightStatus::Drowned);
+            assert_eq!(cx.p.vital_status(&st.bodies[&a]).value(), Some(VitalStatus::Ok));
+            assert_eq!(forced_for(&cx, &st, a, None).value().unwrap(), None, "{alive:?}");
+            // the moment tells no feeling of the corpse and drops the move stored while it lived
+            let r = resolve_moment(&st, &BTreeMap::new(), &ctx, ports).expect("resolves");
+            assert!(!r.events.iter().any(|e| e.code.as_str() == Code::Forced.key()), "{:?}", r.events);
+            assert!(!r.state.forced.contains_key(&a), "{alive:?}");
+        }
+    }
 }

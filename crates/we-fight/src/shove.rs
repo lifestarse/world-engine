@@ -5,6 +5,7 @@ use crate::codes::{Code, Sound};
 use crate::ctx::Cx;
 use crate::defense::gap_ev;
 use crate::ops::{cond, ck, Ev, Op};
+use crate::options::water_here;
 use crate::predicates::*;
 use crate::turns::{budget, Budgets};
 use serde_json::json;
@@ -126,7 +127,7 @@ pub fn landing(cx: &Cx, st: &FightState, who: ActorId, at: Xy) -> Vec<Ev> {
             return vec![e];
         }
         if pl.kind == FightPlaceKind::Water {
-            let w = cx.p.water_at(&st.env, at).unwrap_or(FightWater { depth_m: 0.0, flow_m_s: Xy::new(0.0, 0.0) });
+            let w = water_here(cx, st, at).unwrap_or(FightWater { depth_m: 0.0, flow_m_s: Xy::new(0.0, 0.0) });
             let mut e = Ev::new(Code::IntoWater, m).actor(who).target(Some(TargetRef::Zone(*z))).forced().sound(Some(Sound::Splash)).data(json!({"depth_m": w.depth_m, "flow": [w.flow_m_s.x, w.flow_m_s.y]}));
             let posture = if has_cond(s, cond::PRONE) { Posture::LieDown } else { Posture::Stand };
             let mut out = Vec::new();

@@ -13,16 +13,22 @@ use serde_json::json;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::keys::ItemId;
-use we_contracts::scales::{CombatantKind, Defense, FightItemKind, FightStatus, MoveMode, RelSide};
+use we_contracts::scales::{CombatantKind, Defense, FightItemKind, FightStatus, GrabWhat, MoveMode, RelSide};
 use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
-/// Does the observer notice 'other' (s10 5.5 step 4)? Percepts override; else passive attention on the
+/// Does the observer notice 'other' (s10 5.5 step 4)? Percepts override; else a body hold between the two,
+/// either way, is touch contact and gives the other away whatever the eyes see; else passive attention on the
 /// signal {distance, size = other's height, occluded = rear, source_db, ambient_db = env}: a rear
-/// attacker is out of sight, but a loud enough sound still gives it away.
+/// attacker is out of sight, but a loud enough sound still gives it away. 'source_db' None = silent: only a
+/// strike has a level in the contract (`FightEnv.blow_db`), steps have none.
 pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
     if let Some(f) = cx.ctx.percepts {
         return Known::Value(f(observer, other));
+    }
+    let holds = |h: ActorId, t: ActorId| st.grabbed.get(&h).is_some_and(|g| g.target == t && g.what == GrabWhat::Body);
+    if holds(other, observer) || holds(observer, other) {
+        return Known::Value(true);
     }
     let Some(s) = st.bodies.get(&observer) else { return Known::Value(false) };
     let Some(o) = st.bodies.get(&other) else { return Known::Gap(Gap::new("fight.no_sheet").about(other)) };
@@ -298,4 +304,86 @@ pub fn beast_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId, b: 
     }
     out.extend(strike(cx, &cur, beast, prey, b, false));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctx::FightCtx;
+    use crate::kernel::KernelPorts;
+    use crate::movement::escaped;
+    use crate::stub::sheet;
+    use std::collections::BTreeMap;
+    use we_contracts::body::BodyEnv;
+    use we_contracts::keys::SideId;
+    use we_contracts::scales::Footing;
+    use we_core::geo::Xy;
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    /// Fighter 2 at the origin facing north (+y), fighter 1 of another side 'y' metres north of it, in
+    /// daylight where a blow is loud.
+    fn state(y: f64) -> FightState {
+        let at = [(p(1), Xy::new(0.0, y)), (p(2), Xy::new(0.0, 0.0))];
+        FightState {
+            arena: FightArena { pos: BTreeMap::from(at), ..FightArena::default() },
+            bodies: at.iter().map(|(a, _)| (*a, sheet(*a))).collect(),
+            info: BTreeMap::new(),
+            sides: BTreeMap::from([(p(1), SideId(1)), (p(2), SideId(2))]),
+            gear: BTreeMap::new(),
+            items: BTreeMap::new(),
+            grabbed: BTreeMap::new(),
+            covers: BTreeMap::new(),
+            formations: BTreeMap::new(),
+            zones: BTreeMap::new(),
+            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: Some(80.0), ambient_db: None },
+            status: BTreeMap::new(),
+            forced: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            rear: BTreeMap::new(),
+            carried: vec![],
+            moment: 0,
+            time_s: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_hold_gives_a_silent_rear_attacker_away() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let aware = |hold: Option<(ActorId, ActorId, GrabWhat)>| {
+            let mut st = state(-0.5);
+            st.env.blow_db = None;
+            if let Some((h, target, what)) = hold {
+                st.grabbed.insert(h, Grab { target, what, item: None });
+            }
+            let out = strike(&cx, &st, p(1), p(2), &mut Budgets::new(), false);
+            let told: Vec<_> = out.iter().filter_map(|e| e.event.data.get().get("aware").and_then(|v| v.as_bool())).collect();
+            assert_eq!(told.len(), 1, "one strike");
+            told[0]
+        };
+        assert!(!aware(None), "behind the back, silent, not touching");
+        assert!(aware(Some((p(1), p(2), GrabWhat::Body))), "held by the attacker");
+        assert!(aware(Some((p(2), p(1), GrabWhat::Body))), "holding the attacker");
+        assert!(!aware(Some((p(1), p(2), GrabWhat::Item))), "a grip on a thing is no touch of the body");
+    }
+
+    #[test]
+    fn the_blow_level_does_not_give_a_leaver_away() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let behind = state(-5.0);
+        // the same signal with the blow's sound would be heard at that distance ...
+        assert_eq!(noticed(&cx, &behind, p(2), p(1), true, behind.env.blow_db).value(), Some(true));
+        // ... but leaving is not a blow: out of sight, the leaver is gone
+        assert_eq!(escaped(&cx, &behind, p(1), &[]).value(), Some(true));
+        // in plain sight it is not
+        assert_eq!(escaped(&cx, &state(5.0), p(1), &[]).value(), Some(false));
+    }
 }

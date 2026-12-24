@@ -12,6 +12,7 @@ use crate::stage::{self, PlannedScene, Seat, Standing};
 use crate::surround;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use we_body::types::{Cause, LocCause, Sink};
 use we_contracts::env::{EnvPoint, WaterAt};
 use we_contracts::keys::{SceneKey, SideId};
 use we_contracts::scales::{CastTier, FightStatus, SceneKind, SightLevel};
@@ -20,6 +21,7 @@ use we_core::geo::Xy;
 use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
+use we_fight::Code;
 use we_links::scene::Scene;
 
 /// Caches of the environment refresh: the minute the scene environment was built for, and the
@@ -289,7 +291,11 @@ impl<S: EventStore> Engine<S> {
         r.at
     }
 
-    /// Faint rows of a fight packet reach the bodies (w3 3.15 `body_faint`).
+    /// Faint rows of a fight packet reach the bodies (w3 3.15 `body_faint`). A faint of a failed
+    /// shock save is a shock faint, which the body ends by its own timer. A choke loads the body's
+    /// own compression model for the moment, and the faint it brings is an asphyxia faint, which no
+    /// shock timer ends: the fight's `woke` row does once the neck is free, or the body itself when
+    /// its oxygen debt is repaid (also after the fight).
     pub(crate) fn body_faint(
         &mut self,
         run: &mut SceneRun,
@@ -298,13 +304,28 @@ impl<S: EventStore> Engine<S> {
         fainted0: &BTreeSet<ActorId>,
     ) {
         for r in rows {
+            if r.code == Code::Choked.key() {
+                // The holder is the actor of the row, the captive its target.
+                if let Some(b) = r
+                    .target
+                    .and_then(|t| t.person())
+                    .and_then(|p| self.st.people.get_mut(p))
+                    .and_then(|p| p.body.as_mut())
+                {
+                    b.compress_chest(0.0, run.scene.step_s);
+                    // Out from shock already: the shock timer does not run while the neck is shut.
+                    if b.vit.loc_cause == Some(LocCause::Shock) {
+                        b.vit.unconscious_s = faint::FAINT_ON_S;
+                    }
+                }
+                continue;
+            }
             let Some(a) = r.actor else { continue };
-            let fainted_now = run
-                .scene
-                .fight
-                .as_ref()
-                .and_then(|f| f.bodies.get(&a))
-                .is_some_and(|s| s.conditions.keys().any(|k| k.as_str() == faint::FAINTED));
+            let sheet = run.scene.fight.as_ref().and_then(|f| f.bodies.get(&a));
+            let fainted_now =
+                sheet.is_some_and(|s| s.conditions.keys().any(|k| k.as_str() == faint::FAINTED));
+            // The body port runs this clock from the faint of a choke until the body comes to.
+            let choked_out = sheet.is_some_and(|s| s.body.choke_out_s.is_some());
             let cleared = fainted0.contains(&a) && !fainted_now;
             let Some(b) = a
                 .person()
@@ -313,10 +334,23 @@ impl<S: EventStore> Engine<S> {
             else {
                 continue;
             };
-            let shock = b.vit.loc_cause == Some(we_body::types::LocCause::Shock);
-            match faint::faint_act(&r.code, b.vit.conscious(), shock, cleared) {
+            let shock = b.vit.loc_cause == Some(LocCause::Shock);
+            let asphyxia = b.vit.loc_cause == Some(LocCause::Asphyxia);
+            // The fight may end the faint it gave: from shock, or by `woke` from its choke.
+            let ends = shock || (asphyxia && r.code == Code::Woke.key());
+            let body_at = b.t_s;
+            match faint::faint_act(&r.code, b.vit.conscious(), ends, cleared) {
                 Some(faint::FaintAct::Faint) => {
-                    b.faint_from_fight(&mut Vec::new());
+                    if choked_out {
+                        let mut sink = Sink {
+                            epoch: b.epoch,
+                            out: &mut Vec::new(),
+                        };
+                        b.vit.faint(LocCause::Asphyxia, &mut sink, body_at);
+                        b.vit.unconscious_s = faint::FAINT_ON_S;
+                    } else {
+                        b.faint_from_fight(&mut Vec::new());
+                    }
                     b.posture = faint::faint_posture(b.posture);
                     let posture = b.posture;
                     if let Some(x) = run.scene.actors.get_mut(&a) {
@@ -330,7 +364,15 @@ impl<S: EventStore> Engine<S> {
                     });
                 }
                 Some(faint::FaintAct::Wake) => {
-                    b.wake_from_fight(&mut Vec::new());
+                    if asphyxia {
+                        let mut sink = Sink {
+                            epoch: b.epoch,
+                            out: &mut Vec::new(),
+                        };
+                        b.vit.wake(Cause::Breathing, &mut sink, body_at);
+                    } else {
+                        b.wake_from_fight(&mut Vec::new());
+                    }
                     if let Some(x) = run.scene.actors.get_mut(&a) {
                         x.unconscious = false;
                     }
@@ -347,7 +389,10 @@ impl<S: EventStore> Engine<S> {
 
     /// Rebuilds the fight sheets from the bodies after the body tick (w3 3.15
     /// `sync_fight_sheets`): blood, wounds and consciousness from the body, the fight's own
-    /// conditions kept, the under / drowned / fainted flags by the body.
+    /// conditions kept, the under / drowned / fainted flags by the body. Breath held under water is
+    /// the body's too: only the breath clock of a choke stays on the sheet. A fighter without a world
+    /// body (a beast) has no other owner of his state: the fight's own sheet and statuses stand,
+    /// Under included, which the fight's body port sets and clears.
     pub(crate) fn sync_fight_sheets(&self, run: &mut SceneRun, at: Instant) {
         let scene = &mut run.scene;
         let Some(f) = scene.fight.as_mut() else {
@@ -360,9 +405,6 @@ impl<S: EventStore> Engine<S> {
                 .and_then(|p| self.st.people.get(p).map(|x| (p, x)))
                 .and_then(|(p, x)| x.body.as_ref().map(|b| (p, b)));
             let Some((pid, b)) = body else {
-                if let Some(s) = f.status.get_mut(&a) {
-                    s.remove(&FightStatus::Under);
-                }
                 continue;
             };
             let Some(old) = f.bodies.get(&a).cloned() else {
@@ -393,6 +435,11 @@ impl<S: EventStore> Engine<S> {
                 dr,
             );
             let mut status = f.status.remove(&a).unwrap_or_default();
+            if b.water.in_water || status.contains(&FightStatus::Under) {
+                // The fight's clock of a head under water would faint and drown him a second time.
+                new.body.breath_held_s = None;
+                new.body.sank_unconscious = false;
+            }
             faint::apply_flags(&mut status, &mut new.conditions, fl);
             if !status.is_empty() {
                 f.status.insert(a, status);
@@ -1270,6 +1317,359 @@ mod tests {
             .has_status(a, FightStatus::Under));
         assert_eq!(run.scene.actors[&a].sheet.body.core_c, Some(34.5));
         e.scenes.insert(id, run);
+    }
+
+    /// A fight scene of two persons at arm's length, taken out of the engine. The scene has no
+    /// light reading, so nobody makes a fear save for the dark and the moves given are the moves
+    /// made.
+    fn duel(seed: u64) -> (Engine<MemStore>, SceneRun, PersonId, PersonId) {
+        let mut e = bare(seed, 4, |_| {});
+        let p = people(&e);
+        let id = open(
+            &mut e,
+            SceneKind::Fight,
+            &[(p[0], Some(1)), (p[1], Some(2))],
+        );
+        let mut run = e.scenes.remove(&id).unwrap();
+        run.scene.env = None;
+        let mid = run.scene.side_m / 2.0;
+        for (q, dx) in [(p[0], 0.0), (p[1], 0.5)] {
+            let a = ActorId::Person(q);
+            let at = Xy {
+                x: mid + dx,
+                y: mid,
+            };
+            run.scene.actors.get_mut(&a).unwrap().pos = Some(at);
+            let f = run.scene.fight.as_mut().unwrap();
+            f.arena.pos.insert(a, at);
+        }
+        (e, run, p[0], p[1])
+    }
+
+    /// One fight moment as the stage runs it: the fight, its faint rows to the bodies, the step of
+    /// `who`'s body in `env`, the sync. Returns the rows of the fight.
+    fn fight_moment(
+        e: &mut Engine<MemStore>,
+        run: &mut SceneRun,
+        moves: &we_links::Moves,
+        who: PersonId,
+        env: &we_contracts::body::BodyEnv,
+    ) -> Vec<FightRow> {
+        let fainted0: BTreeSet<ActorId> = run
+            .scene
+            .fight
+            .as_ref()
+            .unwrap()
+            .bodies
+            .iter()
+            .filter(|(_, s)| s.conditions.keys().any(|k| k.as_str() == faint::FAINTED))
+            .map(|(a, _)| *a)
+            .collect();
+        let rows: Vec<FightRow> = we_links::fight::run_moment(&mut run.scene, moves)
+            .iter()
+            .filter_map(|ev| match &ev.kind {
+                we_links::SceneEventKind::Fight { code, .. } => {
+                    let target = match &ev.target {
+                        we_links::Target::Actor(t) => Some(*t),
+                        _ => None,
+                    };
+                    Some(FightRow::new(code, ev.actor, target))
+                }
+                _ => None,
+            })
+            .collect();
+        let id = run.id;
+        e.body_faint(run, id, &rows, &fainted0);
+        step_body(e, run, who, env, run.scene.step_s);
+        run.scene.advance_clock();
+        let at = run.next_time();
+        e.sync_fight_sheets(run, at);
+        rows
+    }
+
+    fn step_body(
+        e: &mut Engine<MemStore>,
+        run: &SceneRun,
+        who: PersonId,
+        env: &we_contracts::body::BodyEnv,
+        seconds: f64,
+    ) {
+        let ctx = e.st.step_ctx(who, run.next_time());
+        let params = e.or.body.clone();
+        let act = we_body::body::BodyAction::default();
+        let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+        b.step(seconds, env, &act, &ctx, &params, &mut Vec::new());
+    }
+
+    fn land() -> we_contracts::body::BodyEnv {
+        we_contracts::body::BodyEnv {
+            air_c: Some(20.0),
+            rh: Some(0.5),
+            depth_m: Some(0.0),
+            ..Default::default()
+        }
+    }
+
+    fn vit(e: &Engine<MemStore>, p: PersonId) -> &we_body::types::Vitals {
+        &e.st.people.get(p).unwrap().body.as_ref().unwrap().vit
+    }
+
+    fn status(run: &SceneRun, a: ActorId, s: FightStatus) -> bool {
+        run.scene.fight.as_ref().unwrap().has_status(a, s)
+    }
+
+    fn has_row(rows: &[FightRow], code: Code, a: ActorId) -> bool {
+        rows.iter()
+            .any(|r| r.code == code.key() && r.actor == Some(a))
+    }
+
+    /// The holder keeps a body hold on the captive, who lies.
+    fn choke_moves(h: ActorId, c: ActorId) -> we_links::Moves {
+        let keep = we_links::MoveRec {
+            fight: Some("keep".into()),
+            target: we_links::Target::Actor(c),
+            ..Default::default()
+        };
+        [(h, keep)].into()
+    }
+
+    /// Chokes the captive until the fight puts him out. A captive who breaks free first is held
+    /// again; the hold starts with the breath held for 14 s, so one whole moment of it is enough.
+    fn choke_out(e: &mut Engine<MemStore>, run: &mut SceneRun, h: PersonId, c: PersonId) {
+        use we_contracts::fight::{Grab, SheetCondition};
+        let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
+        run.scene.actors.get_mut(&ha).unwrap().sheet.mass_kg = 110.0;
+        run.scene.actors.get_mut(&ca).unwrap().sheet.mass_kg = 45.0;
+        for _ in 0..20 {
+            let f = run.scene.fight.as_mut().unwrap();
+            f.grabbed.entry(ha).or_insert(Grab {
+                target: ca,
+                what: we_contracts::scales::GrabWhat::Body,
+                item: None,
+            });
+            let s = &mut run.scene.actors.get_mut(&ca).unwrap().sheet;
+            for k in ["grabbed", "prone"] {
+                let k = we_contracts::keys::ConditionKey::new(k).unwrap();
+                s.conditions.insert(
+                    k,
+                    SheetCondition {
+                        level: 1,
+                        until_s: None,
+                    },
+                );
+            }
+            s.body.breath_held_s = Some(14.0);
+            let rows = fight_moment(e, run, &choke_moves(ha, ca), c, &land());
+            if has_row(&rows, Code::Fainted, ca) {
+                return;
+            }
+        }
+        panic!("the choke never put the captive out");
+    }
+
+    #[test]
+    fn a_choked_out_captive_stays_out_until_after_the_release() {
+        let (mut e, mut run, h, c) = duel(7);
+        let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
+        choke_out(&mut e, &mut run, h, c);
+        assert_eq!(vit(&e, c).loc_cause, Some(LocCause::Asphyxia));
+        // Sixty seconds more, three times the shock timer of the body.
+        for i in 0..10 {
+            let rows = fight_moment(&mut e, &mut run, &choke_moves(ha, ca), c, &land());
+            assert!(has_row(&rows, Code::Choked, ha), "moment {i}: {rows:?}");
+            assert!(!has_row(&rows, Code::Fainted, ca), "one faint, moment {i}");
+            assert!(status(&run, ca, FightStatus::Fainted), "moment {i}");
+            assert_eq!(vit(&e, c).loc_cause, Some(LocCause::Asphyxia));
+        }
+        // The neck is free: he comes to 20 s later, in the fight and in the world at once.
+        run.scene.fight.as_mut().unwrap().grabbed.remove(&ha);
+        for i in 0..3 {
+            let rows = fight_moment(&mut e, &mut run, &we_links::Moves::new(), c, &land());
+            assert!(!has_row(&rows, Code::Woke, ca), "moment {i}");
+            assert!(status(&run, ca, FightStatus::Fainted), "moment {i}");
+            assert!(!vit(&e, c).conscious(), "moment {i}");
+        }
+        let rows = fight_moment(&mut e, &mut run, &we_links::Moves::new(), c, &land());
+        assert!(has_row(&rows, Code::Woke, ca), "{rows:?}");
+        assert!(vit(&e, c).conscious());
+        assert!(!status(&run, ca, FightStatus::Fainted));
+    }
+
+    #[test]
+    fn a_choke_holds_the_shock_timer_of_a_body_already_out() {
+        let (mut e, mut run, h, c) = duel(7);
+        let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
+        let id = run.id;
+        let none = BTreeSet::new();
+        e.body_faint(
+            &mut run,
+            id,
+            &[FightRow::new(Code::Fainted.key(), Some(ca), None)],
+            &none,
+        );
+        assert_eq!(vit(&e, c).loc_cause, Some(LocCause::Shock));
+        let choked = [FightRow::new(Code::Choked.key(), Some(ha), Some(ca))];
+        for i in 0..10 {
+            e.body_faint(&mut run, id, &choked, &none);
+            step_body(&mut e, &run, c, &land(), 6.0);
+            assert!(!vit(&e, c).conscious(), "moment {i}");
+        }
+        // The neck is free: the shock timer runs again.
+        step_body(&mut e, &run, c, &land(), 6.0);
+        assert!(!vit(&e, c).conscious());
+        step_body(&mut e, &run, c, &land(), 24.0);
+        assert!(vit(&e, c).conscious());
+    }
+
+    #[test]
+    fn only_the_world_body_drowns_a_person_under_water() {
+        let (mut e, mut run, _, c) = duel(7);
+        let ca = ActorId::Person(c);
+        // Water too light to bear him up; he cannot swim but holds his breath long.
+        let water = we_contracts::body::BodyEnv {
+            air_c: Some(20.0),
+            water_c: Some(28.0),
+            depth_m: Some(2.5),
+            water_density: Some(950.0),
+            ..Default::default()
+        };
+        run.scene.fight.as_mut().unwrap().env.body = water.clone();
+        let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+        b.profile.swim = 0.0;
+        b.profile.apnea_trained = 1.0;
+        let (mut under, mut out) = (0, false);
+        for i in 0..200 {
+            let rows = fight_moment(&mut e, &mut run, &we_links::Moves::new(), c, &water);
+            for code in [Code::Fainted, Code::Drowned] {
+                assert!(!has_row(&rows, code, ca), "moment {i}: {rows:?}");
+            }
+            under += u32::from(status(&run, ca, FightStatus::Under));
+            assert_eq!(
+                run.scene.actors[&ca].sheet.body.breath_held_s, None,
+                "moment {i}"
+            );
+            let v = vit(&e, c);
+            if v.loc_cause.is_some() {
+                out = true;
+                assert_eq!(v.loc_cause, Some(LocCause::Drowning), "moment {i}");
+            }
+            // Drowned in the fight when, and only when, the body drowned.
+            assert_eq!(status(&run, ca, FightStatus::Drowned), !v.alive, "moment {i}");
+            if !v.alive {
+                assert!(out && under > 1, "under {under}");
+                return;
+            }
+        }
+        panic!("the body never drowned: under {under}, out {out}");
+    }
+
+    #[test]
+    fn a_choked_out_body_comes_to_by_itself_after_the_fight() {
+        let (mut e, mut run, h, c) = duel(7);
+        let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
+        choke_out(&mut e, &mut run, h, c);
+        for _ in 0..3 {
+            fight_moment(&mut e, &mut run, &choke_moves(ha, ca), c, &land());
+        }
+        // No fight any more, so no `woke` row: the body repays its oxygen debt.
+        run.scene.fight = None;
+        step_body(&mut e, &run, c, &land(), 6.0);
+        assert!(!vit(&e, c).conscious());
+        step_body(&mut e, &run, c, &land(), 120.0);
+        assert!(vit(&e, c).conscious());
+    }
+
+    #[test]
+    fn a_body_held_up_in_deep_water_is_neither_sunk_nor_drowned_by_the_fight() {
+        let (mut e, mut run, h, c) = duel(7);
+        let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
+        let water = we_contracts::body::BodyEnv {
+            air_c: Some(20.0),
+            water_c: Some(28.0),
+            depth_m: Some(2.5),
+            ..Default::default()
+        };
+        run.scene.fight.as_mut().unwrap().env.body = water.clone();
+        // Out for a cause that does not pass by itself here (no oxygen debt to repay).
+        let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+        b.vit.loc_cause = Some(LocCause::Asphyxia);
+        let at = run.next_time();
+        e.sync_fight_sheets(&mut run, at);
+        // More than the 180 s after which the fight's own breath clock drowns a fighter.
+        for i in 0..35 {
+            let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+            b.hold_in_water(Some(ha));
+            let rows = fight_moment(&mut e, &mut run, &we_links::Moves::new(), c, &water);
+            let b = e.st.people.get(c).unwrap().body.as_ref().unwrap();
+            assert!(b.water.in_water && b.water.head == we_body::types::HeadPos::Above);
+            assert!(b.vit.alive && !b.vit.conscious());
+            for code in [Code::Under, Code::Aspirated, Code::Drowned] {
+                assert!(!has_row(&rows, code, ca), "moment {i}: {rows:?}");
+            }
+            assert!(!status(&run, ca, FightStatus::Under), "moment {i}");
+            assert!(!status(&run, ca, FightStatus::Drowned), "moment {i}");
+            assert!(run.scene.actors[&ca].alive, "moment {i}");
+        }
+    }
+
+    #[test]
+    fn a_fainted_beast_sinks_once() {
+        let (mut e, mut run, _, who) = duel(7);
+        let beast = ActorId::Creature(we_core::id::CreatureId(9));
+        let mut x = we_links::SceneActor::person(beast, Xy { x: 1.0, y: 1.0 });
+        x.side = Some(SideId(2));
+        x.sheet.conditions.insert(
+            we_contracts::keys::ConditionKey::new(faint::FAINTED).unwrap(),
+            we_contracts::fight::SheetCondition {
+                level: 1,
+                until_s: None,
+            },
+        );
+        run.scene.actors.insert(beast, x);
+        assert!(we_links::fight::open_fight(&mut run.scene));
+        let f = run.scene.fight.as_mut().unwrap();
+        f.env.body.water_c = Some(20.0);
+        f.env.body.depth_m = Some(1.0);
+        f.status
+            .entry(beast)
+            .or_default()
+            .insert(FightStatus::Fainted);
+        let none = we_links::Moves::new();
+        let mut sank = 0;
+        let mut held = 0.0;
+        for i in 0..3 {
+            let rows = fight_moment(&mut e, &mut run, &none, who, &land());
+            sank += usize::from(has_row(&rows, Code::Under, beast));
+            let f = run.scene.fight.as_ref().unwrap();
+            let now = f.bodies[&beast].body.breath_held_s;
+            assert!(now.is_some_and(|t| t > held), "its breath clock runs on: {now:?}");
+            held = now.unwrap();
+            assert!(status(&run, beast, FightStatus::Under), "moment {i}");
+        }
+        assert_eq!(sank, 1, "one row for one sinking");
+        // Out of the water the fight itself brings the head up.
+        run.scene.fight.as_mut().unwrap().env.body.depth_m = Some(0.0);
+        let rows = fight_moment(&mut e, &mut run, &none, who, &land());
+        assert!(has_row(&rows, Code::Surfaced, beast), "{rows:?}");
+        assert!(!status(&run, beast, FightStatus::Under));
+    }
+
+    #[test]
+    fn a_death_in_the_fight_outlives_the_sync_with_a_living_body() {
+        let (e, mut run, _, c) = duel(7);
+        let ca = ActorId::Person(c);
+        assert!(vit(&e, c).conscious());
+        let f = run.scene.fight.as_mut().unwrap();
+        f.status
+            .entry(ca)
+            .or_default()
+            .extend([FightStatus::Dead, FightStatus::Out]);
+        let at = run.next_time();
+        e.sync_fight_sheets(&mut run, at);
+        assert!(status(&run, ca, FightStatus::Dead) && status(&run, ca, FightStatus::Out));
+        let f = run.scene.fight.as_ref().unwrap();
+        let conds = &f.bodies[&ca].conditions;
+        assert!(!conds.keys().any(|k| k.as_str() == "dead"));
     }
 
     #[test]

@@ -36,7 +36,8 @@ pub fn status(st: &FightState, a: ActorId, s: FightStatus) -> bool {
 }
 
 /// Vital status through the port; a gap reads as Ok (the body is not declared dead on missing data).
-/// A fighter with `FightStatus::Dead` (a body-port or shock death) is Dead whatever the port says.
+/// A fighter with `FightStatus::Dead` is Dead whatever the port says: every death in the fight but a drowning
+/// sets it, and a body-port or shock death shows nowhere else.
 pub fn vital(cx: &Cx, st: &FightState, a: ActorId) -> Option<VitalStatus> {
     let s = st.bodies.get(&a)?;
     if st.has_status(a, FightStatus::Dead) {
@@ -49,7 +50,6 @@ pub fn vital(cx: &Cx, st: &FightState, a: ActorId) -> Option<VitalStatus> {
 pub fn alive(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     matches!(vital(cx, st, a), Some(v) if v != VitalStatus::Dead)
         && !status(st, a, FightStatus::Drowned)
-        && !status(st, a, FightStatus::Dead)
 }
 
 /// Sheet exists, not dead or unconscious, no unconscious flag, not Out/Drowned/fainted.
@@ -62,7 +62,6 @@ pub fn able(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     !has_cond(s, cond::UNCONSCIOUS)
         && !has_cond(s, cond::FAINTED)
         && !status(st, a, FightStatus::Fainted)
-        && !status(st, a, FightStatus::Dead)
         && !status(st, a, FightStatus::Out)
         && !status(st, a, FightStatus::Drowned)
 }

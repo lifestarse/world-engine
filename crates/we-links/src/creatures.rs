@@ -229,7 +229,7 @@ impl Link for CreaturesLink {
             let Some((p, _)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else { continue };
             if react(s, b, p, None) == Some(Reaction::Attack) && !s.fight.as_ref().is_some_and(|f| f.sides.contains_key(&b)) && !s.has_gap_for("beast.wants_fight", b) {
                 s.gap(LinkId::Creatures, "beast.wants_fight", b);
-                out.push(SceneEvent::new(SceneEventKind::Fight { code: "beast_attacks".to_string(), forced: false, weapon: None, part: None }, Some(b), s.moment).on(crate::ids::Target::Actor(p)));
+                out.push(SceneEvent::new(SceneEventKind::Fight { code: "beast_attacks".to_string(), forced: false, weapon: None, part: None, cause: None }, Some(b), s.moment).on(crate::ids::Target::Actor(p)));
             }
         }
         Ok(out)

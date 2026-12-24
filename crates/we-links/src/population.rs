@@ -147,6 +147,7 @@ pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: 
     let id = we_core::id::ActorId::Person(pid);
     let mut a = SceneActor::person(id, pos);
     if let Some(b) = p.body.as_ref() {
+        a.world_body = true;
         apply_profile(&mut a, &b.profile);
         let ctx = st.step_ctx(pid, now);
         a.posture = b.posture;

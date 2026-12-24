@@ -1,7 +1,8 @@
 //! State operations of fight events (s10 2.8 'Op') and their application ('apply').
 //!
-//! Every event carries the ops that change the state; 'apply' replays them in order. Applying the ops of a
-//! moment to the start state reproduces the resolved state (except the moment counter, the clock and the
+//! The internal 'Ev' carries the ops its event causes; some ops have no event (the body-environment sheet of
+//! a step, the start-of-moment cleanup). The full ordered list is 'MomentResult.ops' (DECISIONS 24): 'apply'
+//! of it to the start state reproduces the resolved state (except the moment counter, the clock and the
 //! one-moment turn budgets, which 'resolve_moment' advances itself).
 
 use crate::codes::{Code, Sound};
@@ -10,7 +11,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::body::Wound;
 use we_contracts::fight::*;
 use we_contracts::keys::{ConditionKey, ItemId};
-use we_contracts::scales::{BodyPart, FightStatus};
+use we_contracts::scales::{BodyPart, FightStatus, GrabWhat};
 use we_contracts::simple::SimpleValue;
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -20,8 +21,10 @@ use we_core::units::Compass;
 pub mod cond {
     pub const PRONE: &str = "prone";
     pub const GRABBED: &str = "grabbed";
-    /// A faint on the sheet (s10 5.3 phase 5), for the body port that sees only sheets; the fight
-    /// state carries it as `FightStatus::Fainted` too.
+    /// A faint on the sheet (s10 5.3 phase 5), set and cleared together with `FightStatus::Fainted`. It
+    /// stays for we-world: its faint sync writes both, carries this condition over when it rebuilds the
+    /// sheet (`FIGHT_CONDS`), and tells a new or ended faint by it. The body port gets the status itself
+    /// in `PlaceEnv.statuses`.
     pub const FAINTED: &str = "fainted";
     /// The sheet's own unconscious flag (s10 5.1 'able').
     pub const UNCONSCIOUS: &str = "unconscious";
@@ -44,7 +47,9 @@ pub enum Op {
     Pos(ActorId, Xy),
     Facing(ActorId, Compass),
     Status(ActorId, FightStatus, bool),
+    /// Holder, hold. Replaces the holder's previous hold, which ends as by 'Release'.
     Grab(ActorId, Grab),
+    /// The holder lets go; the last body hold on a target also ends its Grabbed status and condition.
     Release(ActorId),
     /// Ward, coverer.
     Cover(ActorId, ActorId),
@@ -118,17 +123,10 @@ impl Ev {
     }
 }
 
-/// Apply ops in order.
+/// Apply ops in order (s10 6.3 'apply'): replays 'MomentResult.ops'.
 pub fn apply(st: &mut FightState, ops: &[Op], p: &dyn FightPorts) {
     for o in ops {
         apply_op(st, o, p);
-    }
-}
-
-/// Apply the ops of events in order (s10 6.3 'apply').
-pub fn apply_events(st: &mut FightState, evs: &[Ev], p: &dyn FightPorts) {
-    for e in evs {
-        apply(st, &e.ops, p);
     }
 }
 
@@ -140,6 +138,18 @@ fn status_set(st: &mut FightState, a: ActorId, s: FightStatus, on: bool) {
         if set.is_empty() {
             st.status.remove(&a);
         }
+    }
+}
+
+/// A hold that is no longer in 'st.grabbed' ends: with no other body hold left on its target, the target
+/// loses the Grabbed status (requests/we-fight.md 1) and the sheet condition with it.
+fn hold_ended(st: &mut FightState, g: &Grab, p: &dyn FightPorts) {
+    if g.what != GrabWhat::Body || st.grabbed.values().any(|o| o.target == g.target && o.what == GrabWhat::Body) {
+        return;
+    }
+    status_set(st, g.target, FightStatus::Grabbed, false);
+    if let Some(s) = st.bodies.get_mut(&g.target) {
+        p.remove_condition(s, &ck(cond::GRABBED));
     }
 }
 
@@ -184,15 +194,13 @@ pub fn apply_op(st: &mut FightState, o: &Op, p: &dyn FightPorts) {
         }
         Op::Status(a, s, on) => status_set(st, *a, *s, *on),
         Op::Grab(a, g) => {
-            st.grabbed.insert(*a, g.clone());
+            if let Some(old) = st.grabbed.insert(*a, g.clone()) {
+                hold_ended(st, &old, p);
+            }
         }
         Op::Release(a) => {
-            // The last body hold on a target ends its `Grabbed` status (requests/we-fight.md 1).
             if let Some(g) = st.grabbed.remove(a) {
-                let body = g.what == we_contracts::scales::GrabWhat::Body;
-                if body && !st.grabbed.values().any(|o| o.target == g.target && o.what == we_contracts::scales::GrabWhat::Body) {
-                    status_set(st, g.target, FightStatus::Grabbed, false);
-                }
+                hold_ended(st, &g, p);
             }
         }
         Op::Cover(w, c) => {
@@ -250,5 +258,118 @@ pub fn apply_op(st: &mut FightState, o: &Op, p: &dyn FightPorts) {
                 st.carried.push((*c, *b));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::MoveKind;
+    use crate::ctx::FightCtx;
+    use crate::predicates::held;
+    use crate::resolve::resolve_moment;
+    use crate::stub::{sheet, StubPorts};
+    use std::collections::BTreeMap;
+    use we_contracts::body::BodyEnv;
+    use we_contracts::keys::SideId;
+    use we_contracts::scales::{BodyEnvEventKind, Footing, TargetKind};
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    /// Persons 1, 2 and 3 within reach of each other: 1 on one side, 2 and 3 on the other.
+    fn three() -> FightState {
+        let mut st = FightState {
+            arena: FightArena::default(),
+            bodies: BTreeMap::new(),
+            info: BTreeMap::new(),
+            sides: BTreeMap::new(),
+            gear: BTreeMap::new(),
+            items: BTreeMap::new(),
+            grabbed: BTreeMap::new(),
+            covers: BTreeMap::new(),
+            formations: BTreeMap::new(),
+            zones: BTreeMap::new(),
+            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
+            status: BTreeMap::new(),
+            forced: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            rear: BTreeMap::new(),
+            carried: vec![],
+            moment: 0,
+            time_s: 0.0,
+        };
+        for (n, x, y, side) in [(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2), (3, 0.0, 0.5, 2)] {
+            let a = p(n);
+            st.bodies.insert(a, sheet(a));
+            st.info.insert(a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None });
+            st.sides.insert(a, SideId(side));
+            st.gear.insert(a, Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
+            st.arena.pos.insert(a, Xy::new(x, y));
+            st.arena.facing.insert(a, Compass::new(0.0));
+        }
+        st
+    }
+
+    /// The ops of a body grab, as the grapple makes them.
+    fn grab(holder: u64, target: u64) -> [Op; 3] {
+        [
+            Op::Grab(p(holder), Grab { target: p(target), what: GrabWhat::Body, item: None }),
+            Op::Cond(p(target), ck(cond::GRABBED), true, None),
+            Op::Status(p(target), FightStatus::Grabbed, true),
+        ]
+    }
+
+    /// Whether the target is marked as held: (status, sheet condition).
+    fn marks(st: &FightState, n: u64) -> (bool, bool) {
+        (st.has_status(p(n), FightStatus::Grabbed), st.bodies[&p(n)].conditions.contains_key(&ck(cond::GRABBED)))
+    }
+
+    #[test]
+    fn the_last_release_ends_the_status_and_the_condition() {
+        let ports = StubPorts::default();
+        let mut st = three();
+        apply(&mut st, &grab(1, 2), &ports);
+        apply(&mut st, &grab(3, 2), &ports);
+        apply(&mut st, &[Op::Release(p(1))], &ports);
+        assert_eq!(marks(&st, 2), (true, true), "the other holder still holds");
+        apply(&mut st, &[Op::Release(p(3))], &ports);
+        assert_eq!(marks(&st, 2), (false, false));
+        assert!(!held(&st, p(2)));
+    }
+
+    #[test]
+    fn a_new_grab_frees_the_previous_target() {
+        let ports = StubPorts::default();
+        let mut st = three();
+        apply(&mut st, &grab(1, 2), &ports);
+        apply(&mut st, &grab(1, 3), &ports);
+        assert_eq!(st.grabbed[&p(1)].target, p(3));
+        assert_eq!((marks(&st, 2), marks(&st, 3)), ((false, false), (true, true)));
+        assert!(!held(&st, p(2)) && held(&st, p(3)));
+        // grabbing the same body again frees nobody, whatever ops follow
+        apply(&mut st, &grab(1, 3)[..1], &ports);
+        assert_eq!(marks(&st, 3), (true, true));
+    }
+
+    #[test]
+    fn numb_hands_free_the_captive() {
+        let mut ports = StubPorts::default();
+        ports.env_events.insert(p(1), vec![BodyEnvEventKind::HandsNumb]);
+        // the captive has no strength to break free by itself
+        ports.grip_kg.insert(p(2), 0.0);
+        let mut st = three();
+        apply(&mut st, &grab(1, 2), &ports);
+        let keep = Move { actor: p(1), key: MoveKind::Keep.move_key(), target: Some(TargetRef::Actor(p(2))), target_kind: TargetKind::Enemy };
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let r = resolve_moment(&st, &[(p(1), keep)].into_iter().collect(), &ctx, &ports).expect("resolves");
+        let codes: Vec<&str> = r.events.iter().map(|e| e.code.as_str()).collect();
+        assert!(codes.contains(&Code::HandsNumb.key()) && !codes.contains(&Code::Released.key()), "numb hands let go, not an escape: {codes:?}");
+        assert!(r.state.grabbed.is_empty());
+        assert_eq!(marks(&r.state, 2), (false, false));
+        assert!(!held(&r.state, p(2)));
     }
 }

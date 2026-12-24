@@ -194,6 +194,10 @@ pub struct BodyState {
     /// Seconds since a choke-faint's compression ended (the body comes to after a while).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choke_out_s: Option<f64>,
+    /// The head is under water because the body was unconscious there, not by a dive or a shove: once it
+    /// is awake in water it can stand in, the head comes up by itself.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sank_unconscious: bool,
 }
 
 impl BodyState {
@@ -210,12 +214,9 @@ impl Record for BodyState {
                 e.nonneg(k, v);
             }
         }
-        if let Some(c) = self.core_c {
-            e.finite("body.core_c", c);
-        }
-        if let Some(r) = self.shiver_reserve {
-            e.share("body.shiver_reserve", r);
-        }
+        // the same bounds as `BodyView.core_c`
+        e.opt_range("body.core_c", self.core_c, 10.0, 46.0);
+        e.opt_share("body.shiver_reserve", self.shiver_reserve);
         e.finish()
     }
 }
@@ -344,6 +345,9 @@ pub struct FightEnv {
     pub footing: Footing,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub situation: Option<PropKey>,
+    /// Air, water and heat around the fighters, for the body port. A world scene leaves it empty on
+    /// purpose: there the world body owns heat and cold (w3 3.15, one owner per fact) and steps in the
+    /// scene's own environment. Where `FightPorts::water_at` finds water, its depth and flow replace these.
     #[serde(default)]
     pub body: BodyEnv,
     /// Sound level of one melee blow at 1 m, dB (s10 5.5 step 4); None = the
@@ -380,6 +384,8 @@ pub struct PlaceEnv {
     pub body_env: BodyEnv,
     #[serde(default)]
     pub statuses: BTreeSet<FightStatus>,
+    /// Decides how much water covers the head: far less for a lying body than for a standing one. The
+    /// port trusts it, so the caller gives a prone, fainted or unconscious body as lying (s10 5.3 step 7).
     #[serde(default)]
     pub posture: Posture,
     #[serde(default)]
@@ -472,6 +478,8 @@ impl Record for FightState {
         let mut e = Errs::new();
         e.nonneg("fight.time_s", self.time_s);
         e.nonneg("fight.env.lux", self.env.lux);
+        e.opt_finite("fight.env.blow_db", self.env.blow_db);
+        e.opt_finite("fight.env.ambient_db", self.env.ambient_db);
         e.rule(self.bodies.keys().any(|a| !self.sides.contains_key(a)), "fight.sides", "every body has a side");
         e.rule(self.grabbed.iter().any(|(h, g)| *h == g.target), "fight.grabbed", "grabs oneself");
         e.rule(self.covers.iter().any(|(p, c)| p == c), "fight.covers", "covers oneself");
@@ -804,7 +812,7 @@ mod tests {
         let mut sh = ActorSheet { actor: p(1), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
         // a resting body writes no body field (old sheets parse unchanged)
         assert!(!to_json(&sh).unwrap().contains("\"body\""));
-        sh.body = BodyState { core_c: Some(34.5), shiver_reserve: Some(0.4), immersed_s: Some(0.0), breath_held_s: Some(12.0), hands_numb_at_s: None, choke_out_s: None };
+        sh.body = BodyState { core_c: Some(34.5), shiver_reserve: Some(0.4), immersed_s: Some(0.0), breath_held_s: Some(12.0), hands_numb_at_s: None, choke_out_s: None, sank_unconscious: true };
         assert!(sh.check().is_ok());
         let back: ActorSheet = parse(&to_json(&sh).unwrap()).unwrap();
         assert_eq!(back, sh);
@@ -813,6 +821,12 @@ mod tests {
         sh.body.shiver_reserve = None;
         sh.body.breath_held_s = Some(-1.0);
         assert!(sh.check().is_err());
+        sh.body.breath_held_s = None;
+        // a core past the death lines never crosses them, so a value no living body has is refused
+        for (core, ok) in [(5.0, false), (10.0, true), (46.0, true), (60.0, false), (f64::NAN, false)] {
+            sh.body.core_c = Some(core);
+            assert_eq!(sh.check().is_ok(), ok, "core {core}");
+        }
         let pe = PlaceEnv::default();
         assert_eq!((pe.posture, pe.airway), (Posture::Stand, Airway::Open));
         assert_eq!(BodyEnvEventKind::from_key("surfaced"), Some(BodyEnvEventKind::Surfaced));
@@ -851,6 +865,12 @@ mod tests {
         assert_eq!(st.active(), vec![p(1)]);
         let back: FightState = parse(&to_json(&st).unwrap()).unwrap();
         assert_eq!(back, st);
+        // the sound levels of the fight are numbers when they are given
+        for (blow, ambient, ok) in [(Some(80.0), Some(30.0), true), (Some(f64::NAN), None, false), (None, Some(f64::INFINITY), false)] {
+            let mut loud = st.clone();
+            (loud.env.blow_db, loud.env.ambient_db) = (blow, ambient);
+            assert_eq!(loud.check().is_ok(), ok, "blow {blow:?}, ambient {ambient:?}");
+        }
         let f = Formation { ranks: vec![vec![p(1), p(2)], vec![p(3)]], facing: Compass::new(0.0) };
         assert_eq!(f.behind(p(1)), Some(p(3)));
         assert_eq!(f.behind(p(2)), Some(p(3)));

@@ -40,6 +40,10 @@ pub const AUTO_PLACE_MAX: usize = 40;
 /// (\[NEW\] \[unverified\]: a fight in reach is a strong, not a maximal, threat).
 pub const FIGHT_THREAT: f64 = 60.0;
 
+/// Cause of a scene death that neither the world body nor the scene explains; always recorded
+/// together with the gap `world.scene.death_cause`.
+pub const UNKNOWN_DEATH: &str = "unknown";
+
 /// Something heard, before the speaker is turned into a handle of the listener.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeardRaw {
@@ -535,12 +539,46 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
+    /// A person the fight killed (`FightStatus::Dead`: a choke, a shock death) dies in his world body
+    /// too, by the cause the fight told; a body that is dead already keeps its own cause. A cause no
+    /// body knows is a gap.
+    fn fight_deaths(&mut self, run: &SceneRun, told: &BTreeMap<ActorId, String>) {
+        let Some(f) = run.scene.fight.as_ref() else {
+            return;
+        };
+        for (a, cause) in told {
+            if !f.has_status(*a, we_contracts::scales::FightStatus::Dead) {
+                continue;
+            }
+            let Some(b) = a
+                .person()
+                .and_then(|p| self.st.people.get_mut(p))
+                .and_then(|p| p.body.as_mut())
+                .filter(|b| b.vit.alive)
+            else {
+                continue;
+            };
+            match body_death(cause, !b.wounds.is_empty()) {
+                Some(c) => {
+                    let body_at = b.t_s;
+                    let mut sink = we_body::types::Sink {
+                        epoch: b.epoch,
+                        out: &mut Vec::new(),
+                    };
+                    b.vit.die(c, &mut sink, body_at);
+                }
+                None => self.gap("world.scene.body_death", format!("{a} {cause}")),
+            }
+        }
+    }
+
     /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
     /// consciousness of the body, the skill sheet of the mind, the languages.
     fn load_actor(&self, a: &mut SceneActor, pid: PersonId, now: Instant) {
         let Some(p) = self.st.people.get(pid) else {
             return;
         };
+        a.world_body = p.body.is_some();
         if let Some(b) = p.body.as_ref() {
             a.alive = b.vit.alive;
             a.unconscious = b.vit.loc_cause.is_some();
@@ -1321,25 +1359,32 @@ impl<S: EventStore> Engine<S> {
             &after,
             &mut inbox,
         );
-        let dead: Vec<(PersonId, String)> = run
+        // The cause is the world body's own, else the one the scene told with the death (a choke or
+        // a shock death of the fight, a hazard); a death nobody gave a cause for is a gap.
+        let told = told_deaths(&events);
+        self.fight_deaths(&run, &told);
+        let gone: Vec<(PersonId, Option<String>)> = run
             .scene
             .actors
             .iter()
             .filter(|(_, x)| !x.alive)
             .filter_map(|(a, _)| a.person())
-            .filter(|p| self.st.people.get(*p).is_some_and(|x| x.core.alive))
-            .map(|p| {
-                let cause = self
-                    .st
-                    .people
-                    .get(p)
-                    .and_then(|x| x.body.as_ref())
-                    .and_then(|b| b.vit.death_cause)
+            .filter_map(|p| self.st.people.get(p).filter(|x| x.core.alive).map(|x| (p, x)))
+            .map(|(p, x)| {
+                let own = x.body.as_ref().and_then(|b| b.vit.death_cause);
+                let cause = own
                     .map(|c| kind_code(&c))
-                    .unwrap_or_else(|| "scene".to_string());
+                    .or_else(|| told.get(&ActorId::Person(p)).cloned());
                 (p, cause)
             })
             .collect();
+        let mut dead: Vec<(PersonId, String)> = Vec::new();
+        for (p, cause) in gone {
+            if cause.is_none() {
+                self.gap("world.scene.death_cause", format!("{p:?}"));
+            }
+            dead.push((p, cause.unwrap_or_else(|| UNKNOWN_DEATH.to_string())));
+        }
         if !dead.is_empty() {
             for (p, _) in &dead {
                 run.busy.remove(&ActorId::Person(*p));
@@ -2747,6 +2792,45 @@ pub(crate) fn moment_print(s: &Scene) -> Result<Hash128, EngineError> {
         .map_err(|e| EngineError::Snapshot(format!("scene moment fingerprint: {e}")))
 }
 
+/// The body's cause of death for a cause the fight tells: a shock death is one of the wounds that
+/// brought the shock, or of the lost blood when no wound is left on the body.
+fn body_death(cause: &str, wounded: bool) -> Option<we_body::types::DeathCause> {
+    use we_body::types::DeathCause as D;
+    match cause {
+        "asphyxia" => Some(D::Asphyxia),
+        "blood_loss" => Some(D::BloodLoss),
+        "heat" => Some(D::Heatstroke),
+        "shock" if wounded => Some(D::Wound),
+        "shock" => Some(D::BloodLoss),
+        _ => None,
+    }
+}
+
+/// The causes of death the events of a moment tell, by the one who died: the fight's `died` rows
+/// with the cause the fight gave, its `drowned` rows, and the deaths of the other links (hazards).
+/// The first cause told stands; a `died` row without a cause tells none.
+fn told_deaths(events: &[we_links::scene::SceneEvent]) -> BTreeMap<ActorId, String> {
+    use we_links::scene::{DeathCause, SceneEventKind};
+    let mut out = BTreeMap::new();
+    for ev in events {
+        let cause = match &ev.kind {
+            SceneEventKind::Fight { code, cause, .. } if code == we_fight::Code::Died.key() => {
+                cause.clone()
+            }
+            SceneEventKind::Fight { code, .. } if code == we_fight::Code::Drowned.key() => {
+                Some(kind_code(&we_body::types::DeathCause::Drowning))
+            }
+            SceneEventKind::Death { cause: DeathCause::Other(what) } => Some(what.clone()),
+            SceneEventKind::Death { cause } => Some(kind_code(cause)),
+            _ => None,
+        };
+        if let (Some(a), Some(c)) = (ev.actor, cause) {
+            out.entry(a).or_insert(c);
+        }
+    }
+    out
+}
+
 /// The actor a fight row names, from the scene target of its event (moment::FightRow keeps actor
 /// targets only). One mapping for the rows and for the settle view of an NPC's fight move, so a
 /// move and the rows it made always read the same aim.
@@ -2754,5 +2838,211 @@ fn fight_row_target(t: &Target) -> Option<ActorId> {
     match t {
         Target::Actor(a) => Some(*a),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::Pending;
+    use crate::ControlMode;
+    use we_body::types::LocCause;
+    use we_contracts::fight::{Grab, SheetCondition};
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::keys::{ConditionKey, SideId};
+    use we_contracts::scales::{FightStatus, GrabWhat};
+    use we_core::geo::Xy;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_links::scene::{DeathCause, SceneEvent, SceneEventKind};
+    use we_sim::SimEvent;
+
+    /// A world of four with an open scene of its first two people, who stand side by side.
+    fn pair(kind: SceneKind) -> (Engine<MemStore>, SceneId, PersonId, PersonId) {
+        let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = 4;
+        let mut e =
+            Engine::genesis(WorldSeed(7), &s, EngineConfig::bare(), MemStore::new()).unwrap();
+        let p: Vec<PersonId> =
+            e.st.people
+                .iter()
+                .filter(|(_, x)| x.core.alive && x.body.is_some())
+                .map(|(p, _)| p)
+                .take(2)
+                .collect();
+        let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+        crate::engine::put(&mut e.st, ActorId::Person(p[1]), place);
+        let role = |p: PersonId, side: u64| CastRole {
+            actor: ActorId::Person(p),
+            tier: CastTier::Lead,
+            side: (kind == SceneKind::Fight).then_some(SideId(side)),
+            group: None,
+            at_m: None,
+            face_deg: None,
+        };
+        let spec = SceneSpec {
+            key: SceneKey::new("t.death").unwrap(),
+            kind,
+            place,
+            start: e.st.now,
+            step: Span::seconds(6),
+            cast: vec![role(p[0], 1), role(p[1], 2)],
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        };
+        let id = e.open_scene(spec).unwrap();
+        (e, id, p[0], p[1])
+    }
+
+    /// The recorded causes of a person's death.
+    fn causes(e: &mut Engine<MemStore>, who: PersonId) -> Vec<String> {
+        e.commit(false, false).unwrap();
+        e.god()
+            .events_of::<SimEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                SimEvent::PersonDied { who: w, cause, .. } if w == who => Some(cause),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn cause_gaps(e: &Engine<MemStore>) -> usize {
+        e.st.gaps
+            .seen()
+            .filter(|(c, _)| c.as_str() == "world.scene.death_cause")
+            .count()
+    }
+
+    fn alive(e: &Engine<MemStore>, p: PersonId) -> bool {
+        e.st.people.get(p).unwrap().core.alive
+    }
+
+    /// The captive lies choked out in the holder's grip, four seconds short of the choke death.
+    fn on_the_brink(e: &mut Engine<MemStore>, id: SceneId, h: PersonId, c: PersonId) {
+        let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
+        let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+        b.vit.loc_cause = Some(LocCause::Asphyxia);
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let mid = sc.side_m / 2.0;
+        sc.actors.get_mut(&ha).unwrap().pos = Some(Xy { x: mid, y: mid });
+        let x = sc.actors.get_mut(&ca).unwrap();
+        x.pos = Some(Xy { x: mid + 0.5, y: mid });
+        x.unconscious = true;
+        for k in ["grabbed", "prone", crate::faint::FAINTED] {
+            x.sheet.conditions.insert(
+                ConditionKey::new(k).unwrap(),
+                SheetCondition { level: 1, until_s: None },
+            );
+        }
+        x.sheet.body.breath_held_s = Some(we_fight::kernel::CHOKE_DEATH_S - 4.0);
+        x.sheet.body.choke_out_s = Some(0.0);
+        let f = sc.fight.as_mut().unwrap();
+        f.status.entry(ca).or_default().insert(FightStatus::Fainted);
+        f.grabbed.insert(ha, Grab { target: ca, what: GrabWhat::Body, item: None });
+    }
+
+    #[test]
+    fn a_choke_death_is_recorded_with_its_cause() {
+        let (mut e, id, h, c) = pair(SceneKind::Fight);
+        let ctrl = e.attach(h, ControlMode::External).unwrap();
+        on_the_brink(&mut e, id, h, c);
+        e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
+            kind: MenuKind::Fight {
+                key: "keep".into(),
+                target: Some(ActorId::Person(c)),
+            },
+            say: None,
+            to: None,
+        });
+        e.resolve_moment(id).unwrap();
+        assert!(!alive(&e, c), "the held choke kills");
+        let v = &e.st.people.get(c).unwrap().body.as_ref().unwrap().vit;
+        assert!(!v.alive, "the world body dies with the fighter");
+        assert_eq!(v.death_cause, Some(we_body::types::DeathCause::Asphyxia));
+        assert_eq!(causes(&mut e, c), vec!["asphyxia".to_string()]);
+        assert_eq!(cause_gaps(&e), 0);
+    }
+
+    #[test]
+    fn a_shock_death_is_a_death_of_the_wounds_or_of_the_lost_blood() {
+        use we_body::types::DeathCause as D;
+        assert_eq!(body_death("shock", true), Some(D::Wound));
+        assert_eq!(body_death("shock", false), Some(D::BloodLoss));
+        assert_eq!(body_death("lightning", false), None);
+    }
+
+    #[test]
+    fn the_body_state_of_an_open_fight_survives_a_save() {
+        let (mut e, id, _, c) = pair(SceneKind::Fight);
+        let ca = ActorId::Person(c);
+        let body = we_contracts::fight::BodyState {
+            core_c: Some(34.5),
+            shiver_reserve: Some(0.4),
+            immersed_s: Some(12.0),
+            breath_held_s: Some(9.0),
+            hands_numb_at_s: Some(10.0),
+            choke_out_s: Some(3.0),
+            sank_unconscious: true,
+        };
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        sc.actors.get_mut(&ca).unwrap().sheet.body = body.clone();
+        let f = sc.fight.as_mut().unwrap();
+        f.bodies.get_mut(&ca).unwrap().body = body.clone();
+        e.close().unwrap();
+        let print = e.fingerprint().unwrap();
+        let again = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!(again.fingerprint().unwrap(), print);
+        let sc = &again.scenes[&id].scene;
+        assert_eq!(sc.actors[&ca].sheet.body, body);
+        assert_eq!(sc.fight.as_ref().unwrap().bodies[&ca].body, body);
+        assert!(sc.actors[&ca].world_body, "his breath stays the world body's");
+    }
+
+    #[test]
+    fn a_scene_death_without_a_cause_is_a_gap() {
+        let (mut e, id, _, c) = pair(SceneKind::Daily);
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        sc.actors.get_mut(&ActorId::Person(c)).unwrap().alive = false;
+        e.resolve_moment(id).unwrap();
+        assert!(!alive(&e, c));
+        assert_eq!(causes(&mut e, c), vec![UNKNOWN_DEATH.to_string()]);
+        assert_eq!(cause_gaps(&e), 1);
+    }
+
+    #[test]
+    fn the_events_of_a_moment_tell_the_causes_of_its_deaths() {
+        let a = |n: u64| ActorId::Person(PersonId(n));
+        let row = |code: &str, cause: Option<&str>, who: u64| {
+            let kind = SceneEventKind::Fight {
+                code: code.into(),
+                forced: true,
+                weapon: None,
+                part: None,
+                cause: cause.map(str::to_string),
+            };
+            SceneEvent::new(kind, Some(a(who)), 0)
+        };
+        let hazard = |cause: DeathCause, who: u64| {
+            SceneEvent::new(SceneEventKind::Death { cause }, Some(a(who)), 0)
+        };
+        let told = told_deaths(&[
+            // A faint has a cause too, but it is not a death.
+            row("fainted", Some("heat"), 1),
+            row("died", Some("shock"), 2),
+            row("drowned", None, 3),
+            row("died", None, 4),
+            hazard(DeathCause::Lightning, 5),
+            hazard(DeathCause::Other("fall".into()), 6),
+            // The first cause told stands.
+            hazard(DeathCause::Rubble, 2),
+        ]);
+        let want = [(2, "shock"), (3, "drowning"), (5, "lightning"), (6, "fall")];
+        let want: BTreeMap<ActorId, String> =
+            want.into_iter().map(|(n, c)| (a(n), c.to_string())).collect();
+        assert_eq!(told, want);
     }
 }

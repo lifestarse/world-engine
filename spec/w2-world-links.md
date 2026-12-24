@@ -696,7 +696,8 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **morale port:** requires info traits/stress/cohesion and dice. Events: `own_fell_near{count, of}` (allies with codes fell/died/
   fainted/collapsed/drowned), `dark` if `skill_modifier(lux) < 0`, `water` if standing in water, `self_wounded{lethality}` (max of
   own wounds this moment: physics `wound_lethality`, else table `fight.self_wound_lethality = (0.0, 0.05, 0.15, 0.35, 0.6, 0.9)` by
-  severity 0..5), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
+  severity 0..5; a wound of lethality 0, such as a closed bruise that does not bleed, raises no event, so on its own it
+  causes no fear check), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
   clamp [0,100]; `save_fear(sheet, save_input(x), dice, dkey(fight, fear, moment, actor))`; effect ≠ none → returned.
 * **before_inputs:** fight env `setdefault` lux, surface, slope_deg from place ground.
 * **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach.

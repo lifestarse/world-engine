@@ -34,7 +34,9 @@ fn what(p: &Percepts, a: we_core::id::ActorId, code: &str) -> bool {
     p.get(&a).is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == code)))
 }
 
-/// The stream the fight gives the morale port for person 'i' (keyed per moment and actor).
+/// A hand-made stream for direct calls of the morale port, one per person 'i'. It stands in for the
+/// resolver's: that the resolver keys its stream per moment and actor is checked where the key is made
+/// (we-fight, `resolver_gives_morale_the_moments_events_and_a_stream_per_actor_and_moment`).
 fn fear_rng(i: u64) -> we_core::rng::Stream {
     we_core::rng::Stream::root(SEED).sub(("fear", 0u32, pid(i)))
 }
@@ -585,7 +587,7 @@ fn the_rumor_talk_share_is_the_talkativeness_trait() {
 }
 
 #[test]
-fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
+fn fight_ports_use_the_scene_step_and_morale_repeats_on_one_stream() {
     let (s, _, _) = scenario("ports");
     use we_contracts::fight::FightPorts;
     let ports = crate::fight::ScenePorts::of(&s);
@@ -594,7 +596,7 @@ fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
     // no events for anybody: steady, no roll
     let m = ports.morale(st, pid(1), &[], fear_rng(1));
     assert_eq!(m.value().map(|r| r.effect), Some(we_contracts::scales::FearState::Steady));
-    // darkness alone is an event; the same key gives the same answer
+    // darkness alone is an event; the same stream gives the same answer
     let mut dark = crate::fight::ScenePorts::of(&s);
     dark.lux = Some(0.0);
     let a = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
@@ -680,6 +682,7 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!((a.sheet.sex, a.posture, a.alive), (b.profile.sex, b.posture, b.vit.alive));
     assert_eq!((a.sheet.blood_lost_l, a.pain), (0.4, 0.5));
     assert!(a.needs.is_some());
+    assert!(a.world_body, "the world body owns his breath in water");
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
     assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");

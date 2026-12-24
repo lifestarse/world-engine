@@ -434,6 +434,8 @@ add_touch(percepts, contacts):
 #### 3.6.6 Notice rule for the fight (`stage_notice`)
 An observer *notices* a source iff he has a percept on it via **Sight or Touch** with level != none. Hearing
 alone is not enough (steps and clang behind the back give neither defence nor tracking of a retreating enemy).
+The scene's perception pass looks all round, so a sight percept counts only inside the visual field (s08 3.9), judged
+from the facing; a beast sees all round. Code: `we_links::fight::notices` (DECISIONS 25).
 (`stage_seen.fight_seen`, the older any-channel filter, is dead code kept for two tests — [DROP].)
 
 #### 3.6.7 Per-viewer merge and fallback (`stage_view.perceived / noticed`)
@@ -831,7 +833,8 @@ Waking after the fight is the body's job (`SHOCK_WAKE_S`).
 `sheet.conditions = actor_sheet(body).conditions + {k: old.conditions[k] for k in FIGHT_CONDS}` (prone, grabbed, fainted...).
 Then status flags (sorted list per fighter):
 ~~~
-under   = body.in_water and body.head_under            (no body -> cleared)
+under   = body.in_water and body.head_under            (no body -> the fight's own Under is kept; its body port
+                                                        surfaces it, DECISIONS 25)
 drowned = set (never cleared) if  (not alive and cause == drowning)
                                or (extra.final and in_water and cause in {None, drowning})
 fainted = cleared if conscious ; set if alive, unconscious and loc_cause == shock
@@ -839,6 +842,12 @@ fainted = cleared if conscious ; set if alive, unconscious and loc_cause == shoc
 Tests (test_stage_faint): final death by blood loss/wound/asphyxia is not drowned; a body lacking `cause`/`in_water` is not
 drowned; on land `under` is cleared and `drowned` kept (status == [drowned]); an alive body fainted from drowning is
 not `drowned`.
+
+Breath in water has the same single owner: for a fighter with a body the fight's port neither sinks nor drowns him
+(`SceneActor.world_body`), and the sync clears the fight's breath clock of a body in water (on land it is the choke
+clock). A choke (`choked` row) loads the body's chest compression for the moment; the faint it brings has the cause
+asphyxia and ends by the fight's `woke` row or by the body itself. A fighter the fight killed dies in his body with the
+cause of the `died` row (DECISIONS 25).
 
 ### 3.16 Water of a water place (`stage_water`)
 

@@ -620,7 +620,9 @@ fn a_body_port_death_in_the_fight_kills_the_scene_actor() {
     }
     // the body state rides on the sheet into the fight: a core a hair under the heat death line
     s.actors.get_mut(&a).unwrap().sheet.body.core_c = Some(42.999);
-    crate::fight::run_moment(&mut s, &Moves::new());
+    let ev = crate::fight::run_moment(&mut s, &Moves::new());
+    let told = |e: &crate::scene::SceneEvent| e.actor == Some(a) && matches!(&e.kind, SceneEventKind::Fight { code, cause: Some(c), .. } if code == "died" && c == "heat");
+    assert!(ev.iter().any(told), "the scene row keeps the cause of the death: {ev:?}");
     let f = s.fight.as_ref().unwrap();
     assert!(f.has_status(a, we_contracts::scales::FightStatus::Dead), "{:?}", f.status.get(&a));
     assert!(!s.actors[&a].alive, "the scene actor died with the fighter");
@@ -637,8 +639,10 @@ fn scene_morale_draws_on_the_stream_the_fight_gives() {
     assert!(crate::fight::open_fight(&mut s));
     let ports = crate::fight::ScenePorts::of(&s);
     let mut st = s.fight.clone().unwrap();
-    // a fresh wound of this moment: self_wounded
-    st.bodies.get_mut(&a).unwrap().wounds.push(we_contracts::body::Wound::new(WoundId(77), Some(BodyPart::Chest), WoundKind::Cut, 3, start()));
+    // a fresh wound of this moment that bleeds (a closed one has lethality 0): self_wounded
+    let mut w = we_contracts::body::Wound::new(WoundId(77), Some(BodyPart::Chest), WoundKind::Cut, 4, start());
+    w.bleed_ml_min = 60.0;
+    st.bodies.get_mut(&a).unwrap().wounds.push(w);
     let effects: std::collections::BTreeSet<String> = (0..200u64)
         .map(|i| ports.morale(&st, a, &[], we_core::rng::Stream::root(we_core::id::WorldSeed(i))).value().unwrap().effect.key().to_string())
         .collect();
@@ -664,7 +668,7 @@ fn a_refused_fear_save_is_a_gap_not_a_calm_fighter() {
     assert!(known.is_known(), "a finite shift is judged: {known:?}");
     ports.shift.insert(a, f64::NAN);
     let refused = ports.morale(&st, a, &[], rng);
-    assert_eq!(refused.gap(), Some(&we_core::gap::Gap::new("fight.morale.save")), "{refused:?}");
+    assert_eq!(refused.gap(), Some(&we_core::gap::Gap::new("fight.morale.save").about(a)), "{refused:?}");
 }
 
 #[test]
@@ -684,4 +688,47 @@ fn scene_morale_reads_the_moments_fight_events() {
     assert_eq!(afraid(&[]), 0, "nothing happened: no fear check");
     assert_eq!(afraid(&[died(foe)]), 0);
     assert!(afraid(&[died(ally)]) > 0, "an own one fell near");
+}
+
+#[test]
+fn a_mortal_wound_kills_the_fighter_and_ends_the_fight() {
+    use we_contracts::scales::FightStatus;
+    let mut s = scene("fight-mortal");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 18.0, 18.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    crate::fight::run_moment(&mut s, &Moves::new());
+    assert!(s.fight_live(), "control: two unhurt sides");
+    wound(&mut s, a, 9, WoundKind::Pierce, 5);
+    crate::fight::run_moment(&mut s, &Moves::new());
+    assert!(s.fight.as_ref().unwrap().has_status(a, FightStatus::Dead));
+    assert!(!s.actors[&a].alive);
+    assert!(!s.fight_live(), "he was the last of his side");
+}
+
+#[test]
+fn an_ally_dying_in_the_moment_frightens_the_survivor() {
+    // the resolver hands the events of the moment to the scene's morale rule (own_fell_near)
+    let frightened = |dies: bool| {
+        (0..200)
+            .filter(|n| {
+                let mut s = scene(&format!("fight-ally-{n}"));
+                let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+                let ally = add_side(&mut s, 2, 2.5, 2.0, 1);
+                add_side(&mut s, 3, 18.0, 18.0, 2);
+                assert!(crate::fight::open_fight(&mut s));
+                let f = s.fight.as_mut().unwrap();
+                f.env.body.air_c = Some(60.0);
+                f.env.body.rh = Some(0.9);
+                if dies {
+                    s.actors.get_mut(&ally).unwrap().sheet.body.core_c = Some(42.999);
+                }
+                let ev = crate::fight::run_moment(&mut s, &Moves::new());
+                assert_eq!(s.actors[&ally].alive, !dies);
+                ev.iter().any(|e| e.actor == Some(a) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if code == "shaken" || code == "panic"))
+            })
+            .count()
+    };
+    assert_eq!(frightened(false), 0, "control: nobody falls");
+    assert!(frightened(true) > 0);
 }

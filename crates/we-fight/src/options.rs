@@ -10,7 +10,9 @@ use serde_json::json;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::scales::{FightPlaceKind, FightStatus, TargetKind};
+use we_core::geo::Xy;
 use we_core::id::ActorId;
+use we_core::math;
 
 /// Why an actor cannot make a move.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,10 +62,27 @@ impl MoveOption {
     }
 }
 
-/// Water depth at the actor (no port answer = land).
+/// Water at a point, the one definition of it in the fight: the port's water map, and where that says nothing
+/// the water of the fight's body environment, which covers the whole ground (still when its flow or
+/// the direction of the flow is not given, as in `BodyEnv`). None = land.
+pub fn water_here(cx: &Cx, st: &FightState, at: Xy) -> Option<FightWater> {
+    let around = || {
+        let env = &st.env.body;
+        let flow_m_s = match (env.flow_ms, env.flow_to) {
+            (Some(ms), Some(to)) => {
+                let r = math::to_rad(to.deg());
+                Xy::new(ms * math::sin(r), ms * math::cos(r))
+            }
+            _ => Xy::new(0.0, 0.0),
+        };
+        env.depth_m.map(|depth_m| FightWater { depth_m, flow_m_s })
+    };
+    cx.p.water_at(&st.env, at).or_else(around).filter(|w| w.depth_m > 0.0)
+}
+
+/// Water at the actor (None = land, or nowhere).
 pub fn in_water(cx: &Cx, st: &FightState, a: ActorId) -> Option<FightWater> {
-    let p = pos(st, a)?;
-    cx.p.water_at(&st.env, p).filter(|w| w.depth_m > 0.0)
+    water_here(cx, st, pos(st, a)?)
 }
 
 /// The actor gate (s10 5.2).
