@@ -7,7 +7,9 @@
 //! committed them, and `{"event_error":{"code":"store","detail":..,"from":n,"to":m}}` in their place
 //! when the log cannot be read. The rows `from..=to` are then still undelivered: every later request
 //! tries them again, and their events (those still on the live line) follow the first one that can
-//! read them. The wire types are the serde forms of the `we-contracts` and `we-world` types; this
+//! read them. A `subscribe` during an active subscription only replaces its `kinds`: undelivered rows
+//! stay due, under the new kinds, and `from` in its response is the first of them. `unsubscribe`
+//! gives them up. The wire types are the serde forms of the `we-contracts` and `we-world` types; this
 //! module adds only the envelope.
 //!
 //! Operations (`[god]` = needs `--god`):
@@ -582,7 +584,11 @@ impl<S: EventStore> Server<S> {
             }
             "subscribe" => {
                 let kinds: Vec<String> = opt(&req, "kinds")?.unwrap_or_default();
-                self.seen = EventSeq(self.engine.head().0);
+                // Only a new subscription starts at the head: an active one can still owe rows that
+                // an `event_error` named.
+                if self.subs.is_none() {
+                    self.seen = EventSeq(self.engine.head().0);
+                }
                 self.subs = Some(kinds.clone());
                 Ok(reply(json!({"kinds": kinds, "from": self.seen.0 + 1})))
             }
@@ -788,6 +794,50 @@ mod tests {
         set_broken(&s, false);
         assert_eq!(s.handle(&waiting)[1..], want[1..]);
         assert_eq!(s.handle(&waiting).len(), 1);
+    }
+
+    #[test]
+    fn a_subscribe_during_a_subscription_keeps_the_undelivered_rows_due() {
+        let subscribe = json!({"id": 1, "op": "subscribe"}).to_string();
+        let advance = json!({"id": 2, "op": "advance", "span_ms": 5_400_000}).to_string();
+        let waiting = json!({"id": 3, "op": "waiting"}).to_string();
+        // The same session on a sound store.
+        let mut sound = server(3, true);
+        sound.handle(&subscribe);
+        let all = sound.handle(&advance);
+        assert!(all.len() > 1, "the advance commits events: {all:?}");
+        let kind = all[1]["event"]["kind"].as_str().unwrap();
+        let want: Vec<Value> = all[1..]
+            .iter()
+            .filter(|v| v["event"]["kind"].as_str().unwrap().starts_with(kind))
+            .cloned()
+            .collect();
+
+        let mut s = server_on(3, true, Unreadable::default());
+        s.handle(&subscribe);
+        let before = s.engine().head().0;
+        set_broken(&s, true);
+        let gap = s.handle(&advance)[1].clone();
+        assert_eq!(gap["event_error"]["from"], before + 1, "{gap}");
+        // New kinds: the rows are still due, and the response says from where.
+        let narrow = json!({"id": 4, "op": "subscribe", "kinds": [kind]}).to_string();
+        let out = s.handle(&narrow);
+        assert_eq!(out[0]["from"], before + 1, "{out:?}");
+        assert_eq!(out[1..], [gap]);
+        // Readable again: the events of the range under the new kinds, once.
+        set_broken(&s, false);
+        assert_eq!(s.handle(&waiting)[1..], want[..]);
+        assert_eq!(s.handle(&waiting).len(), 1);
+
+        // An `unsubscribe` gives the undelivered rows up: the next subscription starts at the head.
+        set_broken(&s, true);
+        let out = s.handle(&advance);
+        assert!(out[1].get("event_error").is_some(), "{out:?}");
+        s.handle(&json!({"id": 5, "op": "unsubscribe"}).to_string());
+        set_broken(&s, false);
+        let out = s.handle(&subscribe);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0]["from"], s.engine().head().0 + 1);
     }
 
     #[test]

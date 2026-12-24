@@ -194,6 +194,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   writes it. Tests in src/persist.rs:
   `the_retry_of_a_failed_rollback_commit_stores_the_config_of_the_engine`,
   `a_due_snapshot_with_the_largest_row_limit_does_not_overflow_the_row_count`.
+- CHANGED: `Engine::open` compares the derived home site and genesis year with those of the save. A `sim` override
+  that moves them is refused with `LoadError::WorldKeys`; the same difference under the saved `sim` is
+  `LoadError::Drift`. Test: `a_save_whose_home_or_year_is_derived_differently_is_refused` (src/persist.rs).
 - CHANGED: an engine from `Engine::open_read_only` refuses a rollback (`StoreError::ReadOnly`) before the rewind.
   Test: `a_read_only_engine_refuses_a_rollback_before_the_rewind` (src/persist.rs).
 - OPEN: `Versions.data` is the constant `canon::hash128(b"we-world.data.v1")` (`data_hash` in

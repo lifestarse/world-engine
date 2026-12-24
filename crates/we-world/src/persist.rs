@@ -23,11 +23,13 @@ use we_names::NameService;
 impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
-    /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). A changed
+    /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`), nor another key so
+    /// that the world is derived with another home or genesis year (`same_home`). A changed
     /// configuration is stored at once, in a snapshot committed with the `Resumed` row: rows logged
     /// from then on are replayed under the configuration they were made with, and only the tail
-    /// logged before the override may diverge. The save's record and snapshot formats, engine, RNG and embedded-data versions and its names generator
-    /// hash (s05 8.10) must be this build's. Appends a `Resumed` row.
+    /// logged before the override may diverge. The save's record and snapshot formats, engine, RNG
+    /// and embedded-data versions and its names generator hash (s05 8.10) must be this build's.
+    /// Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
     }
@@ -79,6 +81,7 @@ impl<S: EventStore> Engine<S> {
                 None => return Err(LoadError::Drift("no planet record in the log".into())),
             }
         }
+        same_home(&snap, &cfg, &derived)?;
         let roster = genesis::roster(snap.seed, &snap.spec, &cfg, &derived, &snap.state)?;
         let mut e = Engine {
             cfg,
@@ -378,6 +381,29 @@ fn decode_for(bytes: &[u8], names: &NameService) -> Result<Snapshot, SnapshotRef
     Ok(snap)
 }
 
+/// The home and the genesis year derived under `cfg` must be those the world was created with: the
+/// state, the weather epoch and the resident roster all hang on them. Genesis picks the home (and
+/// so the year it settles on) by living reference bodies through the local weather under
+/// `cfg.sim` (`we_sim::daily::livable`), which is not a genesis-defining key as a whole: an
+/// override of it is refused only when it moves the home or the year. Under the saved `sim` a
+/// difference is drift of the build.
+fn same_home(snap: &Snapshot, cfg: &EngineConfig, derived: &genesis::Derived) -> Result<(), LoadError> {
+    let (site, _) = genesis::home_place(&snap.spec, derived)?;
+    let info = &snap.info;
+    if site == info.home_site && derived.year == info.year {
+        return Ok(());
+    }
+    let moved = format!(
+        "home {:?} of year {} in the save, {site:?} of year {} derived",
+        info.home_site, info.year, derived.year
+    );
+    Err(if cfg.sim == snap.cfg.sim {
+        LoadError::Drift(moved)
+    } else {
+        LoadError::WorldKeys(format!("sim ({moved})"))
+    })
+}
+
 /// The planet record of a log: the first `PlanetMaterialized` row of the live line. Genesis
 /// writes it among the first rows, so the scan stops after the first segment instead of reading
 /// the whole log. A planet row that does not decode is drift, not "no record".
@@ -638,6 +664,41 @@ mod tests {
         match open_edited(Some(Hash128::ZERO)) {
             LoadError::NamesGenerator { save, engine: g } => assert_eq!((save, g), (Hash128::ZERO, engine)),
             other => panic!("expected a names generator mismatch, got {other:?}"),
+        }
+    }
+
+    /// The home and the genesis year of the save must be the derived ones, or the roster and the
+    /// clock would belong to another world than the state. A changed `sim` (it decides which homes
+    /// are livable) is named as the reason; under the saved one the build has drifted.
+    #[test]
+    fn a_save_whose_home_or_year_is_derived_differently_is_refused() {
+        let open_moved = |moves: fn(&mut genesis::GenesisInfo), over: Option<EngineConfig>| {
+            let mut e = bare(16);
+            moves(&mut e.info);
+            let bytes = e.snapshot_bytes().expect("snapshot");
+            e.record
+                .commit(Some(SnapshotWrite { bytes, keep: false }))
+                .expect("the record takes any snapshot bytes");
+            Engine::open(e.into_store(), over).map(|_| ())
+        };
+        let mut sim = EngineConfig::bare();
+        sim.sim.max_catchup_days = 10;
+        let mut other = EngineConfig::bare();
+        other.snapshot_every_rows += 1;
+
+        open_moved(|_| {}, Some(sim.clone())).expect("a sim override that moves nothing is taken");
+        let moves: [fn(&mut genesis::GenesisInfo); 2] = [|i| i.home_site.nth += 1, |i| i.year += 2000.0];
+        for m in moves {
+            match open_moved(m, Some(sim.clone())) {
+                Err(LoadError::WorldKeys(m)) => assert!(m.starts_with("sim (home "), "{m}"),
+                r => panic!("expected a refused override, got {r:?}"),
+            }
+            for over in [None, Some(other.clone())] {
+                match open_moved(m, over) {
+                    Err(LoadError::Drift(m)) => assert!(m.starts_with("home "), "{m}"),
+                    r => panic!("expected drift, got {r:?}"),
+                }
+            }
         }
     }
 

@@ -575,6 +575,16 @@ mod tests {
         rec.draft.parts.iter().find(|x| x.role == PartRole::Given).expect("a given name").draft.clone()
     }
 
+    /// The family names in a full name, in order.
+    fn family_parts(rec: &we_names::NameRecord) -> Vec<String> {
+        rec.draft.parts.iter().filter(|x| x.role == PartRole::Family).map(|x| x.draft.display.clone()).collect()
+    }
+
+    /// The family name of the line or house that `root` heads.
+    fn family_word(or: &WorldOracles, id: LanguageId, root: PersonId) -> Result<String, we_names::NameError> {
+        Ok(or.names.word(id, NameKind::Family, &NameKey::Family(root.0), None)?.display)
+    }
+
     /// Room for every word in one attempt, and one text no name may contain: a word with that text
     /// cannot be composed unless a linking consonant changes it.
     fn oracles_without(text: Option<String>) -> WorldOracles {
@@ -699,6 +709,92 @@ mod tests {
         assert_eq!(drawn.into_iter().collect::<Vec<_>>(), vec![0, 1, 2, 3], "every grandparent is drawn in some language");
     }
 
+    /// s05 8.5: a wife keeps the surname of her line, takes her husband's or has both, as the marriage
+    /// rule of the language says.
+    #[test]
+    fn a_wife_has_the_surname_the_marriage_rule_gives() {
+        let or = oracles(false);
+        let (mut st, ids) = couple(&or);
+        let (husband, wife) = (ids[0], ids[1]);
+        for surname in [SurnameRule::Patrilineal, SurnameRule::Matrilineal] {
+            for marriage in [MarriageRule::Keep, MarriageRule::Take, MarriageRule::Double] {
+                let (k, hers, his) = (0..4000u32)
+                    .find_map(|k| {
+                        let id = LanguageId::base(st.seed, k);
+                        let c = Convention::draw(id);
+                        if (c.surname, c.marriage) != (surname, marriage) {
+                            return None;
+                        }
+                        let (hers, his) = (family_word(&or, id, wife).ok()?, family_word(&or, id, husband).ok()?);
+                        (hers != his).then_some((k, hers, his))
+                    })
+                    .unwrap_or_else(|| panic!("no language with two surnames: {surname:?} {marriage:?}"));
+                st.sites.get_mut(site_a()).expect("site").name_lang = Some(k);
+                let want = match marriage {
+                    MarriageRule::Keep => vec![hers],
+                    MarriageRule::Take => vec![his],
+                    MarriageRule::Double => vec![hers, his],
+                };
+                let rec = name_record(&st, &or, site_a(), wife, Sex::Female).expect("a name");
+                assert_eq!(family_parts(&rec), want, "{surname:?} {marriage:?}");
+            }
+        }
+    }
+
+    /// s05 8.5: in a matrilineal language with matronymics a newborn has the surname of the mother's
+    /// mother, who heads the line, and a matronymic from the mother's given name; nothing comes from
+    /// the father's side.
+    #[test]
+    fn a_newborn_of_a_matrilineal_language_is_named_from_the_mothers_side() {
+        let or = oracles(false);
+        let (mut st, ids) = couple(&or);
+        let (husband, wife) = (ids[0], ids[1]);
+        let (her_mother, her_father, his_mother, his_father) = (ids[2], ids[3], ids[4], ids[5]);
+        for (p, sex) in [(her_mother, Sex::Female), (her_father, Sex::Male), (his_mother, Sex::Female), (his_father, Sex::Male)] {
+            st.people.get_mut(p).expect("grandparent").core.sex = Some(sex);
+        }
+        for (p, dad, mum) in [(wife, her_father, her_mother), (husband, his_father, his_mother)] {
+            let c = &mut st.people.get_mut(p).expect("parent").core;
+            c.father = Some(dad);
+            c.mother = Some(mum);
+        }
+        // A language in which no other relative gives the same surname, nor the father the same
+        // parent name, for a daughter or a son.
+        let (k, line, matronymics) = (0..4000u32)
+            .find_map(|k| {
+                let id = LanguageId::base(st.seed, k);
+                let c = Convention::draw(id);
+                if (c.surname, c.patronymic) != (SurnameRule::Matrilineal, ParentName::Mother) {
+                    return None;
+                }
+                let line = family_word(&or, id, her_mother).ok()?;
+                for p in [husband, wife, her_father, his_mother, his_father] {
+                    if family_word(&or, id, p).ok()? == line {
+                        return None;
+                    }
+                }
+                let l = or.names.language(id).ok()?;
+                let from = |parent: PersonId, sex: we_names::Sex| {
+                    let given = or.names.word(id, NameKind::Person, &NameKey::person(parent), Some(sex)).ok()?;
+                    let of = |child: we_names::Sex| we_names::convention::patronymic(&l, &given, child, or.names.filter(), or.names.limits()).map(|d| d.display);
+                    Some([of(we_names::Sex::F)?, of(we_names::Sex::M)?])
+                };
+                let (hers, his) = (from(wife, we_names::Sex::F)?, from(husband, we_names::Sex::M)?);
+                (hers[0] != his[0] && hers[1] != his[1]).then_some((k, line, hers))
+            })
+            .expect("a matrilineal language with matronymics");
+        st.sites.get_mut(site_a()).expect("site").name_lang = Some(k);
+        let from = today(&st);
+        let (_, child, told, gaps) = birth_from(&mut st, &or, wife, from);
+        assert_eq!(gaps, Vec::<String>::new());
+        let sex = st.people.get(child).and_then(|x| x.core.sex).expect("sex");
+        let rec = name_record(&st, &or, site_a(), child, sex).expect("a name");
+        assert_eq!(told.as_deref(), Some(rec.display()));
+        assert_eq!(family_parts(&rec), vec![line]);
+        let parent_names: Vec<&str> = rec.draft.parts.iter().filter(|x| x.role == PartRole::Patronymic).map(|x| x.draft.display.as_str()).collect();
+        assert_eq!(parent_names, vec![matronymics[usize::from(sex == Sex::Male)].as_str()]);
+    }
+
     /// s05 8.5, `SurnameRule::House`: the head, the partner who married in and the children born to
     /// them have the one house name, whatever the marriage rule; a neighbour has another.
     #[test]
@@ -719,11 +815,10 @@ mod tests {
             let gap_days = BIRTH_GAP_DAYS * 1440 / i64::from(st.sites.get(site_a()).expect("site").day_min) + 2;
             let (_, second, _, _) = birth_from(&mut st, &or, wife, d + gap_days);
             assert_ne!(first, second);
-            let word = |p: PersonId| or.names.word(LanguageId::base(st.seed, k), NameKind::Family, &NameKey::Family(p.0), None).expect("a family name").display;
+            let word = |p: PersonId| family_word(&or, LanguageId::base(st.seed, k), p).expect("a family name");
             let family = |p: PersonId| -> Vec<String> {
                 let sex = st.people.get(p).and_then(|x| x.core.sex).expect("sex");
-                let rec = name_record(&st, &or, site_a(), p, sex).expect("a name");
-                rec.draft.parts.iter().filter(|x| x.role == PartRole::Family).map(|x| x.draft.display.clone()).collect()
+                family_parts(&name_record(&st, &or, site_a(), p, sex).expect("a name"))
             };
             let house = word(husband);
             for p in [husband, wife, first, second] {
@@ -759,6 +854,18 @@ mod tests {
         // A neighbour is not of the household, though the state records its head.
         assert_eq!(st.people.get(neighbour).expect("neighbour").core.head, Some(husband));
         assert_eq!(house_of(&st, neighbour), NameKey::Family(neighbour.0));
+        // A head whose father is unknown belongs to the mother's house; one with parents of two houses
+        // to the father's.
+        let (of_mother, of_both) = (ids[5], ids[6]);
+        for (p, dad) in [(of_mother, None), (of_both, Some(son))] {
+            let c = &mut st.people.get_mut(p).expect("head").core;
+            c.relation = Some(Relation::Head);
+            c.head = None;
+            c.father = dad;
+            c.mother = Some(neighbour);
+        }
+        assert_eq!(house_of(&st, of_mother), NameKey::Family(neighbour.0));
+        assert_eq!(house_of(&st, of_both), NameKey::Family(husband.0));
         // The house keeps its name after the head's death.
         st.people.get_mut(husband).expect("husband").core.alive = false;
         assert_eq!(house_of(&st, son), NameKey::Family(husband.0));

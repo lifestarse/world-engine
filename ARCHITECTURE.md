@@ -1819,7 +1819,8 @@ myworld/
   (`we_world::engine::names_generator`, which depends on neither seed, spec nor configuration; a difference is
   refused with `LoadError::NamesGenerator { save, engine }` before anything is derived), rebuild oracles from
   the seed, compare logged oracle fingerprints
-  (`cosmos.planet_materialized` and friends), replay the rows after the snapshot's mark if any. `rollback`
+  (`cosmos.planet_materialized` and friends), compare the derived home site and genesis year with `info` of the
+  snapshot, replay the rows after the snapshot's mark if any. `rollback`
   makes the same two snapshot checks on the save point and refuses it before the world is touched, with
   `RollbackError::VersionMismatch` or `RollbackError::NamesGenerator` (CLI: exit 3 and the same codes as on
   open).
@@ -1832,8 +1833,11 @@ myworld/
   snapshot together with the `Resumed` row, and a rollback to a save point of another configuration writes one
   together with the `RolledBack` row (the engine keeps its own configuration), so later rows are replayed under
   the configuration they were made with. If the commit of the `RolledBack` row fails, the snapshot stays due and
-  is written with the retry, before any further input is accepted. Only the tail logged before the override may
-  diverge. A read-only open writes nothing.
+  is written with the retry, before any further input is accepted. An override may change neither a
+  genesis-defining key (`EngineConfig::WORLD_KEYS`) nor the home or genesis year derived from the seed: genesis
+  tests the home with the body model under `cfg.sim`, so a `sim` override that moves the home or the year is
+  refused with `LoadError::WorldKeys` before anything is written; the same difference under the saved `sim` is
+  `LoadError::Drift`. Only the tail logged before the override may diverge. A read-only open writes nothing.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
@@ -1865,7 +1869,8 @@ we config   [--pending] [--defaults]                           # undecided keys;
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
 format, error code `version_mismatch`, or of another names generator, error code `names_generator`),
 4 runtime failure (I/O, a locked save, a genesis that found no place, an engine that cannot finish a step, a
-snapshot or a commit; DECISIONS.md 20). All output is JSON or JSON lines unless `--pretty` is given; there is
+snapshot or a commit; DECISIONS.md 20; for `config --dir` also a save whose snapshot a live writer kept replacing
+during the read, error code `busy`). All output is JSON or JSON lines unless `--pretty` is given; there is
 no prose output.
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
@@ -1895,7 +1900,9 @@ The decision is made once, in the conversion of `StoreError::VersionMismatch` to
 One request per line on stdin, one response per line on stdout, strictly in order; `id` is echoed.
 Unsolicited lines come only after a `subscribe`: `{"event": ...}`, or
 `{"event_error":{"code":"store","detail":...,"from":n,"to":m}}` when the log rows n..=m cannot be read; those
-rows stay due, and each later request tries them again.
+rows stay due, and each later request tries them again. A `subscribe` during an active subscription only
+replaces its `kinds`: undelivered rows stay due, under the new kinds, and `from` in its response is the first of
+them. `unsubscribe` gives them up; a new subscription starts at the head.
 
 ~~~text
 -> {"id":1,"op":"hello"}

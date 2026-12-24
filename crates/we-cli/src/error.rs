@@ -1,7 +1,8 @@
 //! Exit codes and the JSON error envelope of the CLI (ARCHITECTURE.md 10.3).
 //!
 //! Exit codes (all from 10.3): 0 ok, 1 usage, 2 verification failed, 3 version mismatch, 4 runtime
-//! failure (I/O, a locked save, a genesis that found no place, an engine error; DECISIONS.md 20).
+//! failure (I/O, a locked save, a save whose snapshot a writer kept replacing during the read
+//! (`busy`), a genesis that found no place, an engine error; DECISIONS.md 20).
 //! Exit 3 covers a save written by another record or snapshot format, engine, RNG or embedded-data
 //! version (`version_mismatch`) or by another names generator (`names_generator`, s05 8.10). A
 //! manifest.json that names this build but disagrees with the log is damage: exit 2,
@@ -22,7 +23,8 @@ pub const EXIT_VERIFY: i32 = 2;
 /// The save was written by another record or snapshot format, engine, RNG or embedded-data version
 /// (10.3), or by another names generator (s05 8.10).
 pub const EXIT_VERSION: i32 = 3;
-/// A runtime failure (10.3): I/O, a locked save, a genesis that found no place, an engine error.
+/// A runtime failure (10.3): I/O, a locked save, a save whose snapshot a writer kept replacing
+/// during the read (`busy`), a genesis that found no place, an engine error.
 pub const EXIT_RUNTIME: i32 = 4;
 
 /// A failure of one command: an exit code, a stable snake_case code and a detail text.

@@ -25,6 +25,9 @@ pub const WORLD_FILE: &str = "world.json";
 /// Rows read per store call when forking.
 const CHUNK: u64 = 50_000;
 
+/// How many times `committed_snapshot` reads a save whose snapshot a live writer keeps replacing.
+const SNAPSHOT_READS: u32 = 8;
+
 /// Merges `over` into `base`: objects key by key (recursively), everything else replaced.
 pub fn merge(base: &mut Value, over: Value) {
     match (base, over) {
@@ -156,20 +159,11 @@ pub fn snapshot_names_generator(snap: &Value) -> Result<Hash128, CliError> {
 /// `Engine::open`, in its order: the versions, the snapshot against its mark in the log, then the
 /// snapshot format. So a damaged snapshot is a verification failure (exit 2) whatever format it
 /// shows, and a save of another build is refused (exit 3) before its configuration is decoded: the
-/// keys of that build may be unknown here. Nothing is written and no lock is taken; the snapshot of
-/// an interrupted commit is read as committed (`DirStore::current_snapshot`).
+/// keys of that build may be unknown here. Nothing is written and no lock is taken, so a writer may
+/// commit during the read (`committed_snapshot`); the snapshot of an interrupted commit is read as
+/// committed (`DirStore::current_snapshot`).
 pub fn saved_config(dir: &Path) -> Result<EngineConfig, CliError> {
-    let record = Record::open(DirStore::open_read_only(dir)?)?;
-    let have = record.versions()?.ok_or(StoreError::ManifestMissing)?;
-    let want = versions();
-    if have != want {
-        let text = |v: &Versions| format!("{}/{}/{}/{}", v.format, v.engine, v.rng, v.data);
-        return Err(other_build(text(&have), text(&want)));
-    }
-    let bytes = record
-        .load_snapshot()?
-        .ok_or_else(|| CliError::runtime("empty", "the save has no snapshot"))?;
-    let snap = parse_snapshot(&bytes)?;
+    let snap = parse_snapshot(&committed_snapshot(|| open_this_build(dir))?)?;
     let format = snapshot_format(&snap)?;
     if format != SNAPSHOT_FORMAT {
         return Err(other_build(
@@ -178,6 +172,47 @@ pub fn saved_config(dir: &Path) -> Result<EngineConfig, CliError> {
         ));
     }
     snapshot_config(&snap)
+}
+
+/// The log of a save, opened read-only and refused if another build wrote it.
+fn open_this_build(dir: &Path) -> Result<Record<DirStore>, CliError> {
+    let record = Record::open(DirStore::open_read_only(dir)?)?;
+    let have = record.versions()?.ok_or(StoreError::ManifestMissing)?;
+    let want = versions();
+    if have != want {
+        let text = |v: &Versions| format!("{}/{}/{}/{}", v.format, v.engine, v.rng, v.data);
+        return Err(other_build(text(&have), text(&want)));
+    }
+    Ok(record)
+}
+
+/// The current snapshot of a save, checked against its mark, while a writer may be committing.
+/// `open` indexes the log first and the snapshot file is read after it, so a snapshot committed in
+/// between does not match the mark indexed before. The writer makes the mark durable before it puts
+/// the file in place: a log opened again then shows a new last mark, and the read is repeated on
+/// it. A mismatch under an unchanged last mark is damage (`corrupt`). A save whose snapshot is
+/// replaced during every read is `busy`, a runtime failure: nothing says that it is damaged.
+fn committed_snapshot(
+    mut open: impl FnMut() -> Result<Record<DirStore>, CliError>,
+) -> Result<Vec<u8>, CliError> {
+    let mut record = open()?;
+    for _ in 0..SNAPSHOT_READS {
+        let mismatch = match record.load_snapshot() {
+            Ok(Some(bytes)) => return Ok(bytes),
+            Ok(None) => return Err(CliError::runtime("empty", "the save has no snapshot")),
+            Err(e @ StoreError::Corrupt(_)) => e,
+            Err(e) => return Err(e.into()),
+        };
+        let again = open()?;
+        if again.last_snapshot_seq() == record.last_snapshot_seq() {
+            return Err(mismatch.into());
+        }
+        record = again;
+    }
+    Err(CliError::runtime(
+        "busy",
+        format!("a writer replaced the snapshot during each of {SNAPSHOT_READS} reads; try again"),
+    ))
 }
 
 /// Copies a save into memory without writing to it (see the module docs). Fails with a
@@ -293,7 +328,7 @@ pub fn read_world_file(dir: &Path) -> Result<Option<Value>, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::{EXIT_VERIFY, EXIT_VERSION};
+    use crate::error::{EXIT_RUNTIME, EXIT_VERIFY, EXIT_VERSION};
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -462,6 +497,73 @@ mod tests {
         assert!(!pending.exists(), "a writable open finishes the commit");
         assert_eq!(saved_config(&dir).unwrap().snapshot_every_rows, every);
         drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `we config --dir` beside a writer that commits a snapshot after the log was indexed and
+    /// before the snapshot file is read: the save is sound, and the new snapshot is the answer.
+    #[test]
+    fn a_snapshot_committed_during_the_read_is_not_corrupt() {
+        let dir = bare_save("beside-writer");
+        let every = EngineConfig::bare().snapshot_every_rows + 1;
+        let mut opens = 0;
+        let bytes = committed_snapshot(|| {
+            let record = open_this_build(&dir)?;
+            opens += 1;
+            if opens == 1 {
+                recommit(&dir, |s| s["cfg"]["snapshot_every_rows"] = json!(every));
+                let e = record.load_snapshot().unwrap_err();
+                assert!(matches!(e, StoreError::Corrupt(_)), "the race is real: {e}");
+            }
+            Ok(record)
+        })
+        .unwrap();
+        assert_eq!(opens, 2);
+        let cfg = snapshot_config(&parse_snapshot(&bytes).unwrap()).unwrap();
+        assert_eq!(cfg.snapshot_every_rows, every);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A writer that replaces the snapshot during every read: the reads are bounded, and the sound
+    /// save is not called corrupt.
+    #[test]
+    fn a_snapshot_replaced_during_every_read_is_busy() {
+        let dir = bare_save("busy");
+        let mut every = EngineConfig::bare().snapshot_every_rows;
+        let e = committed_snapshot(|| {
+            let record = open_this_build(&dir)?;
+            every += 1;
+            recommit(&dir, |s| s["cfg"]["snapshot_every_rows"] = json!(every));
+            Ok(record)
+        })
+        .unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_RUNTIME, "busy"), "{e}");
+        assert_eq!(saved_config(&dir).unwrap().snapshot_every_rows, every);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rows committed without a snapshot do not excuse a damaged one: its mark is still the last.
+    #[test]
+    fn a_tampered_snapshot_is_corrupt_while_a_writer_adds_rows() {
+        let dir = bare_save("tampered-beside-writer");
+        let path = dir.join("snapshot.json");
+        let mut snap = parse_snapshot(&std::fs::read(&path).unwrap()).unwrap();
+        snap["seed"] = json!(6);
+        std::fs::write(&path, we_core::canon::to_canon_bytes(&snap).unwrap()).unwrap();
+        let mut heads = Vec::new();
+        let e = committed_snapshot(|| {
+            let record = open_this_build(&dir)?;
+            heads.push(record.head().seq);
+            let mut writer = Record::open(open_dir(&dir)?)?;
+            let at = writer.last_at();
+            writer.add(at, RowBody::Seal { at });
+            writer.commit(None)?;
+            Ok(record)
+        })
+        .unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERIFY, "corrupt"), "{e}");
+        assert_eq!(heads.len(), 2);
+        assert!(heads[0] < heads[1], "the log grew between the reads");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
