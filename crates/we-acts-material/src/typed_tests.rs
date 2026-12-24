@@ -24,11 +24,11 @@ fn plan(c: &str) -> Plan {
     Plan { frame: ActFrame { cls: cls(c), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free }, steps: vec![] }
 }
 fn gen_facts() -> Facts {
-    let mut f = Facts::human().with_entity(
+    let mut f = we_acts::human_facts().with_entity(
         TargetRef::Actor(me()),
-        EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: false },
+        EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: false, item_kind: None },
     );
-    f.act.place.id = Some(PlaceId(3));
+    f.place.id = Some(PlaceId(3));
     f
 }
 fn meat_and_knife(knife: bool) -> Typed {
@@ -84,7 +84,7 @@ fn staged_food_act_runs_the_full_engine_through_the_hooks() {
     assert!((fam.cost_extra(&p, &f, 1.0) - v.seconds.unwrap()).abs() < 1e-9);
     assert_eq!(fam.difficulty_shift(&p, &{
         let mut d = f.clone();
-        d.act.place.lux_ok = false;
+        d.place.lux_ok = false;
         d
     }), 0);
     let mut out = Vec::new();
@@ -104,7 +104,7 @@ fn staged_food_act_runs_the_full_engine_through_the_hooks() {
 fn staged_lookup_without_myself_uses_the_only_staging_of_the_class() {
     let fam = MaterialFamily::food().unwrap();
     fam.stage(&cls("food.cut"), meat_and_knife(false), 1).unwrap();
-    let r = fam.judge_extra(&plan("food.cut"), &Facts::human(), &ActRuling::allow()).unwrap();
+    let r = fam.judge_extra(&plan("food.cut"), &we_acts::human_facts(), &ActRuling::allow()).unwrap();
     assert!(!r.ok);
     // a core refusal is never overridden
     assert!(fam.judge_extra(&plan("food.cut"), &gen_facts(), &ActRuling::refuse(RefuseReason::Unclear, None)).is_none());
@@ -223,6 +223,7 @@ fn staged_act_through_the_shared_pipeline() {
         owner: None,
         state: None,
         mine: true,
+        item_kind: None,
     };
     let facts = gen_facts().with_entity(item(1), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(item(2), thing(&["grabbable", "sharp"], true));
     let frame = ActFrame { cls: cls("food.cut"), lemma: None, roles: [(Role::Patient, RoleFill::Entity(item(1))), (Role::Instrument, RoleFill::Entity(item(2)))].into_iter().collect(), unbound: vec![], source: FrameSource::Free };
@@ -284,6 +285,7 @@ fn prebind_fills_the_knife_and_stage_next_matches_the_log() {
         owner: None,
         state: None,
         mine: true,
+        item_kind: None,
     };
     let facts = gen_facts().with_entity(item(1), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(item(2), thing(&["grabbable", "sharp"], true));
     // the user named only the meat

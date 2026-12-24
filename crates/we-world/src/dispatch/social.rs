@@ -117,7 +117,7 @@ impl<S: EventStore> Engine<S> {
                 // (`we_acts_social::family::actor_of`); a frame that does not name the actor
                 // has none.
                 let me = TargetRef::Actor(ActorId::Person(person));
-                facts.act.entities.entry(me).or_insert(EntityFacts {
+                facts.entities.entry(me).or_insert(EntityFacts {
                     kind: EntityKind::Myself,
                     words: Vec::new(),
                     props: Vec::new(),
@@ -127,6 +127,7 @@ impl<S: EventStore> Engine<S> {
                     owner: None,
                     state: None,
                     mine: false,
+                    item_kind: None,
                 });
                 Staged::Social { idx }
             }
@@ -193,9 +194,9 @@ impl<S: EventStore> Engine<S> {
         };
         let mut x = PafFacts {
             flags: self.known_flags(person, facts),
-            hands_free: Some(facts.act.body.free_hands),
+            hands_free: Some(facts.body.free_hands),
             visible: Some(Self::visible_of(facts)),
-            place_id: facts.act.place.id,
+            place_id: facts.place.id,
             tempo: facts.tempo(),
             day_min: self.st.step_ctx(person, self.st.now).day_min,
             ..PafFacts::default()
@@ -203,7 +204,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(s) = step_s {
             x.step_min = s / 60.0;
         }
-        for (id, e) in &facts.act.entities {
+        for (id, e) in &facts.entities {
             let kind = match (e.kind, id) {
                 (EntityKind::Person | EntityKind::Myself, TargetRef::Actor(ActorId::Person(p))) => {
                     if self.st.people.get(*p).is_some_and(|q| q.core.alive) {
@@ -222,7 +223,7 @@ impl<S: EventStore> Engine<S> {
                 x.owners.insert(id.clone(), o);
             }
         }
-        if let Some(here) = facts.act.place.id {
+        if let Some(here) = facts.place.id {
             let people: Vec<ActorId> = self.st.whereabouts.who_at(here);
             x.partners = Some(people.clone());
             x.audience = Some(people.into_iter().filter(|a| *a != me).collect());

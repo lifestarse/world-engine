@@ -325,14 +325,6 @@ pub const ANIMAL_OK: &[Prim] = &[
     Prim::MoveSelf, Prim::Posture, Prim::Rest, Prim::Sleep, Prim::Expel, Prim::BreatheHold, Prim::Perceive, Prim::Search,
     Prim::EmitSound, Prim::Express, Prim::Gesture, Prim::Wait, Prim::KeepDoing, Prim::Stop, Prim::Recall,
 ];
-/// Minimal grip share to count as "has hands".
-pub const GRIP_MIN: f64 = 0.25;
-
-/// Whether a species has usable hands.
-pub fn has_hands(abil: &SpeciesCaps) -> bool {
-    abil.hands >= 1 && abil.grip >= GRIP_MIN
-}
-
 /// Human abilities.
 pub fn human_caps() -> SpeciesCaps {
     SpeciesCaps { hands: 2, grip: 1.0, fine: true, speech: true, swim: true, dig: true, mouth: true }
@@ -480,7 +472,7 @@ impl ActsCatalog {
     /// Species gate (s11 3.4).
     pub fn species_allowed(&self, prim: Prim, abil: &SpeciesCaps) -> bool {
         let def = self.prim(prim);
-        let hands = has_hands(abil);
+        let hands = abil.has_hands();
         if def.has_need(|n| matches!(n, Need::Speech)) && !abil.speech {
             return false;
         }

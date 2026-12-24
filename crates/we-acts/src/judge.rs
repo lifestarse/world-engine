@@ -1,6 +1,6 @@
 //! The judge (s11 3.3 to 3.5): physics, body and perception may refuse; society only qualifies.
 
-use crate::catalog::{has_hands, ActsCatalog, MOUTH_OK};
+use crate::catalog::{ActsCatalog, MOUTH_OK};
 use crate::plan::{props_meet, Facts, Plan, Step};
 use crate::prim::{Need, Prim, PrimGroup};
 use serde::{Deserialize, Serialize};
@@ -104,7 +104,7 @@ fn no(reason: RefuseReason, role: Option<Role>) -> StepNo {
 /// order; 'exclude' ids skipped (s11 3.3 find_tool).
 pub fn find_tool(facts: &Facts, want: &[PropKey], exclude: &[&EntityId]) -> Option<EntityId> {
     for held in [true, false] {
-        for (id, e) in &facts.act.entities {
+        for (id, e) in &facts.entities {
             let pass = if held { e.held } else { !e.held && e.reach };
             if pass && !exclude.contains(&id) && props_meet(&e.props, want) {
                 return Some(id.clone());
@@ -119,7 +119,7 @@ pub fn find_tool(facts: &Facts, want: &[PropKey], exclude: &[&EntityId]) -> Opti
 pub fn find_tool_ranked(facts: &Facts, want: &[PropKey], exclude: &[&EntityId]) -> Option<(EntityId, bool)> {
     let first = want.first()?;
     let mut best: Option<((bool, bool), &EntityId)> = None;
-    for (id, e) in &facts.act.entities {
+    for (id, e) in &facts.entities {
         if !(e.held || e.reach) || exclude.contains(&id) || !props_meet(&e.props, want) {
             continue;
         }
@@ -134,7 +134,7 @@ pub fn find_tool_ranked(facts: &Facts, want: &[PropKey], exclude: &[&EntityId]) 
 
 /// Whether the place, or something at hand, provides one of the props (s11 3.3 place_has).
 pub fn place_has(facts: &Facts, want: &[PropKey]) -> bool {
-    if props_meet(&facts.act.place.props, want) {
+    if props_meet(&facts.place.props, want) {
         return true;
     }
     let mut expand: Vec<PropKey> = Vec::new();
@@ -153,9 +153,9 @@ pub fn place_has(facts: &Facts, want: &[PropKey]) -> bool {
 /// Difficulty of a skilled primitive under the circumstances (s11 3.3): +1 each for no light, cold
 /// hands, tired >= 3, pain >= 0.5, in water; clamped to the ladder.
 pub fn difficulty_for(base: Difficulty, facts: &Facts) -> Difficulty {
-    let b = facts.body();
+    let b = &facts.body;
     let mut up = 0;
-    up += i32::from(!facts.place().lux_ok);
+    up += i32::from(!facts.place.lux_ok);
     up += i32::from(b.cold_hands);
     up += i32::from(b.tired >= 3);
     up += i32::from(b.pain >= 0.5);
@@ -163,13 +163,10 @@ pub fn difficulty_for(base: Difficulty, facts: &Facts) -> Difficulty {
     base.harder(up)
 }
 
-/// Whether the frame left a name unresolved for this role. Entries "role:name" speak for one role
-/// (PY-BUG-10 fixed per role); a bare name speaks for every role, as in Python.
+/// Whether the frame left a name unresolved for this role (PY-BUG-10 decided per role); a name
+/// with no role speaks for every role, as in Python.
 fn unbound_for(plan: &Plan, role: Role) -> bool {
-    plan.frame.unbound.iter().any(|u| match u.split_once(':') {
-        Some((r, _)) if Role::from_key(r).is_some() => r == role.key(),
-        _ => true,
-    })
+    plan.frame.unbound.iter().any(|u| u.for_role(role))
 }
 
 struct NeedCtx<'a> {
@@ -193,14 +190,14 @@ impl NeedCtx<'_> {
         match need {
             Need::Awake | Need::Grip | Need::Fine => Ok(()),
             Need::Hands(n) => {
-                let species = facts.species();
+                let species = &facts.species;
                 // s11 8.4: things this step itself acts on do not block the slot that holds them.
                 let own: Vec<&EntityId> = roles.values().filter_map(|f| if let RoleFill::Entity(e) = f { Some(e) } else { None }).chain(bind.values()).collect();
-                if has_hands(species) || !self.rules.mouth_grasp {
+                if species.has_hands() || !self.rules.mouth_grasp {
                     if facts.hands_for(&own) < u32::from(*n) {
                         return Err(no(RefuseReason::BodyNoHands, None));
                     }
-                    if facts.body().hurt_hands {
+                    if facts.body.hurt_hands {
                         return Err(StepNo { reason: RefuseReason::BodyHurt, role: None, attempt: true });
                     }
                     Ok(())
@@ -214,14 +211,14 @@ impl NeedCtx<'_> {
                 }
             }
             Need::Speech => {
-                if facts.species().speech {
+                if facts.species.speech {
                     Ok(())
                 } else {
                     Err(no(RefuseReason::SpeciesCannot, None))
                 }
             }
             Need::Light => {
-                if facts.place().lux_ok {
+                if facts.place.lux_ok {
                     Ok(())
                 } else {
                     Err(no(RefuseReason::PlaceDark, None))
@@ -247,7 +244,7 @@ impl NeedCtx<'_> {
                     Need::Held(_) if !e.held && !(e.reach && has_prop(e, "grabbable")) => {
                         Err(no(if e.reach { RefuseReason::ThingUnfit } else { RefuseReason::ThingNotHeld }, Some(role)))
                     }
-                    Need::Lift(_) => match (facts.body().lift_kg, e.mass_kg) {
+                    Need::Lift(_) => match (facts.body.lift_kg, e.mass_kg) {
                         (Some(cap), Some(m)) if m.is_finite() && cap.is_finite() && m > cap => Err(StepNo { reason: RefuseReason::BodyWeak, role: Some(role), attempt: true }),
                         _ => Ok(()),
                     },
@@ -310,8 +307,8 @@ impl NeedCtx<'_> {
 
     fn step(&self, step: &Step) -> Result<StepOk, StepNo> {
         let def = self.cat.prim(step.prim);
-        let b = self.facts.body();
-        if !self.cat.species_allowed(step.prim, self.facts.species()) {
+        let b = &self.facts.body;
+        if !self.cat.species_allowed(step.prim, &self.facts.species) {
             return Err(no(RefuseReason::SpeciesCannot, None));
         }
         if step.prim != Prim::Sleep && (!b.conscious || b.asleep) {

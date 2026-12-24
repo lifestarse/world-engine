@@ -321,7 +321,7 @@ pub fn register_all<'a>(fs: &mut we_acts::Families<'a>, fams: &'a [SocialFamily]
 }
 
 pub(crate) fn actor_of(facts: &Facts, out: &[ActEffect]) -> we_core::id::ActorId {
-    match facts.act.entities.iter().find(|(_, e)| e.kind == we_contracts::scales::EntityKind::Myself) {
+    match facts.entities.iter().find(|(_, e)| e.kind == we_contracts::scales::EntityKind::Myself) {
         Some((we_contracts::actions::TargetRef::Actor(a), _)) => *a,
         _ => out.iter().find_map(|e| if let ActEffect::Time { who, .. } = e { Some(*who) } else { None }).unwrap_or(we_core::id::ActorId::Person(we_core::id::PersonId(0))),
     }
@@ -346,7 +346,7 @@ impl ActFamily for SocialFamily {
                 return Some(out);
             }
         }
-        let sp = &facts.act.species;
+        let sp = &facts.species;
         if m.speech && !sp.speech && !m.beast_form {
             return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
         }
@@ -368,10 +368,8 @@ impl ActFamily for SocialFamily {
         if let Some((s, _)) = self.stage.get(actor_of(facts, &[]), &plan.frame.cls).and_then(|s| s.price()) {
             return s;
         }
-        let tempo = if facts.act.body.tempo.is_finite() && facts.act.body.tempo > 0.0 { facts.act.body.tempo } else { 1.0 };
-        let manual = if facts.manual.is_finite() && facts.manual > 0.0 { facts.manual } else { 1.0 };
         if m.seconds > 0.0 {
-            m.seconds * if m.hands > 0 { manual } else { 1.0 } / tempo
+            m.seconds * if m.hands > 0 { facts.manual_factor() } else { 1.0 } / facts.tempo()
         } else {
             base_s
         }
@@ -387,9 +385,9 @@ impl ActFamily for SocialFamily {
         if m.skill.is_none() {
             return 0;
         }
-        let b = &facts.act.body;
+        let b = &facts.body;
         let mut s = 0i8;
-        if !facts.act.place.lux_ok && (m.hands > 0 || m.skill == Some(SkillId::ATTENTION)) {
+        if !facts.place.lux_ok && (m.hands > 0 || m.skill == Some(SkillId::ATTENTION)) {
             s += if m.fine { 2 } else { 1 };
         }
         if b.cold_hands && m.hands > 0 {
@@ -418,7 +416,7 @@ impl ActFamily for SocialFamily {
                 for t in &o.traces {
                     let mut a = lower_trace(t);
                     if let ActEffect::Trace { place: p @ None, .. } = &mut a {
-                        *p = facts.act.place.id;
+                        *p = facts.place.id;
                     }
                     out.push(a);
                 }
@@ -428,7 +426,7 @@ impl ActFamily for SocialFamily {
         }
         if degree.value() >= 1 {
             for t in &m.traces {
-                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
+                out.push(ActEffect::Trace { place: facts.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
             }
         }
     }

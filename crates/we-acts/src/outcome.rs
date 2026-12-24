@@ -65,7 +65,9 @@ pub enum ActEffect {
     Made { key: MadeKey, kind: SpecKey, from: Vec<EntityId>, by: ActorId, at: Option<PlaceId> },
     /// 'life' None = permanent.
     Trace { place: Option<PlaceId>, kind: TraceKind, by: ActorId, life: Option<Span> },
-    Wound { who: ActorId, n: u64, kind: ActWound, site: WoundSite, severity: Severity },
+    /// 'who' is the wounded body, 'by' the actor whose act caused it (the same for a mishap to
+    /// oneself; the patient's body when the tool slips into a living patient).
+    Wound { who: ActorId, by: ActorId, n: u64, kind: ActWound, site: WoundSite, severity: Severity },
     Hold { who: ActorId, entity: EntityId },
     Drop { who: ActorId, entity: EntityId, at: Option<EntityId> },
     MoveEntity { entity: EntityId, to: MoveTo },
@@ -160,7 +162,7 @@ fn state_key(s: &str) -> Option<StateKey> {
 }
 
 fn trace(ctx: &OutcomeCtx<'_>, kind: TraceKind) -> ActEffect {
-    let p = ctx.facts.place();
+    let p = &ctx.facts.place;
     let env = TraceEnv { indoors: p.indoors, rain: p.rain, wind: p.wind };
     ActEffect::Trace { place: ctx.place, kind, by: ctx.actor, life: Some(life_of(kind, env)) }
 }
@@ -317,13 +319,14 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
             };
             match def.risk {
                 Some(risk) if d <= -3 => match wound_of_risk(risk) {
-                    Some(kind) => effects.push(ActEffect::Wound {
-                        who: ctx.actor,
-                        n: ctx.n,
-                        kind,
-                        site: if matches!(def.group, PrimGroup::Matter | PrimGroup::Thing) { WoundSite::Hand } else { WoundSite::Body },
-                        severity: if d == -3 { Severity::Minor } else { Severity::Moderate },
-                    }),
+                    Some(kind) => {
+                        let severity = if d == -3 { Severity::Minor } else { Severity::Moderate };
+                        let (who, site) = match living_patient(ctx, last, def.group, risk) {
+                            Some(victim) => (victim, WoundSite::Body),
+                            None => (ctx.actor, if matches!(def.group, PrimGroup::Matter | PrimGroup::Thing) { WoundSite::Hand } else { WoundSite::Body }),
+                        };
+                        effects.push(ActEffect::Wound { who, by: ctx.actor, n: ctx.n, kind, site, severity });
+                    }
                     // [NEW] a spill: the thing is spoiled and a stain is left.
                     None => {
                         spoil(&mut effects);
@@ -344,6 +347,21 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
         feel = if effects.is_empty() { Feel::Partial } else { Feel::Spoiled };
     }
     ActResult { done: d >= 1, feel, degree, effects, seconds }
+}
+
+/// \[NEW\] spec-acts ACTS-2 (DECISIONS 21): the body a mishap of the last step wounds when it is
+/// not the actor's own. A cut or a burn of a matter primitive (cut, heat, ignite, extinguish,
+/// assemble, dismantle) is done by the tool or the heat to the thing worked on, so when that
+/// patient is a living body other than the actor (a person or a beast) the slip wounds the
+/// patient. Strain, a fall, a blow and choking stay the actor's own (s11 3.9 'who=actor').
+fn living_patient(ctx: &OutcomeCtx<'_>, step: &Step, group: PrimGroup, risk: Risk) -> Option<ActorId> {
+    if group != PrimGroup::Matter || !matches!(risk, Risk::Cut | Risk::Burn) {
+        return None;
+    }
+    let id = step.entity(Role::Patient)?;
+    let e = ctx.facts.entity(id)?;
+    let who = id.actor()?;
+    (matches!(e.kind, EntityKind::Person | EntityKind::Beast) && who != ctx.actor).then_some(who)
 }
 
 /// Wound of the body schema for an outcome wound (Python life_acts._as_wound): cut -> cut, burn ->
@@ -386,7 +404,7 @@ fn seconds_span(s: f64) -> Span {
 /// and stay available in their typed form; see requests/we-acts.md.
 pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
     let mut out = Vec::new();
-    let here = facts.place().id;
+    let here = facts.place.id;
     for fx in effects {
         match fx {
             ActEffect::StateChange { entity, from, to } => match entity {
@@ -419,10 +437,11 @@ pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
                 }
             }
             ActEffect::Trace { place: Some(place), kind, by, life } => out.push(Effect::Trace { place: *place, kind: *kind, by: *by, life: life.unwrap_or(Span::MAX) }),
-            ActEffect::Wound { who, kind, site, severity, .. } => {
+            ActEffect::Wound { who, by, kind, site, severity, .. } => {
                 if let Some(mut wound) = body_wound(*kind, *site, *severity) {
-                    // [NEW] s11 8.4: a hand mishap lands on the arm that does the work.
-                    if *site == WoundSite::Hand {
+                    // [NEW] s11 8.4: a hand mishap lands on the arm that does the work (the
+                    // facts are the actor's, so only for a wound of the actor's own body).
+                    if *site == WoundSite::Hand && who == by {
                         wound.part = Some(facts.working_arm(None));
                     }
                     out.push(Effect::Wound { who: *who, wound });

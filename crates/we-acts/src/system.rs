@@ -424,7 +424,7 @@ impl ActsStore {
         AttemptReport {
             observation: ActObservation { done: false, feel: Feel::Refused, refused: Some(refusal), duration: duration_class(seconds), going: false },
             ledger,
-            contract: lower(&effects, &Facts::human()),
+            contract: lower(&effects, &crate::plan::human_facts()),
             effects,
             events,
             noticed: Vec::new(),
@@ -445,7 +445,7 @@ impl ActsStore {
                     events.push(ActEvent::ThingMade { key: *key, kind: kind.clone(), from: from.clone(), by: *by, at: *at });
                 }
                 ActEffect::StateChange { entity, from, to } => events.push(ActEvent::EntityStateChanged { entity: entity.clone(), from: from.clone(), to: to.clone(), by: actor }),
-                ActEffect::Wound { who, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *who, kind: *kind, site: *site, severity: *severity }),
+                ActEffect::Wound { who, by, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *by, victim: *who, kind: *kind, site: *site, severity: *severity }),
                 _ => {}
             }
         }
@@ -565,7 +565,7 @@ impl ActsStore {
             seconds *= SLOW_FACTOR;
         }
         // 6. Outcome.
-        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place().id, n };
+        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place.id, n };
         let mut result = outcome(&octx, &plan, degree, seconds);
         if let Some(f) = fam {
             f.outcome_extra(&plan, result.degree, facts, &mut result.effects);
@@ -573,7 +573,7 @@ impl ActsStore {
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
             result.effects.push(ActEffect::SkillUsed { who: actor, skill });
         }
-        let env = TraceEnv { indoors: facts.place().indoors, rain: facts.place().rain, wind: facts.place().wind };
+        let env = TraceEnv { indoors: facts.place.indoors, rain: facts.place.rain, wind: facts.place.wind };
         let sig = signature(ctx.cat, &plan);
         let noticed = notices(&sig, actor, &frame.cls, patient_label(&plan, facts).as_deref(), ctx.observers);
         let mut events = vec![ActEvent::Attempted { actor, class: frame.cls.clone(), family: family.clone(), n, skill: ruling.skill, difficulty, degree, seconds, met }];
@@ -590,7 +590,7 @@ impl ActsStore {
         if long {
             let pid: ProcessId = ids.alloc();
             // Work-seconds at tempo 1: the tick multiplies elapsed time by the tempo of the moment.
-            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place().id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
+            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place.id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
             p.degree = degree;
             p.feel = result.feel;
             p.n = n;
@@ -669,7 +669,7 @@ impl ActsStore {
                     continue;
                 }
             }
-            let human = Facts::human();
+            let human = crate::plan::human_facts();
             let f = facts.as_ref().unwrap_or(&human);
             let secs: Vec<f64> = p.plan.steps.iter().map(|s| step_seconds(cat, s, f)).collect();
             let noticed = match p.plan.steps.get(p.current_step(&secs)) {
@@ -689,7 +689,7 @@ impl ActsStore {
                 effects = p.effects.clone();
                 effects.push(ActEffect::Time { who: p.actor, seconds: tick_s });
                 feel = p.feel;
-                let place = f.place();
+                let place = &f.place;
                 let env = TraceEnv { indoors: place.indoors, rain: place.rain, wind: place.wind };
                 self.commit(now, p.actor, &p.family, env, &effects, &mut events);
                 contract.push(Effect::Process { op: ProcessOp::Finish { id } });
@@ -729,7 +729,7 @@ impl ActsStore {
         if let Ok(why) = we_contracts::actions::CodeKey::new("acts.interrupted") {
             contract.push(Effect::Process { op: ProcessOp::Interrupt { id, why } });
         }
-        let human = Facts::human();
+        let human = crate::plan::human_facts();
         contract.extend(lower(&effects, facts.unwrap_or(&human)));
         Some(ProcessReport { id, actor, state: ProcState::Stopped, refused: None, feel: Feel::Stopped, effects, contract, events, noticed: Vec::new() })
     }

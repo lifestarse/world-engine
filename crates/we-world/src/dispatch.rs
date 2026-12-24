@@ -18,11 +18,11 @@ use we_acts::{ActFamily, ActsCatalog, Families, FamilyId, ProcState, ProcessRepo
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
-use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, RoleFill};
+use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, Unbound};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, StateKey};
 use we_contracts::scales::EntityKind;
-use we_core::id::{ActorId, PersonId, PlaceId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::time::Instant;
 use we_core::record::EventStore;
 
@@ -216,33 +216,42 @@ impl<S: EventStore> Engine<S> {
 
     /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the reference
     /// human adjusted by the body (consciousness, sleep, posture, fatigue, pain, cold and hurt
-    /// hands, free hands after what is held), the needs, the place (indoors, light, rain, wind),
-    /// the skill levels of the sheet and the things the person holds.
+    /// hands, free hands after what is held, the grasp slots, the manual-work factor and the
+    /// walking speed), the needs, the place (indoors, light, rain, wind), the skill levels of the
+    /// sheet and the things the person holds.
     ///
-    /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its mass,
-    /// owner and state, and its props as the union the catalogue gives for its kind, word and state.
+    /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its kind,
+    /// mass, owner and state, and its props as the union the catalogue gives for its kind, word
+    /// and state.
+    ///
+    /// `consent` stays empty: the world keeps no record of who asked for or permitted an act.
     pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
         let actor = ActorId::Person(person);
-        let mut facts = we_acts::Facts::human();
-        let mut act: ActFacts = facts.act.clone();
+        let mut act: ActFacts = we_acts::human_facts();
         let now = self.st.now;
-        let in_hands = self
-            .st
-            .items
-            .on(actor)
-            .iter()
-            .filter(|it| {
-                matches!(
-                    it.at,
-                    we_contracts::items::ItemAt::Person {
-                        slot: we_contracts::scales::PersonSlot::Hand,
-                        ..
-                    }
-                )
-            })
-            .count();
+        // The things in the hands, in id order; the right hand takes the first (s11 8.4).
+        let mut in_hands: Vec<ItemId> = Vec::new();
+        let mut carried_kg = 0.0;
+        for it in self.st.items.on(actor) {
+            carried_kg += it.mass_kg;
+            if it.at.in_hand_of(actor) {
+                in_hands.push(it.id);
+            }
+        }
+        in_hands.sort();
         if let Some(b) = self.st.people.get(person).and_then(|p| p.body.as_ref()) {
             let ctx = self.st.step_ctx(person, now);
+            // s06 3.23: manual actions take base / fine hands (not below the floor); the walking
+            // speed is the body's own on level ground with what it carries.
+            let p = &self.or.body;
+            act.body.manual = 1.0 / b.arousal.fine_motor(p).max(p.cfg.manual_floor);
+            let mover = b.mover_view(carried_kg, &ctx, p);
+            act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
+                &mover,
+                we_body::locomotion::Gait::Walk,
+                &we_body::locomotion::MoveEnv::default(),
+                p,
+            ));
             let nv = b.needs_view(&ctx, &self.or.body);
             act.body.pain = crate::observe::pain01(b.pain);
             act.body.asleep = b.asleep();
@@ -271,7 +280,7 @@ impl<S: EventStore> Engine<S> {
                 0.0
             };
         }
-        act.body.free_hands = act.body.free_hands.saturating_sub(in_hands.min(2) as u8);
+        act.body.free_hands = act.body.free_hands.saturating_sub(in_hands.len().min(2) as u8);
         if let Some(p) = self.st.people.get(person) {
             let here = self.st.whereabouts.place_of(actor);
             act.place.id = here;
@@ -311,7 +320,6 @@ impl<S: EventStore> Engine<S> {
                 match thing_facts(cat, it, actor, held, true) {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
-                        facts.item_kinds.insert(TargetRef::Item(it.id), it.kind);
                     }
                     Err(e) => bad.push(e),
                 }
@@ -320,8 +328,20 @@ impl<S: EventStore> Engine<S> {
         for e in bad {
             self.gap("world.dispatch.thing", e);
         }
-        facts.act = act;
-        facts
+        // s11 8.4: the hand slots name what they hold; a thing whose facts could not be built
+        // still fills its hand (busy).
+        let mut slots = Vec::with_capacity(3);
+        for (i, kind) in [SlotKind::RightHand, SlotKind::LeftHand].into_iter().enumerate() {
+            let state = match in_hands.get(i).map(|id| TargetRef::Item(*id)) {
+                Some(id) if act.entities.contains_key(&id) => SlotUse::Holds(id),
+                Some(_) => SlotUse::Busy,
+                None => SlotUse::Free,
+            };
+            slots.push(GraspSlot::new(kind, state));
+        }
+        slots.push(GraspSlot::new(SlotKind::Mouth, SlotUse::Free));
+        act.body.slots = Some(slots);
+        act
     }
 
     /// The free act of a person, inside a scene when `scene` is given (w3 3.12 step 4 "free
@@ -362,7 +382,6 @@ impl<S: EventStore> Engine<S> {
                 self.gap("world.dispatch.lux", format!("{site:?}: light unknown, taken as dark"));
             }
         }
-        let mut act: ActFacts = facts.act.clone();
         let mut roles = BTreeMap::new();
         let mut unbound = Vec::new();
         for (role, target) in &frame.roles {
@@ -385,11 +404,11 @@ impl<S: EventStore> Engine<S> {
                 Some(HKey::Item(i)) => (TargetRef::Item(i), EntityKind::Thing),
                 Some(HKey::Place(p)) => (TargetRef::Place(p), EntityKind::Place),
                 None => {
-                    unbound.push(crate::scene::kind_code(role));
+                    unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 }
             };
-            if act.entities.contains_key(&id) {
+            if facts.entities.contains_key(&id) {
                 // A held thing keeps its facts; the role only names it.
                 roles.insert(*role, RoleFill::Entity(id));
                 continue;
@@ -398,27 +417,26 @@ impl<S: EventStore> Engine<S> {
                 // A thing named by a role has the facts of its item record (s11 3.8).
                 let Some(it) = self.st.items.get(i) else {
                     self.gap("world.dispatch.item", format!("{i:?}: named by a role, not in the item registry"));
-                    unbound.push(crate::scene::kind_code(role));
+                    unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 };
                 match thing_facts(cat, it, actor, false, role_reach(actor, &id, scene)) {
                     Ok(f) => {
-                        act.entities.insert(id.clone(), f);
-                        facts.item_kinds.insert(id.clone(), it.kind);
+                        facts.entities.insert(id.clone(), f);
                         roles.insert(*role, RoleFill::Entity(id));
                     }
                     Err(e) => {
                         self.gap("world.dispatch.thing", e);
-                        unbound.push(crate::scene::kind_code(role));
+                        unbound.push(Unbound::role(*role, ref_name(target)));
                     }
                 }
                 continue;
             }
-            act.entities
+            facts
+                .entities
                 .insert(id.clone(), role_entity(actor, kind, &id, scene));
             roles.insert(*role, RoleFill::Entity(id));
         }
-        facts.act = act;
         let mut af = ActFrame {
             cls: frame.class.clone(),
             lemma: None,
@@ -540,6 +558,7 @@ pub(crate) fn thing_facts(
         owner: it.owner,
         state,
         mine: it.owner == Some(actor),
+        item_kind: Some(it.kind),
     })
 }
 
@@ -624,15 +643,14 @@ impl<S: EventStore> Engine<S> {
         let mut facts = self.act_facts(person, cat);
         for fill in roles.values() {
             let RoleFill::Entity(id) = fill else { continue };
-            if facts.act.entities.contains_key(id) {
+            if facts.entities.contains_key(id) {
                 continue;
             }
             if let TargetRef::Item(i) = id {
                 let Some(it) = self.st.items.get(*i) else { continue };
                 match thing_facts(cat, it, actor, false, role_reach(actor, id, scene)) {
                     Ok(f) => {
-                        facts.act.entities.insert(id.clone(), f);
-                        facts.item_kinds.insert(id.clone(), it.kind);
+                        facts.entities.insert(id.clone(), f);
                     }
                     Err(e) => self.gap("world.dispatch.thing", e),
                 }
@@ -646,7 +664,6 @@ impl<S: EventStore> Engine<S> {
                 _ => continue,
             };
             facts
-                .act
                 .entities
                 .insert(id.clone(), role_entity(actor, kind, id, scene));
         }
@@ -826,6 +843,19 @@ fn role_entity(
         owner: None,
         state: None,
         mine: false,
+        item_kind: None,
+    }
+}
+
+/// The name a controller used for an entity that resolved to nothing (an unbound name of the
+/// frame): the kind of reference and its handle.
+fn ref_name(target: &EntityRef) -> String {
+    match target {
+        EntityRef::Me => "me".to_string(),
+        EntityRef::Known(h) => format!("known#{}", h.0),
+        EntityRef::Stranger(h) => format!("stranger#{}", h.0),
+        EntityRef::Thing(h) => format!("thing#{}", h.0),
+        EntityRef::Place(h) => format!("place#{}", h.0),
     }
 }
 
@@ -1030,7 +1060,7 @@ mod tests {
         let (mut e, _c, who, bread, _, _) = bread_and_knife(70);
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
         let facts = e.act_facts(who, &cat);
-        let f = &facts.act.entities[&TargetRef::Item(bread)];
+        let f = &facts.entities[&TargetRef::Item(bread)];
         let props: Vec<&str> = f.props.iter().map(|p| p.as_str()).collect();
         for p in ["grabbable", "edible", "cuttable", "cookable"] {
             assert!(props.contains(&p), "bread props {props:?}");
@@ -1038,10 +1068,47 @@ mod tests {
         assert_eq!(f.words, vec!["bread".to_string()]);
         assert_eq!(f.mass_kg, Some(0.5));
         assert!(f.held && f.mine);
+        assert_eq!(f.item_kind, Some(we_contracts::scales::ItemKind::Food));
+    }
+
+    #[test]
+    fn the_body_fills_the_grasp_slots_manual_factor_and_walking_speed() {
+        // requests/we-acts.md 1: the facts fields come from the world, not from the defaults.
+        use we_contracts::validate::Record;
+        let (mut e, _c, who, bread, _, _) = bread_and_knife(70);
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let facts = e.act_facts(who, &cat);
+        assert!(facts.check().is_ok(), "{:?}", facts.check());
+        let held: Vec<TargetRef> = e
+            .st
+            .items
+            .on(ActorId::Person(who))
+            .iter()
+            .filter(|it| it.at.in_hand_of(ActorId::Person(who)))
+            .map(|it| TargetRef::Item(it.id))
+            .collect();
+        assert_eq!(held.len(), 2);
+        assert!(held.contains(&TargetRef::Item(bread)));
+        let (first, second) = (held.iter().min().unwrap().clone(), held.iter().max().unwrap().clone());
         assert_eq!(
-            facts.item_kinds.get(&TargetRef::Item(bread)),
-            Some(&we_contracts::scales::ItemKind::Food)
+            facts.body.slots,
+            Some(vec![
+                GraspSlot::new(SlotKind::RightHand, SlotUse::Holds(first.clone())),
+                GraspSlot::new(SlotKind::LeftHand, SlotUse::Holds(second)),
+                GraspSlot::new(SlotKind::Mouth, SlotUse::Free),
+            ])
         );
+        assert_eq!(facts.body.free_hands, 0);
+        // A held thing a step acts on frees its own hand; the other stays full.
+        assert_eq!(facts.hands_for(&[&first]), 1);
+        // The body's own walking speed (a healthy adult walks at about 1.2-1.6 m/s) and its
+        // manual factor (fine hands of a calm body: about the reference).
+        let v = facts.body.speed_m_s.expect("a body has a walking speed");
+        assert!((0.8..2.0).contains(&v), "walk {v} m/s");
+        let b = e.st.people.get(who).and_then(|p| p.body.as_ref()).unwrap();
+        let p = &e.or.body;
+        assert_eq!(facts.body.manual, 1.0 / b.arousal.fine_motor(p).max(p.cfg.manual_floor));
+        assert!(facts.body.manual.is_finite() && facts.body.manual >= 1.0, "manual {}", facts.body.manual);
     }
 
     #[test]
@@ -1064,11 +1131,11 @@ mod tests {
         let found = put(&mut e, ItemKind::Food, "bread", 0.5, bag, None);
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
         let facts = e.act_facts(who, &cat);
-        let f = &facts.act.entities[&TargetRef::Item(theirs)];
+        let f = &facts.entities[&TargetRef::Item(theirs)];
         assert_eq!((f.owner, f.mine), (Some(other), false));
-        let f = &facts.act.entities[&TargetRef::Item(found)];
+        let f = &facts.entities[&TargetRef::Item(found)];
         assert_eq!((f.owner, f.mine), (None, false));
-        let f = &facts.act.entities[&TargetRef::Item(mine_bread)];
+        let f = &facts.entities[&TargetRef::Item(mine_bread)];
         assert_eq!((f.owner, f.mine), (Some(me), true));
         let eat = |item| ActFrame {
             cls: ClassId::new("food.eat").unwrap(),

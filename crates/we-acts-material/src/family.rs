@@ -531,14 +531,14 @@ impl MaterialFamily {
 }
 
 fn myself(f: &Facts) -> Option<ActorId> {
-    f.act.entities.iter().find_map(|(id, e)| match (id, e.kind) {
+    f.entities.iter().find_map(|(id, e)| match (id, e.kind) {
         (we_contracts::actions::TargetRef::Actor(a), we_contracts::scales::EntityKind::Myself) => Some(*a),
         _ => None,
     })
 }
 
 fn is_beast(f: &Facts) -> bool {
-    f.act.species.hands == 0 && !f.act.species.speech
+    f.species.hands == 0 && !f.species.speech
 }
 
 impl ActFamily for MaterialFamily {
@@ -576,10 +576,10 @@ impl ActFamily for MaterialFamily {
         if (beast && !m.beast) || (!beast && !m.human) {
             return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
         }
-        if m.hands > 0 && !beast && facts.act.species.hands < m.hands.min(2) {
+        if m.hands > 0 && !beast && facts.species.hands < m.hands.min(2) {
             return Some(ActRuling::refuse(RefuseReason::BodyNoHands, None));
         }
-        if m.fine && !beast && !facts.act.species.fine {
+        if m.fine && !beast && !facts.species.fine {
             return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
         }
         let mut r = core.clone();
@@ -598,10 +598,8 @@ impl ActFamily for MaterialFamily {
                 }
             }
         }
-        let tempo = if facts.act.body.tempo.is_finite() && facts.act.body.tempo > 0.0 { facts.act.body.tempo } else { 1.0 };
-        let manual = if facts.manual.is_finite() && facts.manual > 0.0 { facts.manual } else { 1.0 };
         if m.seconds > 0.0 {
-            m.seconds * manual / tempo
+            m.seconds * facts.manual_factor() / facts.tempo()
         } else {
             base_s
         }
@@ -622,9 +620,9 @@ impl ActFamily for MaterialFamily {
         if m.skill.is_none() {
             return 0;
         }
-        let b = &facts.act.body;
+        let b = &facts.body;
         let mut s = 0i8;
-        if !facts.act.place.lux_ok {
+        if !facts.place.lux_ok {
             s += if m.fine { 2 } else { 1 };
         }
         if b.cold_hands && m.hands > 0 {
@@ -636,7 +634,7 @@ impl ActFamily for MaterialFamily {
         if b.hurt_hands && m.hands > 0 {
             s += 1;
         }
-        if self.id.as_str() == ELEMENTS && !facts.act.place.indoors && (facts.act.place.rain || facts.act.place.wind) {
+        if self.id.as_str() == ELEMENTS && !facts.place.indoors && (facts.place.rain || facts.place.wind) {
             s += 1;
         }
         s
@@ -653,7 +651,7 @@ impl ActFamily for MaterialFamily {
         let Some(me) = actor_in(out).or_else(|| myself_of(facts)) else { return };
         if degree.value() >= 1 {
             for t in &m.traces {
-                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
+                out.push(ActEffect::Trace { place: facts.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
             }
         }
         if degree.value() <= -3 && !out.iter().any(|e| matches!(e, ActEffect::Wound { .. })) {
@@ -661,19 +659,19 @@ impl ActFamily for MaterialFamily {
                 // The roll number is known only from a core effect keyed by it (Made); else 0
                 // (requests/we-acts-material.md 10).
                 let n = roll_n_in(out).unwrap_or(0);
-                out.push(ActEffect::Wound { who: me, n, kind, site, severity: Severity::Minor });
+                out.push(ActEffect::Wound { who: me, by: me, n, kind, site, severity: Severity::Minor });
             }
         }
     }
 }
 
-/// The actor named by an effect of the core outcome (each one is the acting actor's own: the core
-/// builds them from 'OutcomeCtx.actor').
+/// The actor named by an effect of the core outcome (the core builds them from 'OutcomeCtx.actor').
+/// A wound names its victim in 'who', which may be the patient (spec-acts ACTS-2), so only its
+/// 'by' is the actor.
 fn actor_in(out: &[ActEffect]) -> Option<we_core::id::ActorId> {
     out.iter().find_map(|e| match e {
         ActEffect::Time { who, .. }
         | ActEffect::Wait { who, .. }
-        | ActEffect::Wound { who, .. }
         | ActEffect::Hold { who, .. }
         | ActEffect::Drop { who, .. }
         | ActEffect::MoveSelf { who, .. }
@@ -685,14 +683,14 @@ fn actor_in(out: &[ActEffect]) -> Option<we_core::id::ActorId> {
         | ActEffect::ProcessControl { who, .. }
         | ActEffect::SkillUsed { who, .. } => Some(*who),
         ActEffect::Signal { from, .. } | ActEffect::Obligation { from, .. } => Some(*from),
-        ActEffect::Made { by, .. } | ActEffect::Trace { by, .. } => Some(*by),
+        ActEffect::Made { by, .. } | ActEffect::Trace { by, .. } | ActEffect::Wound { by, .. } => Some(*by),
         ActEffect::StateChange { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } => None,
     })
 }
 
 /// The actor of the frame's Myself entity (the world adds one when a role names the actor).
 fn myself_of(facts: &Facts) -> Option<we_core::id::ActorId> {
-    facts.act.entities.iter().find_map(|(id, e)| match id {
+    facts.entities.iter().find_map(|(id, e)| match id {
         we_contracts::actions::TargetRef::Actor(a) if e.kind == we_contracts::scales::EntityKind::Myself => Some(*a),
         _ => None,
     })
@@ -710,13 +708,13 @@ fn roll_n_in(out: &[ActEffect]) -> Option<u64> {
 /// [NEW] Lower a family effect to the act pipeline's effect where one exists (time, wounds, traces,
 /// states); the rest (made things with food state, needs, symbolic deltas, port calls) are routed by
 /// the world to their owners directly.
-pub fn lower(e: &MatEffect, n: u64) -> Option<ActEffect> {
+pub fn lower(e: &MatEffect, n: u64, by: we_core::id::ActorId) -> Option<ActEffect> {
     use we_contracts::actions::TargetRef;
     match e {
         MatEffect::Time { who, seconds } => Some(ActEffect::Time { who: *who, seconds: *seconds }),
         MatEffect::Wound { who: TargetRef::Actor(a), kind, part, sev, .. } => {
             let (k, site) = wound_of(&format!("{kind}_{part}"))?;
-            Some(ActEffect::Wound { who: *a, n, kind: k, site, severity: if *sev >= 2 { Severity::Moderate } else { Severity::Minor } })
+            Some(ActEffect::Wound { who: *a, by, n, kind: k, site, severity: if *sev >= 2 { Severity::Moderate } else { Severity::Minor } })
         }
         MatEffect::Trace { place, kind, fade_h, by, .. } => {
             let pid: Option<PlaceId> = match place {
@@ -772,7 +770,7 @@ pub fn lower_all(effects: &[MatEffect], n: u64, by: we_core::id::ActorId) -> Low
             MatEffect::Perceived { who, channel, tag } => {
                 out.act.push(ActEffect::Learn { who: *who, about: we_acts::outcome::KnowRef::Topic(format!("{}:{tag}", channel.key())) });
             }
-            _ => match lower(e, n) {
+            _ => match lower(e, n, by) {
                 Some(a) => out.act.push(a),
                 None => out.rest.push(e.clone()),
             },
@@ -852,7 +850,7 @@ mod tests {
     fn generic_traces_name_the_actor_without_a_myself_entity() {
         // ACTS-2: world-style facts carry no Myself entity; the core's own effects name the actor.
         let (fam, plan) = cook_family();
-        let facts = Facts::human();
+        let facts = we_acts::human_facts();
         let mut out = vec![ActEffect::Wait { who: person(7), seconds: 1.0 }];
         fam.outcome_extra(&plan, Degree::Great, &facts, &mut out);
         let traces: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
@@ -861,9 +859,26 @@ mod tests {
     }
 
     #[test]
+    fn a_core_wound_on_the_patient_does_not_make_the_patient_the_actor() {
+        // spec-acts ACTS-2: the core wound names its victim; the family takes the actor from 'by'.
+        let (fam, plan) = cook_family();
+        let facts = we_acts::human_facts();
+        let wound = ActEffect::Wound { who: person(9), by: person(7), n: 3, kind: ActWound::Cut, site: WoundSite::Body, severity: Severity::Minor };
+        let mut out = vec![wound.clone()];
+        fam.outcome_extra(&plan, Degree::Great, &facts, &mut out);
+        let traces: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
+        assert!(!traces.is_empty() && traces.iter().all(|b| *b == person(7)), "{out:?}");
+        // On a fumble the patient's wound stands and no second wound is laid on anyone.
+        let mut out = vec![wound.clone()];
+        fam.outcome_extra(&plan, Degree::Fumble, &facts, &mut out);
+        assert_eq!(out.iter().filter(|e| matches!(e, ActEffect::Wound { .. })).count(), 1, "{out:?}");
+        assert_eq!(out[0], wound);
+    }
+
+    #[test]
     fn generic_mishap_wound_hits_the_actor_or_nobody() {
         let (fam, plan) = cook_family();
-        let facts = Facts::human();
+        let facts = we_acts::human_facts();
         // Nothing names the actor: no wound for a stranger (person 0).
         let mut out = Vec::new();
         fam.outcome_extra(&plan, Degree::Fumble, &facts, &mut out);
@@ -900,11 +915,12 @@ mod tests {
             owner: None,
             state: None,
             mine: true,
+            item_kind: None,
         };
         let meat = TargetRef::Item(we_core::id::ItemId(1));
         let knife = TargetRef::Item(we_core::id::ItemId(2));
-        let mut facts = Facts::human().with_entity(meat.clone(), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(knife.clone(), thing(&["grabbable", "sharp"], true));
-        facts.act.place.id = Some(PlaceId(3));
+        let mut facts = we_acts::human_facts().with_entity(meat.clone(), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(knife.clone(), thing(&["grabbable", "sharp"], true));
+        facts.place.id = Some(PlaceId(3));
         let frame = we_contracts::acts::ActFrame { cls: we_contracts::keys::ClassId::new("food.cut").unwrap(), lemma: None, roles: [(Role::Patient, RoleFill::Entity(meat)), (Role::Instrument, RoleFill::Entity(knife))].into_iter().collect(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
         let mut store = ActsStore::new();
         let mut ids = we_core::id::IdAlloc::default();
@@ -921,9 +937,9 @@ mod tests {
         use we_core::id::{ActorId, PersonId};
         let me = ActorId::Person(PersonId(1));
         let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "ash".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
-        assert!(matches!(lower(&t, 0), Some(ActEffect::Trace { kind: TraceKind::Ash, place: Some(PlaceId(2)), .. })));
+        assert!(matches!(lower(&t, 0, person(1)), Some(ActEffect::Trace { kind: TraceKind::Ash, place: Some(PlaceId(2)), .. })));
         let w = MatEffect::Wound { who: TargetRef::Actor(me), kind: "burn".into(), part: "hand".into(), sev: 1, cause: "x".into() };
-        assert!(matches!(lower(&w, 1), Some(ActEffect::Wound { kind: ActWound::Burn, site: WoundSite::Hand, .. })));
+        assert!(matches!(lower(&w, 1, person(1)), Some(ActEffect::Wound { kind: ActWound::Burn, site: WoundSite::Hand, .. })));
         assert_eq!(trace_kind("prints_man"), TraceKind::Footprint);
         assert_eq!(trace_kind("sawdust"), TraceKind::Shavings);
     }

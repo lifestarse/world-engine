@@ -53,14 +53,14 @@ pub use judge::{judge, judge_step, judge_with, quals, ActRuling, JudgeRules, Off
 pub use notice::{noticed, notices, signature, ActSignature, NoticeRec, ObserverView};
 pub use offer::{offer, offer_default, OfferRow, OfferUtility, PlainUtility};
 pub use outcome::{body_wound, lower, outcome, ActEffect, ActResult, ActWound, MadeKey, OutcomeCtx, Severity, WoundSite};
-pub use plan::{decompose, entity, frame_faults, Facts, FrameFault, Plan, Step};
+pub use plan::{decompose, entity, frame_faults, human_facts, Facts, FrameFault, Plan, Step};
 pub use prim::{BodyNeed, EffectSpec, MetKey, Need, Prim, PrimDef, PrimGroup, Risk, SightSig, SignalKind, SmellSig, SoundSig};
 pub use process::{ProcState, Process};
 pub use system::{ActFamily, ActLogEntry, ActObservation, ActsStore, AttemptCtx, AttemptReport, DailyCtx, DailyWorld, DayActs, DayWeatherView, Families, FixedRoller, MadeRec, MetRec, ProcessReport, ProcessWorld, RollSpec, Rolled, SheetRoller, SkillPort};
 pub use trace::{TraceEnv, TraceRec, TraceStore};
 pub use timeuse::{compare_bls, time_use, BlsComparison, BlsDelta, BlsGroup, TimeUse, ATUS_MAJORS, BLS_2023};
 pub use coverage::{text_verbs, verb_coverage, verb_lemma, LexiconReach, Reach, VerbCoverage, VerbReach, VnIndex, VnStatus};
-pub use plan::{GraspSlot, GraspSlots, SlotKind, SlotUse};
+pub use we_contracts::acts::{GraspSlot, SlotKind, SlotUse, Unbound};
 pub use cost::{walk_met, WALK_MET};
 
 /// RNG domains owned by this crate: none (rolls use the we-checks dice domains).

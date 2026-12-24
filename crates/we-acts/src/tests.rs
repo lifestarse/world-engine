@@ -15,7 +15,7 @@ use crate::trace::*;
 use std::collections::BTreeMap;
 use we_checks::{DiceScope, DiceSource, Judge};
 use we_contracts::actions::EntityId;
-use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
+use we_contracts::acts::{ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, Unbound};
 use we_contracts::effect::{Effect, OffenceKind, TraceKind};
 use we_contracts::keys::{ActorId, ClassId, ItemId, PersonId, PlaceId, PropKey, StateKey};
 use we_contracts::scales::{BearingKey, Channel, CostClass, EntityKind, Feel, FrameSource, HearLevel, ItemKind, RefuseReason, Role, SightLevel, SmellLevel, WoundKind};
@@ -49,11 +49,11 @@ fn held(mut e: EntityFacts) -> EntityFacts {
 }
 /// s11 6 judge facts: bread i1 in reach, knife i2 held, branch i3 in reach, light.
 fn kitchen() -> Facts {
-    let mut f = Facts::human()
+    let mut f = human_facts()
         .with_entity(item(1), entity(EntityKind::Thing, &["grabbable", "cuttable", "edible"]))
         .with_entity(item(2), held(entity(EntityKind::Thing, &["grabbable", "sharp"])))
         .with_entity(item(3), entity(EntityKind::Thing, &["grabbable", "breakable"]));
-    f.act.place.id = Some(PlaceId(9));
+    f.place.id = Some(PlaceId(9));
     f
 }
 fn plan_of(c: &ActsCatalog, f: &ActFrame) -> Plan {
@@ -199,26 +199,26 @@ fn step_cost_scaling() {
     let c = cat();
     for d in c.prims() {
         let step = Step { prim: d.prim, roles: BTreeMap::new(), work: 1.5 };
-        let mut f = Facts::human();
-        f.act.body.tempo = 2.0;
+        let mut f = human_facts();
+        f.body.tempo = 2.0;
         assert!((step_seconds(&c, &step, &f) - d.base_s * 1.5 / 2.0).abs() < 1e-12);
-        f.manual = 3.0;
+        f.body.manual = 3.0;
         let k = if d.door { 3.0 } else { 1.0 };
         assert!((step_seconds(&c, &step, &f) - d.base_s * 1.5 / 2.0 * k).abs() < 1e-12, "{}", d.prim);
     }
     let grasp = Step { prim: Prim::Grasp, roles: BTreeMap::new(), work: 1.0 };
     let open = Step { prim: Prim::Open, roles: BTreeMap::new(), work: 1.0 };
-    let mut f = Facts::human();
-    f.manual = 5.0;
+    let mut f = human_facts();
+    f.body.manual = 5.0;
     assert_eq!(step_seconds(&c, &grasp, &f), 1.0);
     for bad in [0.0, -1.0, f64::INFINITY, f64::NAN] {
-        f.manual = bad;
+        f.body.manual = bad;
         assert!((step_seconds(&c, &open, &f) - 1.2852).abs() < 1e-12);
-        f.act.body.tempo = bad;
+        f.body.tempo = bad;
         assert_eq!(step_seconds(&c, &grasp, &f), 1.0);
     }
     let neg = Step { prim: Prim::Grasp, roles: BTreeMap::new(), work: -2.0 };
-    assert_eq!(step_seconds(&c, &neg, &Facts::human()), 0.0);
+    assert_eq!(step_seconds(&c, &neg, &human_facts()), 0.0);
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn plan_cost_examples() {
     assert_eq!(plan_met(&c, &cook, &f), Some(2.0));
     // [NEW] carried mass sets the carry MET.
     let mut heavy = kitchen();
-    heavy.act.entities.get_mut(&item(1)).unwrap().mass_kg = Some(20.0);
+    heavy.entities.get_mut(&item(1)).unwrap().mass_kg = Some(20.0);
     assert!(plan_met(&c, &bring, &heavy).unwrap() > plan_met(&c, &bring, &f).unwrap());
     // zero work: plain mean of the METs.
     let mut zero = bring.clone();
@@ -270,12 +270,12 @@ fn judge_unknown_and_unbound() {
     assert_eq!((r.ok, r.reason, r.role), (false, Some(RefuseReason::ThingNotSeen), Some(Role::Patient)));
     let mut fr = frame("break", &[]);
     assert_eq!(judge(&c, &plan_of(&c, &fr), &f).reason, Some(RefuseReason::ThingNone));
-    fr.unbound = vec!["ghost".into()];
+    fr.unbound = vec![Unbound::any("ghost")];
     assert_eq!(judge(&c, &plan_of(&c, &fr), &f).reason, Some(RefuseReason::ThingNotSeen));
     // per-role unbound names (PY-BUG-10): a name left unresolved for another role does not count.
-    fr.unbound = vec!["instrument:ghost".into()];
+    fr.unbound = vec![Unbound::role(Role::Instrument, "ghost")];
     assert_eq!(judge(&c, &plan_of(&c, &fr), &f).reason, Some(RefuseReason::ThingNone));
-    fr.unbound = vec!["patient:ghost".into()];
+    fr.unbound = vec![Unbound::role(Role::Patient, "ghost")];
     assert_eq!(judge(&c, &plan_of(&c, &fr), &f).reason, Some(RefuseReason::ThingNotSeen));
 }
 
@@ -284,27 +284,27 @@ fn judge_species_and_body_gates() {
     let c = cat();
     let brk = plan_of(&c, &frame("break", &[(Role::Patient, item(3))]));
     let mut f = kitchen();
-    f.act.species.hands = 0;
-    f.act.species.grip = 0.0;
-    f.act.body.free_hands = 0;
+    f.species.hands = 0;
+    f.species.grip = 0.0;
+    f.body.free_hands = 0;
     assert_eq!(judge(&c, &brk, &f).reason, Some(RefuseReason::SpeciesCannot));
     let mut f = kitchen();
-    f.act.body.asleep = true;
+    f.body.asleep = true;
     assert_eq!(judge(&c, &brk, &f).reason, Some(RefuseReason::BodyDown));
     assert!(judge(&c, &plan_of(&c, &frame("sleep", &[])), &f).ok);
     let mut f = kitchen();
-    f.act.body.tired = 4;
+    f.body.tired = 4;
     assert_eq!(judge(&c, &brk, &f).reason, Some(RefuseReason::BodyTired));
     assert!(judge(&c, &plan_of(&c, &frame("say", &[])), &f).ok);
     let mut f = kitchen();
-    f.act.body.free_hands = 0;
+    f.body.free_hands = 0;
     assert_eq!(judge(&c, &brk, &f).reason, Some(RefuseReason::BodyNoHands));
-    f.act.body.free_hands = 2;
-    f.act.body.hurt_hands = true;
+    f.body.free_hands = 2;
+    f.body.hurt_hands = true;
     let r = judge(&c, &brk, &f);
     assert_eq!((r.reason, r.attempt), (Some(RefuseReason::BodyHurt), true));
     let mut f = kitchen();
-    f.act.species.speech = false;
+    f.species.speech = false;
     assert_eq!(judge(&c, &plan_of(&c, &frame("say", &[])), &f).reason, Some(RefuseReason::SpeciesCannot));
 }
 
@@ -313,12 +313,12 @@ fn judge_difficulty_piles_up() {
     let c = cat();
     let p = plan_of(&c, &frame("cut", &[(Role::Patient, item(1)), (Role::Instrument, item(2))]));
     let mut f = kitchen();
-    f.act.place.lux_ok = false;
-    f.act.body.cold_hands = true;
-    f.act.body.tired = 3;
+    f.place.lux_ok = false;
+    f.body.cold_hands = true;
+    f.body.tired = 3;
     assert_eq!(judge(&c, &p, &f).difficulty, Difficulty::VeryHard);
-    f.act.body.pain = 0.9;
-    f.act.body.posture = we_contracts::scales::CoarsePosture::InWater;
+    f.body.pain = 0.9;
+    f.body.posture = we_contracts::scales::CoarsePosture::InWater;
     assert_eq!(judge(&c, &p, &f).difficulty, Difficulty::Extreme);
 }
 
@@ -340,14 +340,14 @@ fn judge_tools() {
     let blunt = plan_of(&c, &frame("cut", &[(Role::Patient, item(1)), (Role::Instrument, item(3))]));
     assert_eq!(judge(&c, &blunt, &f).reason, Some(RefuseReason::ThingNoTool));
     let mut bare = kitchen();
-    bare.act.entities.remove(&item(2));
+    bare.entities.remove(&item(2));
     assert_eq!(judge(&c, &plan_of(&c, &frame("cut", &[(Role::Patient, item(1))])), &bare).reason, Some(RefuseReason::ThingNoTool));
     // the patient itself is never taken as its own tool.
-    let mut selfcut = Facts::human().with_entity(item(1), held(entity(EntityKind::Thing, &["cuttable", "sharp"])));
+    let mut selfcut = human_facts().with_entity(item(1), held(entity(EntityKind::Thing, &["cuttable", "sharp"])));
     assert_eq!(judge(&c, &plan_of(&c, &frame("cut", &[(Role::Patient, item(1))])), &selfcut).reason, Some(RefuseReason::ThingNoTool));
     // [NEW] own tools make craft one step easier.
     selfcut = kitchen();
-    selfcut.act.entities.get_mut(&item(2)).unwrap().mine = true;
+    selfcut.entities.get_mut(&item(2)).unwrap().mine = true;
     assert_eq!(judge(&c, &plan_of(&c, &frame("cut", &[(Role::Patient, item(1))])), &selfcut).difficulty, Difficulty::Routine);
     // find_tool: held first, then reach, ids sorted.
     let two = kitchen().with_entity(item(0), entity(EntityKind::Thing, &["sharp"]));
@@ -361,7 +361,7 @@ fn judge_tool_quality_makeshift() {
     let fam = FamilyId::new("craft").unwrap();
     let nail = ClassDef::new("drive_nail", &fam, "attach(patient,destination)", 1.0).unwrap().with_need(Need::parse("tool:instrument:hammer|hard").unwrap());
     let c2 = ActsCatalog::load(&CoreData::embedded(), &[FamilyData { id: Some(fam), classes: vec![nail], ..FamilyData::default() }]).unwrap();
-    let base = Facts::human().with_entity(item(1), held(entity(EntityKind::Thing, &["attachable", "grabbable"])));
+    let base = human_facts().with_entity(item(1), held(entity(EntityKind::Thing, &["attachable", "grabbable"])));
     let fr = frame("drive_nail", &[(Role::Patient, item(1))]);
     let stone = base.clone().with_entity(item(5), entity(EntityKind::Thing, &["hard"]));
     let hammer = stone.clone().with_entity(item(6), entity(EntityKind::Thing, &["hammer", "hard"]));
@@ -378,15 +378,15 @@ fn judge_tool_quality_makeshift() {
 fn judge_reach_held_lift_place() {
     let c = cat();
     let mut f = kitchen();
-    f.act.entities.get_mut(&item(3)).unwrap().reach = false;
+    f.entities.get_mut(&item(3)).unwrap().reach = false;
     assert_eq!(judge(&c, &plan_of(&c, &frame("break", &[(Role::Patient, item(3))])), &f).reason, Some(RefuseReason::ThingNoReach));
     assert_eq!(judge(&c, &plan_of(&c, &frame("throw", &[(Role::Patient, item(3))])), &f).reason, Some(RefuseReason::ThingNotHeld));
     let f = kitchen().with_entity(item(4), entity(EntityKind::Thing, &["heavy"]));
     assert_eq!(judge(&c, &plan_of(&c, &frame("throw", &[(Role::Patient, item(4))])), &f).reason, Some(RefuseReason::ThingUnfit));
     assert!(judge(&c, &plan_of(&c, &frame("throw", &[(Role::Patient, item(3))])), &f).ok);
     let mut f = kitchen();
-    f.act.body.lift_kg = Some(30.0);
-    f.act.entities.get_mut(&item(3)).unwrap().mass_kg = Some(80.0);
+    f.body.lift_kg = Some(30.0);
+    f.entities.get_mut(&item(3)).unwrap().mass_kg = Some(80.0);
     let r = judge(&c, &plan_of(&c, &frame("grasp", &[(Role::Patient, item(3))])), &f);
     assert_eq!((r.reason, r.attempt, r.failed_step), (Some(RefuseReason::BodyWeak), true, Some(0)));
     assert_eq!(judge(&c, &plan_of(&c, &frame("open", &[(Role::Patient, item(3))])), &f).reason, Some(RefuseReason::ThingUnfit));
@@ -398,10 +398,10 @@ fn judge_reach_held_lift_place() {
     let hearth = kitchen().with_entity(item(8), entity(EntityKind::Thing, &["heat_source"]));
     assert!(judge(&c, &plan_of(&c, &frame("cook", &[(Role::Patient, item(1))])), &hearth).ok);
     let mut yard = kitchen();
-    yard.act.place.props = vec![pk("ground"), pk("water")];
+    yard.place.props = vec![pk("ground"), pk("water")];
     assert!(judge(&c, &plan_of(&c, &frame("dig", &[])), &yard).ok);
     assert!(judge(&c, &plan_of(&c, &frame("wash", &[(Role::Patient, item(1))])), &yard).ok);
-    yard.act.place.lux_ok = false;
+    yard.place.lux_ok = false;
     let text = yard.clone().with_entity(item(7), entity(EntityKind::Text, &["text"]));
     assert_eq!(judge(&c, &plan_of(&c, &frame("read_mark", &[(Role::Patient, item(7))])), &text).reason, Some(RefuseReason::PlaceDark));
     // the hardest skilled step sets the roll: lead_creature = control_creature (average) > move_self (routine).
@@ -432,13 +432,13 @@ fn mouth_grasp_for_handless_animals() {
     // PY-BUG-5.
     let c = cat();
     let mut f = kitchen();
-    f.act.species = beast_caps();
-    f.act.body.free_hands = 0;
+    f.species = beast_caps();
+    f.body.free_hands = 0;
     let p = plan_of(&c, &frame("grasp", &[(Role::Patient, item(3))]));
     assert!(judge(&c, &p, &f).ok);
-    f.mouth_free = false;
+    f.body.mouth_free = false;
     assert_eq!(judge(&c, &p, &f).reason, Some(RefuseReason::BodyNoHands));
-    f.mouth_free = true;
+    f.body.mouth_free = true;
     assert_eq!(judge_with(&c, &p, &f, &JudgeRules::python_parity()).reason, Some(RefuseReason::BodyNoHands));
 }
 
@@ -458,7 +458,7 @@ fn social_qualification() {
     consent.consent.insert(b);
     assert!(judge(&c, &grasp, &consent).quals.is_empty());
     let mut mine = f.clone();
-    mine.act.entities.get_mut(&item(10)).unwrap().mine = true;
+    mine.entities.get_mut(&item(10)).unwrap().mine = true;
     assert!(judge(&c, &grasp, &mine).quals.is_empty());
     assert!(judge(&c, &plan_of(&c, &frame("grasp", &[(Role::Patient, item(3))])), &f).quals.is_empty(), "unowned");
     let strike = judge(&c, &plan_of(&c, &frame("strike", &[(Role::Patient, other.clone())])), &f);
@@ -521,10 +521,35 @@ fn outcome_table_cut() {
     assert_eq!(r.effects, vec![ActEffect::StateChange { entity: item(1), from: None, to: StateKey::new("spoiled").unwrap() }]);
     let r = cut_outcome(Some(-3));
     assert_eq!(r.feel, Feel::Hurt);
-    assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), n: 7, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor }]);
+    assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), by: person(1), n: 7, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor }]);
     let r = cut_outcome(Some(-4));
-    assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), n: 7, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Moderate }]);
+    assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), by: person(1), n: 7, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Moderate }]);
     assert!(!r.done);
+}
+
+#[test]
+fn a_fumbled_cut_wounds_the_living_patient_not_the_actor() {
+    // spec-acts ACTS-2: the core mishap wound names the body it lands on.
+    let c = cat();
+    let other = person(2);
+    let f = kitchen().with_entity(EntityId::Actor(other), entity(EntityKind::Person, &["alive"]));
+    let p = plan_of(&c, &frame("cut", &[(Role::Patient, EntityId::Actor(other)), (Role::Instrument, item(2))]));
+    let ctx = OutcomeCtx { cat: &c, actor: person(1), facts: &f, ruling: None, place: Some(PlaceId(9)), n: 5 };
+    let r = outcome(&ctx, &p, Some(Degree::Fumble), 4.0);
+    assert_eq!(r.effects, vec![ActEffect::Wound { who: other, by: person(1), n: 5, kind: ActWound::Cut, site: WoundSite::Body, severity: Severity::Minor }]);
+    // Lowered onto the patient's body, not onto the actor's working arm.
+    let low = lower(&r.effects, &f);
+    assert!(matches!(&low[..], [Effect::Wound { who, wound }] if *who == other && wound.part == Some(BodyPart::Chest)), "{low:?}");
+    // Cutting a thing stays a cut to the actor's own hand; a strain (break) on a person stays the actor's.
+    assert!(matches!(&cut_outcome(Some(-3)).effects[..], [ActEffect::Wound { who, by, site: WoundSite::Hand, .. }] if *who == person(1) && *by == person(1)));
+    let brk = plan_of(&c, &frame("break", &[(Role::Patient, EntityId::Actor(other))]));
+    let r = outcome(&ctx, &brk, Some(Degree::Fumble), 4.0);
+    assert!(r.effects.iter().all(|e| !matches!(e, ActEffect::Wound { who, .. } if *who == other)), "{:?}", r.effects);
+    // Cutting oneself (Myself patient) wounds the actor.
+    let me = kitchen().with_entity(EntityId::Actor(person(1)), entity(EntityKind::Myself, &[]));
+    let own = plan_of(&c, &frame("cut", &[(Role::Patient, EntityId::Actor(person(1))), (Role::Instrument, item(2))]));
+    let r = outcome(&OutcomeCtx { facts: &me, ..ctx }, &own, Some(Degree::Fumble), 4.0);
+    assert!(matches!(&r.effects[..], [ActEffect::Wound { who, .. }] if *who == person(1)), "{:?}", r.effects);
 }
 
 #[test]
@@ -537,7 +562,7 @@ fn outcome_dig_and_feel_fallbacks() {
     let kinds: Vec<TraceKind> = r.effects.iter().filter_map(|e| if let ActEffect::Trace { kind, .. } = e { Some(*kind) } else { None }).collect();
     assert_eq!(kinds, vec![TraceKind::Hole, TraceKind::Dug]);
     let r = outcome(&ctx, &dig, Some(Degree::Fumble), 120.0);
-    assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), n: 3, kind: ActWound::Strain, site: WoundSite::Hand, severity: Severity::Minor }]);
+    assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), by: person(1), n: 3, kind: ActWound::Strain, site: WoundSite::Hand, severity: Severity::Minor }]);
     // -2 without a state effect: partial. -3 without a risk: spoiled if a thing was spoiled, else partial.
     assert_eq!(outcome(&ctx, &dig, Some(Degree::BadFailure), 1.0).feel, Feel::Partial);
     let say = plan_of(&c, &frame("say", &[]));
@@ -716,9 +741,9 @@ fn offer_ranks_feasible_rows() {
     let mut far = entity(EntityKind::Thing, &["grabbable", "edible"]);
     far.words = vec!["apple".into()];
     far.reach = false;
-    let mut f = Facts::human().with_entity(item(1), bread).with_entity(item(2), torch).with_entity(item(3), far).with_entity(EntityId::Actor(person(2)), entity(EntityKind::Person, &["alive"]));
-    f.item_kinds.insert(item(1), ItemKind::Food);
-    f.act.needs.hunger = 1.0;
+    let mut f = human_facts().with_entity(item(1), bread).with_entity(item(2), torch).with_entity(item(3), far).with_entity(EntityId::Actor(person(2)), entity(EntityKind::Person, &["alive"]));
+    f.entities.get_mut(&item(1)).unwrap().item_kind = Some(ItemKind::Food);
+    f.needs.hunger = 1.0;
     let rows = offer(&c, &f, 10, &PlainUtility, &JudgeRules::default());
     // ingest bread: reach 1 + hunger 3 = 4; ignite torch is infeasible (no fire) and dropped; cook needs fire too.
     assert_eq!(rows[0].class.as_str(), "ingest");
@@ -741,7 +766,7 @@ fn offer_ranks_feasible_rows() {
     assert_eq!(rows2.len(), OFFER_LIMIT);
     assert!(rows2.iter().any(|r| r.class.as_str() == "ignite" && r.weight == 3.0));
     // [NEW] own needs offer acts on oneself; a utility hook can reorder.
-    f.act.needs.sleep = 0.9;
+    f.needs.sleep = 0.9;
     let rows3 = offer(&c, &f, 10, &PlainUtility, &JudgeRules::default());
     assert!(rows3.iter().any(|r| r.class.as_str() == "sleep" && r.target.is_none()));
     struct Sleepy;
@@ -751,7 +776,7 @@ fn offer_ranks_feasible_rows() {
         }
     }
     assert_eq!(offer(&c, &f, 10, &Sleepy, &JudgeRules::default())[0].class.as_str(), "sleep");
-    assert_eq!(rows, offer(&c, &{ let mut g = f.clone(); g.act.needs.sleep = 0.0; g }, 10, &PlainUtility, &JudgeRules::default()), "deterministic");
+    assert_eq!(rows, offer(&c, &{ let mut g = f.clone(); g.needs.sleep = 0.0; g }, 10, &PlainUtility, &JudgeRules::default()), "deterministic");
 }
 
 // -------------------------------------------------------------------------------------------- system
@@ -847,8 +872,8 @@ fn attempt_refusals_and_time() {
     assert_eq!(rep.observation.refused.as_ref().unwrap().reason, RefuseReason::ThingNotSeen);
     assert_eq!(store.n, 0, "refusals do not consume roll numbers");
     // PY-BUG-11: too heavy to carry: the grasp was tried, its time is charged.
-    f.act.body.lift_kg = Some(10.0);
-    f.act.entities.get_mut(&item(3)).unwrap().mass_kg = Some(50.0);
+    f.body.lift_kg = Some(10.0);
+    f.entities.get_mut(&item(3)).unwrap().mass_kg = Some(50.0);
     let f = f.with_entity(EntityId::Place(PlaceId(9)), entity(EntityKind::Place, &[]));
     let rep = store.attempt(&a, &mut ids, person(1), &f, &frame("fetch", &[(Role::Patient, item(3)), (Role::Source, EntityId::Place(PlaceId(9)))]));
     let r = rep.observation.refused.unwrap();
@@ -887,7 +912,7 @@ fn long_acts_run_as_processes() {
     let mut store = ActsStore::new();
     let mut ids = IdAlloc::default();
     let mut f = kitchen().with_entity(item(8), entity(EntityKind::Thing, &["heat_source"]));
-    f.act.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
+    f.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
     let rep = store.attempt(&a, &mut ids, person(1), &f, &frame("cook", &[(Role::Patient, item(1))]));
     let pid = rep.process.unwrap();
     assert_eq!((rep.observation.done, rep.observation.feel, rep.observation.going), (false, Feel::Going, true));
@@ -918,7 +943,7 @@ fn long_acts_run_as_processes() {
     assert_ne!(pid, pid2);
     store.advance_processes(&c, &rules, &world, a.now + Span::seconds(60), 60.0);
     let mut cold = world.facts.clone();
-    cold.act.entities.remove(&item(8));
+    cold.entities.remove(&item(8));
     let world2 = World { facts: cold, tempo: 1.0, obs: vec![] };
     let reps = store.advance_processes(&c, &rules, &world2, a.now + Span::seconds(120), 60.0);
     assert_eq!((reps[0].state, reps[0].feel), (ProcState::Stopped, Feel::Stopped));
@@ -942,7 +967,7 @@ fn advance_processes_of_moves_only_the_named_actors() {
     let mut store = ActsStore::new();
     let mut ids = IdAlloc::default();
     let mut f = kitchen().with_entity(item(8), entity(EntityKind::Thing, &["heat_source"]));
-    f.act.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
+    f.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
     let mine = store.attempt(&a, &mut ids, person(1), &f, &frame("cook", &[(Role::Patient, item(1))])).process.unwrap();
     let other = store.attempt(&a, &mut ids, person(2), &f, &frame("cook", &[(Role::Patient, item(1))])).process.unwrap();
     let world = World { facts: f.clone(), tempo: 1.0, obs: vec![] };
@@ -1054,17 +1079,17 @@ mod props {
     fn arb_facts() -> impl Strategy<Value = Facts> {
         (0u8..=4, 0u8..=2, any::<bool>(), any::<bool>(), 0.0f64..1.0, proptest::collection::vec((0u64..6, any::<bool>(), any::<bool>(), 0usize..6), 0..6)).prop_map(|(tired, hands, lux, cold, pain, ents)| {
             let all = ["grabbable", "cuttable", "sharp", "breakable", "edible", "flammable"];
-            let mut f = Facts::human();
-            f.act.body.tired = tired;
-            f.act.body.free_hands = hands;
-            f.act.place.lux_ok = lux;
-            f.act.body.cold_hands = cold;
-            f.act.body.pain = pain;
+            let mut f = human_facts();
+            f.body.tired = tired;
+            f.body.free_hands = hands;
+            f.place.lux_ok = lux;
+            f.body.cold_hands = cold;
+            f.body.pain = pain;
             for (id, reach, is_held, np) in ents {
                 let mut e = entity(EntityKind::Thing, &all[..np]);
                 e.reach = reach;
                 e.held = is_held;
-                f.act.entities.insert(item(id), e);
+                f.entities.insert(item(id), e);
             }
             f
         })
@@ -1127,22 +1152,22 @@ fn grasp_slots_two_handed_and_torch() {
     assert!(judge(&c, &p, &f0).ok);
     // holding a torch in the right hand: a two-handed act is refused
     let mut f = f0.clone();
-    f.slots = Some([GraspSlot::new(SlotKind::RightHand, SlotUse::Holds(torch.clone())), GraspSlot::new(SlotKind::LeftHand, SlotUse::Free), GraspSlot::new(SlotKind::Mouth, SlotUse::Free)].into_iter().collect());
+    f.body.slots = Some([GraspSlot::new(SlotKind::RightHand, SlotUse::Holds(torch.clone())), GraspSlot::new(SlotKind::LeftHand, SlotUse::Free), GraspSlot::new(SlotKind::Mouth, SlotUse::Free)].into_iter().collect());
     assert_eq!(f.hands_for(&[]), 1);
     assert_eq!(judge(&c, &p, &f).reason, Some(RefuseReason::BodyNoHands));
     // a one-handed grasp still works
     assert!(judge(&c, &plan_of(&c, &frame("grasp", &[(Role::Patient, item(3))])), &f).ok);
     // the right hand already holds the clay: the slot counts for the act on it
-    f.slots.as_mut().unwrap()[0].state = SlotUse::Holds(clay.clone());
+    f.body.slots.as_mut().unwrap()[0].state = SlotUse::Holds(clay.clone());
     assert!(judge(&c, &p, &f).ok);
     // a lost left hand
-    f.slots.as_mut().unwrap()[1].state = SlotUse::Lost;
+    f.body.slots.as_mut().unwrap()[1].state = SlotUse::Lost;
     assert_eq!(f.hands_for(&[&clay]), 1);
     assert_eq!(judge(&c, &p, &f).reason, Some(RefuseReason::BodyNoHands));
     // derived slots of a handless beast: mouth only
     let mut b = kitchen();
-    b.act.species = beast_caps();
-    b.act.body.free_hands = 0;
+    b.species = beast_caps();
+    b.body.free_hands = 0;
     let s = b.grasp_slots();
     assert!(s.iter().all(|s| !s.kind.is_hand()));
     assert!(b.mouth_for(&[]));
@@ -1156,17 +1181,17 @@ fn grasp_slots_two_handed_and_torch() {
 fn hand_wound_lands_on_the_working_arm() {
     let knife = item(2);
     let mut f = kitchen();
-    let w = ActEffect::Wound { who: person(1), n: 1, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor };
+    let w = ActEffect::Wound { who: person(1), by: person(1), n: 1, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor };
     let part = |f: &Facts| match lower(std::slice::from_ref(&w), f).as_slice() {
         [Effect::Wound { wound, .. }] => wound.part,
         other => panic!("{other:?}"),
     };
     // derived slots: right arm (Python's choice)
     assert_eq!(part(&f), Some(BodyPart::RightArm));
-    f.slots = Some([GraspSlot::new(SlotKind::RightHand, SlotUse::Free), GraspSlot::new(SlotKind::LeftHand, SlotUse::Holds(knife.clone()))].into_iter().collect());
+    f.body.slots = Some([GraspSlot::new(SlotKind::RightHand, SlotUse::Free), GraspSlot::new(SlotKind::LeftHand, SlotUse::Holds(knife.clone()))].into_iter().collect());
     assert_eq!(f.working_arm(Some(&knife)), BodyPart::LeftArm);
     assert_eq!(part(&f), Some(BodyPart::LeftArm));
-    f.slots = Some([GraspSlot::new(SlotKind::RightHand, SlotUse::Lost), GraspSlot::new(SlotKind::LeftHand, SlotUse::Free)].into_iter().collect());
+    f.body.slots = Some([GraspSlot::new(SlotKind::RightHand, SlotUse::Lost), GraspSlot::new(SlotKind::LeftHand, SlotUse::Free)].into_iter().collect());
     assert_eq!(part(&f), Some(BodyPart::LeftArm));
 }
 
@@ -1190,9 +1215,9 @@ fn walking_met_by_speed() {
     let p = plan_of(&c, &frame("move_self", &[(Role::Destination, EntityId::Place(PlaceId(9)))]));
     let flat = plan_met(&c, &p, &f);
     let mut fast = f.clone();
-    fast.speed_m_s = Some(4.0 * MPH);
+    fast.body.speed_m_s = Some(4.0 * MPH);
     let mut bad = f.clone();
-    bad.speed_m_s = Some(f64::INFINITY);
+    bad.body.speed_m_s = Some(f64::INFINITY);
     if c.prim(Prim::MoveSelf).met == Some(MetKey::Walk) {
         assert_eq!(flat, Some(3.5));
         assert_eq!(plan_met(&c, &p, &fast), Some(5.0));
@@ -1448,14 +1473,14 @@ fn pers(n: u64) -> EntityId {
 
 #[test]
 fn derived_slots_name_what_they_hold() {
-    // s11 8.4 under derived slots (Facts.slots None): a held patient does not block its own slot.
+    // s11 8.4 under derived slots (body.slots None): a held patient does not block its own slot.
     let c = cat();
-    let mut f = Facts::human()
+    let mut f = human_facts()
         .with_entity(item(1), held(entity(EntityKind::Thing, &["grabbable"])))
         .with_entity(item(2), held(entity(EntityKind::Thing, &["grabbable"])))
         .with_entity(item(5), entity(EntityKind::Thing, &["surface", "container"]))
         .with_entity(pers(2), entity(EntityKind::Person, &[]));
-    f.act.body.free_hands = 0;
+    f.body.free_hands = 0;
     let slots = f.grasp_slots();
     assert_eq!(slots[0].state, SlotUse::Holds(item(1)));
     assert_eq!(slots[1].state, SlotUse::Holds(item(2)));
@@ -1477,14 +1502,14 @@ fn derived_slots_name_what_they_hold() {
 fn beast_grasps_then_carries_in_its_mouth() {
     // PY-BUG-5 across two acts: the mouth holds the stick, so carrying the stick is allowed.
     let c = cat();
-    let mut f = Facts::human()
+    let mut f = human_facts()
         .with_entity(item(3), entity(EntityKind::Thing, &["grabbable"]))
         .with_entity(item(5), entity(EntityKind::Thing, &[]));
-    f.act.species = beast_caps();
-    f.act.body.free_hands = 0;
+    f.species = beast_caps();
+    f.body.free_hands = 0;
     assert!(judge(&c, &plan_of(&c, &frame("grasp", &[(Role::Patient, item(3))])), &f).ok);
-    f.act.entities.get_mut(&item(3)).unwrap().held = true;
-    f.mouth_free = false;
+    f.entities.get_mut(&item(3)).unwrap().held = true;
+    f.body.mouth_free = false;
     assert_eq!(f.grasp_slots().last().unwrap().state, SlotUse::Holds(item(3)));
     let r = judge(&c, &plan_of(&c, &frame("carry", &[(Role::Patient, item(3)), (Role::Destination, item(5))])), &f);
     assert_ne!(r.reason, Some(RefuseReason::BodyNoHands));
@@ -1517,7 +1542,7 @@ fn interrupting_a_failed_process_keeps_the_mishap() {
     assert!(!out.iter().any(|e| matches!(e, ActEffect::StateChange { to, .. } if to.as_str() == HALF_STATE)));
     // Fumble: the wound stands too.
     let (mut q, _) = deferred(Degree::Fumble);
-    let wound = ActEffect::Wound { who: person(1), n: 1, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor };
+    let wound = ActEffect::Wound { who: person(1), by: person(1), n: 1, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor };
     q.effects.push(wound.clone());
     q.advance(5.0, 1.0);
     let out = q.interrupt();
@@ -1551,8 +1576,8 @@ fn class_need_refusal_charges_the_whole_plan() {
     fams.register(&haul).unwrap();
     let c = fams.catalog().unwrap();
     let mut f = kitchen().with_entity(item(5), entity(EntityKind::Thing, &[]));
-    f.act.body.lift_kg = Some(30.0);
-    f.act.entities.get_mut(&item(3)).unwrap().mass_kg = Some(80.0);
+    f.body.lift_kg = Some(30.0);
+    f.entities.get_mut(&item(3)).unwrap().mass_kg = Some(80.0);
     let fr = frame("haul_look", &[(Role::Patient, item(3)), (Role::Destination, item(5))]);
     let plan = plan_of(&c, &fr);
     let r = judge(&c, &plan, &f);
@@ -1568,8 +1593,8 @@ fn class_need_refusal_charges_the_whole_plan() {
 fn nan_mass_is_unknown() {
     let c = cat();
     let mut f = kitchen().with_entity(item(5), entity(EntityKind::Thing, &[]));
-    f.act.body.lift_kg = Some(30.0);
-    f.act.entities.get_mut(&item(3)).unwrap().mass_kg = Some(f64::NAN);
+    f.body.lift_kg = Some(30.0);
+    f.entities.get_mut(&item(3)).unwrap().mass_kg = Some(f64::NAN);
     let p = plan_of(&c, &frame("carry", &[(Role::Patient, item(3)), (Role::Destination, item(5))]));
     let r = judge(&c, &p, &f);
     assert_ne!(r.reason, Some(RefuseReason::BodyWeak));
@@ -1771,7 +1796,7 @@ fn close_day_bounds_the_log_and_keeps_going_processes() {
     let mut store = ActsStore::new();
     let mut ids = IdAlloc::default();
     let mut f = kitchen().with_entity(item(8), entity(EntityKind::Thing, &["heat_source"]));
-    f.act.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
+    f.entities.get_mut(&item(1)).unwrap().props.push(pk("cookable"));
     let cook = store.attempt(&a, &mut ids, person(1), &f, &frame("cook", &[(Role::Patient, item(1))]));
     let pid = cook.process.unwrap();
     const N: usize = 20;

@@ -47,3 +47,11 @@ The owner asked for a pure world engine, bold and complete, no book. Defaults ch
     - `we-cli` maps these errors to runtime failures (exit 4) with the stable codes `snapshot`, `sim`, `store` or the scene code; `we serve` replies with the same codes. A controller call (`submit`, `defer`, `wait`) carries the typed `EngineError` in `ControlError::Engine`, so it reports the same code, not a generic "engine".
     - The spec sketch in w1 4.1 (`fingerprint`, `save_point`) is updated to match.
     Tests read fingerprints through `tests/common::fingerprint_of`, which fails on an error or on the zero hash, so no determinism compare or golden passes on a world without a fingerprint.
+
+## Decisions 2026-12-21 (integration v3 round 1, chunk r1-act-facts-fields)
+
+21. **A mishap of a cutting or burning tool on a living patient wounds the patient (spec-acts ACTS-2; deviates from s11 3.9 "who=actor").** s11 3.9 gives every mishap wound (degree <= -3 on a primitive with a risk) to the actor. we-acts now decides the body per risk:
+    - A **cut** or **burn** risk of a **matter** primitive (cut, heat, ignite, extinguish, assemble, dismantle) is done by the tool or the heat to the thing worked on. When the step's patient is a person or a beast other than the actor, the wound lands on that patient, site `body`.
+    - Every other mishap stays the actor's own: strain (carry, exert force, break, dig), fall, a blow (strike, control a creature), choking, and any cut or burn whose patient is a thing, a substance or the actor himself (Myself).
+    - `ActEffect::Wound` gains `by` (the actor whose act caused it); `who` is the wounded body. `ActEvent::WoundInflicted` gains `victim`; its `actor` is the acting actor. A hand wound is lowered onto the actor's working arm only when `who == by`.
+    Marked `[NEW]` in we-acts `outcome.rs` (`living_patient`). A family that wants a different victim rule overrides it in `outcome_extra`.

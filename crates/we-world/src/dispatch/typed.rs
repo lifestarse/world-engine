@@ -121,7 +121,6 @@ impl<S: EventStore> Engine<S> {
     /// The world items among the entities of the facts, in id order.
     pub(crate) fn seen_items<'a>(&'a self, facts: &'a Facts) -> Vec<Seen<'a>> {
         facts
-            .act
             .entities
             .iter()
             .filter_map(|(id, e)| match id {
@@ -191,8 +190,8 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("food.{cls}: lactation is not modelled"));
         }
         let me = ActorId::Person(person);
-        let b = &facts.act.body;
-        let sp = &facts.act.species;
+        let b = &facts.body;
+        let sp = &facts.species;
         let mut actor = food::FoodActor::human(me);
         actor.alive = self.st.people.get(person).is_some_and(|p| p.core.alive);
         actor.awake = b.conscious && !b.asleep;
@@ -200,11 +199,11 @@ impl<S: EventStore> Engine<S> {
         actor.hands_free = b.free_hands;
         actor.mouth = sp.mouth;
         actor.pace = facts.tempo();
-        actor.craft = facts.act.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
+        actor.craft = facts.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
         actor.cold_hands = b.cold_hands;
         // The menu scale 0..9 of the food family from the need levels 0..1.
-        actor.hunger = facts.act.needs.hunger * 9.0;
-        actor.thirst = facts.act.needs.thirst * 9.0;
+        actor.hunger = facts.needs.hunger * 9.0;
+        actor.thirst = facts.needs.thirst * 9.0;
         let mut ff = food::FoodFacts::new(actor);
         ff.now_min = self.st.now.minute().0;
         ff.step_s = step_s;
@@ -213,7 +212,9 @@ impl<S: EventStore> Engine<S> {
             let it = s.item;
             let key = it.spec.as_str();
             let state = food_state_of(&self.acts_ext.food, it);
-            let tool = d.tools.tools.contains_key(key).then(|| key.to_string());
+            // A broken thing is no working tool (a snapped knife does not cut): the food engine
+            // reads the tool row only, so the item state decides here (REQ-ACTS-MAT-5).
+            let tool = (it.state != ItemState::Broken && d.tools.tools.contains_key(key)).then(|| key.to_string());
             if it.kind == ItemKind::Food && state.is_none() {
                 return Err(format!("food.{cls}: the food table has no row for {key}"));
             }
@@ -240,8 +241,8 @@ impl<S: EventStore> Engine<S> {
         if !c.need.heat.is_empty() && heat.is_empty() {
             return Err(format!("food.{cls}: hearths and fires of a place are not modelled"));
         }
-        let indoors = facts.act.place.indoors;
-        let here = facts.act.place.id;
+        let indoors = facts.place.indoors;
+        let here = facts.place.id;
         let (air_c, rh_pct) = self.act_air(person, indoors).map_err(|why| format!("food.{cls}: {why}"))?;
         let Some(lux) = self.act_lux(person, indoors) else {
             return Err(format!("food.{cls}: the light is unknown"));
@@ -263,7 +264,7 @@ impl<S: EventStore> Engine<S> {
             water,
             air_c,
             rh_pct,
-            sun: !indoors && !facts.act.place.rain && lux >= SUN_LUX,
+            sun: !indoors && !facts.place.rain && lux >= SUN_LUX,
             lux,
             heat,
             ..food::FoodPlace::default()
@@ -289,7 +290,7 @@ impl<S: EventStore> Engine<S> {
     /// trades and play/art/faith tables share (s12 3.2.1: a key left out is unknown and never
     /// forbids).
     pub(crate) fn known_flags(&self, person: PersonId, facts: &Facts) -> BTreeMap<String, bool> {
-        let b = &facts.act.body;
+        let b = &facts.body;
         let alive = self.st.people.get(person).is_some_and(|p| p.core.alive);
         let in_water = b.posture == we_contracts::scales::CoarsePosture::InWater;
         [
@@ -297,7 +298,7 @@ impl<S: EventStore> Engine<S> {
             ("awake", !b.asleep),
             ("conscious", b.conscious),
             ("not_in_water", !in_water),
-            ("light", facts.act.place.lux_ok),
+            ("light", facts.place.lux_ok),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -307,7 +308,7 @@ impl<S: EventStore> Engine<S> {
     /// The entities the act sees (s11 Facts entities): what the actor holds and the role
     /// targets bound to what the person perceives.
     pub(crate) fn visible_of(facts: &Facts) -> std::collections::BTreeSet<TargetRef> {
-        facts.act.entities.keys().cloned().collect()
+        facts.entities.keys().cloned().collect()
     }
 
     /// Typed facts of a craft act (s12 3.3.1): the actor from the body (hand fitness and lifting
@@ -319,8 +320,8 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("craft.{cls}: not a class of the craft table"));
         }
         let me = ActorId::Person(person);
-        let b = &facts.act.body;
-        let sp = &facts.act.species;
+        let b = &facts.body;
+        let sp = &facts.species;
         let Some(caps) = self.body_caps(person) else {
             return Err(format!("craft.{cls}: the actor has no body"));
         };
@@ -340,7 +341,7 @@ impl<S: EventStore> Engine<S> {
         a.lift_kg = b.lift_kg.unwrap_or(a.lift_kg * caps.strength.max(0.0));
         a.in_water = b.posture == we_contracts::scales::CoarsePosture::InWater;
         a.exhausted = b.tired.min(4);
-        a.skill = facts.act.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
+        a.skill = facts.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
         let mut cf = CraftFacts::new(a);
         let mut heat: Option<f64> = None;
         let mut bellows = false;
@@ -364,12 +365,12 @@ impl<S: EventStore> Engine<S> {
             bellows |= key == "bellows";
             cf.things.push(t);
         }
-        let indoors = facts.act.place.indoors;
+        let indoors = facts.place.indoors;
         let lux = self.act_lux(person, indoors).ok_or_else(|| format!("craft.{cls}: the light is unknown"))?;
         cf.place = CraftPlace {
-            id: facts.act.place.id.map(TargetRef::Place),
+            id: facts.place.id.map(TargetRef::Place),
             heat_c: heat,
-            water: self.place_is_water(person, facts.act.place.id),
+            water: self.place_is_water(person, facts.place.id),
             surface: None,
             ground: None,
             lux: Some(lux),
@@ -401,9 +402,9 @@ impl<S: EventStore> Engine<S> {
         }
         let mut x = BcFacts::new(ActorId::Person(person));
         x.flags = self.known_flags(person, facts);
-        x.hands_free = Some(facts.act.body.free_hands);
+        x.hands_free = Some(facts.body.free_hands);
         x.visible = Some(Self::visible_of(facts));
-        x.place_id = facts.act.place.id.map(TargetRef::Place);
+        x.place_id = facts.place.id.map(TargetRef::Place);
         x.tempo = facts.tempo();
         x.step_min = step_s.map(|s| s / 60.0);
         for (r, k) in [(Role::Patient, "patient"), (Role::Instrument, "instrument"), (Role::Material, "material"), (Role::Place, "place")] {
@@ -431,10 +432,10 @@ impl<S: EventStore> Engine<S> {
         let me = ActorId::Person(person);
         let mut x = TradesFacts::new(me);
         x.flags = self.known_flags(person, facts);
-        x.hands_free = Some(facts.act.body.free_hands);
+        x.hands_free = Some(facts.body.free_hands);
         x.visible = Some(Self::visible_of(facts));
-        x.place_id = facts.act.place.id.map(TargetRef::Place);
-        x.people = facts.act.place.id.map(|here| {
+        x.place_id = facts.place.id.map(TargetRef::Place);
+        x.people = facts.place.id.map(|here| {
             self.st.whereabouts.who_at(here).into_iter().filter(|a| *a != me).map(TargetRef::Actor).collect()
         });
         x.tempo = facts.tempo();

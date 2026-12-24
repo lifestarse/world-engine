@@ -905,7 +905,7 @@ mod staging_spec {
     use we_contracts::scales::{EntityKind, FrameSource, RefuseReason};
 
     fn facts(me: ActorId) -> Facts {
-        Facts::human().with_entity(Ent::Actor(me), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true })
+        we_acts::human_facts().with_entity(Ent::Actor(me), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true, item_kind: None })
     }
     fn plan(cls: &str) -> Plan {
         Plan { frame: ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] }
@@ -1182,7 +1182,7 @@ mod round5_fixes {
         use crate::family::SocialFamily;
         use crate::staging::Staged;
         use std::collections::BTreeMap;
-        use we_acts::{ActFamily, Facts, Plan};
+        use we_acts::{ActFamily, Plan};
         use we_contracts::acts::{ActFrame, EntityFacts};
         use we_contracts::keys::ClassId;
         use we_contracts::scales::{EntityKind, FrameSource};
@@ -1193,7 +1193,7 @@ mod round5_fixes {
         let fam = SocialFamily::motion().unwrap();
         let c = fam.stage(s).unwrap();
         let plan = Plan { frame: ActFrame { cls: ClassId::new(c.as_str()).unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
-        let facts = Facts::human().with_entity(Ent::Actor(p(1)), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true });
+        let facts = we_acts::human_facts().with_entity(Ent::Actor(p(1)), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true, item_kind: None });
         assert_eq!(fam.met_extra(&plan, &facts, None), Some(want));
     }
 
