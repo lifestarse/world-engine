@@ -283,6 +283,9 @@ impl EngineConfig {
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
         }
+        if let Err(x) = we_hazards::local::HazardParams::from_config(&self.sim.hazards) {
+            e.push(format!("sim.hazards: {x}"));
+        }
         e
     }
 
@@ -369,7 +372,8 @@ mod tests {
         c.first_tries = 0;
         c.scene.can_max = 2;
         c.scene.idle_moments = 0;
-        assert_eq!(c.errors().len(), 6, "{:?}", c.errors());
+        c.sim.hazards.grain_demand_elasticity = Some(0.3);
+        assert_eq!(c.errors().len(), 7, "{:?}", c.errors());
     }
 
     #[test]

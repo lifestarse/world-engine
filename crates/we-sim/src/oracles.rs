@@ -68,8 +68,8 @@ pub trait RoadOracle {
     /// Minutes from `from` to `to` inside a site for the person `who`; None = unknown or no route
     /// (the lead is then 0, w1 3.14).
     fn road_minutes(&self, who: we_core::id::PersonId, site: we_core::id::SiteId, from: we_core::id::PlaceId, to: we_core::id::PlaceId) -> Option<f64>;
-    /// \[NEW\] (spec-mind-perc:F4) The place in the open on dry land that `who` reaches soonest from
-    /// `from`: where a person runs whose home is lost. None = `from` is in the open already, nothing
+    /// \[NEW\] (spec-mind-perc:F4) The place in the open on dry land with the shortest way for `who`
+    /// from `from`: where a person runs whose home is lost. None = `from` is in the open already, nothing
     /// outside can be reached, or this oracle does not know which places are outdoors.
     fn nearest_outdoor(&self, _who: we_core::id::PersonId, _site: we_core::id::SiteId, _from: we_core::id::PlaceId) -> Option<we_core::id::PlaceId> {
         None
@@ -98,18 +98,40 @@ impl RoadOracle for GraphRoads {
         (t.minutes.is_finite() && t.minutes >= 0.0).then_some(t.minutes)
     }
 
-    fn nearest_outdoor(&self, who: we_core::id::PersonId, site: we_core::id::SiteId, from: we_core::id::PlaceId) -> Option<we_core::id::PlaceId> {
+    /// One search from `from` over the lengths of the links (unknown ones estimated by `opts`), up to
+    /// the first place in the open; of places equally far the lowest id. Not by `road_minutes`: travel
+    /// time has a floor of one minute, so the street at the door would tie with the market behind it.
+    fn nearest_outdoor(&self, _who: we_core::id::PersonId, site: we_core::id::SiteId, from: we_core::id::PlaceId) -> Option<we_core::id::PlaceId> {
+        use std::collections::BTreeMap;
         use we_contracts::scales::{Light, PlaceMedium};
+        use we_core::id::PlaceId;
         let g = self.graphs.get(&site)?;
         if g.place(from).ok()?.light == Light::Outdoor {
             return None;
         }
-        g.places
-            .iter()
-            .filter(|p| p.light == Light::Outdoor && p.medium == PlaceMedium::Land)
-            .filter_map(|p| Some((self.road_minutes(who, site, from, p.id)?, p.id)))
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-            .map(|(_, p)| p)
+        let adj = we_space::graph::adjacency(g, &self.opts);
+        // Metres from `from` of the places seen and not yet settled.
+        let mut open: BTreeMap<PlaceId, f64> = BTreeMap::from([(from, 0.0)]);
+        let mut done: BTreeSet<PlaceId> = BTreeSet::new();
+        let mut best: Option<(f64, PlaceId)> = None;
+        while let Some((m, p)) = open.iter().map(|(p, m)| (*m, *p)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))) {
+            // Places as far as the best one are still looked at: a link of 0 m can lead to a lower id.
+            if best.is_some_and(|(b, _)| m > b) {
+                break;
+            }
+            open.remove(&p);
+            done.insert(p);
+            if g.place(p).is_ok_and(|x| x.light == Light::Outdoor && x.medium == PlaceMedium::Land) && best.is_none_or(|(_, b)| p < b) {
+                best = Some((m, p));
+            }
+            for (q, (w, _)) in adj.get(&p).into_iter().flatten() {
+                if !done.contains(q) {
+                    let d = open.entry(*q).or_insert(f64::INFINITY);
+                    *d = d.min(m + w);
+                }
+            }
+        }
+        best.map(|(_, p)| p)
     }
 }
 
@@ -135,11 +157,19 @@ pub struct SimConfig {
     pub offscreen_ml_per_kg: f64,
     /// Share of drafted soldiers lost per day of an open war \[NEW\] (w1 8.10) \[unverified\].
     pub war_loss_per_day: f64,
+    /// Local hazards: the grain demand elasticity (negative) that turns a lost harvest into a price;
+    /// None = the default of s10 3.10, -0.3. A value that is not negative is a gap of every hazard day.
+    #[serde(skip_serializing_if = "is_default")]
+    pub hazards: we_contracts::config::HazardsConfig,
+}
+
+fn is_default<T: Default + PartialEq>(x: &T) -> bool {
+    *x == T::default()
 }
 
 impl Default for SimConfig {
     fn default() -> Self {
-        SimConfig { offscreen_fed: true, fine_permille: None, death_penalty: None, prison_days: 30, max_catchup_days: 400, step_limit: 100_000, offscreen_kcal_per_kg: 32.0, offscreen_ml_per_kg: 35.0, war_loss_per_day: 0.0005 }
+        SimConfig { offscreen_fed: true, fine_permille: None, death_penalty: None, prison_days: 30, max_catchup_days: 400, step_limit: 100_000, offscreen_kcal_per_kg: 32.0, offscreen_ml_per_kg: 35.0, war_loss_per_day: 0.0005, hazards: Default::default() }
     }
 }
 
@@ -165,5 +195,62 @@ impl WorldOracles {
     /// No planet model, no polity, no weather: every dependent read yields a gap.
     pub fn bare() -> WorldOracles {
         WorldOracles { model: None, cataclysm: None, polity: None, weather: None, roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
+    use we_contracts::space::{Link, Place, PlaceGraph};
+    use we_core::id::{CellId, PersonId, PlaceId, SiteId, WorldSeed};
+
+    const SITE: SiteId = SiteId { cell: CellId(1), nth: 0 };
+    const WHO: PersonId = PersonId(1);
+
+    fn place(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
+        Place { id, kind, name: String::new(), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: vec![], sky_light: None, biome: None, sight_path_m: None }
+    }
+
+    fn link(a: PlaceId, b: PlaceId, kind: LinkKind, length_m: Option<f64>) -> Link {
+        Link { a, b, kind, length_m, door_id: None }
+    }
+
+    fn roads(places: Vec<Place>, links: Vec<Link>) -> GraphRoads {
+        let g = PlaceGraph { seed: WorldSeed(1), settlement: SITE, places, links, doors: vec![], home: None, work: None };
+        GraphRoads { graphs: [(SITE, g)].into(), opts: we_space::graph::PathOpts::default() }
+    }
+
+    /// spec-mind-perc:F4: on the layout of we-world `site_graph` (street 10 m from the home, market 60 m
+    /// down the street) both walks take the least travel time of one minute. The street is the nearer
+    /// one, also when the market has the lower id.
+    #[test]
+    fn f4_the_street_at_the_door_is_nearer_than_the_market() {
+        for (market, street) in [(PlaceId(1), PlaceId(2)), (PlaceId(2), PlaceId(1))] {
+            let home = PlaceId(3);
+            let r = roads(
+                vec![place(street, PlaceKind::Street, Light::Outdoor), place(market, PlaceKind::Market, Light::Outdoor), place(home, PlaceKind::Room, Light::Indoor)],
+                vec![link(street, market, LinkKind::Street, Some(60.0)), link(street, home, LinkKind::Door, Some(10.0))],
+            );
+            assert_eq!(r.road_minutes(WHO, SITE, home, street), r.road_minutes(WHO, SITE, home, market), "the travel times tie");
+            assert_eq!(r.nearest_outdoor(WHO, SITE, home), Some(street));
+        }
+    }
+
+    /// The whole way counts, not the first link; an unknown length is estimated, not free; of places
+    /// equally far the lowest id is taken, also behind a link of 0 m.
+    #[test]
+    fn f4_the_nearest_outdoor_place_is_by_the_whole_way() {
+        let (home, hall) = (PlaceId(9), PlaceId(8));
+        let (a, b, c) = (PlaceId(3), PlaceId(2), PlaceId(1));
+        let rooms = || vec![place(home, PlaceKind::Room, Light::Indoor), place(hall, PlaceKind::Room, Light::Indoor), place(a, PlaceKind::Street, Light::Outdoor), place(b, PlaceKind::Street, Light::Outdoor), place(c, PlaceKind::Street, Light::Outdoor)];
+        let near = |links: Vec<Link>| roads(rooms(), links).nearest_outdoor(WHO, SITE, home);
+        let door = |x: PlaceId, y: PlaceId, m: f64| link(x, y, LinkKind::Door, Some(m));
+        assert_eq!(near(vec![door(home, hall, 5.0), door(hall, a, 5.0), door(home, b, 12.0)]), Some(a), "10 m through the hall, 12 m straight");
+        assert_eq!(near(vec![door(home, hall, 5.0), door(hall, a, 9.0), door(home, b, 12.0)]), Some(b), "14 m through the hall, 12 m straight");
+        assert_eq!(near(vec![door(home, a, 20.0), link(home, b, LinkKind::Street, None)]), Some(a), "an unknown length is not 0 m");
+        assert_eq!(near(vec![door(home, a, 10.0), door(home, b, 10.0)]), Some(b), "equally far");
+        assert_eq!(near(vec![door(home, a, 10.0), door(home, b, 10.0), door(a, c, 0.0)]), Some(c), "equally far behind a link of 0 m");
+        assert_eq!(near(vec![door(home, hall, 5.0)]), None, "no way out");
     }
 }

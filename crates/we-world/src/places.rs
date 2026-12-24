@@ -3,7 +3,9 @@
 //! `WorldState` holds no `PlaceGraph` (requests/we-sim.md item 27), so the facade derives one per
 //! site from what the state stores: the addresses of the residents (`we_sim::homes`), their
 //! occupations and the site record. Place ids are derived from `(site, natural key)`, so the graph
-//! is identical after a reload and grows deterministically when residents materialise.
+//! grows deterministically when residents materialise. The graphs in use are rebuilt by
+//! `Engine::refresh_places`; when the state has moved on from them they are saved with the snapshot
+//! (`Snapshot.places`), so a reopened world has the graphs it was closed with.
 //!
 //! Layout: one street; one dwelling per address behind a door; one workplace per occupation; a
 //! market; a water place when the site record says there is open water. Areas are per-capita
@@ -33,7 +35,7 @@ pub const MARKET_M2: f64 = 400.0;
 pub const WATER_M2: f64 = 400.0;
 
 /// The derived graph of one site with its key index.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SiteGraph {
     pub graph: PlaceGraph,
     pub keys: BTreeMap<String, PlaceId>,

@@ -1376,6 +1376,7 @@ mod tests {
         let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
         let run = e.scenes.get_mut(&id).unwrap();
         let start = we_links::hazards::window(&run.scene).0;
+        let place = run.scene.place;
         let h = &mut run.scene.hazards;
         assert!(h.building.take().is_some(), "the link knows the building");
         for k in 0..2 {
@@ -1396,14 +1397,20 @@ mod tests {
         }
         e.advance(Span::minutes(5)).unwrap();
         assert!(!e.open_scenes().contains(&id), "20 moments of 6 s are over");
-        let gaps = e
+        // The event log holds a gap as `core.gap`, not as a `SimEvent`.
+        let gaps: Vec<Option<String>> = e
             .god()
-            .events_of::<we_sim::SimEvent>()
+            .events_of::<we_core::event::GapReported>()
             .unwrap()
             .into_iter()
-            .filter(|ev| matches!(ev, we_sim::SimEvent::Gap { code } if code.starts_with("hazards.no_building:")))
-            .count();
-        assert_eq!(gaps, 1, "two waves, one missing building");
+            .filter(|g| g.code == "hazards.no_building")
+            .map(|g| g.subject)
+            .collect();
+        assert_eq!(
+            gaps,
+            [Some(format!("Hazards: {place:?}"))],
+            "two waves, one missing building"
+        );
         for q in [p[0], p[1]] {
             assert!(e.st.people.get(q).unwrap().core.alive, "no harm without a class");
         }

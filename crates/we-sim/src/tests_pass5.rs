@@ -200,19 +200,19 @@ fn an_npc_commutes_to_work_and_home_again() {
     let (home, work) = (PlaceId(71), PlaceId(70));
     st.people.get_mut(me).expect("me").ext.home = Some(home);
     st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job").place = Some(work);
-    assert_eq!(commute_target(&st, me, "work"), None, "not placed: not moved");
+    assert_eq!(commute_target(&st, me, "work", now), None, "not placed: not moved");
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: home, pos: None } }], None, now).expect("move");
-    assert_eq!(commute_target(&st, me, "work"), Some(work));
-    assert_eq!(commute_target(&st, me, "sleep"), None, "already home");
+    assert_eq!(commute_target(&st, me, "work", now), Some(work));
+    assert_eq!(commute_target(&st, me, "sleep", now), None, "already home");
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: work, pos: None } }], None, now).expect("move");
     let day = st.clock_of(me).local(now).day;
     assert_eq!(st.people.get(me).and_then(|p| p.ext.arrived_work).map(|(d, _)| d), Some(day), "arriving at the workplace is the attendance");
-    assert_eq!(commute_target(&st, me, "work"), None, "already at work");
-    assert_eq!(commute_target(&st, me, "talk"), None, "colleagues talk at work");
-    assert_eq!(commute_target(&st, me, "drink"), None);
-    assert_eq!(commute_target(&st, me, "sleep"), Some(home));
+    assert_eq!(commute_target(&st, me, "work", now), None, "already at work");
+    assert_eq!(commute_target(&st, me, "talk", now), None, "colleagues talk at work");
+    assert_eq!(commute_target(&st, me, "drink", now), None);
+    assert_eq!(commute_target(&st, me, "sleep", now), Some(home));
     st.people.get_mut(me).expect("me").control = crate::state::ControlKind::External(we_contracts::keys::ControllerId(1));
-    assert_eq!(commute_target(&st, me, "sleep"), None, "a controlled person goes where the controller says");
+    assert_eq!(commute_target(&st, me, "sleep", now), None, "a controlled person goes where the controller says");
 }
 
 #[test]

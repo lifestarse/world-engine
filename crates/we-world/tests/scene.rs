@@ -483,12 +483,13 @@ fn scene_rows(e: &Engine<MemStore>, id: we_core::id::SceneId) -> Vec<WorldEvent>
 
 fn scene_gaps(e: &Engine<MemStore>) -> Vec<String> {
     e.god()
-        .events_of::<we_sim::SimEvent>()
+        .events_of::<we_core::event::GapReported>()
         .unwrap()
         .into_iter()
-        .filter_map(|s| match s {
-            we_sim::SimEvent::Gap { code } if code.starts_with("world.scene.") => Some(code),
-            _ => None,
+        .filter(|g| g.code.starts_with("world.scene."))
+        .map(|g| match g.subject {
+            Some(s) => format!("{}:{s}", g.code),
+            None => g.code,
         })
         .collect()
 }

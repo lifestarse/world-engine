@@ -22,7 +22,8 @@ impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
     /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). The save's
-    /// format, engine, RNG and embedded-data versions must be this build's. Appends a `Resumed` row.
+    /// format, engine, RNG and embedded-data versions and its snapshot format must be this build's
+    /// (`LoadError::VersionMismatch`). Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
     }
@@ -45,7 +46,8 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        let snap = read_snapshot(&bytes).map_err(LoadError::Snapshot)?;
+        // A snapshot of another format is a version mismatch too: the manifest does not name it.
+        let snap = read_snapshot(&bytes)?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -102,7 +104,7 @@ impl<S: EventStore> Engine<S> {
             acts_ext: Default::default(),
         };
         e.or.cfg = e.cfg.sim.clone();
-        e.load_snapshot(&bytes).map_err(LoadError::Snapshot)?;
+        e.load_snapshot(&bytes)?;
         // Only the rows after the mark of the loaded snapshot are read and replayed (T6): the
         // log before it is not read a second time. The latest mark is always on the live line
         // (a rollback appends its own after the branch row).
@@ -283,14 +285,13 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe = read_snapshot(&kept).map_err(RollbackError::Snapshot)?;
+        let probe = read_snapshot(&kept)?;
         if probe.seed != self.seed {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
         let at = self.st.now;
         let bytes = self.record.rewind(to, at)?;
-        self.load_snapshot(&bytes)
-            .map_err(RollbackError::Snapshot)?;
+        self.load_snapshot(&bytes)?;
         self.rows_since_snapshot = 0;
         let fingerprint = self
             .fingerprint()
@@ -409,5 +410,44 @@ fn same_outcome(
         (Ok(None), None) | (Err(_), None) => Ok(()),
         (Ok(a), b) => Err(format!("{what} opened {a:?} on replay, the log {b:?}")),
         (Err(e), Some(b)) => Err(format!("{what} failed on replay ({e}), the log opened {b:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::id::WorldSeed;
+    use we_core::record::{MemStore, SnapshotWrite};
+
+    /// A healthy store whose save point is of an older snapshot format (its scene lacks fields this
+    /// format requires): the rollback names the format and changes nothing, the open is a version
+    /// mismatch. Neither reports the first missing field.
+    #[test]
+    fn an_older_save_point_is_refused_by_its_format_on_rollback_and_open() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 4;
+        let mut e =
+            Engine::genesis(WorldSeed(7), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&e.snapshot_bytes().unwrap()).unwrap();
+        old["format"] = serde_json::json!(3);
+        old["scenes"] = serde_json::json!([{ "id": 1 }]);
+        let bytes = serde_json::to_vec(&old).unwrap();
+        let head = e
+            .record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .unwrap();
+        let before = e.fingerprint().unwrap();
+
+        let refused = e.rollback(head.seq).unwrap_err().to_string();
+        assert!(refused.contains("snapshot format 3"), "{refused}");
+        assert_eq!(e.record.head().seq, head.seq, "a refused rollback logs nothing");
+        assert_eq!(e.fingerprint().unwrap(), before);
+
+        match Engine::open(e.into_store(), None).map(|_| ()) {
+            Err(LoadError::VersionMismatch { save, .. }) => assert_eq!(save, "snapshot format 3"),
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
     }
 }

@@ -381,9 +381,9 @@ pub fn cmd_serve(a: &ServeArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
 }
 
 /// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
-/// manifest (`Record::verify`), the versions of this build, the world file and, with
-/// `--replay`, a full open of the world on an in-memory copy. Exit 2 on any problem, 3 on a
-/// version mismatch.
+/// manifest (`Record::verify`), the versions of this build, the format of the current snapshot, the
+/// world file and, with `--replay`, a full open of the world on an in-memory copy. Exit 2 on any
+/// problem, 3 on a version mismatch (another build, other embedded data or another snapshot format).
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -400,12 +400,25 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     if let Some(p) = manifest_problem {
         problems.push(json!(p));
     }
+    // [NEW] A snapshot of another format belongs to another build: this one refuses to open it.
+    let mut save_format: Option<u32> = None;
     let report = match Record::open(store) {
         Ok(rec) => {
             let rep = rec.verify();
             let ro = rec.read_only_reason().map(str::to_string);
             for p in &rep.problems {
                 problems.push(val(p));
+            }
+            match rec.load_snapshot() {
+                Ok(Some(bytes)) => match we_world::engine::snapshot_format(&bytes) {
+                    Ok(f) => save_format = Some(f),
+                    Err(_) => problems.push(json!("snapshot")),
+                },
+                // a save without a snapshot has no format to compare
+                Ok(None) => {}
+                // the report has named what is wrong with it, unless its own checks passed
+                Err(_) if rep.ok => problems.push(json!("snapshot")),
+                Err(_) => {}
             }
             json!({
                 "ok": rep.ok,
@@ -453,6 +466,8 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"present": true, "error": e.detail})
         }
     };
+    let format_ok = save_format.is_none_or(|f| f == we_world::engine::SNAPSHOT_FORMAT);
+    let mut replay_version_ok = true;
     let replay = if a.replay {
         match DirStore::open_read_only(&a.dir)
             .map_err(CliError::from)
@@ -468,6 +483,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             },
             Err(err) => {
                 problems.push(json!("replay"));
+                replay_version_ok = err.exit != EXIT_VERSION;
                 json!({"ok": false, "error": {"code": err.code, "detail": err.detail}})
             }
         }
@@ -483,10 +499,13 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     if have.is_some() && !data_ok {
         problems.push(json!("data"));
     }
+    if !format_ok {
+        problems.push(json!("snapshot_format"));
+    }
     let ok = rec_ok && version_ok && data_ok && problems.is_empty();
     let exit = if have.is_none() {
         EXIT_VERIFY
-    } else if !version_ok || !data_ok {
+    } else if !version_ok || !data_ok || !format_ok || !replay_version_ok {
         EXIT_VERSION
     } else if !ok {
         EXIT_VERIFY
@@ -504,6 +523,8 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                 "engine": val(&want),
                 "match": version_ok,
                 "data_match": data_ok,
+                "save_snapshot_format": save_format,
+                "engine_snapshot_format": we_world::engine::SNAPSHOT_FORMAT,
             },
             "world_file": world,
             "replay": replay,

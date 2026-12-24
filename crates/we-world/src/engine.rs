@@ -9,7 +9,7 @@
 //! into calls (step-size independence outside long skips).
 use crate::config::EngineConfig;
 use crate::control::Session;
-use crate::error::{EngineError, GenesisError};
+use crate::error::{EngineError, GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis::{self, Derived, GenesisInfo};
 use crate::places::{site_graph, SiteGraph};
@@ -32,8 +32,15 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
 /// daily again and is refused. 4: the hazard state of an open scene carries the offset of the
-/// site's ledger clock (`HazardScene.ledger_off_min`), its building and its frights; a format-3
-/// scene has no offset and would read the ledger on the wrong clock.
+/// site's ledger clock (`HazardScene.ledger_off_min`), its building, the homes of the settlement
+/// (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`), and the
+/// scene run the number of link gaps already logged (`SceneRun.diag_logged`); a format-3 scene has
+/// no offset and would read the ledger on the wrong clock. The place graphs in use are saved while
+/// the state has moved on from them (`Snapshot.places`).
+///
+/// The number is all that tells two layouts apart at a load, so one number never stands for two
+/// layouts: a merge that brings in another layout takes the next free number and says here what
+/// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 24).
 pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
@@ -104,23 +111,68 @@ pub(crate) struct Snapshot {
     /// World-side state of the act families (absent while empty).
     #[serde(default)]
     pub acts_ext: crate::dispatch::ActsExt,
+    /// The place graphs in use, when they are not those of the state: they are rebuilt once per
+    /// standard day (`Engine::refresh_places`), so a home lost, a birth or a death since then is
+    /// not in them yet. Absent = the graphs of the state.
+    #[serde(default)]
+    pub places: Option<BTreeMap<SiteId, SiteGraph>>,
 }
 
-/// Reads a snapshot of this format. The format is checked before the rest is parsed, so a save of
-/// another format is refused as such and not by the first field it lacks.
-pub(crate) fn read_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
+/// Why snapshot bytes were refused. A save of another format is healthy, only not this build's:
+/// it is kept apart from bytes that do not parse (ARCHITECTURE.md 10.3: exit 3, not 2).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SnapshotReadError {
+    #[error("snapshot format {save} (engine {engine})")]
+    Format { save: u32, engine: u32 },
+    #[error("{0}")]
+    Unreadable(String),
+    #[error("snapshot of another world")]
+    OtherWorld,
+}
+
+impl From<SnapshotReadError> for LoadError {
+    fn from(e: SnapshotReadError) -> LoadError {
+        match e {
+            SnapshotReadError::Format { save, engine } => LoadError::VersionMismatch {
+                save: format!("snapshot format {save}"),
+                engine: format!("snapshot format {engine}"),
+            },
+            SnapshotReadError::Unreadable(_) | SnapshotReadError::OtherWorld => {
+                LoadError::Snapshot(e.to_string())
+            }
+        }
+    }
+}
+
+impl From<SnapshotReadError> for RollbackError {
+    fn from(e: SnapshotReadError) -> RollbackError {
+        RollbackError::Snapshot(e.to_string())
+    }
+}
+
+/// \[NEW\] The format number of a snapshot of any format, without reading the rest (`we verify`
+/// compares it with `SNAPSHOT_FORMAT`); the error says why the bytes are no snapshot.
+pub fn snapshot_format(bytes: &[u8]) -> Result<u32, String> {
     #[derive(Deserialize)]
     struct Head {
         format: u32,
     }
-    let head: Head = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
-    if head.format != SNAPSHOT_FORMAT {
-        return Err(format!(
-            "snapshot format {} (engine {})",
-            head.format, SNAPSHOT_FORMAT
-        ));
+    canon::from_json_bytes::<Head>(bytes)
+        .map(|h| h.format)
+        .map_err(|e| e.to_string())
+}
+
+/// Reads a snapshot of this format. The format is checked before the rest is parsed, so a save of
+/// another format is refused as such and not by the first field it lacks.
+pub(crate) fn read_snapshot(bytes: &[u8]) -> Result<Snapshot, SnapshotReadError> {
+    let save = snapshot_format(bytes).map_err(SnapshotReadError::Unreadable)?;
+    if save != SNAPSHOT_FORMAT {
+        return Err(SnapshotReadError::Format {
+            save,
+            engine: SNAPSHOT_FORMAT,
+        });
     }
-    canon::from_json_bytes(bytes).map_err(|e| e.to_string())
+    canon::from_json_bytes(bytes).map_err(|e| SnapshotReadError::Unreadable(e.to_string()))
 }
 
 fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
@@ -144,6 +196,8 @@ struct SnapshotRef<'a> {
     ended: bool,
     #[serde(skip_serializing_if = "acts_ext_idle")]
     acts_ext: &'a crate::dispatch::ActsExt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    places: Option<&'a BTreeMap<SiteId, SiteGraph>>,
 }
 
 /// The engine facade.
@@ -164,7 +218,8 @@ pub struct Engine<S: EventStore> {
     pub(crate) next_controller: u64,
     pub(crate) reported_dead: BTreeSet<ControllerId>,
     pub(crate) ended: bool,
-    /// Derived: the place graph of every site with materialised people.
+    /// Derived: the place graph of every site with materialised people, as of the last
+    /// `refresh_places` (saved only while the state has moved on: `Snapshot.places`).
     pub(crate) graphs: BTreeMap<SiteId, SiteGraph>,
     /// Derived: the statistical resident roster of the home settlement (owner decision 10).
     pub(crate) roster: genesis::Roster,
@@ -347,6 +402,7 @@ impl<S: EventStore> Engine<S> {
             reported_dead: self.reported_dead.iter().copied().collect(),
             ended: self.ended,
             acts_ext: &self.acts_ext,
+            places: (self.graphs != self.graphs_of_state()).then_some(&self.graphs),
         };
         canon::to_canon_bytes(&snap).map_err(|e| EngineError::Snapshot(e.to_string()))
     }
@@ -427,15 +483,18 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Logs the gaps the links noted in a scene (`Scene.diag`) since the last call: `logged` counts
-    /// the rows already taken over. The world reports each (code, subject) once, as every gap.
+    /// the rows already taken over. The subject leads with the link that noted the gap (w2 3.1:
+    /// `scene_end: <link>: <msg>`), so equal texts of two links stay two gaps, each with its
+    /// source. The world reports each of them once, as every gap.
     pub(crate) fn log_link_gaps(&mut self, s: &we_links::Scene, logged: &mut usize) {
         let evs: Vec<SimEvent> = s
             .diag
             .iter()
             .skip(*logged)
             .filter_map(|d| {
+                let about = format!("{:?}: {}", d.link, d.subject);
                 self.st
-                    .report_gap(we_core::gap::Gap::owned(d.code.clone()).about(&d.subject))
+                    .report_gap(we_core::gap::Gap::owned(d.code.clone()).about(about))
             })
             .collect();
         *logged = s.diag.len();
@@ -513,9 +572,8 @@ impl<S: EventStore> Engine<S> {
 
     // ---- derived place graphs -----------------------------------------------------------------
 
-    /// Rebuilds the place graphs of the sites with materialised people, puts people without a
-    /// place at their home and hands the graphs to the road oracle (requests/we-sim.md item 28).
-    pub(crate) fn refresh_places(&mut self) {
+    /// The place graphs of the sites with materialised people, as the state has them now.
+    fn graphs_of_state(&self) -> BTreeMap<SiteId, SiteGraph> {
         let mut sites: BTreeSet<SiteId> = BTreeSet::new();
         for (_, p) in self.st.people.iter() {
             if p.core.alive {
@@ -532,6 +590,24 @@ impl<S: EventStore> Engine<S> {
             });
             graphs.insert(site, site_graph(&self.st, site, water));
         }
+        graphs
+    }
+
+    /// Takes `graphs` into use, also as the road oracle (requests/we-sim.md item 28).
+    fn use_graphs(&mut self, graphs: BTreeMap<SiteId, SiteGraph>) {
+        let roads = we_sim::oracles::GraphRoads {
+            graphs: graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect(),
+            opts: Default::default(),
+        };
+        self.or.roads = Some(Arc::new(roads));
+        self.graphs = graphs;
+    }
+
+    /// Rebuilds the place graphs from the state, takes them into use and puts people without a
+    /// place at their home. This moves people, so it runs at fixed instants and inputs only, never
+    /// at a load (`load_snapshot`).
+    pub(crate) fn refresh_places(&mut self) {
+        let graphs = self.graphs_of_state();
         let mut moves: Vec<(PersonId, PlaceId, Option<PlaceId>)> = Vec::new();
         for (pid, p) in self.st.people.iter() {
             if !p.core.alive {
@@ -568,12 +644,7 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
-        let roads = we_sim::oracles::GraphRoads {
-            graphs: graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect(),
-            opts: Default::default(),
-        };
-        self.or.roads = Some(Arc::new(roads));
-        self.graphs = graphs;
+        self.use_graphs(graphs);
     }
 
     /// The place of a person and the graph it belongs to.
@@ -998,10 +1069,12 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
-    pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
+    /// The place graphs are those the saved world was using, and nobody is moved: a refresh here
+    /// would come earlier than in the world that ran on, and change its state and decisions.
+    pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), SnapshotReadError> {
         let snap = read_snapshot(bytes)?;
         if snap.seed != self.seed || snap.spec != self.spec {
-            return Err("snapshot of another world".to_string());
+            return Err(SnapshotReadError::OtherWorld);
         }
         self.st = snap.state;
         self.link = snap.link;
@@ -1022,7 +1095,8 @@ impl<S: EventStore> Engine<S> {
         for s in self.sessions.values_mut() {
             s.scripted = false;
         }
-        self.refresh_places();
+        let graphs = snap.places.unwrap_or_else(|| self.graphs_of_state());
+        self.use_graphs(graphs);
         Ok(())
     }
 }
@@ -1088,12 +1162,165 @@ mod tests {
         old["scenes"] = serde_json::json!([{ "id": 1 }]);
         let unreadable = serde_json::to_vec(&old).expect("bytes");
         let err = read_snapshot(&unreadable).err().expect("a scene without its fields");
-        assert!(!err.contains("snapshot format"), "{err}");
+        assert!(matches!(err, SnapshotReadError::Unreadable(_)), "{err:?}");
+        assert!(matches!(LoadError::from(err), LoadError::Snapshot(_)));
         old["format"] = serde_json::json!(3);
         let old = serde_json::to_vec(&old).expect("bytes");
-        let want = format!("snapshot format 3 (engine {SNAPSHOT_FORMAT})");
+        let want = SnapshotReadError::Format {
+            save: 3,
+            engine: SNAPSHOT_FORMAT,
+        };
         assert_eq!(read_snapshot(&old).err(), Some(want.clone()));
         assert_eq!(e.load_snapshot(&old), Err(want));
+    }
+
+    /// The manifest versions of a save do not name the snapshot format, so an older snapshot is found
+    /// only when it is read: still a version mismatch, not a corrupt save.
+    #[test]
+    fn a_save_of_another_snapshot_format_is_a_version_mismatch() {
+        let mut e = bare(7, 4);
+        let bytes = e.snapshot_bytes().expect("snapshot");
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        old["format"] = serde_json::json!(3);
+        let bytes = serde_json::to_vec(&old).expect("bytes");
+        // A healthy store: the snapshot matches its mark.
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("commit");
+        match Engine::open(e.into_store(), None).map(|_| ()) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 3");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
+    }
+
+    /// A home lost at the site's local midnight stays in the place graphs until the next standard
+    /// midnight, and who flees reads them. A save in between keeps them: the reopened and the rolled
+    /// back world hold the same state, and the reopened one runs on as the one that never stopped.
+    #[test]
+    fn a_reopened_world_keeps_the_places_of_a_home_just_lost() {
+        use we_core::time::LocalDay;
+        let mut e = bare(74, 5);
+        assert!(e.graphs == e.graphs_of_state(), "fresh after genesis");
+        let site = e.info.home_site;
+        let clock = e.st.sites.get(site).expect("home site").clock(e.st.epoch);
+        let ended = clock.local(e.st.now).day;
+        let midnight = clock.day_start(LocalDay(ended.0 + 1));
+        e.advance(midnight.since(e.st.now)).expect("advance");
+        assert_eq!(e.st.now, midnight);
+        let into_day = midnight.minute().0.rem_euclid(STD_DAY_MINUTES);
+        let left = STD_DAY_MINUTES - into_day;
+        assert!(into_day != 0 && left < 60, "the site lies east of longitude 0: {into_day}");
+
+        // Every house burns in the daily pass of the day that ended, and the survivors panic.
+        let ev = we_sim::wide::house_fires(&mut e.st, &e.or, site, ended, midnight, 1.0);
+        e.log_sim(ev);
+        let now = midnight.minute().0;
+        let alive: Vec<PersonId> =
+            e.st.people
+                .iter()
+                .filter(|(_, p)| p.core.alive)
+                .map(|(id, _)| id)
+                .collect();
+        for pid in &alive {
+            let p = e.st.people.get_mut(*pid).expect("alive");
+            p.mind.fear = we_mind::mind::morale::FearAnchor { m: now, v: 90.0 };
+            let old = std::mem::replace(&mut p.plan.busy_until, now);
+            e.st.schedule_wake(*pid, Some(old));
+        }
+        assert!(e.graphs != e.graphs_of_state(), "the burnt homes are still in the graphs");
+        let targets = |e: &Engine<MemStore>| -> Vec<Option<PlaceId>> {
+            alive
+                .iter()
+                .map(|p| we_sim::action::flee_target(&e.st, &e.or, *p, e.st.now))
+                .collect()
+        };
+        let sims = |e: &Engine<MemStore>| e.god().events_of::<SimEvent>().expect("events");
+        let (saved, run_to) = (e.fingerprint().expect("fingerprint"), targets(&e));
+        assert!(run_to.iter().any(Option::is_some), "somebody has to get out");
+
+        let sp = e.save_point().expect("save point");
+        let mut again = Engine::open(e.record.store().clone(), None).expect("open");
+        assert_eq!(again.fingerprint().expect("fingerprint"), saved);
+        assert_eq!(again.graphs, e.graphs);
+        assert_eq!(targets(&again), run_to);
+
+        // The next hour, over the standard midnight that brings the graphs up to date.
+        let before = sims(&e).len();
+        e.advance(Span::minutes(60)).expect("advance");
+        again.advance(Span::minutes(60)).expect("advance");
+        assert_eq!(sims(&again), sims(&e));
+        assert_eq!(again.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
+        let fled = sims(&e)[before..]
+            .iter()
+            .any(|ev| matches!(ev, SimEvent::Action { verb, done: true, .. } if verb.as_str() == we_sim::action::FLEE));
+        assert!(fled, "nobody ran out of the burnt houses");
+
+        e.rollback(sp).expect("rollback");
+        assert_eq!(e.fingerprint().expect("fingerprint"), saved);
+        assert_eq!(targets(&e), run_to);
+    }
+
+    /// Two links whose scene end fails with the same text leave two gaps, each naming its link.
+    #[test]
+    fn a_link_gap_names_its_link() {
+        use we_contracts::keys::SceneKey;
+        use we_contracts::scales::{CastTier, SceneKind};
+        use we_contracts::scene::{CastRole, SceneLog, SceneSpec};
+        struct FailsToEnd(LinkId);
+        impl we_links::Link for FailsToEnd {
+            fn id(&self) -> LinkId {
+                self.0
+            }
+            fn scene_end(
+                &self,
+                _s: &mut we_links::Scene,
+                _w: &mut we_links::LinkWorld<'_>,
+                _l: Option<&SceneLog>,
+            ) -> Result<(), String> {
+                Err("boom".to_string())
+            }
+        }
+        let links: Vec<Box<dyn we_links::Link>> = vec![
+            Box::new(FailsToEnd(LinkId::Body)),
+            Box::new(FailsToEnd(LinkId::Fire)),
+        ];
+        let mut e = bare(61, 4);
+        e.set_links(Box::leak(Box::new(LinkRegistry::build(links).expect("registry"))));
+        let head = ActorId::Person(e.info.head.expect("head"));
+        let spec = SceneSpec {
+            key: SceneKey::new("t.gaps").expect("key"),
+            kind: SceneKind::Daily,
+            place: e.st.whereabouts.place_of(head).expect("placed"),
+            start: e.st.now,
+            step: Span::seconds(6),
+            cast: vec![CastRole {
+                actor: head,
+                tier: CastTier::Lead,
+                side: None,
+                group: None,
+                at_m: None,
+                face_deg: None,
+            }],
+            ends: Vec::new(),
+            max_moments: 5,
+            beats: Vec::new(),
+        };
+        let id = e.open_scene(spec).expect("scene");
+        e.close_scene(id, "test", None).expect("close");
+        e.commit(false, false).expect("commit");
+        // The event log holds a gap as `core.gap`, not as a `SimEvent`.
+        let gaps: Vec<String> = e
+            .god()
+            .events_of::<we_core::event::GapReported>()
+            .expect("events")
+            .into_iter()
+            .filter(|g| g.code == "scene_end")
+            .filter_map(|g| g.subject)
+            .collect();
+        assert_eq!(gaps, ["Body: boom", "Fire: boom"]);
     }
 
     /// A world whose snapshot canon refuses (a non-finite number) has no fingerprint and no save

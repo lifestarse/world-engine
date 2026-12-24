@@ -511,7 +511,8 @@ impl Validate for BodyConfig {
         if lv.windows(2).any(|w| w[0] > w[1]) {
             e.push(ConfigError::new("body.arousal_fear_level", InvalidReason::Other("not ascending")));
         }
-        // [NEW] A state without a level has no arousal floor; without the panic one no hazard makes anyone flee.
+        // [NEW] A state without a level has no arousal floor; without the panic one a mostly
+        // survivable hazard never reaches the flee threshold (a threat that reaches it by itself needs no panic).
         if lv.len() < FearState::ALL.len() {
             e.push(ConfigError::new("body.arousal_fear_level", InvalidReason::Other("a fear state has no level")));
         }

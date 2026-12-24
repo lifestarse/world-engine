@@ -485,15 +485,13 @@ impl Link for SocietyLink {
         }
         Ok(())
     }
-    /// Holding actors do not flee.
+    /// Fades the orders and announces who surrenders. That a holder does not flee is the rule of the
+    /// space and fight links (`holds_ground`): an outcome of the scene, not a gap, so nothing is
+    /// noted here.
     fn resolve(&self, s: &mut Scene, moves: &Moves) -> LinkResult<Vec<SceneEvent>> {
         let mut out = Vec::new();
         crate::social::fade_orders(s, moves);
         for (a, m) in moves {
-            // the space and fight links keep a holder in place; the diag records the refused flight
-            if (m.verb.as_deref() == Some("flee") || m.fight.as_deref() == Some("flee")) && holds_ground(s, *a) {
-                s.diag.push(crate::scene::Diag { link: LinkId::Society, code: "hold.no_flee".into(), subject: a.to_string() });
-            }
             if m.verb.as_deref() == Some("surrender") {
                 out.push(SceneEvent::new(SceneEventKind::Captive { state: "surrendered".into() }, Some(*a), s.moment));
             }

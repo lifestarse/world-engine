@@ -356,12 +356,12 @@ fn wspec06_roles_pay_their_road() {
     st.people.get_mut(me).expect("me").ext.home = Some(home);
     st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job").place = Some(work);
     place(&mut st, &or, me, home);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work), 18);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep), 0, "already home");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work, st.now), 18);
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep, st.now), 0, "already home");
     place(&mut st, &or, me, work);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work), 0, "already at work");
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep), 18);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Drink), 0, "drinks where it stands");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work, st.now), 0, "already at work");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep, st.now), 18);
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Drink, st.now), 0, "drinks where it stands");
 }
 
 /// spec-mind-perc:F3 + F4: the NPC view has personality, decayed fear and partner closeness.
@@ -1122,13 +1122,15 @@ fn f4_a_person_caught_by_a_hazard_is_frightened() {
 }
 
 /// spec-mind-perc:F4: the whole chain from the event to the flight, driven by the world clock alone.
-/// People are out in the street in the middle of the night (most of them asleep until morning) when
+/// People who are busy until after midnight (most of them asleep until morning) are out in the street
+/// a minute before it, put there because the evening's household verbs lead everybody home. Then
 /// the daily pass at local midnight applies a quake that brings down half of the houses. The
 /// survivors meet the s06 fear save. Who is frightened past the flee threshold and still has a home
-/// breaks off the current action, wakes, and runs there at that same minute, while the panic (900)
-/// still beats the night's sleep (800). Who lost the home does not run into its ruins, and the rest
-/// keep the fear of the threat itself (5 in a standing house, 10 in a collapsed one) and do not run.
-/// Nothing touches the plans or the needs by hand after the hazard.
+/// breaks off the current action, wakes, and runs there at that same minute, before the night's sleep
+/// and before the thirst of the hours since supper (`f4_a_panic_comes_before_every_need`). Who lost
+/// the home does not run into its ruins, and the rest keep the fear of the threat itself (5 in a
+/// standing house, 10 in a collapsed one) and do not run. Nothing touches the plans or the needs by
+/// hand after the hazard.
 #[test]
 fn f4_a_person_caught_in_a_quake_flees_home() {
     use we_hazards::local::{burning_at, HazardEvent, HazardKind};
@@ -1139,7 +1141,7 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
         let street = PlaceId(80);
         for (i, pid) in residents.iter().enumerate() {
             st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
-            place(&mut st, &or, *pid, street);
+            place(&mut st, &or, *pid, PlaceId(900 + i as u64));
         }
         let d0 = first_day(&st, site_a());
         let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
@@ -1151,7 +1153,14 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
         }
         let at = day_end(&st, site_a(), d0);
         let pm = at.minute().0;
-        let ev = crate::daily::advance(&mut st, &or, &mut NoExecutor, at.saturating_add(we_core::time::Span::minutes(1))).expect("advance");
+        let minute = |n: i64| at.saturating_add(we_core::time::Span::minutes(n));
+        let mut ev = crate::daily::advance(&mut st, &or, &mut NoExecutor, minute(-1)).expect("advance");
+        // who would decide again by the end of the test anyway is left out
+        let busy: Vec<PersonId> = residents.into_iter().filter(|pid| st.people.get(*pid).is_some_and(|p| p.core.alive && p.plan.busy_until > pm + 1)).collect();
+        for pid in &busy {
+            place(&mut st, &or, *pid, street);
+        }
+        ev.extend(crate::daily::advance(&mut st, &or, &mut NoExecutor, minute(1)).expect("advance"));
         let limit = or.mind.morale.flee_threshold;
         let flights = |me: PersonId| -> Vec<Instant> {
             ev.iter()
@@ -1163,7 +1172,7 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
         };
         // asleep at midnight: the sleep began before it and was to end after it
         let slept = |me: PersonId| ev.iter().any(|e| matches!(e, SimEvent::Action { actor, verb, done: true, start, end, .. } if *actor == ActorId::Person(me) && verb.as_str() == "sleep" && *start < at && *end > at));
-        for me in residents {
+        for me in busy {
             let p = st.people.get(me).expect("p");
             if !p.core.alive {
                 continue;
@@ -1171,7 +1180,7 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
             let here = st.whereabouts.place_of(ActorId::Person(me));
             let ledger = &st.sites.get(site_a()).expect("site").hazards;
             let home = p.ext.home.expect("home");
-            let standing = p.ext.displaced.is_none() && !burning_at(ledger, home, (d0 + 1) * day_min) && ledger.damage.get(&home).is_none_or(|d| d.level < crate::wide::DISPLACE_LEVEL);
+            let standing = p.ext.displaced.is_none() && !burning_at(ledger, home, (d0 + 1) * day_min) && ledger.damage.get(&home).is_none_or(|d| d.level < we_hazards::local::DISPLACE_LEVEL);
             let scared = p.mind.fear.at(pm, &or.mind.morale) >= limit;
             if scared && standing {
                 assert_eq!(flights(me), vec![at], "seed {seed} {me:?} flees at the minute of the fear: {ev:?}");
@@ -1192,6 +1201,54 @@ fn f4_a_person_caught_in_a_quake_flees_home() {
     assert!(fled > 0 && kept_calm > fled, "{fled} fled, {kept_calm} kept calm");
     assert!(broke_sleep > 0, "somebody was woken by the panic ({fled} fled)");
     assert!(homeless > 0, "somebody panicked in a house that fell");
+}
+
+/// spec-mind-perc:F4 (s07 8.5): flight comes before every need. People stand in the street with no
+/// drink, food, sleep, wash or talk for a day, so each of these needs is at its cap. Fear at the flee
+/// threshold or at the panic floor (90) sends each of them home at that minute; just under the
+/// threshold nobody runs and the needs decide.
+#[test]
+fn f4_a_panic_comes_before_every_need() {
+    use we_mind::agency::choose::{urgency, LIMIT_DRINK, LIMIT_EAT, LIMIT_SLEEP};
+    let or = oracles(false);
+    let limit = or.mind.morale.flee_threshold;
+    for (fear, runs) in [(limit - 1.0, false), (limit, true), (90.0, true)] {
+        for seed in 40..50 {
+            let (mut st, _) = world(seed, &or);
+            let now = st.now;
+            let m = now.minute().0;
+            let residents = st.residents(site_a());
+            let home = |i: usize| PlaceId(900 + i as u64);
+            for (i, pid) in residents.iter().enumerate() {
+                place(&mut st, &or, *pid, PlaceId(80));
+                let p = st.people.get_mut(*pid).expect("p");
+                p.ext.home = Some(home(i));
+                let long_ago = m - 1440;
+                (p.ext.last_drink, p.ext.last_meal, p.ext.woke, p.ext.last_wash, p.ext.last_talk) = (long_ago, long_ago, long_ago, long_ago, long_ago);
+                we_mind::effects::raise_fear(&mut p.mind, *pid, m, fear, &or.mind);
+                let old = std::mem::replace(&mut p.plan.busy_until, m);
+                st.schedule_wake(*pid, Some(old));
+            }
+            for pid in &residents {
+                let v = crate::agents::agent_view(&st, &or, &residents, *pid, m);
+                assert_eq!((urgency(v.drink_min, LIMIT_DRINK), urgency(v.food_min, LIMIT_EAT), urgency(v.awake_min, LIMIT_SLEEP)), (1000, 1000, 1000), "seed {seed} {pid:?}");
+            }
+            let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 1).expect("advance");
+            for (i, me) in residents.iter().enumerate() {
+                let ran: Vec<Instant> = ev
+                    .iter()
+                    .filter_map(|e| match e {
+                        SimEvent::Action { actor, verb, done: true, start, .. } if *actor == ActorId::Person(*me) && verb.as_str() == "flee" => Some(*start),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(ran, if runs { vec![now] } else { Vec::new() }, "fear {fear} seed {seed} {me:?}: {ev:?}");
+                if runs {
+                    assert_eq!(st.whereabouts.place_of(ActorId::Person(*me)), Some(home(i)), "fear {fear} seed {seed} {me:?}");
+                }
+            }
+        }
+    }
 }
 
 /// The place graph of a one-street settlement for the road oracle, as the world facade derives it:
@@ -1223,9 +1280,9 @@ fn f4_a_panic_in_a_lost_home_runs_into_the_street() {
             let residents = st.residents(site_a());
             let (street, shop) = (PlaceId(80), PlaceId(81));
             let homes: Vec<PlaceId> = (0..residents.len() as u64).map(|i| PlaceId(900 + i)).collect();
-            for (i, (pid, home)) in residents.iter().zip(&homes).enumerate() {
+            for (pid, home) in residents.iter().zip(&homes) {
                 st.people.get_mut(*pid).expect("p").ext.home = Some(*home);
-                place(&mut st, &or, *pid, if i == 0 { shop } else { *home });
+                place(&mut st, &or, *pid, *home);
             }
             let indoors: Vec<PlaceId> = homes.iter().copied().chain([shop]).collect();
             or.roads = Some(Arc::new(one_street(&st, site_a(), street, &indoors)));
@@ -1236,7 +1293,10 @@ fn f4_a_panic_in_a_lost_home_runs_into_the_street() {
                 let start = d0 * i64::from(s.day_min) + 600;
                 s.hazards.events.push(HazardEvent { id: "quake.test".into(), day: d0, minute: 600, dur_min: 1, near: true, start, data: HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi: 10.0, collapse: 1.0, main: true, level: 4 } });
             }
-            let evening = crate::daily::advance(&mut st, &or, &mut NoExecutor, at).expect("advance");
+            // the evening's household verbs lead home, so the visit to the shop is of the last minute
+            let mut evening = crate::daily::advance(&mut st, &or, &mut NoExecutor, at.saturating_add(we_core::time::Span::minutes(-1))).expect("advance");
+            place(&mut st, &or, residents[0], shop);
+            evening.extend(crate::daily::advance(&mut st, &or, &mut NoExecutor, at).expect("advance"));
             if fire {
                 crate::wide::house_fires(&mut st, &or, site_a(), LocalDay(d0), at, 1.0);
             }

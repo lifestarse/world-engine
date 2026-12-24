@@ -94,6 +94,8 @@ struct Site {
     g_m_s2: f64,                        // gravity_g * 9.80665
     precip_mm: f64,                     // annual
     t_mean_c: f64,
+    t_cold_c: f64,                      // [NEW] (DECISIONS 24) cold season: colder solstice of the cell at the point's
+                                        // elevation (3.1.3), 2 decimals; required on read; s09 3.2 turf below -10
     flux_ratio: Option<f64>,            // orbit-mean stellar flux / Earth's (eccentricity ignored)
 }
 struct QuakeSource { dist_km: f64, kind: QuakeKind, sea: bool, length_km: f64 }
@@ -375,6 +377,10 @@ Pollack et al. 1993; typical plate speed 50 mm/yr, DeMets et al. 2010 MORVEL) [a
 - River mean discharge: if the fine sample has `river_width_m` (bankfull width): `q = channel_discharge(width) / bankfull_ratio()`;
   else if the cell's `flow_km3y > 0`: `q = flow_km3y * 1e9 / YEAR_S`; else None.
 - `g = gravity_g * 9.80665`; `radius_km` default 6371; `volcanism` default 1.0.
+- [NEW] (DECISIONS 24) Cold season: `t_cold_c = min(t_jan, t_jul) + (t_mean_c - cell t_mean_c)` (2 dp): the colder of the
+  two solstice columns of the cell (w1 3.18.2), moved to the elevation of the point by the difference of the annual
+  means. With `t_mean_c`, `precip_mm`, `biome` and `slope_deg` it is the s09 3.2 climate that gives the wall and roof
+  materials, and so the building and roof class of 3.10.
 
 **3.1.4 Channel hydraulics (owned by planet/hydrology; restated).** Leopold & Maddock 1953, USGS PP 252:
 `WIDTH_EXP 0.5, DEPTH_EXP 0.4`; station exponents b = 0.26, f = 0.40, `STATION_SPEED_EXP = 1 - 0.26 - 0.40 = 0.34`.
@@ -595,8 +601,9 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   places the one that burns is `floor(u01(eid,"room") * rooms)` over their sorted ids.
 - Collapse per place (outdoor never): slides → place ∈ hit; quake/eruption share = event.collapse; storm share
   {level 3: 0.5, level 4: 1.0} (EF threshold = median, half the houses fail); collapsed if `u01(eid, place, "col") < share`.
-  [NEW] (DECISIONS 24) The share is per building class: `event.collapse` is the share of the default class (timber walls
-  for a quake, timber roof for ash); another class is computed from the event's MMI (shifted), ash load or gust. Storms
+  [NEW] (DECISIONS 24) The share is per building class: `event.collapse` is the share of light timber (timber walls
+  for a quake, timber roof for ash; no class is assumed for a place without one); another class is computed from the
+  event's MMI (shifted, but only from MMI 6 up: below it no class collapses), ash load or gust. Storms
   use the lognormal wind curve of the class by default; the level shares above are `WindFragility::Legacy`.
 - Place damage level: collapsed → 4; quake/storm min(3, level); flood depth 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
   tsunami 4 if wave > site.elev else 0; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
@@ -617,7 +624,9 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   - thunder outdoors: `p = ng * strike_area_km2(height)`; u < p → with `u01(eid,who,"strike") < 0.1` death else
     burn wound severity 2.
   - wildfire reach and the person's place is burning → flees (record).
-- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered).
+- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered);
+  [NEW] (DECISIONS 24) once per person and home, so who was rehomed can lose the next home too. The same holds for the
+  record of fleeing a wildfire; without a home every fire counts.
 - Expected lethality (threat intensity for fear response in a scene): collapsed 0.1 (an eruption: max(0.1, death));
   tsunami death; eruption death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1; flood
   drown_share(depth, fast); thunder outdoors `ng * strike_area_km2(height) * 0.1` (0.1 = death share of a strike); any
@@ -632,7 +641,9 @@ Processed in (abs minute, id) order once the world clock passes the event start;
     not drown_share, so the same flood gives a different intensity in a scene and in the daily pass; thunder harms but
     starts no fear check of its own.
 - Scene-time hazards: events whose [start, start+dur) intersects the scene window feed cue percepts (3.10a) and
-  apply harm to scene actors at the start minute (once per actor per event; the daily pass then skips them).
+  apply harm to scene actors at the start minute (once per actor per event; the daily pass then skips them). [NEW]
+  (DECISIONS 24) Slide and lightning hits are drawn over the settlement's places plus the scene place, not over the scene
+  place alone.
 
 **3.10a Hazard cues (perception API, replaces `words.py`).** Cue → (channel, level, bearing):
 quake (vibration, felt, below) + quake_sound (hearing, noise, below); tsunami (hearing, noise, ahead); eruption
@@ -1127,7 +1138,7 @@ Body parts: head, neck, chest, abdomen, left_arm, right_arm, left_leg, right_leg
 - **Planet** (s02/planet): nearest, cell, sample (land, elev, biome, river, river_width_m, river_dist_km, water,
   precip, t_mean), refine(lat, lon, level ∈ {street 41, city 9, district 5}) → samples + spacing_km, neighbors, seas,
   body (radius_km, gravity_g, flux_earth, solar_day_h, tidally_locked), interior (heat_flow_w_m2, volcanism_index),
-  columns (boundary, sea, sea_id, volcano, flow_km3y), channel hydraulics (3.1.4).
+  columns (boundary, sea, sea_id, volcano, flow_km3y), cell t_mean, t_jan and t_jul (3.1.3), channel hydraulics (3.1.4).
 - **Weather** (p4): hourly rows for a site and month climate (spi3, norms); current-hour thunder for scenes.
 - **Cataclysm physics** (p5): GR rates, MMI, death shares, tsunami, VEI rates, ash, pyroclastic radius.
 - **Fire** (space/fire): fuel models, Rothermel ROS, Schroeder ignition, Gaussian smoke plume `smoke_at`; snow

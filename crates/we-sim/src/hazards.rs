@@ -42,10 +42,10 @@ pub fn sim_footprint_km(residents: usize) -> f64 {
 
 /// \[NEW\] (s10 9.8, spec-body-env:SPEC5-05) Structural and roof class of a building of a site: the
 /// s09 3.2 wall and roof materials (`we_environ::dwelling`) of a flat block or a house at the site's
-/// tech level and climate. The coldest month decides turf walls and roofs (below -10 C); a site
-/// without it (saved before `t_cold_c` was kept) takes the s09 3.2 default, t_cold = t_mean.
+/// tech level and climate. The cold season of the site (`Site.t_cold_c`, the colder solstice, w1
+/// 3.18.2) decides turf walls and roofs (below -10 C).
 pub fn building_class(tech: TechTier, hsite: &hz::Site, flat: bool) -> (BuildingClass, RoofClass) {
-    let climate = DwellingClimate { t_mean_c: Some(hsite.t_mean_c), t_cold_c: hsite.t_cold_c, precip_mm: Some(hsite.precip_mm), biome: Some(hsite.biome), slope_deg: Some(hsite.slope_deg) }.nums();
+    let climate = DwellingClimate { t_mean_c: Some(hsite.t_mean_c), t_cold_c: Some(hsite.t_cold_c), precip_mm: Some(hsite.precip_mm), biome: Some(hsite.biome), slope_deg: Some(hsite.slope_deg) }.nums();
     let class = if flat { HousingClass::Flat } else { HousingClass::House };
     (BuildingClass::of_wall(wall_material(class, tech, &climate)), hz::roof_class_of(roof_material(class, tech, &climate)))
 }
@@ -74,8 +74,9 @@ pub fn is_flat(st: &WorldState, site: SiteId, place: PlaceId) -> bool {
     flat_homes(st, site).get(&place).copied().unwrap_or_else(|| is_urban(st, site))
 }
 
-/// The settlement graph of the daily pass: one indoor place per home, with its building.
-fn home_places(st: &WorldState, site: SiteId, tech: TechTier, hsite: &hz::Site) -> Vec<PlaceInfo> {
+/// The settlement graph of the daily pass: one indoor place per home, with its building. A scene
+/// takes a copy when it starts (we-links), so both draw the hits of an event over the same places.
+pub fn home_places(st: &WorldState, site: SiteId, tech: TechTier, hsite: &hz::Site) -> Vec<PlaceInfo> {
     flat_homes(st, site)
         .into_iter()
         .map(|(home, flat)| {
@@ -91,30 +92,40 @@ pub fn site_dice(seed: we_core::id::WorldSeed, site: SiteId) -> DiceSource {
     DiceSource::from_root(we_core::rng::Stream::root(seed).sub(site), DiceScope::Hazard)
 }
 
-/// Hourly rows of one local day of a site read through the oracle.
+/// Hourly rows and month climate of the local days of a site read through the oracle.
 struct OracleDays<'a> {
     wx: &'a dyn WeatherOracle,
     lat: f64,
     lon: f64,
     clock: DayClock,
     hours: u32,
-    month: MonthClimate,
-    /// Catch-up days the oracle had no hourly rows for (reported as gaps after the step).
-    missing: core::cell::RefCell<Vec<WorldDay>>,
+    /// Catch-up days the oracle could not give, each with its gap code (reported after the step).
+    missing: core::cell::RefCell<Vec<(&'static str, WorldDay)>>,
+}
+
+impl OracleDays<'_> {
+    fn month_of(&self, day: WorldDay) -> Option<MonthClimate> {
+        self.wx.month_climate(self.lat, self.lon, self.clock.day_start(LocalDay(day)))
+    }
+    /// The hourly rows of a day the stepper can run, or the gap code of what the oracle lacks: a day
+    /// without its month climate is as unknown as one without rows, no other day's month stands in.
+    fn read(&self, day: WorldDay) -> Result<Vec<HazardHour>, &'static str> {
+        let rows = self.wx.hazard_hours(self.lat, self.lon, self.clock.day_start(LocalDay(day)), self.hours).filter(|rows| !rows.is_empty()).ok_or("sim.hazards.no_hourly_weather")?;
+        self.month_of(day).map(|_| rows).ok_or("sim.hazards.no_month_climate")
+    }
 }
 
 impl hz::WeatherSource for OracleDays<'_> {
     fn hours(&self, day: WorldDay) -> Vec<HazardHour> {
-        match self.wx.hazard_hours(self.lat, self.lon, self.clock.day_start(LocalDay(day)), self.hours) {
-            Some(rows) if !rows.is_empty() => rows,
-            _ => {
-                self.missing.borrow_mut().push(day);
-                Vec::new()
-            }
-        }
+        self.read(day).unwrap_or_else(|code| {
+            self.missing.borrow_mut().push((code, day));
+            Vec::new()
+        })
     }
+    /// A day without a month has no `hours` either, and `step_day` reads nothing of such a day: the
+    /// default is never used.
     fn month(&self, day: WorldDay) -> MonthClimate {
-        self.wx.month_climate(self.lat, self.lon, self.clock.day_start(LocalDay(day))).unwrap_or(self.month)
+        self.month_of(day).unwrap_or_default()
     }
 }
 
@@ -148,16 +159,11 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     let Some(hsite) = st.sites.get(site).and_then(|s| s.hazard_site.clone()) else { return out };
     let hours = day_min.div_ceil(60).max(1);
     let wd: WorldDay = day.0;
-    let start = clock.day_start(day);
-    let (Some(rows), Some(month)) = (wx.hazard_hours(lat, lon, start, hours), wx.month_climate(lat, lon, start)) else {
-        out.extend(st.gap("sim.hazards.no_hourly_weather", format!("{site:?}")));
-        return out;
-    };
-    if rows.is_empty() {
-        out.extend(st.gap("sim.hazards.no_hourly_weather", format!("{site:?}")));
+    let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, missing: core::cell::RefCell::new(Vec::new()) };
+    if let Err(code) = src.read(wd) {
+        out.extend(st.gap(code, format!("{site:?}")));
         return out;
     }
-    let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month, missing: core::cell::RefCell::new(Vec::new()) };
     // Settlement graph: one indoor place per home, residents at home unless held by a scene, wherever
     // they stand: we-sim has no place graph to say what another place is (requests/we-sim.md 32, 35).
     let residents = st.residents(site);
@@ -170,14 +176,20 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     }
     let tables = hz::tables_for(&hsite, f64::from(day_min));
     let dice = site_dice(st.seed, site);
-    let params = hz::HazardParams::default();
+    let params = match hz::HazardParams::from_config(&or.cfg.hazards) {
+        Ok(p) => p,
+        Err(e) => {
+            out.extend(st.gap("sim.hazards.config", e.to_string()));
+            return out;
+        }
+    };
     let mut ledger = st.sites.get_mut(site).map(|s| core::mem::take(&mut s.hazards)).unwrap_or_default();
     // Days the stepper did not see (rollups, a site that just became simulated) are caught up day
     // by day by `hz::daily` (w1 3.28: at most `catch_up_days`; beyond that it reports a gap).
     let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &src, day_min: i64::from(day_min), settle_km: sim_footprint_km(residents.len()), tech, places: &places, people: &people, hearths: NO_HEARTHS, dice: &dice, params: &params };
     let fx = hz::daily(&mut ledger, &ctx, wd);
-    for d in src.missing.take() {
-        out.extend(st.gap("sim.hazards.no_hourly_weather", format!("{site:?}:d{d}")));
+    for (code, d) in src.missing.take() {
+        out.extend(st.gap(code, format!("{site:?}:d{d}")));
     }
     if let Some(s) = st.sites.get_mut(site) {
         s.hazards = ledger;
@@ -186,12 +198,18 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     out
 }
 
+/// Stored fear (0..100) of a panic \[NEW\]: the panic arousal floor (`arousal_fear_level`, 0.9 = 90),
+/// for the daily pass and for scenes. None = the config has no panic level, a gap for the caller.
+pub fn panic_fear(or: &WorldOracles) -> Option<f64> {
+    or.body.cfg.arousal_fear_level.get(&FearState::Panic).map(|level| 100.0 * level)
+}
+
 /// Raises the stored fear (`mind.fear`, s07 8.5) of living people a hazard caught, at `at`
 /// \[NEW\] (spec-mind-perc:F4). The intensity is 0..100 = 100 x probability of death (s06 3.18),
 /// kept at the three decimals of s07 3.4; one no stronger than the fear the person still has
 /// changes nothing and gives no event. The threat then meets the s06 3.17 fear save (composure,
 /// as in a scene): a person who panics has at least the fear of the panic arousal floor
-/// (`arousal_fear_level`, 0.9 = 90), so panic - the fear state that flees - is what passes the flee
+/// (`panic_fear`), so panic - the fear state that flees - is what passes the flee
 /// threshold when the hazard itself was mostly survivable (a collapsed house is 10). A risk under
 /// the d100 resolution (`MIN_ROLLED_RISK`) is not rolled. `source` keys the save. A save that could
 /// not be made (no character sheet for a person with a body, a failed check, no panic level in the
@@ -210,8 +228,8 @@ pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, sour
         if x >= 100.0 * we_checks::saves::MIN_ROLLED_RISK {
             match crate::action::sheet_of(st, or, who, at) {
                 Some(sheet) => match or.judge.save_fear(&sheet, x.min(100.0), &dice, &RollKey::new(("hazard_fear", source, who, now))) {
-                    Ok(r) if r.effect == SaveEffect::Panic => match or.body.cfg.arousal_fear_level.get(&FearState::Panic) {
-                        Some(floor) => x = x.max(100.0 * floor),
+                    Ok(r) if r.effect == SaveEffect::Panic => match panic_fear(or) {
+                        Some(floor) => x = x.max(floor),
                         None => out.extend(st.gap("sim.hazards.fear_level", "panic")),
                     },
                     Ok(_) => {}
@@ -234,8 +252,9 @@ pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, sour
 /// who have somewhere to run, and wakes them, so the NPC loop decides again at this minute. The
 /// daily pass runs at local midnight, when most people sleep until morning, and fear halves every
 /// 10 minutes: without this no decision ever saw it. Only people the NPC loop drives; an action
-/// that ends by now is left alone.
-fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[PersonId]) {
+/// that ends by now is left alone. we-world also calls it for people a scene released (at its end
+/// or when they left it), after the release: `agents::actors` leaves out whoever a scene holds.
+pub fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[PersonId]) {
     if !or.mind.agency.fear_role {
         return;
     }
@@ -272,11 +291,21 @@ fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[PersonI
 /// event's expected lethality at their place (as the scene's hazard fear) or the s06 threat level
 /// of the wound they got, so the Flee role of the NPC loop reacts to it. The dead are not, and an
 /// event of an earlier day (a catch-up) frightens nobody now: `hz::daily` gives no `Threat` for it
-/// and marks its wounds not `fresh`.
+/// and marks its wounds not `fresh`. Who loses a home without having an address yet (they came from
+/// another site, `Handler::Travel`) gets one first, so the loss is recorded and they are rehoused as
+/// everybody else; a loss that cannot be recorded is a gap and no `Displaced` event.
 pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, fx: &[WorldEffect]) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
     let mut moved = false;
+    let unaddressed: BTreeSet<PersonId> = fx
+        .iter()
+        .filter_map(|e| if let WorldEffect::Displaced { person, .. } | WorldEffect::Fled { person, .. } = e { Some(*person) } else { None })
+        .filter(|pid| st.people.get(*pid).is_some_and(|p| p.core.alive && p.ext.address.is_none()))
+        .collect();
+    if !unaddressed.is_empty() {
+        crate::homes::assign_new(st, &unaddressed);
+    }
     let mut fear: BTreeMap<PersonId, f64> = BTreeMap::new();
     let mut scare = |who: PersonId, x: f64| {
         let f = fear.entry(who).or_insert(0.0);
@@ -317,13 +346,19 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
             WorldEffect::Death { person, cause, .. } => deaths.push((*person, format!("{cause:?}").to_lowercase())),
             WorldEffect::Displaced { person, displaced, .. } | WorldEffect::Fled { person, displaced, .. } => {
                 let cause = format!("{:?}", displaced.cause).to_lowercase();
+                let mut recorded = false;
                 if let Some(p) = st.people.get_mut(*person) {
-                    if let Some(a) = p.ext.address.clone() {
-                        p.ext.displaced = Some(crate::wide::Displaced { day, cause: cause.clone(), from: a });
-                        moved = true;
+                    if let Some(from) = p.ext.address.clone() {
+                        p.ext.displaced = Some(crate::wide::Displaced { day, cause: cause.clone(), from, home: displaced.home });
+                        recorded = true;
                     }
                 }
-                out.push(SimEvent::Displaced { who: *person, cause });
+                if recorded {
+                    moved = true;
+                    out.push(SimEvent::Displaced { who: *person, cause });
+                } else {
+                    out.extend(st.gap("sim.hazards.displaced", format!("{person:?}:no address")));
+                }
             }
             WorldEffect::PriceShock { shock } => out.push(SimEvent::Hazard { site, kind: "price_shock".to_string(), detail: format!("{:?}:{}", shock.good, shock.factor) }),
             WorldEffect::PriceShockEnded { good } => out.push(SimEvent::Hazard { site, kind: "price_shock_ended".to_string(), detail: format!("{good:?}") }),
@@ -351,9 +386,12 @@ pub const HOME_SHELTER: f64 = 0.7;
 /// `Hazard { kind: "cataclysm" }`), and each living resident not held by a scene dies with one keyed
 /// roll against `1 - exp(-H)` (H times `HOME_SHELTER` when the person has a home). The cause is the
 /// node kind with the largest integrated hazard; who survives the roll is frightened by the chance of
-/// death from the nodes that reached the site that day (`frighten`, spec-mind-perc:F4): a node that
-/// goes on for years frightens at its onset, not again every midnight. No schedule = nothing happens
-/// (a world without cataclysms is a valid configuration); a failed query is a gap.
+/// death from the nodes new at the site (`frighten`, spec-mind-perc:F4): a node that goes on for years
+/// frightens at its onset, not again every midnight. A node is new on the local day it arrives and,
+/// when it arrives in the second half of that day, on the next day too: whatever the clock time of
+/// its start, people meet the fear of at least its first half day, or of all of a shorter node. No
+/// schedule = nothing happens (a world without cataclysms is a valid configuration); a failed query
+/// is a gap.
 pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(cw) = or.cataclysm.as_ref() else { return out };
@@ -397,15 +435,12 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
         }
     }
     let mut total = 0.0;
-    // the part of `total` from nodes that are new at the site today
-    let mut onset = 0.0;
     let mut by_kind: BTreeMap<String, f64> = BTreeMap::new();
     for x in &ex {
         if !(x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0) {
             continue;
         }
         if seen.insert(x.node.clone()) {
-            onset += x.integrated_hazard;
             out.push(SimEvent::Hazard { site, kind: "cataclysm".to_string(), detail: format!("{}:{:?}:{:?}", x.node, x.kind, x.channel).to_lowercase() });
         }
         total += x.integrated_hazard;
@@ -420,6 +455,21 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
     if !(total > 0.0) {
         return out;
     }
+    // The part of `total` from new nodes: those that did not act yet at the noon before this day
+    // began. The world has no time before its epoch: what acts there arrives with it.
+    let noon = we_hazards::cataclysm::years_of(&st.epoch, at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min) - i64::from(day_min) / 2)));
+    let old: BTreeSet<String> = if noon < 0.0 {
+        BTreeSet::new()
+    } else {
+        match cw.acting(lat, lon, noon, noon, we_hazards::cataclysm::Detail::Near, None) {
+            Ok(nodes) => nodes.into_iter().map(|a| a.node).collect(),
+            Err(e) => {
+                out.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}")));
+                return out;
+            }
+        }
+    };
+    let onset: f64 = ex.iter().filter(|x| x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0 && !old.contains(&x.node)).map(|x| x.integrated_hazard).sum();
     let cause = by_kind.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| k.clone()).unwrap_or_else(|| "cataclysm".to_string());
     let roll = crate::det::stream(st.seed, crate::det::D_WIDE).sub("cataclysm").sub(site).sub(day);
     let mut deaths = Vec::new();
@@ -473,7 +523,7 @@ mod tests {
     use super::*;
     use crate::homes::Address;
     use crate::oracles::WeatherSample;
-    use crate::tests::{oracles, site_a, world, Mild};
+    use crate::tests::{oracles, site_a, world, Mild, Stormy};
     use std::sync::Arc;
     use we_contracts::effect::WoundSpec;
     use we_contracts::scales::WoundKind;
@@ -591,6 +641,30 @@ mod tests {
         assert!(fresh.iter().all(|f| *f > 0.0), "{fresh:?}");
     }
 
+    /// The grain demand elasticity of the config sets the price of a drought; one that is no demand
+    /// elasticity (not negative) is a gap of the day, never replaced by the default.
+    #[test]
+    fn the_configured_elasticity_prices_a_drought() {
+        let run = |elasticity: Option<f64>| {
+            let (mut st, mut or, _) = calm_village(69);
+            or.cfg.hazards.grain_demand_elasticity = elasticity;
+            let day = today(&st);
+            let s = st.sites.get_mut(site_a()).expect("site");
+            let start = day.0 * i64::from(s.day_min);
+            let data = hz::HazardKind::Drought { loss: 0.5, spi3: -2.0 };
+            s.hazards.events.push(hz::HazardEvent { id: "drought.test".into(), day: day.0, minute: 0, dur_min: 1440, near: true, start, data });
+            let at = end_of(&st, day);
+            let ev = local_day(&mut st, &or, site_a(), day, at);
+            (grain_price_factor(&st, site_a()), has_gap(&ev, "sim.hazards.config"))
+        };
+        // half the harvest lost: 0.5^(1/-0.6) = 3.17, and 0.5^(1/-0.3) = 10.08 by default
+        let (set, gap) = run(Some(-0.6));
+        assert!((set - 3.1748).abs() < 1e-3 && !gap, "{set}");
+        let (default, gap) = run(None);
+        assert!((default - 10.0794).abs() < 1e-3 && !gap, "{default}");
+        assert_eq!(run(Some(0.3)), (1.0, true));
+    }
+
     /// Review pass 1: a hazard wound never takes the id of a wound still open. The older wound stays,
     /// and the new one frightens by its own threat level.
     #[test]
@@ -598,7 +672,7 @@ mod tests {
         let or = oracles(false);
         let (mut st, _) = world(62, &or);
         let me = st.residents(site_a())[0];
-        // two wounds, the first one healed: the open one has id 2
+        // two wounds, the first one healed: one is open
         for _ in 0..2 {
             assert!(crate::daily::wound_body(body(&mut st, me), &WoundSpec { severity: 2, ..crush(0.0) }));
         }
@@ -697,14 +771,14 @@ mod tests {
         }
     }
 
-    /// Review pass 1 (spec-body-env:SPEC5-05): turf walls follow the coldest month (s09 3.2), not the
+    /// Review pass 1 (spec-body-env:SPEC5-05): turf walls follow the cold season (s09 3.2), not the
     /// annual mean: a village on cold wet grassland lives in earthen houses.
     #[test]
     fn a_cold_winter_makes_turf_houses() {
         let mut cold = hz::Site::flat(Biome::Grassland);
-        (cold.t_mean_c, cold.precip_mm, cold.t_cold_c) = (3.0, 400.0, Some(-15.0));
+        (cold.t_mean_c, cold.precip_mm, cold.t_cold_c) = (3.0, 400.0, -15.0);
         assert_eq!(building_class(TechTier::Medieval, &cold, false).0, BuildingClass::Earthen);
-        cold.t_cold_c = Some(-5.0);
+        cold.t_cold_c = -5.0;
         assert_eq!(building_class(TechTier::Medieval, &cold, false).0, BuildingClass::Timber);
     }
 
@@ -745,5 +819,201 @@ mod tests {
             }
         }
         assert!(lasting > 0, "the epidemic goes on killing after its onset");
+    }
+
+    /// Review pass 1: a deadly node of one day that starts minutes before local midnight, or at
+    /// midnight itself, does its harm on the next day and frightens the survivors of that day.
+    #[test]
+    fn a_short_cataclysm_that_crosses_midnight_frightens() {
+        use we_core::time::Span;
+        use we_hazards::cataclysm::{example_planet, years_of, CataclysmWorld, ForcedEventSpec, Kind, Shelter};
+        let planet = example_planet(3, 8e9, 48);
+        let (crater, lon) = (planet.regions[20].lat, planet.regions[20].lon);
+        for before_midnight in [10, 0] {
+            let mut or = oracles(false);
+            let (mut st, _) = world(68, &or);
+            st.sites.get_mut(site_a()).expect("site").lon = lon;
+            let first = LocalDay(today(&st).0 + 1);
+            let next = LocalDay(first.0 + 1);
+            let start = end_of(&st, first).saturating_add(Span::minutes(-before_midnight));
+            let (t, over) = (years_of(&st.epoch, start), years_of(&st.epoch, start.saturating_add(Span::minutes(2 * 1440))));
+            let spec = ForcedEventSpec::new(Kind::Impact, t).at(crater, lon).num("diameter_km", 0.3).flag("ocean", false);
+            let cw = Arc::new(CataclysmWorld::new(3, planet.clone(), vec![], vec![spec]).expect("cataclysm world"));
+            // so far from the crater that the blast kills 10-33% of the people
+            let lat = (0..100)
+                .map(|k| crater + 0.1 * f64::from(k))
+                .find(|lat| {
+                    let h: f64 = cw.exposure(*lat, lon, t, over, None, &Shelter::default()).expect("exposure").iter().map(|x| x.integrated_hazard).sum();
+                    (0.1..0.4).contains(&h)
+                })
+                .expect("the blast fades with the distance");
+            st.sites.get_mut(site_a()).expect("site").lat = lat;
+            or.cataclysm = Some(cw);
+            let at = end_of(&st, first);
+            let ev = cataclysm_day(&mut st, &or, site_a(), first, at);
+            assert!(ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")), "seen on the day it starts: {ev:?}");
+            let at = end_of(&st, next);
+            cataclysm_day(&mut st, &or, site_a(), next, at);
+            let fear: Vec<f64> = st.residents(site_a()).into_iter().map(|p| fear_at(&st, &or, p, at)).collect();
+            assert!(!fear.is_empty() && fear.iter().all(|f| *f > 5.0), "{before_midnight} min before midnight: {fear:?}");
+        }
+    }
+
+    /// Review pass 1: a quake that shakes for three days frightens by the danger of a day of it, not by
+    /// the hours left in the day it starts: one at 23:00 or at midnight as much as one at 01:00.
+    #[test]
+    fn a_quake_before_midnight_frightens_like_one_after_it() {
+        use we_core::time::Span;
+        use we_hazards::cataclysm::{example_planet, years_of, CataclysmWorld, ForcedEventSpec, Kind, NodeKind, Shelter, WorldOptions};
+        for before_midnight in [60, 0, -60] {
+            let mut or = oracles(false);
+            let (mut st, _) = world(70, &or);
+            let (lat, lon) = st.sites.get(site_a()).map(|s| (s.lat, s.lon)).expect("site");
+            let first = LocalDay(today(&st).0 + 1);
+            let start = end_of(&st, first).saturating_add(Span::minutes(-before_midnight));
+            let (t, day_later) = (years_of(&st.epoch, start), years_of(&st.epoch, start.saturating_add(Span::minutes(1440))));
+            let spec = ForcedEventSpec::new(Kind::Earthquake, t).at(lat, lon).with_scale(5).num("mw", 9.0).flag("offshore", false);
+            // no aftershocks: each would bring a fear of its own
+            let options = WorldOptions { aftershocks: Some(false), ..WorldOptions::default() };
+            let cw = Arc::new(CataclysmWorld::with_options(3, example_planet(3, 8e9, 48), vec![], vec![spec], options).expect("cataclysm world"));
+            let ex = cw.exposure(lat, lon, t, day_later, None, &Shelter::default()).expect("exposure");
+            let day_hazard: f64 = ex.iter().filter(|x| x.kind == NodeKind::Earthquake).map(|x| x.integrated_hazard).sum();
+            // the quake at 01:00 has 23 hours of its first day; a little less for the rounding
+            let want = 100.0 * (1.0 - we_core::math::exp(-day_hazard * HOME_SHELTER * 22.9 / 24.0));
+            assert!(want > 2.0, "a deadly quake: {want}");
+            or.cataclysm = Some(cw);
+            let mut strongest: BTreeMap<PersonId, f64> = BTreeMap::new();
+            for day in [first, LocalDay(first.0 + 1)] {
+                let at = end_of(&st, day);
+                cataclysm_day(&mut st, &or, site_a(), day, at);
+                for pid in st.residents(site_a()) {
+                    let fear = fear_at(&st, &or, pid, at);
+                    let f = strongest.entry(pid).or_insert(0.0);
+                    *f = f.max(fear);
+                }
+            }
+            let fear: Vec<f64> = st.residents(site_a()).iter().map(|p| strongest[p]).collect();
+            assert!(!fear.is_empty() && fear.iter().all(|f| *f >= want), "{before_midnight} min before midnight: want {want}, got {fear:?}");
+        }
+    }
+
+    /// Review pass 1: a resident without an address yet (they came from another site) who loses the
+    /// home is given one, so the loss is recorded and they are rehoused.
+    #[test]
+    fn a_resident_without_an_address_is_displaced_and_rehoused() {
+        let (mut st, or, ids) = calm_village(61);
+        for pid in &ids {
+            st.people.get_mut(*pid).expect("p").ext.address = None;
+        }
+        let day = today(&st);
+        quake(&mut st, day);
+        let at = end_of(&st, day);
+        let ev = local_day(&mut st, &or, site_a(), day, at);
+        let alive = st.residents(site_a());
+        assert!(!alive.is_empty());
+        for me in alive {
+            let p = st.people.get(me).expect("p");
+            let lost = p.ext.displaced.as_ref().expect("the loss is recorded");
+            assert!(p.ext.address.as_ref().is_some_and(|a| *a != lost.from), "{me:?} still lives in the ruin");
+            assert!(ev.iter().any(|e| matches!(e, SimEvent::Displaced { who, .. } if *who == me)), "{ev:?}");
+        }
+        assert!(!has_gap(&ev, "sim.hazards.displaced"), "{ev:?}");
+    }
+
+    /// Review pass 1: a loss that cannot be recorded (the home plan has no address for the person) is a
+    /// gap, not a `Displaced` event nothing stands behind.
+    #[test]
+    fn a_loss_without_any_address_is_a_gap() {
+        let (mut st, or, _) = calm_village(61);
+        // the head of the first in id order is itself a member of a household, placed later
+        let ids = st.residents(site_a());
+        for (pid, head) in [(ids[0], Some(ids[1])), (ids[1], Some(ids[2])), (ids[2], None)] {
+            st.people.get_mut(pid).expect("p").core.head = head;
+        }
+        st.people.get_mut(ids[0]).expect("p").ext.address = None;
+        let (day, at) = (today(&st), st.now);
+        let displaced = hz::Displaced { day: day.0, cause: hz::HazardCause::Quake, home: Some(PlaceId(900)) };
+        let ev = apply_world_effects(&mut st, &or, site_a(), day, at, &[WorldEffect::Displaced { event: "quake.test".into(), person: ids[0], displaced }]);
+        assert!(has_gap(&ev, "sim.hazards.displaced:"), "{ev:?}");
+        assert!(!ev.iter().any(|e| matches!(e, SimEvent::Displaced { .. })), "{ev:?}");
+    }
+
+    /// Stormy hours on every day, but no month climate on odd standard days.
+    struct OddDaysWithoutMonth;
+    impl WeatherOracle for OddDaysWithoutMonth {
+        fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+            Mild.at(lat, lon, at)
+        }
+        fn hazard_hours(&self, lat: f64, lon: f64, start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
+            Stormy.hazard_hours(lat, lon, start, hours)
+        }
+        fn month_climate(&self, lat: f64, lon: f64, at: Instant) -> Option<MonthClimate> {
+            if at.minute().0.div_euclid(1440) % 2 != 0 {
+                return None;
+            }
+            Stormy.month_climate(lat, lon, at)
+        }
+    }
+
+    /// Review pass 1: a day without month climate is a gap and is not stepped, neither as a missed day
+    /// (it used to take the month of the settled day) nor as the settled one.
+    #[test]
+    fn a_day_without_month_climate_is_a_gap() {
+        let run = |wx: Arc<dyn WeatherOracle>| {
+            let (mut st, mut or, _) = calm_village(6);
+            or.weather = Some(wx);
+            let mut d0 = today(&st).0;
+            if clock_start(&st, LocalDay(d0)).minute().0.div_euclid(1440) % 2 != 0 {
+                d0 += 1;
+            }
+            let mut settle = |d: i64| {
+                let at = end_of(&st, LocalDay(d));
+                local_day(&mut st, &or, site_a(), LocalDay(d), at)
+            };
+            settle(d0);
+            let caught_up = settle(d0 + 2);
+            let settled = settle(d0 + 3);
+            let stepped = st.sites.get(site_a()).expect("site").hazards.events.iter().any(|e| e.day == d0 + 1);
+            let gap = |ev: &[SimEvent], end: &str| ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.hazards.no_month_climate:") && code.ends_with(end)));
+            let missed = gap(&caught_up, &format!(":d{}", d0 + 1));
+            assert!(!has_gap(&caught_up, "sim.hazards.no_hourly_weather") && !has_gap(&settled, "sim.hazards.no_hourly_weather"));
+            (missed, stepped, gap(&settled, ""))
+        };
+        assert_eq!(run(Arc::new(Stormy)), (false, true, false), "every day has its month");
+        assert_eq!(run(Arc::new(OddDaysWithoutMonth)), (true, false, true));
+    }
+
+    /// Review pass 1: fear breaks off the action of the people the NPC loop decides for, never that of
+    /// a player's person, and of nobody when fear has no role in the agency.
+    #[test]
+    fn fear_breaks_off_only_what_the_npc_loop_drives() {
+        use crate::state::ControlKind;
+        let run = |fear_role: bool| {
+            let (mut st, mut or, ids) = calm_village(69);
+            or.mind.agency.fear_role = fear_role;
+            let (npc, player) = (ids[0], ids[2]);
+            st.set_control(player, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("control");
+            let at = st.now;
+            let late = at.minute().0 + 600;
+            for pid in [npc, player] {
+                let street = we_contracts::effect::Location { place: PlaceId(80), pos: None };
+                apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(pid), to: street }], None, at).expect("move");
+                let p = st.people.get_mut(pid).expect("p");
+                (p.plan.busy_until, p.ext.woke) = (late, late);
+            }
+            frighten(&mut st, &or, at, "test", [(npc, 100.0), (player, 100.0)]);
+            for pid in [npc, player] {
+                assert!(fear_at(&st, &or, pid, at) >= or.mind.morale.flee_threshold);
+                assert!(crate::action::flee_target(&st, &or, pid, at).is_some(), "{pid:?} has a home to run to");
+            }
+            // minutes from now to the end of the action and of the sleep
+            let left = |pid: PersonId| {
+                let p = st.people.get(pid).expect("p");
+                (p.plan.busy_until - at.minute().0, p.ext.woke - at.minute().0)
+            };
+            (left(npc), left(player))
+        };
+        assert_eq!(run(true), ((0, 0), (600, 600)));
+        assert_eq!(run(false), ((600, 600), (600, 600)));
     }
 }

@@ -183,3 +183,20 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+
+## Integration v3, chunk r1-hazards-places (2026-12-25)
+
+Read from the code only; nothing of this was built or run yet.
+
+- RESOLVED: a world saved between the loss of a home (local midnight) and the next standard midnight. Opening it
+  rebuilt the place graphs at once, so the reopened world went another way than the one that ran on. The snapshot now
+  carries the graphs in use when the state has moved on from them (`Snapshot.places`), and a load rebuilds none. Test
+  `a_reopened_world_keeps_the_places_of_a_home_just_lost`.
+- RESOLVED: `we verify` did not look at the snapshot format, so it passed a save this build refuses to open. It now
+  reports `snapshot_format` with exit 3 (`engine::snapshot_format`), with and without `--replay`. Test
+  `a_save_of_another_snapshot_format_exits_3`.
+- MERGE RULE for `SNAPSHOT_FORMAT` 4: fix/r1-names, fix/r1-effects-contract and fix/r1-species-profile claim the same
+  number for other layouts, and git reports no conflict on the constant. Each later merge takes the next number free on
+  main and adds what changed to the doc comment of the constant (we-world engine.rs), to DECISIONS and to
+  requests/we-sim.md, "goldens".
+- OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 24).

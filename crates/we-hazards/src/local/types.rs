@@ -3,6 +3,8 @@
 use crate::physics::sky::{Fuel, TreeProfile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
+use we_core::config::ConfigError;
+use we_core::error::InvalidReason;
 use we_core::id::PlaceId;
 
 /// Index of a world (solar) day.
@@ -375,15 +377,17 @@ impl HazardParams {
     pub fn legacy() -> HazardParams {
         HazardParams { wind: WindFragility::Legacy, trees: TreeChoice::Legacy, legacy_extinction: true, legacy_signs: true, ..HazardParams::default() }
     }
-    /// Read the world config (grain elasticity).
-    pub fn from_config(c: &we_contracts::config::HazardsConfig) -> HazardParams {
+    /// The defaults with the values the owner set in the config. An unset grain elasticity keeps the
+    /// \[NEW\] default (s10 3.10); one that is not finite and negative is an error, never the default.
+    pub fn from_config(c: &we_contracts::config::HazardsConfig) -> Result<HazardParams, ConfigError> {
         let mut p = HazardParams::default();
         if let Some(e) = c.grain_demand_elasticity {
-            if e.is_finite() && e < 0.0 {
-                p.grain_elasticity = e;
+            if !(e.is_finite() && e < 0.0) {
+                return Err(ConfigError::new("hazards.grain_demand_elasticity", InvalidReason::Other("finite and negative")));
             }
+            p.grain_elasticity = e;
         }
-        p
+        Ok(p)
     }
     pub fn tree_profile(&self, biome: we_planet::Biome) -> TreeProfile {
         use we_planet::Biome::*;
@@ -393,6 +397,26 @@ impl HazardParams {
                 Taiga | Alpine | Tundra => TreeProfile::Softwood,
                 _ => TreeProfile::Hardwood,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::drought_price_factor;
+    use we_contracts::config::HazardsConfig;
+
+    #[test]
+    fn the_configured_grain_elasticity_sets_the_drought_price() {
+        let params = |e: Option<f64>| HazardParams::from_config(&HazardsConfig { grain_demand_elasticity: e });
+        assert_eq!(params(None), Ok(HazardParams::default()));
+        let set = params(Some(-0.6)).unwrap();
+        assert_eq!(set, HazardParams { grain_elasticity: -0.6, ..HazardParams::default() });
+        // half the harvest lost: 0.5^(1/-0.6) = 3.17, not the 10.08 of the default -0.3
+        assert!((drought_price_factor(0.5, set.grain_elasticity) - 3.1748).abs() < 1e-3);
+        for bad in [0.0, 0.3, f64::NAN, f64::NEG_INFINITY] {
+            assert_eq!(params(Some(bad)).unwrap_err().key, "hazards.grain_demand_elasticity", "{bad}");
         }
     }
 }

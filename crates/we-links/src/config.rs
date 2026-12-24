@@ -27,8 +27,6 @@ pub fn ethanol_g(volume_ml: f64, abv: f64) -> f64 {
 pub struct LinkConfig {
     /// Crackle of a wood fire, dB at 1 m (w2 5: no default; None = no crackle + gap).
     pub crackle_db_1m: Option<f64>,
-    /// Grain demand elasticity (negative; w2 3.6: no default).
-    pub grain_demand_elasticity: Option<f64>,
     /// Substances by item spec key (w2 3.10).
     pub substances: BTreeMap<String, Substance>,
     /// Meets credited to a known relation (w2 3.8: 10; familiarity 1 - exp(-10/3) ~ 0.96).
@@ -84,7 +82,6 @@ impl Default for LinkConfig {
         .collect();
         LinkConfig {
             crackle_db_1m: None,
-            grain_demand_elasticity: None,
             substances: BTreeMap::new(),
             meets_by_relation: 10.0,
             self_wound_lethality: [0.0, 0.05, 0.15, 0.35, 0.6, 0.9],

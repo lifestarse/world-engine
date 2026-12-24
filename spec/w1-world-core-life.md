@@ -1295,6 +1295,12 @@ else the neutral-word hash rule. No names service or no language -> None.
   collapse/level from the hazards model); wounds and death for residents at home (not for house fires
   [PY-BUG 7.16]); damage level >= 3 -> `displaced[pid] = {day, cause, home}` and the place graph is dropped; deaths
   via `apply_deaths`.
+  [NEW] (DECISIONS 24) Rust has no separate rules for these settlements: every simulated site takes the daily step of
+  s10 3.10, which replaces the hit chance and the collapse above. Lightning fire follows its roof-strike rule: a given
+  modelled building is hit with `min(ROOF_COLLECT_KM2 / disc, 1 / buildings)` (disc = that of the simulated residents),
+  not `1 / n`; the rest of the strikes fall on roofs that are not modelled. Collapse and ember ignition follow the
+  building class of the home (collapse under ash: its roof class). Slides (landslide, mudflow, avalanche) keep the
+  uniform draw of the places they hit.
 * `gear(day)`: once per (place, day) of damage: items lying in a damaged place are **gone** (burning place, or house
   fire of level >= 4; also decrement the owner's counter [PY-BUG 7.15]), **broken** (level >= 4), or **wet** (flood,
   tsunami).

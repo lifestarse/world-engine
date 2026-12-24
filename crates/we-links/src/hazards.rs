@@ -19,11 +19,8 @@ use we_contracts::perception::{Percept, PerceptSource, WhatKey};
 use we_contracts::scales::{BearingKey, Channel, FearState, HearLevel, Light, PerceptFlag, PerceptLevel, SightLevel, SmellLevel, VibrationLevel};
 use we_core::id::{ActorId, PersonId};
 use we_hazards::local::{self as hz, CueBearing, CueKind, HarmOutcome, HazardCue, HazardEvent, HazardHour, HazardKind, HazardLedger, MonthClimate, OutsideWeather, PlaceInfo, PlaceView, SettlementCtx, WeatherSource, WorldDay};
+use we_mind::events::MindEvent;
 
-/// Days a catch-up covers at most (w2 3.6).
-pub const CATCHUP_DAYS: i64 = 366;
-/// Days the ledger keeps events (w2 3.6).
-pub const KEEP_DAYS: i64 = 30;
 /// Outdoor place kinds (w2 3.6); a place with outdoor light counts too.
 pub const OUTDOOR_KINDS: [&str; 6] = ["street", "yard", "market", "field", "pier", "water"];
 /// First transient percept source id of hazard cues (one id per cue kind).
@@ -36,18 +33,29 @@ pub struct HazardScene {
     /// 'applied' is folded back at the end. None = the scene has no settlement (no hazards).
     pub ledger: Option<HazardLedger>,
     /// \[NEW\] Ledger minute minus world minute of the scene: the ledger counts minutes of the site's
-    /// local days (epoch and longitude offset, see [`ledger_minute`]), the scene clock world minutes.
+    /// local days (epoch and longitude offset, see `we_sim::state::SiteState::ledger_minute`), the
+    /// scene clock world minutes.
     /// Set with the ledger at scene start. No serde default: an open scene saved without it cannot
     /// be read against its ledger, so it is refused instead of running on the wrong clock.
     pub ledger_off_min: i64,
     /// Events already announced by a public Hazard event.
     pub fired: BTreeSet<String>,
-    /// People harmed in this scene per event (the fold-back set).
+    /// People this scene settled each event for, hurt or not (the fold-back set): they were here when
+    /// it struck, so the daily step does not strike them again at their home.
     pub applied: BTreeMap<String, BTreeSet<PersonId>>,
     /// \[NEW\] (spec-mind-perc:F4) People a hazard threatened or hurt in this scene, folded into their
-    /// stored fear (`mind.fear`) at the end.
+    /// stored fear (`mind.fear`) when they leave ([`leave`]) or at the end.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frights: Vec<HazardFright>,
+    /// \[NEW\] (spec-mind-perc:F4) The `FearChanged` events of the fear stored so far. The host takes
+    /// them after the point that stored it, logs them, and breaks off the old action of the people
+    /// they name (`we_sim::hazards::break_off`) once it has released them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raised: Vec<MindEvent>,
+    /// \[NEW\] (spec-mind-perc:F4) Worst burn degree already counted in 'frights' per person burnt in
+    /// a scene that opened in a hazard fire.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub burnt: BTreeMap<PersonId, u8>,
     /// Thunder in the current hour (the weather flag of the outside env) // set by the host or from env.
     pub thunder: bool,
     /// The settlement's own hazard facts (we-sim `SiteState.hazard_site`, else derived from the
@@ -66,6 +74,11 @@ pub struct HazardScene {
     /// it (`we_sim::hazards::building_class` of the place), copied at scene start with the site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub building: Option<(hz::BuildingClass, we_hazards::physics::volcano::RoofClass)>,
+    /// \[NEW\] The settlement graph of the daily step (`we_sim::hazards::home_places`), copied at scene
+    /// start with the site: a slide or a roof strike picks the places it hits from the whole
+    /// settlement, not from the scene place alone. No serde default: without it every slide would
+    /// hit the scene.
+    pub homes: Vec<PlaceInfo>,
 }
 
 /// \[NEW\] The threat a hazard of the scene was to one person (spec-mind-perc:F4).
@@ -75,8 +88,12 @@ pub struct HazardFright {
     /// World minute of the threat: the fear calms from here on (s07 8.5).
     pub minute: i64,
     /// Fear intensity 0..100 on the scale of the daily pass: 100 x expected lethality. 0 for a
-    /// person hurt by an event that is not expected to kill; a panic still counts at the end.
+    /// person hurt by an event that is not expected to kill; a panic still counts at the end. A burn
+    /// in a hazard fire has the intensity of its own fear check (`Threat::Fire`).
     pub fear: f64,
+    /// The person was in panic when the threat struck. Counts for someone who is no longer in the
+    /// scene when the fear is stored; for who is still here their present state does.
+    pub panic: bool,
 }
 
 /// The settlement figures the daily hazard step uses (we-sim `hazards::local_day`), so the scene
@@ -110,15 +127,6 @@ impl WeatherSource for SceneWeather {
     fn month(&self, _day: WorldDay) -> MonthClimate {
         self.month
     }
-}
-
-/// The instant `at` on the minute scale of the site's hazard ledger (`HazardEvent.start`,
-/// `BurningPlace.until`): `local day * day length + minute of the local day` on the site's own clock,
-/// as the daily step stamps its events. Never the world minute: they differ by the epoch and the
-/// longitude offset.
-pub fn ledger_minute(site: &we_sim::state::SiteState, epoch: we_core::time::Epoch, at: we_core::time::Instant) -> i64 {
-    let l = site.clock(epoch).local(at);
-    l.day.0 * i64::from(l.day_minutes) + i64::from(l.minute)
 }
 
 /// The window of the current moment in ledger minutes: [minute, minute + ceil(step_s / 60)).
@@ -266,14 +274,40 @@ fn death_cause(c: hz::DeathCause) -> DeathCause {
     }
 }
 
+/// \[NEW\] (spec-mind-perc:F4) Records the people burnt in a scene that opened in a hazard fire (the
+/// ledger has the place burning at scene start, so `fire::acts::hazard_fires` lit it). The fire link
+/// deals the burn and rolls its fear check from the second degree on; the same burns count here,
+/// each degree once.
+fn fire_frights(s: &mut Scene) {
+    let start = s.start.minute().0 + s.hazards.ledger_off_min;
+    let lit = s.fire.fire_ok && s.hazards.ledger.as_ref().is_some_and(|l| hz::burning_at(l, s.place, start));
+    if !lit {
+        return;
+    }
+    let minute = s.minute;
+    let mut worse: Vec<(u8, HazardFright)> = Vec::new();
+    for (a, degree) in s.fire.degree.iter().filter(|(_, d)| **d >= 2) {
+        let (Some(person), Some(x)) = (a.person(), s.actor(*a)) else { continue };
+        if s.hazards.burnt.get(&person).is_none_or(|d| d < degree) {
+            let fear = fear::intensity(&Threat::Fire { degree: *degree }, x.height_m());
+            worse.push((*degree, HazardFright { person, minute, fear, panic: x.fear == FearState::Panic }));
+        }
+    }
+    for (degree, f) in worse {
+        s.hazards.burnt.insert(f.person, degree);
+        s.hazards.frights.push(f);
+    }
+}
+
 /// Resolve (w2 3.6): every near event starting in the window and not yet fired is announced once;
 /// then every living person on the arena gets fear (flood: water threat; else the expected
 /// lethality as a strike threat, key "fear:{actor}:hazard:{eid}:{moment}") and harm (the daily
-/// rules with the scene place); deaths become Death events; the harmed are recorded in 'applied',
-/// the threatened in 'frights'. \[NEW\] A person a wildfire drives out (`Fled`) is not recorded in
+/// rules with the scene place); deaths become Death events; everybody the event was settled for is
+/// recorded in 'applied', the threatened in 'frights'. \[NEW\] A person a wildfire drives out (`Fled`) is not recorded in
 /// 'applied': the scene plays the threat and the running, while losing a home to the fire is settled
 /// by the daily step, at the person's home.
 pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
+    fire_frights(s);
     let mut out = Vec::new();
     let Some(mut ledger) = s.hazards.ledger.take() else { return out };
     let w = window(s);
@@ -310,7 +344,9 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     // the site-scoped hazard dice (so the scene draws what the day would have drawn for the same
     // event, place and person), the simulated settlement disc and the local day length.
     let (Some(site_id), Some(site)) = (s.site, s.hazards.site.clone()) else {
-        s.gap(LinkId::Hazards, "hazards.no_site", format!("{:?}", s.site));
+        // the subject of the gap of scene start, so one missing input is one row
+        let about = s.site.map_or_else(|| "None".to_string(), |x| format!("{x:?}"));
+        s.gap(LinkId::Hazards, "hazards.no_site", about);
         s.hazards.ledger = Some(ledger);
         return out;
     };
@@ -331,7 +367,11 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         s.hazards.ledger = Some(ledger);
         return out;
     };
-    let places = [PlaceInfo { id: s.place, indoor: !outdoor(s), home: None, class, roof }];
+    // The settlement graph of the daily step with the scene place as it is now: a slide or a strike
+    // that lands on another home does nothing here. A place that is no home (a street, a workshop)
+    // is one more place of the graph.
+    let here = PlaceInfo { id: s.place, indoor: !outdoor(s), home: None, class, roof };
+    let places: Vec<PlaceInfo> = s.hazards.homes.iter().copied().filter(|p| p.id != s.place).chain([here]).collect();
     let none = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
     let weather = s.hazards.weather.clone().unwrap_or(none);
     let ctx = SettlementCtx { site: &site, tables: &tables, weather: &weather, day_min: settle.day_min, settle_km: settle.settle_km, tech: s.tech, places: &places, people: &[], hearths: &[], dice: &dice, params: &params };
@@ -377,19 +417,34 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         }
     }
     let minute = s.minute;
-    s.hazards.frights.extend(caught.into_iter().map(|(person, fear)| HazardFright { person, minute, fear }));
+    for (person, fear) in caught {
+        let panic = s.actor(ActorId::from(person)).is_some_and(|a| a.fear == FearState::Panic);
+        s.hazards.frights.push(HazardFright { person, minute, fear, panic });
+    }
     s.hazards.ledger = Some(ledger);
     out
 }
 
-/// \[NEW\] (spec-mind-perc:F4, s07 8.5) Folds the scene's hazard threats into the stored fear of the
-/// living, as the daily pass does for people outside scenes (`we_sim::hazards::frighten`): the
-/// intensity of the threat, or the panic arousal floor (`arousal_fear_level`, 0.9 = 90) for a person
-/// the scene leaves in panic, calmed for the minutes since the threat. The scene has already rolled
-/// the fear save and logged it (FearShaken, FearPanic), so nothing is rolled here. Fear no stronger
-/// than what the person still has changes nothing.
-fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>) {
-    let frights = std::mem::take(&mut s.hazards.frights);
+/// \[NEW\] (spec-mind-perc:F4) `who` leaves a scene that goes on: their hazard fear goes into their
+/// mind now, since it halves every 10 minutes and the world acts for them from here on. The host
+/// calls this before it takes the actor out of the scene, then takes `HazardScene.raised`.
+pub fn leave(s: &mut Scene, w: &mut LinkWorld<'_>, who: ActorId) {
+    if let Some(p) = who.person() {
+        store_fear(s, w, Some(p));
+    }
+}
+
+/// \[NEW\] (spec-mind-perc:F4, s07 8.5) Folds the scene's hazard threats to `who` (None = to everybody)
+/// into the stored fear of the living, as the daily pass does for people outside scenes
+/// (`we_sim::hazards::frighten`): the intensity of the threat, or the panic arousal floor
+/// (`arousal_fear_level`, 0.9 = 90) for a person the scene leaves in panic, calmed for the minutes
+/// since the threat. Someone who is no longer in the scene keeps the state the threat put them in.
+/// The scene has already rolled the fear save and logged it (FearShaken, FearPanic), so nothing is
+/// rolled here. Fear no stronger than what the person still has changes nothing; a raise is
+/// reported in `HazardScene.raised`.
+fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
+    let (frights, stay): (Vec<HazardFright>, Vec<HazardFright>) = std::mem::take(&mut s.hazards.frights).into_iter().partition(|f| who.is_none_or(|p| p == f.person));
+    s.hazards.frights = stay;
     if frights.is_empty() {
         return;
     }
@@ -398,18 +453,28 @@ fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>) {
         return;
     };
     let morale = &or.mind.morale;
-    let panic = or.body.cfg.arousal_fear_level.get(&FearState::Panic).map(|l| 100.0 * l);
+    let floor = we_sim::hazards::panic_fear(or);
     let now = s.minute;
+    let mut left: BTreeMap<PersonId, f64> = BTreeMap::new();
     for f in frights {
-        let Some(a) = s.actor(ActorId::from(f.person)).filter(|a| a.alive) else { continue };
-        let felt = match panic {
-            Some(floor) if a.fear == FearState::Panic => f.fear.max(floor),
-            _ => f.fear,
-        };
-        let left = we_mind::mind::morale::calm(felt, now - f.minute, morale);
-        let Some(p) = w.state.people.get_mut(f.person).filter(|p| p.core.alive) else { continue };
-        if left > p.mind.fear.at(now, morale) {
-            p.mind.fear = p.mind.fear.raise(now, left, morale);
+        let (alive, panicked) = s.actor(ActorId::from(f.person)).map_or((true, f.panic), |a| (a.alive, a.fear == FearState::Panic));
+        if !alive {
+            continue;
+        }
+        let mut felt = f.fear;
+        if panicked {
+            match floor {
+                Some(x) => felt = felt.max(x),
+                None => s.gap(LinkId::Hazards, "hazards.fear_level", "panic"),
+            }
+        }
+        let x = left.entry(f.person).or_insert(0.0);
+        *x = x.max(we_mind::mind::morale::calm(felt, now - f.minute, morale));
+    }
+    for (pid, x) in left {
+        let Some(p) = w.state.people.get_mut(pid).filter(|p| p.core.alive) else { continue };
+        if x > p.mind.fear.at(now, morale) {
+            s.hazards.raised.push(we_mind::effects::raise_fear(&mut p.mind, pid, now, x, &or.mind));
         }
     }
 }
@@ -465,8 +530,8 @@ fn port_at(s: &mut Scene, _a: ActorId, _c: &PortCall) -> PortReply {
 pub fn damage_of(w: &LinkWorld<'_>, site: we_core::id::SiteId, place: we_core::id::PlaceId) -> Option<hz::PlaceDamage> {
     hz::damage_of(&w.state.sites.get(site)?.hazards, place)
 }
-/// Places of a settlement on fire at ledger minute `at` ([`ledger_minute`] of the instant asked
-/// about; a burnt-out row is not listed).
+/// Places of a settlement on fire at ledger minute `at` (`SiteState::ledger_minute` of the instant
+/// asked about; a burnt-out row is not listed).
 pub fn place_fires(w: &LinkWorld<'_>, site: we_core::id::SiteId, at: i64) -> BTreeMap<we_core::id::PlaceId, hz::BurningPlace> {
     w.state.sites.get(site).map(|s| hz::place_fires(&s.hazards, at)).unwrap_or_default()
 }
@@ -500,7 +565,7 @@ impl Link for HazardsLink {
             return Ok(());
         };
         s.hazards.ledger = Some(st.hazards.clone());
-        s.hazards.ledger_off_min = ledger_minute(st, w.state.epoch, s.start) - s.start.minute().0;
+        s.hazards.ledger_off_min = st.ledger_minute(w.state.epoch, s.start) - s.start.minute().0;
         let (lat, lon, day_min) = (st.lat, st.lon, st.day_min);
         let clock = st.clock(w.state.epoch);
         let site_facts = match (&st.hazard_site, w.oracles.and_then(|o| o.model.as_ref())) {
@@ -518,6 +583,7 @@ impl Link for HazardsLink {
             }
         };
         s.hazards.building = site_facts.as_ref().map(|f| we_sim::hazards::building_class(st.tech, f, we_sim::hazards::is_flat(w.state, site, s.place)));
+        s.hazards.homes = site_facts.as_ref().map(|f| we_sim::hazards::home_places(w.state, site, st.tech, f)).unwrap_or_default();
         s.hazards.site = site_facts;
         s.hazards.settle = Some(SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(w.state.residents(site).len()), day_min: i64::from(day_min) });
         let day = clock.local(s.start).day;
@@ -538,10 +604,10 @@ impl Link for HazardsLink {
     fn resolve(&self, s: &mut Scene, _m: &Moves) -> LinkResult<Vec<SceneEvent>> {
         Ok(harm_step(s))
     }
-    /// The harmed of this scene go back into the world's ledger (the daily step skips them), the
-    /// fear of the threatened into their minds.
+    /// Who this scene settled an event for goes back into the world's ledger (the daily step skips
+    /// them), the fear of the threatened into their minds.
     fn scene_end(&self, s: &mut Scene, w: &mut LinkWorld<'_>, _l: Option<&we_contracts::scene::SceneLog>) -> LinkResult<()> {
-        store_fear(s, w);
+        store_fear(s, w, None);
         let applied = std::mem::take(&mut s.hazards.applied);
         if applied.is_empty() {
             return Ok(());
@@ -571,7 +637,7 @@ impl Link for HazardsLink {
 mod tests {
     use super::*;
     use crate::fixtures::{add, begin, pid, room, scene, start, world, SEED};
-    use we_core::id::{CellId, SiteId};
+    use we_core::id::{CellId, PlaceId, SiteId};
     use we_core::time::{Instant, MINUTES_PER_YEAR};
     use we_sim::state::SiteState;
     use we_sim::WorldState;
@@ -638,6 +704,18 @@ mod tests {
         HazardEvent { id: id.to_string(), day: 0, minute: 0, dur_min: 1, near: true, start: 0, data }
     }
 
+    /// The fear events the scene hands to its host: (person, fear).
+    fn raised(s: &Scene) -> Vec<(PersonId, f64)> {
+        s.hazards
+            .raised
+            .iter()
+            .map(|e| match e {
+                MindEvent::FearChanged(f) => (f.pid, f.fear),
+                other => panic!("not a fear event: {other:?}"),
+            })
+            .collect()
+    }
+
     /// spec-mind-perc:F4: who survives a collapse in a scene leaves it frightened: the daily pass
     /// skips them, so the scene itself has to store the fear.
     #[test]
@@ -680,8 +758,269 @@ mod tests {
             };
             assert_eq!(got, we_mind::mind::morale::calm(want, 10, morale), "{k}: alive {alive}, {state:?}");
             assert!(s.hazards.frights.is_empty());
+            let told = if alive { vec![(who, got)] } else { vec![] };
+            assert_eq!(raised(&s), told, "{k}: the host is told of the fear, as in the daily pass");
         }
         assert!(calm > 0 && panicked > 0 && dead > 0, "calm {calm}, panicked {panicked}, dead {dead}");
+    }
+
+    /// Who runs from the hazard and is out of the scene before it ends is frightened too: at once
+    /// when the host reports the leaver, else at the end. Who died after leaving is not.
+    #[test]
+    fn a_person_who_left_the_scene_keeps_the_fear() {
+        let or = we_sim::WorldOracles::bare();
+        let morale = &or.mind.morale;
+        let (mut calm, mut panicked) = (0, 0);
+        for k in 0..60 {
+            let quake = HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi: 10.0, collapse: 1.0, main: true, level: 4 };
+            let (mut st, mut link) = world_at_site(vec![now_event(&format!("quake.d0.{k}"), quake)]);
+            let [told, untold, dies] = ["told", "untold", "dies"].map(|n| st.add_person(&or, we_sim::PersonInit::new(format!("{n}.{k}"), SITE)).unwrap().0);
+            let mut s = room(&format!("left_{k}"));
+            s.site = Some(SITE);
+            for (n, who) in [told, untold, dies].into_iter().enumerate() {
+                let a = add(&mut s, who.0, 1.0 + n as f64, 3.0);
+                if k % 2 == 0 {
+                    s.actor_mut(a).unwrap().fear = FearState::Panic;
+                }
+            }
+            begin(&mut s, &mut st, &mut link);
+            harm_step(&mut s);
+            // what each survivor takes along: the panic floor or a collapsed house (0.1)
+            let felt: BTreeMap<PersonId, f64> = [told, untold, dies]
+                .into_iter()
+                .filter_map(|p| s.actor(ActorId::from(p)).filter(|a| a.alive).map(|a| (p, if a.fear == FearState::Panic { 90.0 } else { 10.0 })))
+                .collect();
+            if felt.len() < 3 {
+                continue;
+            }
+            let mut w = LinkWorld::new(&mut st, &mut link).with_oracles(&or);
+            leave(&mut s, &mut w, ActorId::from(told));
+            assert_eq!(raised(&s), vec![(told, felt[&told])], "{k}: in full and at once");
+            assert_eq!(s.hazards.frights.len(), 2, "{k}: the others are still in the scene");
+            s.actors.clear();
+            w.state.people.get_mut(dies).unwrap().core.alive = false;
+            s.minute += 10;
+            HazardsLink.scene_end(&mut s, &mut w, None).unwrap();
+            let after = we_mind::mind::morale::calm(felt[&untold], 10, morale);
+            assert_eq!(raised(&s), vec![(told, felt[&told]), (untold, after)], "{k}");
+            assert_eq!(st.people.get(untold).unwrap().mind.fear.at(s.minute, morale), after, "{k}");
+            assert_eq!(st.people.get(dies).unwrap().mind.fear.at(s.minute, morale), 0.0, "{k}");
+            if felt[&untold] > 10.0 {
+                panicked += 1;
+            } else {
+                calm += 1;
+            }
+        }
+        assert!(calm > 0 && panicked > 0, "calm {calm}, panicked {panicked}");
+    }
+
+    /// The scene's counterpart of the daily pass's gap: a body config without the panic level gives
+    /// no floor, and says so.
+    #[test]
+    fn a_missing_panic_level_is_a_gap_in_the_scene() {
+        let run = |or: &we_sim::WorldOracles| {
+            let (mut st, mut link) = world_at_site(vec![]);
+            let who = st.add_person(or, we_sim::PersonInit::new("panicked", SITE)).unwrap().0;
+            let mut s = scene("no_panic_level");
+            s.hazards.frights.push(HazardFright { person: who, minute: s.minute, fear: 10.0, panic: true });
+            store_fear(&mut s, &mut LinkWorld::new(&mut st, &mut link).with_oracles(or), None);
+            (raised(&s) == vec![(who, 90.0)], raised(&s) == vec![(who, 10.0)], s.has_gap_for("hazards.fear_level", "panic"))
+        };
+        let mut or = we_sim::WorldOracles::bare();
+        assert_eq!(run(&or), (true, false, false));
+        or.body.cfg.arousal_fear_level.remove(&FearState::Panic);
+        assert_eq!(run(&or), (false, true, true));
+    }
+
+    /// A slide takes the same home in the scene as in the daily pass: the people of a scene in
+    /// another home are not hurt, threatened or frightened by it.
+    #[test]
+    fn a_slide_on_another_home_spares_the_scene() {
+        let or = we_sim::WorldOracles::bare();
+        let (mut hit, mut spared) = (0, 0);
+        for k in 0..80 {
+            let id = format!("landslide.d0.{k}");
+            let (mut st, mut link) = world_at_site(vec![now_event(&id, HazardKind::Landslide { n: 1, roll: 0.0 })]);
+            let folk: Vec<PersonId> = (1..=6)
+                .map(|n| {
+                    let who = st.add_person(&or, we_sim::PersonInit::new(format!("neighbour.{n}"), SITE)).unwrap().0;
+                    st.people.get_mut(who).unwrap().ext.home = Some(PlaceId(n));
+                    who
+                })
+                .collect();
+            let mut s = room(&format!("slide_{k}"));
+            assert_eq!(s.place, PlaceId(1), "the scene is in the first home");
+            s.site = Some(SITE);
+            let a = add(&mut s, folk[0].0, 3.0, 3.0);
+            begin(&mut s, &mut st, &mut link);
+            // the homes the daily pass brings down for the same event
+            let ss = st.sites.get(SITE).unwrap();
+            let site = ss.hazard_site.clone().unwrap();
+            let homes = we_sim::hazards::home_places(&st, SITE, ss.tech, &site);
+            assert_eq!(homes.len(), 6);
+            let calm = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
+            let (tables, dice, params) = (hz::tables_for(&site, 1440.0), we_sim::hazards::site_dice(SEED, SITE), hz::HazardParams::default());
+            let ctx = SettlementCtx { site: &site, tables: &tables, weather: &calm, day_min: 1440, settle_km: we_sim::hazards::sim_footprint_km(folk.len()), tech: ss.tech, places: &homes, people: &[], hearths: &[], dice: &dice, params: &params };
+            let mut day = ss.hazards.clone();
+            hz::daily(&mut day, &ctx, 0);
+            assert_eq!(day.damage.len(), 1, "one home is hit");
+
+            let evs = harm_step(&mut s);
+            assert!(evs.iter().any(|e| matches!(e.kind, SceneEventKind::Hazard { .. })), "announced either way");
+            // settled for the person in either case: they were here, not wherever the slide went
+            assert!(s.hazards.applied[&id].contains(&folk[0]));
+            if day.damage.contains_key(&s.place) {
+                hit += 1;
+                assert!(!s.actors[&a].alive || s.hazards.frights.iter().any(|f| f.person == folk[0]), "{k}: in the path");
+            } else {
+                spared += 1;
+                assert!(s.actors[&a].alive && s.actors[&a].fear == FearState::Steady, "{k}");
+                assert!(s.hazards.frights.is_empty(), "{k}: {:?}", s.hazards.frights);
+                assert!(!s.effects.iter().any(|e| matches!(e, Effect::Wound { .. })), "{k}: {:?}", s.effects);
+            }
+        }
+        assert!(hit > 0 && spared > hit, "hit {hit}, spared {spared}");
+    }
+
+    /// Review pass 1 (spec-mind-perc:F4): in the open a quake is not expected to kill, but it knocks
+    /// people down. Who is hurt by it and leaves the scene in panic has the fear of the panic; who
+    /// stays steady has none.
+    #[test]
+    fn a_wound_without_expected_lethality_counts_for_a_panic() {
+        let or = we_sim::WorldOracles::bare();
+        let morale = &or.mind.morale;
+        let (mut steady, mut panicked) = (0, 0);
+        for k in 0..40 {
+            let quake = HazardKind::Quake { mw: 7.0, dist_km: 10.0, mmi: 9.0, collapse: 0.0, main: true, level: 2 };
+            let (mut st, mut link) = world_at_site(vec![now_event(&format!("quake.d0.{k}"), quake)]);
+            let who = st.add_person(&or, we_sim::PersonInit::new(format!("knocked.{k}"), SITE)).unwrap().0;
+            let mut s = scene(&format!("knocked_{k}"));
+            s.site = Some(SITE);
+            let a = add(&mut s, who.0, 5.0, 5.0);
+            begin(&mut s, &mut st, &mut link);
+            harm_step(&mut s);
+            if !s.effects.iter().any(|e| matches!(e, Effect::Wound { .. })) {
+                assert!(s.hazards.frights.is_empty(), "{k}: neither threatened nor hurt");
+                continue;
+            }
+            assert_eq!(s.hazards.frights, vec![HazardFright { person: who, minute: s.minute, fear: 0.0, panic: false }], "{k}");
+            let panics = k % 2 == 0;
+            if panics {
+                s.actor_mut(a).unwrap().fear = FearState::Panic;
+                panicked += 1;
+            } else {
+                steady += 1;
+            }
+            s.minute += 10;
+            HazardsLink.scene_end(&mut s, &mut LinkWorld::new(&mut st, &mut link).with_oracles(&or), None).unwrap();
+            let want = if panics { we_mind::mind::morale::calm(90.0, 10, morale) } else { 0.0 };
+            assert_eq!(st.people.get(who).unwrap().mind.fear.at(s.minute, morale), want, "{k}: panics {panics}");
+        }
+        assert!(steady > 0 && panicked > 0, "steady {steady}, panicked {panicked}");
+    }
+
+    /// Review pass 1 (spec-mind-perc:F4): a fast flood 1 m deep hardly ever drowns (its expected
+    /// lethality rounds to 0) but is a grave threat to who stands in it: a failed fear check is
+    /// recorded, so a panic counts at the end.
+    #[test]
+    fn a_failed_fear_check_without_expected_lethality_is_recorded() {
+        let mut scared = 0;
+        for k in 0..40 {
+            let flood = HazardKind::Flood { depth_m: 1.0, rise_m_h: 1.0, fast: true, onset: true, flow_ms: 2.0 };
+            let (mut st, mut link) = world_at_site(vec![now_event(&format!("flood.d0.{k}"), flood)]);
+            let mut s = scene(&format!("flood_{k}"));
+            s.site = Some(SITE);
+            add(&mut s, 1, 5.0, 5.0);
+            begin(&mut s, &mut st, &mut link);
+            let failed = harm_step(&mut s).iter().any(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic));
+            let rows: Vec<(PersonId, f64)> = s.hazards.frights.iter().map(|f| (f.person, f.fear)).collect();
+            assert_eq!(rows, if failed { vec![(PersonId(1), 0.0)] } else { vec![] }, "{k}");
+            scared += usize::from(failed);
+        }
+        assert!(scared > 0);
+    }
+
+    /// w2 3.6: the fear check of a flood is that of the water (depth against the chest, raised by the
+    /// flow), not of its small share of drowned; what is stored of a kept head is that small share,
+    /// as in the daily pass.
+    #[test]
+    fn a_flood_frightens_in_a_scene_as_water_not_by_its_drowned() {
+        let flood = || HazardKind::Flood { depth_m: 1.5, rise_m_h: 0.1, fast: false, onset: true, flow_ms: 1.0 };
+        let share = we_mind::mind::morale::round3(100.0 * we_hazards::physics::sky::drown_share(1.5, false));
+        assert!(share > 0.0 && share < 1.0, "{share}: hardly anybody would fail a check against this");
+        let (mut alive, mut failed) = (0, 0);
+        for k in 0..40 {
+            let (mut st, mut link) = world_at_site(vec![now_event(&format!("flood.d0.{k}"), flood())]);
+            let mut s = scene(&format!("deep_{k}"));
+            s.site = Some(SITE);
+            let a = add(&mut s, 1, 5.0, 5.0);
+            begin(&mut s, &mut st, &mut link);
+            let evs = harm_step(&mut s);
+            if !s.actors[&a].alive {
+                continue;
+            }
+            alive += 1;
+            let rows: Vec<(PersonId, f64)> = s.hazards.frights.iter().map(|f| (f.person, f.fear)).collect();
+            assert_eq!(rows, vec![(PersonId(1), share)], "{k}");
+            failed += usize::from(evs.iter().any(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)));
+        }
+        assert!(alive > 30 && failed * 2 > alive, "{failed} of {alive} lose their head in deep water");
+    }
+
+    /// Review pass 1 (spec-mind-perc:F4): a scene that opens in a house a hazard set on fire: its
+    /// burns are recorded, each degree once, and end in the stored fear. A burn in a place whose
+    /// hazard fire is already out comes from another fire and is not a hazard's.
+    #[test]
+    fn a_burn_in_a_hazard_fire_leaves_stored_fear() {
+        let or = we_sim::WorldOracles::bare();
+        let morale = &or.mind.morale;
+        let run = |until: i64, state: FearState| {
+            let (mut st, mut link) = world_at_site(vec![]);
+            let who = st.add_person(&or, we_sim::PersonInit::new("visitor", SITE)).unwrap().0;
+            let mut s = room("house_on_fire");
+            s.site = Some(SITE);
+            let a = add(&mut s, who.0, 3.0, 3.0);
+            let row = hz::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 0, until: Some(until) };
+            st.sites.get_mut(SITE).unwrap().hazards.burning.insert(s.place, row);
+            begin(&mut s, &mut st, &mut link);
+            harm_step(&mut s);
+            assert!(s.hazards.frights.is_empty(), "nobody is burnt yet");
+            for _ in 0..1000 {
+                if s.fire.degree.get(&a).is_some_and(|d| *d >= 2) {
+                    break;
+                }
+                crate::fire::burn_step(&mut s, a, 10.0);
+            }
+            assert_eq!(s.fire.degree.get(&a), Some(&2));
+            harm_step(&mut s);
+            harm_step(&mut s);
+            let rows: Vec<f64> = s.hazards.frights.iter().map(|f| f.fear).collect();
+            s.actor_mut(a).unwrap().fear = state;
+            s.minute += 10;
+            HazardsLink.scene_end(&mut s, &mut LinkWorld::new(&mut st, &mut link).with_oracles(&or), None).unwrap();
+            (rows, st.people.get(who).unwrap().mind.fear.at(s.minute, morale))
+        };
+        let burn = fear::intensity(&Threat::Fire { degree: 2 }, 1.7);
+        let calm = |x: f64| we_mind::mind::morale::calm(x, 10, morale);
+        assert_eq!(run(60, FearState::Steady), (vec![burn], calm(burn)));
+        assert_eq!(run(60, FearState::Panic), (vec![burn], calm(90.0)));
+        assert_eq!(run(-60, FearState::Panic), (vec![], 0.0));
+    }
+
+    /// One missing input is one gap, whether scene start or the strike notes it.
+    #[test]
+    fn a_missing_site_is_noted_once() {
+        let quake = HazardKind::Quake { mw: 6.5, dist_km: 20.0, mmi: 8.0, collapse: 0.0, main: true, level: 2 };
+        let (mut st, mut link) = world_at_site(vec![now_event("quake.d0.0", quake)]);
+        st.sites.get_mut(SITE).unwrap().hazard_site = None;
+        let mut s = scene("no_site_once");
+        s.site = Some(SITE);
+        add(&mut s, 1, 5.0, 5.0);
+        begin(&mut s, &mut st, &mut link);
+        let rows = |s: &Scene| s.diag.iter().filter(|d| d.code == "hazards.no_site").count();
+        assert_eq!(rows(&s), 1, "noted at scene start");
+        assert_eq!(harm_step(&mut s).len(), 1, "the quake strikes");
+        assert_eq!(rows(&s), 1, "{:?}", s.diag);
     }
 
     /// Without the world's mind configuration the fear cannot be stored: a gap, not a silent loss.
@@ -689,8 +1028,8 @@ mod tests {
     fn fear_that_cannot_be_stored_is_a_gap() {
         let (mut st, mut link) = world_at_site(vec![]);
         let mut s = scene("no_mind_config");
-        s.hazards.frights.push(HazardFright { person: PersonId(1), minute: s.minute, fear: 10.0 });
-        store_fear(&mut s, &mut LinkWorld::new(&mut st, &mut link));
+        s.hazards.frights.push(HazardFright { person: PersonId(1), minute: s.minute, fear: 10.0, panic: false });
+        store_fear(&mut s, &mut LinkWorld::new(&mut st, &mut link), None);
         assert!(s.has_gap("hazards.no_mind_config"));
     }
 

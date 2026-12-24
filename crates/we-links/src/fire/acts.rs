@@ -301,7 +301,7 @@ pub fn hazard_fires(s: &mut Scene, w: &LinkWorld<'_>) {
     let Some(st) = w.state.sites.get(site) else { return };
     // The hazards link starts after this one, so `hazards::window` has no ledger offset yet: the
     // start is converted here.
-    let at = crate::hazards::ledger_minute(st, w.state.epoch, s.start);
+    let at = st.ledger_minute(w.state.epoch, s.start);
     // A fire that has burnt out before the scene starts is not lit again (not listed).
     let fires = crate::hazards::place_fires(w, site, at);
     let Some(bp) = fires.get(&s.place) else { return };
@@ -1192,7 +1192,7 @@ mod tests {
         let weather = crate::hazards::SceneWeather { day: 10, hours: vec![], month: hz::MonthClimate::default() };
         let dice = we_sim::hazards::site_dice(crate::fixtures::SEED, SiteId { cell: CellId(0), nth: 0 });
         let params = hz::HazardParams::default();
-        let places = [PlaceInfo { id: place, indoor, home: None, class: Default::default(), roof: Default::default() }];
+        let places = [PlaceInfo { id: place, indoor, home: None, class: hz::BuildingClass::Timber, roof: we_hazards::physics::volcano::RoofClass::Timber }];
         let ctx = hz::SettlementCtx {
             site: &site,
             tables: &tables,

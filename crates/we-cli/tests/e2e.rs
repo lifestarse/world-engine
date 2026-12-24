@@ -859,6 +859,41 @@ fn verify_separates_manifest_data_and_version_problems() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save whose snapshot has another format is one of another build: exit 3, as for the versions of
+/// the manifest, with and without the replay, and for opening the world.
+#[test]
+fn a_save_of_another_snapshot_format_exits_3() {
+    use we_core::record::{DirStore, Record, SnapshotWrite};
+    use we_world::engine::SNAPSHOT_FORMAT;
+    let dir = tmp("snapshot-format");
+    new_bare(&dir, 74, 2);
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["versions"]["save_snapshot_format"], json!(SNAPSHOT_FORMAT));
+    {
+        let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+        let bytes = rec.load_snapshot().unwrap().unwrap();
+        let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
+        snap["format"] = json!(SNAPSHOT_FORMAT - 1);
+        let bytes = serde_json::to_vec(&snap).unwrap();
+        rec.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    }
+    for args in [vec!["verify"], vec!["verify", "--replay"]] {
+        let dir = s(&dir);
+        let mut all = vec![args[0], dir.as_str()];
+        all.extend(&args[1..]);
+        let (code, v) = we1(&all);
+        assert_eq!(code, 3, "{args:?}: {v}");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["record"]["ok"], true, "the record itself is sound: {v}");
+        assert!(v["problems"].as_array().unwrap().contains(&json!("snapshot_format")), "{v}");
+        assert_eq!(v["versions"]["save_snapshot_format"], json!(SNAPSHOT_FORMAT - 1));
+    }
+    let (code, v) = we1(&["inspect", &s(&dir)]);
+    assert_eq!((code, v["error"]["code"].as_str()), (3, Some("version_mismatch")), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn run_refuses_to_change_the_genesis_keys_of_a_saved_world() {
     let dir = tmp("cfgkeys");

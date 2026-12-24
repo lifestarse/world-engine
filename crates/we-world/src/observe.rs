@@ -105,6 +105,27 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// \[NEW\] (spec-mind-perc:F4) The fear state a person is in now from its stored fear
+    /// (`mind.fear`, 0..100, halving every 10 minutes): the heaviest state whose arousal bound
+    /// (`arousal_fear_level`, 0.7 / 0.9 = 70 / 90) the fear reaches. The hazard writers store at
+    /// least the bound of panic for who panics, so that minute reads back as Panic.
+    pub(crate) fn felt_fear(&self, pid: PersonId) -> FearState {
+        let Some(p) = self.st.people.get(pid) else {
+            return FearState::Steady;
+        };
+        let fear = p
+            .mind
+            .fear
+            .at(self.st.now.minute().0, &self.or.mind.morale);
+        let level = &self.or.body.cfg.arousal_fear_level;
+        FearState::ALL
+            .iter()
+            .rev()
+            .copied()
+            .find(|f| level.get(f).is_some_and(|x| fear >= 100.0 * x))
+            .unwrap_or(FearState::Steady)
+    }
+
     fn self_view(
         &self,
         s: &mut Session,
@@ -144,7 +165,7 @@ impl<S: EventStore> Engine<S> {
                 pain = pain.max(pain_band(a.pain));
                 (a.breath, a.fear)
             }
-            None => (Breath::Even, FearState::Steady),
+            None => (Breath::Even, self.felt_fear(pid)),
         };
         let coins = self.st.people.get(pid).map_or(0, |p| p.econ.wallet.cash.0);
         // Wounds as the bearer feels them (w3 3.6.8, 8.9): tier by severity, bleeding while the
@@ -915,5 +936,47 @@ mod pain_scale_tests {
         assert_eq!(pain_band(pain01(80.0)), PainBand::Severe);
         assert_eq!(pain01(250.0), 1.0);
         assert_eq!(pain01(f64::NAN), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod fear_view_tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::ControlMode;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    /// spec-mind-perc:F4: a controlled person outside a scene is told the fear a hazard left in its
+    /// mind, and is calm again as that fear halves.
+    #[test]
+    fn a_controlled_person_feels_its_stored_fear_outside_scenes() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 4;
+        let mut e = Engine::genesis(WorldSeed(61), &spec, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis");
+        let who = e.info.head.expect("head");
+        let c = e.attach(who, ControlMode::External).expect("attach");
+        let now = e.st.now.minute().0;
+        // (stored fear, minutes since it was raised) -> the state shown.
+        let rows = [
+            (0.0, 0, FearState::Steady),
+            (10.0, 0, FearState::Steady),
+            (70.0, 0, FearState::Shaken),
+            (90.0, 0, FearState::Panic),
+            (100.0, 0, FearState::Panic),
+            // 90 -> 73.1 after 3 minutes, 68.2 after 4.
+            (90.0, 3, FearState::Shaken),
+            (90.0, 4, FearState::Steady),
+        ];
+        for (fear, ago, want) in rows {
+            let mind = &mut e.st.people.get_mut(who).expect("head").mind;
+            mind.fear = Default::default();
+            we_mind::effects::raise_fear(mind, who, now - ago, fear, &e.or.mind);
+            let obs = e.observe(c).expect("observation");
+            assert_eq!(obs.tick.mode, TickMode::Daily);
+            assert_eq!(obs.me.fear, want, "{fear} raised {ago} min ago");
+        }
     }
 }

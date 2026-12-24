@@ -61,10 +61,22 @@ pub const DAILY_PIPELINE: [DailySystem; 15] = [
     DailySystem::Weather,
 ];
 
-/// Id of the next wound of a body: above every open one. A count of the rows would repeat the id of
-/// an open wound once an older one has healed, and `Body::add_wound` replaces a row with the same id.
+/// Id of the next wound an effect gives a body, derived from its natural key (s06 2): the body, the
+/// instant, and the first index no open wound has, for several wounds at one instant. It never
+/// repeats the id of an open wound (`Body::add_wound` replaces a row with the same id) nor that of a
+/// healed one, whose row is gone but whose infection, clearing and sepsis dice are keyed by the id
+/// and the wound's own day: a wound heals only as the body's clock moves on.
 fn next_wound_id(body: &Body) -> we_checks::WoundId {
-    we_checks::WoundId(body.wounds.iter().map(|w| w.id.0).max().unwrap_or(0) + 1)
+    use we_checks::WoundIds;
+    let at = body.now().total_ms();
+    let mut k = 0u64;
+    loop {
+        let id = we_checks::WoundId::derived(("effect", body.id, at, k));
+        if body.wounds.iter().all(|w| w.id != id) {
+            return id;
+        }
+        k += 1;
+    }
 }
 
 /// Adds a wound from an effect to a body. Kinds without a mechanical wound row (burn, frost)
@@ -976,6 +988,47 @@ pub fn open_patch(st: &mut WorldState, or: &WorldOracles, site: SiteId, mut req:
         s.patch = Some(run);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod wound_id_tests {
+    use super::*;
+
+    /// Review pass 1: a wound from an effect takes neither the id of a wound still open (it would
+    /// replace that row) nor the id of a healed one (it would replay its healing dice), whichever
+    /// branch of `wound_body` adds it.
+    #[test]
+    fn a_new_wound_repeats_no_id_of_an_open_or_healed_one() {
+        let or = WorldOracles::bare();
+        let ctx = StepCtx { day_min: 1440.0, local_min: 0.0 };
+        let (seed, pid) = (we_core::id::WorldSeed(5), PersonId(1));
+        let sex = Some(we_contracts::scales::Sex::Male);
+        let prof = we_body::profile::make_profile(seed, pid, 30.0, sex, None, false, &we_body::profile::PopulationParams::default(), &[], &or.body).expect("profile");
+        let fresh = Body::new(we_core::id::ActorId::Person(pid), seed, prof, Instant::at_minute(0), &ctx, &or.body).expect("body");
+        for kind in [WoundKind::Burn, WoundKind::Frost, WoundKind::Crush, WoundKind::Cut] {
+            let spec = WoundSpec { part: Some(we_core::scale::BodyPart::LeftArm), kind, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
+            for healed in [&[0usize][..], &[1], &[0, 1]] {
+                let mut b = fresh.clone();
+                // two wounds at one instant
+                assert!(wound_body(&mut b, &spec) && wound_body(&mut b, &spec));
+                let old: Vec<_> = b.wounds.iter().map(|w| w.id).collect();
+                assert!(old.len() == 2 && old[0] != old[1], "{kind:?}: {old:?}");
+                // some of them heal, and the healing step drops their rows
+                for i in healed {
+                    b.wounds[*i].healed = 1.0;
+                }
+                b.step(3600.0, &BodyEnv::default(), &BodyAction::default(), &ctx, &or.body, &mut Vec::new());
+                let open: Vec<_> = b.wounds.iter().map(|w| w.id).collect();
+                let left: Vec<_> = old.iter().enumerate().filter(|(i, _)| !healed.contains(i)).map(|(_, id)| *id).collect();
+                assert_eq!(open, left, "{kind:?}, healed {healed:?}");
+                assert!(wound_body(&mut b, &spec));
+                let now: Vec<_> = b.wounds.iter().map(|w| w.id).collect();
+                assert_eq!(now.len(), open.len() + 1, "{kind:?}, healed {healed:?}: an open wound was replaced");
+                assert_eq!(now[..open.len()], open[..], "{kind:?}, healed {healed:?}");
+                assert!(!old.contains(&now[open.len()]), "{kind:?}, healed {healed:?}: {now:?} repeats one of {old:?}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

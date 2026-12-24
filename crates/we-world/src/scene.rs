@@ -143,8 +143,8 @@ pub struct SceneRun {
     /// \[NEW\] Consecutive moments in which no chaser perceived any quarry (chase scenes).
     #[serde(default)]
     pub quarry_unseen: u32,
-    /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already in the event log.
-    #[serde(default)]
+    /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already in the event log. No serde
+    /// default: a run without it would log all of its gaps a second time.
     pub diag_logged: usize,
 }
 
@@ -541,7 +541,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
-    /// consciousness of the body, the skill sheet of the mind, the languages.
+    /// consciousness of the body, the skill sheet of the mind, the languages, the fear state of the
+    /// stored fear (`felt_fear`, as outside scenes). A scene never lowers a fear state, so who comes
+    /// in panicking stays in panic until the scene ends or they leave it.
     fn load_actor(&self, a: &mut SceneActor, pid: PersonId, now: Instant) {
         let Some(p) = self.st.people.get(pid) else {
             return;
@@ -570,6 +572,7 @@ impl<S: EventStore> Engine<S> {
         a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
         a.native = p.langs.first().map(|l| l.lang);
         a.home_lang = a.native;
+        a.fear = self.felt_fear(pid);
         let _ = now;
     }
 
@@ -1381,8 +1384,7 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
                 // Who leaves chose to: his long act was broken off with the choice (above).
-                run.scene.actors.remove(a);
-                self.release(*a, *to, at);
+                self.leave_scene(&mut run.scene, *a, *to, at);
                 self.emit(WorldEvent::ActorLeft {
                     scene: id,
                     actor: *a,
@@ -1395,8 +1397,7 @@ impl<S: EventStore> Engine<S> {
         for (a, to) in self.schedule_leavers(&run, at) {
             run.busy.remove(&a);
             self.interrupt_acts_of(a, Some(&run), at);
-            run.scene.actors.remove(&a);
-            self.release(a, Some(to), at);
+            self.leave_scene(&mut run.scene, a, Some(to), at);
             if !run.codes.iter().any(|c| c == "schedule:leave") {
                 run.codes.push("schedule:leave".into());
             }
@@ -2281,6 +2282,34 @@ impl<S: EventStore> Engine<S> {
         self.st.schedule_wake(pid, old);
     }
 
+    /// Takes a person out of a scene that goes on (w3 3.14). The fear of a hazard of the scene goes
+    /// into their mind now, while the scene still knows their state: at the end of the scene it
+    /// would have calmed, and the world acts for them from here on.
+    fn leave_scene(&mut self, s: &mut Scene, a: ActorId, to: Option<PlaceId>, at: Instant) {
+        {
+            let mut w =
+                we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            we_links::hazards::leave(s, &mut w, a);
+        }
+        s.actors.remove(&a);
+        self.release(a, to, at);
+        self.act_on_fear(s, at);
+    }
+
+    /// \[NEW\] (spec-mind-perc:F4) Logs the fear the hazards link stored since the last call, and
+    /// breaks off the action these people had before the scene, as the daily pass does: a panic
+    /// calms below the flee threshold within minutes, so a plan that ran on until the evening would
+    /// hide it from every decision. Call it after `release`: a held person is not interrupted.
+    fn act_on_fear(&mut self, s: &mut Scene, at: Instant) {
+        let raised = std::mem::take(&mut s.hazards.raised);
+        if raised.is_empty() {
+            return;
+        }
+        let who: Vec<PersonId> = raised.iter().filter_map(|e| e.actor()).collect();
+        self.log_sim(raised.into_iter().map(we_sim::SimEvent::Mind).collect());
+        we_sim::hazards::break_off(&mut self.st, &self.or, at, &who);
+    }
+
     /// A link error stopped scene `id` (w2 3.1: never swallowed, the scene fails loudly): the
     /// failure is logged (`SceneFailed`) and kept for the step report, and the scene closes at
     /// once with the end [`SCENE_FAILED`]. The moment in progress is not resolved.
@@ -2311,7 +2340,8 @@ impl<S: EventStore> Engine<S> {
     /// pursuit scene follows. The fold-back effects are still applied: they are what the links
     /// that ended cleanly (and the moments before) handed back, and links write part of their
     /// fold-back straight into the world, so dropping the queued rest would leave the world half
-    /// folded. The cast is released either way.
+    /// folded. The cast is released either way, and who takes a panic along then drops the old plan
+    /// (`act_on_fear`).
     pub(crate) fn close_scene(
         &mut self,
         id: SceneId,
@@ -2374,6 +2404,7 @@ impl<S: EventStore> Engine<S> {
                 self.release(a, None, at);
             }
         }
+        self.act_on_fear(&mut run.scene, at);
         self.st.scenes.remove(id);
         // Only the decisions of this scene's cast are void; controllers in other open scenes
         // keep the decision they already gave.
@@ -2761,5 +2792,313 @@ fn fight_row_target(t: &Target) -> Option<ActorId> {
     match t {
         Target::Actor(a) => Some(*a),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::ControlMode;
+    use we_contracts::control::Intent;
+    use we_contracts::scales::{FearState, MoveClass};
+    use we_core::event::GapReported;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_links::hazards::HazardFright;
+    use we_links::{Link, LinkId, LinkRegistry, LinkWorld, Point};
+    use we_mind::events::MindEvent;
+    use we_sim::SimEvent;
+
+    fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
+        let mut s: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = persons;
+        Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).unwrap()
+    }
+
+    fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
+        e.st.people
+            .iter()
+            .filter(|(_, p)| p.core.alive && p.body.is_some())
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// Brings the cast to `place` and describes a daily scene of 5 moments there.
+    fn daily(
+        e: &mut Engine<MemStore>,
+        place: PlaceId,
+        cast: &[(PersonId, CastTier)],
+        step_s: i64,
+    ) -> SceneSpec {
+        for (p, _) in cast {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(*p), place));
+        }
+        SceneSpec {
+            key: SceneKey::new("t.daily").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(step_s),
+            cast: cast
+                .iter()
+                .map(|(p, tier)| CastRole {
+                    actor: ActorId::Person(*p),
+                    tier: *tier,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 5,
+            beats: Vec::new(),
+        }
+    }
+
+    /// spec-mind-perc:F4: a person enters a scene in the fear state of the fear a hazard left in
+    /// their mind, so the scene and the daily view tell the same; who has none comes in steady.
+    #[test]
+    fn a_person_enters_a_scene_with_the_stored_fear() {
+        let mut e = bare(73, 4);
+        let who = people(&e);
+        let (scared, calm) = (who[0], who[1]);
+        let site = e.st.people.get(scared).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&scared];
+        let now = e.st.now.minute().0;
+        let mind = &mut e.st.people.get_mut(scared).unwrap().mind;
+        we_mind::effects::raise_fear(mind, scared, now, 90.0, &e.or.mind);
+        let c = e.attach(scared, ControlMode::External).unwrap();
+        let cast = [(scared, CastTier::Lead), (calm, CastTier::Second)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        let fear = |p: PersonId| e.scenes[&id].scene.actors[&ActorId::Person(p)].fear;
+        assert_eq!((fear(scared), fear(calm)), (FearState::Panic, FearState::Steady));
+        assert_eq!(e.observe(c).unwrap().me.fear, FearState::Panic);
+    }
+
+    /// A deadly hazard of the current moment threatened `who`, as `harm_step` notes it.
+    fn threaten(e: &mut Engine<MemStore>, id: SceneId, who: PersonId) {
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let minute = s.minute;
+        s.hazards.frights.push(HazardFright {
+            person: who,
+            minute,
+            fear: 100.0,
+            panic: false,
+        });
+    }
+
+    fn fear_of(e: &Engine<MemStore>, who: PersonId, minute: i64) -> f64 {
+        let p = e.st.people.get(who).unwrap();
+        p.mind.fear.at(minute, &e.or.mind.morale)
+    }
+
+    fn busy_until(e: &Engine<MemStore>, who: PersonId) -> i64 {
+        e.st.people.get(who).unwrap().plan.busy_until
+    }
+
+    /// Minutes at which `who` fled.
+    fn flights(e: &Engine<MemStore>, who: PersonId) -> Vec<i64> {
+        let evs = e.god().events_of::<SimEvent>().unwrap();
+        evs.iter()
+            .filter_map(|ev| match ev {
+                SimEvent::Action { actor, verb, done: true, start, .. }
+                    if *actor == ActorId::Person(who) && verb.as_str() == we_sim::action::FLEE =>
+                {
+                    Some(start.minute().0)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Logged rises of the stored fear of `who`.
+    fn fear_rows(e: &Engine<MemStore>, who: PersonId) -> usize {
+        let evs = e.god().events_of::<SimEvent>().unwrap();
+        evs.iter()
+            .filter(|ev| matches!(ev, SimEvent::Mind(MindEvent::FearChanged(f)) if f.pid == who))
+            .count()
+    }
+
+    /// spec-mind-perc:F4: a person cast in the middle of a long action leaves the scene in panic.
+    /// The action does not go on until its end: the next turn is at the end of the scene, and it is
+    /// the flight home. Who was not threatened goes on with the old action.
+    #[test]
+    fn a_panic_of_a_scene_breaks_off_the_plan_and_the_person_flees() {
+        let mut e = bare(62, 5);
+        let p = people(&e);
+        let site = e.st.people.get(p[0]).unwrap().core.site;
+        let (street, home) = (e.graphs[&site].street, e.graphs[&site].home_of[&p[0]]);
+        assert_eq!(e.st.people.get(p[0]).unwrap().ext.home, Some(home));
+        let m = e.st.now.minute().0;
+        for q in [p[0], p[1]] {
+            e.busy(q, 480);
+        }
+        let spec = daily(&mut e, street, &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)], 6);
+        let id = e.open_scene(spec).unwrap();
+        threaten(&mut e, id, p[0]);
+        e.advance(Span::minutes(2)).unwrap();
+        assert!(!e.open_scenes().contains(&id), "5 moments of 6 s are over");
+        assert_eq!(flights(&e, p[0]), vec![m], "flees at the minute the scene ended");
+        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(p[0])), Some(home));
+        assert_eq!(fear_rows(&e, p[0]), 1, "the rise of the fear is logged once");
+        assert_eq!(flights(&e, p[1]), Vec::<i64>::new());
+        assert_eq!(busy_until(&e, p[1]), m + 480, "a calm person goes on");
+        assert_eq!(fear_rows(&e, p[1]), 0);
+    }
+
+    /// spec-mind-perc:F4: who walks out of the scene after the hazard takes the fear along at once,
+    /// by choice or by schedule, while the scene goes on for the others.
+    #[test]
+    fn who_leaves_the_scene_takes_the_fear_along() {
+        let mut e = bare(61, 4);
+        let p = people(&e);
+        let (stays, scheduled, chooses) = (p[0], p[1], p[2]);
+        let site = e.st.people.get(stays).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&stays];
+        let now = e.st.now;
+        let m = now.minute().0;
+        let lt = e.st.clock_of(scheduled).local(now);
+        let job: we_mind::person::work::Job = serde_json::from_value(serde_json::json!({
+            "person": scheduled,
+            "occupation": "clerk",
+            "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
+            "shift": {"start": 0, "end": lt.day_minutes - 1},
+            "workdays": 127,
+            "wage": 0,
+            "period_days": 7,
+            "paid_to": 0,
+            "state": "employed"
+        }))
+        .unwrap();
+        e.st.people.get_mut(scheduled).unwrap().econ.job = Some(job);
+        e.busy(scheduled, 480);
+        let c = e.attach(chooses, ControlMode::External).unwrap();
+        let cast = [
+            (stays, CastTier::Lead),
+            (scheduled, CastTier::Second),
+            (chooses, CastTier::Second),
+        ];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        for q in [stays, scheduled, chooses] {
+            threaten(&mut e, id, q);
+        }
+        let leave = e
+            .observe(c)
+            .unwrap()
+            .menu
+            .iter()
+            .find(|x| x.class == MoveClass::Leave && x.target.is_some())
+            .expect("an exit")
+            .id;
+        e.submit(c, Intent::pick(leave)).unwrap();
+        let run = e.scenes.get(&id).expect("the scene goes on for who stays");
+        let left: Vec<ActorId> = run.scene.actors.keys().copied().collect();
+        assert_eq!(left, vec![ActorId::Person(stays)]);
+        assert_eq!(fear_of(&e, scheduled, m), 100.0, "left by schedule");
+        assert_eq!(fear_of(&e, chooses, m), 100.0, "left by choice");
+        assert_eq!(fear_of(&e, stays, m), 0.0, "still in the scene: stored at its end");
+        assert_eq!(busy_until(&e, scheduled), m, "the old action is broken off");
+        e.detach(c).unwrap();
+        e.advance(Span::minutes(1)).unwrap();
+        assert_eq!(flights(&e, scheduled), vec![m]);
+        assert_eq!((fear_rows(&e, scheduled), fear_rows(&e, chooses)), (1, 1));
+    }
+
+    /// A link that notes a gap in every moment, and fails the scene at one point if asked to.
+    struct Notes {
+        fails: Option<Point>,
+    }
+
+    impl Link for Notes {
+        fn id(&self) -> LinkId {
+            LinkId::Perception
+        }
+        fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> Result<(), String> {
+            if self.fails == Some(Point::SceneStart) {
+                s.gap(self.id(), "test.start", "door");
+                return Err("no start".into());
+            }
+            Ok(())
+        }
+        fn resolve(
+            &self,
+            s: &mut Scene,
+            _m: &Moves,
+        ) -> Result<Vec<we_links::SceneEvent>, String> {
+            s.gap(self.id(), "test.resolve", "door");
+            Ok(Vec::new())
+        }
+        fn scene_end(
+            &self,
+            _s: &mut Scene,
+            _w: &mut LinkWorld<'_>,
+            _l: Option<&SceneLog>,
+        ) -> Result<(), String> {
+            if self.fails == Some(Point::SceneEnd) {
+                return Err("no end".into());
+            }
+            Ok(())
+        }
+    }
+
+    /// A world whose scenes run on the link `Notes` alone, and a two-person scene for it.
+    fn noting(fails: Option<Point>) -> (Engine<MemStore>, SceneSpec) {
+        let mut e = bare(61, 4);
+        let reg = LinkRegistry::build(vec![Box::new(Notes { fails })]).unwrap();
+        e.set_links(Box::leak(Box::new(reg)));
+        let p = people(&e);
+        let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+        let spec = daily(&mut e, place, &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)], 60);
+        (e, spec)
+    }
+
+    /// The gaps of the link `Notes` in the event log: code and subject (it leads with the link).
+    fn link_gaps(e: &Engine<MemStore>) -> Vec<(String, String)> {
+        e.god()
+            .events_of::<GapReported>()
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.code.starts_with("test.") || g.code == "scene_end")
+            .map(|g| (g.code, g.subject.unwrap()))
+            .collect()
+    }
+
+    fn gap_row(code: &str, subject: &str) -> (String, String) {
+        (code.to_string(), subject.to_string())
+    }
+
+    #[test]
+    fn a_gap_of_a_moment_is_logged_while_the_scene_is_open() {
+        let (mut e, spec) = noting(None);
+        let id = e.open_scene(spec).unwrap();
+        e.advance(Span::minutes(1)).unwrap();
+        assert!(e.open_scenes().contains(&id));
+        assert_eq!(link_gaps(&e), vec![gap_row("test.resolve", "Perception: door")]);
+    }
+
+    #[test]
+    fn a_gap_of_the_scene_end_is_logged() {
+        let (mut e, spec) = noting(Some(Point::SceneEnd));
+        let id = e.open_scene(spec).unwrap();
+        e.advance(Span::minutes(10)).unwrap();
+        assert!(!e.open_scenes().contains(&id));
+        let want = vec![
+            gap_row("test.resolve", "Perception: door"),
+            gap_row("scene_end", "Perception: no end"),
+        ];
+        assert_eq!(link_gaps(&e), want);
+    }
+
+    #[test]
+    fn a_gap_of_a_scene_that_did_not_start_is_logged() {
+        let (mut e, spec) = noting(Some(Point::SceneStart));
+        assert!(matches!(e.open_scene(spec), Err(SceneError::Link(_))));
+        e.advance(Span::minutes(1)).unwrap();
+        assert!(e.open_scenes().is_empty());
+        assert_eq!(link_gaps(&e), vec![gap_row("test.start", "Perception: door")]);
     }
 }

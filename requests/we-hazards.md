@@ -4,9 +4,9 @@
    until `daily` dropped its row at the end of the day. we-hazards now has `burning_at(ledger, place, at)`, and
    `place_fires(ledger, at)` lists only fires still burning at `at`. The `hazard.at` port, the world query
    `place_fires(&World, site, at)` and the scene fire layer (`fire::acts::hazard_fires`) use them, and
-   we-sim `action::shelter_of` (called by `flee_target`) uses `burning_at` too, so nobody flees into a burning home.
-   `at` is a ledger minute, never the world minute: we-links takes it from `we_links::hazards::ledger_minute`, we-sim
-   from the local clock of the site.
+   we-sim `action::shelter_of` (read by `flee_target` and by `way_home`, the way back) uses `burning_at` too, so nobody
+   runs or walks into a burning home. `at` is a ledger minute, never the world minute: both crates take it from
+   `we_sim::state::SiteState::ledger_minute`.
    Tests: we-links `a_fire_that_is_out_is_not_burning_on_the_same_day`,
    `fire::acts::tests::hazard_fires_are_read_on_the_ledger_clock_of_the_site`; we-sim
    `nobody_flees_into_a_ruined_or_burning_home`.
@@ -37,4 +37,11 @@
    (b) OPEN: `burning` lists only places on fire: a fire that is out by the end of its day is dropped and the place may
    catch fire again (the old no-relight behaviour had no spec rule). s10 6.1 now has `burning_at` and `place_fires(ledger,
    at)`, but the relight rule itself is not recorded.
-   (c) OPEN: expected lethality of outdoor slides reads `HazardParams.burial_death` like the harm roll.
+   (c) RESOLVED: the expected lethality of outdoor slides reads `HazardParams.burial_death`, like the harm roll; it is in
+   DECISIONS 24, "Hazard fear outside scenes" (owner to confirm). Test: we-hazards `burial_death_param_drives_harm_and_threat`.
+6. RESOLVED in code, not built yet: `hazards.grain_demand_elasticity`. `HazardParams::from_config` had no caller, so every
+   world priced a drought with the default. The key is now `SimConfig.hazards` (we-sim), read by `hazards::local_day`; a
+   value that is not finite and negative is refused by the engine configuration (we-world), and in the daily pass it is
+   the gap `sim.hazards.config`. The unread copy in `LinkConfig` is gone. Test: we-sim `the_configured_elasticity_prices_a_drought`.
+   OPEN, owner: s10 3.10 gives a default of -0.3, w2 3.6 and w2 "Config parameters" say the key has none and a missing one
+   turns the feature off with a gap. The engine follows s10.

@@ -176,14 +176,25 @@ New requests:
     - Hazard harm, the fear: DONE in we-sim (`hazards::frighten`, called for local hazards, household
       fires and cataclysms; DECISIONS 24, owner to confirm; `f4_*` tests in `src/tests_v2.rs`,
       `cataclysm_survivors_are_frightened` in `src/tests_pass3.rs`).
-    - Hazard harm, the flight: DONE in code, not built yet. `action::flee_target` leads out of a lost home
-      (to the hosts, else to the nearest outdoor place, `RoadOracle::nearest_outdoor`), and
+    - Hazard harm, the flight and the way back: DONE in code, not built yet. `action::flee_target` leads out of a
+      lost home (to the hosts, else to the nearest outdoor place, `RoadOracle::nearest_outdoor`), and
       `hazards::break_off` ends the current action and wakes the NPC at the minute of the fear
-      (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`).
+      (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`). Flee scores above
+      every other role (we-mind `agency::choose`). `action::way_home` leads back under a roof for the household
+      verbs, from wherever the person stands.
     - Hazard harm, the place: OPEN. `hazards::local_day` puts every resident at home (`PersonInfo.place =
       p.ext.home`) and `wide::house_fires` takes everyone with the address, whatever `st.whereabouts`
       says, so harm and fear are judged at home also for who was elsewhere. Needs the place graph of item 35.
-    - Hazards inside a scene: DONE in we-links (`hazards::store_fear` at scene end).
+    - Hazards inside a scene: DONE in code, not built yet. we-links stores the fear when a person leaves
+      (`hazards::leave`) or at scene end, burns in a place on fire by a hazard included; we-world logs it and breaks
+      off the old action after the release (`Engine::act_on_fear`).
+    - The other way round: DONE in code, not built yet. A controlled person outside a scene is shown the state of
+      the stored fear (`Engine::felt_fear`), and everybody enters a scene in that state (`Engine::load_actor`).
+    - OPEN: a person who left a scene is written into the `applied` set of the site ledger only when the scene ends,
+      so a daily pass that comes before can settle the same event for them a second time.
+    - OPEN: rows of `HazardLedger.damage` of level 3 or more are never cleared (nothing rebuilds a house), so a
+      resident whose new address falls on a ruined place has no roof and stays where they are. `homes::plan` also gives
+      no address to a household whose head is itself placed later in the same plan.
     - OPEN (we-links / we-world): fight morale and the non-hazard threats of scenes do not raise the stored fear.
 33. we-world (WSPEC-05): a trip port for `travel` (society `trip`: same-landmass check, rail by
     tech, minutes and mode) and a transit between sites; we-sim has no political map.
@@ -231,17 +242,48 @@ Still open (new):
 
 Read from the code only; nothing was built, run or blessed. For the build step:
 - Every fingerprint moves: `SNAPSHOT_FORMAT` went 3 -> 4 (an open scene's hazard state carries its ledger
-  offset) and the format is part of the hashed snapshot. That is every key of `genesis.json`, every key of
-  `crates/we-world/tests/golden/matrix.json`, and `fight_seed5` and `controlled_seed9` of `scenes.json`.
-- To tell the wanted changes from others, first compare with the format set back to 3 in a scratch copy:
-  - `genesis` keys (no day has passed) should then not move: the only new stored field at genesis is
-    `Site.t_cold_c`, if a site is already derived. Check that this is the whole difference.
-  - `planet_*` keys may move: the stored hazard fear (`mind.fear`), broken-off actions and flights, and
-    the building and roof classes (quake, wind, ash and ember outcomes, and what follows from them).
-  - `scenes.json` and the `bare_*` keys with a scene may move by the gap log only: we-world now logs the
-    gaps of the scene links, and a bare world has no hazard site and no weather (`hazards.no_site`,
-    `hazards.no_weather`), so the rows are in `WorldState.gaps`. `fight_scene_events` counts
-    `WorldEvent` rows with a scene, not gaps, and should stay.
+  offset) and the format is part of the hashed snapshot. That is `genesis` and `after_30h` of `genesis.json`,
+  every key of `crates/we-world/tests/golden/matrix.json`, and `fight_seed5` and `controlled_seed9` of
+  `scenes.json`. The other keys are not fingerprints: `seed`, `persons`, `subdiv` and `year` of `genesis.json`
+  must not move, and `fight_scene_events` should not (below).
+- Format number 4 is provisional. fix/r1-names (`NameService::generator_hash`), fix/r1-effects-contract
+  (`TraceRec.key`) and fix/r1-species-profile (keys of `SocietyScene::refusals`) also go 3 -> 4, each for another
+  layout. The line `pub const SNAPSHOT_FORMAT: u32 = 4;` is the same in all four, so git reports no conflict on
+  it, and a save of one layout would pass the format check of another. Each later merge takes the next format
+  free on main and updates the constant and its doc comment (we-world engine.rs), DECISIONS 24 and the note
+  above it, and this section. The test `a_snapshot_of_another_format_is_refused_by_its_format` compares format 3
+  with the constant, so it needs no new number, but it does not catch a number used twice either.
+- Every planet fingerprint after the first local midnight also moves for certain, whatever happened in the world:
+  `after_30h`, and `.d1`, `.d30`, `.y1` and `.y1000` of `planet_s1_p8` and `planet_s2_p8`. The first daily pass of a
+  site stores `SiteState.hazard_site` (`we_sim::hazards::local_day`), and `we_hazards::local::site_of` now always
+  fills its new field `Site.t_cold_c`. The `.d1` windows contain a daily pass: they need `sim.weather`, which only
+  that pass reports. `after_30h` is the world of `planet_s1_p8` (same `genesis` hash) six hours after `.d1`.
+- To tell the wanted changes from others, compare in a scratch copy (never commit it, never bless from it) that
+  takes out the changes of the stored form. Run only the golden tests there:
+  - `SNAPSHOT_FORMAT` back to 3;
+  - `#[serde(default, skip_serializing)]` on `Site.t_cold_c` (we-hazards local/site.rs). The value stays in memory,
+    so the building classes are still those of the real climate; do not set it to another value instead (only for golden
+    runs that do not reload a snapshot: a reload would read 0.0 C);
+  - `places: None` in `Engine::snapshot_bytes`: `Snapshot.places` is new and is written when homes, births or
+    deaths have changed since the place graphs were last rebuilt.
+- What the scratch copy should show:
+  - The `genesis` keys (`genesis.json` and `*.genesis` of the matrix) do not move: no day has passed, no site has
+    its `hazard_site` yet and no scene is open. If one moves, it is not a change this chunk explains.
+  - `after_30h` and the later `planet_*` keys may still move, now only by behaviour: the stored hazard fear
+    (`mind.fear`), broken-off actions and flights, and the building and roof classes (quake, wind, ash and ember
+    outcomes, and what follows from them). Also by the new gap rows below, the ids of all wounds
+    added by an effect (`daily::wound_body` now derives them from the body, the instant and an index) and the infection,
+    clearing and sepsis dice keyed by them, NPCs who go home for household verbs from wherever they stand, the rank of
+    Flee, the stored field `Displaced.home`, and the new fields of a scene open at that instant (`HazardScene`,
+    `SceneRun.diag_logged`). Name the cause of each key from a diff of the snapshots before a bless; a key that
+    moved with none of these is a determinism break or an unwanted change.
+  - `scenes.json` and the later `bare_*` keys may move by the gap log: we-world now logs the gaps of the scene
+    links, and a bare world has no hazard site and no hourly hazard weather (`hazards.no_site`,
+    `hazards.no_weather`), so the rows are in `WorldState.gaps` once a scene has opened. The wound ids and
+    open-scene fields above apply here too, and so does the walk home for household verbs. `hold.no_flee` and
+    `beast.wants_fight` are no gaps any more, and `LinkConfig` has lost a key that was always null. Hazards and
+    household fires do not run without a planet, so they frighten nobody in a bare world. `fight_scene_events` counts `WorldEvent` rows with a scene, not gaps, and
+    should stay.
 - `planet_s2_p8.y1` needs a `hazard:place_burning` event, and a bless cannot repair a missing one. The ember
   chance of an indoor place is now times 0.5 (earthen, masonry) or 0.2 (concrete) on the same draw, so a
   wildfire that lit a home there may no longer do so; a lightning roof strike does not depend on the class.

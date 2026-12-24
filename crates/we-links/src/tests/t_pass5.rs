@@ -376,6 +376,12 @@ fn a_holder_does_not_flee() {
     crate::space::flee_step(&mut s, &m);
     assert_eq!(s.pos(a), Some(Xy::new(5.0, 5.0)));
     assert!(!crate::space::fleeing(&s, &m).contains(&a));
+    // the refused flight is an outcome of the scene, not a missing input
+    crate::society::SocietyLink.resolve(&mut s, &m).unwrap();
+    let mut fight = Moves::new();
+    fight.insert(a, MoveRec { fight: Some("flee".into()), ..Default::default() });
+    crate::society::SocietyLink.resolve(&mut s, &fight).unwrap();
+    assert!(s.diag.is_empty(), "{:?}", s.diag);
     // panic breaks the hold
     s.actors.get_mut(&a).unwrap().fear = we_contracts::scales::FearState::Panic;
     crate::space::flee_step(&mut s, &m);

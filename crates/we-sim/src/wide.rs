@@ -12,13 +12,11 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, Party};
-use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, LocalDay};
 
 /// Damage level of a house fire (w1 3.28).
 pub const HOUSE_FIRE_LEVEL: u8 = 4;
-/// Damage level from which a home is uninhabitable.
-pub const DISPLACE_LEVEL: u8 = 3;
 /// Remembered rumour keys (w1 3.28: last 512).
 pub const KEEP_TOLD: usize = 512;
 /// Hours of cooking over a flame per day \[unverified\].
@@ -32,6 +30,9 @@ pub struct Displaced {
     pub day: LocalDay,
     pub cause: String,
     pub from: Address,
+    /// \[NEW\] The home place that was lost (`ext.home` at that moment). `ext.home` keeps naming it
+    /// until the place graph is rebuilt. None = the person had no home place.
+    pub home: Option<PlaceId>,
 }
 
 /// Damage of one address.
@@ -132,7 +133,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
                 fear.push((pid, 100.0 * FIRE_DEATH_P));
             }
             if let Some(p) = st.people.get_mut(pid) {
-                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a.clone() });
+                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a.clone(), home: p.ext.home });
             }
             out.push(SimEvent::Displaced { who: pid, cause: "house_fire".to_string() });
         }

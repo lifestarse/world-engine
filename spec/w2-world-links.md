@@ -435,7 +435,7 @@ equals the continuous-safe level), `d* ≥ r_fire + r_body`; move toward that po
    `ceiling_m(stature)`), plus sibling places (same parent) with known `area_m2` (unknown → gap, excluded); joins = graph
    links between them with `open = door.state == open`.
 3. *Hazard fires* if `fire_ok`: `hazards::place_fires(world, site, at)[place]` with `at` = the scene's start on the
-   minute scale of the site's ledger (`hazards::ledger_minute`: local days since the epoch [NEW] (DECISIONS 24), not the world
+   minute scale of the site's ledger (we-sim `SiteState::ledger_minute`: local days since the epoch [NEW] (DECISIONS 24), not the world
    minute), so only a fire still burning at scene start is lit (a burnt-out one is not lit again): place is a room of the building →
    `ignite_room` (room fire); else → cells via `add_entries` (label burning grass if fuel = grass else room fire).
 
@@ -529,7 +529,8 @@ Constants: `CATCHUP_DAYS = 366`, `KEEP_DAYS = 30`, `COM_SHARE = 0.55` (centre of
 `BURIAL_DEATH = 0.7` (≈30 % survive burial after 35 min without organised rescue, Brugger et al. 2001 Resuscitation 51:7 —
 unverified), `COLLAPSE_LETHALITY = 0.1`, `INJURED_PER_DEATH = 3.0` (sim/hazards/ground), `STRIKE_DEATH = 0.1` (Holle; 70–90 %
 survive), surfaces indoor wood / outdoor soil, outdoor place kinds `{street, yard, market, field, pier, water}` or light outdoor.
-Config parameter `hazards.grain_demand_elasticity` (negative; no default).
+Config parameter `hazards.grain_demand_elasticity` (negative; no default here, but s10 3.10 gives -0.3, which the engine uses when it
+is unset: owner to settle, DECISIONS 24).
 
 **Site:** (planet, lat, lon) → `site_of(planet, lat, lon)`; frequency tables in Earth years scaled by
 `per_year = 365.25·(DAY_S/60)/day_min` (world days per Earth year); cache by (seed, settlement, lat, lon (5 dp), day_min), LRU 16.
@@ -566,7 +567,7 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   with `u01(e,p,"ember") < e.bldg_p·ember_factor` and damage 4; `ember_factor` of the building class [NEW] (DECISIONS 24): timber 1,
   earthen and masonry 0.5, concrete 0.2.
 * People (alive, in graph, not harmed in scene for this event, body exists and not `scene_held`): wildfire_reach at burning place
-  → fled record. **Harm** `_harm` with `u = u01(e.id, who, "harm")`:
+  → fled record, once per person and home (without a home: every fire) [NEW] (DECISIONS 24). **Harm** `_harm` with `u = u01(e.id, who, "harm")`:
   - eruption with pyro → killed by pyroclastic cloud, whether or not the place collapsed [NEW] (DECISIONS 24).
   - collapsed: `u < 0.1` → death "under rubble"; `u < 0.1·(1+3) = 0.4` → crush wound; else fall wound (knock).
   - quake: `mmi ≥ 8` → fall wound.
@@ -581,12 +582,14 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   - knock: `fall_wound(kg, 0.55·height, surface, dice, key, g_site)`.
   - no age → no body: deaths still decided, wounds skipped with ONE gap per call.
   Wounds appended to `body.wounds`; deaths → `apply_deaths`.
-* Displacement: anyone whose home place has damage level ≥ 3 from this day and not yet displaced → record and rebuild housing graph.
+* Displacement: anyone whose home place has damage level ≥ 3 from this day and not yet displaced from that home ([NEW]
+  DECISIONS 24: who was rehomed can lose the next home) → record and rebuild housing graph.
 
 **Scene:** `scene_start` stores site + `fired:set`, thunder hour cache, and `building` = wall and roof class of the scene place
-(`we_sim::hazards::building_class`) [NEW] (DECISIONS 24). Window `[minute, minute + ceil(step_s/60))`, in
+(`we_sim::hazards::building_class`), and `homes` = the places of the daily step (`we_sim::hazards::home_places`): slides and roof
+strikes are drawn over `homes` plus the scene place [NEW] (DECISIONS 24). Window `[minute, minute + ceil(step_s/60))`, in
 ledger minutes [NEW] (DECISIONS 24): `minute` = scene minute + `HazardScene.ledger_off_min`, the offset of the site's local-day clock
-(`ledger_minute`), fixed at scene start. A `site_of` that fails → gap `hazards.site`; no site facts at all → gap `hazards.no_site`, also
+(`SiteState::ledger_minute`), fixed at scene start. A `site_of` that fails → gap `hazards.site`; no site facts at all → gap `hazards.no_site`, also
 when only thunder strikes.
 `events_between(m0,m1)` = events with `abs < m1 ∧ abs + dur ≥ m0`.
 **perceive** (adds percepts, sign table `HW.SIGN[sign] = (channel, level, bearing, what)`):
@@ -607,9 +610,12 @@ event; record actor in `applied[eid]` (daily won't harm them again). [NEW] (DECI
 site but not the building) → gap `hazards.no_building`: `Hazard(kind)` is still emitted, fear and harm are skipped and nobody is
 recorded in `applied[eid]`; no default class is assumed. A person a wildfire drives out (`Fled`) is not recorded in `applied[eid]`: the
 daily step settles the loss of the home.
-**scene_end** [NEW] (DECISIONS 24): `applied` goes back into the ledger, and the stored fear (`mind.fear`, s07 8.5) of the living the
-scene's hazards threatened or hurt is raised to 100 × expected lethality, at least the panic floor (90) for who ends the scene in Panic,
-calmed for the minutes since the threat. The scene has rolled its fear save already; there is no second roll.
+**scene_end** [NEW] (DECISIONS 24): `applied` goes back into the ledger. When a person leaves (`hazards::leave`) and at the end for the
+rest, the stored fear (`mind.fear`, s07 8.5) of the living the scene's hazards threatened, hurt or burnt is raised to 100 × expected
+lethality (a burn: the intensity of its fear check), at least the panic floor (90) for who is in Panic, calmed for the minutes since the
+threat. The scene has rolled its fear save already; there is no second roll. Each rise is a `FearChanged` in `HazardScene.raised`, which
+the host logs and acts on. A save that cannot be made → gap `fear.save`; no panic level in the body config → gap `hazards.fear_level`
+(the fear of the threat is still stored).
 **Port hazard.at** → kinds now, burning (`burning_at` the window start), damage, outdoor.
 
 ### 3.7 Space (link_space)
@@ -812,7 +818,7 @@ impl LinkRegistry {
 // queries other subsystems call
 fire::power_of(&Scene, FireId) -> f64; fire::flux_at(&Scene, ActorId) -> (f64, Option<FireId>); fire::sources(&Scene) -> Vec<PerceptSource>;
 hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World, site, at); hazards::price_factor(&World, Good) -> f64;
-    // m0, m1 and at are ledger minutes of the site: hazards::ledger_minute(&SiteState, Epoch, Instant) [NEW] (DECISIONS 24)
+    // m0, m1 and at are ledger minutes of the site: we-sim SiteState::ledger_minute(Epoch, Instant) [NEW] (DECISIONS 24)
 space::exit_held(&mut Scene, &[ActorId]) -> BTreeSet<ActorId>; space::push_fight_positions(&mut Scene, &[ActorId]);
 perception::door_width_m(&Scene); perception::understood(&Scene, spk, lst, &Utterance, HearLevel) -> Understanding; perception::crowd_policy(...)
 society::side_guess(&Scene, obs, other) -> SideGuess; society::orders_for(&Scene, pid); society::fear_shift(&Scene, pid);

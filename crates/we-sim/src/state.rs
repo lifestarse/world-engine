@@ -356,6 +356,14 @@ impl SiteState {
     pub fn clock(&self, epoch: Epoch) -> DayClock {
         crate::time::site_clock(epoch.origin, self.day_min, self.lon)
     }
+    /// \[NEW\] (DECISIONS 24) The instant on the minute scale of the site's hazard ledger
+    /// (`HazardEvent.start`, `BurningPlace.until`): local day times the day length plus the minute of
+    /// that day, on the site's own clock, as the daily step stamps its events. Never the world
+    /// minute: the two differ by the epoch and by the longitude of the site.
+    pub fn ledger_minute(&self, epoch: Epoch, at: Instant) -> i64 {
+        let l = self.clock(epoch).local(at);
+        l.day.0 * i64::from(l.day_minutes) + i64::from(l.minute)
+    }
 }
 
 /// Action counter and idempotency keys (w1 3.7.1).
@@ -487,8 +495,9 @@ impl WorldState {
         self.report_gap(Gap::new(code).about(about))
     }
 
-    /// \[NEW\] Records a gap whose code is only known at run time (the diagnostics of the scene links)
-    /// once; returns the event the first time.
+    /// \[NEW\] Records a gap whose code is only known at run time (a missing input noted by a scene
+    /// link) once; returns the event the first time. Only for missing inputs (`we_core::gap`): the
+    /// log is saved with the world and drops repeats, so it is no record of what people did.
     pub fn report_gap(&mut self, gap: Gap) -> Option<SimEvent> {
         let code = match &gap.subject {
             Some(about) => format!("{}:{about}", gap.code),

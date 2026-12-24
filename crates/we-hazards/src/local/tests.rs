@@ -338,12 +338,36 @@ fn site_from_planet() {
     let s = site_of(&p, lat, lon).unwrap();
     assert_eq!(slope_at(&p, lat, lon).unwrap(), s.slope_deg);
     assert_eq!(s, site_of(&p, lat, lon).unwrap());
-    // the coldest month of the cell, as far below the point's mean as below the cell's
-    let cell = p.cell(s.cell).unwrap();
-    let cold = cell.t_month_c.iter().copied().fold(f64::INFINITY, f64::min);
-    let t_cold = s.t_cold_c.expect("the planet knows its months");
-    assert!(((s.t_mean_c - t_cold) - (cell.t_mean_c - cold)).abs() < 0.011, "{t_cold} at mean {}, cell {cold} at {}", s.t_mean_c, cell.t_mean_c);
-    assert!(t_cold <= s.t_mean_c + 0.02);
+    // the colder solstice of the cell, as far below the point's mean as below the cell's
+    let check_cold = |s: &Site| {
+        let cell = p.cell(s.cell).unwrap();
+        let cold = cell.t_north_summer_c.min(cell.t_south_summer_c);
+        assert!(((s.t_mean_c - s.t_cold_c) - (cell.t_mean_c - cold)).abs() < 0.011, "{} at mean {}, cell {cold} at {}", s.t_cold_c, s.t_mean_c, cell.t_mean_c);
+        assert!(s.t_cold_c <= s.t_mean_c + 0.02);
+    };
+    check_cold(&s);
+    // At a cell centre the point has the mean of its cell and there is nothing to shift. Part of the
+    // way to a neighbour the means differ, and the cold must move with them.
+    let sea = p.columns.sea.as_slice();
+    let (off_cell, off_lat, off_lon) = (0..g.n)
+        .filter(|&c| !sea[c])
+        .find_map(|c| {
+            let mean = p.cell(c as u32).unwrap().t_mean_c;
+            p.neighbors(c as u32).iter().find_map(|&nb| {
+                let (a, b) = (g.xyz[c], g.xyz[nb as usize]);
+                let v = [0usize, 1, 2].map(|k| 0.7 * a[k] + 0.3 * b[k]);
+                let len = we_core::math::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                let (la, lo) = we_planet::xyz_to_latlon(v.map(|x| x / len));
+                let q = p.sample(la, lo);
+                (p.nearest(la, lo) == c as u32 && q.land && (q.t_mean_c - mean).abs() >= 0.5).then_some((c as u32, la, lo))
+            })
+        })
+        .expect("a land point with another mean than its cell");
+    let off = site_of(&p, off_lat, off_lon).unwrap();
+    assert_eq!(off.cell, off_cell);
+    let off_mean = p.cell(off_cell).unwrap().t_mean_c;
+    assert!((off.t_mean_c - off_mean).abs() >= 0.5, "{} against the cell's {off_mean}", off.t_mean_c);
+    check_cold(&off);
     // item 21: slope_at's one refine call is identical to site_of's first (city, n=9)
     let (z, sp) = super::site::city_patch(&p, lat, lon).unwrap();
     let direct = p.refine(lat, lon, we_planet::RefineLevel::City, 9).unwrap();
@@ -729,7 +753,7 @@ fn hit_by(places: &[PlaceInfo], ev: &HazardEvent) -> (usize, usize) {
 }
 
 /// Review fix (spec-body-env:SPEC5-05, s10 9.8): the building class of a place decides its quake,
-/// wind and ember behaviour, its roof class the ash collapse; the default class keeps the event's
+/// wind and ember behaviour, its roof class the ash collapse; light timber keeps the event's
 /// own (timber) share.
 #[test]
 fn building_classes_meet_hazards_differently() {
@@ -749,7 +773,7 @@ fn building_classes_meet_hazards_differently() {
     let quake = ev_at("quake.d3.0", 3, 600, 1, HazardKind::Quake { mw: 6.5, dist_km: 20.0, mmi, collapse: share, main: true, level: 2 });
     let [t_q, e_q, m_q, c_q] = classes.map(|c| of(c, &quake).0);
     assert!(e_q > m_q && m_q > t_q && t_q > c_q, "quake collapses: earthen {e_q}, masonry {m_q}, timber {t_q}, concrete {c_q}");
-    // the default class is the event's share, the others shift the intensity (+2, +1, -1)
+    // light timber has the event's share, the others shift the intensity (+2, +1, -1)
     near("quake timber", t_q, share);
     near("quake earthen", e_q, collapse_share(mmi + 2.0));
     near("quake masonry", m_q, collapse_share(mmi + 1.0));
@@ -900,4 +924,61 @@ fn threat_reads_the_collapse_share_of_the_building() {
     assert!(ash_share(RoofClass::Sap) > 4.0 * ash_share(RoofClass::Timber));
     check(&ash, BuildingClass::Timber, RoofClass::Timber, death + COLLAPSE_LETHALITY * ash_share(RoofClass::Timber));
     check(&ash, BuildingClass::Timber, RoofClass::Sap, death + COLLAPSE_LETHALITY * ash_share(RoofClass::Sap));
+}
+
+/// Review fix (spec-mind-perc:F4, s10 3.10): the threat of a flood (fast and slow), a tsunami, a
+/// storm and thunder, indoors and outdoors: the daily pass reports it for every survivor and a scene
+/// reads the same figure.
+#[test]
+fn threat_of_water_storm_and_thunder() {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let d = dice(4);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let (house, field) = (PlaceId(100), PlaceId(1));
+    let places = [
+        PlaceInfo { id: field, indoor: false, home: None, class: BuildingClass::Timber, roof: RoofClass::Timber },
+        PlaceInfo { id: house, indoor: true, home: Some(house), class: BuildingClass::Timber, roof: RoofClass::Timber },
+    ];
+    // twenty people in the house and twenty in the field, half of each short (lightning reads the height)
+    let people: Vec<PersonInfo> = (0..40u64)
+        .map(|k| PersonInfo { id: PersonId(k), place: Some(if k % 2 == 0 { house } else { field }), home: Some(house), height_m: if k % 4 < 2 { 1.2 } else { 1.8 }, mass_kg: 60.0, alive: true, in_scene: false })
+        .collect();
+    let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &[], dice: &d, params: &params };
+    // `indoor` and `outdoor` (by height) are the expected lethalities; 0 means no threat at all
+    let check = |data: HazardKind, indoor: f64, outdoor: &dyn Fn(f64) -> f64| {
+        let ev = ev_at(&format!("{}.d3.all", data.code()), 3, 600, 60, data);
+        let mut l = HazardLedger::new();
+        l.events.push(ev.clone());
+        let fx = daily(&mut l, &ctx, ev.day);
+        let mut l = HazardLedger::new();
+        l.events.push(ev.clone());
+        let mut actors: Vec<SceneActor> = people.iter().map(|p| SceneActor { person: p.id, place: p.place, height_m: p.height_m, mass_kg: p.mass_kg, alive: true, threat: 0.0 }).collect();
+        scene_resolve(&mut l, &ctx, (ev.day * 1440, (ev.day + 1) * 1440), &mut actors);
+        let mut survivors = [0, 0];
+        for (p, a) in people.iter().zip(&actors) {
+            let inside = p.place == Some(house);
+            let want = if inside { indoor } else { outdoor(p.height_m) };
+            assert_eq!(a.threat, want, "scene, {:?}, {:?}, inside {inside}", ev.data, p.id);
+            let dead = fx.iter().any(|e| matches!(e, WorldEffect::Death { person, .. } if *person == p.id));
+            let got: Vec<f64> = fx.iter().filter_map(|e| if let WorldEffect::Threat { event, person, lethality } = e { (*event == ev.id && *person == p.id).then_some(*lethality) } else { None }).collect();
+            assert_eq!(got, if dead || want == 0.0 { vec![] } else { vec![want] }, "daily, {:?}, {:?}, inside {inside}, dead {dead}", ev.data, p.id);
+            survivors[usize::from(inside)] += usize::from(!dead);
+        }
+        assert!(survivors.iter().all(|n| *n > 0), "{:?}: survivors outdoors and indoors {survivors:?}", ev.data);
+    };
+    // the same depth, rising fast and slowly
+    let depth_m = 2.5;
+    let (fast, slow) = (drown_share(depth_m, true), drown_share(depth_m, false));
+    assert!(fast > 2.0 * slow && slow > 0.0, "fast {fast}, slow {slow}");
+    check(HazardKind::Flood { depth_m, rise_m_h: 0.8, fast: true, onset: true, flow_ms: 1.0 }, fast, &|_| fast);
+    check(HazardKind::Flood { depth_m, rise_m_h: 0.1, fast: false, onset: true, flow_ms: 1.0 }, slow, &|_| slow);
+    check(HazardKind::Tsunami { wave_m: 3.0, death: 0.3, mw: 8.5 }, 0.3, &|_| 0.3);
+    // falling trees reach only people outdoors; the gust is far below any wall collapse
+    let (trees, cover) = (0.4, 0.5);
+    check(HazardKind::Storm { gust_ms: 30.0, level: 1, trees, cover }, 0.0, &|_| trees * cover);
+    // a strike reaches only people outdoors, the taller the likelier, and kills one in ten it hits
+    let ng = 0.324;
+    check(HazardKind::Thunder { hours: 6, ng }, 0.0, &|h| ng * strike_area_km2(h) * STRIKE_DEATH);
 }

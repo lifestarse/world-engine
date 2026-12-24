@@ -1,11 +1,12 @@
 //! Fear checks of the scene (w2 3.3, 3.6, 3.10, 3.11): one composure save (p6 3.15, we-checks) per
 //! threat, keyed by the scene stream, and the threat intensities of each kind.
 
+use crate::ids::LinkId;
 use crate::scene::{Scene, SceneEvent, SceneEventKind};
 use std::sync::OnceLock;
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_checks::saves::SaveEffect;
-use we_checks::Judge;
+use we_checks::{CheckError, Judge};
 use we_contracts::fight::ActorSheet;
 use we_contracts::scales::FearState;
 use we_core::id::ActorId;
@@ -57,23 +58,23 @@ pub fn intensity(t: &Threat, height_m: f64) -> f64 {
     }
 }
 
-/// One fear save of a sheet at intensity 0..100 under a scene key. Errors (an invalid sheet) give Steady.
-pub fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> FearState {
-    let Ok(actor) = we_fight::kernel::actor_of(sheet) else { return FearState::Steady };
+/// One fear save of a sheet at intensity 0..100 under a scene key. An error (a sheet that gives no
+/// body, a refused check) means that no save was made: it is not a Steady result.
+fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> Result<FearState, CheckError> {
+    let actor = we_fight::kernel::actor_of(sheet)?;
     let src = DiceSource::from_root(s.rng, DiceScope::Scene);
     let k = RollKey::new(("fear", key));
-    match judge().save_fear(&actor, x.clamp(0.0, 100.0), &src, &k) {
-        Ok(r) => match r.effect {
-            SaveEffect::Panic => FearState::Panic,
-            SaveEffect::Shaken => FearState::Shaken,
-            _ => FearState::Steady,
-        },
-        Err(_) => FearState::Steady,
-    }
+    let r = judge().save_fear(&actor, x.clamp(0.0, 100.0), &src, &k)?;
+    Ok(match r.effect {
+        SaveEffect::Panic => FearState::Panic,
+        SaveEffect::Shaken => FearState::Shaken,
+        _ => FearState::Steady,
+    })
 }
 
 /// Fear check of an actor against a threat; raises the actor's fear state (never lowers it in a
-/// scene) and returns the event when the result is Shaken or Panic.
+/// scene) and returns the event when the result is Shaken or Panic. A save that cannot be made is the
+/// gap 'fear.save' (the actor and the error) and leaves the fear state as it was.
 pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyPart) -> Option<SceneEvent> {
     let a = s.actors.get(&who)?;
     if !a.alive || a.unconscious {
@@ -84,7 +85,13 @@ pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyP
         return None;
     }
     let sheet = a.sheet.clone();
-    let r = save(s, &sheet, x, key);
+    let r = match save(s, &sheet, x, key) {
+        Ok(r) => r,
+        Err(e) => {
+            s.gap(LinkId::Body, "fear.save", format!("{who}:{e}"));
+            return None;
+        }
+    };
     let a = s.actors.get_mut(&who)?;
     if r > a.fear {
         a.fear = r;
@@ -100,6 +107,26 @@ pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyP
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{add, scene};
+
+    /// Review pass 1 (DECISIONS 24): a fear save that cannot be made is a gap, never a silent Steady,
+    /// and the fear the actor already has stays.
+    #[test]
+    fn a_save_that_cannot_be_made_is_a_gap() {
+        for mass_kg in [0.0, f64::NAN] {
+            let mut s = scene("bad_sheet");
+            let (well, ill) = (add(&mut s, 1, 5.0, 5.0), add(&mut s, 2, 6.0, 5.0));
+            let a = s.actor_mut(ill).unwrap();
+            a.sheet.mass_kg = mass_kg;
+            a.fear = FearState::Shaken;
+            check(&mut s, well, &Threat::Raw(100.0), 0.0, ("t", well));
+            assert!(!s.has_gap("fear.save"), "{:?}", s.diag);
+            assert_eq!(check(&mut s, ill, &Threat::Raw(100.0), 0.0, ("t", ill)), None);
+            let rows: Vec<&str> = s.diag.iter().filter(|d| d.code == "fear.save").map(|d| d.subject.as_str()).collect();
+            assert!(rows.len() == 1 && rows[0].starts_with(&format!("{ill}:")), "{:?}", s.diag);
+            assert_eq!(s.actors[&ill].fear, FearState::Shaken);
+        }
+    }
 
     #[test]
     fn intensities() {
