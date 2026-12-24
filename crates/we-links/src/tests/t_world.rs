@@ -34,6 +34,11 @@ fn what(p: &Percepts, a: we_core::id::ActorId, code: &str) -> bool {
     p.get(&a).is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == code)))
 }
 
+/// The stream the fight gives the morale port for person 'i' (keyed per moment and actor).
+fn fear_rng(i: u64) -> we_core::rng::Stream {
+    we_core::rng::Stream::root(SEED).sub(("fear", 0u32, pid(i)))
+}
+
 #[test]
 fn a_quake_is_felt_only_in_its_moment() {
     let (mut st, mut data) = world_with(vec![quake()]);
@@ -389,7 +394,7 @@ fn morale_uses_the_world_stress_and_morale_config() {
     let mut worse = 0;
     for i in [1u64, 2, 3, 4, 11, 12, 13, 14] {
         tense.stress.insert(pid(i), 1000);
-        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[]).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[]).value().map(|r| r.effect)));
+        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)));
         assert!(r1 >= r0, "fighter {i}");
         worse += usize::from(r1 > r0);
     }
@@ -587,22 +592,22 @@ fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
     assert_eq!(ports.step_seconds(we_contracts::scales::SceneKind::Fight), 6.0);
     let st = s.fight.as_ref().unwrap();
     // no events for anybody: steady, no roll
-    let m = ports.morale(st, pid(1), &[]);
+    let m = ports.morale(st, pid(1), &[], fear_rng(1));
     assert_eq!(m.value().map(|r| r.effect), Some(we_contracts::scales::FearState::Steady));
     // darkness alone is an event; the same key gives the same answer
     let mut dark = crate::fight::ScenePorts::of(&s);
     dark.lux = Some(0.0);
-    let a = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
-    let b = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let a = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
+    let b = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert_eq!(a, b);
     // a fear shift from an intimidation can only make it worse
     let rank = |f: Option<we_contracts::scales::FearState>| f.map_or(0, |f| f as u8);
     dark.shift.insert(pid(1), 100.0);
-    let c = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let c = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert!(rank(c) >= rank(a));
     // fear held in the scene is a floor
     dark.fear.insert(pid(1), we_contracts::scales::FearState::Panic);
-    assert_eq!(dark.morale(st, pid(1), &[]).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
+    assert_eq!(dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
 }
 
 

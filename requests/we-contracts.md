@@ -114,3 +114,12 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   we-perception, we-world, we-environ.
 - Port signatures (we-fight 4/6, we-body 10, we-cosmos 1/2/6, we-society 1/2/9/12): FightPorts, PlanetCosmos,
   Life and Society are implemented in we-fight, we-links, we-cosmos and we-society; changing a method is breaking.
+
+## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
+
+- RESOLVED: item 1 follow-up (pairs adapters) - DECISIONS.md 23 records that `pairs` / `opt_pairs` stay the
+  wire form of ActorId-, TargetRef- and tuple-keyed maps (test `pairs_stay_the_wire_form`).
+- RESOLVED: s01 3.19 vs s09 2.10 (`space.layout.*`, `space.residents.*`, `space.places.*`) - DECISIONS.md 22:
+  the s09 [NEW] defaults stay (no code change: the defaults already matched s09); unsetting a key makes it pending.
+  The s01 3.19 sketch is corrected. Test `config::tests::space_defaults_follow_s09` pins every s09 value and
+  the pending/round-trip behaviour of an unset key.

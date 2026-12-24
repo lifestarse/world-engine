@@ -646,3 +646,22 @@ fn scene_morale_draws_on_the_stream_the_fight_gives() {
     let rng = we_core::rng::Stream::root(we_core::id::WorldSeed(3));
     assert_eq!(ports.morale(&st, a, &[], rng), ports.morale(&st, a, &[], rng));
 }
+
+#[test]
+fn scene_morale_reads_the_moments_fight_events() {
+    // w2 3.11 own_fell_near: an ally who died in this moment's events frightens, a foe's death does not.
+    use we_contracts::fight::{FightEvent, FightPorts};
+    use we_contracts::scales::FearState;
+    let mut s = scene("fight-fell");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    let ally = add_side(&mut s, 2, 2.5, 2.0, 1);
+    let foe = add_side(&mut s, 3, 6.0, 2.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let ports = crate::fight::ScenePorts::of(&s);
+    let st = s.fight.clone().unwrap();
+    let died = |who| FightEvent { code: we_contracts::actions::CodeKey::new("died").unwrap(), actor: Some(who), target: None, forced: true, part: None, sound: None, moment: 0, data: we_contracts::simple::SimpleValue::NULL };
+    let afraid = |evs: &[FightEvent]| (0..200u64).filter(|i| ports.morale(&st, a, evs, we_core::rng::Stream::root(we_core::id::WorldSeed(*i))).value().unwrap().effect != FearState::Steady).count();
+    assert_eq!(afraid(&[]), 0, "nothing happened: no fear check");
+    assert_eq!(afraid(&[died(foe)]), 0);
+    assert!(afraid(&[died(ally)]) > 0, "an own one fell near");
+}

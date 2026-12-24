@@ -1623,3 +1623,21 @@ fn volcano_list_follows_the_column() {
     }
     assert!(seen > 0, "no volcano listed on six planets");
 }
+
+/// requests/we-planet.md item 6: ARCHITECTURE.md section 3.1 lists every field of `Columns`, and nothing else,
+/// so the column list cannot drift from the struct.
+#[test]
+fn architecture_lists_every_column() {
+    const ARCH: &str = include_str!("../../../ARCHITECTURE.md");
+    let start = ARCH.find("### 3.1 `we-planet` cell columns").expect("ARCHITECTURE.md section 3.1 exists");
+    let rest = &ARCH[start..];
+    let section = &rest[..rest.find("\n## ").expect("a section follows 3.1")];
+    let list = section.split("Full field list:").nth(1).expect("section 3.1 has a full field list");
+    let listed: Vec<&str> = list.split('`').skip(1).step_by(2).filter(|w| *w != "Resource").collect();
+    let value = serde_json::to_value(&earth_planet().data().columns).unwrap();
+    let mut fields: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+    let mut sorted = listed.clone();
+    sorted.sort_unstable();
+    fields.sort_unstable();
+    assert_eq!(sorted, fields, "ARCHITECTURE.md 3.1 full field list vs we_planet::Columns");
+}

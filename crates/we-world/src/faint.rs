@@ -104,7 +104,8 @@ pub fn flags(
     }
 }
 
-/// Applies the flags to the fighter's status set and sheet conditions.
+/// Applies the flags to the fighter's status set and sheet conditions. The faint is kept on both:
+/// the fight's rules and its body port (`PlaceEnv.statuses`) read `FightStatus::Fainted`.
 pub fn apply_flags(
     status: &mut BTreeSet<FightStatus>,
     conds: &mut BTreeMap<ConditionKey, SheetCondition>,
@@ -120,12 +121,14 @@ pub fn apply_flags(
     }
     match (f.fainted, ConditionKey::new(FAINTED)) {
         (Some(true), Ok(k)) => {
+            status.insert(FightStatus::Fainted);
             conds.entry(k).or_insert(SheetCondition {
                 level: 1,
                 until_s: None,
             });
         }
         (Some(false), _) => {
+            status.remove(&FightStatus::Fainted);
             conds.retain(|k, _| k.as_str() != FAINTED);
         }
         _ => {}
@@ -250,7 +253,7 @@ mod tests {
             &mut conds,
             flags(true, Some(LocCause::Shock), false, false, false),
         );
-        assert!(conds.contains_key(&k(FAINTED)));
+        assert!(conds.contains_key(&k(FAINTED)) && status.contains(&FightStatus::Fainted));
         apply_flags(
             &mut status,
             &mut conds,
@@ -263,6 +266,10 @@ mod tests {
             flags(true, None, true, false, false),
         );
         assert!(!conds.contains_key(&k(FAINTED)) && !status.contains(&FightStatus::Under));
+        assert!(
+            !status.contains(&FightStatus::Fainted),
+            "an awake body is not Fainted for the fight or its body port"
+        );
     }
 
     #[test]

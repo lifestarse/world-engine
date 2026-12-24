@@ -347,7 +347,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                     r.add(vec![e], true);
                 }
                 Known::Value(ShockEffect::Dead) => {
-                    // The shock save killed: the death sticks as the sheet condition `dead` plus Out.
+                    // The shock save killed: the death sticks as `FightStatus::Dead` plus Out.
                     let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": "shock"})).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
                     r.add(vec![e], true);
                     continue;
@@ -447,7 +447,8 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         let Some(s) = r.w.bodies.get(&a) else { continue };
         // The place of the step: an actor Under in water breathes water, a choked captive breathes
         // through a compressed airway.
-        let airway = if water.is_some() && r.w.has_status(a, FightStatus::Under) {
+        let wet = env.depth_m.is_some_and(|d| d > 0.0);
+        let airway = if wet && r.w.has_status(a, FightStatus::Under) {
             Airway::Water
         } else if chokes.contains_key(&a) {
             Airway::Compressed
@@ -527,7 +528,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                 // Out of the water the body port reports Surfaced; in it a float or swim move brings the head up.
                 let under = r.w.has_status(a, FightStatus::Under);
                 let up_move = matches!(ck_k, Some(MoveKind::Float | MoveKind::Swim));
-                if under && water.is_some() && up_move && able(&cx, &r.w, a) {
+                if under && wet && up_move && able(&cx, &r.w, a) {
                     let e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(a, FightStatus::Under, false));
                     r.add(vec![e], true);
                 }

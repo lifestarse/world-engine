@@ -1252,6 +1252,10 @@ mod tests {
             .vit
             .loc_cause
             .is_none());
+        // The fight's body-environment state is not the world body's: the sync keeps it.
+        if let Some(f) = run.scene.fight.as_mut() {
+            f.bodies.get_mut(&a).unwrap().body.core_c = Some(34.5);
+        }
         // Head under water: the fight status says so.
         if let Some(b) = e.st.people.get_mut(p[1]).and_then(|x| x.body.as_mut()) {
             b.water.in_water = true;
@@ -1264,6 +1268,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .has_status(a, FightStatus::Under));
+        assert_eq!(run.scene.actors[&a].sheet.body.core_c, Some(34.5));
         e.scenes.insert(id, run);
     }
 

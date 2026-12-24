@@ -1067,7 +1067,7 @@ pub trait FightPorts {   // [NEW] one trait object instead of a global mutable p
     fn rel_angle(&self, arena: &Arena, observer: &FighterId, other: &FighterId) -> RelAngle;
     fn distance(&self, arena: &Arena, a: &EntityId, b: &EntityId) -> Option<f64>;
     fn push_chain(&self, f: &Formation, lead: &FighterId) -> Vec<FighterId>;
-    fn morale(&self, st: &FightState, who: &FighterId, evs: &[FightEvent]) -> Morale;
+    fn morale(&self, st: &FightState, who: &FighterId, evs: &[FightEvent], dice: &dyn Dice, key: &str) -> Morale;
     fn species_can(&self, card: &SpeciesCard, act: SpeciesAction, age: Option<f64>) -> bool;
     fn natural_weapons(&self, info: &FighterInfo, s: &BodySheet) -> Vec<WeaponRec>;
 }
