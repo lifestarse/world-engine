@@ -137,10 +137,15 @@ pub fn tree_down_share(gust_ms: f64, profile: TreeProfile) -> f64 {
 /// [NEW] Lognormal wind fragility of houses (s10 9.8): Phi(ln(g/median)/beta); median = EF level-3
 /// threshold (half the houses lose exterior walls), beta = 0.07 so level 4 gives ~0.98 [unverified].
 pub fn wind_collapse_fragility(gust_ms: f64) -> f64 {
+    wind_fragility(gust_ms, 132.0 * MPH, 0.07)
+}
+/// [NEW] Lognormal wind fragility Phi(ln(g/median)/beta) of a building class (s10 9.8);
+/// `wind_collapse_fragility` is the light-timber house curve.
+pub fn wind_fragility(gust_ms: f64, median_ms: f64, beta: f64) -> f64 {
     if !(gust_ms > 0.0) {
         return 0.0;
     }
-    norm_cdf(ln(gust_ms / (132.0 * MPH)) / 0.07)
+    norm_cdf(ln(gust_ms / median_ms) / beta)
 }
 /// Python wind collapse shares {level 3: 0.5, level 4: 1.0}.
 pub fn wind_collapse_legacy(level: u8) -> f64 {

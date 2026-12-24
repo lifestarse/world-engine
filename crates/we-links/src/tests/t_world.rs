@@ -180,7 +180,9 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
         let dice = we_sim::hazards::site_dice(st2.seed, site());
         let params = hz::HazardParams::default();
-        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place) }];
+        let (class, roof) = we_sim::hazards::building_class(ss.tech, &hsite, we_sim::hazards::is_flat(&st2, site(), s.place));
+        assert_eq!(s.hazards.building, Some((class, roof)), "the scene resolves with the daily step's building");
+        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place), class, roof }];
         let people = [PersonInfo { id: we_core::id::PersonId(1), place: Some(s.place), home: Some(s.place), height_m: h, mass_kg: kg, alive: true, in_scene: false }];
         let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min: i64::from(ss.day_min), settle_km: we_sim::hazards::sim_footprint_km(st2.residents(site()).len()), tech: s.tech, places: &places, people: &people, hearths: &[], dice: &dice, params: &params };
         let mut ledger = ss.hazards.clone();
@@ -692,4 +694,27 @@ fn a_host_set_site_without_settlement_figures_is_a_gap() {
     s.hazards.settle = None;
     reg.resolve(&mut s, &Moves::new()).unwrap();
     assert!(s.diag.iter().any(|d| d.code == "hazards.no_settle"));
+}
+
+/// Review fix (spec-body-env:SPEC5-02): a ledger row whose fire ended earlier the same day (the
+/// daily step drops it only at the end of the day) is not a burning place for the hazard.at port
+/// or the world fire query; a fire still burning is.
+#[test]
+fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
+    let run = |until: i64| {
+        let (mut st, mut data) = world_with(vec![]);
+        let mut s = scene("burnt_out");
+        s.site = Some(site());
+        add(&mut s, 1, 5.0, 5.0);
+        let row = we_hazards::local::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 0, until: Some(until) };
+        st.sites.get_mut(site()).unwrap().hazards.burning.insert(s.place, row);
+        let reg = begin(&mut s, &mut st, &mut data);
+        let w0 = hazards::window(&s).0;
+        assert_eq!(w0, 600);
+        let port = reg.call_port(&mut s, pid(1), PortId::HazardAt, &PortCall::default()).data["burning"];
+        let w = LinkWorld::new(&mut st, &mut data);
+        (port, hazards::place_fires(&w, site(), w0).contains_key(&s.place))
+    };
+    assert_eq!(run(500), (0.0, false), "burnt out at 08:20, the scene opens at 10:00");
+    assert_eq!(run(700), (1.0, true), "still burning at 10:00");
 }

@@ -53,6 +53,10 @@ pub struct HazardScene {
     /// 'hazards.no_weather'); the scene harm rules read no weather, so harm still resolves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather: Option<SceneWeather>,
+    /// \[NEW\] (s10 9.8) Structural and roof class of the scene's building, as the daily step gives
+    /// it (`we_sim::hazards::building_class` of the place), copied at scene start with the site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub building: Option<(hz::BuildingClass, we_hazards::physics::volcano::RoofClass)>,
 }
 
 /// The settlement figures the daily hazard step uses (we-sim `hazards::local_day`), so the scene
@@ -292,7 +296,15 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     let tables = hz::tables_for(&site, settle.day_min as f64);
     let dice = we_sim::hazards::site_dice(s.seed, site_id);
     let params = hz::HazardParams::default();
-    let places = [PlaceInfo { id: s.place, indoor: !outdoor(s), home: None }];
+    let Some((class, roof)) = s.hazards.building else {
+        // the site's facts were set by the host without the building: no class to resolve with
+        if !starting.is_empty() {
+            s.gap(LinkId::Hazards, "hazards.no_building", format!("{:?}", s.place));
+        }
+        s.hazards.ledger = Some(ledger);
+        return out;
+    };
+    let places = [PlaceInfo { id: s.place, indoor: !outdoor(s), home: None, class, roof }];
     let none = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
     let weather = s.hazards.weather.clone().unwrap_or(none);
     let ctx = SettlementCtx { site: &site, tables: &tables, weather: &weather, day_min: settle.day_min, settle_km: settle.settle_km, tech: s.tech, places: &places, people: &[], hearths: &[], dice: &dice, params: &params };
@@ -373,7 +385,8 @@ fn port_at(s: &mut Scene, _a: ActorId, _c: &PortCall) -> PortReply {
         r = r.with(e.data.code(), 1.0);
     }
     if let Some(l) = s.hazards.ledger.as_ref() {
-        r = r.with("burning", if l.burning.contains_key(&s.place) { 1.0 } else { 0.0 });
+        // A row whose fire is out before the window is not burning (spec-body-env:SPEC5-02).
+        r = r.with("burning", if hz::burning_at(l, s.place, w.0) { 1.0 } else { 0.0 });
         r = r.with("damage", hz::damage_of(l, s.place).map_or(0.0, |d| f64::from(d.level)));
     }
     r.with("active", n)
@@ -383,9 +396,9 @@ fn port_at(s: &mut Scene, _a: ActorId, _c: &PortCall) -> PortReply {
 pub fn damage_of(w: &LinkWorld<'_>, site: we_core::id::SiteId, place: we_core::id::PlaceId) -> Option<hz::PlaceDamage> {
     hz::damage_of(&w.state.sites.get(site)?.hazards, place)
 }
-/// Burning places of a settlement.
-pub fn place_fires(w: &LinkWorld<'_>, site: we_core::id::SiteId) -> BTreeMap<we_core::id::PlaceId, hz::BurningPlace> {
-    w.state.sites.get(site).map(|s| hz::place_fires(&s.hazards)).unwrap_or_default()
+/// Places of a settlement on fire at ledger minute `at` (a burnt-out row is not listed).
+pub fn place_fires(w: &LinkWorld<'_>, site: we_core::id::SiteId, at: i64) -> BTreeMap<we_core::id::PlaceId, hz::BurningPlace> {
+    w.state.sites.get(site).map(|s| hz::place_fires(&s.hazards, at)).unwrap_or_default()
 }
 /// Price factor of a good at a settlement (1.0 without a shock).
 pub fn price_factor(w: &LinkWorld<'_>, site: we_core::id::SiteId, good: hz::Good) -> f64 {
@@ -427,6 +440,7 @@ impl Link for HazardsLink {
         if site_facts.is_none() {
             s.gap(LinkId::Hazards, "hazards.no_site", format!("{site:?}"));
         }
+        s.hazards.building = site_facts.as_ref().map(|f| we_sim::hazards::building_class(st.tech, f, we_sim::hazards::is_flat(w.state, site, s.place)));
         s.hazards.site = site_facts;
         s.hazards.settle = Some(SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(w.state.residents(site).len()), day_min: i64::from(day_min) });
         let day = clock.local(s.start).day;

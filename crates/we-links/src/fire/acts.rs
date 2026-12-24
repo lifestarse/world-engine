@@ -299,12 +299,9 @@ pub fn hazard_fires(s: &mut Scene, w: &LinkWorld<'_>) {
     }
     let Some(site) = s.site else { return };
     let Some(st) = w.state.sites.get(site) else { return };
-    let fires = we_hazards::local::place_fires(&st.hazards);
+    // A fire that has burnt out before the scene starts is not lit again (not listed).
+    let fires = we_hazards::local::place_fires(&st.hazards, crate::hazards::window(s).0);
     let Some(bp) = fires.get(&s.place) else { return };
-    // A fire that has burnt out before the scene starts is not lit again.
-    if !bp.burning_at(crate::hazards::window(s).0) {
-        return;
-    }
     if s.fire.room.is_some() && s.indoors {
         ignite_room(s, None);
     } else {

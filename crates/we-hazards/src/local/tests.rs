@@ -3,11 +3,13 @@
 use super::*;
 use crate::physics::quake::BoundaryKind;
 use crate::physics::sky::*;
+use crate::physics::volcano::RoofClass;
 use we_checks::{DiceScope, DiceSource};
 use we_contracts::genesis::TechTier;
 use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_planet::Biome;
 use std::collections::BTreeSet;
+use we_core::math::round_to;
 
 fn dice(seed: u64) -> DiceSource {
     DiceSource::new(WorldSeed(seed), DiceScope::Hazard)
@@ -371,14 +373,14 @@ fn town() -> (Vec<PlaceInfo>, Vec<PersonInfo>, Vec<Hearth>) {
     let mut hearths = Vec::new();
     for h in 0..40u64 {
         let home = PlaceId(1000 + h);
-        places.push(PlaceInfo { id: home, indoor: true, home: Some(home) });
+        places.push(PlaceInfo { id: home, indoor: true, home: Some(home), class: BuildingClass::Timber, roof: RoofClass::Timber });
         hearths.push(Hearth { home, place: home });
         for k in 0..3u64 {
             let id = PersonId(h * 10 + k);
             people.push(PersonInfo { id, place: Some(if k == 2 { PlaceId(1) } else { home }), home: Some(home), height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false });
         }
     }
-    places.push(PlaceInfo { id: PlaceId(1), indoor: false, home: None });
+    places.push(PlaceInfo { id: PlaceId(1), indoor: false, home: None, class: BuildingClass::Timber, roof: RoofClass::Timber });
     (places, people, hearths)
 }
 
@@ -678,7 +680,7 @@ fn burial_death_param_drives_harm_and_threat() {
     let d = dice(8);
     let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
     let field = PlaceId(1);
-    let places = [PlaceInfo { id: field, indoor: false, home: None }];
+    let places = [PlaceInfo { id: field, indoor: false, home: None, class: BuildingClass::Timber, roof: RoofClass::Timber }];
     let slide = ev_at("landslide.d3.all", 3, 600, 10, HazardKind::Landslide { n: 1, roll: 0.5 });
     let run = |burial_death: f64| {
         let params = HazardParams { burial_death, ..HazardParams::default() };
@@ -687,7 +689,7 @@ fn burial_death_param_drives_harm_and_threat() {
         l.events.push(slide.clone());
         let mut actors = vec![SceneActor { person: PersonId(7), place: Some(field), height_m: 1.7, mass_kg: 70.0, alive: true, threat: 0.0 }];
         let fx = scene_resolve(&mut l, &ctx, (3 * 1440, 4 * 1440), &mut actors);
-        (fx[0].outcome.clone(), actors[0].threat, expected_lethality(&slide, false, false, 1.7, &params))
+        (fx[0].outcome.clone(), actors[0].threat, expected_lethality(&slide, false, false, 0.0, 1.7, &params))
     };
     let (o, threat, e) = run(1.0);
     assert_eq!(o, HarmOutcome::Death(DeathCause::Buried));
@@ -696,4 +698,102 @@ fn burial_death_param_drives_harm_and_threat() {
     assert!(matches!(o, HarmOutcome::Wounds(_)), "{o:?}");
     assert_eq!((threat, e), (0.0, 0.0));
     assert_eq!(run(crate::physics::BURIAL_DEATH).2, crate::physics::BURIAL_DEATH);
+}
+
+/// Places of one building class: `n` single-room buildings.
+fn buildings(n: u64, class: BuildingClass, roof: RoofClass) -> Vec<PlaceInfo> {
+    (0..n).map(|i| PlaceInfo { id: PlaceId(2000 + i), indoor: true, home: Some(PlaceId(2000 + i)), class, roof }).collect()
+}
+
+/// Buildings of `places` an injected event collapses (level-4 damage) or sets burning.
+fn hit_by(places: &[PlaceInfo], ev: &HazardEvent) -> (usize, usize) {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let d = dice(17);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places, people: &[], hearths: &[], dice: &d, params: &params };
+    let mut l = HazardLedger::new();
+    l.events.push(ev.clone());
+    let fx = daily(&mut l, &ctx, ev.day);
+    let mine = |e: &str| e == ev.id;
+    let collapsed = fx.iter().filter(|e| matches!(e, WorldEffect::PlaceDamaged { event, damage, .. } if mine(event) && damage.level == 4)).count();
+    let burning = fx.iter().filter(|e| matches!(e, WorldEffect::PlaceBurning { event, .. } if mine(event))).count();
+    (collapsed, burning)
+}
+
+/// Review fix (spec-body-env:SPEC5-05, s10 9.8): the building class of a place decides its quake,
+/// wind and ember behaviour, its roof class the ash collapse; the default class keeps the event's
+/// own (timber) share.
+#[test]
+fn building_classes_meet_hazards_differently() {
+    let n = 400;
+    let timber = buildings(n, BuildingClass::Timber, RoofClass::Timber);
+    let mmi = 8.5;
+    let quake = ev_at("quake.d3.0", 3, 600, 1, HazardKind::Quake { mw: 6.5, dist_km: 20.0, mmi, collapse: round_to(crate::physics::quake::collapse_share(mmi), 4), main: true, level: 2 });
+    let (t_q, _) = hit_by(&timber, &quake);
+    let (e_q, _) = hit_by(&buildings(n, BuildingClass::Earthen, RoofClass::Timber), &quake);
+    let (c_q, _) = hit_by(&buildings(n, BuildingClass::Concrete, RoofClass::RcOld), &quake);
+    assert!(e_q > t_q && t_q > c_q, "quake collapses: earthen {e_q}, timber {t_q}, concrete {c_q}");
+    // the default class is the event's share
+    let share = round_to(crate::physics::quake::collapse_share(mmi), 4);
+    assert!((t_q as f64 - share * n as f64).abs() < 4.0 * (share * n as f64).sqrt() + 2.0, "{t_q} of {n} at share {share}");
+    let storm = ev_at("storm.d3.0", 3, 600, 60, HazardKind::Storm { gust_ms: 132.0 * MPH, level: 3, trees: 0.0, cover: 0.0 });
+    let (t_s, _) = hit_by(&timber, &storm);
+    let (m_s, _) = hit_by(&buildings(n, BuildingClass::Masonry, RoofClass::Timber), &storm);
+    assert!(t_s > n as usize / 4 && m_s < t_s / 4, "storm at the timber median: timber {t_s}, masonry {m_s}");
+    let ash = ev_at("eruption.d3.0", 3, 600, 60, HazardKind::Eruption { vei: 5.0, dist_km: 30.0, wet: false, ash_m: 0.2, collapse: round_to(crate::physics::volcano::ash_collapse_share(0.2, 9.80665, false, RoofClass::Timber), 4), pyro: false, death: 0.0 });
+    let (t_a, _) = hit_by(&timber, &ash);
+    let (s_a, _) = hit_by(&buildings(n, BuildingClass::Timber, RoofClass::Sap), &ash);
+    assert!(s_a > 4 * t_a.max(1), "ash 0.2 m: sheet roofs {s_a}, timber roofs {t_a}");
+    let front = ev_at("wildfire_reach.d3.wf1", 3, 600, 1440, HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p: 0.8 });
+    let (_, t_f) = hit_by(&timber, &front);
+    let (_, c_f) = hit_by(&buildings(n, BuildingClass::Concrete, RoofClass::RcOld), &front);
+    assert!(t_f > 2 * c_f && c_f > 0, "embers: timber {t_f}, concrete {c_f}");
+    // wall and roof materials map onto the classes
+    assert_eq!(BuildingClass::of_wall(we_environ::dwelling::WallMat::Adobe), BuildingClass::Earthen);
+    assert_eq!(BuildingClass::of_wall(we_environ::dwelling::WallMat::Brick), BuildingClass::Masonry);
+    assert_eq!(roof_class_of(we_environ::dwelling::RoofMat::Metal), RoofClass::Sap);
+    // an old graph without classes reads the default class
+    let old: PlaceInfo = serde_json::from_str(r#"{"id":5,"indoor":true,"home":null}"#).unwrap();
+    assert_eq!((old.class, old.roof), (BuildingClass::Timber, RoofClass::Timber));
+}
+
+/// Review fix (spec-mind-perc:F4): the daily pass reports the threat an event posed to each person
+/// it caught and did not kill (the world's fear input): the collapse lethality in a collapsed
+/// house, the home-fire death share in a burning one, nothing out of harm's way.
+#[test]
+fn daily_reports_the_threat_to_people_caught() {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let (places, people, _) = town();
+    let d = dice(4);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &[], dice: &d, params: &params };
+    let threats = |ev: HazardEvent| {
+        let mut l = HazardLedger::new();
+        l.events.push(ev.clone());
+        let fx = daily(&mut l, &ctx, ev.day);
+        let dead: BTreeSet<PersonId> = fx.iter().filter_map(|e| if let WorldEffect::Death { person, .. } = e { Some(*person) } else { None }).collect();
+        let th: std::collections::BTreeMap<PersonId, f64> = fx.iter().filter_map(|e| if let WorldEffect::Threat { event, person, lethality } = e { (*event == ev.id).then_some((*person, *lethality)) } else { None }).collect();
+        (th, dead)
+    };
+    let quake = ev_at("quake.d3.0", 3, 600, 1, HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi: 10.0, collapse: 1.0, main: true, level: 4 });
+    let (th, dead) = threats(quake);
+    for p in &people {
+        let indoor = p.place != Some(PlaceId(1));
+        match (indoor, dead.contains(&p.id)) {
+            (_, true) => assert!(!th.contains_key(&p.id), "no threat for the dead {:?}", p.id),
+            (true, false) => assert_eq!(th.get(&p.id), Some(&crate::physics::quake::COLLAPSE_LETHALITY), "{:?}", p.id),
+            (false, false) => assert!(!th.contains_key(&p.id), "outdoors a quake brings no collapse threat {:?}", p.id),
+        }
+    }
+    assert!(th.len() > 40, "{} threatened", th.len());
+    let home = PlaceId(1000);
+    let fire = ev_at("house_fire.d3.0", 3, 600, 60, HazardKind::HouseFire { place: home });
+    let (th, _) = threats(fire);
+    let at_home: BTreeSet<PersonId> = people.iter().filter(|p| p.place == Some(home)).map(|p| p.id).collect();
+    assert_eq!(th.keys().copied().collect::<BTreeSet<_>>(), at_home);
+    assert!(th.values().all(|x| *x == HOME_FIRE_DEATH_SHARE && *x > 0.0));
 }

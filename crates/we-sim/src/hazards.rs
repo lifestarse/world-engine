@@ -14,7 +14,10 @@ use we_checks::{DiceScope, DiceSource};
 use we_contracts::effect::Effect;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{DayClock, Instant, LocalDay};
-use we_hazards::local::{self as hz, HazardHour, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect};
+use we_contracts::genesis::TechTier;
+use we_environ::dwelling::{roof_material, wall_material, DwellingClimate, HousingClass};
+use we_hazards::local::{self as hz, BuildingClass, HazardHour, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect};
+use we_hazards::physics::volcano::RoofClass;
 
 /// Settled people per km2 used to size the settlement disc of the stepper \[NEW\] \[unverified\].
 pub const SETTLED_PER_KM2: f64 = 3000.0;
@@ -39,6 +42,26 @@ pub fn settle_km(population: u64) -> f64 {
 /// statistical population (which concentrated a town's strike rate on a handful of houses).
 pub fn sim_footprint_km(residents: usize) -> f64 {
     ((residents.max(1) as f64 / SETTLED_PER_KM2) / core::f64::consts::PI).sqrt()
+}
+
+/// \[NEW\] (s10 9.8, spec-body-env:SPEC5-05) Structural and roof class of a building of a site: the
+/// s09 3.2 wall and roof materials (`we_environ::dwelling`) of a flat block or a house at the site's
+/// tech level and climate. The hazard site has no cold-month mean, so the s09 3.2 default
+/// (t_cold = t_mean) applies; it only decides turf walls (a mean below -10 C).
+pub fn building_class(tech: TechTier, hsite: &hz::Site, flat: bool) -> (BuildingClass, RoofClass) {
+    let climate = DwellingClimate { t_mean_c: Some(hsite.t_mean_c), t_cold_c: None, precip_mm: Some(hsite.precip_mm), biome: Some(hsite.biome), slope_deg: Some(hsite.slope_deg) }.nums();
+    let class = if flat { HousingClass::Flat } else { HousingClass::House };
+    (BuildingClass::of_wall(wall_material(class, tech, &climate)), hz::roof_class_of(roof_material(class, tech, &climate)))
+}
+
+/// Whether a place of a site is a flat block: its living residents' address has a flat number
+/// (w1 3.18.1); a place nobody of the site lives in has the site's housing (`urban`: flats).
+pub fn is_flat(st: &WorldState, site: SiteId, place: PlaceId) -> bool {
+    let mut lived = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site && p.ext.home == Some(place)).filter_map(|(_, p)| p.ext.address.as_ref());
+    match lived.next() {
+        Some(a) => a.flat.is_some(),
+        None => st.sites.get(site).is_some_and(|s| s.urban),
+    }
 }
 
 /// Hazard dice of one site \[NEW\] (integration v2, life:WB-04): the world's hazard scope under
@@ -116,17 +139,28 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month, missing: core::cell::RefCell::new(Vec::new()) };
     // Settlement graph: one indoor place per home, residents at home unless held by a scene.
     let residents = st.residents(site);
-    let mut homes: BTreeSet<PlaceId> = BTreeSet::new();
+    let urban = st.sites.get(site).is_some_and(|s| s.urban);
+    // home -> flat block, as `is_flat` decides it: the first resident address seen, else `urban`
+    let mut homes: std::collections::BTreeMap<PlaceId, Option<bool>> = std::collections::BTreeMap::new();
     let mut people: Vec<PersonInfo> = Vec::new();
     for pid in &residents {
         let Some(p) = st.people.get(*pid) else { continue };
         if let Some(h) = p.ext.home {
-            homes.insert(h);
+            let flat = homes.entry(h).or_insert(None);
+            if flat.is_none() {
+                *flat = p.ext.address.as_ref().map(|a| a.flat.is_some());
+            }
         }
         let (h_m, kg) = p.body.as_ref().map(|b| (b.profile.cm / 100.0, b.profile.kg)).unwrap_or((1.7, 70.0));
         people.push(PersonInfo { id: *pid, place: p.ext.home, home: p.ext.home, height_m: h_m, mass_kg: kg, alive: p.core.alive, in_scene: p.scene_held.is_some() });
     }
-    let places: Vec<PlaceInfo> = homes.iter().map(|h| PlaceInfo { id: *h, indoor: true, home: Some(*h) }).collect();
+    let places: Vec<PlaceInfo> = homes
+        .iter()
+        .map(|(h, flat)| {
+            let (class, roof) = building_class(tech, &hsite, flat.unwrap_or(urban));
+            PlaceInfo { id: *h, indoor: true, home: Some(*h), class, roof }
+        })
+        .collect();
     let tables = hz::tables_for(&hsite, f64::from(day_min));
     let dice = site_dice(st.seed, site);
     let params = hz::HazardParams::default();
@@ -145,11 +179,20 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     out
 }
 
-/// Applies the effects of the hazard stepper through the world's writers.
+/// Applies the effects of the hazard stepper through the world's writers. \[NEW\]
+/// (spec-mind-perc:F4, s07 8.5) A person the hazard threatened or wounded is frightened: their
+/// stored fear (`mind.fear`) is raised at `at` to the strongest threat of the day, 100 x the
+/// event's expected lethality at their place (as the scene's hazard fear) or the s06 threat level
+/// of the wound they got, so the Flee role of the NPC loop reacts to it. The dead are not.
 pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, fx: &[WorldEffect]) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
     let mut moved = false;
+    let mut fear: std::collections::BTreeMap<PersonId, f64> = std::collections::BTreeMap::new();
+    let mut frighten = |who: PersonId, x: f64| {
+        let f = fear.entry(who).or_insert(0.0);
+        *f = f.max(x);
+    };
     for e in fx {
         match e {
             WorldEffect::Gap { from, to } => out.extend(st.gap("sim.hazards.catch_up", format!("{site:?}:{from}..{to}"))),
@@ -166,12 +209,22 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
             }
             WorldEffect::PlaceBurning { event, place, .. } => out.push(SimEvent::Hazard { site, kind: "place_burning".to_string(), detail: format!("{event}:{place:?}") }),
             WorldEffect::Wound { person, wound, .. } => {
+                let before = st.people.get(*person).and_then(|p| p.body.as_ref()).map_or(0, |b| b.wounds.len());
                 let w = [Effect::Wound { who: ActorId::Person(*person), wound: wound.clone() }];
                 match apply_effects(st, or, &w, None, at) {
                     Ok(ev) => out.extend(ev),
                     Err(err) => out.extend(st.gap("sim.hazards.wound", format!("{person:?}:{err}"))),
                 }
+                // the body row the wound became (none for a severity-0 wound or a person without a body)
+                if let Some(b) = st.people.get(*person).and_then(|p| p.body.as_ref()) {
+                    if b.wounds.len() > before {
+                        if let Some(bw) = b.wounds.last() {
+                            frighten(*person, we_body::arousal::threat_level(&we_body::arousal::ThreatKind::Strike(bw), &b.phys, b.blood_volume_l(), &or.body));
+                        }
+                    }
+                }
             }
+            WorldEffect::Threat { person, lethality, .. } => frighten(*person, 100.0 * lethality),
             WorldEffect::Death { person, cause, .. } => deaths.push((*person, format!("{cause:?}").to_lowercase())),
             WorldEffect::Displaced { person, displaced, .. } | WorldEffect::Fled { person, displaced, .. } => {
                 let cause = format!("{:?}", displaced.cause).to_lowercase();
@@ -192,6 +245,14 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
         }
     }
     out.extend(apply_deaths(st, &deaths, at));
+    let now = at.minute().0;
+    for (who, x) in fear {
+        let Some(p) = st.people.get_mut(who) else { continue };
+        if !p.core.alive || !(x > p.mind.fear.at(now, &or.mind.morale)) {
+            continue;
+        }
+        out.push(SimEvent::Mind(we_mind::effects::raise_fear(&mut p.mind, who, now, x, &or.mind)));
+    }
     if moved {
         crate::homes::assign(st);
     }

@@ -913,3 +913,142 @@ fn wb12_the_sampled_fold_charges_a_dependents_living_to_the_purse() {
     assert!(with_child > alone, "the dependent's sampled living is paid from the purse: {with_child} vs head alone {alone}");
     assert_eq!(child_cash, 0, "the dependent holds no cash; the head pays");
 }
+
+/// life:WB-05: the lightning roof-strike roll of a big town with a handful of materialised
+/// residents is made for the disc of their plots (`sim_footprint_km`), not for the whole town's
+/// settlement disc (`settle_km(population)`, 110 km2 for 330 000 people): the roll's strike count
+/// scales with the disc area, so the whole-town disc rolls a roof strike on almost every thunder
+/// day while the footprint of five plots rolls almost none.
+#[test]
+fn wb05_roof_strikes_are_rolled_for_the_simulated_footprint() {
+    let mut or = WorldOracles::bare();
+    or.weather = Some(Arc::new(SomeThunder));
+    let (mut st, _) = world(42, &or);
+    {
+        let s = st.sites.get_mut(site_a()).expect("site");
+        s.population = 330_000;
+        s.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+    }
+    for (i, pid) in st.residents(site_a()).into_iter().enumerate() {
+        st.people.get_mut(pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+    }
+    let d0 = first_day(&st, site_a());
+    let mut strikes = 0usize;
+    let mut thunder_days = 0usize;
+    for d in d0..d0 + 365 {
+        let at = day_end(&st, site_a(), d);
+        if st.sites.get(site_a()).expect("site").clock(st.epoch).day_start(LocalDay(d)).minute().0.div_euclid(1440) % 6 == 0 {
+            thunder_days += 1;
+        }
+        for e in crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d), at) {
+            if matches!(&e, SimEvent::Hazard { kind, detail, .. } if kind == "event" && detail.starts_with("lightning_fire")) {
+                strikes += 1;
+            }
+        }
+    }
+    let residents = st.residents(site_a()).len();
+    assert!(thunder_days > 50, "{thunder_days} thunder days");
+    // pi r^2 of the footprint is residents / SETTLED_PER_KM2 km2.
+    let area = core::f64::consts::PI * crate::hazards::sim_footprint_km(residents).powi(2);
+    assert!((area - residents as f64 / crate::hazards::SETTLED_PER_KM2).abs() < 1e-12);
+    assert!(strikes * 10 < thunder_days, "{strikes} roof strikes rolled on {thunder_days} thunder days for {residents} residents");
+}
+
+/// spec-body-env:SPEC5-05: the daily hazard graph gives each home the building class of its
+/// housing at the site's tech level, so the same storm brings down the wattle houses of a
+/// stone-age village and leaves the concrete flats of a modern town standing.
+#[test]
+fn spec5_05_homes_get_their_building_class() {
+    use we_hazards::local::{BuildingClass, HazardEvent, HazardKind};
+    use we_hazards::physics::volcano::RoofClass;
+    let grass = we_hazards::local::Site::flat(we_planet::Biome::Grassland);
+    assert_eq!(crate::hazards::building_class(we_contracts::genesis::TechTier::Modern, &grass, true), (BuildingClass::Concrete, RoofClass::RcOld));
+    assert_eq!(crate::hazards::building_class(we_contracts::genesis::TechTier::Industrial, &grass, false), (BuildingClass::Masonry, RoofClass::Sap));
+    let collapsed = |tech: we_contracts::genesis::TechTier, urban: bool| {
+        let (mut st, or) = stormy_world(33);
+        // town housing: flats at addresses with a flat number (w1 3.18.1)
+        st.sites.get_mut(site_a()).expect("site").urban = urban;
+        crate::homes::assign(&mut st);
+        for (i, pid) in st.residents(site_a()).into_iter().enumerate() {
+            st.people.get_mut(pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+        }
+        let d0 = first_day(&st, site_a());
+        let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
+        let storm = HazardEvent { id: "storm.test".into(), day: d0, minute: 600, dur_min: 60, near: true, start: d0 * day_min + 600, data: HazardKind::Storm { gust_ms: 70.0, level: 4, trees: 0.0, cover: 0.0 } };
+        {
+            let s = st.sites.get_mut(site_a()).expect("site");
+            s.tech = tech;
+            s.hazards.events.push(storm);
+        }
+        let at = day_end(&st, site_a(), d0);
+        crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d0), at)
+            .iter()
+            .filter(|e| matches!(e, SimEvent::Hazard { kind, detail, .. } if kind == "place_damaged" && detail.starts_with("storm.test:") && detail.ends_with(":4")))
+            .count()
+    };
+    let (old, modern) = (collapsed(we_contracts::genesis::TechTier::Neolithic, false), collapsed(we_contracts::genesis::TechTier::Modern, true));
+    assert!(old >= 3 && modern == 0, "70 m/s gust: {old} stone-age houses down, {modern} modern flats down");
+}
+
+/// spec-mind-perc:F4: hazard harm runs in the daily pass, and a person it catches is frightened:
+/// a quake that brings the houses down and a house fire raise the stored fear of everyone caught
+/// who survives (above what it was), and a threat strong enough makes the frightened NPC flee home.
+#[test]
+fn f4_a_person_caught_by_a_hazard_is_frightened_and_flees_home() {
+    use we_hazards::local::{HazardEvent, HazardKind, WorldEffect};
+    let (mut st, or) = stormy_world(34);
+    let residents = st.residents(site_a());
+    for (i, pid) in residents.iter().enumerate() {
+        st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+    }
+    let d0 = first_day(&st, site_a());
+    let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
+    let ev = |id: &str, minute: i64, dur: i64, data: HazardKind| HazardEvent { id: id.into(), day: d0, minute, dur_min: dur, near: true, start: d0 * day_min + minute, data };
+    st.sites.get_mut(site_a()).expect("site").hazards.events.extend([
+        ev("quake.test", 600, 1, HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi: 10.0, collapse: 1.0, main: true, level: 4 }),
+        ev("house_fire.test", 700, 60, HazardKind::HouseFire { place: PlaceId(900) }),
+    ]);
+    let at = day_end(&st, site_a(), d0);
+    let now = at.minute().0;
+    let out = crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d0), at);
+    let mut frightened = 0;
+    for pid in &residents {
+        let p = st.people.get(*pid).expect("p");
+        if !p.core.alive {
+            continue;
+        }
+        let fear = p.mind.fear.at(now, &or.mind.morale);
+        assert!(fear >= 100.0 * we_hazards::physics::quake::COLLAPSE_LETHALITY, "{pid:?} caught in a collapse: fear {fear}");
+        assert!(out.iter().any(|e| matches!(e, SimEvent::Mind(we_mind::events::MindEvent::FearChanged(f)) if f.pid == *pid)), "{pid:?}");
+        frightened += 1;
+    }
+    assert!(frightened > 0, "someone survived the quake");
+    // A house fire alone frightens its residents too.
+    let (mut st2, or2) = stormy_world(35);
+    let res2 = st2.residents(site_a());
+    for (i, pid) in res2.iter().enumerate() {
+        st2.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+    }
+    st2.sites.get_mut(site_a()).expect("site").hazards.events.push(ev("house_fire.test", 700, 60, HazardKind::HouseFire { place: PlaceId(900) }));
+    crate::hazards::local_day(&mut st2, &or2, site_a(), LocalDay(d0), at);
+    let fear_of = |st: &WorldState, p: PersonId| st.people.get(p).expect("p").mind.fear.at(now, &or2.mind.morale);
+    assert!(fear_of(&st2, res2[0]) > 0.0, "the resident of the burning house is frightened");
+    assert_eq!(fear_of(&st2, res2[1]), 0.0, "the neighbour is not");
+    // A strong threat (expected lethality 0.9, a tsunami survived) makes an NPC away from home flee home.
+    let or = oracles(false);
+    let (mut st, ids) = world(29, &or);
+    let me = ids[2];
+    let (home, street) = (PlaceId(81), PlaceId(80));
+    st.people.get_mut(me).expect("me").ext.home = Some(home);
+    place(&mut st, &or, me, street);
+    let pm = st.now.minute().0;
+    st.people.get_mut(me).expect("me").plan.busy_until = pm;
+    let now = st.now;
+    let day = st.clock_of(me).local(now).day;
+    let fx = [WorldEffect::Threat { event: "tsunami.test".into(), person: me, lethality: 0.9 }];
+    let ev = crate::hazards::apply_world_effects(&mut st, &or, site_a(), day, now, &fx);
+    assert!(ev.iter().any(|e| matches!(e, SimEvent::Mind(we_mind::events::MindEvent::FearChanged(f)) if f.pid == me && (f.fear - 90.0).abs() < 1e-9)), "{ev:?}");
+    let (_, ev) = crate::agents::run_npcs(&mut st, &or, &mut NoExecutor, now, 8);
+    assert!(ev.iter().any(|e| matches!(e, SimEvent::Action { actor, verb, done: true, .. } if *actor == ActorId::Person(me) && verb.as_str() == "flee")), "{ev:?}");
+    assert_eq!(st.whereabouts.place_of(ActorId::Person(me)), Some(home));
+}
