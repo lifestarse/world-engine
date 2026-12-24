@@ -439,6 +439,33 @@ pub fn tally(s: &Scene) -> Engagement {
     e
 }
 
+/// An actor joins the scene, at its start or later: his side, the wounds he brings (the tally counts
+/// only wounds gained since) and, for a captive of the world, his captivity; one still bound is bound
+/// here. Who comes back into the same scene keeps what the scene already knows of him (a captive
+/// released in it is not bound again).
+pub fn join(s: &mut Scene, data: &crate::registry::LinkWorldData, a: ActorId) {
+    let Some(x) = s.actor(a) else { return };
+    let side = x.side;
+    let wounds = x.sheet.wounds.iter().map(|w| w.id).collect();
+    if !s.society.start_wounds.contains_key(&a) {
+        s.society.start_wounds.insert(a, wounds);
+        if let Some(sd) = side {
+            s.society.start_sides.insert(a, sd);
+        }
+        if let Some(c) = data.captives.get(&a) {
+            s.society.captives.insert(a, c.clone());
+        }
+    }
+    if s.society.captives.get(&a).is_some_and(Captive::is_bound) {
+        if let Some(x) = s.actor_mut(a) {
+            x.bound = true;
+            if x.posture == Posture::Stand {
+                x.posture = Posture::Sit;
+            }
+        }
+    }
+}
+
 /// The society link.
 pub struct SocietyLink;
 
@@ -450,24 +477,9 @@ impl Link for SocietyLink {
         s.society = SocietyScene::default();
         load_kin(s, w.state);
         crate::social::start(s);
-        for a in s.actors.values() {
-            if let Some(sd) = a.side {
-                s.society.start_sides.insert(a.id, sd);
-            }
-            if let Some(c) = w.data.captives.get(&a.id) {
-                s.society.captives.insert(a.id, c.clone());
-            }
-            s.society.start_wounds.insert(a.id, a.sheet.wounds.iter().map(|w| w.id).collect());
-        }
-        // a captive still bound in the world is bound in this scene
-        let bound: Vec<ActorId> = s.society.captives.iter().filter(|(_, c)| c.is_bound()).map(|(a, _)| *a).collect();
-        for a in bound {
-            if let Some(x) = s.actor_mut(a) {
-                x.bound = true;
-                if x.posture == Posture::Stand {
-                    x.posture = Posture::Sit;
-                }
-            }
+        let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+        for a in ids {
+            join(s, w.data, a);
         }
         Ok(())
     }

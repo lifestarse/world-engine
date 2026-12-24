@@ -64,11 +64,10 @@ impl Outcome {
     }
 }
 
-/// Clean exit of an engine: pending rows and a snapshot.
+/// Clean exit of an engine: pending rows and a snapshot. A failure keeps the engine's own code and
+/// exit (a snapshot that does not serialize is not a problem of the store).
 pub fn close<S: EventStore>(e: &mut Engine<S>) -> Result<u64, CliError> {
-    e.close()
-        .map(|s| s.0)
-        .map_err(|x| CliError::runtime("store", x.to_string()))
+    e.close().map(|s| s.0).map_err(CliError::from)
 }
 
 /// Runs one parsed command.
@@ -243,6 +242,9 @@ pub fn run_to<S: EventStore>(
             StopReason::WorldEnded => break,
         }
     }
+    // The deferral above can stop a scene too and returns no report: after the last one the failure
+    // is still with the engine.
+    failed.extend(e.take_failures());
     // A decision met at the very end was deferred: the run reached its end.
     if stopped == StopReason::NeedDecision && !no_defer && e.now() >= target {
         stopped = StopReason::BudgetSpent;
@@ -566,6 +568,7 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::error::EXIT_RUNTIME;
     use we_contracts::keys::SceneKey;
     use we_contracts::scales::{CastTier, SceneKind};
     use we_contracts::scene::{CastRole, SceneSpec};
@@ -653,5 +656,34 @@ pub(crate) mod tests {
         let target = e.now().checked_add(Span::minutes(5)).unwrap();
         let v = run_to(&mut e, target, false, None, |_| Ok(())).unwrap();
         assert_eq!(v["failed"], json!([]), "{v}");
+    }
+
+    /// The last deferral of a run resolves the moment and stops the scene; no report follows it.
+    #[test]
+    fn a_scene_stopped_by_the_last_deferral_is_in_the_result() {
+        let (mut e, want, who) = crate::observe::tests::engine_failing_at_resolution(MemStore::new());
+        let c = e.attach(who, we_world::ControlMode::External).unwrap();
+        let r = e.run_until_decision(Span::minutes(1)).unwrap();
+        assert_eq!(r.stopped, StopReason::NeedDecision);
+        e.defer(c).unwrap();
+        // The run starts at its end: it makes no call that could report the failure.
+        let target = e.now();
+        let v = run_to(&mut e, target, false, None, |_| Ok(())).unwrap();
+        assert_eq!((v["calls"].as_u64(), &v["failed"]), (Some(0), &json!([val(&want)])), "{v}");
+    }
+
+    /// A failed close keeps the engine's error code instead of a general `store`.
+    #[test]
+    fn a_failed_close_keeps_the_engine_error() {
+        let spec = GenesisSpec {
+            persons: 2,
+            ..Default::default()
+        };
+        let mut e =
+            Engine::genesis(WorldSeed(78), &spec, base_config(true), MemStore::new()).unwrap();
+        close(&mut e).unwrap();
+        let mut e = Engine::open_read_only(e.into_store(), None).unwrap();
+        let err = close(&mut e).unwrap_err();
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "read_only"), "{err}");
     }
 }

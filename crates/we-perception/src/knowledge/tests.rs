@@ -818,3 +818,11 @@ fn scene_end_passes_rumor_along_the_words_graph() {
     assert_eq!((o1.clone(), s1), (o2, s2), "same seed, same result");
     assert!(o1.len() <= 1 && o1.iter().all(|r| r.from == a(1) && r.to == a(2) && !r.facts.is_empty()));
 }
+
+#[test]
+fn a_blurred_value_is_not_an_empty_text() {
+    use super::port::fact_value;
+    use we_contracts::control::FactValue;
+    assert_eq!(fact_value(&Value::Blurred), FactValue::Blurred);
+    assert_eq!(fact_value(&Value::Str(String::new())), FactValue::Text(String::new()));
+}

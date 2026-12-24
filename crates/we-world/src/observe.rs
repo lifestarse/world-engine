@@ -8,6 +8,7 @@ use crate::engine::Engine;
 use crate::error::ControlError;
 use crate::stage;
 use std::collections::BTreeMap;
+use we_body::pain::pain01;
 use we_contracts::control::{
     has_id_text, redact_ids, EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView,
     MenuItem, MoveId, NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem,
@@ -33,17 +34,6 @@ fn band4(level: u8) -> Band4 {
         1 => Band4::Mild,
         2 => Band4::Strong,
         _ => Band4::Severe,
-    }
-}
-
-/// \[NEW\] Pain 0..1 of the body's pain (we-body keeps `Body::pain` on 0..100; the scene, the
-/// senses and the observation bands work on 0..1). Reading the body's number as 0..1 made every
-/// thirsty person "severely hurt".
-pub fn pain01(body_pain: f64) -> f64 {
-    if body_pain.is_finite() {
-        (body_pain / 100.0).clamp(0.0, 1.0)
-    } else {
-        0.0
     }
 }
 
@@ -341,7 +331,8 @@ impl<S: EventStore> Engine<S> {
     /// What the person remembers (ARCHITECTURE.md 9.2): the top-ranked facts of the sealed
     /// `AgentPort` of this moment. The port knows people by the slug inside a fact key and the
     /// world keys them by actor id; here every such id becomes a handle of this session, in
-    /// `about` and in the key. `names` are the names already perceived in this observation.
+    /// `about` and in the key. Only the `Display` form of an id is recognised, so every writer of
+    /// a fact key must use it. `names` are the names already perceived in this observation.
     fn knowledge_view(
         &self,
         s: &mut Session,
@@ -943,6 +934,7 @@ mod knowledge_tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::control::ControlMode;
+    use std::collections::BTreeSet;
     use we_contracts::keys::FactId;
     use we_contracts::scales::{MemorySource, MemoryTopic};
     use we_core::id::WorldSeed;
@@ -971,29 +963,89 @@ mod knowledge_tests {
         Learn::new(FactId::new(key).unwrap(), value, e.st.now)
     }
 
-    /// More remembered hazards than the view holds do not hide the home and the work: the view is
-    /// cut by rank (importance and recall), not by the alphabet.
+    /// More remembered hazards than the view holds do not hide what genesis told the person about
+    /// the home and the work: the view is cut by rank (importance and recall), not by the alphabet.
     #[test]
     fn the_view_is_ranked_not_alphabetical() {
         let (mut e, who, _, mut s) = world(81);
+        // The facts genesis stored, with the importance genesis gave them.
+        let own: BTreeSet<String> = e
+            .st
+            .knowledge
+            .beliefs(ActorId::Person(who), e.st.now)
+            .into_keys()
+            .map(|k| k.as_str().to_string())
+            .filter(|k| k.starts_with("home.") || k.starts_with("work."))
+            .collect();
+        assert!(own.contains("home.address"), "{own:?}");
         let site = e.st.people.get(who).unwrap().core.site;
         let now = e.st.now;
         let limit = e.cfg.knowledge_limit;
         for d in 0..limit as i64 + 2 {
             let imp = we_sim::hazards::RUMOUR_IMPORTANCE;
-            we_sim::wide::rumor(&mut e.st, site, "flood", LocalDay(d), imp, now);
-        }
-        // Importances of the starting facts of s08 (home.city 0.95, work.place 0.8).
-        for (key, imp) in [("home.city", 0.95), ("work.place", 0.8)] {
-            let l = seen(&e, key, Value::text("x")).with_imp(imp);
-            learn(&mut e, who, l);
+            let lost = we_sim::wide::rumor(&mut e.st, site, "flood", LocalDay(d), imp, now);
+            assert!(lost.is_empty(), "{lost:?}");
         }
         let facts = e.build_observation(&mut s).unwrap().knowledge.facts;
         assert_eq!(facts.len(), limit);
-        let head: Vec<(&str, MemoryTopic)> =
-            facts.iter().take(2).map(|f| (f.key.as_str(), f.topic)).collect();
-        assert_eq!(head, [("home.city", MemoryTopic::Home), ("work.place", MemoryTopic::Work)]);
-        assert!(facts[2..].iter().all(|f| f.key.as_str().starts_with("hazard.flood.")));
+        let (first, rest) = facts.split_at(own.len());
+        let shown: BTreeSet<String> = first.iter().map(|f| f.key.as_str().to_string()).collect();
+        assert_eq!(shown, own);
+        for f in first {
+            let home = f.key.as_str().starts_with("home.");
+            assert_eq!(f.topic, if home { MemoryTopic::Home } else { MemoryTopic::Work });
+        }
+        assert!(rest.iter().all(|f| f.key.as_str().starts_with("hazard.flood.")), "{rest:?}");
+    }
+
+    /// A remembered name is shown for a known person only while no better one is at hand: the name
+    /// the person is known by now wins. A remembered name never carries a world id.
+    #[test]
+    fn a_remembered_name_is_redacted_and_yields_to_the_known_one() {
+        let (mut e, who, other, mut s) = world(85);
+        s.known.push(other);
+        let l = seen(&e, &format!("about.{other}.self.name"), Value::text(format!("Ox of {other}")))
+            .with_imp(1.0);
+        learn(&mut e, who, l);
+        let real = e.st.people.get(other).unwrap().core.name.clone().expect("genesis names people");
+        let obs = e.build_observation(&mut s).unwrap();
+        let h = Handle(s.handle(HKey::Actor(ActorId::Person(other))));
+        assert_eq!(obs.knowledge.names.get(&h), Some(&real));
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+        // Nothing but the memory names him.
+        e.st.people.get_mut(other).unwrap().core.name = None;
+        let obs = e.build_observation(&mut s).unwrap();
+        assert_eq!(obs.knowledge.names.get(&h).map(String::as_str), Some("Ox of ?"));
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+    }
+
+    /// What an act taught about an entity is keyed by the id text the observation recognises: the
+    /// controller sees the handle, never the raw number.
+    #[test]
+    fn a_fact_learned_by_an_act_names_its_entity_by_handle() {
+        use we_acts::outcome::KnowRef;
+        use we_acts::ActEffect;
+        use we_contracts::actions::TargetRef;
+        let (mut e, who, other, mut s) = world(86);
+        let item = ItemId(1_234_567_890);
+        let person = ActorId::Person(other);
+        let effects: Vec<ActEffect> = [
+            KnowRef::Entity(TargetRef::Actor(person)),
+            KnowRef::Entity(TargetRef::Item(item)),
+            KnowRef::Topic(format!("saw.steal.{person}")),
+        ]
+        .into_iter()
+        .map(|about| ActEffect::Learn { who: ActorId::Person(who), about })
+        .collect();
+        let at = e.st.now;
+        e.route_typed("look", &effects, false, &we_acts::Facts::human(), at);
+        let obs = e.build_observation(&mut s).unwrap();
+        let (p, i) = (s.handle(HKey::Actor(person)), s.handle(HKey::Item(item)));
+        let keys: Vec<&str> = obs.knowledge.facts.iter().map(|f| f.key.as_str()).collect();
+        for want in [format!("acts.known.n{p}"), format!("acts.known.n{i}"), format!("saw.steal.n{p}")] {
+            assert!(keys.contains(&want.as_str()), "no {want}: {keys:?}");
+        }
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
     }
 
     /// A lie about another resident reaches the controller as hearsay, tied to that person's

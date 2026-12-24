@@ -151,6 +151,7 @@ pub fn scene_code(e: &SceneError) -> &'static str {
     match e {
         SceneError::StartBeforeClock => "scene_before_clock",
         SceneError::Spec(_) => "scene_spec",
+        SceneError::Actor(_) => "scene_actor",
         SceneError::Held(_) => "scene_held",
         SceneError::NoPlace(_) => "scene_no_place",
         SceneError::Link(_) => "scene_link",
@@ -230,6 +231,14 @@ mod tests {
         assert_eq!(j["ok"], false);
         assert_eq!(j["exit"], 1);
         assert_eq!(j["error"]["code"], "bad");
+    }
+
+    #[test]
+    fn a_broken_person_is_not_a_bad_scene_spec() {
+        let broken = we_links::population::ActorError::NoBody(we_core::id::PersonId(1));
+        let code = engine_code(&EngineError::Scene(SceneError::Actor(broken)));
+        assert_eq!(code, "scene_actor");
+        assert_ne!(code, scene_code(&SceneError::Spec("x".into())));
     }
 
     #[test]

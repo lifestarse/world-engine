@@ -907,7 +907,7 @@ pub struct TRaw {
     pub degree: Option<i8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub versus_won: Option<bool>,
-    /// Persuade / consent answer (None = pending with an agent).
+    /// Persuade / consent answer (None = pending with an agent, or a gap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed: Option<bool>,
     #[serde(default)]
@@ -935,11 +935,15 @@ pub fn roll(f: &TFrame, x: &TFacts, phys: &dyn Physics, rc: &RollCtx) -> TRaw {
         }
         TalkCheck::Opposed(s, vs, d) => {
             let spec = CheckSpec { skill: s, difficulty: d, modifier: m, versus: Some(vs), opponent: f.recipient };
-            match f.recipient.and_then(|o| phys.opposed(f.actor, o, &spec, &rc.key("opp"))) {
-                Some((da, _, won)) => {
-                    r.degree = Some(da.value());
-                    r.versus_won = Some(won);
-                }
+            // Only an act with nobody to oppose it is a plain check; an opponent who cannot roll is a gap.
+            match f.recipient {
+                Some(o) => match phys.opposed(f.actor, o, &spec, &rc.key("opp")) {
+                    Some((da, _, won)) => {
+                        r.degree = Some(da.value());
+                        r.versus_won = Some(won);
+                    }
+                    None => r.gap = Some(Gap::new("sheet", &["skill"])),
+                },
                 None => match phys.check(f.actor, &spec, &rc.key("check")) {
                     Some(d) => r.degree = Some(d.value()),
                     None => r.gap = Some(Gap::new("sheet", &["skill"])),
@@ -952,7 +956,10 @@ pub fn roll(f: &TFrame, x: &TFacts, phys: &dyn Physics, rc: &RollCtx) -> TRaw {
             } else if let Some(rr) = rec {
                 let cost = if let TalkCheck::Persuade(c) = c.check { f64::from(c) } else { 50.0 + f64::from(cost_of_consent(f.cls)) };
                 let topic = format!("{}:{}", f.cls.key(), f.topic.clone().unwrap_or_default());
-                r.agreed = Some(phys.persuade(f.actor, rr.id, rr.trust.clamp(-100, 100), &topic, cost, &rc.key("persuade")).unwrap_or(false));
+                match phys.persuade(f.actor, rr.id, rr.trust.clamp(-100, 100), &topic, cost, &rc.key("persuade")) {
+                    Some(a) => r.agreed = Some(a),
+                    None => r.gap = Some(Gap::new("sheet", &["persuasion"])),
+                }
             }
         }
         TalkCheck::Contact => {
@@ -1165,7 +1172,7 @@ pub fn outcome(f: &TFrame, x: &TFacts, v: &TVerdict, raw: &TRaw) -> Outcome {
                         if let Some(a) = &r.about {
                             vs.insert("about".into(), Val::Ent(a.clone()));
                         }
-                        eff.push(SocEffect::Known { who: w, key: format!("said.{}.{}", actor_key(me), r.kind.key()), vals: vs });
+                        eff.push(SocEffect::Known { who: w, key: format!("said.{me}.{}", r.kind.key()), vals: vs });
                     }
                 }
                 eff.push(SocEffect::Record(r));
@@ -1288,4 +1295,62 @@ pub fn offer(x: &TFacts) -> Vec<OfferRow> {
     }
     sort_offers(&mut rows);
     rows
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use we_core::id::{PersonId, WorldSeed};
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    fn facts() -> TFacts {
+        let mut x = TFacts::new(TActor::person(p(1)));
+        x.recipient = Some(TRecipient::near(p(2)));
+        x
+    }
+
+    fn rc(cls: TCls) -> RollCtx {
+        RollCtx::new(FAMILY, cls.key(), p(1), None, 1000, 7)
+    }
+
+    /// Only the actor has a sheet.
+    fn actor_only() -> JudgePhysics {
+        JudgePhysics::new(WorldSeed(11)).with_sheet(p(1), 30.0, &[(SkillId::PERSUASION, 60)])
+    }
+
+    /// The act does nothing and reports exactly this gap.
+    fn assert_gap(cls: TCls, missing: &str) {
+        let (_, o) = run(&TFrame::new(cls, p(1), Some(p(2))), &facts(), &actor_only(), &rc(cls)).unwrap();
+        assert_eq!(o.result, "gap", "{cls:?}");
+        assert_eq!(o.gaps, vec![Gap::new("sheet", &[missing])], "{cls:?}");
+        assert!(o.effects.is_empty() && o.law.is_empty() && o.traces.is_empty(), "{cls:?}: {o:?}");
+    }
+
+    #[test]
+    fn persuasion_without_the_recipients_sheet_is_a_gap_not_a_refusal() {
+        // Request and Reconcile persuade, Marry and Hire ask for consent.
+        for cls in [TCls::Request, TCls::Reconcile, TCls::Marry, TCls::Hire] {
+            assert_gap(cls, "persuasion");
+            // With both sheets the recipient answers.
+            let raw = roll(&TFrame::new(cls, p(1), Some(p(2))), &facts(), &actor_only().with_sheet(p(2), 30.0, &[]), &rc(cls));
+            assert!(raw.agreed.is_some() && raw.gap.is_none(), "{cls:?}: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn opposed_act_without_the_opponents_sheet_is_a_gap_not_a_plain_check() {
+        for cls in [TCls::Flatter, TCls::Threaten] {
+            assert_gap(cls, "skill");
+            // With both sheets the contest is rolled.
+            let raw = roll(&TFrame::new(cls, p(1), Some(p(2))), &facts(), &actor_only().with_sheet(p(2), 30.0, &[]), &rc(cls));
+            assert!(raw.degree.is_some() && raw.versus_won.is_some() && raw.gap.is_none(), "{cls:?}: {raw:?}");
+            // With nobody to oppose it the actor's own check stands.
+            let raw = roll(&TFrame::new(cls, p(1), None), &TFacts::new(TActor::person(p(1))), &actor_only(), &rc(cls));
+            assert!(raw.degree.is_some() && raw.versus_won.is_none() && raw.gap.is_none(), "{cls:?}: {raw:?}");
+        }
+    }
 }

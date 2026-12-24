@@ -1555,8 +1555,9 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             let mut ws: Vec<&Watcher> = x.watchers.iter().filter(|w| w.sees && w.id != me).collect();
             ws.sort_by_key(|w| w.id);
             for w in ws {
-                // A watcher without an answer is not a watcher who saw nothing.
-                let Some((d, det)) = phys.stealth_vs_attention(me, w.id, false, &roll.key(&format!("watch.{}", actor_key(w.id)))) else {
+                // A watcher without an answer is not a watcher who saw nothing. The hider rolls against
+                // the verdict's own check (s13 6.3.4: +1 dark), watched or not.
+                let Some((d, det)) = phys.stealth_vs_attention(me, w.id, false, &ch.spec, &roll.key(&format!("watch.{}", actor_key(w.id)))) else {
                     return no_sheet("stealth");
                 };
                 first.get_or_insert(d.value());
@@ -1674,7 +1675,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                             eff.push(st(Ent::Item(*i), "open", open));
                             if open {
                                 for c in x.contents_of(*i) {
-                                    eff.push(SocEffect::Known { who: me, key: format!("item:{}", ent_key(&Ent::Item(c))), vals: Vals::new() });
+                                    eff.push(SocEffect::Known { who: me, key: format!("item:{}", Ent::Item(c).fact_word()), vals: Vals::new() });
                                 }
                             }
                         }
@@ -1725,7 +1726,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             }
             for w in &detected {
                 for i in f.items() {
-                    eff.push(SocEffect::Known { who: *w, key: format!("item:{}", ent_key(&Ent::Item(i))), vals: vals(vec![("hidden_by", Val::Ent(Ent::Actor(me)))]) });
+                    eff.push(SocEffect::Known { who: *w, key: format!("item:{}", Ent::Item(i).fact_word()), vals: vals(vec![("hidden_by", Val::Ent(Ent::Actor(me)))]) });
                 }
             }
         }
@@ -1764,7 +1765,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                 found.retain(|i| wanted.contains(i) || x.items.get(i).is_some_and(|it| specs.contains(it.spec.as_str())));
             }
             for i in &found {
-                eff.push(SocEffect::Known { who: me, key: format!("item:{}", ent_key(&Ent::Item(*i))), vals: vals(vec![("found", Val::Bool(true))]) });
+                eff.push(SocEffect::Known { who: me, key: format!("item:{}", Ent::Item(*i).fact_word()), vals: vals(vec![("found", Val::Bool(true))]) });
             }
             if f.cls == XCls::Search && on_person.is_none() {
                 out.traces.push(Trace { place: x.place, kind: "disorder".into(), on: None, by: me, fade_min: trace_fade("disorder", x.inside, x.wet), strength: 0.5, meaning: None });
@@ -1838,16 +1839,20 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
         }
         XCls::Weigh => {
             let scales = matches!(&f.instrument, Some(XEnt::Item(i)) if x.items.get(i).is_some_and(|it| it.tags.contains("scales")));
-            let kg: f64 = if counted_name(f).is_some() {
-                GOOD_KG * f64::from(n)
-            } else if f.patient.contains(&XEnt::Cash) {
-                COIN_KG * f64::from(n)
-            } else {
-                f.items().iter().filter_map(|i| x.items.get(i)).map(|it| it.mass_kg).sum()
-            };
             let scale = if scales { Scale::WeightScales } else { Scale::WeightHand };
-            let about = f.patient.first().map(|e| ent_key(&e.ent(x))).unwrap_or_default();
-            eff.push(SocEffect::Estimate { who: me, about: format!("mass:{about}"), est: Estimate { scale, bucket: bucket(scale, kg, 0), sure: KGrade::Ok, source: MemorySource::Seen, exact: None } });
+            // An estimate is keyed by the thing it is about, so every patient gets the band of its own mass.
+            for e in &f.patient {
+                let kg = match e {
+                    XEnt::Item(i) => x.items.get(i).map(|it| it.mass_kg),
+                    XEnt::Counted(_) => Some(GOOD_KG * f64::from(n)),
+                    XEnt::Cash => Some(COIN_KG * f64::from(n)),
+                    // Refused by patient_kind_ok.
+                    XEnt::Door(_) | XEnt::Person(_) | XEnt::OwnBag | XEnt::Place(_) => None,
+                };
+                if let Some(kg) = kg {
+                    eff.push(SocEffect::Estimate { who: me, about: format!("mass:{}", ent_key(&e.ent(x))), est: Estimate { scale, bucket: bucket(scale, kg, 0), sure: KGrade::Ok, source: MemorySource::Seen, exact: None } });
+                }
+            }
         }
         XCls::Give | XCls::Gift | XCls::Lend | XCls::Return => {
             let to = f.recipient.first().copied().or_else(|| f.items().first().and_then(|i| x.items.get(i)).and_then(|it| it.owner)).or_else(|| x.debts.iter().find(|d| d.debtor == me).map(|d| d.creditor));
@@ -1872,7 +1877,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             }
             if f.cls == XCls::Gift {
                 eff.push(SocEffect::Tie { who: Ent::Actor(to), toward: me, axis: TieAxis::Close, delta: 2 });
-                eff.push(SocEffect::Known { who: to, key: format!("gift.{}", actor_key(me)), vals: Vals::new() });
+                eff.push(SocEffect::Known { who: to, key: format!("gift.{me}"), vals: Vals::new() });
             }
             if f.cls == XCls::Lend {
                 let good = good_key(f, x);
@@ -1935,7 +1940,8 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                     }
                     // No automatic deal at the ask: only an agreement closes; three refusals are no deal.
                     Some(false) => want += ask.saturating_sub(want).div_ceil(2),
-                    None => break,
+                    // No answer is a data hole, not a refusal by the other side.
+                    None => return no_sheet("persuasion"),
                 }
             }
             out.seconds = r2(c.base_s * f64::from(rounds.max(1)) * x.manual.max(1.0));
@@ -1988,7 +1994,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                 }
             }
             for w in &detected {
-                eff.push(SocEffect::Known { who: *w, key: format!("saw.steal.{}", actor_key(me)), vals: Vals::new() });
+                eff.push(SocEffect::Known { who: *w, key: format!("saw.steal.{me}"), vals: Vals::new() });
             }
         }
         XCls::Appropriate => {
@@ -2001,7 +2007,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                 }
             }
             for w in &detected {
-                eff.push(SocEffect::Known { who: *w, key: format!("saw.appropriate.{}", actor_key(me)), vals: Vals::new() });
+                eff.push(SocEffect::Known { who: *w, key: format!("saw.appropriate.{me}"), vals: Vals::new() });
             }
         }
         XCls::Share => {
@@ -2037,8 +2043,11 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                     eff.push(item_to(*i, Ent::Actor(me), "hand"));
                     eff.push(SocEffect::Owner { item: Ent::Item(*i), to: Some(me) });
                 }
+                // s13 6.3.7: "counter 1 or item"; cash is a counter too, and the consent rule values it as one coin.
                 Some(XEnt::Counted(g)) => eff.push(SocEffect::Goods { from: Ent::Actor(other), to: Ent::Actor(me), good: g.clone(), n: 1 }),
-                _ => {}
+                Some(XEnt::Cash) => eff.push(SocEffect::Money { from: Ent::Actor(other), to: Ent::Actor(me), amount: 1 }),
+                // Refused by other_has.
+                Some(XEnt::Door(_) | XEnt::Person(_) | XEnt::OwnBag | XEnt::Place(_)) | None => {}
             }
         }
     }
@@ -2137,6 +2146,62 @@ mod tests {
         }
     }
 
+    /// The fact names the thief by the text form of his id, which an observation turns into a handle.
+    #[test]
+    fn a_noticed_thief_is_named_by_his_id_text() {
+        let mut phys = FixedPhysics::degree(Degree::Success);
+        phys.detected.insert(p(3), true);
+        let r = run(&XFrame::new(XCls::Steal, p(1)).p(XEnt::Item(ItemId(1))), &mug_watched_by(&[3]), &phys, &rc(XCls::Steal));
+        let known: Vec<_> = r.effects.iter().filter_map(|e| if let SocEffect::Known { who, key, .. } = e { Some((*who, key.clone())) } else { None }).collect();
+        assert_eq!(known, vec![(p(3), format!("saw.steal.{}", p(1)))]);
+        assert!(we_contracts::control::has_id_text(&known[0].1));
+    }
+
+    /// s13 6.3.4: the dark makes hiding one step harder, also when somebody watches.
+    #[test]
+    fn a_watched_hide_is_harder_in_the_dark() {
+        let phys = sheets(&[1, 3]);
+        for cls in [XCls::Hide, XCls::Appropriate] {
+            let f = XFrame::new(cls, p(1)).p(XEnt::Item(ItemId(1)));
+            let mut worse = 0;
+            for n in 0..200 {
+                let at = |lux: f64| {
+                    let mut x = mug_watched_by(&[3]);
+                    x.lux = Some(lux);
+                    run(&f, &x, &phys, &RollCtx::new(FAMILY, cls.key(), p(1), None, 1000, n))
+                };
+                let (light, dark) = (at(500.0), at(0.5));
+                let (l, d) = (light.degree.expect("rolled"), dark.degree.expect("rolled"));
+                // The same dice: the dark never helps the roll, and never hides the act better.
+                assert!(d <= l, "{} {n}: dark {d} light {l}", cls.key());
+                assert!(light.detected.iter().all(|w| dark.detected.contains(w)), "{} {n}", cls.key());
+                worse += usize::from(d < l);
+            }
+            assert!(worse > 0, "{}: the dark changed no roll", cls.key());
+        }
+    }
+
+    #[test]
+    fn a_haggle_without_a_sheet_is_a_gap_not_a_refusal() {
+        let mut x = mug_watched_by(&[]);
+        x.prices.insert("soap".into(), 10);
+        x.things.insert(p(2), BTreeMap::from([("soap".to_string(), 4)]));
+        let f = XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(2))).to(p(2));
+        // Only the buyer has a sheet; only the seller has one.
+        for with_sheet in [1, 2] {
+            let r = run(&f, &x, &sheets(&[with_sheet]), &rc(XCls::Haggle));
+            assert!(!r.ok, "{r:?}");
+            assert_eq!(r.reason.as_deref(), Some("gap"), "{r:?}");
+            assert_eq!(r.gaps, vec![Gap::new("sheet", &["persuasion"])]);
+            assert!(r.effects.is_empty() && r.price.is_none(), "the act did nothing: {r:?}");
+            assert_eq!(r.seconds, 0.0, "no round was held: {r:?}");
+        }
+        // Both sheets: the haggle is held, and a refusal is a refusal.
+        let r = run(&f, &x, &sheets(&[1, 2]), &rc(XCls::Haggle));
+        assert!(r.gaps.is_empty() && r.seconds > 0.0, "{r:?}");
+        assert!(r.ok || r.reason.as_deref() == Some("trade.no_deal"), "{r:?}");
+    }
+
     #[test]
     fn weighing_what_has_no_item_mass_is_refused_without_an_estimate() {
         let mut x = mug_watched_by(&[]);
@@ -2156,6 +2221,41 @@ mod tests {
             let r = run(&XFrame::new(XCls::Weigh, p(1)).p(e), &x, &phys, &rc(XCls::Weigh));
             assert!(r.ok && r.effects.iter().any(|s| matches!(s, SocEffect::Estimate { .. })), "{r:?}");
         }
+    }
+
+    #[test]
+    fn every_weighed_patient_gets_the_estimate_of_its_own_mass() {
+        let x = mug_watched_by(&[]).with(ItemId(2), XItem::new("sack", ItemKind::Misc, Slot::Hand, Ent::Actor(p(1)), 10.0));
+        let phys = FixedPhysics::degree(Degree::Success);
+        // Items, a counted good (3 x 1 kg) and coins (3 x 5 g), in both orders.
+        let mut mix = [(XEnt::Item(ItemId(2)), 10.0), (XEnt::Counted("grain".into()), 3.0 * GOOD_KG), (XEnt::Cash, 3.0 * COIN_KG), (XEnt::Item(ItemId(1)), 0.3)];
+        for _ in 0..2 {
+            let f = mix.iter().fold(XFrame::new(XCls::Weigh, p(1)).amount(3), |f, (e, _)| f.p(e.clone()));
+            let r = run(&f, &x, &phys, &rc(XCls::Weigh));
+            assert!(r.ok, "{r:?}");
+            let got: Vec<_> = r.effects.iter().filter_map(|s| if let SocEffect::Estimate { about, est, .. } = s { Some((about.clone(), est.bucket)) } else { None }).collect();
+            let want: Vec<_> = mix.iter().map(|(e, kg)| (format!("mass:{}", ent_key(&e.ent(&x))), bucket(Scale::WeightHand, *kg, 0))).collect();
+            assert_eq!(got, want);
+            mix.reverse();
+        }
+    }
+
+    #[test]
+    fn a_barter_against_cash_receives_the_coin() {
+        let mut x = mug_watched_by(&[]).with(ItemId(2), XItem::new("cup", ItemKind::Misc, Slot::Hand, Ent::Actor(p(1)), 0.3).owned(p(1)));
+        x.cash.insert(p(2), 4);
+        let mut f = XFrame::new(XCls::Barter, p(1)).p(XEnt::Item(ItemId(2))).to(p(2));
+        f.material = Some(XEnt::Cash);
+        let phys = FixedPhysics::degree(Degree::Success);
+        let r = run(&f, &x, &phys, &rc(XCls::Barter));
+        assert!(r.ok, "{r:?}");
+        assert!(r.effects.contains(&SocEffect::Owner { item: Ent::Item(ItemId(2)), to: Some(p(2)) }), "{r:?}");
+        assert!(r.effects.contains(&SocEffect::Money { from: Ent::Actor(p(2)), to: Ent::Actor(p(1)), amount: 1 }), "{r:?}");
+        // The other side has no coin: nothing changes hands.
+        x.cash.insert(p(2), 0);
+        let r = run(&f, &x, &phys, &rc(XCls::Barter));
+        assert_eq!(r.reason.as_deref(), Some("trade.other_has_none"), "{r:?}");
+        assert!(!r.effects.iter().any(|s| matches!(s, SocEffect::Item { .. } | SocEffect::Owner { .. } | SocEffect::Money { .. })), "{r:?}");
     }
 
     #[test]

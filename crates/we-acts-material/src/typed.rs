@@ -152,8 +152,8 @@ fn failed(class: &str, err: String) -> Vec<MatEffect> {
 }
 
 /// The trades outcome: the class's own effects, then one row per step the engine leaves to another
-/// class. An act that did not reach its goal owes no chained step. The class's 'refs' column only
-/// names related classes, so it owes nothing.
+/// class ('refs' of the family result, which is the one place that reads the chain). An act that
+/// did not reach its goal owes no chained step.
 fn trades_outcome(frame: &trades::TradesFrame, facts: &trades::TradesFacts, degree: Option<Degree>) -> Vec<MatEffect> {
     let class = frame.target.key();
     let r = match trades::resolve(frame, facts, degree) {
@@ -173,15 +173,7 @@ fn trades_outcome(frame: &trades::TradesFrame, facts: &trades::TradesFacts, degr
         effects.push(row(DELEGATED, class.clone()));
         return effects;
     }
-    match &frame.target {
-        trades::Target::Ref { .. } => effects.push(row(REF_STEP, class.clone())),
-        trades::Target::Own(id) => {
-            // Both kinds of '@' step: 'resolve' gives the effects of the class's own table only, so
-            // a chained trades class has not taken effect either.
-            let steps = trades::data().classes.get(id).into_iter().flat_map(|c| &c.plan);
-            effects.extend(steps.filter_map(|st| st.first()?.strip_prefix('@')).map(|sub| row(REF_STEP, sub.to_string())));
-        }
-    }
+    effects.extend(r.refs.into_iter().map(|step| row(REF_STEP, step)));
     effects
 }
 
@@ -309,7 +301,7 @@ mod handoff_tests {
     use we_contracts::acts::ActFrame;
     use we_contracts::keys::ClassId;
     use we_contracts::scales::FrameSource;
-    use we_core::id::PersonId;
+    use we_core::id::{ItemId, PersonId};
 
     fn me() -> ActorId {
         ActorId::Person(PersonId(1))
@@ -345,6 +337,26 @@ mod handoff_tests {
         assert!(left(&outcome_typed(&trade("tr.take_payment"), None, &NoDice, None)).is_empty());
     }
 
+    /// The family result and the rows left to the world name the same steps: the '@' steps of the
+    /// class's plan in order, and never a class of its 'refs' column (review: two readings of the chain).
+    #[test]
+    fn the_rows_are_the_refs_of_the_family_result() {
+        let cases: [(&str, &[&str]); 5] = [
+            ("tr.shave_client", &["body_care:shave_other", "tr.take_payment"]),
+            ("tr.ferry_fare", &["tr.take_payment"]),
+            ("tr.escort", &["motion:lead"]),
+            ("tr.take_payment", &[]),
+            ("craft:build", &["craft:build"]),
+        ];
+        for (key, want) in cases {
+            let t = trade(key);
+            let Typed::Trades { frame, facts } = &t else { panic!("{key}: not a trades act") };
+            assert_eq!(trades::resolve(frame, facts, Some(Degree::Success)).unwrap().refs, want, "{key}");
+            let e = outcome_typed(&t, Some(Degree::Success), &NoDice, None);
+            assert_eq!(left(&e), want.iter().map(|s| (REF_STEP, *s, key)).collect::<Vec<_>>(), "{key}");
+        }
+    }
+
     #[test]
     fn a_ref_target_and_a_delegated_shift_are_reported() {
         assert_eq!(left(&outcome_typed(&trade("craft:build"), None, &NoDice, None)), vec![(REF_STEP, "craft:build", "craft:build")]);
@@ -357,6 +369,16 @@ mod handoff_tests {
         facts.tempo = 0.0;
         let t = Typed::BodyCare { frame: body_care::BcFrame::new("wash_hands"), facts };
         assert_eq!(left(&outcome_typed(&t, None, &NoDice, None)), vec![(FAILED, "tempo must be > 0", "body_care.wash_hands")]);
+
+        // an allowed elements act whose degree the engine cannot grade
+        let mut facts = elements::ElFacts::human(me());
+        facts.materials = elements::ElFacts::place_materials("yard", Some("dry"), false);
+        for (n, spec) in [(1, "firewood"), (2, "flint_steel")] {
+            facts.held.push(elements::ElItem::of(EntityId::Item(ItemId(n)), spec, None, 1.0));
+        }
+        let t = Typed::Elements { frame: elements::ElFrame::new("kindle"), facts };
+        judge_typed(&t, None).unwrap();
+        assert_eq!(left(&outcome_typed(&t, Some(Degree::Impossible), &NoDice, None)), vec![(FAILED, "degree -4 is a refusal, not an outcome", "el.kindle")]);
     }
 
     #[test]

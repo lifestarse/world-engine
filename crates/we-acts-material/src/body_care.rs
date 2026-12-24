@@ -569,7 +569,9 @@ pub struct CareResult {
     pub made: Option<String>,
     #[serde(default)]
     pub reveal: Option<String>,
-    /// Class refs a trades chain hands to sibling families.
+    /// The chained steps this act hands over and did not run itself, in plan order: a sibling
+    /// family's class ("body_care:shave_other") or another trades class ("tr.take_payment"). Related
+    /// classes of the data's 'refs' column are not steps and are not listed.
     #[serde(default)]
     pub refs: Vec<String>,
     #[serde(default)]

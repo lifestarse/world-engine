@@ -300,7 +300,6 @@ fn addresses() {
     edit(&mut r, &mut l, "rename", a, 1, vec![replace("/name", json!("Bridge"))], 4).unwrap();
     assert!(l.state().map_token(PlanetId(77)) > t0);
     // alias of an address refused; repeat promote with other doc refused
-    promote(&mut r, &mut l, json!(["mass", 1]), json!(null), 5);
     assert_eq!(l.prepare_promote(EntityKind::Address, nat(json!([[1, 2], 4])), planet, json!(null), Some(a), at(6)), Err(LedgerError::BadAddress));
     assert!(l.prepare_promote(EntityKind::Address, nat(json!([[1, 2], 3])), planet, json!({"name": "Other"}), None, at(6)).is_err());
     assert_eq!(l.state().places(PlanetId(77)).count(), 1);

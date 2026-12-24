@@ -195,6 +195,12 @@ pub enum WorldEvent {
         controller: ControllerId,
         person: PersonId,
     },
+    /// \[NEW\] An observation at a decision point changed the session: new handles, a new menu
+    /// (input: replay observes again, so that later handles get the same numbers). Not logged for
+    /// the observation behind an `IntentSubmitted`, which replay repeats by itself.
+    Observed {
+        controller: ControllerId,
+    },
     /// Tier change of a site (ARCHITECTURE.md 7.3 `world.lod_changed`).
     SiteLod {
         site: SiteId,

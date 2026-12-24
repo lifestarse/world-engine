@@ -187,7 +187,7 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
             WorldEffect::PriceShockEnded { good } => out.push(SimEvent::Hazard { site, kind: "price_shock_ended".to_string(), detail: format!("{good:?}") }),
             WorldEffect::Rumour { cause, .. } => {
                 let kind = format!("{cause:?}").to_lowercase();
-                crate::wide::rumor(st, site, &kind, day, RUMOUR_IMPORTANCE, at);
+                out.extend(crate::wide::rumor(st, site, &kind, day, RUMOUR_IMPORTANCE, at));
             }
         }
     }

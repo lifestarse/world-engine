@@ -671,12 +671,8 @@ pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<E
         let base = elong(0.0);
         let lo = (t0 * rate + base).min(t1 * rate + base);
         let hi = (t0 * rate + base).max(t1 * rate + base);
-        let k0 = (lo / PI).floor() as i64 - 1;
-        let k1 = (hi / PI).ceil() as i64 + 1;
-        if (k1 - k0) as u64 > MAX_SCAN_STEPS {
-            return Err(SkyError::ScanTooLong { steps: (k1 - k0) as u64 });
-        }
-        for k in k0..=k1 {
+        let ks = crate::tides::lattice_indices(lo, hi, PI, 1.0, MAX_SCAN_STEPS)?;
+        for k in ks {
             let target = k as f64 * PI;
             let mut t = (target - base) / rate;
             for _ in 0..8 {
@@ -724,4 +720,23 @@ pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<E
     out.sort_by(|a, b| a.t_s.total_cmp(&b.t_s).then(a.moon_index.cmp(&b.moon_index)));
     out.dedup_by(|a, b| a.moon_index == b.moon_index && a.kind == b.kind && (a.t_s - b.t_s).abs() < 3600.0);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::{build_system, earth_spec};
+    use we_core::id::WorldSeed;
+    use we_core::rng::Stream;
+
+    #[test]
+    fn a_runaway_eclipse_window_is_refused_not_overflowed() {
+        let sys = build_system(&earth_spec(), Stream::root(WorldSeed(1))).unwrap();
+        for (t0, t1) in [(0.0, 1e300), (-1e300, 0.0)] {
+            assert_eq!(eclipses_between(&sys, t0, t1), Err(SkyError::ScanTooLong { steps: u64::MAX }), "[{t0}, {t1}]");
+        }
+        // Only thousands of steps long, but the indices themselves do not fit in i64.
+        let far = eclipses_between(&sys, 1e25, 1.000_000_000_000_001e25);
+        assert!(matches!(far, Err(SkyError::Invalid(_))), "{far:?}");
+    }
 }

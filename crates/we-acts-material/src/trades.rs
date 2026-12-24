@@ -1041,10 +1041,10 @@ pub fn resolve(f: &TradesFrame, facts: &TradesFacts, degree: Option<Degree>) -> 
             }
         }
     }
-    let mut refs: Vec<String> = steps.iter().filter_map(|s| if let PlanStep::Ref { target, .. } = s { Some(target.key()) } else { None }).collect();
-    refs.extend(c.refs.iter().cloned());
-    let mut seen = BTreeSet::new();
-    refs.retain(|r| seen.insert(r.clone()));
+    // The '@' steps of the class's own plan, in order: 'effects' holds the rows of this class's table
+    // only, so a chained trades class ('@tr.x') has not taken effect either. The 'refs' column of the
+    // class only names related classes and owes nothing.
+    let refs: Vec<String> = c.plan.iter().filter_map(|st| st.first()?.strip_prefix('@')).map(str::to_string).collect();
     let mut signs: Vec<(Sense, String)> = ["see", "hear", "smell"].iter().filter_map(|s| c.sign.get(*s).map(|t| (Sense::of(s).unwrap_or(Sense::Sight), t.clone()))).collect();
     if signs.is_empty() {
         signs.push((Sense::Sight, f.target.key()));
@@ -1244,6 +1244,15 @@ mod tests {
         assert_eq!(r.reason.as_deref(), Some("delegate"));
         let r = resolve(&frame("craft:build", BTreeMap::new(), None).unwrap(), &f, None).unwrap();
         assert_eq!(r.refs, vec!["craft:build".to_string()]);
+        // A chain names its unrun steps, a chained trades class among them; the related classes of
+        // the 'refs' column are no steps.
+        let client = TargetRef::Actor(ActorId::Person(PersonId(2)));
+        let roles = BTreeMap::from([("patient".to_string(), client.clone()), ("recipient".to_string(), client)]);
+        let r = resolve(&frame("tr.shave_client", roles.clone(), None).unwrap(), &f, Some(Degree::Success)).unwrap();
+        assert_eq!(r.refs, vec!["body_care:shave_other".to_string(), "tr.take_payment".to_string()]);
+        assert!(!data().classes["tr.take_payment"].refs.is_empty());
+        let r = resolve(&frame("tr.take_payment", roles, None).unwrap(), &f, Some(Degree::Success)).unwrap();
+        assert!(r.refs.is_empty(), "{:?}", r.refs);
     }
 
     fn full() -> TradesPack {

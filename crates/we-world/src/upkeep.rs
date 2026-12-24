@@ -36,8 +36,8 @@ pub struct EnvCache {
 
 /// Default standing height when a body has none, m (\[NEW\] \[unverified\]).
 pub const DEFAULT_HEIGHT_M: f64 = 1.7;
-/// Sight of an observer for the seating range (\[NEW\] \[unverified\]: normal acuity, the
-/// observer's own senses are read by the perception pass, not at the open).
+/// Sight of an observer whose own acuity is unknown (no body, or the senses refuse the view) for
+/// the seating range (\[NEW\] \[unverified\]: normal acuity).
 pub const SEAT_SIGHT: f64 = 1.0;
 
 /// A pursuit to open after a fight scene closed in flight (w3 8.10).
@@ -215,7 +215,7 @@ impl<S: EventStore> Engine<S> {
             })
             .collect();
         let lux = env.map(|e| e.lux);
-        // A malformed wound is left out of the senses with a gap (w3 3.6.3).
+        // A malformed wound is left out of the senses with a gap for each person (w3 3.6.3).
         for pid in spec.cast.iter().filter_map(|c| c.actor.person()) {
             let unfit = self
                 .st
@@ -224,7 +224,10 @@ impl<S: EventStore> Engine<S> {
                 .and_then(|p| p.body.as_ref())
                 .is_some_and(|b| !b.wounds.iter().all(|w| w.fits_schema()));
             if unfit {
-                self.gap("seat.wound", "a malformed wound is left out of the senses");
+                self.gap(
+                    "seat.wound",
+                    format!("{pid:?}: a malformed wound is left out of the senses"),
+                );
             }
         }
         // The observer's own sight (s08 3.9 senses_of over the body) and the sight path of the
@@ -555,7 +558,9 @@ impl<S: EventStore> Engine<S> {
 
     /// The acuity of a person for the seating (s08 3.9 senses_of): age, blood alcohol, pain,
     /// fatigue, sleep and wounds of the body; None without a body or when the senses refuse the
-    /// view.
+    /// view. Only the seating reads it: the percepts of the running scene (we-links
+    /// `perception`) take normal acuity and the hearing loss of the body profile, so wounds,
+    /// alcohol and fatigue do not reach them yet (w3 3.6.3, OPEN in requests/we-world.md).
     pub(crate) fn seat_sight(&self, pid: PersonId) -> Option<f64> {
         let p = self.st.people.get(pid)?;
         let b = p.body.as_ref()?;
@@ -563,7 +568,7 @@ impl<S: EventStore> Engine<S> {
         let nv = b.needs_view(&ctx, &self.or.body);
         let view = we_contracts::perception::SensesBodyView {
             bac_g_l: Some(b.intox.bac_g_l).filter(|x| x.is_finite()),
-            pain: Some(b.pain).filter(|x| x.is_finite()).map(crate::observe::pain01),
+            pain: Some(b.pain).filter(|x| x.is_finite()).map(we_body::pain::pain01),
             arousal: Some(0.0),
             asleep: Some(b.asleep()),
             age_years: Some(p.core.age_years(self.st.now)).filter(|x| x.is_finite()),
@@ -1277,7 +1282,8 @@ mod tests {
             e.st.gaps
                 .seen()
                 .filter(|(c, _)| c.as_str() == "seat.wound")
-                .count()
+                .map(|(_, about)| about.unwrap_or("").to_string())
+                .collect::<Vec<_>>()
         };
         set(&mut e, Vec::new());
         let healthy = e.seat_sight(p[0]).unwrap();
@@ -1289,14 +1295,27 @@ mod tests {
             "healthy {healthy}, hurt {hurt}"
         );
         e.seat_cast(&spec, None, 30.0);
-        assert_eq!(gaps(&e), 0, "a well-formed wound is no gap");
+        assert!(gaps(&e).is_empty(), "a well-formed wound is no gap");
         // A stored row outside the schema does not blind him; the seating reports it.
         let mut bad = wound(2, BodyPart::Head, 1, now);
         bad.severity = 9;
-        set(&mut e, vec![bad]);
+        set(&mut e, vec![bad.clone()]);
         assert_eq!(e.seat_sight(p[0]), Some(healthy));
         e.seat_cast(&spec, None, 30.0);
-        assert_eq!(gaps(&e), 1);
+        let one = gaps(&e);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(one[0].contains(&format!("{:?}", p[0])), "{one:?}");
+        // A second person hurt the same way is reported too, by his own id; the first is not
+        // repeated.
+        let b = e.st.people.get_mut(p[1]).unwrap().body.as_mut().unwrap();
+        b.wounds = vec![bad];
+        e.seat_cast(&spec, None, 30.0);
+        let two = gaps(&e);
+        assert_eq!(two.len(), 2, "{two:?}");
+        for who in &p[..2] {
+            let id = format!("{who:?}");
+            assert!(two.iter().any(|g| g.contains(&id)), "{id}: {two:?}");
+        }
     }
 
     #[test]

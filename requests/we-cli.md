@@ -49,3 +49,10 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 
 - RESOLVED: life stage per species - `Embodiable.life_stage` and `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report it as `age_band` (human template: the old 12 / 18 / 55 bands).
 - NEW: `we run --live` advances in slices of `skip_threshold_days`, so a long run lives every day instead of folding into a long skip.
+
+## Changes inside we-cli's own manifest
+
+- `we-links` added to `[dev-dependencies]` of `crates/we-cli/Cargo.toml` (an existing workspace dependency), only for
+  the tests: `src/commands.rs` and `src/observe.rs` build a `LinkRegistry` with a link that rejects a scene, to test
+  that `run` and `observe` report the `SceneFailure`, and `src/error.rs` builds an `ActorError`. The shipped crate
+  still depends only on core, contracts and world (ARCHITECTURE.md 4).

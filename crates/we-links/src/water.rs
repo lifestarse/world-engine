@@ -139,7 +139,7 @@ fn port_carry(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
 }
 
 /// Water on a fire is the fire.quench port. A registry without that executor is a wiring fault, not a
-/// missing fire: the refusal stays NoPort and is recorded.
+/// missing fire: the refusal stays NoPort and is noted in `Scene.diag`.
 fn quench(reg: &LinkRegistry, s: &mut Scene, a: ActorId, target: Target) -> PortReply {
     let reply = reg.call_port(s, a, PortId::FireQuench, &PortCall { patient: target, ..Default::default() });
     if reply.reason == Some(PortFail::NoPort) {

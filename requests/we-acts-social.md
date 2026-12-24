@@ -81,8 +81,15 @@ Pass 5 (review fixes):
   with the facts' walk speed as an upper bound. The invented [NEW] depth formula is removed.
 - FIXED (s13 3.3.4 step 3): a delegated violence verdict carries no quals.
 - FIXED (s13 6.3.2 haggle): the automatic deal at the ask is removed, so three refusals now give trade.no_deal. Each round
-  passes a Benefit ground of weight 0.3 + 0.2 n through the new defaulted port method `Physics::persuade_with`, and
-  JudgePhysics forwards the grounds to we_checks `Judge::persuade`.
+  passes a Benefit ground of weight 0.3 + 0.2 n through the required port method `Physics::persuade_with`, and
+  JudgePhysics forwards the grounds to we_checks `Judge::persuade`. The method had a default body until chunk
+  r1-dead-won removed it (it dropped the grounds unseen): every port must now answer the grounds itself.
 - NOTE: the light mover view has no age (MActor carries none), so it uses a reference adult of 30. A body port that
   supplies the full MoverView (age, speed caps, effort) would make drag and wade exact for the young, the old and the injured.
+- FIXED (chunk r1-dead-won, not built): a haggle, an opposed play/art/faith act and a watched act with a missing sheet
+  are a `sheet` gap, not trade.no_deal or a plain check. `Physics::stealth_vs_attention` takes the hider's CheckSpec, so
+  a watched hide or appropriate keeps the '+1 dark' of s13 6.3.4 and a watched poisoning or ambush its VeryHard.
+- FIXED (chunk r1-dead-won, not built): the `Known` keys and values name an entity by the text form of its id
+  (`TargetRef::fact_word`), which an observation turns into a handle; `ent_key` stays for roll keys and state keys.
+- OPEN: haggle does not stop on cannot_communicate (s13 6.3.2), because the persuade port returns only a bool.
 - OPEN: items 1-3, 6, 11.

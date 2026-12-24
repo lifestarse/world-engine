@@ -214,7 +214,6 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                             let kcal = f64::from(*delta).min(room).round();
                             if kcal > 0.0 {
                                 b.eat(kcal, 0.0);
-                                p.ext.ate_kcal += kcal as i64;
                             }
                         }
                         p.ext.last_meal = now;
@@ -225,7 +224,6 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                             // to satiety (we-body `drink_to_satiety_ml`, requests/we-sim.md 9).
                             let ml = b.needs.reserves.drink_to_satiety_ml(f64::from(*delta)).round();
                             b.drink(ml, false, false, &or.body);
-                            p.ext.drank_ml += ml as i64;
                         }
                         p.ext.last_drink = now;
                     }

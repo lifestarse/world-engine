@@ -455,7 +455,7 @@ impl<S: EventStore> Engine<S> {
                 ActEffect::Learn { who: ActorId::Person(p), about } => {
                     let key = match about {
                         KnowRef::Topic(t) => fact_key(t),
-                        KnowRef::Entity(e) => fact_key(&format!("acts.known.{}", we_acts_material::common::ent_key(e))),
+                        KnowRef::Entity(e) => fact_key(&format!("acts.known.{}", e.fact_word())),
                     };
                     match key {
                         Some(fact) => {

@@ -677,8 +677,10 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
     (n, issues)
 }
 
-/// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>").
-pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w"];
+/// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>"): every entity id of we-core,
+/// this crate and we-perception ("ev"). Kinds (language "lg", species "sp", the named ids of
+/// we-checks) are no entities of the world and are not listed.
+pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w", "wd", "dr", "sd", "zn", "ex", "un", "od", "ob", "tr", "ev"];
 
 fn is_id_token(tok: &str) -> bool {
     if let Some((tag, rest)) = tok.split_once('_') {
@@ -924,6 +926,7 @@ pub(crate) mod tests {
         let p = PersonId(0xa1).to_string();
         assert!(has_id_text(&p) && has_id_text(&format!("see {p}, now")));
         assert!(has_id_text(&SiteId { cell: we_core::id::CellId(12), nth: 3 }.to_string()));
+        assert!(has_id_text(&format!("saw.lock_in.{}", crate::keys::DoorId(4))));
         let a = serde_json::to_string(&ActorId::Person(PersonId(7))).unwrap();
         assert!(has_id_text(&a), "{a}");
         assert!(has_id_text(r#"{"creature": 3}"#));

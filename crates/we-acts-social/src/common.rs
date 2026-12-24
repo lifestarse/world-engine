@@ -389,7 +389,8 @@ pub enum SocEffect {
     /// The owner of an item changes (None = ownerless).
     Owner { item: Ent, to: Option<ActorId> },
     Door { door: Ent, from: Option<DoorState>, to: DoorState },
-    /// A fact becomes known ("saw.bind.p1", "count:t3", "said.p2.oath" ...).
+    /// A fact becomes known ("saw.bind.p_0000000000000001", "said.p_0000000000000002.oath" ...). An
+    /// entity in the key is its `TargetRef::fact_word`, so an observation can show it as a handle.
     Known { who: ActorId, key: String, vals: Vals },
     /// An estimate on a fixed ordinal scale (s13 5.3.5).
     Estimate { who: ActorId, about: String, est: crate::knowledge::Estimate },
@@ -517,8 +518,9 @@ pub trait Physics {
     fn force_vs_force(&self, a: ActorId, b: ActorId, key: &RollKey) -> Option<bool>;
     /// Effective pulling force of an actor, N.
     fn effective_force_n(&self, a: ActorId) -> Option<f64>;
-    /// Hiding against one observer: (hide degree, detected).
-    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, key: &RollKey) -> Option<(Degree, bool)>;
+    /// Hiding against one observer: (hide degree, detected). The hider rolls stealth at the difficulty
+    /// and modifier of 'spec' (w1 7.10 / 8.7); the observer's side does not see it.
+    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, spec: &CheckSpec, key: &RollKey) -> Option<(Degree, bool)>;
     /// Persuasion: agreed?
     fn persuade(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, key: &RollKey) -> Option<bool>;
     /// Persuasion with grounds (p6 3.16): agreed? None = no answer (a missing sheet: a gap).
@@ -574,9 +576,9 @@ impl Physics for JudgePhysics {
     fn effective_force_n(&self, a: ActorId) -> Option<f64> {
         self.sheets.get(&a).map(we_checks::contests::effective_force_n)
     }
-    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, key: &RollKey) -> Option<(Degree, bool)> {
+    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, spec: &CheckSpec, key: &RollKey) -> Option<(Degree, bool)> {
         let (h, o) = (self.sheets.get(&hider)?, self.sheets.get(&observer)?);
-        self.judge.stealth_vs_attention(h, o, &self.dice, key, None, active, None, None).ok().map(|r| (r.hide.degree(), r.detected))
+        self.judge.stealth_vs_attention_with(h, o, &self.dice, key, None, active, None, &Self::ctx(spec)).ok().map(|r| (r.hide.degree(), r.detected))
     }
     fn persuade(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, key: &RollKey) -> Option<bool> {
         self.persuade_with(actor, target, trust, topic, cost, &[], key)
@@ -627,7 +629,8 @@ impl Physics for FixedPhysics {
     fn effective_force_n(&self, a: ActorId) -> Option<f64> {
         self.force_n.get(&a).copied()
     }
-    fn stealth_vs_attention(&self, _hider: ActorId, observer: ActorId, _active: bool, _key: &RollKey) -> Option<(Degree, bool)> {
+    /// The degree and the detection are fixed, so the spec does not move them.
+    fn stealth_vs_attention(&self, _hider: ActorId, observer: ActorId, _active: bool, _spec: &CheckSpec, _key: &RollKey) -> Option<(Degree, bool)> {
         let det = self.detected.get(&observer).copied().unwrap_or(false);
         Some((self.default.unwrap_or(Degree::Success), det))
     }
@@ -772,4 +775,38 @@ pub struct Outcome {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<Gap>,
     pub seconds: f64,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use we_core::id::PersonId;
+
+    /// w1 7.10 / 8.7: the difficulty and the modifier of the act's spec reach the hide roll of a watched
+    /// contest, whether the observer searches or not.
+    #[test]
+    fn the_spec_of_a_watched_hide_reaches_its_roll() {
+        let p = |n: u64| ActorId::Person(PersonId(n));
+        let phys = JudgePhysics::new(WorldSeed(11)).with_sheet(p(1), 30.0, &[(SkillId::STEALTH, 60)]).with_sheet(p(2), 30.0, &[(SkillId::ATTENTION, 40)]);
+        let average = CheckSpec::plain(SkillId::STEALTH, Difficulty::Average);
+        let very_hard = CheckSpec::plain(SkillId::STEALTH, Difficulty::VeryHard);
+        let hindered = CheckSpec { modifier: -30, ..average.clone() };
+        for active in [false, true] {
+            for spec in [&very_hard, &hindered] {
+                let (mut worse, mut newly_seen) = (0, 0);
+                for n in 0..300u64 {
+                    let key = RollKey::new(("watched-hide", n));
+                    let (base, base_seen) = phys.stealth_vs_attention(p(1), p(2), active, &average, &key).unwrap();
+                    let (d, seen) = phys.stealth_vs_attention(p(1), p(2), active, spec, &key).unwrap();
+                    // The same dice: a harder check never hides better.
+                    assert!(d.value() <= base.value(), "{n} active {active} {spec:?}: {d:?} {base:?}");
+                    assert!(seen || !base_seen, "{n} active {active} {spec:?}");
+                    worse += usize::from(d.value() < base.value());
+                    newly_seen += usize::from(seen && !base_seen);
+                }
+                assert!(worse > 0 && newly_seen > 0, "active {active} {spec:?}: worse {worse}, newly seen {newly_seen}");
+            }
+        }
+    }
 }

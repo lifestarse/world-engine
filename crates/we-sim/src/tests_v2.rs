@@ -293,7 +293,11 @@ fn wspec02_a_lie_seen_through_is_not_done() {
 fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str, me: PersonId, other: PersonId, key: String) -> (Option<we_core::scale::Degree>, bool) {
     use we_checks::resolve::{act_key, Role};
     use we_checks::{DiceScope, DiceSource};
-    let mut r = with_args(req(me, verb), serde_json::json!({"plausibility": 0, "evidence": 0}));
+    // Non-zero and unequal: a lie that drops or swaps them is not the contest recomputed below.
+    let (plausibility, evidence) = (15.0, 30.0);
+    // Only a lie has arguments; those of another verb would be refused.
+    let args = if verb == "lie" { serde_json::json!({"plausibility": plausibility, "evidence": evidence}) } else { serde_json::json!({}) };
+    let mut r = with_args(req(me, verb), args);
     r.versus = Some(ActorId::Person(other));
     r.key = key;
     let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
@@ -310,7 +314,7 @@ fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str
             (Some(c.hide.degree()), None, !c.detected)
         }
         "lie" => {
-            let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &roll, 0.0, 0.0).expect("lie");
+            let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &roll, plausibility, evidence).expect("lie");
             assert!(c.barrier.is_none(), "{:?}", c.barrier);
             (c.lie.map(|x| x.degree()), c.probe.map(|x| x.degree()), c.believed)
         }
@@ -326,11 +330,11 @@ fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str
     let n = out.n;
     assert_eq!(check.get("won").and_then(|v| v.get().as_bool()), Some(won), "{verb} {n}: won");
     assert_eq!(out.done, won, "{verb} {n}: {:?}", out.verdict);
-    // What the contest did: the effect of a win, the reason of a loss (only a lie leaves an effect
-    // when lost: the listener knows it was lied to).
+    // What the contest did: the effects and the reason of a loss. A lost hide ends the hidden mark and
+    // a listener knows it was lied to; a lost wrestle leaves no effect.
     let (me, other) = (ActorId::Person(me), ActorId::Person(other));
     let (effect, lost_reason) = match verb {
-        "hide" => (won.then_some(Effect::Hidden { who: me, from: Some(other), hidden: true }), "detected"),
+        "hide" => (Some(Effect::Hidden { who: me, from: Some(other), hidden: won }), "detected"),
         "lie" => (Some(Effect::Lie { speaker: me, listener: other, believed: won }), "seen_through"),
         "wrestle" => (won.then_some(Effect::Grab { who: me, target: other, on: true }), "overpowered"),
         _ => panic!("not a contest verb: {verb}"),
@@ -345,10 +349,10 @@ fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str
     assert_eq!(recorded("versus_degree"), versus.map(|d| i64::from(d.value())), "{verb} {n}: versus degree");
     assert_eq!(check.contains_key("versus_degree"), versus.is_some());
     let logged = ev.iter().find_map(|e| match e {
-        SimEvent::Action { n: k, degree, check, .. } if *k == n => Some((*degree, check.clone())),
+        SimEvent::Action { n: k, degree, check, versus, .. } if *k == n => Some((*degree, check.clone(), *versus)),
         _ => None,
     });
-    assert_eq!(logged, Some((own, out.check.clone())), "{verb} {n}: logged degree and record");
+    assert_eq!(logged, Some((own, out.check.clone(), Some(other))), "{verb} {n}: logged degree, record and opponent");
     (own, won)
 }
 

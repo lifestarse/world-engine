@@ -91,6 +91,31 @@ mod violence_spec {
         assert_eq!(r.quals.first().and_then(|q| q.victim.clone()), Some(Ent::Actor(p(2))));
     }
 
+    /// s13 3.3: a seeing witness makes the hidden act very hard, and the contest rolls that spec.
+    #[test]
+    fn a_watched_poisoning_or_ambush_rolls_the_spec_of_its_class() {
+        use we_core::id::WorldSeed;
+        use we_core::scale::{Difficulty, SkillId};
+        let phys = JudgePhysics::new(WorldSeed(3)).with_sheet(p(1), 30.0, &[(SkillId::STEALTH, 60)]).with_sheet(p(3), 30.0, &[(SkillId::ATTENTION, 30)]);
+        for cls in [VCls::Poison, VCls::Ambush] {
+            let mut x = facts_with(VPatient::person(p(2), 3.0));
+            let mut tox = Thing::new(Ent::Item(ItemId(5))).with(ThingProp::Toxic);
+            tox.substance = Some("hemlock".into());
+            x.actor.held.push(tox);
+            x.witnesses.push(Witness { id: p(3), sees: true, hears: false, guarding: false });
+            let mut lower = 0;
+            for n in 0..200 {
+                let roll = RollCtx::new("violence", cls.key(), p(1), None, 1000, n);
+                let at = |d: Difficulty| phys.stealth_vs_attention(p(1), p(3), false, &CheckSpec::plain(SkillId::STEALTH, d), &roll.key(&format!("hide.{}", actor_key(p(3))))).unwrap().0;
+                let kit = VKit { phys: &phys, body: &SimpleBlows { dice: None }, roll: roll.clone() };
+                let raw = execute(&fr(cls), &x, &kit).unwrap();
+                assert_eq!(raw.degree, Some(at(Difficulty::VeryHard).value()), "{cls:?} {n}");
+                lower += usize::from(at(Difficulty::VeryHard) < at(Difficulty::Average));
+            }
+            assert!(lower > 0, "{cls:?}: the spec changed no roll");
+        }
+    }
+
     fn door_place(x: &mut VFacts) {
         x.place.door = Some(VDoor { id: Ent::Door(DoorId(3)), state: DoorState::Open, lockable: true, key_ok: Some(true), strength_n: None, strength_missing: Vec::new(), space: None });
     }
@@ -807,7 +832,7 @@ mod contract_spec {
         use we_contracts::scales::{ItemState, MemorySource, NeedKey};
         let o = Outcome {
             effects: vec![
-                SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() },
+                SocEffect::Known { who: p(1), key: format!("said.{}.oath", p(2)), vals: Vals::new() },
                 SocEffect::Known { who: p(1), key: "reckon:sheep".into(), vals: vals(vec![("grade", Val::Text("close".into()))]) },
                 SocEffect::Need { who: p(1), key: "hunger".into(), delta: 12.4 },
                 SocEffect::Need { who: p(1), key: "no_such_need".into(), delta: 1.0 },
@@ -985,7 +1010,7 @@ mod staging_spec {
     #[test]
     fn lower_act_maps_expressible_rows() {
         use we_acts::ActEffect;
-        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
+        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: format!("said.{}.oath", p(2)), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
         assert!(matches!(crate::family::lower_act(&SocEffect::State { who: Ent::Item(ItemId(2)), key: "broken".into(), on: true, vals: Vals::new() }), Some(ActEffect::StateChange { .. })));
         assert!(crate::family::lower_act(&SocEffect::Time { who: p(1), seconds: 3.0 }).is_none());
     }
@@ -1277,8 +1302,8 @@ mod round5_fixes {
         fn effective_force_n(&self, a: ActorId) -> Option<f64> {
             self.inner.effective_force_n(a)
         }
-        fn stealth_vs_attention(&self, h: ActorId, o: ActorId, act: bool, k: &RollKey) -> Option<(Degree, bool)> {
-            self.inner.stealth_vs_attention(h, o, act, k)
+        fn stealth_vs_attention(&self, h: ActorId, o: ActorId, act: bool, s: &CheckSpec, k: &RollKey) -> Option<(Degree, bool)> {
+            self.inner.stealth_vs_attention(h, o, act, s, k)
         }
         fn persuade(&self, _a: ActorId, _t: ActorId, _tr: i32, _topic: &str, _c: f64, _k: &RollKey) -> Option<bool> {
             self.seen.borrow_mut().push(Vec::new());

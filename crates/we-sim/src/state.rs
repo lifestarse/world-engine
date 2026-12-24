@@ -180,11 +180,6 @@ pub struct PlanExt {
     pub onscreen: Option<Instant>,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,
-    /// Energy (kcal) and water (ml) taken through actions since the last body step.
-    #[serde(default)]
-    pub ate_kcal: i64,
-    #[serde(default)]
-    pub drank_ml: i64,
     /// Minutes of the day covered by actions that reported MET-minutes (`met_min`), so the
     /// body step can fill the rest of the span with the resting baseline (1 MET) instead of
     /// counting the baseline twice.

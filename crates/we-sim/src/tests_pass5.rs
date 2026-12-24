@@ -100,30 +100,17 @@ fn mean_met_fills_the_rest_of_the_day_with_rest() {
     assert_eq!(mean_met(100, 10, 0.0), None);
 }
 
-/// `ate_kcal` and `drank_ml` count since the last body step: the daily tick restarts them.
-#[test]
-fn the_intake_counters_restart_with_the_day() {
-    let or = WorldOracles::bare();
-    let (mut st, ids) = small_world(58, &or, 1, 500);
-    // More than anybody eats or drinks in the two days below.
-    const OLD: i64 = 1_000_000_000;
-    let p = st.people.get_mut(ids[0]).expect("p");
-    (p.ext.ate_kcal, p.ext.drank_ml) = (OLD, OLD);
-    advance_minutes(&mut st, &or, &mut NoExecutor, 2 * 1440).expect("advance");
-    let p = st.people.get(ids[0]).expect("p");
-    assert!(p.core.alive);
-    assert!(p.ext.ate_kcal < OLD && p.ext.drank_ml < OLD, "{} kcal, {} ml", p.ext.ate_kcal, p.ext.drank_ml);
-}
-
 #[test]
 fn a_failing_batch_applies_nothing() {
     let or = WorldOracles::bare();
     let (mut st, ids) = small_world(53, &or, 1, 500);
     let at = st.now;
+    let gut = |st: &WorldState| st.people.get(ids[0]).and_then(|p| p.body.as_ref()).map(|b| b.needs.reserves.gut_kcal).expect("body");
+    let gut0 = gut(&st);
     let before = st.fingerprint().expect("fp");
     let bad = [Effect::Need { who: ids[0], need: NeedKey::Hunger, delta: 500 }, Effect::Need { who: PersonId(987_654), need: NeedKey::Hunger, delta: 500 }];
     assert!(crate::effects::apply_effects(&mut st, &or, &bad, None, at).is_err());
-    assert_eq!(st.people.get(ids[0]).map(|p| p.ext.ate_kcal), Some(0));
+    assert_eq!(gut(&st), gut0, "the meal of the failed batch is not in the gut");
     assert_eq!(st.fingerprint().expect("fp"), before);
     // Money moved by the mind batch is not committed when a later effect fails.
     let pay = Effect::Money { from: we_contracts::effect::Party::World, to: we_contracts::effect::Party::Person(ids[0]), amount: we_core::units::Money(77) };

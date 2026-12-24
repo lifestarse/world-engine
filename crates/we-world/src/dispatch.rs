@@ -244,7 +244,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(b) = self.st.people.get(person).and_then(|p| p.body.as_ref()) {
             let ctx = self.st.step_ctx(person, now);
             let nv = b.needs_view(&ctx, &self.or.body);
-            act.body.pain = crate::observe::pain01(b.pain);
+            act.body.pain = we_body::pain::pain01(b.pain);
             act.body.asleep = b.asleep();
             act.body.conscious = b.vit.alive && b.vit.conscious();
             act.body.posture = coarse_posture(b.posture, b.water.in_water);

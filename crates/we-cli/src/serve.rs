@@ -527,9 +527,7 @@ impl<S: EventStore> Server<S> {
                 "head": e.head().0,
             }))),
             "close" | "quit" => {
-                let head = e
-                    .close()
-                    .map_err(|x| ProtoError::new("store", x.to_string()))?;
+                let head = e.close().map_err(engine_error)?;
                 let body = json!({"head": head.0, "fingerprint": val(&fingerprint(e)?)});
                 if op == "quit" {
                     self.done = true;
@@ -630,10 +628,7 @@ pub fn run<S: EventStore>(
             return Ok(());
         }
     }
-    server
-        .engine_mut()
-        .close()
-        .map_err(|e| CliError::runtime("store", e.to_string()))?;
+    server.engine_mut().close().map_err(CliError::from)?;
     Ok(())
 }
 
@@ -678,6 +673,23 @@ mod tests {
         assert!(a.iter().any(|v| v.get("event").is_some()));
         let c = script(&mut server(4, true), &reqs);
         assert_ne!(a.last(), c.last());
+    }
+
+    /// The code of the failure is the engine's, not a flat "store".
+    #[test]
+    fn a_failed_close_at_the_end_of_the_input_keeps_the_engine_error() {
+        let mut s = server(8, false);
+        s.engine_mut().close().unwrap();
+        let e = Engine::open_read_only(s.engine.into_store(), None).unwrap();
+        let mut s = Server::new(e, false);
+        let mut out: Vec<u8> = Vec::new();
+        let err = run(&mut s, &mut std::io::empty(), &mut out).unwrap_err();
+        assert_eq!(err.code, "read_only", "{err}");
+        assert!(out.is_empty());
+        // The same failure of the operation itself: the protocol code of the engine error.
+        let got = s.handle(r#"{"op": "close"}"#);
+        assert_eq!(got[0]["ok"], false, "{got:?}");
+        assert_eq!(got[0]["error"]["code"], "store", "{got:?}");
     }
 
     #[test]

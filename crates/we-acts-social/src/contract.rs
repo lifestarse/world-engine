@@ -250,8 +250,8 @@ fn val_json(v: &Val) -> serde_json::Value {
         Val::Int(i) => J::from(*i),
         Val::Num(x) => serde_json::Number::from_f64(*x).map_or(J::Null, J::Number),
         Val::Text(s) => J::String(s.clone()),
-        Val::Ent(e) => J::String(crate::common::ent_key(e)),
-        Val::Ents(es) => J::Array(es.iter().map(|e| J::String(crate::common::ent_key(e))).collect()),
+        Val::Ent(e) => J::String(e.fact_word()),
+        Val::Ents(es) => J::Array(es.iter().map(|e| J::String(e.fact_word())).collect()),
     }
 }
 

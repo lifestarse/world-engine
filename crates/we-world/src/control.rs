@@ -2,8 +2,8 @@
 //! scripted controllers, autopilot, and the decision points of the daily mode.
 //!
 //! A controller never sees a world id: every entity of an observation is a per-session handle.
-//! Every decision is logged (`IntentSubmitted`, `Deferred`, `Waited`), so a run with controllers
-//! replays from the record without them.
+//! Every decision is logged (`IntentSubmitted`, `Deferred`, `Waited`), and so is an observation that
+//! changed the session (`Observed`), so a run with controllers replays from the record without them.
 use crate::engine::Engine;
 use crate::error::{AttachError, ControlError, EngineError};
 use crate::events::WorldEvent;
@@ -174,22 +174,6 @@ pub fn life_stage(or: &we_sim::oracles::WorldOracles, species: Option<SpeciesId>
         None => we_cosmos::life::biology::Timing::of(&we_cosmos::life::species::human()),
     };
     LIFE_STAGES[timing.stage_index(age_y).min(3)]
-}
-
-/// The request of a world verb chosen from a menu row. The target of a contest verb (hide, lie,
-/// wrestle) is also its opponent: the judge refuses a contest without one (`versus.none`, w1 3.7.3).
-pub(crate) fn world_request(
-    actor: ActorId,
-    verb: VerbKey,
-    target: Option<ActorId>,
-) -> ActionRequest {
-    let contest = we_sim::action::entry(verb.as_str()).is_some_and(|c| c.contest.is_some());
-    let mut req = ActionRequest::new(actor, verb);
-    req.target = target.map(TargetRef::Actor);
-    if contest {
-        req.versus = target;
-    }
-    req
 }
 
 impl<S: EventStore> Engine<S> {
@@ -436,12 +420,18 @@ impl<S: EventStore> Engine<S> {
             .collect();
         let mut progress = false;
         for c in due {
-            let Ok(obs) = self.observe(c) else { continue };
+            let Ok((obs, changed)) = self.observe_session(c) else {
+                continue;
+            };
             let Some(mut ctl) = self.scripted.remove(&c) else {
                 continue;
             };
             let decision = ctl.decide(&obs);
             self.scripted.insert(c, ctl);
+            // The `IntentSubmitted` row replays the observation by itself; the others do not.
+            if changed && !matches!(decision, Decision::Act(_)) {
+                self.emit(WorldEvent::Observed { controller: c });
+            }
             match decision {
                 Decision::Act(intent) => {
                     let _ = self.submit_with(c, intent, &obs);
@@ -456,8 +446,22 @@ impl<S: EventStore> Engine<S> {
 
     /// The observation of a controller at the current instant (ARCHITECTURE.md 9.4). Outside a
     /// decision point the observation is built on a copy of the session, so that looking never
-    /// changes the world's fingerprint.
+    /// changes the world's fingerprint; at a decision point a change of the session (new handles,
+    /// a new menu) is logged as `Observed`.
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError> {
+        let (obs, changed) = self.observe_session(c)?;
+        if changed {
+            self.emit(WorldEvent::Observed { controller: c });
+        }
+        Ok(obs)
+    }
+
+    /// Builds the observation; at a decision point the session keeps its handles and menu. The
+    /// flag says whether that changed the session: the caller logs it.
+    fn observe_session(
+        &mut self,
+        c: ControllerId,
+    ) -> Result<(Observation, bool), ControlError> {
         let mut s = self
             .sessions
             .get(&c)
@@ -468,10 +472,11 @@ impl<S: EventStore> Engine<S> {
         }
         let at_point = self.needs_decision(&s);
         let obs = self.build_observation(&mut s)?;
-        if at_point {
+        let changed = at_point && self.sessions.get(&c) != Some(&s);
+        if changed {
             self.sessions.insert(c, s);
         }
-        Ok(obs)
+        Ok((obs, changed))
     }
 
     /// Submits the decision of an external controller. Returns what the normalizer changed
@@ -491,7 +496,8 @@ impl<S: EventStore> Engine<S> {
         if !self.needs_decision(s) {
             return Ok(vec![IntentIssue::Stale]);
         }
-        let obs = self.observe(c)?;
+        // The `IntentSubmitted` row replays this observation.
+        let (obs, _) = self.observe_session(c)?;
         let issues = self.submit_with(c, intent, &obs)?;
         self.settle().map_err(ControlError::Engine)?;
         self.commit_input().map_err(ControlError::Commit)?;
@@ -726,7 +732,8 @@ impl<S: EventStore> Engine<S> {
                 }
                 MenuKind::World { verb, target } => {
                     if let Ok(v) = VerbKey::new(&verb) {
-                        let req = world_request(actor, v.clone(), target);
+                        let mut req = ActionRequest::new(actor, v.clone());
+                        req.target = target.map(TargetRef::Actor);
                         let mut exec = we_sim::ports::LocalExecutor;
                         let (out, ev) =
                             we_sim::action::run(&mut self.st, &self.or, &mut exec, &req, Some(now));
@@ -738,22 +745,9 @@ impl<S: EventStore> Engine<S> {
                             done: out.done,
                             minutes: out.cost.minutes,
                         });
-                        // A contest that was held and lost is an attempt that failed, not a refusal.
-                        let lost = out
-                            .check
-                            .as_ref()
-                            .and_then(|m| m.get("won"))
-                            .and_then(|w| w.get().as_bool())
-                            == Some(false);
                         result = Some(OutcomeView {
                             verb: v,
-                            feel: if out.done {
-                                Feel::Done
-                            } else if lost {
-                                Feel::Partial
-                            } else {
-                                Feel::Refused
-                            },
+                            feel: if out.done { Feel::Done } else { Feel::Refused },
                             degree: out.degree,
                             refusal: None,
                             issues: issues.to_vec(),
@@ -862,85 +856,5 @@ impl<S: EventStore> Engine<S> {
             listeners: there.len() as u32,
             cut,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::EngineConfig;
-    use we_contracts::genesis::GenesisSpec;
-    use we_core::id::WorldSeed;
-    use we_core::record::MemStore;
-    use we_core::scale::SkillId;
-
-    /// Applies the menu row `verb` against `target`; the feel of its result and the number of
-    /// actions the world ran for it (a refused one consumes no number).
-    fn choose(
-        e: &mut Engine<MemStore>,
-        c: ControllerId,
-        verb: &str,
-        target: Option<ActorId>,
-    ) -> (Feel, u64) {
-        let n = e.st.act.n;
-        e.sessions.get_mut(&c).unwrap().menu = vec![MenuEntry {
-            id: MoveId(0),
-            kind: MenuKind::World {
-                verb: verb.into(),
-                target,
-            },
-        }];
-        e.apply_intent(c, &Intent::pick(MoveId(0)), &[]);
-        let results = &e.sessions[&c].inbox.results;
-        assert_eq!(results.len(), 1, "{verb}: {results:?}");
-        assert_eq!(results[0].verb.as_str(), verb);
-        (results[0].feel, e.st.act.n - n)
-    }
-
-    /// C6: a contest row of the menu is run against its target. A lost contest is shown as a failed
-    /// attempt; only a contest that could not be held is a refusal.
-    #[test]
-    fn a_contest_row_is_opposed_by_its_target() {
-        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
-        spec.persons = 9;
-        let mut e =
-            Engine::genesis(WorldSeed(45), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
-        let adults = e.candidates(&BodyFilter {
-            min_age: Some(18.0),
-            ..BodyFilter::default()
-        });
-        assert!(adults.len() >= 2, "two adults of nine");
-        let (me, other) = (adults[0].person, adults[1].person);
-        e.st.people.get_mut(me).unwrap().mind.learned.extend([
-            (SkillId::STEALTH, 60),
-            (SkillId::DECEPTION, 60),
-            (SkillId::WRESTLING, 50),
-        ]);
-        e.st.people.get_mut(other).unwrap().mind.learned.extend([
-            (SkillId::ATTENTION, 40),
-            (SkillId::INSIGHT, 40),
-            (SkillId::WRESTLING, 50),
-        ]);
-        let c = e.attach(me, ControlMode::External).unwrap();
-        let versus = Some(ActorId::Person(other));
-        let (mut won, mut lost) = (0, 0);
-        for verb in ["hide", "lie", "wrestle"] {
-            assert_eq!(choose(&mut e, c, verb, None), (Feel::Refused, 0), "{verb}");
-            for _ in 0..40 {
-                let (feel, ran) = choose(&mut e, c, verb, versus);
-                assert_eq!(ran, 1, "{verb}: the contest was not held");
-                match feel {
-                    Feel::Done => won += 1,
-                    Feel::Partial => lost += 1,
-                    other => panic!("{verb}: {other:?}"),
-                }
-                if verb == "lie" {
-                    let l = e.st.marks.lies.last().expect("the listener was lied to");
-                    assert_eq!((l.speaker, Some(l.listener)), (ActorId::Person(me), versus));
-                    assert_eq!(l.believed, feel == Feel::Done);
-                }
-            }
-        }
-        assert!(won > 0 && lost > 0, "both outcomes occur: {won} won, {lost} lost");
     }
 }

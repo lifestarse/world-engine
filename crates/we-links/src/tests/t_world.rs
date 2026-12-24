@@ -665,7 +665,15 @@ fn a_scene_actor_is_built_from_a_world_person() {
         let b = st.people.get_mut(who).unwrap().body.as_mut().expect("a body");
         b.blood.lost_l = 0.4;
         b.pain = 50.0;
+        let mut cut = we_body::types::Wound::new(we_core::id::WoundId(3), we_core::scale::BodyPart::LeftLeg, we_contracts::scales::WoundKind::Cut, 3, 30.0, b.now());
+        cut.infected = true;
+        cut.infected_day = Some(2);
+        b.wounds.push(cut);
+        b.vit.loc_cause = Some(we_body::types::LocCause::Shock);
     }
+    // above the cap of the levels derived from a job (90), so it can only be the learned one
+    let craft = we_core::scale::SkillId::CRAFT;
+    st.people.get_mut(who).unwrap().mind.learned.insert(craft, 97);
     let pos = we_core::geo::Xy::new(4.0, 5.0);
     let a = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
     let p = st.people.get(who).unwrap();
@@ -678,7 +686,15 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert!(a.needs.is_some());
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
-    assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
+    // a wounded and unconscious person does not enter the scene as a healthy one
+    assert!(a.unconscious);
+    assert_eq!(a.sheet.wounds, b.wounds.iter().map(we_contracts::body::Wound::from).collect::<Vec<_>>());
+    assert_eq!(a.sheet.wounds.iter().map(|w| (w.id, w.part, w.severity, w.bleed_ml_min, w.infected)).collect::<Vec<_>>(), [(we_core::id::WoundId(3), Some(we_core::scale::BodyPart::LeftLeg), 3, 30.0, true)]);
+    // the mind's whole skill sheet, the learned level over the derived one
+    let years = p.econ.job.as_ref().and_then(|j| j.years);
+    let levels = we_mind::mind::skills::skill_sheet(st.seed, who, p.core.occupation.as_deref(), years, &p.mind.learned).unwrap();
+    assert_eq!(a.sheet.skills, levels.pairs().into_iter().collect::<std::collections::BTreeMap<_, _>>());
+    assert_eq!(a.sheet.skills[&craft], 97);
     let nobody = we_core::id::PersonId(u64::MAX);
     assert_eq!(crate::population::actor_of(&st, &or, nobody, pos, st.now).err(), Some(ActorError::Unknown(nobody)));
     // Skills that cannot be read are an error, not an actor without skills.

@@ -28,7 +28,8 @@ pub struct BodyScene {
     pub seen: BTreeMap<ActorId, usize>,
     /// Body clock: world minute at scene start (w2 3.10 scene_start).
     pub clock_min: i64,
-    /// Minutes each sleeper had been asleep at scene start (sleep phase for waking).
+    /// Minutes each sleeper had been asleep at scene start (sleep phase for waking), read from the
+    /// body by `population::load_sleep`; negative for a person who fell asleep after the start.
     #[serde(with = "we_contracts::validate::pairs")]
     pub asleep_min: BTreeMap<ActorId, f64>,
     /// Counter of wake rolls (key "wake:{actor}:{seconds}:{counter}").
@@ -52,21 +53,21 @@ fn params() -> &'static we_body::params::BodyParams {
     P.get_or_init(we_body::params::BodyParams::default)
 }
 
-/// Scene start (w2 3.10): the body clock, and the needs from the world noted into pain. A body
-/// without needs is a gap (once per actor), never a default.
-pub fn note_needs(s: &mut Scene) {
-    s.body.clock_min = s.minute;
-    let ids: Vec<ActorId> = s.actors.keys().copied().collect();
-    for a in ids {
-        let Some(x) = s.actor_mut(a) else { continue };
-        if x.beast.is_some() {
-            continue;
-        }
-        match x.needs.clone() {
-            Some(n) => x.pain = x.pain.max(needs_pain(&n)),
-            None => s.gap(LinkId::Body, "body.no_needs", a),
-        }
+/// An actor joins the scene, at its start or later (w2 3.10): his needs are noted into pain, and the
+/// wounds he brings are known, so only a wound gained in the scene raises fear. A body without needs
+/// is a gap (once per actor), never a default; a beast has none.
+pub fn join(s: &mut Scene, a: ActorId) {
+    let Some(x) = s.actor_mut(a) else { return };
+    let wounds = x.sheet.wounds.len();
+    let floor = x.needs.as_ref().map(needs_pain);
+    let beast = x.beast.is_some();
+    if let (false, Some(f)) = (beast, floor) {
+        x.pain = x.pain.max(f);
     }
+    if !beast && floor.is_none() {
+        s.gap(LinkId::Body, "body.no_needs", a);
+    }
+    s.body.seen.insert(a, wounds);
 }
 
 /// The wake function for perception (w2 3.10 wake_fn): a sound of 'level_db' at the sleeper against
@@ -295,9 +296,11 @@ impl Link for BodyLink {
     fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> LinkResult<()> {
         let asleep_min = std::mem::take(&mut s.body.asleep_min);
         s.body = BodyScene { asleep_min, ..Default::default() };
-        note_needs(s);
-        let seen: Vec<(ActorId, usize)> = s.actors.values().map(|a| (a.id, a.sheet.wounds.len())).collect();
-        s.body.seen.extend(seen);
+        s.body.clock_min = s.minute;
+        let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+        for a in ids {
+            join(s, a);
+        }
         Ok(())
     }
     fn perceive(&self, s: &mut Scene, p: &mut Percepts) -> LinkResult<()> {

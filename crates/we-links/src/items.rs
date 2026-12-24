@@ -100,14 +100,19 @@ fn port_act(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
             if it.holder != Some(a) {
                 return PortReply::fail(PortFail::NoItem);
             }
-            unhand(s, a, i);
-            if !free_hand(s, to, i) {
-                let _ = free_hand(s, a, i);
+            // The taking hand is found before anything moves: a refused give changes nothing. A hand that
+            // already holds the item counts (giving to oneself).
+            let Some(h) = s.actor(to).and_then(|x| x.hands.iter().position(|h| h.is_none_or(|held| held == i))) else {
                 return PortReply::fail(PortFail::NoBody);
+            };
+            unhand(s, a, i);
+            if let Some(x) = s.actor_mut(to) {
+                x.hands[h] = Some(i);
             }
             if let Some(x) = s.items.get_mut(&i) {
                 x.holder = Some(to);
                 x.slot = Some(PersonSlot::Hand);
+                x.worn = false;
             }
             if let Ok(g) = GoodId::new(it.spec.clone()) {
                 s.effects.push(Effect::Thing { from: party(a), to: party(to), good: g, count: 1 });
@@ -231,5 +236,82 @@ impl Link for ItemsLink {
     }
     fn ports(&self) -> Vec<(PortId, PortFn)> {
         vec![(PortId::ItemsAct, port_act as PortFn), (PortId::ItemsProps, port_props as PortFn), (PortId::ExchangeTransfer, port_transfer as PortFn), (PortId::LawQualify, port_law as PortFn)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{add, give, scene};
+    use crate::registry::Primitive;
+    use we_contracts::scales::ItemKind;
+
+    fn hand_over(i: ItemId, to: ActorId) -> PortCall {
+        PortCall { primitive: Primitive::Prim("transfer_possession".into()), patient: Target::Item(i), recipient: Target::Actor(to), ..PortCall::default() }
+    }
+
+    /// A coat of the actor's that is in no hand: worn or in the bag.
+    fn coat(s: &mut Scene, a: ActorId, slot: PersonSlot) -> ItemId {
+        let i = give(s, 1, "coat", ItemKind::Clothing, 1.5, a);
+        unhand(s, a, i);
+        let x = s.items.get_mut(&i).unwrap();
+        x.slot = Some(slot);
+        x.worn = slot == PersonSlot::Worn;
+        i
+    }
+
+    #[test]
+    fn a_refused_give_changes_nothing() {
+        for slot in [PersonSlot::Worn, PersonSlot::Bag] {
+            let mut s = scene("give-refused");
+            let a = add(&mut s, 1, 5.0, 5.0);
+            let b = add(&mut s, 2, 5.5, 5.0);
+            let i = coat(&mut s, a, slot);
+            give(&mut s, 2, "cup", ItemKind::Misc, 0.3, b);
+            give(&mut s, 3, "cup", ItemKind::Misc, 0.3, b);
+            let (items, theirs) = (s.items.clone(), s.actors[&b].hands.clone());
+            let r = port_act(&mut s, a, &hand_over(i, b));
+            assert_eq!((r.ok, r.reason), (false, Some(PortFail::NoBody)));
+            assert_eq!(s.actors[&a].hands, vec![None, None], "{slot:?}: the item stays out of the giver's hands");
+            assert_eq!(s.actors[&b].hands, theirs);
+            assert_eq!(s.items, items);
+            assert!(s.effects.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_refused_give_keeps_both_hands_on_a_two_handed_item() {
+        let mut s = scene("give-refused-grips");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        let b = add(&mut s, 2, 5.5, 5.0);
+        let i = give(&mut s, 1, "greatsword", ItemKind::Weapon, 3.0, a);
+        s.items.get_mut(&i).unwrap().grips = 2;
+        s.actors.get_mut(&a).unwrap().hands = vec![Some(i), Some(i)];
+        give(&mut s, 2, "cup", ItemKind::Misc, 0.3, b);
+        give(&mut s, 3, "cup", ItemKind::Misc, 0.3, b);
+        assert_eq!(port_act(&mut s, a, &hand_over(i, b)).reason, Some(PortFail::NoBody));
+        assert_eq!(s.actors[&a].hands, vec![Some(i), Some(i)]);
+    }
+
+    #[test]
+    fn a_worn_item_given_away_is_in_the_takers_hand_and_no_longer_worn() {
+        let mut s = scene("give-worn");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        let b = add(&mut s, 2, 5.5, 5.0);
+        let i = coat(&mut s, a, PersonSlot::Worn);
+        assert!(port_act(&mut s, a, &hand_over(i, b)).ok);
+        let x = &s.items[&i];
+        assert_eq!((x.holder, x.slot, x.worn), (Some(b), Some(PersonSlot::Hand), false));
+        assert!(s.actors[&b].holds(i) && !s.actors[&a].holds(i));
+    }
+
+    #[test]
+    fn giving_to_oneself_with_full_hands_keeps_the_item_in_hand() {
+        let mut s = scene("give-self");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        let i = give(&mut s, 1, "cup", ItemKind::Misc, 0.3, a);
+        let j = give(&mut s, 2, "cup", ItemKind::Misc, 0.3, a);
+        assert!(port_act(&mut s, a, &hand_over(i, a)).ok);
+        assert_eq!(s.actors[&a].hands, vec![Some(i), Some(j)]);
     }
 }

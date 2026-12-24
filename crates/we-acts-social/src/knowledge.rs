@@ -1164,7 +1164,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
         }
         KCls::ReadAloud => {
             if g != KGrade::Fumble {
-                let key = pat.map_or("text".to_string(), |(id, _)| format!("text:{}", ent_key(id)));
+                let key = pat.map_or("text".to_string(), |(id, _)| format!("text:{}", id.fact_word()));
                 let sure = vals(vec![("grade", Val::Text(if g == KGrade::Ok { "ok".into() } else { "rough".into() }))]);
                 for h in x.recipient.iter().chain(x.audience.iter()) {
                     if h.hears.is_none_or(|l| l == HearLevel::Words) {
@@ -1281,7 +1281,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                         if let Some(s) = &e.state {
                             vs.insert("state".into(), Val::Text(s.clone()));
                         }
-                        eff.push(known(format!("props:{}", ent_key(id)), vs));
+                        eff.push(known(format!("props:{}", id.fact_word()), vs));
                     }
                 }
             }
@@ -1310,7 +1310,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                             vs.insert("count".into(), Val::Int(i64::from(cn)));
                         }
                     }
-                    eff.push(known(format!("props:{}", ent_key(id)), vs));
+                    eff.push(known(format!("props:{}", id.fact_word()), vs));
                     for m in &e.marks {
                         let mut mv = vals(vec![("kind", Val::Text(m.kind.clone()))]);
                         if let Some(me_) = &m.meaning {
@@ -1319,7 +1319,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                         if !m.places.is_empty() {
                             mv.insert("places".into(), Val::Ents(m.places.iter().map(|p| Ent::Place(*p)).collect()));
                         }
-                        eff.push(known(format!("mark:{}", ent_key(id)), mv));
+                        eff.push(known(format!("mark:{}", id.fact_word()), mv));
                     }
                 }
             }
@@ -1380,7 +1380,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
         }
         KCls::Translate => {
             if okish {
-                let about = pat.map_or(format!("said:{}", actor_key(me)), |(id, _)| format!("text:{}", ent_key(id)));
+                let about = pat.map_or(format!("said:{me}"), |(id, _)| format!("text:{}", id.fact_word()));
                 for h in x.recipient.iter().chain(x.audience.iter()) {
                     eff.push(SocEffect::Known { who: h.id, key: about.clone(), vals: vals(vec![("distorted", Val::Bool(g == KGrade::Wrong))]) });
                 }

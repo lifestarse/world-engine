@@ -57,23 +57,32 @@ pub fn fire_p_day(st: &WorldState, or: &WorldOracles, site: SiteId, day_start: I
     Some(we_hazards::local::human_fire::house_fire_p_day(tech, &temps, dark, COOK_H))
 }
 
-/// Eyewitness knowledge for everybody at the site (w1 3.28 `rumor`): each fact told once.
-pub fn rumor(st: &mut WorldState, site: SiteId, kind: &str, day: LocalDay, importance: f64, at: Instant) {
+/// Eyewitness knowledge for everybody at the site (w1 3.28 `rumor`): each fact told once. A kind
+/// that makes no fact key, and a person whose ledger refuses the fact, are gaps
+/// (`sim.wide.rumor`); their events are returned.
+pub fn rumor(st: &mut WorldState, site: SiteId, kind: &str, day: LocalDay, importance: f64, at: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
     let key = format!("hazard.{kind}.d{}", day.0);
-    let Some(s) = st.sites.get_mut(site) else { return };
+    let Some(s) = st.sites.get_mut(site) else { return out };
     if s.wide.told.contains(&key) {
-        return;
+        return out;
     }
-    s.wide.told.push(key.clone());
+    let Ok(fact) = we_contracts::keys::FactId::new(key.as_str()) else {
+        out.extend(st.gap("sim.wide.rumor", format!("fact key {key}")));
+        return out;
+    };
+    s.wide.told.push(key);
     let extra = s.wide.told.len().saturating_sub(KEEP_TOLD);
     if extra > 0 {
         s.wide.told.drain(0..extra);
     }
-    let Ok(fact) = we_contracts::keys::FactId::new(key) else { return };
     for pid in st.residents(site) {
         let l = we_perception::knowledge::Learn { conf: 0.9, imp: importance, ..we_perception::knowledge::Learn::new(fact.clone(), we_perception::knowledge::Value::text(kind), at) };
-        let _ = st.knowledge.learn(ActorId::Person(pid), l);
+        if let Err(e) = st.knowledge.learn(ActorId::Person(pid), l) {
+            out.extend(st.gap("sim.wide.rumor", format!("{pid:?}:{e}")));
+        }
     }
+    out
 }
 
 /// House fires of one local day at a site with a known per-dwelling probability (w1 3.28).
@@ -120,7 +129,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
         out.extend(apply_deaths(st, &deaths, at));
     }
     if any {
-        rumor(st, site, "house_fire", day, 0.6, at);
+        out.extend(rumor(st, site, "house_fire", day, 0.6, at));
         homes::assign(st);
     }
     out

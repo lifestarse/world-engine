@@ -1685,9 +1685,10 @@ pub fn execute(f: &VFrame, x: &VFacts, k: &VKit) -> Result<VRaw, Gap> {
             if seers.is_empty() {
                 contest_then(f, k, spec, &mut raw)?;
             } else {
+                let hide = spec.ok_or_else(|| Gap::new("check", &["spec"]))?;
                 let mut first: Option<Degree> = None;
                 for w in seers {
-                    let (d, det) = k.phys.stealth_vs_attention(f.actor, w.id, w.guarding, &k.roll.key(&format!("hide.{}", actor_key(w.id)))).ok_or_else(|| Gap::new("sheet", &["stealth"]))?;
+                    let (d, det) = k.phys.stealth_vs_attention(f.actor, w.id, w.guarding, hide, &k.roll.key(&format!("hide.{}", actor_key(w.id)))).ok_or_else(|| Gap::new("sheet", &["stealth"]))?;
                     first.get_or_insert(d);
                     if det {
                         raw.detected_by.push(w.id);
@@ -1979,7 +1980,7 @@ pub fn outcome(f: &VFrame, x: &VFacts, raw: &VRaw) -> Outcome {
         }
     }
     for w in &raw.detected_by {
-        eff.push(SocEffect::Known { who: *w, key: format!("saw.{}.{}", f.cls.key(), actor_key(f.actor)), vals: Vals::new() });
+        eff.push(SocEffect::Known { who: *w, key: format!("saw.{}.{}", f.cls.key(), f.actor), vals: Vals::new() });
     }
     // Traces.
     let mut traces = Vec::new();

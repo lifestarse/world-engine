@@ -890,6 +890,21 @@ mod paf_t {
     }
 
     #[test]
+    fn an_opponent_without_a_sheet_is_a_gap_not_a_plain_check() {
+        let sheets = |ids: &[u64]| ids.iter().fold(JudgePhysics::new(WorldSeed(3)), |ph, i| ph.with_sheet(p(*i), 30.0, &[(SkillId::ATHLETICS, 50)]));
+        let mut x = PafFacts::default();
+        x.partners = Some(vec![p(2)]);
+        let roll = rc("play_art_faith", "race");
+        let r = resolve(&f("race"), &x, &sheets(&[1]), &roll);
+        assert_eq!(r.gaps, vec![Gap::new("sheet", &["skill"])], "{r:?}");
+        let r = resolve(&f("race"), &x, &sheets(&[1, 2]), &roll);
+        assert!(r.gaps.is_empty(), "{r:?}");
+        // Nobody to run against is known: the actor rolls alone.
+        let r = resolve(&f("race"), &PafFacts::default(), &sheets(&[1]), &roll);
+        assert!(r.gaps.is_empty() && r.degree.is_some(), "{r:?}");
+    }
+
+    #[test]
     fn grade_rules() {
         let dice = class("dice").unwrap();
         assert_eq!(grade_of(dice, Some(2), Some(true), false), Grade::Win);

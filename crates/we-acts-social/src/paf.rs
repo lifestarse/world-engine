@@ -1564,8 +1564,12 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
             Some(d) => (Some(d), None),
             None => return PResult::gap(Gap::new("sheet", &["skill"])),
         },
-        PCheck::Opposed(s) => match s.opponent.and_then(|o| phys.opposed(f.actor, o, s, &rc.key("opposed"))) {
-            Some((d, _, w)) => (Some(d.value()), Some(w)),
+        PCheck::Opposed(s) => match s.opponent {
+            // An opponent without a sheet is the same gap: never a contest won against nobody.
+            Some(o) => match phys.opposed(f.actor, o, s, &rc.key("opposed")) {
+                Some((d, _, w)) => (Some(d.value()), Some(w)),
+                None => return PResult::gap(Gap::new("sheet", &["skill"])),
+            },
             None => match plain(s) {
                 Some(d) => (Some(d), None),
                 None => return PResult::gap(Gap::new("sheet", &["skill"])),

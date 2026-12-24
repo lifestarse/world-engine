@@ -982,12 +982,15 @@ fn name_people(st: &mut WorldState, or: &WorldOracles, ids: &BTreeSet<PersonId>)
     }
 }
 
-fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String, events: &mut Vec<SimEvent>) {
+/// A fact of the person's own life (s08 3.21): known with confidence 0.95, with importance `imp`.
+fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String, imp: f64, events: &mut Vec<SimEvent>) {
     let Ok(fact) = FactId::new(key) else { return };
     let at = st.now;
     if let Err(e) = st.knowledge.learn(
         ActorId::Person(who),
-        Learn::new(fact, Value::Str(value), at),
+        Learn::new(fact, Value::Str(value), at)
+            .with_conf(0.95)
+            .with_imp(imp),
     ) {
         events.extend(st.gap("world.genesis.knowledge", format!("{who:?}:{e}")));
     }
@@ -1025,13 +1028,13 @@ fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mu
         let occ = p.core.occupation.clone();
         let addr = p.ext.address.as_ref().map(|a| a.to_string());
         if let Some(v) = site_name {
-            learn(st, *pid, "home.settlement", v, events);
+            learn(st, *pid, "home.settlement", v, 0.95, events);
         }
         if let Some(v) = addr {
-            learn(st, *pid, "home.address", v, events);
+            learn(st, *pid, "home.address", v, 0.85, events);
         }
         if let Some(v) = occ {
-            learn(st, *pid, "work.occupation", v, events);
+            learn(st, *pid, "work.occupation", v, 0.85, events);
         }
     }
 }

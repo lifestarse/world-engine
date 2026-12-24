@@ -7,6 +7,8 @@ use crate::error::{bad, SimError, SimResult};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, WorldState};
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use we_checks::resolve::{act_key, Role};
 use we_checks::senses::Signal;
 use we_checks::{Actor, CheckCtx, CheckError, Condition, DiceScope, DiceSource, Tool};
@@ -15,12 +17,13 @@ use we_contracts::effect::{Effect, Party};
 use we_contracts::keys::{GoodId, VerbKey};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world_acts::{ActTargetKind, HookResult};
+use we_core::gap::Gap;
 use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::scale::{Degree, Difficulty, SkillId};
 use we_core::time::{Instant, Span};
 use we_core::units::Money;
 use we_mind::person::verbs::{self, OpenCtx, ResourceLaw, VerbArgs, VerbPlan};
-use we_mind::EffectSource;
+use we_mind::{Econ, EffectSource, MindError};
 
 /// Remembered idempotency keys (w1 3.7.1 `KEEP_KEYS`).
 pub const KEEP_KEYS: usize = 256;
@@ -471,6 +474,15 @@ pub fn sheet_of(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) 
     we_checks::actor::sheet(ActorId::Person(pid), p.core.age_years(at).min(120.0), &sheet.pairs(), &conds).ok()
 }
 
+/// Sheet of a contest's opponent. A dead person keeps its body (`life::apply_deaths`), and a sheet is
+/// made from the age alone, so it would resist like a healthy one: the dead are no opponent.
+fn opponent_sheet(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Option<Actor> {
+    if !st.people.get(pid)?.core.alive {
+        return None;
+    }
+    sheet_of(st, or, pid, at)
+}
+
 fn arg<'a>(req: &'a ActionRequest, key: &str) -> Option<&'a serde_json::Value> {
     req.args.get().get(key)
 }
@@ -500,21 +512,53 @@ enum ContestArgs {
     Force,
 }
 
-/// Reads the args of a contest; null counts as not named, None = a named arg is malformed.
+/// Args of a stealth contest as the request names them.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StealthArgs {
+    signal: Option<Signal>,
+    active: Option<bool>,
+}
+
+/// Args of a lie as the request names them.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LieArgs {
+    plausibility: Option<f64>,
+    evidence: Option<f64>,
+}
+
+/// Request args as a record: null = nothing named; None = not an object, an unknown key or a value
+/// of the wrong kind.
+fn named_args<T: Default + serde::de::DeserializeOwned>(args: &SimpleValue) -> Option<T> {
+    match args.get() {
+        serde_json::Value::Null => Some(T::default()),
+        v @ serde_json::Value::Object(_) => serde_json::from_value(v.clone()).ok(),
+        _ => None,
+    }
+}
+
+/// Reads the args of a contest; a null field counts as not named, None = the args are malformed or
+/// name something the contest does not have.
 fn contest_args(req: &ActionRequest, c: Contest) -> Option<ContestArgs> {
-    let named = |k: &str| arg(req, k).filter(|v| !v.is_null());
-    let number = |k: &str| named(k).map_or(Some(0.0), |v| v.as_f64().filter(|x| x.is_finite()));
-    Some(match c {
-        Contest::StealthVsAttention => ContestArgs::Stealth {
-            signal: match named("signal") {
-                Some(v) => Some(serde_json::from_value::<Signal>(v.clone()).ok().filter(|s| s.validate().is_ok())?),
-                None => None,
-            },
-            active: named("active").map_or(Some(false), |v| v.as_bool())?,
-        },
-        Contest::LieVsInsight => ContestArgs::Lie { plausibility: number("plausibility")?, evidence: number("evidence")? },
-        Contest::ForceVsForce => ContestArgs::Force,
-    })
+    match c {
+        Contest::StealthVsAttention => {
+            let a: StealthArgs = named_args(&req.args)?;
+            if a.signal.as_ref().is_some_and(|s| s.validate().is_err()) {
+                return None;
+            }
+            Some(ContestArgs::Stealth { signal: a.signal, active: a.active.unwrap_or(false) })
+        }
+        Contest::LieVsInsight => {
+            let a: LieArgs = named_args(&req.args)?;
+            Some(ContestArgs::Lie { plausibility: a.plausibility.unwrap_or(0.0), evidence: a.evidence.unwrap_or(0.0) })
+        }
+        // A force contest has no args.
+        Contest::ForceVsForce => {
+            let a: serde_json::Map<String, serde_json::Value> = named_args(&req.args)?;
+            a.is_empty().then_some(ContestArgs::Force)
+        }
+    }
 }
 
 fn open_ctx<'a>(st: &WorldState, pid: PersonId, at: Instant, cal: &'a we_mind::person::work::WeekCalendar) -> OpenCtx<'a> {
@@ -578,7 +622,7 @@ fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, entry: Opti
     let mut contest = None;
     if let Some(c) = entry.contest {
         f.versus_named = req.versus.is_some() && req.versus != Some(req.actor);
-        f.versus_sheet = person_of(req.versus).is_some_and(|v| sheet_of(st, or, v, start).is_some());
+        f.versus_sheet = person_of(req.versus).is_some_and(|v| opponent_sheet(st, or, v, start).is_some());
         contest = contest_args(req, c);
         if contest.is_none() {
             f.resource = Some(ResourceLaw::ArgsValue);
@@ -713,21 +757,60 @@ fn check_failed(e: CheckError) -> SimError {
     SimError::Lower(e.to_string())
 }
 
-/// The p6 check context of a verdict's CheckSpec: difficulty, tool, advantages and modifier.
+/// The p6 check context of a verdict's CheckSpec, through the bridge type of we-checks (p6 2.8). The
+/// contracts record carries the tool as simple data: a value that is no `Tool` is an error.
 fn check_ctx(spec: &CheckSpec) -> SimResult<CheckCtx> {
     let tool = if spec.tool.is_null() { None } else { Some(serde_json::from_value::<Tool>(spec.tool.get().clone()).map_err(|e| bad("check.tool", e.to_string()))?) };
-    Ok(CheckCtx { difficulty: spec.difficulty, tool, env: None, advantage: spec.advantage, disadvantage: spec.disadvantage, modifier: f64::from(spec.modifier) })
+    let bridge = we_checks::CheckSpec {
+        skill: spec.skill,
+        difficulty: spec.difficulty,
+        modifier: spec.modifier,
+        advantage: spec.advantage,
+        disadvantage: spec.disadvantage,
+        tool,
+        versus_skill: spec.versus_skill,
+    };
+    Ok(bridge.ctx(None))
+}
+
+/// Why a refused batch is an ordinary refusal and not an engine error: a side of its transfers has
+/// too little money or too few things (the rule of we-mind `check_batch`). None = no shortage.
+fn shortage(st: &WorldState, effects: &[Effect]) -> Option<RefusalCode> {
+    let mut econs: BTreeMap<PersonId, Econ> = BTreeMap::new();
+    for e in effects {
+        if let Effect::Money { from, to, .. } | Effect::Thing { from, to, .. } = e {
+            for party in [from, to] {
+                if let Party::Person(id) = party {
+                    if let Some(p) = st.people.get(*id) {
+                        econs.insert(*id, p.econ.clone());
+                    }
+                }
+            }
+        }
+    }
+    match we_mind::person::check_batch(effects, &econs, &st.accounts) {
+        Err(MindError::Overdraft { .. }) => Some(RefusalCode::CostMoney),
+        Err(MindError::StockNegative { .. }) => Some(RefusalCode::CostThings),
+        _ => None,
+    }
+}
+
+/// Reports an engine error of an action once per `about` (person, verb, reason). The error text goes
+/// to the event only: in the saved key every different amount or id would be a new gap.
+fn engine_gap(st: &mut WorldState, code: &'static str, about: &str, text: &str) -> Option<SimEvent> {
+    st.gaps.report(Gap::new(code).about(about)).then(|| SimEvent::Gap { code: format!("{code}:{about}:{text}") })
 }
 
 /// `contest_after` (w1 3.7.4) through the p6 contest rules of we-checks: hide = stealth vs the
-/// versus side's attention (detected -> lost), lie = deception vs insight with plausibility and
-/// evidence (seen through -> lost, and the listener knows it was lied to), wrestle = force vs force
-/// (a win holds the other side, a loss is `overpowered`). The verdict's CheckSpec applies to the
-/// actor's own check (w1 8.7; fixes w1 7.10), on top of the plausibility or the force shift.
+/// versus side's attention (detected -> lost, and the actor is not hidden from it any more), lie =
+/// deception vs insight with plausibility and evidence (seen through -> lost, and the listener knows
+/// it was lied to), wrestle = force vs force (a win holds the other side, a loss is `overpowered`).
+/// The verdict's CheckSpec applies to the actor's own check (w1 8.7; fixes w1 7.10), on top of the
+/// plausibility or the force shift.
 fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, args: &ContestArgs, spec: &CheckSpec, req: &ActionRequest, j: &Judged) -> SimResult<ContestRoll> {
     let Some(mine) = j.sheet.as_ref() else { return Ok(ContestRoll::none(Done::fail("actor.sheet"))) };
     let Some(vs) = person_of(req.versus) else { return Ok(ContestRoll::none(Done::fail("versus.none"))) };
-    let Some(theirs) = sheet_of(st, or, vs, j.start) else { return Ok(ContestRoll::none(Done::fail("versus.sheet"))) };
+    let Some(theirs) = opponent_sheet(st, or, vs, j.start) else { return Ok(ContestRoll::none(Done::fail("versus.sheet"))) };
     let dice = DiceSource::new(st.seed, DiceScope::Act);
     let key = act_key(n, Role::Actor).map_err(check_failed)?;
     let own = check_ctx(spec)?;
@@ -736,8 +819,10 @@ fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, args: &ContestArgs,
     Ok(match args {
         ContestArgs::Stealth { signal, active } => {
             let r = or.judge.stealth_vs_attention_with(mine, &theirs, &dice, &key, signal.as_ref(), *active, None, &own).map_err(check_failed)?;
+            // Both outcomes set the mark: a detected actor may still be marked from an earlier hide.
+            let fx = vec![Effect::Hidden { who: me, from: Some(other), hidden: !r.detected }];
             ContestRoll {
-                done: if r.detected { Done::lost("detected", Vec::new()) } else { Done::ok(vec![Effect::Hidden { who: me, from: Some(other), hidden: true }], Span::ZERO) },
+                done: if r.detected { Done::lost("detected", fx) } else { Done::ok(fx, Span::ZERO) },
                 degree: Some(r.hide.degree()),
                 versus_degree: r.seek.as_ref().map(|s| s.degree()),
                 won: Some(!r.detected),
@@ -789,6 +874,20 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
     let j = facts_of(st, or, req, entry, at);
     let verdict = verdict_of(&j, entry);
     let (Some(entry), true, Some(pid)) = (entry, verdict.ok, req.actor.person()) else { return (Outcome::refused(0, verdict), Vec::new()) };
+    carry_out(st, or, exec, req, Accepted { pid, entry, judged: j, verdict })
+}
+
+/// A request the judge accepted: what `carry_out` needs to number, roll and execute it.
+struct Accepted {
+    pid: PersonId,
+    entry: &'static CatalogEntry,
+    judged: Judged,
+    verdict: Verdict,
+}
+
+/// Steps 4-11 of w1 3.7.1 for an accepted request.
+fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, req: &ActionRequest, accepted: Accepted) -> (Outcome, Vec<SimEvent>) {
+    let Accepted { pid, entry, judged: j, verdict } = accepted;
     st.act.n += 1;
     let n = st.act.n;
     if !req.key.is_empty() {
@@ -803,7 +902,9 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
     }
     let start = j.start;
     // Roll (w1 3.7.1 step 5): for a contest entry the p6 contest is the roll, and its handler only
-    // carries out what it decided; any other checked entry makes one plain check.
+    // carries out what it decided; any other checked entry makes one plain check. The judge refuses
+    // what it knows cannot be rolled (`body.impossible`, `args.value`), so an error here is an engine
+    // error: the action is not done, and the text goes to the gap list.
     let contest = match (j.contest.as_ref(), verdict.check.as_ref()) {
         (Some(args), Some(spec)) => Some(contest_after(st, or, n, args, spec, req, &j).unwrap_or_else(|e| ContestRoll::none(Done::error("contest.error", &e)))),
         _ => None,
@@ -910,7 +1011,7 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
     let mut ok = done.ok;
     let mut reason = done.reason;
     if let (Some(e), Some(code)) = (&done.error, &reason) {
-        events.extend(st.gap("sim.action.handler", format!("{pid:?}:{}:{}:{e}", req.verb.as_str(), code.as_str())));
+        events.extend(engine_gap(st, "sim.action.handler", &format!("{pid:?}:{}:{}", req.verb.as_str(), code.as_str()), e));
     }
     let mut effects = done.effects;
     let mut posts = done.post;
@@ -922,8 +1023,11 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
             Ok(ev) => events.extend(ev),
             Err(e) => {
                 ok = false;
-                reason = CodeKey::new("effects.refused").ok();
-                events.extend(st.gap("sim.action.effects", format!("{pid:?}:{}:{e}", req.verb.as_str())));
+                let short = shortage(st, &effects);
+                reason = CodeKey::new(short.map_or("effects.refused", RefusalCode::code)).ok();
+                if short.is_none() {
+                    events.extend(engine_gap(st, "sim.action.effects", &format!("{pid:?}:{}", req.verb.as_str()), &e.to_string()));
+                }
                 effects.clear();
                 posts.clear();
             }
@@ -957,7 +1061,7 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
     let cost = Cost { minutes: done.time.as_minutes_ceil().clamp(0, i64::from(u32::MAX)) as u32, effort_kcal, things: done.things, money: done.money, seconds: done.time.as_seconds_f64() };
     let fail_verdict = || Verdict { ok: false, code: CodeKey::new(format!("handler.{}", req.verb.as_str())).ok(), law: None, reason: reason.clone().or_else(|| CodeKey::new("failed").ok()), cost: None, check: None };
     let out_verdict = if ok { verdict } else { fail_verdict() };
-    events.push(SimEvent::Action { n, actor: req.actor, verb: req.verb.clone(), key: req.key.clone(), done: ok, code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()), cost: cost.clone(), check: check.clone(), degree, start, end, forced: req.forced });
+    events.push(SimEvent::Action { n, actor: req.actor, verb: req.verb.clone(), target: req.target.clone(), versus: entry.contest.and(req.versus), key: req.key.clone(), done: ok, code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()), cost: cost.clone(), check: check.clone(), degree, start, end, forced: req.forced });
     (Outcome { done: ok, n, verdict: out_verdict, check, degree, cost, effects, event: SimpleValue::NULL, seq: None }, events)
 }
 
@@ -975,6 +1079,7 @@ fn household(st: &mut WorldState, pid: PersonId, req: &ActionRequest, j: &Judged
     let pooled = crate::household::pooled_econ(st, pid).unwrap_or_else(|| p.econ.clone());
     let out = match verbs::finish_verb(plan, degree.map(|d| d.value()), &pooled.stock) {
         Ok(o) => o,
+        // Only a degree without a time factor (0) is refused, and no `Degree` has that value.
         Err(e) => return Done::error("handler.error", &e),
     };
     let rent = req.verb.as_str() == verbs::verb::PAY_RENT;
@@ -1131,7 +1236,7 @@ mod tests {
         assert_eq!(errors_in(&[unhandled, uncontested]), ["contest and handler disagree hide", "contest and handler disagree lie"]);
     }
 
-    /// w1 7.10 / 8.7: difficulty, modifier and advantages of the verdict's CheckSpec reach the
+    /// w1 7.10 / 8.7: difficulty, modifier, advantages and tool of the verdict's CheckSpec reach the
     /// actor's own check of every contest.
     #[test]
     fn a_contest_rolls_under_the_check_spec_of_its_verdict() {
@@ -1143,16 +1248,32 @@ mod tests {
             let j = facts_of(&st, &or, &r, Some(row), None);
             let base = verdict_of(&j, Some(row)).check.expect("spec");
             let args = j.contest.clone().expect("args");
+            let tool = |quality: f64| SimpleValue::of(&Tool::new(quality, &[base.skill])).expect("tool");
             let wins = |spec: &CheckSpec| (1..=60).filter(|n| contest_after(&st, &or, *n, &args, spec, &r, &j).expect("contest").won == Some(true)).count();
             let pairs = [
                 ("difficulty", CheckSpec { difficulty: Difficulty::Routine, ..base.clone() }, CheckSpec { difficulty: Difficulty::Extreme, ..base.clone() }),
                 ("modifier", CheckSpec { modifier: 40, ..base.clone() }, CheckSpec { modifier: -40, ..base.clone() }),
                 ("advantage", CheckSpec { advantage: 2, ..base.clone() }, CheckSpec { disadvantage: 2, ..base.clone() }),
+                ("tool", CheckSpec { tool: tool(25.0), ..base.clone() }, CheckSpec { tool: tool(-25.0), ..base.clone() }),
             ];
             for (what, easy, hard) in pairs {
                 let (e, h) = (wins(&easy), wins(&hard));
                 assert!(e > h, "{verb}: {what} does not reach the contest ({e} and {h} of 60 won)");
             }
+        }
+    }
+
+    /// A tool that is no `Tool` record is an error, not a check without a tool.
+    #[test]
+    fn a_malformed_tool_of_a_check_spec_is_an_error() {
+        let spec = CheckSpec::new(SkillId::CRAFT);
+        assert_eq!(check_ctx(&spec).expect("no tool").tool, None);
+        let good = Tool::new(15.0, &[SkillId::CRAFT]);
+        let named = CheckSpec { tool: SimpleValue::of(&good).expect("tool"), ..spec.clone() };
+        assert_eq!(check_ctx(&named).expect("a tool").tool, Some(good));
+        for broken in [SimpleValue::text("a good knife"), SimpleValue::of(&serde_json::json!({"quality": 15.0})).expect("simple")] {
+            let r = check_ctx(&CheckSpec { tool: broken, ..spec.clone() });
+            assert!(matches!(r, Err(SimError::BadInput { what: "check.tool", .. })), "{r:?}");
         }
     }
 
@@ -1173,8 +1294,106 @@ mod tests {
             assert_eq!(check.get("versus_degree").and_then(|v| v.get().as_i64()), Some(i64::from(seek.value())));
             assert_eq!(out.done, !c.detected);
             // The logged row carries the same record (w1 3.7.1 step 10).
-            assert!(matches!(ev.last(), Some(SimEvent::Action { check: Some(logged), .. }) if *logged == check), "{ev:?}");
+            assert!(matches!(ev.last(), Some(SimEvent::Action { check: Some(logged), versus, .. }) if *logged == check && *versus == r.versus), "{ev:?}");
         }
+    }
+
+    /// w1 3.7.1 step 5: `plausibility` reaches the liar's check and `evidence` the listener's.
+    #[test]
+    fn the_args_of_a_lie_reach_the_contest() {
+        let or = oracles(false);
+        let (mut st, me, other) = contest_world(46, &or);
+        for (plausibility, evidence) in [(15.0, 0.0), (0.0, 30.0)] {
+            let mut changed = 0;
+            for _ in 0..40 {
+                let r = against(me, other, "lie", serde_json::json!({"plausibility": plausibility, "evidence": evidence}));
+                let j = facts_of(&st, &or, &r, entry("lie"), None);
+                let (mine, theirs) = (j.sheet.expect("mine"), sheet_of(&st, &or, other, j.start).expect("theirs"));
+                let (out, _) = run(&mut st, &or, &mut NoExecutor, &r, None);
+                let key = act_key(out.n, Role::Actor).expect("key");
+                let dice = DiceSource::new(st.seed, DiceScope::Act);
+                let degrees = |p: f64, e: f64| {
+                    let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &key, p, e).expect("contest");
+                    (c.lie.expect("the liar rolls").degree(), c.probe.expect("the listener rolls").degree(), c.believed)
+                };
+                let (lie, probe, believed) = degrees(plausibility, evidence);
+                let check = out.check.as_ref().expect("record");
+                assert_eq!(out.degree, Some(lie));
+                assert_eq!(check.get("versus_degree").and_then(|v| v.get().as_i64()), Some(i64::from(probe.value())));
+                assert_eq!(check.get("won").and_then(|v| v.get().as_bool()), Some(believed));
+                let plain = degrees(0.0, 0.0);
+                changed += usize::from((plain.0, plain.1) != (lie, probe));
+            }
+            assert!(changed > 0, "plausibility {plausibility}, evidence {evidence}: no roll of 40 shows them");
+        }
+    }
+
+    /// The hidden mark follows the last contest: an observer that detects the hider ends the mark an
+    /// earlier hide left.
+    #[test]
+    fn a_detected_hider_is_not_hidden_any_more() {
+        let or = oracles(false);
+        let (mut st, me, other) = contest_world(47, &or);
+        let (a, b) = (ActorId::Person(me), ActorId::Person(other));
+        let mut found_again = 0;
+        for _ in 0..60 {
+            let before = st.marks.hidden_from(a, b);
+            let (out, _) = run(&mut st, &or, &mut NoExecutor, &against(me, other, "hide", serde_json::json!({})), None);
+            assert!(out.n > 0, "{:?}", out.verdict);
+            assert_eq!(st.marks.hidden_from(a, b), out.done, "action {}", out.n);
+            found_again += usize::from(before && !out.done);
+        }
+        assert!(found_again > 0, "a hidden actor was detected at least once");
+    }
+
+    /// The dead keep their body but are no opponent: the judge refuses the contest, nothing is rolled
+    /// and no trace is left on them.
+    #[test]
+    fn a_dead_person_is_no_opponent() {
+        let or = oracles(false);
+        let (mut st, me, other) = contest_world(48, &or);
+        let at = st.now;
+        crate::life::apply_deaths(&mut st, &[(other, "test".to_string())], at);
+        assert!(st.people.get(other).is_some_and(|p| !p.core.alive && p.body.is_some()));
+        for verb in ["hide", "lie", "wrestle"] {
+            let (out, ev) = run(&mut st, &or, &mut NoExecutor, &against(me, other, verb, serde_json::json!({})), None);
+            assert_eq!(out.verdict.code.as_ref().map(|c| c.as_str()), Some("versus.sheet"), "{verb}");
+            assert!(!out.done && out.n == 0 && out.check.is_none() && ev.is_empty(), "{verb}: {ev:?}");
+        }
+        assert_eq!(st.act.n, 0);
+        assert!(st.marks.lies.is_empty() && st.marks.grabs.is_empty() && st.marks.hidden.is_empty());
+    }
+
+    /// An accepted action whose check or contest cannot be rolled is not done: a stable reason, no
+    /// degree, no effects, and the text of the error as a gap. The judge lets no such request through,
+    /// so the tool of an accepted verdict is broken here.
+    #[test]
+    fn an_action_that_cannot_be_rolled_is_not_done() {
+        let or = oracles(false);
+        let (mut st, me, other) = contest_world(49, &or);
+        let cases = [
+            ("check", serde_json::json!({"skill": "attention"}), "check.error"),
+            ("hide", serde_json::json!({}), "contest.error"),
+            ("lie", serde_json::json!({}), "contest.error"),
+            ("wrestle", serde_json::json!({}), "contest.error"),
+        ];
+        for (verb, args, reason) in cases {
+            let mut r = with_args(req(me, verb), args);
+            r.versus = (verb != "check").then_some(ActorId::Person(other));
+            let row = entry(verb).expect("row");
+            let judged = facts_of(&st, &or, &r, Some(row), None);
+            let mut verdict = verdict_of(&judged, Some(row));
+            assert!(verdict.ok, "{verb}: {verdict:?}");
+            verdict.check.as_mut().expect("spec").tool = SimpleValue::of(&serde_json::json!({"quality": "x"})).expect("tool");
+            let (out, ev) = carry_out(&mut st, &or, &mut NoExecutor, &r, Accepted { pid: me, entry: row, judged, verdict });
+            assert!(!out.done && out.n > 0, "{verb}");
+            assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some(reason), "{verb}");
+            assert_eq!(out.degree, None, "{verb}");
+            assert_eq!(out.check.as_ref().map(|c| c.keys().map(String::as_str).collect::<Vec<_>>()), Some(vec!["skill"]), "{verb}");
+            assert!(out.effects.is_empty(), "{verb}: {:?}", out.effects);
+            assert!(ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.action.handler:") && code.contains(reason))), "{verb}: {ev:?}");
+        }
+        assert!(st.marks.lies.is_empty() && st.marks.grabs.is_empty() && st.marks.hidden.is_empty());
     }
 
     /// w1 3.7.1 step 5: a hider that gives no signal cannot be noticed; without `signal` the
@@ -1205,6 +1424,15 @@ mod tests {
             ("hide", serde_json::json!({"signal": {"distance_m": -1.0}})),
             ("lie", serde_json::json!({"plausibility": "high"})),
             ("lie", serde_json::json!({"evidence": [1]})),
+            // Not an object.
+            ("lie", serde_json::json!("plausibility=30")),
+            ("lie", serde_json::json!([30, 0])),
+            ("hide", serde_json::json!(true)),
+            ("wrestle", serde_json::json!(5)),
+            // A key the contest does not have.
+            ("lie", serde_json::json!({"plausability": 30})),
+            ("hide", serde_json::json!({"plausibility": 30})),
+            ("wrestle", serde_json::json!({"active": true})),
         ];
         for (verb, args) in cases {
             let r = against(me, other, verb, args);
@@ -1222,9 +1450,13 @@ mod tests {
         let (mut st, ids) = world(45, &or);
         let me = ids[0];
         for _ in 0..12 {
-            let r = with_args(req(me, "check"), serde_json::json!({"skill": "attention"}));
+            let mut r = with_args(req(me, "check"), serde_json::json!({"skill": "attention"}));
+            r.target = Some(TargetRef::Actor(ActorId::Person(ids[1])));
+            r.versus = Some(ActorId::Person(ids[1]));
             let sheet = facts_of(&st, &or, &r, entry("check"), None).sheet.expect("sheet");
-            let (out, _) = run(&mut st, &or, &mut NoExecutor, &r, None);
+            let (out, ev) = run(&mut st, &or, &mut NoExecutor, &r, None);
+            // The row names the target of the request, and an opponent only for a contest.
+            assert!(matches!(ev.last(), Some(SimEvent::Action { target, versus: None, .. }) if *target == r.target), "{ev:?}");
             let key = act_key(out.n, Role::Actor).expect("key");
             let want = or.judge.check(&sheet, SkillId::ATTENTION, &DiceSource::new(st.seed, DiceScope::Act), &key, &CheckCtx::default()).expect("check");
             assert_eq!(out.degree, Some(want.degree()));
@@ -1249,5 +1481,45 @@ mod tests {
         assert_eq!(out.verdict.code.as_ref().map(|c| c.as_str()), Some("handler.pay_rent"));
         assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some("effects.refused"));
         assert!(ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.action.effects:"))), "{ev:?}");
+        // The same failure with another text (another landlord) is the same gap: the saved list of
+        // gaps does not grow with every new id or amount.
+        let gaps = st.gaps.len();
+        if let Some(h) = st.people.get_mut(me).and_then(|p| p.econ.home.as_mut()) {
+            h.landlord = Party::Person(PersonId(987_654_322));
+        }
+        let (out, ev) = run(&mut st, &or, &mut NoExecutor, &req(me, "pay_rent"), None);
+        assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some("effects.refused"));
+        assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { .. })), "{ev:?}");
+        assert_eq!(st.gaps.len(), gaps);
+    }
+
+    /// Too little money or too few things is an ordinary refusal with its own reason, not a gap.
+    #[test]
+    fn a_shortage_is_a_refusal_and_not_a_gap() {
+        use we_mind::person::money::{goods, Stock};
+        let or = oracles(false);
+        let (mut st, ids) = world(23, &or);
+        let (me, other) = (ids[2], ids[1]);
+        for pid in [me, other] {
+            // Nobody is placed, so the pair counts as being together (w1 3.29).
+            st.whereabouts.remove(ActorId::Person(pid));
+        }
+        {
+            let p = st.people.get_mut(me).expect("me");
+            p.econ.wallet.cash = Money(37);
+            p.econ.stock = Stock::default();
+        }
+        let gaps = st.gaps.len();
+        let cases = [("money", 500, "cost.money"), ("money", 501, "cost.money"), ("money", 502, "cost.money"), (goods::GROCERIES, 3, "cost.things")];
+        for (what, amount, reason) in cases {
+            let mut r = with_args(req(me, "give"), serde_json::json!({"what": what, "amount": amount}));
+            r.target = Some(TargetRef::Actor(ActorId::Person(other)));
+            let (out, ev) = run(&mut st, &or, &mut NoExecutor, &r, None);
+            assert!(!out.done && out.n > 0 && out.effects.is_empty(), "{what} {amount}: {out:?}");
+            assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some(reason), "{what} {amount}");
+            assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { .. })), "{what} {amount}: {ev:?}");
+        }
+        assert_eq!(st.gaps.len(), gaps);
+        assert_eq!(st.people.get(me).expect("me").econ.wallet.cash, Money(37));
     }
 }

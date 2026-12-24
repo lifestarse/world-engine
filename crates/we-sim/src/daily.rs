@@ -312,9 +312,6 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
         let onscreen = active && p.ext.onscreen.is_some_and(|t| t >= day_start);
         let met_min = core::mem::take(&mut p.ext.met_min);
         let met_cover = core::mem::take(&mut p.ext.met_cover_min);
-        // The day's tracked meals and drinks are in the gut; the counters restart with the day.
-        p.ext.ate_kcal = 0;
-        p.ext.drank_ml = 0;
         let cursor = p.cursor;
         let Some(b) = p.body.as_mut() else { continue };
         let dt = at.since(cursor).as_seconds_f64();
@@ -401,7 +398,15 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
         // too eats, buys and cooks (integration v3, life:WB-12: jobless residents used to keep
         // their cash and larder frozen through every skip and fold).
         if let (true, Some(mut pooled)) = (npc_offscreen, pooled) {
-            let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
+            // A person whose skills cannot be read does not live the day as an unskilled one: the
+            // day is refused and reported, as a refused batch is.
+            let sheet = match we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) {
+                Ok(s) => s,
+                Err(e) => {
+                    out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}")));
+                    continue;
+                }
+            };
             let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: LocalDay(day.0 - 1), end_minute: at.minute().0, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
             // The day is planned with the purse; balances move only through the effects, so the
             // person keeps its own wallet and larder and takes the day's bookkeeping.
@@ -623,7 +628,13 @@ pub(crate) fn sampled_economy(st: &mut WorldState, or: &WorldOracles, site: Site
             continue;
         }
         let Some(mut econ) = crate::household::pooled_econ(st, pid) else { continue };
-        let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
+        let sheet = match we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) {
+            Ok(s) => s,
+            Err(e) => {
+                out.extend(st.gap("sim.rollup.economy", format!("{site:?}:{pid:?}:{e}")));
+                continue;
+            }
+        };
         let mut mind = p.mind.clone();
         let mut net = 0i64;
         for k in 0..n {
@@ -971,6 +982,55 @@ pub fn open_patch(st: &mut WorldState, or: &WorldOracles, site: SiteId, mut req:
         s.patch = Some(run);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod unreadable_skills_tests {
+    use super::*;
+    use crate::tests::{oracles, site_b, world};
+
+    /// A world whose first resident of site b has a job with impossible years of tenure.
+    fn bad_years(or: &WorldOracles) -> (WorldState, PersonId, PersonId) {
+        let (mut st, ids) = world(34, or);
+        let (bad, good) = (ids[5], ids[6]);
+        st.people.get_mut(bad).expect("bad").econ.job.as_mut().expect("job").years = Some(-1.0);
+        (st, bad, good)
+    }
+
+    fn gaps_of(ev: &[SimEvent], prefix: &str) -> usize {
+        ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if code.starts_with(prefix))).count()
+    }
+
+    /// A resident whose skill sheet cannot be built loses the off-screen day with a gap that
+    /// names it; the day used to vanish without a trace. The others live theirs.
+    #[test]
+    fn an_offscreen_day_without_a_skill_sheet_is_a_gap() {
+        let or = oracles(false);
+        let (mut st, bad, good) = bad_years(&or);
+        let clock = st.sites.get(site_b()).expect("site").clock(st.epoch);
+        let day = LocalDay(clock.local(st.now).day.0 + 1);
+        let before = st.people.get(bad).expect("bad").econ.clone();
+        let ev = DailySystem::Economy.run(&mut st, &or, site_b(), day, clock.day_start(day));
+        assert_eq!(gaps_of(&ev, &format!("sim.daily.economy:{bad:?}:")), 1, "{ev:?}");
+        let lived = |pid: PersonId| ev.iter().any(|e| matches!(e, SimEvent::Background { who, .. } if *who == pid));
+        assert!(lived(good) && !lived(bad), "{ev:?}");
+        assert_eq!(st.people.get(bad).expect("bad").econ, before, "the refused day moved nothing");
+    }
+
+    /// The sampled part of a long fold reports the same person instead of leaving its share out
+    /// in silence.
+    #[test]
+    fn a_sampled_share_without_a_skill_sheet_is_a_gap() {
+        let or = oracles(false);
+        let (mut st, bad, good) = bad_years(&or);
+        let clock = st.sites.get(site_b()).expect("site").clock(st.epoch);
+        let first = LocalDay(clock.local(st.now).day.0 + 1);
+        let to = clock.day_start(LocalDay(first.0 + 70));
+        let ev = sampled_economy(&mut st, &or, site_b(), first, 70, to);
+        let site = site_b();
+        assert_eq!(gaps_of(&ev, &format!("sim.rollup.economy:{site:?}:{bad:?}:")), 1, "{ev:?}");
+        assert_eq!(gaps_of(&ev, &format!("sim.rollup.economy:{site:?}:{good:?}:")), 0, "{ev:?}");
+    }
 }
 
 #[cfg(test)]
