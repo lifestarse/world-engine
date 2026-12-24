@@ -1878,7 +1878,8 @@ Lints for every crate (`[workspace.lints]`): `unsafe_code = forbid`, clippy `dis
 HashSet), `disallowed-methods` (std float transcendentals, `f64::mul_add`, `std::time::SystemTime::now`,
 `std::env::var`), `unwrap_used = warn`. CI: `cargo fmt --check`, `cargo clippy --workspace -D warnings`,
 `cargo test --workspace`. Performance checks are `#[ignore]` tests with budgets (planet generation,
-one simulated day of a 500-person settlement, a 20-fighter moment), not part of the default run.
+one simulated day of a 500-person settlement, a 20-fighter moment), not part of the default run;
+`scripts/check.sh` runs every `#[ignore]` test together with the release-profile goldens (item 6).
 
 ---
 
