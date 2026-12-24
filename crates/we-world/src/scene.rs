@@ -143,6 +143,9 @@ pub struct SceneRun {
     /// \[NEW\] Consecutive moments in which no chaser perceived any quarry (chase scenes).
     #[serde(default)]
     pub quarry_unseen: u32,
+    /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already in the event log.
+    #[serde(default)]
+    pub diag_logged: usize,
 }
 
 /// The last ambient reading of a scene: rain heard, daylight (None = not read yet).
@@ -369,13 +372,14 @@ impl<S: EventStore> Engine<S> {
         }
         self.load_ties(&mut s, now);
         we_links::society::load_kin(&mut s, &self.st);
-        {
+        let started = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
-            self.links
-                .scene_start(&mut s, &mut w)
-                .map_err(|e| SceneError::Link(format!("{e:?}")))?;
-        }
+            self.links.scene_start(&mut s, &mut w)
+        };
+        let mut diag_logged = 0;
+        self.log_link_gaps(&s, &mut diag_logged);
+        started.map_err(|e| SceneError::Link(format!("{e:?}")))?;
         let fight_opened = spec.kind == SceneKind::Fight && we_links::fight::open_fight(&mut s);
         let cast: Vec<ActorId> = spec.cast.iter().map(|c| c.actor).collect();
         // Who is already at the place and not cast is known to the scene (not a visitor).
@@ -453,6 +457,7 @@ impl<S: EventStore> Engine<S> {
                 called: BTreeSet::new(),
                 fight_hits: 0,
                 quarry_unseen: 0,
+                diag_logged,
                 amb: Ambient::default(),
             },
         );
@@ -1177,6 +1182,7 @@ impl<S: EventStore> Engine<S> {
                 return self.fail_scene(id, &e);
             }
         };
+        self.log_link_gaps(&run.scene, &mut run.diag_logged);
         let outcomes = events.len() as u32;
         let rows: Vec<moment::FightRow> = events
             .iter()
@@ -2327,6 +2333,7 @@ impl<S: EventStore> Engine<S> {
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
             self.links.scene_end(&mut run.scene, &mut w, log.as_ref())
         };
+        self.log_link_gaps(&run.scene, &mut run.diag_logged);
         let (end, fight_reason, pursuit) = match ended {
             Ok(()) => (end, fight_reason, pursuit),
             Err(e) => {

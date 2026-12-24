@@ -16,10 +16,10 @@ pub const FLASH_PER_THUNDER_HOUR: f64 = 0.054;
 /// \[NEW\] Lightning collection area of one modelled building, km2 (s10 9.4 calibration): IEC 62305-2
 /// Annex A, A_d = L·W + 6H(L + W) + 9πH² for a 10 x 7 m house 4 m high (~930 m2), times the
 /// location factor C_d = 0.5 of a structure among others of the same height \[unverified\].
-/// The roof-strike roll of a day uses the disc passed as `settle_km` (in we-sim and we-links the
-/// footprint of the simulated residents, DECISIONS 24); a strike lands on one given modelled
-/// building with probability min(ROOF_COLLECT_KM2 / disc, 1 / buildings), the rest fall on
-/// unmodelled roofs.
+/// The roof-strike roll of each thunder hour (at most one strike an hour) uses the disc passed as
+/// `settle_km` (in we-sim and we-links the footprint of the simulated residents, DECISIONS 24); a
+/// strike lands on one given modelled building with probability
+/// min(ROOF_COLLECT_KM2 / disc, 1 / buildings), the rest fall on unmodelled roofs.
 pub const ROOF_COLLECT_KM2: f64 = 4.65e-4;
 /// Share of people struck by lightning who die (~90 % survive, Holle et al.).
 pub const STRIKE_DEATH: f64 = 0.1;

@@ -6,16 +6,18 @@ use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, WorldState};
+use crate::wide::DISPLACE_LEVEL;
 use we_checks::{Actor, CheckCtx, Condition, DiceScope, DiceSource, RollKey};
 use we_contracts::actions::{ActionRequest, CheckSpec, CodeKey, Cost, Outcome, TargetRef, Verdict, KEY_REPEAT};
 use we_contracts::effect::{Effect, Party};
 use we_contracts::keys::{GoodId, VerbKey};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world_acts::{ActTargetKind, HookResult};
-use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::scale::{Degree, Difficulty, SkillId};
-use we_core::time::{Instant, Span};
+use we_core::time::{Instant, LocalDay, Span, STD_DAY_MINUTES};
 use we_core::units::Money;
+use we_hazards::local as hz;
 use we_mind::person::verbs::{self, OpenCtx, ResourceLaw, VerbArgs, VerbPlan};
 use we_mind::EffectSource;
 
@@ -129,7 +131,8 @@ pub enum Handler {
     Meet,
     /// The ten household verbs of we-mind.
     Household,
-    /// \[NEW\] Run from fear (s07 8.5, the Flee role's step): home from wherever the person stands.
+    /// \[NEW\] Run from fear (s07 8.5, the Flee role's step): home from wherever the person stands,
+    /// to the kin that took it in when the home is lost, or out into the open (`flee_target`).
     Flee,
     /// \[NEW\] An opposed verb (w1 3.7.4 `contest_after`): the p6 contest rule of the entry decides
     /// the outcome; a loss is `done = false` with its reason and the contest's own effects.
@@ -190,11 +193,46 @@ const D: Option<ActTargetKind> = Some(ActTargetKind::Door);
 /// The verb of the Flee role (we-mind planner step "flee").
 pub const FLEE: &str = "flee";
 
-/// Where a person flees to: its home, when it stands somewhere else (integration v2, F4).
-pub fn flee_target(st: &WorldState, pid: PersonId) -> Option<we_core::id::PlaceId> {
+/// Where a person flees to at `at`: its shelter, when it stands somewhere else (integration v2,
+/// F4). Nobody runs into a house a hazard has just destroyed: a person whose home is lost
+/// (`shelter_of`) runs to the people it moved in with, and one who has no such roof yet runs out
+/// into the nearest place in the open (`RoadOracle::nearest_outdoor`). Who stands in the open
+/// already, or never had a home place, stays where it is.
+pub fn flee_target(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Option<PlaceId> {
     let p = st.people.get(pid)?;
     let here = st.whereabouts.place_of(ActorId::Person(pid))?;
-    p.ext.home.filter(|h| *h != here)
+    let shelter = shelter_of(st, pid, at).or_else(|| {
+        // `homes::assign` moved the person to a new address at once; the place of that address is
+        // known from whoever already lives there.
+        let address = p.ext.address.as_ref()?;
+        crate::homes::residents_of(st, p.core.site, address).into_iter().filter(|o| *o != pid).find_map(|o| shelter_of(st, o, at))
+    });
+    match shelter {
+        Some(roof) => Some(roof).filter(|h| *h != here),
+        None => {
+            p.ext.home?;
+            or.roads.as_ref()?.nearest_outdoor(pid, p.core.site, here)
+        }
+    }
+}
+
+/// The home place of a person when it still gives shelter at `at`. It does not when the hazard
+/// ledger of the site has the place burning or uninhabitable (`DISPLACE_LEVEL`), nor when the person
+/// lost its home less than a standard day ago: losing a home changes `ext.address` at once, but
+/// `ext.home` names the lost place until the place graph is rebuilt (we-world `refresh_places`,
+/// once per standard day). The damage of a household fire is kept by address, not by place, so
+/// this second rule is what covers it.
+fn shelter_of(st: &WorldState, pid: PersonId, at: Instant) -> Option<PlaceId> {
+    let p = st.people.get(pid)?;
+    let home = p.ext.home?;
+    let s = st.sites.get(p.core.site)?;
+    let clock = s.clock(st.epoch);
+    // The daily pass at the end of the local day `displaced.day` took the home.
+    let just_lost = p.ext.displaced.as_ref().is_some_and(|d| at < clock.day_start(LocalDay(d.day.0 + 1)).saturating_add(Span::minutes(STD_DAY_MINUTES)));
+    let lt = clock.local(at);
+    let ledger_min = lt.day.0 * i64::from(s.day_min) + i64::from(lt.minute);
+    let ruined = hz::damage_of(&s.hazards, home).is_some_and(|d| d.level >= DISPLACE_LEVEL);
+    (!just_lost && !ruined && !hz::burning_at(&s.hazards, home, ledger_min)).then_some(home)
 }
 
 /// The static catalogue (w1 3.7.4). Verb ids are English keys; rendering is a client concern.
@@ -553,7 +591,7 @@ fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, entry: Opti
             _ => Some(RefusalCode::PlaceUnknown),
         };
     }
-    if entry.handler == Handler::Flee && flee_target(st, pid).is_none() {
+    if entry.handler == Handler::Flee && flee_target(st, or, pid, start).is_none() {
         f.trip = Some(RefusalCode::PlaceUnknown);
     }
     let mut plan = None;
@@ -793,7 +831,7 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
         },
         Handler::Household => household(st, or, pid, req, &j, degree, target_person, start),
         Handler::ContestAfter => contest_after(st, or, n, entry, req, &j),
-        Handler::Flee => match (flee_target(st, pid), st.whereabouts.place_of(ActorId::Person(pid))) {
+        Handler::Flee => match (flee_target(st, or, pid, start), st.whereabouts.place_of(ActorId::Person(pid))) {
             (Some(home), Some(here)) => {
                 let road = crate::agents::road_between(st, or, pid, here, home);
                 Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: home, pos: None } }], Span::minutes(i64::from(road)))
@@ -1003,4 +1041,145 @@ pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str) -> Option<we_c
     }
     let home = p.ext.home?;
     (work == Some(here) && home != here).then_some(home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{oracles, req, site_a, world};
+    use we_contracts::effect::Location;
+
+    const STREET: PlaceId = PlaceId(80);
+
+    /// A world with one home place per address at site a and everybody of the site on the street.
+    fn on_the_street(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
+        let (mut st, mut ids) = world(seed, or);
+        // the household of the head (first), in creation order
+        ids.retain(|p| st.people.get(*p).is_some_and(|p| p.core.site == site_a()));
+        let addr = |st: &WorldState, p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone()).expect("address");
+        let mut addrs: Vec<_> = ids.iter().map(|p| addr(&st, *p)).collect();
+        addrs.sort();
+        addrs.dedup();
+        let now = st.now;
+        for pid in &ids {
+            let n = addrs.binary_search(&addr(&st, *pid)).expect("listed") as u64;
+            st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + n));
+            apply_effects(&mut st, or, &[Effect::Move { who: ActorId::Person(*pid), to: Location { place: STREET, pos: None } }], None, now).expect("move");
+        }
+        (st, ids)
+    }
+
+    fn today(st: &WorldState) -> LocalDay {
+        st.sites.get(site_a()).expect("site").clock(st.epoch).local(st.now).day
+    }
+
+    fn home(st: &WorldState, pid: PersonId) -> PlaceId {
+        st.people.get(pid).and_then(|p| p.ext.home).expect("home")
+    }
+
+    fn here(st: &WorldState, pid: PersonId) -> Option<PlaceId> {
+        st.whereabouts.place_of(ActorId::Person(pid))
+    }
+
+    /// Review pass 1: a home the hazard ledger has in ruins or on fire is no place to flee to.
+    #[test]
+    fn nobody_flees_into_a_ruined_or_burning_home() {
+        let or = oracles(false);
+        let (mut st, ids) = on_the_street(29, &or);
+        // the head lives alone at its address
+        let me = ids[0];
+        let (h, now, day) = (home(&st, me), st.now, today(&st));
+        assert_eq!(flee_target(&st, &or, me, now), Some(h), "an intact home");
+        let damage = |level: u8| hz::PlaceDamage { level, cause: hz::HazardCause::Quake, day: day.0 };
+        let set = |st: &mut WorldState, level: u8| st.sites.get_mut(site_a()).expect("site").hazards.damage.insert(h, damage(level));
+        set(&mut st, DISPLACE_LEVEL - 1);
+        assert_eq!(flee_target(&st, &or, me, now), Some(h), "damaged but habitable");
+        set(&mut st, 4);
+        assert_eq!(flee_target(&st, &or, me, now), None, "collapsed");
+        let (out, _) = run(&mut st, &or, &mut NoExecutor, &req(me, FLEE), Some(now));
+        assert!(!out.done);
+        assert_eq!(out.verdict.code.as_ref().map(|c| c.as_str()), Some(RefusalCode::PlaceUnknown.code()));
+        assert_eq!(here(&st, me), Some(STREET), "stays in the open");
+        // on fire for ten more minutes
+        let lt = st.clock_of(me).local(now);
+        let until = lt.day.0 * i64::from(lt.day_minutes) + i64::from(lt.minute) + 10;
+        let ledger = &mut st.sites.get_mut(site_a()).expect("site").hazards;
+        ledger.damage.clear();
+        ledger.burning.insert(h, hz::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: day.0, until: Some(until) });
+        assert_eq!(flee_target(&st, &or, me, now), None, "burning");
+        assert_eq!(flee_target(&st, &or, me, now.saturating_add(Span::minutes(11))), Some(h), "the fire is out");
+    }
+
+    /// Review pass 1: a household fire changes the address at once but `ext.home` only when the place
+    /// graph is rebuilt; until then the survivors do not run into the burnt house.
+    #[test]
+    fn nobody_flees_into_the_house_that_burnt_in_the_daily_pass() {
+        let or = oracles(false);
+        let (mut st, ids) = on_the_street(43, &or);
+        let (now, day) = (st.now, today(&st));
+        crate::wide::house_fires(&mut st, &or, site_a(), LocalDay(day.0 - 1), now, 1.0);
+        let alive: Vec<PersonId> = ids.into_iter().filter(|p| st.people.get(*p).is_some_and(|p| p.core.alive)).collect();
+        assert!(!alive.is_empty());
+        for me in &alive {
+            assert_eq!(flee_target(&st, &or, *me, now), None, "{me:?}: every house of the site burnt");
+            let (out, _) = run(&mut st, &or, &mut NoExecutor, &req(*me, FLEE), Some(now));
+            assert!(!out.done);
+            assert_eq!(here(&st, *me), Some(STREET));
+        }
+        // the rebuilt graph names the place of the new address
+        let (me, new) = (alive[0], PlaceId(950));
+        st.people.get_mut(me).expect("me").ext.home = Some(new);
+        assert_eq!(flee_target(&st, &or, me, now.saturating_add(Span::minutes(STD_DAY_MINUTES))), Some(new));
+    }
+
+    /// Review fix (spec-mind-perc:F4): the survivors of a household fire are frightened after they got
+    /// their new addresses, so who panics breaks off its action at once when the hosts' house stands.
+    #[test]
+    fn a_panic_after_a_household_fire_breaks_off_for_the_hosts() {
+        let or = oracles(false);
+        let (base, ids) = on_the_street(31, &or);
+        let day = today(&base);
+        let mut to_hosts = 0;
+        for k in 0..200 {
+            let mut st = base.clone();
+            // the dice are keyed by the day (which houses burn) and the minute (who panics)
+            let at = st.now.saturating_add(Span::minutes(k));
+            let late = at.minute().0 + 600;
+            for pid in &ids {
+                st.people.get_mut(*pid).expect("p").plan.busy_until = late;
+            }
+            crate::wide::house_fires(&mut st, &or, site_a(), LocalDay(day.0 + k), at, 0.4);
+            let acting = crate::agents::actors(&st, Some(site_a()));
+            for me in ids.iter().filter(|p| acting.contains(p)) {
+                let p = st.people.get(*me).expect("p");
+                let runs = p.mind.fear.at(at.minute().0, &or.mind.morale) >= or.mind.morale.flee_threshold && flee_target(&st, &or, *me, at).is_some();
+                assert_eq!(p.plan.busy_until, if runs { at.minute().0 } else { late }, "{me:?} on try {k}");
+                to_hosts += usize::from(runs);
+            }
+        }
+        assert!(to_hosts > 0, "nobody panicked whose hosts' house stands");
+    }
+
+    /// Review pass 1: a person whose home is lost flees to the household members that took it in,
+    /// unless their house is lost too.
+    #[test]
+    fn a_person_who_lost_its_home_flees_to_its_hosts() {
+        let or = oracles(false);
+        let (mut st, ids) = on_the_street(31, &or);
+        let me = ids[0];
+        let (now, day) = (st.now, today(&st));
+        let from = st.people.get(me).and_then(|p| p.ext.address.clone()).expect("address");
+        st.people.get_mut(me).expect("me").ext.displaced = Some(crate::wide::Displaced { day: LocalDay(day.0 - 1), cause: "house_fire".to_string(), from });
+        crate::homes::assign(&mut st);
+        let address = |p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone());
+        let host = ids.iter().copied().find(|p| *p != me && address(*p) == address(me)).expect("moved in with its household");
+        let roof = home(&st, host);
+        assert_ne!(roof, home(&st, me));
+        let mut lost_too = st.clone();
+        let (out, _) = run(&mut st, &or, &mut NoExecutor, &req(me, FLEE), Some(now));
+        assert!(out.done, "{:?}", out.verdict);
+        assert_eq!(here(&st, me), Some(roof));
+        lost_too.sites.get_mut(site_a()).expect("site").hazards.damage.insert(roof, hz::PlaceDamage { level: 4, cause: hz::HazardCause::Quake, day: day.0 });
+        assert_eq!(flee_target(&lost_too, &or, me, now), None);
+    }
 }

@@ -73,6 +73,10 @@ pub struct Site {
     pub g_m_s2: f64,
     pub precip_mm: f64,
     pub t_mean_c: f64,
+    /// \[NEW\] Mean of the coldest month, C (s09 3.2: turf walls and roofs below -10 C). None = a site
+    /// saved before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_cold_c: Option<f64>,
     pub flux_ratio: Option<f64>,
 }
 
@@ -106,6 +110,7 @@ impl Site {
             g_m_s2: G0,
             precip_mm: 800.0,
             t_mean_c: 12.0,
+            t_cold_c: None,
             flux_ratio: Some(1.0),
         }
     }
@@ -278,6 +283,9 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
     } else {
         None
     };
+    // The coldest month of the cell, moved to the elevation of the point by the difference of the means.
+    let cold = cv.t_month_c.iter().copied().fold(f64::INFINITY, f64::min);
+    let t_cold_c = we_core::math::round_to(cold + (s.t_mean_c - cv.t_mean_c), 2);
     Ok(Site {
         lat,
         lon,
@@ -304,6 +312,7 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         g_m_s2: planet.body.gravity_g * G0,
         precip_mm: s.precip_mm,
         t_mean_c: s.t_mean_c,
+        t_cold_c: Some(t_cold_c),
         flux_ratio: Some(planet.body.flux_earth),
     })
 }

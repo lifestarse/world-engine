@@ -307,9 +307,10 @@ pub enum HazardCause {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindFragility {
-    /// Python {level 3: 0.5, level 4: 1.0}.
+    /// Python {level 3: 0.5, level 4: 1.0}; the shares apply to every building class.
     Legacy,
-    /// [NEW] Lognormal fragility around the EF level-3 threshold.
+    /// [NEW] Lognormal fragility per building class (`BuildingClass::wind_curve`; the timber median is
+    /// the EF level-3 threshold).
     #[default]
     Lognormal,
 }

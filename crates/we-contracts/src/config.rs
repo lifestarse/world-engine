@@ -511,6 +511,10 @@ impl Validate for BodyConfig {
         if lv.windows(2).any(|w| w[0] > w[1]) {
             e.push(ConfigError::new("body.arousal_fear_level", InvalidReason::Other("not ascending")));
         }
+        // [NEW] A state without a level has no arousal floor; without the panic one no hazard makes anyone flee.
+        if lv.len() < FearState::ALL.len() {
+            e.push(ConfigError::new("body.arousal_fear_level", InvalidReason::Other("a fear state has no level")));
+        }
         for m in self.arousal_fear_mods.values() {
             rules::share(&mut e, "body.arousal_fear_mods.speech", m.speech);
         }
@@ -1072,6 +1076,16 @@ mod tests {
         assert_eq!(c.scene.step_s, 3.0);
         assert_eq!(c.scene.calm_step_s, 60.0);
         assert_eq!(c.body.max_volume_by_breath[&Breath::Heavy], Some(Volume::Loud));
+    }
+
+    /// Review fix (spec-mind-perc:F4): every fear state needs its arousal level.
+    #[test]
+    fn a_fear_state_without_a_level_is_refused() {
+        for f in FearState::ALL {
+            let mut c = WorldConfig::default();
+            assert!(c.body.arousal_fear_level.remove(f).is_some(), "{f:?} has a default");
+            assert_eq!(c.validate(), vec![ConfigError::new("body.arousal_fear_level", InvalidReason::Other("a fear state has no level"))], "{f:?}");
+        }
     }
 
     /// DECISIONS.md 22 (spec-society:CON-1): space.layout.*, space.residents.* and space.places.* default to the

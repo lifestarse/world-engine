@@ -248,10 +248,12 @@ pub struct HazardStore {
     pub done: Vec<EventId>,             // consequences applied
     pub applied: BTreeMap<EventId, Vec<ActorId>>,   // harmed in-scene (daily must skip them)
     pub damage: BTreeMap<PlaceId, Damage{level: u8 /*1..4*/, cause: HazardKind, day}>,
-    pub burning: BTreeMap<PlaceId, BurnRec{fuel, area_m2: Option<f64>, moisture_pct (1 dp), burning: bool, day}>,
+    pub burning: BTreeMap<PlaceId, BurnRec{fuel, area_m2: Option<f64>, moisture_pct (1 dp), day,
+        until: Option<AbsMinute>}>,     // [NEW] end of the fire, replaces the raw flag `burning: bool`: on fire at minute m iff
+                                        //   m ≤ until (`burning_at`); None = old save, on fire until the ledger forgets the day
     pub prices: BTreeMap<Good, PriceShift{factor (3 dp), since, cause}>,
     pub displaced: BTreeMap<PersonId, {day, cause, home}>,
-    pub fled: BTreeMap<PersonId, {day, cause, from}>,
+    pub fled: BTreeMap<PersonId, {day, cause, from: Option}>,   // [NEW] None = a person without a home
     pub told: Vec<..>, pub flood_m: f64,  // last flood depth (new victims only when water rises)
 }
 pub struct HazardEvent { id: EventId, kind: HazardKind, day: i64, minute: i64, dur_min: i64, near: bool,
@@ -432,8 +434,9 @@ equals the continuous-safe level), `d* ≥ r_fire + r_body`; move toward that po
 2. *Building for spread*: if place kind maps to a use (`fire_spread.KIND_USE`): room = scene place (area side², ceiling
    `ceiling_m(stature)`), plus sibling places (same parent) with known `area_m2` (unknown → gap, excluded); joins = graph
    links between them with `open = door.state == open`.
-3. *Hazard fires* if `fire_ok`: `hazards::place_fires(world, site, at)[place]` with `at` = the scene's start minute, so only
-   a fire still burning at scene start is lit (a burnt-out one is not lit again): place is a room of the building →
+3. *Hazard fires* if `fire_ok`: `hazards::place_fires(world, site, at)[place]` with `at` = the scene's start on the
+   minute scale of the site's ledger (`hazards::ledger_minute`: local days since the epoch [NEW] (DECISIONS 24), not the world
+   minute), so only a fire still burning at scene start is lit (a burnt-out one is not lit again): place is a room of the building →
    `ignite_room` (room fire); else → cells via `add_entries` (label burning grass if fuel = grass else room fire).
 
 **Resolve per moment** (order matters):
@@ -530,7 +533,9 @@ Config parameter `hazards.grain_demand_elasticity` (negative; no default).
 
 **Site:** (planet, lat, lon) → `site_of(planet, lat, lon)`; frequency tables in Earth years scaled by
 `per_year = 365.25·(DAY_S/60)/day_min` (world days per Earth year); cache by (seed, settlement, lat, lon (5 dp), day_min), LRU 16.
-Settlement radius `= sqrt(Σ place area / π)/1000 km`, else `city_km/2`.
+Settlement radius `settle_km = sim_footprint_km(residents)` [NEW] (DECISIONS 24; replaces `sqrt(Σ place area / π)/1000 km`, else
+`city_km/2`): the disc of the plots of the materialised residents, `sqrt(max(1, residents)/3000 per km² / π)` km; daily step and
+scene use the same function.
 
 **daily(world, day):** `start = day` if never stepped else `last+1`; if `day−start+1 > 366` → gap and start = day−365.
 For each day d: hourly weather (`n_h = max(1, round(day_min/60))`, `t0 = d·day_min/60` h), month climate (cached per month),
@@ -545,22 +550,30 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
 * not near, wildfire, volcano_signs → nothing more.
 * flood: if `depth ≤ last flood depth` and not onset → no new victims; else update.
 * hit places: landslide/mudflow/avalanche/lightning_fire → `_hit_places` (n draws `i = floor(u01(e.id,"place",k)·N)`, dedupe;
-  lightning_fire indoor only); house_fire → its place.
-* For every place p: `collapsed` = (not outdoor) ∧ (slide kinds: p ∈ hit | quake/eruption: `u01(e,p,"col") < e.collapse` |
-  storm: `u < {3:0.5, 4:1.0}[level]` — EF median-damage rule: at the threshold half of houses collapse).
+  lightning_fire indoor only); house_fire → its place. [NEW] (DECISIONS 24) lightning_fire makes one draw `u01(e.id,"place",0)` over
+  the modelled buildings, each hit with `min(ROOF_COLLECT_KM2 / disc, 1/buildings)` (disc = `π·settle_km²`); the rest of the draw is a
+  roof that is not modelled (no place hit).
+* For every place p: `collapsed` = (not outdoor) ∧ (slide kinds: p ∈ hit | quake/eruption: `u01(e,p,"col") < share` |
+  storm: `u < share`). [NEW] (DECISIONS 24) `share` is that of the place's building class and roof (`collapse_share_of`):
+  quake: `e.collapse` for timber walls, another class `collapse_share(mmi + shift)`; eruption: `e.collapse` for a timber roof, another
+  roof its own ash-load curve; storm: the lognormal gust curve of the class (`WindFragility::Lognormal`, default), or
+  `{3:0.5, 4:1.0}[level]` for every class under `WindFragility::Legacy` (EF median-damage rule: at the threshold half of houses
+  collapse). Class and roof come from `we_sim::hazards::building_class`, for the daily step and for the scene place.
   Damage level: hit (≠lightning_fire) or collapsed → 4; quake/storm → `min(3, level)`; flood depth `0 | <0.5→1 | <2.0→2 | else 3`;
   tsunami → 4 if `wave_m > site.elev_m` else 0; eruption → 1 if `ash ≥ 0.01 m`. Keep max level per place.
 * lightning_fire / house_fire → hit places burning with fuel timber at the day-state timber moisture.
 * wildfire_reach → outdoor field/yard places burn (fuel e.fuel or grass, moisture e.moisture) with damage 2; indoor places burn
-  with `u01(e,p,"ember") < e.bldg_p` and damage 4.
+  with `u01(e,p,"ember") < e.bldg_p·ember_factor` and damage 4; `ember_factor` of the building class [NEW] (DECISIONS 24): timber 1,
+  earthen and masonry 0.5, concrete 0.2.
 * People (alive, in graph, not harmed in scene for this event, body exists and not `scene_held`): wildfire_reach at burning place
   → fled record. **Harm** `_harm` with `u = u01(e.id, who, "harm")`:
+  - eruption with pyro → killed by pyroclastic cloud, whether or not the place collapsed [NEW] (DECISIONS 24).
   - collapsed: `u < 0.1` → death "under rubble"; `u < 0.1·(1+3) = 0.4` → crush wound; else fall wound (knock).
   - quake: `mmi ≥ 8` → fall wound.
   - storm & outdoor: `u < trees·cover` → crush.
   - flood: `u < drown_share(depth, fast)` → drowned. `drown_share = Φ((ln h − μ)/s)`, fast μ=1.46 s=0.28, slow μ=7.60 s=2.75
     (Jonkman 2008, Nat. Hazards 46:353; fast zone = rise ≥ 0.5 m/h and depth ≥ 2.1 m).
-  - tsunami: `u < e.death` → carried away. eruption with pyro → killed by pyroclastic cloud.
+  - tsunami: `u < e.death` → carried away.
   - slide kinds, place hit, outdoor: `u < 0.7` → buried (death) else crush.
   - thunder outdoor: `p = ng · strike_area_km2(h)`, `strike_area = π·(0.84·30^0.74·max(0.5,h)^0.6)²/1e6` km² (Eriksson 1987,
     I = 30 kA median); `u < p` → `u01(...,"strike") < 0.1` death, else burn wound severity 2 on a random part.
@@ -570,7 +583,11 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   Wounds appended to `body.wounds`; deaths → `apply_deaths`.
 * Displacement: anyone whose home place has damage level ≥ 3 from this day and not yet displaced → record and rebuild housing graph.
 
-**Scene:** `scene_start` stores site + `fired:set`, thunder hour cache. Window `[minute, minute + ceil(step_s/60))`.
+**Scene:** `scene_start` stores site + `fired:set`, thunder hour cache, and `building` = wall and roof class of the scene place
+(`we_sim::hazards::building_class`) [NEW] (DECISIONS 24). Window `[minute, minute + ceil(step_s/60))`, in
+ledger minutes [NEW] (DECISIONS 24): `minute` = scene minute + `HazardScene.ledger_off_min`, the offset of the site's local-day clock
+(`ledger_minute`), fixed at scene start. A `site_of` that fails → gap `hazards.site`; no site facts at all → gap `hazards.no_site`, also
+when only thunder strikes.
 `events_between(m0,m1)` = events with `abs < m1 ∧ abs + dur ≥ m0`.
 **perceive** (adds percepts, sign table `HW.SIGN[sign] = (channel, level, bearing, what)`):
 quake now → vibration (threat) + rumble; tsunami/slide/eruption now → own sign (threat); eruption with ash ≥ 1 mm and outside
@@ -581,11 +598,19 @@ night, and smoke smell if any active far fire's plume (`fire_burn_kg_s(fuel, ros
 `dist·cos(wind_from − bearing)` > 0) reaches `≥ 35 µg/m³`; moment 0 and place damaged → damage sight (level figure).
 **resolve:** for each near event starting in the window, not fired, kind not in {thunder, drought, drought_end, wildfire,
 volcano_signs}: emit `Hazard(kind)` (public), compute collapse for scene place, then for each living actor: fear —
-flood → `threat_from(water, {depth, flow})`; else expected lethality `_expected` (collapsed → 0.1; tsunami → death;
+flood → `threat_from(water, {depth, flow})`; else expected lethality `_expected` (collapsed → 0.1, an eruption max(0.1, death); tsunami → death;
 eruption → death + 0.1·collapse; quake indoor → 0.1·collapse; storm outdoor → trees·cover; slides → 0.7 outdoor / 0.1 indoor)
+(`collapse` = the collapse share of the scene place's building class and roof, not the event's own figure; at least the home-fire
+death share 0.0076 where the event set the scene place burning [NEW] (DECISIONS 24))
 → `threat_from(strike, {lethality})`, key `"fear:{actor}:hazard:{eid}:{moment}"`; harm as above (scene profile); deaths → Death
-event; record actor in `applied[eid]` (daily won't harm them again).
-**Port hazard.at** → kinds now, burning, damage, outdoor.
+event; record actor in `applied[eid]` (daily won't harm them again). [NEW] (DECISIONS 24) Without `building` (a host that set the
+site but not the building) → gap `hazards.no_building`: `Hazard(kind)` is still emitted, fear and harm are skipped and nobody is
+recorded in `applied[eid]`; no default class is assumed. A person a wildfire drives out (`Fled`) is not recorded in `applied[eid]`: the
+daily step settles the loss of the home.
+**scene_end** [NEW] (DECISIONS 24): `applied` goes back into the ledger, and the stored fear (`mind.fear`, s07 8.5) of the living the
+scene's hazards threatened or hurt is raised to 100 × expected lethality, at least the panic floor (90) for who ends the scene in Panic,
+calmed for the minutes since the threat. The scene has rolled its fear save already; there is no second roll.
+**Port hazard.at** → kinds now, burning (`burning_at` the window start), damage, outdoor.
 
 ### 3.7 Space (link_space)
 
@@ -787,6 +812,7 @@ impl LinkRegistry {
 // queries other subsystems call
 fire::power_of(&Scene, FireId) -> f64; fire::flux_at(&Scene, ActorId) -> (f64, Option<FireId>); fire::sources(&Scene) -> Vec<PerceptSource>;
 hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World, site, at); hazards::price_factor(&World, Good) -> f64;
+    // m0, m1 and at are ledger minutes of the site: hazards::ledger_minute(&SiteState, Epoch, Instant) [NEW] (DECISIONS 24)
 space::exit_held(&mut Scene, &[ActorId]) -> BTreeSet<ActorId>; space::push_fight_positions(&mut Scene, &[ActorId]);
 perception::door_width_m(&Scene); perception::understood(&Scene, spk, lst, &Utterance, HearLevel) -> Understanding; perception::crowd_policy(...)
 society::side_guess(&Scene, obs, other) -> SideGuess; society::orders_for(&Scene, pid); society::fear_shift(&Scene, pid);

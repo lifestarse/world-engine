@@ -61,6 +61,12 @@ pub const DAILY_PIPELINE: [DailySystem; 15] = [
     DailySystem::Weather,
 ];
 
+/// Id of the next wound of a body: above every open one. A count of the rows would repeat the id of
+/// an open wound once an older one has healed, and `Body::add_wound` replaces a row with the same id.
+fn next_wound_id(body: &Body) -> we_checks::WoundId {
+    we_checks::WoundId(body.wounds.iter().map(|w| w.id.0).max().unwrap_or(0) + 1)
+}
+
 /// Adds a wound from an effect to a body. Kinds without a mechanical wound row (burn, frost)
 /// are not converted here: the caller routes them to the scene layer.
 pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
@@ -75,7 +81,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
             if w.severity == 0 {
                 return true;
             }
-            let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+            let id = next_wound_id(body);
             let part = w.part.unwrap_or(we_core::scale::BodyPart::Chest);
             let mut bw = we_body::types::Wound::new(id, part, w.kind, w.severity.min(5), 0.0, body.now());
             bw.dirty_water = w.dirty_water;
@@ -87,7 +93,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
     if w.severity == 0 {
         return true;
     }
-    let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+    let id = next_wound_id(body);
     let cw = we_checks::Wound { id, part: w.part.unwrap_or(we_core::scale::BodyPart::Chest), kind, severity: w.severity.min(5), bleed_ml_min: w.bleed_ml_min.max(0.0), age_s: 0.0 };
     let mut sink = Vec::new();
     body.add_check_wound(&cw, &mut sink);

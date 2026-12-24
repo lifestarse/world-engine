@@ -31,8 +31,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused.
-pub const SNAPSHOT_FORMAT: u32 = 3;
+/// daily again and is refused. 4: the hazard state of an open scene carries the offset of the
+/// site's ledger clock (`HazardScene.ledger_off_min`), its building and its frights; a format-3
+/// scene has no offset and would read the ledger on the wrong clock.
+pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +104,23 @@ pub(crate) struct Snapshot {
     /// World-side state of the act families (absent while empty).
     #[serde(default)]
     pub acts_ext: crate::dispatch::ActsExt,
+}
+
+/// Reads a snapshot of this format. The format is checked before the rest is parsed, so a save of
+/// another format is refused as such and not by the first field it lacks.
+pub(crate) fn read_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
+    #[derive(Deserialize)]
+    struct Head {
+        format: u32,
+    }
+    let head: Head = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
+    if head.format != SNAPSHOT_FORMAT {
+        return Err(format!(
+            "snapshot format {} (engine {})",
+            head.format, SNAPSHOT_FORMAT
+        ));
+    }
+    canon::from_json_bytes(bytes).map_err(|e| e.to_string())
 }
 
 fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
@@ -405,6 +424,22 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) {
         let ev = self.st.gap(code, about);
         self.log_sim(ev.into_iter().collect());
+    }
+
+    /// Logs the gaps the links noted in a scene (`Scene.diag`) since the last call: `logged` counts
+    /// the rows already taken over. The world reports each (code, subject) once, as every gap.
+    pub(crate) fn log_link_gaps(&mut self, s: &we_links::Scene, logged: &mut usize) {
+        let evs: Vec<SimEvent> = s
+            .diag
+            .iter()
+            .skip(*logged)
+            .filter_map(|d| {
+                self.st
+                    .report_gap(we_core::gap::Gap::owned(d.code.clone()).about(&d.subject))
+            })
+            .collect();
+        *logged = s.diag.len();
+        self.log_sim(evs);
     }
 
     /// Commits pending rows; with `snapshot` also the state (kept = a save point). A failure
@@ -964,13 +999,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
     pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(format!(
-                "snapshot format {} (engine {})",
-                snap.format, SNAPSHOT_FORMAT
-            ));
-        }
+        let snap = read_snapshot(bytes)?;
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
@@ -1046,6 +1075,25 @@ mod tests {
         s.persons = persons;
         Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new())
             .expect("bare genesis")
+    }
+
+    /// A save of another format is refused by its format, also when an open scene of it lacks a field
+    /// this format requires (a format-3 scene has no `ledger_off_min`).
+    #[test]
+    fn a_snapshot_of_another_format_is_refused_by_its_format() {
+        let mut e = bare(7, 4);
+        let bytes = e.snapshot_bytes().expect("snapshot");
+        assert!(read_snapshot(&bytes).is_ok());
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        old["scenes"] = serde_json::json!([{ "id": 1 }]);
+        let unreadable = serde_json::to_vec(&old).expect("bytes");
+        let err = read_snapshot(&unreadable).err().expect("a scene without its fields");
+        assert!(!err.contains("snapshot format"), "{err}");
+        old["format"] = serde_json::json!(3);
+        let old = serde_json::to_vec(&old).expect("bytes");
+        let want = format!("snapshot format 3 (engine {SNAPSHOT_FORMAT})");
+        assert_eq!(read_snapshot(&old).err(), Some(want.clone()));
+        assert_eq!(e.load_snapshot(&old), Err(want));
     }
 
     /// A world whose snapshot canon refuses (a non-finite number) has no fingerprint and no save

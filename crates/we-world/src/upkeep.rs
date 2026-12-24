@@ -1363,6 +1363,52 @@ mod tests {
         assert_eq!(r.stopped, StopReason::ControlledPersonDied(c));
     }
 
+    /// A gap a link notes in a scene reaches the event log, once: here a tsunami strikes a scene whose
+    /// building class is unknown, so the hazards link skips its harm (ARCHITECTURE.md principle 5).
+    #[test]
+    fn a_gap_of_a_link_is_logged_once() {
+        use we_hazards::local::{HazardEvent, HazardKind, Site};
+        let mut e = bare(62, 5, |_| {});
+        let p = people(&e);
+        let site = e.st.people.get(p[0]).unwrap().core.site;
+        e.st.sites.get_mut(site).unwrap().hazard_site =
+            Some(Site::flat(we_planet::Biome::Grassland));
+        let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        let run = e.scenes.get_mut(&id).unwrap();
+        let start = we_links::hazards::window(&run.scene).0;
+        let h = &mut run.scene.hazards;
+        assert!(h.building.take().is_some(), "the link knows the building");
+        for k in 0..2 {
+            let start = start + k;
+            h.ledger.as_mut().unwrap().events.push(HazardEvent {
+                id: format!("tsunami.test.{k}"),
+                day: start.div_euclid(1440),
+                minute: start.rem_euclid(1440),
+                dur_min: 5,
+                near: true,
+                start,
+                data: HazardKind::Tsunami {
+                    wave_m: 3.0,
+                    death: 1.0,
+                    mw: 8.5,
+                },
+            });
+        }
+        e.advance(Span::minutes(5)).unwrap();
+        assert!(!e.open_scenes().contains(&id), "20 moments of 6 s are over");
+        let gaps = e
+            .god()
+            .events_of::<we_sim::SimEvent>()
+            .unwrap()
+            .into_iter()
+            .filter(|ev| matches!(ev, we_sim::SimEvent::Gap { code } if code.starts_with("hazards.no_building:")))
+            .count();
+        assert_eq!(gaps, 1, "two waves, one missing building");
+        for q in [p[0], p[1]] {
+            assert!(e.st.people.get(q).unwrap().core.alive, "no harm without a class");
+        }
+    }
+
     #[test]
     fn a_far_skip_demotes_to_statistical() {
         let mut e = bare(3, 2, |c| {

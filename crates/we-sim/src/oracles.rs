@@ -68,6 +68,12 @@ pub trait RoadOracle {
     /// Minutes from `from` to `to` inside a site for the person `who`; None = unknown or no route
     /// (the lead is then 0, w1 3.14).
     fn road_minutes(&self, who: we_core::id::PersonId, site: we_core::id::SiteId, from: we_core::id::PlaceId, to: we_core::id::PlaceId) -> Option<f64>;
+    /// \[NEW\] (spec-mind-perc:F4) The place in the open on dry land that `who` reaches soonest from
+    /// `from`: where a person runs whose home is lost. None = `from` is in the open already, nothing
+    /// outside can be reached, or this oracle does not know which places are outdoors.
+    fn nearest_outdoor(&self, _who: we_core::id::PersonId, _site: we_core::id::SiteId, _from: we_core::id::PlaceId) -> Option<we_core::id::PlaceId> {
+        None
+    }
 }
 
 /// \[NEW\] Roads from the we-space place graphs of the sites, walked at `WALK_KMH` (s09 3.5).
@@ -90,6 +96,20 @@ impl RoadOracle for GraphRoads {
         let walk = |_k: we_contracts::scales::LinkKind, _m: we_contracts::scales::PlaceMedium, _p: &we_contracts::space::Place| Some(we_space::transport::WALK_KMH / 3.6);
         let t = we_space::route::route_minutes(g, &r, &walk, None, None, &self.opts).ok()?;
         (t.minutes.is_finite() && t.minutes >= 0.0).then_some(t.minutes)
+    }
+
+    fn nearest_outdoor(&self, who: we_core::id::PersonId, site: we_core::id::SiteId, from: we_core::id::PlaceId) -> Option<we_core::id::PlaceId> {
+        use we_contracts::scales::{Light, PlaceMedium};
+        let g = self.graphs.get(&site)?;
+        if g.place(from).ok()?.light == Light::Outdoor {
+            return None;
+        }
+        g.places
+            .iter()
+            .filter(|p| p.light == Light::Outdoor && p.medium == PlaceMedium::Land)
+            .filter_map(|p| Some((self.road_minutes(who, site, from, p.id)?, p.id)))
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, p)| p)
     }
 }
 

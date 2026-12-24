@@ -1,3 +1,4 @@
+use crate::fire::FireBody;
 use crate::fixtures::*;
 use crate::hazards;
 use crate::ids::{PortFail, PortId, Target};
@@ -15,7 +16,11 @@ fn site() -> SiteId {
 
 fn world_with(events: Vec<HazardEvent>) -> (WorldState, LinkWorldData) {
     let (mut st, data) = world();
-    let mut ss = SiteState::new(site(), 45.0, 10.0, start());
+    // The events of these tests are stamped in scene minutes. The ledger counts minutes of the
+    // site's local days since the epoch, so the site stands on the prime meridian of a world whose
+    // epoch is minute 0: there both clocks agree.
+    st.epoch = we_core::time::Epoch::new(we_core::time::Instant::at_minute(0));
+    let mut ss = SiteState::new(site(), 45.0, 0.0, start());
     ss.hazards.events = events;
     ss.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
     st.sites.insert(site(), ss);
@@ -193,6 +198,31 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         seen.insert(in_scene);
     }
     assert!(seen.len() >= 2, "the events must not all end alike: {seen:?}");
+}
+
+#[test]
+fn scene_start_takes_the_building_class_from_the_settlement() {
+    // spec-body-env:SPEC5-05: the class follows the settlement's tech level and housing (s09 3.2).
+    // None of these is the default pair (Timber, Timber) that a medieval grassland house gets.
+    use we_contracts::genesis::TechTier;
+    use we_hazards::local::BuildingClass;
+    use we_hazards::physics::volcano::RoofClass;
+    let cases = [
+        (TechTier::Modern, true, (BuildingClass::Concrete, RoofClass::RcOld)),
+        (TechTier::Modern, false, (BuildingClass::Masonry, RoofClass::Timber)),
+        (TechTier::Industrial, false, (BuildingClass::Masonry, RoofClass::Sap)),
+    ];
+    for (tech, urban, want) in cases {
+        let (mut st, mut data) = world_with(vec![]);
+        let ss = st.sites.get_mut(site()).unwrap();
+        ss.tech = tech;
+        ss.urban = urban;
+        let mut s = room("building_class");
+        s.site = Some(site());
+        add(&mut s, 1, 3.0, 3.0);
+        begin(&mut s, &mut st, &mut data);
+        assert_eq!(s.hazards.building, Some(want), "{tech:?}, urban {urban}");
+    }
 }
 
 #[test]
@@ -774,13 +804,12 @@ fn the_same_storm_harms_by_the_building_class_of_the_scene() {
 }
 
 /// Review fix (spec-body-env:SPEC5-02): a ledger row whose fire ended earlier the same day (the
-/// daily step drops it only at the end of the day) is not a burning place for the hazard.at port
-/// or the world fire query; a fire still burning is.
+/// daily step drops it only at the end of the day) is not a burning place for the hazard.at port,
+/// the world fire query or the fire layer of the started scene; a fire still burning is.
 #[test]
 fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
-    let run = |until: i64| {
+    let run = |mut s: Scene, until: i64| {
         let (mut st, mut data) = world_with(vec![]);
-        let mut s = scene("burnt_out");
         s.site = Some(site());
         add(&mut s, 1, 5.0, 5.0);
         let row = we_hazards::local::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 0, until: Some(until) };
@@ -789,9 +818,15 @@ fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
         let w0 = hazards::window(&s).0;
         assert_eq!(w0, 600);
         let port = reg.call_port(&mut s, pid(1), PortId::HazardAt, &PortCall::default()).data["burning"];
+        // what hazard_fires lit: burning cells outdoors, the burning room indoors (a hearth or a
+        // lamp of the place is a source, not a cell, so it does not count)
+        let cells = s.fire.fires.values().any(|f| f.lit() && matches!(f.body, FireBody::Cell(_)));
+        let room = s.fire.room.as_ref().is_some_and(|r| r.any_burning());
         let w = LinkWorld::new(&mut st, &mut data);
-        (port, hazards::place_fires(&w, site(), w0).contains_key(&s.place))
+        (port, hazards::place_fires(&w, site(), w0).contains_key(&s.place), cells, room)
     };
-    assert_eq!(run(500), (0.0, false), "burnt out at 08:20, the scene opens at 10:00");
-    assert_eq!(run(700), (1.0, true), "still burning at 10:00");
+    assert_eq!(run(scene("burnt_out"), 500), (0.0, false, false, false), "burnt out at 08:20, the scene opens at 10:00");
+    assert_eq!(run(scene("burnt_out"), 700), (1.0, true, true, false), "still burning at 10:00");
+    assert_eq!(run(room("burnt_out_room"), 500), (0.0, false, false, false), "the room burnt out at 08:20");
+    assert_eq!(run(room("burnt_out_room"), 700), (1.0, true, false, true), "the room still burns at 10:00");
 }

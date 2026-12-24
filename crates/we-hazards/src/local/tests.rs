@@ -338,6 +338,12 @@ fn site_from_planet() {
     let s = site_of(&p, lat, lon).unwrap();
     assert_eq!(slope_at(&p, lat, lon).unwrap(), s.slope_deg);
     assert_eq!(s, site_of(&p, lat, lon).unwrap());
+    // the coldest month of the cell, as far below the point's mean as below the cell's
+    let cell = p.cell(s.cell).unwrap();
+    let cold = cell.t_month_c.iter().copied().fold(f64::INFINITY, f64::min);
+    let t_cold = s.t_cold_c.expect("the planet knows its months");
+    assert!(((s.t_mean_c - t_cold) - (cell.t_mean_c - cold)).abs() < 0.011, "{t_cold} at mean {}, cell {cold} at {}", s.t_mean_c, cell.t_mean_c);
+    assert!(t_cold <= s.t_mean_c + 0.02);
     // item 21: slope_at's one refine call is identical to site_of's first (city, n=9)
     let (z, sp) = super::site::city_patch(&p, lat, lon).unwrap();
     let direct = p.refine(lat, lon, we_planet::RefineLevel::City, 9).unwrap();
@@ -727,36 +733,81 @@ fn hit_by(places: &[PlaceInfo], ev: &HazardEvent) -> (usize, usize) {
 /// own (timber) share.
 #[test]
 fn building_classes_meet_hazards_differently() {
+    use we_environ::dwelling::{RoofMat, WallMat};
     let n = 400;
     let timber = buildings(n, BuildingClass::Timber, RoofClass::Timber);
+    let classes = [BuildingClass::Timber, BuildingClass::Earthen, BuildingClass::Masonry, BuildingClass::Concrete];
+    let of = |class: BuildingClass, ev: &HazardEvent| hit_by(&buildings(n, class, RoofClass::Timber), ev);
+    // the count of a class against its expected share (4 sigma)
+    let near = |what: &str, got: usize, share: f64| {
+        let e = share * n as f64;
+        assert!((got as f64 - e).abs() < 4.0 * e.sqrt() + 2.0, "{what}: {got} of {n} at share {share}");
+    };
+    let collapse_share = crate::physics::quake::collapse_share;
     let mmi = 8.5;
-    let quake = ev_at("quake.d3.0", 3, 600, 1, HazardKind::Quake { mw: 6.5, dist_km: 20.0, mmi, collapse: round_to(crate::physics::quake::collapse_share(mmi), 4), main: true, level: 2 });
-    let (t_q, _) = hit_by(&timber, &quake);
-    let (e_q, _) = hit_by(&buildings(n, BuildingClass::Earthen, RoofClass::Timber), &quake);
-    let (c_q, _) = hit_by(&buildings(n, BuildingClass::Concrete, RoofClass::RcOld), &quake);
-    assert!(e_q > t_q && t_q > c_q, "quake collapses: earthen {e_q}, timber {t_q}, concrete {c_q}");
-    // the default class is the event's share
-    let share = round_to(crate::physics::quake::collapse_share(mmi), 4);
-    assert!((t_q as f64 - share * n as f64).abs() < 4.0 * (share * n as f64).sqrt() + 2.0, "{t_q} of {n} at share {share}");
-    let storm = ev_at("storm.d3.0", 3, 600, 60, HazardKind::Storm { gust_ms: 132.0 * MPH, level: 3, trees: 0.0, cover: 0.0 });
-    let (t_s, _) = hit_by(&timber, &storm);
-    let (m_s, _) = hit_by(&buildings(n, BuildingClass::Masonry, RoofClass::Timber), &storm);
-    assert!(t_s > n as usize / 4 && m_s < t_s / 4, "storm at the timber median: timber {t_s}, masonry {m_s}");
+    let share = round_to(collapse_share(mmi), 4);
+    let quake = ev_at("quake.d3.0", 3, 600, 1, HazardKind::Quake { mw: 6.5, dist_km: 20.0, mmi, collapse: share, main: true, level: 2 });
+    let [t_q, e_q, m_q, c_q] = classes.map(|c| of(c, &quake).0);
+    assert!(e_q > m_q && m_q > t_q && t_q > c_q, "quake collapses: earthen {e_q}, masonry {m_q}, timber {t_q}, concrete {c_q}");
+    // the default class is the event's share, the others shift the intensity (+2, +1, -1)
+    near("quake timber", t_q, share);
+    near("quake earthen", e_q, collapse_share(mmi + 2.0));
+    near("quake masonry", m_q, collapse_share(mmi + 1.0));
+    near("quake concrete", c_q, collapse_share(mmi - 1.0));
+    // a gust at the timber median (132 mph): earth walls mostly fail, masonry and concrete mostly stand
+    let gust_ms = 132.0 * MPH;
+    let storm = ev_at("storm.d3.0", 3, 600, 60, HazardKind::Storm { gust_ms, level: 3, trees: 0.0, cover: 0.0 });
+    let [t_s, e_s, m_s, c_s] = classes.map(|c| of(c, &storm).0);
+    assert!(e_s > t_s && t_s > n as usize / 4 && m_s < t_s / 4 && m_s > c_s, "storm at the timber median: earthen {e_s}, timber {t_s}, masonry {m_s}, concrete {c_s}");
+    near("storm timber", t_s, 0.5);
+    near("storm earthen", e_s, wind_fragility(gust_ms, 110.0 * MPH, 0.1));
+    near("storm masonry", m_s, wind_fragility(gust_ms, 152.0 * MPH, 0.1));
+    near("storm concrete", c_s, wind_fragility(gust_ms, 200.0 * MPH, 0.1));
     let ash = ev_at("eruption.d3.0", 3, 600, 60, HazardKind::Eruption { vei: 5.0, dist_km: 30.0, wet: false, ash_m: 0.2, collapse: round_to(crate::physics::volcano::ash_collapse_share(0.2, 9.80665, false, RoofClass::Timber), 4), pyro: false, death: 0.0 });
-    let (t_a, _) = hit_by(&timber, &ash);
+    let (t_a, _) = of(BuildingClass::Timber, &ash);
     let (s_a, _) = hit_by(&buildings(n, BuildingClass::Timber, RoofClass::Sap), &ash);
     assert!(s_a > 4 * t_a.max(1), "ash 0.2 m: sheet roofs {s_a}, timber roofs {t_a}");
-    let front = ev_at("wildfire_reach.d3.wf1", 3, 600, 1440, HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p: 0.8 });
-    let (_, t_f) = hit_by(&timber, &front);
-    let (_, c_f) = hit_by(&buildings(n, BuildingClass::Concrete, RoofClass::RcOld), &front);
-    assert!(t_f > 2 * c_f && c_f > 0, "embers: timber {t_f}, concrete {c_f}");
+    let bldg_p = 0.8;
+    let front = ev_at("wildfire_reach.d3.wf1", 3, 600, 1440, HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p });
+    let [t_f, e_f, m_f, c_f] = classes.map(|c| of(c, &front).1);
+    // same places and dice, same factor: earth and masonry walls catch in exactly the same houses
+    assert_eq!(e_f, m_f);
+    assert!(t_f > e_f && m_f > c_f && c_f > 0, "embers: timber {t_f}, earthen {e_f}, masonry {m_f}, concrete {c_f}");
+    near("embers timber", t_f, bldg_p);
+    near("embers earthen", e_f, bldg_p * 0.5);
+    near("embers concrete", c_f, bldg_p * 0.2);
     // wall and roof materials map onto the classes
-    assert_eq!(BuildingClass::of_wall(we_environ::dwelling::WallMat::Adobe), BuildingClass::Earthen);
-    assert_eq!(BuildingClass::of_wall(we_environ::dwelling::WallMat::Brick), BuildingClass::Masonry);
-    assert_eq!(roof_class_of(we_environ::dwelling::RoofMat::Metal), RoofClass::Sap);
-    // an old graph without classes reads the default class
-    let old: PlaceInfo = serde_json::from_str(r#"{"id":5,"indoor":true,"home":null}"#).unwrap();
-    assert_eq!((old.class, old.roof), (BuildingClass::Timber, RoofClass::Timber));
+    for (wall, class) in [
+        (WallMat::Log, BuildingClass::Timber),
+        (WallMat::Wattle, BuildingClass::Timber),
+        (WallMat::Adobe, BuildingClass::Earthen),
+        (WallMat::Turf, BuildingClass::Earthen),
+        (WallMat::Stone, BuildingClass::Masonry),
+        (WallMat::Brick, BuildingClass::Masonry),
+        (WallMat::Concrete, BuildingClass::Concrete),
+    ] {
+        assert_eq!(BuildingClass::of_wall(wall), class, "{wall:?}");
+    }
+    for (roof, class) in [
+        (RoofMat::Metal, RoofClass::Sap),
+        (RoofMat::Concrete, RoofClass::RcOld),
+        (RoofMat::Thatch, RoofClass::Timber),
+        (RoofMat::Bark, RoofClass::Timber),
+        (RoofMat::Shingles, RoofClass::Timber),
+        (RoofMat::Tiles, RoofClass::Timber),
+        (RoofMat::Turf, RoofClass::Timber),
+        (RoofMat::Earth, RoofClass::Timber),
+    ] {
+        assert_eq!(roof_class_of(roof), class, "{roof:?}");
+    }
+    // a place without its class or roof is rejected, not read as light timber
+    let full = serde_json::to_value(timber[0]).unwrap();
+    assert_eq!(serde_json::from_value::<PlaceInfo>(full.clone()).unwrap(), timber[0]);
+    for key in ["class", "roof"] {
+        let mut v = full.clone();
+        assert!(v.as_object_mut().unwrap().remove(key).is_some(), "{key} is written");
+        assert!(serde_json::from_value::<PlaceInfo>(v).is_err(), "a place without {key} must be rejected");
+    }
 }
 
 /// Review fix (spec-mind-perc:F4): the daily pass reports the threat an event posed to each person
@@ -796,4 +847,57 @@ fn daily_reports_the_threat_to_people_caught() {
     let at_home: BTreeSet<PersonId> = people.iter().filter(|p| p.place == Some(home)).map(|p| p.id).collect();
     assert_eq!(th.keys().copied().collect::<BTreeSet<_>>(), at_home);
     assert!(th.values().all(|x| *x == HOME_FIRE_DEATH_SHARE && *x > 0.0));
+}
+
+/// Review fix (spec-body-env:SPEC5-05, spec-mind-perc:F4): in a house that stands, the threat is the
+/// collapse lethality times the collapse share of that house's own class (quake) or roof (ash), and
+/// not the event's timber share. The daily pass and a scene agree on it.
+#[test]
+fn threat_reads_the_collapse_share_of_the_building() {
+    use crate::physics::quake::{collapse_share, COLLAPSE_LETHALITY};
+    use crate::physics::volcano::ash_collapse_share;
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let d = dice(4);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    // Checks 60 houses of one class and roof, one resident each, against the threat `standing`
+    // expected in a house that did not collapse.
+    let check = |ev: &HazardEvent, class: BuildingClass, roof: RoofClass, standing: f64| {
+        let places = buildings(60, class, roof);
+        let people: Vec<PersonInfo> = places.iter().enumerate().map(|(i, p)| PersonInfo { id: PersonId(i as u64), place: Some(p.id), home: p.home, height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false }).collect();
+        let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &[], dice: &d, params: &params };
+        let mut l = HazardLedger::new();
+        l.events.push(ev.clone());
+        let fx = daily(&mut l, &ctx, ev.day);
+        let collapsed: BTreeSet<PlaceId> = fx.iter().filter_map(|e| if let WorldEffect::PlaceDamaged { event, place, damage } = e { (*event == ev.id && damage.level == 4).then_some(*place) } else { None }).collect();
+        assert!(collapsed.len() < places.len(), "{class:?} {roof:?}: no house stands");
+        let mut l = HazardLedger::new();
+        l.events.push(ev.clone());
+        let mut actors: Vec<SceneActor> = people.iter().map(|p| SceneActor { person: p.id, place: p.place, height_m: p.height_m, mass_kg: p.mass_kg, alive: true, threat: 0.0 }).collect();
+        scene_resolve(&mut l, &ctx, (ev.day * 1440, (ev.day + 1) * 1440), &mut actors);
+        for (p, a) in people.iter().zip(&actors) {
+            let down = p.place.is_some_and(|h| collapsed.contains(&h));
+            let want = if down { COLLAPSE_LETHALITY } else { standing };
+            assert_eq!(a.threat, want, "scene, {class:?} {roof:?} {:?}, collapsed {down}", p.id);
+            let dead = fx.iter().any(|e| matches!(e, WorldEffect::Death { person, .. } if *person == p.id));
+            assert!(down || !dead, "{class:?} {roof:?} {:?} died in a standing house", p.id);
+            let got: Vec<f64> = fx.iter().filter_map(|e| if let WorldEffect::Threat { event, person, lethality } = e { (*event == ev.id && *person == p.id).then_some(*lethality) } else { None }).collect();
+            assert_eq!(got, if dead { vec![] } else { vec![want] }, "daily, {class:?} {roof:?} {:?}, collapsed {down}", p.id);
+        }
+    };
+    let mmi = 8.5;
+    let collapse = round_to(collapse_share(mmi), 4);
+    let quake = ev_at("quake.d3.0", 3, 600, 1, HazardKind::Quake { mw: 6.5, dist_km: 20.0, mmi, collapse, main: true, level: 2 });
+    check(&quake, BuildingClass::Timber, RoofClass::Timber, COLLAPSE_LETHALITY * collapse);
+    check(&quake, BuildingClass::Earthen, RoofClass::Timber, COLLAPSE_LETHALITY * round_to(collapse_share(mmi + 2.0), 4));
+    check(&quake, BuildingClass::Masonry, RoofClass::Timber, COLLAPSE_LETHALITY * round_to(collapse_share(mmi + 1.0), 4));
+    check(&quake, BuildingClass::Concrete, RoofClass::RcOld, COLLAPSE_LETHALITY * round_to(collapse_share(mmi - 1.0), 4));
+    // ash: the roof class decides, on top of the event's own death share
+    let (ash_m, death) = (0.2, 0.01);
+    let ash_share = |roof: RoofClass| round_to(ash_collapse_share(ash_m, site.g_m_s2, false, roof), 4);
+    let ash = ev_at("eruption.d3.0", 3, 600, 60, HazardKind::Eruption { vei: 5.0, dist_km: 30.0, wet: false, ash_m, collapse: ash_share(RoofClass::Timber), pyro: false, death });
+    assert!(ash_share(RoofClass::Sap) > 4.0 * ash_share(RoofClass::Timber));
+    check(&ash, BuildingClass::Timber, RoofClass::Timber, death + COLLAPSE_LETHALITY * ash_share(RoofClass::Timber));
+    check(&ash, BuildingClass::Timber, RoofClass::Sap, death + COLLAPSE_LETHALITY * ash_share(RoofClass::Sap));
 }

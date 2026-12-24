@@ -9,7 +9,7 @@ use crate::events::SimEvent;
 use crate::life::apply_deaths;
 use crate::oracles::{WeatherOracle, WorldOracles};
 use crate::state::WorldState;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use we_checks::saves::SaveEffect;
 use we_checks::{DiceScope, DiceSource, RollKey};
 use we_contracts::effect::Effect;
@@ -42,22 +42,47 @@ pub fn sim_footprint_km(residents: usize) -> f64 {
 
 /// \[NEW\] (s10 9.8, spec-body-env:SPEC5-05) Structural and roof class of a building of a site: the
 /// s09 3.2 wall and roof materials (`we_environ::dwelling`) of a flat block or a house at the site's
-/// tech level and climate. The hazard site has no cold-month mean, so the s09 3.2 default
-/// (t_cold = t_mean) applies; it only decides turf walls (a mean below -10 C).
+/// tech level and climate. The coldest month decides turf walls and roofs (below -10 C); a site
+/// without it (saved before `t_cold_c` was kept) takes the s09 3.2 default, t_cold = t_mean.
 pub fn building_class(tech: TechTier, hsite: &hz::Site, flat: bool) -> (BuildingClass, RoofClass) {
-    let climate = DwellingClimate { t_mean_c: Some(hsite.t_mean_c), t_cold_c: None, precip_mm: Some(hsite.precip_mm), biome: Some(hsite.biome), slope_deg: Some(hsite.slope_deg) }.nums();
+    let climate = DwellingClimate { t_mean_c: Some(hsite.t_mean_c), t_cold_c: hsite.t_cold_c, precip_mm: Some(hsite.precip_mm), biome: Some(hsite.biome), slope_deg: Some(hsite.slope_deg) }.nums();
     let class = if flat { HousingClass::Flat } else { HousingClass::House };
     (BuildingClass::of_wall(wall_material(class, tech, &climate)), hz::roof_class_of(roof_material(class, tech, &climate)))
 }
 
-/// Whether a place of a site is a flat block: its living residents' address has a flat number
-/// (w1 3.18.1); a place nobody of the site lives in has the site's housing (`urban`: flats).
-pub fn is_flat(st: &WorldState, site: SiteId, place: PlaceId) -> bool {
-    let mut lived = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site && p.ext.home == Some(place)).filter_map(|(_, p)| p.ext.address.as_ref());
-    match lived.next() {
-        Some(a) => a.flat.is_some(),
-        None => st.sites.get(site).is_some_and(|s| s.urban),
+/// The homes of a site's living residents and whether each is a flat block (w1 3.18.1): the first
+/// resident with an address decides, a flat number in it means a flat; a home whose residents have
+/// no address has the site's housing (`urban`: flats).
+fn flat_homes(st: &WorldState, site: SiteId) -> BTreeMap<PlaceId, bool> {
+    let mut seen: BTreeMap<PlaceId, Option<bool>> = BTreeMap::new();
+    for (_, p) in st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site) {
+        let Some(home) = p.ext.home else { continue };
+        let flat = seen.entry(home).or_insert(None);
+        *flat = flat.or(p.ext.address.as_ref().map(|a| a.flat.is_some()));
     }
+    let urban = is_urban(st, site);
+    seen.into_iter().map(|(home, flat)| (home, flat.unwrap_or(urban))).collect()
+}
+
+fn is_urban(st: &WorldState, site: SiteId) -> bool {
+    st.sites.get(site).is_some_and(|s| s.urban)
+}
+
+/// Whether a place of a site is a flat block, by the rule of the daily pass (`flat_homes`); a place
+/// nobody of the site lives in has the site's housing.
+pub fn is_flat(st: &WorldState, site: SiteId, place: PlaceId) -> bool {
+    flat_homes(st, site).get(&place).copied().unwrap_or_else(|| is_urban(st, site))
+}
+
+/// The settlement graph of the daily pass: one indoor place per home, with its building.
+fn home_places(st: &WorldState, site: SiteId, tech: TechTier, hsite: &hz::Site) -> Vec<PlaceInfo> {
+    flat_homes(st, site)
+        .into_iter()
+        .map(|(home, flat)| {
+            let (class, roof) = building_class(tech, hsite, flat);
+            PlaceInfo { id: home, indoor: true, home: Some(home), class, roof }
+        })
+        .collect()
 }
 
 /// Hazard dice of one site \[NEW\] (integration v2, life:WB-04): the world's hazard scope under
@@ -133,30 +158,16 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
         return out;
     }
     let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month, missing: core::cell::RefCell::new(Vec::new()) };
-    // Settlement graph: one indoor place per home, residents at home unless held by a scene.
+    // Settlement graph: one indoor place per home, residents at home unless held by a scene, wherever
+    // they stand: we-sim has no place graph to say what another place is (requests/we-sim.md 32, 35).
     let residents = st.residents(site);
-    let urban = st.sites.get(site).is_some_and(|s| s.urban);
-    // home -> flat block, as `is_flat` decides it: the first resident address seen, else `urban`
-    let mut homes: std::collections::BTreeMap<PlaceId, Option<bool>> = std::collections::BTreeMap::new();
+    let places = home_places(st, site, tech, &hsite);
     let mut people: Vec<PersonInfo> = Vec::new();
     for pid in &residents {
         let Some(p) = st.people.get(*pid) else { continue };
-        if let Some(h) = p.ext.home {
-            let flat = homes.entry(h).or_insert(None);
-            if flat.is_none() {
-                *flat = p.ext.address.as_ref().map(|a| a.flat.is_some());
-            }
-        }
         let (h_m, kg) = p.body.as_ref().map(|b| (b.profile.cm / 100.0, b.profile.kg)).unwrap_or((1.7, 70.0));
         people.push(PersonInfo { id: *pid, place: p.ext.home, home: p.ext.home, height_m: h_m, mass_kg: kg, alive: p.core.alive, in_scene: p.scene_held.is_some() });
     }
-    let places: Vec<PlaceInfo> = homes
-        .iter()
-        .map(|(h, flat)| {
-            let (class, roof) = building_class(tech, &hsite, flat.unwrap_or(urban));
-            PlaceInfo { id: *h, indoor: true, home: Some(*h), class, roof }
-        })
-        .collect();
     let tables = hz::tables_for(&hsite, f64::from(day_min));
     let dice = site_dice(st.seed, site);
     let params = hz::HazardParams::default();
@@ -182,46 +193,91 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
 /// as in a scene): a person who panics has at least the fear of the panic arousal floor
 /// (`arousal_fear_level`, 0.9 = 90), so panic - the fear state that flees - is what passes the flee
 /// threshold when the hazard itself was mostly survivable (a collapsed house is 10). A risk under
-/// the d100 resolution (`MIN_ROLLED_RISK`) is not rolled. `source` keys the save.
+/// the d100 resolution (`MIN_ROLLED_RISK`) is not rolled. `source` keys the save. A save that could
+/// not be made (no character sheet for a person with a body, a failed check, no panic level in the
+/// config) is a gap. Who may now flee breaks off their action (`break_off`), so call this after the
+/// survivors' new addresses are assigned: they decide where a person who lost their home can run.
 pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, source: &str, fear: impl IntoIterator<Item = (PersonId, f64)>) -> Vec<SimEvent> {
     let now = at.minute().0;
     let dice = DiceSource::new(st.seed, DiceScope::Hazard);
     let mut out = Vec::new();
+    let mut raised = Vec::new();
     for (who, x) in fear {
         let mut x = we_mind::mind::morale::round3(x);
         if !st.people.get(who).is_some_and(|p| p.core.alive && x > p.mind.fear.at(now, &or.mind.morale)) {
             continue;
         }
         if x >= 100.0 * we_checks::saves::MIN_ROLLED_RISK {
-            // no sheet: a person without a body has no composure to roll, the threat alone counts
-            if let Some(sheet) = crate::action::sheet_of(st, or, who, at) {
-                match or.judge.save_fear(&sheet, x.min(100.0), &dice, &RollKey::new(("hazard_fear", source, who, now))) {
-                    Ok(r) if r.effect == SaveEffect::Panic => {
-                        if let Some(floor) = or.body.cfg.arousal_fear_level.get(&FearState::Panic) {
-                            x = x.max(100.0 * floor);
-                        }
-                    }
+            match crate::action::sheet_of(st, or, who, at) {
+                Some(sheet) => match or.judge.save_fear(&sheet, x.min(100.0), &dice, &RollKey::new(("hazard_fear", source, who, now))) {
+                    Ok(r) if r.effect == SaveEffect::Panic => match or.body.cfg.arousal_fear_level.get(&FearState::Panic) {
+                        Some(floor) => x = x.max(100.0 * floor),
+                        None => out.extend(st.gap("sim.hazards.fear_level", "panic")),
+                    },
                     Ok(_) => {}
                     Err(e) => out.extend(st.gap("sim.hazards.fear", format!("{who:?}:{e}"))),
-                }
+                },
+                None if st.people.get(who).is_some_and(|p| p.body.is_some()) => out.extend(st.gap("sim.hazards.fear", format!("{who:?}:no character sheet"))),
+                // a person without a body has no composure to roll: the threat alone counts
+                None => {}
             }
         }
         let Some(p) = st.people.get_mut(who) else { continue };
         out.push(SimEvent::Mind(we_mind::effects::raise_fear(&mut p.mind, who, now, x, &or.mind)));
+        raised.push(who);
     }
+    break_off(st, or, at, &raised);
     out
+}
+
+/// \[NEW\] (spec-mind-perc:F4) Ends the current action of the people whose fear calls for flight and
+/// who have somewhere to run, and wakes them, so the NPC loop decides again at this minute. The
+/// daily pass runs at local midnight, when most people sleep until morning, and fear halves every
+/// 10 minutes: without this no decision ever saw it. Only people the NPC loop drives; an action
+/// that ends by now is left alone.
+fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[PersonId]) {
+    if !or.mind.agency.fear_role {
+        return;
+    }
+    // a pass over missed days settles an instant the clock has already left
+    let t = at.max(st.now);
+    let now = t.minute().0;
+    let morale = &or.mind.morale;
+    let run: Vec<PersonId> = who
+        .iter()
+        .copied()
+        .filter(|pid| st.people.get(*pid).is_some_and(|p| p.plan.busy_until > now && p.mind.fear.at(now, morale) >= morale.flee_threshold))
+        .filter(|pid| crate::action::flee_target(st, or, *pid, t).is_some())
+        .collect();
+    if run.is_empty() {
+        return;
+    }
+    let acting: BTreeSet<PersonId> = crate::agents::actors(st, None).into_iter().collect();
+    for pid in run.into_iter().filter(|pid| acting.contains(pid)) {
+        let ctx = st.step_ctx(pid, t);
+        let Some(p) = st.people.get_mut(pid) else { continue };
+        let old = p.plan.busy_until;
+        p.plan.busy_until = now;
+        p.ext.woke = p.ext.woke.min(now);
+        if let Some(b) = p.body.as_mut() {
+            b.wake(we_body::types::Cause::Forced, &ctx, &or.body, &mut Vec::new());
+        }
+        st.schedule_wake(pid, Some(old));
+    }
 }
 
 /// Applies the effects of the hazard stepper through the world's writers. \[NEW\]
 /// (spec-mind-perc:F4, s07 8.5) A person the hazard threatened or wounded is frightened: their
 /// stored fear (`mind.fear`) is raised at `at` to the strongest threat of the day, 100 x the
 /// event's expected lethality at their place (as the scene's hazard fear) or the s06 threat level
-/// of the wound they got, so the Flee role of the NPC loop reacts to it. The dead are not.
+/// of the wound they got, so the Flee role of the NPC loop reacts to it. The dead are not, and an
+/// event of an earlier day (a catch-up) frightens nobody now: `hz::daily` gives no `Threat` for it
+/// and marks its wounds not `fresh`.
 pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, fx: &[WorldEffect]) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
     let mut moved = false;
-    let mut fear: std::collections::BTreeMap<PersonId, f64> = std::collections::BTreeMap::new();
+    let mut fear: BTreeMap<PersonId, f64> = BTreeMap::new();
     let mut scare = |who: PersonId, x: f64| {
         let f = fear.entry(who).or_insert(0.0);
         *f = f.max(x);
@@ -241,7 +297,7 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
                 out.push(SimEvent::Hazard { site, kind: "place_damaged".to_string(), detail: format!("{event}:{place:?}:{}", damage.level) });
             }
             WorldEffect::PlaceBurning { event, place, .. } => out.push(SimEvent::Hazard { site, kind: "place_burning".to_string(), detail: format!("{event}:{place:?}") }),
-            WorldEffect::Wound { person, wound, .. } => {
+            WorldEffect::Wound { person, wound, fresh, .. } => {
                 let before = st.people.get(*person).and_then(|p| p.body.as_ref()).map_or(0, |b| b.wounds.len());
                 let w = [Effect::Wound { who: ActorId::Person(*person), wound: wound.clone() }];
                 match apply_effects(st, or, &w, None, at) {
@@ -249,7 +305,7 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
                     Err(err) => out.extend(st.gap("sim.hazards.wound", format!("{person:?}:{err}"))),
                 }
                 // the body row the wound became (none for a severity-0 wound or a person without a body)
-                if let Some(b) = st.people.get(*person).and_then(|p| p.body.as_ref()) {
+                if let Some(b) = st.people.get(*person).and_then(|p| p.body.as_ref()).filter(|_| *fresh) {
                     if b.wounds.len() > before {
                         if let Some(bw) = b.wounds.last() {
                             scare(*person, we_body::arousal::threat_level(&we_body::arousal::ThreatKind::Strike(bw), &b.phys, b.blood_volume_l(), &or.body));
@@ -273,15 +329,15 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
             WorldEffect::PriceShockEnded { good } => out.push(SimEvent::Hazard { site, kind: "price_shock_ended".to_string(), detail: format!("{good:?}") }),
             WorldEffect::Rumour { cause, .. } => {
                 let kind = format!("{cause:?}").to_lowercase();
-                crate::wide::rumor(st, site, &kind, day, RUMOUR_IMPORTANCE, at);
+                out.extend(crate::wide::rumor(st, site, &kind, day, RUMOUR_IMPORTANCE, at));
             }
         }
     }
     out.extend(apply_deaths(st, &deaths, at));
-    out.extend(frighten(st, or, at, "local", fear));
     if moved {
         crate::homes::assign(st);
     }
+    out.extend(frighten(st, or, at, "local", fear));
     out
 }
 
@@ -295,8 +351,9 @@ pub const HOME_SHELTER: f64 = 0.7;
 /// `Hazard { kind: "cataclysm" }`), and each living resident not held by a scene dies with one keyed
 /// roll against `1 - exp(-H)` (H times `HOME_SHELTER` when the person has a home). The cause is the
 /// node kind with the largest integrated hazard; who survives the roll is frightened by the chance of
-/// death it was (`frighten`, spec-mind-perc:F4). No schedule = nothing happens (a world without
-/// cataclysms is a valid configuration); a failed query is a gap.
+/// death from the nodes that reached the site that day (`frighten`, spec-mind-perc:F4): a node that
+/// goes on for years frightens at its onset, not again every midnight. No schedule = nothing happens
+/// (a world without cataclysms is a valid configuration); a failed query is a gap.
 pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(cw) = or.cataclysm.as_ref() else { return out };
@@ -318,7 +375,7 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
         }
     };
     let ex = day_at.exposure;
-    let quiet: std::collections::BTreeMap<String, we_hazards::cataclysm::ActiveNode> = day_at.acting.into_iter().map(|a| (a.node.clone(), a)).collect();
+    let quiet: BTreeMap<String, we_hazards::cataclysm::ActiveNode> = day_at.acting.into_iter().map(|a| (a.node.clone(), a)).collect();
     let mut seen = st.sites.get(site).map(|s| s.cataclysm_seen.clone()).unwrap_or_default();
     for a in quiet.values() {
         if !ex.iter().any(|x| x.node == a.node) && seen.insert(a.node.clone()) {
@@ -340,12 +397,15 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
         }
     }
     let mut total = 0.0;
-    let mut by_kind: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    // the part of `total` from nodes that are new at the site today
+    let mut onset = 0.0;
+    let mut by_kind: BTreeMap<String, f64> = BTreeMap::new();
     for x in &ex {
         if !(x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0) {
             continue;
         }
         if seen.insert(x.node.clone()) {
+            onset += x.integrated_hazard;
             out.push(SimEvent::Hazard { site, kind: "cataclysm".to_string(), detail: format!("{}:{:?}:{:?}", x.node, x.kind, x.channel).to_lowercase() });
         }
         total += x.integrated_hazard;
@@ -369,12 +429,12 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
         if !p.core.alive || p.scene_held.is_some() {
             continue;
         }
-        let h = if p.ext.home.is_some() { total * HOME_SHELTER } else { total };
-        let p_death = 1.0 - we_core::math::exp(-h);
-        if roll.unit(pid) < p_death {
+        let shelter = if p.ext.home.is_some() { HOME_SHELTER } else { 1.0 };
+        let p_death = |hazard: f64| 1.0 - we_core::math::exp(-(hazard * shelter));
+        if roll.unit(pid) < p_death(total) {
             deaths.push((pid, cause.clone()));
-        } else {
-            fear.push((pid, 100.0 * p_death));
+        } else if onset > 0.0 {
+            fear.push((pid, 100.0 * p_death(onset)));
         }
     }
     out.extend(apply_deaths(st, &deaths, at));
@@ -411,6 +471,14 @@ pub fn grain_price_factor(st: &WorldState, site: SiteId) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::homes::Address;
+    use crate::oracles::WeatherSample;
+    use crate::tests::{oracles, site_a, world, Mild};
+    use std::sync::Arc;
+    use we_contracts::effect::WoundSpec;
+    use we_contracts::scales::WoundKind;
+    use we_core::scale::BodyPart;
+    use we_planet::Biome;
 
     #[test]
     fn simulated_footprint_is_the_plots_of_the_residents() {
@@ -425,5 +493,257 @@ mod tests {
         assert!(sim_footprint_km(5) > sim_footprint_km(1) && sim_footprint_km(330_000) > sim_footprint_km(5));
         // nobody materialised: the disc of one plot, never a zero area
         assert_eq!(sim_footprint_km(0), sim_footprint_km(1));
+    }
+
+    /// Mild days without any storm: the stepper itself brings no harm.
+    struct Calm;
+    impl WeatherOracle for Calm {
+        fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+            Mild.at(lat, lon, at)
+        }
+        fn hazard_hours(&self, _lat: f64, _lon: f64, _start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
+            Some(vec![HazardHour::calm(15.0, 60.0); hours as usize])
+        }
+        fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
+            Some(MonthClimate { precip_mm: 60.0, norm_precip_mm: 60.0, spi3: 0.0 })
+        }
+    }
+
+    /// A medieval village (timber houses) in calm weather, each resident with a home place of its own.
+    fn calm_village(seed: u64) -> (WorldState, WorldOracles, Vec<PersonId>) {
+        let mut or = WorldOracles::bare();
+        or.weather = Some(Arc::new(Calm));
+        let (mut st, _) = world(seed, &or);
+        let s = st.sites.get_mut(site_a()).expect("site");
+        s.hazard_site = Some(hz::Site::flat(Biome::Grassland));
+        s.tech = TechTier::Medieval;
+        let ids = st.residents(site_a());
+        for (i, pid) in ids.iter().enumerate() {
+            st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+        }
+        (st, or, ids)
+    }
+
+    fn today(st: &WorldState) -> LocalDay {
+        st.sites.get(site_a()).expect("site").clock(st.epoch).local(st.now).day
+    }
+
+    fn end_of(st: &WorldState, day: LocalDay) -> Instant {
+        st.sites.get(site_a()).expect("site").clock(st.epoch).day_start(LocalDay(day.0 + 1))
+    }
+
+    fn clock_start(st: &WorldState, day: LocalDay) -> Instant {
+        end_of(st, LocalDay(day.0 - 1))
+    }
+
+    /// Puts a quake that brings every timber house down at 10:00 of local day `day` into the ledger.
+    fn quake(st: &mut WorldState, day: LocalDay) {
+        let s = st.sites.get_mut(site_a()).expect("site");
+        let start = day.0 * i64::from(s.day_min) + 600;
+        let data = hz::HazardKind::Quake { mw: 6.5, dist_km: 10.0, mmi: 7.0, collapse: 1.0, main: true, level: 2 };
+        s.hazards.events.push(hz::HazardEvent { id: format!("quake.d{}.test", day.0), day: day.0, minute: 600, dur_min: 1, near: true, start, data });
+    }
+
+    fn fear_at(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> f64 {
+        st.people.get(pid).expect("p").mind.fear.at(at.minute().0, &or.mind.morale)
+    }
+
+    fn body(st: &mut WorldState, pid: PersonId) -> &mut we_body::body::Body {
+        st.people.get_mut(pid).and_then(|p| p.body.as_mut()).expect("body")
+    }
+
+    fn crush(bleed_ml_min: f64) -> WoundSpec {
+        WoundSpec { part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min, dirty_water: false }
+    }
+
+    /// The s06 threat level of the newest wound of a person, as the fear store keeps it.
+    fn wound_threat(st: &WorldState, or: &WorldOracles, pid: PersonId) -> f64 {
+        let b = st.people.get(pid).and_then(|p| p.body.as_ref()).expect("body");
+        let w = b.wounds.last().expect("wound");
+        we_mind::mind::morale::round3(we_body::arousal::threat_level(&we_body::arousal::ThreatKind::Strike(w), &b.phys, b.blood_volume_l(), &or.body))
+    }
+
+    fn has_gap(ev: &[SimEvent], prefix: &str) -> bool {
+        ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with(prefix)))
+    }
+
+    /// Review pass 1: a quake of a day the stepper missed brings the houses down when it is caught up,
+    /// but nobody is frightened by it days later; the same quake on the settled day does frighten.
+    #[test]
+    fn a_catch_up_brings_harm_but_no_fear_of_old_events() {
+        let run = |quake_day: i64| {
+            let (mut st, or, ids) = calm_village(61);
+            let d0 = today(&st);
+            let at = end_of(&st, d0);
+            local_day(&mut st, &or, site_a(), d0, at);
+            quake(&mut st, LocalDay(d0.0 + quake_day));
+            let last = LocalDay(d0.0 + 10);
+            let at = end_of(&st, last);
+            local_day(&mut st, &or, site_a(), last, at);
+            let alive: Vec<PersonId> = ids.into_iter().filter(|p| st.people.get(*p).is_some_and(|p| p.core.alive)).collect();
+            assert!(!alive.is_empty());
+            assert!(alive.iter().all(|p| st.people.get(*p).is_some_and(|p| p.ext.displaced.is_some())), "every house came down");
+            alive.into_iter().map(|p| fear_at(&st, &or, p, at)).collect::<Vec<f64>>()
+        };
+        let old = run(1);
+        assert!(old.iter().all(|f| *f == 0.0), "{old:?}");
+        let fresh = run(10);
+        assert!(fresh.iter().all(|f| *f > 0.0), "{fresh:?}");
+    }
+
+    /// Review pass 1: a hazard wound never takes the id of a wound still open. The older wound stays,
+    /// and the new one frightens by its own threat level.
+    #[test]
+    fn a_hazard_wound_keeps_the_open_wounds_and_frightens() {
+        let or = oracles(false);
+        let (mut st, _) = world(62, &or);
+        let me = st.residents(site_a())[0];
+        // two wounds, the first one healed: the open one has id 2
+        for _ in 0..2 {
+            assert!(crate::daily::wound_body(body(&mut st, me), &WoundSpec { severity: 2, ..crush(0.0) }));
+        }
+        body(&mut st, me).wounds.remove(0);
+        let open = body(&mut st, me).wounds[0].id;
+        let (day, at) = (today(&st), st.now);
+        apply_world_effects(&mut st, &or, site_a(), day, at, &[WorldEffect::Wound { event: "quake.test".into(), person: me, wound: crush(9.0), fresh: true }]);
+        let ids: Vec<_> = body(&mut st, me).wounds.iter().map(|w| w.id).collect();
+        assert!(ids.len() == 2 && ids[0] == open && ids[1] != open, "{ids:?}");
+        let (fear, want) = (fear_at(&st, &or, me, at), wound_threat(&st, &or, me));
+        assert!(want > 0.0 && (fear == want || fear == 90.0), "fear {fear}, wound {want}");
+    }
+
+    /// Review pass 1: the fear is that of the strongest threat, the event's lethality or the wound; a
+    /// wound of an earlier day adds none.
+    #[test]
+    fn the_stronger_of_event_and_wound_frightens() {
+        let or = oracles(false);
+        let run = |lethality: f64, fresh: bool| -> (f64, f64) {
+            let (mut st, _) = world(63, &or);
+            let me = st.residents(site_a())[0];
+            let (day, at) = (today(&st), st.now);
+            let fx = [
+                WorldEffect::Threat { event: "slide.test".into(), person: me, lethality },
+                WorldEffect::Wound { event: "slide.test".into(), person: me, wound: crush(9.0), fresh },
+            ];
+            apply_world_effects(&mut st, &or, site_a(), day, at, &fx);
+            (fear_at(&st, &or, me, at), wound_threat(&st, &or, me))
+        };
+        // 0.1 is under the d100 resolution: never rolled, so never a panic
+        let (fear, wound) = run(0.001, true);
+        assert!(wound > 0.1 && wound < 50.0 && (fear == wound || fear == 90.0), "fear {fear}, wound {wound}");
+        assert_eq!(run(0.001, false).0, 0.1, "an old wound");
+        let (fear, _) = run(0.5, true);
+        assert!(fear == 50.0 || fear == 90.0, "fear {fear}");
+    }
+
+    /// Review pass 1: a person with a body whose character sheet cannot be built is a gap, not a
+    /// silent skip of the fear save; a person without a body has nothing to roll.
+    #[test]
+    fn a_fear_save_without_a_sheet_is_a_gap() {
+        let or = oracles(false);
+        let (mut st, ids) = world(64, &or);
+        let at = st.now;
+        st.people.get_mut(ids[0]).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job").years = Some(-1.0);
+        let ev = frighten(&mut st, &or, at, "test", [(ids[0], 10.0)]);
+        assert!(has_gap(&ev, "sim.hazards.fear:"), "{ev:?}");
+        assert_eq!(fear_at(&st, &or, ids[0], at), 10.0, "the threat itself still counts");
+        st.people.get_mut(ids[3]).expect("p").body = None;
+        let ev = frighten(&mut st, &or, at, "test", [(ids[3], 10.0)]);
+        assert!(!has_gap(&ev, "sim.hazards"), "{ev:?}");
+        assert_eq!(fear_at(&st, &or, ids[3], at), 10.0);
+    }
+
+    /// Review pass 1: a config without a panic level cannot turn the panic off unnoticed.
+    #[test]
+    fn a_missing_panic_level_is_a_gap() {
+        let run = |or: &WorldOracles| {
+            let (mut st, _) = world(65, or);
+            let (at, ids) = (st.now, st.residents(site_a()));
+            let mut ev = Vec::new();
+            for k in 0..40 {
+                for who in &ids {
+                    st.people.get_mut(*who).expect("p").mind.fear = Default::default();
+                }
+                ev.extend(frighten(&mut st, or, at, &format!("k{k}"), ids.iter().map(|p| (*p, 50.0))));
+            }
+            has_gap(&ev, "sim.hazards.fear_level")
+        };
+        let mut or = oracles(false);
+        assert!(!run(&or));
+        or.body.cfg.arousal_fear_level.remove(&FearState::Panic);
+        assert!(run(&or));
+    }
+
+    /// Review pass 1 (spec-body-env:SPEC5-05): the address of the residents, not the site, says whether
+    /// a home is a house or a flat, for the daily pass and for the scene (`is_flat`) alike; a place
+    /// nobody lives in, or whose residents have no address, has the site's housing.
+    #[test]
+    fn a_home_is_a_flat_or_a_house_by_its_address() {
+        let (mut st, _, ids) = calm_village(66);
+        let hsite = hz::Site::flat(Biome::Grassland);
+        for urban in [true, false] {
+            st.sites.get_mut(site_a()).expect("site").urban = urban;
+            for (pid, address) in [(ids[0], Some(Address { street: 1, house: 2, flat: None })), (ids[1], Some(Address { street: 1, house: 3, flat: Some(4) })), (ids[2], None)] {
+                st.people.get_mut(pid).expect("p").ext.address = address;
+            }
+            let places = home_places(&st, site_a(), TechTier::Modern, &hsite);
+            let class = |home: u64| places.iter().find(|p| p.id == PlaceId(home)).expect("home").class;
+            let of = |flat: bool| if flat { BuildingClass::Concrete } else { BuildingClass::Masonry };
+            for (home, flat) in [(900, false), (901, true), (902, urban)] {
+                assert_eq!(is_flat(&st, site_a(), PlaceId(home)), flat, "home {home}, urban {urban}");
+                assert_eq!(class(home), of(flat), "home {home}, urban {urban}");
+            }
+            assert_eq!(is_flat(&st, site_a(), PlaceId(7)), urban, "nobody lives there");
+        }
+    }
+
+    /// Review pass 1 (spec-body-env:SPEC5-05): turf walls follow the coldest month (s09 3.2), not the
+    /// annual mean: a village on cold wet grassland lives in earthen houses.
+    #[test]
+    fn a_cold_winter_makes_turf_houses() {
+        let mut cold = hz::Site::flat(Biome::Grassland);
+        (cold.t_mean_c, cold.precip_mm, cold.t_cold_c) = (3.0, 400.0, Some(-15.0));
+        assert_eq!(building_class(TechTier::Medieval, &cold, false).0, BuildingClass::Earthen);
+        cold.t_cold_c = Some(-5.0);
+        assert_eq!(building_class(TechTier::Medieval, &cold, false).0, BuildingClass::Timber);
+    }
+
+    /// Review pass 1: an epidemic that goes on for two years frightens the residents on the day it
+    /// reaches them, not again every midnight with a new fear event each.
+    #[test]
+    fn a_lasting_cataclysm_frightens_at_its_onset_only() {
+        use we_hazards::cataclysm::{example_planet, years_of, CataclysmWorld, Detail, ForcedEventSpec, Kind, Shelter};
+        let mut or = oracles(false);
+        let (mut st, _) = world(67, &or);
+        let planet = example_planet(3, 8e9, 48);
+        let source = planet.regions[20].clone();
+        {
+            // the epidemic starts at the site: no arrival delay
+            let s = st.sites.get_mut(site_a()).expect("site");
+            (s.lat, s.lon) = (source.lat, source.lon);
+        }
+        let d0 = today(&st);
+        // one hour into the first whole local day
+        let start = years_of(&st.epoch, end_of(&st, d0).saturating_add(we_core::time::Span::minutes(60)));
+        let spec = ForcedEventSpec::new(Kind::Pandemic, start).with_scale(5).num("mortality", 0.3).num("r0", 2.5).num("duration_years", 2.0).text("region", &source.id);
+        let cw = Arc::new(CataclysmWorld::new(3, planet, vec![], vec![spec]).expect("cataclysm world"));
+        or.cataclysm = Some(cw.clone());
+        let mut lasting = 0;
+        for d in 1..=8 {
+            let day = LocalDay(d0.0 + d);
+            let at = end_of(&st, day);
+            let ev = cataclysm_day(&mut st, &or, site_a(), day, at);
+            let onset = ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm"));
+            let scared: BTreeSet<PersonId> = ev.iter().filter_map(|e| if let SimEvent::Mind(we_mind::events::MindEvent::FearChanged(f)) = e { Some(f.pid) } else { None }).collect();
+            if d == 1 {
+                let alive: BTreeSet<PersonId> = st.residents(site_a()).into_iter().collect();
+                assert!(onset && !alive.is_empty() && scared == alive, "everybody is frightened at the onset: {ev:?}");
+            } else if !onset {
+                assert!(scared.is_empty(), "day {d}: {ev:?}");
+                let day_at = cw.day_at(source.lat, source.lon, years_of(&st.epoch, clock_start(&st, day)), years_of(&st.epoch, at), Detail::Near, &Shelter::default()).expect("day");
+                lasting += usize::from(day_at.exposure.iter().any(|x| x.integrated_hazard > 1e-4));
+            }
+        }
+        assert!(lasting > 0, "the epidemic goes on killing after its onset");
     }
 }
