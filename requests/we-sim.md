@@ -211,4 +211,10 @@ Still open (new):
 ## r1-body-wiring status (2026-12-25)
 
 - Item 29 c (wounds outside the schema) DONE, not yet built: gap `sim.body.wound_row`, see requests/we-body.md.
-- Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN.
+  The gap comes from `DataGap::WoundRow` (`daily::wound_row_gap`), not from a new `BodyEvent`. Tests, not yet run:
+  `req_sim_29_an_unfit_wound_is_one_gap_of_the_world`, `req_sim_29_an_unfit_wound_of_a_creature_is_one_gap`
+  (`src/tests_body_wiring.rs`) and we-world `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`.
+- life:WB-07 DONE, not yet built: `daily::age_body` ages each living person's body after its daily step and at the end
+  of a fold (tests `wb07_*` in the same file, not yet run). Goldens may move; none was blessed.
+- Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN. Branch
+  fix/r1-hazards-places changes the hazards code.

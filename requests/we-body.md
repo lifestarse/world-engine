@@ -86,7 +86,8 @@ Code and tests are written; the branch had not been compiled or run when this wa
   `From<&BodyEventKind> for we_contracts::scales::BodyEventKind`, without a catch-all arm (tests
   `every_body_event_becomes_a_valid_contract_event`, `mapped_and_contract_only_kinds_cover_the_scale`). we-world's
   body cues convert the event with it (`scene::body_event_codes`; the cause comes from the we-body event). `cause`,
-  `at_s` and the IllnessId of FellIll/Recovered are not in the contract record.
+  `at_s` and the IllnessId of FellIll/Recovered are not in the contract record. 34 of the 40 contract kinds come from
+  a we-body event; Unconscious, IllDeath, PoisonDeath, Panic, Shaken and Hangover have no we-body kind.
 - DONE: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the skipped days of a catch-up and the
   rollup (tests `wb07_*` in crates/we-sim/src/tests_body_wiring.rs). A refusal is the gap `sim.body.age`. `grow_to` is
   now all or nothing (test `a_refused_grow_to_changes_nothing`).

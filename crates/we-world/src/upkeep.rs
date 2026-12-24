@@ -45,8 +45,8 @@ pub(crate) type Pursuit = (SiteId, PlaceId, Vec<(PersonId, Option<u64>)>);
 
 impl<S: EventStore> Engine<S> {
     /// Builds the outside and inside points of a scene place for `at` (w3 3.6.1), once per world
-    /// minute. Without a planet model (bare worlds) the scene keeps no environment and bodies read
-    /// the site's outside weather.
+    /// minute. Without a planet model (bare worlds) the points come from the coarse weather sample and
+    /// the light of the site, on level ground; with no sample either the scene keeps no environment.
     pub(crate) fn refresh_env(
         &mut self,
         s: &mut Scene,

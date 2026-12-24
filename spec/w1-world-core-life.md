@@ -849,6 +849,11 @@ each actor's consecutive `pm` satisfy `pm_next = pm + max(cost.minutes, 30)`; `(
      continue;
    * else if `clock > daily_m`: `deaths += body_tick(pid, daily_m, clock, dice, weather)`; `daily_m = clock`.
    So the body integrates **continuously on every clock move**, not once a day.
+   [Rust: after its step each living person's body is aged to the identity age, `Body::grow_to` (s06 8.10; daily,
+   finer than its birthday or monthly step), so children grow; also at the end of a folded stretch (the skipped days
+   of a catch-up, the rollup), where no body steps. A body held by a scene is left alone and catches up at the next
+   daily tick. A body that refuses the age is the gap `sim.body.age`. Wild creatures have no identity age and are
+   not aged.]
 4. Knowledge upkeep (only if the head has a body): `got = upkeep.tick(ledger, clock, state, minutes_per_year, day_min)`;
    when `got.day` differs from the stored day: **ties decay** for everyone; store `upkeep = {day}`.
 5. Glue modules: `links.install(world)` (once per world object) then `links.daily(world, clock // day_min)` (once per
@@ -877,6 +882,9 @@ c. **Wounds** (not held): owner decisions `care = "basic"` (`world.daily.care`) 
    fit the wound schema neither bleed nor heal: they stay unchanged *after* the valid ones and a gap is recorded.
    `healing.step_healing(valid, minutes, care, nutrition, env, dice, t0, key = "heal|<pid>", day_min)` (may emit
    death, default cause "wound").
+   [Rust: the gap is `sim.body.wound_row`, with the actor and the ids of the wounds outside the schema; the same
+   wounds are reported once, not every day. Wild creatures report it too, and for a held body the scene's own body
+   tick does.]
 d. **Illness**. `new_day = (t1 // day_min) != (t0 // day_min)`. Only on a new day: `sick` = sorted unique illness ids
    of *other alive persons standing in the same place* (place graph); if non-empty:
    `illness.daily_exposure(sheet with immunity = profile.immunity, ill, sick, {}, dice, t0, key = "ill|<pid>")` adds
