@@ -103,3 +103,13 @@ Upstream API needs found while implementing we-society. Each has a local workaro
   no occupation field; we-world genesis gives only the head one); `PolityWorld::state_card_at` (needs recorded
   yearly state snapshots; we-sim's PolityTimeline records them meanwhile).
 - OPEN: items 1-4, 6, 9-12.
+
+## Integration v3 status (chunk r1-species-profile, DECISIONS.md 24; not built yet)
+
+- RESOLVED: item 4 - `we_links::social::ChecksPersuader` implements `address::Persuader` over the we-checks `persuade`;
+  `KeyedPersuader` is removed, and a check that cannot answer is an error.
+- RESOLVED: item 6 - grip and tech ceiling are `SpeciesProfile.manipulator` and `tech_cap` for every species; the keyed draw
+  is removed.
+- RESOLVED: item 11 - we-world `targets::CosmosTargets` implements `TargetProvider` over we-cosmos and genesis plugs it in.
+  `SyntheticTargets` is test code only; the space branch without a provider is `SocietyError::NoTargetProvider`.
+- OPEN: `AddressKind::Incite` still has no target of its own (s04b E-5).

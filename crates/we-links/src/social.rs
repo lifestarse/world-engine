@@ -16,7 +16,7 @@ use we_contracts::scales::{Feel, HearLevel, ItemKind, PersonSlot, Volume};
 use we_contracts::social::{SideSign, SideSpec};
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_checks::ids::{GroundId, TopicId};
-use we_checks::social::{Ask, Attitude, Refusal};
+use we_checks::social::{Ask, Attitude, PersuadeOutcome, Refusal};
 use we_checks::Judge;
 use we_core::id::ActorId;
 use we_society::address::{address_group, AddressKind, Ground, GroundKind, Hearer, PersuadeError, PersuadeVerdict, Persuader};
@@ -331,7 +331,11 @@ fn weight(s: &Scene, a: ActorId, hearers: &[ActorId]) -> f64 {
 
 /// The persuasion check of a group address (s04b E.4): p6 `persuade` of we-checks per listener,
 /// with the speaker's and the listener's check sheets, the listener's trust as the attitude and its
-/// earlier refusals of the same exhortation as the standing refusal (each costs the repeat penalty).
+/// earlier refusals of the same kind of address from the same speaker as the standing refusal.
+///
+/// \[NEW\] (bug E-5, DECISIONS.md 24) The standing refusal is a count of attempts only: each earlier
+/// refusal costs the repeat penalty, but the rejected grounds are not remembered, so the same grounds
+/// (status, crowd) may be tried again.
 pub struct ChecksPersuader {
     pub judge: &'static Judge,
     pub dice: DiceSource,
@@ -379,13 +383,16 @@ impl Persuader for ChecksPersuader {
         let (r, _) = self.judge.persuade(&self.speaker, target, &attitude, &ask, &grounds, &self.dice, &self.key.sub(h.id)).map_err(|e| PersuadeError::Check(e.to_string()))?;
         // Degrees of success of the roll; an agreement without a roll (goodwill) has degree 0.
         let degree = r.check.as_ref().filter(|c| c.success()).map_or(0, |c| i32::from(c.degree().value()));
-        Ok(PersuadeVerdict { agreed: r.agreed(), degree })
+        // Words that could not pass (CannotCommunicate) are no refusal (p6 3.16).
+        let refused = matches!(r.outcome, PersuadeOutcome::Refused | PersuadeOutcome::RefusedNoNewGrounds);
+        Ok(PersuadeVerdict { agreed: r.agreed(), refused, degree })
     }
 }
 
 /// Group address (w2 3.9): hearers = the own side (or the single target of an intimidation), with
 /// trust from their ties, heard as words and understood; per hearer a fear delta (accumulated,
-/// the fight morale reads it as a shift) and tie shifts. Key "society:{seconds}:{actor}:{kind}".
+/// the fight morale reads it as a shift) and tie shifts. Refusals are counted per speaker, hearer and
+/// kind. Key "society:{seconds}:{actor}:{kind}".
 fn address(s: &mut Scene, a: ActorId, i: &Intent, kind: AddressKind, name: &str) -> ActionResult {
     let hearers_ids: Vec<ActorId> = match kind {
         AddressKind::Intimidate => match i.target.actor().filter(|t| enemies(s, a).contains(t)) {
@@ -403,7 +410,7 @@ fn address(s: &mut Scene, a: ActorId, i: &Intent, kind: AddressKind, name: &str)
         let lvl = heard.get(h).copied().unwrap_or(HearLevel::None);
         let understood = attend::follows(s, a, *h, lvl);
         let trust = s.actor(*h).and_then(|x| x.ties.get(&a)).map_or(0, |t| i32::from(t.1));
-        hearers.push(Hearer { id: *h, trust, conformity_t: 50.0, heard: lvl == HearLevel::Words, understood, refusals: s.society.refusals.get(h).copied().unwrap_or(0) });
+        hearers.push(Hearer { id: *h, trust, conformity_t: 50.0, heard: lvl == HearLevel::Words, understood, refusals: s.society.refusals.get(&(a, *h, kind)).copied().unwrap_or(0) });
     }
     let w = weight(s, a, &hearers_ids);
     let persuader = match ChecksPersuader::of_scene(s, a, &hearers_ids, RollKey::new(("society", s.seconds.floor() as i64, a, name))) {
@@ -425,7 +432,9 @@ fn address(s: &mut Scene, a: ActorId, i: &Intent, kind: AddressKind, name: &str)
         if r.agreed {
             any = true;
         }
-        s.society.refusals.insert(*h, r.refusals);
+        if r.refusals > 0 {
+            s.society.refusals.insert((a, *h, kind), r.refusals);
+        }
         if r.fear != 0.0 {
             let e = s.society.fear.entry(*h).or_insert(0.0);
             *e = (*e + r.fear).clamp(-100.0, 100.0);

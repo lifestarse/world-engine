@@ -327,6 +327,7 @@ pub struct PlanetConditions {
     pub world_type: WorldType, pub star_class: SpectralClass, pub star_mass_sun: f64, pub star_age_gyr: f64,
     pub gravity_g: f64, pub pressure_bar: f64, pub o2_bar: f64, pub t_surface_k: f64,
     pub sea_fraction: f64, pub land_fraction: f64, pub ice_fraction: f64,
+    pub hydrothermal_vents: bool,        // [NEW] planet vent rule and a sea (8.10; DECISIONS.md 24)
     pub solar_day_h: f64,                // rotation_h when the planet is tidally locked (solar day undefined)
     pub year_days: f64,
     pub has_life: bool, pub land_plants: bool,
@@ -386,6 +387,11 @@ pub struct SpeciesProfile {
     pub communication: ProfileComm,      // Speech | Song | Sign | Chemical
     pub lifespan_y: f64, pub maturity_y: f64,
     pub o2_min_bar: f64, pub t_min_c: f64, pub t_max_c: f64, pub p_min_bar: f64, pub p_max_bar: f64,
+    // [NEW] body data carried by the profile itself (DECISIONS.md 24); Python has none of these four
+    pub mass_kg: f64,                    // typical adult mass, > 0
+    pub sex_system: SexSystem,
+    pub manipulator: f64,                // grip (dexterity), 0..=1
+    pub tech_cap: u8,                    // highest tech tier the body allows, 0..=16
 }
 
 pub struct Biosphere { pub r#ref: PlanetRef, pub epoch: i64, pub year: f64,
@@ -1431,6 +1437,8 @@ abundance = round3((0.5 + unit(k("abund")))*food)
 hands = plan.hands
 ~~~
 Python calls this with `vents = false` always (see 7.9).
+**[NEW]** The Rust code passes `vents = PlanetConditions.hydrothermal_vents` (the planet vent rule and a sea, see 8.10;
+DECISIONS.md 24).
 
 Name: Python builds 2-4 syllables from a 16-syllable table keyed by `(seed, "kind-name", world, epoch, slot, i)` plus a
 plural suffix. Rust: expose only `name_seed = h64(seed, "kind-name", world, epoch, slot)`; the names subsystem renders
@@ -1440,7 +1448,7 @@ it. Species id: `SpeciesId{world: u48 (low 48 bits of world), epoch, slot}` (Pyt
 Hearing 8, Smell 2, comm [Speech, Gesture], life 70, teen 12, adult 18, old 55, LiveBirth litter 1, Two sexes (f, m),
 Omnivore, Communes, fire, cap 16, speed 2.0, scene_group 8, growth 1.0, war 1.0, plague 1.0, abundance 1.0, no limits.
 Profile: Land, Omnivore, Speech, density 1.0, lifespan 70, maturity 18, `o2_min 0.10 bar`, `t -12..38 C`,
-`p 0.3..3.0 bar`.
+`p 0.3..3.0 bar`; [NEW] mass 70 kg, sex system Two, manipulator 1.0, tech cap 16 (DECISIONS.md 24).
 `human_can_live(c)` = `has_life && land_plants && 0.7 <= gravity_g <= 1.4 && -5 <= t_surface_c <= 35 &&
 o2_bar >= 0.10 && 0.3 <= pressure_bar <= 3.0 && land_fraction >= 0.08 && star_class in {F, G, K, M}`.
 
@@ -1456,6 +1464,7 @@ density  = max(0.05, round3(abundance)) ; fire = species.fire
 lifespan_y = life ; maturity_y = adult
 (o2_min, p_min, p_max) = breathing row of the habitat (3.30) ; (t_min, t_max) = the PLAN's temperature range
 solo_mind = plan not in COLLECTIVE_PLANS
+[NEW] mass_kg = mass ; sex_system = sex_system ; manipulator = grip ; tech_cap = cap      // 3.30; DECISIONS.md 24
 ~~~
 
 ### 3.32 Biosphere of a planet at a year
@@ -1512,6 +1521,8 @@ body_years(sp, phase, u_age, u_span, u_rest) -> (age, span):
     others: (low, high) = (0, 0.95*teen) | (teen, 0.99*adult) | (adult, 0.7*life)
                     span = max(life*(0.7 + 0.6*u_span), age + life*(0.02 + 0.2*u_rest))
 young_body(profile, seed, key): u_x = unit(seed, "young-body", species_id, key, x) for x in age, span, rest, sex
+    [NEW] Rust: young_body(profile, rng), u_x = rng.unit(x); the caller's stream key replaces (seed, species_id, key), and
+    every species draws from its own sexes (profile.sex_system)
     (age, span) = body_years(.., Immature, ..) ; template human: sex = u_sex < 0.5 ? f : m ; phase Immature
 body_at(sp, sex, age) (Python first_body, human only): span = life ; stage, phase from age ; age must be finite >= 0
 body_facts(profile, age) = {species_id, is_template_human, solo_mind, development(teen, adult, age), age}
@@ -1659,7 +1670,9 @@ impl LifeService {
     pub fn founder_biosphere(&self, c: &PlanetConditions, year: f64) -> Result<Biosphere, LifeError>; // template only, shares (1.0)
     pub fn species(&self, c: &PlanetConditions, id: SpeciesId) -> Option<Arc<Species>>;   // [NEW] full record, see 8.3
     pub fn body_facts(&self, p: &SpeciesProfile, age_years: f64) -> Result<BodyFacts, LifeError>;
-    pub fn young_body(&self, p: &SpeciesProfile, seed: u64, key: &str) -> BodyDraft;
+    pub fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> BodyDraft;   // [NEW] the stream key replaces (seed, key)
+    // [NEW] (DECISIONS.md 24) sex and age from the spec when given, else drawn; a sex the species has no body for is an error
+    pub fn genesis_body_of(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> CosmosResult<BodyDraft>;
     pub fn body_at(&self, id: SpeciesId, sex: SexName, age_years: f64) -> Result<BodyDraft, LifeError>;
     pub fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> Result<f64, LifeError>;
 }
@@ -1955,7 +1968,9 @@ life tests were therefore read, not run.
    uses through one function taking the planet.
 10. **[NEW] Hydrothermal vents for aquatic species.** Derive `vents` from the planet (`plate_tectonics ||
     volcanism >= High`) instead of the constant `false`, which gives aquatic species with good grip a tech cap of 2 as
-    the Python tables intend. Requires adding `tectonics` and `volcanism` to `PlanetConditions`.
+    the Python tables intend. The Rust code does this without adding `tectonics` and `volcanism` fields: cosmos
+    evaluates the rule on the generated planet, also requires a sea (at least one sea cell) for the vents to be under,
+    and hands life the result as `PlanetConditions.hydrothermal_vents` (s02 3.9; DECISIONS.md 24).
 11. **[NEW] Non-sapient fauna as generated species.** Replace the 21 hard-coded Earth animals by the same generator
     used for sapients, run with ecological roles (grazer, browser, small predator, apex predator, scavenger,
     pollinator, plankton, filter feeder) per biome group; keep the Earth list as the template set for Earth-like

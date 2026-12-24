@@ -402,6 +402,126 @@ fn heartening_in_a_scene_uses_the_speakers_persuasion_skill() {
 }
 
 #[test]
+fn refusals_are_counted_per_speaker_hearer_and_kind() {
+    use we_society::address::AddressKind;
+    let (mut s, boss, man, foe) = squad("refusal_key");
+    s.set_pos(foe, we_core::geo::Xy::new(6.0, 5.0));
+    let foe2 = add_side(&mut s, 4, 5.0, 6.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    // Every speaker here ranks below the boss and speaks to him alone: status weight 0 and no crowd,
+    // so there is no ground and (trust 0) no goodwill. p6 3.16 refuses without a roll, every time.
+    let say = |s: &mut Scene, who: ActorId, action: ActionId, to: Target| {
+        assert!(!reg().apply(s, who, &Intent::new(action, to)).unwrap().done, "{action:?} by {who:?} is refused");
+    };
+    say(&mut s, foe, ActionId::Intimidate, Target::Actor(boss));
+    say(&mut s, foe, ActionId::Intimidate, Target::Actor(boss));
+    assert_eq!(s.society.refusals, BTreeMap::from([((foe, boss, AddressKind::Intimidate), 2)]), "the same speaker and kind count up");
+    // another speaker with the same kind, and other kinds, start from 0
+    say(&mut s, foe2, ActionId::Intimidate, Target::Actor(boss));
+    say(&mut s, man, ActionId::Charge, Target::All);
+    say(&mut s, man, ActionId::Hearten, Target::All);
+    say(&mut s, man, ActionId::Charge, Target::All);
+    assert_eq!(
+        s.society.refusals,
+        BTreeMap::from([
+            ((foe, boss, AddressKind::Intimidate), 2),
+            ((foe2, boss, AddressKind::Intimidate), 1),
+            ((man, boss, AddressKind::Charge), 2),
+            ((man, boss, AddressKind::Hearten), 1),
+        ])
+    );
+}
+
+#[test]
+fn only_refusals_of_the_same_address_make_it_harder() {
+    use we_society::address::AddressKind;
+    // The fear shift of the man after the boss heartens him, given the refusals that stand before.
+    let hearten = |k: u32, before: &[(u64, AddressKind, u32)]| {
+        let (mut s, boss, man, _) = squad("refusal_scope");
+        assert!(crate::fight::open_fight(&mut s));
+        s.actors.get_mut(&boss).unwrap().sheet.skills.insert(we_core::scale::SkillId::PERSUASION, 95);
+        s.seconds = f64::from(k) * 7.0;
+        for (speaker, kind, n) in before {
+            s.society.refusals.insert((pid(*speaker), man, *kind), *n);
+        }
+        reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+        let shift = social::fear_shift(&s, man);
+        // an agreement adds no count, a refusal adds one to this speaker, hearer and kind
+        let had = before.iter().find(|b| (b.0, b.1) == (1, AddressKind::Hearten)).map_or(0, |b| b.2);
+        let want = if shift < 0.0 { had } else { had + 1 };
+        assert_eq!(s.society.refusals.get(&(boss, man, AddressKind::Hearten)).copied(), (want > 0).then_some(want), "no zero counts");
+        shift
+    };
+    let (mut fresh, mut tired) = (0, 0);
+    for k in 0..100 {
+        let clean = hearten(k, &[]);
+        // the boss's refused charge and the enemy's failed intimidation leave his heartening as it was
+        assert_eq!(hearten(k, &[(1, AddressKind::Charge, 4), (3, AddressKind::Intimidate, 4)]), clean, "k = {k}");
+        fresh += i32::from(clean < 0.0);
+        tired += i32::from(hearten(k, &[(1, AddressKind::Hearten, 4)]) < 0.0);
+    }
+    // p6 3.16 + 3.10, status weight 1: 25 + 0.6 * 95 + (30 - 0.6 * 20) = 100, clamped to 99; four
+    // refusals cost 4 * 8, so 68
+    assert!(fresh > tired + 10, "fresh {fresh}, after four refusals {tired} of 100");
+}
+
+#[test]
+fn a_speech_barrier_is_not_a_refusal() {
+    use we_society::address::{address_group, AddressKind, Hearer};
+    let (speaker, man) = (pid(1), pid(2));
+    let refusals_after = |speaker_age: f64| {
+        let p = social::ChecksPersuader {
+            judge: crate::fear::judge(),
+            dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
+            speaker: we_checks::actor::sheet(speaker, speaker_age, &[], &[]).unwrap(),
+            hearers: BTreeMap::from([(man, we_checks::actor::sheet(man, 30.0, &[], &[]).unwrap())]),
+            key: we_checks::RollKey::new("barrier-test"),
+        };
+        let hearer = Hearer { id: man, trust: 0, conformity_t: 50.0, heard: true, understood: true, refusals: 2 };
+        // status weight 0 and one hearer: no ground, so an adult is refused without a roll
+        let r = address_group(0.0, &[hearer], AddressKind::Hearten, &p).unwrap();
+        assert!(!r[&man].agreed);
+        r[&man].refusals
+    };
+    assert_eq!(refusals_after(30.0), 3, "a refusal counts");
+    assert_eq!(refusals_after(1.0), 2, "a baby cannot put its case, so nobody refused it");
+}
+
+#[test]
+fn an_address_without_a_usable_sheet_is_refused_with_a_gap() {
+    let (mut s, boss, man, _) = squad("address_sheet");
+    let other = add_side(&mut s, 4, 6.0, 5.0, 1);
+    assert!(crate::fight::open_fight(&mut s));
+    // no body weighs nothing: the check sheet of one of the two hearers cannot be built
+    s.actors.get_mut(&man).unwrap().sheet.mass_kg = 0.0;
+    let effects = s.effects.len();
+    let r = reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+    assert!(!r.done);
+    assert_eq!(r.reason, Some(crate::ids::PortFail::NoBody));
+    assert!(s.has_gap("society.address.sheet"));
+    // nobody gets a made-up verdict, the hearer with a good sheet included
+    assert_eq!((social::fear_shift(&s, man), social::fear_shift(&s, other)), (0.0, 0.0));
+    assert!(s.society.refusals.is_empty());
+    assert_eq!(s.effects.len(), effects);
+}
+
+#[test]
+fn society_scene_with_refusals_round_trips() {
+    use we_society::address::AddressKind;
+    let c = crate::society::SocietyScene {
+        refusals: BTreeMap::from([
+            ((pid(1), pid(2), AddressKind::Hearten), 1),
+            ((pid(1), pid(2), AddressKind::Charge), 3),
+            ((pid(3), pid(2), AddressKind::Intimidate), 2),
+        ]),
+        ..Default::default()
+    };
+    let j = serde_json::to_string(&c).unwrap();
+    let back: crate::society::SocietyScene = serde_json::from_str(&j).unwrap();
+    assert_eq!(back, c);
+}
+
+#[test]
 fn captives_from_surrender_to_release() {
     let (mut st, mut data) = world();
     let (mut s, boss, _man, foe) = squad("captive");

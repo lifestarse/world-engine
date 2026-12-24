@@ -85,9 +85,11 @@ pub struct SocietyScene {
     /// Fear shift points per person from addresses (0..100 scale, negative = heartened).
     #[serde(with = "we_contracts::validate::pairs")]
     pub fear: BTreeMap<ActorId, f64>,
-    /// Refused exhortations per hearer (repeated addresses wear out).
+    /// Refused addresses: (speaker, hearer, kind) -> how often this hearer refused this kind of
+    /// address from this speaker (repeated addresses wear out). A refusal belongs to one topic and
+    /// one speaker (p6 3.16), so other kinds and other speakers start from 0. No entry = no refusal.
     #[serde(with = "we_contracts::validate::pairs")]
-    pub refusals: BTreeMap<ActorId, u32>,
+    pub refusals: BTreeMap<(ActorId, ActorId, we_society::address::AddressKind), u32>,
     /// Who held position on an order (hold): until the order changes.
     #[serde(with = "we_contracts::validate::pairs")]
     pub holding: BTreeMap<ActorId, bool>,

@@ -31,8 +31,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused.
-pub const SNAPSHOT_FORMAT: u32 = 3;
+/// daily again and is refused. 4 (DECISIONS.md 24): `SocietyScene::refusals` is keyed by (speaker,
+/// hearer, kind), and a load derives the society again from species profiles that carry their own
+/// grip and tech ceiling, so a format-3 save is refused.
+pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1065,5 +1067,18 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// A format-3 save has other refusal keys and other species ceilings behind its society
+    /// (DECISIONS.md 24): it is refused by its format number, never half read.
+    #[test]
+    fn a_format_3_snapshot_is_refused() {
+        let mut e = bare(7, 4);
+        let bytes = e.snapshot_bytes().unwrap();
+        e.load_snapshot(&bytes).expect("the engine's own format loads");
+        let mut old: Snapshot = canon::from_json_bytes(&bytes).unwrap();
+        old.format = 3;
+        let err = e.load_snapshot(&canon::to_canon_bytes(&old).unwrap()).expect_err("an old format");
+        assert!(err.contains("snapshot format 3"), "{err}");
     }
 }

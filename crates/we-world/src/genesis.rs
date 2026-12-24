@@ -1433,6 +1433,21 @@ mod tests {
     }
 
     #[test]
+    fn a_planet_path_outside_the_tree_is_a_cosmos_error() {
+        use we_contracts::genesis::PlanetPreset;
+        // A star has at most 12 planets, so index 12 names none: genesis says so instead of
+        // panicking or starting the world on another planet.
+        let spec = GenesisSpec { planet_preset: PlanetPreset::Path([0, 0, 0, 0, 12]), ..GenesisSpec::default() };
+        assert!(spec.check().is_ok(), "only the cosmos knows the fan-out");
+        let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
+        match derive(WorldSeed(1), &spec, &cfg) {
+            Err(GenesisError::Cosmos(e)) => assert!(e.contains("component 4 = 12"), "{e}"),
+            Err(e) => panic!("not a cosmos error: {e}"),
+            Ok(d) => panic!("a world on {:?}", d.model.map(|m| m.refs.clone())),
+        }
+    }
+
+    #[test]
     fn head_ages_fall_off_smoothly_from_the_youngest_to_the_oldest() {
         assert_eq!(head_age(0.0), HEAD_AGE_MIN);
         assert!((head_age(1.0) - HEAD_AGE_MAX).abs() < 1e-9);

@@ -90,6 +90,9 @@ pub struct Hearer {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersuadeVerdict {
     pub agreed: bool,
+    /// The listener refused, so the refusal stands and is counted. False on agreement, and also when
+    /// no words could pass between the two (p6 'CannotCommunicate' records no refusal).
+    pub refused: bool,
     /// Degrees of success (0 = unknown).
     pub degree: i32,
 }
@@ -164,7 +167,7 @@ pub fn address_group(status_weight: f64, hearers: &[Hearer], kind: AddressKind, 
                 trust: if k > 0 { kind.trust_effect() } else { 0 },
                 outcome: if v.agreed { AddressOutcome::Agreed } else { AddressOutcome::Refused },
                 agreed: v.agreed,
-                refusals: if v.agreed { h.refusals } else { h.refusals + 1 },
+                refusals: h.refusals + u32::from(v.refused),
             },
         );
     }
@@ -180,7 +183,7 @@ mod tests {
     impl Persuader for Always {
         fn persuade(&self, _: &Hearer, g: &[Ground], _: &str, _: u32) -> Result<PersuadeVerdict, PersuadeError> {
             assert!(g.iter().all(|x| (0.0..=1.0).contains(&x.strength)));
-            Ok(PersuadeVerdict { agreed: self.0, degree: self.1 })
+            Ok(PersuadeVerdict { agreed: self.0, refused: !self.0, degree: self.1 })
         }
     }
     fn hearer(n: u64, heard: bool) -> Hearer {
@@ -199,6 +202,20 @@ mod tests {
         let r = address_group(0.9, &hs, AddressKind::Charge, &Always(false, 0)).unwrap();
         assert_eq!((r[&a(1)].fear, r[&a(1)].refusals, r[&a(1)].agreed), (0.0, 1, false));
         assert_eq!(address_group(0.5, &hs, AddressKind::Incite, &Always(true, 1)).unwrap()[&a(1)].trust, 2);
+    }
+
+    struct Mute;
+    impl Persuader for Mute {
+        fn persuade(&self, _: &Hearer, _: &[Ground], _: &str, _: u32) -> Result<PersuadeVerdict, PersuadeError> {
+            Ok(PersuadeVerdict { agreed: false, refused: false, degree: 0 })
+        }
+    }
+
+    #[test]
+    fn only_a_real_refusal_is_counted() {
+        let hs = [Hearer { refusals: 2, ..hearer(1, true) }];
+        let count = |p: &dyn Persuader| address_group(0.9, &hs, AddressKind::Hearten, p).unwrap()[&a(1)].refusals;
+        assert_eq!((count(&Always(true, 1)), count(&Always(false, 0)), count(&Mute)), (2, 3, 2));
     }
 
     struct NoSheets;

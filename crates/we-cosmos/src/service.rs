@@ -241,7 +241,7 @@ impl Default for PlanetCosmosService {
 
 impl PlanetCosmosService {
     /// A service with a checked config (see [`CosmosConfig::validate`]): a bad subdivision is
-    /// refused here, not as a panic of the infallible port on the first planet.
+    /// refused here, not as an error of the port on the first planet.
     pub fn new(cfg: CosmosConfig) -> CosmosResult<PlanetCosmosService> {
         cfg.validate()?;
         Ok(PlanetCosmosService {
@@ -290,8 +290,9 @@ impl PlanetCosmosService {
 
     /// Register the genesis preset of a seed and return the genesis world. The preset decides the
     /// physics of the seed's first world (Earth: the Earth preset; Random: a generated habitable
-    /// world; Path: an ordinary planet), so it must be registered before that world is queried:
-    /// the engine does it once at genesis and again on load.
+    /// world; Path: an ordinary planet), so it must be registered before that world or another
+    /// planet of its system is queried: the engine does it once at genesis and again on load
+    /// (the full contract is on [`PlanetCosmos::genesis_world`]).
     pub fn try_genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> CosmosResult<PlanetRef> {
         let first = address::first_path(seed);
         let r = match &spec.planet_preset {
@@ -300,7 +301,7 @@ impl PlanetCosmosService {
         };
         let changed = lock(&self.presets).insert(seed, spec.planet_preset.clone()).as_ref() != Some(&spec.planet_preset);
         if changed {
-            // Only the first world depends on the preset; dropping every cache is the simple, safe reset.
+            // Only the genesis system depends on the preset; dropping every cache is the simple, safe reset.
             lock(&self.resolved).clear();
             lock(&self.planets).clear();
             lock(&self.conditions).clear();
@@ -398,8 +399,9 @@ impl PlanetCosmosService {
     }
 
     /// \[NEW\] Sea share of a planet's surface at the coarse grid ([`COARSE_SUBDIV`]): cheap enough to
-    /// scan a neighbourhood of planets. It approximates, and is not equal to, the share in
-    /// [`PlanetCosmosService::try_conditions`]; a planet without a condensed ocean has exactly 0.
+    /// scan a neighbourhood of planets, whatever grid the service generates. It approximates the
+    /// share in [`PlanetCosmosService::try_conditions`] and equals it only when the service itself
+    /// runs at that grid; a planet without a condensed ocean has exactly 0.
     pub fn coarse_sea_fraction(&self, r: &PlanetRef) -> CosmosResult<f64> {
         let res = self.resolve(r)?;
         if res.far.atmosphere.surface_water_km3 <= 0.0 {
@@ -574,6 +576,35 @@ mod tests {
     }
 
     #[test]
+    fn coarse_sea_fraction_is_the_sea_of_the_coarse_grid() {
+        let s = svc();
+        assert_eq!(s.config().subdiv, COARSE_SUBDIV, "conditions and coarse share use one grid here");
+        // A fresh service at another subdivision: the coarse share does not depend on the config.
+        let finer = PlanetCosmosService::new(CosmosConfig { subdiv: COARSE_SUBDIV + 1, ..s.config() }).unwrap();
+        let (mut dry, mut wet) = (0, 0);
+        for i in 0..40 {
+            let r = sample_ref(&s, S, i);
+            let sea = s.coarse_sea_fraction(&r).unwrap();
+            assert!((0.0..=1.0).contains(&sea), "{i}: {sea}");
+            assert_eq!(finer.coarse_sea_fraction(&r).unwrap(), sea, "{i}: another service agrees");
+            if s.far(&r).unwrap().atmosphere.surface_water_km3 <= 0.0 {
+                dry += 1;
+                assert_eq!(sea, 0.0, "{i}: no condensed water, no sea");
+            } else {
+                wet += 1;
+                assert!(sea > 0.0, "{i}: condensed water floods at least the lowest cell");
+            }
+            // Same overrides, same grid, same planet: exactly the share of the full conditions.
+            assert_eq!(s.try_conditions(&r).unwrap().sea_fraction, sea, "{i}");
+        }
+        assert!(dry >= 3 && wet >= 3, "both kinds occur: {dry} dry / {wet} wet");
+        assert_eq!(finer.planets_cached().planets, 0, "a scan leaves the cache of full planets alone");
+        let r = sample_ref(&s, S, 1);
+        let forged = PlanetRef { planet_id: we_core::id::PlanetId(r.planet_id.0 + 1), ..r };
+        assert_eq!(s.coarse_sea_fraction(&forged), Err(CosmosError::ForgedRef));
+    }
+
+    #[test]
     fn caches_are_bounded_and_stable() {
         let s = svc();
         let refs: Vec<PlanetRef> = (0..4).map(|i| sample_ref(&s, S, i)).collect();
@@ -653,5 +684,16 @@ mod tests {
         let p = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Path(other.path), ..GenesisSpec::default() }).unwrap();
         assert_eq!(p, other);
         assert_eq!(s.far(&first).unwrap(), plain_first);
+    }
+
+    #[test]
+    fn a_refused_path_registers_nothing() {
+        let s = svc();
+        let r = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Earth, ..GenesisSpec::default() }).unwrap();
+        let earth = s.far(&r).unwrap();
+        let bad = GenesisSpec { planet_preset: PlanetPreset::Path([-1, 0, 0, 0, 0]), ..GenesisSpec::default() };
+        assert!(s.try_genesis_world(S, &bad).is_err());
+        assert_eq!(s.preset_of(S, &address::first_path(S)), Some(PlanetPreset::Earth));
+        assert_eq!(s.far(&r).unwrap(), earth, "the earlier preset stays in force");
     }
 }

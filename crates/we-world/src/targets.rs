@@ -77,19 +77,24 @@ impl CosmosTargets {
                     same,
                     born,
                     dies,
-                    ocean: if sea >= OCEAN_WORLD {
-                        Some(true)
-                    } else if sea <= 0.0 {
-                        Some(false)
-                    } else {
-                        None
-                    },
+                    ocean: ocean_flag(sea),
                     minds_from: span.minds_from,
                 });
             }
         }
         out.sort_by(|a, b| a.ly.total_cmp(&b.ly).then(a.key.cmp(&b.key)));
         Ok(out)
+    }
+}
+
+/// Who a sea share fits: water-dwellers only (true), land-dwellers only (false), or both (None).
+fn ocean_flag(sea: f64) -> Option<bool> {
+    if sea >= OCEAN_WORLD {
+        Some(true)
+    } else if sea <= 0.0 {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -137,6 +142,7 @@ mod tests {
         assert!(t.iter().any(|x| !x.same), "some star within {TARGET_RADIUS_LY} ly has a living planet");
         assert_eq!(t.iter().map(|x| x.key).collect::<BTreeSet<_>>().len(), t.len());
         let near = address::stars_within(SEED, [w.path[0] as u64, w.path[1] as u64, w.path[2] as u64, w.path[3] as u64], TARGET_RADIUS_LY).unwrap();
+        let (from, until) = (w.minds_from.unwrap(), w.life_until.unwrap_or(f64::INFINITY));
         for x in &t {
             // Every target is a real planet of the cosmos, never the home world.
             let r = cosmos.try_planet_ref(SEED, x.path).unwrap();
@@ -145,6 +151,16 @@ mod tests {
             assert!(cosmos.try_may_host(&r).unwrap());
             let span = cosmos.life_span(&r).unwrap();
             assert_eq!((Some(x.born), Some(x.dies), x.minds_from), (span.biosphere_from, span.life_until, span.minds_from));
+            // Its life overlaps the time in which the home world can send ships.
+            assert!(x.born <= until && x.dies > from, "{x:?} outside {from}..{until}");
+            // The ocean flag follows the planet's own sea.
+            let sea = cosmos.coarse_sea_fraction(&r).unwrap();
+            let ocean = match x.ocean {
+                Some(true) => sea >= OCEAN_WORLD,
+                Some(false) => sea == 0.0,
+                None => sea > 0.0 && sea < OCEAN_WORLD,
+            };
+            assert!(ocean, "{:?} at sea share {sea}", x.ocean);
             assert_eq!(x.same, x.path[..4] == w.path[..4]);
             if !x.same {
                 assert!(near.iter().any(|s| s.system[3] == x.system && s.gap_ly == x.ly));
@@ -157,9 +173,26 @@ mod tests {
                 assert!(!p.minds(&w, x, x.born));
             }
         }
+        // A narrower home window drops exactly the targets outside it: a planet that dies in the
+        // year the first minds appear is out, one born in the home world's last year is still in.
+        let first_death = t.iter().map(|x| x.dies).fold(f64::INFINITY, f64::min);
+        let late = p.targets(&CivWorld { minds_from: Some(first_death), ..w.clone() }).unwrap();
+        assert_eq!(late, t.iter().filter(|x| x.dies > first_death).cloned().collect::<Vec<_>>());
+        assert!(late.len() < t.len());
+        let last_birth = t.iter().map(|x| x.born).fold(0.0, f64::max);
+        assert_eq!(p.targets(&CivWorld { life_until: Some(last_birth), ..w.clone() }).unwrap(), t);
+        let early = p.targets(&CivWorld { life_until: Some(last_birth - 1.0), ..w.clone() }).unwrap();
+        assert_eq!(early, t.iter().filter(|x| x.born <= last_birth - 1.0).cloned().collect::<Vec<_>>());
+        assert!(early.len() < t.len());
         // A forged world is refused, not answered with some other sky.
         assert!(p.targets(&CivWorld { planet: w.planet ^ 1, ..w.clone() }).is_err());
         assert_eq!(p.targets(&CivWorld { minds_from: None, ..w }).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn the_ocean_flag_splits_at_no_sea_and_at_an_ocean_world() {
+        assert_eq!((ocean_flag(0.0), ocean_flag(f64::MIN_POSITIVE)), (Some(false), None));
+        assert_eq!((ocean_flag(OCEAN_WORLD - 1e-9), ocean_flag(OCEAN_WORLD), ocean_flag(1.0)), (None, Some(true), Some(true)));
     }
 
     #[test]

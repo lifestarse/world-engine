@@ -8,8 +8,8 @@ pub mod tree;
 use crate::tech::{tech, tier_from_rung, Species, CIV_BASE_YIELD, FIRE_MIN_O2_BAR};
 use crate::{stream, DOM_CIV, DOM_CIV_STEP};
 use chronicle::{fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH, RUIN_EPOCHS};
-use std::collections::BTreeMap;
 use space::SpaceBranch;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tree::{KnowMask, Tag, TagMask};
 use we_contracts::genesis::{TechConfig, TechTier};
@@ -202,18 +202,20 @@ impl Civ {
         Civ { mode, world, cache: Mutex::new(BTreeMap::new()) }
     }
 
-    fn index(&self, species: SpeciesId) -> usize {
-        self.world.species.iter().position(|s| s.id == species).or_else(|| self.world.lead_order().first().copied()).unwrap_or(0)
+    /// The species, or the lead species for an id this world does not have; None in a world without species.
+    fn index(&self, species: SpeciesId) -> Option<usize> {
+        self.world.species.iter().position(|s| s.id == species).or_else(|| self.world.lead_order().first().copied())
     }
 
-    /// Rule 1: the fire cap, in every mode.
+    /// Rule 1: the fire cap, in every mode. Nobody makes fire in a world without species.
     pub fn fire_ok(&self, species: SpeciesId) -> bool {
-        self.world.species.get(self.index(species)).is_none_or(|s| s.fire_possible(self.world.o2_bar))
+        self.index(species).is_some_and(|i| self.world.species[i].fire_possible(self.world.o2_bar))
     }
 
+    /// Machine and living-tech ceilings of the species' body; without a body there is no capability.
     fn body(&self, species: SpeciesId) -> (u8, u8) {
-        let b = self.world.bodies.get(self.index(species)).copied().unwrap_or(Body { grip: 0.9, cap: 16 });
-        (b.cap, if self.world.bio_tag() { tree::bio_limit(b.grip) } else { 0 })
+        let bio_t = self.world.bio_tag();
+        self.index(species).and_then(|i| self.world.bodies.get(i)).map_or((0, 0), |b| (b.cap, if bio_t { tree::bio_limit(b.grip) } else { 0 }))
     }
 
     /// Epoch index and its absolute start year; None outside the mind window.
@@ -467,6 +469,32 @@ pub(crate) mod tests {
         };
         assert_eq!(tags(0.15) & (Tag::Grip.bit() | Tag::Fine.bit()), 0);
         assert_eq!(tags(0.7) & (Tag::Grip.bit() | Tag::Fine.bit()), Tag::Grip.bit() | Tag::Fine.bit());
+    }
+
+    #[test]
+    fn no_body_means_no_capability() {
+        let h = Species::human().id;
+        let year = 1_000_500;
+        let empty = || CivWorld { species: vec![], shares: vec![], bodies: vec![], ..earth(Some(1_000_000.0)) };
+        assert_eq!(empty().lead_order(), Vec::<usize>::new());
+        let p = empty().profile(0);
+        assert_eq!((p.cap, p.bio, p.kinds, p.lead), (0, 0, 0, 0));
+        for mode in [CivMode::Fixed(TechTier::Modern), CivMode::Chronicle { gifts: vec![], doom: false, space: None }] {
+            let c = Civ::new(mode, empty());
+            assert_eq!(c.index(h), None);
+            assert_eq!(c.body(h), (0, 0), "no made-up human ceiling");
+            assert!(!c.fire_ok(h));
+            assert_eq!(c.tags_ban(h).1, tree::body_ban(0, 0));
+            assert_eq!(c.tech_tier(h, year), TechTier::Neolithic);
+            assert!(c.tech_changes(h, year, year + 50_000).is_empty());
+            assert_eq!(c.known(h, year) & tree::body_ban(0, 0), 0);
+            assert_eq!((c.rung(h, year), c.compute_per_person(h, year)), (0, 0.0));
+        }
+        // A species whose body is missing does not get a human one either.
+        let c = Civ::new(CivMode::Fixed(TechTier::Modern), CivWorld { bodies: vec![], ..earth(None) });
+        assert_eq!((c.index(h), c.body(h), c.rung(h, year)), (Some(0), (0, 0), 0));
+        // With its body, the same world does climb.
+        assert!(Civ::new(CivMode::Fixed(TechTier::Modern), earth(None)).rung(h, year) >= 10);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Subsystem ports (s01 4.1) as Rust traits. Every method is deterministic in its arguments and the world
-//! seed; query methods never mutate the world; heavy objects are generated lazily and cached with a size
-//! bound. Book-era parts (tube queries, contacts bound to a protagonist) are dropped.
+//! seed (the cosmos also in the genesis preset, see [`PlanetCosmos::genesis_world`]); query methods never
+//! mutate the world; heavy objects are generated lazily and cached with a size bound. Book-era parts
+//! (tube queries, contacts bound to a protagonist) are dropped.
 
 use crate::actions::{ActionRequest, Outcome, Verdict};
 use crate::body::Wound;
@@ -35,15 +36,36 @@ pub trait PlanetHandle {
 }
 
 /// The cosmos: planets by reference.
+///
+/// Call order: [`PlanetCosmos::genesis_world`] comes before any query of the genesis star system, on
+/// every new service, also after loading a save.
 pub trait PlanetCosmos {
+    /// Register the genesis preset (`spec.planet_preset`) of `seed` in this service and return the ref
+    /// of the genesis world: the seed's first world for `Earth` and `Random`, the planet at the given
+    /// path for `Path`. Generates nothing.
+    ///
+    /// Contract: call it once per service and seed, with the spec the world was created with, before
+    /// any query of the genesis system. A [`PlanetRef`] does not carry the preset and a save does not
+    /// restore it into the service, so the same call is due after loading a save.
+    ///
+    /// * `Earth` and `Random` decide the physics of the first world, and the star, orbits and
+    ///   masses of the other planets of its system. Before the call nothing reports the omission:
+    ///   queries of these planets answer for the ordinary planet at that address, which is a
+    ///   different planet, and `planets_of` lists the ordinary slots of the system. No other star
+    ///   system depends on the preset.
+    /// * `Path` changes no planet: the world is the ordinary planet at that address.
+    /// * Repeating the call with the same preset changes nothing. A different preset replaces the
+    ///   earlier one and empties the planet caches; values handed out before keep the old physics.
+    /// * A `Path` outside the tree is `PortError::BadAddress`, and then nothing is registered.
     fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PortResult<PlanetRef>;
     /// A path outside the tree is an error (never folded into another planet).
     fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef>;
+    /// Refs of the planets of a star system. A path outside the tree is an error.
     fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> PortResult<Vec<PlanetRef>>;
-    /// Cheap; false GUARANTEES no life.
+    /// Cheap; `Ok(false)` GUARANTEES no life (an error says nothing about life).
     fn may_host(&self, r: &PlanetRef) -> PortResult<bool>;
     fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions>;
-    /// Lazy + cached; the same ref gives the same fingerprint.
+    /// Lazy + cached; the same ref gives the same fingerprint (under the same genesis preset).
     fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>>;
     fn cache_info(&self) -> CacheInfo;
     fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear>;
@@ -53,9 +75,9 @@ pub trait PlanetCosmos {
 
 /// Life on a planet.
 pub trait Life {
-    /// False GUARANTEES no human species.
+    /// `Ok(false)` GUARANTEES no human species (an error says nothing about them).
     fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;
-    /// None = no minds.
+    /// `Ok(None)` = no minds; a failure is an error, never `None`.
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;
     fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;
     fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> PortResult<BodyFacts>;

@@ -108,3 +108,16 @@ Nothing here blocks the crate; each item is worked around locally as noted.
   iteration also changes the planet inputs (moons, obliquity, rotation, lock), so the body physics would be
   recomputed inside a callback anyway. A callback entry point would add we-planet API for little gain; revisit
   only if a profile shows `chain::judge` as hot.
+
+## Integration v3 status (chunk r1-species-profile, DECISIONS.md 24; not built yet)
+
+- RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult`. No path is
+  folded and nothing panics on a forged ref; we-world genesis passes the error on.
+- RESOLVED: items 2 and 11 - `Life::genesis_body` takes `&SpeciesProfile`; `LifeService` remembers no lead species.
+- RESOLVED: item 3 - `SpeciesProfile` carries `mass_kg`, `sex_system`, `manipulator` and `tech_cap`. The mass estimate and
+  the species registry are removed. `BodyDraft.sex` is still Female/Male, folded by index parity.
+- RESOLVED: item 4 - `PlanetConditions.hydrothermal_vents`; `LifeService::set_env` is removed.
+- RESOLVED by documentation: item 6 and the call-order part of item 12 - the contract is on `PlanetCosmos::genesis_world`
+  (crates/we-contracts/src/ports.rs). we-world follows it on creation and on load (`genesis::derive` -> `assemble_world`).
+- OPEN: the rest of item 12 - the address-tree fan-out ignores the preset, so the outer bodies of a larger catalogue
+  have no address.
