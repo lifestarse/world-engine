@@ -5,7 +5,9 @@
 //! Lowering is total and lossless in the sense that every journal row ends either in 'effects' (typed
 //! contract effects) or in 'kept' (rows the contract has no variant for yet:
 //! records, estimates, symbolic fx, requests, obligations with goods ...; see
-//! requests/we-acts-social.md). Order is preserved; nothing is reordered by hashing.
+//! requests/we-acts-social.md). Order is preserved; nothing is reordered by hashing. State flags of an
+//! actor (in_water, swept, riding...) stay in 'kept': an actor carries several at once, each on or off,
+//! and 'Effect::EntityState' holds one state per entity.
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
@@ -143,7 +145,7 @@ pub fn lower_outcome(o: &Outcome) -> Lowered {
         match (t.place, TraceKey::new(t.kind.as_str())) {
             (Some(place), Ok(key)) => {
                 let life = if t.fade_min.is_finite() { Span((t.fade_min * 60_000.0).round() as i64) } else { Span(i64::MAX / 4) };
-                out.effects.push(Effect::Trace { place, kind: crate::family::trace_kind(&t.kind), key, by: t.by, life });
+                out.effects.push(Effect::Trace { place, kind: crate::family::trace_kind(&t.kind), channel: crate::family::trace_channel(&t.kind), key, by: t.by, life });
             }
             _ => out.kept_traces.push(t.clone()),
         }
@@ -185,7 +187,7 @@ pub fn apply_mind<M: we_mind::MindTable, E: we_mind::person::EconTable>(
 
 use we_contracts::effect::{FactRef, KnowSource, Location, ObligationOp, ProcessOp, TextOp, ThingSpec};
 use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey};
-use we_contracts::scales::{ItemKind, ItemState, MemorySource, NeedKey};
+use we_contracts::scales::{DoorState, ItemKind, ItemState, MemorySource, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::PlaceId;
 use we_core::time::{Instant, Minute};
@@ -194,8 +196,10 @@ use we_core::time::{Instant, Minute};
 /// figurine). // [unverified]
 pub const MADE_MASS_KG: f64 = 0.05;
 
-/// Allocator of store ids handed to the lowering: the one shared contract allocator (requests/we-acts-social.md
-/// 3), so the world's allocator and `we_acts::lower` hand out ids from one sequence.
+/// Allocator of store ids handed to the lowering: the contract type (requests/we-acts-social.md 3), not a
+/// copy of it. Only the type is shared so far. `SeqIds` is its one implementer and counts on its own, so a
+/// world that calls 'lower_outcome_in' must implement `IdSource` over the counters its stores already use:
+/// ids of a separate `SeqIds` could collide with those. `we_acts::lower` allocates no ids.
 pub use we_contracts::effect::{IdSource, SeqIds};
 
 /// [NEW] What the context-aware lowering needs beyond the journal.
@@ -280,8 +284,13 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
         }
         SocEffect::Move { who, target: Some(Ent::Place(pl)), finished: true, .. } => vec![Effect::Move { who: *who, to: Location { place: *pl, pos: None } }],
         SocEffect::State { who: Ent::Place(pl), key, on: true, vals } if vals.is_empty() => vec![Effect::PlaceState { place: *pl, from: None, to: StateKey::new(key.clone()).ok()? }],
-        SocEffect::State { who, key, on: true, vals } if vals.is_empty() => match (who, we_acts::outcome::item_state_of(key)) {
-            (Ent::Item(i), Some(to)) => vec![Effect::ItemState { item: *i, from: None, to }],
+        // Hiding is a flag of the item record, set and cleared; it is not the thing's open state.
+        SocEffect::State { who: Ent::Item(i), key, on, vals } if key == "hidden" && vals.is_empty() => vec![Effect::ItemHidden { item: *i, hidden: *on }],
+        // Not for actors: their flags hold side by side, and EntityState would keep only the last one.
+        // The closed scales of things and doors are records of we-space; only the open keys are EntityState.
+        SocEffect::State { who, key, on: true, vals } if vals.is_empty() && who.actor().is_none() => match (who, we_acts::outcome::item_state_of(key), DoorState::from_key(key)) {
+            (Ent::Item(i), Some(to), _) => vec![Effect::ItemState { item: *i, from: None, to }],
+            (Ent::Door(d), _, Some(to)) => vec![Effect::Door { door: *d, to }],
             _ => vec![Effect::EntityState { entity: who.clone(), from: None, to: StateKey::new(key.clone()).ok()? }],
         },
         SocEffect::Made { by, spec, on: Some(Ent::Item(i)), .. } if made_kind(spec) == ItemKind::Text => vec![Effect::Text { who: *by, item: *i, op: TextOp::Write }],
@@ -311,9 +320,9 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
 }
 
 /// [NEW] Lower an outcome with context: as 'lower_outcome', plus needs, knowledge, finished moves to a
-/// place, place / item states, made things and texts, money obligations (ids from 'cx.ids'), known
-/// settlements and the start of an unfinished process. The started process id is returned in
-/// 'Lowered.started'.
+/// place, states of places, items and other things (not of actors), made things and texts, money
+/// obligations (ids from 'cx.ids'), known settlements and the start of an unfinished process. The started
+/// process id is returned in 'Lowered.started'.
 pub fn lower_outcome_in(o: &Outcome, cx: &mut LowerCtx<'_>) -> Lowered {
     let base = lower_outcome(&Outcome { effects: Vec::new(), ..o.clone() });
     let mut out = Lowered { effects: Vec::new(), kept: Vec::new(), ..base.clone() };
@@ -333,4 +342,75 @@ pub fn lower_outcome_in(o: &Outcome, cx: &mut LowerCtx<'_>) -> Lowered {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::keys::DoorId;
+    use we_core::id::ItemId;
+    use we_core::scale::Degree;
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+    fn lower_rows(effects: Vec<SocEffect>) -> Lowered {
+        let mut ids = SeqIds::default();
+        let mut cx = LowerCtx { now: Instant::from_minute(Minute(100)), at: Some(PlaceId(5)), ids: &mut ids };
+        lower_outcome_in(&Outcome { effects, ..Outcome::default() }, &mut cx)
+    }
+    fn state(who: Ent, key: &str, on: bool) -> SocEffect {
+        SocEffect::State { who, key: key.into(), on, vals: Vals::new() }
+    }
+
+    #[test]
+    fn no_closed_state_lowers_to_entity_state() {
+        for &s in ItemState::ALL {
+            let low = lower_rows(vec![state(Ent::Item(ItemId(3)), s.key(), true)]);
+            assert_eq!(low.effects, vec![Effect::ItemState { item: ItemId(3), from: None, to: s }], "{}", s.key());
+        }
+        let door = Ent::Door(DoorId(4));
+        for &s in DoorState::ALL {
+            let low = lower_rows(vec![state(door.clone(), s.key(), true)]);
+            assert_eq!(low.effects, vec![Effect::Door { door: DoorId(4), to: s }], "{}", s.key());
+        }
+        // A door has its own scale: an item key is an open state of it.
+        let low = lower_rows(vec![state(door.clone(), "wet", true)]);
+        assert_eq!(low.effects, vec![Effect::EntityState { entity: door, from: None, to: StateKey::new("wet").unwrap() }]);
+    }
+
+    #[test]
+    fn a_thing_put_in_a_box_lowers_to_item_hidden() {
+        use crate::things::{run, Slot, XCls, XEnt, XFacts, XFrame, XItem, FAMILY};
+        use we_contracts::scales::ItemSize;
+        let (knife, chest) = (ItemId(1), ItemId(2));
+        let mut x = XFacts::new(p(1))
+            .with(knife, XItem::new("knife", ItemKind::Tool, Slot::Hand, Ent::Actor(p(1)), 0.2))
+            .with(chest, XItem::new("chest", ItemKind::Container, Slot::Place, Ent::Place(PlaceId(5)), 20.0).sized(ItemSize::Large).as_container());
+        x.place = Some(PlaceId(5));
+        x.present = vec![p(1)];
+        x.store.open.insert(chest, true);
+        let f = XFrame::new(XCls::PutIn, p(1)).p(XEnt::Item(knife)).dest(XEnt::Item(chest));
+        let r = run(&f, &x, &FixedPhysics::degree(Degree::Success), &RollCtx::new(FAMILY, "put_in", p(1), None, 1000, 7));
+        assert!(r.ok, "{r:?}");
+        let low = lower_rows(r.effects);
+        assert!(low.effects.contains(&Effect::ItemHidden { item: knife, hidden: true }), "{low:?}");
+        assert!(!low.effects.iter().any(|e| matches!(e, Effect::EntityState { .. })), "{low:?}");
+        // Shown again: the same flag, cleared.
+        let low = lower_rows(vec![state(Ent::Item(knife), "hidden", false)]);
+        assert_eq!(low.effects, vec![Effect::ItemHidden { item: knife, hidden: false }]);
+        // How well it is hidden has no contract field: that row stays whole.
+        let hide = SocEffect::State { who: Ent::Item(knife), key: "hidden".into(), on: true, vals: vals(vec![("quality", Val::Int(2))]) };
+        assert_eq!(lower_rows(vec![hide.clone()]).kept, vec![hide]);
+    }
+
+    #[test]
+    fn flags_of_one_actor_do_not_overwrite_each_other() {
+        use crate::motion::{outcome, MActor, MCls, MCost, MFacts, MFrame};
+        let f = MFrame::new(MCls::Ford, p(1)).dest(Ent::Item(ItemId(1)));
+        let o = outcome(&f, &MFacts::new(MActor::human(p(1))), Some(-3), &MCost::default());
+        let low = lower_rows(o.effects);
+        assert_eq!(low.kept, vec![state(Ent::Actor(p(1)), "in_water", true), state(Ent::Actor(p(1)), "swept", true)]);
+        assert!(!low.effects.iter().any(|e| matches!(e, Effect::EntityState { .. })), "{low:?}");
+    }
 }

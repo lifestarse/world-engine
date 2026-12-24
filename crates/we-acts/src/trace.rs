@@ -43,7 +43,8 @@ pub fn base_life(kind: TraceKind) -> Span {
     }
 }
 
-/// Channel a trace is perceived by.
+/// The sense that finds a trace whose maker gives none (s11 3.11): a smell is smelled, everything else is
+/// seen. A family trace carries the sense of its own trace table instead ('TraceRec.channel').
 pub fn channel_of(kind: TraceKind) -> Channel {
     if kind == TraceKind::Smell {
         Channel::Smell
@@ -81,6 +82,8 @@ pub struct TraceRec {
     pub kind: TraceKind,
     /// The exact trace key (a family key, or the kind's own key for a core trace).
     pub key: TraceKey,
+    /// The sense that finds it; the coarse kind does not tell it (vomit is 'Other' and is smelled).
+    pub channel: Channel,
     pub by: ActorId,
     pub at: Instant,
     /// None = permanent (family traces).
@@ -125,12 +128,12 @@ pub struct TraceStore {
 impl TraceStore {
     /// Leave a trace. 'life' None = the lifetime of the kind in this environment; Some(None) = permanent.
     #[allow(clippy::too_many_arguments)]
-    pub fn add(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
+    pub fn add(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
         let life = match life {
             Some(l) => l.map(|s| if s.is_negative() { Span::ZERO } else { s }),
             None => Some(life_of(kind, env)),
         };
-        self.by_place.entry(place).or_default().push(TraceRec { kind, key, by, at, life, family, extra });
+        self.by_place.entry(place).or_default().push(TraceRec { kind, key, channel, by, at, life, family, extra });
     }
     /// Drop expired traces and empty places. Traces dated in the future are kept (they are not yet
     /// present, PY-BUG-13 made explicit).
@@ -151,7 +154,7 @@ impl TraceStore {
     pub fn present(&self, place: PlaceId, now: Instant) -> Vec<TraceSeen> {
         self.by_place
             .get(&place)
-            .map(|l| l.iter().filter_map(|t| t.fresh(now).map(|fresh| TraceSeen { kind: t.kind, key: t.key.clone(), channel: channel_of(t.kind), fresh })).collect())
+            .map(|l| l.iter().filter_map(|t| t.fresh(now).map(|fresh| TraceSeen { kind: t.kind, key: t.key.clone(), channel: t.channel, fresh })).collect())
             .unwrap_or_default()
     }
     pub fn len(&self) -> usize {

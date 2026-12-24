@@ -584,7 +584,8 @@ fn signs(c: &BcClass, class_id: &str) -> Vec<(Sense, String)> {
     v
 }
 
-fn trace_hours(life: &str) -> f64 {
+/// Hours a life class of the body-care and trades trace tables lasts.
+pub(crate) fn trace_hours(life: &str) -> f64 {
     match life {
         "minutes" => 0.25,
         "hours" => 6.0,

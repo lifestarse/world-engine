@@ -6,7 +6,7 @@ use we_contracts::control::Intent;
 use we_contracts::effect::TraceKind;
 use we_contracts::scales::MoveClass;
 use we_contracts::keys::{ControllerId, SceneKey, TraceKey};
-use we_contracts::scales::{CastTier, SceneKind};
+use we_contracts::scales::{CastTier, Channel, SceneKind};
 use we_contracts::scene::{CastRole, SceneSpec};
 use we_contracts::simple::SimpleValue;
 use we_core::canon;
@@ -177,6 +177,7 @@ fn a_format_3_save_is_refused_by_its_format() {
         place,
         TraceKind::Stain,
         TraceKey::from(TraceKind::Stain),
+        Channel::Sight,
         by,
         e.now(),
         we_acts::TraceEnv::default(),
@@ -192,17 +193,22 @@ fn a_format_3_save_is_refused_by_its_format() {
     assert_eq!(again.god().state().acts.traces.len(), 1);
 
     let refused = |store: MemStore| match Engine::open(store, None) {
-        Err(LoadError::Snapshot(m)) => assert!(m.contains("snapshot format 3 (engine "), "{m}"),
+        Err(LoadError::VersionMismatch { save, engine }) => {
+            assert_eq!(save, "snapshot format 3");
+            assert_eq!(engine, format!("snapshot format {}", we_world::engine::SNAPSHOT_FORMAT));
+        }
         other => panic!("expected the format refusal, got {:?}", other.map(|_| ())),
     };
     // Every field still decodes: only the number refuses it.
     refused(rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(3)));
-    // As format 3 wrote a trace, without its key: the format is named, not the missing field.
+    // As format 3 wrote a trace, without its key and sense: the format is named, not the missing field.
     refused(rewrite_snapshot(base, |v| {
         v["format"] = serde_json::json!(3);
         let mut old = traces.clone();
         for list in old["by_place"].as_object_mut().unwrap().values_mut() {
-            list[0].as_object_mut().unwrap().remove("key").expect("a trace has its key");
+            for field in ["key", "channel"] {
+                list[0].as_object_mut().unwrap().remove(field).expect("a trace has its key and sense");
+            }
         }
         v["state"]["acts"]["traces"] = old;
     }));

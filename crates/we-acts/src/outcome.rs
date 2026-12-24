@@ -7,14 +7,14 @@ use crate::cost::step_seconds;
 use crate::judge::ActRuling;
 use crate::plan::{Facts, Plan, Step};
 use crate::prim::{AtTarget, BodyNeed, EffectSpec, Prim, PrimGroup, Risk, SignalKind};
-use crate::trace::{life_of, TraceEnv};
+use crate::trace::{channel_of, life_of, TraceEnv};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use we_contracts::actions::EntityId;
 use we_contracts::effect::{Effect, Location, Signature, ThingSpec, TraceKind, WoundSpec};
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{ActorId, ItemId, PlaceId, SpecKey, StateKey, TraceKey};
-use we_contracts::scales::{DoorState, EntityKind, Feel, GestureKind, ItemKind, ItemState, Manner, PersonSlot, PlaceSlot, Posture, Role, WoundKind};
+use we_contracts::keys::{ActorId, PlaceId, SpecKey, StateKey, TraceKey};
+use we_contracts::scales::{Channel, DoorState, EntityKind, Feel, GestureKind, ItemKind, ItemState, Manner, PersonSlot, PlaceSlot, Posture, Role, WoundKind};
 use we_core::scale::{BodyPart, Degree, SkillId};
 use we_core::time::Span;
 
@@ -64,9 +64,10 @@ pub enum MoveTo {
 pub enum ActEffect {
     StateChange { entity: EntityId, from: Option<StateKey>, to: StateKey },
     Made { key: MadeKey, kind: SpecKey, from: Vec<EntityId>, by: ActorId, at: Option<PlaceId> },
-    /// 'life' None = permanent. 'kind' is the coarse class (lifetime, channel); 'key' the exact trace key
+    /// 'life' None = permanent. 'kind' is the coarse class (default lifetime); 'channel' the sense that finds
+    /// the trace, from the family's trace table (a core trace: 'channel_of(kind)'); 'key' the exact trace key
     /// (a family key such as "lock_scratches"; a core trace: 'TraceKey::from(kind)').
-    Trace { place: Option<PlaceId>, kind: TraceKind, key: TraceKey, by: ActorId, life: Option<Span> },
+    Trace { place: Option<PlaceId>, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Option<Span> },
     Wound { who: ActorId, n: u64, kind: ActWound, site: WoundSite, severity: Severity },
     Hold { who: ActorId, entity: EntityId },
     Drop { who: ActorId, entity: EntityId, at: Option<EntityId> },
@@ -78,6 +79,7 @@ pub enum ActEffect {
     Signal { from: ActorId, kind: SignalKind, to: Option<EntityId>, topic: Option<String>, manner: Option<Manner> },
     Learn { who: ActorId, about: KnowRef },
     Practice { who: ActorId, topic: Option<String>, seconds: f64 },
+    /// The thing belongs to 'to' from now on. Ownership only: handing it over is a 'MoveEntity'.
     OwnerChange { entity: EntityId, to: EntityId },
     Obligation { from: ActorId, to: Option<EntityId>, topic: Option<String> },
     Found { who: ActorId, entity: Option<EntityId>, place: Option<PlaceId> },
@@ -113,24 +115,6 @@ impl ActEffect {
             ActEffect::Signal { from, .. } | ActEffect::Obligation { from, .. } => Some(*from),
             ActEffect::Made { by, .. } | ActEffect::Trace { by, .. } => Some(*by),
             ActEffect::StateChange { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } => None,
-        }
-    }
-
-    /// \[NEW\] The store that consumes this effect, so the world can route the typed-only variants (those
-    /// the contract Effect has no variant for, requests/we-acts.md 2) to their owner directly. Matches
-    /// we_contracts::effect::Effect::owner for the variants that do lower.
-    pub fn owner(&self) -> we_contracts::effect::StoreOwner {
-        use we_contracts::effect::StoreOwner as O;
-        match self {
-            ActEffect::Wound { .. } | ActEffect::Posture { .. } | ActEffect::Need { .. } => O::Body,
-            ActEffect::Practice { .. } | ActEffect::SkillUsed { .. } | ActEffect::Obligation { .. } => O::Mind,
-            ActEffect::Signal { .. } | ActEffect::Learn { .. } | ActEffect::Found { .. } => O::Perception,
-            ActEffect::Made { .. } | ActEffect::Hold { .. } | ActEffect::Drop { .. } | ActEffect::MoveEntity { .. } | ActEffect::MoveSelf { .. } | ActEffect::OwnerChange { .. } => O::Space,
-            // The closed scales of items and doors are records of we-space; every other state key is open.
-            ActEffect::StateChange { entity, to, .. } if closed_state(entity, to) => O::Space,
-            ActEffect::StateChange { .. } => O::Acts,
-            ActEffect::Trace { .. } | ActEffect::ProcessControl { .. } => O::Acts,
-            ActEffect::Wait { .. } | ActEffect::Time { .. } => O::Clock,
         }
     }
 }
@@ -190,7 +174,7 @@ fn state_key(s: &str) -> Option<StateKey> {
 fn trace(ctx: &OutcomeCtx<'_>, kind: TraceKind) -> ActEffect {
     let p = ctx.facts.place();
     let env = TraceEnv { indoors: p.indoors, rain: p.rain, wind: p.wind };
-    ActEffect::Trace { place: ctx.place, kind, key: TraceKey::from(kind), by: ctx.actor, life: Some(life_of(kind, env)) }
+    ActEffect::Trace { place: ctx.place, kind, key: TraceKey::from(kind), channel: channel_of(kind), by: ctx.actor, life: Some(life_of(kind, env)) }
 }
 
 fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEffect>) {
@@ -296,7 +280,15 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEf
             EffectSpec::Skill(r) => out.push(ActEffect::Practice { who, topic: step.text(*r).map(str::to_string), seconds: secs }),
             EffectSpec::Owner(r, to) => {
                 if let (Some(id), Some(to)) = (step.entity(*r), step.entity(*to)) {
-                    out.push(ActEffect::OwnerChange { entity: id.clone(), to: to.clone() });
+                    // Handed over. A sale or barter makes it the other's (s13 6.3.3); a plain hand-over only
+                    // when it was the actor's to give, his own or nobody's (s13 6.3.7: giving someone else's
+                    // thing keeps the owner). A class that never passes ownership (hand over, lend, return)
+                    // drops the 'OwnerChange' in its family hook.
+                    out.push(ActEffect::MoveEntity { entity: id.clone(), to: MoveTo::At(to.clone()) });
+                    let own = ctx.facts.entity(id).is_some_and(|e| e.mine || e.owner.is_none());
+                    if own || step.prim == Prim::Exchange {
+                        out.push(ActEffect::OwnerChange { entity: id.clone(), to: to.clone() });
+                    }
                 }
             }
             EffectSpec::Obligation => out.push(ActEffect::Obligation { from: who, to: step.entity(Role::Recipient).cloned(), topic: step.text(Role::Topic).map(str::to_string) }),
@@ -395,23 +387,15 @@ pub fn body_wound(kind: ActWound, site: WoundSite, severity: Severity) -> Option
     Some(WoundSpec { part: Some(part), kind: k, severity, bleed_ml_min: 0.0, dirty_water: false })
 }
 
-/// The closed item state of a state key; None for the open keys.
+/// The closed item state of a state key: the keys of the contract scale and the rule keys that mean one
+/// of them; None for the open keys.
 pub fn item_state_of(to: &str) -> Option<ItemState> {
-    Some(match to {
-        "broken" | "apart" | "spoiled" => ItemState::Broken,
-        "wet" => ItemState::Wet,
-        "burning" | "lit" => ItemState::Lit,
-        "dry" | "out" | "whole" => ItemState::Whole,
-        _ => return None,
-    })
-}
-
-fn door_state_of(to: &str) -> Option<DoorState> {
-    Some(match to {
-        "open" => DoorState::Open,
-        "closed" => DoorState::Closed,
-        _ => return None,
-    })
+    match to {
+        "apart" | "spoiled" => Some(ItemState::Broken),
+        "burning" => Some(ItemState::Lit),
+        "dry" | "out" => Some(ItemState::Whole),
+        key => ItemState::from_key(key),
+    }
 }
 
 /// Whether a state key of an entity belongs to a closed contract scale ('ItemState', 'DoorState'); the
@@ -419,7 +403,7 @@ fn door_state_of(to: &str) -> Option<DoorState> {
 fn closed_state(entity: &EntityId, key: &StateKey) -> bool {
     match entity {
         EntityId::Item(_) => item_state_of(key.as_str()).is_some(),
-        EntityId::Door(_) => door_state_of(key.as_str()).is_some(),
+        EntityId::Door(_) => DoorState::from_key(key.as_str()).is_some(),
         _ => false,
     }
 }
@@ -433,19 +417,25 @@ fn seconds_span(s: f64) -> Span {
 /// their typed form; see requests/we-acts.md.
 ///
 /// Every step of a plan reads the facts from before the act, so a second change of one entity expects the
-/// state the first one left, not the one in the facts; a thing already used up by an 'ItemMade' of the
-/// same act has no state left to change.
+/// state the first one left, not the one in the facts.
+///
+/// The things made come last: an 'ItemMade' uses its inputs up, so what the act does to them is said before
+/// it. Whether they are really used up is the caller's to decide: a staged material act makes its things by
+/// its residue, the world leaves the 'ItemMade' out, and a thing that was mended and not used up must still
+/// get its new state.
+///
+/// The 'Effect::Trace' rows describe traces 'ActsStore::commit' has already laid: they are not to be applied
+/// a second time.
 pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
     let mut out = Vec::new();
     let here = facts.place().id;
     let mut left: BTreeMap<&EntityId, &StateKey> = BTreeMap::new();
-    let mut used: BTreeSet<ItemId> = BTreeSet::new();
+    let mut made = Vec::new();
     for fx in effects {
         match fx {
-            ActEffect::StateChange { entity: EntityId::Item(item), .. } if used.contains(item) => {}
             ActEffect::StateChange { entity, from, to } => {
                 let from = left.insert(entity, to).or(from.as_ref());
-                match (entity, item_state_of(to.as_str()), door_state_of(to.as_str())) {
+                match (entity, item_state_of(to.as_str()), DoorState::from_key(to.as_str())) {
                     (EntityId::Item(item), Some(st), _) => {
                         let from = from.and_then(|f| item_state_of(f.as_str()));
                         if from != Some(st) {
@@ -462,16 +452,15 @@ pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
                 let items: Vec<_> = from.iter().filter_map(|e| if let EntityId::Item(i) = e { Some(*i) } else { None }).collect();
                 let mass: f64 = from.iter().filter_map(|e| facts.entity(e).and_then(|f| f.mass_kg)).sum();
                 if let (Some(at), true) = (at.or(here), mass > 0.0) {
-                    used.extend(items.iter().copied());
                     let item_kind = match kind.as_str() {
                         "produce" | "mixture" => ItemKind::Food,
                         "text" => ItemKind::Text,
                         _ => ItemKind::Misc,
                     };
-                    out.push(Effect::ItemMade { spec: ThingSpec { spec: kind.clone(), kind: item_kind, mass_kg: mass, from: items, state: ItemState::Whole }, by: *by, at });
+                    made.push(Effect::ItemMade { spec: ThingSpec { spec: kind.clone(), kind: item_kind, mass_kg: mass, from: items, state: ItemState::Whole }, by: *by, at });
                 }
             }
-            ActEffect::Trace { place: Some(place), kind, key, by, life } => out.push(Effect::Trace { place: *place, kind: *kind, key: key.clone(), by: *by, life: life.unwrap_or(Span::MAX) }),
+            ActEffect::Trace { place: Some(place), kind, key, channel, by, life } => out.push(Effect::Trace { place: *place, kind: *kind, key: key.clone(), channel: *channel, by: *by, life: life.unwrap_or(Span::MAX) }),
             ActEffect::Wound { who, kind, site, severity, .. } => {
                 if let Some(mut wound) = body_wound(*kind, *site, *severity) {
                     // [NEW] s11 8.4: a hand mishap lands on the arm that does the work.
@@ -502,15 +491,149 @@ pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
                 let gesture = topic.as_deref().and_then(GestureKind::from_key).unwrap_or(if *manner == Some(Manner::Hard) { GestureKind::Threaten } else { GestureKind::Point });
                 out.push(Effect::Signal { from: *from, signature: Signature { gesture, to: to.as_ref().and_then(EntityId::actor) } });
             }
-            // Handed over: into the new owner's hand, and his by the item record.
-            ActEffect::OwnerChange { entity: EntityId::Item(item), to: EntityId::Actor(a) } => {
-                out.push(Effect::ItemMoved { item: *item, to: ItemAt::Person { slot: PersonSlot::Hand, holder: *a } });
-                out.push(Effect::ItemOwner { item: *item, to: Some(*a) });
-            }
+            ActEffect::OwnerChange { entity: EntityId::Item(item), to: EntityId::Actor(a) } => out.push(Effect::ItemOwner { item: *item, to: Some(*a) }),
             ActEffect::SkillUsed { who: ActorId::Person(p), skill } => out.push(Effect::Skill { who: *p, skill: *skill, mark: true }),
             ActEffect::Time { who, seconds } => out.push(Effect::Time { who: *who, spent: seconds_span(*seconds) }),
             _ => {}
         }
     }
+    out.append(&mut made);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{decompose, entity};
+    use we_contracts::acts::{ActFrame, RoleFill};
+    use we_contracts::keys::{ClassId, ItemId, PersonId};
+    use we_contracts::scales::FrameSource;
+
+    fn item(n: u64) -> EntityId {
+        EntityId::Item(ItemId(n))
+    }
+    fn person(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+    fn key(s: &str) -> StateKey {
+        StateKey::new(s).unwrap()
+    }
+    fn change(e: EntityId, from: Option<&str>, to: &str) -> ActEffect {
+        ActEffect::StateChange { entity: e, from: from.map(key), to: key(to) }
+    }
+    /// Facts with item 1 in the given state.
+    fn with_state(state: Option<&str>) -> Facts {
+        let mut e = entity(EntityKind::Thing, &[]);
+        e.state = state.map(key);
+        Facts::human().with_entity(item(1), e)
+    }
+
+    #[test]
+    fn every_key_of_the_closed_scales_is_closed() {
+        for &s in ItemState::ALL {
+            assert_eq!(item_state_of(s.key()), Some(s), "{}", s.key());
+            assert!(closed_state(&item(1), &key(s.key())), "{}", s.key());
+        }
+        let door = EntityId::Door(we_contracts::keys::DoorId(4));
+        for &s in DoorState::ALL {
+            assert!(closed_state(&door, &key(s.key())), "{}", s.key());
+            let low = lower(&[change(door.clone(), None, s.key())], &Facts::human());
+            assert_eq!(low, vec![Effect::Door { door: we_contracts::keys::DoorId(4), to: s }]);
+        }
+        // A loaded thing that is struck: "loaded" is a record of we-space, not an open key to expect.
+        let low = lower(&[change(item(1), Some("loaded"), "struck")], &with_state(Some("loaded")));
+        assert_eq!(low, vec![Effect::EntityState { entity: item(1), from: None, to: key("struck") }]);
+    }
+
+    #[test]
+    fn a_thing_handed_over_changes_owner_only_when_it_was_the_actors_to_give() {
+        let cat = ActsCatalog::standard();
+        let to = EntityId::Actor(person(2));
+        // Person 1 hands person 2 a thing of the given owner.
+        let given = |cls: &str, owner: Option<u64>| {
+            let mut e = entity(EntityKind::Thing, &["grabbable"]);
+            (e.held, e.mine) = (true, owner == Some(1));
+            e.owner = owner.map(person);
+            let facts = Facts::human().with_entity(item(1), e).with_entity(to.clone(), entity(EntityKind::Person, &["alive"]));
+            let roles = [(Role::Patient, item(1)), (Role::Recipient, to.clone())].into_iter().map(|(r, e)| (r, RoleFill::Entity(e))).collect();
+            let plan = decompose(&cat, &ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles, unbound: vec![], source: FrameSource::Free }).unwrap();
+            let ctx = OutcomeCtx { cat: &cat, actor: person(1), facts: &facts, ruling: None, place: None, n: 1 };
+            lower(&outcome(&ctx, &plan, None, 1.0).effects, &facts)
+        };
+        let moved = Effect::ItemMoved { item: ItemId(1), to: ItemAt::Person { slot: PersonSlot::Hand, holder: person(2) } };
+        let passed = vec![moved.clone(), Effect::ItemOwner { item: ItemId(1), to: Some(person(2)) }];
+        for owner in [Some(1), None] {
+            assert_eq!(given("transfer_possession", owner), passed, "{owner:?}");
+        }
+        // Someone else's thing passes from hand to hand; its owner stays.
+        assert_eq!(given("transfer_possession", Some(3)), vec![moved]);
+        // What is sold or bartered is the other's, whoever owned it.
+        for owner in [Some(1), None, Some(3)] {
+            assert_eq!(given("exchange", owner), passed, "{owner:?}");
+        }
+    }
+
+    #[test]
+    fn states_of_doors_and_places_lower_to_their_stores() {
+        use we_contracts::effect::StoreOwner;
+        let id = we_contracts::keys::DoorId(4);
+        let door = EntityId::Door(id);
+        let facts = Facts::human();
+        // Open and closed are the door's record; any other key is an open state.
+        let low = lower(&[change(door.clone(), None, "open"), change(door.clone(), None, "closed"), change(door.clone(), None, "operated")], &facts);
+        assert_eq!(
+            low,
+            vec![
+                Effect::Door { door: id, to: DoorState::Open },
+                Effect::Door { door: id, to: DoorState::Closed },
+                Effect::EntityState { entity: door, from: None, to: key("operated") },
+            ]
+        );
+        assert_eq!(low.iter().map(Effect::owner).collect::<Vec<_>>(), [StoreOwner::Space, StoreOwner::Space, StoreOwner::Acts]);
+        // Both steps read the place before the act; the second expects what the first one left.
+        let place = PlaceId(3);
+        let room = EntityId::Place(place);
+        let low = lower(&[change(room.clone(), Some("dirty"), "swept"), change(room, Some("dirty"), "wet")], &facts);
+        assert_eq!(
+            low,
+            vec![
+                Effect::PlaceState { place, from: Some(key("dirty")), to: key("swept") },
+                Effect::PlaceState { place, from: Some(key("swept")), to: key("wet") },
+            ]
+        );
+        assert!(low.iter().all(|e| e.owner() == StoreOwner::Acts));
+    }
+
+    #[test]
+    fn a_thing_is_changed_before_it_is_used_up() {
+        // craft.repair on its staged path: the core steps attach and assemble, then the family's own "whole".
+        let mut rope = entity(EntityKind::Thing, &[]);
+        rope.mass_kg = Some(0.5);
+        rope.state = Some(key("broken"));
+        let facts = Facts::human().with_entity(item(1), rope);
+        let (by, at) = (person(1), PlaceId(9));
+        let spec = SpecKey::new("thing").unwrap();
+        let made = ActEffect::Made { key: MadeKey { n: 1, k: 1 }, kind: spec.clone(), from: vec![item(1)], by, at: Some(at) };
+        let low = lower(&[change(item(1), Some("broken"), "attached"), made, change(item(1), None, "whole")], &facts);
+        let thing = ThingSpec { spec, kind: ItemKind::Misc, mass_kg: 0.5, from: vec![ItemId(1)], state: ItemState::Whole };
+        // The mending stands with or without the last row, which the world leaves out for a staged act.
+        assert_eq!(
+            low,
+            vec![
+                Effect::EntityState { entity: item(1), from: None, to: key("attached") },
+                Effect::ItemState { item: ItemId(1), from: None, to: ItemState::Whole },
+                Effect::ItemMade { spec: thing, by, at },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_trace_keeps_its_exact_key_and_channel() {
+        // REQ-TRACEKEY: neither the key nor the sense is coarsened to that of the kind.
+        let (place, kind, by) = (PlaceId(9), TraceKind::Debris, person(1));
+        let trace = |key: &str, channel| ActEffect::Trace { place: Some(place), kind, key: TraceKey::new(key).unwrap(), channel, by, life: None };
+        let low = lower(&[trace("lock_scratches", Channel::Sight), trace("offal", Channel::Smell)], &Facts::human());
+        let laid = |key: &str, channel| Effect::Trace { place, kind, key: TraceKey::new(key).unwrap(), channel, by, life: Span::MAX };
+        assert_eq!(low, vec![laid("lock_scratches", Channel::Sight), laid("offal", Channel::Smell)]);
+    }
 }

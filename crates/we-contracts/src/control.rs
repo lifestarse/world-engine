@@ -941,7 +941,7 @@ pub(crate) mod tests {
         assert!(serde_json::from_str::<TraceView>(r#"{"key":"lock_scratches","channel":"sight","fresh":0.5}"#).is_err());
         // a world id is a well-formed key, so the boundary scan has to catch it
         let id = we_core::id::PersonId(9).to_string();
-        o.place.traces[1].key = TraceKey::new(&id).unwrap();
+        o.place.traces[1].key = TraceKey::new(id).unwrap();
         assert_eq!(o.boundary_leaks(ObservationDetail::Coarse), vec![ObservationLeak { code: LeakCode::WorldId, path: "place.traces[1].key".into() }]);
     }
 

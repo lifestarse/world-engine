@@ -439,6 +439,15 @@ pub fn class(cls: TCls) -> TClass {
     c
 }
 
+/// Fade minutes of a talk trace: a scent carried over lasts until washing, the others dry [unverified].
+pub(crate) fn trace_fade_min(kind: &str) -> f64 {
+    if kind == "scent_transfer" {
+        720.0
+    } else {
+        60.0
+    }
+}
+
 /// Whether the class is wordy (needs a language).
 pub fn wordy(c: &TClass) -> bool {
     c.plan.iter().any(|p| matches!(p, Prim::Say | Prim::Command | Prim::Declare | Prim::Bind | Prim::Permit))
@@ -1176,7 +1185,7 @@ pub fn outcome(f: &TFrame, x: &TFacts, v: &TVerdict, raw: &TRaw) -> Outcome {
     let mut traces = Vec::new();
     if let Some((kind, both)) = c.trace {
         if matches!(res, TResult::Ok | TResult::Unwanted | TResult::Fail | TResult::Fumble) {
-            let fade = if kind == "scent_transfer" { 720.0 } else { 60.0 }; // wash / dry [unverified]
+            let fade = trace_fade_min(kind);
             traces.push(Trace { place: x.place, kind: kind.into(), on: Some(Ent::Actor(me)), by: me, fade_min: fade, strength: 0.5, meaning: None });
             if both {
                 if let Some(r) = f.recipient {

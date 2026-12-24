@@ -62,17 +62,19 @@ pub fn perceive_traces(senses: &Senses, lux: Option<f64>, traces: &[TraceAt]) ->
             continue;
         }
         let fresh = t.fresh.min(1.0);
-        let perceived = match t.channel {
-            Channel::Sight => seen(senses, lux, fresh),
-            Channel::Smell => smelled(senses, fresh),
-            Channel::Hearing | Channel::Touch | Channel::Vibration => false,
-        };
-        if perceived {
-            let f = freshest.entry((t.channel, &t.key)).or_insert(fresh);
-            *f = f.max(fresh);
-        }
+        let f = freshest.entry((t.channel, &t.key)).or_insert(fresh);
+        *f = f.max(fresh);
     }
-    freshest.into_iter().map(|((channel, key), fresh)| TraceView { key: key.clone(), channel, fresh: fresh_band(fresh) }).collect()
+    // A fresher trace is never harder to perceive, so the freshest of equal traces decides for all.
+    freshest
+        .into_iter()
+        .filter(|((channel, _), fresh)| match channel {
+            Channel::Sight => seen(senses, lux, *fresh),
+            Channel::Smell => smelled(senses, *fresh),
+            Channel::Hearing | Channel::Touch | Channel::Vibration => false,
+        })
+        .map(|((channel, key), fresh)| TraceView { key: key.clone(), channel, fresh: fresh_band(fresh) })
+        .collect()
 }
 
 #[cfg(test)]

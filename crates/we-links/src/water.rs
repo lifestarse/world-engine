@@ -8,9 +8,8 @@ use crate::scene::{Intent, Scene};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, TraceKind};
-use we_contracts::keys::TraceKey;
-use we_contracts::keys::ItemId;
-use we_contracts::scales::{PlaceKind, Surface};
+use we_contracts::keys::{ItemId, TraceKey};
+use we_contracts::scales::{Channel, PlaceKind, Surface};
 use we_core::id::ActorId;
 use we_core::math;
 use we_core::time::Span;
@@ -183,12 +182,22 @@ fn port_pour(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     PortReply::done().with("units", f64::from(n))
 }
 
-fn trace_of(kind: &str) -> TraceKind {
-    match kind {
-        "ditch" | "drained" => TraceKind::Dug,
-        "pit" => TraceKind::Hole,
-        _ => TraceKind::Debris,
-    }
+/// The trace a finished job leaves: coarse kind (w2 3.5), exact key and life. Key and life are the row
+/// of the s12 3.5 trace table (its `fade_h`), so a work done here reads the same as one done through the
+/// material family. `drained` is the w2 3.5 name and has no row of its own: what a drain leaves in the
+/// earth is `ditch_partial` (s12 el.drain, full), so it lives as long as that.
+/// None: not a kind of job.
+fn trace_of(kind: &str) -> Option<(TraceKind, TraceKey, Span)> {
+    let (coarse, key, hours) = match kind {
+        "ditch" => (TraceKind::Dug, "ditch", 8760),
+        "drained" => (TraceKind::Dug, "drained", 4380),
+        "pit" => (TraceKind::Hole, "pit", 8760),
+        "dam" => (TraceKind::Debris, "dam", 720),
+        "ice_hole" => (TraceKind::Debris, "ice_hole", 12),
+        "shelter" => (TraceKind::Debris, "shelter_made", 2160),
+        _ => return None,
+    };
+    Some((coarse, TraceKey::new(key).ok()?, Span::hours(hours)))
 }
 
 /// A timed earthwork: need_s from the family cost; partial work persists on stop.
@@ -213,12 +222,12 @@ fn timed(s: &mut Scene, a: ActorId, c: &PortCall, port: PortId, kind: &str) -> P
             j.done_s += step;
             if j.done_s >= j.need_s {
                 let j = j.clone();
-                // The job kind is the trace's exact key ("ditch", "pit", "ice_hole"); a kind that is no
-                // TraceKey is refused, not coarsened.
-                let Ok(key) = TraceKey::new(j.kind.as_str()) else { return PortReply::fail(PortFail::NoVerb) };
+                // a kind without a trace of its own is refused, not given a made-up one
+                let Some((trace, key, life)) = trace_of(&j.kind) else { return PortReply::fail(PortFail::NoVerb) };
                 s.water.jobs.remove(&a);
                 s.water.made.push(Feature { kind: j.kind.clone(), by: a, frac: 1.0, minute });
-                s.effects.push(Effect::Trace { place: s.place, kind: trace_of(&j.kind), key, by: a, life: Span::std_days(30) });
+                // every row of that table for these keys is seen
+                s.effects.push(Effect::Trace { place: s.place, kind: trace, key, channel: Channel::Sight, by: a, life });
                 return PortReply::done().with("frac", 1.0);
             }
             let frac = j.done_s / j.need_s;
@@ -383,5 +392,36 @@ mod tests {
         assert_eq!(solar_w_m2(-5.0, 0.0), 0.0);
         assert!(solar_w_m2(60.0, 0.0) > solar_w_m2(60.0, 1.0));
         assert!(dry_kg(500.0, 20.0, 0.3, 1.0, 60.0) > dry_kg(0.0, 20.0, 0.3, 1.0, 60.0));
+    }
+
+    /// Every timed job, finished through its port, leaves one trace with the key and life of the s12 3.5
+    /// trace table: an ice hole freezes over in 12 h, a ditch stays a year, a shelter is `shelter_made`.
+    #[test]
+    fn a_finished_job_leaves_the_trace_of_the_s12_table() {
+        let jobs = [
+            (PortId::WaterDig, None, TraceKind::Dug, "ditch", 8760),
+            (PortId::WaterDig, Some("pit"), TraceKind::Hole, "pit", 8760),
+            (PortId::WaterDam, None, TraceKind::Debris, "dam", 720),
+            (PortId::WaterDrain, None, TraceKind::Dug, "drained", 4380),
+            (PortId::WaterBreakIce, None, TraceKind::Debris, "ice_hole", 12),
+            (PortId::HazardShelter, Some("build"), TraceKind::Debris, "shelter_made", 2160),
+        ];
+        for (port, method, kind, key, hours) in jobs {
+            let mut s = crate::fixtures::scene("job_trace");
+            let a = crate::fixtures::add(&mut s, 1, 5.0, 5.0);
+            // one 6 s moment is the whole job
+            let call = PortCall { method: method.map(String::from), seconds: Some(6.0), ..Default::default() };
+            let r = crate::registry::standard().call_port(&mut s, a, port, &call);
+            assert!(r.ok && r.finished, "{key}: {r:?}");
+            let laid: Vec<_> = s
+                .effects
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Trace { place, kind, key, channel: Channel::Sight, by, life } => Some((*place, *kind, key.as_str(), *by, *life)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(laid, [(s.place, kind, key, a, Span::hours(hours))]);
+        }
     }
 }

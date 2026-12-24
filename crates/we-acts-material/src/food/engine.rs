@@ -6,7 +6,7 @@ use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::actions::EntityId;
-use we_contracts::scales::Role;
+use we_contracts::scales::{MoodAxis, Role};
 use we_core::id::ActorId;
 use we_core::scale::Degree;
 
@@ -1168,7 +1168,7 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             o.ingest(EntityId::Actor(me), "", s, m, share);
             o.consume(false, p, Some(m));
             if s.has(FoodLabel::Burnt) {
-                o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: "p".into(), delta: -5 });
+                o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: MoodAxis::Pleasure, delta: -5 });
             }
         }
         ("drink", Some(p), Some(s)) => {
@@ -1254,7 +1254,7 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             o.now.push(MatEffect::PoisonCut { who: EntityId::Actor(me), share: data().spoil.spit_cut });
         }
         "vomit" => {
-            o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: "p".into(), delta: -10 });
+            o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: MoodAxis::Pleasure, delta: -10 });
             if let Some(p) = &facts.actor.poison {
                 if (facts.now_min - p.from_min) as f64 <= data().spoil.vomit_window_min {
                     let r = dice.die(":vomit", 100).unwrap_or(100);

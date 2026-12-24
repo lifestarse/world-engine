@@ -856,6 +856,19 @@ fn verify_separates_manifest_data_and_version_problems() {
     assert!(v["problems"].to_string().contains("manifest"));
     std::fs::write(&man, m).unwrap();
     assert_eq!(we1(&["verify", &s(&dir)]).0, 0);
+    // The manifest does not carry the snapshot format: a sound save of another one is a version
+    // mismatch too, without a replay.
+    {
+        use we_core::record::{DirStore, Record, SnapshotWrite};
+        let mut r = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+        let mut snap: Value = we_core::canon::from_json_bytes(&r.load_snapshot().unwrap().unwrap()).unwrap();
+        snap["format"] = json!(we_world::engine::SNAPSHOT_FORMAT - 1);
+        let bytes = we_core::canon::to_canon_bytes(&snap).unwrap();
+        r.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    }
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["snapshot_format"]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -12,8 +12,8 @@
 //! `world.acts.residue`.
 //!
 //! The typed-only effects of the pipeline itself (`AttemptReport.effects` variants the
-//! contract `Effect` has no lowering for) are routed here too by `ActEffect::owner()`: needs
-//! to the body, learning to the knowledge store, a promise to the obligation store.
+//! contract `Effect` has no lowering for) are routed here too, by `Engine::route_typed`, which
+//! matches on the variants: needs to the body, learning to the knowledge store, a promise to the obligation store.
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +27,7 @@ use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, FactRef, KnowSource, ThingSpec};
 use we_contracts::keys::{FactId, SpecKey};
-use we_contracts::scales::{ItemKind, ItemSize, ItemState, MemorySource, MoodAxis, NeedKey};
+use we_contracts::scales::{ItemKind, ItemSize, ItemState, MemorySource, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
 use we_core::record::EventStore;
@@ -78,8 +78,8 @@ pub(crate) enum Staged {
     No,
     /// Typed facts on `FamilyRegistry.material[idx]`.
     Material { idx: usize },
-    /// Typed facts on `FamilyRegistry.social[idx]`.
-    Social { idx: usize },
+    /// Typed facts on `FamilyRegistry.social[idx]`; `target`: the other party of the act (s07 3.3).
+    Social { idx: usize, target: Option<PersonId> },
 }
 
 /// One routed residue row.
@@ -289,11 +289,11 @@ impl<S: EventStore> Engine<S> {
                 MatEffect::Intox { who: TargetRef::Actor(a), ethanol_g } => {
                     self.apply_one(Effect::Intox { who: *a, ethanol_g: ethanol_g.max(0.0) }, at);
                 }
-                MatEffect::Mood { who, axis, delta } => match (person_of(who), MoodAxis::from_key(axis)) {
-                    (Some(p), Some(axis)) => {
-                        self.apply_one(Effect::Mood { who: p, axis, delta: *delta }, at);
+                MatEffect::Mood { who, axis, delta } => match person_of(who) {
+                    Some(p) => {
+                        self.apply_one(Effect::Mood { who: p, axis: *axis, delta: *delta }, at);
                     }
-                    _ => self.gap("world.acts.residue", unrouted(&row.effect)),
+                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
                 },
                 // A world item is one thing: a use without a mass (whole, or by count) takes it.
                 MatEffect::Consumed { thing, kg, .. } => match item_of(thing) {
@@ -328,7 +328,7 @@ impl<S: EventStore> Engine<S> {
                         }
                     }
                     (Some(id), k @ ("spoil" | "cook" | "dry" | "ferm")) => {
-                        let cur = self.st.items.get(id).and_then(|it| super::typed::food_state_of(&self.acts_ext.food, it));
+                        let cur = self.st.items.get(id).and_then(|it| self.food_of(it));
                         match cur {
                             Some(mut s) => {
                                 match k {
@@ -385,9 +385,9 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) {
         let mut typed_food = false;
-        if let Staged::Social { idx } = staged {
+        if let Staged::Social { idx, target } = staged {
             match reg.social.get(*idx) {
-                Some(fam) => self.settle_social(fam, actor, cls, report.ledger.ok, at),
+                Some(fam) => self.settle_social(fam, actor, *target, cls, report, at),
                 None => self.gap("world.acts.stage", format!("{}: no social family {idx}", cls.as_str())),
             }
         }
@@ -502,3 +502,102 @@ impl<S: EventStore> Engine<S> {
 
 /// \[NEW\] Mass below which what is left of a consumed thing is gone, kg (one gram).
 pub const MASS_EPS_KG: f64 = 0.001;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use we_acts_material::common::NoDice;
+    use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame, FoodLabel, FoodThing, Where};
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::items::ItemAt;
+    use we_contracts::keys::StateKey;
+    use we_contracts::scales::{PersonSlot, Role};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    fn bare(seed: u64) -> (Engine<MemStore>, PersonId) {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let e = Engine::genesis(WorldSeed(seed), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        (e, who)
+    }
+
+    /// A loaf in the hand of `who`.
+    fn loaf(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
+        let me = ActorId::Person(who);
+        let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("bread").unwrap(), 0.8, ItemSize::Small, at, Some(me))
+    }
+
+    /// Applies one family effect as its routed row.
+    fn apply(e: &mut Engine<MemStore>, owner: Owner, who: PersonId, effect: MatEffect) {
+        let now = e.st.now;
+        e.apply_residue(vec![Row { owner, actor: ActorId::Person(who), effect }], now);
+    }
+
+    fn gaps(e: &Engine<MemStore>) -> Vec<String> {
+        e.st.gaps.seen().filter(|(c, _)| c.as_str().starts_with("world.acts.residue")).map(|(_, s)| s.unwrap_or("").to_string()).collect()
+    }
+
+    /// s12 3.1.5: vomiting is mood -10, eating burnt food mood -5. The rows are the food engine's
+    /// own; each lowers the pleasure of the person by its delta and is remembered.
+    #[test]
+    fn the_moods_of_the_food_engine_reach_the_mind() {
+        let (mut e, who) = bare(94);
+        let me = ActorId::Person(who);
+        let bread = TargetRef::Item(loaf(&mut e, who));
+        let mut facts = FoodFacts::new(FoodActor::human(me));
+        facts.things.push(FoodThing::food(bread.clone(), food::new_state("bread", &[FoodLabel::Burnt], 0.0), Where::Hand, 0.8));
+        for (frame, want) in [(FoodFrame::new("vomit"), -10_i16), (FoodFrame::new("eat").with(Role::Patient, bread), -5)] {
+            let v = food::judge(&frame, &facts).unwrap();
+            let mut moods: Vec<MatEffect> =
+                food::outcome(&v, None, &facts, &NoDice).effects.into_iter().filter(|x| matches!(x, MatEffect::Mood { .. })).collect();
+            assert_eq!(moods.len(), 1, "{}", frame.class);
+            let temper = we_mind::mind::mood::temper(e.st.seed, who);
+            let mind = |e: &Engine<MemStore>| {
+                let m = &e.st.people.get(who).unwrap().mind;
+                (m.mood_at(temper, e.st.now.minute().0, &e.or.mind.mood), m.events.len())
+            };
+            let ((p0, a0), n0) = mind(&e);
+            apply(&mut e, Owner::Body, who, moods.remove(0));
+            assert!(gaps(&e).is_empty(), "{}: {:?}", frame.class, e.st.gaps);
+            assert_eq!(mind(&e), ((p0 + want, a0), n0 + 1), "{}", frame.class);
+        }
+    }
+
+    /// One state per thing: food that spoils loses the open state an act left on it ("cut"), so
+    /// the act rules see it broken; food eaten whole takes its open state with it.
+    #[test]
+    fn spoiled_or_eaten_food_leaves_no_open_state() {
+        let (mut e, who) = bare(95);
+        let bread = loaf(&mut e, who);
+        let id = TargetRef::Item(bread);
+        let cut = StateKey::new("cut").unwrap();
+        let seen = |e: &mut Engine<MemStore>| {
+            let acts = std::sync::Arc::clone(&e.acts);
+            let facts = e.act_facts(who, &acts.catalog);
+            facts.act.entities.get(&TargetRef::Item(bread)).and_then(|x| x.state.as_ref()).map(|k| k.as_str().to_string())
+        };
+        let now = e.st.now;
+        let cut_it = Effect::EntityState { entity: id.clone(), from: None, to: cut.clone() };
+        assert!(e.apply_one(cut_it.clone(), now), "{:?}", e.st.gaps);
+        // Food still good keeps it.
+        let fresh = food::new_state("bread", &[FoodLabel::Sliced], 0.0);
+        apply(&mut e, Owner::Things, who, MatEffect::FoodSet { thing: id.clone(), state: fresh });
+        assert_eq!(seen(&mut e).as_deref(), Some("cut"));
+        let rotten = food::new_state("bread", &[], super::super::typed::spoiled_from());
+        apply(&mut e, Owner::Things, who, MatEffect::FoodSet { thing: id.clone(), state: rotten });
+        assert_eq!(e.st.entity_states.get(&id), None);
+        assert_eq!(seen(&mut e).as_deref(), Some("broken"));
+
+        assert!(e.apply_one(cut_it, now), "{:?}", e.st.gaps);
+        assert_eq!(e.st.entity_states.get(&id), Some(&cut));
+        apply(&mut e, Owner::Things, who, MatEffect::Consumed { thing: id.clone(), kg: None, count: None });
+        assert!(e.st.items.get(bread).is_none());
+        assert_eq!(e.st.entity_states.get(&id), None);
+        assert!(!e.acts_ext.food.contains_key(&bread));
+        assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+    }
+}

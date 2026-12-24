@@ -20,7 +20,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
 use we_contracts::effect::{Effect, ProcessOp, TraceKind};
 use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey, TraceKey};
-use we_contracts::scales::{CostClass, Feel, RefuseReason, Role};
+use we_contracts::scales::{Channel, CostClass, Feel, RefuseReason, Role};
 use we_contracts::simple::SimpleValue;
 use we_core::id::IdAlloc;
 use we_core::scale::{Degree, Difficulty, SkillId};
@@ -317,7 +317,9 @@ pub struct AttemptReport {
     pub ledger: ActLogEntry,
     /// Typed effects to route (for a started process: only time and process control; the rest is deferred).
     pub effects: Vec<ActEffect>,
-    /// The same effects lowered to contract effects, plus offences and process operations.
+    /// The same effects lowered to contract effects, plus offences and process operations. The
+    /// 'Effect::Trace' rows tell what was laid: this store has laid those traces already, so a caller must
+    /// not apply them again.
     pub contract: Vec<Effect>,
     pub events: Vec<ActEvent>,
     pub noticed: Vec<NoticeRec>,
@@ -336,6 +338,11 @@ pub struct ProcessReport {
     pub refused: Option<Refusal>,
     pub feel: Feel,
     pub effects: Vec<ActEffect>,
+    /// The effects lowered, as planned when the act STARTED: this store knows neither which things still
+    /// exist nor their states of now (the facts of the re-check name only the things of the roles). The
+    /// caller resolves them against its stores before applying them ('we_sim::effects::settle_late'), so
+    /// that a thing used up or changed meanwhile does not cost the time, the skill use and the wounds. The
+    /// 'Effect::Trace' rows are laid already, as in 'AttemptReport.contract'.
     pub contract: Vec<Effect>,
     pub events: Vec<ActEvent>,
     pub noticed: Vec<NoticeRec>,
@@ -436,8 +443,8 @@ impl ActsStore {
     fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, facts_env: TraceEnv, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
         for fx in effects {
             match fx {
-                ActEffect::Trace { place: Some(place), kind, key, by, life } => {
-                    self.traces.add(*place, *kind, key.clone(), *by, ctx_now, facts_env, family.clone(), Some(*life), SimpleValue::NULL);
+                ActEffect::Trace { place: Some(place), kind, key, channel, by, life } => {
+                    self.traces.add(*place, *kind, key.clone(), *channel, *by, ctx_now, facts_env, family.clone(), Some(*life), SimpleValue::NULL);
                     events.push(ActEvent::TraceLeft { place: *place, kind: *kind, key: key.clone(), by: *by, life: *life });
                 }
                 ActEffect::Made { key, kind, from, by, at } => {
@@ -762,10 +769,10 @@ impl ActsStore {
         self.traces.alive(place, now, family)
     }
 
-    /// Leave a trace directly (families, the fight, the weather).
+    /// Leave a trace directly (families, the fight, the weather). 'channel' is the sense that finds it.
     #[allow(clippy::too_many_arguments)]
-    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
-        self.traces.add(place, kind, key, by, at, env, family, life, extra);
+    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
+        self.traces.add(place, kind, key, channel, by, at, env, family, life, extra);
     }
 
     pub fn decay_traces(&mut self, now: Instant) {
@@ -798,5 +805,24 @@ impl ActsStore {
     /// Take the made-thing records (the items crate allocates real ids).
     pub fn drain_made(&mut self) -> Vec<MadeRec> {
         std::mem::take(&mut self.made)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::keys::PersonId;
+
+    /// REQ-TRACEKEY: the store keeps the sense the family gave the trace, not the one of its coarse kind.
+    #[test]
+    fn a_committed_trace_keeps_its_channel() {
+        let (place, by, now) = (PlaceId(9), ActorId::Person(PersonId(1)), Instant::ZERO);
+        let key = TraceKey::new("offal").expect("key");
+        let offal = ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), channel: Channel::Smell, by, life: Some(Span::hours(1)) };
+        let mut store = ActsStore::new();
+        store.commit(now, by, &FamilyId::core(), TraceEnv::default(), &[offal], &mut Vec::new());
+        store.leave_trace(place, TraceKind::Smell, key, Channel::Sight, by, now, TraceEnv::default(), FamilyId::core(), None, SimpleValue::NULL);
+        let senses: Vec<Channel> = store.traces.present(place, now).iter().map(|t| t.channel).collect();
+        assert_eq!(senses, [Channel::Smell, Channel::Sight]);
     }
 }

@@ -27,8 +27,13 @@ grows them (we-sim's `apply_effects` would route them):
   spoiled...). Wanted: `Effect::EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey }`. Today
   only broken / wet / lit / whole are lowered for items; place and door states are lowered fully.
   RESOLVED (integration v3 round 1): `lower` sends every open key of a non-place entity to `Effect::EntityState`, and we-sim keeps
-  it in `WorldState.entity_states`. Closed item keys still go to `ItemState`, door open / closed to `Door` (test
-  `state_changes_lower_in_batch_order`).
+  it in `WorldState.entity_states`. The keys of a closed scale go to the record of their own entity: item keys to `ItemState`,
+  door keys (open, closed, locked) to `Door`; place keys stay `PlaceState`. Tests in we-acts: `state_changes_lower_in_batch_order`
+  (items only: the order of several changes), `closed_states_never_reach_the_open_state_store` (every closed key of items and
+  doors), `states_of_doors_and_places_lower_to_their_stores`. The state of an actor ("groomed"): we-world
+  `the_state_of_a_person_and_of_a_place_is_read_by_the_next_act`. Closed keys are every key of `ItemState` (loaded too) and of
+  `DoorState` (locked too). Open keys of items, persons and places are stored and read back by we-world `open_state`; those of doors,
+  zones, exits and parts are stored, but nothing reads them yet.
 * **Need served**: `ActEffect::Need { who, need: food|relief|breath|rest|sleep, seconds, source }`. `Effect::Need`
   wants a numeric delta the pipeline does not know (the food value belongs to we-body). Wanted: a variant that
   names the need, the duration and the source entity, or we-body consumes `ActEffect::Need` directly.
@@ -36,12 +41,15 @@ grows them (we-sim's `apply_effects` would route them):
   ready `FactRef`.
 * **Obligation**: `ActEffect::Obligation { from, to, topic }`; `ObligationOp::Create` wants an id and an amount.
 * **Owner change**: lowered to `ItemMoved` into the recipient's hand; ownership itself has no effect variant.
-  RESOLVED (integration v3 round 1): an owner change of an item to an actor lowers to `ItemMoved` and `Effect::ItemOwner`; we-sim
-  writes the item record's `owner`.
+  RESOLVED (integration v3 round 1): `ActEffect::OwnerChange` of an item to an actor lowers to `Effect::ItemOwner` only, and we-sim
+  writes the item record's `owner`. The hand-over is its own `ActEffect::MoveEntity` (`ItemMoved`): someone else's thing that is
+  handed on keeps its owner (test `a_thing_handed_over_changes_owner_only_when_it_was_the_actors_to_give`).
+  The owner change is made for a thing that is the actor's or nobody's, and always by `exchange`; the give, lend and return classes
+  drop it in the family hook (`ClassMeta.keep_owner`).
 * **Signals other than gestures** (say, show, sound, express, command, permit, declare, rite, touch): the contract
   `Signature` carries only a `GestureKind`.
 * **Things made**: lowered to `ItemMade` only when the mass of the inputs is known (`ThingSpec.mass_kg` must be
-  positive); the product kind is a `SpecKey` (mixture, thing, produce, text).
+  positive); the product kind is a `SpecKey` (mixture, thing, produce, text). The `ItemMade` rows come last, because they use up their inputs.
 * **Wound side**: a hand wound is lowered to the arm of the hand holding something (else the first usable hand,
   right first) when `Facts.slots` is given; with derived slots it is `BodyPart::RightArm` as in Python. Handedness
   itself is not in the facts.
@@ -60,17 +68,18 @@ we-core that -4 is never rolled, would settle it.
 * `WorldState.acts` is `we_acts::ActsStore` (serde; `met` is written as pairs because `ActorId` is not a string key).
 * Catalogue: `Families::register(&dyn ActFamily)` then `Families::catalog()`; or `ActsCatalog::load(&CoreData::embedded(), &[FamilyData])`.
 * One attempt: `ActsStore::attempt(&AttemptCtx, &mut IdAlloc, actor, &Facts, &ActFrame) -> AttemptReport`
-  (`report.contract` goes to `apply_effects`, `report.effects` to the owners of the typed-only variants,
+  (`report.contract` goes to `apply_effects` without its `Effect::Trace` rows, whose traces the store has laid; `report.effects` to the owners of the typed-only variants,
   `report.events` to the record through `ActEvent::envelope`, `report.noticed` to perception).
 * Scenes: pass `AttemptCtx.step_s = Some(step)`; long or durative acts become processes; call
-  `advance_processes` once per moment and `sweep_processes` after routing the reports.
+  `advance_processes` once per moment and `sweep_processes` after routing the reports. The contract of a `ProcessReport` was planned
+  when the act started: pass it through `we_sim::effects::settle_late` first and record what that leaves out as gaps.
 * Rolls: `SheetRoller { judge, dice: DiceSource::new(seed, DiceScope::Act), sheets }`; key
   `("acts", family, actor, skill, n)`.
 * `KIND_AUDIENCES` (13 kinds, prefix `acts.`) and `DOMAINS` (empty) are exported for the workspace checks.
 * Time use (s11 8.9): `we_acts::time_use(&cat, &store.log)` sums logged seconds per ATUS code and major category;
   run it before `drain_log` or on the drained entries.
-* Effect routing: `ActEffect::owner() -> StoreOwner` names the consuming store for every typed effect (it
-  matches `Effect::owner` for the variants that lower), so `report.effects` can be routed before the contract grows.
+* Effect routing: `report.contract` goes by `Effect::owner`. The typed-only variants of `report.effects` have no owner method:
+  we-world matches on them in `Engine::route_typed` (dispatch/residue.rs), and one it cannot route is the gap `world.acts.effect`.
 * BLS check (s11 8.9): `compare_bls(&time_use(..), actor_days)` against the embedded `BLS_2023` table (checked against the ATUS 2023 release, Table 1, in pass 4).
 * Verb coverage: `we_acts::verb_coverage(cat, pred_prims, verbnet_json, Some(atus), Some(compendium))` adds the
   gerund/verb -> VerbNet member -> predicate -> primitive matching of the Python acts_coverage (ATUS, Compendium,

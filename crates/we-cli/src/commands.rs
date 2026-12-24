@@ -381,7 +381,7 @@ pub fn cmd_serve(a: &ServeArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
 }
 
 /// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
-/// manifest (`Record::verify`), the versions of this build, the world file and, with
+/// manifest (`Record::verify`), the versions of this build, the snapshot format, the world file and, with
 /// `--replay`, a full open of the world on an in-memory copy. Exit 2 on any problem, 3 on a
 /// version mismatch.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
@@ -453,6 +453,17 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"present": true, "error": e.detail})
         }
     };
+    let snapshot_ok = match crate::store::check_snapshot(&a.dir) {
+        Ok(()) => true,
+        Err(e) if e.exit == EXIT_VERSION => {
+            problems.push(json!("snapshot_format"));
+            false
+        }
+        Err(_) => {
+            problems.push(json!("snapshot"));
+            true
+        }
+    };
     let replay = if a.replay {
         match DirStore::open_read_only(&a.dir)
             .map_err(CliError::from)
@@ -486,7 +497,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let ok = rec_ok && version_ok && data_ok && problems.is_empty();
     let exit = if have.is_none() {
         EXIT_VERIFY
-    } else if !version_ok || !data_ok {
+    } else if !version_ok || !data_ok || !snapshot_ok {
         EXIT_VERSION
     } else if !ok {
         EXIT_VERIFY
@@ -504,6 +515,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                 "engine": val(&want),
                 "match": version_ok,
                 "data_match": data_ok,
+                "snapshot_match": snapshot_ok,
             },
             "world_file": world,
             "replay": replay,

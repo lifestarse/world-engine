@@ -548,13 +548,15 @@ impl<S: EventStore> Engine<S> {
             .filter(|x| x.is_finite() && *x >= 0.0)
     }
 
-    /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue and sleep of
-    /// the body; None without a body or when the senses refuse the view.
+    /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue, sleep, the
+    /// head under water and the wounded eyes and ears (s06 3.12) of the body; None without a body
+    /// or when the senses refuse the view.
     pub(crate) fn person_senses(&self, pid: PersonId) -> Option<we_contracts::perception::Senses> {
         let p = self.st.people.get(pid)?;
         let b = p.body.as_ref()?;
         let ctx = self.st.step_ctx(pid, self.st.now);
         let nv = b.needs_view(&ctx, &self.or.body);
+        let pf = we_body::injury::part_functions(&b.wounds);
         let view = we_contracts::perception::SensesBodyView {
             bac_g_l: Some(b.intox.bac_g_l).filter(|x| x.is_finite()),
             pain: Some(b.pain).filter(|x| x.is_finite()).map(crate::observe::pain01),
@@ -562,6 +564,16 @@ impl<S: EventStore> Engine<S> {
             asleep: Some(b.asleep()),
             age_years: Some(p.core.age_years(self.st.now)).filter(|x| x.is_finite()),
             fatigue: Some(f64::from(nv.exhausted.min(3)) / 3.0),
+            // A wound has a part, not a side of the head: no eye is reported on its own.
+            part_functions: Some(we_contracts::perception::SensesPartFunctions {
+                eyes: Some(pf.eyes),
+                ears: Some(pf.ears),
+                head: Some(pf.head),
+                ..Default::default()
+            }),
+            submerged: Some(
+                b.water.in_water && b.water.head == we_body::types::HeadPos::Under,
+            ),
             ..Default::default()
         };
         we_perception::senses::observer::senses_of(
@@ -1229,6 +1241,90 @@ mod tests {
         e.st.people.get_mut(p).unwrap().body = None;
         assert!(e.person_senses(p).is_none());
         assert_eq!(e.seat_sight(p), None);
+    }
+
+    /// A head wound takes the eyes and ears by its severity (s06 3.12: 4 leaves a fifth, 5 nothing),
+    /// for the seating and for the traces alike; a wound elsewhere takes neither.
+    #[test]
+    fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_senses() {
+        use we_body::types::Wound;
+        use we_contracts::scales::{Channel, WoundKind};
+        use we_core::id::WoundId;
+        use we_core::scale::BodyPart;
+        use we_perception::senses::{perceive_traces, TraceAt};
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let now = e.st.now;
+        let mark = [TraceAt {
+            key: we_contracts::keys::TraceKey::new("lock_scratches").unwrap(),
+            channel: Channel::Sight,
+            fresh: 1.0,
+        }];
+        let sees_mark = |s: &we_contracts::perception::Senses| {
+            !perceive_traces(s, Some(10_000.0), &mark).is_empty()
+        };
+        let whole = e.person_senses(p).unwrap();
+        assert!(whole.sight > 0.0 && whole.hearing > 0.0 && sees_mark(&whole));
+
+        let mut wounded = |part: BodyPart, severity: u8| {
+            let w = Wound::new(WoundId(1), part, WoundKind::Blunt, severity, 0.0, now);
+            e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().wounds = vec![w];
+            let s = e.person_senses(p).unwrap();
+            assert_eq!(e.seat_sight(p), Some(s.sight));
+            s
+        };
+        let leg = wounded(BodyPart::LeftLeg, 4);
+        assert_eq!((leg.sight, leg.hearing), (whole.sight, whole.hearing));
+        let hurt = wounded(BodyPart::Head, 4);
+        assert!(
+            (hurt.sight - whole.sight * 0.2).abs() < 1e-12,
+            "{} of {}",
+            hurt.sight,
+            whole.sight
+        );
+        assert!(hurt.hearing < whole.hearing);
+        let blind = wounded(BodyPart::Head, 5);
+        assert_eq!((blind.sight, blind.hearing), (0.0, 0.0));
+        assert!(!sees_mark(&blind));
+    }
+
+    /// s08 3.9: with the head under water nothing is smelled and the acuity is a tenth. The mouth in
+    /// the water is not the head under it, and out of the water the head position says nothing.
+    #[test]
+    fn a_head_under_water_smells_nothing_and_sees_a_tenth() {
+        use we_body::types::HeadPos;
+        use we_contracts::scales::Channel;
+        use we_perception::senses::{perceive_traces, TraceAt};
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let smoke = [TraceAt {
+            key: we_contracts::keys::TraceKey::new("smoke_smell").unwrap(),
+            channel: Channel::Smell,
+            fresh: 1.0,
+        }];
+        let dry = e.person_senses(p).unwrap();
+        assert!(dry.sight > 0.0 && dry.smell > 0.0);
+        assert_eq!(perceive_traces(&dry, None, &smoke).len(), 1);
+
+        let mut senses = |in_water: bool, head: HeadPos| {
+            let b = e.st.people.get_mut(p).unwrap().body.as_mut().unwrap();
+            b.water.in_water = in_water;
+            b.water.head = head;
+            e.person_senses(p).unwrap()
+        };
+        assert_eq!(senses(true, HeadPos::Above), dry);
+        assert_eq!(senses(true, HeadPos::MouthIn), dry);
+        assert_eq!(senses(false, HeadPos::Under), dry);
+
+        let under = senses(true, HeadPos::Under);
+        assert_eq!(under.smell, 0.0);
+        assert!(perceive_traces(&under, None, &smoke).is_empty());
+        assert!(
+            (under.sight - dry.sight * 0.1).abs() < 1e-12,
+            "{} of {}",
+            under.sight,
+            dry.sight
+        );
     }
 
     #[test]

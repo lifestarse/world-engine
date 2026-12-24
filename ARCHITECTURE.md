@@ -1590,7 +1590,7 @@ pub enum Effect {
     Wound { who: ActorId, wound: WoundSpec },                   Learn { who: PersonId, fact: FactRef, source: Source },
     ItemState { item: ItemId, from: StateKey, to: StateKey },   ItemMade { spec: ThingSpec, by: ActorId, at: PlaceId },
     Move { who: ActorId, to: Location },                        Posture { who: ActorId, to: Posture },
-    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, life: Span },
+    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Span },
     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },                                  Signal { from: ActorId, signature: Signature },
     // ... closed enum, one variant per store operation

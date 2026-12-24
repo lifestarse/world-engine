@@ -1009,13 +1009,7 @@ pub fn resolve(f: &TradesFrame, facts: &TradesFacts, degree: Option<Degree>) -> 
                 place: facts.place_id.clone(),
                 kind: t.clone(),
                 sense: d.and_then(|d| Sense::of(&d.sense)).unwrap_or(Sense::Sight),
-                fade_h: match d.map(|d| d.life.as_str()) {
-                    Some("minutes") => 0.25,
-                    Some("hours") => 6.0,
-                    Some("days") => 72.0,
-                    Some("weeks") => 336.0,
-                    _ => 2160.0,
-                },
+                fade_h: d.map_or(2160.0, |d| crate::body_care::trace_hours(&d.life)),
                 by: facts.actor,
             });
         }

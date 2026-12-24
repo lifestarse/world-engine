@@ -18,12 +18,12 @@ use super::residue::Staged;
 use crate::engine::Engine;
 use std::collections::BTreeMap;
 use we_acts::{ActsCatalog, Facts, FamilyId};
-use we_acts_material::food::{self, FoodState};
+use we_acts_material::food::{self, FoodLabel, FoodState};
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::items::Item;
-use we_contracts::keys::ClassId;
+use we_contracts::keys::{ClassId, StateKey};
 use we_contracts::scales::{EntityKind, ItemKind, ItemState, Role};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::record::EventStore;
@@ -47,9 +47,10 @@ pub fn spoiled_from() -> f64 {
     }
 }
 
-/// The food state of a world item: the stored one (`ActsExt.food`), else the fresh state of
+/// The food state the food engine left on a world item (`ActsExt.food`), else the fresh state of
 /// its spec in the food table (a spoiled item starts at the spoiled level). None when the spec
-/// is not a food of the table.
+/// is not a food of the table. What the core path did to the item is not in it: see
+/// `Engine::food_of`.
 pub fn food_state_of(stored: &BTreeMap<ItemId, FoodState>, it: &Item) -> Option<FoodState> {
     if let Some(s) = stored.get(&it.id) {
         return Some(s.clone());
@@ -58,6 +59,23 @@ pub fn food_state_of(stored: &BTreeMap<ItemId, FoodState>, it: &Item) -> Option<
     food::data().foods.get(key)?;
     let spoil = if it.state == ItemState::Broken { spoiled_from() } else { 0.0 };
     Some(food::new_state(key, &[], spoil))
+}
+
+/// The open state key the core rule "heat cookable" leaves on a thing (we-acts `rules.tsv`).
+pub(super) const COOKED: &str = "cooked";
+
+/// A food state with what the open state key of its item says. Food the core path heated is
+/// cooked through: no longer raw or underdone, doneness at least 1. It stays the same food with
+/// its other labels and its spoilage, since the core rule names no cooking method and makes no
+/// new thing. Any other key says nothing the food table knows.
+pub(super) fn with_open_state(mut s: FoodState, open: Option<&StateKey>) -> FoodState {
+    if open.is_some_and(|k| k.as_str() == COOKED) && !s.has(FoodLabel::Cooked) {
+        s.labels.remove(&FoodLabel::Raw);
+        s.labels.remove(&FoodLabel::Under);
+        s.labels.insert(FoodLabel::Cooked);
+        s.cook = s.cook.max(1.0);
+    }
+    s
 }
 
 /// A world item the act sees, with its generic facts.
@@ -116,6 +134,13 @@ impl<S: EventStore> Engine<S> {
         }
         *af = fam.prebind(cat, af, ActorId::Person(person), facts);
         Staged::Material { idx }
+    }
+
+    /// The food state of a world item as the world knows it: `food_state_of`, brought up to the
+    /// open state key acts left on the item. An act of the core path writes only that key.
+    pub(crate) fn food_of(&self, it: &Item) -> Option<FoodState> {
+        let open = self.st.entity_states.get(&TargetRef::Item(it.id));
+        food_state_of(&self.acts_ext.food, it).map(|s| with_open_state(s, open))
     }
 
     /// The world items among the entities of the facts, in id order.
@@ -212,7 +237,7 @@ impl<S: EventStore> Engine<S> {
         for s in self.seen_items(facts) {
             let it = s.item;
             let key = it.spec.as_str();
-            let state = food_state_of(&self.acts_ext.food, it);
+            let state = self.food_of(it);
             let tool = d.tools.tools.contains_key(key).then(|| key.to_string());
             if it.kind == ItemKind::Food && state.is_none() {
                 return Err(format!("food.{cls}: the food table has no row for {key}"));
@@ -466,5 +491,74 @@ impl<S: EventStore> Engine<S> {
             k::LAND => Err(format!("land_animals.{cls}: the land store is not part of the world state")),
             other => Err(format!("{other}: typed facts of this family are not built")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use we_contracts::effect::Effect;
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::items::ItemAt;
+    use we_contracts::keys::SpecKey;
+    use we_contracts::scales::{FrameSource, ItemSize, PersonSlot};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    /// The state the typed food facts of eating `item` give it.
+    fn eaten_as(e: &mut Engine<MemStore>, who: PersonId, item: ItemId) -> FoodState {
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        let id = TargetRef::Item(item);
+        let af = ActFrame {
+            cls: ClassId::new("food.eat").unwrap(),
+            lemma: None,
+            roles: [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect(),
+            unbound: Vec::new(),
+            source: FrameSource::Free,
+        };
+        let Typed::Food { facts, .. } = e.food_typed(who, "eat", &af, &facts, None).unwrap() else {
+            panic!("not the food family")
+        };
+        facts.things.into_iter().find(|t| t.id == id).and_then(|t| t.food).expect("meat is a food")
+    }
+
+    /// Food cooked on the core path ("heat cookable" leaves the open state `cooked`) is cooked
+    /// for the food engine too, with a stored food state or without one: no raw-meat risk.
+    #[test]
+    fn food_cooked_on_the_core_path_is_not_raw_for_the_food_engine() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut e = Engine::genesis(WorldSeed(71), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let me = ActorId::Person(who);
+        let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        let meat = SpecKey::new("meat").unwrap();
+        let item = e.st.items.create(&mut e.st.ids, ItemKind::Food, meat, 0.5, ItemSize::Small, at, Some(me));
+        let left = |e: &mut Engine<MemStore>, key: &str| {
+            let to = StateKey::new(key).unwrap();
+            let now = e.st.now;
+            let fx = Effect::EntityState { entity: TargetRef::Item(item), from: None, to };
+            e.apply_act_contract(&[fx], false, now, "t.contract");
+        };
+
+        let raw = eaten_as(&mut e, who, item);
+        assert!(raw.has(FoodLabel::Raw) && food::food_risk_permille(&raw, 1.0) > 0, "{raw:?}");
+        left(&mut e, "cut");
+        assert_eq!(eaten_as(&mut e, who, item), raw, "a cut does not cook it");
+
+        left(&mut e, COOKED);
+        let done = eaten_as(&mut e, who, item);
+        assert!(done.has(FoodLabel::Cooked) && !done.has(FoodLabel::Raw) && done.cook >= 1.0, "{done:?}");
+        assert_eq!((done.food.as_str(), food::food_risk_permille(&done, 1.0)), ("meat", 0));
+
+        // A state the food engine stored before the heating keeps the rest of what it says.
+        let mut sliced = food::new_state("meat", &[FoodLabel::Sliced, FoodLabel::Under], 0.2);
+        sliced.cook = 0.6;
+        e.acts_ext.food.insert(item, sliced);
+        let done = eaten_as(&mut e, who, item);
+        let labels: std::collections::BTreeSet<FoodLabel> = [FoodLabel::Sliced, FoodLabel::Cooked].into_iter().collect();
+        assert_eq!((done.labels, done.spoil, done.cook), (labels, 0.2, 1.0));
     }
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use we_contracts::effect::{Effect, ThingSpec};
 use we_contracts::keys::{PolityId, SpecKey, StateKey};
-use we_contracts::scales::{ItemKind, ItemState, Posture};
+use we_contracts::scales::{Channel, ItemKind, ItemState, Posture};
 use we_core::event::Scope;
 use we_core::id::{ActorId, CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::sched::Lod;
@@ -189,10 +189,10 @@ fn entity_state_owner_and_trace_key_are_applied() {
     let back: WorldState = serde_json::from_slice(&st.snapshot().expect("snapshot")).expect("restore");
     assert_eq!(back.entity_states, st.entity_states);
     let key = TraceKey::new("rope_bits").expect("key");
-    crate::effects::apply_effects(&mut st, &or, &[Effect::Trace { place, kind: TraceKind::Debris, key: key.clone(), by: me, life: we_core::time::Span::hours(1) }], None, at).expect("trace");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::Trace { place, kind: TraceKind::Debris, key: key.clone(), channel: Channel::Smell, by: me, life: we_core::time::Span::hours(1) }], None, at).expect("trace");
     let alive = st.acts.traces_at(place, at, None);
     assert_eq!(alive.len(), 1);
-    assert_eq!((alive[0].0.kind, &alive[0].0.key), (TraceKind::Debris, &key));
+    assert_eq!((alive[0].0.kind, &alive[0].0.key, alive[0].0.channel), (TraceKind::Debris, &key, Channel::Smell));
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn an_interrupt_from_outside_leaves_each_trace_once() {
     let key = TraceKey::new("sweepings").expect("key");
     let frame = we_contracts::acts::ActFrame { cls: ClassId::new("sweep").expect("key"), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
     let plan = we_acts::Plan { frame, steps: vec![] };
-    let trace = we_acts::ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), by: me, life: Some(we_core::time::Span::hours(1)) };
+    let trace = we_acts::ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), channel: Channel::Sight, by: me, life: Some(we_core::time::Span::hours(1)) };
     let id = st.acts.start_process(&mut st.ids, me, plan, 90.0, Some(place), vec![trace], we_acts::FamilyId::core(), we_contracts::simple::SimpleValue::NULL, at);
     // Some work done on a failed roll: the trace of the mishap stands when it is stopped.
     let run = st.acts.processes.get_mut(&id).expect("going");

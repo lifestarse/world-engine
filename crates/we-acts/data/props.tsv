@@ -21,6 +21,8 @@ state:broken	broken,breakable
 state:cut	cut,edible_if_food	
 state:cooked	cooked	
 state:worn	worn	undress
+# [NEW] absent from the s11 3.8 table: 'detach' needs the prop 'attached', and only the state 'attach' leaves can give it.
+state:attached	attached	detach
 part:hand	part_body,hand	
 part:leg	part_body,leg	
 part:knee	part_body,hard	

@@ -47,5 +47,8 @@
   no light. The result has the exact `TraceKey`, the channel and a freshness band, one entry per channel and key (the freshest).
   The size, distance and smell strength constants are [NEW] [unverified]. Tests are in `senses/traces.rs`.
 - WIRED: we-world `observe.rs` (`traces_seen`) passes the rows of the acts trace store with the person's own senses and puts the
-  result in `WhereView.traces`; a person who is asleep, unconscious, dead or without a body gets none (test
-  `a_trace_left_at_the_place_is_perceived_by_its_exact_key`). Nothing is open here.
+  result in `WhereView.traces`; a person who is asleep, unconscious, dead or without a body gets none. Tests in `observe::trace_tests`:
+  `a_trace_left_at_the_place_is_perceived_by_its_exact_key` (a sleeper, no body) and
+  `the_unconscious_and_the_dead_perceive_no_trace` (an unconscious and a dead body; an unconscious, sleeping and dead actor of a
+  running scene). `person_senses` does not tell `senses_of` about consciousness, so for the unconscious the `awake` gate of
+  `traces_seen` is the only guard. Nothing is open here.

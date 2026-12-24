@@ -7,10 +7,11 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{versions, Engine, Snapshot};
+use crate::engine::{versions, Engine, Snapshot, SNAPSHOT_FORMAT};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use we_core::canon;
@@ -18,6 +19,32 @@ use we_core::id::EventSeq;
 use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
 use we_core::time::Epoch;
 use we_cosmos::assembly::PlanetMaterialized;
+
+/// Refuses a snapshot whose `format` is not this build's (ARCHITECTURE.md 10.2: no migration,
+/// only a clear `VersionMismatch`). Only that field is read, so a snapshot whose other fields no
+/// longer decode is still refused by its number. The manifest versions do not carry this number:
+/// a check of a save that does not open it (`we verify`) must ask here too.
+pub fn check_snapshot_format(bytes: &[u8]) -> Result<(), LoadError> {
+    #[derive(Deserialize)]
+    struct FormatOnly {
+        format: u32,
+    }
+    let have: FormatOnly =
+        canon::from_json_bytes(bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
+    if have.format != SNAPSHOT_FORMAT {
+        return Err(LoadError::VersionMismatch {
+            save: format!("snapshot format {}", have.format),
+            engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+        });
+    }
+    Ok(())
+}
+
+/// Decodes a snapshot of this build's format.
+fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, LoadError> {
+    check_snapshot_format(bytes)?;
+    canon::from_json_bytes(bytes).map_err(|e| LoadError::Snapshot(e.to_string()))
+}
 
 impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
@@ -46,8 +73,7 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        let snap: Snapshot =
-            canon::from_json_bytes(&bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
+        let snap = decode_snapshot(&bytes)?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -285,8 +311,10 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe: Snapshot =
-            canon::from_json_bytes(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
+        let probe = decode_snapshot(&kept).map_err(|e| match e {
+            LoadError::Snapshot(m) => RollbackError::Snapshot(m),
+            other => RollbackError::Snapshot(other.to_string()),
+        })?;
         if probe.seed != self.seed {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
@@ -412,5 +440,51 @@ fn same_outcome(
         (Ok(None), None) | (Err(_), None) => Ok(()),
         (Ok(a), b) => Err(format!("{what} opened {a:?} on replay, the log {b:?}")),
         (Err(e), Some(b)) => Err(format!("{what} failed on replay ({e}), the log opened {b:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::WorldSeed;
+    use we_core::record::{MemStore, SnapshotWrite};
+
+    /// Replaces the current snapshot of a closed save by an edited copy; the record stays valid.
+    fn rewrite(store: MemStore, change: impl FnOnce(&mut serde_json::Value)) -> MemStore {
+        let mut r = Record::open(store).unwrap();
+        let bytes = r.load_snapshot().unwrap().expect("a closed save has a snapshot");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).unwrap();
+        change(&mut v);
+        let bytes = canon::to_canon_bytes(&v).unwrap();
+        r.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+        r.into_store()
+    }
+
+    /// ARCHITECTURE.md 10.2: a save of another snapshot format is a version mismatch, also when
+    /// its state no longer decodes; a damaged snapshot of this format is not.
+    #[test]
+    fn another_snapshot_format_is_a_version_mismatch() {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 2;
+        let mut e = Engine::genesis(WorldSeed(86), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        e.close().unwrap();
+        let base = e.into_store();
+        let old = SNAPSHOT_FORMAT - 1;
+        let open = |store: MemStore| Engine::open(store, None).map(|_| ());
+        let mismatch = |store: MemStore| match open(store) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, format!("snapshot format {old}"));
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        };
+        mismatch(rewrite(base.clone(), |v| v["format"] = serde_json::json!(old)));
+        mismatch(rewrite(base.clone(), |v| {
+            v["format"] = serde_json::json!(old);
+            v["state"] = serde_json::json!("another layout");
+        }));
+        let damaged = open(rewrite(base.clone(), |v| v["state"] = serde_json::json!("damaged")));
+        assert!(matches!(damaged, Err(LoadError::Snapshot(_))), "{damaged:?}");
+        open(base).unwrap();
     }
 }

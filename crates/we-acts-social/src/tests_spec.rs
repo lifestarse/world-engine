@@ -1044,7 +1044,7 @@ mod staging_spec {
         use we_acts::ActEffect;
         let fam = SocialFamily::talk().unwrap();
         let pl = plan("talk_society.hug");
-        let keys: Vec<&str> = fam.meta(&pl.frame.cls).unwrap().traces.iter().map(|k| k.as_str()).collect();
+        let keys: Vec<&str> = fam.meta(&pl.frame.cls).unwrap().traces.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, vec!["scent_transfer"]);
         let bare = Facts::human();
         let mut out = Vec::new();

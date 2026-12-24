@@ -143,6 +143,15 @@ pub fn saved_seed(dir: &Path) -> Result<Option<u64>, CliError> {
     Ok(v.get("seed").and_then(Value::as_u64))
 }
 
+/// Refuses a save whose current snapshot is of another format (exit 3): the manifest versions do not
+/// carry that number.
+pub fn check_snapshot(dir: &Path) -> Result<(), CliError> {
+    if let Some(bytes) = DirStore::open_read_only(dir)?.current_snapshot()? {
+        we_world::persist::check_snapshot_format(&bytes)?;
+    }
+    Ok(())
+}
+
 /// Copies a save into memory without writing to it (see the module docs). Fails with a
 /// verification error when a snapshot does not match its mark.
 pub fn fork(dir: &Path) -> Result<MemStore, CliError> {

@@ -31,8 +31,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused. 4: a stored trace carries its exact key (`TraceRec.key`), so a
-/// format-3 save with traces cannot be read and is refused.
+/// daily again and is refused. 4: a stored trace carries its exact key and the
+/// sense that finds it (`TraceRec.key`, `TraceRec.channel`), so a format-3 save with traces cannot
+/// be read and is refused.
 pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).

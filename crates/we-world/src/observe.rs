@@ -237,14 +237,12 @@ impl<S: EventStore> Engine<S> {
                 .people
                 .get(pid)
                 .and_then(|p| p.body.as_ref())
-                .is_some_and(|b| b.vit.alive && b.vit.conscious() && !b.asleep()),
+                // `conscious` is false for the dead too.
+                .is_some_and(|b| b.vit.conscious() && !b.asleep()),
         };
         if !awake {
             return Vec::new();
         }
-        let Some(senses) = self.person_senses(pid) else {
-            return Vec::new();
-        };
         let present: Vec<TraceAt> = self
             .st
             .acts
@@ -253,6 +251,13 @@ impl<S: EventStore> Engine<S> {
             .into_iter()
             .map(|t| TraceAt { key: t.key, channel: t.channel, fresh: t.fresh })
             .collect();
+        // Most places have no trace: the senses are worked out only when there is one.
+        if present.is_empty() {
+            return Vec::new();
+        }
+        let Some(senses) = self.person_senses(pid) else {
+            return Vec::new();
+        };
         perceive_traces(&senses, lux, &present)
     }
 
@@ -263,15 +268,12 @@ impl<S: EventStore> Engine<S> {
         let indoors = g.indoors(here);
         let now = self.st.now;
         let outside = self.lux_of(p.core.site, now);
-        // The light at the place: the daylight factor of a windowed room indoors, the share of the
-        // sky under a canopy (no share = open sky).
-        let lux = outside.map(|l| {
-            if indoors {
-                l * crate::surround::DF_WINDOW
-            } else {
-                l * place.sky_light.unwrap_or(1.0)
-            }
-        });
+        // The light at the place: indoors the daylight factor of its light class, as the scene
+        // environment has it (`surround::inside_point`), outdoors the share of the sky under a
+        // canopy (no share = open sky).
+        let share = crate::surround::daylight_factor(place.light)
+            .unwrap_or_else(|| place.sky_light.unwrap_or(1.0));
+        let lux = outside.map(|l| l * share);
         let light = match (outside.map(stage::light_view), indoors, lux) {
             (Some(_), true, Some(l)) => stage::light_view(l),
             (Some(o), false, _) => place
@@ -973,7 +975,7 @@ mod trace_tests {
     use we_contracts::scales::Channel;
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
-    use we_core::time::Span;
+    use we_core::time::{Instant, Span};
 
     /// A bare world of two persons with a controller on the head: (engine, session, head, the
     /// other person, the head's place).
@@ -995,6 +997,32 @@ mod trace_tests {
         (e, c, who, other, here)
     }
 
+    /// A trace with a life of one hour, left by `by` at `at`.
+    fn leave(
+        e: &mut Engine<MemStore>,
+        place: PlaceId,
+        kind: TraceKind,
+        channel: Channel,
+        key: &str,
+        by: PersonId,
+        at: Instant,
+    ) {
+        let fx = Effect::Trace {
+            place,
+            kind,
+            key: TraceKey::new(key).unwrap(),
+            channel,
+            by: ActorId::Person(by),
+            life: Span::hours(1),
+        };
+        we_sim::apply_effects(&mut e.st, &e.or, &[fx], None, at).unwrap();
+    }
+
+    fn keys(e: &mut Engine<MemStore>, c: ControllerId) -> Vec<String> {
+        let obs = e.observe(c).unwrap();
+        obs.place.traces.iter().map(|t| t.key.as_str().to_string()).collect()
+    }
+
     /// A trace elsewhere, a trace whose life is over and a trace not yet left are not at hand; the
     /// same key left here and now is.
     #[test]
@@ -1005,17 +1033,7 @@ mod trace_tests {
         assert_ne!(next, here);
         let now = e.st.now;
         let lay = |e: &mut Engine<MemStore>, place: PlaceId, at| {
-            e.st.acts.leave_trace(
-                place,
-                TraceKind::Debris,
-                TraceKey::new("lock_scratches").unwrap(),
-                ActorId::Person(other),
-                at,
-                we_acts::trace::TraceEnv::default(),
-                we_acts::catalog::FamilyId::core(),
-                Some(Some(Span::hours(1))),
-                we_contracts::simple::SimpleValue::NULL,
-            );
+            leave(e, place, TraceKind::Debris, Channel::Sight, "lock_scratches", other, at);
         };
         lay(&mut e, next, now);
         assert!(e.observe(c).unwrap().place.traces.is_empty(), "another place");
@@ -1037,20 +1055,11 @@ mod trace_tests {
         let (mut e, c, who, other, here) = watched();
         let now = e.st.now;
         let old = now - Span::minutes(50);
-        let mut lay = |place: PlaceId, kind: TraceKind, key: &str, at| {
-            let fx = Effect::Trace {
-                place,
-                kind,
-                key: TraceKey::new(key).unwrap(),
-                by: ActorId::Person(other),
-                life: Span::hours(1),
-            };
-            we_sim::apply_effects(&mut e.st, &e.or, &[fx], None, at).unwrap();
-        };
-        lay(here, TraceKind::Debris, "lock_scratches", old);
-        lay(here, TraceKind::Debris, "lock_scratches", now);
-        lay(here, TraceKind::Smell, "smoke_smell", old);
-        lay(PlaceId(77), TraceKind::Ash, "pyre_ash", now);
+        let (sight, smell) = (Channel::Sight, Channel::Smell);
+        leave(&mut e, here, TraceKind::Debris, sight, "lock_scratches", other, old);
+        leave(&mut e, here, TraceKind::Debris, sight, "lock_scratches", other, now);
+        leave(&mut e, here, TraceKind::Smell, smell, "smoke_smell", other, old);
+        leave(&mut e, PlaceId(77), TraceKind::Ash, sight, "pyre_ash", other, now);
 
         let seen = |key: &str, channel, fresh| TraceView {
             key: TraceKey::new(key).unwrap(),
@@ -1085,5 +1094,147 @@ mod trace_tests {
         e.cfg.bare_lux = Some(10_000.0);
         e.st.people.get_mut(who).unwrap().body = None;
         assert!(e.observe(c).unwrap().place.traces.is_empty());
+    }
+
+    /// A trace reaches the person by the sense its family declares (s12 body care traces), not by one
+    /// guessed from the coarse kind.
+    #[test]
+    fn a_trace_is_perceived_by_its_own_sense() {
+        let (mut e, c, _, other, here) = watched();
+        let now = e.st.now;
+        leave(&mut e, here, TraceKind::Other, Channel::Smell, "excrement", other, now);
+        leave(&mut e, here, TraceKind::Smell, Channel::Sight, "steam", other, now);
+        leave(&mut e, here, TraceKind::Other, Channel::Touch, "draft", other, now);
+        let seen = |key: &str, channel| TraceView {
+            key: TraceKey::new(key).unwrap(),
+            channel,
+            fresh: Band3::High,
+        };
+        let stink = seen("excrement", Channel::Smell);
+        // The draught is felt, not seen; the observation has no touch of traces.
+        assert_eq!(
+            e.observe(c).unwrap().place.traces,
+            vec![seen("steam", Channel::Sight), stink.clone()]
+        );
+        e.cfg.bare_lux = Some(0.0);
+        assert_eq!(e.observe(c).unwrap().place.traces, vec![stink]);
+    }
+
+    /// A scene of one person at a place.
+    fn alone(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId) -> we_core::id::SceneId {
+        let spec = we_contracts::scene::SceneSpec {
+            key: we_contracts::keys::SceneKey::new("t.alone").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(6),
+            cast: vec![we_contracts::scene::CastRole {
+                actor: ActorId::Person(who),
+                tier: we_contracts::scales::CastTier::Lead,
+                side: None,
+                group: None,
+                at_m: None,
+                face_deg: None,
+            }],
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        };
+        e.open_scene(spec).unwrap()
+    }
+
+    /// DECISIONS 24: a mark is judged in the light at the place, not in the outdoor light: the
+    /// daylight factor of the place's light class indoors (the one the scene uses), the sky share
+    /// under a canopy.
+    #[test]
+    fn a_trace_is_seen_by_the_light_at_the_place() {
+        use crate::surround::DF_INNER;
+        use we_contracts::scales::Light;
+        let (mut e, c, who, other, _) = watched();
+        // Twenty years old: eyes and light factor without a loss by age.
+        e.st.people.get_mut(who).unwrap().core.born = e.st.now - Span::years(20).unwrap();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, street) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+        assert_eq!(e.graphs[&site].place(home).unwrap().light, Light::Indoor);
+        assert_eq!(e.graphs[&site].place(street).unwrap().light, Light::Outdoor);
+        let now = e.st.now;
+        leave(&mut e, home, TraceKind::Debris, Channel::Sight, "lock_scratches", other, now);
+        leave(&mut e, street, TraceKind::Debris, Channel::Sight, "rope_bits", other, now);
+        let place_mut = |e: &mut Engine<MemStore>, id: PlaceId, light: Light, sky: Option<f64>| {
+            let g = e.graphs.get_mut(&site).unwrap();
+            let p = g.graph.places.iter_mut().find(|p| p.id == id).unwrap();
+            p.light = light;
+            p.sky_light = sky;
+        };
+        let me = ActorId::Person(who);
+
+        // 0.2 lx outside: enough in the open, not under a canopy that leaves 0.0004 lx.
+        e.cfg.bare_lux = Some(0.2);
+        assert!(crate::engine::put(&mut e.st, me, street));
+        assert_eq!(keys(&mut e, c), ["rope_bits"]);
+        place_mut(&mut e, street, Light::Outdoor, Some(0.002));
+        assert!(keys(&mut e, c).is_empty(), "under a dense canopy");
+
+        // An inner room has 0.0004 lx too, below the least light an eye uses (0.0005 lx); a
+        // windowed room has 0.004 lx and the mark is made out.
+        assert!(crate::engine::put(&mut e.st, me, home));
+        assert!(keys(&mut e, c).is_empty(), "an inner room");
+        place_mut(&mut e, home, Light::Window, None);
+        assert_eq!(keys(&mut e, c), ["lock_scratches"]);
+        place_mut(&mut e, home, Light::Indoor, None);
+
+        // The light the observation names is that of the inner room: 20 lx of 10 000 lx.
+        e.cfg.bare_lux = Some(10_000.0);
+        let obs = e.observe(c).unwrap();
+        assert_eq!(obs.place.light, LightView::Dim);
+        assert_eq!(obs.place.traces.len(), 1);
+
+        // A scene in the room has the same light, and the person sees the mark no better.
+        e.cfg.bare_lux = Some(0.2);
+        let id = alone(&mut e, who, home);
+        let lux = e.scenes[&id].scene.lux().unwrap();
+        assert!((lux - 0.2 * DF_INNER).abs() < 1e-12, "{lux}");
+        assert!(keys(&mut e, c).is_empty(), "the same room in a scene");
+    }
+
+    /// DECISIONS 24: an unconscious or dead person perceives no trace. The senses know only sleep,
+    /// so nothing but the gate keeps the marks and the smells from him.
+    #[test]
+    fn the_unconscious_and_the_dead_perceive_no_trace() {
+        let (mut e, c, who, other, here) = watched();
+        let now = e.st.now;
+        leave(&mut e, here, TraceKind::Debris, Channel::Sight, "lock_scratches", other, now);
+        leave(&mut e, here, TraceKind::Smell, Channel::Smell, "smoke_smell", other, now);
+        let both = ["lock_scratches", "smoke_smell"];
+        assert_eq!(keys(&mut e, c), both);
+        let awake = e.st.people.get(who).unwrap().body.clone().unwrap();
+
+        let mut out = awake.clone();
+        assert!(out.faint_from_fight(&mut Vec::new()));
+        assert!(!out.asleep());
+        e.st.people.get_mut(who).unwrap().body = Some(out);
+        assert!(keys(&mut e, c).is_empty(), "unconscious");
+
+        let mut dead = awake.clone();
+        dead.vit.alive = false;
+        e.st.people.get_mut(who).unwrap().body = Some(dead);
+        assert!(keys(&mut e, c).is_empty(), "dead");
+
+        // On the arena the scene actor's state decides, whatever the body says.
+        e.st.people.get_mut(who).unwrap().body = Some(awake);
+        let id = alone(&mut e, who, here);
+        assert_eq!(keys(&mut e, c), both);
+        let set = |e: &mut Engine<MemStore>, f: fn(&mut we_links::scene::SceneActor)| {
+            let run = e.scenes.get_mut(&id).unwrap();
+            f(run.scene.actors.get_mut(&ActorId::Person(who)).unwrap());
+        };
+        set(&mut e, |a| a.unconscious = true);
+        assert!(keys(&mut e, c).is_empty(), "unconscious in the scene");
+        set(&mut e, |a| (a.unconscious, a.asleep) = (false, true));
+        assert!(keys(&mut e, c).is_empty(), "asleep in the scene");
+        set(&mut e, |a| (a.asleep, a.alive) = (false, false));
+        assert!(keys(&mut e, c).is_empty(), "dead in the scene");
+        set(&mut e, |a| a.alive = true);
+        assert_eq!(keys(&mut e, c), both);
     }
 }

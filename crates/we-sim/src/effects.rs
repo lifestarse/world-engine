@@ -144,6 +144,67 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
 
 type StateKeyOf = we_contracts::keys::StateKey;
 
+/// \[NEW\] The effects of a long act that finished or was stopped, resolved against the world of now
+/// (s11 3.10). The act planned them when it STARTED, and others may have changed or used up its
+/// things since. The strict precheck of `apply_effects` would refuse the whole batch over one such
+/// thing, and the time, the skill mark and the wounds of the act with it. Every caller that applies
+/// the contract of a process report passes it through here first.
+///
+/// Returns the effects to apply, in order, each state change expecting the state its entity has now
+/// (or the one an earlier effect of the batch leaves), and the effects left out, for the caller to
+/// report: those on a thing or person no longer there.
+pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Effect>) {
+    use we_contracts::scales::ItemState as IS;
+    let mut items: BTreeMap<we_core::id::ItemId, Option<IS>> = BTreeMap::new();
+    let mut ents: BTreeMap<EntityId, Option<StateKeyOf>> = BTreeMap::new();
+    let mut places: BTreeMap<we_core::id::PlaceId, StateKeyOf> = BTreeMap::new();
+    let (mut kept, mut left_out) = (Vec::new(), Vec::new());
+    for e in effects {
+        let item = match e {
+            Effect::ItemState { item, .. }
+            | Effect::ItemMoved { item, .. }
+            | Effect::ItemHidden { item, .. }
+            | Effect::ItemOwner { item, .. }
+            | Effect::Text { item, .. }
+            | Effect::EntityState { entity: EntityId::Item(item), .. } => Some(*item),
+            _ => None,
+        };
+        // The record state of the thing the effect is on; None: no such thing, or not on a thing.
+        let now = item.and_then(|id| items.get(&id).copied().unwrap_or_else(|| st.items.get(id).map(|it| it.state)));
+        let gone = match e {
+            Effect::EntityState { entity: EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _), .. } => !st.people.contains(*p),
+            _ => item.is_some() && now.is_none(),
+        };
+        if gone {
+            left_out.push(e.clone());
+            continue;
+        }
+        kept.push(match e {
+            Effect::ItemState { item, to, .. } => {
+                items.insert(*item, Some(*to));
+                ents.insert(EntityId::Item(*item), None);
+                Effect::ItemState { item: *item, from: now, to: *to }
+            }
+            Effect::EntityState { entity, to, .. } => {
+                let from = ents.insert(entity.clone(), Some(to.clone())).unwrap_or_else(|| st.entity_states.get(entity).cloned());
+                Effect::EntityState { entity: entity.clone(), from, to: to.clone() }
+            }
+            Effect::PlaceState { place, to, .. } => {
+                let from = places.insert(*place, to.clone()).or_else(|| st.place_states.get(place).cloned());
+                Effect::PlaceState { place: *place, from, to: to.clone() }
+            }
+            Effect::ItemMade { spec, .. } => {
+                for used in &spec.from {
+                    items.insert(*used, None);
+                }
+                e.clone()
+            }
+            _ => e.clone(),
+        });
+    }
+    (kept, left_out)
+}
+
 /// Applies a batch of effects at `at`. `src` names the action that produced them (memories and
 /// tie causes). On `Err` nothing was applied: every fallible condition (items, place states,
 /// whereabouts, unknown persons, knowledge values) is checked over the whole batch first, and the
@@ -391,7 +452,9 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::EntityState { entity, to, .. } => {
-                // `from` is checked by the precheck, in batch order.
+                // `from` is checked by the precheck, in batch order. The record state of an item
+                // stays: cleaning or cutting a wet, lit or broken thing neither dries, puts out nor
+                // mends it. Only `ItemState` changes the record.
                 st.entity_states.insert(entity.clone(), to.clone());
                 out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
@@ -401,10 +464,10 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 }
                 out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
-            Effect::Trace { place, kind, key, by, life } => {
-                let env = we_acts::trace::TraceEnv { indoors: false, rain: false, wind: false };
-                let Ok(fam) = we_acts::catalog::FamilyId::new(we_acts::catalog::FamilyId::CORE) else { continue };
-                st.acts.leave_trace(*place, *kind, key.clone(), *by, at, env, fam, Some(Some(*life)), we_contracts::simple::SimpleValue::NULL);
+            Effect::Trace { place, kind, key, channel, by, life } => {
+                // The effect carries its life, so the environment does not change it.
+                let env = we_acts::trace::TraceEnv::default();
+                st.acts.leave_trace(*place, *kind, key.clone(), *channel, *by, at, env, we_acts::FamilyId::core(), Some(Some(*life)), we_contracts::simple::SimpleValue::NULL);
                 out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Door { door, to } => {
@@ -454,6 +517,10 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                     if let ProcessOp::Interrupt { .. } = op {
                         if let Some(rep) = st.acts.interrupt(id, at, None) {
                             let follow: Vec<Effect> = rep.contract.into_iter().filter(|x| !matches!(x, Effect::Process { .. } | Effect::Trace { .. })).collect();
+                            let (follow, left_out) = settle_late(st, &follow);
+                            for x in left_out {
+                                out.extend(st.gap("sim.effects.interrupt_late", format!("{x:?}")));
+                            }
                             if !follow.is_empty() {
                                 match apply_effects(st, or, &follow, src, at) {
                                     Ok(ev) => out.extend(ev),
@@ -487,5 +554,136 @@ pub fn note_arrival(st: &mut WorldState, pid: PersonId, place: we_core::id::Plac
         if at_work && p.ext.arrived_work.map(|(d, _)| d) != Some(lt.day) {
             p.ext.arrived_work = Some((lt.day, lt.minute));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{PersonInit, SiteState};
+    use we_contracts::effect::ProcessOp;
+    use we_contracts::keys::{ClassId, SpecKey, StateKey};
+    use we_contracts::scales::{ItemKind, ItemSize, ItemState, PlaceSlot};
+    use we_core::id::{CellId, ItemId, PlaceId, ProcessId, SiteId, WorldSeed};
+    use we_core::scale::SkillId;
+
+    const PLACE: PlaceId = PlaceId(77);
+
+    fn key(k: &str) -> StateKey {
+        StateKey::new(k).expect("key")
+    }
+
+    /// One person and one whole loaf at `PLACE`.
+    fn world(or: &WorldOracles) -> (WorldState, PersonId, ItemId) {
+        let now = Instant::at_minute(10_000);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        let mut st = WorldState::new(WorldSeed(6), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        let mut init = PersonInit::new("p0".to_string(), site);
+        init.age = Some(30.0);
+        let who = st.add_person(or, init).expect("person").0;
+        let at = we_contracts::items::ItemAt::Place { slot: PlaceSlot::Place, holder: PLACE, pos: None };
+        let loaf = st.items.create(&mut st.ids, ItemKind::Food, SpecKey::new("bread").expect("key"), 0.5, ItemSize::Small, at, None);
+        (st, who, loaf)
+    }
+
+    fn open(item: ItemId, from: Option<&str>, to: &str) -> Effect {
+        Effect::EntityState { entity: EntityId::Item(item), from: from.map(key), to: key(to) }
+    }
+
+    fn state_of(st: &WorldState, item: ItemId) -> Option<&str> {
+        st.entity_states.get(&EntityId::Item(item)).map(|k| k.as_str())
+    }
+
+    /// A going long act of `who`, half worked, that found the loaf `cut` and will leave it cooked.
+    fn cooking(st: &mut WorldState, who: PersonId, loaf: ItemId) -> ProcessId {
+        let me = ActorId::Person(who);
+        let frame = we_contracts::acts::ActFrame { cls: ClassId::new("cook").expect("key"), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
+        let effects = vec![
+            we_acts::ActEffect::StateChange { entity: EntityId::Item(loaf), from: Some(key("cut")), to: key("cooked") },
+            we_acts::ActEffect::SkillUsed { who: me, skill: SkillId::CRAFT },
+        ];
+        let at = st.now;
+        let id = st.acts.start_process(&mut st.ids, me, we_acts::Plan { frame, steps: vec![] }, 90.0, Some(PLACE), effects, we_acts::FamilyId::core(), we_contracts::simple::SimpleValue::NULL, at);
+        st.acts.processes.get_mut(&id).expect("going").done_s = 45.0;
+        id
+    }
+
+    fn stop(st: &mut WorldState, or: &WorldOracles, id: ProcessId) -> Vec<SimEvent> {
+        let why = we_contracts::actions::CodeKey::new("t.stop").expect("key");
+        let at = st.now;
+        apply_effects(st, or, &[Effect::Process { op: ProcessOp::Interrupt { id, why } }], None, at).expect("interrupt")
+    }
+
+    fn marked(st: &WorldState, who: PersonId) -> bool {
+        st.people.get(who).is_some_and(|p| p.mind.marks.contains(&SkillId::CRAFT))
+    }
+
+    fn gaps(ev: &[SimEvent]) -> usize {
+        ev.iter().filter(|e| matches!(e, SimEvent::Gap { .. })).count()
+    }
+
+    #[test]
+    fn two_open_states_of_one_thing_in_one_batch_are_judged_in_order() {
+        let or = WorldOracles::bare();
+        let (mut st, _, loaf) = world(&or);
+        let at = st.now;
+        apply_effects(&mut st, &or, &[open(loaf, None, "cut")], None, at).expect("cut");
+        // The second change of a batch expects what the first one left, not what was stored.
+        assert!(apply_effects(&mut st, &or, &[open(loaf, Some("cut"), "cooked"), open(loaf, Some("cut"), "coated")], None, at).is_err());
+        assert_eq!(state_of(&st, loaf), Some("cut"), "a refused batch writes nothing");
+        apply_effects(&mut st, &or, &[open(loaf, Some("cut"), "cooked"), open(loaf, Some("cooked"), "coated")], None, at).expect("cooked, then coated");
+        assert_eq!(state_of(&st, loaf), Some("coated"));
+    }
+
+    #[test]
+    fn a_long_act_stopped_after_its_thing_changed_keeps_its_skill_mark() {
+        let or = WorldOracles::bare();
+        let (mut st, who, loaf) = world(&or);
+        let at = st.now;
+        apply_effects(&mut st, &or, &[open(loaf, None, "cut")], None, at).expect("cut");
+        let id = cooking(&mut st, who, loaf);
+        // Another wets the loaf meanwhile: it is no longer in the state the cook found it in.
+        apply_effects(&mut st, &or, &[Effect::ItemState { item: loaf, from: None, to: ItemState::Wet }], None, at).expect("wet");
+        assert_eq!(state_of(&st, loaf), None);
+        assert!(!marked(&st, who));
+        let ev = stop(&mut st, &or, id);
+        assert_eq!(gaps(&ev), 0, "{ev:?}");
+        assert_eq!(state_of(&st, loaf), Some("half"));
+        assert_eq!(st.items.get(loaf).map(|i| i.state), Some(ItemState::Wet), "an open state does not dry the thing");
+        assert!(marked(&st, who));
+    }
+
+    #[test]
+    fn a_long_act_stopped_after_its_thing_is_gone_loses_only_that_change() {
+        let or = WorldOracles::bare();
+        let (mut st, who, loaf) = world(&or);
+        let id = cooking(&mut st, who, loaf);
+        st.remove_item(loaf);
+        let ev = stop(&mut st, &or, id);
+        assert_eq!(gaps(&ev), 1, "the lost change is reported: {ev:?}");
+        assert_eq!(state_of(&st, loaf), None);
+        assert!(marked(&st, who));
+    }
+
+    #[test]
+    fn late_effects_expect_the_states_of_now() {
+        let or = WorldOracles::bare();
+        let (mut st, _, loaf) = world(&or);
+        let at = st.now;
+        let record = |from, to| Effect::ItemState { item: loaf, from, to };
+        let hearth = |from: Option<&str>, to: &str| Effect::PlaceState { place: PLACE, from: from.map(key), to: key(to) };
+        apply_effects(&mut st, &or, &[hearth(None, "swept")], None, at).expect("swept");
+        // Every `from` is stale; the chain inside the batch is kept, and the result is applicable.
+        let late = [open(loaf, Some("cut"), "cooked"), open(loaf, Some("cooked"), "coated"), record(Some(ItemState::Lit), ItemState::Wet), open(loaf, Some("coated"), "half"), hearth(Some("dirty"), "half")];
+        let (kept, left_out) = settle_late(&st, &late);
+        assert_eq!(kept, vec![open(loaf, None, "cooked"), open(loaf, Some("cooked"), "coated"), record(Some(ItemState::Whole), ItemState::Wet), open(loaf, None, "half"), hearth(Some("swept"), "half")]);
+        assert_eq!(left_out, vec![]);
+        apply_effects(&mut st, &or, &kept, None, at).expect("applicable");
+        // Of a thing used up, only what was to happen to it is left out.
+        st.remove_item(loaf);
+        let late = [record(None, ItemState::Broken), hearth(Some("dirty"), "swept")];
+        let (kept, left_out) = settle_late(&st, &late);
+        assert_eq!((kept, left_out), (vec![hearth(Some("half"), "swept")], vec![record(None, ItemState::Broken)]));
     }
 }

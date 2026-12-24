@@ -467,6 +467,11 @@ pub fn base_life_min(base: &str) -> f64 {
     }
 }
 
+/// Life of a trace by its row of the trace table, minutes (a key without a row lasts as debris).
+pub(crate) fn trace_life_min(key: &str) -> f64 {
+    base_life_min(traces_table().get(key).map_or("debris", |d| d.base.as_str()))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Customs (s13 8.3.1)
 // ---------------------------------------------------------------------------------------------
@@ -1656,8 +1661,8 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     if grade != Grade::Fail {
         let tlist = variant.as_ref().and_then(|n| c.variants.get(n)).and_then(|v| v.traces.clone()).unwrap_or_else(|| c.traces.clone());
         for t in tlist {
-            let base = traces_table().get(&t).map_or("debris", |d| d.base.as_str());
-            traces.push(Trace { place: x.place_id, kind: t.clone(), on: None, by: f.actor, fade_min: base_life_min(base), strength: 0.5, meaning: None });
+            let fade_min = trace_life_min(&t);
+            traces.push(Trace { place: x.place_id, kind: t, on: None, by: f.actor, fade_min, strength: 0.5, meaning: None });
         }
     }
     let quals = society_of(c, f, x, state);
