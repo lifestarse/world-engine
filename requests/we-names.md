@@ -96,7 +96,7 @@ the pack). The `lang-ru` feature is not declared.
   item. The we-world snapshot stores `names_generator`
   (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` is 4, and `Engine::open` refuses a save of
   another generator with `LoadError::NamesGenerator { save, engine }`; rollback refuses such a save
-  point too. The format bump moves the we-world fingerprint goldens; they are not re-blessed here.
+  point too. The format bump moves the we-world fingerprint goldens; they are re-blessed (see below).
   `generator_hash()` returns `Result<Hash128, CanonError>`: facts without a canonical form are an
   error, no longer a hash of the error text. A save of another snapshot format is
   `LoadError::VersionMismatch` (exit 3 of the CLI, like `NamesGenerator`).
@@ -116,10 +116,10 @@ the pack). The `lang-ru` feature is not declared.
   - CLI: every command that opens the world exits 3 with the error code `names_generator`.
     `we verify`, with and without `--replay`, exits 3 too and lists the problem `names_generator` (it
     compares the snapshot with `we_world::engine::names_generator()`).
-  - Golden keys expected to move (derived from the code; no test was run). The reason is the same for
+  - Golden keys that moved. The reason is the same for
     each: SNAPSHOT_FORMAT 3 -> 4 and the new snapshot field names_generator (s05 8.10), whose value also
     contains GENERATOR_VERSION (now 4). In most worlds no world state changes. Six cases change person names
-    too, which is a second reason for the same keys. Which golden worlds are concerned is not known before a run.
+    too, which is a second reason for the same keys. Of the golden worlds only that of `fight_seed5` is concerned (case 1).
     1. A world whose settlement language draws `SurnameRule::House`: one house name per household.
     2. A person whose patronymic or matronymic cannot be composed from the parent's given name: unnamed with a
        gap; before, named without it.
@@ -150,8 +150,10 @@ the pack). The `lang-ru` feature is not declared.
   - These keys must NOT move: `persons` (the number of people, not their names), `seed`, `subdiv` and
     `year` of genesis.json, and `fight_scene_events` of scenes.json. If one does, more than person names
     changed in the world, and the reasons above do not cover it.
-  - Nothing was blessed: the golden files and BLESS_LOG.md are unchanged, so the three golden tests fail
-    until a bless with this reason.
+  - Blessed through `check_golden`, one reason per key in BLESS_LOG.md. Checked first: without the format bump and
+    the new field every key gives its old value again, except `fight_seed5`, where the partner and the child of
+    household `genesis.hh.0` now have the house name of the head (case 1); with the old own-name key that value
+    comes back too. The keys that must not move did not.
 - RESOLVED: `SurnameRule::House` gets a real house key (`we_sim::vital::house_of`: the head at the root of the
   household, DECISIONS 24); before, everybody had a family name of their own. Test:
   `a_household_shares_its_house_name`. `vital::name_request` also generates only the relatives' words that the
