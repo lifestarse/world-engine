@@ -484,8 +484,17 @@ impl WorldState {
 
     /// Records a gap once; returns the event the first time.
     pub fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) -> Option<SimEvent> {
-        let text = format!("{code}:{about}");
-        if self.gaps.report(Gap::new(code).about(about)) { Some(SimEvent::Gap { code: text }) } else { None }
+        self.report_gap(Gap::new(code).about(about))
+    }
+
+    /// Records a gap whose code was built at run time (the scene links) once; returns the event the
+    /// first time.
+    pub fn report_gap(&mut self, gap: Gap) -> Option<SimEvent> {
+        let code = match &gap.subject {
+            Some(about) => format!("{}:{about}", gap.code),
+            None => gap.code.to_string(),
+        };
+        if self.gaps.report(gap) { Some(SimEvent::Gap { code }) } else { None }
     }
 
     /// Adds a site (idempotent by id: an existing site is kept).

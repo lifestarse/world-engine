@@ -427,8 +427,11 @@ fn rewrite_snapshot(store: MemStore, change: impl FnOnce(&mut serde_json::Value)
     r.into_store()
 }
 
+/// A real save of format 3 also has the old version stamp and is refused before its snapshot is read
+/// (`engine::tests::a_save_stamped_before_the_snapshot_format_counted_is_a_version_mismatch`). Here
+/// the stamp is this build's, so the format inside the snapshot has to speak.
 #[test]
-fn a_save_of_format_3_is_refused_by_its_format() {
+fn a_snapshot_of_format_3_under_this_builds_stamp_is_refused_by_its_format() {
     let mut e = scene_due_now(85);
     let who = ActorId::Person(e.info().head.unwrap());
     e.close().unwrap();

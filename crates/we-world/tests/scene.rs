@@ -51,6 +51,13 @@ fn spec_for(
     }
 }
 
+/// Does the actor of a person in a scene carry the person's own job and monthly income (w2 3.9)?
+fn has_standing(e: &Engine<MemStore>, id: we_core::id::SceneId, p: PersonId) -> bool {
+    let person = e.god().person(p).unwrap();
+    let actor = &e.god().scene(id).unwrap().scene.actors[&ActorId::Person(p)];
+    actor.income == Some(person.econ.income.0 as f64) && actor.job == person.core.occupation
+}
+
 fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
     e.candidates(&BodyFilter::default())
         .into_iter()
@@ -79,6 +86,7 @@ fn a_daily_scene_runs_its_moments_and_gives_the_cast_back() {
     let run = e.god().scene(id).unwrap();
     assert_eq!(run.scene.actors.len(), 2);
     assert!(run.scene.actors.values().all(|a| a.pos.is_some()));
+    assert!(p[..2].iter().all(|x| has_standing(&e, id, *x)));
     let r = e.run_until_decision(Span::minutes(20)).unwrap();
     assert_eq!(r.stopped, StopReason::BudgetSpent);
     assert!(e.open_scenes().is_empty());
@@ -393,6 +401,7 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
         Err(SceneError::Held(ActorId::Person(p[2])))
     );
     assert!(e.god().scene(id).is_some_and(|r| r.scene.actors.len() == 3));
+    assert!(has_standing(&e, id, p[2]));
     assert!(e
         .god()
         .person(p[2])
@@ -491,6 +500,73 @@ fn scene_gaps(e: &Engine<MemStore>) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// A link that misses an input in every moment and another one at the end of the scene, and notes
+/// something that is no missing input.
+struct Misses;
+
+impl we_links::Link for Misses {
+    fn id(&self) -> we_links::LinkId {
+        we_links::LinkId::Perception
+    }
+    fn resolve(
+        &self,
+        s: &mut we_links::Scene,
+        _m: &we_links::Moves,
+    ) -> Result<Vec<we_links::SceneEvent>, String> {
+        s.gap(self.id(), "test.moment", "x");
+        s.gap(self.id(), "beast.wants_fight", "x");
+        Ok(Vec::new())
+    }
+    fn scene_end(
+        &self,
+        s: &mut we_links::Scene,
+        _w: &mut we_links::LinkWorld<'_>,
+        _l: Option<&we_contracts::scene::SceneLog>,
+    ) -> Result<(), String> {
+        s.gap(self.id(), "test.end", "x");
+        Ok(())
+    }
+}
+
+/// What a link misses inside a scene is a gap of the world: logged once, after the moment it was
+/// met in or at the end, and not lost with the scene.
+#[test]
+fn the_missing_inputs_of_a_scene_are_gaps_of_the_world() {
+    let world = || {
+        let reg = we_links::LinkRegistry::build(vec![Box::new(Misses)]).unwrap();
+        let mut e = bare(61, 4);
+        e.set_links(Box::leak(Box::new(reg)));
+        let p = people(&e);
+        let cast = vec![role(p[0], None), role(p[1], None)];
+        let spec = spec_for(&e, "t.misses", SceneKind::Daily, cast, 60, 5);
+        (e, spec, p)
+    };
+    let logged = |e: &Engine<MemStore>| -> Vec<String> {
+        let evs = e.god().events_of::<we_sim::SimEvent>().unwrap();
+        evs.into_iter()
+            .filter_map(|s| match s {
+                we_sim::SimEvent::Gap { code } if code.starts_with("test.") || code.starts_with("beast.") => Some(code),
+                _ => None,
+            })
+            .collect()
+    };
+    // One moment by hand: the scene is still open.
+    let (mut e, spec, p) = world();
+    let who = e.attach(p[0], ControlMode::External).unwrap();
+    let id = e.open_scene(spec).unwrap();
+    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![who]);
+    assert!(logged(&e).is_empty());
+    e.submit(who, Intent::wait()).unwrap();
+    assert!(e.god().scene(id).is_some_and(|r| r.scene.moment >= 1));
+    assert_eq!(logged(&e), ["test.moment:x"]);
+    // A whole scene: every moment misses the same input, the world says so once.
+    let (mut e, spec, _) = world();
+    e.open_scene(spec).unwrap();
+    e.run_until_decision(Span::minutes(20)).unwrap();
+    assert!(e.open_scenes().is_empty());
+    assert_eq!(logged(&e), ["test.moment:x", "test.end:x"]);
 }
 
 #[test]

@@ -202,7 +202,8 @@ pub enum PortId {  // complete list of the Python PORTS tuple + acts_bind names
   WaterDraw, WaterCarry, WaterPour, WaterDam, WaterDig, WaterDrain, WaterBreakIce, WaterWallow, WaterDry,
   HazardAt, HazardShelter, CreatureReact, FightMove, ItemsAct, ItemsProps, ExchangeTransfer, LawQualify, ActsRoll, ActsTraces,
 }
-pub enum PortFail { NoFire, NoItem, NoContainer, NoWater, NoRain, NoEcon, NoAir, NoLight, NoBody, NoMedium, NoEnv, NoCreature, NoVerb, NoPort, Transfer(String) }
+pub enum PortFail { NoFire, NoItem, NoContainer, NoWater, NoRain, NoEcon, NoAir, NoLight, NoBody, NoMedium, NoEnv, NoCreature, NoVerb, NoPort,
+  NoReach, Wet, NoWords /* no words could pass: a mute speaker, or no listener could take them in */, Transfer(String) }
 ```
 
 ### 2.6 Fire scene store (link_fire + link_fire_acts)

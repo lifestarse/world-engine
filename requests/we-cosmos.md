@@ -109,30 +109,21 @@ Nothing here blocks the crate; each item is worked around locally as noted.
   recomputed inside a callback anyway. A callback entry point would add we-planet API for little gain; revisit
   only if a profile shows `chain::judge` as hot.
 
-## Integration v3 status (chunk r1-species-profile, DECISIONS.md 24; not built yet)
-
-- RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult`. No path is
-  folded and nothing panics on a forged ref; we-world genesis passes the error on.
-- RESOLVED: items 2 and 11 - `Life::genesis_body` takes `&SpeciesProfile`; `LifeService` remembers no lead species.
-- RESOLVED: item 3 - `SpeciesProfile` carries `mass_kg`, `sex_system`, `manipulator` and `tech_cap`. The mass estimate and
-  the species registry are removed. `BodyDraft.sex` is still Female/Male, folded by index parity.
-- RESOLVED: item 4 - `PlanetConditions.hydrothermal_vents`; `LifeService::set_env` is removed.
-- RESOLVED by documentation: item 6 and the call-order part of item 12 - the contract is on `PlanetCosmos::genesis_world`
-  (crates/we-contracts/src/ports.rs). we-world follows it on creation and on load (`genesis::derive` -> `assemble_world`).
-- OPEN: the rest of item 12 - the address-tree fan-out ignores the preset, so the outer bodies of a larger catalogue
-  have no address.
-
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
 Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
 blessed. Decision and deviations: DECISIONS.md 24.
-This section adds the tests to the shorter one above.
 
 - RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult` (`PortError`:
   `BadAddress`, `ForgedRef`, `BadArg`, `Unavailable`). A bad path is refused instead of folded, a forged ref is an error
-  instead of a panic, and we-world genesis passes the cause on as `GenesisError::Cosmos`. Tests:
-  we-cosmos `service::tests::refs_and_refusals`, we-contracts `port_stubs::planet_and_cosmos_contracts`,
-  we-world `genesis::tests::a_planet_path_outside_the_tree_is_a_cosmos_error`.
+  instead of a panic (`address::check_ref` checks the fan-out and the id). we-world genesis reports a path outside the tree
+  as `GenesisError::Spec` (we-cli exit 1, code `genesis_spec`) and every other cosmos failure as `GenesisError::Cosmos`.
+  Tests: we-cosmos `service::tests::refs_and_refusals`, we-contracts `port_stubs::planet_and_cosmos_contracts`. For the
+  `Spec` / `Cosmos` split only, since genesis already took the fallible `try_genesis_world`: we-world
+  `genesis::tests::a_planet_path_outside_the_tree_is_a_spec_error`, we-cli `tests/e2e.rs`
+  `a_planet_path_outside_the_tree_is_a_usage_error`.
+- OPEN (test, we-world): no test reaches the error path of `PlanetModel::with_life` in genesis. (The other new one, a
+  broken star map, has `genesis::tests::a_broken_star_map_ends_genesis_at_the_first_year`.)
 - RESOLVED: items 2 and 11 - `Life::genesis_body(&SpeciesProfile, &GenesisSpec, Stream)` depends on its arguments alone.
   The remembered lead species and `genesis_body_for` are gone. Test
   `life::service::tests::genesis_bodies_are_pure_in_their_arguments`.
@@ -142,9 +133,21 @@ This section adds the tests to the shorter one above.
   `world::tests::{species_profile_body_ranges, species_profile_new_fields_required, species_profile_round_trip}`.
   Remaining limit: `BodyDraft.sex` is two-valued. An even index in the species' sex list is Female, an odd one Male, and
   a requested sex that the species has no body for is an error.
+- OPEN (we-sim item 39, we-body, we-world; follows from item 3): `mass_kg` does not shape the people of a running world yet,
+  and `sex_system` decides only the sex of the genesis head of a native species (we-world `genesis::genesis_sex`, through
+  `LifeService::genesis_body_of`; a sex the species has no body for is `GenesisError::Spec`). No engine code calls
+  `brain_power` or `young_body`. we-sim `WorldState::add_person_at` builds every body with
+  `we_body::profile::make_profile`, which takes no species, so a resident of a native species still gets a human mass,
+  height, age and span, and everybody but that head gets one of two sexes from an even draw or the relation word. Genesis
+  records this as the gap `world.genesis.species_body`. Needed: a species body reference in `make_profile` and
+  `BodyProfile::grow`, then the profile passed in from `add_person_at`, then `Roster::draw` and `vital::births` by sex
+  system. (`manipulator` and `tech_cap` do reach the world, through the we-society tech tree. `hydrothermal_vents` reaches
+  the species profiles, but its cap of 2 changes nothing in society, because a species without fire stays Neolithic: s04b
+  C.5 rule 1.)
 - RESOLVED: item 4 - `PlanetConditions.hydrothermal_vents` is filled by `service::hydrothermal_vents` (plate tectonics or
   volcanism >= High, and a sea); `LifeService::set_env` and `LifeEnv` are gone. Tests:
-  `life::service::tests::vents_change_aquatic_caps`, `service::tests::far_card_equals_the_planet_card`, we-contracts
+  `life::service::tests::vents_change_aquatic_caps`,
+  `service::tests::{vents_need_a_driven_interior_and_a_sea, far_card_equals_the_planet_card}`, we-contracts
   `world::tests::planet_conditions_vents_required_and_round_trip`.
 - RESOLVED by documentation (the second option of the request): item 6 - the preset is still a per-seed registry in
   `PlanetCosmosService` and not part of a `PlanetRef`. The trait doc of `PlanetCosmos` and of `genesis_world` in we-contracts
@@ -152,4 +155,7 @@ This section adds the tests to the shorter one above.
   missing call gives (the ordinary planet at that address, with no error). we-world makes the call in `genesis::derive`,
   on creation and on load. Tests: `service::tests::{the_preset_changes_only_the_first_world,
   a_refused_path_registers_nothing}`; no test covers a missing call.
-- Not part of this chunk: items 5, 7-10, 13, 14, and the fan-out part of item 12, which stays OPEN.
+- RESOLVED by documentation: the call-order part of item 12, by the same port contract as item 6.
+- OPEN: the rest of item 12 - the address-tree fan-out ignores the preset, so the outer bodies of a larger catalogue
+  have no address.
+- Not part of this chunk: items 5, 7-10, 13 and 14.

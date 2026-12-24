@@ -275,11 +275,30 @@ fn draft(p: &SpeciesProfile, sex: Sex, age: f64) -> BodyDraft {
     BodyDraft { species_id: p.species_id, age_years: age, span_years: p.lifespan_y, sex, stage, phase: 0 }
 }
 
+/// A year outside the timeline is a bad argument, never "no humans" or "no minds".
+fn check_year(year: CosmicYear) -> PortResult<()> {
+    if year.0.is_finite() {
+        Ok(())
+    } else {
+        Err(PortError::BadArg(format!("year {}", year.0)))
+    }
+}
+
+fn check_age(age_years: f64) -> PortResult<f64> {
+    if age_years.is_finite() && age_years >= 0.0 {
+        Ok(age_years)
+    } else {
+        Err(PortError::BadArg(format!("age {age_years}")))
+    }
+}
+
 impl Life for ToyLife {
     fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool> {
+        check_year(year)?;
         Ok(ToyCosmos::new().window(r)?.minds_from.is_some_and(|m| m.0 <= year.0))
     }
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>> {
+        check_year(year)?;
         let Some(minds) = c.minds_from else { return Ok(None) };
         Ok((year.0 >= minds.0 && c.life_until.is_none_or(|u| year.0 < u.0)).then(|| Biosphere {
             planet: c.planet.clone(),
@@ -291,12 +310,11 @@ impl Life for ToyLife {
         }))
     }
     fn genesis_biosphere(&self, c: &PlanetConditions, _spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere> {
+        check_year(year)?;
         Ok(Biosphere { planet: c.planet.clone(), epoch: 0, year, species: vec![human()], shares: vec![1.0], genesis: true })
     }
     fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> PortResult<BodyFacts> {
-        if !(age_years.is_finite() && age_years >= 0.0) {
-            return Err(PortError::BadArg(format!("age {age_years}")));
-        }
+        let age_years = check_age(age_years)?;
         let imprint = Stream::root(seed).sub("imprint").unit(p.species_id.0);
         Ok(BodyFacts { species_id: p.species_id, is_human: p.is_human, solo_mind: p.solo_mind, imprint, age_years })
     }
@@ -305,15 +323,13 @@ impl Life for ToyLife {
         Ok(draft(p, sex, rng.range_f64("age", 0.0, p.maturity_y)))
     }
     fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft> {
+        let asked = spec.age_years.map(check_age).transpose()?;
         let sex = spec.sex.unwrap_or(if rng.chance("sex", 0.5) { Sex::Female } else { Sex::Male });
-        let age = spec.age_years.unwrap_or_else(|| rng.range_f64("age", p.maturity_y, 40.0));
+        let age = asked.unwrap_or_else(|| rng.range_f64("age", p.maturity_y, 40.0));
         Ok(draft(p, sex, age))
     }
     fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64> {
-        if !(age_years.is_finite() && age_years >= 0.0) {
-            return Err(PortError::BadArg(format!("age {age_years}")));
-        }
-        Ok((age_years / p.maturity_y).clamp(0.0, 1.0))
+        Ok((check_age(age_years)? / p.maturity_y).clamp(0.0, 1.0))
     }
 }
 
@@ -589,7 +605,21 @@ fn life_contracts() {
     assert!(f.check().is_ok());
     assert_eq!(f, ToyLife.body_facts(p, WorldSeed(7), 30.0).unwrap());
     assert_eq!(ToyLife.brain_power(p, 40.0).unwrap(), 1.0);
-    assert!(ToyLife.brain_power(p, f64::NAN).is_err(), "a bad age is an error, not a made-up value");
+    // Bad input is an error, never "no humans", "no minds" or a made-up value.
+    let lifeless = PlanetConditions { minds_from: None, ..c.clone() };
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let year = CosmicYear(bad);
+        assert!(matches!(ToyLife.may_have_humans(&r, year), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.biosphere(&c, year), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.biosphere(&lifeless, year), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.genesis_biosphere(&c, &spec, year), Err(PortError::BadArg(_))), "{bad}");
+    }
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        let asked = GenesisSpec { age_years: Some(bad), ..GenesisSpec::default() };
+        assert!(matches!(ToyLife.genesis_body(p, &asked, st), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.body_facts(p, WorldSeed(7), bad), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.brain_power(p, bad), Err(PortError::BadArg(_))), "{bad}");
+    }
 }
 
 #[test]

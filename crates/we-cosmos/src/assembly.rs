@@ -4,7 +4,7 @@
 //! of critic C1 (climate cell -> weather engine, planet -> cataclysm planet input) and the audit
 //! fingerprints of s03 4.3.
 
-use crate::chain::{Origin, Resolved, SystemStar};
+use crate::chain::{ChartFailure, Origin, Resolved, SystemStar};
 use crate::error::{CosmosError, CosmosResult};
 use crate::habitat::LifeSpan;
 use crate::life::service::{BiosphereResolved, LifeService};
@@ -67,6 +67,8 @@ pub const KIND_AUDIENCES: &[(&str, Audience)] =
 pub struct PlanetModel {
     pub refs: PlanetRef,
     pub origin: Origin,
+    /// Set when the charted search failed and Earth-like conditions were forced: what it met.
+    pub forced: Option<ChartFailure>,
     pub star: SystemStar,
     pub host: HostStar,
     pub system: StarSystem,
@@ -226,6 +228,7 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
     Ok(PlanetModel {
         refs: r.clone(),
         origin: res.origin,
+        forced: res.forced.clone(),
         star: res.star.clone(),
         host: res.star.host.clone(),
         system,

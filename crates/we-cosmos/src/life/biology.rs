@@ -11,7 +11,6 @@ use we_contracts::keys::SpeciesId;
 use we_contracts::scales::Sex;
 use we_contracts::world::{BodyDraft, LifeStage};
 use we_core::math::{self, clamp, round_to};
-use we_core::rng::Stream;
 
 /// Life timing of a species: enough to age a body.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,9 +99,10 @@ pub fn maturity(sp: &Species, age: Option<f64>) -> f64 {
     Timing::of(sp).maturity(age)
 }
 
-/// (mass / 70)^0.25 * max(0.02, maturity^1.5): an adult human is exactly 1.
-pub fn brain_power(sp: &Species, age: Option<f64>) -> f64 {
-    math::powf(sp.mass_kg / 70.0, 0.25) * math::powf(maturity(sp, age), 1.5).max(0.02)
+/// (mass / 70)^0.25 * max(0.02, maturity^1.5): an adult human is exactly 1. The one formula, for a
+/// species record and for a contract profile alike.
+pub fn brain_power(mass_kg: f64, maturity: f64) -> f64 {
+    math::powf(mass_kg / 70.0, 0.25) * math::powf(maturity, 1.5).max(0.02)
 }
 
 /// A known age below old age in a dormant stage (the pupa).
@@ -127,12 +127,8 @@ pub fn speed_at(sp: &Species, age: Option<f64>) -> f64 {
     round_to(sp.speed * (0.15 + 0.85 * math::sqrt(m)) * if a >= sp.old_y { 0.8 } else { 1.0 }, 3)
 }
 
-/// sexes[min(len - 1, floor(roll * len))].
-pub fn pick_sex(sp: &Species, roll: f64) -> SexName {
-    sp.sexes.get(sex_index(sp.sexes.len(), roll)).copied().unwrap_or(SexName::Unisex)
-}
-
-/// Index of the sex a unit roll picks among `n` sexes (n = 0 counts as one).
+/// Index of the sex a unit roll picks among `n` sexes: min(n - 1, floor(roll * n)) (n = 0 counts
+/// as one).
 pub fn sex_index(n: usize, roll: f64) -> usize {
     let n = n.max(1);
     ((clamp(roll, 0.0, 1.0) * n as f64).floor() as usize).min(n - 1)
@@ -159,82 +155,25 @@ pub fn body_years(t: &Timing, phase: Phase, u_age: f64, u_span: f64, u_rest: f64
     }
 }
 
-/// A drafted body with the species' own sex and stage names (the contract draft is a view).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Body {
-    pub species_id: SpeciesId,
-    pub age_years: f64,
-    pub span_years: f64,
-    pub sex: SexName,
-    /// Index of the sex in the species' list.
-    pub sex_index: u8,
-    pub stage: StageName,
-    /// 0..=3 (3 = elder).
-    pub stage_index: u8,
-    pub phase: Phase,
-}
-
-impl Body {
-    /// The contract view. The contract knows two sexes: even indices of the species' sex list
-    /// map to female, odd to male; stages map by index (immature bodies below 15 % of maturity
-    /// are infants).
-    pub fn to_contract(&self, timing: &Timing) -> BodyDraft {
-        let stage = match self.stage_index {
-            0 if timing.maturity(Some(self.age_years)) < 0.15 => LifeStage::Infant,
-            0 => LifeStage::Child,
-            1 => LifeStage::Youth,
-            2 => LifeStage::Adult,
-            _ => LifeStage::Elder,
-        };
-        BodyDraft {
-            species_id: self.species_id,
-            age_years: self.age_years,
-            span_years: self.span_years,
-            sex: if self.sex_index.is_multiple_of(2) { Sex::Female } else { Sex::Male },
-            stage,
-            phase: self.phase.index() as i32,
-        }
+/// The contract draft of a body of an age. `sex_index` is an index into the species' sexes: the
+/// contract knows two, so even indices map to female, odd to male. Stages map by index (immature
+/// bodies below 15 % of maturity are infants).
+pub fn body_draft(species_id: SpeciesId, t: &Timing, age_years: f64, span_years: f64, sex_index: usize) -> BodyDraft {
+    let stage = match t.stage_index(age_years) {
+        0 if t.maturity(Some(age_years)) < 0.15 => LifeStage::Infant,
+        0 => LifeStage::Child,
+        1 => LifeStage::Youth,
+        2 => LifeStage::Adult,
+        _ => LifeStage::Elder,
+    };
+    BodyDraft {
+        species_id,
+        age_years,
+        span_years,
+        sex: if sex_index.is_multiple_of(2) { Sex::Female } else { Sex::Male },
+        stage,
+        phase: t.phase(age_years).index() as i32,
     }
-}
-
-fn body_of(sp: &Species, sex_roll: f64, age: f64, span: f64) -> Body {
-    let t = Timing::of(sp);
-    let sex = pick_sex(sp, sex_roll);
-    let si = t.stage_index(age);
-    Body {
-        species_id: sp.id,
-        age_years: age,
-        span_years: span,
-        sex,
-        sex_index: sp.sexes.iter().position(|s| *s == sex).unwrap_or(0) as u8,
-        stage: sp.stages[si],
-        stage_index: si as u8,
-        phase: t.phase(age),
-    }
-}
-
-/// A new body of a phase; deterministic in the stream (draws "age", "span", "rest", "sex").
-pub fn draw_body(sp: &Species, phase: Phase, rng: Stream) -> Body {
-    let (age, span) = body_years(&Timing::of(sp), phase, rng.unit("age"), rng.unit("span"), rng.unit("rest"));
-    body_of(sp, rng.unit("sex"), age, span)
-}
-
-/// A young (immature) body.
-pub fn young_body(sp: &Species, rng: Stream) -> Body {
-    draw_body(sp, Phase::Immature, rng)
-}
-
-/// A body of a given sex and age (Python first_body); the span is the species' life or, for a
-/// body already older than that, a little past its age.
-/// [NEW] Deviation from s03 3.33 (span = life): span = max(life, age + 1), so a requested age
-/// past the species' life still gives a living body with a positive remaining span instead of
-/// one already past its end.
-pub fn body_at(sp: &Species, sex: SexName, age: f64) -> CosmosResult<Body> {
-    let age = check_age(age)?;
-    let idx = sp.sexes.iter().position(|s| *s == sex).ok_or(CosmosError::Life("the species has no such sex"))?;
-    let roll = (idx as f64 + 0.5) / sp.sexes.len() as f64;
-    Ok(body_of(sp, roll, age, sp.life_y.max(age + 1.0)))
 }
 
 /// Why a body cannot do something.
@@ -369,6 +308,7 @@ mod tests {
     use super::*;
     use crate::life::species::biocard;
     use we_core::id::WorldSeed;
+    use we_core::rng::Stream;
 
     fn bug() -> Species {
         make_species(WorldSeed(1), 9, 0, 0, plan_row(BodyPlan::ManyLegged), &biocard(&earthlike(1, 1)), false)
@@ -389,9 +329,13 @@ mod tests {
         assert_eq!(dev[3], 0.5);
         assert_eq!(dev[5], 1.0);
         assert_eq!(dev[6], 1.0);
-        assert!(brain_power(&h, Some(2.0)) < brain_power(&h, Some(30.0)));
-        assert_eq!(brain_power(&h, Some(30.0)), 1.0);
-        assert_eq!(brain_power(&h, None), 1.0);
+        let power = |age| brain_power(h.mass_kg, maturity(&h, age));
+        assert!(power(Some(2.0)) < power(Some(30.0)));
+        assert_eq!(power(Some(30.0)), 1.0);
+        assert_eq!(power(None), 1.0);
+        assert_eq!(power(Some(0.0)), 0.02, "the floor of a newborn");
+        assert!((brain_power(70.0 * 16.0, 1.0) - 2.0).abs() < 1e-12);
+        assert!((brain_power(70.0, 0.25) - 0.125).abs() < 1e-12);
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
             assert!(check_age(bad).is_err());
         }
@@ -409,9 +353,11 @@ mod tests {
         assert_eq!(strength(&h, Some(30.0)), 1.0);
         assert_eq!(strength(&h, Some(60.0)), 0.75);
         assert!(strength(&h, Some(1.0)) < 0.05);
-        assert_eq!(pick_sex(&h, 0.2), SexName::Female);
-        assert_eq!(pick_sex(&h, 0.7), SexName::Male);
-        assert_eq!(pick_sex(&h, 1.0), SexName::Male);
+        let sex = |roll| h.sexes[sex_index(h.sexes.len(), roll)];
+        assert_eq!(sex(0.2), SexName::Female);
+        assert_eq!(sex(0.7), SexName::Male);
+        assert_eq!(sex(1.0), SexName::Male);
+        assert_eq!([0.0, 0.3, 0.5, 0.99].map(|roll| sex_index(4, roll)), [0, 1, 2, 3]);
     }
 
     #[test]
@@ -460,28 +406,41 @@ mod tests {
     }
 
     #[test]
-    fn bodies() {
-        let h = human();
+    fn drawn_years() {
         let s = Stream::root(WorldSeed(3)).domain(crate::life::species::YOUNG_BODY_DOMAIN);
+        let (h, x) = (Timing::of(&human()), Timing::of(&bug()));
         for i in 0..200u64 {
-            let b = young_body(&h, s.sub(i));
-            assert_eq!(b, young_body(&h, s.sub(i)));
-            assert!(b.phase == Phase::Immature && b.age_years < 7.0 && b.span_years > b.age_years && b.span_years >= 45.0);
-            assert!(matches!(b.sex, SexName::Female | SexName::Male));
-            let d = b.to_contract(&Timing::of(&h));
-            assert_eq!(d.phase, 0);
-            assert!(matches!(d.stage, LifeStage::Infant | LifeStage::Child));
-            let a = draw_body(&h, Phase::Adult, s.sub(i));
-            assert!((20.0..=50.0).contains(&a.age_years) && a.stage == StageName::Adult);
-            let x = bug();
-            let y = young_body(&x, s.sub(i));
-            assert!(y.age_years < x.adult_y && y.span_years > y.age_years);
+            let rng = s.sub(i);
+            let years = |t: &Timing, phase| body_years(t, phase, rng.unit("age"), rng.unit("span"), rng.unit("rest"));
+            let (age, span) = years(&h, Phase::Immature);
+            assert!((0.0..7.0).contains(&age) && span > age && span >= 45.0);
+            let (age, span) = years(&h, Phase::Adult);
+            assert!((20.0..=50.0).contains(&age) && span > age);
+            // Each phase draws an age of that phase, with life left.
+            for phase in [Phase::Immature, Phase::Adolescent, Phase::Adult] {
+                for t in [&h, &x] {
+                    let (age, span) = years(t, phase);
+                    assert!(t.phase(age) == phase && span > age, "{phase:?} {age} {span}");
+                }
+            }
         }
-        let b = body_at(&h, SexName::Male, 25.0).unwrap();
-        assert_eq!((b.sex, b.stage, b.phase, b.span_years), (SexName::Male, StageName::Adult, Phase::Adult, 70.0));
-        assert_eq!(b.to_contract(&Timing::of(&h)).sex, Sex::Male);
-        assert!(body_at(&h, SexName::Third, 25.0).is_err());
-        assert!(body_at(&h, SexName::Male, -1.0).is_err());
-        assert!(body_at(&h, SexName::Female, 90.0).unwrap().span_years > 90.0);
+        // Fixed values: 0.5 * 7 and 45 + 45 * 0.5; the rest rule wins for an old body with a short span.
+        assert_eq!(body_years(&h, Phase::Immature, 0.5, 0.5, 0.0), (3.5, 67.5));
+        assert_eq!(body_years(&h, Phase::Adult, 1.0, 0.0, 0.5), (50.0, 61.0));
+    }
+
+    #[test]
+    fn contract_drafts() {
+        let t = Timing::of(&human());
+        let of = |age, sex_index| body_draft(SpeciesId(7), &t, age, 70.0, sex_index);
+        assert_eq!(
+            of(25.0, 1),
+            BodyDraft { species_id: SpeciesId(7), age_years: 25.0, span_years: 70.0, sex: Sex::Male, stage: LifeStage::Adult, phase: 2 }
+        );
+        let stages = [2.0, 3.0, 12.0, 18.0, 55.0].map(|age| (of(age, 0).stage, of(age, 0).phase));
+        let want = [(LifeStage::Infant, 0), (LifeStage::Child, 0), (LifeStage::Youth, 1), (LifeStage::Adult, 2), (LifeStage::Elder, 2)];
+        assert_eq!(stages, want);
+        // The contract knows two sexes: the species' sex list folds by parity.
+        assert_eq!([0, 1, 2, 3].map(|k| of(25.0, k).sex), [Sex::Female, Sex::Male, Sex::Female, Sex::Male]);
     }
 }

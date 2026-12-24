@@ -13,6 +13,7 @@
 use crate::error::{CosmosError, CosmosResult};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use we_contracts::world::PlanetRef;
 use we_core::canon::Wide;
 use we_core::id::{derive_id, PlanetId, WorldSeed};
 use we_core::rng::{Domain, Stream};
@@ -347,6 +348,18 @@ pub fn distance_ly(seed: WorldSeed, a: &[u64], b: &[u64]) -> f64 {
 /// Planet id: 63-bit keyed hash of the full five-level path (fixes the non-unique id of s02 7.14).
 pub fn planet_id(seed: WorldSeed, path: &[u64; 5]) -> PlanetId {
     derive_id(Stream::root(seed).domain(PLANET_ID_DOMAIN), path)
+}
+
+/// The path of a planet ref, after the address check (every component inside its parent's fan-out)
+/// and the forgery check (the id must be the hash of the path). The fields of a ref are public and
+/// a path outside the tree hashes like any other, so a matching id alone proves nothing.
+pub fn check_ref(r: &PlanetRef) -> CosmosResult<[u64; 5]> {
+    let p = path_from_i64(r.path)?;
+    validate(r.seed, &p)?;
+    if planet_id(r.seed, &p) != r.planet_id {
+        return Err(CosmosError::ForgedRef);
+    }
+    Ok(p)
 }
 
 /// The designated first world of a seed (s02 3.9 first_path): a keyed pick of supercluster,

@@ -361,7 +361,6 @@ impl<S: EventStore> Engine<S> {
                         sleep_debt_h: 0.0,
                     });
                 }
-                a.job = p.core.occupation.clone();
             }
             self.load_actor(&mut a, pid, now);
             s.actors.insert(c.actor, a);
@@ -536,7 +535,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
-    /// consciousness of the body, the skill sheet of the mind, the languages.
+    /// consciousness of the body, the standing (job, income, rank), the skill sheet of the mind,
+    /// the languages.
     fn load_actor(&self, a: &mut SceneActor, pid: PersonId, now: Instant) {
         let Some(p) = self.st.people.get(pid) else {
             return;
@@ -550,6 +550,7 @@ impl<S: EventStore> Engine<S> {
             // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
             a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
         }
+        we_links::population::apply_standing(a, p);
         let years = p.econ.job.as_ref().and_then(|j| j.years);
         if let Ok(sk) = we_mind::mind::skills::skill_sheet(
             self.seed,
@@ -1296,6 +1297,7 @@ impl<S: EventStore> Engine<S> {
                 Err(e) => self.gap("world.scene.effects", e.to_string()),
             }
         }
+        self.scene_gaps(&run.scene);
         // Tie shifts from perceived fight deeds (w3 3.12.5) and the salience of the moment.
         let present_now = run.scene.present();
         self.tie_shifts(id, &rows, &after, &present_now, at);
@@ -2341,6 +2343,8 @@ impl<S: EventStore> Engine<S> {
                 Err(e) => self.gap("world.scene.effects", e.to_string()),
             }
         }
+        // Also what a failed moment met before its link error (see `fail_scene`).
+        self.scene_gaps(&run.scene);
         let cast: Vec<ActorId> = self
             .st
             .scenes

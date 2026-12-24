@@ -136,11 +136,25 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
     }
 }
 
+/// Puts a person's standing on a scene actor, the inputs of the status rule (w2 3.9): occupation,
+/// monthly income (the unit of `SiteState::ref_income`, which gives the median) and the rank of the
+/// squad he serves in, numbered as `social::post_of` reads it (w1 3.22.4: Sergeant = Ten,
+/// Captain = Hundred; a private has no post).
+pub fn apply_standing(a: &mut SceneActor, p: &we_sim::Person) {
+    use we_sim::polity::Rank;
+    a.job = p.core.occupation.clone();
+    a.income = Some(p.econ.income.0 as f64);
+    a.rank = match p.ext.squad.as_ref().map(|s| s.rank) {
+        None | Some(Rank::Private) => 0,
+        Some(Rank::Sergeant) => 1,
+        Some(Rank::Captain) => 2,
+    };
+}
 
 /// A scene actor of a world person (we-world request 4, w3 3.2): standing at 'pos', with the
 /// stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain, needs,
-/// life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the
-/// languages. Scene placement (facing, side, group), gear and ties are the host's (they come
+/// life, consciousness, blood loss and wounds, the standing (`apply_standing`), the mind's skill
+/// sheet and the languages. Scene placement (facing, side, group), gear and ties are the host's (they come
 /// from the scene spec and the item and tie books). None for an unknown person.
 pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: we_core::geo::Xy, now: we_core::time::Instant) -> Option<SceneActor> {
     let p = st.people.get(pid)?;
@@ -163,7 +177,7 @@ pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: 
     } else {
         a.alive = p.core.alive;
     }
-    a.job = p.core.occupation.clone();
+    apply_standing(&mut a, p);
     let years = p.econ.job.as_ref().and_then(|j| j.years);
     if let Ok(sk) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned) {
         a.sheet.skills = we_mind::mind::skills::all_skills().filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l))).collect();

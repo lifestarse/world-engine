@@ -279,13 +279,9 @@ impl PlanetCosmosService {
         (0..address::fanout(seed, &s)).map(|i| self.try_planet_ref(seed, [system[0], system[1], system[2], system[3], i as i64])).collect()
     }
 
-    /// The path of a ref, after the forgery check (the id must be the hash of the path).
+    /// The path of a ref, after the address and the forgery check ([`address::check_ref`]).
     pub fn check_ref(&self, r: &PlanetRef) -> CosmosResult<[u64; 5]> {
-        let p = path_from_i64(r.path)?;
-        if address::planet_id(r.seed, &p) != r.planet_id {
-            return Err(CosmosError::ForgedRef);
-        }
-        Ok(p)
+        address::check_ref(r)
     }
 
     /// Register the genesis preset of a seed and return the genesis world. The preset decides the
@@ -451,13 +447,10 @@ pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan) -> Pla
     }
 }
 
-/// Does the planet have hydrothermal vents (s03 8.10): plate tectonics or strong volcanism, and a
-/// sea for the vents to be under.
+/// Does the planet have hydrothermal vents (s03 8.10): an interior that drives them (the planet
+/// model's rule, [`Planet::has_hydrothermal_vents`]) and a sea for the vents to be under.
 pub fn hydrothermal_vents(planet: &Planet) -> bool {
-    let i = &planet.interior;
-    let own = planet.has_hydrothermal_vents();
-    debug_assert_eq!(own, i.plate_tectonics || matches!(i.volcanism, we_planet::Volcanism::High | we_planet::Volcanism::Extreme));
-    planet.has_sea() && own
+    planet.has_sea() && planet.has_hydrothermal_vents()
 }
 
 /// The port: every error reaches the caller (`PortError`); a path outside the tree is refused,
@@ -498,6 +491,7 @@ mod tests {
     use super::*;
     use we_contracts::error::PortError;
     use we_contracts::validate::Record;
+    use we_planet::Volcanism;
 
     fn svc() -> PlanetCosmosService {
         PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 4096, ..CosmosConfig::default() }).unwrap()
@@ -532,6 +526,14 @@ mod tests {
         assert!(PlanetCosmos::planet(&s, &forged).is_err());
         assert_eq!(PlanetCosmos::window(&s, &forged), Err(PortError::ForgedRef));
         assert_eq!(PlanetCosmos::snapshot_year(&s, &forged), Err(PortError::ForgedRef));
+        // A star has at most 12 planets: this path is outside the tree, and its id is the honest
+        // hash of the path, so only the address check can refuse it.
+        let outside = PlanetRef { seed: S, path: [1, 2, 3, 4, 12], planet_id: address::planet_id(S, &[1, 2, 3, 4, 12]) };
+        assert!(matches!(PlanetCosmos::conditions(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::may_host(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::planet(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::window(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::snapshot_year(&s, &outside), Err(PortError::BadAddress(_))));
         let bad_path = GenesisSpec { planet_preset: PlanetPreset::Path([-1, 0, 0, 0, 0]), ..GenesisSpec::default() };
         assert!(matches!(PlanetCosmos::genesis_world(&s, S, &bad_path), Err(PortError::BadAddress(_))));
     }
@@ -571,7 +573,35 @@ mod tests {
             assert!(c.solar_day_h > 0.0, "a locked planet has a numeric day too");
             assert_eq!(PlanetCosmos::conditions(&s, &r).unwrap(), c);
             assert_eq!(PlanetCosmos::planet(&s, &r).unwrap().fingerprint(), p.fingerprint);
-            assert_eq!(c.hydrothermal_vents, hydrothermal_vents(&p.planet), "the vents travel in the conditions");
+            let i = &p.planet.interior;
+            let sea = p.planet.columns.sea.as_slice().iter().any(|&wet| wet);
+            assert_eq!(c.hydrothermal_vents, sea && (i.plate_tectonics || i.volcanism >= Volcanism::High), "the vents travel in the conditions");
+        }
+    }
+
+    /// DECISIONS.md 24: (plate tectonics or volcanism >= High) and at least one sea cell. Every
+    /// planet is the Earth preset with the interior and the water set for its row.
+    #[test]
+    fn vents_need_a_driven_interior_and_a_sea() {
+        let s = svc();
+        let r = sample_ref(&s, S, 0);
+        let w = s.life_span(&r).unwrap();
+        // Without plates the volcanism index is about 0.41 x the radiogenic factor (High from 1.4).
+        // Without CO2 a stagnant-lid Earth keeps a condensed ocean instead of running away.
+        let lid = |rad: f64| PlanetOverrides { tectonics: Some(false), rad_factor: Some(rad), co2_factor: Some(0.0), ..PlanetOverrides::earth_at(2) };
+        let dry = |ov: PlanetOverrides| PlanetOverrides { water_fraction: Some(0.0), ..ov };
+        for (name, ov, plates, volcanism, sea, vents) in [
+            ("plates under a sea", PlanetOverrides::earth_at(2), true, Volcanism::Moderate, true, true),
+            ("plates on a dry planet", dry(PlanetOverrides::earth_at(2)), true, Volcanism::Moderate, false, false),
+            ("strong volcanism under a sea", lid(5.0), false, Volcanism::High, true, true),
+            ("strong volcanism on a dry planet", dry(lid(5.0)), false, Volcanism::High, false, false),
+            ("a quiet interior under a sea", lid(2.0), false, Volcanism::Moderate, true, false),
+        ] {
+            let h = SurfaceHandle::new(we_planet::generate(1, 0, &ov).unwrap());
+            let i = &h.planet.interior;
+            assert_eq!((i.plate_tectonics, i.volcanism), (plates, volcanism), "{name}: the interior of the row");
+            assert_eq!(h.planet.columns.sea.as_slice().iter().any(|&wet| wet), sea, "{name}: the sea of the row");
+            assert_eq!(conditions_of(&r, &h, &w).hydrothermal_vents, vents, "{name}");
         }
     }
 

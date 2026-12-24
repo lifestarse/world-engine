@@ -141,7 +141,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
 | 12 | `we-fight` | 2 | Resolve one combat moment for all fighters at once (11 phases, 24 moves), behind `FightPorts` | s10 (2.8, 5, 6.3) | core, contracts, checks | 3 000 |
 | 13 | `we-acts` | 2 | Universal action pipeline: 65 primitives, decompose, judge, cost, outcome, processes, traces, notice, offer; `ActFamily` trait | s11 | core, contracts, checks | 3 200 |
-| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, planet, cosmos, names | 7 500 |
+| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, planet, names | 7 500 |
 | 15 | `we-mind` | 3 | Traits, skills, mood, stress, memory of events, morale; wallet, work, household, obligations, exchange, ties, languages, literacy; schedule windows and utility choice | s07 | core, contracts, checks, body, perception | 6 500 |
 | 16 | `we-space` | 3 | Place graph, doors, routing, trips, whereabouts, public places, transport, residents, arena geometry, formations, pursuit, crowds, zones, place view, item registry | s09 (2.1-2.6, 3.0, 3.1, 3.4-3.15, 3.18) | core, contracts, checks, body, environ | 8 000 |
 | 17 | `we-hazards` | 3 | `cataclysm`: lazy tiered schedule of rare disasters, causal chains, point hazard, signs, glacial baseline. `local`: daily settlement hazards, consequence engine, cues. Shared `physics` module | p5, s10 (2.1-2.6, 3, 6.1) | core, contracts, checks, planet, sky, environ | 6 300 |
@@ -206,7 +206,7 @@ we-perception    -> contracts, checks
 we-environ       -> contracts, checks, sky, planet
 we-fight         -> contracts, checks
 we-acts          -> contracts, checks
-we-society       -> contracts, planet, cosmos, names
+we-society       -> contracts, planet, names
 we-mind          -> contracts, checks, body, perception
 we-space         -> contracts, checks, body, environ
 we-hazards       -> contracts, checks, planet, sky, environ
@@ -1786,7 +1786,9 @@ myworld/
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: `format` bumps on any change of state layout, RNG version, domain names or data hash;
-  version 1 offers no migration, only a clear `VersionMismatch`.
+  version 1 offers no migration, only a clear `VersionMismatch`. The stamped `format` covers both the
+  we-core rows and files and the we-world snapshot: `SAVE_FORMAT` = we-core `FORMAT_VERSION` - 1 +
+  `SNAPSHOT_FORMAT` (DECISIONS.md 24).
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
   without touching hashes, which are always over uncompressed bytes.
 
@@ -1815,7 +1817,7 @@ Unsolicited lines are only `{"event": ...}` after a `subscribe`.
 
 ~~~text
 -> {"id":1,"op":"hello"}
-<- {"id":1,"ok":true,"engine":"0.1.0","format":1,"now":{"minute":7257600000,"ms":0},"fingerprint":"9f..."}
+<- {"id":1,"ok":true,"engine":"0.1.0","format":4,"now":{"minute":7257600000,"ms":0},"fingerprint":"9f..."}
 -> {"id":2,"op":"candidates","filter":{"site":"...","adult":true,"limit":5}}
 <- {"id":2,"ok":true,"people":[{"person":"p_00c3...","age_band":"adult","site":"..."}]}
 -> {"id":3,"op":"attach","person":"p_00c3..."}

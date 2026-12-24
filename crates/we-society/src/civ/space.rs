@@ -14,7 +14,9 @@ use super::CivWorld;
 #[error("space targets: {0}")]
 pub struct TargetError(pub String);
 
-/// The colonisation targets of a world (fetched once per Civ, C.3.4 "targets() is fetched once").
+/// The colonisation targets of a world (C.3.4). `SocietyEngine` fetches them once per world and caches
+/// them, so every `Civ` of one world (with other gifts, say) shares the same list: `targets` must
+/// depend on the world alone.
 pub trait TargetProvider: Send + Sync + Debug {
     /// Every candidate planet, nearest first.
     fn targets(&self, world: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError>;

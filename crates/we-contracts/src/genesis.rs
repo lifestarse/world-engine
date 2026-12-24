@@ -121,6 +121,9 @@ impl Default for PlanetPreset {
 
 /// Host-star age of the default genesis planet, Gyr (DECISIONS 13; the Sun is 4.57 Gyr).
 pub const DEFAULT_HOST_AGE_GYR: f64 = 4.6;
+/// Ages of the host star a `PlanetPreset::Random` world can ask for, Gyr. The cosmos refuses the
+/// same range (we-cosmos `chain::resolve_charted`).
+pub const HOST_AGE_RANGE_GYR: (f64, f64) = (0.8, 12.0);
 
 /// How a world's first observed persons are placed. No canon: every person field is optional and
 /// drawn by the engine when None; none of the genesis persons is privileged.
@@ -165,7 +168,7 @@ impl Record for GenesisSpec {
         let mut e = Errs::new();
         e.opt_range("genesis.age_years", self.age_years, 0.0, 1.0e4);
         if let PlanetPreset::Random { host_age_gyr } = self.planet_preset {
-            e.positive("genesis.host_age_gyr", host_age_gyr);
+            e.range("genesis.host_age_gyr", host_age_gyr, HOST_AGE_RANGE_GYR.0, HOST_AGE_RANGE_GYR.1);
         }
         if let Some(n) = &self.name {
             e.non_empty("genesis.name", n);
@@ -224,5 +227,18 @@ mod tests {
         assert_eq!(parse::<GenesisSpec>("{}").unwrap(), g);
         assert!(parse::<GenesisSpec>(r#"{"persons":0}"#).is_err());
         assert!(parse::<GenesisSpec>(r#"{"hero":true}"#).is_err());
+    }
+
+    #[test]
+    fn the_host_age_has_a_range() {
+        let errors = |host_age_gyr: f64| GenesisSpec { planet_preset: PlanetPreset::Random { host_age_gyr }, ..GenesisSpec::default() }.errors();
+        for age in [HOST_AGE_RANGE_GYR.0, DEFAULT_HOST_AGE_GYR, HOST_AGE_RANGE_GYR.1] {
+            assert!(errors(age).is_empty(), "{age}");
+        }
+        for age in [-1.0, 0.0, 0.1, 0.79, 12.01, 50.0, f64::NAN, f64::INFINITY] {
+            let e = errors(age);
+            assert_eq!(e.len(), 1, "{age}: {e:?}");
+            assert_eq!(e[0].field(), Some("genesis.host_age_gyr"), "{age}");
+        }
     }
 }

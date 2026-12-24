@@ -37,6 +37,9 @@ pub const CHART_DOMAIN: Domain = Domain("cosmos.chart");
 pub const HOST_MASS_RANGE: (f64, f64) = (0.35, 1.45);
 /// Attempts of the search for a habitable charted world before conditions are forced.
 pub const MAX_CHART_ATTEMPTS: u32 = 64;
+/// Ages of the host star a charted world can be asked for, Gyr (`PlanetPreset::Random`). A request
+/// outside is refused, never folded into the range; `GenesisSpec::errors` checks the same bounds.
+pub use we_contracts::genesis::HOST_AGE_RANGE_GYR;
 /// Land share (at subdivision 2) a charted world must have.
 pub const CHART_LAND_RANGE: (f64, f64) = (0.12, 0.85);
 
@@ -262,6 +265,53 @@ impl Origin {
     }
 }
 
+/// Why one attempt of the charted search was turned down.
+#[derive(Clone, Debug, PartialEq)]
+enum Rejected {
+    /// The far card does not suit the template species ([`far_suits_template`]).
+    Unsuited,
+    /// The land share is outside [`CHART_LAND_RANGE`].
+    BadLand,
+    /// The attempt could not be built at all.
+    Failed(CosmosError),
+}
+
+/// [NEW] What the charted search met before it gave up and forced Earth-like conditions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChartFailure {
+    /// Attempts whose planet does not suit the template species.
+    pub unsuited: u32,
+    /// Attempts whose planet suits, with a land share outside [`CHART_LAND_RANGE`].
+    pub bad_land: u32,
+    /// Attempts that ended in an error.
+    pub failed: u32,
+    /// The last of those errors.
+    pub last_error: Option<CosmosError>,
+}
+
+impl ChartFailure {
+    fn count(&mut self, r: Rejected) {
+        match r {
+            Rejected::Unsuited => self.unsuited += 1,
+            Rejected::BadLand => self.bad_land += 1,
+            Rejected::Failed(e) => {
+                self.failed += 1;
+                self.last_error = Some(e);
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for ChartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} unsuited, {} with a bad land share, {} failed", self.unsuited, self.bad_land, self.failed)?;
+        match &self.last_error {
+            Some(e) => write!(f, " (last error: {e})"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Everything known about a planet without its surface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resolved {
@@ -280,8 +330,9 @@ pub struct Resolved {
     pub orbits: Option<StarSystem>,
     /// Attempt of the charted search that was accepted.
     pub attempt: u32,
-    /// The search failed and Earth-like air and water were forced on attempt 0.
-    pub forced: bool,
+    /// Set when the charted search failed and Earth-like air and water were forced on attempt 0:
+    /// what the search met.
+    pub forced: Option<ChartFailure>,
     /// [NEW] For a sibling: the name of the body of the genesis orbit system its slot holds.
     pub system_body: Option<String>,
 }
@@ -309,10 +360,10 @@ pub fn resolve_generic(seed: WorldSeed, path: &[u64; 5]) -> CosmosResult<Resolve
         other => other,
     };
     match first {
-        Ok(j) => Ok(Resolved { origin: Origin::Generic, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: None, attempt: 0, forced: false, system_body: None }),
+        Ok(j) => Ok(Resolved { origin: Origin::Generic, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: None, attempt: 0, forced: None, system_body: None }),
         Err(CosmosError::Sky(e)) | Err(CosmosError::NoSky(e)) => {
             let far = describe(seed.0, pid, &base)?;
-            Ok(Resolved { origin: Origin::Generic, star, overrides: base.clone(), base, far, sky_spec: None, sky: None, sky_error: Some(e), orbits: None, attempt: 0, forced: false, system_body: None })
+            Ok(Resolved { origin: Origin::Generic, star, overrides: base.clone(), base, far, sky_spec: None, sky: None, sky_error: Some(e), orbits: None, attempt: 0, forced: None, system_body: None })
         }
         Err(e) => Err(e),
     }
@@ -332,7 +383,7 @@ pub fn resolve_earth(seed: WorldSeed, path: &[u64; 5]) -> CosmosResult<Resolved>
     sys.star.teff_k = Some(j.far.star.teff_k);
     sys.star.host = Some(star.host.clone());
     sys.star.epoch_cosmic_yr = Some(now);
-    Ok(Resolved { origin: Origin::Earth, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: Some(sys), attempt: 0, forced: false, system_body: None })
+    Ok(Resolved { origin: Origin::Earth, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: Some(sys), attempt: 0, forced: None, system_body: None })
 }
 
 /// Sky spec of the home planet of a generated orbit system (radius and age from the far card).
@@ -369,7 +420,8 @@ pub fn far_suits_template(far: &FarCard) -> bool {
         && !matches!(far.star.spectral_class, we_planet::SpectralClass::A)
 }
 
-fn chart_attempt(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempt: u32, force: bool) -> CosmosResult<Resolved> {
+/// One attempt of the charted search. `forced` = the failed search this attempt is the last resort of.
+fn chart_attempt(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempt: u32, forced: Option<ChartFailure>) -> CosmosResult<Resolved> {
     let st = Stream::root(seed).domain(CHART_DOMAIN).sub(attempt);
     let now = t_now();
     let host = HostStar::draw(st, orbits::gen::HOST_MASS_RANGE.0, orbits::gen::HOST_MASS_RANGE.1, host_age_gyr * GYR, StarParams::default())?;
@@ -382,7 +434,7 @@ fn chart_attempt(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempt: u32, for
     base.a_au = Some(clamp(home.a_au, 0.01, 100.0));
     base.eccentricity = Some(clamp(home.e, 0.0, 0.95));
     base.mass = Some(clamp(home.mass_kg / oc::MEARTH_KG, 0.01, 20.0));
-    if force {
+    if forced.is_some() {
         // [NEW] Last resort after MAX_CHART_ATTEMPTS: Earth-like air, water and tectonics.
         let e = PlanetOverrides::earth();
         base.cmf = e.cmf;
@@ -403,27 +455,46 @@ fn chart_attempt(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempt: u32, for
     sys.moons.retain(|m| m.parent != home_name || kept.contains(&&m.name));
     sys.spin.rotation_h = j.far.body.rotation_h;
     sys.spin.obliquity_deg = j.far.body.obliquity_deg;
-    Ok(Resolved { origin: Origin::Charted, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: Some(sys), attempt, forced: force, system_body: None })
+    Ok(Resolved { origin: Origin::Charted, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: Some(sys), attempt, forced, system_body: None })
 }
 
-/// Resolve a generated habitable world (PlanetPreset::Random): the first attempt whose planet
-/// suits the template species by its far card and has a workable land share on a coarse grid.
-pub fn resolve_charted(seed: WorldSeed, path: &[u64; 5], host_age_gyr: f64) -> CosmosResult<Resolved> {
-    let pid = address::planet_id(seed, path).0;
-    let age = clamp(host_age_gyr, 0.8, 12.0);
-    for attempt in 0..MAX_CHART_ATTEMPTS {
-        let Ok(r) = chart_attempt(seed, pid, age, attempt, false) else { continue };
-        if !far_suits_template(&r.far) {
-            continue;
-        }
-        let coarse = PlanetOverrides { subdiv: Some(crate::service::COARSE_SUBDIV), ..r.overrides.clone() };
-        let Ok(p) = generate(seed.0, pid, &coarse) else { continue };
-        let land = p.card().surface.land_fraction;
-        if land >= CHART_LAND_RANGE.0 && land <= CHART_LAND_RANGE.1 {
-            return Ok(r);
+/// An attempt whose planet suits the template species by its far card and has a workable land
+/// share on a coarse grid, or why it is turned down.
+fn chart_candidate(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempt: u32) -> Result<Resolved, Rejected> {
+    let r = chart_attempt(seed, pid, host_age_gyr, attempt, None).map_err(Rejected::Failed)?;
+    if !far_suits_template(&r.far) {
+        return Err(Rejected::Unsuited);
+    }
+    let coarse = PlanetOverrides { subdiv: Some(crate::service::COARSE_SUBDIV), ..r.overrides.clone() };
+    let p = generate(seed.0, pid, &coarse).map_err(|e| Rejected::Failed(e.into()))?;
+    let land = p.card().surface.land_fraction;
+    if land >= CHART_LAND_RANGE.0 && land <= CHART_LAND_RANGE.1 {
+        Ok(r)
+    } else {
+        Err(Rejected::BadLand)
+    }
+}
+
+/// The first accepted candidate of `attempts`, else attempt 0 with Earth-like conditions forced
+/// and the account of the failed search in `Resolved::forced`.
+fn chart_search(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempts: u32) -> CosmosResult<Resolved> {
+    let mut failure = ChartFailure::default();
+    for attempt in 0..attempts {
+        match chart_candidate(seed, pid, host_age_gyr, attempt) {
+            Ok(r) => return Ok(r),
+            Err(why) => failure.count(why),
         }
     }
-    chart_attempt(seed, pid, age, 0, true)
+    chart_attempt(seed, pid, host_age_gyr, 0, Some(failure))
+}
+
+/// Resolve a generated habitable world (PlanetPreset::Random) around a host star of the asked age:
+/// the first attempt that suits the template species. An age outside [`HOST_AGE_RANGE_GYR`] is an
+/// error.
+pub fn resolve_charted(seed: WorldSeed, path: &[u64; 5], host_age_gyr: f64) -> CosmosResult<Resolved> {
+    let pid = address::planet_id(seed, path).0;
+    let age = in_range(host_age_gyr, HOST_AGE_RANGE_GYR.0, HOST_AGE_RANGE_GYR.1).ok_or(CosmosError::BadArg("host_age_gyr must be in 0.8..=12"))?;
+    chart_search(seed, pid, age, MAX_CHART_ATTEMPTS)
 }
 
 /// Resolve the genesis world itself under a preset (None = an ordinary planet).
@@ -525,10 +596,10 @@ pub fn resolve_sibling(seed: WorldSeed, path: &[u64; 5], genesis: &Resolved) -> 
     };
     let star = genesis.star.clone();
     match first {
-        Ok(j) => Ok(Resolved { origin: Origin::Sibling, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: None, attempt: 0, forced: false, system_body }),
+        Ok(j) => Ok(Resolved { origin: Origin::Sibling, star, overrides: j.overrides, base, far: j.far, sky_spec: Some(j.sky_spec), sky: Some(j.sky), sky_error: None, orbits: None, attempt: 0, forced: None, system_body }),
         Err(CosmosError::Sky(e)) | Err(CosmosError::NoSky(e)) => {
             let far = describe(seed.0, pid, &base)?;
-            Ok(Resolved { origin: Origin::Sibling, star, overrides: base.clone(), base, far, sky_spec: None, sky: None, sky_error: Some(e), orbits: None, attempt: 0, forced: false, system_body })
+            Ok(Resolved { origin: Origin::Sibling, star, overrides: base.clone(), base, far, sky_spec: None, sky: None, sky_error: Some(e), orbits: None, attempt: 0, forced: None, system_body })
         }
         Err(e) => Err(e),
     }
@@ -611,14 +682,67 @@ mod tests {
         for s in 0..8u64 {
             let seed = WorldSeed(s);
             let pid = address::planet_id(seed, &address::first_path(seed)).0;
-            let r = chart_attempt(seed, pid, 4.6, 0, true).unwrap();
-            assert!(r.forced && r.attempt == 0 && r.origin == Origin::Charted);
-            assert_eq!(r, chart_attempt(seed, pid, 4.6, 0, true).unwrap());
+            let r = chart_search(seed, pid, 4.6, 0).unwrap();
+            assert!(r.forced.is_some() && r.attempt == 0 && r.origin == Origin::Charted);
+            assert_eq!(r, chart_search(seed, pid, 4.6, 0).unwrap());
             assert_eq!(r.overrides.water_fraction, PlanetOverrides::earth().water_fraction);
             assert!(r.far.atmosphere.partial(Gas::O2) > 0.0, "forced photosynthesis gives oxygen");
             suits += usize::from(far_suits_template(&r.far));
         }
         assert!(suits >= 4, "forced worlds mostly suit the template: {suits}/8");
+    }
+
+    #[test]
+    fn a_failed_search_says_what_it_met() {
+        // Old hosts: the heavier ones have left fusion, so many attempts end in an error.
+        let (age, attempts) = (12.0, 8);
+        let mut with_errors = 0;
+        for s in 0..48u64 {
+            if with_errors == 3 {
+                break;
+            }
+            let seed = WorldSeed(s);
+            let pid = address::planet_id(seed, &address::first_path(seed)).0;
+            let tried: Vec<_> = (0..attempts).map(|a| chart_candidate(seed, pid, age, a)).collect();
+            let accepted = tried.iter().find_map(|t| t.as_ref().ok());
+            // The last resort is attempt 0: when its own star is dead the search ends in that error.
+            let Ok(r) = chart_search(seed, pid, age, attempts) else {
+                assert!(accepted.is_none(), "seed {s}: a suitable attempt was passed over");
+                continue;
+            };
+            let Some(f) = &r.forced else {
+                assert_eq!(Some(&r), accepted, "seed {s}");
+                continue;
+            };
+            assert!(accepted.is_none(), "seed {s}: a suitable attempt was passed over");
+            assert_eq!(f.unsuited + f.bad_land + f.failed, attempts, "every attempt is accounted for");
+            let errors: Vec<&CosmosError> = tried.iter().filter_map(|t| if let Err(Rejected::Failed(e)) = t { Some(e) } else { None }).collect();
+            assert_eq!(f.failed as usize, errors.len());
+            assert_eq!(f.last_error.as_ref(), errors.last().copied());
+            if let Some(e) = errors.last() {
+                with_errors += 1;
+                assert!(f.to_string().contains(&e.to_string()), "{f}");
+            }
+        }
+        assert!(with_errors > 0, "no forced world with a failed attempt among the seeds");
+    }
+
+    #[test]
+    fn a_host_age_outside_the_range_is_refused() {
+        use we_contracts::genesis::GenesisSpec;
+        use we_contracts::validate::Record;
+        let seed = WorldSeed(7);
+        let path = address::first_path(seed);
+        let spec = |host_age_gyr: f64| GenesisSpec { planet_preset: PlanetPreset::Random { host_age_gyr }, ..GenesisSpec::default() };
+        let (lo, hi) = HOST_AGE_RANGE_GYR;
+        for age in [0.1, lo - 1e-9, hi + 1e-9, 50.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(resolve_charted(seed, &path, age), Err(CosmosError::BadArg(_))), "{age}");
+            assert!(!spec(age).errors().is_empty(), "the spec check lets {age} through");
+        }
+        for age in [lo, hi] {
+            assert!(!matches!(resolve_charted(seed, &path, age), Err(CosmosError::BadArg(_))), "{age}");
+            assert!(spec(age).errors().is_empty(), "the spec check refuses {age}");
+        }
     }
 
     #[test]
@@ -663,7 +787,7 @@ mod tests {
             let path = address::first_path(seed);
             let r = resolve_charted(seed, &path, 4.6).unwrap();
             assert_eq!(r, resolve_charted(seed, &path, 4.6).unwrap());
-            assert!(far_suits_template(&r.far), "seed {seed:?} attempt {} forced {}", r.attempt, r.forced);
+            assert!(far_suits_template(&r.far), "seed {seed:?} attempt {} forced {:?}", r.attempt, r.forced);
             let sys = r.orbits.as_ref().unwrap();
             let home = sys.planet(&sys.home).unwrap();
             assert!((r.far.body.a_au - home.a_au).abs() < 1e-12);

@@ -209,8 +209,14 @@ impl SocietyEngine {
         SocietyEngine { tech, names: NameService::default_service(), surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: None, skies: Mutex::default() }
     }
 
-    /// Set the space-branch target provider (none by default: with 'ChronicleConfig.space' on and no
-    /// provider every query fails). Clears the caches so nothing simulated with old targets is reused.
+    /// Set the space-branch target provider (none by default). With 'ChronicleConfig.space' on, every
+    /// 'try_*' query that builds the world fails with 'NoTargetProvider' without a provider and with
+    /// 'Targets' when the provider cannot list its targets. The infallible 'Society' port cannot say so:
+    /// it answers both with its empty map, so callers that switch the branch on must use 'try_*'.
+    /// Clears the caches so nothing simulated with old targets is reused.
+    ///
+    /// The colonies, contacts and empires of the branch stay in the 'Chronicle': no map, history or tier
+    /// query reads them yet (requests/we-society.md item 11).
     pub fn with_targets(mut self, provider: Arc<dyn TargetProvider>) -> SocietyEngine {
         self.targets = Some(provider);
         lock(&self.skies).clear();
@@ -1013,6 +1019,10 @@ impl SocietyEngine {
     }
 }
 
+/// The port has no error type (requests/we-contracts.md), so its map and home methods turn every
+/// 'SocietyError' into an empty map with nobody on it. That includes setup mistakes ('NoTargetProvider') and
+/// an unreadable star map ('Targets'), not only planets without people. Use the 'try_*' methods to tell
+/// them apart.
 impl Society for SocietyEngine {
     fn political_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> PoliticalMap {
         self.try_political_map(planet, c, b, year, gifts).map(|x| x.0).unwrap_or_else(|_| self.empty_map(c, year))

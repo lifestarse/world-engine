@@ -63,12 +63,8 @@ impl AddressKind {
             AddressKind::Hearten | AddressKind::Charge => &[(TieScale::Respect, 3)],
             AddressKind::Hold => &[(TieScale::Respect, 2)],
             AddressKind::Intimidate => &[(TieScale::Fear, 5), (TieScale::Grudge, 3)],
-            AddressKind::Incite => &[],
+            AddressKind::Incite => &[(TieScale::Trust, 2)],
         }
-    }
-    /// Trust change on agreement (Incite: trust +2).
-    pub fn trust_effect(self) -> i32 {
-        if self == AddressKind::Incite { 2 } else { 0 }
     }
 }
 
@@ -118,14 +114,16 @@ pub trait Persuader {
 pub enum AddressOutcome {
     Agreed,
     Refused,
+    /// Heard, but no words could pass between the two, so nothing was refused (p6 'CannotCommunicate').
+    NoWords,
     NotHeard,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AddressResult {
     pub fear: f64,
+    /// Changes of the listener's ties toward the speaker.
     pub ties: BTreeMap<TieScale, i32>,
-    pub trust: i32,
     pub outcome: AddressOutcome,
     pub agreed: bool,
     /// The listener's refusal count after this address (write back to the person).
@@ -148,7 +146,7 @@ pub fn address_group(status_weight: f64, hearers: &[Hearer], kind: AddressKind, 
     let mut out = BTreeMap::new();
     for h in hearers {
         if !(h.heard && h.understood) {
-            out.insert(h.id, AddressResult { fear: 0.0, ties: BTreeMap::new(), trust: 0, outcome: AddressOutcome::NotHeard, agreed: false, refusals: h.refusals });
+            out.insert(h.id, AddressResult { fear: 0.0, ties: BTreeMap::new(), outcome: AddressOutcome::NotHeard, agreed: false, refusals: h.refusals });
             continue;
         }
         let mut grounds = vec![Ground { kind: kind.ground(), source: "status", strength: status_weight.clamp(0.0, 1.0) }];
@@ -164,8 +162,13 @@ pub fn address_group(status_weight: f64, hearers: &[Hearer], kind: AddressKind, 
             AddressResult {
                 fear: kind.fear_effect() * f64::from(k),
                 ties,
-                trust: if k > 0 { kind.trust_effect() } else { 0 },
-                outcome: if v.agreed { AddressOutcome::Agreed } else { AddressOutcome::Refused },
+                outcome: if v.agreed {
+                    AddressOutcome::Agreed
+                } else if v.refused {
+                    AddressOutcome::Refused
+                } else {
+                    AddressOutcome::NoWords
+                },
                 agreed: v.agreed,
                 refusals: h.refusals + u32::from(v.refused),
             },
@@ -201,7 +204,47 @@ mod tests {
         assert_eq!((r[&a(2)].fear, r[&a(2)].ties[&TieScale::Fear], r[&a(2)].ties[&TieScale::Grudge]), (10.0, 5, 3));
         let r = address_group(0.9, &hs, AddressKind::Charge, &Always(false, 0)).unwrap();
         assert_eq!((r[&a(1)].fear, r[&a(1)].refusals, r[&a(1)].agreed), (0.0, 1, false));
-        assert_eq!(address_group(0.5, &hs, AddressKind::Incite, &Always(true, 1)).unwrap()[&a(1)].trust, 2);
+        // Incite: trust +2 (s04b E.4), once per agreement and not per degree
+        let r = address_group(0.5, &hs, AddressKind::Incite, &Always(true, 3)).unwrap();
+        assert_eq!((r[&a(1)].fear, &r[&a(1)].ties), (-12.0, &BTreeMap::from([(TieScale::Trust, 2)])));
+        let r = address_group(0.5, &hs, AddressKind::Incite, &Always(false, 0)).unwrap();
+        assert!(r[&a(1)].ties.is_empty());
+    }
+
+    /// Agrees to everything and keeps what it was asked.
+    #[derive(Default)]
+    struct Recording(std::cell::RefCell<Vec<(String, u32, Vec<Ground>)>>);
+    impl Persuader for Recording {
+        fn persuade(&self, _: &Hearer, g: &[Ground], topic: &str, cost: u32) -> Result<PersuadeVerdict, PersuadeError> {
+            self.0.borrow_mut().push((topic.to_string(), cost, g.to_vec()));
+            Ok(PersuadeVerdict { agreed: true, refused: false, degree: 1 })
+        }
+    }
+
+    #[test]
+    fn each_kind_asks_with_its_own_topic_cost_and_grounds() {
+        use GroundKind::{Argument, Pressure};
+        let asked = |hs: &[Hearer], kind: AddressKind| {
+            let p = Recording::default();
+            address_group(0.9, hs, kind, &p).unwrap();
+            p.0.into_inner()
+        };
+        let status = |kind| Ground { kind, source: "status", strength: 0.9 };
+        // conformity T 60 is one sd above the mean
+        let crowd = Ground { kind: Argument, source: "crowd", strength: we_core::math::norm_cdf(1.0) };
+        for (kind, topic, cost, ground) in [
+            (AddressKind::Hearten, "address:hearten", 20, Argument),
+            (AddressKind::Hold, "address:hold", 40, Argument),
+            (AddressKind::Charge, "address:charge", 60, Argument),
+            (AddressKind::Intimidate, "address:intimidate", 50, Pressure),
+            (AddressKind::Incite, "address:incite", 40, Argument),
+        ] {
+            let in_crowd = (topic.to_string(), cost, vec![status(ground), crowd.clone()]);
+            assert_eq!(asked(&[hearer(1, true), hearer(2, true)], kind), [in_crowd.clone(), in_crowd], "{kind:?}");
+            // one listener reached is no crowd, however many stand out of hearing
+            let alone = (topic.to_string(), cost, vec![status(ground)]);
+            assert_eq!(asked(&[hearer(1, true), hearer(2, false)], kind), [alone], "{kind:?}");
+        }
     }
 
     struct Mute;
@@ -214,8 +257,13 @@ mod tests {
     #[test]
     fn only_a_real_refusal_is_counted() {
         let hs = [Hearer { refusals: 2, ..hearer(1, true) }];
-        let count = |p: &dyn Persuader| address_group(0.9, &hs, AddressKind::Hearten, p).unwrap()[&a(1)].refusals;
-        assert_eq!((count(&Always(true, 1)), count(&Always(false, 0)), count(&Mute)), (2, 3, 2));
+        let after = |p: &dyn Persuader| {
+            let r = address_group(0.9, &hs, AddressKind::Hearten, p).unwrap();
+            (r[&a(1)].outcome, r[&a(1)].refusals)
+        };
+        assert_eq!(after(&Always(true, 1)), (AddressOutcome::Agreed, 2));
+        assert_eq!(after(&Always(false, 0)), (AddressOutcome::Refused, 3));
+        assert_eq!(after(&Mute), (AddressOutcome::NoWords, 2));
     }
 
     struct NoSheets;

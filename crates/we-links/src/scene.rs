@@ -490,12 +490,25 @@ impl ActionResult {
     }
 }
 
+/// Diagnostic codes that note what happened in a scene, not an input that was missing: a beast that
+/// wants to fight (read back by the creature link), a holder who did not flee, an order nobody
+/// heard, a refused stop of a process.
+const NOTES: [&str; 4] = ["beast.wants_fight", "hold.no_flee", "society.order_unheard", "process.stop_refused"];
+
 /// An engine-side diagnostic (w2 5: never agent input).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Diag {
     pub link: LinkId,
     pub code: String,
     pub subject: String,
+}
+
+impl Diag {
+    /// Does this say that an input was missing or unusable (a gap of the world), and not only what
+    /// happened in the scene?
+    pub fn is_gap(&self) -> bool {
+        !NOTES.contains(&self.code.as_str())
+    }
 }
 
 /// The raw fight facts of a moment, consumed by the body link (w2 3.10).

@@ -351,18 +351,27 @@ fn intimidate_has_one_row_per_enemy_and_only_in_a_fight() {
     assert_eq!(s.society.fear, s2.society.fear);
 }
 
+/// 200 average listeners (persons 10..210) with the same trust in the speaker.
+fn listeners(trust: i32) -> Vec<we_society::address::Hearer> {
+    (10..210u64).map(|i| we_society::address::Hearer { id: pid(i), trust, conformity_t: 50.0, heard: true, understood: true, refusals: 0 }).collect()
+}
+
+/// Person 1 with this persuasion skill before the 'listeners', always on the same dice and key.
+fn persuader_before_listeners(skill: u8) -> social::ChecksPersuader {
+    social::ChecksPersuader {
+        judge: crate::fear::judge(),
+        dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
+        speaker: we_checks::actor::sheet(pid(1), 30.0, &[(we_core::scale::SkillId::PERSUASION, skill)], &[]).unwrap(),
+        hearers: listeners(0).iter().map(|h| (h.id, we_checks::actor::sheet(h.id, 30.0, &[], &[]).unwrap())).collect(),
+        key: we_checks::RollKey::new("address-test"),
+    }
+}
+
 #[test]
 fn the_persuader_is_the_we_checks_persuasion_check() {
     use we_society::address::{address_group, AddressKind, Hearer, PersuadeError};
-    let person = |n: u64| ActorId::Person(we_core::id::PersonId(n));
-    let hearers: Vec<Hearer> = (10..210u64).map(|i| Hearer { id: person(i), trust: 0, conformity_t: 50.0, heard: true, understood: true, refusals: 0 }).collect();
-    let persuader = |skill: u8| social::ChecksPersuader {
-        judge: crate::fear::judge(),
-        dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
-        speaker: we_checks::actor::sheet(person(1), 30.0, &[(we_core::scale::SkillId::PERSUASION, skill)], &[]).unwrap(),
-        hearers: hearers.iter().map(|h| (h.id, we_checks::actor::sheet(h.id, 30.0, &[], &[]).unwrap())).collect(),
-        key: we_checks::RollKey::new("address-test"),
-    };
+    let hearers = listeners(0);
+    let persuader = persuader_before_listeners;
     let agreed = |skill: u8, hs: &[Hearer]| address_group(0.8, hs, AddressKind::Hearten, &persuader(skill)).unwrap().values().filter(|r| r.agreed).count();
     // The speaker's persuasion skill decides through the check (a keyed draw ignores it).
     let (good, poor) = (agreed(90, &hearers), agreed(5, &hearers));
@@ -377,8 +386,74 @@ fn the_persuader_is_the_we_checks_persuasion_check() {
     assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)), address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)));
     // A listener without a check sheet is an error, never a made-up verdict.
     let mut p = persuader(90);
-    p.hearers.remove(&person(10));
-    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &p), Err(PersuadeError::NoSheet(person(10))));
+    p.hearers.remove(&pid(10));
+    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &p), Err(PersuadeError::NoSheet(pid(10))));
+}
+
+#[test]
+fn trust_cost_and_degree_of_an_address_go_through_the_check() {
+    use we_society::address::{address_group, AddressKind};
+    let p = persuader_before_listeners(50);
+    let say = |trust: i32, kind: AddressKind| address_group(0.8, &listeners(trust), kind, &p).unwrap();
+    let agreed = |trust: i32, kind: AddressKind| say(trust, kind).values().filter(|r| r.agreed).count();
+    // p6 3.16 + 3.10: 25 + 0.6 * 50 + 0.3 * trust + 30 * 0.8 - 0.6 * cost
+    // hearten (cost 20): 91 with trust 80, 67 with trust 0, 43 with trust -80; charge (cost 60): 43
+    let (loyal, hostile) = (agreed(80, AddressKind::Hearten), agreed(-80, AddressKind::Hearten));
+    assert!(loyal > hostile + 40, "trust 80: {loyal}, trust -80: {hostile} of 200");
+    let (cheap, dear) = (agreed(0, AddressKind::Hearten), agreed(0, AddressKind::Charge));
+    assert!(cheap > dear + 10, "hearten: {cheap}, charge: {dear} of 200");
+    // -10 of fear per degree of success of the roll: a plain, a great and a critical success all occur
+    let fear: std::collections::BTreeSet<i32> = say(0, AddressKind::Hearten).values().map(|r| r.fear as i32).collect();
+    assert_eq!(fear, [-30, -20, -10, 0].into_iter().collect());
+}
+
+#[test]
+fn the_persuader_gives_the_verdict_of_a_direct_persuasion_check() {
+    use we_checks::social as p6;
+    use we_society::address::{Ground, GroundKind, PersuadeVerdict, Persuader};
+    let p = persuader_before_listeners(50);
+    let topic = "address:test";
+    for trust in [-80, 0, 80] {
+        for h in listeners(trust) {
+            for (kind, p6_kind, cost) in [(GroundKind::Argument, p6::GroundKind::Argument, 20), (GroundKind::Argument, p6::GroundKind::Argument, 60), (GroundKind::Pressure, p6::GroundKind::Pressure, 50)] {
+                let got = p.persuade(&h, &[Ground { kind, source: "status", strength: 0.8 }], topic, cost).unwrap();
+                let ask = p6::Ask { topic: we_checks::TopicId::named(topic), cost: f64::from(cost) };
+                let ground = p6::Ground { kind: p6_kind, id: we_checks::GroundId::named("status"), weight: 0.8 };
+                let (r, _) = p.judge.persuade(&p.speaker, &p.hearers[&h.id], &p6::Attitude::new(trust), &ask, &[ground], &p.dice, &p.key.sub(h.id)).unwrap();
+                let c = r.check.as_ref().expect("no case here is hopeless: a roll decides");
+                let degree = if c.success() { i32::from(c.degree().value()) } else { 0 };
+                assert_eq!(got, PersuadeVerdict { agreed: c.success(), refused: !c.success(), degree }, "{:?}, trust {trust}, {kind:?}, cost {cost}", h.id);
+            }
+        }
+    }
+    // Without a ground only goodwill agrees, without a roll (degree 0): up to a cost of trust / 2.
+    let friend = &listeners(80)[0];
+    assert_eq!(p.persuade(friend, &[], topic, 40), Ok(PersuadeVerdict { agreed: true, refused: false, degree: 0 }));
+    assert_eq!(p.persuade(friend, &[], topic, 41), Ok(PersuadeVerdict { agreed: false, refused: true, degree: 0 }));
+}
+
+#[test]
+fn heartening_in_a_scene_uses_the_listeners_trust_in_the_speaker() {
+    let calmed = |trust: i8| {
+        let mut n = 0;
+        for k in 0..40 {
+            let (mut s, boss, man, _) = squad("hearten_trust");
+            assert!(crate::fight::open_fight(&mut s));
+            s.actors.get_mut(&boss).unwrap().sheet.skills.insert(we_core::scale::SkillId::PERSUASION, 20);
+            // the man's trust in the boss counts, not the boss's in the man
+            s.actors.get_mut(&man).unwrap().ties.insert(boss, (0, trust));
+            s.actors.get_mut(&boss).unwrap().ties.insert(man, (0, -trust));
+            s.seconds = f64::from(k) * 7.0;
+            reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+            if social::fear_shift(&s, man) < 0.0 {
+                n += 1;
+            }
+        }
+        n
+    };
+    // p6 3.16 + 3.10, status weight 1: 25 + 0.6 * 20 + 30 - 0.6 * 20 = 55, and 30 more or less by trust
+    let (loyal, hostile) = (calmed(100), calmed(-100));
+    assert!(loyal > hostile + 10, "trust 100: {loyal}, trust -100: {hostile} of 40");
 }
 
 #[test]
@@ -467,9 +542,9 @@ fn only_refusals_of_the_same_address_make_it_harder() {
 
 #[test]
 fn a_speech_barrier_is_not_a_refusal() {
-    use we_society::address::{address_group, AddressKind, Hearer};
+    use we_society::address::{address_group, AddressKind, AddressOutcome, Hearer};
     let (speaker, man) = (pid(1), pid(2));
-    let refusals_after = |speaker_age: f64| {
+    let answer_to = |speaker_age: f64| {
         let p = social::ChecksPersuader {
             judge: crate::fear::judge(),
             dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
@@ -481,10 +556,10 @@ fn a_speech_barrier_is_not_a_refusal() {
         // status weight 0 and one hearer: no ground, so an adult is refused without a roll
         let r = address_group(0.0, &[hearer], AddressKind::Hearten, &p).unwrap();
         assert!(!r[&man].agreed);
-        r[&man].refusals
+        (r[&man].outcome, r[&man].refusals)
     };
-    assert_eq!(refusals_after(30.0), 3, "a refusal counts");
-    assert_eq!(refusals_after(1.0), 2, "a baby cannot put its case, so nobody refused it");
+    assert_eq!(answer_to(30.0), (AddressOutcome::Refused, 3), "a refusal counts");
+    assert_eq!(answer_to(1.0), (AddressOutcome::NoWords, 2), "a baby cannot put its case, so nobody refused it");
 }
 
 #[test]

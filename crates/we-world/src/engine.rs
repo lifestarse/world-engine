@@ -22,6 +22,7 @@ use we_contracts::genesis::GenesisSpec;
 use we_contracts::keys::ControllerId;
 use we_core::canon::{self, Hash128, Versions};
 use we_core::event::{Event, Scope};
+use we_core::gap::Gap;
 use we_core::id::{ActorId, EventSeq, PersonId, PlaceId, SceneId, SiteId, WorldSeed};
 use we_core::record::{EventStore, Record, SnapshotWrite, StoreError};
 use we_core::sched::Lod;
@@ -33,8 +34,15 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
 /// daily again and is refused. 4 (DECISIONS.md 24): `SocietyScene::refusals` is keyed by (speaker,
 /// hearer, kind), and a load derives the society again from species profiles that carry their own
-/// grip and tech ceiling, so a format-3 save is refused.
+/// grip and tech ceiling, so a format-3 save is refused. The number is part of the version stamp of
+/// a save (`SAVE_FORMAT`), so it must rise with every change of the snapshot layout or its meaning.
 pub const SNAPSHOT_FORMAT: u32 = 4;
+
+/// `Versions::format` of a save (ARCHITECTURE.md 10.2: `format` bumps on any change of state
+/// layout). A save has two layouts, the rows and files of we-core and the snapshot of this crate;
+/// both numbers only grow, so their sum is a new number whenever either one changes. Saves of
+/// snapshot formats 1 to 3 were stamped with the we-core number alone (1).
+const SAVE_FORMAT: u32 = we_core::FORMAT_VERSION - 1 + SNAPSHOT_FORMAT;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,10 +92,12 @@ impl SceneFailure {
     }
 }
 
-/// Reads the format of a snapshot and refuses every format but this build's. The check is part of
-/// the parse because an old save may not parse as today's types at all: canonical JSON sorts its
-/// keys, so `format` is read before `info`, `link`, `scenes` and `state`, and an old save is
-/// refused by its format number instead of an error about a field that changed since.
+/// Reads the format of a snapshot and refuses every format but this build's. A save of another
+/// build is refused before this by its version stamp (`LoadError::VersionMismatch`, see
+/// `SAVE_FORMAT`); what this catches is a snapshot that does not belong under the stamp of its own
+/// save, which is damage. The check is part of the parse because such a snapshot may not parse as
+/// today's types at all: canonical JSON sorts its keys, so `format` is read before `info`, `link`,
+/// `scenes` and `state`, and the error names the format, not a field that changed since.
 fn this_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let format = u32::deserialize(d)?;
     if format != SNAPSHOT_FORMAT {
@@ -206,7 +216,7 @@ impl<S: EventStore> Engine<S> {
             return Err(GenesisError::NotEmpty);
         }
         if record.versions()?.is_none() {
-            record.stamp(Versions::current(data_hash()))?;
+            record.stamp(versions())?;
         }
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
@@ -422,6 +432,18 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) {
         let ev = self.st.gap(code, about);
         self.log_sim(ev.into_iter().collect());
+    }
+
+    /// Copies the inputs the links missed in a scene into the world gaps, each once. The scene keeps
+    /// its own list: the links read it back.
+    pub(crate) fn scene_gaps(&mut self, scene: &we_links::Scene) {
+        let evs: Vec<SimEvent> = scene
+            .diag
+            .iter()
+            .filter(|d| d.is_gap())
+            .filter_map(|d| self.st.report_gap(Gap::owned(d.code.clone()).about(&d.subject)))
+            .collect();
+        self.log_sim(evs);
     }
 
     /// Commits pending rows; with `snapshot` also the state (kept = a save point). A failure
@@ -1015,9 +1037,13 @@ pub(crate) fn put(st: &mut WorldState, a: ActorId, to: PlaceId) -> bool {
     st.whereabouts.place(a, to, None, None).is_ok()
 }
 
-/// Version triple of this build (manifest of a save).
+/// Version stamp of this build (manifest of a save), the snapshot format included: a load and
+/// `we verify` compare it, so both refuse a save with another snapshot layout as a version mismatch.
 pub fn versions() -> Versions {
-    Versions::current(data_hash())
+    Versions {
+        format: SAVE_FORMAT,
+        ..Versions::current(data_hash())
+    }
 }
 
 impl WorldEvent {
@@ -1050,6 +1076,7 @@ impl WorldEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::LoadError;
     use we_core::record::MemStore;
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -1078,8 +1105,40 @@ mod tests {
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
     }
 
-    /// A format-3 save has other refusal keys and other species ceilings behind its society
-    /// (DECISIONS.md 24): it is refused by its format number, never half read.
+    /// Builds up to snapshot format 3 stamped their saves with the we-core format alone. Such a
+    /// save is a version mismatch (ARCHITECTURE.md 10.2, exit 3 of the CLI), not a broken snapshot.
+    #[test]
+    fn a_save_stamped_before_the_snapshot_format_counted_is_a_version_mismatch() {
+        let old = Versions::current(data_hash());
+        assert_ne!(old.format, versions().format);
+        let saved = |stamp: Versions| {
+            let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+            s.persons = 4;
+            Engine::genesis(WorldSeed(7), &s, EngineConfig::bare(), MemStore::with_manifest(stamp))
+                .expect("bare genesis")
+                .into_store()
+        };
+        assert!(Engine::open(saved(versions()), None).is_ok(), "this build's own stamp opens");
+        let blank = bare(7, 4).into_store();
+        assert!(Engine::open(blank, None).is_ok(), "genesis stamps a store without a manifest as this build");
+        let refused = [
+            Engine::open(saved(old.clone()), None).err(),
+            Engine::open_read_only(saved(old.clone()), None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert!(save.starts_with(&format!("{}/", old.format)), "{save}");
+                    assert!(engine.starts_with(&format!("{}/", versions().format)), "{engine}");
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
+    /// A format-3 snapshot has other refusal keys and other species ceilings behind its society
+    /// (DECISIONS.md 24). Even under this build's version stamp it is refused by its format number,
+    /// never half read.
     #[test]
     fn a_format_3_snapshot_is_refused() {
         let mut e = bare(7, 4);

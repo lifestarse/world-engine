@@ -2,6 +2,7 @@
 
 use thiserror::Error;
 use we_astro::AstroError;
+use we_contracts::error::PortError;
 use we_planet::PlanetError;
 use we_sky::SkyError;
 
@@ -52,6 +53,21 @@ impl From<AstroError> for CosmosError {
 impl From<SkyError> for CosmosError {
     fn from(e: SkyError) -> CosmosError {
         CosmosError::Sky(e.to_string())
+    }
+}
+
+/// What a port caller sees of an error of this crate.
+impl From<CosmosError> for PortError {
+    fn from(e: CosmosError) -> PortError {
+        match e {
+            CosmosError::PathTooLong(_) | CosmosError::BadComponent { .. } | CosmosError::WrongDepth { .. } => PortError::BadAddress(e.to_string()),
+            CosmosError::ForgedRef => PortError::ForgedRef,
+            CosmosError::Life(_) | CosmosError::BadArg(_) => PortError::BadArg(e.to_string()),
+            CosmosError::FounderUnfit => PortError::Unavailable { what: "biosphere", reason: e.to_string() },
+            CosmosError::NoSky(_) | CosmosError::Drift { .. } | CosmosError::Planet(_) | CosmosError::Astro(_) | CosmosError::Sky(_) => {
+                PortError::Unavailable { what: "planet model", reason: e.to_string() }
+            }
+        }
     }
 }
 

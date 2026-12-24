@@ -183,3 +183,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+- OPEN (new; DECISIONS.md 24, requests/we-cosmos.md "follows from item 3"): the people of a non-human species are created by
+  the human person model. `Roster::draw` picks Female or Male evenly and builds two-sex human households, and
+  `PersonInit` carries only the species id. Only the genesis head gets a sex of its own species
+  (`genesis::genesis_sex`). The gap `world.genesis.species_body` records it.

@@ -4,6 +4,8 @@
 //! is an enum with a derived order, and the 13-row plan table is embedded data.
 
 use serde::{Deserialize, Serialize};
+/// The sex system is a contract scale: the species record and its profile share one type.
+pub use we_contracts::scales::SexSystem;
 
 macro_rules! vocab {
     ($(#[$m:meta])* $name:ident { $($v:ident),+ $(,)? }) => {
@@ -33,9 +35,6 @@ vocab!(
 vocab!(
     /// Reproduction mode.
     ReproMode { LiveBirth, Budding, Eggs, Spawn, Spores });
-vocab!(
-    /// Sex system.
-    SexSystem { Two, Hermaphrodite, Unisex, Three, Four, Sequential, Swarm, Colony });
 vocab!(
     /// Diet.
     Diet { Omnivore, Gatherer, Herbivore, Frugivore, RootEater, FungusFarmer, Scavenger, Insectivore, Predator, Planktivore, FilterFeeder, Photosynth });
@@ -149,47 +148,17 @@ impl ReproMode {
     }
 }
 
-impl SexSystem {
-    /// The contract scale value of the same system.
-    pub fn to_contract(self) -> we_contracts::scales::SexSystem {
-        use we_contracts::scales::SexSystem as C;
-        match self {
-            SexSystem::Two => C::Two,
-            SexSystem::Hermaphrodite => C::Hermaphrodite,
-            SexSystem::Unisex => C::Unisex,
-            SexSystem::Three => C::Three,
-            SexSystem::Four => C::Four,
-            SexSystem::Sequential => C::Sequential,
-            SexSystem::Swarm => C::Swarm,
-            SexSystem::Colony => C::Colony,
-        }
-    }
-    /// The system of a contract scale value.
-    pub fn from_contract(c: we_contracts::scales::SexSystem) -> SexSystem {
-        use we_contracts::scales::SexSystem as C;
-        match c {
-            C::Two => SexSystem::Two,
-            C::Hermaphrodite => SexSystem::Hermaphrodite,
-            C::Unisex => SexSystem::Unisex,
-            C::Three => SexSystem::Three,
-            C::Four => SexSystem::Four,
-            C::Sequential => SexSystem::Sequential,
-            C::Swarm => SexSystem::Swarm,
-            C::Colony => SexSystem::Colony,
-        }
-    }
-    /// The sexes of the system.
-    pub fn sexes(self) -> &'static [SexName] {
-        match self {
-            SexSystem::Two => &[SexName::Female, SexName::Male],
-            SexSystem::Hermaphrodite => &[SexName::Hermaphrodite],
-            SexSystem::Unisex => &[SexName::Unisex],
-            SexSystem::Three => &[SexName::Female, SexName::Male, SexName::Third],
-            SexSystem::Four => &[SexName::Female, SexName::Male, SexName::Third, SexName::Fourth],
-            SexSystem::Sequential => &[SexName::EarlyForm, SexName::LateForm],
-            SexSystem::Swarm => &[SexName::SwarmBody],
-            SexSystem::Colony => &[SexName::ColonyBody],
-        }
+/// The sexes of a sex system, in the species' order.
+pub fn sexes_of(system: SexSystem) -> &'static [SexName] {
+    match system {
+        SexSystem::Two => &[SexName::Female, SexName::Male],
+        SexSystem::Hermaphrodite => &[SexName::Hermaphrodite],
+        SexSystem::Unisex => &[SexName::Unisex],
+        SexSystem::Three => &[SexName::Female, SexName::Male, SexName::Third],
+        SexSystem::Four => &[SexName::Female, SexName::Male, SexName::Third, SexName::Fourth],
+        SexSystem::Sequential => &[SexName::EarlyForm, SexName::LateForm],
+        SexSystem::Swarm => &[SexName::SwarmBody],
+        SexSystem::Colony => &[SexName::ColonyBody],
     }
 }
 
@@ -228,8 +197,6 @@ impl StarLight {
 
 /// Adolescence starts at TEEN * adult age.
 pub const TEEN: f64 = 0.6;
-/// Highest tech cap.
-pub const MAX_TECH: u8 = 16;
 /// Tech cap without fire: cold-working native copper only.
 pub const NO_FIRE_CAP: u8 = 1;
 /// Tech rung of machines.
@@ -363,6 +330,7 @@ pub fn plan_row(plan: BodyPlan) -> &'static PlanRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_contracts::world::TECH_CAP_MAX;
 
     #[test]
     fn table_is_complete_and_ordered() {
@@ -371,7 +339,7 @@ mod tests {
             assert_eq!(row.plan as usize, i);
             assert_eq!(plan_row(row.plan).plan, row.plan);
             assert!(row.gravity.0 < row.gravity.1 && row.temp_c.0 < row.temp_c.1 && row.mass_kg.0 < row.mass_kg.1);
-            assert!(row.grip > 0.0 && row.grip <= 1.0 && row.cap <= MAX_TECH);
+            assert!(row.grip > 0.0 && row.grip <= 1.0 && row.cap <= TECH_CAP_MAX);
             assert!(!row.senses.is_empty() && !row.signals.is_empty() && !row.social.is_empty());
             assert!(!row.repro.is_empty() && !row.sexes.is_empty() && !row.diets.is_empty() && !row.covers.is_empty());
             // Every plan can receive at least one of its own signals.
@@ -380,7 +348,7 @@ mod tests {
         }
         assert_eq!(PLANS.iter().filter(|r| r.is_collective()).count(), 2);
         assert_eq!(PLANS.iter().filter(|r| r.stages[1].is_dormant()).count(), 2);
-        assert_eq!(SexSystem::Four.sexes().len(), 4);
+        assert_eq!(sexes_of(SexSystem::Four).len(), 4);
         assert_eq!(Signal::EchoSignal.sense(), Sense::Echolocation);
         assert_eq!(serde_json::to_string(&BodyPlan::ManyLegged).unwrap(), "\"many_legged\"");
     }

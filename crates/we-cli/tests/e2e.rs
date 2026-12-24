@@ -316,7 +316,7 @@ fn the_json_lines_protocol_drives_an_embodied_person() {
     assert_eq!(code, 0, "{out:?}");
     assert_eq!(out[0]["id"], 1);
     assert_eq!(out[0]["ok"], true);
-    assert_eq!(out[0]["format"], 1);
+    assert_eq!(out[0]["format"], we_world::engine::versions().format);
     assert!(out[0]["fingerprint"].is_string());
     let people = out[1]["people"].as_array().unwrap();
     assert_eq!(people.len(), 2);
@@ -619,6 +619,27 @@ fn config_lists_pending_keys_and_validates_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A planet path outside the address tree is a wrong input file (exit 1), not a failed genesis
+/// (exit 4). Only the cosmos knows the fan-out, so the error comes from inside genesis.
+#[test]
+fn a_planet_path_outside_the_tree_is_a_usage_error() {
+    let dir = tmp("bad-path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = dir.join("spec.json");
+    // A star has at most 12 planets, so index 12 names none.
+    std::fs::write(&spec, r#"{"planet_preset": {"path": [0, 0, 0, 0, 12]}}"#).unwrap();
+    let save = dir.join("w");
+    let (code, v) = we1(&["new", &s(&save), "--seed", "1", "--genesis", &s(&spec)]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("genesis_spec")),
+        "{v}"
+    );
+    assert!(v["error"]["detail"].as_str().unwrap().contains("component 4 = 12"), "{v}");
+    assert!(!save.exists(), "nothing is left behind for a bad spec");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn usage_verification_and_version_errors_have_their_exit_codes() {
     let (code, v) = we1(&[]);
@@ -854,6 +875,33 @@ fn verify_separates_manifest_data_and_version_problems() {
     let (code, v) = we1(&["verify", &s(&dir)]);
     assert_eq!(code, 2, "{v}");
     assert!(v["problems"].to_string().contains("manifest"));
+    std::fs::write(&man, m).unwrap();
+    assert_eq!(we1(&["verify", &s(&dir)]).0, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Builds up to snapshot format 3 stamped the we-core format alone. Their saves are of another
+/// version (exit 3), not damaged.
+#[test]
+fn a_save_with_the_stamp_of_an_older_build_is_a_version_mismatch() {
+    let dir = tmp("old-stamp");
+    new_bare(&dir, 73, 2);
+    let man = dir.join("manifest.json");
+    let m = std::fs::read_to_string(&man).unwrap();
+    let mut old: Value = serde_json::from_str(&m).unwrap();
+    assert_eq!(old["format"], we_world::engine::versions().format);
+    old["format"] = json!(we_core::FORMAT_VERSION);
+    std::fs::write(&man, old.to_string()).unwrap();
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!((code, &v["ok"]), (3, &json!(false)), "{v}");
+    assert!(v["problems"].to_string().contains("version"), "{v}");
+    let d = s(&dir);
+    let inspect: &[&str] = &["inspect", &d];
+    let run: &[&str] = &["run", &d, "--minutes", "10"];
+    for args in [inspect, run] {
+        let (code, v) = we1(args);
+        assert_eq!((code, v["error"]["code"].as_str()), (3, Some("version_mismatch")), "{v}");
+    }
     std::fs::write(&man, m).unwrap();
     assert_eq!(we1(&["verify", &s(&dir)]).0, 0);
     let _ = std::fs::remove_dir_all(&dir);

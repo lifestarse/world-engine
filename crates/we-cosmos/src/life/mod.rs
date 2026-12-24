@@ -10,8 +10,8 @@ pub mod species;
 pub mod tables;
 
 pub use biology::{
-    animal_development, body_at, body_years, brain_power, can, can_hold, check_age, development, draw_body, hold_limit_kg, inflow_per_hour, is_dormant,
-    maturity, own_body, phase, pick_sex, speed_at, stage, strength, young_body, Body, HoldRequest, OwnBody, Timing, Unable,
+    animal_development, body_draft, body_years, brain_power, can, can_hold, check_age, development, hold_limit_kg, inflow_per_hour, is_dormant, maturity,
+    own_body, phase, sex_index, speed_at, stage, strength, HoldRequest, OwnBody, Timing, Unable,
 };
 pub use fauna::{animal_fits, diet_prey, fauna, Animal};
 pub use perception::{can_signal, detect, recognizes, shared_channel, SenseMap, SenseSet};

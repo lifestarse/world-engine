@@ -340,7 +340,7 @@ pub enum Sense { Sight, Hearing, Smell, Vibration, Echolocation, Electroreceptio
 pub enum Signal { Speech, Whistle, Gesture, SkinPattern, Scent, VibrationSignal, EchoSignal, ElectricSignal }
 pub enum Social { Solitary, Families, Packs, Clans, Communes, Cities, Castes, Colonies, Swarm }
 pub enum ReproMode { LiveBirth, Budding, Eggs, Spawn, Spores }
-pub enum SexSystem { Two, Hermaphrodite, Unisex, Three, Four, Sequential, Swarm, Colony }
+pub use we_contracts::scales::SexSystem;   // Two, Hermaphrodite, Unisex, Three, Four, Sequential, Swarm, Colony (defined in s01)
 pub enum Diet { Omnivore, Gatherer, Herbivore, Frugivore, RootEater, FungusFarmer, Scavenger, Insectivore, Predator,
                 Planktivore, FilterFeeder, Photosynth }
 pub enum BodyPlan { Upright, Squat, Armored, ManyLegged, Burrower, Furred, Flyer, Cephalopod, Fishlike, Cetacean,
@@ -1376,7 +1376,7 @@ SexSystem -> sexes: Two (female, male) ; Hermaphrodite (1) ; Unisex (1) ; Three 
 Diet -> food factor: Omnivore 1.1, Gatherer 1.0, Herbivore 1.05, Frugivore 0.95, RootEater 0.95, FungusFarmer 1.1,
                             Scavenger 0.85, Insectivore 0.85, Predator 0.7, Planktivore 1.0, FilterFeeder 0.9, Photosynth 1.0
 PLANT_FOOD (depend on the planet's water and greenery) = {Gatherer, Herbivore, Frugivore, RootEater}
-TEEN = 0.6 ; MAX_TECH = 16 ; NO_FIRE_CAP = 1 (cold-working native copper only) ; MACHINE_TECH = 7
+TEEN = 0.6 ; MAX_TECH = 16 (Rust: we_contracts::world::TECH_CAP_MAX, shared with the SpeciesProfile check) ; NO_FIRE_CAP = 1 (cold-working native copper only) ; MACHINE_TECH = 7
 COLLECTIVE_PLANS = {Swarm, Polyp}     // mind exists only in the whole; a single body is not sapient (solo_mind = false)
 ~~~
 
@@ -1497,6 +1497,7 @@ Placement (replaceable strategy, its id is stored in saves):
 worlds that can host the template at all.
 `may_have_humans(ref, year)` = year finite && `minds > 0` && some slot passes placement. False guarantees that
 `biosphere` contains no template species (cheap pre-filter before generating the planet).
+[NEW] (DECISIONS.md 24) Conditions that are invalid or hold a non-finite number are refused by the port and never memoized.
 
 ### 3.33 Individual bodies
 
@@ -1513,7 +1514,7 @@ strength(sp, age)    = age is None ? 1 : max(0.005, maturity^1.5)*(age >= old ? 
 speed_at(sp, age)    = age is None ? speed
                      : 0 if dormant or (maturity < 0.05 && habitat != Water && repro == LiveBirth)   // carried infants
                      : round3(speed*(0.15 + 0.85*sqrt(maturity))*(age >= old ? 0.8 : 1))
-pick_sex(sp, roll)   = sexes[min(len - 1, floor(roll*len))]
+sex_index(n, roll)   = min(n - 1, floor(roll*n))     // index into the n sexes of the species (Python pick_sex)
 
 body_years(sp, phase, u_age, u_span, u_rest) -> (age, span):
     template human: (low, high) = (0,7) | (12,18) | (20,50) ; age = low + u_age*(high - low)
@@ -1524,7 +1525,10 @@ young_body(profile, seed, key): u_x = unit(seed, "young-body", species_id, key, 
     [NEW] Rust: young_body(profile, rng), u_x = rng.unit(x); the caller's stream key replaces (seed, species_id, key), and
     every species draws from its own sexes (profile.sex_system)
     (age, span) = body_years(.., Immature, ..) ; template human: sex = u_sex < 0.5 ? f : m ; phase Immature
-body_at(sp, sex, age) (Python first_body, human only): span = life ; stage, phase from age ; age must be finite >= 0
+genesis_body_of(profile, spec, rng) (replaces Python first_body, which was human only): sex from the spec if given (one the species
+    has no body for is an error), else sex_index(n, u_sex) ; age from the spec if given (finite >= 0), else drawn as an Adult
+    [NEW] (DECISIONS.md 24) a requested age has span = max(life, age + 1), so a body older than the species' life is still
+    alive ; without one, age and span are drawn by body_years
 body_facts(profile, age) = {species_id, is_template_human, solo_mind, development(teen, adult, age), age}
     non-template timing: teen = round3(0.6*maturity_y), adult = maturity_y, life = lifespan_y
 ~~~
@@ -1670,10 +1674,10 @@ impl LifeService {
     pub fn founder_biosphere(&self, c: &PlanetConditions, year: f64) -> Result<Biosphere, LifeError>; // template only, shares (1.0)
     pub fn species(&self, c: &PlanetConditions, id: SpeciesId) -> Option<Arc<Species>>;   // [NEW] full record, see 8.3
     pub fn body_facts(&self, p: &SpeciesProfile, age_years: f64) -> Result<BodyFacts, LifeError>;
-    pub fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> BodyDraft;   // [NEW] the stream key replaces (seed, key)
+    pub fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> CosmosResult<BodyDraft>;   // [NEW] the stream key replaces (seed, key)
     // [NEW] (DECISIONS.md 24) sex and age from the spec when given, else drawn; a sex the species has no body for is an error
     pub fn genesis_body_of(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> CosmosResult<BodyDraft>;
-    pub fn body_at(&self, id: SpeciesId, sex: SexName, age_years: f64) -> Result<BodyDraft, LifeError>;
+    // an invalid SpeciesProfile is an error in body_facts, young_body, genesis_body_of and brain_power
     pub fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> Result<f64, LifeError>;
 }
 pub fn human_can_live(c: &PlanetConditions) -> bool;
@@ -1942,7 +1946,7 @@ life tests were therefore read, not run.
    streams are consumed only in the sequential parts, results stay deterministic. Refinement caches behind
    `OnceLock`/sharded maps so that `Planet: Sync` and `sample` can be called from many agents at once.
 3. **One species record.** `LifeService::species(conditions, id) -> Arc<Species>` returns the full generated record;
-   `SpeciesProfile` is `Species::profile()`. Bodies of every species get a real sex (`pick_sex`), a real stage name and
+   `SpeciesProfile` is `Species::profile()`. Bodies of every species get a real sex (`sex_index`), a real stage name and
    `brain_power`. The template human is just a `Species` value loaded from data. **[NEW]** generalise
    `human_share` to a list `templates: Vec<(Species, share, Box<dyn Placement>)>` so that an engine user can seed any
    number of hand-authored species; the built-in list contains only "human".
@@ -1970,7 +1974,8 @@ life tests were therefore read, not run.
     volcanism >= High`) instead of the constant `false`, which gives aquatic species with good grip a tech cap of 2 as
     the Python tables intend. The Rust code does this without adding `tectonics` and `volcanism` fields: cosmos
     evaluates the rule on the generated planet, also requires a sea (at least one sea cell) for the vents to be under,
-    and hands life the result as `PlanetConditions.hydrothermal_vents` (s02 3.9; DECISIONS.md 24).
+    and hands life the result as `PlanetConditions.hydrothermal_vents` (s02 3.9; DECISIONS.md 24). The cap of 2 is a ceiling of the body only:
+    the species still has no fire, so the society keeps it Neolithic (s04b C.5 rule 1).
 11. **[NEW] Non-sapient fauna as generated species.** Replace the 21 hard-coded Earth animals by the same generator
     used for sapients, run with ecological roles (grazer, browser, small predator, apex predator, scavenger,
     pollinator, plankton, filter feeder) per biome group; keep the Earth list as the template set for Earth-like
@@ -1993,7 +1998,7 @@ life tests were therefore read, not run.
   descriptions): prose; replaced by enums.
 - `species._name` syllable table: naming belongs to the names subsystem (only `name_seed` is exported).
 - `LifeService.first_biosphere` / `first_body` tied to `FirstLifeSpec` (a fixed named heroine, female, 25, "modern"
-  Earth): book canon. The mechanics survive as `founder_biosphere` and `body_at`.
+  Earth): book canon. The mechanics survive as `founder_biosphere` and `genesis_body_of`.
 - `laws.judge_body` over `BodyFacts.imprint` (which bodies a wandering mind may take): book canon. The developmental
   index itself is kept as `development`.
 - `laws.HUMANS["share_of_sapient_species"] = 0.01`: a setting of the assembly layer, not of this subsystem

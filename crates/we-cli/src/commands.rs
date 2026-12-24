@@ -383,7 +383,8 @@ pub fn cmd_serve(a: &ServeArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
 /// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
 /// manifest (`Record::verify`), the versions of this build, the world file and, with
 /// `--replay`, a full open of the world on an in-memory copy. Exit 2 on any problem, 3 on a
-/// version mismatch.
+/// version mismatch. The versions include the snapshot format (`we_world::engine::versions`), so a
+/// save this build refuses to open for its snapshot layout is a mismatch without `--replay` too.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -556,4 +557,68 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
         v["pending"] = json!(cfg.pending());
     }
     Ok(Outcome::value(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::canon::Versions;
+
+    /// An intact save of a build up to snapshot format 3 (DECISIONS.md 24): it differs from a save
+    /// of this build only in its stamp, the we-core format alone. `we verify` must not call a save
+    /// ok that `we inspect` refuses, and both must give the same exit code.
+    #[test]
+    fn verify_reports_a_save_stamped_before_the_snapshot_format_counted() {
+        let root = std::env::temp_dir().join(format!("we-cli-verify-stamp-{}", std::process::id()));
+        if root.exists() {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        let now = we_world::engine::versions();
+        let old = Versions {
+            format: we_core::FORMAT_VERSION,
+            ..now.clone()
+        };
+        let spec = GenesisSpec {
+            persons: 2,
+            ..Default::default()
+        };
+        let cfg = base_config(true);
+        let save = |name: &str, stamp: &Versions| {
+            let dir = root.join(name);
+            let store = DirStore::create(&dir, stamp).unwrap();
+            let mut e = Engine::genesis(WorldSeed(74), &spec, cfg.clone(), store).unwrap();
+            close(&mut e).unwrap();
+            write_world_file(&dir, 74, &spec, &cfg).unwrap();
+            dir
+        };
+        let verify = |dir: &Path| {
+            let out = cmd_verify(&VerifyArgs {
+                dir: dir.to_path_buf(),
+                replay: false,
+            })
+            .unwrap();
+            (out.exit, out.value.unwrap())
+        };
+        let inspect = |dir: &Path| {
+            cmd_inspect(&InspectArgs {
+                dir: dir.to_path_buf(),
+                what: None,
+            })
+        };
+
+        let dir = save("now", &now);
+        let (exit, v) = verify(&dir);
+        assert_eq!((exit, &v["ok"]), (EXIT_OK, &json!(true)), "{v}");
+        assert_eq!(inspect(&dir).unwrap().exit, EXIT_OK);
+
+        let dir = save("old", &old);
+        let (exit, v) = verify(&dir);
+        assert_eq!((exit, &v["ok"]), (EXIT_VERSION, &json!(false)), "{v}");
+        assert_eq!(v["problems"], json!(["version"]), "{v}");
+        assert_eq!(v["record"]["ok"], json!(true), "the save itself is intact: {v}");
+        assert_eq!(v["versions"]["match"], json!(false), "{v}");
+        assert_eq!(inspect(&dir).unwrap_err().exit, EXIT_VERSION);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

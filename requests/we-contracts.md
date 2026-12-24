@@ -139,6 +139,8 @@ Of the "Not done here" list in the v2 section:
 - DONE: the `PlanetCosmos` and `Life` part of "Port signatures" (we-cosmos 1/2/6) - every method except `cache_info` returns
   `PortResult` (`error::PortError`), and `Life::genesis_body` takes `&SpeciesProfile`. we-cosmos 6 is settled by the call order
   documented on `PlanetCosmos::genesis_world`, not by a signature. Test: `port_stubs::planet_and_cosmos_contracts`.
-- Not part of this chunk: the `Society` port (we-society 1/2/9/12), whose methods are still infallible except `trip`;
+- Not part of this chunk: the `Society` port (we-society 1/2/9/12), whose methods are still infallible except `trip`
+  (since this chunk that also hides `SocietyError::NoTargetProvider` and `SocietyError::Targets` as an empty map; use the
+  `SocietyEngine::try_*` methods until the port returns a `Result`);
   `FightPorts` (we-fight 4/6); we-body 10; and the other entries of that list.
 - Remaining limit: `BodyDraft.sex` is still the two-valued `Sex`, although the profile names the species' own sex system.

@@ -202,12 +202,13 @@ impl Civ {
         Civ { mode, world, cache: Mutex::new(BTreeMap::new()) }
     }
 
-    /// The species, or the lead species for an id this world does not have; None in a world without species.
+    /// The species' place in the world; None for an id this world does not have. Every query then
+    /// answers "no capability" (no fire, no body, Neolithic), never with another species' body.
     fn index(&self, species: SpeciesId) -> Option<usize> {
-        self.world.species.iter().position(|s| s.id == species).or_else(|| self.world.lead_order().first().copied())
+        self.world.species.iter().position(|s| s.id == species)
     }
 
-    /// Rule 1: the fire cap, in every mode. Nobody makes fire in a world without species.
+    /// Rule 1: the fire cap, in every mode. A species this world does not have makes no fire in it.
     pub fn fire_ok(&self, species: SpeciesId) -> bool {
         self.index(species).is_some_and(|i| self.world.species[i].fire_possible(self.world.o2_bar))
     }
@@ -314,7 +315,9 @@ impl Civ {
     }
 
     /// THE tech source for history and the political map. A step function of the year; deterministic and
-    /// independent of the order of queries.
+    /// independent of the order of queries. Rule 1 stands above the body's ceiling: a species without
+    /// fire stays Neolithic whatever its `cap` and `bio` allow, so the cap of 2 that hydrothermal vents
+    /// give aquatic species (s03 8.10) is a limit on what they can know, not a Bronze tier.
     pub fn tech_tier(&self, species: SpeciesId, year: Year) -> TechTier {
         let t = self.raw_tier(species, year);
         if self.fire_ok(species) { t } else { t.min(TechTier::Neolithic) }
@@ -490,11 +493,128 @@ pub(crate) mod tests {
             assert_eq!(c.known(h, year) & tree::body_ban(0, 0), 0);
             assert_eq!((c.rung(h, year), c.compute_per_person(h, year)), (0, 0.0));
         }
+        // An id this world does not have gets nothing either, not the lead species' body and fire.
+        let other = SpeciesId(999);
+        for mode in [CivMode::Fixed(TechTier::Modern), CivMode::Chronicle { gifts: vec![], doom: false, space: None }] {
+            let c = Civ::new(mode, earth(Some(1_000_000.0)));
+            assert_eq!((c.index(h), c.index(other)), (Some(0), None));
+            assert_eq!((c.body(h), c.body(other)), ((16, 0), (0, 0)));
+            assert!(c.fire_ok(h) && !c.fire_ok(other));
+            assert_eq!(c.tech_tier(other, 2_900_000), TechTier::Neolithic);
+            assert!(c.tech_changes(other, 1_000_000, 2_900_000).is_empty());
+            assert_eq!((c.rung(other, 2_900_000), c.compute_per_person(other, 2_900_000)), (0, 0.0));
+        }
         // A species whose body is missing does not get a human one either.
         let c = Civ::new(CivMode::Fixed(TechTier::Modern), CivWorld { bodies: vec![], ..earth(None) });
         assert_eq!((c.index(h), c.body(h), c.rung(h, year)), (Some(0), (0, 0), 0));
         // With its body, the same world does climb.
         assert!(Civ::new(CivMode::Fixed(TechTier::Modern), earth(None)).rung(h, year) >= 10);
+    }
+
+    /// s04b C.5 rule 1 over s03 8.10: vents raise the ceiling of an aquatic body from 0 to 2, but without
+    /// fire the tier stays Neolithic and the course of the civilisation is the same.
+    #[test]
+    fn a_vent_ceiling_does_not_lift_the_fire_cap() {
+        let sea = Species::aquatic();
+        let id = sea.id;
+        let world = |cap: u8, with_humans: bool| {
+            let mut w = CivWorld { species: vec![sea.clone()], shares: vec![1.0], bodies: vec![Body { grip: 0.95, cap }], ..earth(Some(1_000_000.0)) };
+            if with_humans {
+                w.species.push(Species::human());
+                w.shares = vec![0.2, 0.8];
+                w.bodies.push(Body { grip: 1.0, cap: 16 });
+            }
+            w
+        };
+        let modes = || {
+            [
+                CivMode::Fixed(TechTier::Modern),
+                CivMode::Schedule { initial: TechTier::Bronze, changes: vec![(1_500_000, TechTier::Iron)] },
+                CivMode::Chronicle { gifts: vec![], doom: false, space: None },
+            ]
+        };
+        for with_humans in [false, true] {
+            for cap in [0u8, 2] {
+                for mode in modes() {
+                    let c = Civ::new(mode, world(cap, with_humans));
+                    assert_eq!(c.body(id).0, cap);
+                    for y in (1_000_000..3_000_000).step_by(100_000) {
+                        assert_eq!(c.tech_tier(id, y), TechTier::Neolithic, "cap {cap}, humans {with_humans}, year {y}");
+                    }
+                    assert!(c.tech_changes(id, 1_000_000, 2_900_000).is_empty());
+                }
+            }
+        }
+        let run = |cap: u8| {
+            let [_, _, chronicle] = modes();
+            Civ::new(chronicle, world(cap, false)).chronicle(0).unwrap()
+        };
+        let (plain, vented) = (run(0), run(2));
+        assert_eq!((&plain.years, &plain.pops, &plain.masks), (&vented.years, &vented.pops, &vented.masks));
+    }
+
+    /// The production path of the space branch (C.3.4): `Civ::chronicle` hands the fetched targets and the
+    /// provider's answer about minds, asked with the absolute year, to the simulation.
+    #[test]
+    fn the_chronicle_uses_the_space_branch() {
+        use crate::civ::chronicle::SpaceTarget;
+        use crate::civ::space::tests::SyntheticTargets;
+        use crate::civ::space::{TargetError, TargetProvider};
+
+        /// The synthetic sky, where every target has minds of its own from an absolute year on.
+        #[derive(Debug)]
+        struct NativesFrom(f64);
+        impl TargetProvider for NativesFrom {
+            fn targets(&self, w: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
+                SyntheticTargets.targets(w)
+            }
+            fn minds(&self, _: &CivWorld, _: &SpaceTarget, abs_year: f64) -> bool {
+                abs_year >= self.0
+            }
+        }
+
+        // Epoch 1 of a world with minds from year 1e6 starts at 3e6. Natives always, from 5 000 years into
+        // the epoch (before the first launches have used up the targets), and never.
+        let start = 1_000_000.0 + BIO_EPOCH;
+        let cases = [f64::NEG_INFINITY, start + 5_000.0, f64::INFINITY];
+        let (mut colonies, mut encounters) = ([0usize; 3], [0u32; 3]);
+        for seed in 0..8u64 {
+            let w = CivWorld { seed, ..earth(Some(1_000_000.0)) };
+            let base = Civ::new(CivMode::Chronicle { gifts: vec![], doom: false, space: None }, w.clone()).chronicle(0).unwrap();
+            // The epoch inherits a spacefaring civilisation, so that it launches.
+            let profile = w.profile(1);
+            let all = tree::closure(tree::reach_mask(profile.tags, profile.ban));
+            let h = Heritage { last: all, ever: all, carry: true, pop: 0.9, stab: 0.9, stores: (1.0, 1.0, 1.0), ..base.legacy() };
+            for (i, from) in cases.into_iter().enumerate() {
+                let provider = NativesFrom(from);
+                let targets = provider.targets(&w).unwrap();
+                let direct = simulate(&SimInput {
+                    stream: stream(seed, DOM_CIV).sub((w.planet, 1u32)),
+                    profile: &profile,
+                    span: BIO_EPOCH,
+                    heritage: Some(&h),
+                    gifts: &[],
+                    targets: &targets,
+                    minds: &|_, year| year >= from,
+                    start,
+                    doom: false,
+                });
+                let space = Some(SpaceBranch { targets: Arc::new(targets.clone()), provider: Arc::new(provider) });
+                let civ = Civ::new(CivMode::Chronicle { gifts: vec![], doom: false, space }, w.clone());
+                civ.cache.lock().unwrap().insert(0, (base.clone(), Some(h.clone())));
+                let ch = civ.chronicle(1).unwrap();
+                assert_eq!(*ch, direct, "seed {seed}, natives from {from}");
+                for col in &ch.colonies {
+                    assert!(targets.iter().any(|t| t.key == col.to), "seed {seed}: {col:?} is on no provided target");
+                    assert_eq!(col.natives, start + col.start >= from, "seed {seed}, natives from {from}: {col:?}");
+                }
+                colonies[i] += ch.colonies.len();
+                encounters[i] += ch.encounters;
+            }
+        }
+        assert!(colonies.iter().all(|n| *n > 0), "colonies are founded on the targets: {colonies:?}");
+        // The middle case has encounters only if the provider is asked with the absolute year, not the age.
+        assert!(encounters[0] > 0 && encounters[1] > 0 && encounters[2] == 0, "the provider decides who has minds: {encounters:?}");
     }
 
     #[test]

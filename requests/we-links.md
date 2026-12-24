@@ -59,18 +59,33 @@ blessed. Decision and deviations: DECISIONS.md 24.
 
 - DONE (requests/we-society.md item 4): `social::ChecksPersuader` is the real persuader of a group address. It runs the
   we-checks `persuade` (p6 3.16) per listener with the check sheets of both sides, the listener's trust and the scene dice.
-  If a sheet cannot be built, the action is refused with the gap `society.address.sheet` (`society.address.check` when the
+  If the sheet of the speaker or of a reached listener cannot be built, the action is refused with the gap `society.address.sheet` (`society.address.check` when the
   check rejects its input; no scene input is known to reach that one, so it has no scene test). Tests in
   `tests::t_people`: `the_persuader_is_the_we_checks_persuasion_check`,
   `heartening_in_a_scene_uses_the_speakers_persuasion_skill`, `an_address_without_a_usable_sheet_is_refused_with_a_gap`.
+- DONE: the crowd ground uses each listener's own conformity trait (a creature counts as T 50, gap
+  `society.address.no_traits`), a sleeper is not reached, and Incite's trust +2 is a tie change. When no words can pass, the
+  outcome is `AddressOutcome::NoWords` and the reason `PortFail::NoWords`; a mute speaker gives no public event. Tests in
+  `social::tests`, listed in DECISIONS.md 24.
+- DONE: the status ground is `we_society::status::weight` over job, income and rank of the scene actor (gap
+  `society.address.status` when it cannot be derived). `population::apply_standing` fills the three from the world person,
+  in `actor_of` and in the we-world cast seating and admission. Tests: `social::tests::job_and_income_give_the_status_ground`,
+  `tests::t_world::a_scene_actor_is_built_from_a_world_person`. `SceneActor.command_power` is still filled by nobody.
+- DONE: the gaps in `Scene.diag` reach the world gaps after every moment and at the end of the scene, except diagnostics that
+  miss no input (`Diag::is_gap`). Tests: `tests::t_world::only_a_missing_input_of_a_scene_is_a_gap_of_the_world`, we-world
+  `tests/scene.rs::the_missing_inputs_of_a_scene_are_gaps_of_the_world`.
+- OPEN: `social::apply_order` still reaches a sleeping recipient; an address does not.
 - CHANGED: `SocietyScene::refusals` is keyed by (speaker, hearer, `AddressKind`), so another speaker or another kind of address
   starts from 0. Each earlier refusal costs the p6 repeat penalty. A speech barrier is not counted, and an agreement keeps
   the count. The count lasts for the scene. Tests: `refusals_are_counted_per_speaker_hearer_and_kind`,
   `only_refusals_of_the_same_address_make_it_harder`, `a_speech_barrier_is_not_a_refusal`,
   `society_scene_with_refusals_round_trips`.
-- CONSEQUENCE: the new key changes the saved scene, so the we-world `SNAPSHOT_FORMAT` goes from 3 to 4 and older saves are
-  refused by their format number (we-world `engine::tests::a_format_3_snapshot_is_refused` and
-  `tests/persist.rs::a_save_of_format_3_is_refused_by_its_format`). Goldens that store an engine fingerprint move.
+- CONSEQUENCE: the new key changes the saved scene, so the we-world `SNAPSHOT_FORMAT` goes from 3 to 4. The version stamp of
+  a save includes it, so older saves are refused as a version mismatch (we-cli exit 3; we-world
+  `engine::tests::a_save_stamped_before_the_snapshot_format_counted_is_a_version_mismatch`). A format-3 snapshot under this
+  build's stamp is damage (`engine::tests::a_format_3_snapshot_is_refused`,
+  `tests/persist.rs::a_snapshot_of_format_3_under_this_builds_stamp_is_refused_by_its_format`). Goldens that store an engine
+  fingerprint move.
 - Limits: the rejected grounds and the attitude shift that p6 returns are not kept.
 - OPEN, unchanged: item 8. The new `SpeciesProfile` fields hold a manipulator grade, not a hand count, so
   `WorldActionContext::species_hands` still gives every person two hands. The other open items are not part of this chunk.

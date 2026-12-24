@@ -168,8 +168,10 @@ pub struct CivEvent {
     /// Node mask (losses, discoveries) as bits.
     #[serde(with = "we_core::canon::u128_str")]
     pub nodes: KnowMask,
-    /// Colony index or cause code.
-    pub arg: u32,
+    /// Colony, ColonyLost, Secession: index into 'Chronicle::colonies'. Contact: planet id of the
+    /// planet met ('SpaceTarget::key'), which need not become a colony. GiftAbsorbed: gift index.
+    /// Extinction: cause code. Loss: 1 = faded after a species change, 0 = lost in a shock.
+    pub arg: u64,
 }
 
 /// A colonisation target supplied by the cosmos (space branch, C.3.4).
@@ -326,7 +328,7 @@ impl Sim<'_> {
     fn u(&self, channel: u32, sub: u64) -> f64 {
         self.inp.stream.unit((self.step, channel, sub))
     }
-    fn note(&mut self, age: f64, kind: CivEventKind, nodes: KnowMask, arg: u32) {
+    fn note(&mut self, age: f64, kind: CivEventKind, nodes: KnowMask, arg: u64) {
         if self.events.len() >= MAX_EVENTS_MINOR && kind.is_minor() {
             return;
         }
@@ -340,7 +342,7 @@ impl Sim<'_> {
             self.first.entry(r).or_insert(when);
         }
     }
-    fn record_gone(&mut self, age: f64, before: KnowMask, arg: u32) {
+    fn record_gone(&mut self, age: f64, before: KnowMask, arg: u64) {
         let gone = before & !self.mask;
         if gone != 0 {
             self.lost |= gone & self.possible;
@@ -417,8 +419,8 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         falls: 0, losses: 0, empires: 0, encounters: 0, reach: 0, tags: p.tags, extinct: None, stores: (metal, fuel, rare), cap: p.cap, bio: p.bio,
     };
     let mut gift_s: Vec<f64> = inp.gifts.iter().map(|g| g.2).collect();
-    let mut arrivals: Vec<(f64, CivEventKind, u32)> = Vec::new();
-    let (mut year, mut doomed, mut last_cause, mut empire) = (0.0f64, false, 0u32, false);
+    let mut arrivals: Vec<(f64, CivEventKind, u64)> = Vec::new();
+    let (mut year, mut doomed, mut last_cause, mut empire) = (0.0f64, false, 0u64, false);
     let (mut frame_year, mut frame_mask, mut frame_pop) = (f64::NEG_INFINITY, u128::MAX, 0.0f64);
     while year < span {
         s.step += 1;
@@ -560,8 +562,8 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         // 13. arrivals
         arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
         while arrivals.first().is_some_and(|a| a.0 <= year) {
-            let (at, kind, idx) = arrivals.remove(0);
-            s.note(at, kind, 0, idx);
+            let (at, kind, arg) = arrivals.remove(0);
+            s.note(at, kind, 0, arg);
         }
         let held_now = |cols: &[Colony], y: f64| cols.iter().filter(|x| x.free.is_none() && x.start <= y && x.end > y).count() as u32;
         if c.extinct.is_some() {
@@ -577,7 +579,8 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         // 15. space (only with a target provider)
         if !inp.targets.is_empty() && (s.mask & tree::SHIPS != 0 || !c.colonies.is_empty()) {
             let held: Vec<usize> = (0..c.colonies.len()).filter(|i| c.colonies[*i].free.is_none() && c.colonies[*i].end > year).collect();
-            if s.mask & tree::SHIPS != 0 && c.colonies.len() < MAX_COLONIES && s.u(ch::LAUNCH, 0) < (dt * 2.5e-4 * stab * (0.4 + pop)).min(0.5) {
+            // Carried ships that this planet and these bodies cannot build launch nothing while they fade.
+            if s.mask & s.possible & tree::SHIPS != 0 && c.colonies.len() < MAX_COLONIES && s.u(ch::LAUNCH, 0) < (dt * 2.5e-4 * stab * (0.4 + pop)).min(0.5) {
                 let star = s.mask & tree::STAR != 0;
                 let speed = ((0.004 + 0.012 * (energy - 8.0).max(0.0)) * if star { 5.0 } else { 1.0 }).min(LIGHT_MAX);
                 let abs = inp.start + year;
@@ -592,13 +595,13 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                     let t = pool[((s.u(ch::TARGET, 0) * pool.len() as f64) as usize).min(pool.len() - 1)];
                     let arrive = year + t.ly / (speed * 1.0).max(1e-9);
                     if t.born <= inp.start + arrive && inp.start + arrive <= t.dies {
-                        let idx = c.colonies.len() as u32;
                         let natives = (inp.minds)(t, inp.start + arrive);
                         if natives {
                             c.encounters += 1;
-                            arrivals.push((arrive, CivEventKind::Contact, idx));
+                            arrivals.push((arrive, CivEventKind::Contact, t.key));
                         }
                         if !natives || s.u(ch::NATIVES, 0) < 0.4 {
+                            let idx = c.colonies.len() as u64;
                             let k3 = s.u(ch::COL_K, 0);
                             c.colonies.push(Colony { to: t.key, system: t.system, ly: t.ly, start: arrive, end: f64::INFINITY, limit: t.dies - inp.start, free: None, kid: p.lead, r: 0.5 + s.u(ch::COL_R, 0), k: 2e5 + 4e7 * k3 * k3 * k3, natives, speed });
                             c.reach = c.reach.max(if t.same { 1 } else { 2 });
@@ -614,17 +617,17 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                 }
                 if s.u(ch::COL_LOST, i as u64) < (dt * 1.5e-5 * (1.0 + 6.0 * (1.0 - stab))).min(0.3) {
                     c.colonies[i].end = year;
-                    s.note(year, CivEventKind::ColonyLost, 0, i as u32);
+                    s.note(year, CivEventKind::ColonyLost, 0, i as u64);
                 } else if col.free.is_none() && s.u(ch::COL_FREE, i as u64) < (dt * 1.2e-5 * (1.0 + col.ly / (2.0 + gov)) * if fell { 1.5 } else { 1.0 }).min(0.5) {
                     c.colonies[i].free = Some(year);
-                    s.note(year, CivEventKind::Secession, 0, i as u32);
+                    s.note(year, CivEventKind::Secession, 0, i as u64);
                 }
             }
             if fell {
                 for i in held {
                     if c.colonies[i].free.is_none() && c.colonies[i].end > year && s.u(ch::FALL_FREE, i as u64) < 0.5 {
                         c.colonies[i].free = Some(year);
-                        s.note(year, CivEventKind::Secession, 0, i as u32);
+                        s.note(year, CivEventKind::Secession, 0, i as u64);
                     }
                 }
             }
@@ -669,7 +672,7 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                 s.lost &= !node.bit();
                 s.mark(year);
                 c.gifts[gi].push((year, GiftStatus::Absorbed));
-                s.note(year, CivEventKind::GiftAbsorbed, node.bit(), gi as u32);
+                s.note(year, CivEventKind::GiftAbsorbed, node.bit(), gi as u64);
             }
             gift_s[gi] = g;
         }
@@ -807,4 +810,94 @@ pub fn fade(h: &Heritage, epochs: u32) -> Option<Heritage> {
         return None;
     }
     Some(Heritage { ruins, langs: ((f64::from(h.langs) * keep) as u32).max(1), diaspora: (f64::from(h.diaspora) * keep) as u32, carry: false, ..h.clone() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tree::Tag;
+    use super::*;
+    use crate::{stream, DOM_CIV};
+
+    const START: f64 = 3.0e6;
+
+    /// Three bodies of the home system and three other stars, all alive all the time.
+    fn sky() -> Vec<SpaceTarget> {
+        (0..6u64)
+            .map(|i| {
+                let same = i < 3;
+                SpaceTarget {
+                    key: 1001 + i,
+                    path: [0; 5],
+                    system: if same { 0 } else { i },
+                    ly: if same { 1e-5 * (i + 1) as f64 } else { 4.0 * i as f64 },
+                    same,
+                    born: 0.0,
+                    dies: 1.0e12,
+                    ocean: None,
+                    minds_from: None,
+                }
+            })
+            .collect()
+    }
+
+    /// A living civilisation that carries every reachable node of a planet with rare elements into an
+    /// epoch with or without them.
+    fn spacefaring(seed: u64, rare: bool, natives: bool) -> Chronicle {
+        let rich = {
+            let p = crate::civ::tests::earth(Some(1_000_000.0)).profile(0);
+            CivProfile { tags: p.tags | Tag::Rare.bit(), ..p }
+        };
+        let know = tree::reach_mask(rich.tags, rich.ban);
+        assert_ne!(know & tree::SHIPS, 0, "the heritage knows ships");
+        let h = Heritage { ruins: 0.0, ever: know, last: know, langs: 1, diaspora: 0, lead: rich.lead, peak: 0, carry: true, pop: 0.9, stab: 0.9, ineq: 0.15, stores: (1.0, 1.0, 1.0) };
+        let profile = if rare { rich } else { CivProfile { tags: rich.tags & !Tag::Rare.bit(), ..rich } };
+        simulate(&SimInput {
+            stream: stream(seed, DOM_CIV).sub((3u64, 1u32)),
+            profile: &profile,
+            span: 5.0e5,
+            heritage: Some(&h),
+            gifts: &[],
+            targets: &sky(),
+            minds: &|_, _| natives,
+            start: START,
+            doom: false,
+        })
+    }
+
+    #[test]
+    fn carried_ships_that_cannot_be_built_here_launch_nothing() {
+        let mut founded = 0;
+        for seed in 0..16 {
+            let poor = spacefaring(seed, false, false);
+            assert!(poor.stuck && poor.masks[0].0 & tree::SHIPS != 0, "ships are known at the start and out of reach");
+            assert!(poor.colonies.is_empty(), "seed {seed}: {:?}", poor.colonies);
+            // The same civilisation with rare elements does launch.
+            let rich = spacefaring(seed, true, false);
+            assert!(!rich.stuck);
+            founded += rich.colonies.len();
+        }
+        assert!(founded > 0);
+    }
+
+    #[test]
+    fn a_contact_names_the_planet_met() {
+        let sky = sky();
+        let (mut met, mut founded) = (0, 0);
+        for seed in 0..16 {
+            let c = spacefaring(seed, true, true);
+            let of = |kind: CivEventKind| c.events.iter().filter(move |e| e.kind == kind);
+            for e in of(CivEventKind::Contact) {
+                assert!(sky.iter().any(|t| t.key == e.arg), "seed {seed}: {e:?} names no target");
+                met += 1;
+            }
+            for e in of(CivEventKind::Colony) {
+                let col = &c.colonies[e.arg as usize];
+                assert_eq!(col.start, e.age);
+                // Everybody has natives here, so the ship that founded the colony met them on arrival.
+                assert!(of(CivEventKind::Contact).any(|m| m.age == e.age && m.arg == col.to), "seed {seed}: {col:?}");
+                founded += 1;
+            }
+        }
+        assert!(founded > 0 && met > founded, "some contacts found no colony: {met} contacts, {founded} colonies");
+    }
 }
