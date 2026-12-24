@@ -77,3 +77,10 @@ Notes for the architecture / downstream crates (no action needed from we-core):
   (then truncate to `MAX_VOLCANOES`). This changes cataclysm boundary rates, so the related goldens need
   re-blessing with a BLESS_LOG.md entry, and a DECISIONS.md note.
 - OPEN: item 6 (ARCHITECTURE.md column list) - ARCHITECTURE.md is outside this crate's edit scope.
+
+## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
+
+- RESOLVED: item 6 - ARCHITECTURE.md section 3.1 lists every field of `Columns`, the [NEW] columns
+  (`t_month_c`, `precip_share`, `npp_g_m2_y`, `soil_texture`, `soil_depth_m`, `endorheic`) and the renamed
+  solstice columns. Test `tests::architecture_lists_every_column` compares that list with the serialized
+  `Columns` fields, so the document cannot drift from the struct.
