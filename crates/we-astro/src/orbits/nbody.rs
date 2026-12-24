@@ -804,7 +804,10 @@ impl NBodyEphemeris {
             return Err(EPHEMERIS_STEP_LIMIT);
         }
         let n = (steps as usize).max(1);
-        let mut times: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        // The formula rounds: at i = n it can miss t1 by some ulps on either side, so t1 itself is
+        // the last time and no earlier one is past it.
+        let mut times: Vec<f64> = (0..n).map(|i| (t0 + (t1 - t0) * i as f64 / n as f64).min(t1)).collect();
+        times.push(t1);
         // Equal times (t1 == t0, or a step below the resolution of f64 at t0) would leave an
         // interval of length 0 to interpolate in.
         times.dedup();
@@ -1162,9 +1165,11 @@ mod tests {
             assert_eq!(NBodyEphemeris::build(&sys, t0, t1, step).map(|e| e.result), Err(EPHEMERIS_STEP_LIMIT), "{t0}..{t1} by {step}");
         }
         // An empty span is one frame, and steps below the resolution of t give no equal frames:
-        // both used to interpolate over an interval of length 0 and return NaN.
-        for (t0, t1, step) in [(0.0, 0.0, 0.01), (1e6, 1e6 + 1e-9, 1e-11)] {
+        // both used to interpolate over an interval of length 0 and return NaN. On [0, 0.208] the
+        // last frame used to be an ulp before t1, so that the state at t1 was an error.
+        for (t0, t1, step) in [(0.0, 0.0, 0.01), (1e6, 1e6 + 1e-9, 1e-11), (0.0, 0.208, 0.01)] {
             let eph = NBodyEphemeris::build(&sys, t0, t1, step).unwrap();
+            assert_eq!(eph.result.frames.last().map(|f| f.t_yr), Some(t1), "{t0}..{t1}");
             assert!(eph.result.frames.windows(2).all(|w| w[0].t_yr < w[1].t_yr), "{t0}..{t1}");
             let (s, a) = (eph.state("Earth", t1).unwrap(), sys.state("Earth", t1).unwrap());
             assert!(s.r.iter().chain(&s.v).all(|x| x.is_finite()), "{s:?}");
