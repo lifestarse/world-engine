@@ -54,6 +54,23 @@ the same wave can be built in parallel.
 * One `thiserror` error enum per crate; no panics on data paths.
 * No prose output, no LLM hooks, no file I/O below `we-world` (except the stores in `we-core`).
 * Do not edit another crate; request the change from its owner.
+* An `#[ignore]` needs a reason that names the `cargo test` command running the test.
 
 Allowed external crates: serde, serde_json, thiserror, blake2, libm, smallvec, indexmap, clap (we-cli only),
 proptest (dev only).
+
+## Full check run
+
+`cargo test --workspace` is the default suite. [../scripts/check.sh](../scripts/check.sh) is the full run; the
+repository has no CI service, so run it before a release or a merge of a large change:
+
+| Stage | Runs |
+|---|---|
+| `default` | `cargo test --workspace` |
+| `nbody` | `we-astro` with `--features nbody` |
+| `ignored` | every `#[ignore]` test, in release: slow sweeps and wall-clock performance targets |
+| `release-goldens` | the golden tests of `we-world` in release, against the same json as the default stage |
+
+`scripts/check.sh` runs all stages, `scripts/check.sh <stage>...` some of them. It exits non-zero when any stage
+fails, refuses to start when `WE_BLESS` is set, and sets `CI=1` so that the golden harness refuses a bless too.
+`CARGO=/path/to/wrapper scripts/check.sh` runs it through a cargo wrapper; `CARGO_TARGET_DIR` works as usual.

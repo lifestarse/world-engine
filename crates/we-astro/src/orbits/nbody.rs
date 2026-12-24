@@ -857,11 +857,9 @@ mod tests {
     }
 
     /// Full-scale port of `verify_stability planets` (top 4 of 200 seeds, 200 kyr, 40 frames).
-    /// Slow (tens of millions of Wisdom-Holman steps, about 78 s in the optimized test profile).
-    /// Not part of the default run; schedule it in the pre-release/nightly pass:
-    /// `cargo test -p we-astro --features nbody -- --ignored`.
+    /// Tens of millions of Wisdom-Holman steps; not part of the default run, but of `scripts/check.sh`.
     #[test]
-    #[ignore]
+    #[ignore = "slow (over a minute); run with: cargo test --release -p we-astro --features nbody verify_planets_full_spec -- --ignored"]
     fn verify_planets_full_spec() {
         for r in verify_planets(0..200, 4, 200_000.0, 40).unwrap() {
             assert_eq!(r.report.crossing_frames, 0, "{r:?}");
