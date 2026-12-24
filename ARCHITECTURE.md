@@ -76,7 +76,7 @@ Contents
 | Config | Typed, immutable structs with spec defaults; `Option` fields mean "undecided, produces a Gap" |
 | Controllers | `attach(person)` -> `observe` -> `submit(intent)`; the engine never waits, a silent controller defers to the NPC policy |
 | Scenes | Run in place on the world state (no world copy, no merge); opened automatically when fine resolution matters |
-| Book canon | Dropped. The Wanderer / anchoring / star-tube mechanics of s02 are an optional, off-by-default feature of `we-cosmos` |
+| Book canon | Dropped. The Wanderer / WorldLaws / anchoring / star-tube mechanics of s02 are not implemented, with no feature flag (DECISIONS.md 2) |
 | Prose | None. Every output is typed data; rendering to any language is a client concern outside the workspace |
 | Parallelism | Single-threaded by default; results must not depend on thread count. `rayon` may be added later behind a feature for ordered parallel maps only |
 
@@ -135,7 +135,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes | p6 (all but 3.17) | core | 4 300 |
 | 6 | `we-names` | 1 | Procedural proto-languages and daughters, word and name generation, optional real-name bank, orthography and inflection plugins, name registry | s05 | core | 3 800 |
 | 7 | `we-planet` | 1 | Star/body/interior/atmosphere records, icosphere grid, plates, relief, sea level, erosion, climate, hydrology, biomes, resources, sub-cell sampling, channel geometry, validation, fingerprint | s03 (planet half: 2.1-2.7, 3.1-3.25, 4.1) | core | 5 000 |
-| 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). Feature `wanderer`: trajectory and tube | s02 (2.5-2.6, 3.4-3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
+| 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). No `wanderer` feature: trajectory and tube are dropped (DECISIONS.md 2) | s02 (2.5-2.6, 3.4-3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
 | 9 | `we-body` | 2 | One organism: generation, needs, reserves, exertion, thermal, immersion, wounds and bleeding, healing, illness, substances, arousal and pain, capability read-outs, animals | s06 | core, contracts, checks | 9 500 |
 | 10 | `we-perception` | 2 | `senses`: five channels at discrete levels, attention, bearing, recognition, labels, language understanding. `knowledge`: sealed per-agent ledger, forgetting, telling, rumor, experiments, `AgentPort` | s08 | core, contracts, checks | 6 500 |
 | 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
@@ -155,6 +155,24 @@ only that part. LoC is the readers' estimate of the Rust size.
 Total about 150 000 lines. The count is three above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
 work that can run in parallel.
+
+### 3.1 `we-planet` cell columns (as built, `we_planet::Columns`)
+
+`Columns` (crates/we-planet/src/planet.rs) is a struct of arrays, one entry per icosphere cell, part of the
+fingerprinted `PlanetData` (s03 3.25). Rounding is part of the stored model (s03 3.20). The s03 sketch columns
+are kept, with these changes:
+
+* **Renamed solstice columns** (s03 7.5): `t_north_summer_c` (declination +obliquity, Python `t_jul_c`) and
+  `t_south_summer_c` (declination -obliquity, Python `t_jan_c`).
+* **[NEW] columns**: `t_month_c: [f64; 12]` (monthly mean temperatures, C, s03 8.5), `precip_share: [f64; 12]`
+  (share of annual precipitation per month, s03 8.5), `npp_g_m2_y` (net primary productivity, g m-2 yr-1,
+  s03 8.6), `soil_texture: SoilTexture` and `soil_depth_m` (s03 8.7), `endorheic: bool` (cell belongs to a
+  closed basin).
+
+Full field list: `elev_m`, `surface_m`, `sea`, `ice`, `wetland`, `sea_id`, `land_id`, `lake`, `river`, `next`,
+`flow_km3y`, `plate`, `continental`, `boundary`, `boundary_dist`, `volcano`, `t_mean_c`, `t_north_summer_c`,
+`t_south_summer_c`, `t_month_c`, `precip_share`, `precip_mm`, `pet_mm`, `runoff_mm`, `wind_u`, `wind_v`, `biome`,
+`res` (nine columns indexed by `Resource`), `npp_g_m2_y`, `soil_texture`, `soil_depth_m`, `endorheic`.
 
 
 ---
@@ -1888,7 +1906,7 @@ one simulated day of a 500-person settlement, a 20-fighter moment), not part of 
 | 15 | s04 covers only parts A, B, K | See open question 1. Until the missing parts are specified, `we-society` implements law, muster, sides, status and home generation from s01 3.14 and w1 3.18, 3.22-3.24, and runs the history in the "Emergent" mode of s04 8.2 (no dependency on the unspecified chronicle) |
 | 16 | SQLite record, zlib-hashed snapshots, Russian row tags | `EventStore` trait with memory and directory stores; hashes over canonical JSON; English enum tags |
 | 17 | String ids with meaning ("mother", "hero", "res.<building>...") | Typed u64 ids; kinship is a relation graph; natural keys only feed `derive_id` |
-| 18 | Hidden world laws, Wanderer, anchoring, body capture, the 1000 c journey and star tube (s02 2.5, 3.4, 3.6, 3.7; w1 3.34) | Book canon: not part of the default engine. Kept only as the optional feature `wanderer` of `we-cosmos` (trajectory and tube as pure functions), wired to nothing |
+| 18 | Hidden world laws, Wanderer, anchoring, body capture, the 1000 c journey and star tube (s02 2.5, 3.4, 3.6, 3.7; w1 3.34) | Book canon: dropped, with no feature flag (owner decision, DECISIONS.md 2). `we-cosmos` has no `wanderer` feature and no trajectory or tube code; the s02 6 tube invariants have no counterpart |
 | 19 | [NEW] proposals inside the specs | Structural ones named in this document are adopted (typed ids, effects, LOD, controller API, scenes in place, single calendar). Behavioural ones (new needs, trade flows, real dynasties, weather overlays...) are implemented behind config flags that default to the Python-parity behaviour unless the spec marks the old behaviour as a bug |
 
 Dropped everywhere: LLM prompts and parsers, Russian word tables and morphology (kept only as the optional
@@ -1935,8 +1953,8 @@ Notes for the orchestrator:
 1. **s04 is incomplete.** Parts C (civilisation chronicle and knowledge tree), D (sides, status, law), E
    (muster, command, engagement, allocation, group scenes), F (service facade, first home) and the polity
    test files were not read. Five reader tasks are needed before wave 3. Decision 15 is the fallback.
-2. **Wanderer mechanics.** Dropped by default as book canon (decision 18). Confirm, or ask for it as a
-   first-class optional "observer that moves between worlds".
+2. **Wanderer mechanics.** Answered (DECISIONS.md 2): dropped as book canon, with no feature flag
+   (decision 18).
 3. **No Python bit-compatibility** (decision 1). Confirm that reproducing Python outputs number for number is
    not wanted anywhere (dice, names, planets, histories).
 4. **Names.** Default orthography is Latin with no inflection; the Russian Cyrillic orthography and declension
@@ -1984,7 +2002,7 @@ this section wins.
 | `sim/society/scene_social.py` | social reactions inside a scene | society system of `we-links` (w2 3.9), calling `we-society` rules |
 | `sim/society/{first_home,service_home,service_place,service_map}` | birthplace, home and household generation, place lookup | generation rules in `we-society`; materialising into `WorldState` in `we-sim` (w1 3.17-3.18) |
 | `sim/society/{chronicle,tree,civ_link}` | civilisation chronicle, knowledge tree, rung -> tech tier | `we-society::civ` (see C2) |
-| `sim/laws/*`, `sim/cosmos/{trajectory,tube}.py`, `sim/compat/hidden_rules.py` | hidden laws, anchor, Wanderer | feature `wanderer` only (decision 18) |
+| `sim/laws/*`, `sim/cosmos/{trajectory,tube}.py`, `sim/compat/hidden_rules.py` | hidden laws, anchor, Wanderer | dropped, no feature flag (decision 18, DECISIONS.md 2) |
 | `sim/compat/*`, `sim/world/society_enemy_words.py`, `sim/world/world_text.py` (prose part) | re-export shims, Russian word lists | dropped |
 
 ### C2. Gap: the tech tier has no source until s04 part C is written

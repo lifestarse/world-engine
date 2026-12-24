@@ -97,3 +97,14 @@ Nothing here blocks the crate; each item is worked around locally as noted.
 - Tests: `tests/chain.rs::default_genesis_models_build_at_subdivision_5` is no longer `#[ignore]`d (about 10 s
   under the test profile). `tests/golden.rs::frozen_weather_output` is a NEW baseline golden of the hourly
   weather output (the model fingerprint only hashes the weather engine's climate input); it is not a re-bless.
+
+## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
+
+- RESOLVED: item 13 - ARCHITECTURE.md (decisions at a glance, crate row 8, section 12 decision 18, open question 2,
+  porting table) now says the Wanderer / WorldLaws / anchoring / trajectory / tube are dropped with no feature
+  flag, as DECISIONS.md 2 says. The s02 6 tube invariants have no counterpart, and that is now stated there.
+- OPEN (low priority, performance only, deliberately not done): item 9. `we_planet::describe` is grid-free
+  (star, body, interior, atmosphere only), so each extra sky-judge call is cheap next to `generate`. Each
+  iteration also changes the planet inputs (moons, obliquity, rotation, lock), so the body physics would be
+  recomputed inside a callback anyway. A callback entry point would add we-planet API for little gain; revisit
+  only if a profile shows `chain::judge` as hot.
