@@ -66,6 +66,8 @@ pub use word::WordTrace;
 /// Version of the generator algorithms; enters `NameService::generator_hash`. Bump on any change of output.
 /// 3: bank feminine surnames also change the native `src` (B2), invalid plugin forms are frozen.
 /// 4: a patronymic or an epithet that cannot be composed is an error; the name used to come back without it.
+///    A married person who takes the spouse's surname (`MarriageRule::Take`) no longer needs the word of the own
+///    line, so a birth surname that cannot be composed no longer makes that name an error.
 pub const GENERATOR_VERSION: u32 = 4;
 
 /// RNG domains of this crate (ARCHITECTURE.md 5.3).

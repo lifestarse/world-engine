@@ -33,7 +33,7 @@ use we_contracts::scene::SceneSpec;
 use we_core::id::{EventSeq, PersonId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
-use we_world::{BodyFilter, ControlMode, Engine, StepReport};
+use we_world::{BodyFilter, ControlMode, Engine, RollbackError, StepReport};
 
 /// Protocol version of the envelope (`hello.protocol`).
 pub const PROTOCOL: u32 = 1;
@@ -216,6 +216,8 @@ pub struct Server<S: EventStore> {
     done: bool,
     /// Controllers the last `step` / `advance` reported as waiting: a `step` that follows
     /// without a decision from them defers them (ARCHITECTURE.md 9.3/9.4: the engine never waits).
+    /// Belongs to the line it was reported on: a rollback restores the controller counter too, so
+    /// an id of the abandoned line can name another controller afterwards.
     pending: Vec<ControllerId>,
 }
 
@@ -521,8 +523,19 @@ impl<S: EventStore> Server<S> {
             "save_points" => Ok(reply(json!({"save_points": save_points(e)?}))),
             "rollback" => {
                 let to: u64 = take(&req, "to")?;
-                e.rollback(EventSeq(to))
-                    .map_err(|x| ProtoError::new(rollback_code(&x), x.to_string()))?;
+                let before = e.head();
+                let done = e.rollback(EventSeq(to));
+                // A failed commit after the rewind (its branch row moved the head) leaves the
+                // world on the restored line as well; every other refusal leaves it as it was.
+                let restored = match &done {
+                    Ok(()) => true,
+                    Err(RollbackError::Commit(_)) => e.head() > before,
+                    Err(_) => false,
+                };
+                if restored {
+                    self.pending.clear();
+                }
+                done.map_err(|x| ProtoError::new(rollback_code(&x), x.to_string()))?;
                 Ok(reply(json!({
                     "now": val(&e.now()),
                     "head": e.head().0,
@@ -644,8 +657,60 @@ pub fn run<S: EventStore>(
 mod tests {
     use super::*;
     use crate::unreadable::Unreadable;
-    use we_core::record::{MemStore, StoreError};
-    use we_world::EngineConfig;
+    use std::cell::Cell;
+    use we_core::canon::{self, Versions};
+    use we_core::record::{Head, MemStore, Record, Row, SnapshotWrite, StoreError};
+    use we_world::engine::SNAPSHOT_FORMAT;
+    use we_world::{EngineConfig, WorldEvent};
+
+    /// A store that fails one append, after `fail_after` more successful ones.
+    #[derive(Default)]
+    struct FailsLater {
+        inner: MemStore,
+        fail_after: Cell<Option<u32>>,
+    }
+
+    impl EventStore for FailsLater {
+        fn head(&self) -> Head {
+            self.inner.head()
+        }
+        fn append(
+            &mut self,
+            rows: &[Row],
+            snapshot: Option<&SnapshotWrite>,
+        ) -> Result<Head, StoreError> {
+            let left = self.fail_after.get();
+            self.fail_after.set(left.and_then(|n| n.checked_sub(1)));
+            if left == Some(0) {
+                return Err(StoreError::Io("injected append failure".into()));
+            }
+            self.inner.append(rows, snapshot)
+        }
+        fn rows(&self, from: EventSeq, to: EventSeq) -> Result<Vec<Row>, StoreError> {
+            self.inner.rows(from, to)
+        }
+        fn current_snapshot(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.current_snapshot()
+        }
+        fn kept_snapshot(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.kept_snapshot(seq)
+        }
+        fn kept_seqs(&self) -> Result<Vec<EventSeq>, StoreError> {
+            self.inner.kept_seqs()
+        }
+        fn put_checkpoint(&mut self, seq: EventSeq, bytes: &[u8]) -> Result<(), StoreError> {
+            self.inner.put_checkpoint(seq, bytes)
+        }
+        fn checkpoint(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.checkpoint(seq)
+        }
+        fn anchor(&self) -> Result<Option<Head>, StoreError> {
+            self.inner.anchor()
+        }
+        fn manifest(&self) -> Result<Option<Versions>, StoreError> {
+            self.inner.manifest()
+        }
+    }
 
     fn server(seed: u64, god: bool) -> Server<MemStore> {
         server_on(seed, god, MemStore::new())
@@ -795,6 +860,132 @@ mod tests {
         // The save point's own mark row is the fingerprint after the commit; the clock is back.
         assert_eq!(back[0]["now"], out[1]["now"]);
         assert_eq!(back[0]["fingerprint"], out[1]["fingerprint"]);
+    }
+
+    /// A save point of another build is named by its own code, not the general `rollback`, and the
+    /// refused request leaves the world and the record as they were (ARCHITECTURE.md 10.2, s05 8.10).
+    #[test]
+    fn rollback_over_the_protocol_names_a_save_point_of_another_build() {
+        let other_names = "5a".repeat(16);
+        let older = SNAPSHOT_FORMAT - 1;
+        let cases = [
+            ("names_generator", json!(other_names), "names_generator", other_names.clone()),
+            ("format", json!(older), "version_mismatch", format!("snapshot format {older}")),
+        ];
+        for (key, value, code, named) in cases {
+            // The save point is the genesis snapshot with one stamp changed; the current snapshot
+            // stays one of this build, so the world itself opens.
+            let mut record = Record::open(server(6, false).into_engine().into_store()).unwrap();
+            let current = record.load_snapshot().unwrap().expect("genesis writes a snapshot");
+            let mut snap: Value = serde_json::from_slice(&current).unwrap();
+            assert_ne!(snap[key], value, "{key}: the stamp is changed");
+            snap[key] = value;
+            let bytes = canon::to_canon_bytes(&snap).unwrap();
+            let seq = record.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap().seq;
+            record.commit(Some(SnapshotWrite { bytes: current, keep: false })).unwrap();
+            let e = Engine::open(record.into_store(), None).unwrap();
+            let mut s = Server::new(e, false);
+
+            let out = script(
+                &mut s,
+                &[
+                    json!({"op": "save_points"}),
+                    json!({"op": "fingerprint"}),
+                    json!({"op": "rollback", "to": seq.0}),
+                    json!({"op": "fingerprint"}),
+                ],
+            );
+            assert_eq!(out[0]["save_points"], json!([seq.0]), "{key}: {out:?}");
+            assert_eq!(out[2]["ok"], false, "{key}: {out:?}");
+            assert_eq!(out[2]["error"]["code"], code, "{key}: {out:?}");
+            let detail = out[2]["error"]["detail"].as_str().expect("a detail");
+            assert!(detail.contains(&named), "{key}: {detail}");
+            // Head, clock and fingerprint.
+            assert_eq!(out[1]["ok"], true, "{key}: {out:?}");
+            assert_eq!(out[3], out[1], "{key}: a refused rollback changes nothing");
+        }
+    }
+
+    /// Sends one request that must succeed; its response.
+    fn ask<S: EventStore>(s: &mut Server<S>, req: Value) -> Value {
+        let out = s.handle(&req.to_string()).swap_remove(0);
+        assert_eq!(out["ok"], true, "{req} -> {out}");
+        out
+    }
+
+    /// The first two people that can be embodied.
+    fn two_people<S: EventStore>(s: &mut Server<S>) -> [Value; 2] {
+        let out = ask(s, json!({"op": "candidates", "filter": {"limit": 2}}));
+        [0, 1].map(|i: usize| out["people"][i]["person"].clone())
+    }
+
+    /// Attaches `who` as controller 1 and steps up to its first decision; the step response.
+    fn attach_and_step<S: EventStore>(s: &mut Server<S>, who: &Value) -> Value {
+        let c = ask(s, json!({"op": "attach", "person": who}));
+        assert_eq!(c["controller"], 1, "{c}");
+        let r = ask(s, json!({"op": "step", "budget_ms": 3_600_000}));
+        assert_eq!(r["stopped"], "need_decision", "{r}");
+        assert_eq!(r["waiting"], json!([1]), "{r}");
+        r
+    }
+
+    /// `Deferred` rows on the live line.
+    fn deferrals<S: EventStore>(s: &Server<S>) -> usize {
+        let evs = s.engine().god().events_of::<WorldEvent>().unwrap();
+        evs.iter()
+            .filter(|w| matches!(w, WorldEvent::Deferred { .. }))
+            .count()
+    }
+
+    /// The controller counter goes back with the world, so controller 1 of the abandoned line and
+    /// controller 1 of the restored one are different sessions: the new one is asked first.
+    #[test]
+    fn a_rollback_forgets_who_was_waiting_on_the_abandoned_line() {
+        let mut s = server(6, false);
+        let [a, b] = two_people(&mut s);
+        let seq = ask(&mut s, json!({"op": "save_point"}))["seq"].clone();
+        attach_and_step(&mut s, &a);
+        ask(&mut s, json!({"op": "rollback", "to": seq}));
+        let step = attach_and_step(&mut s, &b);
+        assert_eq!(deferrals(&s), 0);
+
+        // The same requests without the abandoned line give the same world.
+        let mut straight = server(6, false);
+        ask(&mut straight, json!({"op": "save_point"}));
+        assert_eq!(attach_and_step(&mut straight, &b), step);
+        assert_eq!(
+            s.engine().fingerprint().expect("fingerprint"),
+            straight.engine().fingerprint().expect("fingerprint")
+        );
+    }
+
+    /// The world is on the restored line even when the commit of the `RolledBack` row fails.
+    #[test]
+    fn a_rollback_whose_last_commit_fails_forgets_the_abandoned_line_too() {
+        let mut s = server_on(6, false, FailsLater::default());
+        let [a, b] = two_people(&mut s);
+        let seq = ask(&mut s, json!({"op": "save_point"}))["seq"].clone();
+        attach_and_step(&mut s, &a);
+        // The rewind is appended, the `RolledBack` row after it is not.
+        s.engine().record().store().fail_after.set(Some(1));
+        let out = s.handle(&json!({"op": "rollback", "to": seq}).to_string());
+        assert_eq!(out[0]["error"]["code"], "commit_failed", "{out:?}");
+        assert!(s.engine().waiting().is_empty(), "the world went back");
+        attach_and_step(&mut s, &b);
+        assert_eq!(deferrals(&s), 0);
+    }
+
+    /// A refused rollback stays on the line: the controller that was asked and did not answer is
+    /// still deferred by the next step.
+    #[test]
+    fn a_refused_rollback_keeps_who_was_waiting() {
+        let mut s = server(6, false);
+        let [a, _] = two_people(&mut s);
+        attach_and_step(&mut s, &a);
+        let out = s.handle(&json!({"op": "rollback", "to": 999}).to_string());
+        assert_eq!(out[0]["error"]["code"], "not_kept", "{out:?}");
+        ask(&mut s, json!({"op": "step"}));
+        assert_eq!(deferrals(&s), 1);
     }
 
     #[test]

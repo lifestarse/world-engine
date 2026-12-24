@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use we_core::canon::Hash128;
 use we_core::id::EventSeq;
-use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
+use we_core::record::{EventStore, Record, Row, RowBody, StoreError, SEGMENT_ROWS};
 use we_core::time::Epoch;
 use we_cosmos::assembly::PlanetMaterialized;
 use we_names::NameService;
@@ -23,8 +23,10 @@ use we_names::NameService;
 impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
-    /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). The save's
-    /// record and snapshot formats, engine, RNG and embedded-data versions and its names generator
+    /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). A changed
+    /// configuration is stored at once, in a snapshot committed with the `Resumed` row: rows logged
+    /// from then on are replayed under the configuration they were made with, and only the tail
+    /// logged before the override may diverge. The save's record and snapshot formats, engine, RNG and embedded-data versions and its names generator
     /// hash (s05 8.10) must be this build's. Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
@@ -58,6 +60,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let cfg = cfg_override.unwrap_or_else(|| snap.cfg.clone());
+        let reconfigured = cfg != snap.cfg;
         let acts = Arc::new(ActsSetup::standard(snap.seed).map_err(GenesisError::Acts)?);
         let derived = genesis::derive(snap.seed, &snap.spec, &cfg)?;
         let (or, _gaps) = genesis::oracles(
@@ -125,7 +128,8 @@ impl<S: EventStore> Engine<S> {
             .fingerprint()
             .map_err(|x| LoadError::Snapshot(x.to_string()))?;
         e.emit(WorldEvent::Resumed { fingerprint });
-        e.commit(false, false)
+        // The stored snapshot has the old configuration; the rows to come are made under this one.
+        e.commit(reconfigured, false)
             .map_err(|x| LoadError::Replay(x.to_string()))?;
         Ok(e)
     }
@@ -283,8 +287,14 @@ impl<S: EventStore> Engine<S> {
     /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line. The save
     /// point is checked before the record is rewound, so a refused one changes neither the record
     /// nor the in-memory world. A save point of another snapshot format or names generator is
-    /// refused with the same typed errors as in `open` (ARCHITECTURE.md 10.2).
+    /// refused with the same typed errors as in `open` (ARCHITECTURE.md 10.2). The engine keeps its
+    /// own configuration: if the save point has another one, a snapshot with the engine's is
+    /// committed with the `RolledBack` row. An engine opened with `open_read_only` refuses every
+    /// rollback (`StoreError::ReadOnly`): the rewind itself writes to the record.
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError> {
+        if self.read_only {
+            return Err(StoreError::ReadOnly("engine opened read-only".into()).into());
+        }
         self.refuse_if_degraded().map_err(RollbackError::Commit)?;
         if !self.record.save_points()?.contains(&to) {
             return Err(RollbackError::NotKept(to));
@@ -294,6 +304,7 @@ impl<S: EventStore> Engine<S> {
         if probe.seed != self.seed || probe.spec != self.spec {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
+        let reconfigured = probe.cfg != self.cfg;
         let at = self.st.now;
         let bytes = self.record.rewind(to, at)?;
         self.load_snapshot(&bytes)
@@ -303,7 +314,8 @@ impl<S: EventStore> Engine<S> {
             .fingerprint()
             .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
         self.emit(WorldEvent::RolledBack { to, fingerprint });
-        self.commit(false, false)
+        // The rewind made the save point's bytes, with their configuration, the current snapshot.
+        self.commit(reconfigured, false)
             .map(|_| ())
             .map_err(|e| RollbackError::Commit(e.to_string()))
     }
@@ -480,6 +492,7 @@ mod tests {
     use we_core::canon;
     use we_core::id::WorldSeed;
     use we_core::record::{MemStore, SnapshotWrite};
+    use we_core::time::Span;
 
     fn bare(seed: u64) -> Engine<MemStore> {
         let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
@@ -487,13 +500,14 @@ mod tests {
         Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).expect("bare genesis")
     }
 
-    /// Rolls back to `to`, which must be refused before anything is written: the record head and
-    /// the in-memory world stay as they were.
+    /// Rolls back to `to`, which must be refused before anything is written: the record head, the
+    /// pending rows and the in-memory world stay as they were.
     fn refused_rollback(e: &mut Engine<MemStore>, to: EventSeq) -> RollbackError {
-        let head = e.record.head();
+        let (head, pending) = (e.record.head(), e.record.pending());
         let fp = e.fingerprint().expect("fingerprint");
         let err = e.rollback(to).expect_err("the save point is refused");
         assert_eq!(e.record.head(), head, "a refused rollback does not rewind the record");
+        assert_eq!(e.record.pending(), pending, "a refused rollback commits no pending row");
         assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback keeps the world");
         err
     }
@@ -553,6 +567,23 @@ mod tests {
             other => panic!("expected a version mismatch, got {other:?}"),
         }
         e.rollback(sp).expect("the save point of this format still restores");
+    }
+
+    /// A read-only engine writes nothing, whatever its store allows: `MemStore` takes every append,
+    /// so the engine itself has to refuse before the rewind.
+    #[test]
+    fn a_read_only_engine_refuses_a_rollback_before_the_rewind() {
+        let mut e = bare(14);
+        let sp = e.save_point().expect("save point");
+        e.advance(Span::hours(1)).expect("advance");
+        e.close().expect("close");
+        let mut ro = Engine::open_read_only(e.into_store(), None).expect("read-only open");
+        ro.advance(Span::hours(1)).expect("a read-only engine advances in memory");
+        assert!(ro.record.pending() > 0, "the in-memory run left rows a rewind would commit");
+        match refused_rollback(&mut ro, sp) {
+            RollbackError::Store(StoreError::ReadOnly(m)) => assert!(m.contains("read-only"), "{m}"),
+            other => panic!("expected a read-only refusal, got {other:?}"),
+        }
     }
 
     /// A save point of the same seed but another genesis spec is another world: it is refused

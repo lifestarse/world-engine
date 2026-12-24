@@ -128,7 +128,7 @@ fn a_read_only_open_reads_a_committed_snapshot_that_was_not_renamed() {
     assert_eq!(std::fs::read(&path).unwrap(), first, "nothing is repaired");
     assert_eq!(std::fs::read(&pending).unwrap(), second);
     drop(ro);
-    // A pending file that is not what the last row names belongs to no commit.
+    // A pending file that is not what the last snapshot mark names belongs to no commit.
     std::fs::write(&path, &second).unwrap();
     std::fs::write(&pending, b"{\"s\":3}").unwrap();
     let ro = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();

@@ -118,10 +118,12 @@ the pack). The `lang-ru` feature is not declared.
     compares the snapshot with `we_world::engine::names_generator()`).
   - Golden keys expected to move (derived from the code; no test was run). The reason is the same for
     each: SNAPSHOT_FORMAT 3 -> 4 and the new snapshot field names_generator (s05 8.10), whose value also
-    contains GENERATOR_VERSION (now 4). In most worlds no world state changes. Two cases change person names
+    contains GENERATOR_VERSION (now 4). In most worlds no world state changes. Four cases change person names
     too, which is a second reason for the same keys: a world whose settlement language draws
-    `SurnameRule::House` (one house name per household), and a person whose patronymic cannot be composed
-    (unnamed with a gap, before: named without it). Which golden worlds are concerned is not known before a run.
+    `SurnameRule::House` (one house name per household); a person whose patronymic cannot be composed
+    (unnamed with a gap, before: named without it); a person married under a `Take` language whose own line's
+    surname cannot be composed (named, before: unnamed); and a person with a sibling who cannot be named
+    (named, before: unnamed). Which golden worlds are concerned is not known before a run.
     - `crates/we-world/tests/golden/genesis.json`: `genesis`, `after_30h`.
     - `crates/we-world/tests/golden/scenes.json`: `controlled_seed9`, `fight_seed5`.
     - `crates/we-world/tests/golden/matrix.json`:
@@ -139,11 +141,19 @@ the pack). The `lang-ru` feature is not declared.
   household, DECISIONS 24); before, everybody had a family name of their own. Test:
   `a_household_shares_its_house_name`. `vital::name_request` also generates only the relatives' words that the
   convention uses, so a relative who cannot be named fails only the names that need him. Test:
-  `a_relative_who_cannot_be_named_matters_only_where_the_name_uses_him`.
+  `a_relative_who_cannot_be_named_matters_only_where_the_name_uses_him`. The same holds for siblings:
+  `vital::name_record` leaves a sibling who cannot be named out of the uniqueness group (s05 8.6), and a sibling
+  whose married name alone fails still holds the given name from before the marriage. Tests:
+  `a_sibling_who_cannot_be_named_does_not_unname_the_others`,
+  `a_sister_without_a_married_name_still_holds_her_given_name`. The choice of the grandparent is tested by
+  `a_namesake_has_the_given_name_of_the_grandparent_drawn`.
 - CHANGED: `NameService::person_name` returns `NameError::Exhausted` (kind `patronymic` or `epithet`) when that
   part cannot be composed; before, the name came back without it. `GENERATOR_VERSION` is 4 for this reason;
   every name that still composes is unchanged. Tests: `a_patronymic_that_cannot_be_composed_is_an_error`,
   `an_epithet_that_cannot_be_composed_is_an_error` (src/service.rs).
+- CHANGED: `person_name` generates the own line's surname only where the name uses it (not for a married person
+  under `MarriageRule::Take`), so a birth surname that cannot be composed fails only the names that contain it.
+  Test: `a_birth_surname_that_cannot_be_composed_fails_only_the_names_that_use_it` (src/service.rs).
 - OPEN: the people of the entry above stay unnamed (gap `sim.names.person`). Needed: try the spare patronymic
   morphemes of the language before giving the error. Done when: a test shows a person named with a second
   morpheme where the first gives only forbidden texts. This changes generated names, so it needs another
@@ -182,7 +192,9 @@ the pack). The `lang-ru` feature is not declared.
     or `father`, so a roster child gets a family name of his own line, no patronymic and no sibling
     uniqueness; also, when the head died before the household was materialised, its members have no head and
     share no house name. Sibling uniqueness has the same fault: a newborn is compared with the re-derived
-    names of the siblings, not with the stored ones.
+    names of the siblings, not with the stored ones. (f) Names are resolved in id order and person ids are
+    hashes, not birth order, so a newborn with a smaller id than a living elder sibling is not compared with him
+    at all and can get his stored given name.
   - Needed: leave `init.name` unset for generated genesis kin, so that `name_people` names them through
     `vital::person_name`; register a spec name as a `NameRegistry` override that `name_request` reads for
     parents and spouse; take a relative's name parts from the record that was given, not from a shallower new
@@ -191,7 +203,8 @@ the pack). The `lang-ru` feature is not declared.
   - Done when: a test shows that a roster child has the head's Family part in a patrilineal language; and a
     test shows that a newborn of a genesis husband, in a patrilineal language with patronymics,
     has the family name and the patronymic base found in the father's stored name, and the same for a parent
-    named in the spec. This changes generated names, and for (e) heredity too (`make_profile`), so world-state
+    named in the spec; and a we-sim test shows that a newborn with a smaller id than a named living sibling gets a
+    different given name. This changes generated names, and for (e) heredity too (`make_profile`), so world-state
     goldens move for that reason.
   - Owner: we-world and we-sim, with we-names.
 - OPEN: `SocietyEngine::name` / `person_name` (we-society engine.rs) replace a `NameError` by a placeholder

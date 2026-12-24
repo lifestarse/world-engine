@@ -54,8 +54,11 @@ we-core declares `rust-version = "1.89"` (`std::fs::File::try_lock`). Suggest
   we-checks `approx` and we-mind `mood`; the copy `mood::rdiv_even` is deleted).
 - CHANGED: `DirStore::current_snapshot` reads the committed `snapshot.json.pending` of an interrupted commit, and
   `DirStore::kept_seqs` reports a `kept` directory that cannot be listed (before: an empty list).
-- OPEN: a failed snapshot rename in `DirStore::append` is lost if the same writer then commits rows without a
-  snapshot. The pending file is matched only against the last row of the log, so the next `recover` deletes it
-  as an orphan and the save is `corrupt` (the mark names the deleted snapshot). Needed: match the pending file
-  against the last `Snapshot` mark, or retry the rename before the next append. Done when: a test with a failed
-  rename, a later commit without a snapshot and a reopen loads the marked snapshot. Owner: we-core.
+- RESOLVED: a failed snapshot rename in `DirStore::append` was lost when the same writer then committed again. The
+  pending file is now matched against the last `Snapshot` mark of the log, not its last row, and the rename is
+  finished before the next append touches any file (`finish_pending_rename`); while it cannot be finished, that
+  append is refused with the io error. So neither later rows nor the next snapshot can destroy a committed pending
+  snapshot. `anchor_lag` keeps reporting the failed rename (before: cleared when an older `snapshot.json`
+  existed). Tests in `record.rs`: `a_committed_pending_snapshot_survives_later_rows`,
+  `a_failed_snapshot_rename_is_finished_before_rows_without_a_snapshot`,
+  `a_failed_snapshot_rename_survives_a_failed_commit_of_the_next_snapshot`.

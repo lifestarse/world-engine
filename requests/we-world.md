@@ -185,6 +185,13 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
 
+- CHANGED: opening a save with a changed configuration commits a snapshot with the `Resumed` row, and a rollback to
+  a save point of another configuration commits one with the `RolledBack` row. Before, the current snapshot kept
+  the old configuration, so an unclosed save replayed the later rows under it. Tests in tests/persist.rs:
+  `a_changed_config_is_stored_when_the_save_is_opened_with_it`,
+  `a_rollback_to_a_save_point_of_another_config_stores_the_config_of_the_engine`.
+- CHANGED: an engine from `Engine::open_read_only` refuses a rollback (`StoreError::ReadOnly`) before the rewind.
+  Test: `a_read_only_engine_refuses_a_rollback_before_the_rewind` (src/persist.rs).
 - OPEN: `Versions.data` is the constant `canon::hash128(b"we-world.data.v1")` (`data_hash` in
   crates/we-world/src/engine.rs), not a hash of the embedded tables (ARCHITECTURE.md 10.1). Editing any embedded
   table except we-names meanings.tsv (covered by `names_generator`) without bumping it lets `Engine::open`

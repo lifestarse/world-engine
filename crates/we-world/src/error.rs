@@ -53,7 +53,8 @@ pub enum LoadError {
     NamesGenerator { save: Hash128, engine: Hash128 },
 }
 
-/// Rollback failed; the in-memory world is unchanged (w1 3.32.3).
+/// Rollback failed; the in-memory world is unchanged (w1 3.32.3), except when the `RolledBack` row
+/// could not be committed after the rewind (`Commit`): the world is then on the restored line.
 #[derive(Debug, thiserror::Error)]
 pub enum RollbackError {
     #[error("store: {0}")]

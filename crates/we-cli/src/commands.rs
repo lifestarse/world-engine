@@ -451,7 +451,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     if let Some(p) = manifest_problem {
         problems.push(json!(p));
     }
-    // Whether the current snapshot is the one the log names.
+    // Whether the stamps of the current snapshot are believed. The checks are those of
+    // `Engine::open` before it decodes a snapshot, in its order: the log and manifest.json agree on
+    // the build that wrote the save, and the snapshot is the one the log names.
     let mut snapshot_sound = false;
     let report = match Record::open(store) {
         Ok(rec) => {
@@ -460,8 +462,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             for p in &rep.problems {
                 problems.push(val(p));
             }
-            // `rec.verify()` lists every error of this load as `snapshot_hash`.
-            snapshot_sound = rec.load_snapshot().is_ok();
+            // `rec.verify()` lists every error of the first check as `manifest_mismatch` or
+            // `manifest_missing` and every error of the second as `snapshot_hash`.
+            snapshot_sound = rec.versions().is_ok() && rec.load_snapshot().is_ok();
             // An error here is the problem `kept_missing` of `rec.verify()`.
             let save_points = match rec.save_points() {
                 Ok(v) => json!(v.iter().map(|s| s.0).collect::<Vec<_>>()),
@@ -482,8 +485,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"ok": false, "error": err.to_string()})
         }
     };
-    // The stamps of a damaged snapshot are not believed: that save is already a verification
-    // failure (`snapshot_hash` or `open` above), whatever format number or hash it shows.
+    // Stamps that are not believed are not reported either: the save already has its problem above
+    // (`manifest_mismatch`, `manifest_missing`, `snapshot_hash` or `open`), whatever format number
+    // or hash its snapshot shows.
     let facts = if snapshot_sound {
         SnapshotFacts::read(saved_snapshot(&a.dir))
     } else {
@@ -680,7 +684,7 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 mod tests {
     use super::*;
     use crate::args::SpanArgs;
-    use crate::error::EXIT_RUNTIME;
+    use crate::error::{EXIT_RUNTIME, EXIT_USAGE};
     use std::path::PathBuf;
     use we_core::canon;
     use we_core::record::{MemStore, SnapshotWrite};
@@ -794,8 +798,7 @@ mod tests {
         let current = new_save("manifest-current");
         let older = std::env::temp_dir()
             .join(format!("we-cli-cmd-{}-manifest-older", std::process::id()));
-        let _ = std::fs::remove_dir_all(&older);
-        let bytes = DirStore::open_read_only(&current)
+        let sound = DirStore::open_read_only(&current)
             .unwrap()
             .current_snapshot()
             .unwrap()
@@ -804,75 +807,93 @@ mod tests {
             engine: "0.0.0".into(),
             ..we_world::engine::versions()
         };
-        let mut record = Record::open(DirStore::create(&older, &versions).unwrap()).unwrap();
-        record.stamp(versions).unwrap();
-        record
-            .commit(Some(SnapshotWrite { bytes, keep: false }))
-            .unwrap();
-        drop(record);
-        std::fs::copy(current.join("manifest.json"), older.join("manifest.json")).unwrap();
-
-        let (exit, v) = verify(&older, false);
-        assert_eq!(exit, EXIT_VERIFY, "{v}");
-        assert_eq!(v["versions"]["match"], true, "{v}");
-        assert_eq!(v["problems"], json!(["manifest_mismatch"]), "{v}");
-        let (exit, v) = verify(&older, true);
-        assert_eq!(exit, EXIT_VERIFY, "{v}");
-        assert_eq!(v["problems"], json!(["manifest_mismatch", "replay"]), "{v}");
-        assert_eq!(v["replay"]["error"]["code"], "manifest_mismatch", "{v}");
-
-        // The same save, the same answer: a read-only open, a writable one and an in-memory copy.
-        let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
-        let mut io = Io {
-            input: &mut input,
-            out: &mut out,
-            pretty: false,
-        };
-        let opened = [
-            (
-                "inspect",
-                cmd_inspect(&InspectArgs {
-                    dir: older.clone(),
-                    what: None,
-                }),
-            ),
-            ("run", cmd_run(&run_args(&older, 1, None), &mut io)),
-            (
-                "run --save-every",
-                cmd_run(&run_args(&older, 1, Some(100)), &mut io),
-            ),
-            (
-                "config --dir",
-                cmd_config(&ConfigArgs {
-                    pending: false,
-                    defaults: false,
-                    bare: false,
-                    dir: Some(older.clone()),
-                    config: None,
-                }),
-            ),
-            (
-                "serve --dry-run",
-                cmd_serve(
-                    &ServeArgs {
-                        dir: older.clone(),
-                        god: false,
-                        dry_run: true,
-                    },
-                    &mut io,
-                ),
-            ),
-            (
-                "rollback",
-                cmd_rollback(&RollbackArgs {
-                    dir: older.clone(),
-                    to: None,
-                }),
-            ),
+        // Nor does a stamp of the snapshot, which no command reads from a damaged save.
+        let stamps = [
+            ("the stamps of this build", None),
+            ("another format", Some(("format", json!(SNAPSHOT_FORMAT - 1)))),
+            ("another names generator", Some(("names_generator", json!("5a".repeat(16))))),
         ];
-        for (name, result) in opened {
-            let e = result.expect_err(name);
-            assert_eq!((e.exit, e.code), (EXIT_VERIFY, "manifest_mismatch"), "{name}: {e}");
+        for (case, stamp) in stamps {
+            let mut snap: Value = serde_json::from_slice(&sound).unwrap();
+            if let Some((key, value)) = stamp {
+                snap[key] = value;
+            }
+            let bytes = canon::to_canon_bytes(&snap).unwrap();
+            let _ = std::fs::remove_dir_all(&older);
+            let mut record = Record::open(DirStore::create(&older, &versions).unwrap()).unwrap();
+            record.stamp(versions.clone()).unwrap();
+            record
+                .commit(Some(SnapshotWrite { bytes, keep: false }))
+                .unwrap();
+            drop(record);
+            std::fs::copy(current.join("manifest.json"), older.join("manifest.json")).unwrap();
+
+            let (exit, v) = verify(&older, false);
+            assert_eq!(exit, EXIT_VERIFY, "{case}: {v}");
+            assert_eq!(v["versions"]["match"], true, "{case}: {v}");
+            assert_eq!(v["problems"], json!(["manifest_mismatch"]), "{case}: {v}");
+            for stamp in ["snapshot_format", "names_generator"] {
+                let stamp = &v["versions"][stamp];
+                assert_eq!((&stamp["save"], &stamp["match"]), (&Value::Null, &Value::Null), "{case}: {v}");
+            }
+            let (exit, v) = verify(&older, true);
+            assert_eq!(exit, EXIT_VERIFY, "{case}: {v}");
+            assert_eq!(v["problems"], json!(["manifest_mismatch", "replay"]), "{case}: {v}");
+            assert_eq!(v["replay"]["error"]["code"], "manifest_mismatch", "{case}: {v}");
+
+            // The same save, the same answer: a read-only open, a writable one and an in-memory copy.
+            let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
+            let mut io = Io {
+                input: &mut input,
+                out: &mut out,
+                pretty: false,
+            };
+            let opened = [
+                (
+                    "inspect",
+                    cmd_inspect(&InspectArgs {
+                        dir: older.clone(),
+                        what: None,
+                    }),
+                ),
+                ("run", cmd_run(&run_args(&older, 1, None), &mut io)),
+                (
+                    "run --save-every",
+                    cmd_run(&run_args(&older, 1, Some(100)), &mut io),
+                ),
+                (
+                    "config --dir",
+                    cmd_config(&ConfigArgs {
+                        pending: false,
+                        defaults: false,
+                        bare: false,
+                        dir: Some(older.clone()),
+                        config: None,
+                    }),
+                ),
+                (
+                    "serve --dry-run",
+                    cmd_serve(
+                        &ServeArgs {
+                            dir: older.clone(),
+                            god: false,
+                            dry_run: true,
+                        },
+                        &mut io,
+                    ),
+                ),
+                (
+                    "rollback",
+                    cmd_rollback(&RollbackArgs {
+                        dir: older.clone(),
+                        to: None,
+                    }),
+                ),
+            ];
+            for (name, result) in opened {
+                let e = result.expect_err(name);
+                assert_eq!((e.exit, e.code), (EXIT_VERIFY, "manifest_mismatch"), "{case}, {name}: {e}");
+            }
         }
         let _ = std::fs::remove_dir_all(&current);
         let _ = std::fs::remove_dir_all(&older);
@@ -1008,14 +1029,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `we rollback --to` a save point of another build exits with the version code (3) and names what
+    /// differs, as opening such a save does (ARCHITECTURE.md 10.2, s05 8.10).
+    #[test]
+    fn a_rollback_to_a_save_point_of_another_build_exits_with_the_version_code() {
+        let cases = [
+            ("names_generator", json!("5a".repeat(16)), "names_generator"),
+            ("format", json!(SNAPSHOT_FORMAT - 1), "version_mismatch"),
+        ];
+        for (key, value, code) in cases {
+            let dir = new_save(&format!("rollback-{key}"));
+            // The save point has one stamp changed; the current snapshot stays one of this build.
+            let mut record = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+            let current = record.load_snapshot().unwrap().expect("a snapshot");
+            let mut snap: Value = serde_json::from_slice(&current).unwrap();
+            assert_ne!(snap[key], value, "{key}: the stamp is changed");
+            snap[key] = value;
+            let bytes = canon::to_canon_bytes(&snap).unwrap();
+            let seq = record
+                .commit(Some(SnapshotWrite { bytes, keep: true }))
+                .unwrap()
+                .seq;
+            record
+                .commit(Some(SnapshotWrite { bytes: current.clone(), keep: false }))
+                .unwrap();
+            drop(record);
+            let err = cmd_rollback(&RollbackArgs {
+                dir: dir.clone(),
+                to: Some(seq.0),
+            })
+            .expect_err(key);
+            assert_eq!((err.exit, err.code), (EXIT_VERSION, code), "{key}: {err}");
+            // Refused before the record was rewound: the current snapshot is still the one of this
+            // build (the open before the refusal only appended its `Resumed` row).
+            let record = Record::open(DirStore::open_read_only(&dir).unwrap()).unwrap();
+            assert!(record.load_snapshot().unwrap() == Some(current), "{key}: the current snapshot is kept");
+            drop(record);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A commit interrupted before its snapshot was renamed: `we run --save-every` finishes it, as
-    /// plain `we run` does, and goes on from the committed snapshot.
+    /// plain `we run` does, and goes on from the committed snapshot: a key the run does not override
+    /// keeps its committed value, not that of the stale `snapshot.json`.
     #[test]
     fn a_run_with_a_changed_config_repairs_an_interrupted_commit() {
         let dir = new_save("interrupted");
         let path = dir.join("snapshot.json");
         let old = std::fs::read(&path).unwrap();
-        recommit(&dir, |snap| snap["cfg"]["snapshot_every_rows"] = json!(77));
+        let committed_days = saved_config(&dir).unwrap().skip_threshold_days + 1;
+        recommit(&dir, |snap| {
+            snap["cfg"]["snapshot_every_rows"] = json!(77);
+            snap["cfg"]["skip_threshold_days"] = json!(committed_days);
+        });
         std::fs::rename(&path, dir.join("snapshot.json.pending")).unwrap();
         std::fs::write(&path, old).unwrap();
         let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
@@ -1026,13 +1092,37 @@ mod tests {
         };
         let ran = cmd_run(&run_args(&dir, 30, Some(100)), &mut io).unwrap();
         assert_eq!(ran.exit, EXIT_OK);
-        assert_eq!(saved_config(&dir).unwrap().snapshot_every_rows, 100);
+        let cfg = saved_config(&dir).unwrap();
+        assert_eq!(cfg.snapshot_every_rows, 100);
+        assert_eq!(cfg.skip_threshold_days, committed_days);
         let (exit, v) = verify(&dir, true);
         assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Save points that cannot be listed are reported as such, not as an empty list.
+    /// `we run` takes the writer lock before it reads the saved configuration: while another writer
+    /// holds the save, the lock is reported, not a mistake in the changes to that configuration.
+    #[test]
+    fn a_run_with_a_changed_config_takes_the_writer_lock_first() {
+        let dir = new_save("run-locked");
+        let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
+        let mut io = Io {
+            input: &mut input,
+            out: &mut out,
+            pretty: false,
+        };
+        let args = run_args(&dir, 1, Some(0));
+        let writer = open_dir(&dir).unwrap();
+        let err = cmd_run(&args, &mut io).unwrap_err();
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "locked"), "{err}");
+        drop(writer);
+        let err = cmd_run(&args, &mut io).unwrap_err();
+        assert_eq!((err.exit, err.code), (EXIT_USAGE, "save_every"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save points that cannot be listed are reported as such, not as an empty list. For `inspect`
+    /// that is a failure of the store (exit 4), not of the command line (exit 1).
     #[test]
     fn unreadable_save_points_fail_verification_with_the_error() {
         let dir = new_save("kept");
@@ -1043,6 +1133,12 @@ mod tests {
         assert_eq!(exit, EXIT_VERIFY, "{v}");
         assert_eq!(v["problems"], json!(["kept_missing"]), "{v}");
         assert!(v["record"]["save_points"]["error"].is_string(), "{v}");
+        let err = cmd_inspect(&InspectArgs {
+            dir: dir.clone(),
+            what: None,
+        })
+        .unwrap_err();
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "store"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

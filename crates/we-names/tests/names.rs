@@ -579,6 +579,13 @@ fn generator_hash_tracks_inputs() {
     assert_ne!(a.generator_hash().unwrap(), d.generator_hash().unwrap());
     let e = svc().with_display_orthography(Arc::new(IpaOrthography));
     assert_eq!(a.generator_hash().unwrap(), e.generator_hash().unwrap());
+    // `d` and `f` both have an empty forbidden list, so only the orthography id tells them apart. A
+    // common-word list reaches the hash through this id alone (s05 section 5, Snapshot).
+    let f = svc().with_canonical_orthography(Arc::new(IpaOrthography));
+    assert_ne!(d.generator_hash().unwrap(), f.generator_hash().unwrap());
+    // The inflector only adds case forms to a name already made, so it must not refuse a save.
+    let g = svc().with_inflector(Arc::new(TestInflector { broken: false }));
+    assert_eq!(a.generator_hash().unwrap(), g.generator_hash().unwrap());
 }
 
 /// The hash decides whether a save opens, so every setting that decides names must move it.

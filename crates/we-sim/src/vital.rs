@@ -139,8 +139,9 @@ fn namesake_of(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: 
 /// surname, the given name of the parent a patronymic or matronymic names, the grandparent the
 /// person is named after, and the spouse's family name where marriage changes the surname. A
 /// failure of one of these words is an error, because the name without it would be a wrong name; a
-/// relative's word that the name does not use is never generated.
-fn name_request(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: PersonId, sex: Sex) -> Result<we_names::PersonNameRequest, we_names::NameError> {
+/// relative's word that the name does not use is never generated. Without `wed` it is the request for
+/// the name before the marriage.
+fn name_request(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: PersonId, sex: Sex, wed: bool) -> Result<we_names::PersonNameRequest, we_names::NameError> {
     let mut r = we_names::PersonNameRequest::new(l.id, we_names::NameKey::person(pid), name_sex(sex));
     let Some(core) = st.people.get(pid).map(|p| &p.core) else { return Ok(r) };
     let conv = &l.convention;
@@ -161,7 +162,7 @@ fn name_request(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid:
         we_names::ParentName::None => {}
     }
     r.namesakes.extend(namesake_of(st, or, l, pid, NAME_DEPTH)?);
-    if let Some(sp) = partner_of(st, pid) {
+    if let Some(sp) = partner_of(st, pid).filter(|_| wed) {
         r.married = true;
         if conv.marriage != we_names::MarriageRule::Keep {
             if let Some(key) = family_key(st, conv.surname, sp) {
@@ -183,7 +184,8 @@ pub const NAME_GAP: &str = "sim.names.person";
 /// real parents or the house, a patronymic or matronymic is made from the parent's given name, the
 /// marriage rule of the convention decides about the spouse's family name, a grandparent may be a
 /// namesake, and no two living siblings share a given name (`person_names_unique` in id order, s05
-/// 8.6). The language is the site's base language (a site does not record a history-split daughter).
+/// 8.6; a sibling who cannot be named has no given name to keep apart from). The language is the
+/// site's base language (a site does not record a history-split daughter).
 pub fn person_name(st: &mut WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> (Option<String>, Option<SimEvent>) {
     match name_record(st, or, site, pid, sex) {
         Ok(r) => (Some(r.display().to_string()), None),
@@ -199,19 +201,32 @@ pub(crate) fn name_record(st: &WorldState, or: &WorldOracles, site: SiteId, pid:
     }
     let lang = or.names.language_in(st.names.languages(), we_names::LanguageId::base(st.seed, st.sites.get(site).and_then(|s| s.name_lang).unwrap_or(0)))?;
     let (mother, father) = st.people.get(pid).map_or((None, None), |p| (p.core.mother, p.core.father));
-    // Siblings: the living children of the same mother (else of the same father), and this person.
+    // Siblings: the living children of the same mother (else of the same father).
     let kin_of = |o: &crate::state::PersonCore| match (mother, father) {
         (Some(m), _) => o.mother == Some(m),
         (None, Some(f)) => o.father == Some(f),
         _ => false,
     };
-    let mut group: Vec<(PersonId, Sex)> = st.people.iter().filter(|(id, o)| *id != pid && o.core.alive && kin_of(&o.core)).filter_map(|(id, o)| o.core.sex.map(|s| (id, s))).collect();
-    group.push((pid, sex));
-    group.sort_by_key(|(id, _)| *id);
-    let reqs = group.iter().map(|(id, s)| name_request(st, or, &lang, *id, *s)).collect::<Result<Vec<_>, _>>()?;
-    let recs = or.names.person_names_unique(st.names.languages(), &reqs)?;
-    // One record per request, in the order of `group`, which holds `pid` once.
-    Ok(recs[group.partition_point(|(id, _)| *id < pid)].clone())
+    // Given names are handed out in id order (the order of `people`), so only the siblings with a
+    // smaller id bear on this name.
+    let before = st.people.iter().filter(|(id, o)| *id < pid && o.core.alive && kin_of(&o.core)).filter_map(|(id, o)| o.core.sex.map(|s| (id, s)));
+    let unique = |reqs: &[we_names::PersonNameRequest]| or.names.person_names_unique(st.names.languages(), reqs);
+    let mut reqs = Vec::new();
+    for (id, s) in before {
+        // A sibling's error is his own: it is reported when he is named, and without a name he holds no
+        // given name to avoid. Where only the married name fails, he still has the one from before.
+        for wed in [true, false] {
+            let Ok(r) = name_request(st, or, &lang, id, s, wed) else { continue };
+            reqs.push(r);
+            if unique(&reqs).is_ok() {
+                break;
+            }
+            reqs.pop();
+        }
+    }
+    reqs.push(name_request(st, or, &lang, pid, sex, true)?);
+    // One record per request, in the order of `reqs`, which ends with `pid`.
+    Ok(unique(&reqs)?[reqs.len() - 1].clone())
 }
 
 /// Births of the local day `day` of `site` that ended at `at`: every partnered fertile woman
@@ -536,6 +551,135 @@ mod tests {
                 assert!(gap.is_none(), "{kin:?}: {gap:?}");
             }
         }
+    }
+
+    /// The given name in a full name of several parts.
+    fn given_part(rec: &we_names::NameRecord) -> we_names::NameDraft {
+        rec.draft.parts.iter().find(|x| x.role == PartRole::Given).expect("a given name").draft.clone()
+    }
+
+    /// Room for every word in one attempt, and one text no name may contain: a word with that text
+    /// cannot be composed unless a linking consonant changes it.
+    fn oracles_without(text: Option<String>) -> WorldOracles {
+        oracles_named(NamesSettings { max_syllables: 20, max_phonemes: 40, attempts: 1, reserved_substrings: text.into_iter().collect(), ..NamesSettings::default() })
+    }
+
+    /// s05 8.5, 8.6: a brother whose patronymic cannot be composed is unnamed himself; his sister, whose
+    /// patronymic has another morpheme, is named as if he were not there.
+    #[test]
+    fn a_sibling_who_cannot_be_named_does_not_unname_the_others() {
+        let plain = oracles_without(None);
+        let (mut st, ids) = world(46, &plain);
+        let father = ids[0];
+        let (brother, sister) = (ids[2].min(ids[3]), ids[2].max(ids[3]));
+        for (p, sex) in [(father, Sex::Male), (brother, Sex::Male), (sister, Sex::Female)] {
+            st.people.get_mut(p).expect("person").core.sex = Some(sex);
+        }
+        st.people.get_mut(sister).expect("sister").core.father = Some(father);
+        let (or, alone, error) = (0..400u32)
+            .find_map(|k| {
+                let id = LanguageId::base(st.seed, k);
+                if Convention::draw(id).patronymic != ParentName::Father {
+                    return None;
+                }
+                let l = plain.names.language(id).ok()?;
+                let his = plain.names.word(id, NameKind::Person, &NameKey::person(father), Some(we_names::Sex::M)).ok()?;
+                let text = we_names::convention::patronymic(&l, &his, we_names::Sex::M, plain.names.filter(), plain.names.limits())?.display;
+                let or = oracles_without(Some(text));
+                st.sites.get_mut(site_a()).expect("site").name_lang = Some(k);
+                st.people.get_mut(brother).expect("brother").core.father = None;
+                let alone = name_record(&st, &or, site_a(), sister, Sex::Female).ok()?;
+                st.people.get_mut(brother).expect("brother").core.father = Some(father);
+                let error = name_record(&st, &or, site_a(), brother, Sex::Male).err()?;
+                Some((or, alone, error))
+            })
+            .expect("a language in which only the son's patronymic fails");
+        assert!(matches!(&error, we_names::NameError::Exhausted { kind, .. } if kind == "patronymic"), "{error:?}");
+        assert_eq!(name_record(&st, &or, site_a(), sister, Sex::Female), Ok(alone.clone()));
+        let (name, gap) = person_name(&mut st, &or, site_a(), sister, Sex::Female);
+        assert_eq!(name.as_deref(), Some(alone.display()));
+        assert!(gap.is_none(), "{gap:?}");
+    }
+
+    /// s05 8.6: a sister whose married name cannot be composed keeps the given name she had before the
+    /// marriage, so a sibling still gets another one.
+    #[test]
+    fn a_sister_without_a_married_name_still_holds_her_given_name() {
+        let plain = oracles_without(None);
+        let (mut st, ids) = world(46, &plain);
+        let (grandfather, husband, father) = (ids[0], ids[1], ids[4]);
+        let (sister, child) = (ids[2].min(ids[3]), ids[2].max(ids[3]));
+        for (p, sex, dad) in [(grandfather, Sex::Male, None), (husband, Sex::Male, None), (father, Sex::Male, Some(grandfather)), (sister, Sex::Female, Some(father)), (child, Sex::Female, Some(father))] {
+            let c = &mut st.people.get_mut(p).expect("person").core;
+            c.sex = Some(sex);
+            c.father = dad;
+        }
+        // Both sisters are named after the grandfather, so the second one must get another name; the
+        // husband's family name cannot be composed.
+        let (or, want, his) = (0..4000u32)
+            .find_map(|k| {
+                let id = LanguageId::base(st.seed, k);
+                let conv = Convention::draw(id);
+                if conv.patronymic != ParentName::None || conv.marriage == MarriageRule::Keep || !matches!(conv.surname, SurnameRule::Patrilineal | SurnameRule::Matrilineal) {
+                    return None;
+                }
+                let l = plain.names.language(id).ok()?;
+                let offered = [we_names::NameDraft::simple("x", "x", we_names::Gender::M)];
+                if [sister, child].into_iter().any(|p| we_names::convention::namesake(&l, &NameKey::person(p), &conv, &offered).is_none()) {
+                    return None;
+                }
+                let family = NameKey::Family(husband.0);
+                let or = oracles_without(Some(plain.names.word(id, NameKind::Family, &family, None).ok()?.display));
+                or.names.word(id, NameKind::Family, &family, None).err()?;
+                let his = or.names.word(id, NameKind::Person, &NameKey::person(grandfather), Some(we_names::Sex::M)).ok()?;
+                st.sites.get_mut(site_a()).expect("site").name_lang = Some(k);
+                let hers = name_record(&st, &or, site_a(), sister, Sex::Female).ok()?;
+                let want = name_record(&st, &or, site_a(), child, Sex::Female).ok()?;
+                assert_eq!(given_part(&hers), his);
+                Some((or, want, his))
+            })
+            .expect("a language with two namesakes and an impossible married name");
+        assert_ne!(given_part(&want).display, his.display);
+        let c = &mut st.people.get_mut(sister).expect("sister").core;
+        c.relation = Some(Relation::Wife);
+        c.head = Some(husband);
+        assert!(name_record(&st, &or, site_a(), sister, Sex::Female).is_err(), "her married name fails");
+        assert_eq!(name_record(&st, &or, site_a(), child, Sex::Female), Ok(want));
+    }
+
+    /// s05 8.5: a child named after a grandparent has the given name of the one drawn from the four in
+    /// kin order (father's father, father's mother, mother's father, mother's mother).
+    #[test]
+    fn a_namesake_has_the_given_name_of_the_grandparent_drawn() {
+        let or = oracles(false);
+        let (mut st, ids) = world(46, &or);
+        let (father, mother, child) = (ids[0], ids[1], ids[2]);
+        let grandparents = [(ids[3], Sex::Male), (ids[4], Sex::Female), (ids[5], Sex::Male), (ids[6], Sex::Female)];
+        for (p, sex) in grandparents.into_iter().chain([(father, Sex::Male), (mother, Sex::Female), (child, Sex::Female)]) {
+            st.people.get_mut(p).expect("person").core.sex = Some(sex);
+        }
+        for (p, dad, mum) in [(child, father, mother), (father, ids[3], ids[4]), (mother, ids[5], ids[6])] {
+            let c = &mut st.people.get_mut(p).expect("person").core;
+            c.father = Some(dad);
+            c.mother = Some(mum);
+        }
+        let mut drawn = std::collections::BTreeSet::new();
+        for k in 0..600u32 {
+            let id = LanguageId::base(st.seed, k);
+            let conv = Convention::draw(id);
+            // A name of a given and a family part only.
+            if conv.patronymic != ParentName::None || conv.surname == SurnameRule::None {
+                continue;
+            }
+            let l = or.names.language(id).expect("language");
+            let given = grandparents.map(|(g, s)| or.names.word(id, NameKind::Person, &NameKey::person(g), Some(name_sex(s))).expect("a given name"));
+            let Some(want) = we_names::convention::namesake(&l, &NameKey::person(child), &conv, &given) else { continue };
+            st.sites.get_mut(site_a()).expect("site").name_lang = Some(k);
+            let rec = name_record(&st, &or, site_a(), child, Sex::Female).expect("a name");
+            assert_eq!(given_part(&rec), want, "language {k}");
+            drawn.extend(given.iter().position(|d| *d == want));
+        }
+        assert_eq!(drawn.into_iter().collect::<Vec<_>>(), vec![0, 1, 2, 3], "every grandparent is drawn in some language");
     }
 
     /// s05 8.5, `SurnameRule::House`: the head, the partner who married in and the children born to

@@ -164,7 +164,8 @@ pub trait EventStore {
     /// External head anchor. Err(Corrupt) if it exists but is malformed.
     fn anchor(&self) -> Result<Option<Head>, StoreError>;
     fn manifest(&self) -> Result<Option<Versions>, StoreError>;
-    /// Set when the anchor could not be written after a durable commit; it catches up on the next write.
+    /// Set when the anchor could not be written, or the current snapshot not put in place, after a durable
+    /// commit; both catch up on the next write.
     fn anchor_lag(&self) -> Option<String> {
         None
     }
@@ -459,8 +460,13 @@ fn put_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         f.write_all(bytes).map_err(io_err)?;
         f.sync_all().map_err(io_err)?;
     }
-    std::fs::rename(&tmp, path).map_err(io_err)?;
-    if let Some(dir) = path.parent() {
+    rename_synced(&tmp, path)
+}
+
+/// Rename `from` over `to`, then fsync the directory (best effort).
+fn rename_synced(from: &Path, to: &Path) -> Result<(), StoreError> {
+    std::fs::rename(from, to).map_err(io_err)?;
+    if let Some(dir) = to.parent() {
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
@@ -496,7 +502,9 @@ struct AnchorFile {
 /// the next writable open, so a multi-row transaction is all or nothing.
 ///
 /// Commit order: snapshot files, rows + marker (fsync), snapshot rename, anchor; an interrupted
-/// commit is repaired on the next writable open (uncommitted suffix truncated, orphans removed).
+/// commit is repaired on the next writable open (uncommitted suffix truncated, orphans removed). A
+/// snapshot rename that failed is finished before the next append touches any file, and that append is
+/// refused while it cannot be, so the pending file of a commit is never overwritten by the next one.
 #[derive(Debug)]
 pub struct DirStore {
     dir: PathBuf,
@@ -755,10 +763,10 @@ impl DirStore {
 
     fn recover(&mut self) -> Result<(), StoreError> {
         self.head = self.scan_head(true)?;
+        self.finish_pending_rename()?;
+        // What is still pending now is the orphan of a commit that never happened.
         let tmp = self.snapshot_tmp();
-        if self.committed_pending()?.is_some() {
-            std::fs::rename(&tmp, self.snapshot_path()).map_err(io_err)?;
-        } else if tmp.exists() {
+        if tmp.exists() {
             std::fs::remove_file(&tmp).map_err(io_err)?;
         }
         for sub in ["kept", "checkpoints"] {
@@ -785,14 +793,33 @@ impl DirStore {
         Ok(())
     }
 
-    /// The bytes of the pending snapshot if it is committed: the last row of the log is its mark, only the
-    /// rename to `snapshot.json` is missing. None without a pending file, and for an orphan of a commit
-    /// that never happened.
+    /// The bytes of the pending snapshot if it is committed: the last `Snapshot` mark of the log names it,
+    /// only the rename to `snapshot.json` is missing. Rows may follow the mark in a store written by a build
+    /// that went on after a failed rename. None without a pending file, and for an orphan of a commit that
+    /// never happened.
     fn committed_pending(&self) -> Result<Option<Vec<u8>>, StoreError> {
         let Some(bytes) = read_opt(&self.snapshot_tmp())? else { return Ok(None) };
-        let last = self.rows(self.head.seq, self.head.seq)?.pop();
-        let marked = matches!(last.map(|r| r.body), Some(RowBody::Snapshot { hash, .. }) if hash == hash128(&bytes));
-        Ok(marked.then_some(bytes))
+        for k in (0..=seg_of(self.head.seq)).rev() {
+            let rows = self.rows(EventSeq(k * SEGMENT_ROWS + 1), EventSeq((k + 1) * SEGMENT_ROWS))?;
+            let mark = rows.iter().rev().find_map(|r| match &r.body {
+                RowBody::Snapshot { hash, .. } => Some(*hash),
+                _ => None,
+            });
+            if let Some(hash) = mark {
+                return Ok((hash == hash128(&bytes)).then_some(bytes));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Finish the rename of the last committed snapshot if it is still missing. Needed before the log moves
+    /// on: until then the pending file is the only current snapshot, and the next one is written to the
+    /// same file.
+    fn finish_pending_rename(&self) -> Result<(), StoreError> {
+        if self.committed_pending()?.is_some() {
+            rename_synced(&self.snapshot_tmp(), &self.snapshot_path())?;
+        }
+        Ok(())
     }
 
     fn write_anchor(&self, h: Head) -> Result<(), StoreError> {
@@ -835,6 +862,7 @@ impl EventStore for DirStore {
                 return Err(StoreError::VersionMismatch { found: m });
             }
         }
+        self.finish_pending_rename()?;
         let last_seq = rows[rows.len() - 1].seq;
         let mut undo_files: Vec<PathBuf> = Vec::new();
         let mut undo_lens: Vec<(PathBuf, Option<u64>)> = Vec::new();
@@ -892,11 +920,12 @@ impl EventStore for DirStore {
             }
             return Err(e);
         }
-        // Rows are durable: the commit happened.
+        // Rows are durable: the commit happened. What fails from here on is reported as lag.
+        let mut lag: Vec<String> = Vec::new();
         if snapshot.is_some() {
             if let Err(e) = std::fs::rename(self.snapshot_tmp(), self.snapshot_path()) {
-                // recover() on the next open finishes the rename.
-                self.anchor_lag = Some(format!("snapshot rename pending: {e}"));
+                // The next append, or recover() on the next open, finishes the rename.
+                lag.push(format!("snapshot rename pending: {e}"));
             }
         }
         if let Some(v) = manifest_row {
@@ -908,14 +937,10 @@ impl EventStore for DirStore {
         }
         let last = &rows[rows.len() - 1];
         self.head = Head { seq: last.seq, hash: last.hash };
-        match self.write_anchor(self.head) {
-            Ok(()) => {
-                if snapshot.is_none() || self.snapshot_path().exists() {
-                    self.anchor_lag = None;
-                }
-            }
-            Err(e) => self.anchor_lag = Some(e.to_string()),
+        if let Err(e) = self.write_anchor(self.head) {
+            lag.push(e.to_string());
         }
+        self.anchor_lag = (!lag.is_empty()).then(|| lag.join("; "));
         Ok(self.head)
     }
 
@@ -1160,7 +1185,8 @@ impl<S: EventStore> Record<S> {
     pub fn into_store(self) -> S {
         self.store
     }
-    /// Anchor write failure after a durable commit, if any (catches up on the next write).
+    /// Failure to write the anchor or to put the snapshot in place after a durable commit, if any (catches
+    /// up on the next write).
     pub fn anchor_lag(&self) -> Option<String> {
         self.store.anchor_lag()
     }
@@ -1899,5 +1925,103 @@ mod tests {
         assert!(s.append(std::slice::from_ref(&snap), Some(&SnapshotWrite { bytes: b"b".to_vec(), keep: true })).is_err());
         s.append(&[snap], Some(&SnapshotWrite { bytes: b"a".to_vec(), keep: true })).unwrap();
         assert_eq!(s.kept_seqs().unwrap(), vec![EventSeq(3)]);
+    }
+
+    /// Rows after the mark of a snapshot that was not renamed (an earlier build went on after a failed
+    /// rename): the pending file is still the committed one, whether the rows end in the same log segment
+    /// or in a later one.
+    #[test]
+    fn a_committed_pending_snapshot_survives_later_rows() {
+        for later in [1, SEGMENT_ROWS as i64] {
+            let d = std::env::temp_dir().join(format!("we-core-record-{}-pending-{later}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let (path, pending) = (d.join("snapshot.json"), d.join("snapshot.json.pending"));
+            let (first, second) = (b"{\"s\":1}".to_vec(), b"{\"s\":2}".to_vec());
+            {
+                let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
+                r.commit(Some(SnapshotWrite { bytes: first.clone(), keep: false })).unwrap();
+                r.add_events([note(1, "a")]);
+                r.commit(Some(SnapshotWrite { bytes: second.clone(), keep: false })).unwrap();
+                r.add_events((0..later).map(|m| note(2 + m, "b")));
+                r.commit(None).unwrap();
+            }
+            std::fs::rename(&path, &pending).unwrap();
+            std::fs::write(&path, &first).unwrap();
+            let ro = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
+            assert_eq!(ro.load_snapshot().unwrap(), Some(second.clone()));
+            assert_eq!(std::fs::read(&path).unwrap(), first, "a read-only open repairs nothing");
+            assert_eq!(std::fs::read(&pending).unwrap(), second);
+            let r = Record::open(DirStore::open(&d).unwrap()).unwrap();
+            assert_eq!(r.load_snapshot().unwrap(), Some(second.clone()));
+            assert_eq!(std::fs::read(&path).unwrap(), second);
+            assert!(!pending.exists());
+            assert!(r.verify().ok, "{:?}", r.verify());
+            drop(r);
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// A store on disk whose last commit is durable but could not rename its snapshot `{"s":2}`: a
+    /// directory stands in place of `snapshot.json`.
+    fn with_failed_rename(name: &str) -> (PathBuf, Record<DirStore>) {
+        let d = std::env::temp_dir().join(format!("we-core-record-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
+        r.commit(Some(SnapshotWrite { bytes: b"{\"s\":1}".to_vec(), keep: false })).unwrap();
+        std::fs::remove_file(d.join("snapshot.json")).unwrap();
+        std::fs::create_dir(d.join("snapshot.json")).unwrap();
+        r.add_events([note(1, "a")]);
+        r.commit(Some(SnapshotWrite { bytes: b"{\"s\":2}".to_vec(), keep: false })).unwrap();
+        assert!(r.anchor_lag().is_some_and(|l| l.contains("snapshot rename pending")), "{:?}", r.anchor_lag());
+        assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
+        (d, r)
+    }
+
+    #[test]
+    fn a_failed_snapshot_rename_is_finished_before_rows_without_a_snapshot() {
+        let (d, mut r) = with_failed_rename("rename-rows");
+        // While the rename cannot be finished the commit is refused and nothing moves.
+        let before = r.head();
+        r.add_events([note(2, "b")]);
+        assert!(matches!(r.commit(None), Err(StoreError::Io(_))));
+        assert_eq!((r.head(), r.store().head(), r.pending()), (before, before, 1));
+        assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
+        std::fs::remove_dir(d.join("snapshot.json")).unwrap();
+        r.commit(None).unwrap();
+        assert_eq!(r.anchor_lag(), None);
+        assert!(!d.join("snapshot.json.pending").exists());
+        drop(r);
+        let r = Record::open(DirStore::open(&d).unwrap()).unwrap();
+        assert_eq!(r.head().seq, before.seq.next());
+        assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
+        assert!(r.verify().ok, "{:?}", r.verify());
+        drop(r);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_snapshot_rename_survives_a_failed_commit_of_the_next_snapshot() {
+        let (d, mut r) = with_failed_rename("rename-snapshot");
+        std::fs::remove_dir(d.join("snapshot.json")).unwrap();
+        // The next commit fails after its own pending snapshot is written: `kept` is not a directory.
+        let kept = d.join("kept");
+        std::fs::remove_dir(&kept).unwrap();
+        std::fs::write(&kept, b"").unwrap();
+        let before = r.head();
+        r.add_events([note(2, "b")]);
+        assert!(matches!(r.commit(Some(SnapshotWrite { bytes: b"{\"s\":3}".to_vec(), keep: true })), Err(StoreError::Io(_))));
+        assert_eq!(r.head(), before);
+        assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
+        drop(r);
+        std::fs::remove_file(&kept).unwrap();
+        let mut r = Record::open(DirStore::open(&d).unwrap()).unwrap();
+        assert_eq!(r.head(), before);
+        assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
+        r.add_events([note(2, "b")]);
+        r.commit(Some(SnapshotWrite { bytes: b"{\"s\":3}".to_vec(), keep: true })).unwrap();
+        assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":3}".to_vec()));
+        assert!(r.verify().ok, "{:?}", r.verify());
+        drop(r);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

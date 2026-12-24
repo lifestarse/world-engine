@@ -815,22 +815,19 @@ impl NameService {
                 NameKey::Person(id) => NameKey::Family(*id),
                 k => k.part(200),
             });
-            let own = self
-                .word_for(
-                    tree,
-                    &NameRequest::new(req.lang, NameKind::Family, line),
-                    &[],
-                )?
-                .0;
+            // Generated only where the name uses it: a line whose word cannot be composed must not fail the
+            // name of a person who took the spouse's.
+            let own_req = NameRequest::new(req.lang, NameKind::Family, line);
+            let own = || Ok::<_, NameError>(self.word_for(tree, &own_req, &[])?.0);
             match (&req.spouse_family, req.married, conv.marriage) {
                 (Some(sp), true, MarriageRule::Take) => families.push(sp.clone()),
                 (Some(sp), true, MarriageRule::Double) => {
-                    families.push(own);
+                    families.push(own()?);
                     if sp.display != families[0].display {
                         families.push(sp.clone());
                     }
                 }
-                _ => families.push(own),
+                _ => families.push(own()?),
             }
         }
         let epi = match req.renown {
@@ -1112,6 +1109,68 @@ mod tests {
         ));
         r.renown = None;
         assert!(reserved.person_name(&EMPTY_TREE, &r).is_ok());
+    }
+
+    /// Who took the spouse's surname does not need the word of the own line; who keeps or doubles does.
+    #[test]
+    fn a_birth_surname_that_cannot_be_composed_fails_only_the_names_that_use_it() {
+        let woman = NameKey::Person(1);
+        let line = NameKey::Family(2);
+        for marriage in [
+            MarriageRule::Keep,
+            MarriageRule::Take,
+            MarriageRule::Double,
+        ] {
+            // Limits and a language in which her given name and her husband's surname compose and the
+            // surname of her own line does not.
+            let (s, lang, spouse) = (4..=12u8)
+                .find_map(|max_phonemes| {
+                    let s = NameService::new(NamesSettings {
+                        max_phonemes,
+                        attempts: 1,
+                        ..NamesSettings::default()
+                    })
+                    .unwrap();
+                    let (lang, spouse) = (0..400).find_map(|k| {
+                        let id = LanguageId::base(WorldSeed(42), k);
+                        let conv = s.language(id).unwrap().convention.clone();
+                        if (conv.surname, conv.marriage) != (SurnameRule::Patrilineal, marriage) {
+                            return None;
+                        }
+                        s.word(id, NameKind::Person, &woman, Some(Sex::F)).ok()?;
+                        s.word(id, NameKind::Family, &line, None).err()?;
+                        let spouse = (3..20).find_map(|h| {
+                            s.word(id, NameKind::Family, &NameKey::Family(h), None).ok()
+                        })?;
+                        Some((id, spouse))
+                    })?;
+                    Some((s, lang, spouse))
+                })
+                .unwrap_or_else(|| panic!("no such limits and language: {marriage:?}"));
+            let mut r = PersonNameRequest::new(lang, woman.clone(), Sex::F);
+            r.father_line = Some(line.clone());
+            // Unmarried, she has the surname of her line whatever the rule.
+            assert!(
+                is_exhausted(s.person_name(&EMPTY_TREE, &r), "family"),
+                "{marriage:?} unmarried"
+            );
+            r.married = true;
+            r.spouse_family = Some(spouse.clone());
+            let married = s.person_name(&EMPTY_TREE, &r);
+            if marriage == MarriageRule::Take {
+                let families: Vec<String> = married
+                    .unwrap()
+                    .draft
+                    .parts
+                    .iter()
+                    .filter(|p| p.role == PartRole::Family)
+                    .map(|p| p.draft.display.clone())
+                    .collect();
+                assert_eq!(families, vec![spouse.display]);
+            } else {
+                assert!(is_exhausted(married, "family"), "{marriage:?} married");
+            }
+        }
     }
 
     #[test]

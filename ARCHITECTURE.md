@@ -1369,8 +1369,8 @@ rules the sketch left open. Downstream crates may rely on them.
   `tamper_*`, `set_anchor*`, `set_manifest`, `truncate`); `DirStore::{break_lock, dir}`. Rewind refuses a
   target below the live `Seal` row (`BeforeSeal`). The branch row itself is not on the live line (as in
   s02). `DirStore` commit order: pending snapshot file + kept file, rows (fsync), rename of the snapshot,
-  anchor; the next writable open truncates a torn tail, finishes or drops a pending snapshot and deletes
-  kept/checkpoint files above the head.
+  anchor; the next append finishes a failed rename first (10.2); the next writable open truncates a torn tail,
+  finishes or drops a pending snapshot and deletes kept/checkpoint files above the head.
 * **ledger.** `LEDGER_ID_DOMAIN = "core.ledger.id"`; the formula id of `(kind, scope, natural)` is
   `derive_id::<PersonId | ItemId | PlaceId>(root.domain(LEDGER_ID_DOMAIN), (scope raw, natural))`, so a
   promoted person's `LedgerId` raw value is a valid derived `PersonId`. The scope is part of the registry key
@@ -1824,8 +1824,15 @@ myworld/
   `RollbackError::VersionMismatch` or `RollbackError::NamesGenerator` (CLI: exit 3 and the same codes as on
   open).
 * A commit writes the snapshot to `snapshot.json.pending`, then the rows, then renames the file. If the rename
-  was interrupted, the last row of the log is the mark of the pending file: a writable open finishes the
-  rename, a read-only open reads the pending file and changes nothing. Any other pending file is an orphan.
+  was interrupted or failed, the last `Snapshot` mark of the log names the pending file (rows may follow it): a
+  writable open finishes the rename, a read-only open reads the pending file and changes nothing. A live writer
+  reports the failure through `anchor_lag` and finishes the rename before its next append, which is refused
+  (`StoreError::Io`) while the rename still fails. Any other pending file is an orphan.
+* The configuration of a save is the one in its current snapshot. Opening with a changed configuration writes a
+  snapshot together with the `Resumed` row, and a rollback to a save point of another configuration writes one
+  together with the `RolledBack` row (the engine keeps its own configuration), so later rows are replayed under
+  the configuration they were made with. Only the tail logged before the override may diverge. A read-only open
+  writes nothing.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
@@ -1865,13 +1872,14 @@ exit 3 also without `--replay`, which adds a full read-only open of the world. A
 problem `empty` (exit 2). A snapshot of this format whose format number, names hash, seed, spec or cfg does not
 decode is the problem `snapshot` (exit 2), with the texts in `snapshot_errors`. The `match` fields of
 `versions.snapshot_format` and `versions.names_generator` and the `*_match` fields of `world_file` are null when
-nothing could be compared (a snapshot that is damaged, missing or of another format, or a field that does not
-decode). Save points that cannot be listed are the problem `kept_missing`, with the text in
-`record.save_points.error`.
+nothing could be compared (a snapshot that is damaged, missing or of another format, a field that does not
+decode, or a save whose manifest.json disagrees with the log). Save points that cannot be listed are the problem
+`kept_missing`, with the text in `record.save_points.error`.
 
 A manifest.json that names this build but disagrees with the manifest row of the log is a damaged save, not a
 save of another build: `verify` and every command that opens the world or reads its saved configuration report
-it as `manifest_mismatch`, exit 2.
+it as `manifest_mismatch`, exit 2. This holds whatever format number or names generator hash the snapshot shows:
+`verify` does not read the stamps of such a save.
 The decision is made once, in the conversion of `StoreError::VersionMismatch` to the CLI error
 (`crates/we-cli/src/error.rs`): `found` equal to the versions of this build is `manifest_mismatch`, any other
 `found` is `version_mismatch`, exit 3.
