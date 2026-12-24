@@ -1,5 +1,9 @@
 # Resume the integration
-Current run (started 2026-12-24): workflow world-engine-integrate-v5-wide, runId wf_4d0cc7e4-660 (session f79e0268-5c56-49e9-9b0c-13ccbfa5c113, launched from /root).
+Current run (started 2026-12-24): workflow world-engine-integrate-v6, runId wf_fe601865-ac9, same session.
+Script: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/workflows/scripts/world-engine-integrate-v6-wf_fe601865-ac9.js
+Journal: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/subagents/workflows/wf_fe601865-ac9/journal.jsonl
+v6 (owner agreed): agents read and fix the next branch while the current one builds; before the merge only affected crates are tested, the full suite runs once right before the merge on the exact tree that becomes main. Order: r1-hazards-places, r1-effects-contract, r1-fight-ports, r1-act-facts-fields, r1-species-profile, r1-fight-records, r1-family-state-world, r1-society-port-planet, r1-dead-won, r1-check-script, r1-body-wiring, r1-far-skip-rollup, r1-space-place-graph. v6 builds nothing until /mnt/D/we-wt/.locks/v5-names-done exists (gate.py writes it when r1-names is finished).
+Finishing r1-names only: workflow world-engine-integrate-v5-wide, runId wf_4d0cc7e4-660 (session f79e0268-5c56-49e9-9b0c-13ccbfa5c113, launched from /root).
 Script: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/workflows/scripts/world-engine-integrate-v5-wide-wf_4d0cc7e4-660.js
 Journal: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/subagents/workflows/wf_4d0cc7e4-660/journal.jsonl
 How it works (owner's order, 2026-12-24): one branch at a time, many agents on it. Lead, implementers on separate files, review by reading from 8 angles until two clean passes, only then build and test, then goldens, verifiers with revert proofs, merge into main. Rounds repeat until nothing actionable is left.
