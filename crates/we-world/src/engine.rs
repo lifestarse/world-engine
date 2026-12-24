@@ -32,7 +32,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
 /// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10).
-pub const SNAPSHOT_FORMAT: u32 = 4;
+// 4 is taken by `names_generator` (r1-names). A branch that changes the saved
+// layout takes the next free number when it merges, even if it also says 4.
+pub const SNAPSHOT_FORMAT: u32 = 4; // names_generator
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
