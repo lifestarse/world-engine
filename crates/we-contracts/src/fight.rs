@@ -346,7 +346,7 @@ pub struct FightEnv {
     pub situation: Option<PropKey>,
     #[serde(default)]
     pub body: BodyEnv,
-    /// Sound level of one melee blow at 1 m, dB (s10 5.5 step 4 `env.sound_db["blow"]`); None = the
+    /// Sound level of one melee blow at 1 m, dB (s10 5.5 step 4); None = the
     /// blow gives no sound signal, so an attacker out of sight is not noticed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blow_db: Option<f64>,

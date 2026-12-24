@@ -65,7 +65,7 @@ pub const CHOKE_DEATH_S: f64 = 240.0;
 /// \[NEW\] Seconds after release until a choked-out body comes to (typically 10-30 s). // [unverified]
 pub const CHOKE_WAKE_S: f64 = 20.0;
 
-// ---- \[NEW\] heat load on land: a one-node heat balance (Gagge-style) carried in CORE_C.
+// ---- \[NEW\] heat load on land: a one-node heat balance (Gagge-style) carried in `BodyState.core_c`.
 /// Mean skin temperature assumed by the heat balance, C. // [unverified]
 pub const SKIN_C: f64 = 35.0;
 /// Saturated vapour pressure at the skin (35 C), kPa.
@@ -764,8 +764,8 @@ impl FightPorts for KernelPorts {
         Some(arena.pos.get(&a)?.dist(*arena.pos.get(&b)?))
     }
     /// \[NEW\] The creature rule (no mind traits at this layer; persons get the w2 3.11 rule from
-    /// we-links): own wounds, allies down (down now, or fallen in this moment's events), being
-    /// outnumbered; one composure save on 'rng'. // [unverified]
+    /// we-links): own wounds, allies down (down now, dead, drowned or fainted in any earlier moment, or
+    /// fallen in this moment's events), being outnumbered; one composure save on 'rng'. // [unverified]
     fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult> {
         let Some(s) = state.bodies.get(&actor) else { return Known::Value(MoraleResult { effect: FearState::Steady, until_s: None }) };
         let my = state.sides.get(&actor);
@@ -773,7 +773,8 @@ impl FightPorts for KernelPorts {
         let (mut friends, mut foes) = (0.0f64, 0.0f64);
         let fell: std::collections::BTreeSet<ActorId> = events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).collect();
         for (b, sh) in &state.bodies {
-            let down = fell.contains(b) || sh.conditions.keys().any(|k| k.as_str() == cond::PRONE || k.as_str() == cond::FAINTED) || sh.wounds.iter().any(|w| w.severity >= 4);
+            let gone = [FightStatus::Dead, FightStatus::Drowned, FightStatus::Fainted].iter().any(|x| state.has_status(*b, *x));
+            let down = gone || fell.contains(b) || sh.conditions.keys().any(|k| k.as_str() == cond::PRONE || k.as_str() == cond::FAINTED) || sh.wounds.iter().any(|w| w.severity >= 4);
             if state.sides.get(b) == my {
                 if *b != actor && down {
                     allies_down += 1.0;

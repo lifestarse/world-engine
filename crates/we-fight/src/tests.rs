@@ -1,7 +1,7 @@
 //! Spec test cases of s10 8 (Fight 29-38) plus invariants and determinism.
 
 use crate::catalog::MoveKind;
-use crate::codes::Code;
+use crate::codes::{Code, ForcedVerb};
 use crate::controller::{choose_moves, DefaultController, FightController};
 use crate::ctx::{BeastDrive, Cx, FightCtx, Prey};
 use crate::kernel::KernelPorts;
@@ -874,9 +874,10 @@ fn kernel_cooling_builds_up_across_moments() {
     assert!(r.sheet.body.hands_numb_at_s.is_none());
     let warmed = r.sheet.body.core_c.unwrap_or(37.0);
     assert!(warmed >= carried, "{warmed} >= {carried}");
-    // warm air on a normal body leaves no memo
+    // warm air on a normal body leaves no memo: neither a condition nor a carried body state
     let r = k.env_advance(&sheet(p(1)), &pe(&land), 6.0, rng, 1.0).value().unwrap();
     assert!(r.sheet.conditions.is_empty(), "{:?}", r.sheet.conditions);
+    assert!(r.sheet.body.is_default(), "{:?}", r.sheet.body);
 }
 
 #[test]
@@ -1560,4 +1561,71 @@ fn fainted_body_in_water_sinks_under_and_surfaces_out_of_it() {
     assert!(r.events.iter().any(|e| e.code.as_str() == "surfaced" && e.actor == Some(p(1))), "{:?}", r.events);
     assert!(!r.state.has_status(p(1), FightStatus::Under));
     assert!(r.state.bodies[&p(1)].body.breath_held_s.is_none() && r.state.bodies[&p(1)].body.immersed_s.is_none());
+}
+
+#[test]
+fn kernel_morale_counts_the_dead_of_earlier_moments() {
+    // A death by cold, heat or choking, a drowning and a faint of an earlier moment are only a status:
+    // no event of this moment, no sheet condition and no wound shows them.
+    let k = KernelPorts::new();
+    let afraid = |st: &FightState| (0..200u64).filter(|i| k.morale(st, p(1), &[], Stream::root(WorldSeed(*i))).value().unwrap().effect != FearState::Steady).count();
+    for gone in [FightStatus::Dead, FightStatus::Drowned, FightStatus::Fainted] {
+        // two against one, nobody down: no fear; the ally down: fear on some draws, not on all
+        let mut st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 1), (3, 1.0, 0.0, 2)]);
+        assert_eq!(afraid(&st), 0);
+        st.status.entry(p(2)).or_default().insert(gone);
+        let n = afraid(&st);
+        assert!(n > 0 && n < 200, "an ally {gone:?} frightens some draws: {n}");
+        // one against two: outnumbered; with one foe down it is one against one again
+        let mut st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2), (3, 1.0, 0.0, 2)]);
+        assert!(afraid(&st) > 0, "outnumbered");
+        st.status.entry(p(2)).or_default().insert(gone);
+        assert_eq!(afraid(&st), 0, "a foe {gone:?} does not outnumber anyone");
+    }
+}
+
+#[test]
+fn forced_move_reads_the_fainted_and_dead_statuses() {
+    let c = ctx();
+    // a faint carried by the status alone: the legs give way
+    let mut st = state(&[(1, 0.0, 0.0, 1), (2, 5.0, 0.0, 2)]);
+    let ports = StubPorts::default();
+    assert_eq!(crate::forced::forced_for(&cx(&ports, &c, 0), &st, p(1), None).value().unwrap(), None);
+    st.status.entry(p(1)).or_default().insert(FightStatus::Fainted);
+    let f = crate::forced::forced_for(&cx(&ports, &c, 0), &st, p(1), None).value().unwrap().expect("a forced move");
+    assert_eq!((crate::forced::verb_of(&f), f.cause), (Some(ForcedVerb::Collapse), ForcedCause::Shock));
+
+    // a current sweeps a body that cannot act, but a dead one (by status alone) has no forced move
+    let river = StubPorts { water_x_min: Some(-1.0), flow: Xy::new(1.0, 0.0), swim_speed: 0.5, ..StubPorts::default() };
+    let mut st = state(&[(1, 0.0, 0.0, 1), (2, 5.0, 0.0, 2)]);
+    let f = crate::forced::forced_for(&cx(&river, &c, 0), &st, p(1), None).value().unwrap().expect("swept");
+    assert_eq!(f.cause, ForcedCause::Swept);
+    st.status.entry(p(1)).or_default().insert(FightStatus::Dead);
+    assert_eq!(crate::forced::forced_for(&cx(&river, &c, 0), &st, p(1), None).value().unwrap(), None);
+}
+
+#[test]
+fn water_of_the_body_env_alone_keeps_a_diver_under() {
+    // The whole scene lies in water: only the body env carries the depth, the ports have no water map.
+    let ports = KernelPorts::new();
+    let c = ctx();
+    let mut st = state(&[(1, 0.0, 0.0, 1), (2, 20.0, 0.0, 2)]);
+    st.env.body.water_c = Some(20.0);
+    st.env.body.depth_m = Some(2.5);
+    st.status.entry(p(1)).or_default().insert(FightStatus::Under);
+    let surfaced = |r: &MomentResult| has(r, Code::Surfaced, Some(p(1)));
+    let r = resolve_moment(&st, &BTreeMap::new(), &c, &ports).expect("resolves");
+    assert!(r.state.has_status(p(1), FightStatus::Under), "{:?}", r.events);
+    assert_eq!(surfaced(&r), 0, "{:?}", r.events);
+    assert_eq!(r.state.bodies[&p(1)].body.breath_held_s, Some(3.0));
+    // the breath runs on over the next moment
+    let r = resolve_moment(&r.state, &BTreeMap::new(), &c, &ports).expect("resolves");
+    assert_eq!(r.state.bodies[&p(1)].body.breath_held_s, Some(6.0));
+    // no depth in the env and no water map: dry land, so the head comes up
+    let mut dry = r.state;
+    dry.env.body.depth_m = None;
+    let r = resolve_moment(&dry, &BTreeMap::new(), &c, &ports).expect("resolves");
+    assert_eq!(surfaced(&r), 1, "{:?}", r.events);
+    assert!(!r.state.has_status(p(1), FightStatus::Under));
+    assert!(r.state.bodies[&p(1)].body.breath_held_s.is_none());
 }

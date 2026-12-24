@@ -308,7 +308,8 @@ impl FightPorts for ScenePorts {
                 we_checks::saves::SaveEffect::Shaken => FearState::Shaken,
                 _ => FearState::Steady,
             },
-            Err(_) => FearState::Steady,
+            // a refused save says nothing about the fighter's nerve: unknown, not calm
+            Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.morale.save")),
         };
         floor(MoraleResult { effect, until_s: None })
     }

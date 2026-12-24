@@ -295,7 +295,7 @@ struct WeaponRec { name: String, skill: Skill, kind: DamageKind, mass_kg: f64, s
                    reach_m: f64, range_m: Option<f64>, powered: Power }
 struct Grab { target: EntityId, what: GrabWhat /*Body|Item*/ }
 struct Zone { holder: SideId, places: Vec<PlaceId> }
-enum Status { Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Grabbed }
+enum Status { Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Dead, Grabbed }
 struct ForcedMove { actor: FighterId, verb: ForcedVerb, cause: ForcedCause, until_s: Option<f64>,
                     target: Option<FighterId> }
 enum ForcedVerb { Lie, Collapse, Swept, Flee, Pushed, Escape }
@@ -307,7 +307,7 @@ struct Move { actor: FighterId, key: MoveKey, target: Option<EntityId>, target_k
 enum TargetKind { Enemy, AllyUp, AllyDown, Place, Item, Door, None }
 struct FightEvent { code: EventCode, actor: Option<EntityId>, target: Option<EntityId>, forced: bool,
                     part: Option<BodyPart>, sound: Option<SoundKind>, moment: u32,
-                    data: EventData /*typed per code*/, ops: Vec<Op> }
+                    data: EventData /*typed per code*/ }   // no ops: they stay in MomentResult.ops (DECISIONS 24)
 enum Op {   // state mutation; applied in order by apply()
     Wound(FighterId, Wound) /*idempotent by wound id*/, Cond(FighterId, Condition, bool, Option<f64>),
     Sheet(FighterId, BodySheet), Pos(EntityId, [f64;2]), Facing(FighterId, f64),
@@ -844,13 +844,20 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
 4. **wounds**: apply all hit ops at once (mutual strikes both land). A grab of a Surrendered body adds Captive.
 5. **shock** (order): newly dead → died. Wounded this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who):
-   faint/collapse → Fainted + prone (events fainted/collapsed); else if Fainted → clear (event shock). Newly prone
+   faint/collapse → Fainted + prone (events fainted/collapsed); dead → Dead + Out (event died, cause shock); else if Fainted → clear (event shock). Newly prone
    and not fainted → fell.
 6. **drag**: collect drags per body; bandage/tourniquet via aid when able. Destination: body in water → nearest place
    not of kind water/edge and with no water at its pos; on land → nearest exit; ties dice; none → drag_failed{nowhere}.
-7. **body_env** (order, alive): env_advance(sheet, {env, pos, statuses}, step_s, key, effort = forced verb | chosen key
-   | "still") → new sheet; events drowned → Drowned, under → Under, surfaced → clear Under. Missing port → one gap.
-8. **fear** (order; able, not Fled/Captive/Out): morale(view, who, events) → Panic{until?} → status Panic + forced Flee
+7. **body_env** (order, alive): env_advance(sheet, {body_env, statuses, posture, airway}, step_s, key, effort = forced
+   verb | chosen key | "still") → new sheet (DECISIONS 25). body_env = the fight's body environment with the depth and
+   flow of the water at the body's position; posture = lying if prone, else standing; airway = Water (Under, in water)
+   | Compressed (choked by a holder) | Open. The body state between steps (core temperature, shivering reserve,
+   immersion, breath, numb hands and choke clocks) rides on the sheet (`ActorSheet.body`), not on conditions. Port
+   events: drowned → Drowned; under (an unconscious body in water deep enough to cover its face when lying) → Under;
+   surfaced (a body that was Under is out of the water) → clear Under; death → Dead + Out (event died). In water the
+   resolver decides surfacing, because the port does not see moves: Under, able, chosen move float or swim → clear
+   Under (event surfaced). Missing port → one gap.
+8. **fear** (order; able, not Fled/Captive/Out): morale(view, who, events, key "fear",m,who) → Panic{until?} → status Panic + forced Flee
    (cause panic); Shaken/Steady → clear Panic and any panic forced move (event shaken always; steady only if it was
    panicking). Missing port → one gap.
 9. **displace**: emit deferred shove events; each pushed body gets forced{Pushed} and loses a chosen movement move. Then
@@ -881,7 +888,9 @@ legs_ran, shoved_back, knocked_down.
    changed since the breach; else rel_side(rel_angle(defender, attacker)).
 4. Aware = not free and noticed: percepts given → predicate/map (scene rule: sight percept ≠ none, or touch contact;
    hearing alone is not enough); else passive_attention(defender, {distance, size = attacker height, occluded = rear,
-   source_db = env.sound_db["blow"]?, ambient_db?}) → possible && detectable.
+   source_db = env.blow_db?, ambient_db = env.ambient_db?}) → possible && detectable. No blow_db = a silent blow, so a
+   rear strike is not noticed; a loud enough one can be. Scenes leave blow_db unset because of the scene rule above
+   (hearing alone is not enough).
 5. Defense = parry (weapon or shield in hand, not rear) else dodge; only if aware, defender able, not Frozen, and one
    reaction can be spent from its budget (budget lazily = state turn or start_turn).
 6. `strike_wound(att, def, weapon, key("fight","strike",m,att,def), defense, anticipated = aware, advantage 0,
@@ -1075,9 +1084,9 @@ pub fn options(st: &FightState, actor: &FighterId, p: &dyn FightPorts) -> Vec<Mo
 pub fn fill_target(m: Move, st: &FightState, p) -> (Move, Option<FightEvent>);
 pub fn resolve_moment(st: &FightState, moves: &BTreeMap<FighterId, Move>, dice: &dyn Dice, step_s: f64,
                       percepts: Option<&dyn Fn(&FighterId, &FighterId) -> bool>, p: &dyn FightPorts)
-                      -> (FightState, Vec<FightEvent>);
+                      -> MomentResult;   // {state, events, ops, effects}; ops = every op of the moment in order (DECISIONS 24)
 pub fn outcome(st: &FightState, hits: Option<u32>, p) -> Option<FightEnd>;
-pub fn apply(st: &mut FightState, evs: &[FightEvent], p);
+pub fn apply(st: &mut FightState, ops: &[Op], p);   // replays MomentResult.ops
 pub fn public_view(e: &FightEvent) -> PublicFightEvent;   // code, actor, target, forced, part, sound, feeling
 pub fn raw_facts(e: &FightEvent) -> Option<ThreatFacts>;  // hit/miss/parried/dodged/wound/swept/into_water/under
 pub fn choose_prey(st, beast, dice, percepts, p) -> Option<FighterId>;   // NPC beast controller helper

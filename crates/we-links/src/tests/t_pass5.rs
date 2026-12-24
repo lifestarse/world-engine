@@ -648,6 +648,26 @@ fn scene_morale_draws_on_the_stream_the_fight_gives() {
 }
 
 #[test]
+fn a_refused_fear_save_is_a_gap_not_a_calm_fighter() {
+    use we_contracts::fight::FightPorts;
+    let mut s = scene("fight-fear-gap");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 2.5, 2.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let mut ports = crate::fight::ScenePorts::of(&s);
+    // darkness is the morale event: without one there is no save at all
+    ports.lux = Some(0.0);
+    let st = s.fight.clone().unwrap();
+    let rng = we_core::rng::Stream::root(we_core::id::WorldSeed(3));
+    ports.shift.insert(a, 5.0);
+    let known = ports.morale(&st, a, &[], rng);
+    assert!(known.is_known(), "a finite shift is judged: {known:?}");
+    ports.shift.insert(a, f64::NAN);
+    let refused = ports.morale(&st, a, &[], rng);
+    assert_eq!(refused.gap(), Some(&we_core::gap::Gap::new("fight.morale.save")), "{refused:?}");
+}
+
+#[test]
 fn scene_morale_reads_the_moments_fight_events() {
     // w2 3.11 own_fell_near: an ally who died in this moment's events frightens, a foe's death does not.
     use we_contracts::fight::{FightEvent, FightPorts};

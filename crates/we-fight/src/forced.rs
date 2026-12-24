@@ -34,6 +34,10 @@ pub fn verb_of(f: &ForcedMove) -> Option<ForcedVerb> {
 /// The forced move of an actor this moment, if any.
 pub fn forced_for(cx: &Cx, st: &FightState, a: ActorId, fear: Option<Option<f64>>) -> Known<Option<ForcedMove>> {
     let Some(s) = st.bodies.get(&a) else { return Known::Value(None) };
+    // A body-port or shock death lives only in the status: the sheet's vital status may still read Ok.
+    if st.has_status(a, FightStatus::Dead) {
+        return Known::Value(None);
+    }
     let v = match cx.p.vital_status(s) {
         Known::Value(v) => v,
         Known::Gap(g) => return Known::Gap(g),
@@ -45,7 +49,7 @@ pub fn forced_for(cx: &Cx, st: &FightState, a: ActorId, fear: Option<Option<f64>
     if v == VitalStatus::Unconscious {
         return Known::Value(Some(fm(a, ForcedVerb::Lie, ForcedCause::Unconscious, None, None)));
     }
-    if has_cond(s, cond::FAINTED) {
+    if fainted(st, a) {
         return Known::Value(Some(fm(a, ForcedVerb::Collapse, ForcedCause::Shock, None, None)));
     }
     if has_cond(s, cond::UNCONSCIOUS) {
