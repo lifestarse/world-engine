@@ -4,7 +4,7 @@ use crate::catalog::FamilyId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::TraceKind;
-use we_contracts::keys::{ActorId, PlaceId};
+use we_contracts::keys::{ActorId, PlaceId, TraceKey};
 use we_contracts::scales::Channel;
 use we_contracts::simple::SimpleValue;
 use we_core::time::{Instant, Span};
@@ -79,6 +79,8 @@ pub fn life_of(kind: TraceKind, env: TraceEnv) -> Span {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceRec {
     pub kind: TraceKind,
+    /// The exact trace key (a family key, or the kind's own key for a core trace).
+    pub key: TraceKey,
     pub by: ActorId,
     pub at: Instant,
     /// None = permanent (family traces).
@@ -105,9 +107,11 @@ impl TraceRec {
 }
 
 /// A trace as an observer may find it.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceSeen {
     pub kind: TraceKind,
+    /// What exactly lies there ("lock_scratches"), for perception to render.
+    pub key: TraceKey,
     pub channel: Channel,
     pub fresh: f64,
 }
@@ -121,12 +125,12 @@ pub struct TraceStore {
 impl TraceStore {
     /// Leave a trace. 'life' None = the lifetime of the kind in this environment; Some(None) = permanent.
     #[allow(clippy::too_many_arguments)]
-    pub fn add(&mut self, place: PlaceId, kind: TraceKind, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
+    pub fn add(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
         let life = match life {
             Some(l) => l.map(|s| if s.is_negative() { Span::ZERO } else { s }),
             None => Some(life_of(kind, env)),
         };
-        self.by_place.entry(place).or_default().push(TraceRec { kind, by, at, life, family, extra });
+        self.by_place.entry(place).or_default().push(TraceRec { kind, key, by, at, life, family, extra });
     }
     /// Drop expired traces and empty places. Traces dated in the future are kept (they are not yet
     /// present, PY-BUG-13 made explicit).
@@ -147,7 +151,7 @@ impl TraceStore {
     pub fn present(&self, place: PlaceId, now: Instant) -> Vec<TraceSeen> {
         self.by_place
             .get(&place)
-            .map(|l| l.iter().filter_map(|t| t.fresh(now).map(|fresh| TraceSeen { kind: t.kind, channel: channel_of(t.kind), fresh })).collect())
+            .map(|l| l.iter().filter_map(|t| t.fresh(now).map(|fresh| TraceSeen { kind: t.kind, key: t.key.clone(), channel: channel_of(t.kind), fresh })).collect())
             .unwrap_or_default()
     }
     pub fn len(&self) -> usize {

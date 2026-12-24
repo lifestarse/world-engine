@@ -19,7 +19,7 @@ use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
 use we_contracts::effect::{Effect, ProcessOp, TraceKind};
-use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey};
+use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey, TraceKey};
 use we_contracts::scales::{CostClass, Feel, RefuseReason, Role};
 use we_contracts::simple::SimpleValue;
 use we_core::id::IdAlloc;
@@ -436,9 +436,9 @@ impl ActsStore {
     fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, facts_env: TraceEnv, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
         for fx in effects {
             match fx {
-                ActEffect::Trace { place: Some(place), kind, by, life } => {
-                    self.traces.add(*place, *kind, *by, ctx_now, facts_env, family.clone(), Some(*life), SimpleValue::NULL);
-                    events.push(ActEvent::TraceLeft { place: *place, kind: *kind, by: *by, life: *life });
+                ActEffect::Trace { place: Some(place), kind, key, by, life } => {
+                    self.traces.add(*place, *kind, key.clone(), *by, ctx_now, facts_env, family.clone(), Some(*life), SimpleValue::NULL);
+                    events.push(ActEvent::TraceLeft { place: *place, kind: *kind, key: key.clone(), by: *by, life: *life });
                 }
                 ActEffect::Made { key, kind, from, by, at } => {
                     self.made.push(MadeRec { by: *by, key: *key, kind: kind.clone(), at: *at });
@@ -764,8 +764,8 @@ impl ActsStore {
 
     /// Leave a trace directly (families, the fight, the weather).
     #[allow(clippy::too_many_arguments)]
-    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
-        self.traces.add(place, kind, by, at, env, family, life, extra);
+    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
+        self.traces.add(place, kind, key, by, at, env, family, life, extra);
     }
 
     pub fn decay_traces(&mut self, now: Instant) {

@@ -15,7 +15,7 @@ use crate::common::*;
 use std::collections::BTreeMap;
 use we_acts::{ActEffect, ActFamily, ActRuling, ClassDef, FamilyId, Facts, Plan, Prim, StepBind, StepTemplate};
 use we_contracts::effect::TraceKind;
-use we_contracts::keys::ClassId;
+use we_contracts::keys::{ClassId, TraceKey};
 use we_contracts::effect::OffenceKind;
 use we_contracts::scales::RefuseReason;
 use we_core::scale::{Degree, Difficulty, SkillId};
@@ -40,7 +40,7 @@ pub struct ClassMeta {
     /// Needs a language (beasts refused unless the class has a beast form).
     pub speech: bool,
     pub beast_form: bool,
-    pub traces: Vec<String>,
+    pub traces: Vec<TraceKey>,
     pub fine: bool,
 }
 
@@ -48,6 +48,11 @@ impl ClassMeta {
     fn new(skill: Option<SkillId>, difficulty: Difficulty, seconds: f64, met: Met) -> ClassMeta {
         ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false }
     }
+}
+
+/// The exact trace keys of a class (a key that is not a valid `TraceKey` fails the family build).
+fn trace_keys<S: AsRef<str>>(v: impl IntoIterator<Item = S>) -> Result<Vec<TraceKey>, String> {
+    v.into_iter().map(|s| TraceKey::new(s.as_ref()).map_err(|e| format!("trace key {:?}: {e:?}", s.as_ref()))).collect()
 }
 
 /// One family adapter.
@@ -189,22 +194,22 @@ impl SocialFamily {
                 };
                 let mut m = ClassMeta::new(skill, diff, k.work_s, met_of(&k, skill));
                 m.beast_form = k.beast;
-                m.traces = k.mark.map(|s| vec![s.to_string()]).unwrap_or_default();
-                (c.key().to_string(), knowledge_prims(&k), m, false, Vec::new(), None)
+                m.traces = trace_keys(k.mark)?;
+                Ok((c.key().to_string(), knowledge_prims(&k), m, false, Vec::new(), None))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         Self::build(KNOWLEDGE, rows)
     }
 
     /// The things-and-exchange family.
     pub fn things() -> Result<SocialFamily, String> {
         use crate::things::{class, XCls, XPre};
+        let timing = crate::things::timing();
         let rows = XCls::ALL
             .iter()
             .map(|c| {
                 let k = class(*c);
-                let x = crate::things::XFacts::new(we_core::id::ActorId::Person(we_core::id::PersonId(0)));
-                let secs = k.timing.and_then(|t| x.timing.get(t).copied()).unwrap_or(k.base_s);
+                let secs = k.timing.and_then(|t| timing.get(t).copied()).unwrap_or(k.base_s);
                 let mut m = ClassMeta::new(None, Difficulty::Average, secs, k.met);
                 m.hands = if k.pre.contains(&XPre::Hands2) { 2 } else if k.pre.contains(&XPre::Grasp) { 1 } else { 0 };
                 m.fine = k.pre.contains(&XPre::Fine);
@@ -233,11 +238,11 @@ impl SocialFamily {
                 m.speech = wordy(&k) || k.delegate.is_some_and(|(v, _)| v == "say");
                 m.beast_form = k.beast.is_some();
                 m.hands = u8::from(k.needs.contains(&TNeed::Hands));
-                m.traces = k.trace.map(|(t, _)| vec![t.to_string()]).unwrap_or_default();
+                m.traces = trace_keys(k.trace.map(|(t, _)| t))?;
                 // ATUS 120101 socialising and communicating [unverified: section-level code].
-                (c.key().to_string(), k.plan.to_vec(), m, false, vec![120101], k.offence.map(Offence::kind))
+                Ok((c.key().to_string(), k.plan.to_vec(), m, false, vec![120101], k.offence.map(Offence::kind)))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         Self::build(TALK, rows)
     }
 
@@ -254,12 +259,12 @@ impl SocialFamily {
                 };
                 m.speech = matches!(c.species, Caps::Speech);
                 m.beast_form = matches!(c.species, Caps::Any);
-                m.traces = c.traces.clone();
+                m.traces = trace_keys(&c.traces)?;
                 let prims: Vec<Prim> = c.plan.iter().map(|s| s.prim).collect();
                 let atus = c.atus.parse::<u32>().map(|a| vec![a]).unwrap_or_default();
-                (c.name.clone(), prims, m, c.process_always, atus, None)
+                Ok((c.name.clone(), prims, m, c.process_always, atus, None))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         Self::build(PAF, rows)
     }
 
@@ -320,11 +325,12 @@ pub fn register_all<'a>(fs: &mut we_acts::Families<'a>, fams: &'a [SocialFamily]
     Ok(())
 }
 
-pub(crate) fn actor_of(facts: &Facts, out: &[ActEffect]) -> we_core::id::ActorId {
-    match facts.act.entities.iter().find(|(_, e)| e.kind == we_contracts::scales::EntityKind::Myself) {
-        Some((we_contracts::actions::TargetRef::Actor(a), _)) => *a,
-        _ => out.iter().find_map(|e| if let ActEffect::Time { who, .. } = e { Some(*who) } else { None }).unwrap_or(we_core::id::ActorId::Person(we_core::id::PersonId(0))),
-    }
+/// The acting actor: the frame's Myself entity (the world adds one; the staging is keyed by it), else
+/// the doer of the core outcome's own effects in 'out' (the hooks are not told the actor,
+/// requests/we-acts-material.md 10). None when neither names one: nothing is then staged or laid for a
+/// stranger.
+pub(crate) fn actor_of(facts: &Facts, out: &[ActEffect]) -> Option<we_core::id::ActorId> {
+    facts.myself().or_else(|| out.iter().find_map(ActEffect::doer))
 }
 
 impl ActFamily for SocialFamily {
@@ -339,7 +345,7 @@ impl ActFamily for SocialFamily {
         if !core.ok {
             return None;
         }
-        if let Some(s) = self.stage.get(actor_of(facts, &[]), &plan.frame.cls) {
+        if let Some(s) = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls)) {
             if let Some(r) = s.refusal() {
                 let mut out = ActRuling::refuse(r.coarse, r.role);
                 out.attempt = r.attempt;
@@ -365,7 +371,7 @@ impl ActFamily for SocialFamily {
     }
     fn cost_extra(&self, plan: &Plan, facts: &Facts, base_s: f64) -> f64 {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return base_s };
-        if let Some((s, _)) = self.stage.get(actor_of(facts, &[]), &plan.frame.cls).and_then(|s| s.price()) {
+        if let Some((s, _)) = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.price()) {
             return s;
         }
         let tempo = if facts.act.body.tempo.is_finite() && facts.act.body.tempo > 0.0 { facts.act.body.tempo } else { 1.0 };
@@ -377,7 +383,7 @@ impl ActFamily for SocialFamily {
         }
     }
     fn met_extra(&self, plan: &Plan, facts: &Facts, base: Option<f64>) -> Option<f64> {
-        if let Some(met) = self.stage.get(actor_of(facts, &[]), &plan.frame.cls).and_then(|s| s.met_value()) {
+        if let Some(met) = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.met_value()) {
             return Some(met);
         }
         self.meta.get(&plan.frame.cls).and_then(|m| m.met).or(base)
@@ -406,7 +412,7 @@ impl ActFamily for SocialFamily {
     }
     fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, out: &mut Vec<ActEffect>) {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return };
-        let me = actor_of(facts, out);
+        let Some(me) = actor_of(facts, out) else { return };
         if let Some(s) = self.stage.remove(me, &plan.frame.cls) {
             let run = s.run_at(degree);
             if let Some(o) = &run.outcome {
@@ -415,8 +421,9 @@ impl ActFamily for SocialFamily {
                         out.push(a);
                     }
                 }
+                // A trace whose key is no TraceKey stays in the typed outcome only ('take_outcome').
                 for t in &o.traces {
-                    let mut a = lower_trace(t);
+                    let Some(mut a) = lower_trace(t) else { continue };
                     if let ActEffect::Trace { place: p @ None, .. } = &mut a {
                         *p = facts.act.place.id;
                     }
@@ -428,7 +435,7 @@ impl ActFamily for SocialFamily {
         }
         if degree.value() >= 1 {
             for t in &m.traces {
-                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
+                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t.as_str()), key: t.clone(), by: me, life: Some(Span(24 * 3_600_000)) });
             }
         }
     }
@@ -443,10 +450,10 @@ pub fn lower(e: &SocEffect) -> Option<ActEffect> {
     }
 }
 
-/// Lower a family trace.
-pub fn lower_trace(t: &Trace) -> ActEffect {
+/// Lower a family trace, keeping its exact key; None when the key is no valid 'TraceKey'.
+pub fn lower_trace(t: &Trace) -> Option<ActEffect> {
     let life = t.fade_min.is_finite().then_some(Span((t.fade_min * 60_000.0) as i64));
-    ActEffect::Trace { place: t.place, kind: trace_kind(&t.kind), by: t.by, life }
+    Some(ActEffect::Trace { place: t.place, kind: trace_kind(&t.kind), key: TraceKey::new(t.kind.as_str()).ok()?, by: t.by, life })
 }
 
 /// [NEW] Lower a typed journal row to the act pipeline's effect where one exists, for the staged

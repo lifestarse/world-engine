@@ -19,7 +19,7 @@ use super::residue::Staged;
 use super::typed::{class_key, NotStaged};
 use crate::engine::Engine;
 use we_acts::{ActFamily, Facts};
-use we_acts_social::common::{Ent, MoodAxis as SocMood, RollCtx, SocEffect, TieAxis};
+use we_acts_social::common::{Ent, RollCtx, SocEffect, TieAxis};
 use we_acts_social::family::{lower_act, SocialFamily, KNOWLEDGE, MOTION, PAF, TALK, THINGS, VIOLENCE};
 use we_acts_social::paf::{self, EKind, PafFacts, PafFrame};
 use we_acts_social::staging::Staged as SocStaged;
@@ -27,7 +27,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::effect::Effect;
 use we_contracts::keys::ClassId;
-use we_contracts::scales::{EntityKind, MoodAxis, Role, TieScale};
+use we_contracts::scales::{EntityKind, Role, TieScale};
 use we_core::id::{ActorId, PersonId};
 use we_core::record::EventStore;
 use we_core::time::Instant;
@@ -279,21 +279,13 @@ impl<S: EventStore> Engine<S> {
         }
         let unrouted = format!("{}:{}", cls.as_str(), soc_kind(e));
         match e {
-            SocEffect::Mood { who, axis, delta } => {
-                let axis = match axis {
-                    SocMood::Pleasure => Some(MoodAxis::Pleasure),
-                    SocMood::Arousal => Some(MoodAxis::Arousal),
-                    // The contract mood has no stress axis.
-                    SocMood::Stress => None,
-                };
-                match (person_of(who), axis) {
-                    (Some(p), Some(axis)) => {
-                        let delta = (*delta).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-                        self.apply_soc_effect(Effect::Mood { who: p, axis, delta }, at);
-                    }
-                    _ => self.gap("world.acts.social", unrouted),
+            SocEffect::Mood { who, axis, delta } => match person_of(who) {
+                Some(p) => {
+                    let delta = (*delta).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    self.apply_soc_effect(Effect::Mood { who: p, axis: we_acts_social::contract::mood_axis(*axis), delta }, at);
                 }
-            }
+                None => self.gap("world.acts.social", unrouted),
+            },
             SocEffect::Tie { who, toward: ActorId::Person(b), axis, delta } => match person_of(who) {
                 Some(a) if a != *b => {
                     let delta = (*delta).clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8;

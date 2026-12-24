@@ -26,7 +26,7 @@ use we_core::id::ActorId;
 use we_core::rng::Stream;
 use we_acts::{ActEffect, ActFamily, ActRuling, ActWound, ClassDef, FamilyId, Facts, Plan, Prim, Severity, StepBind, StepTemplate, WoundSite};
 use we_contracts::effect::TraceKind;
-use we_contracts::keys::ClassId;
+use we_contracts::keys::{ClassId, TraceKey};
 use we_contracts::scales::{RefuseReason, Role};
 use we_core::id::PlaceId;
 use we_core::scale::{Degree, Difficulty, SkillId};
@@ -42,11 +42,16 @@ pub struct ClassMeta {
     pub met: Option<f64>,
     pub hands: u8,
     pub fine: bool,
-    pub traces: Vec<String>,
+    pub traces: Vec<TraceKey>,
     pub injury: Option<(ActWound, WoundSite)>,
     /// Beasts may do it (land animal classes, beast-ok elements, beast body care).
     pub beast: bool,
     pub human: bool,
+}
+
+/// The exact trace keys of a class (a key that is not a valid `TraceKey` fails the family build).
+fn trace_keys<S: AsRef<str>>(v: impl IntoIterator<Item = S>) -> Result<Vec<TraceKey>, String> {
+    v.into_iter().map(|s| TraceKey::new(s.as_ref()).map_err(|e| format!("trace key {:?}: {e:?}", s.as_ref()))).collect()
 }
 
 /// [NEW] Typed facts staged for one act: the payload and the act sequence number (keys the dice,
@@ -403,12 +408,12 @@ impl MaterialFamily {
             .map(|(k, c)| {
                 let steps = c.steps.iter().map(|(p, r)| (p.clone(), bind_of(std::slice::from_ref(r)))).collect();
                 let mut m = meta(c.skill.as_deref(), c.difficulty.as_deref(), c.work.s, met_of(&c.met), c.need.hands);
-                m.traces = c.traces.clone();
+                m.traces = trace_keys(&c.traces)?;
                 m.injury = c.fail.values().find_map(|v| v.strip_prefix("injury_")).and_then(wound_of);
                 m.beast = ["eat", "drink", "sniff", "taste", "spit", "vomit"].contains(&k.as_str());
-                (format!("food.{k}"), steps, m, c.passive.is_some(), Vec::new())
+                Ok((format!("food.{k}"), steps, m, c.passive.is_some(), Vec::new()))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         MaterialFamily::build(FOOD, rows)
     }
 
@@ -422,14 +427,14 @@ impl MaterialFamily {
                 let steps = c.plan.iter().map(|st| (st[0].clone(), bind_of(&st[1..]))).collect();
                 let hands = u8::from(c.species == "hands") + u8::from(c.needs.iter().any(|n| n == "hands2"));
                 let mut m = meta(c.skill.as_deref(), Some(&c.diff), c.work_min.0 * 60.0, met_of(&c.met), hands);
-                m.traces = c.traces.clone();
+                m.traces = trace_keys(&c.traces)?;
                 m.injury = c.fx.get("harm").and_then(|rows| rows.iter().find(|r| r.get(1).map(String::as_str) == Some("wound"))).and_then(|r| r.get(2)).and_then(|s| wound_of(s));
                 m.beast = c.group == "beast" || ["any", "mouth", "tongue", "fur", "paws_or_mouth"].contains(&c.species.as_str());
                 m.human = c.group != "beast";
                 let atus = c.atus.parse::<u32>().ok().into_iter().collect();
-                (k.clone(), steps, m, c.process_always, atus)
+                Ok((k.clone(), steps, m, c.process_always, atus))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         MaterialFamily::build(BODY_CARE, rows)
     }
 
@@ -444,12 +449,12 @@ impl MaterialFamily {
                 let steps = c.plan.iter().map(|(p, r, _)| (p.clone(), bind_of(std::slice::from_ref(r)))).collect();
                 let mut m = meta(Some("craft"), Some(&c.difficulty), c.work.s.max(10.0), met_of(&c.met), c.body.hands);
                 m.fine = c.body.fine;
-                m.traces = c.trace.iter().cloned().collect();
+                m.traces = trace_keys(&c.trace)?;
                 m.injury = c.injury.as_deref().and_then(wound_of);
                 m.beast = c.body.manip.iter().any(|o| o == "beak" || o == "teeth");
-                (format!("craft.{k}"), steps, m, c.work.passive_s > 0.0 || !c.passive_by.is_empty(), Vec::new())
+                Ok((format!("craft.{k}"), steps, m, c.work.passive_s > 0.0 || !c.passive_by.is_empty(), Vec::new()))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         MaterialFamily::build(CRAFT, rows)
     }
 
@@ -463,12 +468,12 @@ impl MaterialFamily {
                 let steps = c.plan.iter().filter(|st| st.first().is_some_and(|h| !h.starts_with('@'))).map(|st| (st[0].clone(), bind_of(&st[1..]))).collect();
                 let hands = if c.needs.iter().any(|n| n == "hands2") { 2 } else { u8::from(c.needs.iter().any(|n| n == "hands1")) };
                 let mut m = meta(c.skill.as_deref(), Some(&c.diff), c.work_min.0 * 60.0, met_of(&c.met), hands);
-                m.traces = c.traces.clone();
+                m.traces = trace_keys(&c.traces)?;
                 m.injury = c.fx.get("harm").and_then(|rows| rows.iter().find(|r| r.get(1).map(String::as_str) == Some("wound"))).and_then(|r| r.get(3).or(r.get(2))).and_then(|s| wound_of(s));
                 let atus = c.atus.parse::<u32>().ok().into_iter().collect();
-                (k.clone(), steps, m, c.process_always, atus)
+                Ok((k.clone(), steps, m, c.process_always, atus))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         MaterialFamily::build(TRADES, rows)
     }
 
@@ -490,12 +495,12 @@ impl MaterialFamily {
                 let w = &d.world.work[&c.work];
                 let secs = w.base.or_else(|| w.default.as_ref().and_then(|x| w.by.get(x)).and_then(|b| if let crate::elements::data::ByVal::Secs(s) = b { Some(*s) } else { None })).unwrap_or(60.0);
                 let mut m = meta(c.skill.as_deref(), Some(&c.difficulty), secs, met_of(&c.met.0), c.species.hands);
-                m.traces = c.traces.get("full").cloned().unwrap_or_default();
+                m.traces = trace_keys(c.traces.get("full").into_iter().flatten())?;
                 m.injury = c.injury.as_deref().and_then(wound_of);
                 m.beast = c.species.beast_ok;
-                (k.clone(), steps, m, c.process, Vec::new())
+                Ok((k.clone(), steps, m, c.process, Vec::new()))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         MaterialFamily::build(ELEMENTS, rows)
     }
 
@@ -514,13 +519,13 @@ impl MaterialFamily {
                 let met = c.tools.first().and_then(|t| t.met).or(c.met);
                 let mut m = meta(c.skill.as_deref(), c.difficulty.as_deref(), secs, met, c.body.hands);
                 m.fine = c.body.fine;
-                m.traces = c.traces.clone();
+                m.traces = trace_keys(&c.traces)?;
                 m.injury = c.harm.as_ref().and_then(|h| wound_of(&format!("{}_{}", h.key, h.part)));
                 m.beast = c.actor == "animal";
                 m.human = c.actor == "human";
-                (format!("land.{k}"), steps, m, c.unit == "h", Vec::new())
+                Ok((format!("land.{k}"), steps, m, c.unit == "h", Vec::new()))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         MaterialFamily::build(LAND, rows)
     }
 
@@ -650,10 +655,10 @@ impl ActFamily for MaterialFamily {
         // The hook is not told the actor (requests/we-acts-material.md 10). Every effect the core
         // outcome put in 'out' is the actor's own, so it names the actor; else the frame's Myself
         // entity. With neither, nothing is laid: a trace or a wound must never name a stranger.
-        let Some(me) = actor_in(out).or_else(|| myself_of(facts)) else { return };
+        let Some(me) = out.iter().find_map(ActEffect::doer).or_else(|| facts.myself()) else { return };
         if degree.value() >= 1 {
             for t in &m.traces {
-                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t), by: me, life: Some(Span(24 * 3_600_000)) });
+                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t.as_str()), key: t.clone(), by: me, life: Some(Span(24 * 3_600_000)) });
             }
         }
         if degree.value() <= -3 && !out.iter().any(|e| matches!(e, ActEffect::Wound { .. })) {
@@ -665,37 +670,6 @@ impl ActFamily for MaterialFamily {
             }
         }
     }
-}
-
-/// The actor named by an effect of the core outcome (each one is the acting actor's own: the core
-/// builds them from 'OutcomeCtx.actor').
-fn actor_in(out: &[ActEffect]) -> Option<we_core::id::ActorId> {
-    out.iter().find_map(|e| match e {
-        ActEffect::Time { who, .. }
-        | ActEffect::Wait { who, .. }
-        | ActEffect::Wound { who, .. }
-        | ActEffect::Hold { who, .. }
-        | ActEffect::Drop { who, .. }
-        | ActEffect::MoveSelf { who, .. }
-        | ActEffect::Posture { who, .. }
-        | ActEffect::Need { who, .. }
-        | ActEffect::Learn { who, .. }
-        | ActEffect::Practice { who, .. }
-        | ActEffect::Found { who, .. }
-        | ActEffect::ProcessControl { who, .. }
-        | ActEffect::SkillUsed { who, .. } => Some(*who),
-        ActEffect::Signal { from, .. } | ActEffect::Obligation { from, .. } => Some(*from),
-        ActEffect::Made { by, .. } | ActEffect::Trace { by, .. } => Some(*by),
-        ActEffect::StateChange { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } => None,
-    })
-}
-
-/// The actor of the frame's Myself entity (the world adds one when a role names the actor).
-fn myself_of(facts: &Facts) -> Option<we_core::id::ActorId> {
-    facts.act.entities.iter().find_map(|(id, e)| match id {
-        we_contracts::actions::TargetRef::Actor(a) if e.kind == we_contracts::scales::EntityKind::Myself => Some(*a),
-        _ => None,
-    })
 }
 
 /// The roll number of this outcome, from a core effect keyed by it.
@@ -724,7 +698,9 @@ pub fn lower(e: &MatEffect, n: u64) -> Option<ActEffect> {
                 _ => None,
             };
             let life = fade_h.is_finite().then(|| Span((fade_h * 3_600_000.0) as i64));
-            Some(ActEffect::Trace { place: pid, kind: trace_kind(kind), by: *by, life })
+            // A key that is no TraceKey stays residue (the world routes it), it is not coarsened.
+            let key = TraceKey::new(kind.as_str()).ok()?;
+            Some(ActEffect::Trace { place: pid, kind: trace_kind(kind), key, by: *by, life })
         }
         MatEffect::State { entity, key, value } if key == "state" => {
             let to = we_contracts::keys::StateKey::new(value.as_str()).ok()?;
@@ -858,6 +834,9 @@ mod tests {
         let traces: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
         assert!(!traces.is_empty(), "{out:?}");
         assert!(traces.iter().all(|b| *b == person(7)), "{out:?}");
+        // REQ-TRACEKEY: each generic trace carries the class's exact key.
+        let keys: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { key, .. } = e { Some(key.clone()) } else { None }).collect();
+        assert_eq!(keys, fam.meta.get(&plan.frame.cls).unwrap().traces, "{out:?}");
     }
 
     #[test]
@@ -922,6 +901,12 @@ mod tests {
         let me = ActorId::Person(PersonId(1));
         let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "ash".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
         assert!(matches!(lower(&t, 0), Some(ActEffect::Trace { kind: TraceKind::Ash, place: Some(PlaceId(2)), .. })));
+        // REQ-TRACEKEY: the exact family key survives next to the coarse kind.
+        let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "prints_man".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
+        assert!(matches!(lower(&t, 0), Some(ActEffect::Trace { kind: TraceKind::Footprint, key, .. }) if key.as_str() == "prints_man"));
+        // A key that is no TraceKey is not lowered (it stays residue for the world).
+        let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "Bad Key".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
+        assert!(lower(&t, 0).is_none());
         let w = MatEffect::Wound { who: TargetRef::Actor(me), kind: "burn".into(), part: "hand".into(), sev: 1, cause: "x".into() };
         assert!(matches!(lower(&w, 1), Some(ActEffect::Wound { kind: ActWound::Burn, site: WoundSite::Hand, .. })));
         assert_eq!(trace_kind("prints_man"), TraceKind::Footprint);

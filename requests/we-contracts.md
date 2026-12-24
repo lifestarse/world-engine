@@ -98,8 +98,12 @@ unchanged against them):
 Not done here because they are breaking for downstream crates that build the record with a full struct
 literal or match the enum exhaustively (needs a coordinated change with those crates, in one commit):
 
-- Effect::Trace `key` (we-acts-material 4, we-acts-social 1): constructors in we-acts outcome.rs:421 and
-  we-acts-social contract.rs:143, pattern without `..` in we-sim effects.rs:352.
+- RESOLVED (integration v3 round 1, branch fix/r1-effects-contract): Effect::Trace has `key: keys::TraceKey`
+  (the exact family key; `TraceKey::from(TraceKind)` for a core trace), carried through `we_acts::ActEffect::Trace`,
+  the acts `TraceRec` / `TraceSeen` / `ActEvent::TraceLeft`, we-acts-social and we-acts-material lowering, we-links
+  water earthworks and we-sim. we-perception has no trace path yet, so nothing renders the key there.
+- RESOLVED (same round): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
+  Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, `Item.owner`).
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
 - BodyCaps / ActFacts / EntityFacts / ActFrame fields (we-acts 1, we-acts-material 5): literals in we-acts

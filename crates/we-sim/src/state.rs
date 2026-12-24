@@ -396,6 +396,10 @@ pub struct WorldState {
     /// Named states of places set by acts (`Effect::PlaceState`, e.g. "fire.lit") \[NEW\].
     #[serde(default)]
     pub place_states: BTreeMap<we_core::id::PlaceId, we_contracts::keys::StateKey>,
+    /// Open state keys of other entities set by acts (`Effect::EntityState`, e.g. a rope "tied")
+    /// \[NEW\] (requests REQ-ACTS-2). Written as pairs: an entity id is not a JSON map key.
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    pub entity_states: BTreeMap<we_contracts::actions::EntityId, we_contracts::keys::StateKey>,
     /// Scene-scale marks: doors, holds, concealment, lies, signals, texts, forced states and
     /// external processes (see `marks`) \[NEW\].
     #[serde(default)]
@@ -459,6 +463,7 @@ impl WorldState {
             lod: Table::new(),
             act: ActState::default(),
             place_states: BTreeMap::new(),
+            entity_states: BTreeMap::new(),
             marks: Default::default(),
         }
     }

@@ -8,6 +8,7 @@ use crate::scene::{Intent, Scene};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, TraceKind};
+use we_contracts::keys::TraceKey;
 use we_contracts::keys::ItemId;
 use we_contracts::scales::{PlaceKind, Surface};
 use we_core::id::ActorId;
@@ -212,9 +213,12 @@ fn timed(s: &mut Scene, a: ActorId, c: &PortCall, port: PortId, kind: &str) -> P
             j.done_s += step;
             if j.done_s >= j.need_s {
                 let j = j.clone();
+                // The job kind is the trace's exact key ("ditch", "pit", "ice_hole"); a kind that is no
+                // TraceKey is refused, not coarsened.
+                let Ok(key) = TraceKey::new(j.kind.as_str()) else { return PortReply::fail(PortFail::NoVerb) };
                 s.water.jobs.remove(&a);
                 s.water.made.push(Feature { kind: j.kind.clone(), by: a, frac: 1.0, minute });
-                s.effects.push(Effect::Trace { place: s.place, kind: trace_of(&j.kind), by: a, life: Span::std_days(30) });
+                s.effects.push(Effect::Trace { place: s.place, kind: trace_of(&j.kind), key, by: a, life: Span::std_days(30) });
                 return PortReply::done().with("frac", 1.0);
             }
             let frac = j.done_s / j.need_s;

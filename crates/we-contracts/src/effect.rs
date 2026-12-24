@@ -183,7 +183,9 @@ pub enum Effect {
     /// batch order like `PlaceState`); an item's closed `ItemState` scale stays `ItemState`, and a
     /// place's state stays `PlaceState`.
     EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey },
-    Trace { place: PlaceId, kind: TraceKind, by: ActorId, life: Span },
+    /// `kind` is the coarse class (lifetime, channel); `key` the exact family trace key perception renders
+    /// (a core trace: `TraceKey::from(kind)`).
+    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, life: Span },
     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },
     /// Time spent by an actor.

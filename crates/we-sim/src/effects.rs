@@ -46,6 +46,7 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
     let fail = |m: String| Err(SimError::Effects(m));
     let mut items: BTreeMap<we_core::id::ItemId, Option<IS>> = BTreeMap::new();
     let mut places: BTreeMap<we_core::id::PlaceId, Option<StateKeyOf>> = BTreeMap::new();
+    let mut ents: BTreeMap<we_contracts::actions::EntityId, StateKeyOf> = BTreeMap::new();
     let mut whereis: BTreeMap<ActorId, SimWhere> = BTreeMap::new();
     let item_now = |items: &BTreeMap<we_core::id::ItemId, Option<IS>>, id: we_core::id::ItemId| -> Option<IS> {
         match items.get(&id) {
@@ -68,7 +69,21 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
                     items.insert(*item, Some(*to));
                 }
             },
-            Effect::ItemMoved { item, .. } | Effect::ItemHidden { item, .. } if item_now(&items, *item).is_none() => return fail(format!("no item {item:?}")),
+            Effect::ItemMoved { item, .. } | Effect::ItemHidden { item, .. } | Effect::ItemOwner { item, .. } if item_now(&items, *item).is_none() => return fail(format!("no item {item:?}")),
+            Effect::EntityState { entity, from, to } => {
+                if let we_contracts::actions::EntityId::Item(item) = entity {
+                    if item_now(&items, *item).is_none() {
+                        return fail(format!("no item {item:?}"));
+                    }
+                }
+                let cur = ents.get(entity).or_else(|| st.entity_states.get(entity));
+                if let Some(f) = from {
+                    if cur != Some(f) {
+                        return fail(format!("{entity:?} is not in the expected state"));
+                    }
+                }
+                ents.insert(entity.clone(), to.clone());
+            }
             Effect::Text { item, .. } if item_now(&items, *item).is_none() => return fail(format!("no text item {item:?}")),
             Effect::ItemMade { spec, .. } => {
                 for used in &spec.from {
@@ -370,10 +385,21 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 st.place_states.insert(*place, to.clone());
                 out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
-            Effect::Trace { place, kind, by, life } => {
+            Effect::EntityState { entity, to, .. } => {
+                // `from` is checked by the precheck, in batch order.
+                st.entity_states.insert(entity.clone(), to.clone());
+                out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
+            }
+            Effect::ItemOwner { item, to } => {
+                if let Some(it) = st.items.get_mut(*item) {
+                    it.owner = *to;
+                }
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
+            }
+            Effect::Trace { place, kind, key, by, life } => {
                 let env = we_acts::trace::TraceEnv { indoors: false, rain: false, wind: false };
                 let Ok(fam) = we_acts::catalog::FamilyId::new(we_acts::catalog::FamilyId::CORE) else { continue };
-                st.acts.leave_trace(*place, *kind, *by, at, env, fam, Some(Some(*life)), we_contracts::simple::SimpleValue::NULL);
+                st.acts.leave_trace(*place, *kind, key.clone(), *by, at, env, fam, Some(Some(*life)), we_contracts::simple::SimpleValue::NULL);
                 out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Door { door, to } => {

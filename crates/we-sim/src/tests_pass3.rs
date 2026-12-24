@@ -139,6 +139,45 @@ fn store_effects_are_applied_and_checked_before_writing() {
 }
 
 #[test]
+fn entity_state_owner_and_trace_key_are_applied() {
+    // REQ-ACTS-2: EntityState and ItemOwner reach their stores (they used to be only Routed);
+    // REQ-TRACEKEY: a trace keeps its exact key in the acts store.
+    use we_contracts::actions::EntityId;
+    use we_contracts::effect::TraceKind;
+    use we_contracts::keys::TraceKey;
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(6, &or, 2);
+    let at = st.now;
+    let (me, you) = (ActorId::Person(ids[0]), ActorId::Person(ids[1]));
+    let place = PlaceId(77);
+    let spec = ThingSpec { spec: SpecKey::new("rope").expect("key"), kind: ItemKind::Misc, mass_kg: 1.0, from: vec![], state: ItemState::Whole };
+    crate::effects::apply_effects(&mut st, &or, &[Effect::ItemMade { spec, by: me, at: place }], None, at).expect("made");
+    let item = st.items.at_place(place).first().map(|i| i.id).expect("made");
+    let tied = StateKey::new("tied").expect("key");
+    let ev = crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: None, to: tied.clone() }, Effect::ItemOwner { item, to: Some(you) }], None, at).expect("apply");
+    assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::Applied { .. })).count(), 2, "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, SimEvent::Routed { .. })), "{ev:?}");
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), Some(&tied));
+    assert_eq!(st.items.get(item).and_then(|i| i.owner), Some(you));
+    // The expected state is checked before anything is written; an unknown item refuses the batch.
+    let loose = StateKey::new("loose").expect("key");
+    let bad = [Effect::ItemOwner { item, to: None }, Effect::EntityState { entity: EntityId::Item(item), from: Some(loose.clone()), to: tied.clone() }];
+    assert!(crate::effects::apply_effects(&mut st, &or, &bad, None, at).is_err());
+    assert_eq!(st.items.get(item).and_then(|i| i.owner), Some(you));
+    assert!(crate::effects::apply_effects(&mut st, &or, &[Effect::ItemOwner { item: we_core::id::ItemId(987_654), to: None }], None, at).is_err());
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: Some(tied), to: loose.clone() }], None, at).expect("untie");
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), Some(&loose));
+    // The store survives a snapshot round trip.
+    let back: WorldState = serde_json::from_slice(&st.snapshot().expect("snapshot")).expect("restore");
+    assert_eq!(back.entity_states, st.entity_states);
+    let key = TraceKey::new("rope_bits").expect("key");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::Trace { place, kind: TraceKind::Debris, key: key.clone(), by: me, life: we_core::time::Span::hours(1) }], None, at).expect("trace");
+    let alive = st.acts.traces_at(place, at, None);
+    assert_eq!(alive.len(), 1);
+    assert_eq!((alive[0].0.kind, &alive[0].0.key), (TraceKind::Debris, &key));
+}
+
+#[test]
 fn carried_gear_becomes_items_idempotently() {
     let or = WorldOracles::bare();
     let (mut st, ids) = small_world(7, &or, 1);

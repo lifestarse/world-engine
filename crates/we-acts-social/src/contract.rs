@@ -4,14 +4,14 @@
 //!
 //! Lowering is total and lossless in the sense that every journal row ends either in 'effects' (typed
 //! contract effects) or in 'kept' (rows the contract has no variant for yet:
-//! stress mood, records, estimates, symbolic fx, requests, obligations with goods ...; see
+//! records, estimates, symbolic fx, requests, obligations with goods ...; see
 //! requests/we-acts-social.md). Order is preserved; nothing is reordered by hashing.
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use we_contracts::effect::{Effect, Party, StoreOwner, WoundSpec};
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::keys::{GoodId, TraceKey, VerbKey};
 use we_contracts::scales::{MoodAxis as CMood, PersonSlot, PlaceSlot, TieScale};
 use we_core::id::{ActorId, PersonId, WorldSeed};
 use we_core::time::Span;
@@ -23,7 +23,7 @@ pub struct Lowered {
     pub effects: Vec<Effect>,
     /// Journal rows with no contract variant (kept for the family-aware world systems).
     pub kept: Vec<SocEffect>,
-    /// Traces without a place (they cannot become 'Effect::Trace').
+    /// Traces without a place or with a key that is no 'TraceKey' (they cannot become 'Effect::Trace').
     pub kept_traces: Vec<Trace>,
     /// Law events whose actor is not a person (beasts commit no offence).
     pub kept_law: Vec<LawEvent>,
@@ -69,11 +69,12 @@ pub fn tie_scale(a: TieAxis) -> Option<TieScale> {
     })
 }
 
-fn mood_axis(a: MoodAxis) -> Option<CMood> {
+/// Contract mood axis of a family axis (every axis has one; stress goes to `mood.stress_add`, w1 3.11).
+pub fn mood_axis(a: MoodAxis) -> CMood {
     match a {
-        MoodAxis::Pleasure => Some(CMood::Pleasure),
-        MoodAxis::Arousal => Some(CMood::Arousal),
-        MoodAxis::Stress => None,
+        MoodAxis::Pleasure => CMood::Pleasure,
+        MoodAxis::Arousal => CMood::Arousal,
+        MoodAxis::Stress => CMood::Stress,
     }
 }
 
@@ -108,7 +109,7 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
             let (a, b, scale) = (ent_person(who)?, person(*toward)?, tie_scale(*axis)?);
             vec![Effect::Tie { a, b, scale, delta: (*delta).clamp(-128, 127) as i8 }]
         }
-        SocEffect::Mood { who, axis, delta } => vec![Effect::Mood { who: ent_person(who)?, axis: mood_axis(*axis)?, delta: (*delta).clamp(-1000, 1000) as i16 }],
+        SocEffect::Mood { who, axis, delta } => vec![Effect::Mood { who: ent_person(who)?, axis: mood_axis(*axis), delta: (*delta).clamp(-1000, 1000) as i16 }],
         SocEffect::SkillUsed { who, skill } => vec![Effect::Skill { who: person(*who)?, skill: *skill, mark: false }],
         SocEffect::SkillMark { who, skill, marks } => {
             let p = person(*who)?;
@@ -123,6 +124,8 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
             };
             vec![Effect::ItemMoved { item: *id, to: at }]
         }
+        // A gift, a claim, an abandonment: the item record's owner (REQ-ACTS-2).
+        SocEffect::Owner { item: Ent::Item(item), to } => vec![Effect::ItemOwner { item: *item, to: *to }],
         _ => return None,
     })
 }
@@ -137,12 +140,12 @@ pub fn lower_outcome(o: &Outcome) -> Lowered {
         }
     }
     for t in &o.traces {
-        match t.place {
-            Some(place) => {
+        match (t.place, TraceKey::new(t.kind.as_str())) {
+            (Some(place), Ok(key)) => {
                 let life = if t.fade_min.is_finite() { Span((t.fade_min * 60_000.0).round() as i64) } else { Span(i64::MAX / 4) };
-                out.effects.push(Effect::Trace { place, kind: crate::family::trace_kind(&t.kind), by: t.by, life });
+                out.effects.push(Effect::Trace { place, kind: crate::family::trace_kind(&t.kind), key, by: t.by, life });
             }
-            None => out.kept_traces.push(t.clone()),
+            _ => out.kept_traces.push(t.clone()),
         }
     }
     for l in &o.law {
@@ -181,58 +184,19 @@ pub fn apply_mind<M: we_mind::MindTable, E: we_mind::person::EconTable>(
 // =============================================================================================
 
 use we_contracts::effect::{FactRef, KnowSource, Location, ObligationOp, ProcessOp, TextOp, ThingSpec};
-use we_contracts::keys::{ClassId, FactId, ObligationId, SpecKey, StateKey};
+use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey};
 use we_contracts::scales::{ItemKind, ItemState, MemorySource, NeedKey};
 use we_contracts::simple::SimpleValue;
-use we_core::id::{PlaceId, ProcessId};
+use we_core::id::PlaceId;
 use we_core::time::{Instant, Minute};
 
 /// [NEW] Default mass of a made thing whose journal row gives no 'mass_kg' (a sheet, a token, a small
 /// figurine). // [unverified]
 pub const MADE_MASS_KG: f64 = 0.05;
 
-/// [NEW] Allocator of store ids handed to the lowering (requests/we-acts-social.md 3 asks we-acts to own
-/// it). The world gives its own allocator; 'SeqIds' is a deterministic counter for tests and replays.
-pub trait IdSource {
-    fn obligation(&mut self) -> ObligationId;
-    fn process(&mut self) -> ProcessId;
-    /// The open obligation a settlement closes (None = unknown; the settle row is kept).
-    fn open_obligation(&self, _debtor: Party, _creditor: Party) -> Option<ObligationId> {
-        None
-    }
-}
-
-/// [NEW] Deterministic sequential ids starting at a caller-chosen base (no hashing, no time).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SeqIds {
-    pub next_obligation: u64,
-    pub next_process: u64,
-    /// Open obligations known to the allocator: (debtor, creditor) -> ids, oldest first.
-    #[serde(default)]
-    pub open: std::collections::BTreeMap<(Party, Party), Vec<ObligationId>>,
-}
-
-impl SeqIds {
-    pub fn starting_at(obligation: u64, process: u64) -> SeqIds {
-        SeqIds { next_obligation: obligation, next_process: process, open: Default::default() }
-    }
-}
-
-impl IdSource for SeqIds {
-    fn obligation(&mut self) -> ObligationId {
-        let id = ObligationId(self.next_obligation);
-        self.next_obligation += 1;
-        id
-    }
-    fn process(&mut self) -> ProcessId {
-        let id = ProcessId(self.next_process);
-        self.next_process += 1;
-        id
-    }
-    fn open_obligation(&self, debtor: Party, creditor: Party) -> Option<ObligationId> {
-        self.open.get(&(debtor, creditor)).and_then(|v| v.first().copied())
-    }
-}
+/// Allocator of store ids handed to the lowering: the one shared contract allocator (requests/we-acts-social.md
+/// 3), so the world's allocator and `we_acts::lower` hand out ids from one sequence.
+pub use we_contracts::effect::{IdSource, SeqIds};
 
 /// [NEW] What the context-aware lowering needs beyond the journal.
 pub struct LowerCtx<'a> {

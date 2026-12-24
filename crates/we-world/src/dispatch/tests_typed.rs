@@ -274,9 +274,12 @@ fn social_mood_and_tie_rows_reach_the_mind() {
     let tie0 = e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0);
     e.apply_soc(&cls, &SocEffect::Tie { who: TargetRef::Actor(ActorId::Person(a)), toward: ActorId::Person(b), axis: TieAxis::Close, delta: 1 }, e.st.now);
     assert!(e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0) > tie0, "gaps {:?}", e.st.gaps);
-    // A stress mood has no contract axis: reported.
-    e.apply_soc(&cls, &SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Stress, delta: 1 }, e.st.now);
-    assert!(gaps(&e, "world.acts.social").iter().any(|g| g == "talk_society.praise:mood"), "{:?}", e.st.gaps);
+    // spec-mind-perc:F1: a stress mood reaches mood.stress_add (it used to be a gap).
+    let now = e.st.now;
+    let stress0 = e.st.people.get(a).unwrap().mind.stress_at(now.minute().0, &e.or.mind.mood);
+    e.apply_soc(&cls, &SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Stress, delta: 200 }, now);
+    assert!(!gaps(&e, "world.acts.social").iter().any(|g| g == "talk_society.praise:mood"), "{:?}", e.st.gaps);
+    assert!(e.st.people.get(a).unwrap().mind.stress_at(now.minute().0, &e.or.mind.mood) > stress0, "gaps {:?}", e.st.gaps);
 }
 
 /// Indoors, the air of an act is the dwelling's own; a world without weather has none, and the

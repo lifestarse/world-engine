@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use we_contracts::actions::EntityId;
 use we_contracts::effect::{Effect, Location, Signature, ThingSpec, TraceKind, WoundSpec};
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{ActorId, PlaceId, SpecKey, StateKey};
+use we_contracts::keys::{ActorId, PlaceId, SpecKey, StateKey, TraceKey};
 use we_contracts::scales::{DoorState, EntityKind, Feel, GestureKind, ItemKind, ItemState, Manner, PersonSlot, PlaceSlot, Posture, Role, WoundKind};
 use we_core::scale::{BodyPart, Degree, SkillId};
 use we_core::time::Span;
@@ -63,8 +63,9 @@ pub enum MoveTo {
 pub enum ActEffect {
     StateChange { entity: EntityId, from: Option<StateKey>, to: StateKey },
     Made { key: MadeKey, kind: SpecKey, from: Vec<EntityId>, by: ActorId, at: Option<PlaceId> },
-    /// 'life' None = permanent.
-    Trace { place: Option<PlaceId>, kind: TraceKind, by: ActorId, life: Option<Span> },
+    /// 'life' None = permanent. 'kind' is the coarse class (lifetime, channel); 'key' the exact trace key
+    /// (a family key such as "lock_scratches"; a core trace: 'TraceKey::from(kind)').
+    Trace { place: Option<PlaceId>, kind: TraceKind, key: TraceKey, by: ActorId, life: Option<Span> },
     Wound { who: ActorId, n: u64, kind: ActWound, site: WoundSite, severity: Severity },
     Hold { who: ActorId, entity: EntityId },
     Drop { who: ActorId, entity: EntityId, at: Option<EntityId> },
@@ -89,6 +90,31 @@ pub enum ActEffect {
 
 
 impl ActEffect {
+    /// \[NEW\] The actor this effect names as its doer. Every effect of a core outcome is the acting
+    /// actor's own (the core builds them from 'OutcomeCtx.actor'), so a family hook, which is not told
+    /// the actor (requests/we-acts-material.md 10), can read it from the core effects. None for the
+    /// effects that name only an entity.
+    pub fn doer(&self) -> Option<ActorId> {
+        match self {
+            ActEffect::Time { who, .. }
+            | ActEffect::Wait { who, .. }
+            | ActEffect::Wound { who, .. }
+            | ActEffect::Hold { who, .. }
+            | ActEffect::Drop { who, .. }
+            | ActEffect::MoveSelf { who, .. }
+            | ActEffect::Posture { who, .. }
+            | ActEffect::Need { who, .. }
+            | ActEffect::Learn { who, .. }
+            | ActEffect::Practice { who, .. }
+            | ActEffect::Found { who, .. }
+            | ActEffect::ProcessControl { who, .. }
+            | ActEffect::SkillUsed { who, .. } => Some(*who),
+            ActEffect::Signal { from, .. } | ActEffect::Obligation { from, .. } => Some(*from),
+            ActEffect::Made { by, .. } | ActEffect::Trace { by, .. } => Some(*by),
+            ActEffect::StateChange { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } => None,
+        }
+    }
+
     /// \[NEW\] The store that consumes this effect, so the world can route the typed-only variants (those
     /// the contract Effect has no variant for, requests/we-acts.md 2) to their owner directly. Matches
     /// we_contracts::effect::Effect::owner for the variants that do lower.
@@ -162,7 +188,7 @@ fn state_key(s: &str) -> Option<StateKey> {
 fn trace(ctx: &OutcomeCtx<'_>, kind: TraceKind) -> ActEffect {
     let p = ctx.facts.place();
     let env = TraceEnv { indoors: p.indoors, rain: p.rain, wind: p.wind };
-    ActEffect::Trace { place: ctx.place, kind, by: ctx.actor, life: Some(life_of(kind, env)) }
+    ActEffect::Trace { place: ctx.place, kind, key: TraceKey::from(kind), by: ctx.actor, life: Some(life_of(kind, env)) }
 }
 
 fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEffect>) {
@@ -418,7 +444,7 @@ pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
                     out.push(Effect::ItemMade { spec: ThingSpec { spec: kind.clone(), kind: item_kind, mass_kg: mass, from: items, state: ItemState::Whole }, by: *by, at });
                 }
             }
-            ActEffect::Trace { place: Some(place), kind, by, life } => out.push(Effect::Trace { place: *place, kind: *kind, by: *by, life: life.unwrap_or(Span::MAX) }),
+            ActEffect::Trace { place: Some(place), kind, key, by, life } => out.push(Effect::Trace { place: *place, kind: *kind, key: key.clone(), by: *by, life: life.unwrap_or(Span::MAX) }),
             ActEffect::Wound { who, kind, site, severity, .. } => {
                 if let Some(mut wound) = body_wound(*kind, *site, *severity) {
                     // [NEW] s11 8.4: a hand mishap lands on the arm that does the work.

@@ -17,7 +17,7 @@ use we_checks::{DiceScope, DiceSource, Judge};
 use we_contracts::actions::EntityId;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::effect::{Effect, OffenceKind, TraceKind};
-use we_contracts::keys::{ActorId, ClassId, ItemId, PersonId, PlaceId, PropKey, StateKey};
+use we_contracts::keys::{ActorId, ClassId, ItemId, PersonId, PlaceId, PropKey, StateKey, TraceKey};
 use we_contracts::scales::{BearingKey, Channel, CostClass, EntityKind, Feel, FrameSource, HearLevel, ItemKind, RefuseReason, Role, SightLevel, SmellLevel, WoundKind};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{CreatureId, IdAlloc, WorldSeed};
@@ -652,7 +652,7 @@ fn trace_lifetimes_and_store() {
     let pl = PlaceId(1);
     let t0 = Instant::ZERO;
     let fam = FamilyId::new("elements").unwrap();
-    s.add(pl, TraceKind::Ash, person(1), t0, out, fam.clone(), Some(Some(Span::seconds(600))), SimpleValue::text("on"));
+    s.add(pl, TraceKind::Ash, TraceKey::from(TraceKind::Ash), person(1), t0, out, fam.clone(), Some(Some(Span::seconds(600))), SimpleValue::text("on"));
     let alive = s.alive(pl, t0 + Span::seconds(300), None);
     assert_eq!(alive.len(), 1);
     assert_eq!(alive[0].1, 0.5);
@@ -661,15 +661,17 @@ fn trace_lifetimes_and_store() {
     assert!(s.alive(pl, t0 + Span::seconds(300), Some(&FamilyId::core())).is_empty());
     assert_eq!(s.alive(pl, t0 + Span::seconds(300), Some(&fam)).len(), 1);
     // future-dated: hidden now, kept by decay; expired: dropped with its place.
-    s.add(PlaceId(2), TraceKind::Smell, person(1), t0 + Span::hours(1), out, FamilyId::core(), None, SimpleValue::NULL);
+    s.add(PlaceId(2), TraceKind::Smell, TraceKey::new("smoke_smell").unwrap(), person(1), t0 + Span::hours(1), out, FamilyId::core(), None, SimpleValue::NULL);
     assert!(s.present(PlaceId(2), t0).is_empty());
     s.decay(t0 + Span::seconds(700));
     assert_eq!(s.len(), 1);
     assert!(!s.by_place.contains_key(&pl));
     let seen = s.present(PlaceId(2), t0 + Span::hours(2));
     assert_eq!((seen[0].kind, seen[0].channel, seen[0].fresh), (TraceKind::Smell, Channel::Smell, 0.5));
+    // The exact key survives next to the coarse kind (REQ-TRACEKEY).
+    assert_eq!(seen[0].key.as_str(), "smoke_smell");
     // permanent family trace.
-    s.add(pl, TraceKind::Other, person(1), t0, out, fam, Some(None), SimpleValue::NULL);
+    s.add(pl, TraceKind::Other, TraceKey::new("pyre_ash").unwrap(), person(1), t0, out, fam, Some(None), SimpleValue::NULL);
     s.decay(t0 + Span::std_days(10_000));
     assert_eq!(s.alive(pl, t0 + Span::std_days(10_000), None)[0].1, 1.0);
 }
@@ -797,7 +799,9 @@ fn attempt_commits_at_once() {
     assert_eq!(rep.noticed.len(), 1);
     assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::SkillUsed { skill: SkillId::CRAFT, .. })));
     assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Time { seconds, .. } if *seconds == 4.0)));
-    assert!(rep.contract.iter().any(|e| matches!(e, Effect::Trace { .. })));
+    // A core trace carries its kind as its exact key, in the contract effect, the store and the event.
+    assert!(rep.contract.iter().any(|e| matches!(e, Effect::Trace { kind: TraceKind::Shavings, key, .. } if key.as_str() == "shavings")));
+    assert_eq!(store.traces.present(PlaceId(9), a.now)[0].key.as_str(), "shavings");
     assert!(rep.contract.iter().any(|e| matches!(e, Effect::Skill { .. })));
     assert!(rep.contract.iter().any(|e| matches!(e, Effect::Time { spent, .. } if *spent == Span::seconds(4))));
     for e in &rep.contract {
