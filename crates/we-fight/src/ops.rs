@@ -25,9 +25,6 @@ pub mod cond {
     pub const FAINTED: &str = "fainted";
     /// The sheet's own unconscious flag (s10 5.1 'able').
     pub const UNCONSCIOUS: &str = "unconscious";
-    /// Death the body port reported (cold, heat, asphyxia), on the sheet; the fight state carries
-    /// it as `FightStatus::Dead` too.
-    pub const DEAD: &str = "dead";
 }
 
 /// A condition key from a literal.

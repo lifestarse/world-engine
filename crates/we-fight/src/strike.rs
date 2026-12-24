@@ -17,21 +17,21 @@ use we_contracts::scales::{CombatantKind, Defense, FightItemKind, FightStatus, M
 use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
-/// Does the defender notice the attacker (s10 5.5.4)? Percepts override; else passive attention unless the
-/// attacker is in the rear (occluded).
-pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool) -> Known<bool> {
+/// Does the observer notice 'other' (s10 5.5 step 4)? Percepts override; else passive attention on the
+/// signal {distance, size = other's height, occluded = rear, source_db, ambient_db = env}: a rear
+/// attacker is out of sight, but a loud enough sound still gives it away.
+pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
     if let Some(f) = cx.ctx.percepts {
         return Known::Value(f(observer, other));
     }
-    if rear {
-        return Known::Value(false);
-    }
     let Some(s) = st.bodies.get(&observer) else { return Known::Value(false) };
+    let Some(o) = st.bodies.get(&other) else { return Known::Gap(Gap::new("fight.no_sheet").about(other)) };
     let d = match dist(cx, st, observer, other) {
         Known::Value(d) => d,
         Known::Gap(g) => return Known::Gap(g),
     };
-    cx.p.passive_attention(s, d, &st.env).map(|r| r.possible)
+    let sig = FightSignal { distance_m: d, size_m: o.height_m, occluded: rear, source_db, ambient_db: st.env.ambient_db };
+    cx.p.passive_attention(s, &sig, &st.env).map(|r| r.possible)
 }
 
 fn defense_item(st: &FightState, a: ActorId) -> Option<ItemId> {
@@ -107,7 +107,7 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
     let aware = if free {
         false
     } else {
-        match noticed(cx, st, defender, att, side == RelSide::Rear) {
+        match noticed(cx, st, defender, att, side == RelSide::Rear, st.env.blow_db) {
             Known::Value(x) => x,
             Known::Gap(g) => {
                 out.push(gap_ev(cx, &g, Some(defender)));
@@ -245,7 +245,7 @@ pub fn wants_to_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId) 
     if !prey_kind(st, prey).is_some_and(|k| drive.eats.contains(&k)) {
         return Known::Value(false);
     }
-    noticed(cx, st, beast, prey, false)
+    noticed(cx, st, beast, prey, false, None)
 }
 
 /// Nearest wanting prey of another side (ties by dice).

@@ -605,7 +605,7 @@ fn a_head_under_water_is_heard_across_the_surface_loss() {
 fn head_medium_follows_the_fight_kernel_head_under_rule() {
     use we_contracts::fight::{FightPorts, FightWater};
     use we_contracts::scales::{Medium, Posture};
-    let k = we_fight::kernel::KernelPorts::new(we_core::rng::Stream::root(SEED));
+    let k = we_fight::kernel::KernelPorts::new();
     for posture in [Posture::Stand, Posture::Kneel, Posture::Sit, Posture::LieDown, Posture::LieUp, Posture::Swim] {
         for depth in [0.1, 0.29, 0.31, 0.8, 1.2, 1.6, 2.5] {
             for h in [1.1, 1.75] {
@@ -621,4 +621,20 @@ fn head_medium_follows_the_fight_kernel_head_under_rule() {
             }
         }
     }
+}
+
+#[test]
+fn a_fighter_held_under_hears_through_water() {
+    // the fight's Under status puts the head in water even where the depth alone would not
+    use we_contracts::scales::{FightStatus, Medium};
+    let mut s = scene("held_under");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    s.actors.get_mut(&a).unwrap().side = Some(we_contracts::keys::SideId(1));
+    s.actors.get_mut(&b).unwrap().side = Some(we_contracts::keys::SideId(2));
+    waist_water(&mut s, 0.6);
+    assert!(crate::fight::open_fight(&mut s));
+    assert_eq!(attend::head_medium(&s, a), Medium::Air, "standing in waist-deep water");
+    s.fight.as_mut().unwrap().status.entry(a).or_default().insert(FightStatus::Under);
+    assert_eq!(attend::head_medium(&s, a), Medium::Water, "held under by the fight");
 }

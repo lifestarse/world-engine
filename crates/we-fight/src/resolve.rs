@@ -24,7 +24,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, WoundSpec};
 use we_contracts::fight::*;
 use we_contracts::keys::ZoneId;
-use we_contracts::scales::{AidKind, BodyEnvEventKind, FearState, FightStatus, Posture, ShockEffect, VitalStatus};
+use we_contracts::scales::{AidKind, Airway, BodyEnvEventKind, FearState, FightStatus, Posture, ShockEffect, VitalStatus};
 use we_core::gap::Known;
 use we_core::id::ActorId;
 
@@ -348,7 +348,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                 }
                 Known::Value(ShockEffect::Dead) => {
                     // The shock save killed: the death sticks as the sheet condition `dead` plus Out.
-                    let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": "shock"})).op(Op::Cond(a, ck(cond::DEAD), true, None)).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
+                    let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": "shock"})).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
                     r.add(vec![e], true);
                     continue;
                 }
@@ -444,22 +444,21 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         } else if env.depth_m.is_none() {
             env.depth_m = Some(0.0);
         }
-        let Some(mut s) = r.w.bodies.get(&a).cloned() else { continue };
-        // \[NEW\] The body port gets no fight statuses: an actor Under in water carries the transient
-        // head_under marker on the sheet it is passed (removed again from the sheet it returns).
-        let head_key = ck(crate::kernel::HEAD_UNDER);
-        if water.is_some() && r.w.has_status(a, FightStatus::Under) {
-            s.conditions.insert(head_key.clone(), SheetCondition { level: 1, until_s: None });
-        }
-        let airway_key = ck(crate::kernel::AIRWAY_SHUT);
-        if chokes.contains_key(&a) {
-            s.conditions.insert(airway_key.clone(), SheetCondition { level: 1, until_s: None });
-        }
-        match p.env_advance(&s, &env, ctx.step_s, cx.key(("env", m, a)), met) {
+        let Some(s) = r.w.bodies.get(&a) else { continue };
+        // The place of the step: an actor Under in water breathes water, a choked captive breathes
+        // through a compressed airway.
+        let airway = if water.is_some() && r.w.has_status(a, FightStatus::Under) {
+            Airway::Water
+        } else if chokes.contains_key(&a) {
+            Airway::Compressed
+        } else {
+            Airway::Open
+        };
+        let posture = if prone(&r.w, a) { Posture::LieDown } else { Posture::Stand };
+        let place = PlaceEnv { body_env: env, statuses: r.w.status.get(&a).cloned().unwrap_or_default(), posture, airway };
+        match p.env_advance(s, &place, ctx.step_s, cx.key(("env", m, a)), met) {
             Known::Gap(g) => r.add(vec![gap_ev(&cx, &g, None)], false),
-            Known::Value(mut res) => {
-                res.sheet.conditions.remove(&head_key);
-                res.sheet.conditions.remove(&airway_key);
+            Known::Value(res) => {
                 r.op(Op::Sheet(a, res.sheet));
                 for x in res.events {
                     match x.kind {
@@ -472,10 +471,9 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                             let e = Ev::new(Code::Fainted, m).actor(a).forced().data(json!({"cause": cause})).op(Op::Cond(a, ck(cond::FAINTED), true, None)).op(Op::Status(a, FightStatus::Fainted, true)).op(Op::Cond(a, ck(cond::PRONE), true, None));
                             r.add(vec![e], true);
                         }
-                        BodyEnvEventKind::Death if before.get(&a) != Some(&VitalStatus::Dead) && !r.w.bodies.get(&a).is_some_and(|s| has_cond(s, cond::DEAD)) => {
-                            // \[NEW\] the death is kept as a sheet condition so later moments see it.
+                        BodyEnvEventKind::Death if before.get(&a) != Some(&VitalStatus::Dead) && !r.w.has_status(a, FightStatus::Dead) => {
                             let cause = x.cause.as_ref().map_or("body_env", |c| c.as_str());
-                            let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": cause, "at_s": x.at_s})).op(Op::Cond(a, ck(cond::DEAD), true, None)).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
+                            let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": cause, "at_s": x.at_s})).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
                             r.add(vec![e], true);
                         }
                         // \[NEW\] Cold shock: the gasp reflex. Under water it is an aspiration (one more
@@ -511,15 +509,25 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                             let e = Ev::new(Code::Woke, m).actor(a).data(json!({"at_s": x.at_s})).op(Op::Cond(a, ck(cond::FAINTED), false, None)).op(Op::Status(a, FightStatus::Fainted, false));
                             r.add(vec![e], true);
                         }
+                        // \[NEW\] An unconscious body in water sank face down.
+                        BodyEnvEventKind::Under if !r.w.has_status(a, FightStatus::Under) => {
+                            let e = Ev::new(Code::Under, m).actor(a).forced().data(json!({"cause": "body_env"})).op(Op::Status(a, FightStatus::Under, true));
+                            r.add(vec![e], true);
+                        }
+                        BodyEnvEventKind::Surfaced if r.w.has_status(a, FightStatus::Under) => {
+                            let e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(a, FightStatus::Under, false));
+                            r.add(vec![e], true);
+                        }
                         BodyEnvEventKind::Hypothermia | BodyEnvEventKind::Heatstroke => {
                             r.add(vec![Ev::new(Code::BodyStrain, m).actor(a).data(json!({"kind": x.kind.key(), "at_s": x.at_s}))], false);
                         }
                         _ => {}
                     }
                 }
+                // Out of the water the body port reports Surfaced; in it a float or swim move brings the head up.
                 let under = r.w.has_status(a, FightStatus::Under);
                 let up_move = matches!(ck_k, Some(MoveKind::Float | MoveKind::Swim));
-                if under && (water.is_none() || (up_move && able(&cx, &r.w, a))) {
+                if under && water.is_some() && up_move && able(&cx, &r.w, a) {
                     let e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(a, FightStatus::Under, false));
                     r.add(vec![e], true);
                 }
@@ -534,7 +542,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         if !able(&cx, &r.w, a) || [FightStatus::Fled, FightStatus::Captive, FightStatus::Out].iter().any(|s| r.w.has_status(a, *s)) {
             continue;
         }
-        match p.morale(&view, a, &r.events) {
+        match p.morale(&view, a, &r.events, cx.key(("fear", m, a))) {
             Known::Gap(g) => r.add(vec![gap_ev(&cx, &g, None)], false),
             Known::Value(res) => match res.effect {
                 FearState::Panic => {

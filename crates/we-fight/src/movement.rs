@@ -38,7 +38,7 @@ pub fn escaped(cx: &Cx, st: &FightState, leaver: ActorId, chasers: &[ActorId]) -
                 Known::Gap(g) => return Known::Gap(g),
             }
         };
-        match noticed(cx, st, e, leaver, rear) {
+        match noticed(cx, st, e, leaver, rear, None) {
             Known::Value(true) => return Known::Value(false),
             Known::Value(false) => {}
             Known::Gap(g) => return Known::Gap(g),

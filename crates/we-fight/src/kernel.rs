@@ -3,7 +3,7 @@
 //! Geometry is plain (Euclidean distance, facing sectors); body-environment physics is reduced to blood
 //! loss, carried cooling, a one-node heat balance (heatstroke), breath-hold and drowning, choke asphyxia on
 //! land, and cold-water hand numbness (\[NEW\]: the values are
-//! carried on sheet memo conditions; we-body owns the full body state and the full port set lives in we-links).
+//! carried on `ActorSheet.body`; we-body owns the full body state and the full port set lives in we-links).
 
 use crate::ops::cond;
 use we_checks::actor::{self as ca, Actor, Condition as CCond};
@@ -13,7 +13,7 @@ use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_checks::resolve::{CheckCtx, Env as CEnv, Footing as CFooting};
 use we_checks::saves::SaveEffect;
 use we_checks::{DamageKind, Judge};
-use we_contracts::body::{BodyEnv, Wound};
+use we_contracts::body::Wound;
 use we_contracts::fight::*;
 use we_contracts::keys::{ConditionKey, DurationKey, MoveKey, WeaponKey, WoundId};
 use we_contracts::scales::*;
@@ -24,10 +24,10 @@ use we_core::id::{ActorId, RawId};
 use we_core::rng::Stream;
 use we_core::time::Instant;
 
+/// Fight event codes that count as "an own one fell" for morale (w2 3.11 own_fell_near).
+pub const FELL_CODES: [&str; 5] = ["fell", "died", "fainted", "collapsed", "drowned"];
 /// Standard gravity, m/s2.
 pub const G: f64 = 9.80665;
-/// \[NEW\] Stature assumed for an attention signal when the observer's target is a person. // [unverified]
-pub const SIGNAL_SIZE_M: f64 = 1.7;
 /// \[NEW\] Sliding friction share of a dragged body's weight on ground. // [unverified]
 pub const DRAG_FRICTION: f64 = 0.5;
 
@@ -36,23 +36,6 @@ pub const DRAG_FRICTION: f64 = 0.5;
 pub const COLD_SHOCK_C: f64 = 15.0;
 /// \[NEW\] Core temperature that counts as hypothermia, C (clinical threshold 35 C).
 pub const HYPOTHERMIA_C: f64 = 35.0;
-/// \[NEW\] Sheet condition key the kernel ports use to remember that a body is already in the water.
-pub const IMMERSED: &str = "immersed";
-
-// \[NEW\] Port memos. The contract sheet has no core temperature, immersion time or breath fields, so the
-// kernel ports carry them as sheet conditions whose 'until_s' holds the value (level 1). They are not
-// expiries: nothing in the fight expires conditions by 'until_s'. See requests/we-fight.md item 12.
-/// \[NEW\] Memo: core temperature, C (absent = 37).
-pub const CORE_C: &str = "core_c";
-/// \[NEW\] Memo: shivering reserve 0..1 (absent = 1).
-pub const SHIVER_RESERVE: &str = "shiver_reserve";
-/// \[NEW\] Memo: seconds the breath has been held under water.
-pub const BREATH_HELD: &str = "breath_held";
-/// \[NEW\] Memo: immersion second at which the hands went numb (the event fires once per immersion).
-pub const HANDS_NUMB_MEMO: &str = "hands_numb";
-/// \[NEW\] Transient marker the resolver puts on the sheet it passes when the actor is Under; the port
-/// removes it from the sheet it returns.
-pub const HEAD_UNDER: &str = "head_under";
 /// \[NEW\] Normal voluntary breath-hold, s (untrained adults hold about 30-90 s). // [unverified]
 pub const BREATH_HOLD_S: f64 = 60.0;
 /// \[NEW\] Breath-hold in the cold-shock window, s (Tipton 1989: falls to well under 20 s). // [unverified]
@@ -74,12 +57,7 @@ pub const DEATH_CORE_C: f64 = 24.0;
 /// \[NEW\] Clothing assumed on land, clo (the fight sheet carries no clothing). // [unverified]
 pub const LAND_CLO: f64 = 1.0;
 
-// ---- \[NEW\] asphyxia on land: a choke hold (the resolver marks the captive, like HEAD_UNDER).
-/// \[NEW\] Transient marker the resolver puts on the sheet of a captive whose airway or neck a holder
-/// is compressing this moment; the port removes it from the sheet it returns.
-pub const AIRWAY_SHUT: &str = "airway_shut";
-/// \[NEW\] Memo: seconds since a choke-faint ended its compression (the body comes to after CHOKE_WAKE_S).
-pub const CHOKE_OUT: &str = "choke_out";
+// ---- \[NEW\] asphyxia on land: a choke hold (the resolver passes `Airway::Compressed`).
 /// \[NEW\] Seconds of neck compression until loss of consciousness (carotid restraint: about 10-20 s). // [unverified]
 pub const CHOKE_FAINT_S: f64 = 15.0;
 /// \[NEW\] Seconds of compression until death (irreversible hypoxic brain injury after a few minutes). // [unverified]
@@ -170,29 +148,22 @@ pub fn breath_hold_s(cold: bool, effort_met: f64, unconscious: bool) -> f64 {
     if effort_met.is_finite() && effort_met > HOLD_EFFORT_MET { base / 2.0 } else { base }
 }
 
+/// \[NEW\] Is the head under in water of 'depth_m' at a posture: lying, deeper than FACE_DOWN_DEPTH_M;
+/// otherwise deeper than 0.9 of the height. // [unverified]
+pub fn head_under_at(sheet: &ActorSheet, depth_m: f64, posture: Posture) -> bool {
+    if matches!(posture, Posture::LieDown | Posture::LieUp) {
+        depth_m > FACE_DOWN_DEPTH_M
+    } else {
+        depth_m > 0.9 * sheet.height_m
+    }
+}
+
 fn cause_key(k: &str) -> Option<we_contracts::actions::CodeKey> {
     we_contracts::actions::CodeKey::new(k).ok()
 }
 
 fn has_cond(s: &ActorSheet, k: &str) -> bool {
     ConditionKey::new(k).is_ok_and(|k| s.conditions.contains_key(&k))
-}
-
-/// The value of a port memo condition.
-pub fn memo(s: &ActorSheet, k: &str) -> Option<f64> {
-    s.conditions.get(&ConditionKey::new(k).ok()?)?.until_s.filter(|v| v.is_finite())
-}
-
-fn set_memo(s: &mut ActorSheet, k: &str, v: f64) {
-    if let Ok(k) = ConditionKey::new(k) {
-        s.conditions.insert(k, SheetCondition { level: 1, until_s: Some(v) });
-    }
-}
-
-fn clear_memo(s: &mut ActorSheet, k: &str) {
-    if let Ok(k) = ConditionKey::new(k) {
-        s.conditions.remove(&k);
-    }
 }
 
 /// \[NEW\] A disc of water in the arena (KernelPorts.water; the contract's FightEnv carries no water map).
@@ -209,16 +180,14 @@ pub struct WaterZone {
 pub struct KernelPorts {
     pub judge: Judge,
     pub catalog: Catalog,
-    /// Stream for the port draws that get no stream of their own (morale).
-    pub stream: Stream,
     pub round_s: f64,
     /// \[NEW\] Water discs; the deepest disc holding a point is the water there. Empty = all land.
     pub water: Vec<WaterZone>,
 }
 
 impl KernelPorts {
-    pub fn new(stream: Stream) -> KernelPorts {
-        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), stream, round_s: ROUND_S, water: Vec::new() }
+    pub fn new() -> KernelPorts {
+        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), round_s: ROUND_S, water: Vec::new() }
     }
     #[must_use]
     pub fn with_water(mut self, z: WaterZone) -> KernelPorts {
@@ -348,6 +317,12 @@ macro_rules! tryk {
     };
 }
 
+impl Default for KernelPorts {
+    fn default() -> KernelPorts {
+        KernelPorts::new()
+    }
+}
+
 impl FightPorts for KernelPorts {
     fn check(&self, sheet: &ActorSheet, skill: SkillId, rng: Stream, difficulty: Difficulty, _tool: &SimpleValue, env: &FightEnv, advantage: u32, disadvantage: u32, modifier: i32) -> Known<CheckResult> {
         let a = tryk!(actor_of(sheet));
@@ -385,10 +360,6 @@ impl FightPorts for KernelPorts {
         Known::Value(Capacities { reaction: c.reaction, strength: c.strength, agility: c.agility, endurance: c.endurance, perception: c.vision.max(c.hearing) })
     }
     fn vital_status(&self, sheet: &ActorSheet) -> Known<VitalStatus> {
-        // [NEW] the fight's `dead` sheet condition (a body-port death) is Dead.
-        if sheet.conditions.keys().any(|k| k.as_str() == crate::ops::cond::DEAD) {
-            return Known::Value(VitalStatus::Dead);
-        }
         let a = tryk!(actor_of(sheet));
         Known::Value(match ca::vital_status(&a) {
             ca::VitalStatus::Ok => VitalStatus::Ok,
@@ -398,9 +369,14 @@ impl FightPorts for KernelPorts {
             ca::VitalStatus::Dead => VitalStatus::Dead,
         })
     }
-    fn passive_attention(&self, observer: &ActorSheet, signal: f64, env: &FightEnv) -> Known<AttentionResult> {
+    fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, env: &FightEnv) -> Known<AttentionResult> {
         let a = tryk!(actor_of(observer));
-        let sig = we_checks::senses::Signal::seen(signal.max(0.0), SIGNAL_SIZE_M);
+        let mut sig = we_checks::senses::Signal::seen(signal.distance_m.max(0.0), signal.size_m.max(0.0));
+        sig.occluded = signal.occluded;
+        sig.source_db = signal.source_db;
+        if let Some(db) = signal.ambient_db {
+            sig.ambient_db = db;
+        }
         let r = tryk!(self.judge.passive_attention(&a, Some(&sig), Some(&env_of(env))));
         Known::Value(AttentionResult { possible: r.possible && r.detectable, score: f64::from(r.score.unwrap_or(-50)) })
     }
@@ -570,8 +546,9 @@ impl FightPorts for KernelPorts {
         // capacity.strength is grip / reference grip (41 kgf) with wounds and conditions applied.
         Known::Value(ca::capacities(&a).strength.max(0.0) * 41.0 * G)
     }
-    fn env_advance(&self, sheet: &ActorSheet, env: &BodyEnv, seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
+    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
         use we_contracts::body::BodyEnvEvent;
+        let env = &place.body_env;
         let a = tryk!(actor_of(sheet));
         let b = tryk!(cb::advance_bleeding(&a, seconds));
         let dt = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
@@ -584,67 +561,83 @@ impl FightPorts for KernelPorts {
         let ev = |kind: BodyEnvEventKind, at_s: f64| BodyEnvEvent { kind, cause: None, at_s };
         let wet = env.depth_m.is_some_and(|d| d > 0.0);
         let water_c = env.water_c.filter(|t| t.is_finite());
-        let unconscious = [cond::FAINTED, cond::UNCONSCIOUS].iter().any(|k| has_cond(sheet, k));
+        let unconscious = place.statuses.contains(&FightStatus::Fainted) || [cond::FAINTED, cond::UNCONSCIOUS].iter().any(|k| has_cond(sheet, k));
+        let was_under = place.statuses.contains(&FightStatus::Under);
+        let body0 = sheet.body.clone();
 
         // ---- immersion: cold shock on entry, out_of_water on leaving, time in the water carried.
-        let was_wet = has_cond(&out, IMMERSED);
-        let before_s = memo(&out, IMMERSED).unwrap_or(0.0);
+        let was_wet = body0.immersed_s.is_some();
+        let before_s = body0.immersed_s.unwrap_or(0.0);
         let immersed_s = if wet { before_s + dt } else { 0.0 };
         if wet {
             if !was_wet && water_c.is_some_and(|c| c < COLD_SHOCK_C) {
                 events.push(ev(BodyEnvEventKind::ColdShock, 0.0));
             }
-            set_memo(&mut out, IMMERSED, immersed_s);
+            out.body.immersed_s = Some(immersed_s);
         } else if was_wet {
-            clear_memo(&mut out, IMMERSED);
-            clear_memo(&mut out, HANDS_NUMB_MEMO);
+            out.body.immersed_s = None;
+            out.body.hands_numb_at_s = None;
             events.push(ev(BodyEnvEventKind::OutOfWater, 0.0));
         }
 
         // ---- \[NEW\] hands numb: grip fails after a cold-water time that shortens with colder water.
         if let (true, Some(t)) = (wet, water_c) {
             if let Some(limit) = hands_numb_after_s(t) {
-                if immersed_s >= limit && !has_cond(&out, HANDS_NUMB_MEMO) {
-                    set_memo(&mut out, HANDS_NUMB_MEMO, immersed_s);
+                if immersed_s >= limit && out.body.hands_numb_at_s.is_none() {
+                    out.body.hands_numb_at_s = Some(immersed_s);
                     events.push(ev(BodyEnvEventKind::HandsNumb, (limit - before_s).clamp(0.0, dt)));
                 }
             }
         }
 
+        // ---- \[NEW\] head under: the fight's Under, or an unconscious body lying in water deep enough to
+        // cover its face (the port's own head_under rule at the place's posture) sinks face down.
+        let lying_under = wet && unconscious && !was_under && {
+            // an unconscious body that is not lying already falls down in the water
+            let posture = if matches!(place.posture, Posture::LieDown | Posture::LieUp) { place.posture } else { Posture::LieDown };
+            env.depth_m.is_some_and(|d| head_under_at(sheet, d, posture))
+        };
+        if lying_under {
+            events.push(ev(BodyEnvEventKind::Under, 0.0));
+        }
+        if was_under && !wet {
+            events.push(ev(BodyEnvEventKind::Surfaced, 0.0));
+        }
+
         // ---- \[NEW\] breath: held while the head is under, aspiration past the hold, faint, drown.
-        let head_under = wet && (has_cond(sheet, HEAD_UNDER) || (unconscious && env.depth_m.is_some_and(|d| d > FACE_DOWN_DEPTH_M)));
-        let choked = !head_under && has_cond(sheet, AIRWAY_SHUT);
+        let head_under = wet && (place.airway == Airway::Water || lying_under);
+        let choked = !head_under && place.airway == Airway::Compressed;
         if choked {
             // \[NEW\] asphyxia on land: no aspiration, a faint after CHOKE_FAINT_S, death after CHOKE_DEATH_S.
-            let held0 = memo(&out, BREATH_HELD).unwrap_or(0.0);
+            let held0 = body0.breath_held_s.unwrap_or(0.0);
             let held = held0 + dt;
             let cross = |at: f64| held0 < at && held >= at;
             if cross(CHOKE_FAINT_S) && !unconscious {
                 events.push(BodyEnvEvent { kind: BodyEnvEventKind::Faint, cause: cause_key("asphyxia"), at_s: (CHOKE_FAINT_S - held0).clamp(0.0, dt) });
-                set_memo(&mut out, CHOKE_OUT, 0.0);
+                out.body.choke_out_s = Some(0.0);
             }
             if cross(CHOKE_DEATH_S) {
                 events.push(BodyEnvEvent { kind: BodyEnvEventKind::Death, cause: cause_key("asphyxia"), at_s: (CHOKE_DEATH_S - held0).clamp(0.0, dt) });
             }
-            set_memo(&mut out, BREATH_HELD, held);
-            if has_cond(&out, CHOKE_OUT) {
-                set_memo(&mut out, CHOKE_OUT, 0.0);
+            out.body.breath_held_s = Some(held);
+            if out.body.choke_out_s.is_some() {
+                out.body.choke_out_s = Some(0.0);
             }
-        } else if let Some(since) = memo(&out, CHOKE_OUT) {
+        } else if let Some(since) = body0.choke_out_s {
             // The neck is free: a choked-out body comes to after CHOKE_WAKE_S (unless it died).
             let since1 = since + dt;
-            let dead = memo(&out, BREATH_HELD).is_some_and(|h| h >= CHOKE_DEATH_S);
+            let dead = body0.breath_held_s.is_some_and(|h| h >= CHOKE_DEATH_S);
             if !unconscious || dead {
-                clear_memo(&mut out, CHOKE_OUT);
+                out.body.choke_out_s = None;
             } else if since1 >= CHOKE_WAKE_S {
                 events.push(ev(BodyEnvEventKind::Woke, (CHOKE_WAKE_S - since).clamp(0.0, dt)));
-                clear_memo(&mut out, CHOKE_OUT);
+                out.body.choke_out_s = None;
             } else {
-                set_memo(&mut out, CHOKE_OUT, since1);
+                out.body.choke_out_s = Some(since1);
             }
         }
         if head_under {
-            let held0 = memo(&out, BREATH_HELD).unwrap_or(0.0);
+            let held0 = body0.breath_held_s.unwrap_or(0.0);
             let held = held0 + dt;
             let cold = water_c.is_some_and(|c| c < COLD_SHOCK_C) && immersed_s <= COLD_SHOCK_WINDOW_S;
             let cap = breath_hold_s(cold, effort_met, unconscious);
@@ -658,26 +651,25 @@ impl FightPorts for KernelPorts {
             if held >= cap + DROWN_AFTER_S {
                 events.push(ev(BodyEnvEventKind::Drowned, (cap + DROWN_AFTER_S - held0).clamp(0.0, dt)));
             }
-            set_memo(&mut out, BREATH_HELD, held);
-        } else if !choked && has_cond(&out, BREATH_HELD) {
-            clear_memo(&mut out, BREATH_HELD);
+            out.body.breath_held_s = Some(held);
+        } else if !choked {
+            out.body.breath_held_s = None;
         }
-        clear_memo(&mut out, HEAD_UNDER);
-        clear_memo(&mut out, AIRWAY_SHUT);
 
         // ---- \[NEW\] heat load on land: needs air temperature and humidity (no rh = no warm-core branch).
-        let core_in = memo(&out, CORE_C).unwrap_or(we_checks::cold::NORMAL_CORE_C);
+        let normal = we_checks::cold::NORMAL_CORE_C;
+        let core_in = body0.core_c.unwrap_or(normal);
         let mut heat_done = false;
         if let (false, Some(t), Some(rh)) = (wet, env.air_c.filter(|t| t.is_finite()), env.rh.filter(|h| h.is_finite())) {
             let wind = env.wind_m_s.filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(0.0);
             let radiant = env.heat_w_m2.filter(|h| h.is_finite()).unwrap_or(0.0);
             let bsa = we_checks::body_ref::bsa_m2(&a.body);
             if let Some(hb) = heat_balance(effort_met, t, rh, wind, radiant, LAND_CLO, bsa) {
-                if hb.storage > 0.0 || core_in > we_checks::cold::NORMAL_CORE_C + 1e-6 {
+                if hb.storage > 0.0 || core_in > normal + 1e-6 {
                     heat_done = true;
                     let mass = a.body.mass_kg.max(1.0);
                     let d_c = hb.storage * bsa * dt / (mass * we_checks::cold::BODY_HEAT_J_KG_K);
-                    let core = (core_in + d_c).max(we_checks::cold::NORMAL_CORE_C);
+                    let core = (core_in + d_c).max(normal);
                     let at = |line: f64| if d_c > 0.0 { ((line - core_in) / d_c * dt).clamp(0.0, dt) } else { dt };
                     let heat = |kind, line| BodyEnvEvent { kind, cause: cause_key("heat"), at_s: at(line) };
                     if core_in < HEATSTROKE_C && core >= HEATSTROKE_C {
@@ -689,11 +681,7 @@ impl FightPorts for KernelPorts {
                     if core_in < HEAT_DEATH_C && core >= HEAT_DEATH_C {
                         events.push(heat(BodyEnvEventKind::Death, HEAT_DEATH_C));
                     }
-                    if core > we_checks::cold::NORMAL_CORE_C + 1e-6 {
-                        set_memo(&mut out, CORE_C, core);
-                    } else {
-                        clear_memo(&mut out, CORE_C);
-                    }
+                    out.body.core_c = (core > normal + 1e-6).then_some(core);
                 }
             }
         }
@@ -701,8 +689,8 @@ impl FightPorts for KernelPorts {
         // ---- \[NEW\] carried cooling: core and shiver reserve composed step by step (p6 3.15).
         let medium_c = if wet { water_c } else { env.air_c.filter(|t| t.is_finite()) };
         if let (false, Some(t)) = (heat_done, medium_c) {
-            let core0 = memo(&out, CORE_C).unwrap_or(we_checks::cold::NORMAL_CORE_C);
-            let reserve0 = memo(&out, SHIVER_RESERVE).unwrap_or(1.0).clamp(0.0, 1.0);
+            let core0 = out.body.core_c.unwrap_or(normal);
+            let reserve0 = out.body.shiver_reserve.unwrap_or(1.0).clamp(0.0, 1.0);
             let hours = dt / 3600.0;
             let clo = if wet { 0.0 } else { LAND_CLO };
             let mut e = if wet {
@@ -724,12 +712,12 @@ impl FightPorts for KernelPorts {
                 if core0 >= DEATH_CORE_C && core < DEATH_CORE_C {
                     events.push(ev(BodyEnvEventKind::Death, dt));
                 }
-                if core < we_checks::cold::NORMAL_CORE_C - 1e-6 || cs.reserve < 1.0 - 1e-6 {
-                    set_memo(&mut out, CORE_C, core);
-                    set_memo(&mut out, SHIVER_RESERVE, cs.reserve.clamp(0.0, 1.0));
+                if core < normal - 1e-6 || cs.reserve < 1.0 - 1e-6 {
+                    out.body.core_c = Some(core);
+                    out.body.shiver_reserve = Some(cs.reserve.clamp(0.0, 1.0));
                 } else {
-                    clear_memo(&mut out, CORE_C);
-                    clear_memo(&mut out, SHIVER_RESERVE);
+                    out.body.core_c = None;
+                    out.body.shiver_reserve = None;
                 }
             }
         }
@@ -748,8 +736,7 @@ impl FightPorts for KernelPorts {
         Known::Value(0.4 + lvl / 100.0) // [unverified]
     }
     fn head_under(&self, sheet: &ActorSheet, w: &FightWater, posture: Posture) -> Known<bool> {
-        let lying = matches!(posture, Posture::LieDown | Posture::LieUp);
-        Known::Value(if lying { w.depth_m > 0.3 } else { w.depth_m > 0.9 * sheet.height_m })
+        Known::Value(head_under_at(sheet, w.depth_m, posture))
     }
     fn move_speed_m_s(&self, sheet: &ActorSheet, mode: MoveMode) -> Known<f64> {
         let a = tryk!(actor_of(sheet));
@@ -776,14 +763,17 @@ impl FightPorts for KernelPorts {
     fn distance(&self, arena: &FightArena, a: ActorId, b: ActorId) -> Option<f64> {
         Some(arena.pos.get(&a)?.dist(*arena.pos.get(&b)?))
     }
-    fn morale(&self, state: &FightState, actor: ActorId, _events: &[FightEvent]) -> Known<MoraleResult> {
-        // \[NEW\] fear intensity: own wounds, allies down, and being outnumbered; composure save. // [unverified]
+    /// \[NEW\] The creature rule (no mind traits at this layer; persons get the w2 3.11 rule from
+    /// we-links): own wounds, allies down (down now, or fallen in this moment's events), being
+    /// outnumbered; one composure save on 'rng'. // [unverified]
+    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult> {
         let Some(s) = state.bodies.get(&actor) else { return Known::Value(MoraleResult { effect: FearState::Steady, until_s: None }) };
         let my = state.sides.get(&actor);
         let mut allies_down = 0.0;
         let (mut friends, mut foes) = (0.0f64, 0.0f64);
+        let fell: std::collections::BTreeSet<ActorId> = events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).collect();
         for (b, sh) in &state.bodies {
-            let down = sh.conditions.keys().any(|k| k.as_str() == cond::PRONE || k.as_str() == cond::FAINTED) || sh.wounds.iter().any(|w| w.severity >= 4);
+            let down = fell.contains(b) || sh.conditions.keys().any(|k| k.as_str() == cond::PRONE || k.as_str() == cond::FAINTED) || sh.wounds.iter().any(|w| w.severity >= 4);
             if state.sides.get(b) == my {
                 if *b != actor && down {
                     allies_down += 1.0;
@@ -800,7 +790,7 @@ impl FightPorts for KernelPorts {
             return Known::Value(MoraleResult { effect: FearState::Steady, until_s: None });
         }
         let a = tryk!(actor_of(s));
-        let (sr, k) = src(self.stream.sub(("morale", state.moment, actor)));
+        let (sr, k) = src(rng);
         let r = tryk!(self.judge.save_fear(&a, intensity, &sr, &k));
         let effect = match r.effect {
             SaveEffect::Panic => FearState::Panic,

@@ -158,7 +158,7 @@ impl SceneActor {
     pub fn person(id: ActorId, pos: Xy) -> SceneActor {
         SceneActor {
             id,
-            sheet: ActorSheet { actor: id, age_years: 30.0, mass_kg: 70.0, height_m: crate::geom::DEFAULT_HEIGHT_M, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new() },
+            sheet: ActorSheet { actor: id, age_years: 30.0, mass_kg: 70.0, height_m: crate::geom::DEFAULT_HEIGHT_M, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: we_contracts::fight::BodyState::default() },
             pos: Some(pos),
             facing: Compass::new(0.0),
             side: None,

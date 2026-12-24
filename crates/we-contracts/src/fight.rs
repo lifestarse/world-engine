@@ -164,6 +164,60 @@ pub struct ActorSheet {
     /// Skill levels 0..=100.
     #[serde(default)]
     pub skills: BTreeMap<SkillId, u8>,
+    /// Body-environment state the body port carries from one step to the next (core temperature,
+    /// shivering reserve, immersion and breath clocks). Default = a rested body on dry land.
+    #[serde(default, skip_serializing_if = "BodyState::is_default")]
+    pub body: BodyState,
+}
+
+/// The body-environment state of a fighter between two `env_advance` steps (requests/we-fight.md
+/// items 12, 13). Only the body port writes it; the fight carries it on the sheet unchanged. None =
+/// the resting value (core 37 C, a full shivering reserve, out of water, breathing, hands warm).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BodyState {
+    /// Core temperature, C.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_c: Option<f64>,
+    /// Shivering reserve 0..1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shiver_reserve: Option<f64>,
+    /// Seconds in the water so far (Some = immersed, also at 0 s).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub immersed_s: Option<f64>,
+    /// Seconds the breath has been held (under water or under a choke).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breath_held_s: Option<f64>,
+    /// Immersion second at which the hands went numb (once per immersion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hands_numb_at_s: Option<f64>,
+    /// Seconds since a choke-faint's compression ended (the body comes to after a while).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choke_out_s: Option<f64>,
+}
+
+impl BodyState {
+    pub fn is_default(&self) -> bool {
+        *self == BodyState::default()
+    }
+}
+
+impl Record for BodyState {
+    fn errors(&self) -> Vec<ContractError> {
+        let mut e = Errs::new();
+        for (k, v) in [("body.immersed_s", self.immersed_s), ("body.breath_held_s", self.breath_held_s), ("body.hands_numb_at_s", self.hands_numb_at_s), ("body.choke_out_s", self.choke_out_s)] {
+            if let Some(v) = v {
+                e.nonneg(k, v);
+            }
+        }
+        if let Some(c) = self.core_c {
+            e.finite("body.core_c", c);
+        }
+        if let Some(r) = self.shiver_reserve {
+            e.share("body.shiver_reserve", r);
+        }
+        e.finish()
+    }
 }
 
 /// A condition on a sheet.
@@ -186,6 +240,7 @@ impl Record for ActorSheet {
         for w in &self.wounds {
             e.nested(w);
         }
+        e.nested(&self.body);
         e.finish()
     }
 }
@@ -291,6 +346,44 @@ pub struct FightEnv {
     pub situation: Option<PropKey>,
     #[serde(default)]
     pub body: BodyEnv,
+    /// Sound level of one melee blow at 1 m, dB (s10 5.5 step 4 `env.sound_db["blow"]`); None = the
+    /// blow gives no sound signal, so an attacker out of sight is not noticed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blow_db: Option<f64>,
+    /// Background sound level, dB; None = the checks' quiet default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_db: Option<f64>,
+}
+
+/// What an observer may notice of another fighter (s10 5.5 step 4 passive_attention signal).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FightSignal {
+    pub distance_m: f64,
+    /// Visible size, m (the other's height).
+    pub size_m: f64,
+    /// Out of sight (behind the observer).
+    pub occluded: bool,
+    /// Sound level at 1 m, dB; None = silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_db: Option<f64>,
+    /// Background level, dB; None = the port's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_db: Option<f64>,
+}
+
+/// The place of one body-environment step of a fighter (requests/we-fight.md item 5): the body
+/// environment at its point, its fight statuses (Under, Fainted, ...), its posture and its airway.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceEnv {
+    pub body_env: BodyEnv,
+    #[serde(default)]
+    pub statuses: BTreeSet<FightStatus>,
+    #[serde(default)]
+    pub posture: Posture,
+    #[serde(default)]
+    pub airway: Airway,
 }
 
 /// Budget of one combatant for one moment.
@@ -629,7 +722,7 @@ pub trait FightPorts {
     fn save_shock(&self, sheet: &ActorSheet, rng: Stream) -> Known<ShockEffect>;
     fn capacities(&self, sheet: &ActorSheet) -> Known<Capacities>;
     fn vital_status(&self, sheet: &ActorSheet) -> Known<VitalStatus>;
-    fn passive_attention(&self, observer: &ActorSheet, signal: f64, env: &FightEnv) -> Known<AttentionResult>;
+    fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, env: &FightEnv) -> Known<AttentionResult>;
     fn effective_force_n(&self, sheet: &ActorSheet) -> Known<f64>;
     fn start_turn(&self, sheet: &ActorSheet, round_s: f64) -> Known<TurnBudget>;
     /// Spend from a turn budget; false if not enough.
@@ -648,7 +741,8 @@ pub trait FightPorts {
     fn duration_s(&self, key: &DurationKey, sheet: &ActorSheet) -> Known<f64>;
     fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> Known<DragResult>;
     fn hold(&self, sheet: &ActorSheet, what: &HoldWhat) -> Known<f64>;
-    fn env_advance(&self, sheet: &ActorSheet, env: &BodyEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult>;
+    /// One body-environment step. The body state goes in and comes back on `sheet.body`.
+    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult>;
     /// None = land.
     fn water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater>;
     /// Still water, skill 0..100.
@@ -661,7 +755,9 @@ pub trait FightPorts {
     fn push_chain(&self, formation: &Formation, actor: ActorId) -> Option<ActorId> {
         formation.behind(actor)
     }
-    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent]) -> Known<MoraleResult>;
+    /// Fear of 'actor' after a moment: 'events' are the fight events of that moment, 'rng' the stream
+    /// of its saves (keyed by the fight).
+    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult>;
     fn species_can(&self, info: &CombatantInfo, action: &MoveKey, age_years: f64) -> (bool, Option<crate::actions::CodeKey>);
     fn natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord>;
 }
@@ -703,13 +799,32 @@ mod tests {
         assert!((retreat_step_m(1.4, ROUND_S) - 4.2).abs() < 1e-12);
     }
 
+    #[test]
+    fn body_state_rides_on_the_sheet() {
+        let mut sh = ActorSheet { actor: p(1), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
+        // a resting body writes no body field (old sheets parse unchanged)
+        assert!(!to_json(&sh).unwrap().contains("\"body\""));
+        sh.body = BodyState { core_c: Some(34.5), shiver_reserve: Some(0.4), immersed_s: Some(0.0), breath_held_s: Some(12.0), hands_numb_at_s: None, choke_out_s: None };
+        assert!(sh.check().is_ok());
+        let back: ActorSheet = parse(&to_json(&sh).unwrap()).unwrap();
+        assert_eq!(back, sh);
+        sh.body.shiver_reserve = Some(1.5);
+        assert!(sh.check().is_err(), "a reserve is a share");
+        sh.body.shiver_reserve = None;
+        sh.body.breath_held_s = Some(-1.0);
+        assert!(sh.check().is_err());
+        let pe = PlaceEnv::default();
+        assert_eq!((pe.posture, pe.airway), (Posture::Stand, Airway::Open));
+        assert_eq!(BodyEnvEventKind::from_key("surfaced"), Some(BodyEnvEventKind::Surfaced));
+    }
+
     fn parse_fight_event(s: &str) -> FightEvent {
         serde_json::from_str(s).unwrap()
     }
 
     #[test]
     fn state_queries() {
-        let sheet = |a| ActorSheet { actor: a, age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new() };
+        let sheet = |a| ActorSheet { actor: a, age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
         let mut st = FightState {
             arena: FightArena::default(),
             bodies: [(p(1), sheet(p(1))), (p(2), sheet(p(2)))].into_iter().collect(),
@@ -721,7 +836,7 @@ mod tests {
             covers: BTreeMap::new(),
             formations: BTreeMap::new(),
             zones: BTreeMap::new(),
-            env: FightEnv { lux: 100.0, footing: Footing::Good, situation: None, body: BodyEnv::default() },
+            env: FightEnv { lux: 100.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
             status: BTreeMap::new(),
             forced: BTreeMap::new(),
             turns: BTreeMap::new(),

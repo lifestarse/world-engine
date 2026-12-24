@@ -3,7 +3,7 @@
 
 use crate::ops::cond;
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::body::{BodyEnv, Wound};
+use we_contracts::body::Wound;
 use we_contracts::fight::*;
 use we_contracts::keys::{ConditionKey, DurationKey, MoveKey, WeaponKey, WoundId};
 use we_contracts::scales::*;
@@ -115,7 +115,7 @@ impl StubPorts {
 
 /// A sheet for tests: adult, 70 kg, 1.75 m.
 pub fn sheet(a: ActorId) -> ActorSheet {
-    ActorSheet { actor: a, age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new() }
+    ActorSheet { actor: a, age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() }
 }
 
 impl FightPorts for StubPorts {
@@ -142,7 +142,7 @@ impl FightPorts for StubPorts {
     }
     fn vital_status(&self, s: &ActorSheet) -> Known<VitalStatus> {
         let has = |k: &str| s.conditions.keys().any(|c| c.as_str() == k);
-        Known::Value(if has("dead") || s.wounds.iter().any(|w| w.severity >= 5) {
+        Known::Value(if s.wounds.iter().any(|w| w.severity >= 5) {
             VitalStatus::Dead
         } else if has("ko") {
             VitalStatus::Unconscious
@@ -152,8 +152,12 @@ impl FightPorts for StubPorts {
             VitalStatus::Wounded
         })
     }
-    fn passive_attention(&self, observer: &ActorSheet, _signal: f64, _env: &FightEnv) -> Known<AttentionResult> {
-        Known::Value(AttentionResult { possible: !self.blind.contains(&observer.actor), score: 0.0 })
+    /// Stub: sight works unless the observer is blind or the signal occluded; a sound is heard when it
+    /// is louder at the observer than the background (default 30 dB).
+    fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, _env: &FightEnv) -> Known<AttentionResult> {
+        let seen = !signal.occluded && !self.blind.contains(&observer.actor);
+        let heard = signal.source_db.is_some_and(|db| we_checks::senses::sound_level_db(db, signal.distance_m) > signal.ambient_db.unwrap_or(30.0));
+        Known::Value(AttentionResult { possible: seen || heard, score: 0.0 })
     }
     fn effective_force_n(&self, s: &ActorSheet) -> Known<f64> {
         Known::Value(self.grip(s.actor) * G)
@@ -238,11 +242,15 @@ impl FightPorts for StubPorts {
     fn hold(&self, sheet: &ActorSheet, _what: &HoldWhat) -> Known<f64> {
         Known::Value(self.grip(sheet.actor) * G)
     }
-    fn env_advance(&self, sheet: &ActorSheet, env: &BodyEnv, _seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
+    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, _seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
         if self.env_gap {
             return Known::Gap(Gap::new("stub.env_advance"));
         }
+        let env = &place.body_env;
         let mut events = Vec::new();
+        if place.statuses.contains(&FightStatus::Under) && !env.depth_m.is_some_and(|d| d > 0.0) {
+            events.push(we_contracts::body::BodyEnvEvent { kind: BodyEnvEventKind::Surfaced, cause: None, at_s: 0.0 });
+        }
         if let (Some(dd), Some(d)) = (self.drown_depth_m, env.depth_m) {
             if d >= dd && effort_met < self.swim_met {
                 events.push(we_contracts::body::BodyEnvEvent { kind: BodyEnvEventKind::Drowned, cause: None, at_s: 0.0 });
@@ -272,7 +280,7 @@ impl FightPorts for StubPorts {
     fn distance(&self, arena: &FightArena, a: ActorId, b: ActorId) -> Option<f64> {
         Some(arena.pos.get(&a)?.dist(*arena.pos.get(&b)?))
     }
-    fn morale(&self, _state: &FightState, actor: ActorId, _events: &[FightEvent]) -> Known<MoraleResult> {
+    fn morale(&self, _state: &FightState, actor: ActorId, _events: &[FightEvent], _rng: Stream) -> Known<MoraleResult> {
         if self.morale_gap {
             return Known::Gap(Gap::new("stub.morale"));
         }

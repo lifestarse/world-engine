@@ -121,3 +121,23 @@ Checked against the tree (integration v2). Contract lines are crates/we-contract
     (layer 2, while we-mind is layer 3). So the rule cannot move into KernelPorts::morale. In the intended design
     (ARCHITECTURE.md:214), FightPorts::morale is the hook and we-links implements it. A contract-level
     `MoraleMods`, or passing the fight's events with a stream (item 6), would be a we-contracts change.
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
+
+One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, resolver) and we-links in the same commit. See DECISIONS.md 21-22.
+
+- RESOLVED: item 4 and SPEC5-03. `passive_attention(observer, &FightSignal{distance_m, size_m, occluded, source_db, ambient_db}, env)`;
+  `FightEnv.blow_db` / `FightEnv.ambient_db`. strike.rs no longer returns early for a rear attacker: the rear is an occluded signal
+  with the blow's sound, and the size is the attacker's height (SIGNAL_SIZE_M is gone). Test `a_loud_rear_blow_is_noticed_and_a_silent_one_is_not`.
+  OPEN: no scene sets `blow_db` yet (no single-blow row in the we-perception sound tables), so in scenes a rear strike is still unnoticed.
+- RESOLVED: item 5. `env_advance(sheet, &PlaceEnv{body_env, statuses, posture, airway}, ..)`, `Airway{Open, Water, Compressed}`, and
+  `BodyEnvEventKind::{Under, Surfaced}`: the port sinks an unconscious body lying in water and surfaces an Under body out of the water.
+  Test `fainted_body_in_water_sinks_under_and_surfaces_out_of_it`.
+- RESOLVED: item 6 (and we-links request 3). `morale(state, actor, events, rng)`; KernelPorts has no stream of its own, and its creature rule
+  counts the moment's fallen allies (test `kernel_morale_reads_the_moments_events_and_its_stream`); the w2 3.11 person rule lives in
+  we-links `ScenePorts::morale` and draws on the given stream (test `scene_morale_draws_on_the_stream_the_fight_gives`).
+- DECIDED: item 7. No op list on FightEvent; `MomentResult.ops` stays (DECISIONS.md 21).
+- RESOLVED: items 12, 13 and 15 (markers and death). `ActorSheet.body: BodyState{core_c, shiver_reserve, immersed_s, breath_held_s,
+  hands_numb_at_s, choke_out_s}` replaces the memo conditions; `PlaceEnv.airway` replaces the `head_under` / `airway_shut` markers;
+  the `dead` condition is gone (FightStatus::Dead only; we-links and we-world read the status).
+- OPEN: item 15 heat model (`heat_state` in we-checks), items 2, 8.

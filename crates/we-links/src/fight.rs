@@ -86,8 +86,6 @@ pub struct ScenePorts {
     pub lux: Option<f64>,
     /// Lethality by wound severity 0..5 (config fight.self_wound_lethality).
     pub lethality: [f64; 6],
-    /// Stream of the morale saves: dkey(fight, fear, moment, actor).
-    pub stream: Stream,
     /// Personality of each person fighter (we-mind traits of (world seed, person); panic and
     /// bravery shift the fear intensity).
     pub traits: BTreeMap<ActorId, we_mind::Traits>,
@@ -97,12 +95,9 @@ pub struct ScenePorts {
     pub morale: we_mind::config::MoraleConfig,
 }
 
-/// Fight event codes that count as "an own one fell near" (w2 3.11).
-pub const FELL_CODES: [&str; 5] = ["fell", "died", "fainted", "collapsed", "drowned"];
-
 impl ScenePorts {
     pub fn of(s: &Scene) -> ScenePorts {
-        let mut kernel = KernelPorts::new(s.key_stream("fight.ports"));
+        let mut kernel = KernelPorts::new();
         kernel.round_s = s.step_s;
         // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
         for a in s.actors.values() {
@@ -159,7 +154,7 @@ impl ScenePorts {
         let traits = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))).collect();
         let stress = s.morale.stress.clone();
         let morale = s.morale.config.clone().unwrap_or_default();
-        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits, stress, morale }
+        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, traits, stress, morale }
     }
 }
 
@@ -182,7 +177,7 @@ impl FightPorts for ScenePorts {
     fn vital_status(&self, sheet: &ActorSheet) -> Known<VitalStatus> {
         self.kernel.vital_status(sheet)
     }
-    fn passive_attention(&self, observer: &ActorSheet, signal: f64, env: &FightEnv) -> Known<AttentionResult> {
+    fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, env: &FightEnv) -> Known<AttentionResult> {
         self.kernel.passive_attention(observer, signal, env)
     }
     fn effective_force_n(&self, sheet: &ActorSheet) -> Known<f64> {
@@ -228,8 +223,8 @@ impl FightPorts for ScenePorts {
     fn hold(&self, sheet: &ActorSheet, what: &HoldWhat) -> Known<f64> {
         self.kernel.hold(sheet, what)
     }
-    fn env_advance(&self, sheet: &ActorSheet, env: &BodyEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
-        self.kernel.env_advance(sheet, env, seconds, rng, effort_met)
+    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
+        self.kernel.env_advance(sheet, place, seconds, rng, effort_met)
     }
     fn water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater> {
         self.kernel.water_at(env, pos)
@@ -252,9 +247,9 @@ impl FightPorts for ScenePorts {
     /// Morale (w2 3.11): events own_fell_near{count, of}, dark (light modifier < 0), water (standing
     /// in water), self_wounded{lethality} (worst wound of this moment by the severity table), plus
     /// the space extras. No events: no fear check. x = fear_intensity + fear_shift, clamped to
-    /// 0..100; one composure save keyed (fight, fear, moment, actor). The fear already held in the
-    /// scene is a floor. A creature (no person id) keeps the kernel rule.
-    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent]) -> Known<MoraleResult> {
+    /// 0..100; one composure save on the stream the fight gives (keyed by it per moment and actor).
+    /// The fear already held in the scene is a floor. A creature (no person id) keeps the kernel rule.
+    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult> {
         let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
         let floor = |mut r: MoraleResult| {
             if held > r.effect {
@@ -263,7 +258,7 @@ impl FightPorts for ScenePorts {
             Known::Value(r)
         };
         let (Some(pid), Some(sheet)) = (actor.person(), state.bodies.get(&actor)) else {
-            return match self.kernel.morale(state, actor, events) {
+            return match self.kernel.morale(state, actor, events, rng) {
                 Known::Value(r) => floor(r),
                 Known::Gap(g) => Known::Gap(g),
             };
@@ -271,7 +266,7 @@ impl FightPorts for ScenePorts {
         let my = state.sides.get(&actor);
         let mut ev: Vec<MoraleEventKind> = Vec::new();
         let allies: BTreeSet<ActorId> = state.sides.iter().filter(|(a, sd)| **a != actor && Some(*sd) == my).map(|(a, _)| *a).collect();
-        let fell: BTreeSet<ActorId> = events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).filter(|a| allies.contains(a)).collect();
+        let fell: BTreeSet<ActorId> = events.iter().filter(|e| we_fight::kernel::FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).filter(|a| allies.contains(a)).collect();
         if !fell.is_empty() {
             ev.push(MoraleEventKind::OwnFellNear { count: fell.len() as u32, of: Some(allies.len() as u32) });
         }
@@ -305,8 +300,8 @@ impl FightPorts for ScenePorts {
         };
         let x = (base + self.shift.get(&actor).copied().unwrap_or(0.0)).clamp(0.0, 100.0);
         let Ok(a) = we_fight::kernel::actor_of(sheet) else { return Known::Gap(we_core::gap::Gap::new("fight.morale.sheet")) };
-        let src = we_checks::dice::DiceSource::from_root(self.stream, we_checks::dice::DiceScope::Scene);
-        let key = we_checks::dice::RollKey::new(("fight", "fear", state.moment, actor));
+        let src = we_checks::dice::DiceSource::from_root(rng, we_checks::dice::DiceScope::Scene);
+        let key = we_checks::dice::RollKey::from_raw(rng.key());
         let effect = match crate::fear::judge().save_fear(&a, x, &src, &key) {
             Ok(r) => match r.effect {
                 we_checks::saves::SaveEffect::Panic => FearState::Panic,
@@ -340,7 +335,7 @@ pub fn open_fight(s: &mut Scene) -> bool {
         covers: BTreeMap::new(),
         formations: BTreeMap::new(),
         zones: BTreeMap::new(),
-        env: FightEnv { lux: s.lux().unwrap_or(0.0), footing: s.env.as_ref().map_or(Footing::Good, |e| e.ground.footing), situation: None, body: BodyEnv::default() },
+        env: FightEnv { lux: s.lux().unwrap_or(0.0), footing: s.env.as_ref().map_or(Footing::Good, |e| e.ground.footing), situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
         status: BTreeMap::new(),
         forced: BTreeMap::new(),
         turns: BTreeMap::new(),
@@ -619,7 +614,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     for (a, sheet) in &r.state.bodies {
         if let Some(x) = s.actors.get_mut(a) {
             x.sheet = sheet.clone();
-            if sheet.conditions.keys().any(|k| k.as_str() == "dead") {
+            if r.state.has_status(*a, FightStatus::Dead) {
                 x.alive = false;
             }
         }

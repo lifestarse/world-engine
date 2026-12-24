@@ -603,3 +603,46 @@ fn default_fight_moves_are_chosen_over_the_scene_and_reach_the_fight_as_chosen()
     assert!(!chosen.contains_key(&b), "a fainted fighter chooses nothing: {chosen:?}");
     assert!(chosen.contains_key(&a));
 }
+
+// ---------------------------------------------------------------- fight ports (r1-fight-ports)
+
+#[test]
+fn a_body_port_death_in_the_fight_kills_the_scene_actor() {
+    // The death is FightStatus::Dead (no `dead` sheet condition any more); the scene reads the status.
+    let mut s = scene("fight-heat");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 18.0, 18.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    {
+        let f = s.fight.as_mut().unwrap();
+        f.env.body.air_c = Some(60.0);
+        f.env.body.rh = Some(0.9);
+    }
+    // the body state rides on the sheet into the fight: a core a hair under the heat death line
+    s.actors.get_mut(&a).unwrap().sheet.body.core_c = Some(42.999);
+    crate::fight::run_moment(&mut s, &Moves::new());
+    let f = s.fight.as_ref().unwrap();
+    assert!(f.has_status(a, we_contracts::scales::FightStatus::Dead), "{:?}", f.status.get(&a));
+    assert!(!s.actors[&a].alive, "the scene actor died with the fighter");
+    assert!(!s.actors[&a].sheet.conditions.keys().any(|k| k.as_str() == "dead"));
+    assert!(s.actors[&a].sheet.body.core_c.is_some_and(|c| c >= 43.0), "the core comes back on the scene sheet");
+}
+
+#[test]
+fn scene_morale_draws_on_the_stream_the_fight_gives() {
+    use we_contracts::fight::FightPorts;
+    let mut s = scene("fight-fear");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 2.5, 2.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let ports = crate::fight::ScenePorts::of(&s);
+    let mut st = s.fight.clone().unwrap();
+    // a fresh wound of this moment: self_wounded
+    st.bodies.get_mut(&a).unwrap().wounds.push(we_contracts::body::Wound::new(WoundId(77), Some(BodyPart::Chest), WoundKind::Cut, 3, start()));
+    let effects: std::collections::BTreeSet<String> = (0..200u64)
+        .map(|i| ports.morale(&st, a, &[], we_core::rng::Stream::root(we_core::id::WorldSeed(i))).value().unwrap().effect.key().to_string())
+        .collect();
+    assert!(effects.len() > 1, "the save depends on the given stream: {effects:?}");
+    let rng = we_core::rng::Stream::root(we_core::id::WorldSeed(3));
+    assert_eq!(ports.morale(&st, a, &[], rng), ports.morale(&st, a, &[], rng));
+}

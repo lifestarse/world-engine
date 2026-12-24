@@ -13,9 +13,10 @@ use we_contracts::scales::{FightStatus, Posture};
 
 /// Fight rows that put a conscious body out (failed shock save).
 pub const FAINT_CODES: [&str; 2] = ["fainted", "collapsed"];
-/// Conditions the fight owns, kept from the old sheet (`fight_ports.FIGHT_CONDS`), plus the
-/// fight's own `dead` condition (\[NEW\]: a body-port death the sheet's vital status may not show).
-pub const FIGHT_CONDS: [&str; 4] = ["prone", "grabbed", "fainted", "dead"];
+/// Conditions the fight owns, kept from the old sheet (`fight_ports.FIGHT_CONDS`). A body-port
+/// death is the fight's `FightStatus::Dead`, and the body-environment state rides on
+/// `ActorSheet.body`, so neither needs a condition here.
+pub const FIGHT_CONDS: [&str; 3] = ["prone", "grabbed", "fainted"];
 /// Unconscious seconds a fight faint starts with (`FAINT_ON_S`: unconscious, not yet counting).
 pub const FAINT_ON_S: f64 = we_body::body::FIGHT_FAINT_ON_S;
 /// Postures a fainting body falls from.

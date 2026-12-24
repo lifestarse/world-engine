@@ -51,3 +51,9 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 - DONE (we-world pass 4, first half): `SceneItem::from_item(&we_contracts::items::Item, holder)` maps id, spec, kind, mass, state, grips, holder, slot, worn, place position, soak (when wet), the weapon key and the torch flag. Test `a_scene_item_is_built_from_a_world_item`. we-world `load_gear` can use it. Still open: the scene-end fold-back of scene items into the world item registry.
 - DONE (we-world item 4, first half): `population::actor_of(st, or, pid, pos, now) -> Option<SceneActor>` builds the actor from the stored body profile, the body's posture, sleep, pain, needs, life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the languages. This is the same reading we-world does today in scene.rs cast seating plus `load_actor`. Test `a_scene_actor_is_built_from_a_world_person`. Still open: folding the scene body state back into `we_body::Body` at close. Today that goes only through `Scene.effects`, and a direct fold-back would apply wounds twice unless we-world stops applying the wound effects.
 - `hazards::harm_step` now records the gap `hazards.no_settle` when a host sets the site facts without the settlement figures, instead of silently using a one-resident disc and a 24 h day (test `a_host_set_site_without_settlement_figures_is_a_gap`).
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
+
+- RESOLVED: item 3. The hook is `FightPorts::morale(state, actor, events, rng)` (we-contracts); `ScenePorts::morale` keeps the w2 3.11 person
+  rule (fear_intensity, MoraleEventKind, Traits from we-mind, which we-fight may not depend on) and now draws its save on the stream the fight
+  passes (`ScenePorts.stream` is gone). Creatures fall back to the kernel rule, which now also reads the moment's events.
