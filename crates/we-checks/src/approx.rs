@@ -1,4 +1,4 @@
-//! Approximate quantities (s05 3.12, from we-names): the language-agnostic part of the numerals module, used for an
+//! Approximate quantities (s05 3.12): the language-agnostic part of the numerals module, used for an
 //! agent's glance estimate ("about 40 coins", "a handful"). The Russian number words are not built.
 
 use serde::{Deserialize, Serialize};

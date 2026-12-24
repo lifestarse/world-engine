@@ -107,6 +107,26 @@ pub(crate) struct Snapshot {
     pub acts_ext: crate::dispatch::ActsExt,
 }
 
+impl Snapshot {
+    /// Decodes snapshot bytes of this build's `SNAPSHOT_FORMAT`. A snapshot of another format is
+    /// refused by its format number, also when its fields no longer decode here.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Snapshot, String> {
+        #[derive(Deserialize)]
+        struct Head {
+            format: u32,
+        }
+        let other = |format: u32| format!("snapshot format {format} (engine {SNAPSHOT_FORMAT})");
+        match canon::from_json_bytes::<Snapshot>(bytes) {
+            Ok(snap) if snap.format == SNAPSHOT_FORMAT => Ok(snap),
+            Ok(snap) => Err(other(snap.format)),
+            Err(e) => match canon::from_json_bytes::<Head>(bytes) {
+                Ok(head) if head.format != SNAPSHOT_FORMAT => Err(other(head.format)),
+                _ => Err(e.to_string()),
+            },
+        }
+    }
+}
+
 fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
     x.is_empty()
 }
@@ -969,13 +989,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
     pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(format!(
-                "snapshot format {} (engine {})",
-                snap.format, SNAPSHOT_FORMAT
-            ));
-        }
+        let snap = Snapshot::decode(bytes)?;
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
@@ -1097,6 +1111,24 @@ mod tests {
             }
             other => panic!("expected a names generator mismatch, got {:?}", other.map(|_| ())),
         }
+    }
+
+    /// A snapshot of an older format lacks fields of this one; it is refused by its format number,
+    /// not by the first missing field.
+    #[test]
+    fn a_snapshot_of_an_older_format_is_refused_by_its_format() {
+        let e = bare(10, 4);
+        let mut v: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        let o = v.as_object_mut().expect("object");
+        o.insert("format".into(), (SNAPSHOT_FORMAT - 1).into());
+        o.remove("names_generator").expect("the hash is stored");
+        let old = serde_json::to_vec(&v).expect("bytes");
+        let err = Snapshot::decode(&old).err().expect("refused");
+        assert_eq!(
+            err,
+            format!("snapshot format {} (engine {SNAPSHOT_FORMAT})", SNAPSHOT_FORMAT - 1)
+        );
     }
 
     /// The same check guards rollback: a save point written under another generator is not loaded.

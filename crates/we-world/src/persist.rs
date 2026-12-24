@@ -7,13 +7,12 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{versions, Engine, Snapshot, SNAPSHOT_FORMAT};
+use crate::engine::{versions, Engine, Snapshot};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use we_core::canon;
 use we_core::id::EventSeq;
 use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
 use we_core::time::Epoch;
@@ -23,7 +22,8 @@ impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
     /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). The save's
-    /// format, engine, RNG and embedded-data versions must be this build's. Appends a `Resumed` row.
+    /// format, engine, RNG and embedded-data versions and its names generator hash (s05 8.10) must
+    /// be this build's. Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
     }
@@ -46,11 +46,7 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        let snap: Snapshot =
-            canon::from_json_bytes(&bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(LoadError::Snapshot(format!("format {}", snap.format)));
-        }
+        let snap = Snapshot::decode(&bytes).map_err(LoadError::Snapshot)?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -294,12 +290,9 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe: Snapshot =
-            canon::from_json_bytes(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        if probe.format != SNAPSHOT_FORMAT || probe.seed != self.seed {
-            return Err(RollbackError::Snapshot(
-                "save point of another world or format".into(),
-            ));
+        let probe = Snapshot::decode(&kept).map_err(RollbackError::Snapshot)?;
+        if probe.seed != self.seed {
+            return Err(RollbackError::Snapshot("save point of another world".into()));
         }
         let names = self.or.names.generator_hash();
         if probe.names_generator != names {

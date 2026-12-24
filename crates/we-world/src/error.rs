@@ -1,8 +1,8 @@
 //! Errors of the facade: one `thiserror` enum per concern (ARCHITECTURE.md 5.6).
 use we_contracts::keys::ControllerId;
+use we_core::canon::Hash128;
 use we_core::id::{EventSeq, PersonId};
 use we_core::record::StoreError;
-use we_core::canon::Hash128;
 
 /// Genesis failed (w1 3.2).
 #[derive(Debug, thiserror::Error)]
