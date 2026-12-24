@@ -63,8 +63,9 @@ impl MoveOption {
 }
 
 /// Water at a point, the one definition of it in the fight: the port's water map, and where that says nothing
-/// the water of the fight's body environment, which covers the whole ground (still when its flow or
-/// the direction of the flow is not given, as in `BodyEnv`). None = land.
+/// the water of the fight's body environment, which covers the whole ground (still when no `flow_ms` is given,
+/// as in `BodyEnv`). None = land. A current with a speed but no direction has no vector: `flow_m_s` is zero
+/// there and `undirected_flow` gives its speed, so whoever needs the current asks that too.
 pub fn water_here(cx: &Cx, st: &FightState, at: Xy) -> Option<FightWater> {
     let around = || {
         let env = &st.env.body;
@@ -78,6 +79,17 @@ pub fn water_here(cx: &Cx, st: &FightState, at: Xy) -> Option<FightWater> {
         env.depth_m.map(|depth_m| FightWater { depth_m, flow_m_s })
     };
     cx.p.water_at(&st.env, at).or_else(around).filter(|w| w.depth_m > 0.0)
+}
+
+/// Speed (m/s) of a current at a point whose direction is not given (`flow_ms` > 0 without `flow_to` in the
+/// body environment, no answer from the water map). None = no current there, or one with a direction. The
+/// direction has no default: a caller who needs it reports the gap `fight.water.flow_to`.
+pub fn undirected_flow(cx: &Cx, st: &FightState, at: Xy) -> Option<f64> {
+    let env = &st.env.body;
+    if env.flow_to.is_some() || !env.in_water() || cx.p.water_at(&st.env, at).is_some() {
+        return None;
+    }
+    env.flow_ms.filter(|ms| *ms > 0.0)
 }
 
 /// Water at the actor (None = land, or nowhere).
@@ -290,5 +302,40 @@ pub fn fill_target(cx: &Cx, st: &FightState, mv: Move) -> (Move, Option<Ev>) {
             }
             (mv.clone(), Some(bad(cx, &mv, "not_available", serde_json::Value::Null)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctx::FightCtx;
+    use crate::stub::{fight_state, StubPorts};
+    use we_contracts::body::BodyEnv;
+    use we_core::id::WorldSeed;
+    use we_core::rng::Stream;
+    use we_core::units::Compass;
+
+    #[test]
+    fn a_current_without_a_direction_is_not_still_water() {
+        let mut st = fight_state(&[]);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let at = Xy::new(0.0, 0.0);
+        // no answer from the port, so the body environment is the water
+        let no_map = StubPorts::default();
+        let cx = Cx { p: &no_map, ctx: &ctx, m: 0 };
+        let mut undirected = |depth_m, flow_ms, flow_to: Option<f64>, cx: &Cx| {
+            st.env.body = BodyEnv { depth_m, flow_ms, flow_to: flow_to.map(Compass::new), ..BodyEnv::default() };
+            undirected_flow(cx, &st, at)
+        };
+        assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), Some(2.0), "the speed is known, the direction is not");
+        assert_eq!(undirected(Some(1.5), Some(2.0), Some(90.0), &cx), None, "a full current");
+        assert_eq!(undirected(Some(1.5), None, None, &cx), None, "no speed = still water");
+        assert_eq!(undirected(Some(1.5), Some(0.0), None, &cx), None, "still water needs no direction");
+        assert_eq!(undirected(None, Some(2.0), None, &cx), None, "no water");
+        assert_eq!(undirected(Some(0.0), Some(2.0), None, &cx), None, "land");
+        // the water map answers with a whole vector and overrides the body environment
+        let map = StubPorts { water_x_min: Some(-1.0), ..StubPorts::default() };
+        let cx = Cx { p: &map, ctx: &ctx, m: 0 };
+        assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), None);
     }
 }

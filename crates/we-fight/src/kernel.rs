@@ -19,6 +19,7 @@ use we_contracts::fight::*;
 use we_contracts::keys::{ConditionKey, DurationKey, MoveKey, WeaponKey, WoundId};
 use we_contracts::scales::*;
 use we_contracts::simple::SimpleValue;
+use we_contracts::validate::Record;
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, RawId};
@@ -186,22 +187,35 @@ pub struct KernelPorts {
     pub water: Vec<WaterZone>,
     /// \[NEW\] Fighters whose head and breath in water another body owns (w3 3.15: a person of the world has a
     /// body with its own buoyancy, breath and drowning clocks). In water `env_advance` neither sinks nor drowns
-    /// them and runs no breath clock for them; their Under and Drowned come from that body.
+    /// them and runs no breath clock for them; their Under and Drowned come from that body. Under water their
+    /// `breath_held_s` must stay None: the resolver reads from it that a move does not bring their head up.
     pub water_breath_elsewhere: BTreeSet<ActorId>,
+    /// \[NEW\] Fighters whose blood another body owns (w3 3.15). `env_advance` ages their wounds but leaves their
+    /// blood loss as the sheet has it; they bleed, and bleed to death, in the step of that body.
+    pub blood_elsewhere: BTreeSet<ActorId>,
 }
 
 impl KernelPorts {
     pub fn new() -> KernelPorts {
-        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), round_s: ROUND_S, water: Vec::new(), water_breath_elsewhere: BTreeSet::new() }
+        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), round_s: ROUND_S, water: Vec::new(), water_breath_elsewhere: BTreeSet::new(), blood_elsewhere: BTreeSet::new() }
     }
     #[must_use]
     pub fn with_water(mut self, z: WaterZone) -> KernelPorts {
         self.water.push(z);
         self
     }
+    /// For the tests of this crate; a host fills the field.
+    #[cfg(test)]
     #[must_use]
-    pub fn with_water_breath_elsewhere(mut self, a: ActorId) -> KernelPorts {
+    pub(crate) fn with_water_breath_elsewhere(mut self, a: ActorId) -> KernelPorts {
         self.water_breath_elsewhere.insert(a);
+        self
+    }
+    /// For the tests of this crate; a host fills the field.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_blood_elsewhere(mut self, a: ActorId) -> KernelPorts {
+        self.blood_elsewhere.insert(a);
         self
     }
     /// Missile weapons of the catalogue as FightCtx.ranged rows (record reach_m is their max range).
@@ -277,6 +291,9 @@ pub fn actor_of(s: &ActorSheet) -> Result<Actor, we_checks::CheckError> {
             bleed_ml_min: w.bleed_ml_min,
             age_s: w.age_s,
         });
+        if w.tourniquet_s.is_some() {
+            a.wound_care.insert(w.id, ca::WoundCare { healed: 0.0, tourniquet: true });
+        }
     }
     a.blood_lost_l = s.blood_lost_l.max(0.0);
     Ok(a)
@@ -318,11 +335,19 @@ fn record_of(w: &cb::Weapon) -> WeaponRecord {
     }
 }
 
+/// The value, or a return with the gap of the kernel's refusal; with a second argument the gap names whom it
+/// is about.
 macro_rules! tryk {
     ($e:expr) => {
         match $e {
             Ok(v) => v,
             Err(e) => return Known::Gap(gap_of(e)),
+        }
+    };
+    ($e:expr, $who:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) => return Known::Gap(gap_of(e).about($who)),
         }
     };
 }
@@ -353,9 +378,9 @@ impl FightPorts for KernelPorts {
         Known::Value(ForceContest { a_wins: r.a_wins, force_a_n: r.force_a_n, force_b_n: r.force_b_n })
     }
     fn save_shock(&self, sheet: &ActorSheet, rng: Stream) -> Known<ShockEffect> {
-        let a = tryk!(actor_of(sheet));
+        let a = tryk!(actor_of(sheet), sheet.actor);
         let (s, k) = src(rng);
-        let r = tryk!(self.judge.save_shock(&a, &s, &k));
+        let r = tryk!(self.judge.save_shock(&a, &s, &k), sheet.actor);
         Known::Value(match r.effect {
             SaveEffect::Holds => ShockEffect::Holds,
             SaveEffect::Faint => ShockEffect::Faint,
@@ -381,7 +406,8 @@ impl FightPorts for KernelPorts {
     }
     fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, env: &FightEnv) -> Known<AttentionResult> {
         let a = tryk!(actor_of(observer));
-        let mut sig = we_checks::senses::Signal::seen(signal.distance_m.max(0.0), signal.size_m.max(0.0));
+        // Passed as given: the kernel refuses a signal that is not a number or negative, which is a gap.
+        let mut sig = we_checks::senses::Signal::seen(signal.distance_m, signal.size_m);
         sig.occluded = signal.occluded;
         sig.source_db = signal.source_db;
         if let Some(db) = signal.ambient_db {
@@ -556,12 +582,18 @@ impl FightPorts for KernelPorts {
     }
     fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
         use we_contracts::body::BodyEnvEvent;
+        // A carried state that breaks its contract (not a number, out of its bounds) is not stepped from.
+        if sheet.body.check().is_err() {
+            return Known::Gap(Gap::new("fight.body_state").about(sheet.actor));
+        }
         let env = &place.body_env;
-        let a = tryk!(actor_of(sheet));
-        let b = tryk!(cb::advance_bleeding(&a, seconds));
+        let a = tryk!(actor_of(sheet), sheet.actor);
+        let b = tryk!(cb::advance_bleeding(&a, seconds), sheet.actor);
         let dt = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
         let mut out = sheet.clone();
-        out.blood_lost_l = b.blood_lost_l;
+        if !self.blood_elsewhere.contains(&sheet.actor) {
+            out.blood_lost_l = b.blood_lost_l;
+        }
         for w in &mut out.wounds {
             w.age_s += seconds;
         }
@@ -569,9 +601,10 @@ impl FightPorts for KernelPorts {
         let ev = |kind: BodyEnvEventKind, at_s: f64| BodyEnvEvent { kind, cause: None, at_s };
         let wet = env.depth_m.is_some_and(|d| d > 0.0);
         let water_c = env.water_c.filter(|t| t.is_finite());
+        let fainted = place.statuses.contains(&FightStatus::Fainted) || has_cond(sheet, cond::FAINTED);
         // Blood loss puts a body out without a status or a condition: only the vital status tells of it.
-        let unconscious = place.statuses.contains(&FightStatus::Fainted)
-            || [cond::FAINTED, cond::UNCONSCIOUS].iter().any(|k| has_cond(sheet, k))
+        let unconscious = fainted
+            || has_cond(sheet, cond::UNCONSCIOUS)
             || ca::vital_status(&a) == ca::VitalStatus::Unconscious;
         let was_under = place.statuses.contains(&FightStatus::Under);
         let body0 = sheet.body.clone();
@@ -619,9 +652,10 @@ impl FightPorts for KernelPorts {
         }
 
         // ---- \[NEW\] breath: held while the head is under, aspiration past the hold, faint, drown.
-        let head_under = own_breath && wet && !surfaced && (place.airway == Airway::Water || lying_under);
+        // A body whose breath is owned elsewhere breathes no air under water either: only its clock is not ours.
+        let submerged = wet && !surfaced && (place.airway == Airway::Water || lying_under);
+        let head_under = own_breath && submerged;
         out.body.sank_unconscious = head_under && (unconscious || body0.sank_unconscious);
-        let dead = place.statuses.contains(&FightStatus::Dead);
         let choked = !head_under && place.airway == Airway::Compressed;
         if choked {
             // \[NEW\] asphyxia on land: no aspiration, a faint after CHOKE_FAINT_S, death after CHOKE_DEATH_S.
@@ -629,22 +663,27 @@ impl FightPorts for KernelPorts {
             let held0 = body0.breath_held_s.unwrap_or(0.0);
             let held = held0 + dt;
             let cross = |at: f64| held0 < at && held >= at;
-            if held >= CHOKE_FAINT_S && !unconscious && !dead {
+            if held >= CHOKE_FAINT_S && !unconscious {
                 events.push(BodyEnvEvent { kind: BodyEnvEventKind::Faint, cause: cause_key("asphyxia"), at_s: (CHOKE_FAINT_S - held0).clamp(0.0, dt) });
-                out.body.choke_out_s = Some(0.0);
             }
             if cross(CHOKE_DEATH_S) {
                 events.push(BodyEnvEvent { kind: BodyEnvEventKind::Death, cause: cause_key("asphyxia"), at_s: (CHOKE_DEATH_S - held0).clamp(0.0, dt) });
             }
             out.body.breath_held_s = Some(held);
-            if out.body.choke_out_s.is_some() {
+            // A body that had fainted before the choke (from shock) is choked out too: no shock save wakes it while
+            // the neck is shut, and it comes to by the choke's own wait. A body out from blood loss alone has no
+            // faint for that wait to end.
+            if body0.choke_out_s.is_some() || (held >= CHOKE_FAINT_S && (fainted || !unconscious)) {
                 out.body.choke_out_s = Some(0.0);
             }
         } else if let Some(since) = body0.choke_out_s {
-            // The neck is free: a choked-out body comes to after CHOKE_WAKE_S (unless it died).
+            // The neck is free: a choked-out body comes to after CHOKE_WAKE_S of breathing air. Under
+            // water it does not breathe, so the wait starts anew when the head is up.
             let since1 = since + dt;
-            if !unconscious || dead {
+            if !unconscious {
                 out.body.choke_out_s = None;
+            } else if submerged {
+                out.body.choke_out_s = Some(0.0);
             } else if since1 >= CHOKE_WAKE_S {
                 events.push(ev(BodyEnvEventKind::Woke, (CHOKE_WAKE_S - since).clamp(0.0, dt)));
                 out.body.choke_out_s = None;
@@ -685,7 +724,8 @@ impl FightPorts for KernelPorts {
                     heat_done = true;
                     let mass = a.body.mass_kg.max(1.0);
                     let d_c = hb.storage * bsa * dt / (mass * we_checks::cold::BODY_HEAT_J_KG_K);
-                    let core = (core_in + d_c).max(normal);
+                    // An overheated core cools to normal at most; a cold one warms from where it is.
+                    let core = (core_in + d_c).max(core_in.min(normal));
                     let at = |line: f64| if d_c > 0.0 { ((line - core_in) / d_c * dt).clamp(0.0, dt) } else { dt };
                     let heat = |kind, line| BodyEnvEvent { kind, cause: cause_key("heat"), at_s: at(line) };
                     if core_in < HEATSTROKE_C && core >= HEATSTROKE_C {
@@ -697,7 +737,7 @@ impl FightPorts for KernelPorts {
                     if core_in < HEAT_DEATH_C && core >= HEAT_DEATH_C {
                         events.push(heat(BodyEnvEventKind::Death, HEAT_DEATH_C));
                     }
-                    out.body.core_c = (core > normal + 1e-6).then_some(core);
+                    out.body.core_c = ((core - normal).abs() > 1e-6).then_some(core);
                 }
             }
         }
@@ -706,7 +746,7 @@ impl FightPorts for KernelPorts {
         let medium_c = if wet { water_c } else { env.air_c.filter(|t| t.is_finite()) };
         if let (false, Some(t)) = (heat_done, medium_c) {
             let core0 = out.body.core_c.unwrap_or(normal);
-            let reserve0 = out.body.shiver_reserve.unwrap_or(1.0).clamp(0.0, 1.0);
+            let reserve0 = out.body.shiver_reserve.unwrap_or(1.0);
             let hours = dt / 3600.0;
             let clo = if wet { 0.0 } else { LAND_CLO };
             let mut e = if wet {
@@ -717,24 +757,24 @@ impl FightPorts for KernelPorts {
             e.start_c = core0;
             e.reserve = reserve0;
             e.wet = !wet && (was_wet || immersed_s > 0.0);
-            if let Ok(cs) = we_checks::cold::cold_state(&a.body, &e, true) {
-                let core = cs.core_c;
-                if core0 >= HYPOTHERMIA_C && core < HYPOTHERMIA_C {
-                    events.push(ev(BodyEnvEventKind::Hypothermia, dt));
-                }
-                if core0 >= FAINT_CORE_C && core < FAINT_CORE_C && !unconscious {
-                    events.push(ev(BodyEnvEventKind::Faint, dt));
-                }
-                if core0 >= DEATH_CORE_C && core < DEATH_CORE_C {
-                    events.push(ev(BodyEnvEventKind::Death, dt));
-                }
-                if core < normal - 1e-6 || cs.reserve < 1.0 - 1e-6 {
-                    out.body.core_c = Some(core);
-                    out.body.shiver_reserve = Some(cs.reserve.clamp(0.0, 1.0));
-                } else {
-                    out.body.core_c = None;
-                    out.body.shiver_reserve = None;
-                }
+            let cs = tryk!(we_checks::cold::cold_state(&a.body, &e, true), sheet.actor);
+            let core = cs.core_c;
+            let cold = |kind| BodyEnvEvent { kind, cause: cause_key("hypothermia"), at_s: dt };
+            if core0 >= HYPOTHERMIA_C && core < HYPOTHERMIA_C {
+                events.push(cold(BodyEnvEventKind::Hypothermia));
+            }
+            if core0 >= FAINT_CORE_C && core < FAINT_CORE_C && !unconscious {
+                events.push(cold(BodyEnvEventKind::Faint));
+            }
+            if core0 >= DEATH_CORE_C && core < DEATH_CORE_C {
+                events.push(cold(BodyEnvEventKind::Death));
+            }
+            if core < normal - 1e-6 || cs.reserve < 1.0 - 1e-6 {
+                out.body.core_c = Some(core);
+                out.body.shiver_reserve = Some(cs.reserve.clamp(0.0, 1.0));
+            } else {
+                out.body.core_c = None;
+                out.body.shiver_reserve = None;
             }
         }
         events.sort_by(|x, y| x.at_s.total_cmp(&y.at_s));
@@ -790,11 +830,14 @@ impl FightPorts for KernelPorts {
         let fell: std::collections::BTreeSet<ActorId> = events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).collect();
         for (b, sh) in &state.bodies {
             let gone = [FightStatus::Dead, FightStatus::Drowned, FightStatus::Fainted].iter().any(|x| state.has_status(*b, *x));
-            let out_cold = match self.vital_status(sh) {
-                Known::Value(v) => matches!(v, VitalStatus::Dead | VitalStatus::Unconscious),
-                Known::Gap(g) => return Known::Gap(g),
-            };
-            let down = gone || out_cold || fell.contains(b) || sh.conditions.keys().any(|k| k.as_str() == cond::PRONE || k.as_str() == cond::FAINTED) || sh.wounds.iter().any(|w| w.severity >= 4);
+            let mut down = gone || fell.contains(b) || sh.conditions.keys().any(|k| k.as_str() == cond::PRONE || k.as_str() == cond::FAINTED) || sh.wounds.iter().any(|w| w.severity >= 4);
+            // The vital status builds a whole body, and only wounds and blood loss can lower it: asked last.
+            if !down && (!sh.wounds.is_empty() || sh.blood_lost_l > 0.0) {
+                down = match self.vital_status(sh) {
+                    Known::Value(v) => matches!(v, VitalStatus::Dead | VitalStatus::Unconscious),
+                    Known::Gap(g) => return Known::Gap(g.about(b)),
+                };
+            }
             if state.sides.get(b) == my {
                 if *b != actor && down {
                     allies_down += 1.0;
@@ -810,9 +853,9 @@ impl FightPorts for KernelPorts {
         if intensity <= 0.0 {
             return Known::Value(MoraleResult { effect: FearState::Steady, until_s: None });
         }
-        let a = tryk!(actor_of(s));
+        let a = tryk!(actor_of(s), actor);
         let (sr, k) = src(rng);
-        let r = tryk!(self.judge.save_fear(&a, intensity, &sr, &k));
+        let r = tryk!(self.judge.save_fear(&a, intensity, &sr, &k), actor);
         let effect = match r.effect {
             SaveEffect::Panic => FearState::Panic,
             SaveEffect::Shaken => FearState::Shaken,
@@ -832,11 +875,13 @@ impl FightPorts for KernelPorts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::MoveKind;
+    use crate::codes::Code;
     use crate::ctx::FightCtx;
     use crate::ops::ck;
-    use crate::resolve::resolve_moment;
-    use crate::stub::sheet;
-    use std::collections::BTreeMap;
+    use crate::resolve::{resolve_moment, MomentResult};
+    use crate::stub::{fight_state, sheet};
+    use we_contracts::actions::TargetRef;
     use we_contracts::body::BodyEnv;
     use we_contracts::keys::SideId;
     use we_core::id::{PersonId, WorldSeed};
@@ -863,31 +908,9 @@ mod tests {
     }
     /// Fighters on a line, 20 m apart, each on the side given.
     fn state(sides: &[(u64, u64)]) -> FightState {
-        let mut st = FightState {
-            arena: FightArena::default(),
-            bodies: BTreeMap::new(),
-            info: BTreeMap::new(),
-            sides: BTreeMap::new(),
-            gear: BTreeMap::new(),
-            items: BTreeMap::new(),
-            grabbed: BTreeMap::new(),
-            covers: BTreeMap::new(),
-            formations: BTreeMap::new(),
-            zones: BTreeMap::new(),
-            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv { water_c: Some(20.0), ..BodyEnv::default() }, blow_db: None, ambient_db: None },
-            status: BTreeMap::new(),
-            forced: BTreeMap::new(),
-            turns: BTreeMap::new(),
-            rear: BTreeMap::new(),
-            carried: vec![],
-            moment: 0,
-            time_s: 0.0,
-        };
-        for (i, (n, side)) in sides.iter().enumerate() {
-            st.bodies.insert(p(*n), sheet(p(*n)));
-            st.sides.insert(p(*n), SideId(*side));
-            st.arena.pos.insert(p(*n), Xy::new(20.0 * i as f64, 0.0));
-        }
+        let rows: Vec<_> = sides.iter().enumerate().map(|(i, (n, side))| (p(*n), Xy::new(20.0 * i as f64, 0.0), SideId(*side))).collect();
+        let mut st = fight_state(&rows);
+        st.env.body.water_c = Some(20.0);
         st
     }
     fn faint(st: &mut FightState, a: ActorId) {
@@ -902,8 +925,19 @@ mod tests {
         st.status.entry(a).or_default().remove(&FightStatus::Fainted);
         st.bodies.get_mut(&a).unwrap().conditions.remove(&ck(cond::FAINTED));
     }
+    /// One moment in which nobody moves but a holder who keeps the hold on a captive, if given.
+    fn resolved(st: &FightState, keep: Option<(ActorId, ActorId)>, k: &KernelPorts) -> MomentResult {
+        let moves = keep.into_iter().map(|(h, c)| (h, Move { actor: h, key: MoveKind::Keep.move_key(), target: Some(TargetRef::Actor(c)), target_kind: TargetKind::Enemy })).collect();
+        resolve_moment(st, &moves, &FightCtx::new(Stream::root(WorldSeed(7)), 3.0), k).expect("resolves")
+    }
     fn moment(st: &FightState, k: &KernelPorts) -> FightState {
-        resolve_moment(st, &BTreeMap::new(), &FightCtx::new(Stream::root(WorldSeed(7)), 3.0), k).expect("resolves").state
+        resolved(st, None, k).state
+    }
+    fn has(events: &[FightEvent], code: Code, a: ActorId) -> bool {
+        events.iter().any(|e| e.code.as_str() == code.key() && e.actor == Some(a))
+    }
+    fn cause(events: &[FightEvent], code: Code, a: ActorId) -> Option<serde_json::Value> {
+        events.iter().find(|e| e.code.as_str() == code.key() && e.actor == Some(a)).map(|e| e.data.get()["cause"].clone())
     }
 
     #[test]
@@ -1056,20 +1090,188 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_choked_out_body_never_wakes() {
+    fn a_choked_out_corpse_is_not_stepped_and_never_wakes() {
         let k = KernelPorts::new();
-        let land = BodyEnv { depth_m: Some(0.0), ..BodyEnv::default() };
-        let wakes = |statuses: &[FightStatus]| {
+        let woke = |st: &FightState| {
+            let mut st = st.clone();
+            let woke = (0..10).any(|_| {
+                let r = resolved(&st, None, &k);
+                st = r.state;
+                has(&r.events, Code::Woke, p(1))
+            });
+            (woke, st.bodies[&p(1)].clone())
+        };
+        let mut st = state(&[(1, 1), (2, 2)]);
+        faint(&mut st, p(1));
+        st.bodies.get_mut(&p(1)).unwrap().body.choke_out_s = Some(0.0);
+        assert!(woke(&st).0, "alive it comes to");
+        st.status.entry(p(1)).or_default().extend([FightStatus::Dead, FightStatus::Out]);
+        assert_eq!(woke(&st), (false, st.bodies[&p(1)].clone()));
+    }
+
+    #[test]
+    fn a_choke_past_its_faint_time_keeps_a_captive_out_who_fainted_from_shock() {
+        let k = KernelPorts::new();
+        let mut st = state(&[(1, 1), (2, 2)]);
+        st.arena.pos.insert(p(2), Xy::new(0.5, 0.0));
+        faint(&mut st, p(1));
+        st.grabbed.insert(p(2), Grab { target: p(1), what: GrabWhat::Body, item: None });
+        // out from shock before the choke: no choke faint was ever reported
+        st.bodies.get_mut(&p(1)).unwrap().body.breath_held_s = Some(20.0);
+        let mut r = resolved(&st, Some((p(2), p(1))), &k);
+        assert!(has(&r.events, Code::Choked, p(2)) && !has(&r.events, Code::Fainted, p(1)), "{:?}", r.events);
+        assert_eq!(r.state.bodies[&p(1)].body.choke_out_s, Some(0.0));
+        // a trace of blood loss calls for a shock save, which holds
+        r.state.bodies.get_mut(&p(1)).unwrap().blood_lost_l = 0.01;
+        let r = resolved(&r.state, Some((p(2), p(1))), &k);
+        assert!(has(&r.events, Code::Choked, p(2)) && !has(&r.events, Code::Shock, p(1)), "{:?}", r.events);
+        assert!(r.state.has_status(p(1), FightStatus::Fainted));
+    }
+
+    #[test]
+    fn the_choke_clock_starts_only_for_a_faint() {
+        let k = KernelPorts::new();
+        let clock = |blood_share: f64, held: f64, statuses: &[FightStatus]| {
+            let mut s = sheet(p(1));
+            s.blood_lost_l = blood_share * we_checks::body_ref::blood_volume_l(&actor_of(&s).unwrap().body);
+            s.body.breath_held_s = Some(held);
+            advance(&k, &s, &place(BodyEnv::default(), statuses, Posture::LieDown, Airway::Compressed)).sheet.body.choke_out_s
+        };
+        assert_eq!(clock(0.0, 20.0, &[FightStatus::Fainted]), Some(0.0));
+        assert_eq!(clock(0.0, 9.0, &[FightStatus::Fainted]), None, "12 s are too short");
+        // out from blood loss alone: there is no faint that a `woke` could end
+        assert_eq!(clock(0.42, 20.0, &[]), None);
+    }
+
+    #[test]
+    fn a_cold_core_warms_from_where_it_is() {
+        let k = KernelPorts::new();
+        let mild = BodyEnv { air_c: Some(25.0), rh: Some(0.5), depth_m: Some(0.0), ..BodyEnv::default() };
+        let mut s = sheet(p(1));
+        let bsa = we_checks::body_ref::bsa_m2(&actor_of(&s).unwrap().body);
+        assert!(heat_balance(3.0, 25.0, 0.5, 0.0, 0.0, LAND_CLO, bsa).unwrap().storage > 0.0, "the heat branch runs");
+        s.body.core_c = Some(30.0);
+        let pl = place(mild, &[], Posture::Stand, Airway::Open);
+        let core = k.env_advance(&s, &pl, 3.0, rng(), 3.0).value().expect("a value").sheet.body.core_c.expect("still cold");
+        assert!(core > 30.0 && core < 30.01, "{core}");
+    }
+
+    /// Air that takes heat fast; no humidity, so only the cold branch runs.
+    fn arctic() -> BodyEnv {
+        BodyEnv { air_c: Some(-40.0), wind_m_s: Some(10.0), depth_m: Some(0.0), ..BodyEnv::default() }
+    }
+
+    #[test]
+    fn a_held_shock_save_does_not_wake_a_body_that_fainted_from_cold() {
+        let k = KernelPorts::new();
+        let mut st = state(&[(1, 1), (2, 2)]);
+        st.env.body = arctic();
+        let s = st.bodies.get_mut(&p(1)).unwrap();
+        s.body.core_c = Some(FAINT_CORE_C + 0.001);
+        // a trace of blood loss calls for a shock save every moment, which holds
+        s.blood_lost_l = 0.01;
+        let mut r = resolved(&st, None, &k);
+        assert_eq!(cause(&r.events, Code::Fainted, p(1)), Some(serde_json::json!("hypothermia")), "{:?}", r.events);
+        for _ in 0..3 {
+            r = resolved(&r.state, None, &k);
+            assert!(r.state.has_status(p(1), FightStatus::Fainted) && !has(&r.events, Code::Shock, p(1)), "{:?}", r.events);
+        }
+    }
+
+    #[test]
+    fn a_death_from_cold_tells_its_cause() {
+        let mut st = state(&[(1, 1), (2, 2)]);
+        st.env.body = arctic();
+        faint(&mut st, p(1));
+        st.bodies.get_mut(&p(1)).unwrap().body.core_c = Some(DEATH_CORE_C + 0.001);
+        let r = resolved(&st, None, &KernelPorts::new());
+        assert_eq!(cause(&r.events, Code::Died, p(1)), Some(serde_json::json!("hypothermia")), "{:?}", r.events);
+        assert!(r.state.has_status(p(1), FightStatus::Dead));
+    }
+
+    #[test]
+    fn a_broken_body_state_is_a_gap() {
+        let k = KernelPorts::new();
+        let icy = BodyEnv { water_c: Some(2.0), depth_m: Some(1.0), ..BodyEnv::default() };
+        let warm = BodyEnv { air_c: Some(45.0), rh: Some(0.6), depth_m: Some(0.0), ..BodyEnv::default() };
+        for env in [icy, warm] {
+            let step = |body: BodyState| k.env_advance(&ActorSheet { body, ..sheet(p(1)) }, &place(env.clone(), &[], Posture::Stand, Airway::Open), 3.0, rng(), 1.0);
+            assert!(step(BodyState::default()).is_known());
+            for body in [
+                BodyState { core_c: Some(f64::NAN), ..BodyState::default() },
+                BodyState { shiver_reserve: Some(f64::NAN), ..BodyState::default() },
+                BodyState { shiver_reserve: Some(2.0), ..BodyState::default() },
+            ] {
+                assert_eq!(step(body.clone()), Known::Gap(Gap::new("fight.body_state").about(p(1))), "{body:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_signal_is_a_gap() {
+        let k = KernelPorts::new();
+        let env = state(&[(1, 1)]).env;
+        let look = |distance_m: f64, size_m: f64| k.passive_attention(&sheet(p(1)), &FightSignal { distance_m, size_m, occluded: false, source_db: None, ambient_db: None }, &env);
+        assert!(look(5.0, 1.7).value().expect("a value").possible);
+        for (d, size) in [(5.0, f64::NAN), (f64::NAN, 1.7), (-1.0, 1.7), (5.0, -1.0)] {
+            assert!(matches!(look(d, size), Known::Gap(_)), "{d} m, size {size}");
+        }
+    }
+
+    #[test]
+    fn morale_reads_a_sheet_only_when_nothing_else_shows_the_body_down() {
+        let k = KernelPorts::new();
+        let ask = |st: &FightState, i: u64| k.morale(st, p(1), &[], Stream::root(WorldSeed(i)));
+        let mut st = state(&[(1, 1), (2, 1), (3, 2)]);
+        let ally = st.bodies.get_mut(&p(2)).unwrap();
+        ally.height_m = f64::NAN;
+        ally.blood_lost_l = 0.5;
+        assert!(matches!(ask(&st, 0), Known::Gap(_)), "whether he is down only his sheet can tell");
+        // known dead: he counts as down, and his sheet is not asked
+        st.status.entry(p(2)).or_default().insert(FightStatus::Dead);
+        assert!((0..200).any(|i| ask(&st, i).value().expect("a value").effect != FearState::Steady));
+    }
+
+    #[test]
+    fn a_choked_out_body_does_not_wake_under_water() {
+        // breath owned by the fight, and by a world body
+        for k in [KernelPorts::new(), KernelPorts::new().with_water_breath_elsewhere(p(1))] {
+            let steps = |s: &mut ActorSheet, n: u32, pl: &PlaceEnv| -> Vec<BodyEnvEventKind> {
+                let mut kinds = Vec::new();
+                for _ in 0..n {
+                    let r = advance(&k, s, pl);
+                    kinds.extend(r.events.iter().map(|e| e.kind));
+                    *s = r.sheet;
+                }
+                kinds
+            };
             let mut s = sheet(p(1));
             s.body.choke_out_s = Some(0.0);
-            (0..10).any(|_| {
-                let r = advance(&k, &s, &place(land.clone(), statuses, Posture::LieDown, Airway::Open));
-                s = r.sheet.clone();
-                saw(&r, BodyEnvEventKind::Woke)
-            })
-        };
-        assert!(wakes(&[FightStatus::Fainted]));
-        assert!(!wakes(&[FightStatus::Fainted, FightStatus::Dead]));
+            let land = place(BodyEnv { depth_m: Some(0.0), ..BodyEnv::default() }, &[FightStatus::Fainted], Posture::LieDown, Airway::Open);
+            // part of the wait passes on land, then 30 s under water
+            assert!(!steps(&mut s, 5, &land).contains(&BodyEnvEventKind::Woke));
+            assert_eq!(s.body.choke_out_s, Some(15.0));
+            let under = place(water(HALF_M), &[FightStatus::Fainted, FightStatus::Under], Posture::LieDown, Airway::Water);
+            let kinds = steps(&mut s, 10, &under);
+            assert!(!kinds.contains(&BodyEnvEventKind::Woke), "{kinds:?}");
+            assert_eq!(s.body.choke_out_s, Some(0.0));
+            // out of the water it breathes again and comes to after the whole wait
+            assert!(!steps(&mut s, 6, &land).contains(&BodyEnvEventKind::Woke));
+            assert!(steps(&mut s, 1, &land).contains(&BodyEnvEventKind::Woke));
+        }
+    }
+
+    #[test]
+    fn a_choked_out_body_that_sinks_drowns() {
+        let k = KernelPorts::new().with_water(WaterZone { center: Xy::new(0.0, 0.0), r_m: 2.0, depth_m: HALF_M, flow_m_s: Xy::new(0.0, 0.0) });
+        let mut st = state(&[(1, 1), (2, 2)]);
+        faint(&mut st, p(1));
+        st.bodies.get_mut(&p(1)).unwrap().body.choke_out_s = Some(0.0);
+        for i in 0..60 {
+            st = moment(&st, &k);
+            assert!(st.has_status(p(1), FightStatus::Fainted) && st.has_status(p(1), FightStatus::Under), "moment {i}");
+        }
+        assert!(st.has_status(p(1), FightStatus::Drowned));
     }
 
     #[test]
@@ -1090,5 +1292,55 @@ mod tests {
         assert!(afraid(&st) > 0);
         bleed(&mut st, p(2));
         assert_eq!(afraid(&st), 0);
+    }
+
+    /// Person 'n' with an open artery of the leg, 600 ml/min.
+    fn cut_leg(n: u64) -> ActorSheet {
+        let mut w = Wound::new(WoundId(5), Some(BodyPart::LeftLeg), WoundKind::Cut, 5, Instant::at_minute(0));
+        w.bleed_ml_min = 600.0;
+        ActorSheet { wounds: vec![w], ..sheet(p(n)) }
+    }
+
+    #[test]
+    fn a_limb_under_a_tourniquet_does_not_bleed_in_the_fight() {
+        let k = KernelPorts::new();
+        let land = place(BodyEnv::default(), &[], Posture::Stand, Airway::Open);
+        let lost = |s: &ActorSheet| advance(&k, s, &land).sheet.blood_lost_l;
+        let mut s = cut_leg(1);
+        assert!((lost(&s) - 0.03).abs() < 1e-9, "600 ml/min over 3 s: {}", lost(&s));
+        s.wounds[0].tourniquet_s = Some(0.0);
+        assert_eq!(lost(&s), 0.0);
+    }
+
+    #[test]
+    fn a_body_that_bleeds_elsewhere_is_not_bled_by_the_fight() {
+        let k = KernelPorts::new().with_blood_elsewhere(p(1));
+        let land = place(BodyEnv::default(), &[], Posture::Stand, Airway::Open);
+        let step = |n: u64| advance(&k, &cut_leg(n), &land).sheet;
+        assert_eq!(step(1).blood_lost_l, 0.0);
+        assert!(step(2).blood_lost_l > 0.0);
+        for n in [1, 2] {
+            assert_eq!(step(n).wounds[0].age_s, 3.0, "the wound ages whoever owns the blood");
+        }
+    }
+
+    #[test]
+    fn the_gap_of_a_refused_sheet_names_its_fighter() {
+        let k = KernelPorts::new();
+        let mut st = state(&[(1, 1), (2, 1)]);
+        let s = st.bodies.get_mut(&p(1)).unwrap();
+        s.height_m = f64::NAN;
+        s.blood_lost_l = 0.5;
+        let s = s.clone();
+        let him = Some(p(1).to_string());
+        let about = |g: Option<&Gap>| g.expect("a gap").subject.clone();
+        assert_eq!(about(k.save_shock(&s, rng()).gap()), him);
+        assert_eq!(about(k.env_advance(&s, &place(BodyEnv::default(), &[], Posture::Stand, Airway::Open), 3.0, rng(), 1.0).gap()), him);
+        // his comrade needs to know whether he is down
+        assert_eq!(about(k.morale(&st, p(2), &[], rng()).gap()), him);
+        // his own save, for the comrade who died
+        st.bodies.get_mut(&p(1)).unwrap().blood_lost_l = 0.0;
+        st.status.entry(p(2)).or_default().insert(FightStatus::Dead);
+        assert_eq!(about(k.morale(&st, p(1), &[], rng()).gap()), him);
     }
 }

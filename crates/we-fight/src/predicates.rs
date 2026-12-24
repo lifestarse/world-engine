@@ -6,7 +6,7 @@ use crate::ops::cond;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::keys::{ItemId, SideId, WeaponKey};
-use we_contracts::scales::{CombatantKind, FightItemKind, FightStatus, RelSide, VitalStatus};
+use we_contracts::scales::{CombatantKind, FightItemKind, FightStatus, Posture, RelSide, VitalStatus};
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -44,6 +44,13 @@ pub fn vital(cx: &Cx, st: &FightState, a: ActorId) -> Option<VitalStatus> {
         return Some(VitalStatus::Dead);
     }
     Some(cx.p.vital_status(s).value().unwrap_or(VitalStatus::Ok))
+}
+
+/// The posture the body port sees: lying when prone or unconscious, also when only the status or the vital
+/// state tells of it (a faint synced from the world body sets no `prone`); else standing.
+pub fn posture_of(cx: &Cx, st: &FightState, a: ActorId) -> Posture {
+    let unconscious = fainted(st, a) || st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::UNCONSCIOUS)) || vital(cx, st, a) == Some(VitalStatus::Unconscious);
+    if prone(st, a) || unconscious { Posture::LieDown } else { Posture::Stand }
 }
 
 /// Sheet exists, not dead, not drowned.

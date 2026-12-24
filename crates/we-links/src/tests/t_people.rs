@@ -462,11 +462,11 @@ fn new_wounds_and_near_misses_are_feared_once() {
     begin(&mut s, &mut st, &mut data);
     assert!(crate::body::fear_step(&mut s).is_empty(), "no new wound, no fear");
     for a in &ids {
-        wound(&mut s, *a, 100, 4, 0.0);
+        wound(&mut s, *a, 100, 4, 800.0);
     }
     let ev = crate::body::fear_step(&mut s);
     let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
-    assert!(afraid > 3, "a grave wound (intensity 60) frightens most: {afraid}/30");
+    assert!(afraid > 3, "a mortal wound (intensity 100) frightens most: {afraid}/30");
     assert_eq!(afraid, s.actors.values().filter(|a| a.fear != FearState::Steady).count());
     // the same wounds are not feared again
     assert!(crate::body::fear_step(&mut s).is_empty());

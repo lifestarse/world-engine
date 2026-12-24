@@ -171,8 +171,10 @@ pub struct ActorSheet {
 }
 
 /// The body-environment state of a fighter between two `env_advance` steps (requests/we-fight.md
-/// items 12, 13). Only the body port writes it; the fight carries it on the sheet unchanged. None =
-/// the resting value (core 37 C, a full shivering reserve, out of water, breathing, hands warm).
+/// items 12, 13). The body port is the only writer, and the fight carries it on the sheet unchanged. For a
+/// fighter whose world body owns the breath in water the port keeps `breath_held_s` (outside a choke) and
+/// `sank_unconscious` at rest (w3 3.15, DECISIONS 26). None = the resting value (core 37 C, a full
+/// shivering reserve, out of water, breathing, hands warm).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BodyState {
@@ -185,13 +187,15 @@ pub struct BodyState {
     /// Seconds in the water so far (Some = immersed, also at 0 s).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub immersed_s: Option<f64>,
-    /// Seconds the breath has been held (under water or under a choke).
+    /// Seconds the breath has been held (under water or under a choke). A port that owns the breath of a
+    /// body keeps Some whenever the head is under water in the step; None there = a world body owns it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub breath_held_s: Option<f64>,
     /// Immersion second at which the hands went numb (once per immersion).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hands_numb_at_s: Option<f64>,
-    /// Seconds since a choke-faint's compression ended (the body comes to after a while).
+    /// Seconds a choked-out body has breathed air since the compression ended (the body comes to after a
+    /// while); stays 0 while the neck is compressed or the head is under water.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choke_out_s: Option<f64>,
     /// The head is under water because the body was unconscious there, not by a dive or a shove: once it
@@ -749,7 +753,10 @@ pub trait FightPorts {
     fn duration_s(&self, key: &DurationKey, sheet: &ActorSheet) -> Known<f64>;
     fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> Known<DragResult>;
     fn hold(&self, sheet: &ActorSheet, what: &HoldWhat) -> Known<f64>;
-    /// One body-environment step. The body state goes in and comes back on `sheet.body`.
+    /// One body-environment step. The body state goes in and comes back on `sheet.body`. A port that owns the
+    /// breath of the body returns `breath_held_s` = Some whenever the head is under water in the step
+    /// (`Airway::Water`); a port that leaves it to a world body returns None, and then no fight move ends
+    /// that fighter's `Under`.
     fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult>;
     /// None = land.
     fn water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater>;

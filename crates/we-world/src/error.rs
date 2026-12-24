@@ -54,6 +54,9 @@ pub enum RollbackError {
     Store(#[from] StoreError),
     #[error("{0} is not a save point")]
     NotKept(EventSeq),
+    /// The save point was written under another snapshot format, as `LoadError::VersionMismatch`.
+    #[error("version mismatch: save point {save}, engine {engine}")]
+    VersionMismatch { save: String, engine: String },
     #[error("snapshot: {0}")]
     Snapshot(String),
     /// The journal could not be committed (before the rollback: an earlier failed commit that

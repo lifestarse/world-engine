@@ -373,13 +373,14 @@ impl<S: EventStore> Engine<S> {
         }
         self.load_ties(&mut s, now);
         we_links::society::load_kin(&mut s, &self.st);
-        {
+        let started = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
-            self.links
-                .scene_start(&mut s, &mut w)
-                .map_err(|e| SceneError::Link(format!("{e:?}")))?;
-        }
+            self.links.scene_start(&mut s, &mut w)
+        };
+        // A refused start drops the scene, so its gaps are told before the error.
+        self.scene_gaps(&s);
+        started.map_err(|e| SceneError::Link(format!("{e:?}")))?;
         let fight_opened = spec.kind == SceneKind::Fight && we_links::fight::open_fight(&mut s);
         let cast: Vec<ActorId> = spec.cast.iter().map(|c| c.actor).collect();
         // Who is already at the place and not cast is known to the scene (not a visitor).
@@ -539,9 +540,25 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
+    /// Tells the world the gaps the links noted in a scene (`Scene.diag`): each goes to the gap
+    /// ledger of the world state under its own code and subject, and to the log as `core.gap` the
+    /// first time. The ledger knows what it was told, so a scene may be read again at any point.
+    fn scene_gaps(&mut self, s: &Scene) {
+        let mut fresh = Vec::new();
+        for d in &s.diag {
+            let gap = we_core::gap::Gap::owned(d.code.clone()).about(&d.subject);
+            if self.st.gaps.report(gap) {
+                fresh.push(we_sim::SimEvent::Gap {
+                    code: format!("{}:{}", d.code, d.subject),
+                });
+            }
+        }
+        self.log_sim(fresh);
+    }
+
     /// A person the fight killed (`FightStatus::Dead`: a choke, a shock death) dies in his world body
-    /// too, by the cause the fight told; a body that is dead already keeps its own cause. A cause no
-    /// body knows is a gap.
+    /// too, by the cause the fight told; a body that is dead already keeps its own cause. A cause the
+    /// fight cannot give a body (`body_death`) is a gap.
     fn fight_deaths(&mut self, run: &SceneRun, told: &BTreeMap<ActorId, String>) {
         let Some(f) = run.scene.fight.as_ref() else {
             return;
@@ -560,12 +577,7 @@ impl<S: EventStore> Engine<S> {
             };
             match body_death(cause, !b.wounds.is_empty()) {
                 Some(c) => {
-                    let body_at = b.t_s;
-                    let mut sink = we_body::types::Sink {
-                        epoch: b.epoch,
-                        out: &mut Vec::new(),
-                    };
-                    b.vit.die(c, &mut sink, body_at);
+                    b.die_from_fight(c, &mut Vec::new());
                 }
                 None => self.gap("world.scene.body_death", format!("{a} {cause}")),
             }
@@ -1510,6 +1522,7 @@ impl<S: EventStore> Engine<S> {
         // Ambient events of the world itself (w3 8.8 (a)) and the ambient beat (w3 3.17).
         self.ambient(&mut run, id, at, &mut inbox);
         self.maybe_beat(&mut run, id, at, &mut inbox);
+        self.scene_gaps(&run.scene);
         let fingerprint = moment_print(&run.scene)?;
         self.emit(WorldEvent::MomentResolved {
             scene: id,
@@ -1877,6 +1890,15 @@ impl<S: EventStore> Engine<S> {
             let verb = verb_of.get(a).map(String::as_str);
             let extra_heat = run.scene.actors.get(a).map_or(0.0, |x| x.extra_heat_w);
             let fight_live = run.scene.fight_live();
+            let head_under = self
+                .st
+                .people
+                .get(pid)
+                .and_then(|p| p.body.as_ref())
+                .is_some_and(|b| {
+                    let own = fight_moves.get(a).map(|m| m.key.as_str());
+                    crate::upkeep::put_under(&run.scene, *a, b, own)
+                });
             let Some(p) = self.st.people.get_mut(pid) else {
                 continue;
             };
@@ -1904,6 +1926,7 @@ impl<S: EventStore> Engine<S> {
                     met: verb.and_then(moment::met_of_verb),
                     extra_heat_w: extra_heat,
                     threat: if fight_live { FIGHT_THREAT } else { 0.0 },
+                    head_under,
                     ..we_body::body::BodyAction::default()
                 };
                 if !(fighting.contains(a) && !water) && !water {
@@ -2372,6 +2395,8 @@ impl<S: EventStore> Engine<S> {
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
             self.links.scene_end(&mut run.scene, &mut w, log.as_ref())
         };
+        // The scene is dropped here: what it still has to tell (a failed moment, the end point).
+        self.scene_gaps(&run.scene);
         let (end, fight_reason, pursuit) = match ended {
             Ok(()) => (end, fight_reason, pursuit),
             Err(e) => {
@@ -2793,13 +2818,15 @@ pub(crate) fn moment_print(s: &Scene) -> Result<Hash128, EngineError> {
 }
 
 /// The body's cause of death for a cause the fight tells: a shock death is one of the wounds that
-/// brought the shock, or of the lost blood when no wound is left on the body.
+/// brought the shock, or of the lost blood when no wound is left on the body. Bleeding to death is not
+/// the fight's to tell: the body owns its blood (w3 3.15), knows its tourniquets and pressed wounds,
+/// and dies of the loss in its own step.
 fn body_death(cause: &str, wounded: bool) -> Option<we_body::types::DeathCause> {
     use we_body::types::DeathCause as D;
     match cause {
         "asphyxia" => Some(D::Asphyxia),
-        "blood_loss" => Some(D::BloodLoss),
         "heat" => Some(D::Heatstroke),
+        "hypothermia" => Some(D::Hypothermia),
         "shock" if wounded => Some(D::Wound),
         "shock" => Some(D::BloodLoss),
         _ => None,
@@ -2851,10 +2878,12 @@ mod tests {
     use we_contracts::fight::{Grab, SheetCondition};
     use we_contracts::genesis::GenesisSpec;
     use we_contracts::keys::{ConditionKey, SideId};
-    use we_contracts::scales::{FightStatus, GrabWhat};
+    use we_contracts::scales::{FightStatus, GrabWhat, WoundKind};
+    use we_core::event::GapReported;
     use we_core::geo::Xy;
-    use we_core::id::WorldSeed;
+    use we_core::id::{WorldSeed, WoundId};
     use we_core::record::MemStore;
+    use we_core::scale::BodyPart;
     use we_links::scene::{DeathCause, SceneEvent, SceneEventKind};
     use we_sim::SimEvent;
 
@@ -2910,11 +2939,29 @@ mod tests {
             .collect()
     }
 
-    fn cause_gaps(e: &Engine<MemStore>) -> usize {
+    /// Whom the world's gap ledger names under a code.
+    fn gap_subjects(e: &Engine<MemStore>, code: &str) -> Vec<String> {
         e.st.gaps
             .seen()
-            .filter(|(c, _)| c.as_str() == "world.scene.death_cause")
-            .count()
+            .filter(|(c, _)| c.as_str() == code)
+            .map(|(_, s)| s.unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn cause_gaps(e: &Engine<MemStore>) -> usize {
+        gap_subjects(e, "world.scene.death_cause").len()
+    }
+
+    /// Each of them is driven by a controller who waits this moment, so nobody strikes.
+    fn all_wait(e: &mut Engine<MemStore>, who: &[PersonId]) {
+        for p in who {
+            let ctrl = e.attach(*p, ControlMode::External).unwrap();
+            e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
+                kind: MenuKind::Wait,
+                say: None,
+                to: None,
+            });
+        }
     }
 
     fn alive(e: &Engine<MemStore>, p: PersonId) -> bool {
@@ -2967,12 +3014,227 @@ mod tests {
         assert_eq!(cause_gaps(&e), 0);
     }
 
+    /// Lays the person down in the open fight, out from blood loss, 30 ml short of the deadly half of
+    /// his blood, with a leg wound that does not clot and bleeds 60 ml in a moment of 6 s. `care`
+    /// tends the wound before the fight sees the body.
+    fn bleeding_out(
+        e: &mut Engine<MemStore>,
+        id: SceneId,
+        c: PersonId,
+        care: impl Fn(&mut we_body::body::Body),
+    ) {
+        let now = e.st.now;
+        let p = e.st.people.get_mut(c).unwrap();
+        p.cursor = now;
+        let b = p.body.as_mut().unwrap();
+        b.blood.lost_l = we_body::bleeding::DEATH_SHARE * b.blood_volume_l() - 0.03;
+        b.vit.loc_cause = Some(LocCause::BloodLoss);
+        b.wounds.push(we_body::types::Wound::new(
+            WoundId(1),
+            BodyPart::LeftLeg,
+            WoundKind::Cut,
+            5,
+            600.0,
+            now,
+        ));
+        care(b);
+        let mut run = e.scenes.remove(&id).unwrap();
+        let x = run.scene.actors.get_mut(&ActorId::Person(c)).unwrap();
+        x.unconscious = true;
+        let at = run.next_time();
+        e.sync_fight_sheets(&mut run, at);
+        e.scenes.insert(id, run);
+    }
+
+    /// One moment of the fight in which nobody does anything. Returns the codes of the fight's rows
+    /// about `c`, from the same moment run on a copy of the scene.
+    fn idle_moment(
+        e: &mut Engine<MemStore>,
+        id: SceneId,
+        h: PersonId,
+        c: PersonId,
+    ) -> Vec<String> {
+        all_wait(e, &[h]);
+        let mut copy = e.scenes[&id].scene.clone();
+        assert!(copy.fight_live());
+        let codes = we_links::fight::run_moment(&mut copy, &Moves::new())
+            .into_iter()
+            .filter(|ev| ev.actor == Some(ActorId::Person(c)))
+            .filter_map(|ev| match ev.kind {
+                SceneEventKind::Fight { code, .. } => Some(code),
+                _ => None,
+            })
+            .collect();
+        e.resolve_moment(id).unwrap();
+        codes
+    }
+
     #[test]
-    fn a_shock_death_is_a_death_of_the_wounds_or_of_the_lost_blood() {
+    fn a_tended_wound_does_not_bleed_a_fighter_to_death() {
+        use we_contracts::scales::AidKind;
+        let lost = |e: &Engine<MemStore>, c: PersonId| {
+            e.st.people.get(c).unwrap().body.as_ref().unwrap().blood.lost_l
+        };
+        for kind in [AidKind::Tourniquet, AidKind::Press] {
+            let (mut e, id, h, c) = pair(SceneKind::Fight);
+            bleeding_out(&mut e, id, c, |b| {
+                assert!(b.aid(kind, Some(WoundId(1)), we_core::scale::Degree::Success));
+            });
+            let before = lost(&e, c);
+            let codes = idle_moment(&mut e, id, h, c);
+            assert!(
+                !codes.iter().any(|k| k == we_fight::Code::Died.key()),
+                "{kind:?}: {codes:?}"
+            );
+            // A pressed wound bleeds a fifth of the 60 ml, one under a tourniquet nothing.
+            assert!(lost(&e, c) - before < 0.013, "{kind:?}");
+            assert!(alive(&e, c), "{kind:?}");
+            let v = &e.st.people.get(c).unwrap().body.as_ref().unwrap().vit;
+            assert!(v.alive && v.death_cause.is_none(), "{kind:?}");
+            let (sc, ca) = (&e.scenes[&id].scene, ActorId::Person(c));
+            assert!(sc.actors[&ca].alive, "{kind:?}");
+            assert!(!sc.fight.as_ref().unwrap().has_status(ca, FightStatus::Dead));
+            assert_eq!(causes(&mut e, c), Vec::<String>::new(), "{kind:?}");
+        }
+    }
+
+    /// The body owns the blood (w3 3.15): it alone bleeds to death, in its own step, and the death is
+    /// recorded with its cause.
+    #[test]
+    fn a_death_of_blood_loss_in_the_fight_is_the_world_bodys_own() {
+        let (mut e, id, h, c) = pair(SceneKind::Fight);
+        bleeding_out(&mut e, id, c, |_| {});
+        let codes = idle_moment(&mut e, id, h, c);
+        assert!(
+            !codes.iter().any(|k| k == we_fight::Code::Died.key()),
+            "the body tells this death, not the fight: {codes:?}"
+        );
+        assert!(!alive(&e, c), "he bled to death");
+        let v = &e.st.people.get(c).unwrap().body.as_ref().unwrap().vit;
+        assert!(!v.alive);
+        assert_eq!(v.death_cause, Some(we_body::types::DeathCause::BloodLoss));
+        assert_eq!(causes(&mut e, c), vec!["blood_loss".to_string()]);
+        assert_eq!(gap_subjects(&e, "world.scene.body_death"), Vec::<String>::new());
+        assert_eq!(cause_gaps(&e), 0);
+    }
+
+    #[test]
+    fn every_cause_the_fight_tells_is_a_cause_of_the_body() {
         use we_body::types::DeathCause as D;
+        for wounded in [true, false] {
+            assert_eq!(body_death("asphyxia", wounded), Some(D::Asphyxia));
+            // The body's own to tell: a fight that tells it for a world body is a gap.
+            assert_eq!(body_death("blood_loss", wounded), None);
+            assert_eq!(body_death("heat", wounded), Some(D::Heatstroke));
+            assert_eq!(body_death("hypothermia", wounded), Some(D::Hypothermia));
+            assert_eq!(body_death("lightning", wounded), None);
+        }
+        // A shock death is one of the wounds, or of the lost blood when no wound is left.
         assert_eq!(body_death("shock", true), Some(D::Wound));
         assert_eq!(body_death("shock", false), Some(D::BloodLoss));
-        assert_eq!(body_death("lightning", false), None);
+    }
+
+    /// A dive or a shove under in the fight is a request to the world body, which carries it out in
+    /// its own step (w3 3.15).
+    #[test]
+    fn the_body_tick_takes_a_fighter_under_water_and_up_again() {
+        let (mut e, id, _, c) = pair(SceneKind::Fight);
+        let ca = ActorId::Person(c);
+        let mut run = e.scenes.remove(&id).unwrap();
+        run.water = true;
+        run.scene.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt {
+            depth_m: 2.5,
+            flow_ms: 0.0,
+            flow_to: we_core::units::Compass::new(0.0),
+            temp_c: Some(28.0),
+            temp_gap: None,
+            temp_hours_needed: None,
+            bottom: we_contracts::keys::PropKey::new("sand").unwrap(),
+            kind: we_contracts::keys::PropKey::new("lake").unwrap(),
+            wade: we_contracts::scales::WadeLevel::Swim,
+            lake_depth_m: None,
+            temp_window_full: true,
+        });
+        let now = run.next_time();
+        let p = e.st.people.get_mut(c).unwrap();
+        p.cursor = now;
+        let b = p.body.as_mut().unwrap();
+        b.profile.swim = 100.0;
+        b.profile.apnea_trained = 1.0;
+        // Up; put under; still under; up again by his own move.
+        let steps = [("wait", false), ("dive", true), ("wait", true), ("float", false)];
+        for (i, (key, under)) in steps.into_iter().enumerate() {
+            if key == "dive" {
+                let f = run.scene.fight.as_mut().unwrap();
+                f.status.entry(ca).or_default().insert(FightStatus::Under);
+            }
+            let own = moment::MoveSpec {
+                key: key.into(),
+                target: None,
+                forced: false,
+            };
+            let own = BTreeMap::from([(ca, own)]);
+            let (at, t_end) = (run.time_of(i as u32), run.time_of(i as u32 + 1));
+            e.body_tick(
+                &mut run,
+                id,
+                at,
+                t_end,
+                &own,
+                &BTreeMap::new(),
+                &Moves::new(),
+                &BTreeMap::new(),
+                &mut BTreeMap::new(),
+            );
+            let w = &e.st.people.get(c).unwrap().body.as_ref().unwrap().water;
+            assert!(w.in_water, "step {i}");
+            assert_eq!(w.head == we_body::types::HeadPos::Under, under, "step {i}");
+            assert_eq!(w.held_s > 0.0, under, "step {i}");
+            let f = run.scene.fight.as_ref().unwrap();
+            assert_eq!(f.has_status(ca, FightStatus::Under), under, "step {i}");
+        }
+    }
+
+    #[test]
+    fn a_refused_fear_save_reaches_the_world_and_outlives_the_scene() {
+        const SAVE: &str = "fight.morale.save";
+        let (mut e, id, a, b) = pair(SceneKind::Fight);
+        all_wait(&mut e, &[a, b]);
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        // Darkness calls for a fear save; a shift that is no number makes the save impossible.
+        sc.env.as_mut().unwrap().lux = 0.0;
+        for p in [a, b] {
+            sc.society.fear.insert(ActorId::Person(p), f64::NAN);
+        }
+        let mut want = vec![ActorId::Person(a).to_string(), ActorId::Person(b).to_string()];
+        want.sort();
+        assert_eq!(gap_subjects(&e, SAVE), Vec::<String>::new());
+        e.resolve_moment(id).unwrap();
+        assert_eq!(gap_subjects(&e, SAVE), want, "told in the moment it happened");
+        e.close_scene(id, "skip", None).unwrap();
+        assert!(e.scenes.is_empty());
+        assert_eq!(gap_subjects(&e, SAVE), want);
+        // The log has each of them once, though the close read the scene again.
+        e.commit(false, false).unwrap();
+        let mut logged: Vec<String> = e
+            .god()
+            .events_of::<GapReported>()
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.code == SAVE)
+            .filter_map(|g| g.subject)
+            .collect();
+        logged.sort();
+        assert_eq!(logged, want);
+    }
+
+    #[test]
+    fn a_gap_noted_after_the_last_moment_is_told_at_the_close() {
+        let (mut e, id, _, _) = pair(SceneKind::Daily);
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        sc.gap(we_links::LinkId::Fight, "t.late", "x");
+        e.close_scene(id, "skip", None).unwrap();
+        assert_eq!(gap_subjects(&e, "t.late"), vec!["x".to_string()]);
     }
 
     #[test]

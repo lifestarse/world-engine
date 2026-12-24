@@ -58,5 +58,10 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
   rule (fear_intensity, MoraleEventKind, Traits from we-mind, which we-fight may not depend on) and now draws its save on the stream the fight
   passes (`ScenePorts.stream` is gone). Creatures fall back to the kernel rule, which now also reads the moment's events.
   `self_wounded` takes `we_body::bleeding::wound_lethality` with the fighter's own blood volume, and the severity table only for a wound that
-  cannot be judged (test `own_wounds_frighten_by_the_body_physics_and_the_table_is_the_fallback`).
+  cannot be judged (test `own_wounds_frighten_by_the_body_physics_and_the_table_is_the_fallback`). The morale port and the scene fear step share the rule,
+  `body::worst_new_lethality` (tests `a_closed_bruise_frightens_nobody_and_a_mortal_wound_does`, `the_worst_new_wound_is_judged_by_the_body_physics`).
 - Fight gap events are recorded as scene gaps with their code and subject (test `a_gap_of_the_fight_reaches_the_scene_with_its_code_and_fighter`).
+  we-world passes every scene gap on to the world gap ledger (`Engine::scene_gaps`), so they outlive the scene.
+- RESOLVED: an ally who faints or dies outside the fight, or after the fear phase of a moment, frightens his side in the next moment, once
+  (tests `an_ally_who_falls_outside_the_fight_frightens_his_side_once`, `a_comrade_who_falls_after_the_fear_phase_counts_in_the_next_moment_only`).
+- RESOLVED: a hold out of reach ends by the fight's release rule (test `a_captive_is_free_when_his_holder_leaves`).

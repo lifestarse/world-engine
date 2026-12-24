@@ -206,6 +206,9 @@ pub struct Immersion {
     /// Held up by another this step (hold_in_water, valid for one step).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_by: Option<ActorId>,
+    /// Kept under by a dive or a shove (`BodyAction::head_under`) and still holding his breath.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diving: bool,
 }
 
 impl Default for Immersion {
@@ -227,6 +230,7 @@ impl Default for Immersion {
             water_c: None,
             carry_s: 0.0,
             held_by: None,
+            diving: false,
         }
     }
 }
@@ -298,8 +302,14 @@ impl Immersion {
         if conscious && head == HeadPos::Above && inp.posture == Posture::Swim && (inp.hand_exposure >= 1.0 || inp.w_frac <= 0.0) && !inp.buoyant {
             head = HeadPos::MouthIn;
         }
-        self.head = head;
         let cs = cold_shock(true, self.water_c, self.immersed_s);
+        // A dive or a shove under lasts while the breath does: he comes up by himself before its limit and stays
+        // up until the next one.
+        self.diving = self.diving && conscious && !self.aspirated && self.held_by.is_none() && self.held_s + 1.0 <= apnea_s(inp.met, cs.level, inp.trained);
+        if self.diving {
+            head = HeadPos::Under;
+        }
+        self.head = head;
         let mouth_wet = head == HeadPos::MouthIn && dice.roll(&key.sub(("water", "mouth", (at_s * 1000.0) as i64)), 100) <= MOUTH_IN_UNDER_PCT;
         let wet_breath = head == HeadPos::Under || mouth_wet;
         let was_unconscious = vit.unconscious();
@@ -468,6 +478,42 @@ mod tests {
         assert!((faint - asp - 61.0).abs() <= 1.0, "{asp} {faint}");
         assert!((drowned - faint - 121.0).abs() <= 1.0, "{faint} {drowned}");
         assert_eq!(out.iter().filter(|e| e.kind == BodyEventKind::Death).count(), 1);
+    }
+
+    #[test]
+    fn a_diver_comes_up_before_his_breath_runs_out() {
+        let dice = DiceSource::new(WorldSeed(1), we_checks::DiceScope::Test);
+        let key = RollKey::new("dive");
+        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0) };
+        let start = || {
+            let mut imm = Immersion::default();
+            imm.enter(inp.water_c);
+            imm.diving = true;
+            imm
+        };
+        let (mut imm, mut vit, mut out) = (start(), Vitals::default(), Vec::<BodyEvent>::new());
+        let mut under = 0;
+        for t in 1..=200 {
+            let was = imm.held_s;
+            imm.tick(&mut vit, &inp, &dice, &key, f64::from(t), &mut Sink { epoch: Instant::ZERO, out: &mut out });
+            if imm.head == HeadPos::Under {
+                assert_eq!(under, t - 1, "once up he stays up");
+                assert_eq!(imm.held_s, was + 1.0);
+                under = t;
+            }
+        }
+        assert_eq!(under, 60, "the whole breath-hold at rest");
+        assert!(!imm.diving && !imm.aspirated && vit.conscious());
+        assert!(!out.iter().any(|e| e.kind == BodyEventKind::Aspirate), "{out:?}");
+        // held up by another, or unconscious, he does not dive
+        let mut held = start();
+        held.held_by = Some(ActorId::Person(we_core::id::PersonId(2)));
+        let mut fainted = Vitals::default();
+        fainted.faint(LocCause::Shock, &mut Sink { epoch: Instant::ZERO, out: &mut out }, 0.0);
+        for (mut imm, mut vit) in [(held, Vitals::default()), (start(), fainted)] {
+            imm.tick(&mut vit, &inp, &dice, &key, 1.0, &mut Sink { epoch: Instant::ZERO, out: &mut out });
+            assert!(!imm.diving);
+        }
     }
 
     #[test]

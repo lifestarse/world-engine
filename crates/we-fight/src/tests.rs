@@ -8,7 +8,7 @@ use crate::kernel::KernelPorts;
 use crate::ops::{apply, cond, ck, Op};
 use crate::outcome::outcome;
 use crate::resolve::{resolve_moment, MomentResult};
-use crate::stub::{sheet, StubPorts};
+use crate::stub::{fight_state, sheet, StubPorts};
 use std::collections::BTreeMap;
 use we_contracts::actions::TargetRef;
 use we_contracts::body::BodyEnv;
@@ -25,38 +25,9 @@ fn p(n: u64) -> ActorId {
     ActorId::Person(PersonId(n))
 }
 
-/// Arena with bodies at points and sides; width 0.5 m, empty hands.
+/// `fight_state` of persons at points (x, y) on sides.
 fn state(rows: &[(u64, f64, f64, u64)]) -> FightState {
-    let mut st = FightState {
-        arena: FightArena::default(),
-        bodies: BTreeMap::new(),
-        info: BTreeMap::new(),
-        sides: BTreeMap::new(),
-        gear: BTreeMap::new(),
-        items: BTreeMap::new(),
-        grabbed: BTreeMap::new(),
-        covers: BTreeMap::new(),
-        formations: BTreeMap::new(),
-        zones: BTreeMap::new(),
-        env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
-        status: BTreeMap::new(),
-        forced: BTreeMap::new(),
-        turns: BTreeMap::new(),
-        rear: BTreeMap::new(),
-        carried: vec![],
-        moment: 0,
-        time_s: 0.0,
-    };
-    for (n, x, y, s) in rows {
-        let a = p(*n);
-        st.bodies.insert(a, sheet(a));
-        st.info.insert(a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None });
-        st.sides.insert(a, SideId(*s));
-        st.gear.insert(a, Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
-        st.arena.pos.insert(a, Xy::new(*x, *y));
-        st.arena.facing.insert(a, Compass::new(0.0));
-    }
-    st
+    fight_state(&rows.iter().map(|(n, x, y, s)| (p(*n), Xy::new(*x, *y), SideId(*s))).collect::<Vec<_>>())
 }
 
 /// The place of a body-environment step with nothing but the body env.
@@ -410,7 +381,7 @@ fn grapple_cases() {
     assert!(r.effects.contains(&Effect::Grab { who: p(1), target: p(2), on: true }));
     assert!(r.state.has_status(p(2), FightStatus::Grabbed), "a body hold sets FightStatus::Grabbed");
     let mut released = r.state.clone();
-    apply(&mut released, &[Op::Release(p(1))], &ports);
+    apply(&mut released, &[Op::Release(p(1), p(2))], &ports);
     assert!(!released.has_status(p(2), FightStatus::Grabbed), "the last hold ends the Grabbed status");
     // escape from an unconscious holder -> released
     let mut st3 = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);

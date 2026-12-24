@@ -152,8 +152,9 @@ pub struct SceneActor {
     #[serde(default)]
     pub income: Option<f64>,
     /// \[NEW\] A simulated world body stands behind this actor: it owns his breath, his head and his
-    /// drowning in water (w3 3.15), so the fight's body port leaves them alone. False = the fight has no
-    /// other owner for them (a beast, a hand-built actor).
+    /// drowning in water, and his blood (w3 3.15), so the fight's body port leaves them alone: it neither bleeds
+    /// his sheet nor lets him die of blood loss. False = the fight has no other owner for them (a beast, a
+    /// hand-built actor).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub world_body: bool,
 }
@@ -511,12 +512,15 @@ pub struct Diag {
 pub struct RawFightFact {
     pub code: String,
     pub actor: Option<ActorId>,
+    /// Whom the fact threatens: the target of a strike; for `swept` and `into_water` the body in the water, who
+    /// is the actor too.
     pub target: Option<ActorId>,
     pub weapon: Option<WeaponKey>,
     /// Hit probability of the strike (0..1), when known.
     pub p_hit: Option<f64>,
-    /// Water depth and flow of a swept / into-water fact.
+    /// Water depth of a swept / into-water fact; None = unknown.
     pub depth_m: Option<f64>,
+    /// Speed of its current: the length of the row's `flow` vector.
     pub flow_ms: Option<f64>,
     /// Target aware of the attack (miss / parry / dodge count only then).
     pub aware: bool,

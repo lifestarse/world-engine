@@ -1,7 +1,7 @@
 //! State operations of fight events (s10 2.8 'Op') and their application ('apply').
 //!
 //! The internal 'Ev' carries the ops its event causes; some ops have no event (the body-environment sheet of
-//! a step, the start-of-moment cleanup). The full ordered list is 'MomentResult.ops' (DECISIONS 24): 'apply'
+//! a step, the start-of-moment cleanup). The full ordered list is 'MomentResult.ops' (DECISIONS 25): 'apply'
 //! of it to the start state reproduces the resolved state (except the moment counter, the clock and the
 //! one-moment turn budgets, which 'resolve_moment' advances itself).
 
@@ -47,10 +47,13 @@ pub enum Op {
     Pos(ActorId, Xy),
     Facing(ActorId, Compass),
     Status(ActorId, FightStatus, bool),
-    /// Holder, hold. Replaces the holder's previous hold, which ends as by 'Release'.
+    /// Holder, hold. Replaces the holder's previous hold, which ends as by 'Release' (a new hold on the same
+    /// body ends nothing).
     Grab(ActorId, Grab),
-    /// The holder lets go; the last body hold on a target also ends its Grabbed status and condition.
-    Release(ActorId),
+    /// Holder, target: the holder lets go of this target; the last body hold on a target also ends its Grabbed
+    /// status and condition. Nothing when the holder no longer holds the target: hits are resolved against one
+    /// snapshot and applied in reaction order, so the holder may have taken somebody else by then.
+    Release(ActorId, ActorId),
     /// Ward, coverer.
     Cover(ActorId, ActorId),
     Uncover(ActorId),
@@ -198,9 +201,11 @@ pub fn apply_op(st: &mut FightState, o: &Op, p: &dyn FightPorts) {
                 hold_ended(st, &old, p);
             }
         }
-        Op::Release(a) => {
-            if let Some(g) = st.grabbed.remove(a) {
-                hold_ended(st, &g, p);
+        Op::Release(a, t) => {
+            if st.grabbed.get(a).is_some_and(|g| g.target == *t) {
+                if let Some(g) = st.grabbed.remove(a) {
+                    hold_ended(st, &g, p);
+                }
             }
         }
         Op::Cover(w, c) => {
@@ -268,11 +273,11 @@ mod tests {
     use crate::ctx::FightCtx;
     use crate::predicates::held;
     use crate::resolve::resolve_moment;
-    use crate::stub::{sheet, StubPorts};
+    use crate::stub::{fight_state, StubPorts};
     use std::collections::BTreeMap;
-    use we_contracts::body::BodyEnv;
+    use we_contracts::effect::Effect;
     use we_contracts::keys::SideId;
-    use we_contracts::scales::{BodyEnvEventKind, Footing, TargetKind};
+    use we_contracts::scales::{BodyEnvEventKind, TargetKind};
     use we_core::id::{PersonId, WorldSeed};
     use we_core::rng::Stream;
 
@@ -282,36 +287,7 @@ mod tests {
 
     /// Persons 1, 2 and 3 within reach of each other: 1 on one side, 2 and 3 on the other.
     fn three() -> FightState {
-        let mut st = FightState {
-            arena: FightArena::default(),
-            bodies: BTreeMap::new(),
-            info: BTreeMap::new(),
-            sides: BTreeMap::new(),
-            gear: BTreeMap::new(),
-            items: BTreeMap::new(),
-            grabbed: BTreeMap::new(),
-            covers: BTreeMap::new(),
-            formations: BTreeMap::new(),
-            zones: BTreeMap::new(),
-            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
-            status: BTreeMap::new(),
-            forced: BTreeMap::new(),
-            turns: BTreeMap::new(),
-            rear: BTreeMap::new(),
-            carried: vec![],
-            moment: 0,
-            time_s: 0.0,
-        };
-        for (n, x, y, side) in [(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2), (3, 0.0, 0.5, 2)] {
-            let a = p(n);
-            st.bodies.insert(a, sheet(a));
-            st.info.insert(a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None });
-            st.sides.insert(a, SideId(side));
-            st.gear.insert(a, Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
-            st.arena.pos.insert(a, Xy::new(x, y));
-            st.arena.facing.insert(a, Compass::new(0.0));
-        }
-        st
+        fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1)), (p(2), Xy::new(0.5, 0.0), SideId(2)), (p(3), Xy::new(0.0, 0.5), SideId(2))])
     }
 
     /// The ops of a body grab, as the grapple makes them.
@@ -334,9 +310,9 @@ mod tests {
         let mut st = three();
         apply(&mut st, &grab(1, 2), &ports);
         apply(&mut st, &grab(3, 2), &ports);
-        apply(&mut st, &[Op::Release(p(1))], &ports);
+        apply(&mut st, &[Op::Release(p(1), p(2))], &ports);
         assert_eq!(marks(&st, 2), (true, true), "the other holder still holds");
-        apply(&mut st, &[Op::Release(p(3))], &ports);
+        apply(&mut st, &[Op::Release(p(3), p(2))], &ports);
         assert_eq!(marks(&st, 2), (false, false));
         assert!(!held(&st, p(2)));
     }
@@ -353,6 +329,47 @@ mod tests {
         // grabbing the same body again frees nobody, whatever ops follow
         apply(&mut st, &grab(1, 3)[..1], &ports);
         assert_eq!(marks(&st, 3), (true, true));
+    }
+
+    #[test]
+    fn a_release_of_a_former_captive_keeps_the_new_hold() {
+        let ports = StubPorts::default();
+        let mut st = three();
+        apply(&mut st, &grab(1, 2), &ports);
+        apply(&mut st, &grab(1, 3), &ports);
+        apply(&mut st, &[Op::Release(p(1), p(2))], &ports);
+        assert_eq!(st.grabbed.get(&p(1)).map(|g| g.target), Some(p(3)));
+        assert_eq!((marks(&st, 2), marks(&st, 3)), ((false, false), (true, true)));
+    }
+
+    #[test]
+    fn an_escape_does_not_undo_the_holders_new_grab_in_either_order() {
+        // 1 holds 2 and grabs 3 while 2 breaks free (the stub lets the active side win a tie of forces);
+        // the keyed dice decide who of 1 and 2 comes first
+        let ports = StubPorts::default();
+        let mut st = three();
+        apply(&mut st, &grab(1, 2), &ports);
+        let mv = Move { actor: p(1), key: MoveKind::Grab.move_key(), target: Some(TargetRef::Actor(p(3))), target_kind: TargetKind::Enemy };
+        let moves: BTreeMap<ActorId, Move> = [(p(1), mv)].into_iter().collect();
+        let (mut grab_first, mut escape_first) = (0, 0);
+        for seed in 0..64 {
+            let ctx = FightCtx::new(Stream::root(WorldSeed(seed)), 3.0);
+            let r = resolve_moment(&st, &moves, &ctx, &ports).expect("resolves");
+            let at = |c: Code| r.events.iter().position(|e| e.code.as_str() == c.key());
+            let (Some(g), Some(f)) = (at(Code::Grabbed), at(Code::Released)) else { panic!("seed {seed}: {:?}", r.events) };
+            if g < f {
+                grab_first += 1;
+            } else {
+                escape_first += 1;
+            }
+            assert_eq!(r.state.grabbed.get(&p(1)).map(|g| g.target), Some(p(3)), "seed {seed}");
+            assert_eq!((marks(&r.state, 2), marks(&r.state, 3)), ((false, false), (true, true)), "seed {seed}");
+            assert!(r.effects.contains(&Effect::Grab { who: p(1), target: p(3), on: true }), "seed {seed}");
+            // the world hears once that 2 is free, and never that 3 is
+            let freed: Vec<ActorId> = r.effects.iter().filter_map(|e| if let Effect::Grab { target, on: false, .. } = e { Some(*target) } else { None }).collect();
+            assert_eq!(freed, vec![p(2)], "seed {seed}: {:?}", r.effects);
+        }
+        assert!(grab_first > 0 && escape_first > 0, "both orders: {grab_first} and {escape_first}");
     }
 
     #[test]

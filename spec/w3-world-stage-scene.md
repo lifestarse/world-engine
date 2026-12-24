@@ -435,7 +435,7 @@ add_touch(percepts, contacts):
 An observer *notices* a source iff he has a percept on it via **Sight or Touch** with level != none. Hearing
 alone is not enough (steps and clang behind the back give neither defence nor tracking of a retreating enemy).
 The scene's perception pass looks all round, so a sight percept counts only inside the visual field (s08 3.9), judged
-from the facing; a beast sees all round. Code: `we_links::fight::notices` (DECISIONS 25).
+from the facing; a beast sees all round. Code: `we_links::fight::notices` (DECISIONS 26).
 (`stage_seen.fight_seen`, the older any-channel filter, is dead code kept for two tests — [DROP].)
 
 #### 3.6.7 Per-viewer merge and fallback (`stage_view.perceived / noticed`)
@@ -822,7 +822,7 @@ conditions and positions.**
 
 `body_faint(events)` after a packet:
 * event code `fainted` or `collapsed` (failed shock save) on a conscious body: `unconscious_s = FAINT_ON_S`,
-  `loc_cause = shock`, posture `stand|kneel|sit -> lie_down`;
+  `loc_cause = shock` (asphyxia after a choke; `Body::faint_from_fight(cause)`), posture `stand|kneel|sit -> lie_down`;
 * event `shock` whose apply-ops clear the `fainted` status, on a body with `loc_cause == shock`: `unconscious_s = 0`,
   cause removed. A body unconscious for another cause (e.g. drowning, 5 s) is left untouched.
 
@@ -834,7 +834,7 @@ Waking after the fight is the body's job (`SHOCK_WAKE_S`).
 Then status flags (sorted list per fighter):
 ~~~
 under   = body.in_water and body.head_under            (no body -> the fight's own Under is kept; its body port
-                                                        surfaces it, DECISIONS 25)
+                                                        surfaces it, DECISIONS 26)
 drowned = set (never cleared) if  (not alive and cause == drowning)
                                or (extra.final and in_water and cause in {None, drowning})
 fainted = cleared if conscious ; set if alive, unconscious and loc_cause == shock
@@ -843,11 +843,15 @@ Tests (test_stage_faint): final death by blood loss/wound/asphyxia is not drowne
 drowned; on land `under` is cleared and `drowned` kept (status == [drowned]); an alive body fainted from drowning is
 not `drowned`.
 
-Breath in water has the same single owner: for a fighter with a body the fight's port neither sinks nor drowns him
-(`SceneActor.world_body`), and the sync clears the fight's breath clock of a body in water (on land it is the choke
-clock). A choke (`choked` row) loads the body's chest compression for the moment; the faint it brings has the cause
+Breath in water and blood have the same single owner. For a fighter with a body (`SceneActor.world_body`) the fight's
+port neither sinks nor drowns him and runs no breath clock in water (`KernelPorts.water_breath_elsewhere`; on land that
+clock is the choke's), and it does not advance his blood loss (`KernelPorts.blood_elsewhere`): he bleeds to death only in
+the body's own step. The sync does not touch `ActorSheet.body`. A dive or a shove under in the fight reaches the body as
+the request `BodyAction.head_under`: the body holds its breath, comes up before that runs out or when he makes a move up
+(float, swim, stand), and the sync writes his Under back. A choke (`choked` row) loads the body's chest compression for the moment; the faint it brings has the cause
 asphyxia and ends by the fight's `woke` row or by the body itself. A fighter the fight killed dies in his body with the
-cause of the `died` row (DECISIONS 25).
+cause of the `died` row (DECISIONS 26). All three go through the body: `faint_from_fight(cause)`, `wake_from_fight`,
+`die_from_fight(cause)`.
 
 ### 3.16 Water of a water place (`stage_water`)
 

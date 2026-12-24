@@ -3,9 +3,9 @@
 
 use crate::ops::cond;
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::body::Wound;
+use we_contracts::body::{BodyEnv, Wound};
 use we_contracts::fight::*;
-use we_contracts::keys::{ConditionKey, DurationKey, MoveKey, WeaponKey, WoundId};
+use we_contracts::keys::{ConditionKey, DurationKey, MoveKey, SideId, WeaponKey, WoundId};
 use we_contracts::scales::*;
 use we_contracts::simple::SimpleValue;
 use we_core::gap::{Gap, Known};
@@ -13,6 +13,7 @@ use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::rng::Stream;
 use we_core::time::Instant;
+use we_core::units::Compass;
 
 /// Standard gravity, m/s2.
 pub const G: f64 = 9.80665;
@@ -116,6 +117,40 @@ impl StubPorts {
 /// A sheet for tests: adult, 70 kg, 1.75 m.
 pub fn sheet(a: ActorId) -> ActorSheet {
     ActorSheet { actor: a, age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() }
+}
+
+/// A fight for tests: persons (`sheet`, 0.5 m wide, empty hands, facing north) at these points on these sides,
+/// on good ground in daylight, with no sound levels. A test changes only the fields it needs.
+pub fn fight_state(rows: &[(ActorId, Xy, SideId)]) -> FightState {
+    let mut st = FightState {
+        arena: FightArena::default(),
+        bodies: BTreeMap::new(),
+        info: BTreeMap::new(),
+        sides: BTreeMap::new(),
+        gear: BTreeMap::new(),
+        items: BTreeMap::new(),
+        grabbed: BTreeMap::new(),
+        covers: BTreeMap::new(),
+        formations: BTreeMap::new(),
+        zones: BTreeMap::new(),
+        env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
+        status: BTreeMap::new(),
+        forced: BTreeMap::new(),
+        turns: BTreeMap::new(),
+        rear: BTreeMap::new(),
+        carried: vec![],
+        moment: 0,
+        time_s: 0.0,
+    };
+    for (a, at, side) in rows {
+        st.bodies.insert(*a, sheet(*a));
+        st.info.insert(*a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None });
+        st.sides.insert(*a, *side);
+        st.gear.insert(*a, Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
+        st.arena.pos.insert(*a, *at);
+        st.arena.facing.insert(*a, Compass::new(0.0));
+    }
+    st
 }
 
 impl FightPorts for StubPorts {

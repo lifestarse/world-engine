@@ -183,3 +183,11 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
+
+- RESOLVED: the gaps the links note in a scene (`Scene.diag`, fight gaps such as `fight.morale.save` included) go to the world gap
+  ledger, and to the log as `core.gap` the first time: after the scene start, at the end of every moment and at the close
+  (`Engine::scene_gaps`; tests `a_refused_fear_save_reaches_the_world_and_outlives_the_scene` and
+  `a_gap_noted_after_the_last_moment_is_told_at_the_close`). Fingerprints of worlds with scenes move.
+- RESOLVED: a save point of another snapshot format is refused as a version mismatch before the record is rewound
+  (`RollbackError::VersionMismatch`; test `a_save_point_of_another_snapshot_format_is_not_restored`).

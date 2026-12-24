@@ -7,13 +7,12 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{versions, Engine, Snapshot, SNAPSHOT_FORMAT};
+use crate::engine::{versions, Engine, Snapshot, SnapshotError, SNAPSHOT_FORMAT};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use we_core::canon;
 use we_core::id::EventSeq;
 use we_core::record::{EventStore, Record, Row, RowBody, SEGMENT_ROWS};
 use we_core::time::Epoch;
@@ -23,7 +22,8 @@ impl<S: EventStore> Engine<S> {
     /// Opens a save. `cfg_override` replaces the stored configuration (a different configuration
     /// may make the replayed tail diverge from the original run; the planet check still applies),
     /// but it may not change a genesis-defining key (`EngineConfig::WORLD_KEYS`). The save's
-    /// format, engine, RNG and embedded-data versions must be this build's. Appends a `Resumed` row.
+    /// record and snapshot formats, engine, RNG and embedded-data versions must be this build's.
+    /// Appends a `Resumed` row.
     pub fn open(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, false)
     }
@@ -46,11 +46,7 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
-        let snap: Snapshot =
-            canon::from_json_bytes(&bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(LoadError::Snapshot(format!("format {}", snap.format)));
-        }
+        let snap = Snapshot::decode(&bytes)?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -280,20 +276,19 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
-    /// in-memory world is untouched when the save point cannot be read.
+    /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line. The save
+    /// point is checked before the record is rewound, so a refused one changes neither the record
+    /// nor the in-memory world. A save point of another snapshot format is refused with the same
+    /// typed error as in `open` (ARCHITECTURE.md 10.2).
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError> {
         self.refuse_if_degraded().map_err(RollbackError::Commit)?;
         if !self.record.save_points()?.contains(&to) {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe: Snapshot =
-            canon::from_json_bytes(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        if probe.format != SNAPSHOT_FORMAT || probe.seed != self.seed {
-            return Err(RollbackError::Snapshot(
-                "save point of another world or format".into(),
-            ));
+        let probe = Snapshot::decode(&kept)?;
+        if probe.seed != self.seed || probe.spec != self.spec {
+            return Err(RollbackError::Snapshot("save point of another world".into()));
         }
         let at = self.st.now;
         let bytes = self.record.rewind(to, at)?;
@@ -307,6 +302,35 @@ impl<S: EventStore> Engine<S> {
         self.commit(false, false)
             .map(|_| ())
             .map_err(|e| RollbackError::Commit(e.to_string()))
+    }
+}
+
+/// Both sides of a snapshot format mismatch, as `open` and `rollback` report it.
+fn format_mismatch(format: u32) -> (String, String) {
+    (format!("snapshot format {format}"), format!("snapshot format {SNAPSHOT_FORMAT}"))
+}
+
+impl From<SnapshotError> for LoadError {
+    fn from(e: SnapshotError) -> LoadError {
+        match e {
+            SnapshotError::Format(f) => {
+                let (save, engine) = format_mismatch(f);
+                LoadError::VersionMismatch { save, engine }
+            }
+            SnapshotError::Decode(m) => LoadError::Snapshot(m),
+        }
+    }
+}
+
+impl From<SnapshotError> for RollbackError {
+    fn from(e: SnapshotError) -> RollbackError {
+        match e {
+            SnapshotError::Format(f) => {
+                let (save, engine) = format_mismatch(f);
+                RollbackError::VersionMismatch { save, engine }
+            }
+            SnapshotError::Decode(m) => RollbackError::Snapshot(m),
+        }
     }
 }
 
@@ -417,5 +441,72 @@ fn same_outcome(
         (Ok(None), None) | (Err(_), None) => Ok(()),
         (Ok(a), b) => Err(format!("{what} opened {a:?} on replay, the log {b:?}")),
         (Err(e), Some(b)) => Err(format!("{what} failed on replay ({e}), the log opened {b:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::canon;
+    use we_core::id::WorldSeed;
+    use we_core::record::{MemStore, SnapshotWrite};
+
+    fn bare(seed: u64) -> Engine<MemStore> {
+        let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        s.persons = 4;
+        Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).expect("bare genesis")
+    }
+
+    /// Rolls back to `to`, which must be refused before anything is written: the record head, the
+    /// pending rows and the in-memory world stay as they were.
+    fn refused_rollback(e: &mut Engine<MemStore>, to: EventSeq) -> RollbackError {
+        let (head, pending) = (e.record.head(), e.record.pending());
+        let fp = e.fingerprint().expect("fingerprint");
+        let err = e.rollback(to).expect_err("the save point is refused");
+        assert_eq!(e.record.head(), head, "a refused rollback does not rewind the record");
+        assert_eq!(e.record.pending(), pending, "a refused rollback commits no pending row");
+        assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback keeps the world");
+        err
+    }
+
+    /// A save point of another snapshot format is a version mismatch, as on open, and it is
+    /// refused before the record is rewound (ARCHITECTURE.md 10.2).
+    #[test]
+    fn a_save_point_of_another_snapshot_format_is_not_restored() {
+        let mut e = bare(11);
+        let sp = e.save_point().expect("save point");
+        let mut v: serde_json::Value =
+            canon::from_json_bytes(&e.record.kept_snapshot(sp).expect("kept bytes")).expect("json");
+        v.as_object_mut()
+            .expect("object")
+            .insert("format".into(), (SNAPSHOT_FORMAT - 1).into());
+        let bytes = serde_json::to_vec(&v).expect("bytes");
+        let old = e
+            .record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the record takes any snapshot bytes")
+            .seq;
+        match refused_rollback(&mut e, old) {
+            RollbackError::VersionMismatch { save, engine } => {
+                assert_eq!(save, format!("snapshot format {}", SNAPSHOT_FORMAT - 1));
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
+        e.rollback(sp).expect("the save point of this format still restores");
+    }
+
+    /// A save point of the same seed but another genesis spec is another world: it is refused
+    /// before the record is rewound, not by the load that follows the rewind.
+    #[test]
+    fn a_save_point_of_another_genesis_spec_is_not_restored() {
+        let mut e = bare(12);
+        let sp = e.save_point().expect("save point");
+        e.spec.persons += 1;
+        match refused_rollback(&mut e, sp) {
+            RollbackError::Snapshot(m) => assert!(m.contains("another world"), "{m}"),
+            other => panic!("expected a refused snapshot, got {other:?}"),
+        }
     }
 }

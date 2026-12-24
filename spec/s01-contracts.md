@@ -463,11 +463,11 @@ pub enum HeadPos { Above, MouthIn, Under }
 pub enum SwimMode { Tread, Swim, HoldOther }
 pub enum BodyEnvEvent { Faint, Death, Drowned, Hypothermia, ReleasedGrip, Gasp, Woke, Aspirate, Heatstroke, ColdShock, HandsNumb, OutOfWater, Under, Surfaced }
 // every event carries {kind, cause, at_s}
-// Under / Surfaced come from the fight's body port (env_advance, 3.13; full rules s10 5.3 step 7; DECISIONS 25).
+// Under / Surfaced come from the fight's body port (env_advance, 3.13; full rules s10 5.3 step 7; DECISIONS 26).
 // Under: an unconscious body sank face down (a dive or a shove under is the fight's own move, not reported here).
 // Surfaced: the head of a body with the status Under came up. The port MUST report it when such a body is out of the
 // water: the fight's body_env step does not clear Under on land by itself.
-pub enum Airway { Open /*default*/, Water /*status Under, in water*/, Compressed /*choked by a holder*/ }  // place_env.airway of env_advance (3.13; DECISIONS 25)
+pub enum Airway { Open /*default*/, Water /*status Under, in water*/, Compressed /*choked by a holder*/ }  // place_env.airway of env_advance (3.13; DECISIONS 26)
 ~~~
 
 **BodySceneState** (Python `BodyScene`, fields fixed by `BODY_SCENE_FIELDS`):
@@ -937,7 +937,7 @@ pub struct StrikeGear { pub weapon: String /*"fist" for bare hand*/, pub item: O
 
 pub struct FightState {          // typed version of the Python "Any" fields
     pub arena: FightArena,       // pos {id: [x,y]}, facing_deg {id: angle}, places {place: {pos, r_m, kind: ground|water|edge|door|gap|exit, beyond?, drop_m?, line?}}
-    pub bodies: BTreeMap<ActorId, ActorSheet>,     // physics check sheet: id, body, conditions, wounds, blood_lost_l, skills, body-environment state (DECISIONS 25)
+    pub bodies: BTreeMap<ActorId, ActorSheet>,     // physics check sheet: id, body, conditions, wounds, blood_lost_l, skills, body-environment state (DECISIONS 26)
     pub info: BTreeMap<ActorId, CombatantInfo>,   // kind person|beast, width_m?, species?, natural weapons?, buoyancy_n?
     pub sides: BTreeMap<ActorId, SideId>,
     pub gear: BTreeMap<ActorId, Gear>,            // hands [item|None..], worn [physics armour], carried [item..]
@@ -946,7 +946,7 @@ pub struct FightState {          // typed version of the Python "Any" fields
     pub covers: BTreeMap<ActorId, ActorId>,       // protected -> protector
     pub formations: BTreeMap<SideId, Formation>,
     pub zones: BTreeMap<ZoneId, ZoneHold>,        // {holder: side, places: [..]}
-    pub env: FightEnv,                            // lux, footing, situation?, blow_db? (one melee blow at 1 m, dB; None = silent), ambient_db? (background, dB; None = the checks' quiet default) + body_env inputs (DECISIONS 25)
+    pub env: FightEnv,                            // lux, footing, situation?, blow_db? (one melee blow at 1 m, dB; None = silent), ambient_db? (background, dB; None = the checks' quiet default) + body_env inputs (DECISIONS 26)
     pub status: BTreeMap<ActorId, BTreeSet<Status>>,  // Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Grabbed, Dead
     pub forced: BTreeMap<ActorId, ForcedMove>,
     pub turns: BTreeMap<ActorId, TurnBudget>,     // start_turn budget {action, reaction, move_m}

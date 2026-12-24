@@ -369,10 +369,9 @@ pub fn settle_steps(cx: &Cx, st: &FightState, wants: &BTreeMap<ActorId, ZoneId>,
 mod tests {
     use super::*;
     use crate::ctx::FightCtx;
-    use crate::stub::{sheet, StubPorts};
-    use we_contracts::body::BodyEnv;
+    use crate::stub::{fight_state, StubPorts};
     use we_contracts::keys::{ItemId, SideId, WeaponKey};
-    use we_contracts::scales::{FightItemKind, Footing};
+    use we_contracts::scales::FightItemKind;
     use we_core::id::{PersonId, WorldSeed};
     use we_core::rng::Stream;
 
@@ -385,29 +384,16 @@ mod tests {
     /// Fighter 1 south of a gap flanked by the enemies 2 and 3; those in 'odd' hold a weapon the catalogue
     /// does not know.
     fn state(odd: &[u64]) -> FightState {
-        let at = [(p(1), Xy::new(0.0, -3.0)), (p(2), Xy::new(-0.4, 0.0)), (p(3), Xy::new(0.4, 0.0))];
+        let at = [(p(1), Xy::new(0.0, -3.0), SideId(1)), (p(2), Xy::new(-0.4, 0.0), SideId(2)), (p(3), Xy::new(0.4, 0.0), SideId(2))];
         let gap = FightPlace { pos: Xy::new(0.0, 0.0), r_m: 0.2, kind: FightPlaceKind::Gap, beyond: Some(Xy::new(0.0, 0.4)), drop_m: None, line: None, line_side: None, surface: None };
         let odd_item = FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new("no_such_weapon").unwrap()), mass_kg: 1.0, width_m: None, pos: None, wet_mass_kg: None, consumed: false };
-        FightState {
-            arena: FightArena { pos: BTreeMap::from(at), places: BTreeMap::from([(GAP, gap)]), ..FightArena::default() },
-            bodies: at.iter().map(|(a, _)| (*a, sheet(*a))).collect(),
-            info: BTreeMap::new(),
-            sides: BTreeMap::from([(p(1), SideId(1)), (p(2), SideId(2)), (p(3), SideId(2))]),
-            gear: odd.iter().map(|n| (p(*n), Gear { hands: vec![Some(ItemId(*n)), None], worn: vec![], carried: vec![] })).collect(),
-            items: odd.iter().map(|n| (ItemId(*n), odd_item.clone())).collect(),
-            grabbed: BTreeMap::new(),
-            covers: BTreeMap::new(),
-            formations: BTreeMap::new(),
-            zones: BTreeMap::new(),
-            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
-            status: BTreeMap::new(),
-            forced: BTreeMap::new(),
-            turns: BTreeMap::new(),
-            rear: BTreeMap::new(),
-            carried: vec![],
-            moment: 0,
-            time_s: 0.0,
+        let mut st = fight_state(&at);
+        st.arena.places.insert(GAP, gap);
+        for n in odd {
+            st.items.insert(ItemId(*n), odd_item.clone());
+            st.gear.insert(p(*n), Gear { hands: vec![Some(ItemId(*n)), None], worn: vec![], carried: vec![] });
         }
+        st
     }
 
     /// The breach of fighter 1: (code, actor) of every event, and who it got behind (None = it did not move).

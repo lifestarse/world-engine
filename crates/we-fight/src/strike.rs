@@ -17,16 +17,31 @@ use we_contracts::scales::{CombatantKind, Defense, FightItemKind, FightStatus, G
 use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
-/// Does the observer notice 'other' (s10 5.5 step 4)? Percepts override; else a body hold between the two,
-/// either way, is touch contact and gives the other away whatever the eyes see; else passive attention on the
+/// The distance between a holder and its target when it is more than the hold spans (the holder's arm reach +
+/// body radius); None = the hold stands, also when the distance or the reach is unknown.
+pub fn pulled_apart(cx: &Cx, st: &FightState, holder: ActorId, target: ActorId) -> Option<f64> {
+    let d = dist(cx, st, holder, target).value()?;
+    let span = arm_reach(cx, st, holder).value()? + st.arena.body_r_m.unwrap_or(0.0);
+    (d > span + 1e-9).then_some(d)
+}
+
+/// Does the observer notice 'other' (s10 5.5 step 4)? One who is not able (fainted, dead, out) notices nobody,
+/// not even who holds him. Percepts override; else a body hold between the two,
+/// either way, is touch contact and gives the other away whatever the eyes see, unless movement has pulled
+/// them apart in 'st' (the hold itself is dropped at the end of the moment); else passive attention on the
 /// signal {distance, size = other's height, occluded = rear, source_db, ambient_db = env}: a rear
 /// attacker is out of sight, but a loud enough sound still gives it away. 'source_db' None = silent: only a
-/// strike has a level in the contract (`FightEnv.blow_db`), steps have none.
+/// melee strike has a level in the contract (`FightEnv.blow_db`), shots and steps have none.
 pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
+    if !able(cx, st, observer) {
+        return Known::Value(false);
+    }
     if let Some(f) = cx.ctx.percepts {
         return Known::Value(f(observer, other));
     }
-    let holds = |h: ActorId, t: ActorId| st.grabbed.get(&h).is_some_and(|g| g.target == t && g.what == GrabWhat::Body);
+    let holds = |h: ActorId, t: ActorId| {
+        st.grabbed.get(&h).is_some_and(|g| g.target == t && g.what == GrabWhat::Body) && pulled_apart(cx, st, h, t).is_none()
+    };
     if holds(other, observer) || holds(observer, other) {
         return Known::Value(true);
     }
@@ -109,11 +124,12 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
             }
         }
     };
-    // 4. awareness
+    // 4. awareness ('blow_db' is the level of a melee blow; a shot has none in the contract)
+    let blow_db = if ranged.is_some() { None } else { st.env.blow_db };
     let aware = if free {
         false
     } else {
-        match noticed(cx, st, defender, att, side == RelSide::Rear, st.env.blow_db) {
+        match noticed(cx, st, defender, att, side == RelSide::Rear, blow_db) {
             Known::Value(x) => x,
             Known::Gap(g) => {
                 out.push(gap_ev(cx, &g, Some(defender)));
@@ -207,19 +223,30 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
 }
 
 /// Free strikes at a leaver: every able enemy not panicking, fled, captive or surrendered with the leaver in
-/// its reach, by (reaction, dice), each spending one reaction.
+/// its reach, by (reaction, dice), each spending one reaction. An enemy whose reach or turn budget is unknown is
+/// a gap event and does not strike; one with no distance to the leaver is not on the arena.
 pub fn free_strikes(cx: &Cx, st: &FightState, leaver: ActorId, b: &mut Budgets) -> Vec<Ev> {
     let mut out = Vec::new();
-    let who: Vec<ActorId> = enemies(st, leaver)
-        .into_iter()
-        .filter(|e| able(cx, st, *e) && !out_of_it(st, *e) && !st.has_status(*e, FightStatus::Panic))
-        .filter(|e| matches!((dist(cx, st, *e, leaver).value(), melee_reach(cx, st, *e).value()), (Some(d), Some(r)) if d <= r + 1e-9))
-        .collect();
+    let mut who = Vec::new();
+    for e in enemies(st, leaver) {
+        if !able(cx, st, e) || out_of_it(st, e) || st.has_status(e, FightStatus::Panic) {
+            continue;
+        }
+        let Some(d) = dist(cx, st, e, leaver).value() else { continue };
+        match melee_reach(cx, st, e) {
+            Known::Value(r) if d <= r + 1e-9 => who.push(e),
+            Known::Value(_) => {}
+            Known::Gap(g) => out.push(gap_ev(cx, &g, Some(e))),
+        }
+    }
     let mut cur = st.clone();
     for e in order(cx, st, who, "free_strike") {
         let ok = match budget(cx, st, b, e) {
             Known::Value(t) => cx.p.spend(t, TurnSpend::Reaction, 1.0),
-            Known::Gap(_) => false,
+            Known::Gap(g) => {
+                out.push(gap_ev(cx, &g, Some(e)));
+                false
+            }
         };
         if !ok {
             continue;
@@ -310,13 +337,11 @@ pub fn beast_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId, b: 
 mod tests {
     use super::*;
     use crate::ctx::FightCtx;
+    use crate::grapple::release_far;
     use crate::kernel::KernelPorts;
-    use crate::movement::escaped;
-    use crate::stub::sheet;
-    use std::collections::BTreeMap;
-    use we_contracts::body::BodyEnv;
-    use we_contracts::keys::SideId;
-    use we_contracts::scales::Footing;
+    use crate::movement::{escaped, retreat};
+    use crate::stub::{fight_state, StubPorts};
+    use we_contracts::keys::{SideId, WeaponKey};
     use we_core::geo::Xy;
     use we_core::id::{PersonId, WorldSeed};
     use we_core::rng::Stream;
@@ -328,27 +353,24 @@ mod tests {
     /// Fighter 2 at the origin facing north (+y), fighter 1 of another side 'y' metres north of it, in
     /// daylight where a blow is loud.
     fn state(y: f64) -> FightState {
-        let at = [(p(1), Xy::new(0.0, y)), (p(2), Xy::new(0.0, 0.0))];
-        FightState {
-            arena: FightArena { pos: BTreeMap::from(at), ..FightArena::default() },
-            bodies: at.iter().map(|(a, _)| (*a, sheet(*a))).collect(),
-            info: BTreeMap::new(),
-            sides: BTreeMap::from([(p(1), SideId(1)), (p(2), SideId(2))]),
-            gear: BTreeMap::new(),
-            items: BTreeMap::new(),
-            grabbed: BTreeMap::new(),
-            covers: BTreeMap::new(),
-            formations: BTreeMap::new(),
-            zones: BTreeMap::new(),
-            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: Some(80.0), ambient_db: None },
-            status: BTreeMap::new(),
-            forced: BTreeMap::new(),
-            turns: BTreeMap::new(),
-            rear: BTreeMap::new(),
-            carried: vec![],
-            moment: 0,
-            time_s: 0.0,
-        }
+        let mut st = fight_state(&[(p(1), Xy::new(0.0, y), SideId(1)), (p(2), Xy::new(0.0, 0.0), SideId(2))]);
+        st.env.blow_db = Some(80.0);
+        st
+    }
+
+    /// Put a weapon of this key in the first hand.
+    fn arm(st: &mut FightState, n: u64, key: &str) {
+        let item = FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new(key).unwrap()), mass_kg: 1.0, width_m: None, pos: None, wet_mass_kg: None, consumed: false };
+        st.items.insert(ItemId(n), item);
+        st.gear.insert(p(n), Gear { hands: vec![Some(ItemId(n)), None], worn: vec![], carried: vec![] });
+    }
+
+    /// Whether fighter 2 is aware of the one strike of fighter 1.
+    fn aware(cx: &Cx, st: &FightState) -> bool {
+        let out = strike(cx, st, p(1), p(2), &mut Budgets::new(), false);
+        let told: Vec<_> = out.iter().filter_map(|e| e.event.data.get().get("aware").and_then(|v| v.as_bool())).collect();
+        assert_eq!(told.len(), 1, "one strike");
+        told[0]
     }
 
     #[test]
@@ -362,15 +384,99 @@ mod tests {
             if let Some((h, target, what)) = hold {
                 st.grabbed.insert(h, Grab { target, what, item: None });
             }
-            let out = strike(&cx, &st, p(1), p(2), &mut Budgets::new(), false);
-            let told: Vec<_> = out.iter().filter_map(|e| e.event.data.get().get("aware").and_then(|v| v.as_bool())).collect();
-            assert_eq!(told.len(), 1, "one strike");
-            told[0]
+            aware(&cx, &st)
         };
         assert!(!aware(None), "behind the back, silent, not touching");
         assert!(aware(Some((p(1), p(2), GrabWhat::Body))), "held by the attacker");
         assert!(aware(Some((p(2), p(1), GrabWhat::Body))), "holding the attacker");
         assert!(!aware(Some((p(1), p(2), GrabWhat::Item))), "a grip on a thing is no touch of the body");
+    }
+
+    #[test]
+    fn a_fainted_body_notices_nobody_not_even_its_holder() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let mut st = state(0.5);
+        st.grabbed.insert(p(1), Grab { target: p(2), what: GrabWhat::Body, item: None });
+        assert!(aware(&cx, &st), "awake, held and struck from the front");
+        st.status.entry(p(2)).or_default().insert(FightStatus::Fainted);
+        assert!(!aware(&cx, &st));
+    }
+
+    #[test]
+    fn a_holder_who_walks_out_of_the_hold_unseen_is_gone_in_the_same_moment() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let mut st = state(-0.5);
+        st.grabbed.insert(p(1), Grab { target: p(2), what: GrabWhat::Body, item: None });
+        // the held one has no reaction left for a free strike
+        st.turns.insert(p(2), TurnBudget { action: 0, reaction: 0, move_m: 0.0 });
+        assert_eq!(escaped(&cx, &st, p(1), &[]).value(), Some(false), "within the hold it is touched");
+        assert!(release_far(&cx, &st).is_empty());
+
+        let evs = retreat(&cx, &st, p(1), p(2), &mut Budgets::new(), &[]);
+        assert_eq!(evs.iter().map(|e| e.code().unwrap()).collect::<Vec<_>>(), vec![Code::Retreat, Code::Fled]);
+        // the end of the same moment drops the hold for the same reason
+        for e in &evs {
+            apply(&mut st, &e.ops, &k);
+        }
+        assert_eq!(release_far(&cx, &st).iter().map(|e| e.code().unwrap()).collect::<Vec<_>>(), vec![Code::Released]);
+    }
+
+    #[test]
+    fn a_shot_from_behind_does_not_sound_like_a_melee_blow() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0).with_ranged(k.ranged_specs());
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        // at 60 m the level of a melee blow would still be over the background ...
+        let mut far = state(-60.0);
+        arm(&mut far, 1, "longbow_arrow");
+        assert_eq!(noticed(&cx, &far, p(2), p(1), true, far.env.blow_db).value(), Some(true));
+        // ... but the arrow is no such blow, from there or from right behind
+        assert!(!aware(&cx, &far));
+        let mut near = state(-0.5);
+        arm(&mut near, 1, "longbow_arrow");
+        assert!(!aware(&cx, &near));
+        assert!(aware(&cx, &state(-0.5)), "the fist from the same place is heard");
+    }
+
+    #[test]
+    fn an_unknown_reach_of_an_enemy_is_a_gap_at_a_free_strike() {
+        let ports = StubPorts::default();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &ports, ctx: &ctx, m: 0 };
+        // the enemies 2 and 3 stand half a metre from the leaver 1
+        let mut st = fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1)), (p(2), Xy::new(0.0, 0.5), SideId(2)), (p(3), Xy::new(0.5, 0.0), SideId(2))]);
+        let told = |st: &FightState, code: Code| -> Vec<ActorId> {
+            free_strikes(&cx, st, p(1), &mut Budgets::new()).iter().filter(|e| e.code() == Some(code)).filter_map(|e| e.event.actor).collect()
+        };
+        assert_eq!(told(&st, Code::Gap), vec![]);
+        assert_eq!(told(&st, Code::FreeStrike).len(), 2);
+        arm(&mut st, 2, "no_such_weapon");
+        assert_eq!(told(&st, Code::Gap), vec![p(2)], "nobody knows whether it reaches the leaver");
+        assert_eq!(told(&st, Code::FreeStrike), vec![p(3)]);
+    }
+
+    #[test]
+    fn an_unknown_turn_budget_of_an_enemy_is_a_gap_at_a_free_strike() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let codes = |st: &FightState| -> Vec<(Code, ActorId)> {
+            free_strikes(&cx, st, p(2), &mut Budgets::new()).iter().filter_map(|e| Some((e.code()?, e.event.actor?))).collect()
+        };
+        let mut st = state(0.5);
+        assert!(!codes(&st).iter().any(|(c, _)| *c == Code::Gap));
+        // a reaction already spent is known: no strike and no gap
+        st.turns.insert(p(1), TurnBudget { action: 0, reaction: 0, move_m: 0.0 });
+        assert_eq!(codes(&st), vec![]);
+        // the kernel refuses a body without mass, so nobody knows whether a reaction is left
+        st.turns.clear();
+        st.bodies.get_mut(&p(1)).unwrap().mass_kg = f64::NAN;
+        assert!(k.start_turn(&st.bodies[&p(1)], 3.0).value().is_none());
+        assert_eq!(codes(&st), vec![(Code::Gap, p(1))]);
     }
 
     #[test]

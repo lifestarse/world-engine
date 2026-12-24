@@ -129,7 +129,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
 
 The FightPorts change of the "Not done here" list above, contract part (crates/we-contracts/src/fight.rs, scales.rs).
-Decisions: DECISIONS.md 24-25. The we-fight and we-links side, with its own open points, is in requests/we-fight.md and
+Decisions: DECISIONS.md 25-26. The we-fight and we-links side, with its own open points, is in requests/we-fight.md and
 requests/we-links.md.
 
 - RESOLVED: we-fight 4 - `FightPorts::passive_attention(observer, &FightSignal, env)` with
@@ -143,7 +143,7 @@ requests/we-links.md.
   (test `body_state_rides_on_the_sheet`).
 - RESOLVED: we-fight 15, contract part - `scales::Airway{Open, Water, Compressed}` in `PlaceEnv.airway`. `FightStatus::Dead`
   exists since round 2. The heat model of item 15 is a we-checks request and stays open in requests/we-fight.md.
-- DECIDED: we-fight 7 - no op list on `FightEvent` (DECISIONS.md 24), so no contract change.
+- DECIDED: we-fight 7 - no op list on `FightEvent` (DECISIONS.md 25), so no contract change.
 - OPEN, not touched by this chunk: the rest of the "Not done here" list, including `CombatantInfo` hungry/eats (we-fight 2),
   `WeaponRecord` range/contact/skill (we-fight 8), and the port signatures of we-body 10, we-cosmos 1/2/6 and
   we-society 1/2/9/12.

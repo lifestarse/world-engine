@@ -3,12 +3,12 @@
 use crate::codes::ForcedVerb;
 use crate::ctx::Cx;
 use crate::ops::cond;
-use crate::options::in_water;
+use crate::options::{in_water, undirected_flow};
 use crate::predicates::*;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::scales::{ForcedCause, FightStatus, GrabWhat, VitalStatus};
-use we_core::gap::Known;
+use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 use we_core::math;
 
@@ -57,13 +57,19 @@ pub fn forced_for(cx: &Cx, st: &FightState, a: ActorId, fear: Option<Option<f64>
         return Known::Value(Some(fm(a, ForcedVerb::Lie, ForcedCause::Unconscious, None, None)));
     }
     if let Some(w) = in_water(cx, st, a) {
-        let flow = math::hypot(w.flow_m_s.x, w.flow_m_s.y);
+        // A current with a speed but no direction sweeps too, but nobody knows where to.
+        let undirected = pos(st, a).and_then(|at| undirected_flow(cx, st, at));
+        let flow = undirected.unwrap_or_else(|| math::hypot(w.flow_m_s.x, w.flow_m_s.y));
+        let swept = || match undirected {
+            Some(_) => Known::Gap(Gap::new("fight.water.flow_to").about(a)),
+            None => Known::Value(Some(fm(a, ForcedVerb::Swept, ForcedCause::Swept, Some(end), None))),
+        };
         if flow > 0.0 {
             if !able(cx, st, a) {
-                return Known::Value(Some(fm(a, ForcedVerb::Swept, ForcedCause::Swept, Some(end), None)));
+                return swept();
             }
             match cx.p.swim_speed_m_s(s, &w) {
-                Known::Value(sw) if flow > sw => return Known::Value(Some(fm(a, ForcedVerb::Swept, ForcedCause::Swept, Some(end), None))),
+                Known::Value(sw) if flow > sw => return swept(),
                 Known::Value(_) => {}
                 Known::Gap(g) => return Known::Gap(g),
             }
@@ -94,37 +100,19 @@ mod tests {
     use crate::codes::Code;
     use crate::ctx::FightCtx;
     use crate::resolve::resolve_moment;
-    use crate::stub::{sheet, StubPorts};
+    use crate::stub::{fight_state, StubPorts};
     use std::collections::BTreeMap;
     use we_contracts::body::BodyEnv;
-    use we_contracts::scales::Footing;
+    use we_contracts::keys::SideId;
     use we_core::geo::Xy;
     use we_core::id::{PersonId, WorldSeed};
     use we_core::rng::Stream;
+    use we_core::units::Compass;
 
     /// One fighter at the origin with these statuses.
     fn state(a: ActorId, statuses: &[FightStatus]) -> FightState {
-        let mut st = FightState {
-            arena: FightArena::default(),
-            bodies: BTreeMap::from([(a, sheet(a))]),
-            info: BTreeMap::new(),
-            sides: BTreeMap::new(),
-            gear: BTreeMap::new(),
-            items: BTreeMap::new(),
-            grabbed: BTreeMap::new(),
-            covers: BTreeMap::new(),
-            formations: BTreeMap::new(),
-            zones: BTreeMap::new(),
-            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
-            status: BTreeMap::from([(a, statuses.iter().copied().collect())]),
-            forced: BTreeMap::new(),
-            turns: BTreeMap::new(),
-            rear: BTreeMap::new(),
-            carried: vec![],
-            moment: 0,
-            time_s: 0.0,
-        };
-        st.arena.pos.insert(a, Xy::new(0.0, 0.0));
+        let mut st = fight_state(&[(a, Xy::new(0.0, 0.0), SideId(1))]);
+        st.status.insert(a, statuses.iter().copied().collect());
         st
     }
 
@@ -151,5 +139,26 @@ mod tests {
             assert!(!r.events.iter().any(|e| e.code.as_str() == Code::Forced.key()), "{:?}", r.events);
             assert!(!r.state.forced.contains_key(&a), "{alive:?}");
         }
+    }
+
+    #[test]
+    fn a_current_without_a_direction_is_a_gap_for_whom_it_would_sweep() {
+        let a = ActorId::Person(PersonId(1));
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let slow = StubPorts { swim_speed: 0.5, ..StubPorts::default() };
+        let fast = StubPorts { swim_speed: 2.5, ..StubPorts::default() };
+        let mut st = state(a, &[]);
+        st.env.body = BodyEnv { depth_m: Some(1.5), flow_ms: Some(2.0), ..BodyEnv::default() };
+        let gap = forced_for(&Cx { p: &slow, ctx: &ctx, m: 0 }, &st, a, None);
+        assert_eq!(gap.gap().map(|g| g.code.as_str()), Some("fight.water.flow_to"));
+        let r = resolve_moment(&st, &BTreeMap::new(), &ctx, &slow).expect("resolves");
+        let told = r.events.iter().filter(|e| e.code.as_str() == Code::Gap.key() && e.data.get()["what"] == "fight.water.flow_to").count();
+        assert_eq!(told, 1, "{:?}", r.events);
+        // who swims faster than the current stays whatever its direction
+        assert_eq!(forced_for(&Cx { p: &fast, ctx: &ctx, m: 0 }, &st, a, None).value().unwrap(), None);
+        // with a direction it sweeps
+        st.env.body.flow_to = Some(Compass::new(90.0));
+        let f = forced_for(&Cx { p: &slow, ctx: &ctx, m: 0 }, &st, a, None).value().unwrap().expect("swept");
+        assert_eq!(f.cause, ForcedCause::Swept);
     }
 }

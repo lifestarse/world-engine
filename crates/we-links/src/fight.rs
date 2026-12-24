@@ -9,6 +9,7 @@ use crate::scene::{Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::TargetRef;
 use we_contracts::body::{BodyEnv, Wound};
+use we_contracts::effect::Effect;
 use we_contracts::fight::*;
 use we_contracts::keys::*;
 use we_contracts::scales::*;
@@ -20,11 +21,20 @@ use we_core::rng::Stream;
 use we_core::scale::{Difficulty, SkillId};
 use we_fight::ctx::{BeastDrive, FightCtx, Prey};
 use we_fight::kernel::{KernelPorts, WaterZone};
+use we_fight::ops::{apply_op, cond, Op};
 use we_fight::resolve::{FightError, MomentResult};
 use we_mind::mind::morale::{fear_intensity, MoraleEventKind, PerceivedMoraleEvent};
 
-/// The mind inputs of the morale port loaded from the world at scene start (w2 3.11 "morale port:
-/// requires info traits/stress/cohesion"; s07 3.4 `+ STRESS_SHIFT * clamp01(stress / 1000)`).
+/// How far a fighter is down.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Down {
+    Senseless,
+    Dead,
+}
+
+/// The inputs of the morale port that the fight state does not hold: those loaded from the world at
+/// scene start (w2 3.11 "morale port: requires info traits/stress/cohesion"; s07 3.4 `+ STRESS_SHIFT *
+/// clamp01(stress / 1000)`), and who was down when the last fight moment ended.
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct MoraleScene {
     /// Stress 0..1000 of each person fighter at the scene start (we-mind `MindState::stress_at`
@@ -34,12 +44,37 @@ pub struct MoraleScene {
     /// The world's morale constants (`WorldOracles.mind.morale`). None = no oracles: the defaults,
     /// with the gap 'fight.morale.no_config' recorded at scene start.
     pub config: Option<we_mind::config::MoraleConfig>,
+    /// The fighters senseless or dead at the end of the last fight moment (at the opening before the
+    /// first one). Who is further down when the next moment is resolved fell outside the fight.
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    pub down: BTreeMap<ActorId, Down>,
+    /// Who fell, fainted or died in the last fight moment only after its fear phase (`MomentResult.fell_late`):
+    /// their side fears it in the next one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub fell_late: BTreeSet<ActorId>,
 }
 
 impl MoraleScene {
     pub fn is_empty(&self) -> bool {
-        self.stress.is_empty() && self.config.is_none()
+        self.stress.is_empty() && self.config.is_none() && self.down.is_empty() && self.fell_late.is_empty()
     }
+}
+
+/// Which fighters are down now, by the scene actor (the world body, a hazard) or by the fight.
+fn down_now(s: &Scene) -> BTreeMap<ActorId, Down> {
+    let Some(f) = s.fight.as_ref() else { return BTreeMap::new() };
+    let down = |a: ActorId| {
+        let x = s.actors.get(&a);
+        let has = |k: &str| f.bodies.get(&a).is_some_and(|b| b.conditions.keys().any(|c| c.as_str() == k));
+        if f.has_status(a, FightStatus::Dead) || f.has_status(a, FightStatus::Drowned) || x.is_some_and(|x| !x.alive) {
+            Some(Down::Dead)
+        } else if f.has_status(a, FightStatus::Fainted) || has(cond::FAINTED) || has(cond::UNCONSCIOUS) || x.is_some_and(|x| x.unconscious) {
+            Some(Down::Senseless)
+        } else {
+            None
+        }
+    };
+    f.sides.keys().filter_map(|a| down(*a).map(|d| (*a, d))).collect()
 }
 
 /// Loads the morale inputs of the scene's persons from the world (scene start of the fight link):
@@ -82,11 +117,16 @@ pub struct ScenePorts {
     pub cohesion: BTreeMap<ActorId, f64>,
     /// Morale extras of the space link: enemy in the rear, neighbours fleeing.
     pub extras: BTreeMap<ActorId, Vec<MoraleEventKind>>,
+    /// Who fainted or died since the last fight moment outside the fight (drowned by his world body,
+    /// killed by a hazard). The fight has no row for such a fall, and it frightens his side all the same.
+    pub fell: BTreeSet<ActorId>,
+    /// Who fell in the last fight moment after its fear phase (`MoraleScene.fell_late`).
+    pub fell_late: BTreeSet<ActorId>,
     /// Wounds each fighter had before this moment (new ones are "self wounded").
     pub wounds_before: BTreeMap<ActorId, usize>,
     pub lux: Option<f64>,
     /// Lethality by wound severity 0..5 (config fight.self_wound_lethality), for a wound the body
-    /// physics cannot judge (`self_wounded`).
+    /// physics cannot judge (`body::worst_new_lethality`).
     pub lethality: [f64; 6],
     /// Personality of each person fighter (we-mind traits of (world seed, person); panic and
     /// bravery shift the fear intensity).
@@ -101,8 +141,10 @@ impl ScenePorts {
     pub fn of(s: &Scene) -> ScenePorts {
         let mut kernel = KernelPorts::new();
         kernel.round_s = s.step_s;
-        // one owner of a head under water: the world body where there is one (w3 3.15)
-        kernel.water_breath_elsewhere = s.actors.values().filter(|a| a.world_body).map(|a| a.id).collect();
+        // one owner of a head under water and of the blood: the world body where there is one (w3 3.15)
+        let embodied: BTreeSet<ActorId> = s.actors.values().filter(|a| a.world_body).map(|a| a.id).collect();
+        kernel.water_breath_elsewhere = embodied.clone();
+        kernel.blood_elsewhere = embodied;
         // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
         for a in s.actors.values() {
             let Some(b) = &a.beast else { continue };
@@ -132,7 +174,9 @@ impl ScenePorts {
         if let Some(w) = s.env.as_ref().and_then(|e| e.water.as_ref()) {
             if w.depth_m > 0.0 {
                 // the whole arena is water of the env depth (no water map in the scene) // [NEW]
-                kernel.water.push(WaterZone { center: Xy::new(s.side_m / 2.0, s.side_m / 2.0), r_m: s.side_m, depth_m: w.depth_m, flow_m_s: Xy::new(w.flow_ms, 0.0) });
+                let to = w.flow_to.to_math_rad();
+                let flow_m_s = Xy::new(w.flow_ms * we_core::math::cos(to), w.flow_ms * we_core::math::sin(to));
+                kernel.water.push(WaterZone { center: Xy::new(s.side_m / 2.0, s.side_m / 2.0), r_m: s.side_m, depth_m: w.depth_m, flow_m_s });
             }
         }
         let fear = s.actors.values().map(|a| (a.id, a.fear)).collect();
@@ -154,32 +198,36 @@ impl ScenePorts {
         for (a, (count, of)) in &s.space.fleeing_seen {
             extras.entry(*a).or_default().push(MoraleEventKind::NeighborsFleeing { count: *count, of: Some(*of) });
         }
+        let fell = down_now(s).into_iter().filter(|(a, d)| s.morale.down.get(a).is_none_or(|was| was < d)).map(|(a, _)| a).collect();
         let wounds_before = s.fight.as_ref().map(|f| f.bodies.iter().map(|(a, b)| (*a, b.wounds.len())).collect()).unwrap_or_default();
         let traits = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))).collect();
         let stress = s.morale.stress.clone();
         let morale = s.morale.config.clone().unwrap_or_default();
-        ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, traits, stress, morale }
+        ScenePorts { kernel, fear, shift, cohesion, extras, fell, fell_late: s.morale.fell_late.clone(), wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, traits, stress, morale }
     }
-    /// Lethality of the worst wound past the first `before` ones (w2 3.11 self_wounded): the body
-    /// physics (`we_body::bleeding::wound_lethality` with the fighter's own blood volume); the severity
-    /// table only for a wound without a body part or with a bleeding that is no number. None = no new wound.
-    fn self_wounded(&self, sheet: &ActorSheet, before: usize) -> Option<f64> {
-        let volume = we_fight::kernel::actor_of(sheet).ok().map(|a| we_checks::body_ref::blood_volume_l(&a.body));
-        sheet
-            .wounds
-            .iter()
-            .skip(before)
-            .map(|w| match (w.part, volume) {
-                (Some(part), Some(v)) if w.bleed_ml_min.is_finite() && w.age_s.is_finite() => {
-                    let mut b = we_body::types::Wound::new(w.id, part, w.kind, w.severity, w.bleed_ml_min, w.since);
-                    b.age_s = w.age_s;
-                    b.tourniquet_s = w.tourniquet_s;
-                    we_body::bleeding::wound_lethality(&b, v)
-                }
-                _ => self.lethality[usize::from(w.severity.min(5))],
-            })
-            .reduce(f64::max)
-    }
+}
+
+/// Why a composure save says nothing about the actor's nerve.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SaveRefused {
+    /// The kernel refuses the sheet.
+    Sheet,
+    /// The save refuses its input (an intensity that is no number).
+    Save,
+}
+
+/// The composure save (p6 3.15) of a sheet at a fear intensity 0..100, on the dice of `root` under
+/// `key`: the fear it leaves, or why there is no answer.
+pub(crate) fn composure_save(sheet: &ActorSheet, x: f64, root: Stream, key: &we_checks::dice::RollKey) -> Result<FearState, SaveRefused> {
+    use we_checks::saves::SaveEffect;
+    let actor = we_fight::kernel::actor_of(sheet).map_err(|_| SaveRefused::Sheet)?;
+    let src = we_checks::dice::DiceSource::from_root(root, we_checks::dice::DiceScope::Scene);
+    let r = crate::fear::judge().save_fear(&actor, x, &src, key).map_err(|_| SaveRefused::Save)?;
+    Ok(match r.effect {
+        SaveEffect::Panic => FearState::Panic,
+        SaveEffect::Shaken => FearState::Shaken,
+        _ => FearState::Steady,
+    })
 }
 
 impl FightPorts for ScenePorts {
@@ -268,7 +316,9 @@ impl FightPorts for ScenePorts {
     fn distance(&self, arena: &FightArena, a: ActorId, b: ActorId) -> Option<f64> {
         self.kernel.distance(arena, a, b)
     }
-    /// Morale (w2 3.11): events own_fell_near{count, of}, dark (light modifier < 0), water (standing
+    /// Morale (w2 3.11): events own_fell_near{count, of} (allies the fight's rows show fallen,
+    /// those who fell late in its last moment, and those who fell outside the fight since then, each once),
+    /// dark (light modifier < 0), water (standing
     /// in water), self_wounded{lethality} (worst wound of this moment by the body physics; one that
     /// threatens nothing, like a closed bruise, is no event), plus the space extras. No events: no fear
     /// check. x = fear_intensity + fear_shift, clamped to 0..100; one composure save on the stream the
@@ -293,7 +343,7 @@ impl FightPorts for ScenePorts {
         let my = state.sides.get(&actor);
         let mut ev: Vec<MoraleEventKind> = Vec::new();
         let allies: BTreeSet<ActorId> = state.sides.iter().filter(|(a, sd)| **a != actor && Some(*sd) == my).map(|(a, _)| *a).collect();
-        let fell: BTreeSet<ActorId> = events.iter().filter(|e| we_fight::kernel::FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).filter(|a| allies.contains(a)).collect();
+        let fell: BTreeSet<ActorId> = events.iter().filter(|e| we_fight::kernel::FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).chain(self.fell.iter().chain(&self.fell_late).copied()).filter(|a| allies.contains(a)).collect();
         if !fell.is_empty() {
             ev.push(MoraleEventKind::OwnFellNear { count: fell.len() as u32, of: Some(allies.len() as u32) });
         }
@@ -304,7 +354,7 @@ impl FightPorts for ScenePorts {
             ev.push(MoraleEventKind::Water);
         }
         let before = self.wounds_before.get(&actor).copied().unwrap_or(0);
-        if let Some(lethality) = self.self_wounded(sheet, before).filter(|l| *l > 0.0) {
+        if let Some(lethality) = crate::body::worst_new_lethality(sheet, before, &self.lethality).filter(|l| *l > 0.0) {
             ev.push(MoraleEventKind::SelfWounded { lethality });
         }
         if let Some(x) = self.extras.get(&actor) {
@@ -326,17 +376,11 @@ impl FightPorts for ScenePorts {
             Err(_) => return refused(we_core::gap::Gap::new("fight.morale.intensity").about(actor)),
         };
         let x = (base + self.shift.get(&actor).copied().unwrap_or(0.0)).clamp(0.0, 100.0);
-        let Ok(a) = we_fight::kernel::actor_of(sheet) else { return refused(we_core::gap::Gap::new("fight.morale.sheet").about(actor)) };
-        let src = we_checks::dice::DiceSource::from_root(rng, we_checks::dice::DiceScope::Scene);
-        let key = we_checks::dice::RollKey::from_raw(rng.key());
-        let effect = match crate::fear::judge().save_fear(&a, x, &src, &key) {
-            Ok(r) => match r.effect {
-                we_checks::saves::SaveEffect::Panic => FearState::Panic,
-                we_checks::saves::SaveEffect::Shaken => FearState::Shaken,
-                _ => FearState::Steady,
-            },
-            // a refused save says nothing about the fighter's nerve: unknown, not calm
-            Err(_) => return refused(we_core::gap::Gap::new("fight.morale.save").about(actor)),
+        // a refused save says nothing about the fighter's nerve: unknown, not calm
+        let effect = match composure_save(sheet, x, rng, &we_checks::dice::RollKey::from_raw(rng.key())) {
+            Ok(effect) => effect,
+            Err(SaveRefused::Sheet) => return refused(we_core::gap::Gap::new("fight.morale.sheet").about(actor)),
+            Err(SaveRefused::Save) => return refused(we_core::gap::Gap::new("fight.morale.save").about(actor)),
         };
         floor(MoraleResult { effect, until_s: None })
     }
@@ -352,7 +396,7 @@ impl FightPorts for ScenePorts {
 /// the arena with a side becomes a combatant with its sheet, position and facing; beasts carry their
 /// natural weapons; the env takes the scene's light and footing. Replaces any fight already there.
 ///
-/// Two parts of the env stay empty on purpose (DECISIONS 25). `body`: the world body owns heat and cold
+/// Two parts of the env stay empty on purpose (DECISIONS 26). `body`: the world body owns heat and cold
 /// and steps in the scene's own environment (w3 3.15). `blow_db` / `ambient_db`: in a scene hearing alone
 /// does not make a fighter aware of a strike (s10 5.5 step 4), so the blow gives no sound signal.
 pub fn open_fight(s: &mut Scene) -> bool {
@@ -396,6 +440,9 @@ pub fn open_fight(s: &mut Scene) -> bool {
     sync_gear(s);
     // a new fight forms up anew (w2 3.7)
     s.space.form = crate::formations::FormState::default();
+    // who is down already is no news to his side
+    s.morale.down = down_now(s);
+    s.morale.fell_late.clear();
     live
 }
 
@@ -550,6 +597,17 @@ pub fn fight_moves(s: &Scene, moves: &Moves) -> BTreeMap<ActorId, Move> {
 /// Fight rows whose target felt the actor (w3 3.6.5 contacts of events).
 const CONTACT_CODES: [&str; 3] = ["hit", "free_strike", "grabbed"];
 
+/// Out cold or dead by the sheet or the fight: a faint or unconscious condition, a blood loss nobody is
+/// awake with, or a Fainted, Dead or Drowned status. A fighter without a world body (a beast) faints only
+/// here: `SceneActor.unconscious` follows the world body and never tells of it.
+pub fn senseless(s: &Scene, a: ActorId) -> bool {
+    let by_sheet = s.actor(a).is_some_and(|x| {
+        let out = [cond::FAINTED, cond::UNCONSCIOUS].iter().any(|c| we_fight::predicates::has_cond(&x.sheet, c));
+        out || we_fight::kernel::actor_of(&x.sheet).is_ok_and(|b| !we_checks::actor::can_act(&b))
+    });
+    by_sheet || s.fight.as_ref().is_some_and(|f| [FightStatus::Fainted, FightStatus::Dead, FightStatus::Drowned].iter().any(|st| f.has_status(a, *st)))
+}
+
 /// Does `observer` notice `other` in the fight (w3 3.6.6, s10 5.5 step 4)? By sight or touch; hearing
 /// alone is not enough. Sight = a current sight percept of the moment (`Scene.perception.last`) of
 /// somebody inside the visual field: the perception pass looks all round and its bearing says only
@@ -559,7 +617,7 @@ const CONTACT_CODES: [&str; 3] = ["hit", "free_strike", "grabbed"];
 pub fn notices(s: &Scene, observer: ActorId, other: ActorId) -> bool {
     use we_contracts::perception::PerceptSource;
     use we_perception::senses::{bearing::in_cone, observer::FIELD_DEG};
-    let Some(me) = s.actor(observer).filter(|x| x.able()) else { return false };
+    let Some(me) = s.actor(observer).filter(|x| x.able() && !senseless(s, observer)) else { return false };
     let (Some(p), Some(q)) = (me.pos, s.pos(other)) else { return false };
     let in_field = me.beast.is_some() || geom::rel_deg(p, me.facing, q).is_none_or(|r| in_cone(r, FIELD_DEG));
     let perceived = s.perception.last.get(&observer).is_some_and(|l| {
@@ -662,6 +720,14 @@ fn mark_dead(f: &mut FightState, a: ActorId) {
     }
 }
 
+/// The speed of the current in a fight row's data (`flow`: its east and north parts, m/s).
+fn flow_speed(data: &serde_json::Value) -> Option<f64> {
+    match data.get("flow")?.as_array()?.as_slice() {
+        [x, y] => Some(we_core::math::hypot(x.as_f64()?, y.as_f64()?)),
+        _ => None,
+    }
+}
+
 /// Runs one fight moment in place: the new state replaces the scene's, positions are mirrored back,
 /// events become scene events and raw facts for the body link, effects leave the scene.
 pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
@@ -692,8 +758,11 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         }
         let target = e.target.as_ref().and_then(|t| t.actor());
         let p_hit = e.data.get().get("p_hit").and_then(|v| v.as_f64());
+        // a water row names the body in the water as its actor, and its target is a zone or nothing: he is
+        // the one the water threatens
+        let threatened = if crate::body::WATER_CODES.contains(&e.code.as_str()) { e.actor } else { target };
         // only a strike says whether its target was aware; the other facts are felt by whoever they happen to
-        s.fight_facts.push(RawFightFact { code: e.code.as_str().to_string(), actor: e.actor, target, weapon: e.data.get().get("weapon").and_then(|v| v.as_str()).and_then(|w| WeaponKey::new(w).ok()), p_hit, depth_m: e.data.get().get("depth_m").and_then(|v| v.as_f64()), flow_ms: e.data.get().get("flow_ms").and_then(|v| v.as_f64()), aware: e.data.get().get("aware").and_then(|v| v.as_bool()).unwrap_or(true) });
+        s.fight_facts.push(RawFightFact { code: e.code.as_str().to_string(), actor: e.actor, target: threatened, weapon: e.data.get().get("weapon").and_then(|v| v.as_str()).and_then(|w| WeaponKey::new(w).ok()), p_hit, depth_m: e.data.get().get("depth_m").and_then(|v| v.as_f64()), flow_ms: flow_speed(e.data.get()), aware: e.data.get().get("aware").and_then(|v| v.as_bool()).unwrap_or(true) });
         let weapon = e.data.get().get("weapon").and_then(|v| v.as_str()).and_then(|w| WeaponKey::new(w).ok());
         let cause = e.data.get().get("cause").and_then(|v| v.as_str()).map(str::to_string);
         let mut ev = SceneEvent::new(SceneEventKind::Fight { code: e.code.as_str().to_string(), forced: e.forced, weapon, part: e.part, cause }, e.actor, s.moment);
@@ -733,6 +802,8 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         }
     }
     s.fight = Some(st);
+    s.morale.down = down_now(s);
+    s.morale.fell_late = r.fell_late;
     out
 }
 
@@ -751,14 +822,31 @@ pub fn refresh_bodies(s: &mut Scene) {
 }
 
 /// \[NEW\] Grapples end when the two are no longer within reach of each other (fist reach plus
-/// both body radii) or one of them has left the arena.
+/// both body radii) or one of them has left the arena. They end by the fight's own rule
+/// (`Op::Release`): the last body hold on a captive takes his Grabbed status and condition with it, in
+/// the fight and on the scene sheet, and the world hears that the hold is over.
 pub fn release_out_of_reach(s: &mut Scene) {
-    let reach: BTreeMap<ActorId, (Option<Xy>, f64)> = s.actors.values().map(|a| (a.id, (a.pos, a.r_body()))).collect();
-    if let Some(f) = s.fight.as_mut() {
-        f.grabbed.retain(|g, grab| {
-            let (Some((Some(p), rp)), Some((Some(q), rq))) = (reach.get(g), reach.get(&grab.target)) else { return false };
-            p.dist(*q) <= geom::FIST_REACH_M + rp + rq + 1e-9
-        });
+    let Some(f) = s.fight.as_ref() else { return };
+    let at = |a: ActorId| s.actors.get(&a).and_then(|x| x.pos.map(|p| (p, x.r_body())));
+    let in_reach = |h: ActorId, t: ActorId| match (at(h), at(t)) {
+        (Some((p, rp)), Some((q, rq))) => p.dist(q) <= geom::FIST_REACH_M + rp + rq + 1e-9,
+        _ => false,
+    };
+    let ended: Vec<(ActorId, Grab)> = f.grabbed.iter().filter(|(h, g)| !in_reach(**h, g.target)).map(|(h, g)| (*h, g.clone())).collect();
+    if ended.is_empty() {
+        return;
+    }
+    refresh_bodies(s);
+    let ports = ScenePorts::of(s);
+    let Some(f) = s.fight.as_mut() else { return };
+    for (h, g) in ended {
+        apply_op(f, &Op::Release(h, g.target), &ports);
+        if let (Some(b), Some(x)) = (f.bodies.get(&g.target), s.actors.get_mut(&g.target)) {
+            x.sheet = b.clone();
+        }
+        if g.what == GrabWhat::Body {
+            s.effects.push(Effect::Grab { who: h, target: g.target, on: false });
+        }
     }
 }
 
@@ -884,6 +972,11 @@ mod tests {
     use we_core::id::{CreatureId, WorldSeed};
     use we_core::scale::BodyPart;
 
+    /// Water over the whole place, flowing towards the bearing `to_deg`.
+    fn water(depth_m: f64, flow_ms: f64, to_deg: f64) -> we_contracts::env::WaterAt {
+        we_contracts::env::WaterAt { depth_m, flow_ms, flow_to: we_core::units::Compass::new(to_deg), temp_c: Some(20.0), temp_gap: None, temp_hours_needed: None, bottom: PropKey::new("sand").unwrap(), kind: PropKey::new("lake").unwrap(), wade: WadeLevel::Waist, lake_depth_m: None, temp_window_full: true }
+    }
+
     fn strike_at(by: ActorId, at: ActorId) -> Moves {
         [(by, MoveRec { fight: Some("strike".into()), target: Target::Actor(at), ..MoveRec::default() })].into()
     }
@@ -935,7 +1028,6 @@ mod tests {
         let a = add_side(&mut s, 1, 2.0, 2.0, 1);
         add_side(&mut s, 2, 18.0, 18.0, 2);
         assert!(open_fight(&mut s));
-        let ports = ScenePorts::of(&s);
         let st = s.fight.clone().unwrap();
         let wound = |n: u64, part: Option<BodyPart>, kind: WoundKind, sev: u8| Wound::new(WoundId(n), part, kind, sev, start());
         let with = |ws: &[Wound]| {
@@ -943,22 +1035,136 @@ mod tests {
             st.bodies.get_mut(&a).unwrap().wounds.extend(ws.iter().cloned());
             st
         };
-        let lethality = |ws: &[Wound]| ports.self_wounded(&with(ws).bodies[&a], 0);
         let bruise = wound(1, Some(BodyPart::Chest), WoundKind::Blunt, 3);
-        let mortal = wound(2, Some(BodyPart::Chest), WoundKind::Cut, 5);
+        // grave, but he lives: the dead make no save
+        let mut grave = wound(2, Some(BodyPart::Chest), WoundKind::Cut, 4);
+        grave.bleed_ml_min = 60.0;
         let somewhere = wound(3, None, WoundKind::Blunt, 3);
-        assert_eq!(lethality(&[]), None);
-        assert_eq!(lethality(std::slice::from_ref(&bruise)), Some(0.0), "a closed bruise loses no blood");
-        assert_eq!(lethality(&[mortal.clone(), bruise.clone()]), Some(1.0), "the worst wound counts");
-        assert_eq!(lethality(std::slice::from_ref(&somewhere)), Some(ports.lethality[3]), "no body part: the table");
-        assert_eq!(ports.self_wounded(&with(std::slice::from_ref(&mortal)).bodies[&a], 1), None, "an old wound");
-        // through the port: the bruise is no fear event, the mortal wound is
-        let afraid = |ws: &[Wound]| {
+        let afraid = |table: f64, before: usize, ws: &[Wound]| {
+            let mut ports = ScenePorts::of(&s);
+            ports.lethality = [table; 6];
+            ports.wounds_before.insert(a, before);
             let st = with(ws);
             (0..200u64).filter(|i| ports.morale(&st, a, &[], Stream::root(WorldSeed(*i))).value().unwrap().effect != FearState::Steady).count()
         };
-        assert_eq!(afraid(&[bruise]), 0);
-        assert!(afraid(&[mortal]) > 0);
+        // the physics judges a wound it can judge, whatever the table says
+        assert_eq!(afraid(1.0, 0, std::slice::from_ref(&bruise)), 0, "a closed bruise loses no blood");
+        assert!(afraid(0.0, 0, std::slice::from_ref(&grave)) > 0);
+        assert!(afraid(0.0, 0, &[grave.clone(), bruise]) > 0, "the worst wound counts, not the last");
+        assert_eq!(afraid(1.0, 1, &[grave]), 0, "an old wound");
+        // no body part: the table
+        assert!(afraid(1.0, 0, std::slice::from_ref(&somewhere)) > 0);
+        assert_eq!(afraid(0.0, 0, &[somewhere]), 0);
+    }
+
+    #[test]
+    fn an_ally_who_falls_outside_the_fight_frightens_his_side_once() {
+        type Fall = fn(&mut Scene, ActorId);
+        // as the world body leaves it: no row of the fight
+        let faints: Fall = |s, a| s.actors.get_mut(&a).unwrap().unconscious = true;
+        let drowns: Fall = |s, a| {
+            s.actors.get_mut(&a).unwrap().alive = false;
+            s.fight.as_mut().unwrap().status.entry(a).or_default().insert(FightStatus::Drowned);
+        };
+        let frightened = |foe: bool, fall: Fall| {
+            let once = |n: u32| {
+                let mut s = scene(&format!("fell-outside-{n}"));
+                let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+                let ally = add_side(&mut s, 2, 3.5, 2.0, 1);
+                let enemy = add_side(&mut s, 3, 18.0, 18.0, 2);
+                let who = if foe { enemy } else { ally };
+                assert!(open_fight(&mut s));
+                run_moment(&mut s, &Moves::new());
+                s.advance_clock();
+                assert!(ScenePorts::of(&s).fell.is_empty());
+                fall(&mut s, who);
+                FightLink.before_inputs(&mut s).unwrap();
+                assert_eq!(ScenePorts::of(&s).fell, BTreeSet::from([who]));
+                let ev = run_moment(&mut s, &Moves::new());
+                let row = |x: ActorId, codes: &[&str]| ev.iter().any(|e| e.actor == Some(x) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if codes.contains(&code.as_str())));
+                assert!(!row(who, &we_fight::kernel::FELL_CODES), "{ev:?}");
+                assert!(ScenePorts::of(&s).fell.is_empty(), "a fall counts in one moment");
+                row(a, &["panic", "shaken"])
+            };
+            (0..40).filter(|n| once(*n)).count()
+        };
+        for fall in [faints, drowns] {
+            assert!(frightened(false, fall) > 0);
+            assert_eq!(frightened(true, fall), 0, "a fallen foe frightens nobody");
+        }
+    }
+
+    #[test]
+    fn a_comrade_who_falls_after_the_fear_phase_counts_in_the_next_moment_only() {
+        let row = |ev: &[SceneEvent], x: ActorId, codes: &[&str]| ev.iter().any(|e| e.actor == Some(x) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if codes.contains(&code.as_str())));
+        let fear = ["panic", "shaken"];
+        let (mut fell, mut afraid) = (0, 0);
+        for n in 0..200 {
+            let mut s = scene(&format!("fell-late-{n}"));
+            let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+            let ally = add_side(&mut s, 2, 10.0, 10.0, 1);
+            let foe = add_side(&mut s, 3, 10.5, 10.0, 2);
+            assert!(open_fight(&mut s));
+            // a shove moves its target after the fear phase, and he may lose his feet where he lands
+            let shove: Moves = [(foe, MoveRec { fight: Some("shove".into()), target: Target::Actor(ally), ..MoveRec::default() })].into();
+            let ev = run_moment(&mut s, &shove);
+            assert!(!row(&ev, a, &fear), "nobody had fallen yet: {ev:?}");
+            if !row(&ev, ally, &["fell"]) {
+                assert!(!s.morale.fell_late.contains(&ally));
+                continue;
+            }
+            fell += 1;
+            assert!(ScenePorts::of(&s).fell_late.contains(&ally));
+            s.advance_clock();
+            let ev = run_moment(&mut s, &Moves::new());
+            afraid += usize::from(row(&ev, a, &fear));
+            assert!(ScenePorts::of(&s).fell_late.is_empty(), "a fall counts in one moment");
+        }
+        assert!(fell > 0 && afraid > 0, "fell {fell}, afraid {afraid}");
+    }
+
+    #[test]
+    fn a_death_after_a_faint_is_another_fall_and_one_down_at_the_opening_is_none() {
+        let mut s = scene("fell-twice");
+        let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+        add_side(&mut s, 2, 18.0, 18.0, 2);
+        s.actors.get_mut(&a).unwrap().unconscious = true;
+        open_fight(&mut s);
+        assert!(ScenePorts::of(&s).fell.is_empty());
+        s.actors.get_mut(&a).unwrap().alive = false;
+        assert_eq!(ScenePorts::of(&s).fell, BTreeSet::from([a]));
+    }
+
+    #[test]
+    fn a_captive_is_free_when_his_holder_leaves() {
+        let mut s = scene("holder-leaves");
+        let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let b = add_side(&mut s, 2, 5.5, 5.0, 2);
+        assert!(open_fight(&mut s));
+        let key = ConditionKey::new(cond::GRABBED).unwrap();
+        let ports = ScenePorts::of(&s);
+        let f = s.fight.as_mut().unwrap();
+        for op in [Op::Grab(a, Grab { target: b, what: GrabWhat::Body, item: None }), Op::Cond(b, key.clone(), true, None), Op::Status(b, FightStatus::Grabbed, true)] {
+            apply_op(f, &op, &ports);
+        }
+        s.actors.get_mut(&b).unwrap().sheet = f.bodies[&b].clone();
+        // the status, the condition in the fight and the one on the scene sheet
+        let marks = |s: &Scene| {
+            let f = s.fight.as_ref().unwrap();
+            [f.has_status(b, FightStatus::Grabbed), f.bodies[&b].conditions.contains_key(&key), s.actors[&b].sheet.conditions.contains_key(&key)]
+        };
+        FightLink.before_inputs(&mut s).unwrap();
+        assert_eq!(marks(&s), [true; 3], "within reach the hold lasts");
+        assert!(s.effects.is_empty());
+        // he leaves the scene, as we-world does it
+        s.fight.as_mut().unwrap().arena.pos.remove(&a);
+        s.actors.remove(&a);
+        FightLink.before_inputs(&mut s).unwrap();
+        assert!(s.fight.as_ref().unwrap().grabbed.is_empty());
+        assert_eq!(marks(&s), [false; 3]);
+        assert_eq!(s.effects, vec![Effect::Grab { who: a, target: b, on: false }], "the world's hold ends too");
+        run_moment(&mut s, &Moves::new());
+        assert_eq!(marks(&s), [false; 3]);
     }
 
     #[test]
@@ -1076,6 +1282,47 @@ mod tests {
         }));
     }
 
+    /// Persons 1 and 2, 1.5 m apart, after a perceive point; 2 turns his back on 1 or faces him.
+    fn seen_at_spear_length(away: bool, prepare: impl FnOnce(&mut Scene, ActorId)) -> (Scene, ActorId, ActorId) {
+        let mut s = scene("field");
+        let a = add(&mut s, 1, 5.0, 3.5);
+        let b = add(&mut s, 2, 5.0, 5.0);
+        s.actors.get_mut(&b).unwrap().facing = we_core::units::Compass::new(if away { 0.0 } else { 180.0 });
+        prepare(&mut s, b);
+        crate::registry::standard().perceive(&mut s, &mut Percepts::new()).unwrap();
+        (s, a, b)
+    }
+
+    #[test]
+    fn a_beast_sees_all_round_and_a_person_does_not() {
+        let (s, a, b) = seen_at_spear_length(true, |_, _| {});
+        assert!(!notices(&s, b, a));
+        let (s, a, b) = seen_at_spear_length(true, |s, b| s.actors.get_mut(&b).unwrap().beast = Some(BeastInfo::default()));
+        assert!(notices(&s, b, a));
+    }
+
+    #[test]
+    fn a_stale_percept_is_no_notice() {
+        let (mut s, a, b) = seen_at_spear_length(false, |_, _| {});
+        assert!(notices(&s, b, a));
+        for x in s.perception.last.get_mut(&b).unwrap() {
+            x.flags.push(PerceptFlag::Stale);
+        }
+        assert!(!notices(&s, b, a), "seen a moment ago, not now");
+    }
+
+    #[test]
+    fn a_wall_stops_touch() {
+        let mut s = scene("wall-touch");
+        let a = add(&mut s, 1, 4.75, 5.0);
+        let b = add(&mut s, 2, 5.25, 5.0);
+        assert!(notices(&s, a, b) && notices(&s, b, a), "within touch");
+        // the wall of a room runs between them, its door far away
+        s.perception.room = Some(we_perception::senses::rooms::Room { x0: 0.0, y0: 0.0, x1: 5.0, y1: 20.0 });
+        assert!(crate::perception::barrier(&s, Xy::new(4.75, 5.0), Xy::new(5.25, 5.0)).is_some_and(|x| x.sight_blocked));
+        assert!(!notices(&s, a, b) && !notices(&s, b, a));
+    }
+
     #[test]
     fn a_hold_and_the_last_blow_are_felt_from_behind() {
         let hold = |s: &mut Scene, by: ActorId, of: ActorId| {
@@ -1122,7 +1369,7 @@ mod tests {
         let a = add_side(&mut s, 1, 5.0, 5.0, 1);
         let b = add_side(&mut s, 2, 15.0, 15.0, 2);
         s.actors.get_mut(&a).unwrap().world_body = true;
-        s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 2.5, flow_ms: 0.0, flow_to: we_core::units::Compass::new(0.0), temp_c: Some(20.0), temp_gap: None, temp_hours_needed: None, bottom: PropKey::new("sand").unwrap(), kind: PropKey::new("lake").unwrap(), wade: WadeLevel::Waist, lake_depth_m: None, temp_window_full: true });
+        s.env.as_mut().unwrap().water = Some(water(2.5, 0.0, 0.0));
         assert!(open_fight(&mut s));
         for x in [a, b] {
             let k = ConditionKey::new(we_fight::ops::cond::FAINTED).unwrap();
@@ -1146,6 +1393,28 @@ mod tests {
     }
 
     #[test]
+    fn a_fighter_with_a_world_body_does_not_bleed_to_death_in_the_fight() {
+        let mut s = scene("world-blood");
+        let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let b = add_side(&mut s, 2, 15.0, 15.0, 2);
+        s.actors.get_mut(&a).unwrap().world_body = true;
+        // 10 ml short of the loss nobody lives with; the open artery loses 60 ml in the moment
+        for x in [a, b] {
+            let sheet = &mut s.actors.get_mut(&x).unwrap().sheet;
+            let volume_l = we_checks::body_ref::blood_volume_l(&we_fight::kernel::actor_of(sheet).unwrap().body);
+            sheet.blood_lost_l = 0.5 * volume_l - 0.01;
+            let mut leg = Wound::new(WoundId(9), Some(BodyPart::LeftLeg), WoundKind::Cut, 5, start());
+            leg.bleed_ml_min = 600.0;
+            sheet.wounds.push(leg);
+        }
+        open_fight(&mut s);
+        let ev = run_moment(&mut s, &Moves::new());
+        let died = |x: ActorId| ev.iter().any(|e| e.actor == Some(x) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if code == "died"));
+        assert!(!died(a) && s.actors[&a].alive, "{ev:?}");
+        assert!(died(b) && !s.actors[&b].alive, "{ev:?}");
+    }
+
+    #[test]
     fn a_fighter_killed_outside_the_fight_is_dead_in_it() {
         let mut s = scene("hazard-death");
         let a = add_side(&mut s, 1, 2.0, 2.0, 1);
@@ -1165,5 +1434,70 @@ mod tests {
         assert_eq!(s.actors[&a].sheet.body.core_c, Some(42.999), "its body is not stepped");
         let killed = with_cx(&s, |cx, st| we_fight::outcome::losses(cx, st).killed).unwrap();
         assert_eq!(killed, vec![a]);
+    }
+
+    #[test]
+    fn a_current_carries_a_fighter_where_the_water_flows_to() {
+        // north, east, south, west: 1 m/s for a moment of 6 s, faster than he swims
+        for (to_deg, dx, dy) in [(0.0, 0.0, 6.0), (90.0, 6.0, 0.0), (180.0, 0.0, -6.0), (270.0, -6.0, 0.0)] {
+            let mut s = scene("river");
+            let a = add_side(&mut s, 1, 10.0, 10.0, 1);
+            add_side(&mut s, 2, 16.0, 16.0, 2);
+            s.env.as_mut().unwrap().water = Some(water(1.4, 1.0, to_deg));
+            assert!(open_fight(&mut s));
+            run_moment(&mut s, &Moves::new());
+            let p = s.pos(a).unwrap();
+            assert!(p.dist(Xy::new(10.0 + dx, 10.0 + dy)) < 1e-6, "flowing to {to_deg}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn being_swept_away_frightens_the_one_in_the_water() {
+        // (the facts of a sweep, the fear events) of the person in the water
+        let swept = |key: &str, flow_ms: f64| {
+            let mut s = scene(key);
+            let a = add_side(&mut s, 1, 5.0, 10.0, 1);
+            add_side(&mut s, 2, 15.0, 15.0, 2);
+            s.env.as_mut().unwrap().water = Some(water(1.4, flow_ms, 180.0));
+            assert!(open_fight(&mut s));
+            run_moment(&mut s, &Moves::new());
+            let facts: Vec<RawFightFact> = s.fight_facts.iter().filter(|f| f.code == "swept" && f.actor == Some(a)).cloned().collect();
+            let fear = crate::body::fear_step(&mut s).iter().filter(|e| e.actor == Some(a)).count();
+            (a, facts, fear)
+        };
+        let mut afraid = 0;
+        for n in 0..30 {
+            let (a, facts, fear) = swept(&format!("swept-{n}"), 1.5);
+            assert_eq!(facts.len(), 1);
+            assert_eq!((facts[0].target, facts[0].depth_m), (Some(a), Some(1.4)));
+            assert!(facts[0].flow_ms.is_some_and(|v| (v - 1.5).abs() < 1e-9), "{:?}", facts[0]);
+            afraid += fear;
+            let (_, facts, fear) = swept(&format!("still-{n}"), 0.0);
+            assert!(facts.is_empty() && fear == 0, "still water sweeps nobody away");
+        }
+        assert!(afraid > 0);
+    }
+
+    #[test]
+    fn a_fainted_beast_notices_nobody() {
+        // a beast has no world body: only the fight and the sheet tell that it is out
+        let beast = |s: &mut Scene, b: ActorId| s.actors.get_mut(&b).unwrap().beast = Some(BeastInfo::default());
+        let by_status = |s: &mut Scene, b: ActorId| {
+            s.fight.as_mut().unwrap().status.entry(b).or_default().insert(FightStatus::Fainted);
+        };
+        assert!(aware_of_spear(1.5, 180.0, |s, _, b| beast(s, b)), "awake, face to face");
+        assert!(!aware_of_spear(1.5, 180.0, |s, _, b| {
+            beast(s, b);
+            by_status(s, b);
+        }));
+        assert!(!aware_of_spear(1.5, 180.0, |s, _, b| {
+            beast(s, b);
+            s.actors.get_mut(&b).unwrap().sheet.conditions.insert(ConditionKey::new(cond::FAINTED).unwrap(), SheetCondition { level: 1, until_s: None });
+        }));
+        assert!(!aware_of_spear(0.5, 180.0, |s, a, b| {
+            beast(s, b);
+            by_status(s, b);
+            s.fight.as_mut().unwrap().grabbed.insert(a, Grab { target: b, what: GrabWhat::Body, item: None });
+        }), "nor does it feel a grip");
     }
 }

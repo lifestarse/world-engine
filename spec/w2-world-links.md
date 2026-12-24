@@ -676,7 +676,8 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **perceive:** asleep body with any percept flagged "woke" → wake (cause noise). **wake_fn** for perception: per call
   `wake(st, level_db, roll(key "wake:{actor}:{seconds}:{counter}"), noise_db)` (sleep phase, ambient masking).
 * **resolve:** (a) idle fight packet → forced events; (b) take & clear `fight_facts`; (c) new wound ids since last moment →
-  threat = max over new wounds of `threat_level(strike, {wound})` (100 × wound lethality) → `fear_check(threat, key
+  threat = max over new wounds of `threat_level(strike, {wound})` (100 × wound lethality, by the rule of
+  `self_wounded` in 3.11: physics first, the table as fallback, lethality 0 = no check) → `fear_check(threat, key
   "fear:{actor}:{moment}")` → Fear events; (d) raw-fact threats: strike codes `{hit, free_strike, miss, parried, dodged}` on a
   target not wounded this moment (miss/parry/dodge only if aware) → `weapon_aimed{p_hit, wounds_expected = expected_strike_wounds(
   weapon_phys, impact_speed, target_mass, body, armor)}`; water codes `{swept, into_water}` → `water{depth, flow}`; worst per
@@ -694,13 +695,15 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **scene ports** (scene_start, removed at scene_end): aid, drag_plan, hold grip, duration_s, swim speed, move speed (locomotion
   env: surface → TERRAIN key, slope = tan(slope_deg), indoors, lux; worn armour mass Σ ARMOR_MASS_KG), head_under, env_advance, morale.
 * **morale port:** requires info traits/stress/cohesion and dice. Events: `own_fell_near{count, of}` (allies with codes fell/died/
-  fainted/collapsed/drowned), `dark` if `skill_modifier(lux) < 0`, `water` if standing in water, `self_wounded{lethality}` (max of
+  fainted/collapsed/drowned, those who fell after the fear phase of the moment before, and those who fainted or died
+  outside the fight since its last moment, in the world body or by a hazard; each fall once, DECISIONS 26), `dark` if `skill_modifier(lux) < 0`, `water` if standing in water, `self_wounded{lethality}` (max of
   own wounds this moment: physics `wound_lethality`, else table `fight.self_wound_lethality = (0.0, 0.05, 0.15, 0.35, 0.6, 0.9)` by
   severity 0..5; a wound of lethality 0, such as a closed bruise that does not bleed, raises no event, so on its own it
-  causes no fear check), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
+  causes no fear check, DECISIONS 26), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
   clamp [0,100]; `save_fear(sheet, save_input(x), dice, dkey(fight, fear, moment, actor))`; effect ≠ none → returned.
 * **before_inputs:** fight env `setdefault` lux, surface, slope_deg from place ground.
-* **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach.
+* **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach, by the fight's
+  release rule: the last body hold also ends the captive's Grabbed status and condition, and the world hears it.
 * **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, eats, hungry = alive ∧
   full_min ≤ minute, mass_kg, weapons}` and hide armour into `gear.worn`; beasts missing from arena are placed from creature metres
   (`from_scene`, clamped).

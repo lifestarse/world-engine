@@ -31,12 +31,15 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused. 4 (DECISIONS.md 25): the body-environment state of a fighter in an
+/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10;
+/// chunk r1-names on main). 5 (DECISIONS.md 26): the body-environment state of a fighter in an
 /// open scene is `ActorSheet.body`, no longer sheet conditions (`core_c`, `breath_held`, ...),
 /// `SceneActor.world_body` names the fighters whose world body owns their breath in water,
-/// and the fight's morale save is keyed by its own `("fear", moment, actor)` stream. A format-3
+/// and the fight's morale save is keyed by its own `("fear", moment, actor)` stream. An older
 /// save would parse, but lose that state and replay its fights with other dice, so it is refused.
-pub const SNAPSHOT_FORMAT: u32 = 4;
+///
+/// The number is part of the snapshot bytes, so a bump changes the fingerprint of every world.
+pub const SNAPSHOT_FORMAT: u32 = 5;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +89,17 @@ impl SceneFailure {
     }
 }
 
+/// Why snapshot bytes were refused by `Snapshot::decode`.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SnapshotError {
+    /// Written under another `SNAPSHOT_FORMAT`.
+    #[error("snapshot format {0} (engine {engine})", engine = SNAPSHOT_FORMAT)]
+    Format(u32),
+    /// This build's format (or no readable format number), but the bytes do not decode.
+    #[error("{0}")]
+    Decode(String),
+}
+
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Snapshot {
@@ -106,6 +120,25 @@ pub(crate) struct Snapshot {
     /// World-side state of the act families (absent while empty).
     #[serde(default)]
     pub acts_ext: crate::dispatch::ActsExt,
+}
+
+impl Snapshot {
+    /// Decodes snapshot bytes of this build's `SNAPSHOT_FORMAT`. A snapshot of another format is
+    /// refused by its format number, also when its fields no longer decode here.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Snapshot, SnapshotError> {
+        #[derive(Deserialize)]
+        struct Head {
+            format: u32,
+        }
+        match canon::from_json_bytes::<Snapshot>(bytes) {
+            Ok(snap) if snap.format == SNAPSHOT_FORMAT => Ok(snap),
+            Ok(snap) => Err(SnapshotError::Format(snap.format)),
+            Err(e) => match canon::from_json_bytes::<Head>(bytes) {
+                Ok(head) if head.format != SNAPSHOT_FORMAT => Err(SnapshotError::Format(head.format)),
+                _ => Err(SnapshotError::Decode(e.to_string())),
+            },
+        }
+    }
 }
 
 fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
@@ -968,13 +1001,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
     pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(format!(
-                "snapshot format {} (engine {})",
-                snap.format, SNAPSHOT_FORMAT
-            ));
-        }
+        let snap = Snapshot::decode(bytes).map_err(|e| e.to_string())?;
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
@@ -1084,23 +1111,43 @@ mod tests {
         (r.into_store(), bytes)
     }
 
-    /// A format-3 save keeps the body state of its fighters in sheet conditions this build no
-    /// longer reads, and its fights rolled other morale dice (DECISIONS.md 25): it parses, so only
-    /// the format number can refuse it.
+    /// A save of format 3 or 4 keeps the body state of its fighters in sheet conditions this build
+    /// no longer reads, and its fights rolled other morale dice (DECISIONS.md 26): it can parse, so
+    /// only the format number refuses it. The save is intact, so the error is a version mismatch.
     #[test]
-    fn a_format_3_snapshot_is_refused() {
-        let (store, bytes) = save_of_format(3);
-        let err = Engine::open(store, None).err();
-        assert!(
-            matches!(&err, Some(crate::error::LoadError::Snapshot(m)) if m.contains("format 3")),
-            "{err:?}"
-        );
+    fn a_snapshot_from_before_the_body_state_is_a_version_mismatch() {
         let mut e = bare(8, 4);
-        let err = e.load_snapshot(&bytes).expect_err("another format");
-        assert!(err.contains("snapshot format 3"), "{err}");
+        for format in [3, 4] {
+            let (store, bytes) = save_of_format(format);
+            match Engine::open(store, None) {
+                Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, format!("snapshot format {format}"));
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("format {format}: expected a version mismatch, got {:?}", other.map(|_| ())),
+            }
+            let err = e.load_snapshot(&bytes).expect_err("another format");
+            assert!(err.contains(&format!("snapshot format {format} ")), "{err}");
+        }
         // the same save under this build's number opens: the number alone was refused
         let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
         assert!(Engine::open(store, None).is_ok());
         assert_eq!(e.load_snapshot(&bytes), Ok(()));
+    }
+
+    /// A snapshot of another format may lack fields of this one: the format number is the reason
+    /// told, not the first missing field. In this build's own format a missing field is damage.
+    #[test]
+    fn a_snapshot_of_another_format_that_does_not_decode_is_refused_by_its_format() {
+        let bytes = bare(10, 4).snapshot_bytes().expect("serializes");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v.as_object_mut().expect("object").remove("info").expect("a required field");
+        let same = serde_json::to_vec(&v).expect("bytes");
+        assert!(matches!(Snapshot::decode(&same).err(), Some(SnapshotError::Decode(_))));
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            v["format"] = format.into();
+            let other = serde_json::to_vec(&v).expect("bytes");
+            assert_eq!(Snapshot::decode(&other).err(), Some(SnapshotError::Format(format)));
+        }
     }
 }

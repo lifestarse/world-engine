@@ -159,6 +159,7 @@ pub struct BodyAction {
     met: f64 /*>=1*/, hold_frac: f64, posture: Option<Posture>, swim_mode: Option<SwimMode>, out_of_water: bool,
     heat_w: Option<f64> /*internal heat supply, W*/, load_frac: Option<f64>, press: BTreeMap<WoundId, f64>,
     threat: f64 /*0..100*/, fear: Option<Fear>,
+    head_under: bool /*a dive or a shove under: the head is put under for this step*/,
 }
 pub enum Posture { Stand, Kneel, Sit, LieDown /*prone*/, LieUp /*supine*/, Swim }
 pub enum HeadPos { Above, MouthIn, Under }
@@ -174,7 +175,8 @@ pub struct BodyAcute {
     pub in_water: bool, pub head: HeadPos, pub under_s: f64, pub immersed_s: f64,
     pub unconscious_s: f64 /*>0 = unconscious*/, pub loc_cause: Option<LocCause>, pub breathing_s: f64,
     pub aspirated: bool, pub arrest: bool,
-    pub immersion: ImmersionCounters { since_break_s, break_at: Option<f64>, struggle_s, hypoxic_s, shock_told: bool, water_c: Option<f64> },
+    pub immersion: ImmersionCounters { since_break_s, break_at: Option<f64>, struggle_s, hypoxic_s, shock_told: bool, water_c: Option<f64>,
+        diving: bool /*the head is under because the action put it there*/ },
     pub crush: Option<Crush { vent: f64, left_s: f64 }>, pub hypoxia_s: f64,
     pub wounds: Vec<Wound>, pub blood_lost_l: f64, pub rbc_lost_l: f64, pub legs_up: bool,
     pub drinks: Vec<Drink { g: f64, t_min: f64, fed: bool }>, pub bac: f64 /*g/L ~ per-mille*/,
@@ -677,6 +679,8 @@ head = head_position(...) (if depth unknown and posture != Swim: keep previous h
 conscious && head == MouthIn && skill < 10 && !buoyant: struggle_s += 1; struggle_s > 40 -> head = Under
 conscious && head == Above && posture == Swim && (hand_exposure >= 1 or W' frac <= 0) && !buoyant: head = MouthIn      // swim failure
 cs = cold_shock(state); level = intensity*phase
+diving (action.head_under, set at the step start) && conscious && !aspirated && not held by another
+   && held_s + 1 <= apnea_s(met, level, trained): head = Under; else diving = false       // he comes up and stays up for the rest of the step
 wet_breath = head == Under, or (head == MouthIn && roll("water|id|t|mouth") <= 50)
 wet_breath:
     under_s += 1; held_s += 1; airway = Held

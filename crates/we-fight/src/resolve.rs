@@ -10,6 +10,7 @@ use crate::ctx::{Cx, FightCtx};
 use crate::defense::{cover, gap_ev, hold, nearest_enemy};
 use crate::forced::{fear_state, forced_for, verb_of};
 use crate::grapple::{escape, grab, keep, release_far, wrest};
+use crate::kernel::{FAINT_CORE_C, FELL_CODES, HEAT_FAINT_C, HYPOXIC_FAINT_S};
 use crate::movement::{approach, breach, flee, retreat, settle_steps, swept, withdraw};
 use crate::ops::{apply_op, cond, ck, Ev, Op};
 use crate::options::{fill_target, in_water};
@@ -24,8 +25,8 @@ use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, WoundSpec};
 use we_contracts::fight::*;
 use we_contracts::keys::ZoneId;
-use we_contracts::scales::{AidKind, Airway, BodyEnvEventKind, FearState, FightStatus, Posture, ShockEffect, VitalStatus};
-use we_core::gap::Known;
+use we_contracts::scales::{AidKind, Airway, BodyEnvEventKind, FearState, FightStatus, GrabWhat, Posture, ShockEffect, VitalStatus};
+use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
 /// Errors of a moment call (bad input, not missing data: missing data is a gap event).
@@ -46,6 +47,10 @@ pub struct MomentResult {
     pub ops: Vec<Op>,
     /// Typed world effects of the moment (wounds, posture, holds, forced moves, surrender, aid).
     pub effects: Vec<Effect>,
+    /// Who fell, fainted or died (`FELL_CODES`) only after the fear phase: by a shove, a fall or a free strike.
+    /// No morale call of this moment saw it, and the next one gets only its own events, so a morale rule that
+    /// goes by events must take these into the next moment.
+    pub fell_late: BTreeSet<ActorId>,
 }
 
 struct Run<'a> {
@@ -59,9 +64,8 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn op(&mut self, o: Op) {
-        if let Some(e) = effect_of(&self.w, &o, self.w.arena.place) {
-            self.effects.push(e);
-        }
+        let evs = effects_of(&self.w, &o, self.w.arena.place);
+        self.effects.extend(evs);
         apply_op(&mut self.w, &o, self.cx.p);
         self.ops.push(o);
     }
@@ -81,10 +85,14 @@ impl<'a> Run<'a> {
             self.events.push(e.event);
         }
     }
-    /// A death the sheet shows (a mortal wound, the blood share) that no status tells yet: `died` with the
-    /// statuses of every other death (Dead plus Out), so it is reported once.
+    /// Whether the sheet shows a death (a mortal wound, the blood share) that no status tells yet.
+    fn untold_death(&self, a: ActorId) -> bool {
+        !self.w.has_status(a, FightStatus::Dead) && !self.w.has_status(a, FightStatus::Drowned) && vital(&self.cx, &self.w, a) == Some(VitalStatus::Dead)
+    }
+    /// Tells an untold death: `died` with the statuses of every other death (Dead plus Out), so it is
+    /// reported once.
     fn sheet_death(&mut self, a: ActorId, cause: Option<&str>) {
-        if vital(&self.cx, &self.w, a) != Some(VitalStatus::Dead) || self.w.has_status(a, FightStatus::Dead) || self.w.has_status(a, FightStatus::Drowned) {
+        if !self.untold_death(a) {
             return;
         }
         let mut e = Ev::new(Code::Died, self.cx.m).actor(a).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
@@ -95,9 +103,35 @@ impl<'a> Run<'a> {
     }
 }
 
-/// The world effect of an op, judged against the state before it is applied.
-fn effect_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId>) -> Option<Effect> {
-    match o {
+/// The gap of a port called for one fighter. It names him when the port says whom it is about, or when the port
+/// cannot read his sheet at all (then his vital status is a gap too), so each refused fighter is told. Else the
+/// port itself is missing, which is one gap for everybody (s10 5.3).
+fn port_gap(cx: &Cx, st: &FightState, a: ActorId, g: &Gap) -> Ev {
+    let his = g.subject.is_some() || st.bodies.get(&a).is_some_and(|s| !cx.p.vital_status(s).is_known());
+    gap_ev(cx, g, his.then_some(a))
+}
+
+/// The actors of the falls among the events (down, fainted or dead).
+fn fallen(events: &[FightEvent]) -> BTreeSet<ActorId> {
+    events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).collect()
+}
+
+/// The body the holder has hold of (item holds are no grab of the world).
+fn body_held(st: &FightState, holder: ActorId) -> Option<ActorId> {
+    st.grabbed.get(&holder).filter(|g| g.what == GrabWhat::Body).map(|g| g.target)
+}
+
+/// The world effects of an op, in order, judged against the state before it is applied.
+fn effects_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId>) -> Vec<Effect> {
+    let one = match o {
+        // A holder has one hold: a new one ends the hold on another body, and the world, which keeps
+        // (holder, target) pairs, must hear of both.
+        Op::Grab(h, g) => {
+            let new = (g.what == GrabWhat::Body).then_some(g.target);
+            let old = body_held(st, *h).filter(|t| Some(*t) != new);
+            let grab = |target: ActorId, on: bool| Effect::Grab { who: *h, target, on };
+            return old.map(|t| grab(t, false)).into_iter().chain(new.map(|t| grab(t, true))).collect();
+        }
         // \[NEW\] With a world place, a changed arena point is a Move to that place at the point.
         Op::Pos(a, xy) => place.filter(|_| st.arena.pos.get(a) != Some(xy)).map(|pl| Effect::Move { who: *a, to: we_contracts::effect::Location { place: pl, pos: Some(*xy) } }),
         Op::Wound(a, w) => {
@@ -108,11 +142,19 @@ fn effect_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId>
             let was = st.bodies.get(a).is_some_and(|s| has_cond(s, cond::PRONE));
             (was != *on).then_some(Effect::Posture { who: *a, to: if *on { Posture::LieDown } else { Posture::Stand } })
         }
-        Op::Grab(h, g) if g.what == we_contracts::scales::GrabWhat::Body => Some(Effect::Grab { who: *h, target: g.target, on: true }),
-        Op::Release(h) => st.grabbed.get(h).map(|g| Effect::Grab { who: *h, target: g.target, on: false }),
+        Op::Release(h, t) => (body_held(st, *h) == Some(*t)).then_some(Effect::Grab { who: *h, target: *t, on: false }),
         Op::Forced(a, Some(f)) => (st.forced.get(a) != Some(f)).then_some(Effect::Forced { who: *a, cause: f.cause }),
         _ => None,
-    }
+    };
+    one.into_iter().collect()
+}
+
+/// Whether the body's own state keeps a fainted fighter out, whatever a shock save says: choked out (that faint
+/// ends by the body port's `woke`), without air for HYPOXIC_FAINT_S (an unconscious body holds no breath, so
+/// that is the port's hypoxic line for it), or a core past the heat or cold faint line.
+fn body_keeps_out(s: &ActorSheet) -> bool {
+    let b = &s.body;
+    b.choke_out_s.is_some() || b.breath_held_s.is_some_and(|h| h >= HYPOXIC_FAINT_S) || b.core_c.is_some_and(|c| c >= HEAT_FAINT_C || c < FAINT_CORE_C)
 }
 
 /// Chasers of a leaver: chosen chase moves targeting it, by able actors still in the fight.
@@ -133,13 +175,6 @@ fn zone_of(mv: &Move) -> Option<ZoneId> {
 
 fn actor_of(mv: &Move) -> Option<ActorId> {
     mv.target.as_ref().and_then(TargetRef::actor)
-}
-
-/// The posture the body port sees: lying when prone or unconscious, also when only the status or the vital
-/// state tells of it (a faint synced from the world body sets no `prone`); else standing.
-fn posture_of(cx: &Cx, st: &FightState, a: ActorId) -> Posture {
-    let unconscious = fainted(st, a) || st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::UNCONSCIOUS)) || vital(cx, st, a) == Some(VitalStatus::Unconscious);
-    if prone(st, a) || unconscious { Posture::LieDown } else { Posture::Stand }
 }
 
 fn effort_met(cx: &Cx, chosen: Option<MoveKind>, forced: Option<ForcedVerb>) -> f64 {
@@ -372,14 +407,15 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                     continue;
                 }
                 Known::Value(eff) => {
-                    // a choke faint is not from shock: only the body port's `woke` ends it
-                    if fainted(&r.w, a) && s.body.choke_out_s.is_none() {
+                    // the save ends a faint from shock, not one the body is still in for another reason
+                    if fainted(&r.w, a) && !body_keeps_out(&s) {
                         let e = Ev::new(Code::Shock, m).actor(a).data(json!({"effect": eff.key()})).op(Op::Cond(a, ck(cond::FAINTED), false, None)).op(Op::Status(a, FightStatus::Fainted, false));
                         r.add(vec![e], true);
                     }
                 }
                 Known::Gap(g) => {
-                    r.add(vec![gap_ev(&cx, &g, None)], false);
+                    let e = port_gap(&cx, &r.w, a, &g);
+                    r.add(vec![e], false);
                     continue;
                 }
             }
@@ -428,7 +464,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
     let mut chokes: BTreeMap<ActorId, (ActorId, &'static str)> = BTreeMap::new();
     for (h, (k, mv)) in &chosen {
         let Some(b) = (*k == MoveKind::Keep).then(|| actor_of(mv)).flatten() else { continue };
-        let holds = r.w.grabbed.get(h).is_some_and(|g| g.target == b && g.what == we_contracts::scales::GrabWhat::Body);
+        let holds = r.w.grabbed.get(h).is_some_and(|g| g.target == b && g.what == GrabWhat::Body);
         if !holds || !able(&cx, &r.w, *h) || !alive(&cx, &r.w, b) || in_water(&cx, &r.w, b).is_some() || chokes.contains_key(&b) {
             continue;
         }
@@ -478,7 +514,10 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         };
         let place = PlaceEnv { body_env: env, statuses: r.w.status.get(&a).cloned().unwrap_or_default(), posture: posture_of(&cx, &r.w, a), airway };
         match p.env_advance(s, &place, ctx.step_s, cx.key(("env", m, a)), met) {
-            Known::Gap(g) => r.add(vec![gap_ev(&cx, &g, None)], false),
+            Known::Gap(g) => {
+                let e = port_gap(&cx, &r.w, a, &g);
+                r.add(vec![e], false);
+            }
             Known::Value(res) => {
                 r.op(Op::Sheet(a, res.sheet));
                 for x in res.events {
@@ -511,8 +550,8 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                         // \[NEW\] Numb hands or a grip the body let go of release what the actor holds.
                         BodyEnvEventKind::HandsNumb | BodyEnvEventKind::ReleasedGrip => {
                             let mut e = Ev::new(Code::HandsNumb, m).actor(a).forced().data(json!({"kind": x.kind.key()}));
-                            if r.w.grabbed.contains_key(&a) {
-                                e = e.op(Op::Release(a));
+                            if let Some(g) = r.w.grabbed.get(&a) {
+                                e = e.op(Op::Release(a, g.target));
                             }
                             r.add(vec![e], true);
                         }
@@ -548,8 +587,12 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                 // The step bled the body out: told now, because the next moment starts with a dead sheet.
                 r.sheet_death(a, Some("blood_loss"));
                 // The port sees no moves, so a dive or a shove under ends here: by a float or swim move, or by
-                // standing up in water that does not cover the standing head.
-                if wet && r.w.has_status(a, FightStatus::Under) && able(&cx, &r.w, a) {
+                // standing up in water that does not cover the standing head. Only where the port owns the breath
+                // of the body, which it shows by the held breath it keeps for a head under water: a port that
+                // leaves the breath to a world body (`KernelPorts.water_breath_elsewhere`) keeps none, and then
+                // that body alone says when the head is up (DECISIONS 26).
+                let own_breath = r.w.bodies.get(&a).is_some_and(|s| s.body.breath_held_s.is_some());
+                if wet && own_breath && r.w.has_status(a, FightStatus::Under) && able(&cx, &r.w, a) {
                     let up = match (ck_k, &water, r.w.bodies.get(&a)) {
                         (Some(MoveKind::Float | MoveKind::Swim), ..) => true,
                         (Some(MoveKind::Stand), Some(wt), Some(s)) if !prone(&r.w, a) => match p.head_under(s, wt, Posture::Stand) {
@@ -578,7 +621,10 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
             continue;
         }
         match p.morale(&view, a, &r.events, cx.key(("fear", m, a))) {
-            Known::Gap(g) => r.add(vec![gap_ev(&cx, &g, None)], false),
+            Known::Gap(g) => {
+                let e = port_gap(&cx, &r.w, a, &g);
+                r.add(vec![e], false);
+            }
             Known::Value(res) => match res.effect {
                 FearState::Panic => {
                     let f = ForcedMove { actor: a, verb: ForcedVerb::Flee.move_key(), cause: we_contracts::scales::ForcedCause::Panic, until_s: res.until_s, target: None };
@@ -600,6 +646,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
     }
 
     // ---- 9. displace
+    let seen_by_fear = r.events.len();
     for e in later {
         let pushed = (e.code() == Some(Code::Pushed)).then_some(e.event.actor).flatten();
         let by = e.event.target.clone();
@@ -682,12 +729,12 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
     }
 
     // ---- deaths of phases 9-11 (a free strike at a leaver, a fall off an edge)
-    let ids: Vec<ActorId> = r.w.bodies.keys().copied().collect();
-    for a in order(&cx, &r.w, ids, "late_death") {
-        if before.get(&a) != Some(&VitalStatus::Dead) {
-            r.sheet_death(a, None);
-        }
+    let late: Vec<ActorId> = r.w.bodies.keys().copied().filter(|a| before.get(a) != Some(&VitalStatus::Dead) && r.untold_death(*a)).collect();
+    for a in order(&cx, &r.w, late, "late_death") {
+        r.sheet_death(a, None);
     }
+    let (told, after) = r.events.split_at(seen_by_fear);
+    let fell_late: BTreeSet<ActorId> = fallen(after).difference(&fallen(told)).copied().collect();
 
     // ---- holds that movement pulled apart
     let evs = release_far(&cx, &r.w);
@@ -696,17 +743,17 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
     r.w.moment = m + 1;
     r.w.time_s += ctx.step_s;
     r.w.turns.clear();
-    Ok(MomentResult { state: r.w, events: r.events, ops: r.ops, effects: r.effects })
+    Ok(MomentResult { state: r.w, events: r.events, ops: r.ops, effects: r.effects, fell_late })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::kernel::{actor_of as kernel_actor, KernelPorts, WaterZone};
-    use crate::stub::{sheet, StubPorts};
-    use we_contracts::body::{BodyEnv, Wound};
+    use crate::stub::{fight_state, StubPorts};
+    use we_contracts::body::Wound;
     use we_contracts::keys::{SideId, WoundId};
-    use we_contracts::scales::{BodyPart, CombatantKind, Footing, TargetKind, WoundKind};
+    use we_contracts::scales::{BodyPart, TargetKind, WoundKind};
     use we_core::geo::Xy;
     use we_core::id::{PersonId, WorldSeed};
     use we_core::rng::Stream;
@@ -718,32 +765,9 @@ mod tests {
 
     /// Fighters 1, 2, ... at the points, each on its own side, in 20 C water where there is any.
     fn state(at: &[(f64, f64)]) -> FightState {
-        let mut st = FightState {
-            arena: FightArena::default(),
-            bodies: BTreeMap::new(),
-            info: BTreeMap::new(),
-            sides: BTreeMap::new(),
-            gear: BTreeMap::new(),
-            items: BTreeMap::new(),
-            grabbed: BTreeMap::new(),
-            covers: BTreeMap::new(),
-            formations: BTreeMap::new(),
-            zones: BTreeMap::new(),
-            env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv { water_c: Some(20.0), ..BodyEnv::default() }, blow_db: None, ambient_db: None },
-            status: BTreeMap::new(),
-            forced: BTreeMap::new(),
-            turns: BTreeMap::new(),
-            rear: BTreeMap::new(),
-            carried: vec![],
-            moment: 0,
-            time_s: 0.0,
-        };
-        for (n, (x, y)) in (1u64..).zip(at) {
-            st.bodies.insert(p(n), sheet(p(n)));
-            st.info.insert(p(n), CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None });
-            st.sides.insert(p(n), SideId(n));
-            st.arena.pos.insert(p(n), Xy::new(*x, *y));
-        }
+        let rows: Vec<_> = (1u64..).zip(at).map(|(n, (x, y))| (p(n), Xy::new(*x, *y), SideId(n))).collect();
+        let mut st = fight_state(&rows);
+        st.env.body.water_c = Some(20.0);
         st
     }
 
@@ -780,6 +804,7 @@ mod tests {
         let r = go(&st, &[(p(1), MoveKind::Strike, Some(p(2)))], &ports);
         assert_eq!(count(&r, Code::Hit, p(1)), 1);
         assert_dead_once(&r, p(2), &ports);
+        assert!(r.fell_late.is_empty(), "the fear phase saw this death: {:?}", r.fell_late);
     }
 
     #[test]
@@ -790,6 +815,25 @@ mod tests {
         let r = go(&st, &[(p(1), MoveKind::Retreat, Some(p(2)))], &ports);
         assert_eq!(count(&r, Code::FreeStrike, p(2)), 1);
         assert_dead_once(&r, p(1), &ports);
+        // the fear phase was over: the death is handed on to the next moment, and to that one only
+        assert_eq!(r.fell_late, [p(1)].into());
+        assert!(go(&r.state, &[], &ports).fell_late.is_empty());
+    }
+
+    #[test]
+    fn every_gap_of_a_refused_sheet_names_its_fighter() {
+        let ports = KernelPorts::new();
+        let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+        for s in st.bodies.values_mut() {
+            s.mass_kg = f64::NAN;
+        }
+        let r = go(&st, &[], &ports);
+        let gaps: Vec<Option<ActorId>> = r.events.iter().filter(|e| e.code.as_str() == Code::Gap.key()).map(|e| e.actor).collect();
+        // the forced, the body-env and the fear phase each ask about each of the two
+        for a in [p(1), p(2)] {
+            assert_eq!(gaps.iter().filter(|g| **g == Some(a)).count(), 3, "{:?}", r.events);
+        }
+        assert!(!gaps.contains(&None), "a gap without a name: {:?}", r.events);
     }
 
     #[test]
@@ -901,7 +945,7 @@ mod tests {
         let ports = KernelPorts::new();
         let mut st = state(&[(0.0, 0.0), (0.5, 0.0)]);
         st.status.entry(p(1)).or_default().insert(FightStatus::Fainted);
-        st.grabbed.insert(p(2), Grab { target: p(1), what: we_contracts::scales::GrabWhat::Body, item: None });
+        st.grabbed.insert(p(2), Grab { target: p(1), what: GrabWhat::Body, item: None });
         let s = st.bodies.get_mut(&p(1)).unwrap();
         for k in [cond::FAINTED, cond::PRONE] {
             s.conditions.insert(ck(k), SheetCondition { level: 1, until_s: None });
@@ -914,6 +958,91 @@ mod tests {
         assert_eq!(count(&r, Code::Choked, p(2)), 1, "{:?}", r.events);
         assert!(r.state.has_status(p(1), FightStatus::Fainted));
         assert_eq!((count(&r, Code::Shock, p(1)), count(&r, Code::Fainted, p(1))), (0, 0), "{:?}", r.events);
+    }
+
+    #[test]
+    fn a_held_shock_save_does_not_wake_a_fighter_who_fainted_under_water() {
+        let ports = KernelPorts::new().with_water(pool(0.0, 2.5));
+        let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+        st.status.entry(p(1)).or_default().insert(FightStatus::Under);
+        let s = st.bodies.get_mut(&p(1)).unwrap();
+        // a trace of blood loss calls for a shock save every moment, which holds
+        s.blood_lost_l = 0.01;
+        // one moment short of the hypoxic faint: a 60 s breath and 30 s past it
+        s.body.breath_held_s = Some(87.0);
+        let mut r = go(&st, &[], &ports);
+        assert_eq!(count(&r, Code::Fainted, p(1)), 1, "{:?}", r.events);
+        for i in 0..30 {
+            assert!(r.state.bodies[&p(1)].blood_lost_l > 0.0 && !r.state.has_status(p(1), FightStatus::Drowned), "moment {i}");
+            r = go(&r.state, &[], &ports);
+            assert!(r.state.has_status(p(1), FightStatus::Fainted), "moment {i}");
+            assert_eq!((count(&r, Code::Shock, p(1)), count(&r, Code::Fainted, p(1))), (0, 0), "moment {i}: {:?}", r.events);
+        }
+        // out from 90 s on, it drowns at 180 s, as without the wound
+        assert!(r.state.has_status(p(1), FightStatus::Drowned), "{:?}", r.events);
+    }
+
+    #[test]
+    fn a_held_shock_save_ends_a_faint_only_when_nothing_else_keeps_the_body_out() {
+        // the stub's shock save holds and its body step leaves the sheet as it is
+        let ports = StubPorts::default();
+        let core = |c: f64| BodyState { core_c: Some(c), ..BodyState::default() };
+        let breath = |s: f64| BodyState { breath_held_s: Some(s), ..BodyState::default() };
+        let cases = [
+            (BodyState::default(), true),
+            (core(HEAT_FAINT_C), false),
+            (core(HEAT_FAINT_C - 0.1), true),
+            (core(FAINT_CORE_C), true),
+            (core(FAINT_CORE_C - 0.1), false),
+            (breath(HYPOXIC_FAINT_S - 1.0), true),
+            (breath(HYPOXIC_FAINT_S), false),
+        ];
+        for (body, wakes) in cases {
+            let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+            st.status.entry(p(1)).or_default().insert(FightStatus::Fainted);
+            let s = st.bodies.get_mut(&p(1)).unwrap();
+            s.blood_lost_l = 0.01;
+            s.body = body.clone();
+            let r = go(&st, &[], &ports);
+            assert_eq!(r.state.has_status(p(1), FightStatus::Fainted), !wakes, "{body:?}");
+            assert_eq!(count(&r, Code::Shock, p(1)), usize::from(wakes), "{body:?}: {:?}", r.events);
+        }
+    }
+
+    #[test]
+    fn a_grab_of_another_body_tells_the_world_the_old_hold_ended() {
+        // 2 has no strength to break free by itself
+        let ports = StubPorts { grip_kg: [(p(2), 0.0)].into(), ..StubPorts::default() };
+        let mut st = state(&[(0.0, 0.0), (0.5, 0.0), (0.0, 0.5)]);
+        st.gear.insert(p(1), Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
+        st.grabbed.insert(p(1), Grab { target: p(2), what: GrabWhat::Body, item: None });
+        let grabs = |target: u64| -> Vec<Effect> {
+            let r = go(&st, &[(p(1), MoveKind::Grab, Some(p(target)))], &ports);
+            assert_eq!(r.state.grabbed.get(&p(1)).map(|g| g.target), Some(p(target)), "{:?}", r.events);
+            r.effects.into_iter().filter(|e| matches!(e, Effect::Grab { .. })).collect()
+        };
+        let of = |target: u64, on: bool| Effect::Grab { who: p(1), target: p(target), on };
+        assert_eq!(grabs(3), vec![of(2, false), of(3, true)]);
+        // a new grab of the same body ends nothing
+        assert_eq!(grabs(2), vec![of(2, true)]);
+    }
+
+    #[test]
+    fn no_move_brings_up_a_head_the_world_body_holds_under() {
+        for (depth, k) in [(2.5, MoveKind::Float), (0.5, MoveKind::Stand)] {
+            let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+            st.status.entry(p(1)).or_default().insert(FightStatus::Under);
+            if k == MoveKind::Stand {
+                st.bodies.get_mut(&p(1)).unwrap().conditions.insert(ck(cond::PRONE), SheetCondition { level: 1, until_s: None });
+            }
+            let ports = || KernelPorts::new().with_water(pool(0.0, depth));
+            for (ports, up) in [(ports(), 1), (ports().with_water_breath_elsewhere(p(1)), 0)] {
+                let r = go(&st, &[(p(1), k, None)], &ports);
+                assert_eq!(count(&r, Code::NoOption, p(1)), 0, "{k:?}: {:?}", r.events);
+                assert_eq!(count(&r, Code::Surfaced, p(1)), up, "{k:?}: {:?}", r.events);
+                assert_eq!(r.state.has_status(p(1), FightStatus::Under), up == 0, "{k:?}");
+            }
+        }
     }
 
     #[test]
