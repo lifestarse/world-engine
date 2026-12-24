@@ -7,7 +7,7 @@ Consumers seen in Python: `sim/society/polity_geo.py` (settlement/province names
 
 ## 1. Purpose and scope
 
-The names subsystem gives every nameable thing in the world (person, family/lineage, settlement, river, mountain, province, state, language, faith, street, workplace, currency) a **name that is a pure, deterministic function of (world seed, language id, kind, key, sex)**. Nothing is stored in the world snapshot except explicit overrides (renames, names given by agents). Re-deriving a name in any order, in any process, gives the same result.
+The names subsystem gives every nameable thing in the world (person, family/lineage, settlement, river, mountain, province, state, language, faith, street, workplace, currency) a **name that is a pure, deterministic function of (world seed, language id, kind, key, sex)**. The names subsystem itself stores nothing in the world snapshot except explicit overrides (renames, names given by agents); the world state also keeps the display names already given to persons and sites as text (DECISIONS 24). Re-deriving a name in any order, in any process, gives the same result.
 
 It simulates:
 
@@ -517,7 +517,7 @@ Person-name resolution (Python world_names.person_record): language = language o
 * **Kinship**: father's given name for patronymics [NEW], lineage surname for children, marriage surname rule.
 * **Person/body**: sex (Python fallback = hash sex via first_home.person_sex).
 * **Time base / event log**: Tick for NameEvent.
-* **Snapshot**: names.enabled + overrides; derived names never serialized. [NEW] generator_hash over used data files (Python test_6: any changed data byte must change it; tests/tools excluded) stored in the snapshot.
+* **Snapshot**: names.enabled + overrides; derived name records and their parts are never serialized, only the display text of persons and sites is kept in the world state (DECISIONS 24). [NEW] generator_hash over used data files (Python test_6: any changed data byte must change it; tests/tools excluded) stored in the snapshot.
 
 ---
 

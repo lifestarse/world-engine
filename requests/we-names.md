@@ -87,4 +87,29 @@ the pack). The `lang-ru` feature is not declared.
   `generator_hash()` returns `Result<Hash128, CanonError>`: facts without a canonical form are an
   error, no longer a hash of the error text. A save of another snapshot format is
   `LoadError::VersionMismatch` (exit 3 of the CLI, like `NamesGenerator`).
-- RESOLVED: spec s05 section 1 now says "64-entry meaning list, DECISIONS 17".
+  - Why a refusal: the state stores the generated display names already given to persons and sites
+    (`PersonCore.name`, `SiteState.name`) as text (DECISIONS 24). The names of people born or materialised later, and
+    the name parts taken from parents and spouses, come from the generator, so another generator would
+    give names that do not fit the stored ones.
+  - CLI: every command that opens the world exits 3 with the error code `names_generator`.
+    `we verify --replay` exits 3 too and lists the problem `names_generator`; `we verify` without
+    `--replay` does not compute the hash and does not report it.
+  - Golden keys expected to move (derived from the code; no test was run). The reason is the same for
+    each: SNAPSHOT_FORMAT 3 -> 4 and the new snapshot field names_generator (s05 8.10); no world state
+    changes.
+    - `crates/we-world/tests/golden/genesis.json`: `genesis`, `after_30h`.
+    - `crates/we-world/tests/golden/scenes.json`: `controlled_seed9`, `fight_seed5`.
+    - `crates/we-world/tests/golden/matrix.json`:
+      `bare_s3_p40.genesis`, `bare_s3_p40.d1`, `bare_s3_p40.d30`, `bare_s3_p40.y1`;
+      `planet_s1_p8.genesis`, `planet_s1_p8.d1`, `planet_s1_p8.d30`, `planet_s1_p8.y1`,
+      `planet_s1_p8.y1000`;
+      `planet_s2_p8.genesis`, `planet_s2_p8.d1`, `planet_s2_p8.d30`, `planet_s2_p8.y1`,
+      `planet_s2_p8.y1000`.
+  - These keys must NOT move: `persons`, `seed`, `subdiv` and `year` of genesis.json, and
+    `fight_scene_events` of scenes.json. If one does, the world itself changed and the reason above
+    does not cover it.
+  - Nothing was blessed: the golden files and BLESS_LOG.md are unchanged, so the three golden tests fail
+    until a bless with this reason.
+- RESOLVED: REQ-NAMES-DEC17. Spec s05 section 1 now says "64-entry meaning list, DECISIONS 17", and the
+  data table of ARCHITECTURE.md (10.1) says "lexicon of 64 meanings (DECISIONS.md 17)". The we-names test
+  `table_shape` (src/meaning.rs) asserts 64 rows.

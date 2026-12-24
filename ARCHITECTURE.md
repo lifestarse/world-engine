@@ -1786,8 +1786,10 @@ myworld/
 
 * The snapshot carries two stamps of its own besides the manifest: `format`, the number of its layout
   (`we_world::engine::SNAPSHOT_FORMAT`), and `names_generator`, the hash of everything that decides which
-  names exist (`NameService::generator_hash`, s05 8.10). Generated names are re-derived, never stored, so
-  another names generator would rename the people and places of a saved world.
+  names exist (`NameService::generator_hash`, s05 8.10). The state stores the generated display names already
+  given to its persons and sites (DECISIONS.md 24); the names of people born or materialised later, and the
+  name parts taken from parents and spouses, come from the generator, so another names generator would give
+  names that do not fit the stored ones.
 * Load = read manifest, check `Versions`, verify anchor and chain tail, load `snapshot.json` (its `format`
   must be this build's), rebuild oracles from the seed, compare the names generator hash of the snapshot
   with that of the rebuilt oracles (a difference is refused with

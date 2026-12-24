@@ -49,3 +49,7 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 
 - RESOLVED: life stage per species - `Embodiable.life_stage` and `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report it as `age_band` (human template: the old 12 / 18 / 55 bands).
 - NEW: `we run --live` advances in slices of `skip_threshold_days`, so a long run lives every day instead of folding into a long skip.
+
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- RESOLVED: names generator check (s05 8.10, requests/we-names.md 2) - a save of another names generator (`LoadError::NamesGenerator`) exits 3 with the error code `names_generator` from every command that opens the world; `we verify --replay` also exits 3 and lists it in `problems` (before, any refused replay was the problem `replay`, exit 2). Tests in tests/e2e.rs; not run yet.

@@ -47,7 +47,8 @@ pub enum LoadError {
     #[error("the configuration would change genesis-defining keys of the saved world: {0}")]
     WorldKeys(String),
     /// The names generator of this build differs from the one that wrote the save (s05 8.10):
-    /// names are re-derived, never stored, so every generated name would change.
+    /// the names it would give to people born or materialised later would not fit the generated
+    /// names stored in the save.
     #[error("names generator mismatch: save {save}, engine {engine}")]
     NamesGenerator { save: Hash128, engine: Hash128 },
 }

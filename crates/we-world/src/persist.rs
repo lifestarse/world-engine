@@ -69,8 +69,9 @@ impl<S: EventStore> Engine<S> {
             &derived,
             Epoch::new(derived.start()),
         );
-        // Names are re-derived from the generator, never stored (s05 8.10): a different generator
-        // would rename the saved world.
+        // The state keeps the display names already given; later ones (births, residents
+        // materialised later, the parts taken from parents) come from the generator (s05 8.10).
+        // Those of another generator would not fit the stored names, so the save is refused.
         let names = or
             .names
             .generator_hash()

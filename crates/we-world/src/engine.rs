@@ -98,8 +98,11 @@ pub(crate) enum SnapshotError {
 pub(crate) struct Snapshot {
     pub format: u32,
     pub seed: WorldSeed,
-    /// `NameService::generator_hash` of the run that wrote the snapshot (s05 8.10): names are not
-    /// stored, so a build whose generator differs would rename everybody; `Engine::open` refuses it.
+    /// `NameService::generator_hash` of the run that wrote the snapshot (s05 8.10). The state keeps
+    /// the generated display names of its persons and sites, but the names of people born or
+    /// materialised later, and the name parts they take from their parents, come from the
+    /// generator: another one would give new names that do not fit the stored ones, so
+    /// `Engine::open` and `Engine::rollback` refuse the snapshot.
     pub names_generator: Hash128,
     pub spec: GenesisSpec,
     pub cfg: EngineConfig,
@@ -1111,10 +1114,15 @@ mod tests {
     }
 
     /// s05 8.10: the snapshot stores the names generator hash, and a save written by another
-    /// generator is refused on open, naming both hashes (names are re-derived, never stored).
+    /// generator is refused on open, naming both hashes: the names it would give to people who
+    /// come later would not fit the display names stored in the save.
     #[test]
     fn a_save_of_another_names_generator_is_refused() {
         let mut e = bare(8, 4);
+        assert!(
+            e.st.people.iter().any(|(_, p)| p.core.name.is_some()),
+            "generated names are part of the state"
+        );
         let engine = e.or.names.generator_hash().expect("names generator hash");
         e.or.names = other_names();
         let save = e.or.names.generator_hash().expect("names generator hash");
