@@ -293,7 +293,8 @@ pub fn entry(verb: &str) -> Option<&'static CatalogEntry> {
     CATALOG.iter().find(|c| c.verb == verb)
 }
 
-/// Catalogue validation (w1 3.7.4): duplicate verbs, contests without a skill, bad verb keys.
+/// Catalogue validation (w1 3.7.4): duplicate verbs, contests without a skill or
+/// without the contest handler (and the reverse), bad verb keys.
 pub fn catalog_errors() -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -303,6 +304,9 @@ pub fn catalog_errors() -> Vec<String> {
         }
         if c.contest.is_some() && (c.skill == SkillSpec::None || c.versus_skill.is_none()) {
             out.push(format!("contest without skill {}", c.verb));
+        }
+        if c.contest.is_some() != (c.handler == Handler::ContestAfter) {
+            out.push(format!("contest and handler disagree {}", c.verb));
         }
         if !VerbKey::is_valid(c.verb) {
             out.push(format!("bad verb key {}", c.verb));
@@ -644,52 +648,82 @@ fn lie_inputs(req: &ActionRequest) -> (f64, f64) {
     (num("plausibility").clamp(-40.0, 40.0), num("evidence").clamp(0.0, 40.0))
 }
 
+/// The contest of a contest entry (w1 3.7.1 step 5): one p6 contest decides the outcome and is the
+/// check record of the action.
+struct ContestRoll {
+    done: Done,
+    /// Degree of the actor's own check (`hide` / `lie` / `a_check`); None when it did not roll.
+    degree: Option<Degree>,
+    /// Degree of the versus side's check (`seek` / `probe` / `b_check`); None when it did not roll.
+    versus_degree: Option<Degree>,
+    /// Result of the contest for the actor; None when no contest took place.
+    won: Option<bool>,
+}
+
+impl ContestRoll {
+    /// No contest took place: the action fails with `reason` and there is nothing to record.
+    fn none(reason: &str) -> ContestRoll {
+        ContestRoll { done: Done::fail(reason), degree: None, versus_degree: None, won: None }
+    }
+}
+
 /// `contest_after` (w1 3.7.4) through the p6 contest rules of we-checks: hide = stealth vs the
 /// versus side's attention (detected -> lost), lie = deception vs insight with plausibility and
 /// evidence (seen through -> lost, and the listener knows it was lied to), wrestle = force vs force
 /// (a win holds the other side, a loss is `overpowered`).
-fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, entry: &CatalogEntry, req: &ActionRequest, j: &Judged) -> Done {
-    let (Some(c), Some(mine)) = (entry.contest, j.sheet.as_ref()) else { return Done::fail("versus.sheet") };
-    let Some(vs) = person_of(req.versus) else { return Done::fail("versus.none") };
-    let Some(theirs) = sheet_of(st, or, vs, j.start) else { return Done::fail("versus.sheet") };
+fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, c: Contest, req: &ActionRequest, j: &Judged) -> ContestRoll {
+    let Some(mine) = j.sheet.as_ref() else { return ContestRoll::none("versus.sheet") };
+    let Some(vs) = person_of(req.versus) else { return ContestRoll::none("versus.none") };
+    let Some(theirs) = sheet_of(st, or, vs, j.start) else { return ContestRoll::none("versus.sheet") };
     let dice = DiceSource::new(st.seed, DiceScope::Act);
     let key = RollKey::new("a").sub(n).sub("contest");
     let me = req.actor;
     let other = ActorId::Person(vs);
     match c {
         Contest::StealthVsAttention => match or.judge.stealth_vs_attention(mine, &theirs, &dice, &key, None, false, None, None) {
-            Ok(r) if r.detected => Done::lost("detected", Vec::new()),
-            Ok(_) => Done::ok(vec![Effect::Hidden { who: me, from: Some(other), hidden: true }], Span::ZERO),
-            Err(e) => Done::fail(&format!("contest.{e}")),
+            Ok(r) => ContestRoll {
+                done: if r.detected { Done::lost("detected", Vec::new()) } else { Done::ok(vec![Effect::Hidden { who: me, from: Some(other), hidden: true }], Span::ZERO) },
+                degree: Some(r.hide.degree()),
+                versus_degree: r.seek.as_ref().map(|s| s.degree()),
+                won: Some(!r.detected),
+            },
+            Err(e) => ContestRoll::none(&format!("contest.{e}")),
         },
         Contest::LieVsInsight => {
             let (plaus, evid) = lie_inputs(req);
             match or.judge.lie_vs_insight(mine, &theirs, &dice, &key, plaus, evid) {
-                Ok(r) if r.barrier.is_some() => Done::fail("not_understood"),
-                Ok(r) if r.believed => Done::ok(vec![Effect::Lie { speaker: me, listener: other, believed: true }], Span::ZERO),
-                Ok(_) => Done::lost("seen_through", vec![Effect::Lie { speaker: me, listener: other, believed: false }]),
-                Err(e) => Done::fail(&format!("contest.{e}")),
+                Ok(r) if r.barrier.is_some() => ContestRoll::none("not_understood"),
+                Ok(r) => {
+                    let fx = vec![Effect::Lie { speaker: me, listener: other, believed: r.believed }];
+                    ContestRoll {
+                        done: if r.believed { Done::ok(fx, Span::ZERO) } else { Done::lost("seen_through", fx) },
+                        degree: r.lie.as_ref().map(|l| l.degree()),
+                        versus_degree: r.probe.as_ref().map(|p| p.degree()),
+                        won: Some(r.believed),
+                    }
+                }
+                Err(e) => ContestRoll::none(&format!("contest.{e}")),
             }
         }
+        // `ForceResult::a_degree` is not used: it names a degree even when physics decided without dice.
         Contest::ForceVsForce => match or.judge.force_vs_force(mine, &theirs, &dice, &key) {
-            Ok(r) if r.a_wins => Done::ok(vec![Effect::Grab { who: me, target: other, on: true }], Span::ZERO),
-            Ok(_) => Done::lost("overpowered", Vec::new()),
-            Err(e) => Done::fail(&format!("contest.{e}")),
+            Ok(r) => ContestRoll {
+                done: if r.a_wins { Done::ok(vec![Effect::Grab { who: me, target: other, on: true }], Span::ZERO) } else { Done::lost("overpowered", Vec::new()) },
+                degree: r.a_check.as_ref().map(|c| c.degree()),
+                versus_degree: r.b_check.as_ref().map(|c| c.degree()),
+                won: Some(r.a_wins),
+            },
+            Err(e) => ContestRoll::none(&format!("contest.{e}")),
         },
     }
 }
 
-fn roll_full(st: &WorldState, or: &WorldOracles, n: u64, sheet: &Actor, spec: &CheckSpec, tag: &str) -> Option<we_checks::resolve::CheckResult> {
+/// The roll of a plain check (w1 3.7.1 step 5), keyed by the action number.
+fn roll_full(st: &WorldState, or: &WorldOracles, n: u64, sheet: &Actor, spec: &CheckSpec) -> Option<we_checks::resolve::CheckResult> {
     let dice = DiceSource::new(st.seed, DiceScope::Act);
-    let key = RollKey::new("a").sub(n).sub(tag);
+    let key = RollKey::new("a").sub(n).sub("a");
     let ctx = CheckCtx { difficulty: spec.difficulty, advantage: spec.advantage, disadvantage: spec.disadvantage, modifier: f64::from(spec.modifier), ..CheckCtx::default() };
     or.judge.check(sheet, spec.skill, &dice, &key, &ctx).ok()
-}
-
-/// Contest of two rolled checks (p6 3.12 via `we_checks::opposed`): the active side must succeed and
-/// beat the passive side on (degree, margin); a tie keeps the status quo (the defender).
-pub fn contest_won(active: &dyn we_checks::resolve::Rolled, passive: &dyn we_checks::resolve::Rolled) -> bool {
-    we_checks::resolve::opposed(active, passive, true).active_won
 }
 
 /// Runs one action (w1 3.7.1). `at` is the actor-local start minute given by the scheduler; None =
@@ -718,28 +752,28 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
         }
     }
     let start = j.start;
-    // Roll. Contests receive the CheckSpec (fixes w1 7.10): both sides roll, the higher degree wins, ties go to the defender.
-    let mut degree = None;
-    let mut check = None;
-    let mut won = None;
-    if let (Some(spec), Some(sheet)) = (verdict.check.as_ref(), j.sheet.as_ref()) {
-        let mine = roll_full(st, or, n, sheet, spec, "a");
-        degree = mine.as_ref().map(|r| r.degree());
+    // Roll (w1 3.7.1 step 5): for a contest entry the p6 contest is the roll, and its handler only
+    // carries out what it decided; any other checked entry makes one plain check.
+    let contest = entry.contest.map(|c| contest_after(st, or, n, c, req, &j));
+    let degree = match (&contest, verdict.check.as_ref(), j.sheet.as_ref()) {
+        (Some(c), _, _) => c.degree,
+        (None, Some(spec), Some(sheet)) => roll_full(st, or, n, sheet, spec).map(|r| r.degree()),
+        _ => None,
+    };
+    let check = verdict.check.as_ref().map(|spec| {
         let mut m = we_contracts::simple::SimpleMap::new();
         m.insert("skill".to_string(), SimpleValue::int(i64::from(spec.skill.0)));
         if let Some(d) = degree {
             m.insert("degree".to_string(), SimpleValue::int(i64::from(d.value())));
         }
-        if let (Some(_), Some(vs), Some(other)) = (entry.contest, entry.versus_skill, person_of(req.versus).and_then(|v| sheet_of(st, or, v, start))) {
-            let theirs = roll_full(st, or, n, &other, &CheckSpec::new(vs), "b");
-            if let (Some(a), Some(b)) = (mine.as_ref(), theirs.as_ref()) {
-                won = Some(contest_won(a, b));
-                m.insert("versus_degree".to_string(), SimpleValue::int(i64::from(b.degree().value())));
-                m.insert("won".to_string(), SimpleValue::flag(won == Some(true)));
-            }
+        if let Some(d) = contest.as_ref().and_then(|c| c.versus_degree) {
+            m.insert("versus_degree".to_string(), SimpleValue::int(i64::from(d.value())));
         }
-        check = Some(m);
-    }
+        if let Some(won) = contest.as_ref().and_then(|c| c.won) {
+            m.insert("won".to_string(), SimpleValue::flag(won));
+        }
+        m
+    });
     // Daily commute (w1 3.14): an NPC walks to its workplace for a shift of work and back home from it
     // for any other verb but drink, talk and flee. The queue runs the request at `pm + road`
     // (`agents::role_road_minutes`, the agency's `DailyWorld::road_minutes`), so `start` is the
@@ -791,8 +825,11 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
             Some(t) if st.people.get(t).is_some_and(|p| p.core.alive) => Done::ok(vec![Effect::Known { who: pid, whom: t }, Effect::Known { who: t, whom: pid }], Span::minutes(1)),
             _ => Done::fail("no_such"),
         },
-        Handler::Household => household(st, or, pid, req, &j, degree, target_person, start),
-        Handler::ContestAfter => contest_after(st, or, n, entry, req, &j),
+        Handler::Household => household(st, pid, req, &j, degree, target_person, start),
+        Handler::ContestAfter => match contest {
+            Some(c) => c.done,
+            None => Done::fail("contest.none"),
+        },
         Handler::Flee => match (flee_target(st, pid), st.whereabouts.place_of(ActorId::Person(pid))) {
             (Some(home), Some(here)) => {
                 let road = crate::agents::road_between(st, or, pid, here, home);
@@ -855,15 +892,11 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
     let cost = Cost { minutes: done.time.as_minutes_ceil().clamp(0, i64::from(u32::MAX)) as u32, effort_kcal, things: done.things, money: done.money, seconds: done.time.as_seconds_f64() };
     let fail_verdict = || Verdict { ok: false, code: CodeKey::new(format!("handler.{}", req.verb.as_str())).ok(), law: None, reason: reason.as_deref().and_then(|r| CodeKey::new(r).ok()).or_else(|| CodeKey::new("failed").ok()), cost: None, check: None };
     let out_verdict = if ok { verdict } else { fail_verdict() };
-    // The generic opposed roll is the check record; the outcome of a contest verb is its own p6
-    // contest rule (`contest_after`).
-    let _ = won;
     events.push(SimEvent::Action { n, actor: req.actor, verb: req.verb.clone(), key: req.key.clone(), done: ok, code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()), cost: cost.clone(), degree, start, end, forced: req.forced });
     (Outcome { done: ok, n, verdict: out_verdict, check, degree, cost, effects, event: SimpleValue::NULL, seq: None }, events)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn household(st: &mut WorldState, or: &WorldOracles, pid: PersonId, req: &ActionRequest, j: &Judged, degree: Option<Degree>, target: Option<PersonId>, start: Instant) -> Done {
+fn household(st: &mut WorldState, pid: PersonId, req: &ActionRequest, j: &Judged, degree: Option<Degree>, target: Option<PersonId>, start: Instant) -> Done {
     let Some(plan) = j.plan.as_ref() else { return Done::fail("args.value") };
     let Some(p) = st.people.get(pid) else { return Done::fail("no_such") };
     if plan.needs_target {
@@ -903,7 +936,6 @@ fn household(st: &mut WorldState, or: &WorldOracles, pid: PersonId, req: &Action
     if req.verb.as_str() == verbs::verb::SLEEP && out.started {
         post.push(Post::Sleep(day));
     }
-    let _ = or;
     let mut d = Done::ok(fx, Span::minutes(i64::from(out.minutes)));
     d.post = post;
     d.things = out.uses.iter().map(|(g, _)| g.clone()).collect();

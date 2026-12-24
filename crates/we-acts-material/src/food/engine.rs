@@ -1205,7 +1205,6 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
         "drink" if pid.is_none() => {
             // From the place: 0.25 L of water; risk when the water is not clean; sea water.
             let water = new_state("water", &[], 0.0);
-            let m = 0.25;
             o.now.push(MatEffect::Need { who: EntityId::Actor(me), need: if facts.place.salt_water { NeedKind::SeaMl } else { NeedKind::Ml }, delta: 250.0 });
             if !facts.place.water_clean {
                 let risk = data().tools.dirty_water_risk as u16;
@@ -1218,7 +1217,6 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
                     o.now.push(MatEffect::Poison { who: EntityId::Actor(me), poison: pz });
                 }
             }
-            let _ = m;
         }
         "milk" => {
             if let Some(b) = f.get(Role::Source).and_then(|id| facts.being(id)) {

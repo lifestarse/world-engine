@@ -456,10 +456,9 @@ impl LinkRegistry {
 
     /// Applies an action; an unknown action is an error.
     pub fn apply(&self, s: &mut Scene, a: ActorId, i: &Intent) -> Result<ActionResult, LinkError> {
-        let Some((link, d)) = self.actions.get(&i.action) else {
+        let Some((_, d)) = self.actions.get(&i.action) else {
             return Err(LinkError::new(LinkId::Acts, Point::Apply, format!("unknown action {:?}", i.action)));
         };
-        let _ = link;
         Ok((d.apply)(s, a, i))
     }
 

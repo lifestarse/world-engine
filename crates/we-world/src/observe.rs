@@ -305,12 +305,7 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    fn knowledge_view(
-        &self,
-        s: &Session,
-        pid: PersonId,
-        names: BTreeMap<Handle, String>,
-    ) -> KnowledgeView {
+    fn knowledge_view(&self, pid: PersonId, names: BTreeMap<Handle, String>) -> KnowledgeView {
         let mut facts = Vec::new();
         if let Some(mem) = self.st.knowledge.memory(ActorId::Person(pid)) {
             for (fact, recs) in &mem.records {
@@ -359,7 +354,6 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
-        let _ = s;
         KnowledgeView { facts, names }
     }
 
@@ -862,7 +856,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        let knowledge = self.knowledge_view(s, pid, names);
+        let knowledge = self.knowledge_view(pid, names);
         let numeric = (self.cfg.detail == ObservationDetail::Numeric)
             .then_some(NumericDetail { values: numeric });
         Ok(Observation {

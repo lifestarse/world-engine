@@ -288,6 +288,92 @@ fn wspec02_a_lie_seen_through_is_not_done() {
     assert!(st.marks.lies.iter().any(|l| !l.believed), "the seen-through lie is recorded");
 }
 
+/// The check record and the degrees of one contest action, next to the contest recomputed from the
+/// same sheets and the same dice key.
+fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str, me: PersonId, other: PersonId, key: String) -> (Option<we_core::scale::Degree>, bool) {
+    use we_checks::{DiceScope, DiceSource, RollKey};
+    let mut r = with_args(req(me, verb), serde_json::json!({"plausibility": 0, "evidence": 0}));
+    r.versus = Some(ActorId::Person(other));
+    r.key = key;
+    let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
+    let mine = action::sheet_of(st, or, me, start).expect("my sheet");
+    let theirs = action::sheet_of(st, or, other, start).expect("their sheet");
+    let (out, ev) = action::run(st, or, &mut NoExecutor, &r, None);
+    assert!(out.n > 0, "{verb}: {:?}", out.verdict);
+    let dice = DiceSource::new(st.seed, DiceScope::Act);
+    let roll = RollKey::new("a").sub(out.n).sub("contest");
+    let (own, versus, won) = match verb {
+        "hide" => {
+            let c = or.judge.stealth_vs_attention(&mine, &theirs, &dice, &roll, None, false, None, None).expect("hide");
+            assert!(c.seek.is_none(), "passive attention does not roll");
+            (Some(c.hide.degree()), None, !c.detected)
+        }
+        "lie" => {
+            let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &roll, 0.0, 0.0).expect("lie");
+            assert!(c.barrier.is_none(), "{:?}", c.barrier);
+            (c.lie.map(|x| x.degree()), c.probe.map(|x| x.degree()), c.believed)
+        }
+        "wrestle" => {
+            let c = or.judge.force_vs_force(&mine, &theirs, &dice, &roll).expect("wrestle");
+            assert_eq!(c.auto, c.a_check.is_none());
+            (c.a_check.map(|x| x.degree()), c.b_check.map(|x| x.degree()), c.a_wins)
+        }
+        _ => panic!("not a contest verb: {verb}"),
+    };
+    let check = out.check.as_ref().expect("check record");
+    let recorded = |k: &str| check.get(k).and_then(|v| v.get().as_i64());
+    let n = out.n;
+    assert_eq!(check.get("won").and_then(|v| v.get().as_bool()), Some(won), "{verb} {n}: won");
+    assert_eq!(out.done, won, "{verb} {n}: {:?}", out.verdict);
+    assert_eq!(out.degree, own, "{verb} {n}: degree");
+    assert_eq!(recorded("degree"), own.map(|d| i64::from(d.value())), "{verb} {n}: recorded degree");
+    assert_eq!(check.contains_key("degree"), own.is_some());
+    assert_eq!(recorded("versus_degree"), versus.map(|d| i64::from(d.value())), "{verb} {n}: versus degree");
+    assert_eq!(check.contains_key("versus_degree"), versus.is_some());
+    let logged = ev.iter().find_map(|e| match e {
+        SimEvent::Action { n: k, degree, .. } if *k == n => Some(*degree),
+        _ => None,
+    });
+    assert_eq!(logged, Some(own), "{verb} {n}: logged degree");
+    (own, won)
+}
+
+/// C6 / stubs:S19: the record of a contest verb (won, both degrees) is the contest that decided it
+/// (w1 3.7.1 step 5), not a second, independent opposed roll.
+#[test]
+fn c6_a_contest_verb_records_the_contest_that_decided_it() {
+    use we_core::scale::SkillId;
+    let or = oracles(false);
+    let (mut st, ids) = world(27, &or);
+    let (me, other) = (ids[2], ids[1]);
+    st.people.get_mut(me).expect("me").mind.learned.extend([(SkillId::STEALTH, 60), (SkillId::DECEPTION, 60), (SkillId::WRESTLING, 50)]);
+    st.people.get_mut(other).expect("other").mind.learned.extend([(SkillId::ATTENTION, 40), (SkillId::INSIGHT, 40), (SkillId::WRESTLING, 50)]);
+    for verb in ["lie", "wrestle", "hide"] {
+        let mut wins = 0;
+        for i in 0..60 {
+            let (own, won) = contest_matches_its_record(&mut st, &or, verb, me, other, format!("{verb}{i}"));
+            assert!(own.is_some(), "{verb}: two adults roll");
+            wins += usize::from(won);
+        }
+        if verb == "lie" {
+            assert!(wins > 0 && wins < 60, "both outcomes of a lie occur: {wins} of 60 believed");
+        }
+    }
+}
+
+/// C6: a force contest decided by physics (p6 3.13, ratio of 8 or more) has no degrees to record.
+#[test]
+fn c6_a_force_contest_without_dice_records_no_degree() {
+    let or = oracles(false);
+    let (mut st, ids) = world(28, &or);
+    let mut init = crate::state::PersonInit::new("baby", site_a());
+    init.age = Some(0.5);
+    let (baby, _) = st.add_person(&or, init).expect("baby");
+    let (own, won) = contest_matches_its_record(&mut st, &or, "wrestle", ids[2], baby, "grab_baby".to_string());
+    assert_eq!(own, None, "no dice were rolled");
+    assert!(won, "an adult holds a baby");
+}
+
 /// life:WB-02 (a): an on-screen NPC with no food and no money is not fed for free.
 #[test]
 fn wb02_an_onscreen_npc_without_food_or_money_goes_hungry() {

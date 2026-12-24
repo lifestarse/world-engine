@@ -12,7 +12,7 @@
 //! 'TradesPack::from_dir' / 'from_pack', or 'TradesPack::embedded()' with feature "onet-embedded".
 //! 'TradesPack::tag' applies the DWA tagging rules (crate::rx) to any work title.
 
-use crate::body_care::{grade_key, minutes_of, steps, CareResult, WorkMin, FASTER};
+use crate::body_care::{grade_key, minutes_of, steps, CareResult, WorkMin};
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -876,7 +876,6 @@ pub fn cost(c: &TradesClass, facts: &TradesFacts) -> (f64, bool) {
     let instr = c.faster.iter().any(|x| x == "instrument") && facts.have.as_ref().is_some_and(|h| c.tool_opt.iter().chain(&c.tool).any(|t| h.contains(t)));
     let helpers = i32::from(facts.helpers) + i32::from(instr);
     let minutes = minutes_of(c.work_min, amount, facts.tempo.max(1e-6), helpers);
-    let _ = FASTER;
     (minutes, c.process_always || facts.step_min.is_some_and(|s| minutes > s))
 }
 

@@ -1566,7 +1566,7 @@ pub struct VRaw {
     pub resisting: bool,
 }
 
-fn contest_then(f: &VFrame, x: &VFacts, k: &VKit, spec: Option<&CheckSpec>, raw: &mut VRaw) -> Result<bool, Gap> {
+fn contest_then(f: &VFrame, k: &VKit, spec: Option<&CheckSpec>, raw: &mut VRaw) -> Result<bool, Gap> {
     let Some(spec) = spec else {
         raw.ok = Some(true);
         return Ok(true);
@@ -1584,7 +1584,6 @@ fn contest_then(f: &VFrame, x: &VFacts, k: &VKit, spec: Option<&CheckSpec>, raw:
     let d = k.phys.check(f.actor, &plain, &k.roll.key("check")).ok_or_else(|| Gap::new("sheet", &["skill"]))?;
     raw.degree = Some(d.value());
     raw.ok = Some(d.is_success());
-    let _ = x;
     Ok(d.is_success())
 }
 
@@ -1649,7 +1648,7 @@ pub fn execute(f: &VFrame, x: &VFacts, k: &VKit) -> Result<VRaw, Gap> {
                 }
             };
             raw.with = x.instrument.as_ref().filter(|t| t.has(prop)).or_else(|| a.find(prop)).map(|t| t.id.clone());
-            contest_then(f, x, k, spec, &mut raw)?;
+            contest_then(f, k, spec, &mut raw)?;
         }
         VCls::Disarm | VCls::Rob => {
             let p = x.patient.as_ref().ok_or_else(|| Gap::new("patient", &["patient"]))?;
@@ -1662,7 +1661,7 @@ pub fn execute(f: &VFrame, x: &VFacts, k: &VKit) -> Result<VRaw, Gap> {
             };
             let mut hands = usize::from(a.free());
             if cost.resisting {
-                if !contest_then(f, x, k, spec, &mut raw)? {
+                if !contest_then(f, k, spec, &mut raw)? {
                     return Ok(raw);
                 }
                 hands = hands.min(1);
@@ -1673,7 +1672,7 @@ pub fn execute(f: &VFrame, x: &VFacts, k: &VKit) -> Result<VRaw, Gap> {
         }
         VCls::Capture => {
             if cost.resisting {
-                contest_then(f, x, k, spec, &mut raw)?;
+                contest_then(f, k, spec, &mut raw)?;
             } else {
                 raw.ok = Some(true);
             }
@@ -1684,7 +1683,7 @@ pub fn execute(f: &VFrame, x: &VFacts, k: &VKit) -> Result<VRaw, Gap> {
             let mut seers: Vec<&Witness> = x.witnesses.iter().filter(|w| w.sees).collect();
             seers.sort_by_key(|w| w.id);
             if seers.is_empty() {
-                contest_then(f, x, k, spec, &mut raw)?;
+                contest_then(f, k, spec, &mut raw)?;
             } else {
                 let mut first: Option<Degree> = None;
                 for w in seers {
@@ -1702,7 +1701,7 @@ pub fn execute(f: &VFrame, x: &VFacts, k: &VKit) -> Result<VRaw, Gap> {
         VCls::LockIn => {
             let door = x.place.door.as_ref().ok_or_else(|| Gap::new("door", &["door"]))?;
             let p = x.patient.as_ref();
-            if p.is_some_and(|p| !p.beyond) && cost.resisting && !contest_then(f, x, k, spec, &mut raw)? {
+            if p.is_some_and(|p| !p.beyond) && cost.resisting && !contest_then(f, k, spec, &mut raw)? {
                 raw.held = true;
                 return Ok(raw);
             }
@@ -1751,7 +1750,7 @@ pub fn execute(f: &VFrame, x: &VFacts, k: &VKit) -> Result<VRaw, Gap> {
         }
         VCls::BreakFree => {
             if a.bound {
-                contest_then(f, x, k, spec, &mut raw)?;
+                contest_then(f, k, spec, &mut raw)?;
             } else if let Some(h) = a.held_by.first() {
                 let won = k.phys.force_vs_force(f.actor, *h, &k.roll.key("versus")).ok_or_else(|| Gap::new("sheet", &["force"]))?;
                 raw.versus_won = Some(won);
@@ -1803,7 +1802,7 @@ fn choke(f: &VFrame, x: &VFacts, k: &VKit, spec: Option<&CheckSpec>, ligature: b
         raw.ok = Some(true);
         return Ok(());
     }
-    let won = contest_then(f, x, k, spec, raw)?;
+    let won = contest_then(f, k, spec, raw)?;
     let mut vent = vent_by_degree(raw.degree.unwrap_or(1));
     if ligature && vent < 1.0 {
         vent = vent.min(VENT_LIGATURE);

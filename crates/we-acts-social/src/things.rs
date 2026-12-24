@@ -1813,8 +1813,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
         }
         XCls::Weigh => {
             let scales = matches!(&f.instrument, Some(XEnt::Item(i)) if x.items.get(i).is_some_and(|it| it.tags.contains("scales")));
-            let kg: f64 = if let Some(g) = counted_name(f) {
-                let _ = g;
+            let kg: f64 = if counted_name(f).is_some() {
                 GOOD_KG * f64::from(n)
             } else if f.patient.contains(&XEnt::Cash) {
                 COIN_KG * f64::from(n)

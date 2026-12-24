@@ -160,7 +160,7 @@ fn carried_gear_becomes_items_idempotently() {
 
 #[test]
 fn contests_use_opposed_rolls() {
-    use we_checks::resolve::Rolled;
+    use we_checks::resolve::{opposed, Rolled};
     use we_core::scale::Degree;
     struct R(ActorId, Degree, Option<i32>);
     impl Rolled for R {
@@ -175,9 +175,9 @@ fn contests_use_opposed_rolls() {
         }
     }
     let (a, b) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)));
-    assert!(crate::action::contest_won(&R(a, Degree::Success, Some(10)), &R(b, Degree::Success, Some(3))));
-    assert!(!crate::action::contest_won(&R(a, Degree::Success, Some(3)), &R(b, Degree::Success, Some(3))), "a tie keeps the status quo");
-    assert!(!crate::action::contest_won(&R(a, Degree::Failure, Some(-1)), &R(b, Degree::Fumble, Some(-50))), "the active side must succeed");
+    assert!(opposed(&R(a, Degree::Success, Some(10)), &R(b, Degree::Success, Some(3)), true).active_won);
+    assert!(!opposed(&R(a, Degree::Success, Some(3)), &R(b, Degree::Success, Some(3)), true).active_won, "a tie keeps the status quo");
+    assert!(!opposed(&R(a, Degree::Failure, Some(-1)), &R(b, Degree::Fumble, Some(-50)), true).active_won, "the active side must succeed");
 }
 
 #[test]

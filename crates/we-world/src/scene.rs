@@ -363,7 +363,7 @@ impl<S: EventStore> Engine<S> {
                 }
                 a.job = p.core.occupation.clone();
             }
-            self.load_actor(&mut a, pid, now);
+            self.load_actor(&mut a, pid);
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
         }
@@ -503,7 +503,7 @@ impl<S: EventStore> Engine<S> {
             a.posture = posture;
         }
         let now = self.st.now;
-        self.load_actor(&mut a, who, now);
+        self.load_actor(&mut a, who);
         let Some(run) = self.scenes.get_mut(&id) else {
             return Err(SceneError::Unknown);
         };
@@ -537,7 +537,7 @@ impl<S: EventStore> Engine<S> {
 
     /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
     /// consciousness of the body, the skill sheet of the mind, the languages.
-    fn load_actor(&self, a: &mut SceneActor, pid: PersonId, now: Instant) {
+    fn load_actor(&self, a: &mut SceneActor, pid: PersonId) {
         let Some(p) = self.st.people.get(pid) else {
             return;
         };
@@ -565,7 +565,6 @@ impl<S: EventStore> Engine<S> {
         a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
         a.native = p.langs.first().map(|l| l.lang);
         a.home_lang = a.native;
-        let _ = now;
     }
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,

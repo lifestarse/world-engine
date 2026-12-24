@@ -368,7 +368,6 @@ pub fn work_seconds(scale: &str, s: f64, ref_kg: f64, mass: f64, q: f64, skill: 
 }
 
 struct Resolved {
-    cls: String,
     tool: Option<ToolSpec>,
     tools_more: Vec<MoreTool>,
     needs: Needs,
@@ -480,7 +479,7 @@ pub fn judge(frame: &CraftFrame, facts: &CraftFacts) -> Result<CraftRuling, FamR
             }
         }
     };
-    let mut r = Resolved { cls: cls.clone(), tool: None, tools_more: c.tools_more.clone(), needs: c.needs.clone(), heat: c.place.heat.clone(), scale: c.work.scale.clone(), s: c.work.s, ref_kg: c.work.ref_kg };
+    let mut r = Resolved { tool: None, tools_more: c.tools_more.clone(), needs: c.needs.clone(), heat: c.place.heat.clone(), scale: c.work.scale.clone(), s: c.work.s, ref_kg: c.work.ref_kg };
     if let Some(ToolField::Spec(t)) = &c.tool {
         r.tool = Some(t.clone());
     }
@@ -698,7 +697,6 @@ pub fn judge(frame: &CraftFrame, facts: &CraftFacts) -> Result<CraftRuling, FamR
             }
         }
     }
-    let _ = r.cls;
     Ok(CraftRuling {
         class: cls,
         effect,

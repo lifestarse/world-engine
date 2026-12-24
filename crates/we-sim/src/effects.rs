@@ -325,8 +325,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                     out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) });
                 }
             }
-            Effect::ItemState { item, from, to } => {
-                let _ = from; // checked by the precheck, in batch order
+            // `from` was checked by the precheck, in batch order.
+            Effect::ItemState { item, from: _, to } => {
                 if let Some(it) = st.items.get_mut(*item) {
                     it.state = *to;
                 }
@@ -365,8 +365,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 }
                 out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
-            Effect::PlaceState { place, from, to } => {
-                let _ = from; // checked by the precheck, in batch order
+            // `from` was checked by the precheck, in batch order.
+            Effect::PlaceState { place, from: _, to } => {
                 st.place_states.insert(*place, to.clone());
                 out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
