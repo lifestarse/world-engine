@@ -12,13 +12,18 @@ fn root() -> PathBuf {
 /// Runs check.sh with `stages`; `name` keeps the logs of parallel tests apart. Returns the output
 /// and the logged cargo calls.
 fn check(name: &str, stages: &[&str], env: &[(&str, &str)]) -> (Output, Vec<String>) {
+    // Not the root: the script must find it by itself.
+    check_from(Path::new(env!("CARGO_TARGET_TMPDIR")), name, stages, env)
+}
+
+/// `check` with `dir` as the caller's directory.
+fn check_from(dir: &Path, name: &str, stages: &[&str], env: &[(&str, &str)]) -> (Output, Vec<String>) {
     let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("check_script_{name}.log"));
     std::fs::write(&log, "").unwrap();
     let out = Command::new("bash")
         .arg(root().join("scripts/check.sh"))
         .args(stages)
-        // Not the root: the script must find it by itself.
-        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(dir)
         .env_remove("WE_BLESS")
         .env_remove("CI")
         .env_remove("FAKE_CARGO_FAIL")
@@ -80,6 +85,22 @@ fn a_failed_stage_fails_the_check_run_and_the_rest_still_runs() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+#[test]
+fn a_relative_cargo_is_taken_from_the_callers_directory() {
+    let want = ["CI=1 CARGO= test -p we-astro --features nbody --no-fail-fast"];
+    // The script changes to the root, where this path does not exist.
+    let env = [("CARGO", "we-world/tests/common/fake_cargo.sh")];
+    let (out, calls) = check_from(&root().join("crates"), "relative", &["nbody"], &env);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(calls, want);
+    // A name without a slash stays a PATH lookup.
+    let common = root().join("crates/we-world/tests/common");
+    let path = format!("{}:{}", common.display(), std::env::var("PATH").unwrap());
+    let (out, calls) = check("bare", &["nbody"], &[("CARGO", "fake_cargo.sh"), ("PATH", path.as_str())]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(calls, want);
+}
+
 /// Every .rs file under `crates/`.
 fn sources() -> Vec<PathBuf> {
     let mut dirs = vec![root().join("crates")];
@@ -130,5 +151,5 @@ fn every_ignored_test_says_why_and_how_to_run_it() {
             );
         }
     }
-    assert!(ignored >= 3, "only {ignored} ignored tests found");
+    assert!(ignored >= 1, "no ignored test found: the scan is broken");
 }

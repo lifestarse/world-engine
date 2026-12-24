@@ -12,7 +12,8 @@
 #
 # Environment:
 #   CARGO     the cargo to run, one path without arguments (default: cargo). A wrapper that takes
-#             the same arguments works, e.g. one that limits memory or parallel builds.
+#             the same arguments works, e.g. one that limits memory or parallel builds. A relative
+#             path is taken from the caller's directory; a bare name is looked up in PATH.
 #   WE_BLESS  must be unset: a check run compares goldens and never writes them.
 #
 # A failed stage does not stop the later ones. Exit code: 0 all passed, 1 a stage failed, 2 refused.
@@ -28,6 +29,10 @@ fi
 export CI=1
 
 CARGO=${CARGO:-cargo}
+case $CARGO in
+  /*) ;;
+  */*) CARGO=$PWD/$CARGO ;; # the cd below would break a path relative to the caller's directory
+esac
 export -n CARGO # for this script only: cargo gives an inherited CARGO to build scripts and tests
 if ! command -v -- "$CARGO" >/dev/null; then
   echo "check.sh: no such cargo: '$CARGO'" >&2
