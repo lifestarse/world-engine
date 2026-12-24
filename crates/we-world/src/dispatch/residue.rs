@@ -8,12 +8,18 @@
 //! every row to the store that owns it: contract effects through `we_sim::apply_effects`,
 //! item masses and removals on the item registry, food states in `ActsExt.food`. A row whose
 //! owner has no store in the world yet (food poisoning, creature records, element ports,
-//! symbolic body-care deltas) is not dropped silently: it is recorded as the gap
-//! `world.acts.residue`.
+//! symbolic body states) is not dropped silently: it is recorded as the gap
+//! `world.acts.residue`. The mood rows of one act go to the mind as one batch under the name of
+//! the act, so each person moved keeps one memory of it (s07 3.3), as in `super::social`. A
+//! symbolic mood row of the body-care table ("improve") takes the size `fx_mood` gives its step;
+//! one without a decided size ("calm", "improve_if_welcome") stays a gap.
 //!
-//! The typed-only effects of the pipeline itself (`AttemptReport.effects` variants the
-//! contract `Effect` has no lowering for) are routed here too, by `Engine::route_typed`, which
-//! matches on the variants: needs to the body, learning to the knowledge store, a promise to the obligation store.
+//! The typed-only effects of the pipeline itself (the variants of `AttemptReport.effects`, and of
+//! `ProcessReport.effects` of a long act, that the contract `Effect` has no lowering for) are routed
+//! here too, by `Engine::route_typed`, which matches on the variants: needs to the body, learning to
+//! the knowledge store, a promise to the obligation store. Those of a long act come when it ends,
+//! through `Engine::settle_long_act` and `route_late`.
+use super::social::fx_mood;
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,14 +30,16 @@ use we_acts_material::common::{MadeThing, MatEffect, NeedKind};
 use we_acts_material::food::{self, FoodState, SpoilLevel};
 use we_acts_material::family::Residue;
 use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
+use we_acts_social::contract::effect_source;
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, FactRef, KnowSource, ThingSpec};
-use we_contracts::keys::{FactId, SpecKey};
+use we_contracts::keys::{ClassId, FactId, SpecKey};
 use we_contracts::scales::{ItemKind, ItemSize, ItemState, MemorySource, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
 use we_core::record::EventStore;
 use we_core::time::Instant;
+use we_mind::EffectSource;
 
 /// \[NEW\] World-side state of the act families that the contract records cannot carry
 /// (requests/we-acts-material.md 5: `Item` and `EntityFacts` have no food fields). Part of
@@ -86,6 +94,9 @@ pub(crate) enum Staged {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Row {
     pub owner: Owner,
+    /// The number of the act (`Residue.seq`) and its class.
+    pub seq: u64,
+    pub class: ClassId,
     pub actor: ActorId,
     pub effect: MatEffect,
 }
@@ -97,8 +108,8 @@ pub(crate) struct WorldSink {
 }
 
 impl ResidueSink for WorldSink {
-    fn apply(&mut self, owner: Owner, _seq: u64, actor: ActorId, effect: &MatEffect) {
-        self.rows.push(Row { owner, actor, effect: effect.clone() });
+    fn apply(&mut self, owner: Owner, seq: u64, actor: ActorId, class: &ClassId, effect: &MatEffect) {
+        self.rows.push(Row { owner, seq, class: class.clone(), actor, effect: effect.clone() });
     }
 }
 
@@ -114,6 +125,33 @@ fn item_of(e: &TargetRef) -> Option<ItemId> {
         TargetRef::Item(i) => Some(*i),
         _ => None,
     }
+}
+
+/// The mood effect of a family row; None = no mood row, one of a being that is not a person, or
+/// a symbolic one whose step has no decided size.
+fn mood_of(e: &MatEffect) -> Option<Effect> {
+    let (who, axis, delta) = match e {
+        MatEffect::Mood { who, axis, delta } => (who, *axis, *delta),
+        MatEffect::Symbolic { who: Some(who), what, key, delta, .. } if what == "mood" => {
+            let (axis, delta) = fx_mood(key, delta)?;
+            (who, axis, i16::try_from(delta).ok()?)
+        }
+        _ => return None,
+    };
+    Some(Effect::Mood { who: person_of(who)?, axis, delta })
+}
+
+/// The memory source of the rows of one act (s07 3.3): its class, its actor and the person it was
+/// done to, whom the rows of the family tables name by role.
+fn source_of(act: &[Row]) -> Option<EffectSource> {
+    let first = act.first()?;
+    let target = act.iter().find_map(|r| match &r.effect {
+        MatEffect::Symbolic { who: Some(who), role, .. } if matches!(role.as_str(), "patient" | "recipient") => {
+            person_of(who).filter(|p| ActorId::Person(*p) != first.actor).map(|_| who)
+        }
+        _ => None,
+    });
+    effect_source(first.class.as_str(), first.actor, target)
 }
 
 fn whole_i32(x: f64) -> i32 {
@@ -190,13 +228,18 @@ pub fn fact_key(topic: &str) -> Option<FactId> {
 
 impl<S: EventStore> Engine<S> {
     fn apply_one(&mut self, e: Effect, at: Instant) -> bool {
-        match we_sim::apply_effects(&mut self.st, &self.or, std::slice::from_ref(&e), None, at) {
+        self.apply_all(e.kind(), std::slice::from_ref(&e), None, at)
+    }
+
+    /// Applies a batch as one; a refused one is the gap `world.acts.residue.apply` under `what`.
+    fn apply_all(&mut self, what: &str, fx: &[Effect], src: Option<&EffectSource>, at: Instant) -> bool {
+        match we_sim::apply_effects(&mut self.st, &self.or, fx, src, at) {
             Ok(ev) => {
                 self.log_sim(ev);
                 true
             }
             Err(err) => {
-                self.gap("world.acts.residue.apply", format!("{}:{err}", e.kind()));
+                self.gap("world.acts.residue.apply", format!("{what}:{err}"));
                 false
             }
         }
@@ -263,9 +306,22 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Applies routed residue rows in order, each to the store that owns it.
+    /// Applies routed residue rows in order, each to the store that owns it. The moods of one act
+    /// follow its other rows as one batch: s07 3.3 gives one memory per person and act, of the
+    /// kind of the act, weighed by the summed deltas.
     pub(crate) fn apply_residue(&mut self, rows: Vec<Row>, at: Instant) {
-        for row in rows {
+        for act in rows.chunk_by(|a, b| a.seq == b.seq && a.actor == b.actor) {
+            self.apply_act_rows(act, at);
+            let moods: Vec<Effect> = act.iter().filter_map(|r| mood_of(&r.effect)).collect();
+            if !moods.is_empty() {
+                self.apply_all("mood", &moods, source_of(act).as_ref(), at);
+            }
+        }
+    }
+
+    /// The rows of one act but its moods.
+    fn apply_act_rows(&mut self, act: &[Row], at: Instant) {
+        for row in act.iter().filter(|r| mood_of(&r.effect).is_none()) {
             let unrouted = |e: &MatEffect| format!("{:?}:{}", row.owner, mat_kind(e)).to_lowercase();
             match &row.effect {
                 // Charged by the pipeline.
@@ -289,12 +345,6 @@ impl<S: EventStore> Engine<S> {
                 MatEffect::Intox { who: TargetRef::Actor(a), ethanol_g } => {
                     self.apply_one(Effect::Intox { who: *a, ethanol_g: ethanol_g.max(0.0) }, at);
                 }
-                MatEffect::Mood { who, axis, delta } => match person_of(who) {
-                    Some(p) => {
-                        self.apply_one(Effect::Mood { who: p, axis: *axis, delta: *delta }, at);
-                    }
-                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
-                },
                 // A world item is one thing: a use without a mass (whole, or by count) takes it.
                 MatEffect::Consumed { thing, kg, .. } => match item_of(thing) {
                     Some(id) => {
@@ -354,8 +404,10 @@ impl<S: EventStore> Engine<S> {
                         _ => {}
                     }
                 }
-                // Owners the world has no store for yet (see the module doc).
+                // Owners the world has no store for yet (see the module doc), and moods
+                // `mood_of` has no effect for.
                 MatEffect::Intox { .. }
+                | MatEffect::Mood { .. }
                 | MatEffect::Poison { .. }
                 | MatEffect::PoisonCut { .. }
                 | MatEffect::Wound { .. }
@@ -507,6 +559,7 @@ pub const MASS_EPS_KG: f64 = 0.001;
 mod tests {
     use super::*;
     use crate::config::EngineConfig;
+    use we_acts_material::body_care;
     use we_acts_material::common::NoDice;
     use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame, FoodLabel, FoodThing, Where};
     use we_contracts::genesis::GenesisSpec;
@@ -531,10 +584,30 @@ mod tests {
         e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("bread").unwrap(), 0.8, ItemSize::Small, at, Some(me))
     }
 
-    /// Applies one family effect as its routed row.
-    fn apply(e: &mut Engine<MemStore>, owner: Owner, who: PersonId, effect: MatEffect) {
+    /// Routes the family effects of one act of `who` and applies the rows, as `settle_act` does.
+    fn apply(e: &mut Engine<MemStore>, who: PersonId, class: &str, effects: Vec<MatEffect>) {
         let now = e.st.now;
-        e.apply_residue(vec![Row { owner, actor: ActorId::Person(who), effect }], now);
+        let r = Residue { seq: 1, actor: ActorId::Person(who), class: ClassId::new(class).unwrap(), effects };
+        let mut sink = WorldSink::default();
+        e.acts_ext.router.route(&r, clock_s(now), None, &mut sink);
+        e.apply_residue(sink.rows, now);
+    }
+
+    /// The rows the body-care table gives a full success of `class`.
+    fn care_rows(class: &str, who: PersonId, patient: Option<PersonId>) -> Vec<MatEffect> {
+        let roles: BTreeMap<String, TargetRef> = patient.map(|p| ("patient".to_string(), TargetRef::Actor(ActorId::Person(p)))).into_iter().collect();
+        body_care::effects_of(&body_care::data().classes[class].fx["full"], &roles, ActorId::Person(who))
+    }
+
+    /// Pleasure and arousal now.
+    fn mood(e: &Engine<MemStore>, who: PersonId) -> (i16, i16) {
+        let temper = we_mind::mind::mood::temper(e.st.seed, who);
+        e.st.people.get(who).unwrap().mind.mood_at(temper, e.st.now.minute().0, &e.or.mind.mood)
+    }
+
+    /// Kind and other party of every memory, oldest first.
+    fn memories(e: &Engine<MemStore>, who: PersonId) -> Vec<(String, Option<PersonId>)> {
+        e.st.people.get(who).unwrap().mind.events.iter().map(|m| (m.kind.as_str().to_string(), m.who)).collect()
     }
 
     fn gaps(e: &Engine<MemStore>) -> Vec<String> {
@@ -542,7 +615,8 @@ mod tests {
     }
 
     /// s12 3.1.5: vomiting is mood -10, eating burnt food mood -5. The rows are the food engine's
-    /// own; each lowers the pleasure of the person by its delta and is remembered.
+    /// own; each lowers the pleasure of the person by its delta and is remembered under the name
+    /// of the act (s07 3.3).
     #[test]
     fn the_moods_of_the_food_engine_reach_the_mind() {
         let (mut e, who) = bare(94);
@@ -552,19 +626,50 @@ mod tests {
         facts.things.push(FoodThing::food(bread.clone(), food::new_state("bread", &[FoodLabel::Burnt], 0.0), Where::Hand, 0.8));
         for (frame, want) in [(FoodFrame::new("vomit"), -10_i16), (FoodFrame::new("eat").with(Role::Patient, bread), -5)] {
             let v = food::judge(&frame, &facts).unwrap();
-            let mut moods: Vec<MatEffect> =
+            let moods: Vec<MatEffect> =
                 food::outcome(&v, None, &facts, &NoDice).effects.into_iter().filter(|x| matches!(x, MatEffect::Mood { .. })).collect();
             assert_eq!(moods.len(), 1, "{}", frame.class);
-            let temper = we_mind::mind::mood::temper(e.st.seed, who);
-            let mind = |e: &Engine<MemStore>| {
-                let m = &e.st.people.get(who).unwrap().mind;
-                (m.mood_at(temper, e.st.now.minute().0, &e.or.mind.mood), m.events.len())
-            };
-            let ((p0, a0), n0) = mind(&e);
-            apply(&mut e, Owner::Body, who, moods.remove(0));
-            assert!(gaps(&e).is_empty(), "{}: {:?}", frame.class, e.st.gaps);
-            assert_eq!(mind(&e), ((p0 + want, a0), n0 + 1), "{}", frame.class);
+            let ((p0, a0), mut known) = (mood(&e, who), memories(&e, who));
+            let class = format!("food.{}", frame.class);
+            apply(&mut e, who, &class, moods);
+            assert!(gaps(&e).is_empty(), "{class}: {:?}", e.st.gaps);
+            assert_eq!(mood(&e, who), (p0 + want, a0), "{class}");
+            known.push((class, None));
+            assert_eq!(memories(&e, who), known);
         }
+    }
+
+    /// The mood steps of the body-care table move the mind like those of play/art/faith, also when
+    /// they waited for the end of a long act, and both sides remember the act and each other. A
+    /// step with no decided size stays a gap.
+    #[test]
+    fn the_mood_steps_of_body_care_reach_the_mind() {
+        let (mut e, who) = bare(97);
+        let other = e.st.people.keys().find(|p| *p != who).unwrap();
+        let step = i16::try_from(fx_mood("p", "improve").unwrap().1).unwrap();
+        let (mut mine, mut theirs) = (memories(&e, who), memories(&e, other));
+        let ((p0, a0), (q0, b0)) = (mood(&e, who), mood(&e, other));
+
+        let then = care_rows("rest", who, None);
+        apply(&mut e, who, "body_care.rest", vec![MatEffect::Process { left_s: 0.0, attend: true, then }]);
+        assert_eq!((mood(&e, who), memories(&e, who)), ((p0, a0), mine.clone()), "still resting");
+        e.residue_due();
+        mine.push(("body_care.rest".into(), None));
+        assert_eq!((mood(&e, who), memories(&e, who)), ((p0 + step, a0), mine.clone()));
+
+        apply(&mut e, who, "body_care.play_with", care_rows("play_with", who, Some(other)));
+        mine.push(("body_care.play_with".into(), Some(other)));
+        theirs.push(("body_care.play_with".into(), Some(who)));
+        assert_eq!((mood(&e, who), memories(&e, who)), ((p0 + 2 * step, a0), mine.clone()));
+        assert_eq!((mood(&e, other), memories(&e, other)), ((q0 + step, b0), theirs.clone()));
+        assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+
+        // Soothing: the pleasure has a size, the "calm" of the arousal has none.
+        apply(&mut e, who, "body_care.soothe", care_rows("soothe", who, Some(other)));
+        theirs.push(("body_care.soothe".into(), Some(who)));
+        assert_eq!((mood(&e, other), memories(&e, other)), ((q0 + 2 * step, b0), theirs));
+        assert_eq!((mood(&e, who), memories(&e, who)), ((p0 + 2 * step, a0), mine));
+        assert_eq!(gaps(&e), ["body:symbolic"]);
     }
 
     /// One state per thing: food that spoils loses the open state an act left on it ("cut"), so
@@ -585,16 +690,16 @@ mod tests {
         assert!(e.apply_one(cut_it.clone(), now), "{:?}", e.st.gaps);
         // Food still good keeps it.
         let fresh = food::new_state("bread", &[FoodLabel::Sliced], 0.0);
-        apply(&mut e, Owner::Things, who, MatEffect::FoodSet { thing: id.clone(), state: fresh });
+        apply(&mut e, who, "food.cut", vec![MatEffect::FoodSet { thing: id.clone(), state: fresh }]);
         assert_eq!(seen(&mut e).as_deref(), Some("cut"));
         let rotten = food::new_state("bread", &[], super::super::typed::spoiled_from());
-        apply(&mut e, Owner::Things, who, MatEffect::FoodSet { thing: id.clone(), state: rotten });
+        apply(&mut e, who, "food.cut", vec![MatEffect::FoodSet { thing: id.clone(), state: rotten }]);
         assert_eq!(e.st.entity_states.get(&id), None);
         assert_eq!(seen(&mut e).as_deref(), Some("broken"));
 
         assert!(e.apply_one(cut_it, now), "{:?}", e.st.gaps);
         assert_eq!(e.st.entity_states.get(&id), Some(&cut));
-        apply(&mut e, Owner::Things, who, MatEffect::Consumed { thing: id.clone(), kg: None, count: None });
+        apply(&mut e, who, "food.eat", vec![MatEffect::Consumed { thing: id.clone(), kg: None, count: None }]);
         assert!(e.st.items.get(bread).is_none());
         assert_eq!(e.st.entity_states.get(&id), None);
         assert!(!e.acts_ext.food.contains_key(&bread));

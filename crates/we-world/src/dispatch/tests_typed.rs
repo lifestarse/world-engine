@@ -112,7 +112,7 @@ fn chilled_food_lands_when_its_process_is_due() {
     let ext = e.acts_ext.clone();
     let bytes = e.snapshot_bytes().unwrap();
     e.acts_ext = ActsExt::default();
-    e.load_snapshot(&bytes).unwrap();
+    e.load_snapshot(crate::persist::decode_snapshot(&bytes).unwrap()).unwrap();
     assert_eq!(e.acts_ext, ext);
     e.detach(c).unwrap();
     let wait_s = due - clock_s(e.st.now) + 120.0;
@@ -177,7 +177,7 @@ fn cut_stick_with_knife_runs_the_craft_engine() {
 }
 
 /// A body-care act is staged with the body facts of the world and runs the body-care engine:
-/// its symbolic body deltas, which no world store takes yet, are reported, not dropped.
+/// its symbolic body states, which no world store takes yet, are reported, not dropped.
 #[test]
 fn body_care_act_runs_the_body_care_engine() {
     let mut e = bare(76, 3);
@@ -260,14 +260,14 @@ fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
 /// Moods and ties of a typed social outcome reach the mind stores.
 #[test]
 fn social_mood_and_tie_rows_reach_the_mind() {
-    use we_acts_social::common::{MoodAxis as SocMood, SocEffect, TieAxis};
+    use we_acts_social::common::{MoodAxis, SocEffect, TieAxis};
     let mut e = bare(79, 3);
     let people: Vec<PersonId> = e.st.people.keys().take(2).collect();
     let (a, b) = (people[0], people[1]);
     let cls = ClassId::new("talk_society.praise").unwrap();
     let mood = |e: &Engine<MemStore>| format!("{:?}", e.st.people.get(a).unwrap().mind.mood);
     let mood0 = mood(&e);
-    e.apply_soc(&cls, &[SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Pleasure, delta: 20 }], None, e.st.now);
+    e.apply_soc(&cls, &[SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: MoodAxis::Pleasure, delta: 20 }], None, e.st.now);
     assert_ne!(mood(&e), mood0, "gaps {:?}", e.st.gaps);
     let tie0 = e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0);
     e.apply_soc(&cls, &[SocEffect::Tie { who: TargetRef::Actor(ActorId::Person(a)), toward: ActorId::Person(b), axis: TieAxis::Close, delta: 1 }], None, e.st.now);
@@ -283,7 +283,7 @@ fn social_mood_and_tie_rows_reach_the_mind() {
     // spec-mind-perc:F1: a stress mood reaches mood.stress_add (it used to be a gap).
     let now = e.st.now;
     let stress0 = e.st.people.get(a).unwrap().mind.stress_at(now.minute().0, &e.or.mind.mood);
-    e.apply_soc(&cls, &[SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Stress, delta: 200 }], None, now);
+    e.apply_soc(&cls, &[SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: MoodAxis::Stress, delta: 200 }], None, now);
     assert!(!gaps(&e, "world.acts.social").iter().any(|g| g == "talk_society.praise:mood"), "{:?}", e.st.gaps);
     assert!(e.st.people.get(a).unwrap().mind.stress_at(now.minute().0, &e.or.mind.mood) > stress0, "gaps {:?}", e.st.gaps);
 }
@@ -337,6 +337,94 @@ fn only_a_gift_of_an_own_thing_changes_its_owner() {
     }
 }
 
+/// Moves everything a person carries into his bag, so that his hands are free.
+fn empty_hands(e: &mut Engine<MemStore>, who: PersonId) {
+    let me = ActorId::Person(who);
+    let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+    for id in carried {
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+    }
+}
+
+/// s13 8.3.5: the stake of a game goes into the winner's hand and is his; the stake of a third
+/// person changes hands and keeps its owner (s13 6.3.7).
+#[test]
+fn the_stake_of_a_game_goes_to_the_winner() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::Role;
+    let mut e = bare(86, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let me = ActorId::Person(who);
+    let others: Vec<ActorId> = e.st.people.keys().filter(|p| *p != who).map(ActorId::Person).collect();
+    let (to, third) = (others[0], others[1]);
+    let dice = give(&mut e, who, ItemKind::Misc, "dice", 0.02, PersonSlot::Bag);
+    // Of the actor's own stake and of the third person's: a game won and a game lost each.
+    for owner in [me, third] {
+        let (mut won, mut lost) = (false, false);
+        for _ in 0..60 {
+            if won && lost {
+                break;
+            }
+            empty_hands(&mut e, who);
+            e.st.items.get_mut(dice).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            let stake = give(&mut e, who, ItemKind::Misc, "ring", 0.01, PersonSlot::Bag);
+            e.st.items.get_mut(stake).unwrap().owner = Some(owner);
+            let mut f = frame_on(&mut e, c, "play_art_faith.dice", &[(Role::Patient, dice), (Role::Instrument, dice), (Role::Material, stake)]);
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(to));
+            f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+            let r = e.dispatch_free_in(c, who, &f, None);
+            assert!(e.st.acts.log.last().is_some_and(|l| l.ok), "the game was played: {r:?} log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+            *(if r.done { &mut won } else { &mut lost }) = true;
+            let winner = if r.done { me } else { to };
+            let it = e.st.items.get(stake).unwrap();
+            assert_eq!(it.at, ItemAt::Person { slot: PersonSlot::Hand, holder: winner }, "gaps {:?}", e.st.gaps);
+            assert_eq!(it.owner, Some(if owner == me { winner } else { third }), "won {}", r.done);
+        }
+        assert!(won && lost, "60 games: won {won}, lost {lost}");
+    }
+    let left = gaps(&e, "world.acts.social");
+    assert!(!left.iter().any(|g| g.ends_with(":item") || g.ends_with(":owner")), "{left:?}");
+}
+
+/// s13 6.3.3: a bought thing comes into the buyer's hand and is his; s13 7: an agreement over a thing
+/// moves nothing.
+#[test]
+fn buying_brings_the_thing_and_negotiating_does_not() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::{PlaceSlot, Role};
+    let mut e = bare(87, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    empty_hands(&mut e, who);
+    let me = ActorId::Person(who);
+    let seller = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
+    let place = e.st.whereabouts.place_of(me).unwrap();
+    // On the seller's stall.
+    let stall = ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None };
+    let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+    let it = e.st.items.get_mut(bread).unwrap();
+    (it.at, it.owner) = (stall.clone(), Some(seller));
+    let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(seller));
+    // The skill roll may fail; a failed act changes nothing.
+    let run = |e: &mut Engine<MemStore>, class: &str| {
+        let mut f = frame_on(e, c, class, &[(Role::Patient, bread)]);
+        f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+        for _ in 0..40 {
+            let r = e.dispatch_free_in(c, who, &f, None);
+            let it = e.st.items.get(bread).unwrap();
+            let now = (it.at.clone(), it.owner);
+            if r.done {
+                return now;
+            }
+            assert_eq!(now, (stall.clone(), Some(seller)), "{class} failed");
+        }
+        panic!("no {class} succeeded: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+    };
+    assert_eq!(run(&mut e, "talk_society.negotiate"), (stall.clone(), Some(seller)));
+    assert_eq!(run(&mut e, "things_exchange.buy"), (ItemAt::Person { slot: PersonSlot::Hand, holder: me }, Some(me)));
+}
+
 /// A broken rope mended by the craft engine is whole. The core steps of the act say "attached" and
 /// "made of the rope" first; its thing is made by the residue, so the rope is not used up and its
 /// new state must stand, for an act done at once and for the late contract of a long one.
@@ -379,6 +467,7 @@ fn a_mended_thing_is_whole() {
     let whole = |e: &Engine<MemStore>, rope: ItemId| {
         assert_eq!(e.st.items.get(rope).map(|it| it.state), Some(ItemState::Whole), "gaps {:?}", e.st.gaps);
         assert_eq!(e.st.entity_states.get(&TargetRef::Item(rope)), None);
+        assert!(!e.st.attached.contains(&rope), "what mended it is part of it");
     };
     whole(&e, rope);
 

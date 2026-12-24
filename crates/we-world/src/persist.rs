@@ -31,19 +31,30 @@ pub fn check_snapshot_format(bytes: &[u8]) -> Result<(), LoadError> {
     }
     let have: FormatOnly =
         canon::from_json_bytes(bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
-    if have.format != SNAPSHOT_FORMAT {
-        return Err(LoadError::VersionMismatch {
-            save: format!("snapshot format {}", have.format),
-            engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
-        });
-    }
-    Ok(())
+    this_format(have.format)
 }
 
-/// Decodes a snapshot of this build's format.
-fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, LoadError> {
-    check_snapshot_format(bytes)?;
-    canon::from_json_bytes(bytes).map_err(|e| LoadError::Snapshot(e.to_string()))
+/// The one comparison of a stored format number with this build's.
+fn this_format(format: u32) -> Result<(), LoadError> {
+    if format == SNAPSHOT_FORMAT {
+        return Ok(());
+    }
+    Err(LoadError::VersionMismatch {
+        save: format!("snapshot format {format}"),
+        engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+    })
+}
+
+/// Decodes a snapshot of this build's format. The bytes are parsed once; only when they do not
+/// decode are they read again for the number, which tells another layout from a damaged snapshot.
+pub(crate) fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, LoadError> {
+    match canon::from_json_bytes::<Snapshot>(bytes) {
+        Ok(snap) => this_format(snap.format).map(|()| snap),
+        Err(e) => {
+            check_snapshot_format(bytes)?;
+            Err(LoadError::Snapshot(e.to_string()))
+        }
+    }
 }
 
 impl<S: EventStore> Engine<S> {
@@ -130,7 +141,7 @@ impl<S: EventStore> Engine<S> {
             acts_ext: Default::default(),
         };
         e.or.cfg = e.cfg.sim.clone();
-        e.load_snapshot(&bytes).map_err(LoadError::Snapshot)?;
+        e.load_snapshot(snap).map_err(LoadError::Snapshot)?;
         // Only the rows after the mark of the loaded snapshot are read and replayed (T6): the
         // log before it is not read a second time. The latest mark is always on the live line
         // (a rollback appends its own after the branch row).
@@ -312,6 +323,7 @@ impl<S: EventStore> Engine<S> {
         }
         let kept = self.record.kept_snapshot(to)?;
         let probe = decode_snapshot(&kept).map_err(|e| match e {
+            LoadError::VersionMismatch { save, engine } => RollbackError::VersionMismatch { save, engine },
             LoadError::Snapshot(m) => RollbackError::Snapshot(m),
             other => RollbackError::Snapshot(other.to_string()),
         })?;
@@ -319,9 +331,9 @@ impl<S: EventStore> Engine<S> {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
         let at = self.st.now;
-        let bytes = self.record.rewind(to, at)?;
-        self.load_snapshot(&bytes)
-            .map_err(RollbackError::Snapshot)?;
+        // The rewind makes the bytes decoded above the current snapshot.
+        self.record.rewind(to, at)?;
+        self.load_snapshot(probe).map_err(RollbackError::Snapshot)?;
         self.rows_since_snapshot = 0;
         let fingerprint = self
             .fingerprint()
@@ -449,42 +461,29 @@ mod tests {
     use we_core::id::WorldSeed;
     use we_core::record::{MemStore, SnapshotWrite};
 
-    /// Replaces the current snapshot of a closed save by an edited copy; the record stays valid.
-    fn rewrite(store: MemStore, change: impl FnOnce(&mut serde_json::Value)) -> MemStore {
-        let mut r = Record::open(store).unwrap();
-        let bytes = r.load_snapshot().unwrap().expect("a closed save has a snapshot");
-        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).unwrap();
-        change(&mut v);
-        let bytes = canon::to_canon_bytes(&v).unwrap();
-        r.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
-        r.into_store()
-    }
-
-    /// ARCHITECTURE.md 10.2: a save of another snapshot format is a version mismatch, also when
-    /// its state no longer decodes; a damaged snapshot of this format is not.
+    /// ARCHITECTURE.md 10.2: a save point of another snapshot format is a version mismatch, as on
+    /// open, and it is refused before the record is rewound: the world stays as it was.
     #[test]
-    fn another_snapshot_format_is_a_version_mismatch() {
+    fn a_save_point_of_another_snapshot_format_is_not_restored() {
         let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
         spec.persons = 2;
         let mut e = Engine::genesis(WorldSeed(86), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
-        e.close().unwrap();
-        let base = e.into_store();
-        let old = SNAPSHOT_FORMAT - 1;
-        let open = |store: MemStore| Engine::open(store, None).map(|_| ());
-        let mismatch = |store: MemStore| match open(store) {
-            Err(LoadError::VersionMismatch { save, engine }) => {
-                assert_eq!(save, format!("snapshot format {old}"));
+        let sp = e.save_point().unwrap();
+        let mut v: serde_json::Value = canon::from_json_bytes(&e.record.kept_snapshot(sp).unwrap()).unwrap();
+        v["format"] = serde_json::json!(SNAPSHOT_FORMAT - 1);
+        // Its state no longer decodes: the format is named, not the bad field.
+        v["state"] = serde_json::json!("another layout");
+        let bytes = canon::to_canon_bytes(&v).unwrap();
+        let old = e.record.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap().seq;
+        let before = (e.fingerprint().unwrap(), e.now(), e.head());
+        match e.rollback(old) {
+            Err(RollbackError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, format!("snapshot format {}", SNAPSHOT_FORMAT - 1));
                 assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
             }
             other => panic!("expected a version mismatch, got {other:?}"),
-        };
-        mismatch(rewrite(base.clone(), |v| v["format"] = serde_json::json!(old)));
-        mismatch(rewrite(base.clone(), |v| {
-            v["format"] = serde_json::json!(old);
-            v["state"] = serde_json::json!("another layout");
-        }));
-        let damaged = open(rewrite(base.clone(), |v| v["state"] = serde_json::json!("damaged")));
-        assert!(matches!(damaged, Err(LoadError::Snapshot(_))), "{damaged:?}");
-        open(base).unwrap();
+        }
+        assert_eq!((e.fingerprint().unwrap(), e.now(), e.head()), before);
+        e.rollback(sp).unwrap();
     }
 }

@@ -14,6 +14,7 @@ use we_core::rng::Stream;
 use we_core::scale::{BodyPart, Degree, Difficulty, SkillId};
 
 pub use we_contracts::actions::TargetRef as Ent;
+pub use we_contracts::scales::MoodAxis;
 
 /// RNG domain of this crate (keyed family rolls).
 pub const DOMAIN: we_core::rng::Domain = we_core::rng::Domain("acts_social");
@@ -300,15 +301,6 @@ impl TieAxis {
             TieAxis::Fear => "fear",
         }
     }
-}
-
-/// Mood axes (mind spec: pleasure, arousal, stress).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MoodAxis {
-    Pleasure,
-    Arousal,
-    Stress,
 }
 
 /// A typed value in a state or knowledge effect.

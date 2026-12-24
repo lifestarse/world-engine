@@ -102,7 +102,8 @@ Pass 5 (review fixes):
   `a_trace_without_a_valid_key_is_a_gap`, we-acts-social `lower_trace_refuses_a_key_that_is_no_trace_key`). The trace also carries the
   sense of its row in the family trace table (`family::trace_channel`), and the class-table path gives it the lifetime the typed
   engine would (test `generic_traces_keep_the_life_and_sense_of_their_family`).
-- PARTLY: item 3 - now lowered by `contract.rs`: Stress mood (`mood_axis` is total; we-mind sends it to `mood.stress_add`), Owner of
+- PARTLY: item 3 - now lowered by `contract.rs`: Stress mood (`SocEffect::Mood` carries the contract `MoodAxis`,
+  re-exported from `common`; we-mind sends it to `mood.stress_add`), Owner of
   an item (`Effect::ItemOwner`, also to nobody) and, in `lower_outcome_in`, open states of items and of other things
   (`Effect::EntityState`; place states stay `PlaceState`, closed item keys `ItemState`, a plain "hidden"
   `ItemHidden`). `IdSource` / `SeqIds` are re-exported from we-contracts. we-sim applies the new effects.
@@ -113,17 +114,28 @@ Pass 5 (review fixes):
   contract key, things made with no known place, things made on something (except a text written on an item), and mind rows (tie, mood, skill, need,
   knowledge) of an actor that is not a person.
 - NOTE: we-world does not call `lower_outcome` / `lower_outcome_in`. It takes the typed outcome (`take_outcome`) and
-  `dispatch/social.rs` routes Mood, Tie and an Owner given up to nobody through `contract::lower_one`; a row it cannot route is the
-  gap `world.acts.social`.
+  `dispatch/social.rs` routes Mood, Tie, an Owner given up to nobody, a plain "hidden" of an item (set and cleared) and Known
+  through `contract::lower_one`; a row it cannot route is the gap `world.acts.social`. A heard fact ("said.p2.oath", "gift.p2")
+  names its teller, whom `known_teller` reads from the key; without one the knowledge store refuses it. Inferred facts
+  ("reckon:*") carry no bases and are refused too (gap `world.acts.social.apply`).
+- NOTE: the audience rows of a play/art/faith act reach who watches it (we-world test `a_full_rite_relieves_its_audience`,
+  DECISIONS.md 27).
 - NOTE: what produces these rows in a running world. Only play/art/faith is staged, and `paf::resolve` writes its moods as symbolic
   rows (`Fx{what: "mood", key: "p" | "a" | "stress"}`), never as `SocEffect::Mood`. we-world `fx_mood` gives each step its size
   (DECISIONS.md, "One step of a symbolic mood row") and sends it to the mind, so a staged act moves stress (test
   `a_play_art_faith_act_relieves_stress`). The omen of a divination is no mood axis and stays a gap. The talk engine, the only
   one that writes `SocEffect::Mood` itself (pleasure only), is not staged (item 2), and neither are the engines that write actor flags.
 - NOTE: `family::lower_act` leaves a State row with values (who stole it, when) in the typed outcome; the world records it as the gap
-  `world.acts.social` (`<class>:state`, we-world test `a_social_state_with_values_is_a_gap`).
+  `world.acts.social` (`<class>:state`, we-world test `a_social_state_with_values_is_a_gap`). It also leaves there the flags of an
+  actor (the same gap, test `flags_of_an_actor_are_gaps`), "hidden" of an item, a fact with values or not seen, and an item put
+  in another slot than the hand.
 - NOTE: things_exchange give, lend and return keep the owner (`ClassMeta.keep_owner`, s13 6.3.7; we-world test
   `only_a_gift_of_an_own_thing_changes_its_owner`). A lend on the class-table path still records no debt.
+  `talk_society.negotiate` has no `exchange` step, so it moves nothing. A class-table `buy` brings the thing to the actor and makes
+  it his (`ClassMeta.to_actor`; test `buying_brings_the_thing_and_negotiating_does_not`). The stake of a game goes into the
+  winner's hand with its ownership, unless it is a third person's (test `the_stake_of_a_game_goes_to_the_winner`).
+- OPEN: until the things family is staged, a class-table `buy` or `sell` moves no money, and `barter` does not hand over the
+  `material`.
 - NEW, item 13 - **we-contracts: clearing an entity state.** `Effect::EntityState` only sets a key, so a State row with `on: false` has no
   contract form and stays kept.
 - NOTE: the state a core act leaves on a person or a place ("groomed", "clean") is stored in the world and is in the facts of the
@@ -135,6 +147,6 @@ Pass 5 (review fixes):
 - NEW, item 12 - **we-acts: typed rows of an act that becomes a long process.** The staged engine runs when the act starts. A process
   keeps only its `ActEffect` rows until the work is done, so nothing holds the family's moods and ties (and the other rows with no
   `ActEffect`) until then. They are not applied at the start: each is the gap `world.acts.social` (`<class>:going:<row>`, test
-  `a_going_act_moves_no_mood_yet`). Request: a process that carries the typed outcome (or `ActEffect` variants for Mood and Tie),
+  `a_going_act_moves_no_mood_yet`; dispatched: `a_dispatched_long_act_moves_no_mood_at_its_start`). Request: a process that carries the typed outcome (or `ActEffect` variants for Mood and Tie),
   handed back when it finishes or is interrupted.
 - OPEN: items 2, 3 (the kept rows above), 6, 11, 12, 13.

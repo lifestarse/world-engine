@@ -185,9 +185,13 @@ fn entity_state_owner_and_trace_key_are_applied() {
     assert!(st.items.get(old).is_none());
     assert_eq!(st.entity_states.get(&EntityId::Item(old)), None);
     crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: None, to: loose.clone() }], None, at).expect("loose again");
-    // The store survives a snapshot round trip.
+    let attached = StateKey::new("attached").expect("key");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: None, to: attached }], None, at).expect("attached");
+    // Both stores survive a snapshot round trip.
     let back: WorldState = serde_json::from_slice(&st.snapshot().expect("snapshot")).expect("restore");
     assert_eq!(back.entity_states, st.entity_states);
+    assert_eq!(back.entity_states.get(&EntityId::Item(item)), Some(&loose), "attached holds next to the open state");
+    assert!(back.attached.contains(&item) && back.attached == st.attached);
     let key = TraceKey::new("rope_bits").expect("key");
     crate::effects::apply_effects(&mut st, &or, &[Effect::Trace { place, kind: TraceKind::Debris, key: key.clone(), channel: Channel::Smell, by: me, life: we_core::time::Span::hours(1) }], None, at).expect("trace");
     let alive = st.acts.traces_at(place, at, None);

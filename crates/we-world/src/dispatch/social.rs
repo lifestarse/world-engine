@@ -3,25 +3,28 @@
 //! The world stages the typed facts of a social act on its family adapter
 //! (`SocialFamily::stage`) right before the attempt; the adapter's hooks then run the full typed
 //! engine with the pipeline's own roll, append what `we_acts::ActEffect` can carry (posture,
-//! states, owner changes, learned facts, traces) to the pipeline's effects and keep the typed
-//! outcome. After the attempt the world takes that outcome (`SocialFamily::take_outcome`) and
-//! routes the rest to its owners: moods and ties to the mind, an item given up to nobody to the
-//! item record (`Effect::ItemOwner`; a new owner goes with the pipeline's owner change), offences
-//! to the law. The rows are lowered by the family's own `contract::lower_one`. The mind rows of
-//! one act go as one batch under the name of the act, so each person moved keeps one memory of
-//! it, weighed by the summed deltas (s07 3.3). A mood row of the play/art/faith table is an
-//! ordinal step ("improve", "relieve"); `fx_mood` gives it its size. A row whose owner the world
-//! has no store or no contract effect for (money and goods between parties, society records, the
-//! other symbolic play/art/faith deltas, estimates, requests, processes, a trace whose key is no
-//! `TraceKey`) is recorded as the gap `world.acts.social`, never dropped silently. So are the
+//! states, things handed to a person, owner changes, bare facts that were seen, traces) to the
+//! pipeline's effects and keep the typed outcome. After the attempt the world takes that outcome
+//! (`SocialFamily::take_outcome`) and routes the rest to its owners: moods and ties to the mind,
+//! an item given up to nobody or hidden to the item record (`Effect::ItemOwner`,
+//! `Effect::ItemHidden`; a new owner goes with the pipeline's owner change), facts with fields or
+//! not seen (heard) to the knowledge store, offences to the law. The rows are lowered by the
+//! family's own `contract::lower_one`. The mind rows of one act go as one batch
+//! under the name of the act, so each person moved keeps one memory of it, weighed by the summed
+//! deltas (s07 3.3). A mood row of the play/art/faith table is an ordinal step ("improve",
+//! "relieve"); `fx_mood` gives it its size. A row whose owner the world has no store or no
+//! contract effect for (money and goods between parties, society records, the other symbolic
+//! play/art/faith deltas, estimates, requests, processes, flags of an actor, a trace whose key is
+//! no `TraceKey`) is recorded as the gap `world.acts.social`, never dropped silently. So are the
 //! moods and ties of an act that became a long process: nobody holds them until the work is done,
 //! and they are not felt when it starts.
 //!
 //! Families staged here: play/art/faith, whose facts are optional by design (absent = unknown,
-//! never forbids). The violence, motion, knowledge, things/exchange and talk engines read facts
-//! the world does not model yet (body sheets of both sides, the place geometry, door and key
-//! records, beliefs of hearers); their acts take the class-table path and say why
-//! (`world.acts.typed`).
+//! never forbids). Its partners are the people the frame names, not everybody around: s13 8.3.8
+//! takes the partners out of the audience, and the first of them is the opponent (s13 8.3.5).
+//! The violence, motion, knowledge, things/exchange and talk engines read facts the world does
+//! not model yet (body sheets of both sides, the place geometry, door and key records, beliefs of
+//! hearers); their acts take the class-table path and say why (`world.acts.typed`).
 use super::residue::Staged;
 use super::typed::{class_key, NotStaged};
 use crate::engine::Engine;
@@ -30,7 +33,7 @@ use we_acts::{ActFamily, Facts};
 use we_acts_social::common::{Ent, MoodAxis, Outcome, RollCtx, SocEffect};
 use we_acts_social::contract::{effect_source, lower_one};
 use we_acts_social::family::{lower_act, lower_trace, SocialFamily, KNOWLEDGE, MOTION, PAF, TALK, THINGS, VIOLENCE};
-use we_acts_social::paf::{self, EKind, FxWhat, PafFacts, PafFrame};
+use we_acts_social::paf::{self, EKind, FxWhat, PafClass, PafFacts, PafFrame};
 use we_acts_social::staging::Staged as SocStaged;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, RoleFill};
@@ -50,8 +53,10 @@ const STEP_PLEASURE: i32 = 20;
 const STEP_AROUSAL: i32 = 10;
 const STEP_STRESS: i32 = 10;
 
-/// The axis and the size of a symbolic mood row; None = no mood axis or step ("omen").
-fn fx_mood(key: &str, delta: &str) -> Option<(MoodAxis, i32)> {
+/// The axis and the size of a symbolic mood row, of the play/art/faith and the body-care tables
+/// (`super::residue`). None = no mood axis ("omen"), or a step without a decided size ("calm",
+/// "calm_if_welcome", "improve_if_welcome", "worsen" of arousal).
+pub(super) fn fx_mood(key: &str, delta: &str) -> Option<(MoodAxis, i32)> {
     Some(match (key, delta) {
         ("p", "improve") => (MoodAxis::Pleasure, STEP_PLEASURE),
         ("p", "improve_much") => (MoodAxis::Pleasure, 2 * STEP_PLEASURE),
@@ -73,6 +78,10 @@ fn lower_soc(e: &SocEffect) -> Option<Vec<Effect>> {
         SocEffect::Tie { who: Ent::Actor(a), toward, .. } if a == toward => None,
         // An owner given up with no new one (a new owner went with the pipeline's owner change).
         SocEffect::Mood { .. } | SocEffect::Tie { .. } | SocEffect::Owner { to: None, .. } => lower_one(e),
+        // Hidden and shown again; how well it is hidden has no field in the item record.
+        SocEffect::State { who: Ent::Item(_), key, vals, .. } if key == "hidden" && vals.is_empty() => lower_one(e),
+        // What the pipeline's bare `Learn` cannot say: the fields of a fact, who told it.
+        SocEffect::Known { .. } => lower_one(e),
         SocEffect::Fx { who, what, key, delta } if what == FxWhat::Mood.key() => {
             let (axis, delta) = fx_mood(key, delta)?;
             lower_one(&SocEffect::Mood { who: who.clone(), axis, delta })
@@ -155,7 +164,16 @@ impl<S: EventStore> Engine<S> {
         let fid = fam.id();
         let family = fid.as_str();
         let cls = class_key(&af.cls, family);
-        let staged = match self.social_typed(family, cls, person, af, facts, step_s) {
+        let typed = self.social_typed(family, cls, person, af, facts, step_s);
+        // The social hooks know the actor from the facts' Myself entity
+        // (`we_acts_social::family::actor_of`): they find his staging by it, and on the class-table
+        // path whose traces to lay and who the buyer is. A frame that does not name him has none.
+        let actor = ActorId::Person(person);
+        let me = TargetRef::Actor(actor);
+        let state = self.open_state(&me).cloned();
+        let myself = super::role_entity(&self.acts.catalog, actor, EntityKind::Myself, &me, state, None);
+        facts.act.entities.entry(me).or_insert(myself);
+        let staged = match typed {
             Ok(s) => s,
             Err(why) => {
                 self.gap("world.acts.typed", why);
@@ -165,14 +183,6 @@ impl<S: EventStore> Engine<S> {
         let target = other_party(&staged, af);
         match fam.stage(staged) {
             Ok(_) => {
-                // The social hooks find the staging by the actor of the facts' Myself entity
-                // (`we_acts_social::family::actor_of`); a frame that does not name the actor
-                // has none.
-                let actor = ActorId::Person(person);
-                let me = TargetRef::Actor(actor);
-                let state = self.open_state(&me).cloned();
-                let myself = super::role_entity(&self.acts.catalog, actor, EntityKind::Myself, &me, state, None);
-                facts.act.entities.entry(me).or_insert(myself);
                 Staged::Social { idx, target }
             }
             Err(e) => {
@@ -210,7 +220,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Typed facts of a play/art/faith act (s13 9): the body flags and free hands, what the act
-    /// sees with its kinds and owners, the people at the place as partners and audience, the
+    /// sees with its kinds and owners, the partners (`partners_of`) and the people who watch, the
     /// local day. The props of things in the family's own vocabulary ("sacred", "playable"),
     /// local customs, bans and the calendar of feasts are not in the world and stay unknown.
     fn paf_typed(
@@ -221,9 +231,9 @@ impl<S: EventStore> Engine<S> {
         facts: &Facts,
         step_s: Option<f64>,
     ) -> Result<(PafFrame, PafFacts), NotStaged> {
-        if paf::class(cls).is_none() {
+        let Some(class) = paf::class(cls) else {
             return Err(format!("{PAF}.{cls}: not a class of the play/art/faith table"));
-        }
+        };
         let me = ActorId::Person(person);
         let mut f = PafFrame::new(cls, me);
         f.patient = role_of(af, Role::Patient);
@@ -267,22 +277,48 @@ impl<S: EventStore> Engine<S> {
                 x.owners.insert(id.clone(), o);
             }
         }
-        if let Some(here) = facts.act.place.id {
-            // The dead take no part, and who sleeps or is out cold watches nothing.
-            let mut people: Vec<ActorId> = self.st.whereabouts.who_at(here);
-            people.retain(|a| a.person().is_none_or(|p| self.st.people.get(p).is_some_and(|q| q.core.alive)));
-            x.audience = Some(people.iter().copied().filter(|a| *a != me && self.attends(*a)).collect());
-            x.partners = Some(people);
-        }
+        // The engine takes the partners out of the audience itself (`paf::resolve`).
+        x.audience = facts.act.place.id.map(|here| {
+            let mut v = self.st.whereabouts.who_at(here);
+            v.retain(|a| *a != me && self.attends(*a));
+            v
+        });
+        x.partners = self.partners_of(class, &f, x.audience.as_deref());
         Ok((f, x))
     }
 
-    /// Whether somebody at the place can watch: not asleep and conscious. A person whose body is
-    /// not modelled yet, or a beast, is taken to be awake.
+    /// The partners of a play/art/faith act: the living people the frame names, the recipient
+    /// before the patient, so that a challenged person is the opponent whoever else is around. An
+    /// act that cannot be done alone (s13 8.3.4 "partner") and names nobody is done with the
+    /// people who attend. Any other act that names nobody has no known partner (None), and who
+    /// is around only watches.
+    fn partners_of(&self, class: &PafClass, f: &PafFrame, attending: Option<&[ActorId]>) -> Option<Vec<ActorId>> {
+        let patient = f.patient.as_ref().and_then(person_of).map(ActorId::Person);
+        let mut named: Vec<ActorId> = f.recipient.into_iter().chain(patient).filter(|a| *a != f.actor).collect();
+        if !named.is_empty() {
+            named.dedup();
+            named.retain(|a| self.lives(*a));
+            return Some(named);
+        }
+        if class.needs.iter().any(|n| n == "partner") {
+            return attending.map(|v| v.iter().copied().filter(|a| a.person().is_some()).collect());
+        }
+        None
+    }
+
+    /// Whether an actor is alive as far as the world knows: a person by his record, a beast at a
+    /// place is taken to be.
+    fn lives(&self, a: ActorId) -> bool {
+        a.person().is_none_or(|p| self.st.people.get(p).is_some_and(|q| q.core.alive))
+    }
+
+    /// Whether somebody at the place can watch or join in: alive, conscious and not asleep. A
+    /// person whose body is not modelled yet, or a beast, is taken to be awake.
     fn attends(&self, a: ActorId) -> bool {
-        a.person()
-            .and_then(|p| self.st.people.get(p)?.body.as_ref())
-            .is_none_or(|b| b.vit.conscious() && !b.asleep())
+        self.lives(a)
+            && a.person()
+                .and_then(|p| self.st.people.get(p)?.body.as_ref())
+                .is_none_or(|b| b.vit.conscious() && !b.asleep())
     }
 
     /// After the attempt of a staged social act: drops a staging the pipeline refused before the
@@ -380,6 +416,7 @@ mod tests {
     use we_contracts::genesis::GenesisSpec;
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
+    use we_core::scale::Degree;
     use we_mind::mind::mood::{appraise, Emotion, MemoryEvent, StressAnchor};
 
     fn bare(seed: u64) -> Engine<MemStore> {
@@ -457,12 +494,75 @@ mod tests {
         let p = PersonId(1);
         let row = mood(p, MoodAxis::Pleasure, 5000);
         assert_eq!(lower_soc(&row), lower_one(&row));
-        assert_eq!(lower_soc(&row), Some(vec![Effect::Mood { who: p, axis: we_contracts::scales::MoodAxis::Pleasure, delta: 1000 }]));
+        assert_eq!(lower_soc(&row), Some(vec![Effect::Mood { who: p, axis: MoodAxis::Pleasure, delta: 1000 }]));
         let tie = SocEffect::Tie { who: ent(p), toward: ActorId::Person(p), axis: TieAxis::Trust, delta: 1 };
         assert_eq!(lower_soc(&tie), None);
         let item = we_core::id::ItemId(7);
         let given_up = SocEffect::Owner { item: Ent::Item(item), to: None };
         assert_eq!(lower_soc(&given_up), Some(vec![Effect::ItemOwner { item, to: None }]));
+    }
+
+    /// Hiding is a flag of the item record, set and cleared, and no open state of the thing; how well
+    /// it is hidden has no field there.
+    #[test]
+    fn a_hidden_thing_is_hidden_on_its_record() {
+        use we_acts_social::common::{vals, Val, Vals};
+        let mut e = bare(99);
+        let (a, _) = two(&e);
+        let me = ActorId::Person(a);
+        let hand = we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Hand, holder: me };
+        let ring = we_contracts::keys::SpecKey::new("ring").unwrap();
+        let item = e.st.items.create(&mut e.st.ids, we_contracts::scales::ItemKind::Misc, ring, 0.01, we_contracts::scales::ItemSize::Tiny, hand, Some(me));
+        let c = cls("things_exchange.hide");
+        let row = |on: bool, vals: Vals| SocEffect::State { who: Ent::Item(item), key: "hidden".into(), on, vals };
+        let now = e.st.now;
+        for on in [true, false] {
+            e.apply_soc(&c, &[row(on, Vals::new())], None, now);
+            assert_eq!(e.st.items.get(item).map(|it| it.hidden), Some(on), "gaps {:?}", e.st.gaps);
+        }
+        assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+        assert_eq!(e.st.entity_states.get(&Ent::Item(item)), None);
+        e.apply_soc(&c, &[row(true, vals(vec![("quality", Val::Int(2))]))], None, now);
+        assert_eq!(gaps(&e), ["things_exchange.hide:state"]);
+    }
+
+    /// A fact with fields is stored with them, a heard one with who told it.
+    #[test]
+    fn facts_of_a_social_act_reach_the_knowledge_store() {
+        use we_acts_social::common::{actor_key, vals, Val, Vals};
+        use we_contracts::keys::FactId;
+        use we_contracts::scales::MemorySource;
+        use we_perception::knowledge::Provenance;
+        let mut e = bare(100);
+        let (a, b) = two(&e);
+        let (me, teller) = (ActorId::Person(a), ActorId::Person(b));
+        let said = format!("said.{}.oath", actor_key(teller));
+        let now = e.st.now;
+        let known = |key: &str, vals: Vals| SocEffect::Known { who: me, key: key.into(), vals };
+        e.apply_soc(&cls("talk_society.swear"), &[known(&said, Vals::new()), known("mark:t2", vals(vec![("kind", Val::Text("notch".into()))]))], None, now);
+        assert!(!e.st.gaps.seen().any(|(c, _)| c.as_str().starts_with("world.acts.social") || c.as_str() == "sim.effects.learn"), "{:?}", e.st.gaps);
+        let belief = |key: &str| e.st.knowledge.belief(me, &FactId::new(key).unwrap(), now).expect("learned");
+        let heard = belief(&said);
+        assert_eq!(heard.source, MemorySource::Heard);
+        assert!(matches!(&heard.record.from, Provenance::One(t) if t.actor == Some(teller)), "{:?}", heard.record.from);
+        let fields = we_perception::knowledge::Value::from_json(&serde_json::json!({ "kind": "notch" })).unwrap();
+        assert_eq!(belief("mark:t2").value, fields);
+    }
+
+    /// Several flags of one actor hold at once, and no store keeps them: each is a gap, and none ends
+    /// up as his one open state.
+    #[test]
+    fn flags_of_an_actor_are_gaps() {
+        let mut e = bare(101);
+        let (a, _) = two(&e);
+        let flag = |key: &str| SocEffect::State { who: ent(a), key: key.into(), on: true, vals: Default::default() };
+        let now = e.st.now;
+        let c = cls("motion.ford");
+        let rows = [flag("in_water"), flag("swept")];
+        assert!(rows.iter().all(|r| !in_pipeline(r) && lower_soc(r).is_none()));
+        e.apply_soc(&c, &rows, None, now);
+        assert!(gaps(&e).iter().all(|g| g == "motion.ford:state") && !gaps(&e).is_empty(), "{:?}", e.st.gaps);
+        assert_eq!(e.st.entity_states.get(&ent(a)), None);
     }
 
     /// spec-mind-perc:F1 in a real run: an act whose table says it relieves stress does so, and
@@ -491,6 +591,21 @@ mod tests {
         let distress = appraise(Emotion::Distress, 1, &e.or.mind.mood).unwrap();
         assert_eq!((i32::from(joy.dp), i32::from(joy.da)), (STEP_PLEASURE, STEP_AROUSAL));
         assert_eq!((i32::from(distress.dp), i32::from(distress.stress)), (-STEP_PLEASURE, STEP_STRESS));
+        for (key, delta, want) in [
+            ("p", "improve", (MoodAxis::Pleasure, 20)),
+            ("p", "improve_much", (MoodAxis::Pleasure, 40)),
+            ("p", "worsen", (MoodAxis::Pleasure, -20)),
+            ("a", "up", (MoodAxis::Arousal, 10)),
+            ("a", "down", (MoodAxis::Arousal, -10)),
+            ("stress", "raise", (MoodAxis::Stress, 10)),
+            ("stress", "relieve", (MoodAxis::Stress, -10)),
+            ("stress", "relieve_much", (MoodAxis::Stress, -20)),
+        ] {
+            assert_eq!(fx_mood(key, delta), Some(want), "{key} {delta}");
+        }
+        for (key, delta) in [("p", "improve_if_welcome"), ("stress", "calm"), ("stress", "calm_if_welcome"), ("a", "worsen")] {
+            assert_eq!(fx_mood(key, delta), None, "{key} {delta}: no decided size");
+        }
         let rows: Vec<_> = paf::catalogue().iter().flat_map(|c| c.fx.values().flatten()).filter(|r| r.what == FxWhat::Mood).collect();
         assert!(!rows.is_empty());
         for r in rows {
@@ -544,41 +659,181 @@ mod tests {
         assert_eq!(gaps(&e), ["play_art_faith.dance:going:mood"]);
     }
 
-    /// The dead at the place are neither partners nor audience, a sleeper is no audience, and the
-    /// other party of a contest is its opponent.
+    /// Three people of the world at one place, in id order.
+    fn three_together(e: &mut Engine<MemStore>) -> [PersonId; 3] {
+        let v: Vec<PersonId> = e.st.people.keys().take(3).collect();
+        let here = e.st.whereabouts.place_of(ActorId::Person(v[0])).unwrap();
+        for p in [v[1], v[2]] {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(p), here));
+        }
+        [v[0], v[1], v[2]]
+    }
+
+    fn put_to_sleep(e: &mut Engine<MemStore>, p: PersonId) {
+        let ctx = e.st.step_ctx(p, e.st.now);
+        e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().fall_asleep(Some(60.0), None, &ctx, &mut Vec::new());
+    }
+
+    fn set_stress(e: &mut Engine<MemStore>, p: PersonId, v: i16) {
+        let m = e.st.now.minute().0;
+        e.st.people.get_mut(p).unwrap().mind.stress = StressAnchor { m, v };
+    }
+
+    fn stress(e: &Engine<MemStore>, p: PersonId) -> i16 {
+        e.st.people.get(p).unwrap().mind.stress.v
+    }
+
+    /// The staging of a play/art/faith act of `who`, who sees everybody its frame names.
+    fn paf_staged(e: &mut Engine<MemStore>, who: PersonId, class: &str, roles: &[(Role, PersonId)]) -> (SocStaged, ActFrame) {
+        let acts = std::sync::Arc::clone(&e.acts);
+        let af = frame_of(&cls(&format!("{PAF}.{class}")), roles);
+        let mut facts = e.act_facts(who, &acts.catalog);
+        for (_, p) in roles {
+            let seen = crate::dispatch::role_entity(&acts.catalog, ActorId::Person(who), EntityKind::Person, &ent(*p), None, None);
+            facts.act.entities.insert(ent(*p), seen);
+        }
+        (e.social_typed(PAF, class, who, &af, &facts, None).unwrap(), af)
+    }
+
+    fn partners_and_audience(s: &SocStaged) -> (Option<Vec<ActorId>>, Option<Vec<ActorId>>) {
+        let SocStaged::Paf { x, .. } = s else { panic!("{s:?}") };
+        (x.partners.clone(), x.audience.clone())
+    }
+
+    /// Who is around only watches an act that names nobody; an act that needs a partner is done
+    /// with him. The dead and the sleepers do neither.
     #[test]
     fn partners_audience_and_the_other_party() {
         let mut e = bare(95);
-        let v: Vec<PersonId> = e.st.people.keys().take(3).collect();
-        let (who, b, dead) = (v[0], v[1], v[2]);
-        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
-        for p in [b, dead] {
-            assert!(crate::engine::put(&mut e.st, ActorId::Person(p), here));
-        }
+        let [who, b, dead] = three_together(&mut e);
         e.st.people.get_mut(dead).unwrap().core.alive = false;
-        let acts = std::sync::Arc::clone(&e.acts);
-        let c = cls("play_art_faith.contest");
-        let af = frame_of(&c, &[]);
-        let staged = |e: &mut Engine<MemStore>| {
-            let facts = e.act_facts(who, &acts.catalog);
-            e.social_typed(PAF, "contest", who, &af, &facts, None).unwrap()
-        };
-        let sets = |s: &SocStaged| {
-            let SocStaged::Paf { x, .. } = s else { panic!("{s:?}") };
-            let has = |v: &Option<Vec<ActorId>>, p: PersonId| v.as_ref().unwrap().contains(&ActorId::Person(p));
-            (has(&x.partners, b), has(&x.audience, b), has(&x.partners, dead), has(&x.audience, dead))
-        };
-        let s = staged(&mut e);
-        assert_eq!(sets(&s), (true, true, false, false));
-        assert!(other_party(&s, &af).is_some_and(|p| p != who && p != dead));
-        let ctx = e.st.step_ctx(b, e.st.now);
-        e.st.people.get_mut(b).unwrap().body.as_mut().unwrap().fall_asleep(Some(60.0), None, &ctx, &mut Vec::new());
-        assert_eq!(sets(&staged(&mut e)), (true, false, false, false));
+        let only_b = Some(vec![ActorId::Person(b)]);
+
+        let (s, af) = paf_staged(&mut e, who, "lead_rite", &[]);
+        assert_eq!(partners_and_audience(&s), (None, only_b.clone()));
+        assert_eq!(other_party(&s, &af), None);
+        let (s, af) = paf_staged(&mut e, who, "contest", &[]);
+        assert_eq!(partners_and_audience(&s), (only_b.clone(), only_b));
+        assert_eq!(other_party(&s, &af), Some(b));
+
+        put_to_sleep(&mut e, b);
+        let (s, af) = paf_staged(&mut e, who, "contest", &[]);
+        assert_eq!(partners_and_audience(&s), (Some(vec![]), Some(vec![])));
+        assert_eq!(other_party(&s, &af), None);
+        assert!(s.refusal().is_some_and(|r| r.key == paf::PReason::Partner.key()), "nobody to compete with");
 
         // An act with no contest: the person it is done to, never the actor.
-        let facts = e.act_facts(who, &acts.catalog);
-        let muse = e.social_typed(PAF, "relax_muse", who, &af, &facts, None).unwrap();
+        let (muse, _) = paf_staged(&mut e, who, "relax_muse", &[]);
+        let c = cls("play_art_faith.relax_muse");
         assert_eq!(other_party(&muse, &frame_of(&c, &[(Role::Patient, who), (Role::Recipient, b)])), Some(b));
-        assert_eq!(other_party(&muse, &af), None);
+        assert_eq!(other_party(&muse, &frame_of(&c, &[])), None);
+    }
+
+    /// The challenged person is the opponent, not the first one at the place, awake or asleep;
+    /// the partner rows of the act are his alone.
+    #[test]
+    fn the_named_person_is_the_opponent() {
+        let mut e = bare(97);
+        let [first, named, who] = three_together(&mut e);
+        for asleep in [false, true] {
+            if asleep {
+                put_to_sleep(&mut e, first);
+            }
+            for role in [Role::Recipient, Role::Patient] {
+                let (s, af) = paf_staged(&mut e, who, "contest", &[(role, named)]);
+                assert_eq!(partners_and_audience(&s).0, Some(vec![ActorId::Person(named)]), "{role:?}");
+                assert_eq!(other_party(&s, &af), Some(named), "{role:?}");
+                let run = s.run_at(Degree::Great);
+                let o = run.outcome.unwrap();
+                let tied: Vec<&Ent> = o.effects.iter().filter_map(|x| match x {
+                    SocEffect::Fx { who, what, .. } if what == FxWhat::Tie.key() => Some(who),
+                    _ => None,
+                }).collect();
+                assert_eq!(tied, [&ent(named)], "{role:?} refusal {:?}", run.refusal);
+            }
+        }
+        // Nobody named: somebody who is awake, though the sleeper comes first.
+        let (s, af) = paf_staged(&mut e, who, "contest", &[]);
+        assert_eq!(other_party(&s, &af), Some(named));
+    }
+
+    /// The audience rows of a full rite reach who watches it, one memory each, and no sleeper.
+    #[test]
+    fn a_full_rite_relieves_its_audience() {
+        let mut e = bare(98);
+        let [who, watcher, sleeper] = three_together(&mut e);
+        put_to_sleep(&mut e, sleeper);
+        for p in [who, watcher, sleeper] {
+            set_stress(&mut e, p, 200);
+        }
+        let (s, af) = paf_staged(&mut e, who, "lead_rite", &[]);
+        let run = s.run_at(Degree::Great);
+        let o = run.outcome.unwrap();
+        let src = effect_source(af.cls.as_str(), ActorId::Person(who), None);
+        let now = e.st.now;
+        e.settle_outcome(&af.cls, &o, src.as_ref(), false, now);
+        assert_eq!(stress(&e, watcher), 200 - STEP_STRESS as i16, "refusal {:?} gaps {:?}", run.refusal, e.st.gaps);
+        let seen: Vec<_> = memories(&e, watcher, af.cls.as_str()).into_iter().map(|m| m.who).collect();
+        assert_eq!(seen, [Some(who)]);
+        for p in [who, sleeper] {
+            assert_eq!(stress(&e, p), 200);
+            assert!(memories(&e, p, af.cls.as_str()).is_empty());
+        }
+    }
+
+    /// A dispatched act done to or for somebody is remembered with him.
+    #[test]
+    fn a_dispatched_act_is_remembered_with_the_other_party() {
+        use we_contracts::control::{EntityRef, Handle};
+        let k = "play_art_faith.relax_muse";
+        for role in [Role::Recipient, Role::Patient] {
+            let mut e = bare(91);
+            let who = e.info().head.unwrap();
+            let other = e.st.people.keys().find(|p| *p != who).unwrap();
+            let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(other), here));
+            let c = e.attach(who, ControlMode::External).unwrap();
+            set_stress(&mut e, who, 200);
+            let h = e.sessions.get_mut(&c).unwrap().handle(crate::control::HKey::Actor(ActorId::Person(other)));
+            let frame = Frame { class: cls(k), roles: [(role, EntityRef::Stranger(Handle(h)))].into_iter().collect(), amount: None };
+            let r = e.dispatch_free_in(c, who, &frame, None);
+            let with: Vec<_> = memories(&e, who, k).into_iter().map(|m| m.who).collect();
+            assert_eq!(with, [Some(other)], "{role:?} {r:?} gaps {:?}", e.st.gaps);
+        }
+    }
+
+    /// The same act dispatched in a scene with a step shorter than its work is going: it has
+    /// relieved nothing yet, and what waits is reported.
+    #[test]
+    fn a_dispatched_long_act_moves_no_mood_at_its_start() {
+        use we_contracts::scales::{CastTier, SceneKind};
+        use we_contracts::scene::{CastRole, SceneSpec};
+        let mut e = bare(91);
+        let who = e.info().head.unwrap();
+        let other = e.st.people.keys().find(|p| *p != who).unwrap();
+        let place = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(other), place));
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let role = |p: PersonId| CastRole { actor: ActorId::Person(p), tier: CastTier::Lead, side: None, group: None, at_m: None, face_deg: None };
+        let spec = SceneSpec {
+            key: we_contracts::keys::SceneKey::new("t.long_muse").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: we_core::time::Span::seconds(20),
+            cast: vec![role(who), role(other)],
+            ends: vec![],
+            max_moments: 20,
+            beats: vec![],
+        };
+        let id = e.open_scene(spec).unwrap();
+        let run = e.scenes.remove(&id).unwrap();
+        set_stress(&mut e, who, 200);
+        let k = "play_art_faith.relax_muse";
+        let r = e.dispatch_free_in(c, who, &Frame { class: cls(k), roles: Default::default(), amount: None }, Some(&run));
+        assert!(r.going, "{r:?} gaps {:?}", e.st.gaps);
+        assert_eq!(stress(&e, who), 200);
+        assert!(memories(&e, who, k).is_empty());
+        assert_eq!(gaps(&e), ["play_art_faith.relax_muse:going:fx"]);
     }
 }

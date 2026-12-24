@@ -395,7 +395,8 @@ pub fn class(cls: TCls) -> TClass {
             c.check = TalkCheck::Consent;
             c.ties = &[(O::Ok, &[(TR, 3)])];
             c.record = Some(RecordKind::Deal);
-            c.plan = &[Prim::Say, Prim::Exchange, Prim::Bind];
+            // They agree; nothing changes hands yet, so there is no 'exchange' step (s13 7).
+            c.plan = &[Prim::Say, Prim::Bind];
             c.speech_act = Some(SpeechAct::Request);
         }
         C::Challenge => {

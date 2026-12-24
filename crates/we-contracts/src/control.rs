@@ -131,9 +131,10 @@ pub struct ExitView {
 pub struct TraceView {
     /// The exact trace key, not coarsened to a 'TraceKind'.
     pub key: TraceKey,
-    /// How it is perceived: Sight or Smell.
+    /// How it is perceived: Sight, Smell or Touch (a draught).
     pub channel: Channel,
-    /// How fresh it seems: High = just left, Low = almost gone.
+    /// How fresh it seems (s13 5.3.5): High = fresh (up to a quarter of its life), Mid = recent (up to
+    /// three quarters), Low = old.
     pub fresh: Band3,
 }
 
@@ -156,7 +157,7 @@ pub struct WhereView {
     pub near: Vec<EntityRef>,
     /// Entities further away.
     pub far: Vec<EntityRef>,
-    /// \[NEW\] What lies or smells at the place, as the person perceives it.
+    /// \[NEW\] What lies, smells or is felt at the place, as the person perceives it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub traces: Vec<TraceView>,
 }

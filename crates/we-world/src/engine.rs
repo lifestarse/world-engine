@@ -31,10 +31,14 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused. 4: a stored trace carries its exact key and the
-/// sense that finds it (`TraceRec.key`, `TraceRec.channel`), so a format-3 save with traces cannot
-/// be read and is refused.
-pub const SNAPSHOT_FORMAT: u32 = 4;
+/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10). 5: a
+/// stored trace carries its exact key and the sense that finds it (`TraceRec.key`,
+/// `TraceRec.channel`), the state holds `WorldState::entity_states` and `WorldState::attached`, and a
+/// deferred residue effect keeps the class of its act (`ActsExt::router`). An older save with traces
+/// cannot be read, and one without traces would replay its log under other effect rules.
+// Each number belongs to one saved layout. A branch that changes the layout takes the next free
+// number when it merges, even if it also says 5.
+pub const SNAPSHOT_FORMAT: u32 = 5;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,8 +91,8 @@ impl SceneFailure {
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Snapshot {
-    /// Always `SNAPSHOT_FORMAT`: decoding refuses any other number.
-    #[serde(deserialize_with = "this_format")]
+    /// `SNAPSHOT_FORMAT` of the build that wrote it; `persist::decode_snapshot` refuses any other
+    /// number, also when the other fields no longer decode.
     pub format: u32,
     pub seed: WorldSeed,
     pub spec: GenesisSpec,
@@ -106,19 +110,6 @@ pub(crate) struct Snapshot {
     /// World-side state of the act families (absent while empty).
     #[serde(default)]
     pub acts_ext: crate::dispatch::ActsExt,
-}
-
-/// Refuses a snapshot of another format while it is being decoded. Canonical JSON sorts its keys,
-/// so `format` is read before `state`, `link` and `scenes`: a save whose state no longer decodes
-/// is refused by its format number, not by the first field it lacks.
-fn this_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    let format = u32::deserialize(d)?;
-    if format != SNAPSHOT_FORMAT {
-        return Err(serde::de::Error::custom(format!(
-            "snapshot format {format} (engine {SNAPSHOT_FORMAT})"
-        )));
-    }
-    Ok(format)
 }
 
 fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
@@ -188,8 +179,11 @@ pub struct Engine<S: EventStore> {
     pub(crate) acts_ext: crate::dispatch::ActsExt,
 }
 
+/// The embedded-data stamp of this build (`Versions::data`): bumped by hand, not a hash of the
+/// tables. Bump the literal in the same commit as any change to an embedded data table
+/// (ARCHITECTURE.md 10.1). v2: `state:attached` in the prop table of we-acts.
 fn data_hash() -> Hash128 {
-    canon::hash128(b"we-world.data.v1")
+    canon::hash128(b"we-world.data.v2")
 }
 
 impl<S: EventStore> Engine<S> {
@@ -979,9 +973,9 @@ impl<S: EventStore> Engine<S> {
         self.record.save_points()
     }
 
-    /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
-    pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
+    /// Loads a decoded snapshot (`persist::decode_snapshot` checks its format) into this engine
+    /// (state, sessions, scenes); in-process controllers are lost.
+    pub(crate) fn load_snapshot(&mut self, snap: Snapshot) -> Result<(), String> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
@@ -1076,5 +1070,52 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// Format 4 was another layout (it stored the names generator hash, not the trace keys). A
+    /// format-4 save without traces decodes here field by field, so only the number can refuse it.
+    #[test]
+    fn a_save_of_the_other_format_4_layout_is_refused() {
+        let mut e = bare(12, 2);
+        e.close().expect("close writes a snapshot");
+        let bytes = e.record.load_snapshot().expect("read").expect("a snapshot");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v["format"] = 4.into();
+        v["names_generator"] = canon::to_value(&Hash128::ZERO).expect("a hash");
+        if let Some(state) = v["state"].as_object_mut() {
+            state.remove("entity_states");
+        }
+        let bytes = canon::to_canon_bytes(&v).expect("bytes");
+        canon::from_json_bytes::<Snapshot>(&bytes).expect("every field of this build decodes");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("the record takes any snapshot bytes");
+        match Engine::open(e.into_store(), None) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 4");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    /// The embedded tables changed after the stamp `v1` (`state:attached` in the prop table), so a
+    /// save stamped with it is of another build.
+    #[test]
+    fn a_save_of_the_data_tables_v1_is_refused() {
+        let v1 = Versions::current(canon::hash128(b"we-world.data.v1"));
+        let mut record = Record::open(MemStore::new()).expect("empty record");
+        record.stamp(v1).expect("an empty log takes the stamp");
+        let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 2;
+        // Genesis keeps the stamp a store already has.
+        let mut e = Engine::genesis(WorldSeed(13), &spec, EngineConfig::bare(), record.into_store())
+            .expect("bare genesis");
+        e.close().expect("close writes a snapshot");
+        let opened = Engine::open(e.into_store(), None).map(|_| ());
+        assert!(
+            matches!(opened, Err(crate::error::LoadError::VersionMismatch { .. })),
+            "{opened:?}"
+        );
     }
 }

@@ -380,6 +380,11 @@ pub fn at_least(level: PerceptLevel, need: PerceptLevel) -> bool {
     level.channel() == need.channel() && level.rank() >= need.rank()
 }
 
+/// A trace is fresh up to this share of its life (age / life, s13 5.3.5).
+pub const TRACE_FRESH: f64 = 0.25;
+/// A trace is recent up to this share of its life, then old (s13 5.3.5).
+pub const TRACE_OLD: f64 = 0.75;
+
 // ---------------------------------------------------------------- space (s01 3.11)
 
 scale!(

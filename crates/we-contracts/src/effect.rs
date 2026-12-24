@@ -181,7 +181,9 @@ pub enum Effect {
     /// \[NEW\] An open state key of any entity the act pipeline sees (`EntityFacts.state`):
     /// "tied", "lit", "dug", ... (requests/we-acts.md 2). `from` = the state the act expects (checked in
     /// batch order like `PlaceState`); an item's closed `ItemState` scale stays `ItemState`, and a
-    /// place's state stays `PlaceState`.
+    /// place's state stays `PlaceState`. How an item is joined holds next to its state and is not kept as
+    /// one: "worn" / "off" move it into and out of the `Worn` slot of its holder, "attached" / "detached"
+    /// set and clear `WorldState::attached` (we-sim).
     EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey },
     /// `kind` is the coarse class; `key` the exact family trace key perception renders (a core trace:
     /// `TraceKey::from(kind)`); `channel` the sense that finds it, from the row of the family's own trace

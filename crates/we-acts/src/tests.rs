@@ -174,6 +174,41 @@ fn props_and_rules() {
     }
 }
 
+/// [NEW] row of the prop table: what 'attach' left can be detached, and only that. How a thing is joined
+/// ('attached', 'worn') holds next to its condition, so the menu offers the acts of both.
+#[test]
+fn an_attached_thing_can_be_detached() {
+    let c = cat();
+    assert_eq!(c.props_of("state:attached"), [pk("attached")]);
+    assert_eq!(c.offers_of("state:attached"), [ClassId::new("detach").unwrap()]);
+    let thing = |kind: ItemKind, word: &str, state: Option<&str>, joined: &[&str]| {
+        let state = state.map(|s| StateKey::new(s).unwrap());
+        let joined: Vec<PropKey> = joined.iter().map(|p| pk(p)).collect();
+        let mut e = held(entity(EntityKind::Thing, &[]));
+        e.words = vec![word.into()];
+        e.props = c.thing_props(Some(kind), &e.words, state.as_ref(), &joined);
+        e.state = state;
+        let mut f = Facts::human().with_entity(item(1), e);
+        f.item_kinds.insert(item(1), kind);
+        f
+    };
+    let detach = plan_of(&c, &frame("detach", &[(Role::Patient, item(1))]));
+    let offered = |f: &Facts| -> Vec<String> {
+        offer(&c, f, 20, &PlainUtility, &JudgeRules::default()).into_iter().map(|r| r.class.as_str().to_string()).collect()
+    };
+    let has = |f: &Facts, class: &str| offered(f).iter().any(|x| x == class);
+    let loose = thing(ItemKind::Rope, "rope", None, &[]);
+    assert_eq!(judge(&c, &detach, &loose).reason, Some(RefuseReason::ThingUnfit));
+    assert!(!has(&loose, "detach"));
+    let tied = thing(ItemKind::Rope, "rope", Some("attached"), &[]);
+    assert!(judge(&c, &detach, &tied).ok);
+    assert!(has(&tied, "detach"));
+    let wet = thing(ItemKind::Rope, "rope", Some("wet"), &["attached"]);
+    assert!(has(&wet, "detach") && has(&wet, "dry"), "{:?}", offered(&wet));
+    let cloak = thing(ItemKind::Clothing, "cloak", Some("wet"), &["worn"]);
+    assert!(has(&cloak, "undress") && has(&cloak, "dry"), "{:?}", offered(&cloak));
+}
+
 #[test]
 fn species_gate_reference_lists() {
     let c = cat();
@@ -669,7 +704,7 @@ fn trace_lifetimes_and_store() {
     let pl = PlaceId(1);
     let t0 = Instant::ZERO;
     let fam = FamilyId::new("elements").unwrap();
-    s.add(pl, TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, person(1), t0, out, fam.clone(), Some(Some(Span::seconds(600))), SimpleValue::text("on"));
+    s.add(pl, TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, person(1), t0, fam.clone(), Some(Span::seconds(600)), SimpleValue::text("on"));
     let alive = s.alive(pl, t0 + Span::seconds(300), None);
     assert_eq!(alive.len(), 1);
     assert_eq!(alive[0].1, 0.5);
@@ -678,7 +713,7 @@ fn trace_lifetimes_and_store() {
     assert!(s.alive(pl, t0 + Span::seconds(300), Some(&FamilyId::core())).is_empty());
     assert_eq!(s.alive(pl, t0 + Span::seconds(300), Some(&fam)).len(), 1);
     // future-dated: hidden now, kept by decay; expired: dropped with its place.
-    s.add(PlaceId(2), TraceKind::Smell, TraceKey::new("smoke_smell").unwrap(), Channel::Smell, person(1), t0 + Span::hours(1), out, FamilyId::core(), None, SimpleValue::NULL);
+    s.add(PlaceId(2), TraceKind::Smell, TraceKey::new("smoke_smell").unwrap(), Channel::Smell, person(1), t0 + Span::hours(1), FamilyId::core(), Some(life_of(TraceKind::Smell, out)), SimpleValue::NULL);
     assert!(s.present(PlaceId(2), t0).is_empty());
     s.decay(t0 + Span::seconds(700));
     assert_eq!(s.len(), 1);
@@ -688,13 +723,13 @@ fn trace_lifetimes_and_store() {
     // The exact key survives next to the coarse kind (REQ-TRACEKEY).
     assert_eq!(seen[0].key.as_str(), "smoke_smell");
     // permanent family trace.
-    s.add(pl, TraceKind::Other, TraceKey::new("pyre_ash").unwrap(), Channel::Sight, person(1), t0, out, fam, Some(None), SimpleValue::NULL);
+    s.add(pl, TraceKind::Other, TraceKey::new("pyre_ash").unwrap(), Channel::Sight, person(1), t0, fam, None, SimpleValue::NULL);
     s.decay(t0 + Span::std_days(10_000));
     assert_eq!(s.alive(pl, t0 + Span::std_days(10_000), None)[0].1, 1.0);
     // The sense is the trace's own, not the one of its coarse kind (s12 trace tables).
     let far = PlaceId(3);
     for (kind, key, channel) in [(TraceKind::Other, "vomit", Channel::Smell), (TraceKind::Smell, "steam", Channel::Sight)] {
-        s.add(far, kind, TraceKey::new(key).unwrap(), channel, person(1), t0, out, FamilyId::core(), None, SimpleValue::NULL);
+        s.add(far, kind, TraceKey::new(key).unwrap(), channel, person(1), t0, FamilyId::core(), Some(life_of(kind, out)), SimpleValue::NULL);
     }
     let senses: Vec<(String, Channel)> = s.present(far, t0).into_iter().map(|t| (t.key.as_str().to_string(), t.channel)).collect();
     assert_eq!(senses, [("vomit".to_string(), Channel::Smell), ("steam".to_string(), Channel::Sight)]);

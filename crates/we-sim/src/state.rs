@@ -29,8 +29,9 @@ use we_mind::person::ties::Tie;
 use we_mind::{Econ, MindState, ObligationStore, TieBook};
 
 /// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1"). 2: a stored trace carries its
-/// exact key and its sense (`TraceRec.key`, `TraceRec.channel`) and the state has `WorldState::entity_states`, so a format-1 state
-/// with traces cannot be read and a format-1 reader would lose the open entity states.
+/// exact key and its sense (`TraceRec.key`, `TraceRec.channel`) and the state has `WorldState::entity_states` and
+/// `WorldState::attached`, so a format-1 state with traces cannot be read and a format-1 reader would lose the open
+/// entity states and what is attached.
 pub const SAVE_FORMAT: u32 = 2;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
@@ -402,6 +403,11 @@ pub struct WorldState {
     /// \[NEW\] (requests REQ-ACTS-2). Written as pairs: an entity id is not a JSON map key.
     #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
     pub entity_states: BTreeMap<we_contracts::actions::EntityId, we_contracts::keys::StateKey>,
+    /// Things an act attached to another (key "attached" of `Effect::EntityState`) until they are
+    /// detached or mended \[NEW\]. Kept apart from `entity_states`: it holds next to the condition of the
+    /// thing (cut, wet).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub attached: std::collections::BTreeSet<we_core::id::ItemId>,
     /// Scene-scale marks: doors, holds, concealment, lies, signals, texts, forced states and
     /// external processes (see `marks`) \[NEW\].
     #[serde(default)]
@@ -466,13 +472,15 @@ impl WorldState {
             act: ActState::default(),
             place_states: BTreeMap::new(),
             entity_states: BTreeMap::new(),
+            attached: Default::default(),
             marks: Default::default(),
         }
     }
 
-    /// Takes an item out of the registry together with its open state key.
+    /// Takes an item out of the registry together with its open state key and its place in `attached`.
     pub fn remove_item(&mut self, id: we_core::id::ItemId) -> Option<we_contracts::items::Item> {
         self.entity_states.remove(&we_contracts::actions::EntityId::Item(id));
+        self.attached.remove(&id);
         self.items.remove(id)
     }
 
@@ -697,7 +705,7 @@ mod save_format_tests {
         let msg = refusal(&bare);
         assert!(msg.contains(&old_format), "{msg}");
         // A format-1 trace has no key: the state no longer decodes and is still refused by number.
-        st.acts.traces.add(PlaceId(77), TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, ActorId::Person(PersonId(5)), now, we_acts::TraceEnv::default(), we_acts::FamilyId::core(), None, we_contracts::simple::SimpleValue::NULL);
+        st.acts.traces.add(PlaceId(77), TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, ActorId::Person(PersonId(5)), now, we_acts::FamilyId::core(), Some(we_core::time::Span::std_days(3)), we_contracts::simple::SimpleValue::NULL);
         let bytes = st.snapshot().expect("snapshot");
         assert_eq!(WorldState::restore(&bytes).expect("this format").acts, st.acts);
         let mut keyless = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
@@ -741,11 +749,13 @@ mod remove_item_tests {
         let tied = StateKey::new("tied").expect("key");
         for id in &two {
             st.entity_states.insert(EntityId::Item(*id), tied.clone());
+            st.attached.insert(*id);
         }
         let left = ropes(&mut st, 1);
         assert_eq!(left.len(), 1);
-        // Only the rope still carried keeps its state.
+        // Only the rope still carried keeps its state and stays attached.
         assert_eq!(st.entity_states, BTreeMap::from([(EntityId::Item(left[0]), tied)]));
+        assert_eq!(st.attached.into_iter().collect::<Vec<_>>(), left);
     }
 }
 

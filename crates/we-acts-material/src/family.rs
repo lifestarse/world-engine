@@ -81,10 +81,6 @@ fn class_traces<'a, D>(keys: impl IntoIterator<Item = &'a String>, table: &'a BT
         .collect()
 }
 
-/// Hours a craft trace lasts: s12 has no craft trace table, this is the base of the craft engine
-/// ('craft::outcome': 24 h, longer with the mass of the waste).
-const CRAFT_TRACE_H: f64 = 24.0;
-
 /// The perception channel of a family sense.
 fn channel_of(s: Sense) -> Channel {
     match s {
@@ -454,7 +450,7 @@ impl MaterialFamily {
             .map(|(k, c)| {
                 let steps = c.steps.iter().map(|(p, r)| (p.clone(), bind_of(std::slice::from_ref(r)))).collect();
                 let mut m = meta(c.skill.as_deref(), c.difficulty.as_deref(), c.work.s, met_of(&c.met), c.need.hands);
-                m.traces = class_traces(&c.traces, &d.traces, |t| (t.sense.as_deref().unwrap_or("sight"), t.fade_h))?;
+                m.traces = class_traces(&c.traces, &d.traces, |t| (t.sense.as_str(), t.fade_h))?;
                 m.injury = c.fail.values().find_map(|v| v.strip_prefix("injury_")).and_then(wound_of);
                 m.beast = ["eat", "drink", "sniff", "taste", "spit", "vomit"].contains(&k.as_str());
                 Ok((format!("food.{k}"), steps, m, c.passive.is_some(), Vec::new()))
@@ -495,7 +491,8 @@ impl MaterialFamily {
                 let steps = c.plan.iter().map(|(p, r, _)| (p.clone(), bind_of(std::slice::from_ref(r)))).collect();
                 let mut m = meta(Some("craft"), Some(&c.difficulty), c.work.s.max(10.0), met_of(&c.met), c.body.hands);
                 m.fine = c.body.fine;
-                m.traces = c.trace.iter().map(|t| ClassTrace::new(t, "sight", CRAFT_TRACE_H)).collect::<Result<Vec<_>, String>>()?;
+                // s12 has no craft trace table: the sense and base lifetime of the craft engine's own traces.
+                m.traces = c.trace.iter().map(|t| ClassTrace::new(t, "sight", crate::craft::TRACE_BASE_H)).collect::<Result<Vec<_>, String>>()?;
                 m.injury = c.injury.as_deref().and_then(wound_of);
                 m.beast = c.body.manip.iter().any(|o| o == "beak" || o == "teeth");
                 Ok((format!("craft.{k}"), steps, m, c.work.passive_s > 0.0 || !c.passive_by.is_empty(), Vec::new()))
@@ -901,6 +898,11 @@ mod tests {
         assert_eq!(generic_traces(&food, "food.vomit"), [t("vomit", Channel::Smell, 48)]);
         assert_eq!(generic_traces(&food, "food.cut"), [t("offcuts", Channel::Sight, 48)]);
         assert_eq!(generic_traces(&MaterialFamily::craft().unwrap(), "craft.saw"), [t("sawdust", Channel::Sight, 24)]);
+        // These two tables give the lifetime as a word ("hours" = 6 h, "weeks" = 336 h).
+        let body_care = MaterialFamily::body_care().unwrap();
+        assert_eq!(generic_traces(&body_care, "body_care.launder"), [t("wet_patch", Channel::Sight, 6), t("dirty_water", Channel::Sight, 6), t("soap_smell", Channel::Smell, 6)]);
+        let trades = MaterialFamily::trades().unwrap();
+        assert_eq!(generic_traces(&trades, "tr.blast_rock"), [t("rock_chips", Channel::Sight, 336), t("blast_smoke", Channel::Smell, 6)]);
     }
 
     #[test]
@@ -914,6 +916,17 @@ mod tests {
         let unknown = "peelings".to_string();
         assert_eq!(class_traces([&known], &table, |h| ("sight", *h)).unwrap(), [ClassTrace::new("offcuts", "sight", 2.0).unwrap()]);
         assert!(class_traces([&known, &unknown], &table, |h| ("sight", *h)).is_err());
+    }
+
+    #[test]
+    fn a_food_trace_row_without_a_sense_is_refused() {
+        // s12 3.1 TraceDef: the sense is required, a missing one is not taken as "seen".
+        use crate::food::data::{FoodData, CLASSES_JSON, FOODS_JSON, SPOIL_JSON, TOOLS_JSON};
+        let mut classes: serde_json::Value = serde_json::from_str(CLASSES_JSON).unwrap();
+        assert!(FoodData::parse(FOODS_JSON, TOOLS_JSON, &classes.to_string(), SPOIL_JSON).is_ok());
+        assert!(classes["traces"]["stew_smell"].as_object_mut().unwrap().remove("sense").is_some());
+        let err = FoodData::parse(FOODS_JSON, TOOLS_JSON, &classes.to_string(), SPOIL_JSON).unwrap_err();
+        assert!(err.contains("sense"), "{err}");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::common::*;
 use crate::violence::keyed_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::scales::{HearLevel, LangLevel, MemorySource, RefuseReason, Role};
+use we_contracts::scales::{HearLevel, LangLevel, MemorySource, RefuseReason, Role, TRACE_FRESH, TRACE_OLD};
 use we_core::id::{ActorId, PlaceId};
 use we_core::scale::{Difficulty, SkillId};
 
@@ -31,8 +31,6 @@ pub const MOVING_MOD: i32 = -20;
 pub const TOOL_BONUS: i32 = 15;
 pub const NO_TOOL_MOD: i32 = -15;
 pub const CLOUD_MOD: f64 = -40.0;
-pub const TRACE_FRESH: f64 = 0.25;
-pub const TRACE_OLD: f64 = 0.75;
 pub const TRACE_OLD_MOD: i32 = -30;
 pub const NOSE_MOD: i32 = 30;
 pub const TEXT_UNIT_CHARS: f64 = 400.0;

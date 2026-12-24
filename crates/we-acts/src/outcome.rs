@@ -79,7 +79,8 @@ pub enum ActEffect {
     Signal { from: ActorId, kind: SignalKind, to: Option<EntityId>, topic: Option<String>, manner: Option<Manner> },
     Learn { who: ActorId, about: KnowRef },
     Practice { who: ActorId, topic: Option<String>, seconds: f64 },
-    /// The thing belongs to 'to' from now on. Ownership only: handing it over is a 'MoveEntity'.
+    /// The thing belongs to 'to' from now on. Ownership only: handing it over is a 'MoveEntity', which a
+    /// producer that also hands the thing over adds itself.
     OwnerChange { entity: EntityId, to: EntityId },
     Obligation { from: ActorId, to: Option<EntityId>, topic: Option<String> },
     Found { who: ActorId, entity: Option<EntityId>, place: Option<PlaceId> },
@@ -280,10 +281,13 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEf
             EffectSpec::Skill(r) => out.push(ActEffect::Practice { who, topic: step.text(*r).map(str::to_string), seconds: secs }),
             EffectSpec::Owner(r, to) => {
                 if let (Some(id), Some(to)) = (step.entity(*r), step.entity(*to)) {
-                    // Handed over. A sale or barter makes it the other's (s13 6.3.3); a plain hand-over only
-                    // when it was the actor's to give, his own or nobody's (s13 6.3.7: giving someone else's
-                    // thing keeps the owner). A class that never passes ownership (hand over, lend, return)
-                    // drops the 'OwnerChange' in its family hook.
+                    // Handed over by the actor. 'exchange' is the giving side of a trade (sell, barter): the
+                    // thing becomes the other's, whoever owned it (s13 6.3.3: owner = buyer). A plain hand-over
+                    // passes it only when it was the actor's to give, his own or nobody's (s13 6.3.7: giving
+                    // someone else's thing keeps the owner). The core does not know the class: one where the
+                    // actor is the buyer (buy) has to turn both effects round in its family hook, and one that
+                    // never passes ownership (hand over, lend, return) drops the 'OwnerChange' there. A class
+                    // that only agrees on something (negotiate) must have no 'exchange' step at all.
                     out.push(ActEffect::MoveEntity { entity: id.clone(), to: MoveTo::At(to.clone()) });
                     let own = ctx.facts.entity(id).is_some_and(|e| e.mine || e.owner.is_none());
                     if own || step.prim == Prim::Exchange {

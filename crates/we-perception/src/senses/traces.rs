@@ -1,14 +1,14 @@
 //! \[NEW\] Traces an observer perceives at the place he is in (s11 3.11 traces, s08 3.10 sight, 3.12
-//! smell; requests REQ-TRACEKEY). A trace is told by its exact key ("lock_scratches"), never by a
+//! smell and touch; requests REQ-TRACEKEY). A trace is told by its exact key ("lock_scratches"), never by a
 //! coarse kind. This crate does not know the act trace store: the caller passes plain rows.
 
-use crate::senses::channels::smell_level;
+use crate::senses::channels::{smell_level, touch_level};
 use crate::senses::light::sight_level;
 use std::collections::BTreeMap;
 use we_contracts::control::TraceView;
 use we_contracts::keys::TraceKey;
 use we_contracts::perception::{Senses, SmellEmission};
-use we_contracts::scales::{Band3, Channel, FeltKind, SightLevel, SmellLevel};
+use we_contracts::scales::{Band3, Channel, FeltKind, SightLevel, SmellLevel, SourceKind, TouchLevel, TRACE_FRESH, TRACE_OLD};
 
 /// \[NEW\] Critical size of a trace, m: about a palm (a scratched lock, a stain, a handful of ash). \[unverified\]
 pub const TRACE_SIZE_M: f64 = 0.1;
@@ -29,11 +29,13 @@ pub struct TraceAt {
     pub fresh: f64,
 }
 
-/// \[NEW\] Freshness band: thirds of the trace's life. \[unverified\]
+/// Freshness band by the share of its life the trace has lived (s13 5.3.5, bounds included):
+/// High = fresh, Mid = recent, Low = old.
 fn fresh_band(fresh: f64) -> Band3 {
-    if fresh >= 2.0 / 3.0 {
+    let lived = 1.0 - fresh;
+    if lived <= TRACE_FRESH {
         Band3::High
-    } else if fresh >= 1.0 / 3.0 {
+    } else if lived <= TRACE_OLD {
         Band3::Mid
     } else {
         Band3::Low
@@ -50,6 +52,12 @@ fn seen(senses: &Senses, lux: Option<f64>, fresh: f64) -> bool {
 fn smelled(senses: &Senses, fresh: f64) -> bool {
     let em = SmellEmission::Field { kind: FeltKind::Other };
     smell_level(&em, senses, None, TRACE_LOOK_M, Some(TRACE_SMELL_STRENGTH * fresh), None) > SmellLevel::None
+}
+
+/// \[NEW\] A trace of touch (a draught in an aired room) is all around the observer, so it is within
+/// reach (s08 3.12) and needs no light. A sleeper does not notice it.
+fn felt(senses: &Senses) -> bool {
+    !senses.asleep && touch_level(SourceKind::Object, senses, 0.0, None, true) > TouchLevel::None
 }
 
 /// The traces an observer perceives. 'lux' is the light at the place before the observer's
@@ -71,7 +79,10 @@ pub fn perceive_traces(senses: &Senses, lux: Option<f64>, traces: &[TraceAt]) ->
         .filter(|((channel, _), fresh)| match channel {
             Channel::Sight => seen(senses, lux, *fresh),
             Channel::Smell => smelled(senses, *fresh),
-            Channel::Hearing | Channel::Touch | Channel::Vibration => false,
+            Channel::Touch => felt(senses),
+            // A trace is what is left when the act is over: it makes no sound and does not shake the
+            // ground, and no trace table declares these senses.
+            Channel::Hearing | Channel::Vibration => false,
         })
         .map(|((channel, key), fresh)| TraceView { key: key.clone(), channel, fresh: fresh_band(fresh) })
         .collect()
@@ -115,8 +126,25 @@ mod tests {
         let body = SensesBodyView { asleep: Some(true), ..Default::default() };
         let sleeper = senses_of(&body, &SenseTraits::default(), None).unwrap();
         assert_eq!((sleeper.sight, sleeper.smell), (0.0, 0.0));
-        let traces = [at("lock_scratches", Channel::Sight, 1.0), at("smoke_smell", Channel::Smell, 1.0)];
+        let traces = [
+            at("lock_scratches", Channel::Sight, 1.0),
+            at("smoke_smell", Channel::Smell, 1.0),
+            at("draft", Channel::Touch, 1.0),
+        ];
+        assert_eq!(perceive_traces(&Senses::default(), Some(LUX_DAY), &traces).len(), 3, "awake");
         assert!(perceive_traces(&sleeper, Some(LUX_DAY), &traces).is_empty());
+    }
+
+    /// The body care trace "draft" (s12) has the sense of touch: it is felt, with or without light.
+    #[test]
+    fn a_draught_is_felt_without_light() {
+        let me = Senses::default();
+        for lux in [Some(LUX_DAY), Some(0.0), None] {
+            let got = perceive_traces(&me, lux, &[at("draft", Channel::Touch, 0.5)]);
+            assert_eq!(got, vec![view("draft", Channel::Touch, Band3::Mid)], "{lux:?}");
+        }
+        let numb = Senses { touch: 0.0, ..Senses::default() };
+        assert!(perceive_traces(&numb, Some(LUX_DAY), &[at("draft", Channel::Touch, 1.0)]).is_empty());
     }
 
     #[test]
@@ -163,20 +191,22 @@ mod tests {
     }
 
     #[test]
-    fn bad_freshness_and_other_channels_give_nothing() {
+    fn bad_freshness_and_channels_no_trace_has_give_nothing() {
         let me = Senses::default();
         for fresh in [0.0, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let traces = [at("ash", Channel::Sight, fresh), at("ash", Channel::Smell, fresh)];
+            let traces = [at("ash", Channel::Sight, fresh), at("ash", Channel::Smell, fresh), at("draft", Channel::Touch, fresh)];
             assert!(perceive_traces(&me, Some(LUX_DAY), &traces).is_empty(), "{fresh}");
         }
-        for channel in [Channel::Hearing, Channel::Touch, Channel::Vibration] {
+        for channel in [Channel::Hearing, Channel::Vibration] {
             assert!(perceive_traces(&me, Some(LUX_DAY), &[at("ash", channel, 1.0)]).is_empty(), "{channel}");
         }
     }
 
+    /// s13 5.3.5: fresh up to a quarter of the life, recent up to three quarters, then old.
     #[test]
-    fn freshness_is_banded_in_thirds() {
-        let bands = [1.0, 0.67, 0.5, 0.34, 0.33, 0.01].map(fresh_band);
-        assert_eq!(bands, [Band3::High, Band3::High, Band3::Mid, Band3::Mid, Band3::Low, Band3::Low]);
+    fn freshness_is_banded_at_a_quarter_and_three_quarters_of_the_life() {
+        assert_eq!([1.0, 0.75].map(fresh_band), [Band3::High; 2]);
+        assert_eq!([0.74, 0.70, 0.5, 0.30, 0.25].map(fresh_band), [Band3::Mid; 5]);
+        assert_eq!([0.24, 0.01].map(fresh_band), [Band3::Low; 2]);
     }
 }

@@ -119,12 +119,24 @@ fn easy() -> String {
     "easy".into()
 }
 
+/// Life class of a trace in the body-care and trades trace tables. The set is closed (s12 3.2.1):
+/// a table row with any other word does not parse.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceLife {
+    Minutes,
+    Hours,
+    Days,
+    Weeks,
+    Season,
+}
+
 /// One body-care trace kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BcTrace {
     pub sense: String,
     pub fade: String,
-    pub life: String,
+    pub life: TraceLife,
 }
 
 /// The body-care tables.
@@ -585,13 +597,13 @@ fn signs(c: &BcClass, class_id: &str) -> Vec<(Sense, String)> {
 }
 
 /// Hours a life class of the body-care and trades trace tables lasts.
-pub(crate) fn trace_hours(life: &str) -> f64 {
+pub(crate) fn trace_hours(life: &TraceLife) -> f64 {
     match life {
-        "minutes" => 0.25,
-        "hours" => 6.0,
-        "days" => 72.0,
-        "weeks" => 336.0,
-        _ => 2160.0,
+        TraceLife::Minutes => 0.25,
+        TraceLife::Hours => 6.0,
+        TraceLife::Days => 72.0,
+        TraceLife::Weeks => 336.0,
+        TraceLife::Season => 2160.0,
     }
 }
 
@@ -638,12 +650,12 @@ pub fn resolve(frame: &BcFrame, facts: &BcFacts, degree: Option<Degree>) -> Resu
     effects.extend(effects_of(&rows, &f.roles, facts.actor));
     if grade != Grade::Fail {
         for t in &c.traces {
-            let d = data().traces.get(t);
+            let d = data().traces.get(t).ok_or_else(|| format!("{}: unknown trace {t}", frame.class))?;
             effects.push(MatEffect::Trace {
                 place: facts.place_id.clone(),
                 kind: t.clone(),
-                sense: d.and_then(|d| Sense::of(&d.sense)).unwrap_or(Sense::Sight),
-                fade_h: d.map_or(6.0, |d| trace_hours(&d.life)),
+                sense: Sense::of(&d.sense).ok_or_else(|| format!("trace {t}: unknown sense {:?}", d.sense))?,
+                fade_h: trace_hours(&d.life),
                 by: facts.actor,
             });
         }
@@ -743,6 +755,17 @@ mod tests {
         let d = data();
         assert_eq!(d.classes.len(), 128);
         assert!(d.validate().is_empty());
+    }
+
+    #[test]
+    fn an_unknown_trace_life_is_refused() {
+        assert_eq!(trace_hours(&data().traces["wallow_pit"].life), 2160.0);
+        let mut traces: serde_json::Value = serde_json::from_str(TRACES_JSON).unwrap();
+        assert!(BcData::parse(&FILES, &traces.to_string()).is_ok());
+        // "day" is not "days": the row must not quietly last a season.
+        traces["wallow_pit"]["life"] = "day".into();
+        let err = BcData::parse(&FILES, &traces.to_string()).unwrap_err();
+        assert!(err.contains("body care traces") && err.contains("`day`"), "{err}");
     }
 
     #[test]

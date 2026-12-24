@@ -183,3 +183,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+## Integration v3 round 1 (branch fix/r1-effects-contract)
+
+- OPEN, needs a decision: every generated home and workplace is `Light::Indoor` (`places.rs`), so it has the 0.2 % daylight of an
+  inner room. An act now has the same light as the observation and the scene (before, it had the 2 % of a windowed room), so
+  hand work indoors gets dark earlier. Decide whether these places are `Light::Window` (2 %) or take the factor of the building (w1, w3).
+- OPEN: a long act that `advance_acts` stops does not cancel its attended work in the residue router (`router.cancel`).

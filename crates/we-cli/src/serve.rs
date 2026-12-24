@@ -511,6 +511,7 @@ impl<S: EventStore> Server<S> {
                     let code = match x {
                         we_world::RollbackError::NotKept(_) => "not_kept",
                         we_world::RollbackError::Commit(_) => "commit_failed",
+                        we_world::RollbackError::VersionMismatch { .. } => "version_mismatch",
                         _ => "rollback",
                     };
                     ProtoError::new(code, x.to_string())

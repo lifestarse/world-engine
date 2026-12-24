@@ -12,7 +12,7 @@ use crate::outcome::{lower, outcome, ActEffect, MadeKey, OutcomeCtx};
 use crate::plan::{decompose, frame_faults, Facts, Plan};
 use crate::process::{ProcState, Process};
 use crate::timeuse::{time_use, TimeUse};
-use crate::trace::{TraceEnv, TraceRec, TraceStore};
+use crate::trace::{TraceRec, TraceStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
@@ -439,12 +439,13 @@ impl ActsStore {
         }
     }
 
-    /// Commit effects that belong to this store (traces, made things) and describe the rest.
-    fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, facts_env: TraceEnv, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
+    /// Commit effects that belong to this store (traces, made things) and describe the rest. A trace
+    /// effect carries its life: its maker has already applied the weather ('trace::life_of').
+    fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
         for fx in effects {
             match fx {
                 ActEffect::Trace { place: Some(place), kind, key, channel, by, life } => {
-                    self.traces.add(*place, *kind, key.clone(), *channel, *by, ctx_now, facts_env, family.clone(), Some(*life), SimpleValue::NULL);
+                    self.traces.add(*place, *kind, key.clone(), *channel, *by, ctx_now, family.clone(), *life, SimpleValue::NULL);
                     events.push(ActEvent::TraceLeft { place: *place, kind: *kind, key: key.clone(), by: *by, life: *life });
                 }
                 ActEffect::Made { key, kind, from, by, at } => {
@@ -580,7 +581,6 @@ impl ActsStore {
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
             result.effects.push(ActEffect::SkillUsed { who: actor, skill });
         }
-        let env = TraceEnv { indoors: facts.place().indoors, rain: facts.place().rain, wind: facts.place().wind };
         let sig = signature(ctx.cat, &plan);
         let noticed = notices(&sig, actor, &frame.cls, patient_label(&plan, facts).as_deref(), ctx.observers);
         let mut events = vec![ActEvent::Attempted { actor, class: frame.cls.clone(), family: family.clone(), n, skill: ruling.skill, difficulty, degree, seconds, met }];
@@ -616,7 +616,7 @@ impl ActsStore {
         }
         // 8. Commit at once.
         result.effects.push(ActEffect::Time { who: actor, seconds });
-        self.commit(ctx.now, actor, &family, env, &result.effects, &mut events);
+        self.commit(ctx.now, actor, &family, &result.effects, &mut events);
         if let Some(m) = met {
             self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
             events.push(ActEvent::EnergySpent { actor, met: m, seconds });
@@ -696,9 +696,7 @@ impl ActsStore {
                 effects = p.effects.clone();
                 effects.push(ActEffect::Time { who: p.actor, seconds: tick_s });
                 feel = p.feel;
-                let place = f.place();
-                let env = TraceEnv { indoors: place.indoors, rain: place.rain, wind: place.wind };
-                self.commit(now, p.actor, &p.family, env, &effects, &mut events);
+                self.commit(now, p.actor, &p.family, &effects, &mut events);
                 contract.push(Effect::Process { op: ProcessOp::Finish { id } });
                 contract.extend(lower(&effects, f));
                 events.push(ActEvent::ProcessFinished { pid: id, actor: p.actor, family: p.family.clone() });
@@ -730,7 +728,7 @@ impl ActsStore {
         let effects = p.interrupt();
         let (actor, family) = (p.actor, p.family.clone());
         let mut events = Vec::new();
-        self.commit(now, actor, &family, TraceEnv::default(), &effects, &mut events);
+        self.commit(now, actor, &family, &effects, &mut events);
         events.push(ActEvent::ProcessInterrupted { pid: id, actor, family });
         let mut contract = Vec::new();
         if let Ok(why) = we_contracts::actions::CodeKey::new("acts.interrupted") {
@@ -769,10 +767,12 @@ impl ActsStore {
         self.traces.alive(place, now, family)
     }
 
-    /// Leave a trace directly (families, the fight, the weather). 'channel' is the sense that finds it.
+    /// Leave a trace directly (families, the fight, the weather). 'channel' is the sense that finds it;
+    /// 'life' None = permanent. The weather does not change the life given here: for the lifetime of a
+    /// kind in an environment pass 'Some(life_of(kind, env))'.
     #[allow(clippy::too_many_arguments)]
-    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
-        self.traces.add(place, kind, key, channel, by, at, env, family, life, extra);
+    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, family: FamilyId, life: Option<Span>, extra: SimpleValue) {
+        self.traces.add(place, kind, key, channel, by, at, family, life, extra);
     }
 
     pub fn decay_traces(&mut self, now: Instant) {
@@ -820,9 +820,25 @@ mod tests {
         let key = TraceKey::new("offal").expect("key");
         let offal = ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), channel: Channel::Smell, by, life: Some(Span::hours(1)) };
         let mut store = ActsStore::new();
-        store.commit(now, by, &FamilyId::core(), TraceEnv::default(), &[offal], &mut Vec::new());
-        store.leave_trace(place, TraceKind::Smell, key, Channel::Sight, by, now, TraceEnv::default(), FamilyId::core(), None, SimpleValue::NULL);
+        store.commit(now, by, &FamilyId::core(), &[offal], &mut Vec::new());
+        store.leave_trace(place, TraceKind::Smell, key, Channel::Sight, by, now, FamilyId::core(), Some(Span::hours(1)), SimpleValue::NULL);
         let senses: Vec<Channel> = store.traces.present(place, now).iter().map(|t| t.channel).collect();
         assert_eq!(senses, [Channel::Smell, Channel::Sight]);
+    }
+
+    /// The store lays exactly the life it is given, None = permanent, on both ways in: it never puts the
+    /// lifetime of the coarse kind (a smell: 2 h) in its place.
+    #[test]
+    fn a_trace_keeps_the_life_it_is_given() {
+        let (place, by, now) = (PlaceId(9), ActorId::Person(PersonId(1)), Instant::ZERO);
+        let lives = [Some(Span::minutes(7)), None];
+        let mut store = ActsStore::new();
+        for life in lives {
+            let fx = ActEffect::Trace { place: Some(place), kind: TraceKind::Smell, key: TraceKey::from(TraceKind::Smell), channel: Channel::Smell, by, life };
+            store.commit(now, by, &FamilyId::core(), &[fx], &mut Vec::new());
+            store.leave_trace(place, TraceKind::Smell, TraceKey::from(TraceKind::Smell), Channel::Smell, by, now, FamilyId::core(), life, SimpleValue::NULL);
+        }
+        let laid: Vec<Option<Span>> = store.traces_at(place, now, None).into_iter().map(|(t, _)| t.life).collect();
+        assert_eq!(laid, [lives[0], lives[0], lives[1], lives[1]]);
     }
 }

@@ -1283,7 +1283,7 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             o.now.push(MatEffect::Trace {
                 place: facts.place.id.clone(),
                 kind: t.clone(),
-                sense: def.and_then(|d| d.sense.as_deref()).and_then(Sense::of).unwrap_or(Sense::Sight),
+                sense: def.and_then(|d| Sense::of(&d.sense)).unwrap_or(Sense::Sight),
                 fade_h: def.map_or(24.0, |d| d.fade_h),
                 by: me,
             });

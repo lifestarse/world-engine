@@ -268,12 +268,8 @@ impl<S: EventStore> Engine<S> {
         let indoors = g.indoors(here);
         let now = self.st.now;
         let outside = self.lux_of(p.core.site, now);
-        // The light at the place: indoors the daylight factor of its light class, as the scene
-        // environment has it (`surround::inside_point`), outdoors the share of the sky under a
-        // canopy (no share = open sky).
-        let share = crate::surround::daylight_factor(place.light)
-            .unwrap_or_else(|| place.sky_light.unwrap_or(1.0));
-        let lux = outside.map(|l| l * share);
+        // The light at the place, the same the person's acts have (`lux_at`).
+        let lux = self.lux_at(p.core.site, Some(here));
         let light = match (outside.map(stage::light_view), indoors, lux) {
             (Some(_), true, Some(l)) => stage::light_view(l),
             (Some(o), false, _) => place
@@ -1111,13 +1107,14 @@ mod trace_tests {
             fresh: Band3::High,
         };
         let stink = seen("excrement", Channel::Smell);
-        // The draught is felt, not seen; the observation has no touch of traces.
+        // The draught is felt, not seen: it needs no light.
+        let draught = seen("draft", Channel::Touch);
         assert_eq!(
             e.observe(c).unwrap().place.traces,
-            vec![seen("steam", Channel::Sight), stink.clone()]
+            vec![seen("steam", Channel::Sight), stink.clone(), draught.clone()]
         );
         e.cfg.bare_lux = Some(0.0);
-        assert_eq!(e.observe(c).unwrap().place.traces, vec![stink]);
+        assert_eq!(e.observe(c).unwrap().place.traces, vec![stink, draught]);
     }
 
     /// A scene of one person at a place.
@@ -1143,7 +1140,7 @@ mod trace_tests {
         e.open_scene(spec).unwrap()
     }
 
-    /// DECISIONS 24: a mark is judged in the light at the place, not in the outdoor light: the
+    /// DECISIONS 25: a mark is judged in the light at the place, not in the outdoor light: the
     /// daylight factor of the place's light class indoors (the one the scene uses), the sky share
     /// under a canopy.
     #[test]
@@ -1195,9 +1192,17 @@ mod trace_tests {
         let lux = e.scenes[&id].scene.lux().unwrap();
         assert!((lux - 0.2 * DF_INNER).abs() < 1e-12, "{lux}");
         assert!(keys(&mut e, c).is_empty(), "the same room in a scene");
+        // So do the acts of the person there, by the number and by the hand-work flag: 1000 lx
+        // outside are 2 lx in the room.
+        let acts = std::sync::Arc::clone(&e.acts);
+        assert!((e.act_lux(who).unwrap() - lux).abs() < 1e-12);
+        e.cfg.bare_lux = Some(1_000.0);
+        assert!((e.lux_at(site, Some(home)).unwrap() - 1_000.0 * DF_INNER).abs() < 1e-9);
+        assert_eq!(e.act_lux(who), e.lux_at(site, Some(home)));
+        assert!(!e.act_facts(who, &acts.catalog).act.place.lux_ok, "too dark for hand work");
     }
 
-    /// DECISIONS 24: an unconscious or dead person perceives no trace. The senses know only sleep,
+    /// DECISIONS 25: an unconscious or dead person perceives no trace. The senses know only sleep,
     /// so nothing but the gate keeps the marks and the smells from him.
     #[test]
     fn the_unconscious_and_the_dead_perceive_no_trace() {

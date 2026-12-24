@@ -37,6 +37,8 @@ grows them (we-sim's `apply_effects` would route them):
 * **Need served**: `ActEffect::Need { who, need: food|relief|breath|rest|sleep, seconds, source }`. `Effect::Need`
   wants a numeric delta the pipeline does not know (the food value belongs to we-body). Wanted: a variant that
   names the need, the duration and the source entity, or we-body consumes `ActEffect::Need` directly.
+  OPEN: the sleep of a long act is not credited to the body, because its time is over when the act ends (gap
+  `world.acts.effect`, `<verb>:need:sleep: the time of the long act is over`).
 * **Learn / Found**: `ActEffect::Learn { who, about: Entity | Topic }` and `Found`; `Effect::Learn` wants a
   ready `FactRef`.
 * **Obligation**: `ActEffect::Obligation { from, to, topic }`; `ObligationOp::Create` wants an id and an amount.
@@ -45,7 +47,8 @@ grows them (we-sim's `apply_effects` would route them):
   writes the item record's `owner`. The hand-over is its own `ActEffect::MoveEntity` (`ItemMoved`): someone else's thing that is
   handed on keeps its owner (test `a_thing_handed_over_changes_owner_only_when_it_was_the_actors_to_give`).
   The owner change is made for a thing that is the actor's or nobody's, and always by `exchange`; the give, lend and return classes
-  drop it in the family hook (`ClassMeta.keep_owner`).
+  drop it in the family hook (`ClassMeta.keep_owner`). `things_exchange.buy` turns both the hand-over and the owner change to the
+  actor in its family hook (`ClassMeta.to_actor`, s13 6.3.3).
 * **Signals other than gestures** (say, show, sound, express, command, permit, declare, rite, touch): the contract
   `Signature` carries only a `GestureKind`.
 * **Things made**: lowered to `ItemMade` only when the mass of the inputs is known (`ThingSpec.mass_kg` must be
@@ -80,6 +83,7 @@ we-core that -4 is never rolled, would settle it.
   run it before `drain_log` or on the drained entries.
 * Effect routing: `report.contract` goes by `Effect::owner`. The typed-only variants of `report.effects` have no owner method:
   we-world matches on them in `Engine::route_typed` (dispatch/residue.rs), and one it cannot route is the gap `world.acts.effect`.
+  Those of a long act come with its `ProcessReport` and go the same way when it ends (`Engine::settle_long_act`, `route_late`).
 * BLS check (s11 8.9): `compare_bls(&time_use(..), actor_days)` against the embedded `BLS_2023` table (checked against the ATUS 2023 release, Table 1, in pass 4).
 * Verb coverage: `we_acts::verb_coverage(cat, pred_prims, verbnet_json, Some(atus), Some(compendium))` adds the
   gerund/verb -> VerbNet member -> predicate -> primitive matching of the Python acts_coverage (ATUS, Compendium,

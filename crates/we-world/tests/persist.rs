@@ -180,9 +180,8 @@ fn a_format_3_save_is_refused_by_its_format() {
         Channel::Sight,
         by,
         e.now(),
-        we_acts::TraceEnv::default(),
         we_acts::FamilyId::core(),
-        Some(None),
+        None,
         SimpleValue::default(),
     );
     let traces = canon::to_value(&traces).unwrap();
@@ -201,6 +200,9 @@ fn a_format_3_save_is_refused_by_its_format() {
     };
     // Every field still decodes: only the number refuses it.
     refused(rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(3)));
+    // A damaged snapshot of this build's format is no version mismatch.
+    let damaged = Engine::open(rewrite_snapshot(base.clone(), |v| v["state"] = serde_json::json!("damaged")), None).map(|_| ());
+    assert!(matches!(damaged, Err(LoadError::Snapshot(_))), "{damaged:?}");
     // As format 3 wrote a trace, without its key and sense: the format is named, not the missing field.
     refused(rewrite_snapshot(base, |v| {
         v["format"] = serde_json::json!(3);

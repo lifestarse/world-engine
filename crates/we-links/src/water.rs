@@ -184,13 +184,13 @@ fn port_pour(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
 
 /// The trace a finished job leaves: coarse kind (w2 3.5), exact key and life. Key and life are the row
 /// of the s12 3.5 trace table (its `fade_h`), so a work done here reads the same as one done through the
-/// material family. `drained` is the w2 3.5 name and has no row of its own: what a drain leaves in the
-/// earth is `ditch_partial` (s12 el.drain, full), so it lives as long as that.
+/// material family. The job kind is the w2 3.5 feature name; where the table names the trace otherwise the
+/// table wins: a `shelter` leaves `shelter_made`, a `drained` place `ditch_partial` (s12 el.drain, full).
 /// None: not a kind of job.
 fn trace_of(kind: &str) -> Option<(TraceKind, TraceKey, Span)> {
     let (coarse, key, hours) = match kind {
         "ditch" => (TraceKind::Dug, "ditch", 8760),
-        "drained" => (TraceKind::Dug, "drained", 4380),
+        "drained" => (TraceKind::Dug, "ditch_partial", 4380),
         "pit" => (TraceKind::Hole, "pit", 8760),
         "dam" => (TraceKind::Debris, "dam", 720),
         "ice_hole" => (TraceKind::Debris, "ice_hole", 12),
@@ -395,18 +395,19 @@ mod tests {
     }
 
     /// Every timed job, finished through its port, leaves one trace with the key and life of the s12 3.5
-    /// trace table: an ice hole freezes over in 12 h, a ditch stays a year, a shelter is `shelter_made`.
+    /// trace table: an ice hole freezes over in 12 h, a ditch stays a year, a shelter is `shelter_made`, a
+    /// drain is `ditch_partial`. The feature keeps its w2 3.5 name.
     #[test]
     fn a_finished_job_leaves_the_trace_of_the_s12_table() {
         let jobs = [
-            (PortId::WaterDig, None, TraceKind::Dug, "ditch", 8760),
-            (PortId::WaterDig, Some("pit"), TraceKind::Hole, "pit", 8760),
-            (PortId::WaterDam, None, TraceKind::Debris, "dam", 720),
-            (PortId::WaterDrain, None, TraceKind::Dug, "drained", 4380),
-            (PortId::WaterBreakIce, None, TraceKind::Debris, "ice_hole", 12),
-            (PortId::HazardShelter, Some("build"), TraceKind::Debris, "shelter_made", 2160),
+            (PortId::WaterDig, None, "ditch", TraceKind::Dug, "ditch", 8760),
+            (PortId::WaterDig, Some("pit"), "pit", TraceKind::Hole, "pit", 8760),
+            (PortId::WaterDam, None, "dam", TraceKind::Debris, "dam", 720),
+            (PortId::WaterDrain, None, "drained", TraceKind::Dug, "ditch_partial", 4380),
+            (PortId::WaterBreakIce, None, "ice_hole", TraceKind::Debris, "ice_hole", 12),
+            (PortId::HazardShelter, Some("build"), "shelter", TraceKind::Debris, "shelter_made", 2160),
         ];
-        for (port, method, kind, key, hours) in jobs {
+        for (port, method, feature, kind, key, hours) in jobs {
             let mut s = crate::fixtures::scene("job_trace");
             let a = crate::fixtures::add(&mut s, 1, 5.0, 5.0);
             // one 6 s moment is the whole job
@@ -422,6 +423,8 @@ mod tests {
                 })
                 .collect();
             assert_eq!(laid, [(s.place, kind, key, a, Span::hours(hours))]);
+            let made: Vec<_> = s.water.made.iter().map(|f| (f.kind.as_str(), f.by, f.frac)).collect();
+            assert_eq!(made, [(feature, a, 1.0)]);
         }
     }
 }

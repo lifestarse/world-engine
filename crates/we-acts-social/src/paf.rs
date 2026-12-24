@@ -1314,8 +1314,9 @@ pub enum PCheck {
     Opposed(CheckSpec),
 }
 
-/// Opponent: first of partners, recipient, patient (kind other) other than the actor.
-pub fn opponent(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
+/// Whom the act is done with or against: first of partners, recipient, patient (kind other) other than the
+/// actor.
+fn partner_of(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
     let mut cand: Vec<ActorId> = x.partners.clone().unwrap_or_default();
     cand.extend(f.recipient);
     if c.patient == PatientKind::Other {
@@ -1324,6 +1325,15 @@ pub fn opponent(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
         }
     }
     cand.into_iter().find(|a| *a != f.actor)
+}
+
+/// Opponent: the first partner ('partner_of'). An act shown to an audience (tricks) that has none is up
+/// against the first who watches it; he only watches, so he stays in the audience.
+pub fn opponent(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
+    partner_of(c, f, x).or_else(|| {
+        let shown = c.needs.iter().any(|n| n == "audience");
+        x.audience.iter().filter(|_| shown).flatten().copied().find(|a| *a != f.actor)
+    })
 }
 
 pub fn check_of(c: &PafClass, f: &PafFrame, x: &PafFacts, conds: &BTreeSet<String>) -> PCheck {
@@ -1583,7 +1593,7 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     let me = Ent::Actor(f.actor);
     let mut partners: Vec<ActorId> = x.partners.clone().unwrap_or_default();
     partners.extend(f.recipient);
-    partners.extend(opp);
+    partners.extend(partner_of(c, f, x));
     partners.retain(|a| *a != f.actor);
     partners.sort();
     partners.dedup();
@@ -1631,9 +1641,12 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
         };
         for w in whos {
             if row.what == FxWhat::Owner {
-                match (&winner, &w) {
-                    (Some(Ent::Actor(a)), item) => eff.push(SocEffect::Owner { item: item.clone(), to: Some(*a) }),
-                    _ => continue,
+                // The stake goes into the winner's hand. It becomes his only when it was a contestant's or
+                // nobody's to lose: a third person's thing changes hands but keeps its owner (s13 6.3.7).
+                let Some(Ent::Actor(a)) = &winner else { continue };
+                eff.push(SocEffect::Item { item: w.clone(), from: None, to: Ent::Actor(*a), slot: Some("hand".into()) });
+                if x.owners.get(&w).is_none_or(|o| *o == f.actor || Some(*o) == opp) {
+                    eff.push(SocEffect::Owner { item: w, to: Some(*a) });
                 }
                 continue;
             }
@@ -1701,4 +1714,49 @@ pub fn offer_rows(cues: &BTreeSet<String>, x: &PafFacts) -> Vec<OfferRow> {
         .collect();
     sort_offers(&mut rows);
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::{ItemId, PersonId};
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    /// The hand-over and owner rows of a dice game of person 1 against person 2 for a stake of 'owner'.
+    fn stake_rows(owner: Option<ActorId>, won: bool) -> Vec<SocEffect> {
+        let stake = Ent::Item(ItemId(4));
+        let mut f = PafFrame::new("dice", p(1));
+        f.recipient = Some(p(2));
+        f.material = Some(stake.clone());
+        let mut x = PafFacts { partners: Some(vec![p(2)]), ..PafFacts::default() };
+        x.owners.extend(owner.map(|o| (stake, o)));
+        let phys = FixedPhysics { versus_won: Some(won), ..FixedPhysics::degree(Degree::Success) };
+        let r = resolve(&f, &x, &phys, &RollCtx::new(FAMILY, "dice", p(1), None, 1000, 7));
+        assert_eq!(r.grade, Some(if won { Grade::Win } else { Grade::Lose }), "{r:?}");
+        r.effects.into_iter().filter(|e| matches!(e, SocEffect::Item { .. } | SocEffect::Owner { .. })).collect()
+    }
+
+    fn handed(to: ActorId) -> SocEffect {
+        SocEffect::Item { item: Ent::Item(ItemId(4)), from: None, to: Ent::Actor(to), slot: Some("hand".into()) }
+    }
+
+    #[test]
+    fn a_stake_is_handed_to_the_winner_with_its_ownership() {
+        for (won, winner) in [(true, p(1)), (false, p(2))] {
+            let owned = SocEffect::Owner { item: Ent::Item(ItemId(4)), to: Some(winner) };
+            for owner in [None, Some(p(1)), Some(p(2))] {
+                assert_eq!(stake_rows(owner, won), [handed(winner), owned.clone()], "won={won} owner={owner:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stake_of_a_third_person_keeps_its_owner() {
+        for (won, winner) in [(true, p(1)), (false, p(2))] {
+            assert_eq!(stake_rows(Some(p(3)), won), [handed(winner)], "won={won}");
+        }
+    }
 }

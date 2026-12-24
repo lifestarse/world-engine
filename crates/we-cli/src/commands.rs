@@ -383,7 +383,8 @@ pub fn cmd_serve(a: &ServeArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
 /// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
 /// manifest (`Record::verify`), the versions of this build, the snapshot format, the world file and, with
 /// `--replay`, a full open of the world on an in-memory copy. Exit 2 on any problem, 3 on a
-/// version mismatch.
+/// version mismatch. `versions.snapshot_match` is null when no format number was compared (no
+/// snapshot, or one that could not be read); `snapshot_errors` says what failed.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -400,8 +401,10 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     if let Some(p) = manifest_problem {
         problems.push(json!(p));
     }
+    let mut has_snapshot = false;
     let report = match Record::open(store) {
         Ok(rec) => {
+            has_snapshot = rec.last_snapshot_seq().is_some();
             let rep = rec.verify();
             let ro = rec.read_only_reason().map(str::to_string);
             for p in &rep.problems {
@@ -453,15 +456,18 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"present": true, "error": e.detail})
         }
     };
-    let snapshot_ok = match crate::store::check_snapshot(&a.dir) {
-        Ok(()) => true,
-        Err(e) if e.exit == EXIT_VERSION => {
-            problems.push(json!("snapshot_format"));
-            false
-        }
-        Err(_) => {
-            problems.push(json!("snapshot"));
-            true
+    let mut snapshot_errors: Vec<Value> = Vec::new();
+    let snapshot_match: Option<bool> = match crate::store::check_snapshot(&a.dir) {
+        Ok(()) => has_snapshot.then_some(true),
+        Err(e) => {
+            snapshot_errors.push(json!({"code": e.code, "detail": e.detail}));
+            if e.exit == EXIT_VERSION {
+                problems.push(json!("snapshot_format"));
+                Some(false)
+            } else {
+                problems.push(json!("snapshot"));
+                None
+            }
         }
     };
     let replay = if a.replay {
@@ -497,7 +503,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let ok = rec_ok && version_ok && data_ok && problems.is_empty();
     let exit = if have.is_none() {
         EXIT_VERIFY
-    } else if !version_ok || !data_ok || !snapshot_ok {
+    } else if !version_ok || !data_ok || snapshot_match == Some(false) {
         EXIT_VERSION
     } else if !ok {
         EXIT_VERIFY
@@ -515,8 +521,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                 "engine": val(&want),
                 "match": version_ok,
                 "data_match": data_ok,
-                "snapshot_match": snapshot_ok,
+                "snapshot_match": snapshot_match,
             },
+            "snapshot_errors": snapshot_errors,
             "world_file": world,
             "replay": replay,
         })),
@@ -568,4 +575,91 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
         v["pending"] = json!(cfg.pending());
     }
     Ok(Outcome::value(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::canon;
+    use we_core::record::SnapshotWrite;
+    use we_world::engine::{versions, SNAPSHOT_FORMAT};
+    use we_world::EngineConfig;
+
+    fn verify(dir: &Path) -> (i32, Value) {
+        let out = cmd_verify(&VerifyArgs {
+            dir: dir.to_path_buf(),
+            replay: false,
+        })
+        .unwrap();
+        (out.exit, out.value.expect("a report"))
+    }
+
+    fn commit_snapshot(dir: &Path, bytes: Vec<u8>) {
+        let mut record = Record::open(open_dir(dir).unwrap()).unwrap();
+        record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .unwrap();
+    }
+
+    /// `snapshot_match` is a comparison that happened: null for a snapshot that could not be read
+    /// or does not exist, and every failure comes with its code and detail.
+    #[test]
+    fn verify_claims_a_snapshot_match_only_after_comparing_and_says_what_failed() {
+        let dir = std::env::temp_dir().join(format!("we-cli-cmd-{}-match", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(DirStore::create(&dir, &versions()).unwrap());
+        let (_, v) = verify(&dir);
+        assert_eq!(v["versions"]["snapshot_match"], Value::Null, "{v}");
+        assert_eq!(v["snapshot_errors"], json!([]), "{v}");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let spec = GenesisSpec {
+            persons: 2,
+            ..Default::default()
+        };
+        let store = DirStore::create(&dir, &versions()).unwrap();
+        let mut e = Engine::genesis(WorldSeed(5), &spec, EngineConfig::bare(), store).unwrap();
+        e.close().unwrap();
+        drop(e);
+        let (exit, v) = verify(&dir);
+        assert_eq!(exit, EXIT_OK, "{v}");
+        assert_eq!(v["versions"]["snapshot_match"], true, "{v}");
+        assert_eq!(v["snapshot_errors"], json!([]), "{v}");
+
+        // Damaged in the file: the bytes do not match their mark.
+        let path = dir.join("snapshot.json");
+        let sound = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"garbage").unwrap();
+        let (exit, v) = verify(&dir);
+        assert_eq!(exit, EXIT_VERIFY, "{v}");
+        let problems = v["problems"].as_array().expect("a list");
+        assert!(problems.contains(&json!("snapshot")), "{v}");
+        assert_eq!(v["versions"]["snapshot_match"], Value::Null, "{v}");
+        assert_eq!(v["snapshot_errors"][0]["code"], "corrupt", "{v}");
+        let detail = v["snapshot_errors"][0]["detail"].as_str().expect("a detail");
+        assert!(detail.contains("does not match its mark"), "{detail}");
+        std::fs::write(&path, &sound).unwrap();
+
+        // Committed with its mark, but of another format: compared, and both numbers are named.
+        let mut snap: Value = serde_json::from_slice(&sound).unwrap();
+        snap["format"] = json!(SNAPSHOT_FORMAT - 1);
+        commit_snapshot(&dir, canon::to_canon_bytes(&snap).unwrap());
+        let (exit, v) = verify(&dir);
+        assert_eq!(exit, EXIT_VERSION, "{v}");
+        assert_eq!(v["problems"], json!(["snapshot_format"]), "{v}");
+        assert_eq!(v["versions"]["snapshot_match"], false, "{v}");
+        assert_eq!(v["snapshot_errors"][0]["code"], "version_mismatch", "{v}");
+        let detail = v["snapshot_errors"][0]["detail"].as_str().expect("a detail");
+        for n in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT] {
+            assert!(detail.contains(&format!("snapshot format {n}")), "{detail}");
+        }
+
+        // Committed with its mark, but without a format number: nothing was compared.
+        commit_snapshot(&dir, b"{}".to_vec());
+        let (exit, v) = verify(&dir);
+        assert_eq!(exit, EXIT_VERIFY, "{v}");
+        assert_eq!(v["versions"]["snapshot_match"], Value::Null, "{v}");
+        assert_eq!(v["snapshot_errors"][0]["code"], "snapshot", "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

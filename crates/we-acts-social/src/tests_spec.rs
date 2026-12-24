@@ -825,7 +825,7 @@ mod contract_spec {
         let mut ids = SeqIds::default();
         let low = ctx_lower(&o, &mut ids, Some(we_core::id::PlaceId(9)));
         let e = &low.effects;
-        assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Heard)), "{e:?}");
+        assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Heard && source.from == Some(p(2)))), "{e:?}");
         assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Inferred)));
         assert!(e.iter().any(|x| matches!(x, Effect::Need { need: NeedKey::Hunger, delta: 12, .. })));
         assert_eq!(e.iter().filter(|x| matches!(x, Effect::Move { .. })).count(), 1);
@@ -877,7 +877,7 @@ mod contract_spec {
         assert_eq!(low2.kept.len(), 1);
         // Determinism: same ids in, same lowering out.
         assert_eq!(ctx_lower(&o, &mut SeqIds::starting_at(40, 7), None), low);
-        // Context-free lowering still keeps all of them and starts nothing.
+        // Context-free lowering keeps all of them and starts nothing.
         assert!(lower_outcome(&o).started.is_none());
     }
 
@@ -914,9 +914,15 @@ mod contract_spec {
         // REQ-TRACEKEY: the family key survives next to the coarse kind; a key that is no TraceKey is kept.
         let pl = Some(we_core::id::PlaceId(4));
         let tr = |kind: &str| Trace { place: pl, kind: kind.into(), on: None, by: p(1), fade_min: 60.0, strength: 1.0, meaning: None };
-        let o = Outcome { traces: vec![tr("lock_scratches"), tr("Not A Key")], ..Outcome::default() };
+        let o = Outcome { traces: vec![tr("lock_scratches"), tr("smoke_smell"), tr("Not A Key")], ..Outcome::default() };
         let low = lower_outcome(&o);
-        assert!(matches!(&low.effects[..], [Effect::Trace { kind: we_contracts::effect::TraceKind::Debris, key, .. }] if key.as_str() == "lock_scratches"), "{:?}", low.effects);
+        use we_contracts::effect::TraceKind;
+        use we_contracts::scales::Channel;
+        let laid: Vec<_> = low.effects.iter().map(|e| match e {
+            Effect::Trace { kind, key, channel, .. } => (*kind, key.as_str(), *channel),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(laid, [(TraceKind::Debris, "lock_scratches", Channel::Sight), (TraceKind::Smell, "smoke_smell", Channel::Smell)]);
         assert_eq!(low.kept_traces.len(), 1);
         assert_eq!(low.kept_traces[0].kind, "Not A Key");
     }
@@ -1080,7 +1086,9 @@ mod staging_spec {
     #[test]
     fn lower_act_maps_expressible_rows() {
         use we_acts::ActEffect;
-        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
+        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "item:t2".into(), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
+        // A heard fact has a teller, which 'Learn' cannot name: it stays in the typed outcome.
+        assert!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() }).is_none());
         assert!(matches!(crate::family::lower_act(&SocEffect::State { who: Ent::Item(ItemId(2)), key: "broken".into(), on: true, vals: Vals::new() }), Some(ActEffect::StateChange { .. })));
         assert!(crate::family::lower_act(&SocEffect::Time { who: p(1), seconds: 3.0 }).is_none());
     }

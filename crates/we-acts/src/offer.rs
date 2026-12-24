@@ -127,6 +127,12 @@ pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn Offer
         if let Some(s) = &e.state {
             keys.push(format!("state:{s}"));
         }
+        // How a thing is joined holds next to its state (a wet cloak is worn): the prop tells it.
+        for joined in ["worn", "attached"] {
+            if e.props.iter().any(|p| p.as_str() == joined) && e.state.as_ref().is_none_or(|s| s.as_str() != joined) {
+                keys.push(format!("state:{joined}"));
+            }
+        }
         if let Some(k) = facts.item_kinds.get(id) {
             keys.push(format!("kind:{}", k.key()));
         }

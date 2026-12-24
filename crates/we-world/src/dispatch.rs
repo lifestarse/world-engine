@@ -7,7 +7,7 @@ mod typed;
 mod tests_typed;
 
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
-pub use typed::{food_state_of, spoiled_from, SUN_LUX};
+pub use typed::{spoiled_from, SUN_LUX};
 
 use crate::control::HKey;
 use crate::engine::Engine;
@@ -278,15 +278,8 @@ impl<S: EventStore> Engine<S> {
             if let (Some(g), Some(h)) = (self.graphs.get(&p.core.site), here) {
                 act.place.indoors = g.indoors(h);
             }
-            let lux = self.lux_of(p.core.site, now);
-            // Indoors by the 2 % daylight factor of a windowed room (crate::surround::DF_WINDOW).
-            let lux = lux.map(|l| {
-                if act.place.indoors {
-                    l * crate::surround::DF_WINDOW
-                } else {
-                    l
-                }
-            });
+            // The light at the place, the same the observation and the scene have.
+            let lux = self.lux_at(p.core.site, here);
             // [NEW] [unverified] Enough light for hand work: 10 lx (deep civil twilight reads
             // about 3 lx, a lit room 100 lx and more).
             // Unknown light is not enough light (gaps are never guessed); the caller records the gap.
@@ -308,7 +301,7 @@ impl<S: EventStore> Engine<S> {
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
                 // Carrying a thing does not make it his: owner and mine come from the item record.
                 let held = slot == we_contracts::scales::PersonSlot::Hand;
-                match thing_facts(cat, it, self.open_state(&TargetRef::Item(it.id)), actor, held, true) {
+                match thing_facts(cat, it, self.open_state(&TargetRef::Item(it.id)), self.st.attached.contains(&it.id), actor, held, true) {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
                         facts.item_kinds.insert(TargetRef::Item(it.id), it.kind);
@@ -401,7 +394,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(crate::scene::kind_code(role));
                     continue;
                 };
-                match thing_facts(cat, it, self.open_state(&id), actor, false, role_reach(actor, &id, scene)) {
+                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, role_reach(actor, &id, scene)) {
                     Ok(f) => {
                         act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -481,7 +474,8 @@ impl<S: EventStore> Engine<S> {
                 self.acts_ext.staged_procs.insert(pid);
             }
         }
-        self.apply_act_contract(&report.contract, residue_makes, now, "world.dispatch.effects");
+        let contract = typed::food_contract(&af.cls, residue_makes, &report.contract);
+        self.apply_act_contract(&contract, residue_makes, now, "world.dispatch.effects");
         self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
@@ -519,12 +513,15 @@ impl<S: EventStore> Engine<S> {
 /// the record's, and it is `mine` when `actor` owns it. `open`: the open state key acts gave it
 /// (`WorldState.entity_states`: cut, cooked...). It is newer than the state of the record (a change
 /// of the record clears it), so it is the `state` of the facts; the record's own state still holds
-/// (a wet cloak put on is worn and wet), so the props of both count. `held`: it is in the actor's
-/// hand. Err: the item state has no valid state key.
+/// (a wet torch that was struck is wet), so the props of both count. How the thing is joined holds
+/// next to its state and gives its props too: worn by the slot it is in, `attached` by
+/// `WorldState::attached`. `held`: it is in the actor's hand. Err: the item state has no valid state
+/// key.
 pub(crate) fn thing_facts(
     cat: &ActsCatalog,
     it: &we_contracts::items::Item,
     open: Option<&StateKey>,
+    attached: bool,
     actor: ActorId,
     held: bool,
     reach: bool,
@@ -534,8 +531,17 @@ pub(crate) fn thing_facts(
         we_contracts::scales::ItemState::Whole => None,
         s => Some(StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?),
     };
-    let open_props = open.map(|k| cat.props_of(&format!("state:{k}"))).unwrap_or_default();
-    let props = cat.thing_props(Some(it.kind), &words, closed.as_ref(), open_props);
+    let worn = matches!(
+        it.at,
+        we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Worn, .. }
+    );
+    let mut extra = open.map(|k| cat.props_of(&format!("state:{k}")).to_vec()).unwrap_or_default();
+    for (joined, key) in [(worn, "state:worn"), (attached, "state:attached")] {
+        if joined {
+            extra.extend_from_slice(cat.props_of(key));
+        }
+    }
+    let props = cat.thing_props(Some(it.kind), &words, closed.as_ref(), &extra);
     Ok(EntityFacts {
         kind: EntityKind::Thing,
         words,
@@ -609,7 +615,10 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         match we_sim::apply_effects(&mut self.st, &self.or, batch, None, at) {
-            Ok(ev) => self.log_sim(ev),
+            Ok(ev) => {
+                self.log_sim(ev);
+                self.keep_cooked(batch);
+            }
             Err(e) => self.gap(code, e.to_string()),
         }
     }
@@ -677,7 +686,7 @@ impl<S: EventStore> Engine<S> {
             }
             if let TargetRef::Item(i) = id {
                 let Some(it) = self.st.items.get(*i) else { continue };
-                match thing_facts(cat, it, self.open_state(id), actor, false, role_reach(actor, id, scene)) {
+                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, role_reach(actor, id, scene)) {
                     Ok(f) => {
                         facts.act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -761,9 +770,8 @@ impl<S: EventStore> Engine<S> {
             run.spec.step_seconds(),
         );
         for rep in &reports {
-            let residue_makes = self.staged_end(rep);
-            self.apply_late_contract(&rep.contract, residue_makes, at, "world.acts.process");
-            self.emit_long_act(rep);
+            let facts = world.rows.get(&rep.actor).and_then(|r| r.0.as_ref());
+            self.settle_long_act(rep, facts, at, "world.acts.process");
         }
         self.st.acts.sweep_processes();
         // What the family re-checks leave in the cached adapters a save would lose (ACTS-10).
@@ -800,9 +808,7 @@ impl<S: EventStore> Engine<S> {
                 .unwrap_or_default();
             let facts = self.process_facts(&acts.catalog, actor, &roles, scene);
             if let Some(rep) = self.st.acts.interrupt(id, at, facts.as_ref()) {
-                let residue_makes = self.staged_end(&rep);
-                self.apply_late_contract(&rep.contract, residue_makes, at, "world.acts.interrupt");
-                self.emit_long_act(&rep);
+                self.settle_long_act(&rep, facts.as_ref(), at, "world.acts.interrupt");
                 n += 1;
             }
         }
@@ -812,6 +818,55 @@ impl<S: EventStore> Engine<S> {
             self.acts_ext.router.cancel(actor);
         }
         n
+    }
+
+    /// Applies the report of a long act to the world: its contract (`apply_late_contract`, a
+    /// refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
+    /// `typed::food_contract`), then the typed effects the contract has no variant for
+    /// (`route_late`), then its end as an event. Called before the processes are swept.
+    /// `facts`: those of the re-check; None = an actor who is not a person.
+    fn settle_long_act(
+        &mut self,
+        rep: &ProcessReport,
+        facts: Option<&we_acts::Facts>,
+        at: Instant,
+        code: &'static str,
+    ) {
+        let staged = self.staged_end(rep);
+        let contract = match self.st.acts.processes.get(&rep.id) {
+            Some(p) => typed::food_contract(&p.plan.frame.cls, staged, &rep.contract),
+            None => rep.contract.clone(),
+        };
+        self.apply_late_contract(&contract, staged, at, code);
+        self.route_late(rep, staged, facts, at);
+        self.emit_long_act(rep);
+    }
+
+    /// The typed-only effects of a long act (`Engine::route_typed`). They were deferred when it
+    /// started, so its `AttemptReport` had none, and the report of its end carries them.
+    /// `staged`: the act was staged on a material family.
+    ///
+    /// Sleep is the exception: `Effect::Need` puts the person to sleep from now on for the length
+    /// of the act, and here that time is already over. Applying it would make him sleep it a
+    /// second time, so it is the gap `world.acts.effect` instead.
+    fn route_late(&mut self, rep: &ProcessReport, staged: bool, facts: Option<&we_acts::Facts>, at: Instant) {
+        let Some(p) = self.st.acts.processes.get(&rep.id) else {
+            self.gap("world.acts.effect", format!("{:?}: reported, not in the acts store", rep.id));
+            return;
+        };
+        let verb = p.plan.frame.cls.as_str().to_string();
+        let typed_food = staged && p.family.as_str() == we_acts_material::common::FOOD;
+        let (slept, rest): (Vec<we_acts::ActEffect>, Vec<we_acts::ActEffect>) = rep
+            .effects
+            .iter()
+            .cloned()
+            .partition(|e| matches!(e, we_acts::ActEffect::Need { need: we_acts::BodyNeed::Sleep, .. }));
+        if !slept.is_empty() {
+            self.gap("world.acts.effect", format!("{verb}:need:sleep: the time of the long act is over"));
+        }
+        // The acts store lowers the effects of an actor without facts against the same ones.
+        let human = we_acts::Facts::human();
+        self.route_typed(&verb, &rest, typed_food, facts.unwrap_or(&human), at);
     }
 
     /// Whether a long-act report is of an act staged on a material family (its residue makes
@@ -1339,8 +1394,9 @@ mod tests {
         assert_eq!(e.st.entity_states.get(&id).map(|k| k.as_str()), Some("dry"));
     }
 
-    /// An open state does not hide the state of the item record: a wet cloak put on can still be
-    /// dried, and a lit torch that was struck can still be put out.
+    /// Putting a wet cloak on moves it to the worn slot: it can still be dried, it stays worn when it
+    /// is dry, and it can be taken off into the hand. An open state does not hide the state of the
+    /// item record: a lit torch that was struck can still be put out.
     #[test]
     fn an_open_state_keeps_the_props_of_the_records_own_state() {
         use we_contracts::control::Handle;
@@ -1370,11 +1426,20 @@ mod tests {
         };
 
         assert!(e.dispatch_free(c, who, &on("wear", h_cloak)).0, "wear: gaps {:?}", e.st.gaps);
+        let slot = |e: &Engine<we_core::record::MemStore>, slot| {
+            e.st.items.get(cloak).unwrap().at == ItemAt::Person { slot, holder: me }
+        };
+        assert!(slot(&e, PersonSlot::Worn), "{:?}", e.st.items.get(cloak));
         let (state, props) = seen(&mut e, cloak);
-        assert_eq!(state.as_deref(), Some("worn"));
+        assert_eq!(state.as_deref(), Some("wet"));
         assert!(props.iter().any(|p| p == "worn") && props.iter().any(|p| p == "wet"), "{props:?}");
         assert!(e.dispatch_free(c, who, &on("dry", h_cloak)).0, "dry: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(cloak).map(|i| i.state), Some(ItemState::Whole));
+        let (_, props) = seen(&mut e, cloak);
+        assert!(props.iter().any(|p| p == "worn") && !props.iter().any(|p| p == "wet"), "{props:?}");
+        assert!(e.dispatch_free(c, who, &on("undress", h_cloak)).0, "undress: gaps {:?}", e.st.gaps);
+        assert!(slot(&e, PersonSlot::Hand), "{:?}", e.st.items.get(cloak));
+        assert!(!seen(&mut e, cloak).1.iter().any(|p| p == "worn"));
 
         // Struck: the open state is set directly, a strike rolls dice.
         let struck = Effect::EntityState { entity: TargetRef::Item(torch), from: None, to: StateKey::new("struck").unwrap() };
@@ -1385,6 +1450,90 @@ mod tests {
         assert!(props.iter().any(|p| p == "burning"), "{props:?}");
         assert!(e.dispatch_free(c, who, &on("extinguish", h_torch)).0, "extinguish: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(torch).map(|i| i.state), Some(ItemState::Whole));
+    }
+
+    /// Worn is where the thing is, not something said of it: what genesis or anybody put in the worn
+    /// slot can be taken off, and a worn thing that passes into another's hand is not worn there.
+    #[test]
+    fn worn_is_the_slot_the_thing_is_in() {
+        use we_contracts::control::Handle;
+        use we_contracts::effect::Effect;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(77);
+        let me = ActorId::Person(who);
+        let held: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in held {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let worn_by = |e: &mut Engine<we_core::record::MemStore>, p: PersonId, item| {
+            e.act_facts(p, &cat).act.entities[&TargetRef::Item(item)].props.iter().any(|k| k.as_str() == "worn")
+        };
+        let on_me = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+        let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, on_me, Some(me));
+        assert!(worn_by(&mut e, who, cloak));
+        let other = e.st.people.keys().find(|p| *p != who).unwrap();
+        let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(other) };
+        let now = e.st.now;
+        e.apply_act_contract(&[Effect::ItemMoved { item: cloak, to: theirs }], false, now, "t.contract");
+        assert!(!worn_by(&mut e, other, cloak));
+
+        let on_me = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+        let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, on_me, Some(me));
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
+        let undress = frame("undress", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
+        assert!(e.dispatch_free(c, who, &undress).0, "undress: gaps {:?}", e.st.gaps);
+        assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
+    }
+
+    /// What `attach` left can be detached, also when the thing was cut since, and a loose thing cannot
+    /// (`state:attached` of the prop table).
+    #[test]
+    fn an_attached_rope_can_be_detached() {
+        use we_contracts::control::Handle;
+        use we_contracts::effect::Effect;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, RefuseReason, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(76);
+        let me = ActorId::Person(who);
+        let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        let held: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in held {
+            e.st.items.get_mut(id).unwrap().at = bag.clone();
+        }
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let ruling = |e: &mut Engine<we_core::record::MemStore>, item| {
+            let af = ActFrame {
+                cls: ClassId::new("detach").unwrap(),
+                lemma: None,
+                roles: [(Role::Patient, RoleFill::Entity(TargetRef::Item(item)))].into_iter().collect(),
+                unbound: Vec::new(),
+                source: we_contracts::scales::FrameSource::Free,
+            };
+            let facts = e.act_facts(who, &cat);
+            we_acts::judge(&cat, &we_acts::decompose(&cat, &af).unwrap(), &facts)
+        };
+        // The roll may fail, and a bad failure spoils the rope: each try is on a new one.
+        for _ in 0..40 {
+            let rope = put(&mut e, ItemKind::Rope, "rope", 0.5, bag.clone(), Some(me));
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(rope));
+            let detach = frame("detach", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
+            assert_eq!(ruling(&mut e, rope).reason, Some(RefuseReason::ThingUnfit), "a loose rope");
+            assert!(!e.dispatch_free(c, who, &detach).0, "a loose rope");
+            let to = |key: &str| Effect::EntityState { entity: TargetRef::Item(rope), from: None, to: StateKey::new(key).unwrap() };
+            let now = e.st.now;
+            e.apply_act_contract(&[to("attached"), to("cut")], false, now, "t.contract");
+            assert!(e.st.attached.contains(&rope), "gaps {:?}", e.st.gaps);
+            assert!(ruling(&mut e, rope).ok, "an attached rope: gaps {:?}", e.st.gaps);
+            if e.dispatch_free(c, who, &detach).0 {
+                assert!(!e.st.attached.contains(&rope), "gaps {:?}", e.st.gaps);
+                assert_eq!(e.st.entity_states.get(&TargetRef::Item(rope)).map(|k| k.as_str()), Some("cut"));
+                assert_eq!(ruling(&mut e, rope).reason, Some(RefuseReason::ThingUnfit), "loose again");
+                return;
+            }
+        }
+        panic!("no detach succeeded: log {:?}", e.st.acts.log.last());
     }
 
     #[test]
@@ -1955,6 +2104,34 @@ mod long_act_tests {
         (loaf, pid)
     }
 
+    /// Two late products of one thing: the first uses it up, the second has nothing left to be made of.
+    #[test]
+    fn one_thing_makes_one_late_product() {
+        use we_contracts::effect::{Effect, ThingSpec};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, ItemState, PlaceSlot};
+        let (mut e, _, p, _) = scene(96);
+        let by = ActorId::Person(p[1]);
+        let at = e.st.whereabouts.place_of(by).unwrap();
+        let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: at, pos: None };
+        let flour = e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("flour").unwrap(), 0.4, ItemSize::Small, floor, None);
+        let count = |e: &Engine<MemStore>| e.st.items.iter().filter(|it| it.spec.as_str() == "mixture").count();
+        let before = count(&e);
+        let made = || {
+            let spec = ThingSpec { spec: SpecKey::new("mixture").unwrap(), kind: ItemKind::Misc, mass_kg: 0.4, from: vec![flour], state: ItemState::Whole };
+            [Effect::ItemMade { spec, by, at }]
+        };
+        let now = e.st.now;
+        for _ in 0..2 {
+            e.apply_late_contract(&made(), false, now, "t.contract");
+        }
+        assert!(e.st.items.get(flour).is_none());
+        assert_eq!(count(&e), before + 1, "gaps {:?}", e.st.gaps);
+        let late = e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.late").count();
+        assert_eq!(late, 1, "{:?}", e.st.gaps);
+        assert!(!e.st.gaps.seen().any(|(c, _)| c.as_str() == "t.contract"), "{:?}", e.st.gaps);
+    }
+
     /// Ends the going act of p1: finished at the next moment, or broken off after some work.
     fn end_act(e: &mut Engine<MemStore>, c: [ControllerId; 2], p: [PersonId; 2], pid: ProcessId, finish: bool) {
         let run = e.st.acts.processes.get_mut(&pid).unwrap();
@@ -2011,6 +2188,92 @@ mod long_act_tests {
             assert_eq!(state_of(&e, id), Some(if finish { "cooked" } else { "half" }));
             assert_eq!(gaps(&e, "world.acts.late"), 0, "{:?}", e.st.gaps);
         }
+    }
+
+    /// The details of the distinct `world.acts.effect` gaps.
+    fn effect_gaps(e: &Engine<MemStore>) -> Vec<String> {
+        e.st.gaps
+            .seen()
+            .filter(|(c, _)| c.as_str() == "world.acts.effect")
+            .map(|(_, s)| s.unwrap_or("").to_string())
+            .collect()
+    }
+
+    /// What an act teaches has no contract variant: it is learned when the long act is done, not
+    /// when it starts and not when it is broken off.
+    #[test]
+    fn a_finished_long_act_teaches_what_it_learned() {
+        for finish in [true, false] {
+            let (mut e, c, p, _) = scene(63);
+            start(&mut e, c, p);
+            let me = ActorId::Person(p[1]);
+            let pid = e.going_acts(me)[0];
+            let about = we_acts::outcome::KnowRef::Topic("song.harvest".into());
+            let run = e.st.acts.processes.get_mut(&pid).unwrap();
+            run.effects.push(we_acts::ActEffect::Learn { who: me, about });
+            let fact = fact_key("song.harvest").unwrap();
+            let knows = |e: &Engine<MemStore>| {
+                e.st.knowledge.ever_learned(me, &fact, e.st.now.saturating_add(Span::hours(1)))
+            };
+            assert!(!knows(&e), "still at it");
+            end_act(&mut e, c, p, pid, finish);
+            assert_eq!(knows(&e), finish, "{:?}", e.st.gaps);
+            assert_eq!(effect_gaps(&e), Vec::<String>::new());
+        }
+    }
+
+    /// What no store takes at the end of a long act is a gap, not lost in silence. Sleep is one:
+    /// its time is over, so the person is not put to sleep for it again.
+    #[test]
+    fn a_finished_long_act_records_the_effects_it_cannot_route() {
+        let (mut e, c, p, _) = scene(63);
+        start(&mut e, c, p);
+        let me = ActorId::Person(p[1]);
+        let pid = e.going_acts(me)[0];
+        e.st.acts.processes.get_mut(&pid).unwrap().effects.extend([
+            we_acts::ActEffect::Need { who: me, need: we_acts::BodyNeed::Sleep, seconds: 600.0, source: None },
+            we_acts::ActEffect::Practice { who: me, topic: None, seconds: 600.0 },
+        ]);
+        let woke = e.st.people.get(p[1]).unwrap().ext.woke;
+        end_act(&mut e, c, p, pid, true);
+        assert_eq!(e.st.people.get(p[1]).unwrap().ext.woke, woke, "no second sleep");
+        let got = effect_gaps(&e);
+        assert!(got.iter().any(|g| g.starts_with("sweep:need:sleep")), "{got:?}");
+        assert!(got.iter().any(|g| g == "sweep:practice"), "{got:?}");
+    }
+
+    /// The residue of a staged food act carries what was eaten, also when the act was long: the
+    /// generic need of its end is no gap. Without a staging it is one.
+    #[test]
+    fn the_need_of_a_staged_long_meal_is_carried_by_its_residue() {
+        let (mut e, c, p, _) = scene(63);
+        start(&mut e, c, p);
+        let me = ActorId::Person(p[1]);
+        let pid = e.going_acts(me)[0];
+        e.st.acts.processes.get_mut(&pid).unwrap().family = FamilyId::new("food").unwrap();
+        let rep = ProcessReport {
+            id: pid,
+            actor: me,
+            state: ProcState::Done,
+            refused: None,
+            feel: we_contracts::scales::Feel::Done,
+            effects: vec![we_acts::ActEffect::Need {
+                who: me,
+                need: we_acts::BodyNeed::Food,
+                seconds: 60.0,
+                source: None,
+            }],
+            contract: Vec::new(),
+            events: Vec::new(),
+            noticed: Vec::new(),
+        };
+        let now = e.st.now;
+        e.acts_ext.staged_procs.insert(pid);
+        e.settle_long_act(&rep, None, now, "t.contract");
+        assert_eq!(effect_gaps(&e), Vec::<String>::new());
+        // The staging is forgotten with the end of the act.
+        e.settle_long_act(&rep, None, now, "t.contract");
+        assert_eq!(effect_gaps(&e), ["need:food"]);
     }
 
     /// How many distinct gaps of a code the world state has seen.

@@ -126,13 +126,11 @@ pub struct TraceStore {
 }
 
 impl TraceStore {
-    /// Leave a trace. 'life' None = the lifetime of the kind in this environment; Some(None) = permanent.
+    /// Leave a trace. 'life' None = permanent. The weather does not change the life given here: for the
+    /// lifetime of a kind in an environment pass 'Some(life_of(kind, env))'. A negative life counts as zero.
     #[allow(clippy::too_many_arguments)]
-    pub fn add(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
-        let life = match life {
-            Some(l) => l.map(|s| if s.is_negative() { Span::ZERO } else { s }),
-            None => Some(life_of(kind, env)),
-        };
+    pub fn add(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, family: FamilyId, life: Option<Span>, extra: SimpleValue) {
+        let life = life.map(|s| if s.is_negative() { Span::ZERO } else { s });
         self.by_place.entry(place).or_default().push(TraceRec { kind, key, channel, by, at, life, family, extra });
     }
     /// Drop expired traces and empty places. Traces dated in the future are kept (they are not yet

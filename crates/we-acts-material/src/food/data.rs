@@ -189,8 +189,7 @@ pub struct FoodClass {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceDef {
-    #[serde(default)]
-    pub sense: Option<String>,
+    pub sense: String,
     pub fade_h: f64,
 }
 
@@ -377,10 +376,8 @@ impl FoodData {
             }
         }
         for (k, t) in &self.traces {
-            if let Some(s) = &t.sense {
-                if !["sight", "smell", "sound"].contains(&s.as_str()) {
-                    e.push(format!("trace {k}: bad sense {s}"));
-                }
+            if !["sight", "smell", "sound"].contains(&t.sense.as_str()) {
+                e.push(format!("trace {k}: bad sense {}", t.sense));
             }
         }
         for (k, tool) in &self.tools.tools {

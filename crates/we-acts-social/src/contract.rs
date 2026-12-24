@@ -11,11 +11,12 @@
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
-use we_contracts::effect::{Effect, Party, StoreOwner, WoundSpec};
+use we_acts::ActEffect;
+use we_contracts::effect::{Effect, FactRef, KnowSource, Party, StoreOwner, WoundSpec};
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{GoodId, TraceKey, VerbKey};
-use we_contracts::scales::{MoodAxis as CMood, PersonSlot, PlaceSlot, TieScale};
-use we_core::id::{ActorId, PersonId, WorldSeed};
+use we_contracts::keys::{FactId, GoodId, VerbKey};
+use we_contracts::scales::{PersonSlot, PlaceSlot, TieScale};
+use we_core::id::{ActorId, CreatureId, PersonId, WorldSeed};
 use we_core::time::Span;
 use we_core::units::Money;
 
@@ -71,15 +72,6 @@ pub fn tie_scale(a: TieAxis) -> Option<TieScale> {
     })
 }
 
-/// Contract mood axis of a family axis (every axis has one; stress goes to `mood.stress_add`, w1 3.11).
-pub fn mood_axis(a: MoodAxis) -> CMood {
-    match a {
-        MoodAxis::Pleasure => CMood::Pleasure,
-        MoodAxis::Arousal => CMood::Arousal,
-        MoodAxis::Stress => CMood::Stress,
-    }
-}
-
 /// Milliseconds of a span in minutes or seconds.
 fn span_s(s: f64) -> Span {
     Span(if s.is_finite() { (s.max(0.0) * 1000.0).round() as i64 } else { 0 })
@@ -96,7 +88,7 @@ fn slot_person(s: Option<&str>) -> PersonSlot {
     }
 }
 
-/// Lower one journal row; None = no contract variant.
+/// Lower one journal row; None = no contract variant, or one that needs the context of 'lower_one_in'.
 pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
     Some(match e {
         SocEffect::Time { who, seconds } => vec![Effect::Time { who: *who, spent: span_s(*seconds) }],
@@ -111,7 +103,7 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
             let (a, b, scale) = (ent_person(who)?, person(*toward)?, tie_scale(*axis)?);
             vec![Effect::Tie { a, b, scale, delta: (*delta).clamp(-128, 127) as i8 }]
         }
-        SocEffect::Mood { who, axis, delta } => vec![Effect::Mood { who: ent_person(who)?, axis: mood_axis(*axis), delta: (*delta).clamp(-1000, 1000) as i16 }],
+        SocEffect::Mood { who, axis, delta } => vec![Effect::Mood { who: ent_person(who)?, axis: *axis, delta: (*delta).clamp(-1000, 1000) as i16 }],
         SocEffect::SkillUsed { who, skill } => vec![Effect::Skill { who: person(*who)?, skill: *skill, mark: false }],
         SocEffect::SkillMark { who, skill, marks } => {
             let p = person(*who)?;
@@ -128,6 +120,14 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
         }
         // A gift, a claim, an abandonment: the item record's owner (REQ-ACTS-2).
         SocEffect::Owner { item: Ent::Item(item), to } => vec![Effect::ItemOwner { item: *item, to: *to }],
+        // Hiding is a flag of the item record, set and cleared; it is not the thing's open state.
+        SocEffect::State { who: Ent::Item(i), key, on, vals } if key == "hidden" && vals.is_empty() => vec![Effect::ItemHidden { item: *i, hidden: *on }],
+        SocEffect::Known { who, key, vals } => {
+            let fact = FactId::new(key.clone()).ok()?;
+            let kind = known_source(key, vals);
+            let from = (kind == MemorySource::Heard).then(|| known_teller(key)).flatten();
+            vec![Effect::Learn { who: person(*who)?, fact: FactRef { fact, value: known_value(vals), topic: None }, source: KnowSource { kind, from } }]
+        }
         _ => return None,
     })
 }
@@ -142,11 +142,10 @@ pub fn lower_outcome(o: &Outcome) -> Lowered {
         }
     }
     for t in &o.traces {
-        match (t.place, TraceKey::new(t.kind.as_str())) {
-            (Some(place), Ok(key)) => {
-                let life = if t.fade_min.is_finite() { Span((t.fade_min * 60_000.0).round() as i64) } else { Span(i64::MAX / 4) };
-                out.effects.push(Effect::Trace { place, kind: crate::family::trace_kind(&t.kind), channel: crate::family::trace_channel(&t.kind), key, by: t.by, life });
-            }
+        // The key, kind, sense and lifetime rules are those of 'lower_trace'; a permanent trace lives
+        // 'Span::MAX', as in 'we_acts::lower'.
+        match (t.place, crate::family::lower_trace(t)) {
+            (Some(place), Some(ActEffect::Trace { kind, key, channel, by, life, .. })) => out.effects.push(Effect::Trace { place, kind, key, channel, by, life: life.unwrap_or(Span::MAX) }),
             _ => out.kept_traces.push(t.clone()),
         }
     }
@@ -185,8 +184,8 @@ pub fn apply_mind<M: we_mind::MindTable, E: we_mind::person::EconTable>(
 // [NEW] Context-aware lowering (pass 3)
 // =============================================================================================
 
-use we_contracts::effect::{FactRef, KnowSource, Location, ObligationOp, ProcessOp, TextOp, ThingSpec};
-use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey};
+use we_contracts::effect::{Location, ObligationOp, ProcessOp, TextOp, ThingSpec};
+use we_contracts::keys::{ClassId, SpecKey, StateKey};
 use we_contracts::scales::{DoorState, ItemKind, ItemState, MemorySource, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::PlaceId;
@@ -248,6 +247,14 @@ pub fn known_source(key: &str, vs: &Vals) -> MemorySource {
     }
 }
 
+/// Who told the fact of a heard key, "said.p2.oath" or "gift.p2": the actor its second part names
+/// ('actor_key'). None: the key names nobody.
+pub fn known_teller(key: &str) -> Option<ActorId> {
+    let who = key.split('.').nth(1)?;
+    let id = |tag: char| -> Option<u64> { who.strip_prefix(tag)?.parse().ok() };
+    id('p').map(|n| ActorId::Person(PersonId(n))).or_else(|| id('c').map(|n| ActorId::Creature(CreatureId(n))))
+}
+
 /// Item kind of a made spec ("text", "map", "letter" are texts; "figurine", "mark", "curio" misc).
 pub fn made_kind(spec: &str) -> ItemKind {
     match spec {
@@ -278,14 +285,8 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
             }
             vec![Effect::Need { who: person(*who)?, need: NeedKey::from_key(key)?, delta: delta.round().clamp(-1e9, 1e9) as i32 }]
         }
-        SocEffect::Known { who, key, vals } => {
-            let fact = FactId::new(key.clone()).ok()?;
-            vec![Effect::Learn { who: person(*who)?, fact: FactRef { fact, value: known_value(vals), topic: None }, source: KnowSource { kind: known_source(key, vals), from: None } }]
-        }
         SocEffect::Move { who, target: Some(Ent::Place(pl)), finished: true, .. } => vec![Effect::Move { who: *who, to: Location { place: *pl, pos: None } }],
         SocEffect::State { who: Ent::Place(pl), key, on: true, vals } if vals.is_empty() => vec![Effect::PlaceState { place: *pl, from: None, to: StateKey::new(key.clone()).ok()? }],
-        // Hiding is a flag of the item record, set and cleared; it is not the thing's open state.
-        SocEffect::State { who: Ent::Item(i), key, on, vals } if key == "hidden" && vals.is_empty() => vec![Effect::ItemHidden { item: *i, hidden: *on }],
         // Not for actors: their flags hold side by side, and EntityState would keep only the last one.
         // The closed scales of things and doors are records of we-space; only the open keys are EntityState.
         SocEffect::State { who, key, on: true, vals } if vals.is_empty() && who.actor().is_none() => match (who, we_acts::outcome::item_state_of(key), DoorState::from_key(key)) {
@@ -319,7 +320,7 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
     })
 }
 
-/// [NEW] Lower an outcome with context: as 'lower_outcome', plus needs, knowledge, finished moves to a
+/// [NEW] Lower an outcome with context: as 'lower_outcome', plus needs, finished moves to a
 /// place, states of places, items and other things (not of actors), made things and texts, money
 /// obligations (ids from 'cx.ids'), known settlements and the start of an unfinished process. The started
 /// process id is returned in 'Lowered.started'.
@@ -402,6 +403,33 @@ mod tests {
         // How well it is hidden has no contract field: that row stays whole.
         let hide = SocEffect::State { who: Ent::Item(knife), key: "hidden".into(), on: true, vals: vals(vec![("quality", Val::Int(2))]) };
         assert_eq!(lower_rows(vec![hide.clone()]).kept, vec![hide]);
+    }
+
+    /// A heard fact names who told it, as the store of beliefs asks; a seen one names nobody.
+    #[test]
+    fn a_heard_fact_names_its_teller() {
+        let told = |key: &str| match &lower_one(&SocEffect::Known { who: p(1), key: key.into(), vals: Vals::new() }).unwrap()[..] {
+            [Effect::Learn { source, .. }] => (source.kind, source.from),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(told(&format!("said.{}.oath", actor_key(p(2)))), (MemorySource::Heard, Some(p(2))));
+        assert_eq!(told(&format!("gift.{}", actor_key(p(3)))), (MemorySource::Heard, Some(p(3))));
+        let beast = ActorId::Creature(CreatureId(4));
+        assert_eq!(known_teller(&format!("said.{}.howl", actor_key(beast))), Some(beast));
+        assert_eq!(told("said.nobody"), (MemorySource::Heard, None));
+        assert_eq!(told("saw.steal.p2"), (MemorySource::Seen, None));
+    }
+
+    #[test]
+    fn a_trace_lowers_the_same_way_on_both_paths() {
+        // Permanent (a mark on paper) and a fade that is no whole number of milliseconds (60 000.6 ms).
+        for (fade_min, life) in [(f64::INFINITY, Span::MAX), (1.00001, Span(60_000))] {
+            let t = Trace { place: Some(PlaceId(5)), kind: "mark".into(), on: None, by: p(1), fade_min, strength: 1.0, meaning: None };
+            let staged = we_acts::lower(&[crate::family::lower_trace(&t).unwrap()], &we_acts::Facts::human());
+            let low = lower_outcome(&Outcome { traces: vec![t], ..Outcome::default() });
+            assert_eq!(low.effects, staged, "{fade_min}");
+            assert!(matches!(&low.effects[..], [Effect::Trace { life: l, .. }] if *l == life), "{fade_min}: {low:?}");
+        }
     }
 
     #[test]

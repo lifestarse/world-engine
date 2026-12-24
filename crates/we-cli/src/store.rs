@@ -13,7 +13,7 @@ use std::path::Path;
 use we_contracts::genesis::GenesisSpec;
 use we_core::canon;
 use we_core::id::EventSeq;
-use we_core::record::{DirStore, EventStore, MemStore, RowBody, SnapshotWrite};
+use we_core::record::{DirStore, EventStore, MemStore, Record, RowBody, SnapshotWrite};
 use we_world::{Engine, EngineConfig};
 
 /// \[NEW\] File the CLI writes next to the store: the rest of the 10.2 manifest (seed, genesis
@@ -144,9 +144,11 @@ pub fn saved_seed(dir: &Path) -> Result<Option<u64>, CliError> {
 }
 
 /// Refuses a save whose current snapshot is of another format (exit 3): the manifest versions do not
-/// carry that number.
+/// carry that number. As in `Engine::open`, the snapshot is checked against its mark first: the
+/// number in a damaged snapshot is not believed (`corrupt`, exit 2).
 pub fn check_snapshot(dir: &Path) -> Result<(), CliError> {
-    if let Some(bytes) = DirStore::open_read_only(dir)?.current_snapshot()? {
+    let record = Record::open(DirStore::open_read_only(dir)?)?;
+    if let Some(bytes) = record.load_snapshot()? {
         we_world::persist::check_snapshot_format(&bytes)?;
     }
     Ok(())
@@ -275,6 +277,65 @@ mod tests {
             a,
             json!({"x": 1, "o": {"a": 1, "b": 3}, "l": [9], "n": null})
         );
+    }
+
+    /// The format number counts only in a snapshot that matches its mark: edited in the file alone
+    /// it is damage (exit 2), as for every command that opens the world; committed, it is another
+    /// build's save (exit 3).
+    #[test]
+    fn a_tampered_snapshot_format_is_damage_not_a_version_mismatch() {
+        use crate::error::{EXIT_OK, EXIT_VERIFY, EXIT_VERSION};
+        let dir = std::env::temp_dir().join(format!("we-cli-store-{}-format", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spec = GenesisSpec {
+            persons: 2,
+            ..Default::default()
+        };
+        let mut e = Engine::genesis(
+            we_core::id::WorldSeed(5),
+            &spec,
+            EngineConfig::bare(),
+            DirStore::create(&dir, &we_world::engine::versions()).unwrap(),
+        )
+        .unwrap();
+        e.close().unwrap();
+        drop(e);
+        let verify = || {
+            let args = crate::args::VerifyArgs {
+                dir: dir.clone(),
+                replay: false,
+            };
+            let out = crate::commands::cmd_verify(&args).unwrap();
+            (out.exit, out.value.expect("a report"))
+        };
+        check_snapshot(&dir).unwrap();
+        let (exit, v) = verify();
+        assert_eq!(exit, EXIT_OK, "{v}");
+
+        let path = dir.join("snapshot.json");
+        let sound = std::fs::read(&path).unwrap();
+        let mut snap: Value = serde_json::from_slice(&sound).unwrap();
+        snap["format"] = json!(we_world::engine::SNAPSHOT_FORMAT - 1);
+        let bytes = canon::to_canon_bytes(&snap).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let e = check_snapshot(&dir).unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERIFY, "corrupt"), "{e}");
+        let (exit, v) = verify();
+        assert_eq!(exit, EXIT_VERIFY, "{v}");
+        let problems = v["problems"].as_array().expect("a list");
+        assert!(problems.contains(&json!("snapshot_hash")), "{v}");
+        assert!(!problems.contains(&json!("snapshot_format")), "{v}");
+
+        std::fs::write(&path, &sound).unwrap();
+        let mut record = Record::open(open_dir(&dir).unwrap()).unwrap();
+        record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .unwrap();
+        drop(record);
+        let e = check_snapshot(&dir).unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERSION, "version_mismatch"), "{e}");
+        assert_eq!(verify().0, EXIT_VERSION);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

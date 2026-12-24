@@ -13,11 +13,13 @@
 
 use crate::common::*;
 use std::collections::BTreeMap;
+use we_acts::outcome::MoveTo;
 use we_acts::{ActEffect, ActFamily, ActRuling, ClassDef, FamilyId, Facts, Plan, Prim, StepBind, StepTemplate};
+use we_contracts::acts::RoleFill;
 use we_contracts::effect::TraceKind;
 use we_contracts::keys::{ClassId, TraceKey};
 use we_contracts::effect::OffenceKind;
-use we_contracts::scales::{Channel, RefuseReason};
+use we_contracts::scales::{Channel, RefuseReason, Role};
 use we_core::scale::{Degree, Difficulty, SkillId};
 use we_core::time::Span;
 
@@ -47,11 +49,14 @@ pub struct ClassMeta {
     /// The thing handed over changes hands only, never its owner (s13 6.3.7 'keep_owner': hand over, loan,
     /// return). Someone else's thing keeps its owner in every class: the core outcome sees to that.
     pub keep_owner: bool,
+    /// The actor is the buyer, so the thing comes to him and is his (s13 6.3.3). The core 'exchange' step
+    /// knows only the giving side of a trade.
+    pub to_actor: bool,
 }
 
 impl ClassMeta {
     fn new(skill: Option<SkillId>, difficulty: Difficulty, seconds: f64, met: Met) -> ClassMeta {
-        ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false, keep_owner: false }
+        ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false, keep_owner: false, to_actor: false }
     }
 }
 
@@ -106,8 +111,13 @@ pub fn trace_kind(k: &str) -> TraceKind {
 
 /// The sense that finds a social trace: the one its row of the family trace table declares (s13 8,
 /// 'paf_traces.json'); the other social families declare none, so theirs follows the coarse kind.
-pub(crate) fn trace_channel(k: &str) -> Channel {
-    match crate::paf::traces_table().get(k).map(|d| d.sense.as_str()) {
+fn trace_channel(k: &str) -> Channel {
+    channel_for(crate::paf::traces_table().get(k).map(|d| d.sense.as_str()), k)
+}
+
+/// The sense a trace declares; with none declared, the one of its coarse kind.
+fn channel_for(sense: Option<&str>, k: &str) -> Channel {
+    match sense {
         Some("see") => Channel::Sight,
         Some("smell") => Channel::Smell,
         _ => we_acts::trace::channel_of(trace_kind(k)),
@@ -116,12 +126,35 @@ pub(crate) fn trace_channel(k: &str) -> Channel {
 
 /// Trace lifetime of fade minutes; infinite minutes = permanent (None).
 fn life_of_minutes(m: f64) -> Option<Span> {
-    m.is_finite().then(|| Span((m * 60_000.0) as i64))
+    m.is_finite().then_some(Span((m * 60_000.0) as i64))
 }
 
 /// One trace of a class; a key that is no 'TraceKey' fails the family build.
 fn class_trace(key: &str, fade_min: f64) -> Result<(TraceKey, Option<Span>), String> {
     Ok((TraceKey::new(key).map_err(|e| e.to_string())?, life_of_minutes(fade_min)))
+}
+
+/// Whether a class that hands a thing over leaves its owner as he was (s13 6.3.7 'keep_owner': hand over,
+/// loan, return).
+pub(crate) fn keeps_owner(c: crate::things::XCls) -> bool {
+    use crate::things::XCls as C;
+    matches!(c, C::Give | C::Lend | C::Return)
+}
+
+/// The thing a plan is about: its patient, when that is an item.
+fn patient_item(plan: &Plan) -> Option<Ent> {
+    match plan.frame.roles.get(&Role::Patient) {
+        Some(RoleFill::Entity(e @ Ent::Item(_))) => Some(e.clone()),
+        _ => None,
+    }
+}
+
+/// Whether the frame names somebody other than 'me' to take the thing from (the seller of a purchase).
+fn names_seller(plan: &Plan, me: we_core::id::ActorId) -> bool {
+    [Role::Recipient, Role::Source].iter().any(|r| match plan.frame.roles.get(r) {
+        Some(RoleFill::Entity(e)) => e.actor().is_some_and(|a| a != me),
+        _ => false,
+    })
 }
 
 /// Things-and-exchange class primitives.
@@ -236,7 +269,8 @@ impl SocialFamily {
                 m.fine = k.pre.contains(&XPre::Fine);
                 m.speech = k.pre.contains(&XPre::Speech);
                 m.beast_form = !k.pre.contains(&XPre::Trade);
-                m.keep_owner = matches!(c, XCls::Give | XCls::Lend | XCls::Return);
+                m.keep_owner = keeps_owner(*c);
+                m.to_actor = matches!(c, XCls::Buy);
                 let offence = matches!(c, XCls::Steal).then_some(OffenceKind::Stole);
                 (c.key().to_string(), things_prims(*c).to_vec(), m, false, Vec::new(), offence)
             })
@@ -449,6 +483,11 @@ impl ActFamily for SocialFamily {
             // 'transfer_possession' passes the ownership of the actor's own thing; this class does not.
             out.retain(|e| !matches!(e, ActEffect::OwnerChange { .. }));
         }
+        let bought = if m.to_actor { patient_item(plan) } else { None };
+        if let Some(thing) = &bought {
+            // The core 'exchange' handed the thing to the seller: the wrong way round for a purchase.
+            out.retain(|e| !matches!(e, ActEffect::MoveEntity { entity, .. } | ActEffect::OwnerChange { entity, .. } if entity == thing));
+        }
         let Some(me) = actor_of(facts, out) else { return };
         if let Some(s) = self.stage.remove(me, &plan.frame.cls) {
             let run = s.run_at(degree);
@@ -472,6 +511,10 @@ impl ActFamily for SocialFamily {
             return;
         }
         if degree.value() >= 1 {
+            if let Some(thing) = bought.filter(|_| names_seller(plan, me)) {
+                out.push(ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(me) });
+                out.push(ActEffect::OwnerChange { entity: thing, to: Ent::Actor(me) });
+            }
             for (t, life) in &m.traces {
                 out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t.as_str()), key: t.clone(), channel: trace_channel(t.as_str()), by: me, life: *life });
             }
@@ -496,17 +539,29 @@ pub fn lower_trace(t: &Trace) -> Option<ActEffect> {
 
 /// [NEW] Lower a typed journal row to the act pipeline's effect where one exists, for the staged
 /// outcome hook. Time is left out (the pipeline charges its own); rows with no 'ActEffect' variant
-/// stay in the typed outcome the world takes with 'SocialFamily::take_outcome'. So does a state that
-/// carries values (who stole it, which rope ties it): 'StateChange' holds only the key, as in
-/// 'contract::lower_one_in'.
+/// stay in the typed outcome the world takes with 'SocialFamily::take_outcome'. An item handed to a person's
+/// hand (a stake, a purchase) goes with the pipeline's effects, in order with its owner change. So do the rows an
+/// 'ActEffect' would cut short or put in the wrong store (the rules of 'contract::lower_one_in'):
+/// - a state that carries values (who stole it, which rope ties it): 'StateChange' holds only the key;
+/// - a flag of an actor (in_water, swept): he has several at once, and the open-state store that
+///   'StateChange' ends in keeps one key per entity;
+/// - "hidden" of an item: a flag of the item record ('Effect::ItemHidden'), not its open state;
+/// - a fact that carries values, or that was not seen (heard, inferred): 'Learn' holds only the topic, and
+///   the world stores it as a bare fact the actor saw;
+/// - an item put in another slot of a person (bag, belt, worn): 'MoveEntity' always means the hand.
 pub fn lower_act(e: &SocEffect) -> Option<ActEffect> {
+    use crate::contract::known_source;
     use we_acts::outcome::KnowRef;
+    use we_contracts::scales::MemorySource;
     Some(match e {
         SocEffect::Posture { who, to } => ActEffect::Posture { who: *who, to: Some(*to) },
         SocEffect::SkillUsed { who, skill } => ActEffect::SkillUsed { who: *who, skill: *skill },
+        SocEffect::State { who: Ent::Actor(_), .. } => return None,
+        SocEffect::State { who: Ent::Item(_), key, .. } if key == "hidden" => return None,
         SocEffect::State { who, key, on: true, vals } if vals.is_empty() => ActEffect::StateChange { entity: who.clone(), from: None, to: we_contracts::keys::StateKey::new(key.clone()).ok()? },
+        SocEffect::Item { item: item @ Ent::Item(_), to: to @ Ent::Actor(_), slot, .. } if matches!(slot.as_deref(), None | Some("hand")) => ActEffect::MoveEntity { entity: item.clone(), to: MoveTo::At(to.clone()) },
         SocEffect::Owner { item, to: Some(a) } => ActEffect::OwnerChange { entity: item.clone(), to: Ent::Actor(*a) },
-        SocEffect::Known { who, key, .. } => ActEffect::Learn { who: *who, about: KnowRef::Topic(key.clone()) },
+        SocEffect::Known { who, key, vals } if vals.is_empty() && known_source(key, vals) == MemorySource::Seen => ActEffect::Learn { who: *who, about: KnowRef::Topic(key.clone()) },
         _ => return None,
     })
 }
@@ -516,34 +571,76 @@ mod tests {
     use super::*;
     use crate::paf::{base_life_min, PafFacts, PafFrame};
     use crate::staging::Staged;
-    use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
+    use we_contracts::acts::{ActFrame, EntityFacts};
     use we_contracts::effect::Effect;
     use we_contracts::items::ItemAt;
-    use we_contracts::scales::{EntityKind, FrameSource, Role};
+    use we_contracts::scales::{EntityKind, FrameSource, PersonSlot};
     use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 
     fn p(n: u64) -> ActorId {
         ActorId::Person(PersonId(n))
     }
 
-    /// The contract of person 1 handing item 5 (his own, or person 3's) to person 2 as a class of the
-    /// things family: the class's own plan through the core outcome and the family hook.
-    fn hand_over(cls: &str, own: bool) -> Vec<Effect> {
-        let fam = SocialFamily::things().unwrap();
+    /// The contract of an act of person 1 on item 5 of 'owner' with person 2 in 'role': the class's own
+    /// plan through the core outcome and the family hook.
+    fn contract_of(fam: &SocialFamily, cls: &str, owner: ActorId, role: Role) -> Vec<Effect> {
         let cat = we_acts::ActsCatalog::standard();
         let (thing, to) = (Ent::Item(ItemId(5)), Ent::Actor(p(2)));
         let mut e = we_acts::entity(EntityKind::Thing, &["grabbable"]);
-        (e.held, e.mine, e.owner) = (true, own, Some(p(if own { 1 } else { 3 })));
-        let facts = Facts::human().with_entity(thing.clone(), e).with_entity(to.clone(), we_acts::entity(EntityKind::Person, &["alive"]));
-        let id = ClassId::new(format!("{THINGS}.{cls}")).unwrap();
+        (e.held, e.mine, e.owner) = (true, owner == p(1), Some(owner));
+        let facts = facts_of_me().with_entity(thing.clone(), e).with_entity(to.clone(), we_acts::entity(EntityKind::Person, &["alive"]));
+        let id = ClassId::new(format!("{}.{cls}", fam.id.as_str())).unwrap();
         let def = fam.classes().iter().find(|c| c.id == id).unwrap();
-        let roles: BTreeMap<Role, RoleFill> = [(Role::Patient, RoleFill::Entity(thing)), (Role::Recipient, RoleFill::Entity(to))].into_iter().collect();
+        let roles: BTreeMap<Role, RoleFill> = [(Role::Patient, RoleFill::Entity(thing)), (role, RoleFill::Entity(to))].into_iter().collect();
         let steps = def.plan.iter().map(|s| we_acts::Step { prim: s.prim, roles: roles.clone(), work: 1.0 }).collect();
         let plan = Plan { frame: ActFrame { cls: id, lemma: None, roles, unbound: vec![], source: FrameSource::Menu }, steps };
         let ctx = we_acts::OutcomeCtx { cat: &cat, actor: p(1), facts: &facts, ruling: None, place: None, n: 1 };
         let mut fx = we_acts::outcome(&ctx, &plan, None, 1.0).effects;
         fam.outcome_extra(&plan, Degree::Critical, &facts, &mut fx);
         we_acts::lower(&fx, &facts)
+    }
+
+    /// Person 1 handing item 5 (his own, or person 3's) to person 2 as a class of the things family.
+    fn hand_over(cls: &str, own: bool) -> Vec<Effect> {
+        contract_of(&SocialFamily::things().unwrap(), cls, p(if own { 1 } else { 3 }), Role::Recipient)
+    }
+
+    /// The hands item 5 goes to and the owners it gets, in order.
+    fn moves_and_owners(fx: &[Effect]) -> (Vec<ActorId>, Vec<Option<ActorId>>) {
+        let to = fx.iter().filter_map(|e| match e {
+            Effect::ItemMoved { item: ItemId(5), to: ItemAt::Person { slot: PersonSlot::Hand, holder } } => Some(*holder),
+            _ => None,
+        });
+        let owners = fx.iter().filter_map(|e| match e {
+            Effect::ItemOwner { item: ItemId(5), to } => Some(*to),
+            _ => None,
+        });
+        (to.collect(), owners.collect())
+    }
+
+    /// s13 6.3.3: the buyer has the thing and owns it, whoever sells it and however the frame names him; a
+    /// sale goes the other way. A purchase from nobody moves nothing.
+    #[test]
+    fn a_bought_thing_comes_to_the_buyer() {
+        let things = SocialFamily::things().unwrap();
+        for role in [Role::Recipient, Role::Source] {
+            let fx = contract_of(&things, "buy", p(2), role);
+            assert_eq!(moves_and_owners(&fx), (vec![p(1)], vec![Some(p(1))]), "{role:?}: {fx:?}");
+        }
+        let fx = contract_of(&things, "buy", p(2), Role::Destination);
+        assert_eq!(moves_and_owners(&fx), (vec![], vec![]), "{fx:?}");
+        let fx = contract_of(&things, "sell", p(1), Role::Recipient);
+        assert_eq!(moves_and_owners(&fx), (vec![p(2)], vec![Some(p(2))]), "{fx:?}");
+    }
+
+    /// An agreement about a thing hands nothing over and passes no owner (s13 7).
+    #[test]
+    fn negotiating_over_a_thing_moves_nothing() {
+        let talk = SocialFamily::talk().unwrap();
+        for owner in [p(1), p(3)] {
+            let fx = contract_of(&talk, "negotiate", owner, Role::Recipient);
+            assert_eq!(moves_and_owners(&fx), (vec![], vec![]), "{owner:?}: {fx:?}");
+        }
     }
 
     #[test]
@@ -565,6 +662,122 @@ mod tests {
             let owners: Vec<Option<ActorId>> = fx.iter().filter_map(|e| if let Effect::ItemOwner { to, .. } = e { Some(*to) } else { None }).collect();
             assert_eq!(owners, owner.map(Some).into_iter().collect::<Vec<_>>(), "{cls} own={own}: {fx:?}");
         }
+    }
+
+    #[test]
+    fn the_class_table_and_the_things_engine_agree_on_the_owner() {
+        // s13 6.3.7: the engine passes the owner of an own thing in exactly the handing classes whose
+        // adapter does not keep it.
+        use crate::things::{run, Slot, XCls, XEnt, XFacts, XFrame, XItem};
+        use we_contracts::scales::ItemKind;
+        let fam = SocialFamily::things().unwrap();
+        for c in [XCls::Give, XCls::Gift, XCls::Lend, XCls::Return] {
+            let knife = XItem::new("knife", ItemKind::Tool, Slot::Hand, Ent::Actor(p(1)), 0.2).owned(p(1));
+            let mut x = XFacts::new(p(1)).with(ItemId(5), knife);
+            x.place = Some(PlaceId(5));
+            x.present = vec![p(1), p(2)];
+            let f = XFrame::new(c, p(1)).p(XEnt::Item(ItemId(5))).to(p(2));
+            let r = run(&f, &x, &FixedPhysics::degree(Degree::Success), &RollCtx::new(THINGS, c.key(), p(1), None, 1000, 7));
+            assert!(r.ok, "{}: {r:?}", c.key());
+            let passed = r.effects.iter().any(|e| matches!(e, SocEffect::Owner { .. }));
+            let m = fam.meta(&ClassId::new(format!("{THINGS}.{}", c.key())).unwrap()).unwrap();
+            assert_eq!(passed, !m.keep_owner, "{}: {:?}", c.key(), r.effects);
+        }
+    }
+
+    /// A staged act of person 1 through the outcome hook at a degree: the contract effects the world gets
+    /// from the pipeline, and the rows of the typed outcome that 'lower_act' leaves to it.
+    fn staged_run(fam: &SocialFamily, s: Staged, degree: Degree) -> (Vec<Effect>, Vec<SocEffect>) {
+        let c = fam.stage(s).unwrap();
+        let plan = Plan { frame: ActFrame { cls: c.clone(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
+        let facts = facts_of_me();
+        let mut out = Vec::new();
+        fam.outcome_extra(&plan, degree, &facts, &mut out);
+        let o = fam.take_outcome(p(1), &c).unwrap().outcome.unwrap();
+        (we_acts::lower(&out, &facts), o.effects.into_iter().filter(|e| lower_act(e).is_none()).collect())
+    }
+
+    fn plain(who: Ent, key: &str) -> SocEffect {
+        SocEffect::State { who, key: key.into(), on: true, vals: Vals::new() }
+    }
+
+    /// The stake of a staged game goes with the act's own effects: into the winner's hand, and his unless it
+    /// was a third person's.
+    #[test]
+    fn a_staged_game_hands_the_stake_over_in_the_pipeline() {
+        let fam = SocialFamily::play_art_faith().unwrap();
+        for (owner, degree, winner, owners) in [
+            (p(1), Degree::Failure, p(2), vec![Some(p(2))]),
+            (p(3), Degree::Failure, p(2), vec![]),
+            (p(1), Degree::Success, p(1), vec![Some(p(1))]),
+        ] {
+            let stake = Ent::Item(ItemId(5));
+            let mut f = PafFrame::new("dice", p(1));
+            f.recipient = Some(p(2));
+            f.material = Some(stake.clone());
+            let mut x = PafFacts { partners: Some(vec![p(2)]), ..PafFacts::default() };
+            x.owners.insert(stake, owner);
+            let (fx, left) = staged_run(&fam, Staged::Paf { f, x, roll: RollCtx::new(PAF, "dice", p(1), None, 1000, 7) }, degree);
+            assert_eq!(moves_and_owners(&fx), (vec![winner], owners), "{owner:?} {degree:?}: {fx:?}");
+            assert!(!left.iter().any(|e| matches!(e, SocEffect::Item { .. } | SocEffect::Owner { .. })), "{left:?}");
+        }
+    }
+
+    #[test]
+    fn lower_act_hands_over_only_into_the_hand() {
+        let row = |to: Ent, slot: Option<&str>| lower_act(&SocEffect::Item { item: Ent::Item(ItemId(5)), from: None, to, slot: slot.map(str::to_string) });
+        let handed = Some(ActEffect::MoveEntity { entity: Ent::Item(ItemId(5)), to: MoveTo::At(Ent::Actor(p(2))) });
+        assert_eq!(row(Ent::Actor(p(2)), Some("hand")), handed);
+        assert_eq!(row(Ent::Actor(p(2)), None), handed);
+        assert_eq!(row(Ent::Actor(p(2)), Some("bag")), None);
+        assert_eq!(row(Ent::Place(PlaceId(5)), None), None);
+    }
+
+    #[test]
+    fn a_staged_ford_fumble_keeps_every_flag_of_the_actor() {
+        use crate::motion::{EntKind, MActor, MCls, MFacts, MFrame, PEnt};
+        let mut zone = PEnt::new(EntKind::Zone, Ent::Item(ItemId(1))).at(10.0);
+        (zone.depth_m, zone.flow_ms, zone.crossing_m) = (Some(0.5), Some(0.2), Some(20.0));
+        let s = Staged::Motion {
+            f: MFrame::new(MCls::Ford, p(1)).dest(Ent::Item(ItemId(1))),
+            x: MFacts::new(MActor::human(p(1))).with(zone),
+            roll: RollCtx::new(MOTION, "ford", p(1), None, 1000, 7),
+        };
+        let (fx, left) = staged_run(&SocialFamily::motion().unwrap(), s, Degree::Fumble);
+        // One open state per entity: "swept" would have replaced "in_water".
+        assert!(!fx.iter().any(|e| matches!(e, Effect::EntityState { .. })), "{fx:?}");
+        for key in ["in_water", "swept"] {
+            assert!(left.contains(&plain(Ent::Actor(p(1)), key)), "{key}: {left:?}");
+        }
+    }
+
+    #[test]
+    fn a_staged_put_in_leaves_the_hidden_flag_to_the_item_record() {
+        use crate::things::{Slot, XCls, XEnt, XFacts, XFrame, XItem};
+        use we_contracts::scales::{ItemKind, ItemSize};
+        let (knife, chest) = (ItemId(1), ItemId(2));
+        let mut x = XFacts::new(p(1))
+            .with(knife, XItem::new("knife", ItemKind::Tool, Slot::Hand, Ent::Actor(p(1)), 0.2))
+            .with(chest, XItem::new("chest", ItemKind::Container, Slot::Place, Ent::Place(PlaceId(5)), 20.0).sized(ItemSize::Large).as_container());
+        x.place = Some(PlaceId(5));
+        x.present = vec![p(1)];
+        x.store.open.insert(chest, true);
+        let f = XFrame::new(XCls::PutIn, p(1)).p(XEnt::Item(knife)).dest(XEnt::Item(chest));
+        let s = Staged::Things { f, x, roll: RollCtx::new(THINGS, "put_in", p(1), None, 1000, 7) };
+        let (fx, left) = staged_run(&SocialFamily::things().unwrap(), s, Degree::Success);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::EntityState { .. })), "{fx:?}");
+        assert!(left.contains(&plain(Ent::Item(knife), "hidden")), "{left:?}");
+    }
+
+    #[test]
+    fn lower_act_learns_only_a_bare_fact_that_was_seen() {
+        use we_acts::outcome::KnowRef;
+        let row = |key: &str, vals: Vals| SocEffect::Known { who: p(1), key: key.into(), vals };
+        assert_eq!(lower_act(&row("item:i5", Vals::new())), Some(ActEffect::Learn { who: p(1), about: KnowRef::Topic("item:i5".into()) }));
+        // The fields of the mark, the hearing and the reckoning have no place in a 'Learn'.
+        assert_eq!(lower_act(&row("mark:i5", vals(vec![("kind", Val::Text("notch".into()))]))), None);
+        assert_eq!(lower_act(&row("said.p2.oath", Vals::new())), None);
+        assert_eq!(lower_act(&row("reckon:area", Vals::new())), None);
     }
 
     #[test]
@@ -592,6 +805,14 @@ mod tests {
         assert!(e.contains("Not A Key"), "{e}");
     }
 
+    /// Generic facts of an act of person 1 at place 5.
+    fn facts_of_me() -> Facts {
+        let me = EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true };
+        let mut facts = Facts::human().with_entity(Ent::Actor(p(1)), me);
+        facts.act.place.id = Some(PlaceId(5));
+        facts
+    }
+
     /// The traces the outcome hook lays for a staged play/art/faith act of person 1 at place 5; the typed
     /// facts do not name the place, so it comes from the generic facts.
     fn staged_traces(cls: &str, manner: Option<&str>) -> Vec<ActEffect> {
@@ -600,11 +821,8 @@ mod tests {
         f.manner = manner.map(str::to_string);
         let c = fam.stage(Staged::Paf { f, x: PafFacts::default(), roll: RollCtx::new(PAF, cls, p(1), None, 1000, 7) }).unwrap();
         let plan = Plan { frame: ActFrame { cls: c, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
-        let me = EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true };
-        let mut facts = Facts::human().with_entity(Ent::Actor(p(1)), me);
-        facts.act.place.id = Some(PlaceId(5));
         let mut out = Vec::new();
-        fam.outcome_extra(&plan, Degree::Success, &facts, &mut out);
+        fam.outcome_extra(&plan, Degree::Success, &facts_of_me(), &mut out);
         out.retain(|e| matches!(e, ActEffect::Trace { .. }));
         out
     }
@@ -637,6 +855,7 @@ mod tests {
         let half_day = Some(Span::minutes(720));
         assert_eq!(laid(&SocialFamily::talk().unwrap(), "talk_society.hug"), [("scent_transfer".to_string(), Channel::Smell, half_day)]);
         assert_eq!(laid(&SocialFamily::play_art_faith().unwrap(), "play_art_faith.dance"), [("trampled".to_string(), Channel::Sight, half_day)]);
+        assert_eq!(laid(&SocialFamily::knowledge().unwrap(), "knowledge.draw_sign"), [("mark".to_string(), Channel::Sight, half_day)]);
         // Every row of the family trace table names a sense, and the trace keeps it.
         for (k, d) in crate::paf::traces_table() {
             let want = match d.sense.as_str() {
@@ -646,6 +865,15 @@ mod tests {
             };
             assert_eq!(trace_channel(k), want, "{k}");
         }
+    }
+
+    #[test]
+    fn the_declared_sense_of_a_trace_wins_over_its_coarse_kind() {
+        // No row of today's table differs from its coarse kind, so the rule is tested on senses that do.
+        assert_eq!(channel_for(Some("smell"), "blood_stain"), Channel::Smell);
+        assert_eq!(channel_for(Some("see"), "smoke_smell"), Channel::Sight);
+        assert_eq!(channel_for(None, "smoke_smell"), Channel::Smell);
+        assert_eq!(channel_for(None, "blood_stain"), Channel::Sight);
     }
 
     #[test]
