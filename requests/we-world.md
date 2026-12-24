@@ -183,3 +183,15 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- OPEN: `Versions.data` is the constant `canon::hash128(b"we-world.data.v1")` (`data_hash` in
+  crates/we-world/src/engine.rs), not a hash of the embedded tables (ARCHITECTURE.md 10.1). Editing any embedded
+  table except we-names meanings.tsv (covered by `names_generator`) without bumping it lets `Engine::open`
+  accept an old save and replay its tail on new data.
+  - Needed: each crate with embedded tables (we-acts, we-acts-material, we-acts-social, we-environ, we-planet,
+    we-society, we-names) exposes them as `we_core::data::Embedded` items, and we-world computes
+    `Versions.data` with `we_core::data::data_hash` over all of them.
+  - Done when: a test shows that a changed table text changes the stamp, a test shows that every
+    `include_str!` table used outside tests is in the list, and a save with another data stamp is refused with
+    `VersionMismatch`. Until then the constant is bumped by hand with every table change.

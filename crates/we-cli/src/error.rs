@@ -122,6 +122,13 @@ impl From<RollbackError> for CliError {
         match e {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
             RollbackError::Store(s) => CliError::from(s),
+            // A save point of another build is a build mismatch, exactly as on open (10.2).
+            RollbackError::VersionMismatch { .. } => {
+                CliError::new(EXIT_VERSION, "version_mismatch", d)
+            }
+            RollbackError::NamesGenerator { .. } => {
+                CliError::new(EXIT_VERSION, "names_generator", d)
+            }
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
             RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
         }
@@ -160,6 +167,17 @@ pub fn scene_code(e: &SceneError) -> &'static str {
         SceneError::Link(_) => "scene_link",
         SceneError::Unknown => "unknown_scene",
         SceneError::Commit(_) => "commit_failed",
+    }
+}
+
+/// Protocol error code of a failed rollback. Every variant is named, so a new one needs its own decision.
+pub fn rollback_code(e: &RollbackError) -> &'static str {
+    match e {
+        RollbackError::NotKept(_) => "not_kept",
+        RollbackError::Commit(_) => "commit_failed",
+        RollbackError::VersionMismatch { .. } => "version_mismatch",
+        RollbackError::NamesGenerator { .. } => "names_generator",
+        RollbackError::Store(_) | RollbackError::Snapshot(_) => "rollback",
     }
 }
 
@@ -258,6 +276,49 @@ mod tests {
             CliError::from(GenesisError::Config("c".into())).exit,
             EXIT_USAGE
         );
+    }
+
+    /// Rollback makes the same two snapshot checks as open (ARCHITECTURE.md 10.2), so a save point
+    /// of another build gets the same exit and codes; only a damaged one fails verification.
+    #[test]
+    fn rollback_errors_keep_version_and_verification_apart() {
+        let vm = CliError::from(RollbackError::VersionMismatch {
+            save: "snapshot format 1".into(),
+            engine: "snapshot format 2".into(),
+        });
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
+        assert!(
+            vm.detail.contains("snapshot format 1") && vm.detail.contains("snapshot format 2"),
+            "both sides are named: {}",
+            vm.detail
+        );
+        let ng = CliError::from(RollbackError::NamesGenerator {
+            save: we_core::canon::Hash128::ZERO,
+            engine: we_core::canon::Hash128::ZERO,
+        });
+        assert_eq!((ng.exit, ng.code), (EXIT_VERSION, "names_generator"));
+        let damaged = CliError::from(RollbackError::Snapshot("x".into()));
+        assert_eq!((damaged.exit, damaged.code), (EXIT_VERIFY, "snapshot"));
+    }
+
+    /// The serve protocol tells a save point of another build from a damaged one too.
+    #[test]
+    fn rollback_protocol_codes_name_a_save_point_of_another_build() {
+        let zero = we_core::canon::Hash128::ZERO;
+        let codes = [
+            (RollbackError::NotKept(we_core::id::EventSeq(3)), "not_kept"),
+            (RollbackError::Commit("x".into()), "commit_failed"),
+            (
+                RollbackError::VersionMismatch { save: "a".into(), engine: "b".into() },
+                "version_mismatch",
+            ),
+            (RollbackError::NamesGenerator { save: zero, engine: zero }, "names_generator"),
+            (RollbackError::Store(StoreError::Locked), "rollback"),
+            (RollbackError::Snapshot("x".into()), "rollback"),
+        ];
+        for (e, code) in codes {
+            assert_eq!(rollback_code(&e), code, "{e}");
+        }
     }
 
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with

@@ -29,7 +29,8 @@ pub enum Cmd {
     Observe(ObserveArgs),
     /// Headless JSON-lines session on stdin/stdout.
     Serve(ServeArgs),
-    /// Check chain, anchor, snapshots and manifest.
+    /// Check chain, anchor, snapshots, manifest, versions, snapshot format and names generator;
+    /// exits 3 when another build wrote the save.
     Verify(VerifyArgs),
     /// Return the world to a save point.
     Rollback(RollbackArgs),
@@ -193,8 +194,9 @@ pub struct ServeArgs {
 
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
+    /// The save directory.
     pub dir: PathBuf,
-    /// \[NEW\] Also open the world read-only (snapshot load, names generator, oracle drift, replay).
+    /// \[NEW\] Also open the world read-only (full snapshot load, oracle drift, replay).
     #[arg(long)]
     pub replay: bool,
 }

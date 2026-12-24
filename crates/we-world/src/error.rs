@@ -60,6 +60,13 @@ pub enum RollbackError {
     Store(#[from] StoreError),
     #[error("{0} is not a save point")]
     NotKept(EventSeq),
+    /// The save point was written under another snapshot format, as `LoadError::VersionMismatch`.
+    #[error("version mismatch: save point {save}, engine {engine}")]
+    VersionMismatch { save: String, engine: String },
+    /// The save point was written by another names generator, as `LoadError::NamesGenerator`
+    /// (s05 8.10).
+    #[error("names generator mismatch: save point {save}, engine {engine}")]
+    NamesGenerator { save: Hash128, engine: Hash128 },
     #[error("snapshot: {0}")]
     Snapshot(String),
     /// The journal could not be committed (before the rollback: an earlier failed commit that

@@ -581,6 +581,74 @@ fn generator_hash_tracks_inputs() {
     assert_eq!(a.generator_hash().unwrap(), e.generator_hash().unwrap());
 }
 
+/// The hash decides whether a save opens, so every setting that decides names must move it.
+#[test]
+fn generator_hash_tracks_every_setting_that_decides_names() {
+    let hash = |s: NamesSettings| NameService::new(s).unwrap().generator_hash().unwrap();
+    // No `..`: a new setting does not compile here until it is sorted into one of the two groups.
+    let NamesSettings {
+        enabled,
+        reserved_substrings,
+        max_syllables,
+        max_phonemes,
+        attempts,
+        record_cache,
+    } = NamesSettings::default();
+    assert!(reserved_substrings.is_empty());
+
+    let deciding = [
+        ("default", NamesSettings::default()),
+        (
+            "enabled",
+            NamesSettings {
+                enabled: !enabled,
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "reserved_substrings",
+            NamesSettings {
+                reserved_substrings: vec!["zor".into()],
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "max_syllables",
+            NamesSettings {
+                max_syllables: max_syllables + 1,
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "max_phonemes",
+            NamesSettings {
+                max_phonemes: max_phonemes + 1,
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "attempts",
+            NamesSettings {
+                attempts: attempts + 1,
+                ..NamesSettings::default()
+            },
+        ),
+    ]
+    .map(|(field, s)| (field, hash(s)));
+    for (i, (field, h)) in deciding.iter().enumerate() {
+        for (other, o) in &deciding[..i] {
+            assert_ne!(h, o, "{field} and {other} give the same generator hash");
+        }
+    }
+
+    // The record cache only saves work: a save must still open when its size changes.
+    let resized = NamesSettings {
+        record_cache: record_cache / 2,
+        ..NamesSettings::default()
+    };
+    assert_eq!(hash(resized), hash(NamesSettings::default()));
+}
+
 #[test]
 fn display_orthography_only_renders() {
     let latin = svc();

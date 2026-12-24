@@ -132,8 +132,8 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 2 | `we-contracts` | 1 | Shared vocabulary: records, closed scales, port traits, `WorldConfig`, `GenesisSpec`, the controller types (`Observation`, `Intent`, `Controller`), aggregate consistency checks. No simulation logic | s01 | core | 4 200 |
 | 3 | `we-astro` | 1 | `stars`: cosmology, stellar evolution, galaxy census, transients, radiation, eras, night sky. `orbits`: elements, secular theory, system generator, small bodies, encounters, collisions, optional N-body | p1, p2 | core | 8 200 |
 | 4 | `we-sky` | 1 | `system`: spin, moons, calendar. `sky`: sun and moon positions, light state, insolation, illuminance. `tides`. `weather`: climate-driven hourly/daily/monthly weather and storms. One calendar for all of it | p3, p4, p6 (3.17) | core | 6 900 |
-| 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes | p6 (all but 3.17) | core | 4 300 |
-| 6 | `we-names` | 1 | Procedural proto-languages and daughters, word and name generation, optional real-name bank, orthography and inflection plugins, name registry | s05 | core | 3 800 |
+| 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes, approximate quantities for a glance estimate | p6 (all but 3.17), s05 (3.12 approximate quantities) | core | 4 300 |
+| 6 | `we-names` | 1 | Procedural proto-languages and daughters, word and name generation, optional real-name bank, orthography and inflection plugins, name registry | s05 (all but the approximate quantities of 3.12) | core | 3 800 |
 | 7 | `we-planet` | 1 | Star/body/interior/atmosphere records, icosphere grid, plates, relief, sea level, erosion, climate, hydrology, biomes, resources, sub-cell sampling, channel geometry, validation, fingerprint | s03 (planet half: 2.1-2.7, 3.1-3.25, 4.1) | core | 5 000 |
 | 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). No `wanderer` feature: trajectory and tube are dropped (DECISIONS.md 2) | s02 (2.5-2.6, 3.4-3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
 | 9 | `we-body` | 2 | One organism: generation, needs, reserves, exertion, thermal, immersion, wounds and bleeding, healing, illness, substances, arousal and pain, capability read-outs, animals | s06 | core, contracts, checks | 9 500 |
@@ -237,9 +237,11 @@ Rules:
 5. **Mechanics live in the lowest crate that has the data.** A formula used by two crates of the same layer
    is duplicated only if both are in wave 1 (for example the saturation vapour pressure in planet and
    weather); from layer 2 up, reuse the lower crate. Example: the approximate-quantity bands of s05 3.12
-   (`round_sig`, `ApproxBand`, handfuls) are a perception mechanic, so they live in `we_checks::approx`
-   and we-perception reaches them over its existing `checks` edge (requests/we-names.md 1). we-names does
+   (`round_sig`, `ApproxBand`, handfuls) are meant for perception, so they live in `we_checks::approx`,
+   which we-perception can call over its existing `checks` edge (requests/we-names.md 1). we-names does
    not use them, so no `we-names -> we-checks` edge exists (it would join two layer-1 crates, rule 2).
+   The module has no production caller yet, only tests: no percept carries an approximate count. The glance
+   estimate of s05 section 8 item 12 is OPEN in requests/we-names.md.
 6. **One writer per store.** Each table of `WorldState` names the crate whose functions may mutate it;
    everybody else sends typed `Effect`s (section 8).
 
@@ -1263,7 +1265,7 @@ pub mod data {
     pub fn parse_json<T: serde::de::DeserializeOwned>(e: &Embedded) -> Result<T, DataError>;
     /// Tab-separated text with a header row; '#' starts a comment line. Rows as string slices.
     pub fn parse_tsv<'a>(e: &'a Embedded, columns: &[&str]) -> Result<Vec<Vec<&'a str>>, DataError>;
-    /// Hash of a set of data texts in name order; goes into canon::Versions.data.
+    /// Hash of a set of data texts in name order; meant for canon::Versions.data (not used there yet, 10.1).
     pub fn data_hash(parts: &[&Embedded]) -> crate::canon::Hash128;
     /// Optional runtime pack: a directory with an index.json listing files and their hashes.
     pub struct DataPack { /* ... */ }
@@ -1553,7 +1555,7 @@ pub struct WorldState {
     pub knowledge: Ledger,                         // we-perception (per-agent epistemic ledger)
     pub polity: PolityState,                       // we-society (provinces, states, wars, treaties)
     pub society: SocietyStore,                     // we-society (law cases, captives, musters, groups, kin graph)
-    pub names: NameRegistry,                       // we-names (overrides only)
+    pub names: NameRegistry,                       // we-names (overrides + language splits)
     pub acts: ActsStore,                           // we-acts (traces, processes, roll counters)
     pub scenes: Table<SceneId, SceneSlot>,         // opaque to we-sim; the Scene struct lives in we-links
     pub agenda: Agenda<Wake>,
@@ -1764,9 +1766,13 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
 Rules: no file I/O below `we-world` except `DirStore` and `DataPack` in core; a crate works with its
-embedded defaults alone; the hash of all embedded data plus loaded packs is `Versions.data` and is checked
-on load. Data tables are imported once from the tables printed in the specs (and, for the large packs, from
-the original data files); the Python sources are not a runtime dependency.
+embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. Today that stamp
+is a constant bumped by hand (`data_hash` in `crates/we-world/src/engine.rs`), not a hash of the tables: a
+change of any embedded table must bump it in the same commit, and a forgotten bump is not detected. The
+target is `we_core::data::data_hash` over the embedded tables of all crates, plus the hashes of loaded packs
+once packs are used (version 1 loads none, DECISIONS.md 12); this is OPEN in requests/we-world.md. Data tables are imported
+once from the tables printed in the specs (and, for the large packs, from the original data files); the
+Python sources are not a runtime dependency.
 
 ### 10.2 Save format
 
@@ -1777,8 +1783,9 @@ myworld/
   manifest.json        { format, engine, rng, data, seed, genesis: GenesisSpec, config: EngineConfig }
   head.anchor          { seq, hash }                       written tmp + fsync + rename after every commit
   log/000001.jsonl     one canonical-JSON row per line: { seq, at, body, hash }   (segments of 64 MiB)
-  snapshot.json        canonical JSON of Snapshot { format, names_generator, state: WorldState, scenes,
-                       controllers, scheduler }
+  snapshot.json        canonical JSON of Snapshot { format, seed, names_generator, spec, cfg, info,
+                       state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
+                       ended, acts_ext }   (acts_ext is absent while empty; the agenda is part of state)
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model
   LOCK
@@ -1786,21 +1793,31 @@ myworld/
 
 * The snapshot carries two stamps of its own besides the manifest: `format`, the number of its layout
   (`we_world::engine::SNAPSHOT_FORMAT`), and `names_generator`, the hash of everything that decides which
-  names exist (`NameService::generator_hash`, s05 8.10). The state stores the generated display names already
-  given to its persons and sites (DECISIONS.md 24); the names of people born or materialised later, and the
-  name parts taken from parents and spouses, come from the generator, so another names generator would give
-  names that do not fit the stored ones.
+  names the world's name service (`WorldOracles.names`) gives (`NameService::generator_hash`, s05 8.10).
+  The state stores the generated display names already given to its persons and sites (DECISIONS.md 24); the
+  names of people born or materialised later, and the name parts taken from parents and spouses, come from
+  the generator, so another names generator would give names that do not fit the stored ones. A site name is
+  also copied into the residents' knowledge ledger (`home.settlement`). Even with the same generator, a name
+  part taken from a relative may differ from that relative's stored name, above all for genesis kin and a
+  head named in the spec (DECISIONS.md 24, known limit; OPEN in requests/we-names.md).
+* A world has one names service (`we_world::genesis::Derived.names`): `SocietyEngine`, which names the
+  political map (the source of `SiteState.name`) and the known people of the genesis home, and
+  `WorldOracles.names` share it, so the one hash covers every generated name.
 * Load = read manifest, check `Versions`, verify anchor and chain tail, load `snapshot.json` (its `format`
   must be this build's), rebuild oracles from the seed, compare the names generator hash of the snapshot
   with that of the rebuilt oracles (a difference is refused with
   `LoadError::NamesGenerator { save, engine }`), compare logged oracle fingerprints
   (`cosmos.planet_materialized` and friends), replay the rows after the snapshot's mark if any. `rollback`
-  makes the same two snapshot checks on the save point and refuses it before the world is touched.
+  makes the same two snapshot checks on the save point and refuses it before the world is touched, with
+  `RollbackError::VersionMismatch` or `RollbackError::NamesGenerator` (CLI: exit 3 and the same codes as on
+  open).
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
   `format` bumps on any change of the record layout or of the RNG domain names, next to the engine, RNG and
-  data stamps of `Versions`. Version 1 offers no migration, only a clear refusal:
+  data stamps of `Versions`. The data stamp is bumped by hand (10.1), so it refuses an old save after a table
+  change only if the bump was made; the names generator hash covers the meaning list by content, no
+  other embedded table. Version 1 offers no migration, only a clear refusal:
   `LoadError::VersionMismatch` naming both sides for the manifest or for another snapshot format,
   `LoadError::NamesGenerator` naming both hashes for another names generator.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
@@ -1816,14 +1833,19 @@ we inspect  <dir> [world | planet | sky --at <lat,lon> | weather --at <lat,lon> 
                    | gaps | fingerprint]                      # god view, JSON to stdout
 we observe  <dir> --person <id> [--steps <n>] [--interactive]  # prints Observation JSON; interactive reads Intent JSON lines
 we serve    <dir> [--god]                                      # headless JSON-lines session on stdin/stdout
-we verify   <dir>                                              # chain, anchor, snapshots, manifest
+we verify   <dir> [--replay]                                   # chain, anchor, snapshots, manifest, versions,
+                                                               # snapshot format, names generator
 we rollback <dir> --to <seq>
 we config   [--pending] [--defaults]                           # undecided keys; dump default config
 ~~~
 
-Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another names
-generator, error code `names_generator`). All output is JSON or JSON lines unless `--pretty` is given; there
-is no prose output.
+Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
+format, error code `version_mismatch`, or of another names generator, error code `names_generator`). All
+output is JSON or JSON lines unless `--pretty` is given; there is no prose output.
+
+`verify` reports the snapshot format (`version_mismatch`) and the names generator (`names_generator`) with
+exit 3 also without `--replay`, which adds a full read-only open of the world. A manifest.json that names this
+build but disagrees with the manifest row of the log is a verification failure (exit 2).
 
 ### 10.4 Headless JSON-lines API (`we serve`)
 

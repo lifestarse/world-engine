@@ -1,4 +1,5 @@
-//! we-checks: the judge kernel of the world engine (spec p6, all but 3.17 sky light, which is in we-sky).
+//! we-checks: the judge kernel of the world engine (spec p6, all but 3.17 sky light, which is in we-sky;
+//! and the approximate quantities of spec s05 3.12, the rest of which is in we-names).
 //!
 //! An actor is a body in physical units plus a memory of skills and knowledge. Everything a check needs
 //! comes from those two plus circumstances. This crate owns:
@@ -14,8 +15,9 @@
 //! * the combat kernel: hit location, penetration, tolerances, bleeding, initiative, turns (`combat`);
 //! * saves (`saves`) and persuasion (`social`);
 //! * the number-free observation filter (`observe`) and typed event payloads (`events`);
-//! * approximate quantities for a glance estimate (`approx`, s05 3.12), moved here from we-names so
-//!   that we-perception (layer 2) can use them (requests/we-names.md 1).
+//! * approximate quantities for a glance estimate (`approx`, s05 3.12), kept here so that we-perception
+//!   (layer 2) can reach them. No engine code calls them yet: the glance estimate itself (s05 8.12) is
+//!   OPEN in requests/we-names.md.
 //!
 //! Layer 1: plain numbers in, plain numbers out; no dependency on we-contracts (ARCHITECTURE.md 4, rule 4).
 #![forbid(unsafe_code)]

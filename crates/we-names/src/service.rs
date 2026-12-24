@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
-use we_core::canon::{self, hash128, CanonError, Hash128};
+use we_core::canon::{CanonError, Fingerprint, Hash128};
 use we_core::config::{ConfigError, Validate};
 use we_core::data::data_hash;
 use we_core::error::InvalidReason;
@@ -35,8 +35,10 @@ pub const LANGUAGE_CACHE: usize = 1024;
 /// \[NEW\] Variants tried by `make_unique` before accepting a duplicate (s05 8.6).
 pub const UNIQUE_MAX_VARIANTS: u16 = 64;
 
-/// Serializable names configuration (part of the world config; recorded in the snapshot through
-/// `generator_hash`).
+/// Settings of a [`NameService`]. The world config has no names section: the engine runs on the defaults
+/// ([`NameService::default_service`]). A snapshot does not store the settings either, only
+/// [`NameService::generator_hash`], which covers every field except `record_cache` (a cache size never
+/// changes a name).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct NamesSettings {
@@ -229,13 +231,6 @@ struct GeneratorFacts<'a> {
     bank: Option<Hash128>,
 }
 
-/// Hash of the canonical bytes of `facts`. Facts that canon refuses are an error, never a hash of the
-/// error text: two different generators would then compare equal.
-fn facts_hash<T: Serialize>(facts: &T) -> Result<Hash128, CanonError> {
-    let bytes = canon::to_canon_bytes(facts)?;
-    Ok(hash128(&bytes))
-}
-
 impl NameService {
     /// A service with the default plugins (Latin orthography, no inflection, no bank).
     pub fn new(settings: NamesSettings) -> Result<NameService, NameError> {
@@ -335,7 +330,7 @@ impl NameService {
             attempts: self.limits.attempts,
             bank: self.bank.as_ref().map(|b| b.hash()),
         };
-        facts_hash(&facts)
+        facts.try_fingerprint()
     }
 
     /// Proto-language of a family.
@@ -1008,14 +1003,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn facts_hash_refuses_facts_without_a_canonical_form() {
-        // Both fail with the same error text, so hashing that text would make them equal.
-        assert_eq!(facts_hash(&("a", f64::NAN)), Err(CanonError::NonFinite));
-        assert_eq!(facts_hash(&("b", f64::NAN)), Err(CanonError::NonFinite));
-    }
-
-    #[test]
-    fn facts_hash_is_the_hash_of_the_canonical_bytes() {
-        assert_eq!(facts_hash(&(1u32, "a")), Ok(hash128(b"[1,\"a\"]")));
+    fn facts_without_a_canonical_form_are_an_error_not_a_hash() {
+        // The rule `generator_hash` relies on. Both values are refused with the same error text, so a hash
+        // of that text (`fingerprint`) would make two different generators compare equal.
+        assert_eq!(("a", f64::NAN).try_fingerprint(), Err(CanonError::NonFinite));
+        assert_eq!(("b", f64::NAN).try_fingerprint(), Err(CanonError::NonFinite));
     }
 }

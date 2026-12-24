@@ -889,6 +889,9 @@ fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
         snap["format"] = json!(format - 1);
         snap.as_object_mut().unwrap().remove("names_generator").expect("the hash is stored");
     });
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
     let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
     assert_eq!(code, 3, "{v}");
     assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
@@ -899,8 +902,32 @@ fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// s05 8.10: a save of another names generator is a version mismatch (exit 3) for `verify --replay`
-/// and for every command that opens the world.
+/// The commands that read the saved configuration before they open the world refuse a save of
+/// another snapshot format with exit 3 too, also when its configuration has a key this build does
+/// not know.
+#[test]
+fn the_saved_config_of_another_snapshot_format_exits_with_the_version_code() {
+    let dir = tmp("snapshot-format-config");
+    new_bare(&dir, 79, 2);
+    recommit_snapshot(&dir, |snap| {
+        let format = snap["format"].as_u64().expect("the format is stored");
+        snap["format"] = json!(format - 1);
+        snap["cfg"]["gone_key"] = json!(1);
+    });
+    let d = s(&dir);
+    let run = ["run", d.as_str(), "--minutes", "30", "--quiet"];
+    let run_over = ["run", d.as_str(), "--minutes", "30", "--quiet", "--save-every", "100"];
+    let config = ["config", "--dir", d.as_str()];
+    for args in [&run[..], &run_over[..], &config[..]] {
+        let (code, v) = we1(args);
+        assert_eq!(code, 3, "{args:?}: {v}");
+        assert_eq!(v["error"]["code"], "version_mismatch", "{args:?}: {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// s05 8.10: a save of another names generator is a version mismatch (exit 3) for `verify`, with and
+/// without `--replay`, and for every command that opens the world.
 #[test]
 fn a_save_of_another_names_generator_exits_with_the_version_code() {
     let dir = tmp("names-generator");
@@ -917,9 +944,10 @@ fn a_save_of_another_names_generator_exits_with_the_version_code() {
     });
     assert_ne!(save, engine);
 
-    // The record itself is sound; only a replay computes the generator hash of this build.
+    // The record itself is sound; the snapshot names another generator.
     let (code, v) = we1(&["verify", &s(&dir)]);
-    assert_eq!(code, 0, "{v}");
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["names_generator"]), "{v}");
     let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
     assert_eq!(code, 3, "{v}");
     assert_eq!(v["ok"], false, "{v}");

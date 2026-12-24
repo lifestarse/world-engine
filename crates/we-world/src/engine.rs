@@ -208,6 +208,9 @@ pub struct Engine<S: EventStore> {
     pub(crate) acts_ext: crate::dispatch::ActsExt,
 }
 
+/// The embedded-data stamp of this build (`Versions::data`): bumped by hand, not a hash of the tables.
+/// Bump the literal in the same commit as any change to an embedded data table (ARCHITECTURE.md 10.1,
+/// OPEN in requests/we-world.md).
 fn data_hash() -> Hash128 {
     canon::hash128(b"we-world.data.v1")
 }
@@ -1046,6 +1049,15 @@ pub fn versions() -> Versions {
     Versions::current(data_hash())
 }
 
+/// `NameService::generator_hash` of the names service every world of this build runs on (s05 8.10,
+/// `genesis::world_names`). It depends on neither seed, spec nor config, so a save can be checked
+/// against it without opening the world.
+pub fn names_generator() -> Result<Hash128, EngineError> {
+    genesis::world_names()
+        .generator_hash()
+        .map_err(|e| EngineError::Snapshot(e.to_string()))
+}
+
 impl WorldEvent {
     /// The scene an event belongs to.
     pub fn scene(&self) -> Option<SceneId> {
@@ -1113,6 +1125,16 @@ mod tests {
         Arc::new(we_names::NameService::new(settings).expect("names service"))
     }
 
+    /// The hash `we verify` compares a save with is the one an open world stamps.
+    #[test]
+    fn the_names_generator_of_the_build_is_that_of_a_world() {
+        let e = bare(13, 2);
+        assert_eq!(
+            names_generator().expect("names generator hash"),
+            e.or.names.generator_hash().expect("names generator hash")
+        );
+    }
+
     /// s05 8.10: the snapshot stores the names generator hash, and a save written by another
     /// generator is refused on open, naming both hashes: the names it would give to people who
     /// come later would not fit the display names stored in the save.
@@ -1165,19 +1187,53 @@ mod tests {
         }
     }
 
-    /// The same check guards rollback: a save point written under another generator is not loaded.
+    /// A bump of meaning only leaves every field decodable: the format number alone refuses such a
+    /// snapshot, older or newer.
+    #[test]
+    fn a_snapshot_of_another_format_is_refused_although_every_field_decodes() {
+        let e = bare(11, 4);
+        let mut v: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        let same = serde_json::to_vec(&v).expect("bytes");
+        assert_eq!(Snapshot::decode(&same).err(), None, "every field decodes");
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            v["format"] = format.into();
+            let other = serde_json::to_vec(&v).expect("bytes");
+            assert_eq!(Snapshot::decode(&other).err(), Some(SnapshotError::Format(format)));
+        }
+    }
+
+    /// The same check guards rollback: a save point written under another generator is refused
+    /// before the world and the record are touched. The world moves on after the save point, so
+    /// a rollback that loaded it (or wrote its branch row) before refusing would show.
     #[test]
     fn a_save_point_of_another_names_generator_is_not_restored() {
         let mut e = bare(9, 4);
+        let save = e.or.names.generator_hash().expect("names generator hash");
         let sp = e.save_point().expect("save point");
+        let kept = e.fingerprint().expect("fingerprint");
+        e.advance(Span::hours(2)).expect("advance");
+        // Compared under one generator: the fingerprint covers the generator hash too.
+        assert_ne!(e.fingerprint().expect("fingerprint"), kept, "the world left the save point");
         e.or.names = other_names();
+        let engine = e.or.names.generator_hash().expect("names generator hash");
+        assert_ne!(save, engine);
+        // The current snapshot is now one of the running generator, not that of the save point.
+        e.close().expect("close writes a snapshot");
         let fp = e.fingerprint().expect("fingerprint");
+        let head = e.head();
+        assert!(head > sp, "the record went on after the save point");
+        let current = e.record().load_snapshot().expect("current snapshot").expect("written");
+        assert!(current != e.record().kept_snapshot(sp).expect("kept snapshot"));
         match e.rollback(sp) {
-            Err(crate::error::RollbackError::Snapshot(m)) => {
-                assert!(m.contains("names generator"), "{m}");
+            Err(crate::error::RollbackError::NamesGenerator { save: s, engine: g }) => {
+                assert_eq!((s, g), (save, engine));
             }
             other => panic!("expected a refused rollback, got {other:?}"),
         }
         assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback changes nothing");
+        assert_eq!(e.head(), head, "a refused rollback writes no row");
+        let after = e.record().load_snapshot().expect("current snapshot").expect("written");
+        assert!(after == current, "a refused rollback keeps the current snapshot");
     }
 }

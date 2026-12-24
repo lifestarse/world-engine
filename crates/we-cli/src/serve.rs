@@ -16,7 +16,7 @@
 //! `[god]` `inspect {select, ...}`, `events {since?, kind?, limit?}`, `subscribe {kinds?}`,
 //! `unsubscribe`, `watch {site, on?}`, `open_scene {spec}`, `admit {scene, person}`, and
 //! `day_plan` / `open_planned` by `person`.
-use crate::error::{attach_code, control_code, engine_code, scene_code, CliError};
+use crate::error::{attach_code, control_code, engine_code, rollback_code, scene_code, CliError};
 use crate::inspect::{event_json, inspect, Selector};
 use crate::json::{de_opt_site, de_person, de_site, parse_instant, person_text, render, val};
 use serde::de::DeserializeOwned;
@@ -507,14 +507,8 @@ impl<S: EventStore> Server<S> {
             }
             "rollback" => {
                 let to: u64 = take(&req, "to")?;
-                e.rollback(EventSeq(to)).map_err(|x| {
-                    let code = match x {
-                        we_world::RollbackError::NotKept(_) => "not_kept",
-                        we_world::RollbackError::Commit(_) => "commit_failed",
-                        _ => "rollback",
-                    };
-                    ProtoError::new(code, x.to_string())
-                })?;
+                e.rollback(EventSeq(to))
+                    .map_err(|x| ProtoError::new(rollback_code(&x), x.to_string()))?;
                 Ok(reply(json!({
                     "now": val(&e.now()),
                     "head": e.head().0,

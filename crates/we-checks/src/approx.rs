@@ -1,13 +1,16 @@
-//! Approximate quantities (s05 3.12): the language-agnostic part of the numerals module, used for an
+//! Approximate quantities (s05 3.12): the language-agnostic part of the numerals module, meant for an
 //! agent's glance estimate ("about 40 coins", "a handful"). The Russian number words are not built.
+//! No perception code calls it yet: s05 section 8 item 12 is open (requests/we-names.md).
 
+use crate::error::{in_range, non_negative, Res};
 use serde::{Deserialize, Serialize};
+use we_core::error::{InvalidInput, InvalidReason};
 
 /// Volume of an adult handful in ml (s05 3.12: about 100-150 ml, reference estimate). // [unverified]
 pub const HANDFUL_ML: f64 = 100.0;
 /// Random packing fraction of coins in a handful (s05 3.12: about 0.6). // [unverified]
 pub const HANDFUL_PACKING: f64 = 0.6;
-/// Banknotes per bundle (s05 3.12).
+/// Banknotes per bundle (s05 3.12): the `per_unit` of [`units_count`] for a pile of notes.
 pub const PACK_NOTES: u64 = 100;
 
 /// Approximate band of a count.
@@ -23,23 +26,27 @@ pub enum ApproxBand {
     About(u64),
 }
 
+/// `n / d` rounded to the nearest integer, ties to even: the one rounding rule of this module (s05 B11).
+/// `d` must not be 0.
+fn div_half_even(n: u64, d: u64) -> u64 {
+    let q = n / d;
+    let r = n % d;
+    let up = match (u128::from(r) * 2).cmp(&u128::from(d)) {
+        core::cmp::Ordering::Greater => true,
+        core::cmp::Ordering::Less => false,
+        core::cmp::Ordering::Equal => q % 2 == 1,
+    };
+    q + u64::from(up)
+}
+
 /// Round to one significant digit, half to even (Python `round`; B11 decided for parity):
 /// 25 -> 20, 35 -> 40, 1450 -> 1000, 160 -> 200, 37 -> 40. n < 10 is unchanged.
 pub fn round_sig(n: u64) -> u64 {
     if n < 10 {
         return n;
     }
-    let digits = n.ilog10();
-    let p = 10u64.pow(digits);
-    let q = n / p;
-    let r = n % p;
-    let twice = u128::from(r) * 2;
-    let up = match twice.cmp(&u128::from(p)) {
-        core::cmp::Ordering::Greater => true,
-        core::cmp::Ordering::Less => false,
-        core::cmp::Ordering::Equal => q % 2 == 1,
-    };
-    (q + u64::from(up)).saturating_mul(p)
+    let p = 10u64.pow(n.ilog10());
+    div_half_even(n, p).saturating_mul(p)
 }
 
 /// Band of a count (s05 3.12).
@@ -54,38 +61,43 @@ pub fn approx_band(n: u64) -> ApproxBand {
     }
 }
 
-/// Unit counting: `max(1, round(n / per_unit))` units (half to even).
-pub fn units_count(n: u64, per_unit: u64) -> u64 {
+/// Unit counting: `max(1, round(n / per_unit))` units (half to even). A unit of 0 items is an error.
+pub fn units_count(n: u64, per_unit: u64) -> Res<u64> {
     if per_unit == 0 {
-        return n.max(1);
+        return Err(InvalidInput::new("per_unit", InvalidReason::Other("zero")).into());
     }
-    let q = n / per_unit;
-    let r = n % per_unit;
-    let twice = u128::from(r) * 2;
-    let up = match twice.cmp(&u128::from(per_unit)) {
-        core::cmp::Ordering::Greater => true,
-        core::cmp::Ordering::Less => false,
-        core::cmp::Ordering::Equal => q % 2 == 1,
-    };
-    (q + u64::from(up)).max(1)
+    Ok(div_half_even(n, per_unit).max(1))
 }
 
-/// Coins per handful: `max(1, floor(HANDFUL_ML * packing / coin_volume_ml))`.
-pub fn handful_count(coin_volume_ml: f64, packing: f64) -> u64 {
-    if coin_volume_ml.is_nan() || coin_volume_ml <= 0.0 || !packing.is_finite() {
-        return 1;
+/// Coins per handful: `max(1, floor(HANDFUL_ML * packing / coin_volume_ml))`. The volume must be finite
+/// and above 0, the packing a fraction in [0, 1]; a volume so small that the count does not fit a u64 is
+/// an error too.
+pub fn handful_count(coin_volume_ml: f64, packing: f64) -> Res<u64> {
+    let volume = non_negative(coin_volume_ml, "coin_volume_ml")?;
+    if volume == 0.0 {
+        return Err(InvalidInput::new("coin_volume_ml", InvalidReason::Other("zero")).into());
     }
-    let x = (HANDFUL_ML * packing / coin_volume_ml).floor();
-    if x.is_finite() && x >= 1.0 {
-        x as u64
-    } else {
-        1
+    let packing = in_range(packing, 0.0, 1.0, "packing")?;
+    let coins = (HANDFUL_ML * packing / volume).floor();
+    // `u64::MAX as f64` is 2^64, the first value that does not fit.
+    if coins >= u64::MAX as f64 {
+        return Err(InvalidInput::new("coin_volume_ml", InvalidReason::Other("too small")).into());
     }
+    Ok((coins as u64).max(1))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CheckError;
+
+    /// The field an input error names.
+    fn bad_field(r: Res<u64>) -> &'static str {
+        match r {
+            Err(CheckError::Invalid(e)) => e.field,
+            other => panic!("expected an input error, got {other:?}"),
+        }
+    }
 
     #[test]
     fn rounding_is_half_even() {
@@ -104,6 +116,18 @@ mod tests {
         }
     }
 
+    /// Unit counts and round numbers break ties the same way (s05 B11).
+    #[test]
+    fn unit_counts_and_round_numbers_agree_on_ties() {
+        for n in [15, 25, 35, 45, 55, 65, 75, 85, 95] {
+            assert_eq!(units_count(n, 10).unwrap() * 10, round_sig(n), "{n}");
+        }
+        assert_eq!(units_count(50, 20), Ok(2));
+        assert_eq!(units_count(70, 20), Ok(4));
+        assert_eq!(units_count(u64::MAX, 1), Ok(u64::MAX));
+        assert_eq!(units_count(u64::MAX, u64::MAX), Ok(1));
+    }
+
     #[test]
     fn bands() {
         assert_eq!(approx_band(0), ApproxBand::None);
@@ -117,11 +141,39 @@ mod tests {
 
     #[test]
     fn handfuls() {
-        assert!([59, 60].contains(&handful_count(1.0, HANDFUL_PACKING)));
-        assert_eq!(handful_count(0.0, 0.6), 1);
-        assert_eq!(handful_count(1000.0, 0.6), 1);
-        assert_eq!(units_count(60, 20), 3);
-        assert_eq!(units_count(5, 20), 1);
-        assert_eq!(units_count(30, 20), 2);
+        assert!([59, 60].contains(&handful_count(1.0, HANDFUL_PACKING).unwrap()));
+        // A coin bigger than the hand, or no room for one: still one coin (the spec's max(1, ..)).
+        assert_eq!(handful_count(1000.0, HANDFUL_PACKING), Ok(1));
+        assert_eq!(handful_count(1.0, 0.0), Ok(1));
+        assert_eq!(units_count(60, 20), Ok(3));
+        assert_eq!(units_count(5, 20), Ok(1));
+        assert_eq!(units_count(0, 20), Ok(1));
+        assert_eq!(units_count(30, 20), Ok(2));
+        assert_eq!(units_count(1230, PACK_NOTES), Ok(12));
+    }
+
+    #[test]
+    fn invalid_input_is_an_error_not_a_made_up_count() {
+        assert_eq!(bad_field(units_count(500, 0)), "per_unit");
+        // 1e-300: the count does not fit a u64; 5e-324: the division overflows to infinity.
+        for v in [
+            0.0,
+            -0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1e-300,
+            5e-324,
+        ] {
+            assert_eq!(
+                bad_field(handful_count(v, HANDFUL_PACKING)),
+                "coin_volume_ml",
+                "{v}"
+            );
+        }
+        for p in [-0.1, 1.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(bad_field(handful_count(1.0, p)), "packing", "{p}");
+        }
     }
 }

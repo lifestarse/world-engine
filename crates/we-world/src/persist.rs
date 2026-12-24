@@ -292,16 +292,24 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
-    /// in-memory world is untouched when the save point cannot be read.
+    /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line. The save
+    /// point is checked before the record is rewound, so a refused one changes neither the record
+    /// nor the in-memory world. A save point of another snapshot format or names generator is
+    /// refused with the same typed errors as in `open` (ARCHITECTURE.md 10.2).
     pub fn rollback(&mut self, to: EventSeq) -> Result<(), RollbackError> {
         self.refuse_if_degraded().map_err(RollbackError::Commit)?;
         if !self.record.save_points()?.contains(&to) {
             return Err(RollbackError::NotKept(to));
         }
         let kept = self.record.kept_snapshot(to)?;
-        let probe = Snapshot::decode(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        if probe.seed != self.seed {
+        let probe = Snapshot::decode(&kept).map_err(|e| match e {
+            SnapshotError::Format(format) => RollbackError::VersionMismatch {
+                save: format!("snapshot format {format}"),
+                engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+            },
+            SnapshotError::Decode(m) => RollbackError::Snapshot(m),
+        })?;
+        if probe.seed != self.seed || probe.spec != self.spec {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
         let names = self
@@ -310,10 +318,7 @@ impl<S: EventStore> Engine<S> {
             .generator_hash()
             .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
         if probe.names_generator != names {
-            return Err(RollbackError::Snapshot(format!(
-                "save point of another names generator: save {}, engine {names}",
-                probe.names_generator
-            )));
+            return Err(RollbackError::NamesGenerator { save: probe.names_generator, engine: names });
         }
         let at = self.st.now;
         let bytes = self.record.rewind(to, at)?;
@@ -437,5 +442,71 @@ fn same_outcome(
         (Ok(None), None) | (Err(_), None) => Ok(()),
         (Ok(a), b) => Err(format!("{what} opened {a:?} on replay, the log {b:?}")),
         (Err(e), Some(b)) => Err(format!("{what} failed on replay ({e}), the log opened {b:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::canon;
+    use we_core::id::WorldSeed;
+    use we_core::record::{MemStore, SnapshotWrite};
+
+    fn bare(seed: u64) -> Engine<MemStore> {
+        let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        s.persons = 4;
+        Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).expect("bare genesis")
+    }
+
+    /// Rolls back to `to`, which must be refused before anything is written: the record head and
+    /// the in-memory world stay as they were.
+    fn refused_rollback(e: &mut Engine<MemStore>, to: EventSeq) -> RollbackError {
+        let head = e.record.head();
+        let fp = e.fingerprint().expect("fingerprint");
+        let err = e.rollback(to).expect_err("the save point is refused");
+        assert_eq!(e.record.head(), head, "a refused rollback does not rewind the record");
+        assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback keeps the world");
+        err
+    }
+
+    /// A save point of another snapshot format is a version mismatch, as on open, and it is
+    /// refused before the record is rewound (ARCHITECTURE.md 10.2).
+    #[test]
+    fn a_save_point_of_another_snapshot_format_is_not_restored() {
+        let mut e = bare(11);
+        let sp = e.save_point().expect("save point");
+        let mut v: serde_json::Value =
+            canon::from_json_bytes(&e.record.kept_snapshot(sp).expect("kept bytes")).expect("json");
+        v.as_object_mut()
+            .expect("object")
+            .insert("format".into(), (SNAPSHOT_FORMAT - 1).into());
+        let bytes = serde_json::to_vec(&v).expect("bytes");
+        let old = e
+            .record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the record takes any snapshot bytes")
+            .seq;
+        match refused_rollback(&mut e, old) {
+            RollbackError::VersionMismatch { save, engine } => {
+                assert_eq!(save, format!("snapshot format {}", SNAPSHOT_FORMAT - 1));
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
+        e.rollback(sp).expect("the save point of this format still restores");
+    }
+
+    /// A save point of the same seed but another genesis spec is another world: it is refused
+    /// before the record is rewound, not by the load that follows the rewind.
+    #[test]
+    fn a_save_point_of_another_genesis_spec_is_not_restored() {
+        let mut e = bare(12);
+        let sp = e.save_point().expect("save point");
+        e.spec.persons += 1;
+        match refused_rollback(&mut e, sp) {
+            RollbackError::Snapshot(m) => assert!(m.contains("another world"), "{m}"),
+            other => panic!("expected a refused snapshot, got {other:?}"),
+        }
     }
 }

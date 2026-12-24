@@ -2,19 +2,21 @@
 //! of a world (configuration and genesis spec files).
 //!
 //! * A writable open takes the save's writer lock (`DirStore::open`).
-//! * Read-only commands (`inspect`, `verify --replay`) open the save itself with
-//!   `Engine::open_read_only`, which writes nothing (requests/we-cli.md item 2).
+//! * Read-only commands (`inspect`, `verify --replay`, `rollback` without `--to`) open the save
+//!   itself with `Engine::open_read_only`, which writes nothing (requests/we-cli.md item 2).
 //! * `--dry-run` (`serve`, `observe`) never touches the directory: the committed log, the
 //!   current snapshot, the kept snapshots and the checkpoints are copied into a `MemStore` and
 //!   the engine runs over that copy (`fork`).
 use crate::error::CliError;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::path::Path;
 use we_contracts::genesis::GenesisSpec;
-use we_core::canon;
+use we_core::canon::Versions;
 use we_core::id::EventSeq;
-use we_core::record::{DirStore, EventStore, MemStore, RowBody, SnapshotWrite};
-use we_world::{Engine, EngineConfig};
+use we_core::record::{DirStore, EventStore, MemStore, RowBody, SnapshotWrite, StoreError};
+use we_world::engine::{versions, SNAPSHOT_FORMAT};
+use we_world::{Engine, EngineConfig, LoadError};
 
 /// \[NEW\] File the CLI writes next to the store: the rest of the 10.2 manifest (seed, genesis
 /// spec, configuration) for tools that do not open the engine. The engine never reads it.
@@ -96,51 +98,78 @@ pub fn genesis_from(file: Option<&Path>, persons: Option<u32>) -> Result<Genesis
     Ok(spec)
 }
 
-/// The configuration stored in a save's current snapshot (the `cfg` field), without opening the
-/// engine.
+/// The error of a save another build wrote: the same code and text as `Engine::open` gives.
+fn other_build(save: String, engine: String) -> CliError {
+    LoadError::VersionMismatch { save, engine }.into()
+}
+
+fn parse_snapshot(bytes: &[u8]) -> Result<Value, CliError> {
+    serde_json::from_slice(bytes).map_err(|e| CliError::verify("snapshot", e.to_string()))
+}
+
+/// The current snapshot of a save as JSON, read without opening the engine; None without a
+/// snapshot. For `verify`, which reports the versions and the snapshot's mark itself: nothing is
+/// checked here.
+pub fn saved_snapshot(dir: &Path) -> Result<Option<Value>, CliError> {
+    DirStore::open_read_only(dir)?
+        .current_snapshot()?
+        .map(|bytes| parse_snapshot(&bytes))
+        .transpose()
+}
+
+/// One top-level field of a parsed snapshot.
+fn snapshot_field<T: DeserializeOwned>(snap: &Value, key: &str) -> Result<T, CliError> {
+    let v = snap
+        .get(key)
+        .ok_or_else(|| CliError::verify("snapshot", format!("no {key} in the snapshot")))?;
+    <T as serde::Deserialize>::deserialize(v)
+        .map_err(|e| CliError::verify("snapshot", format!("{key}: {e}")))
+}
+
+/// The format number of a parsed snapshot. Only this field is read: a snapshot of another format
+/// need not decode as this build's.
+pub fn snapshot_format(snap: &Value) -> Result<u32, CliError> {
+    snapshot_field(snap, "format")
+}
+
+/// The seed stored in a parsed snapshot.
+pub fn snapshot_seed(snap: &Value) -> Result<u64, CliError> {
+    snapshot_field(snap, "seed")
+}
+
+/// The genesis spec stored in a parsed snapshot.
+pub fn snapshot_spec(snap: &Value) -> Result<GenesisSpec, CliError> {
+    snapshot_field(snap, "spec")
+}
+
+/// The configuration stored in a parsed snapshot.
+pub fn snapshot_config(snap: &Value) -> Result<EngineConfig, CliError> {
+    snapshot_field(snap, "cfg")
+}
+
+/// The configuration of a save, read without opening the engine. A save of another build
+/// (manifest versions or snapshot format) is refused as `Engine::open` refuses it (exit 3) before
+/// its configuration is decoded: the keys of that build may be unknown here.
 pub fn saved_config(dir: &Path) -> Result<EngineConfig, CliError> {
     let store = DirStore::open_read_only(dir)?;
     let bytes = store
         .current_snapshot()?
         .ok_or_else(|| CliError::runtime("empty", "the save has no snapshot"))?;
-    let v: Value =
-        serde_json::from_slice(&bytes).map_err(|e| CliError::verify("snapshot", e.to_string()))?;
-    let cfg = v
-        .get("cfg")
-        .cloned()
-        .ok_or_else(|| CliError::verify("snapshot", "no cfg in the snapshot"))?;
-    let raw = serde_json::to_vec(&cfg).map_err(|e| CliError::verify("snapshot", e.to_string()))?;
-    canon::from_json_bytes::<EngineConfig>(&raw)
-        .map_err(|e| CliError::verify("snapshot", e.to_string()))
-}
-
-/// The genesis spec stored in a save's current snapshot (its `spec` field), None without a
-/// snapshot. This stands in for `Engine::spec()` (requests/we-cli.md item 3).
-pub fn saved_spec(dir: &Path) -> Result<Option<GenesisSpec>, CliError> {
-    let store = DirStore::open_read_only(dir)?;
-    let Some(bytes) = store.current_snapshot()? else {
-        return Ok(None);
-    };
-    let v: Value =
-        serde_json::from_slice(&bytes).map_err(|e| CliError::verify("snapshot", e.to_string()))?;
-    let spec = v
-        .get("spec")
-        .cloned()
-        .ok_or_else(|| CliError::verify("snapshot", "no spec in the snapshot"))?;
-    serde_json::from_value::<GenesisSpec>(spec)
-        .map(Some)
-        .map_err(|e| CliError::verify("snapshot", e.to_string()))
-}
-
-/// The seed stored in a save's current snapshot.
-pub fn saved_seed(dir: &Path) -> Result<Option<u64>, CliError> {
-    let store = DirStore::open_read_only(dir)?;
-    let Some(bytes) = store.current_snapshot()? else {
-        return Ok(None);
-    };
-    let v: Value =
-        serde_json::from_slice(&bytes).map_err(|e| CliError::verify("snapshot", e.to_string()))?;
-    Ok(v.get("seed").and_then(Value::as_u64))
+    let have = store.manifest()?.ok_or(StoreError::ManifestMissing)?;
+    let want = versions();
+    if have != want {
+        let text = |v: &Versions| format!("{}/{}/{}/{}", v.format, v.engine, v.rng, v.data);
+        return Err(other_build(text(&have), text(&want)));
+    }
+    let snap = parse_snapshot(&bytes)?;
+    let format = snapshot_format(&snap)?;
+    if format != SNAPSHOT_FORMAT {
+        return Err(other_build(
+            format!("snapshot format {format}"),
+            format!("snapshot format {SNAPSHOT_FORMAT}"),
+        ));
+    }
+    snapshot_config(&snap)
 }
 
 /// Copies a save into memory without writing to it (see the module docs). Fails with a
@@ -235,7 +264,7 @@ pub fn write_world_file(
         "seed": seed,
         "genesis": crate::json::val(spec),
         "config": crate::json::val(cfg),
-        "versions": crate::json::val(&we_world::engine::versions()),
+        "versions": crate::json::val(&versions()),
     });
     let text = crate::json::render(&v, true);
     let tmp = dir.join(format!("{WORLD_FILE}.tmp"));
@@ -256,7 +285,94 @@ pub fn read_world_file(dir: &Path) -> Result<Option<Value>, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{EXIT_VERIFY, EXIT_VERSION};
     use serde_json::json;
+    use std::path::PathBuf;
+    use we_core::record::Record;
+
+    fn two_persons() -> GenesisSpec {
+        GenesisSpec {
+            persons: 2,
+            ..Default::default()
+        }
+    }
+
+    /// A closed bare save (seed 5) in a fresh temp directory; the writer lock is released.
+    fn bare_save(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("we-cli-store-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = DirStore::create(&dir, &versions()).unwrap();
+        let seed = we_core::id::WorldSeed(5);
+        let mut e = Engine::genesis(seed, &two_persons(), EngineConfig::bare(), store).unwrap();
+        e.close().unwrap();
+        dir
+    }
+
+    /// Commits the current snapshot again, changed by `change` (a valid record commit).
+    fn recommit(dir: &Path, change: impl FnOnce(&mut Value)) {
+        let mut record = Record::open(DirStore::open(dir).unwrap()).unwrap();
+        let mut snap = parse_snapshot(&record.load_snapshot().unwrap().unwrap()).unwrap();
+        change(&mut snap);
+        let bytes = we_core::canon::to_canon_bytes(&snap).unwrap();
+        record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .unwrap();
+    }
+
+    fn engine_error(dir: &Path) -> CliError {
+        let store = DirStore::open_read_only(dir).unwrap();
+        Engine::open_read_only(store, None)
+            .err()
+            .expect("the engine refuses the save")
+            .into()
+    }
+
+    #[test]
+    fn the_inputs_of_a_save_are_read_from_one_parsed_snapshot() {
+        let dir = bare_save("inputs");
+        let snap = saved_snapshot(&dir).unwrap().expect("a snapshot");
+        assert_eq!(snapshot_format(&snap).unwrap(), SNAPSHOT_FORMAT);
+        assert_eq!(snapshot_seed(&snap).unwrap(), 5);
+        assert_eq!(snapshot_spec(&snap).unwrap(), two_persons());
+        assert_eq!(snapshot_config(&snap).unwrap(), EngineConfig::bare());
+        assert_eq!(saved_config(&dir).unwrap(), EngineConfig::bare());
+        let e = snapshot_seed(&json!({})).unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERIFY, "snapshot"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_config_of_another_snapshot_format_is_a_version_mismatch() {
+        let dir = bare_save("format");
+        // An unknown key in a snapshot of this format is a bad snapshot.
+        recommit(&dir, |s| s["cfg"]["gone_key"] = json!(1));
+        let e = saved_config(&dir).unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERIFY, "snapshot"), "{e}");
+        // The same key in a snapshot of another format is that build's: exit 3, as the engine.
+        recommit(&dir, |s| s["format"] = json!(SNAPSHOT_FORMAT - 1));
+        let e = saved_config(&dir).unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERSION, "version_mismatch"), "{e}");
+        assert_eq!(e, engine_error(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_config_of_another_engine_version_is_a_version_mismatch() {
+        let dir = bare_save("manifest");
+        recommit(&dir, |s| s["cfg"]["gone_key"] = json!(1));
+        let path = dir.join("manifest.json");
+        let mut m: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        m["engine"] = json!("another-engine");
+        std::fs::write(&path, m.to_string()).unwrap();
+        let e = saved_config(&dir).unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERSION, "version_mismatch"), "{e}");
+        assert!(e.detail.contains("another-engine"), "{e}");
+        // Without a manifest the build that wrote the save is unknown.
+        std::fs::remove_file(&path).unwrap();
+        let e = saved_config(&dir).unwrap_err();
+        assert_eq!((e.exit, e.code), (EXIT_VERIFY, "manifest_missing"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn merge_is_recursive_on_objects_only() {
@@ -270,13 +386,9 @@ mod tests {
 
     #[test]
     fn a_memory_store_copies_into_an_equal_world() {
-        let spec = GenesisSpec {
-            persons: 2,
-            ..Default::default()
-        };
         let mut e = Engine::genesis(
             we_core::id::WorldSeed(5),
-            &spec,
+            &two_persons(),
             EngineConfig::bare(),
             MemStore::new(),
         )

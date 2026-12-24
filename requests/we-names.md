@@ -79,7 +79,19 @@ the pack). The `lang-ru` feature is not declared.
 
 - RESOLVED: item 1. `approx` moved to `we_checks::approx`; the we-names module and its re-export are
   deleted (we-names never used them), so no `we-names -> we-checks` edge is added (ARCHITECTURE.md 4,
-  rule 5 example). we-perception reaches it over its existing `checks` edge (tests/approx.rs).
+  rule 5 example). we-perception can reach it over its existing `checks` edge. This closes the move only:
+  `crates/we-perception/tests/approx.rs` calls `we_checks::approx` directly and exercises no perception code.
+- OPEN: s05 8.12 (`approx_band` + `round_sig` in perception as an agent's glance estimate) has no consumer.
+  No code outside `crates/we-checks/src/approx.rs` and that test calls the module, so no observer in a running
+  world gets "about 40" or "a handful". The contract types carry no quantity: `Source` and `Percept`
+  (`crates/we-contracts/src/perception.rs`) have no count field.
+  - Needed: an optional count on `Source` (we-contracts), filled by we-world for counted things; an optional
+    glance estimate on `Percept`, set by we-perception from `approx_band` when the source is seen well enough.
+    `we-contracts` and `we-checks` are both layer 1, so `Percept` cannot name `we_checks::approx::ApproxBand`
+    (ARCHITECTURE.md 4, rule 2): the contract needs its own vocabulary type, which we-perception fills.
+  - Done when: a test through the perception entry point (not through `we_checks`) shows an observer who sees
+    37 coins getting `About(40)` and never the exact 37.
+  - Owner: we-perception, with we-contracts and we-world (also to be listed in requests/we-perception.md).
 - RESOLVED: item 2 (s05 8.10). The we-world snapshot stores `names_generator`
   (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` is 4, and `Engine::open` refuses a save of
   another generator with `LoadError::NamesGenerator { save, engine }`; rollback refuses such a save
@@ -88,12 +100,18 @@ the pack). The `lang-ru` feature is not declared.
   error, no longer a hash of the error text. A save of another snapshot format is
   `LoadError::VersionMismatch` (exit 3 of the CLI, like `NamesGenerator`).
   - Why a refusal: the state stores the generated display names already given to persons and sites
-    (`PersonCore.name`, `SiteState.name`) as text (DECISIONS 24). The names of people born or materialised later, and
+    (`PersonCore.name`, `SiteState.name`, and the copy of the latter in the `home.settlement` fact of the
+    knowledge ledger) as text (DECISIONS 24). The names of people born or materialised later, and
     the name parts taken from parents and spouses, come from the generator, so another generator would
-    give names that do not fit the stored ones.
+    give names that do not fit the stored ones. Some do not fit even under the same generator: see the
+    OPEN item "kin names from the stored names" below.
+  - One service per world: `genesis::Derived.names` is shared by `SocietyEngine::new(tech, names)` and
+    `WorldOracles.names`, so the hash covers the names of the political map and of the genesis home too.
+  - A person the generator cannot name is the gap `sim.names.person` (`we_sim::vital::NAME_GAP`), at
+    genesis, when materialised and at birth; before, the person stayed unnamed without a trace.
   - CLI: every command that opens the world exits 3 with the error code `names_generator`.
-    `we verify --replay` exits 3 too and lists the problem `names_generator`; `we verify` without
-    `--replay` does not compute the hash and does not report it.
+    `we verify`, with and without `--replay`, exits 3 too and lists the problem `names_generator` (it
+    compares the snapshot with `we_world::engine::names_generator()`).
   - Golden keys expected to move (derived from the code; no test was run). The reason is the same for
     each: SNAPSHOT_FORMAT 3 -> 4 and the new snapshot field names_generator (s05 8.10); no world state
     changes.
@@ -110,6 +128,26 @@ the pack). The `lang-ru` feature is not declared.
     does not cover it.
   - Nothing was blessed: the golden files and BLESS_LOG.md are unchanged, so the three golden tests fail
     until a bless with this reason.
+- OPEN: kin names from the stored names (DECISIONS 24, known limit). `we_sim::vital::name_request` /
+  `name_record` re-derive a relative's name and never read `PersonCore.name`, so a newborn's patronymic or
+  matronymic, family name or namesake can differ from the name shown for the relative, with the same generator.
+  - Cases: (a) genesis kin keep the one-word name of we-society (`SocietyEngine::person_name`: language seed
+    `planet.seed ^ seed`, society person id, no kin; we-world genesis.rs `populate` stores `k.name`);
+    (b) a head named by `GenesisSpec.name`; (c) a relative whose given name was moved by sibling uniqueness
+    (s05 8.6) or by a namesake seen at full `NAME_DEPTH`; (d) a relative named in another settlement's
+    language who then moved. Sibling uniqueness has the same fault: a newborn is compared with the re-derived
+    names of the siblings, not with the stored ones.
+  - Needed: leave `init.name` unset for generated genesis kin, so that `name_people` names them through
+    `vital::person_name`; register a spec name as a `NameRegistry` override that `name_request` reads for
+    parents and spouse; take a relative's name parts from the record that was given, not from a shallower new
+    derivation.
+  - Done when: a test shows that a newborn of a genesis husband, in a patrilineal language with patronymics,
+    has the family name and the patronymic base found in the father's stored name, and the same for a parent
+    named in the spec. This changes generated names, so world-state goldens move for that reason.
+  - Owner: we-world and we-sim, with we-names.
+- OPEN: `SocietyEngine::name` / `person_name` (we-society engine.rs) replace a `NameError` by a placeholder
+  ("N" + id, "Street n") without a gap. Persons are renamed or reported by `genesis::name_people`; a
+  settlement, province or country keeps the placeholder unreported. Owner: we-society with we-world.
 - RESOLVED: REQ-NAMES-DEC17. Spec s05 section 1 now says "64-entry meaning list, DECISIONS 17", and the
   data table of ARCHITECTURE.md (10.1) says "lexicon of 64 meanings (DECISIONS.md 17)". The we-names test
   `table_shape` (src/meaning.rs) asserts 64 rows.

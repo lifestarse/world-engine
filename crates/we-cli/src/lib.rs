@@ -6,7 +6,7 @@
 //! * [`observe`]: `we observe` (embodiment from the command line).
 //! * [`serve`]: the protocol envelope over `we_world::Engine` (no sockets, no async).
 //! * [`inspect`]: the god view selectors shared by `we inspect` and the `inspect` op.
-//! * [`store`]: saves on disk, read-only in-memory forks, config and genesis files.
+//! * [`store`]: saves on disk, in-memory forks for `--dry-run`, config and genesis files.
 //! * [`json`]: wire values and the accepted text forms of ids, points and instants.
 //! * [`error`]: exit codes and the JSON error envelope.
 //!
