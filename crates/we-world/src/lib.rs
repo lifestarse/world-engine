@@ -32,6 +32,7 @@ pub mod policy;
 pub mod scene;
 pub mod stage;
 pub mod surround;
+pub mod targets;
 pub mod upkeep;
 
 pub use config::{EngineConfig, GenesisMode, SayOverMode, SceneConfig, UrgeWeights};

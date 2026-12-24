@@ -8,8 +8,8 @@
 //! (world, year) and never on the order of queries.
 
 use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
-use crate::civ::chronicle::{CivEventKind, BIO_EPOCH};
-use crate::civ::space::{SyntheticTargets, TargetProvider};
+use crate::civ::chronicle::{CivEventKind, SpaceTarget, BIO_EPOCH};
+use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
 use crate::geo::{PolityGeo, Reason};
 use crate::hist::{Fill, Hist, HistInput, ShockKind, Year, WINDOW};
@@ -110,6 +110,9 @@ pub enum SocietyError {
     /// The space-branch target provider could not list the targets (s04b C.3.4).
     #[error(transparent)]
     Targets(#[from] crate::civ::space::TargetError),
+    /// The space branch is on but the engine was built without a target provider.
+    #[error("the chronicle's space branch needs a target provider (SocietyEngine::with_targets)")]
+    NoTargetProvider,
 }
 
 /// Earth 2026 people and land area (s04b F.4 step 2): 55.0 people per km2 of land.
@@ -159,7 +162,9 @@ pub struct SocietyEngine {
     geos: Mutex<BTreeMap<String, Arc<PolityGeo>>>,
     hists: Mutex<BTreeMap<String, Hist>>,
     /// s04b C.3.4: the colonisation target provider (used when ChronicleConfig.space is on).
-    targets: Arc<dyn TargetProvider>,
+    targets: Option<Arc<dyn TargetProvider>>,
+    /// The targets of each world, fetched once (C.3.4).
+    skies: Mutex<BTreeMap<String, Arc<Vec<SpaceTarget>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -201,13 +206,14 @@ pub const HOME_TRIES_TESTED: usize = 160;
 
 impl SocietyEngine {
     pub fn new(tech: TechConfig) -> SocietyEngine {
-        SocietyEngine { tech, names: NameService::default_service(), surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: Arc::new(SyntheticTargets) }
+        SocietyEngine { tech, names: NameService::default_service(), surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: None, skies: Mutex::default() }
     }
 
-    /// Replace the space-branch target provider (default: the \[NEW\] SyntheticTargets). Clears the
-    /// civilisation caches so no chronicle simulated with the old targets is reused.
+    /// Set the space-branch target provider (none by default: with 'ChronicleConfig.space' on and no
+    /// provider every query fails). Clears the caches so nothing simulated with old targets is reused.
     pub fn with_targets(mut self, provider: Arc<dyn TargetProvider>) -> SocietyEngine {
-        self.targets = provider;
+        self.targets = Some(provider);
+        lock(&self.skies).clear();
         lock(&self.civs).clear();
         lock(&self.hists).clear();
         self
@@ -236,14 +242,29 @@ impl SocietyEngine {
         }
         let surface = self.surface(h, c);
         let cw = CivWorld::new(c, b, surface.stores());
-        if let (CivMode::Chronicle { targets, .. }, TechConfig::Chronicle(cfg)) = (&mut mode, &self.tech) {
+        if let (CivMode::Chronicle { space, .. }, TechConfig::Chronicle(cfg)) = (&mut mode, &self.tech) {
             if cfg.space {
-                *targets = self.targets.targets(&cw)?;
+                *space = Some(self.space_branch(&cw)?);
             }
         }
         let ck = format!("{}|{:?}|{:?}", surface.fingerprint.hex(), mode, cw);
         let civ = lock(&self.civs).entry(ck).or_insert_with(|| Arc::new(Civ::new(mode, cw))).clone();
         Ok(World { surface, seed: polity_seed(c, b), species: civ.world.species.clone(), shares: civ.world.shares.clone(), civ, planet: c.planet.clone() })
+    }
+
+    fn space_branch(&self, cw: &CivWorld) -> Result<SpaceBranch, SocietyError> {
+        let provider = self.targets.clone().ok_or(SocietyError::NoTargetProvider)?;
+        let k = format!("{cw:?}");
+        let hit = lock(&self.skies).get(&k).cloned();
+        let targets = match hit {
+            Some(t) => t,
+            None => {
+                let t = Arc::new(provider.targets(cw)?);
+                lock(&self.skies).insert(k, t.clone());
+                t
+            }
+        };
+        Ok(SpaceBranch { targets, provider })
     }
 
     fn mode(&self, gifts: &[GiftKey]) -> Result<CivMode, SocietyError> {
@@ -1152,6 +1173,54 @@ pub(crate) mod tests {
         if let Some(far) = far {
             assert!(a.trip(&h, &m, &at, far.settlement_id).is_err());
         }
+    }
+
+    #[test]
+    fn the_space_branch_needs_a_provider_and_asks_it_once() {
+        use crate::civ::space::{tests::SyntheticTargets, TargetError};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        #[derive(Debug, Default)]
+        struct Counted(AtomicU32);
+        impl TargetProvider for Counted {
+            fn targets(&self, w: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                SyntheticTargets.targets(w)
+            }
+            fn minds(&self, w: &CivWorld, t: &SpaceTarget, y: f64) -> bool {
+                SyntheticTargets.minds(w, t, y)
+            }
+        }
+        #[derive(Debug)]
+        struct Broken;
+        impl TargetProvider for Broken {
+            fn targets(&self, _: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
+                Err(TargetError("no sky".into()))
+            }
+            fn minds(&self, _: &CivWorld, _: &SpaceTarget, _: f64) -> bool {
+                false
+            }
+        }
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let cfg = |space| TechConfig::Chronicle(we_contracts::genesis::ChronicleConfig { space, ..Default::default() });
+        let world = |e: &SocietyEngine| e.world(&h, &c, &b, e.mode(&[]).unwrap());
+        // No invented neighbourhood: without a provider the query fails, and a provider's error is passed on.
+        assert!(matches!(world(&engine(cfg(true))), Err(SocietyError::NoTargetProvider)));
+        assert!(matches!(engine(cfg(true)).try_political_map(&h, &c, &b, CosmicYear(Y), &[]), Err(SocietyError::NoTargetProvider)));
+        assert!(matches!(world(&engine(cfg(true)).with_targets(Arc::new(Broken))), Err(SocietyError::Targets(e)) if e.0 == "no sky"));
+        // The branch is off by default: no provider is asked.
+        let counted = Arc::new(Counted::default());
+        assert!(world(&engine(cfg(false)).with_targets(counted.clone())).is_ok());
+        assert_eq!(counted.0.load(Ordering::Relaxed), 0);
+        // With a provider its targets reach the civilisation, and they are fetched once.
+        let e = engine(cfg(true)).with_targets(counted.clone());
+        let w = world(&e).unwrap_or_else(|x| panic!("{x}"));
+        let CivMode::Chronicle { space: Some(s), .. } = &w.civ.mode else { panic!("space branch") };
+        assert_eq!(*s.targets, SyntheticTargets.targets(&w.civ.world).unwrap());
+        assert_eq!(w.civ.world.path, c.planet.path);
+        assert!(world(&e).is_ok());
+        assert_eq!(counted.0.load(Ordering::Relaxed), 1);
     }
 
     #[test]

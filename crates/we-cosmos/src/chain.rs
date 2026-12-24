@@ -416,7 +416,7 @@ pub fn resolve_charted(seed: WorldSeed, path: &[u64; 5], host_age_gyr: f64) -> C
         if !far_suits_template(&r.far) {
             continue;
         }
-        let coarse = PlanetOverrides { subdiv: Some(2), ..r.overrides.clone() };
+        let coarse = PlanetOverrides { subdiv: Some(crate::service::COARSE_SUBDIV), ..r.overrides.clone() };
         let Ok(p) = generate(seed.0, pid, &coarse) else { continue };
         let land = p.card().surface.land_fraction;
         if land >= CHART_LAND_RANGE.0 && land <= CHART_LAND_RANGE.1 {

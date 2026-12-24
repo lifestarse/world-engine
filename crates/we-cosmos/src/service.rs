@@ -34,6 +34,9 @@ pub struct CosmosConfig {
     pub habitat: HabitatOptions,
 }
 
+/// Grid subdivision of a coarse surface (162 cells; the charted world search uses the same).
+pub const COARSE_SUBDIV: u8 = 2;
+
 impl Default for CosmosConfig {
     fn default() -> CosmosConfig {
         CosmosConfig { subdiv: 5, planet_cache: 8, card_cache: 4096, habitat: HabitatOptions::default() }
@@ -392,6 +395,18 @@ impl PlanetCosmosService {
         let c = conditions_of(r, &handle, &w);
         lock(&self.conditions).insert(r.clone(), c.clone());
         Ok(c)
+    }
+
+    /// \[NEW\] Sea share of a planet's surface at the coarse grid ([`COARSE_SUBDIV`]): cheap enough to
+    /// scan a neighbourhood of planets. It approximates, and is not equal to, the share in
+    /// [`PlanetCosmosService::try_conditions`]; a planet without a condensed ocean has exactly 0.
+    pub fn coarse_sea_fraction(&self, r: &PlanetRef) -> CosmosResult<f64> {
+        let res = self.resolve(r)?;
+        if res.far.atmosphere.surface_water_km3 <= 0.0 {
+            return Ok(0.0);
+        }
+        let ov = PlanetOverrides { subdiv: Some(COARSE_SUBDIV), ..res.overrides.clone() };
+        Ok(we_planet::generate(r.seed.0, r.planet_id.0, &ov)?.card().surface.sea_fraction.clamp(0.0, 1.0))
     }
 
     /// The timeline year the physical card corresponds to.

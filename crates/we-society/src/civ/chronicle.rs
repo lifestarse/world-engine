@@ -175,7 +175,11 @@ pub struct CivEvent {
 /// A colonisation target supplied by the cosmos (space branch, C.3.4).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpaceTarget {
+    /// Planet id of the target.
     pub key: u64,
+    /// Address path of the target planet.
+    pub path: [i64; 5],
+    /// Star system of the target (equal for planets of one star).
     pub system: u64,
     pub ly: f64,
     /// Same star system.
@@ -183,8 +187,9 @@ pub struct SpaceTarget {
     pub born: f64,
     pub dies: f64,
     pub ocean: Option<bool>,
-    /// \[NEW\] minds present there (constant per target; Python asks per year).
-    pub natives: bool,
+    /// \[NEW\] Absolute year from which the target can have minds of its own; None = never. Whether
+    /// it has them in a given year is the provider's answer ('TargetProvider::minds').
+    pub minds_from: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,6 +302,8 @@ pub struct SimInput<'a> {
     /// Gifts as ages inside the epoch.
     pub gifts: &'a [(f64, Node, f64)],
     pub targets: &'a [SpaceTarget],
+    /// minds(target, abs_year) of C.3.4: does the target have minds of its own in that year.
+    pub minds: &'a dyn Fn(&SpaceTarget, f64) -> bool,
     /// Absolute year of the epoch start.
     pub start: f64,
     pub doom: bool,
@@ -586,13 +593,14 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                     let arrive = year + t.ly / (speed * 1.0).max(1e-9);
                     if t.born <= inp.start + arrive && inp.start + arrive <= t.dies {
                         let idx = c.colonies.len() as u32;
-                        if t.natives {
+                        let natives = (inp.minds)(t, inp.start + arrive);
+                        if natives {
                             c.encounters += 1;
                             arrivals.push((arrive, CivEventKind::Contact, idx));
                         }
-                        if !t.natives || s.u(ch::NATIVES, 0) < 0.4 {
+                        if !natives || s.u(ch::NATIVES, 0) < 0.4 {
                             let k3 = s.u(ch::COL_K, 0);
-                            c.colonies.push(Colony { to: t.key, system: t.system, ly: t.ly, start: arrive, end: f64::INFINITY, limit: t.dies - inp.start, free: None, kid: p.lead, r: 0.5 + s.u(ch::COL_R, 0), k: 2e5 + 4e7 * k3 * k3 * k3, natives: t.natives, speed });
+                            c.colonies.push(Colony { to: t.key, system: t.system, ly: t.ly, start: arrive, end: f64::INFINITY, limit: t.dies - inp.start, free: None, kid: p.lead, r: 0.5 + s.u(ch::COL_R, 0), k: 2e5 + 4e7 * k3 * k3 * k3, natives, speed });
                             c.reach = c.reach.max(if t.same { 1 } else { 2 });
                             arrivals.push((arrive, CivEventKind::Colony, idx));
                         }

@@ -10,6 +10,7 @@
 //! person can be embodied later.
 use crate::config::{EngineConfig, GenesisMode};
 use crate::error::GenesisError;
+use crate::targets::CosmosTargets;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use we_contracts::genesis::GenesisSpec;
@@ -105,6 +106,7 @@ pub fn derive(
         subdiv: cfg.cosmos_subdiv,
         ..CosmosConfig::default()
     })
+    .map(Arc::new)
     .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
     let life = LifeService::new(
         LifeConfig {
@@ -115,13 +117,13 @@ pub fn derive(
     .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
     let mut model = assemble_world(&cosmos, &life, seed, spec)
         .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
-    let society = SocietyEngine::new(cfg.tech.clone());
+    let society = SocietyEngine::new(cfg.tech.clone()).with_targets(Arc::new(CosmosTargets::new(cosmos.clone())));
     let snapshot = model.window.snapshot;
     let base = first_year(snapshot, cfg.block_years, cfg.first_block_year);
     let mut last = String::from("no attempt");
     for attempt in 0..cfg.first_tries {
         let year = base + f64::from(attempt) * cfg.block_years as f64;
-        model.with_life(&life, spec, year);
+        model.with_life(&life, spec, year).map_err(|e| GenesisError::Cosmos(e.to_string()))?;
         let Some(bio) = model.biosphere.as_ref() else {
             last = "no biosphere".into();
             continue;
@@ -168,6 +170,8 @@ pub fn derive(
                     "home without a country".into()
                 };
             }
+            // A broken star map is not a bad year: no other year can mend it.
+            Err(we_society::SocietyError::Targets(e)) => return Err(GenesisError::Cosmos(e.to_string())),
             Err(e) => last = e.to_string(),
         }
     }

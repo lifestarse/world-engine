@@ -354,11 +354,12 @@ fn intimidate_has_one_row_per_enemy_and_only_in_a_fight() {
 #[test]
 fn the_persuader_is_the_we_checks_persuasion_check() {
     use we_society::address::{address_group, AddressKind, Hearer, PersuadeError};
-    let hearers: Vec<Hearer> = (10..210u64).map(|i| Hearer { id: ActorId(i), trust: 0, conformity_t: 50.0, heard: true, understood: true, refusals: 0 }).collect();
+    let person = |n: u64| ActorId::Person(we_core::id::PersonId(n));
+    let hearers: Vec<Hearer> = (10..210u64).map(|i| Hearer { id: person(i), trust: 0, conformity_t: 50.0, heard: true, understood: true, refusals: 0 }).collect();
     let persuader = |skill: u8| social::ChecksPersuader {
         judge: crate::fear::judge(),
         dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
-        speaker: we_checks::actor::sheet(ActorId(1), 30.0, &[(we_core::scale::SkillId::PERSUASION, skill)], &[]).unwrap(),
+        speaker: we_checks::actor::sheet(person(1), 30.0, &[(we_core::scale::SkillId::PERSUASION, skill)], &[]).unwrap(),
         hearers: hearers.iter().map(|h| (h.id, we_checks::actor::sheet(h.id, 30.0, &[], &[]).unwrap())).collect(),
         key: we_checks::RollKey::new("address-test"),
     };
@@ -376,8 +377,8 @@ fn the_persuader_is_the_we_checks_persuasion_check() {
     assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)), address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)));
     // A listener without a check sheet is an error, never a made-up verdict.
     let mut p = persuader(90);
-    p.hearers.remove(&ActorId(10));
-    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &p), Err(PersuadeError::NoSheet(ActorId(10))));
+    p.hearers.remove(&person(10));
+    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &p), Err(PersuadeError::NoSheet(person(10))));
 }
 
 #[test]

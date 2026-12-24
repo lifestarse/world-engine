@@ -7,8 +7,9 @@ pub mod tree;
 
 use crate::tech::{tech, tier_from_rung, Species, CIV_BASE_YIELD, FIRE_MIN_O2_BAR};
 use crate::{stream, DOM_CIV, DOM_CIV_STEP};
-use chronicle::{fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, SpaceTarget, BIO_EPOCH, RUIN_EPOCHS};
+use chronicle::{fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH, RUIN_EPOCHS};
 use std::collections::BTreeMap;
+use space::SpaceBranch;
 use std::sync::{Arc, Mutex};
 use tree::{KnowMask, Tag, TagMask};
 use we_contracts::genesis::{TechConfig, TechTier};
@@ -39,6 +40,8 @@ impl Body {
 pub struct CivWorld {
     pub seed: u64,
     pub planet: u64,
+    /// Address path of the planet (the target provider starts from it).
+    pub path: [i64; 5],
     pub o2_bar: f64,
     pub pressure_bar: f64,
     pub gravity_g: f64,
@@ -76,6 +79,7 @@ impl CivWorld {
         CivWorld {
             seed,
             planet: c.planet.planet_id.0,
+            path: c.planet.path,
             o2_bar: c.o2_bar,
             pressure_bar: c.pressure_bar,
             gravity_g: c.gravity_g,
@@ -159,11 +163,12 @@ impl CivWorld {
 }
 
 /// How the tech tier is produced.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum CivMode {
     Fixed(TechTier),
     Schedule { initial: TechTier, changes: Vec<(Year, TechTier)> },
-    Chronicle { gifts: Vec<Gift>, doom: bool, targets: Vec<SpaceTarget> },
+    /// 'space' = the space branch (C.3.4); None = off.
+    Chronicle { gifts: Vec<Gift>, doom: bool, space: Option<SpaceBranch> },
 }
 
 impl CivMode {
@@ -178,7 +183,7 @@ impl CivMode {
             }
             TechConfig::Chronicle(c) => {
                 let keys: Vec<String> = c.gifts.iter().map(|g| g.as_str().replace(':', "|")).collect();
-                CivMode::Chronicle { gifts: Gift::parse_all(&keys)?, doom: c.doom, targets: Vec::new() }
+                CivMode::Chronicle { gifts: Gift::parse_all(&keys)?, doom: c.doom, space: None }
             }
         })
     }
@@ -229,7 +234,8 @@ impl Civ {
     /// with its own profile (bug C-1) and inherits from the previous one; ruins of an extinct
     /// civilisation fade by half per epoch instead of vanishing every third epoch (bug C-2).
     pub fn chronicle(&self, epoch: u32) -> Option<Arc<Chronicle>> {
-        let CivMode::Chronicle { gifts, doom, targets } = &self.mode else { return None };
+        let CivMode::Chronicle { gifts, doom, space } = &self.mode else { return None };
+        let minds = |t: &chronicle::SpaceTarget, year: f64| space.as_ref().is_some_and(|s| s.provider.minds(&self.world, t, year));
         let from = self.world.minds_from?;
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let first = (0..=epoch).rev().find(|e| cache.contains_key(e)).map_or(0, |e| e + 1);
@@ -249,7 +255,8 @@ impl Civ {
                 span,
                 heritage: heritage.as_ref(),
                 gifts: &ages,
-                targets,
+                targets: space.as_ref().map_or(&[], |s| s.targets.as_slice()),
+                minds: &minds,
                 start,
                 doom: *doom && last_epoch,
             });
@@ -399,6 +406,7 @@ pub(crate) mod tests {
         CivWorld {
             seed: 7,
             planet: 3,
+            path: [0; 5],
             o2_bar: 0.21,
             pressure_bar: 1.0,
             gravity_g: 1.0,
@@ -414,7 +422,7 @@ pub(crate) mod tests {
         }
     }
     fn chron() -> Civ {
-        Civ::new(CivMode::Chronicle { gifts: vec![], doom: false, targets: vec![] }, earth(Some(1_000_000.0)))
+        Civ::new(CivMode::Chronicle { gifts: vec![], doom: false, space: None }, earth(Some(1_000_000.0)))
     }
 
     #[test]
@@ -434,6 +442,31 @@ pub(crate) mod tests {
         let nf = Civ::new(CivMode::Fixed(TechTier::Modern), w);
         assert_eq!(nf.tech_tier(h, 1), TechTier::Neolithic);
         assert_eq!(nf.known(h, 1) & tree::Node::Fire.bit(), 0);
+    }
+
+    #[test]
+    fn bodies_come_from_the_species_profile() {
+        use crate::engine::tests::{biosphere, conditions, handle};
+        let c = conditions(&handle());
+        let mut b = biosphere(&c, true);
+        // The second species' own grade and ceiling, not a draw from its id.
+        for (grip, cap) in [(0.15, 0u8), (0.7, 13)] {
+            b.species[1].manipulator = grip;
+            b.species[1].tech_cap = cap;
+            let w = CivWorld::new(&c, &b, Stores::UNKNOWN);
+            assert_eq!(w.bodies[1], Body { grip, cap });
+            assert_eq!(w.bodies[0], Body { grip: b.species[0].manipulator, cap: b.species[0].tech_cap });
+        }
+        // The grade decides what the civilisation can make: no Grip tag for clumsy limbs alone.
+        b.species.remove(0);
+        b.shares = vec![1.0];
+        let tags = |grip: f64| {
+            let mut b = b.clone();
+            b.species[0].manipulator = grip;
+            CivWorld::new(&c, &b, Stores::UNKNOWN).profile(0).tags
+        };
+        assert_eq!(tags(0.15) & (Tag::Grip.bit() | Tag::Fine.bit()), 0);
+        assert_eq!(tags(0.7) & (Tag::Grip.bit() | Tag::Fine.bit()), Tag::Grip.bit() | Tag::Fine.bit());
     }
 
     #[test]
@@ -484,7 +517,7 @@ pub(crate) mod tests {
         assert_eq!(civ_people(0.5, 1000.0, TechTier::Medieval), (0.5 * 1000.0 / tech(TechTier::Medieval).yield_ * 20.0_f64).round() as u64);
         // A gift is said, then absorbed or forgotten, never both ways.
         let g = vec![Gift { year: 1_000_000.0 + 5000.0, node: tree::Node::Farming, strength: 1.0 }];
-        let c = Civ::new(CivMode::Chronicle { gifts: g, doom: false, targets: vec![] }, earth(Some(1_000_000.0)));
+        let c = Civ::new(CivMode::Chronicle { gifts: g, doom: false, space: None }, earth(Some(1_000_000.0)));
         let ch = c.chronicle(0).unwrap();
         assert_eq!(ch.gifts[0][0].1, chronicle::GiftStatus::Said);
         assert!(ch.gift_status(0, 1000.0).is_none());
