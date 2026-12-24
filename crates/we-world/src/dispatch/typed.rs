@@ -5,9 +5,9 @@
 //! the world builds here from its own stores and stages on the family adapter right before the
 //! attempt (`MaterialFamily::stage_next`; the social families in `super::social`).
 //!
-//! Families staged: food, craft, body care and trades. Elements (water, ice, ground, fires and
-//! air of a place) and land/animals (plots, herds and trees of the land store, which the world
-//! neither saves nor ticks with `MaterialFamily::daily_to`) are not.
+//! Families staged: food, craft, body care, trades and the field work of land/animals (its land
+//! store is the family state of `WorldState.acts`, saved with the world and ticked by the day
+//! upkeep, see `land_typed`). Elements (water, ice, ground, fires and air of a place) are not.
 //!
 //! Rule of this module: an act is staged only when the world holds every fact the typed engine
 //! reads for it, or when the engine reads a missing fact as unknown (body care and trades:
@@ -24,7 +24,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::items::Item;
 use we_contracts::keys::ClassId;
-use we_contracts::scales::{EntityKind, ItemKind, ItemState, Role};
+use we_contracts::scales::{EntityKind, ItemKind, ItemState, PlaceKind, Role};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::record::EventStore;
 
@@ -58,6 +58,32 @@ pub fn food_state_of(stored: &BTreeMap<ItemId, FoodState>, it: &Item) -> Option<
     food::data().foods.get(key)?;
     let spoil = if it.state == ItemState::Broken { spoiled_from() } else { 0.0 };
     Some(food::new_state(key, &[], spoil))
+}
+
+/// The land classes the world stages (`land_typed`): field work on the plot of the actor's
+/// place and threshing its lots.
+pub const LAND_STAGED: [&str; 6] = ["plow", "sow", "plant", "weed", "reap", "thresh"];
+
+/// Whether the ground of a place kind is soil a field can be worked in: a field is, a built,
+/// paved or water place is not; None for a yard or a forest, whose ground the world does not
+/// describe.
+pub fn soil_of(kind: PlaceKind) -> Option<bool> {
+    match kind {
+        PlaceKind::Field => Some(true),
+        PlaceKind::Yard | PlaceKind::Forest => None,
+        PlaceKind::Room
+        | PlaceKind::Hall
+        | PlaceKind::Stairs
+        | PlaceKind::Street
+        | PlaceKind::Shop
+        | PlaceKind::Cafe
+        | PlaceKind::Market
+        | PlaceKind::Station
+        | PlaceKind::Pier
+        | PlaceKind::Clinic
+        | PlaceKind::Work
+        | PlaceKind::Water => Some(false),
+    }
 }
 
 /// A world item the act sees, with its generic facts.
@@ -442,6 +468,112 @@ impl<S: EventStore> Engine<S> {
         Ok(Typed::Trades { frame, facts: x })
     }
 
+    /// Typed facts of a land act (s12 3.6.1). The plots, lots and traps live in the land store,
+    /// which is the family state of `WorldState.acts` (saved with the world, ticked by the day
+    /// upkeep). The world stages the field work it holds every fact for: plow, sow, plant,
+    /// weed, reap and thresh. The actor from the body facts and capacities, the things held
+    /// and in reach from the item records, the place from the place graph (a field has soil,
+    /// a room, a street or open water has none), the weather and the light. Trees, forage,
+    /// grass, water nearby, creatures, herds and carcasses are not in the world: those classes,
+    /// the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
+    /// (a plough needs a draft animal) take the generic path with a gap.
+    pub(crate) fn land_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
+        use we_acts_material::land::{self, LaActor, LaFacts, LaFrame, LaItem, LaPlace, LaRef};
+        let d = land::data();
+        let Some(c) = d.classes.get(cls) else {
+            return Err(format!("land_animals.{cls}: not a class of the land table"));
+        };
+        if !LAND_STAGED.contains(&cls) {
+            return Err(format!("land_animals.{cls}: trees, forage, grass, water nearby, creatures and herds of a place are not modelled"));
+        }
+        let me = ActorId::Person(person);
+        let b = &facts.act.body;
+        let sp = &facts.act.species;
+        let Some(caps) = self.body_caps(person) else {
+            return Err(format!("land_animals.{cls}: the actor has no body"));
+        };
+        let mut a = LaActor::human(me);
+        a.alive = self.st.people.get(person).is_some_and(|p| p.core.alive);
+        a.conscious = b.conscious;
+        a.asleep = b.asleep;
+        a.hands = sp.hands;
+        a.free_hands = b.free_hands;
+        // The grip of the reference adult (1.0, 40 kg) scaled by the body's strength.
+        a.grip = caps.strength.clamp(0.0, 1.0);
+        a.grip_kg *= caps.strength.max(0.0);
+        a.posture = b.posture.key().to_string();
+        a.pain = b.pain.clamp(0.0, 1.0);
+        a.speed_mult = facts.tempo();
+        a.skills = facts
+            .act
+            .skills
+            .iter()
+            .filter_map(|(id, v)| id.builtin_name().map(|n| (n.to_string(), *v)))
+            .collect();
+        let Some(here) = facts.act.place.id else {
+            return Err(format!("land_animals.{cls}: the actor is at no place"));
+        };
+        let site = self.st.people.get(person).ok_or("the actor is not a person of the world")?.core.site;
+        let Some(pl) = self.graphs.get(&site).and_then(|g| g.place(here)) else {
+            return Err(format!("land_animals.{cls}: {here:?} is not in the place graph"));
+        };
+        let soil = soil_of(pl.kind);
+        if c.place.needs.as_deref() == Some("soil") && soil.is_none() {
+            return Err(format!("land_animals.{cls}: the soil of a {} is not modelled", pl.kind.key()));
+        }
+        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, self.st.now)
+            .ok_or_else(|| format!("land_animals.{cls}: the weather is unknown"))?;
+        let indoors = facts.act.place.indoors;
+        let lux = self.act_lux(person, indoors).ok_or_else(|| format!("land_animals.{cls}: the light is unknown"))?;
+        let place = LaPlace {
+            id: TargetRef::Place(here),
+            owner: None,
+            medium: pl.medium.key().to_string(),
+            soil: soil.unwrap_or(false),
+            trees: 0,
+            grass: false,
+            water: self.place_is_water(person, Some(here)),
+            water_near: false,
+            biome: pl.biome.as_ref().map(|k| k.as_str().to_string()),
+            t_c: w.air_c,
+            rain_mm: w.precip_mm_h.max(0.0),
+            snow_mm: w.snow_mm_h.max(0.0),
+            // The ground cover (snow lying, ice, mud) is not in the world: no cover forbids.
+            surface: None,
+            lux,
+            richness: 1.0,
+            wet_days: 0,
+            fish_density: 0.0,
+        };
+        let mut f = LaFacts::new(a, place);
+        f.now_min = self.st.now.minute().0;
+        f.day = self.st.now.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+        for s in self.seen_items(facts) {
+            if !s.facts.reach {
+                continue;
+            }
+            let it = s.item;
+            let mut li = LaItem::new(TargetRef::Item(it.id), it.spec.as_str(), it.mass_kg);
+            li.kind = Some(it.kind.key().to_string());
+            li.in_hand = s.facts.held;
+            if s.facts.held {
+                f.held.push(li);
+            } else {
+                f.near.push(li);
+            }
+        }
+        if let Some(alt) = c.tools.iter().find(|t| t.with_.as_deref() == Some("draft") && f.held.iter().any(|i| i.tags().contains(&t.tag))) {
+            return Err(format!("land_animals.{cls}: a {} needs a draft animal; animals are not modelled", alt.tag));
+        }
+        let mut frame = LaFrame::new(cls);
+        if c.patient.iter().any(|k| k == "plot") {
+            frame.patient = Some(LaRef::Plot(TargetRef::Place(here)));
+        }
+        frame.instrument = role_entity(af, Role::Instrument);
+        frame.material = role_entity(af, Role::Material);
+        Ok(Typed::Land { frame, facts: f, seconds: step_s })
+    }
+
     /// Typed facts of an act of a material family; `Err` says why the world cannot stage it.
     pub(crate) fn material_typed(
         &self,
@@ -461,9 +593,7 @@ impl<S: EventStore> Engine<S> {
             // The element engine reads the water, ice, snow and ground of a place, its fires and
             // its air supply, none of which the world models.
             k::ELEMENTS => Err(format!("elements.{cls}: water, ice, ground, fires and air of a place are not modelled")),
-            // Plots, herds and trees live in the land store, which the world neither saves nor
-            // ticks (`MaterialFamily::daily_to`, spec-acts ACTS-10).
-            k::LAND => Err(format!("land_animals.{cls}: the land store is not part of the world state")),
+            k::LAND => self.land_typed(person, cls, af, facts, step_s),
             other => Err(format!("{other}: typed facts of this family are not built")),
         }
     }

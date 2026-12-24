@@ -115,31 +115,39 @@ pub fn trap_day(id: u64, t: &mut Trap, w: &DayWeather, tracks: &BTreeSet<String>
     Some(sp)
 }
 
-/// daily(store, day, weather, seed): once per world day, places in sorted order.
-pub fn daily(store: &mut LandStore, day: i64, weather: &dyn Fn(&EntityId) -> DayWeather, root: Stream, now_h: f64) {
+/// daily(store, day, weather, seed): once per world day, places in sorted order. 'weather' is
+/// asked once for every place the day reads (each plot, the place of each trap) before anything
+/// changes; when one of them is unknown (None) the day does not run (the store, its last day
+/// included, is left as it was) and the place is returned as Err.
+pub fn daily(store: &mut LandStore, day: i64, weather: &dyn Fn(&EntityId) -> Option<DayWeather>, root: Stream, now_h: f64) -> Result<(), EntityId> {
     if store.last_day.is_some_and(|d| d >= day) {
-        return;
+        return Ok(());
+    }
+    let mut wx: BTreeMap<EntityId, DayWeather> = BTreeMap::new();
+    for p in store.plots.keys().chain(store.traps.values().map(|t| &t.place)) {
+        if !wx.contains_key(p) {
+            wx.insert(p.clone(), weather(p).ok_or_else(|| p.clone())?);
+        }
     }
     store.last_day = Some(day);
     let s = root.domain(DAY_DOMAIN).sub(day);
-    let places: Vec<EntityId> = store.plots.keys().cloned().collect();
-    for p in places {
-        let w = weather(&p);
-        if let Some(plot) = store.plots.get_mut(&p) {
-            grow_plot(plot, &w);
+    for (p, w) in &wx {
+        if let Some(plot) = store.plots.get_mut(p) {
+            grow_plot(plot, w);
         }
     }
     let ids: Vec<u64> = store.traps.keys().copied().collect();
     for id in ids {
         let place = store.traps[&id].place.clone();
-        let w = weather(&place);
+        let Some(w) = wx.get(&place) else { continue };
         let tracks: BTreeSet<String> = store.traces.get(&place).map(|v| v.iter().filter(|t| strength(t, now_h) > 0.1).map(|t| t.by.clone()).collect()).unwrap_or_default();
         if let Some(t) = store.traps.get_mut(&id) {
-            trap_day(id, t, &w, &tracks, s);
+            trap_day(id, t, w, &tracks, s);
         }
     }
     decay(store, now_h);
     store.forage.retain(|_, (d, _)| *d >= day);
+    Ok(())
 }
 
 /// beast_step / choose(facts, roll): the beast's own act this step, or None.

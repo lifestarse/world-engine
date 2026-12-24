@@ -94,8 +94,9 @@ pub struct DayWeatherView {
 
 /// \[NEW\] What the world supplies to a family's day upkeep.
 pub trait DailyWorld {
-    /// Weather of world day 'day' at 'place'.
-    fn weather(&self, place: &TargetRef, day: i64) -> DayWeatherView;
+    /// Weather of world day 'day' at 'place'; None = unknown (a family then does not run the day
+    /// on made-up weather).
+    fn weather(&self, place: &TargetRef, day: i64) -> Option<DayWeatherView>;
 }
 
 /// \[NEW\] Inputs of one day upkeep ('ActFamily::daily').

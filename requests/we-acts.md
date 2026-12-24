@@ -105,3 +105,9 @@ Requests (REQ-ACTS-MAT-3, REQ-ACTS-WIRE-3):
 2. we-world: in the day branch of `grid_hooks` (crates/we-world/src/engine.rs, next to the we-links daily), call `self.st.acts.daily(&families, &DailyCtx { day, now: at, world: <adapter over the weather oracle> })`. Also call `let day_acts = self.st.acts.close_day(&cat, day);` and keep only the bounded `day_acts.time_use` (a per-day rollup or a WorldEvent), optionally with `compare_bls`. Add a we-world test: plow, save and restore, advance 2 days, check that the plot state and `last_day` moved and that `st.acts.log` holds only going-process rows after a boundary.
 3. we-world / items owner: `ActsStore.made` (MadeRec) is still never drained (`drain_made` has no caller outside we-acts), so it grows with every made thing. Its consumer, the items crate allocating real ids, must call `drain_made`.
 4. Longer term (optional): keep one `FamilyRegistry` on the Engine instead of rebuilding it per act (crates/we-world/src/dispatch.rs:252). With the state in the store this affects cost only, not correctness.
+
+## Integration v3 round 1 (chunk r1-family-state-world)
+
+- RESOLVED: items 1 and 2 of the Integration v2 requests (REQ-ACTS-MAT-3). `MaterialFamily` implements `state` / `load_state` / `daily` for LAND_ANIMALS; we-world runs `ActsStore::daily` at the standard day boundary (`acts_day`, next to `close_day`) and keeps the land store only in `ActsStore.family_state`.
+- API change: `DailyWorld::weather` now returns `Option<DayWeatherView>` (None = unknown). A fixed `DayWeatherView` could not say "unknown", so a world without the weather of a place would have had to make one up. `land::daily` likewise takes `Option` weather and leaves the store untouched (`Err(place)`) for a day with unknown weather; `MaterialFamily::daily_to` stops before such a day and catches up later.
+- OPEN: item 3 (`drain_made`).

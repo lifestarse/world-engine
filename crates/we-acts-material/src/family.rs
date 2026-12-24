@@ -86,6 +86,11 @@ pub struct MaterialFamily {
     stage: Mutex<BTreeMap<(ClassId, ActorId), Staged>>,
     residue: Mutex<Vec<Residue>>,
     land: Mutex<crate::land::LandStore>,
+    /// [NEW] A stored state that did not decode, kept as it was so that taking the state back
+    /// ('ActFamily::state') does not lose it.
+    undecoded: Mutex<Option<we_contracts::simple::SimpleValue>>,
+    /// [NEW] The last encode or decode failure of the family state ('take_state_fault').
+    state_fault: Mutex<Option<String>>,
 }
 
 impl Clone for MaterialFamily {
@@ -98,6 +103,8 @@ impl Clone for MaterialFamily {
             stage: Mutex::new(lock(&self.stage).clone()),
             residue: Mutex::new(lock(&self.residue).clone()),
             land: Mutex::new(lock(&self.land).clone()),
+            undecoded: Mutex::new(lock(&self.undecoded).clone()),
+            state_fault: Mutex::new(lock(&self.state_fault).clone()),
         }
     }
 }
@@ -219,6 +226,8 @@ impl MaterialFamily {
             stage: Mutex::new(BTreeMap::new()),
             residue: Mutex::new(Vec::new()),
             land: Mutex::new(crate::land::LandStore::default()),
+            undecoded: Mutex::new(None),
+            state_fault: Mutex::new(None),
         })
     }
 
@@ -334,19 +343,30 @@ impl MaterialFamily {
     /// ticked once, in order (at most MAX_CATCHUP_DAYS), with the adapter's root stream. 'now_h'
     /// is the world hour at 'day' (earlier days are ticked at their own hour, 24 h apart).
     /// 'weather(place, d)' is asked for each replayed day 'd', so a gap across seasons uses
-    /// each day's own weather.
+    /// each day's own weather. A day for which the weather of a place the tick reads (a plot, a
+    /// trap) is unknown (None) is not ticked, nor any day after it: the store stays at the last
+    /// day it could run and catches up on a later call, so no day runs on made-up weather.
     /// Returns the number of days ticked; 0 when the store is current or ahead.
-    pub fn daily_to(&self, day: i64, weather: &dyn Fn(&we_contracts::actions::TargetRef, i64) -> crate::land::DayWeather, now_h: f64) -> u32 {
+    pub fn daily_to(&self, day: i64, weather: &dyn Fn(&we_contracts::actions::TargetRef, i64) -> Option<crate::land::DayWeather>, now_h: f64) -> u32 {
         let mut st = lock(&self.land);
         let first = st.last_day.map_or(day, |d| (d + 1).max(day - MAX_CATCHUP_DAYS + 1));
         let mut n = 0u32;
         for d in first..=day {
             let h = now_h - (day - d) as f64 * 24.0;
             let w = |p: &we_contracts::actions::TargetRef| weather(p, d);
-            crate::land::daily(&mut st, d, &w, self.root, h);
+            // A day with unknown weather does not run, nor any day after it.
+            if crate::land::daily(&mut st, d, &w, self.root, h).is_err() {
+                break;
+            }
             n += 1;
         }
         n
+    }
+
+    /// [NEW] What went wrong the last time the stored family state was taken from or handed to
+    /// this adapter (`ActFamily::state` / `load_state`); taken by the caller.
+    pub fn take_state_fault(&self) -> Option<String> {
+        lock(&self.state_fault).take()
     }
 
     fn find_staged(&self, plan: &Plan, facts: &Facts) -> Option<Staged> {
@@ -640,6 +660,63 @@ impl ActFamily for MaterialFamily {
             s += 1;
         }
         s
+    }
+    /// LAND_ANIMALS keeps its land store (plots, herds, traps, the last ticked day) in the world
+    /// state: NULL while it is empty, so a world that never used the land saves as before. The
+    /// other families keep nothing. An encode failure (a non-finite number in the store) is a
+    /// fault and gives None, so the store keeps the state it had.
+    fn state(&self) -> Option<we_contracts::simple::SimpleValue> {
+        if self.id.as_str() != LAND {
+            return None;
+        }
+        if let Some(raw) = lock(&self.undecoded).clone() {
+            return Some(raw);
+        }
+        let land = lock(&self.land);
+        if *land == crate::land::LandStore::default() {
+            return Some(we_contracts::simple::SimpleValue::NULL);
+        }
+        match we_contracts::simple::SimpleValue::of(&*land) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                *lock(&self.state_fault) = Some(format!("{}: land store does not encode: {e}", self.id));
+                None
+            }
+        }
+    }
+    /// LAND_ANIMALS: the stored land store (NULL = empty). A stored state that does not decode
+    /// is a fault: the adapter runs on an empty store and gives the stored value back unchanged.
+    fn load_state(&self, state: &we_contracts::simple::SimpleValue) {
+        if self.id.as_str() != LAND {
+            return;
+        }
+        *lock(&self.undecoded) = None;
+        if state.is_null() {
+            *lock(&self.land) = crate::land::LandStore::default();
+            return;
+        }
+        match serde_json::from_value::<crate::land::LandStore>(state.get().clone()) {
+            Ok(st) => *lock(&self.land) = st,
+            Err(e) => {
+                *lock(&self.land) = crate::land::LandStore::default();
+                *lock(&self.undecoded) = Some(state.clone());
+                *lock(&self.state_fault) = Some(format!("{}: stored land store does not decode: {e}", self.id));
+            }
+        }
+    }
+    /// LAND_ANIMALS: the land tick up to the day ('daily_to'), with the day weather of the world
+    /// and the hour of 'ctx.now'. An empty store has nothing to tick and stays empty (its
+    /// state NULL), so a world that never used the land saves as before; its first tick after
+    /// use starts at that day.
+    fn daily(&self, ctx: &we_acts::DailyCtx<'_>) {
+        if self.id.as_str() != LAND || lock(&self.undecoded).is_some() || self.land_is_empty() {
+            return;
+        }
+        let weather = |p: &we_contracts::actions::TargetRef, d: i64| {
+            ctx.world.weather(p, d).map(|w| crate::land::DayWeather { t_c: w.t_c, rain_mm: w.rain_mm, density: w.density })
+        };
+        let now_h = ctx.now.minute().0 as f64 / 60.0;
+        self.daily_to(ctx.day, &weather, now_h);
     }
     fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, out: &mut Vec<ActEffect>) {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return };

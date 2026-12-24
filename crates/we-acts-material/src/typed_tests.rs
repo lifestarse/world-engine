@@ -145,7 +145,7 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
     let tilled = fam.with_land(|s| s.plots.get(&place).map(|p| p.tilled)).unwrap();
     assert!(tilled > 0.0);
     // daily tick: first call ticks one day, catch-up after a gap, idempotent
-    let w = |_: &TargetRef, _: i64| land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() };
+    let w = |_: &TargetRef, _: i64| Some(land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
     assert_eq!(fam.daily_to(10, &w, 240.0), 1);
     assert_eq!(fam.daily_to(10, &w, 240.0), 0);
     assert_eq!(fam.daily_to(13, &w, 312.0), 3);
@@ -155,7 +155,7 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
     let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let w2 = |_: &TargetRef, d: i64| {
         seen.borrow_mut().insert(d);
-        land::DayWeather { t_c: 15.0, rain_mm: 0.0, density: BTreeMap::new() }
+        Some(land::DayWeather { t_c: 15.0, rain_mm: 0.0, density: BTreeMap::new() })
     };
     assert_eq!(fam.daily_to(2003, &w2, 48072.0), 3);
     assert!([2001, 2002, 2003].iter().all(|d| seen.borrow().contains(d)), "{:?}", seen.borrow());
@@ -164,6 +164,72 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
     c.set_land_store(land::LandStore::default());
     assert_eq!(fam.land_store().last_day, Some(2003));
     assert_eq!(c.land_store().last_day, None);
+}
+
+/// A day whose weather is unknown at a plot is not ticked, nor any later day: the store waits
+/// at its last day and catches up once the weather is known.
+#[test]
+fn daily_to_stops_at_a_day_with_unknown_weather() {
+    let fam = MaterialFamily::land().unwrap();
+    let place = TargetRef::Place(PlaceId(7));
+    fam.with_land(|s| s.plot(&place).tilled = 0.5);
+    let known = |_: &TargetRef, d: i64| (d != 12).then(|| land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
+    assert_eq!(fam.daily_to(10, &known, 240.0), 1);
+    assert_eq!(fam.daily_to(14, &known, 336.0), 1, "day 11 runs, day 12 has no weather");
+    assert_eq!(fam.land_store().last_day, Some(11));
+    let all = |_: &TargetRef, _: i64| Some(land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
+    assert_eq!(fam.daily_to(14, &all, 336.0), 3);
+    assert_eq!(fam.land_store().last_day, Some(14));
+}
+
+struct Wet;
+impl we_acts::DailyWorld for Wet {
+    fn weather(&self, _: &TargetRef, _: i64) -> Option<we_acts::DayWeatherView> {
+        Some(we_acts::DayWeatherView { t_c: 15.0, rain_mm: 4.0, density: BTreeMap::new() })
+    }
+}
+
+/// REQ-ACTS-MAT-3: the land adapter's store is the family state of the acts store. An empty
+/// store is NULL (no entry), a used one round-trips through `state` / `load_state`, NULL resets
+/// it, and `ActsStore::daily` ticks it with the stored state loaded and takes it back after.
+#[test]
+fn land_state_lives_in_the_acts_store_and_ticks_daily() {
+    use we_acts::{ActFamily, Families};
+    use we_contracts::simple::SimpleValue;
+    let fam = MaterialFamily::land().unwrap().with_root(Stream::root(WorldSeed(4)));
+    assert_eq!(fam.state(), Some(SimpleValue::NULL));
+    let food = MaterialFamily::food().unwrap();
+    assert_eq!(food.state(), None, "only the land family keeps state");
+    let place = TargetRef::Place(PlaceId(7));
+    fam.with_land(|s| s.plot(&place).tilled = 0.5);
+    let saved = fam.state().unwrap();
+    assert!(!saved.is_null());
+    fam.load_state(&SimpleValue::NULL);
+    assert!(fam.land_is_empty());
+    fam.load_state(&saved);
+    assert_eq!(fam.land_store().plots[&place].tilled, 0.5);
+    // Through the acts store: the adapter is emptied in between and still ticks the saved plot.
+    let mut store = we_acts::ActsStore::new();
+    store.family_state.insert(fam.id(), saved);
+    fam.load_state(&SimpleValue::NULL);
+    let mut reg = Families::new();
+    reg.register(&fam).unwrap();
+    let ctx = we_acts::DailyCtx { day: 3, now: we_core::time::Instant::at_minute(3 * 1440), world: &Wet };
+    // An empty land store is not ticked: the store keeps no entry.
+    let mut empty = we_acts::ActsStore::new();
+    empty.daily(&reg, &ctx);
+    assert!(empty.family_state.is_empty(), "{:?}", empty.family_state);
+    store.daily(&reg, &ctx);
+    let back: land::LandStore = serde_json::from_value(store.family_state[&fam.id()].get().clone()).unwrap();
+    assert_eq!(back.last_day, Some(3));
+    assert!(back.plots[&place].moisture > 0.0, "{:?}", back.plots[&place]);
+    assert!(back.plots[&place].tilled < 0.5, "an unsown tilled plot reverts");
+    // A stored state that does not decode is a fault and is given back unchanged.
+    let bad = SimpleValue::text("not a land store");
+    fam.load_state(&bad);
+    assert!(fam.take_state_fault().is_some());
+    assert_eq!(fam.state(), Some(bad));
+    assert!(fam.take_state_fault().is_none());
 }
 
 #[test]

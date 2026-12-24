@@ -1690,15 +1690,15 @@ impl ActFamily for Garden {
         if s.last_day.is_some_and(|d| d >= ctx.day) {
             return;
         }
-        let w = ctx.world.weather(&EntityId::Place(PlaceId(9)), ctx.day);
+        let Some(w) = ctx.world.weather(&EntityId::Place(PlaceId(9)), ctx.day) else { return };
         s.growth_mm += f64::from(s.plots) * w.rain_mm;
         s.last_day = Some(ctx.day);
     }
 }
 struct Rainy;
 impl DailyWorld for Rainy {
-    fn weather(&self, _: &EntityId, day: i64) -> DayWeatherView {
-        DayWeatherView { t_c: 12.0, rain_mm: if day % 2 == 0 { 3.0 } else { 1.0 }, density: BTreeMap::new() }
+    fn weather(&self, _: &EntityId, day: i64) -> Option<DayWeatherView> {
+        Some(DayWeatherView { t_c: 12.0, rain_mm: if day % 2 == 0 { 3.0 } else { 1.0 }, density: BTreeMap::new() })
     }
 }
 fn garden_of(store: &ActsStore) -> GardenState {

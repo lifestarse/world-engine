@@ -22,6 +22,7 @@ use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, RoleFill};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, StateKey};
 use we_contracts::scales::EntityKind;
+use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, PersonId, PlaceId};
 use we_core::time::Instant;
 use we_core::record::EventStore;
@@ -109,12 +110,14 @@ impl FamilyRegistry {
 /// engine (spec-acts ACTS-10): the adapters live as long as the engine, so what a family keeps
 /// between the calls of one act (staging, residue) is the state the next call reads. A derived
 /// cache: never serialized, rebuilt from the embedded tables when a save is opened. That is
-/// sound only while the adapters hold nothing past one act: the world stages typed facts right
-/// before an attempt and takes the residue and outcomes right after it (spec-acts ACTS-1), and
-/// it never stages land acts nor ticks the land store (`MaterialFamily::daily_to`). Whoever
-/// wires the land store must save it with the world state (spec-acts ACTS-10), not leave it
-/// in this cache. The dispatcher checks this after every free act (`held_state`) and records
-/// the gap `world.dispatch.held_state` when an adapter keeps something a save would lose.
+/// sound because the adapters hold nothing a save needs past one call: the world stages typed
+/// facts right before an attempt and takes the residue and outcomes right after it (spec-acts
+/// ACTS-1), and the persistent state of a family (the land store of LAND_ANIMALS) is the
+/// family state of `WorldState.acts` (`ActsStore.family_state`, in the snapshot): it is loaded
+/// into the adapter before a call (`load_states`, and by the acts store around its own hooks),
+/// taken back by the acts store after it and then emptied from the adapter (`release_states`).
+/// The dispatcher checks this after every call (`held_state`) and records the gap
+/// `world.dispatch.held_state` when an adapter keeps something a save would lose.
 pub struct ActsSetup {
     pub registry: FamilyRegistry,
     /// The merged catalogue of the registry.
@@ -137,10 +140,35 @@ impl ActsSetup {
         })
     }
 
+    /// Hands the stored family states of `store` to the adapters ('SimpleValue::NULL' when
+    /// none is stored), for the calls that read them outside the acts store's own hooks (the
+    /// staging and role binding of a free act).
+    pub fn load_states(&self, store: &we_acts::ActsStore) {
+        for m in &self.registry.material {
+            let id = we_acts::ActFamily::id(m);
+            we_acts::ActFamily::load_state(m, store.family_state.get(&id).unwrap_or(&SimpleValue::NULL));
+        }
+    }
+
+    /// Empties the state of every stateful adapter (after the acts store took it back), so the
+    /// cache holds nothing between calls.
+    pub fn release_states(&self) {
+        for m in &self.registry.material {
+            we_acts::ActFamily::load_state(m, &SimpleValue::NULL);
+        }
+    }
+
+    /// The family state faults of the adapters since the last call (a stored state that did not
+    /// decode, a state that did not encode), one line each; taken.
+    pub fn state_faults(&self) -> Vec<String> {
+        self.registry.material.iter().filter_map(MaterialFamily::take_state_fault).collect()
+    }
+
     /// What the adapters keep that the snapshot does not hold: staged facts, undrained
-    /// residues and typed runs, a land store with anything in it. One line per family that
-    /// keeps something, in registry order; empty while the cache is sound.
-    pub fn held_state(&self) -> Vec<String> {
+    /// residues and typed runs, a family state other than the one `store` holds for the family
+    /// (or a non-empty one after `release_states`). One line per family that keeps something,
+    /// in registry order; empty while the cache is sound.
+    pub fn held_state(&self, store: &we_acts::ActsStore) -> Vec<String> {
         let mut out = Vec::new();
         for m in &self.registry.material {
             let mut parts = Vec::new();
@@ -150,8 +178,11 @@ impl ActsSetup {
             if m.residue_len() > 0 {
                 parts.push(format!("{} residues", m.residue_len()));
             }
-            if !m.land_is_empty() {
-                parts.push("land store".to_string());
+            let id = we_acts::ActFamily::id(m);
+            if let Some(state) = we_acts::ActFamily::state(m) {
+                if &state != store.family_state.get(&id).unwrap_or(&SimpleValue::NULL) {
+                    parts.push("family state not in the world state".to_string());
+                }
             }
             if !parts.is_empty() {
                 out.push(format!("{}: {}", family_key(&m.id()), parts.join(", ")));
@@ -434,6 +465,8 @@ impl<S: EventStore> Engine<S> {
         let now = self.st.now;
         // A new act: the actor has left any attended work still in progress.
         self.acts_ext.router.cancel(actor);
+        // The staging and role binding below read the family states (the land store).
+        acts.load_states(&self.st.acts);
         // The typed family facts of the world, staged on the family for this attempt (ACTS-1).
         let staged = self.stage_act(
             reg,
@@ -490,10 +523,7 @@ impl<S: EventStore> Engine<S> {
             seconds,
         });
         // State an adapter keeps past the act lives only in the cache: a save would lose it.
-        let held = acts.held_state();
-        if !held.is_empty() {
-            self.gap("world.dispatch.held_state", format!("{verb}: {}", held.join("; ")));
-        }
+        self.settle_adapters(&acts, &verb);
         let minutes = if seconds.is_finite() && seconds > 0.0 {
             (seconds / 60.0).ceil() as i64
         } else {
@@ -718,10 +748,7 @@ impl<S: EventStore> Engine<S> {
         }
         self.st.acts.sweep_processes();
         // What the family re-checks leave in the cached adapters a save would lose (ACTS-10).
-        let held = acts.held_state();
-        if !held.is_empty() {
-            self.gap("world.dispatch.held_state", format!("long acts: {}", held.join("; ")));
-        }
+        self.settle_adapters(&acts, "long acts");
         reports
     }
 
@@ -790,12 +817,46 @@ impl<S: EventStore> Engine<S> {
         });
     }
 
-    /// The day boundary of the acts store (s11 3.11, 8.9): traces past their life are dropped,
-    /// the log of the day that ended is closed (only the rows of long acts still going stay)
-    /// and its time use is logged as one world event when anything was done.
+    /// After a call into the act families: what an adapter keeps that the world state does not
+    /// hold is the gap `world.dispatch.held_state`, a family state that did not encode or decode
+    /// is the gap `world.acts.family_state`; then the adapters' states are emptied, so the
+    /// cache holds nothing between calls (spec-acts ACTS-10).
+    pub(crate) fn settle_adapters(&mut self, acts: &ActsSetup, what: &str) {
+        for fault in acts.state_faults() {
+            self.gap("world.acts.family_state", format!("{what}: {fault}"));
+        }
+        let held = acts.held_state(&self.st.acts);
+        if !held.is_empty() {
+            self.gap("world.dispatch.held_state", format!("{what}: {}", held.join("; ")));
+        }
+        acts.release_states();
+    }
+
+    /// The day boundary of the acts store (s11 3.11, 8.9): the day upkeep of the act families
+    /// runs for the day that starts (the land store grows its plots and springs its traps,
+    /// `ActFamily::daily`, with the day weather of the world), traces past their life are
+    /// dropped, the log of the day that ended is closed (only the rows of long acts still going
+    /// stay) and its time use is logged as one world event when anything was done.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64) {
-        self.st.acts.decay_traces(at);
         let acts = Arc::clone(&self.acts);
+        match acts.registry.families() {
+            Ok(fams) => {
+                // The store is taken out for the upkeep so that the weather adapter can read
+                // the rest of the engine.
+                let mut store = std::mem::take(&mut self.st.acts);
+                let world = DayWorld { eng: self, misses: std::cell::RefCell::new(BTreeSet::new()) };
+                store.daily(&fams, &we_acts::DailyCtx { day, now: at, world: &world });
+                let misses = world.misses.into_inner();
+                self.st.acts = store;
+                if !misses.is_empty() {
+                    let list: Vec<String> = misses.into_iter().collect();
+                    self.gap("world.acts.daily", format!("day {day}: weather unknown at {}", list.join(", ")));
+                }
+                self.settle_adapters(&acts, "day upkeep");
+            }
+            Err(e) => self.gap("world.acts.families", e),
+        }
+        self.st.acts.decay_traces(at);
         let d = self.st.acts.close_day(&acts.catalog, day.saturating_sub(1));
         if !d.rows.is_empty() {
             self.emit(WorldEvent::ActsDay {
@@ -805,6 +866,46 @@ impl<S: EventStore> Engine<S> {
                 by_major: d.time_use.by_major,
             });
         }
+    }
+}
+
+/// The world as the day upkeep of the act families sees it (`we_acts::DailyWorld`): the day
+/// weather of a place is the mean of four samples a quarter of a day apart over the standard
+/// day (its air temperature) and their mean rate over the day (its rain, mm), at the site whose
+/// place graph holds the place. A place in no site's graph, or a day the weather oracle does
+/// not know, is unknown (and remembered in `misses`). No fauna model: no animal densities.
+struct DayWorld<'a, S: EventStore> {
+    eng: &'a Engine<S>,
+    misses: std::cell::RefCell<BTreeSet<String>>,
+}
+
+impl<S: EventStore> we_acts::DailyWorld for DayWorld<'_, S> {
+    fn weather(&self, place: &TargetRef, day: i64) -> Option<we_acts::DayWeatherView> {
+        let w = self.day_weather(place, day);
+        if w.is_none() {
+            self.misses.borrow_mut().insert(format!("{place:?}"));
+        }
+        w
+    }
+}
+
+impl<S: EventStore> DayWorld<'_, S> {
+    fn day_weather(&self, place: &TargetRef, day: i64) -> Option<we_acts::DayWeatherView> {
+        let TargetRef::Place(p) = place else { return None };
+        let e = self.eng;
+        let site = e.graphs.iter().find(|(_, g)| g.place(*p).is_some()).map(|(s, _)| *s)?;
+        let s = e.st.sites.get(site)?;
+        let wx = e.or.weather.as_ref()?;
+        let start = day.checked_mul(we_core::time::STD_DAY_MINUTES)?;
+        let (mut t, mut rain, mut n) = (0.0, 0.0, 0.0);
+        for k in 0..4i64 {
+            let at = Instant::at_minute(start + k * we_core::time::STD_DAY_MINUTES / 4);
+            let w = wx.at(s.lat, s.lon, at)?;
+            t += w.air_c;
+            rain += w.precip_mm_h.max(0.0);
+            n += 1.0;
+        }
+        Some(we_acts::DayWeatherView { t_c: t / n, rain_mm: rain / n * 24.0, density: BTreeMap::new() })
     }
 }
 
@@ -1191,6 +1292,102 @@ mod tests {
         assert!(made[0] > 0.0, "mixture mass {made:?}");
     }
 
+    /// The land store of the world (decoded from `ActsStore.family_state`), None while empty.
+    fn land_of(e: &Engine<we_core::record::MemStore>) -> Option<we_acts_material::land::LandStore> {
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.get(&id).map(|v| serde_json::from_value(v.get().clone()).unwrap())
+    }
+
+    /// A world whose head person stands on the field of his site with only a spade in hand and
+    /// plows it (a free act staged on the land family), the controller detached. Returns the
+    /// engine and the field.
+    fn plowed(seed: u64) -> (Engine<we_core::record::MemStore>, PlaceId) {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, PlaceKind};
+        let (mut e, c, who, _, _, _) = bread_and_knife(seed);
+        let me = ActorId::Person(who);
+        for it in e.st.items.on(me).iter().map(|it| it.id).collect::<Vec<_>>() {
+            if let Some(it) = e.st.items.get_mut(it) {
+                it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            }
+        }
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        put(&mut e, ItemKind::Tool, "spade", 2.0, hand, Some(me));
+        let site = e.st.people.get(who).unwrap().core.site;
+        let g = &e.graphs[&site];
+        let field = g
+            .keys
+            .values()
+            .copied()
+            .find(|id| g.graph.place(*id).is_some_and(|p| p.kind == PlaceKind::Field))
+            .expect("the site has a field");
+        assert!(crate::engine::put(&mut e.st, me, field));
+        let gaps_before = e.st.gaps.seen().count();
+        let (done, _, verb) = e.dispatch_free(c, who, &frame("land.plow", &[]));
+        let new_gaps: Vec<_> = e.st.gaps.seen().skip(gaps_before).collect();
+        assert!(done, "{verb}: gaps {new_gaps:?}");
+        assert!(!held_gap(&e), "{new_gaps:?}");
+        e.detach(c).unwrap();
+        (e, field)
+    }
+
+    /// REQ-ACTS-MAT-3, spec-acts ACTS-10 and ACTS-1: plowing is staged on the land family and
+    /// writes its land store, which is the family state of the world state, not of the cached
+    /// adapter: it survives a save and reopen, the day upkeep ticks it (its plot changes and its
+    /// last day moves), and the reopened world goes on exactly as the one that was not reopened.
+    #[test]
+    fn a_plowed_field_is_saved_with_the_world_and_ticks_every_day() {
+        let (mut kept, field) = plowed(81);
+        let plot = TargetRef::Place(field);
+        let land = land_of(&kept).expect("plowing fills the land store");
+        let tilled = land.plots[&plot].clone();
+        assert!(tilled.tilled > 0.0, "{tilled:?}");
+        assert!(kept.acts.registry.material.iter().all(MaterialFamily::land_is_empty), "the adapter keeps nothing");
+        // Save and reopen a second, identical world.
+        let (mut other, _) = plowed(81);
+        assert_eq!(land_of(&other), Some(land.clone()));
+        other.close().unwrap();
+        let mut reopened = Engine::open(other.into_store(), None).unwrap();
+        assert_eq!(land_of(&reopened), Some(land.clone()), "the land store is in the save");
+        let start = kept.now();
+        for e in [&mut kept, &mut reopened] {
+            let target = start.saturating_add(we_core::time::Span::std_days(2));
+            while e.now() < target {
+                let left = target.since(e.now());
+                e.run_until_decision(left).unwrap();
+            }
+            assert!(!held_gap(e), "{:?}", e.st.gaps);
+        }
+        let after = land_of(&kept).unwrap();
+        let day = |at: Instant| at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+        assert_eq!(after.last_day, Some(day(kept.now())), "ticked up to today");
+        assert!(land.last_day.is_none_or(|d| d < day(kept.now())));
+        assert_ne!(after.plots[&plot], tilled, "the plot changed over the days");
+        assert!(after.plots[&plot].tilled < tilled.tilled, "an unsown tilled plot reverts");
+        assert_eq!(land_of(&reopened), Some(after));
+        assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
+    }
+
+    /// A day whose weather the world does not know is not ticked on made-up weather: the land
+    /// store stays at its last day and the miss is a gap.
+    #[test]
+    fn a_day_upkeep_without_weather_leaves_the_land_store_and_records_a_gap() {
+        let (mut e, field) = plowed(82);
+        let before = land_of(&e).unwrap();
+        // A place in no site's graph has no weather.
+        let stray = PlaceId(u64::MAX);
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let mut land = before.clone();
+        land.plots.insert(TargetRef::Place(stray), land.plots[&TargetRef::Place(field)].clone());
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        let at = e.now();
+        let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
+        e.acts_day(at, day);
+        assert_eq!(land_of(&e), Some(land), "nothing ticked");
+        assert!(e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.acts.daily"));
+        assert!(!held_gap(&e));
+    }
+
     #[test]
     fn registry_holds_twelve_families_in_order() {
         let reg = FamilyRegistry::standard().unwrap();
@@ -1270,7 +1467,7 @@ mod tests {
             assert_eq!(done.len(), 1, "{class}: {done:?}");
             // What the adapters keep past the act is state a save would lose: the dispatcher
             // records it as a gap.
-            let held = e.acts.held_state();
+            let held = e.acts.held_state(&e.st.acts);
             assert_eq!(held_gap(&e), !held.is_empty(), "{class}: {held:?}");
             (done[0], fam.staged(&cls, me).is_some(), held)
         };
@@ -1343,7 +1540,7 @@ mod tests {
                 break; // the person can no longer act (dead or gone): what ran so far counts
             }
             acts += 1;
-            assert_eq!(e.acts.held_state(), Vec::<String>::new(), "after {cls:?}");
+            assert_eq!(e.acts.held_state(&e.st.acts), Vec::<String>::new(), "after {cls:?}");
         }
         assert!(acts > 100, "only {acts} free acts ran");
         assert!(!held_gap(&e));
@@ -1595,7 +1792,7 @@ mod long_act_tests {
         food.stage_next(&e.st.acts, &cook, typed).unwrap();
         // The next moment has no free act: only the long-act step can see the staging.
         go_on(&mut e, c);
-        assert!(!acts.held_state().is_empty());
+        assert!(!acts.held_state(&e.st.acts).is_empty());
         assert_eq!(gaps(&e, "world.dispatch.held_state"), held + 1);
     }
 

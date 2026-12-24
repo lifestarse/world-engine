@@ -47,7 +47,7 @@ fn plow_sow_grow_reap_thresh() {
     assert!(r.refusal.is_none(), "{:?}", r.refusal);
     assert_eq!(store.plots[&place()].crop.as_deref(), Some("wheat"));
     for day in 1..200 {
-        daily(&mut store, day, &|_| DayWeather { t_c: 18.0, rain_mm: 2.0, density: BTreeMap::new() }, we_core::rng::Stream::root(WorldSeed(1)), day as f64 * 24.0);
+        daily(&mut store, day, &|_| Some(DayWeather { t_c: 18.0, rain_mm: 2.0, density: BTreeMap::new() }), we_core::rng::Stream::root(WorldSeed(1)), day as f64 * 24.0).unwrap();
     }
     assert!(store.plots[&place()].ripe);
     let mut f3 = facts();
@@ -140,7 +140,7 @@ fn trap_daily_is_deterministic_and_carcass_fresh() {
         let mut dens = BTreeMap::new();
         dens.insert("rodent".to_string(), 900.0);
         for day in 1..30 {
-            daily(&mut store, day, &|_| DayWeather { t_c: 10.0, rain_mm: 0.0, density: dens.clone() }, we_core::rng::Stream::root(WorldSeed(42)), day as f64 * 24.0);
+            daily(&mut store, day, &|_| Some(DayWeather { t_c: 10.0, rain_mm: 0.0, density: dens.clone() }), we_core::rng::Stream::root(WorldSeed(42)), day as f64 * 24.0).unwrap();
         }
         store
     };
