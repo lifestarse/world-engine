@@ -7,14 +7,14 @@ use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::life::{apply_deaths, settle_deaths};
 use crate::oracles::WorldOracles;
-use crate::state::WorldState;
+use crate::state::{Person, WorldState};
 use crate::error::{bad, SimResult};
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_checks::{DiceScope, DiceSource};
 use we_contracts::body::BodyEnv;
 use we_contracts::effect::{Party, WoundSpec};
 use we_contracts::scales::WoundKind;
-use we_core::id::{PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay};
 
@@ -273,6 +273,42 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
     Some(true)
 }
 
+/// Gap code of a body that carries a wound outside the wound schema \[NEW\] (w1 3.15 c,
+/// requests:REQ-SIM-29): the wound neither bleeds nor heals, and the world says so.
+pub const WOUND_ROW_GAP: &str = "sim.body.wound_row";
+/// Gap code of a body that could not be aged to the identity age \[NEW\] (life:WB-07).
+const BODY_AGE_GAP: &str = "sim.body.age";
+
+/// The subject of a `WOUND_ROW_GAP` for the body of `who` \[NEW\]: the actor and the ids of the wounds
+/// that do not fit the schema, in id order. None unless the body's last step reported the gap
+/// (`DataGap::WoundRow`). The same wounds give the same subject, so `WorldState::gap` reports them once.
+pub fn wound_row_gap(who: ActorId, b: &Body) -> Option<String> {
+    if !b.gaps.contains(&we_body::types::DataGap::WoundRow) {
+        return None;
+    }
+    let mut ids: Vec<we_checks::WoundId> = b.wounds.iter().filter(|w| !w.fits_schema()).map(|w| w.id).collect();
+    ids.sort();
+    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    Some(format!("{who:?}:{}", ids.join(",")))
+}
+
+/// Ages the body of a person to the identity age at `at` \[NEW\] (life:WB-07, `Body::grow_to`): a child
+/// grows, an adult's age-bound norms follow. The age is absolute, so a person whom a scene holds
+/// (the scene owns the body, it is left alone here) catches up at the next daily tick, and nobody
+/// ages past the scheduled death. Err is the subject of a `BODY_AGE_GAP`: the person and the refused
+/// field, without its value, which would make a new subject every day.
+fn age_body(p: &mut Person, at: Instant) -> Result<(), String> {
+    if p.scene_held.is_some() {
+        return Ok(());
+    }
+    let (id, age) = (p.core.id, p.core.age_years(at.min(p.core.dies)));
+    let Some(b) = p.body.as_mut().filter(|b| b.vit.alive) else { return Ok(()) };
+    b.grow_to(age).map_err(|e| match e {
+        we_checks::CheckError::Invalid(i) => format!("{id:?}:{}", i.field),
+        other => format!("{id:?}:{other}"),
+    })
+}
+
 fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
     let Some(s) = st.sites.get(site) else { return };
     let day_min = s.day_min;
@@ -294,6 +330,7 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
     let ctx = StepCtx { day_min: f64::from(day_min), local_min: 0.0 };
     let day_start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
+    let mut gaps: Vec<(&'static str, String)> = Vec::new();
     // Daily illness exposure (w1 3.15 d): the illnesses carried by the other living persons who
     // stand in the same place, one disease save per illness with the number of carriers as contacts.
     let exposure = illness_contacts(st, site);
@@ -335,10 +372,16 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
         step_sheltered(b, &slices, &env, cursor, at, mean_met, &ctx, &or.body, &mut sink);
         let dead = !b.vit.alive;
         let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
+        gaps.extend(wound_row_gap(ActorId::Person(pid), b).map(|about| (WOUND_ROW_GAP, about)));
+        // The body is as old as the person (life:WB-07): children grow day by day.
+        gaps.extend(age_body(p, at).err().map(|about| (BODY_AGE_GAP, about)));
         p.cursor = at;
         if dead {
             deaths.push((pid, cause));
         }
+    }
+    for (code, about) in gaps {
+        out.extend(st.gap(code, about));
     }
     out.extend(apply_deaths(st, &deaths, at));
     out.extend(settle_deaths(st, at));
@@ -365,10 +408,14 @@ fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, 
         }
         let mut sink = Vec::new();
         b.step(dt, env, &BodyAction::default(), ctx, &or.body, &mut sink);
+        let unfit = wound_row_gap(ActorId::Creature(id), b);
         if !b.vit.alive {
             let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
             c.alive = false;
             out.push(SimEvent::CreatureDied { id, cause });
+        }
+        if let Some(about) = unfit {
+            out.extend(st.gap(WOUND_ROW_GAP, about));
         }
     }
 }
@@ -541,10 +588,16 @@ pub fn catch_up_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) ->
                 s.daily_done = t;
             }
             let ids = st.residents(id);
+            let mut unaged: Vec<String> = Vec::new();
             for pid in ids {
                 if let Some(p) = st.people.get_mut(pid) {
-                    p.cursor = p.cursor.max(t);
+                    let lived = p.cursor.max(t);
+                    p.cursor = lived;
+                    unaged.extend(age_body(p, lived).err());
                 }
+            }
+            for about in unaged {
+                out.extend(st.gap(BODY_AGE_GAP, about).map(|e| (t, e)));
             }
             out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
         }
@@ -714,7 +767,8 @@ pub fn rollup_with(st: &mut WorldState, or: &WorldOracles, to: Instant) -> Vec<S
 }
 
 /// Folds every local day up to `to` into one `Rollup` per site: no per-day systems run, cursors
-/// and plans jump, natural deaths are settled. Used for skips longer than `max_catchup_days`.
+/// and plans jump, bodies age to the end of the fold (`age_body`), natural deaths are settled. Used
+/// for skips longer than `max_catchup_days`.
 pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let ids: Vec<SiteId> = st.sites.keys().collect();
@@ -737,17 +791,23 @@ pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
     }
     out.extend(settle_deaths(st, to));
     let pids: Vec<PersonId> = st.people.keys().collect();
+    let mut unaged: Vec<String> = Vec::new();
     for pid in pids {
         let Some(p) = st.people.get_mut(pid) else { continue };
         if !p.core.alive {
             continue;
         }
-        p.cursor = p.cursor.max(to);
+        let lived = p.cursor.max(to);
+        p.cursor = lived;
+        unaged.extend(age_body(p, lived).err());
         let old = p.plan.busy_until;
         if old < to.minute().0 {
             p.plan.busy_until = to.minute().0;
             st.schedule_wake(pid, Some(old));
         }
+    }
+    for about in unaged {
+        out.extend(st.gap(BODY_AGE_GAP, about));
     }
     out
 }

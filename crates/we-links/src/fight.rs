@@ -325,6 +325,15 @@ impl FightPorts for ScenePorts {
     }
 }
 
+/// \[NEW\] The body environment of the scene's fight: the light, slope and surface of the scene's
+/// point (requests/we-body.md 2); without an env they stay unknown. Air, water, wind and radiant heat
+/// are left out on purpose: they would switch on the fight kernel's thermal model next to the world's
+/// own body tick.
+fn fight_body_env(s: &Scene) -> BodyEnv {
+    let ground = s.env.as_ref().map(|e| &e.ground);
+    BodyEnv { lux: s.lux(), slope_deg: ground.map(|g| g.slope_deg), surface: ground.map(|g| g.surface), ..BodyEnv::default() }
+}
+
 /// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
 /// the arena with a side becomes a combatant with its sheet, position and facing; beasts carry their
 /// natural weapons; the env takes the scene's light and footing. Replaces any fight already there.
@@ -340,7 +349,7 @@ pub fn open_fight(s: &mut Scene) -> bool {
         covers: BTreeMap::new(),
         formations: BTreeMap::new(),
         zones: BTreeMap::new(),
-        env: FightEnv { lux: s.lux().unwrap_or(0.0), footing: s.env.as_ref().map_or(Footing::Good, |e| e.ground.footing), situation: None, body: BodyEnv::default() },
+        env: FightEnv { lux: s.lux().unwrap_or(0.0), footing: s.env.as_ref().map_or(Footing::Good, |e| e.ground.footing), situation: None, body: fight_body_env(s) },
         status: BTreeMap::new(),
         forced: BTreeMap::new(),
         turns: BTreeMap::new(),
@@ -676,11 +685,12 @@ impl Link for FightLink {
         Ok(())
     }
     /// Keeps the fight arena in step with the scene before the inputs are taken: positions, the
-    /// sheets, the light and footing of the moment, grapples out of reach released.
+    /// sheets, the light, footing and ground of the moment, grapples out of reach released.
     fn before_inputs(&self, s: &mut Scene) -> LinkResult<()> {
         let pos: Vec<(ActorId, Option<Xy>, bool)> = s.actors.values().map(|a| (a.id, a.pos, a.alive)).collect();
         let lux = s.lux();
         let footing = s.env.as_ref().map(|e| e.ground.footing);
+        let seen = s.env.as_ref().map(|_| fight_body_env(s));
         if s.fight.is_some() && lux.is_none() {
             s.gap(LinkId::Fight, "fight.no_lux", s.place);
         }
@@ -691,6 +701,11 @@ impl Link for FightLink {
             }
             if let Some(ft) = footing {
                 f.env.footing = ft;
+            }
+            if let Some(b) = seen {
+                f.env.body.lux = b.lux;
+                f.env.body.slope_deg = b.slope_deg;
+                f.env.body.surface = b.surface;
             }
             for (a, p, alive) in pos {
                 if !f.sides.contains_key(&a) {

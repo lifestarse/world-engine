@@ -756,7 +756,7 @@ impl<S: EventStore> Engine<S> {
                 .map(|a| {
                     let secs = decided
                         .get(&a)
-                        .map_or(0.0, |p| self.pending_seconds(a, p, at));
+                        .map_or(0.0, |p| self.pending_seconds(&run, a, p, at));
                     (a, self.reaction_of(a, at), secs)
                 })
                 .collect();
@@ -1602,10 +1602,12 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Seconds of a decided act for the resolve order (w3 3.12 step 1 `action_seconds(verb)`,
-    /// s06 3.23): the timed body action of the verb plus the syllables of the speech; 0 when
-    /// the verb is not a timed action or the body is unknown.
+    /// s06 3.23): the timed body action of the verb, walked on the ground and in the light of the
+    /// scene, plus the syllables of the speech; 0 when the verb is not a timed action or the body
+    /// is unknown.
     pub(crate) fn pending_seconds(
         &self,
+        run: &SceneRun,
         a: ActorId,
         p: &crate::control::Pending,
         at: Instant,
@@ -1624,22 +1626,15 @@ impl<S: EventStore> Engine<S> {
         };
         let pb = &self.or.body;
         let ctx = self.st.step_ctx(pid, at);
-        let mover = b.mover_view(0.0, &ctx, pb);
-        let walk = we_body::locomotion::speed_ms(
-            &mover,
-            we_body::locomotion::Gait::Walk,
-            &we_body::locomotion::MoveEnv::default(),
-            pb,
-        );
-        let view = we_body::timing::TimingView {
-            walk_ms: walk,
-            sprint_ms: we_body::locomotion::sprint_ms(&mover),
-            rise_s: we_body::locomotion::rise_seconds(mover.speed_cap, mover.load_frac, pb),
-            fine_hands: b.arousal.fine_motor(pb),
-            max_force_n: we_body::exertion::max_force_n(mover.strength, mover.mass_kg, 1.0, None),
-            reaction_ms: self.reaction_of(a, at),
-            mover,
+        // The environment of the scene; without one the site's outside, as in the body tick.
+        let env = match run.scene.env.as_ref() {
+            Some(e) => e.body_env(Some(b.bsa_m2())),
+            None => we_sim::sky::outside_env(&self.st, &self.or, run.site, at)
+                .map(|x| x.1)
+                .unwrap_or_default(),
         };
+        let ground = we_body::locomotion::MoveEnv::from_body_env(&env, 0.0);
+        let view = b.timing_view(0.0, &ground, self.reaction_of(a, at), &ctx, pb);
         let mut s = stage::action_kind(&verb)
             .map_or(0.0, |k| we_body::timing::action_seconds(&k, &view, pb));
         if let Some((text, _, _)) = &p.say {
@@ -1818,6 +1813,7 @@ impl<S: EventStore> Engine<S> {
         // 2. Bodies by id.
         let cast: Vec<ActorId> = run.scene.present();
         let mut cues: Vec<(ActorId, String, Option<String>)> = Vec::new();
+        let mut unfit: Vec<String> = Vec::new();
         for a in &cast {
             let Some(pid) = a.person() else { continue };
             let ctx0 = self.st.step_ctx(pid, at);
@@ -1891,6 +1887,7 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
             }
+            unfit.extend(we_sim::daily::wound_row_gap(*a, b));
             p.cursor = p.cursor.max(t_end);
             // The scene copy follows the body (w3 3.15: the body owns blood and consciousness).
             let (alive, asleep, uncon, pain, lost, posture) = (
@@ -1918,10 +1915,15 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             for e in evs {
-                let kind = body_kind_code(&e.kind);
+                let kind = we_contracts::scales::BodyEventKind::from(&e.kind);
                 let cause = e.cause.as_ref().map(kind_code);
-                cues.push((*a, kind, cause));
+                cues.push((*a, kind.key().to_string(), cause));
             }
+        }
+        // A wound outside the schema is a gap of the world (w1 3.15 c), as in the daily tick, which
+        // leaves the bodies held by a scene alone.
+        for about in unfit {
+            self.gap(we_sim::daily::WOUND_ROW_GAP, about);
         }
         // The fight sheets follow the bodies (w3 3.15 sync_fight_sheets).
         self.sync_fight_sheets(run, t_end);
@@ -2542,19 +2544,6 @@ pub(crate) fn felt_kind(code: &str) -> FeltKind {
         "hit" | "free_strike" | "beast_attack" => FeltKind::Hit,
         "pushed" => FeltKind::Push,
         _ => FeltKind::Touch,
-    }
-}
-
-/// Code of a body event kind (its internal "kind" tag).
-pub(crate) fn body_kind_code(k: &we_body::types::BodyEventKind) -> String {
-    match serde_json::to_value(k) {
-        Ok(serde_json::Value::Object(m)) => m
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        Ok(serde_json::Value::String(s)) => s,
-        _ => String::new(),
     }
 }
 

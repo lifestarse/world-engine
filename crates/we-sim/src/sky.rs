@@ -6,6 +6,7 @@ use crate::oracles::{WeatherSample, WorldOracles};
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use we_contracts::body::BodyEnv;
+use we_contracts::scales::Surface;
 use we_core::id::SiteId;
 use we_core::math;
 use we_core::time::Instant;
@@ -77,16 +78,56 @@ pub fn lux_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> 
     Some(lux_outdoor(elev, w.cloud))
 }
 
-/// Body environment outdoors from a weather sample.
-pub fn body_env(w: &WeatherSample) -> BodyEnv {
-    BodyEnv { air_c: Some(w.air_c), rh: Some(w.rh.clamp(0.0, 1.0)), wind_m_s: Some(w.wind_m_s.max(0.0)), depth_m: Some(0.0), ..BodyEnv::default() }
+/// \[NEW\] Terrain slope at a point, degrees 0..=90: the planet's own gradient over 1 km, the source and
+/// scale of the we-cosmos surface sample. None without a planet model or where the gradient has no
+/// value (an unknown slope is never level ground).
+pub fn slope_deg(or: &WorldOracles, lat: f64, lon: f64) -> Option<f64> {
+    let g = or.model.as_ref()?.planet.gradient(lat, lon, 1.0).ok()?;
+    g.slope_deg.is_finite().then(|| g.slope_deg.clamp(0.0, 90.0))
+}
+
+/// \[NEW\] The ground surface an hour of weather makes (rain and snow in mm water equivalent): snow
+/// falling at or below freezing lies, rain makes mud, otherwise the ground is dry.
+pub fn surface_of(rain_mm: f64, snow_mm: f64, air_c: f64) -> Surface {
+    if snow_mm > 0.0 && air_c <= 0.0 {
+        Surface::Snow
+    } else if rain_mm > 0.0 {
+        Surface::Mud
+    } else {
+        Surface::Dry
+    }
+}
+
+/// Body environment outdoors from a weather sample, the light and the slope at the point (None =
+/// unknown). The surface follows from the sample's precipitation, split by its own `snow_mm_h` or,
+/// without one, as rain above 0 C and as snow at or below.
+pub fn body_env(w: &WeatherSample, lux: Option<f64>, slope_deg: Option<f64>) -> BodyEnv {
+    let p = w.precip_mm_h.max(0.0);
+    let (rain, snow) = if w.snow_mm_h > 0.0 {
+        ((p - w.snow_mm_h).max(0.0), w.snow_mm_h.min(p))
+    } else if w.air_c > 0.0 {
+        (p, 0.0)
+    } else {
+        (0.0, p)
+    };
+    BodyEnv {
+        air_c: Some(w.air_c),
+        rh: Some(w.rh.clamp(0.0, 1.0)),
+        wind_m_s: Some(w.wind_m_s.max(0.0)),
+        depth_m: Some(0.0),
+        lux,
+        slope_deg,
+        surface: Some(surface_of(rain, snow, w.air_c)),
+        ..BodyEnv::default()
+    }
 }
 
 /// One outside weather sample for a site (w1 3.15 step 2, 3.27 `outside_env`).
 pub fn outside_env(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<(WeatherSample, BodyEnv)> {
     let s = st.sites.get(site)?;
     let w = or.weather.as_ref()?.at(s.lat, s.lon, at)?;
-    Some((w, body_env(&w)))
+    let lux = sun_elevation(st, or, s.lat, s.lon, at).map(|e| lux_outdoor(e, w.cloud));
+    Some((w, body_env(&w, lux, slope_deg(or, s.lat, s.lon))))
 }
 
 /// Air temperature a hearth keeps in a dwelling through the cold season, C \[NEW\] \[unverified\]
@@ -135,12 +176,14 @@ fn day_means(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, day_min
     (n > 0.0).then(|| (sum / n, wind / n, vap / n))
 }
 
-/// A room whose unheated air would be `air` C, with the outside wind and vapour pressure.
+/// A room whose unheated air would be `air` C, with the outside wind and vapour pressure. Its floor
+/// is level and dry whatever the ground and the weather outside; the light inside over a slice of
+/// the day is not known here, so `lux` stays None.
 fn room(air: f64, wind: f64, vap_kpa: f64) -> BodyEnv {
     let air = air.max(HEARTH_C);
     let rh = (vap_kpa / we_body::thermal::p_sat_kpa(air).max(1e-9)).clamp(0.0, 1.0);
     let draught = if air > VENT_FROM_C { wind.clamp(INDOOR_WIND_M_S, VENT_WIND_M_S) } else { INDOOR_WIND_M_S };
-    BodyEnv { air_c: Some(air), rh: Some(rh), wind_m_s: Some(draught), depth_m: Some(0.0), ..BodyEnv::default() }
+    BodyEnv { air_c: Some(air), rh: Some(rh), wind_m_s: Some(draught), depth_m: Some(0.0), slope_deg: Some(0.0), surface: Some(Surface::Dry), ..BodyEnv::default() }
 }
 
 /// \[NEW\] Thermal time constant of a dwelling, hours \[unverified\]: heavy pre-industrial houses
@@ -267,7 +310,7 @@ mod shelter_tests {
     use super::*;
     use crate::oracles::WeatherOracle;
 
-    struct Const(WeatherSample);
+    pub(super) struct Const(pub(super) WeatherSample);
     impl WeatherOracle for Const {
         fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
             Some(self.0)
@@ -319,6 +362,110 @@ mod shelter_tests {
         assert!(e.rh.is_some_and(|rh| (rh - 0.5).abs() < 1e-9), "{:?}", e.rh);
         assert_eq!(e.heat_w_m2, BodyEnv::default().heat_w_m2, "no sun indoors");
         assert!(shelter_at(&Unknown, 0.0, 0.0, 1440, at).is_none(), "unknown weather is a gap, not a guess");
+    }
+}
+
+/// Light, slope and surface of the hand-built body environments (requests/we-body.md 2).
+#[cfg(test)]
+mod ground_tests {
+    use super::shelter_tests::Const;
+    use super::*;
+    use crate::state::SiteState;
+    use std::sync::Arc;
+    use we_core::id::{CellId, WorldSeed};
+
+    fn sample(air_c: f64, precip_mm_h: f64, snow_mm_h: f64) -> WeatherSample {
+        WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h }
+    }
+
+    fn world_at(lat: f64, lon: f64) -> (WorldState, SiteId) {
+        let now = Instant::at_minute(10_000);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        let mut st = WorldState::new(WorldSeed(1), now);
+        st.add_site(SiteState::new(site, lat, lon, now));
+        (st, site)
+    }
+
+    /// The smallest whole planet model (subdivision 2) of a default genesis.
+    fn small_model() -> Arc<we_cosmos::PlanetModel> {
+        let cosmos = we_cosmos::PlanetCosmosService::new(we_cosmos::CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 256, ..we_cosmos::CosmosConfig::default() }).expect("cosmos");
+        let r = cosmos.try_genesis_world(WorldSeed(1), &we_contracts::genesis::GenesisSpec::default()).expect("a genesis planet");
+        Arc::new(we_cosmos::assemble(&cosmos, &r).expect("model"))
+    }
+
+    /// A land cell centre of the planet where the ground is not level.
+    fn sloping_land(p: &we_planet::Planet) -> (f64, f64) {
+        (0..p.n_cells() as u32)
+            .filter_map(|i| p.cell(i).ok())
+            .filter(|c| c.land)
+            .map(|c| (c.lat, c.lon))
+            .find(|&(lat, lon)| p.gradient(lat, lon, 1.0).is_ok_and(|g| g.slope_deg > 0.0))
+            .expect("sloping land")
+    }
+
+    #[test]
+    fn body_env_carries_light_and_slope_and_reads_the_surface_from_the_weather() {
+        let e = body_env(&sample(10.0, 2.0, 0.0), Some(123.0), Some(7.5));
+        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(123.0), Some(7.5), Some(Surface::Mud)));
+        let e = body_env(&sample(-5.0, 2.0, 0.0), None, None);
+        assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, Some(Surface::Snow)), "unknown stays unknown");
+        // (air C, precipitation, its snow part) -> surface.
+        for (air, p, snow, want) in [
+            (10.0, 0.0, 0.0, Surface::Dry),
+            (-5.0, 0.0, 0.0, Surface::Dry),
+            (0.0, 1.0, 0.0, Surface::Snow),
+            (0.1, 1.0, 0.0, Surface::Mud),
+            // The sample's own split: sleet is mud above freezing and lies at or below it; pure
+            // snow above freezing melts as it falls and leaves no rain.
+            (1.0, 2.0, 0.5, Surface::Mud),
+            (-1.0, 2.0, 0.5, Surface::Snow),
+            (1.0, 2.0, 2.0, Surface::Dry),
+        ] {
+            assert_eq!(body_env(&sample(air, p, snow), None, None).surface, Some(want), "{air} C, {p} mm/h, snow {snow}");
+        }
+    }
+
+    #[test]
+    fn outside_env_of_a_bare_world_knows_the_surface_but_not_the_light_or_the_slope() {
+        let mut or = WorldOracles::bare();
+        let (st, site) = world_at(45.0, 10.0);
+        assert!(outside_env(&st, &or, site, st.now).is_none(), "no weather, no environment");
+        or.weather = Some(Arc::new(Const(sample(10.0, 1.0, 0.0))));
+        let (_, e) = outside_env(&st, &or, site, st.now).expect("env");
+        assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, Some(Surface::Mud)));
+        assert_eq!(slope_deg(&or, 45.0, 10.0), None);
+    }
+
+    #[test]
+    fn outside_env_takes_the_slope_and_the_light_of_the_planet_model() {
+        let model = small_model();
+        let (lat, lon) = sloping_land(&model.planet);
+        let want = model.planet.gradient(lat, lon, 1.0).expect("gradient").slope_deg;
+        let mut or = WorldOracles::bare();
+        or.model = Some(model);
+        assert_eq!(slope_deg(&or, lat, lon), Some(want));
+        assert_eq!(slope_deg(&or, f64::NAN, lon), None, "a failed gradient is unknown, not level");
+
+        let w = sample(10.0, 0.0, 0.0);
+        or.weather = Some(Arc::new(Const(w)));
+        let (st, site) = world_at(lat, lon);
+        let (_, e) = outside_env(&st, &or, site, st.now).expect("env");
+        let elev = sun_elevation(&st, &or, lat, lon, st.now).expect("sun");
+        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(lux_outdoor(elev, w.cloud)), Some(want), Some(Surface::Dry)));
+    }
+
+    #[test]
+    fn a_dwelling_floor_is_level_and_dry_in_any_weather() {
+        let at = Instant::at_minute(1_000_000);
+        for w in [sample(10.0, 5.0, 0.0), sample(-10.0, 5.0, 5.0), sample(30.0, 0.0, 0.0)] {
+            let wx = Const(w);
+            let day = shelter_at(&wx, 50.0, 10.0, 1440, at).expect("env");
+            let slices = shelter_slices(&wx, 50.0, 10.0, 1440, at).expect("slices");
+            assert_eq!(slices.len(), 24);
+            for e in std::iter::once(&day).chain(slices.iter().map(|s| &s.env)) {
+                assert_eq!((e.lux, e.slope_deg, e.surface), (None, Some(0.0), Some(Surface::Dry)), "{w:?}");
+            }
+        }
     }
 }
 

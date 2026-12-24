@@ -82,6 +82,10 @@ fn scenes_on_a_planet_have_an_environment() {
     assert!(inside.lux <= outside.lux + 1e-9);
     assert_eq!(inside.is_day, outside.is_day);
     assert_eq!(inside.air_c, outside.air_c);
+    // The ground outside has the slope of the planet at the site, not a level default.
+    let at = e.god().site(run.site).unwrap();
+    let slope = we_sim::sky::slope_deg(e.god().oracles(), at.lat, at.lon);
+    assert_eq!(Some(outside.ground.slope_deg), slope);
     assert!(run.scene.actors.values().all(|a| a.pos.is_some()));
     // A water place gets the water of the planet (or an honest gap).
     let site = e.god().person(p[0]).unwrap().core.site;

@@ -55,7 +55,8 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 - NEW (WB-07): `Body::grow_to(age)` now ages the reserves (age, cm; a child under `profile::GROWTH_END_Y` gains
   its curve growth as lean and fat, with kg0 and lean0 raised to match), tbw0, the water norm, VO2max and W'0, and phys
   (test `grow_to_ages_the_reserves_and_the_physical_body`, `a_fed_toddler_grows_along_its_curve`). **Request to
-  we-sim:** call `body.grow_to(identity_age)` from the daily tick, or at birthdays. Nothing calls it yet.
+  we-sim:** call `body.grow_to(identity_age)` from the daily tick, or at birthdays. Done in we-sim: see
+  the r1-body-wiring section below.
 - RESOLVED (WB-08, we-body part): child water norm `water_norm_for` (Holliday-Segar under 14 y), gut intake spread
   over the step, and thirst pain on `felt_water_level` (tests `a_toddler_gets_a_childs_water_norm`,
   `watered_at_the_norm_nobody_stays_dry_or_thirsty`, `thirst_pain_follows_the_felt_thirst`). **Request to
@@ -64,8 +65,31 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
   heals, stays after the valid wounds, and `Body::step` records the gap in `Body::gaps` (test
   `a_wound_outside_the_schema_neither_bleeds_nor_heals`). **Request to we-sim:** report the gap as the w1 3.15 c
   gap.
-- NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, reaction_ms, ctx, params)` and
+- NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, env, reaction_ms, ctx, params)` and
   `Body::action_seconds(kind, ..)`. The port is still OPEN: it needs a we-contracts `BodyTiming` port and a we-links
   implementation.
 - FIXED: the `hold_in_water` doc line sits on `hold_in_water` again (round 4 had put it on `faint_from_fight`).
 - OPEN: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10.
+
+## r1-body-wiring status (2026-12-25)
+
+Code and tests are written; the branch had not been compiled or run when this was written.
+
+- DONE: item 2 - `MoveEnv::from_body_env(&BodyEnv, load_kg)` and `From<Surface> for Ground` (tests
+  `body_env_sets_the_move_cost`, `body_env_cliff_has_no_speed_and_no_nan`, `body_env_unknowns_and_every_surface`).
+  `Body::timing_view` and `Body::action_seconds` take the `MoveEnv`; we-world `pending_seconds` passes the ground and
+  light of the scene (test `the_ground_and_light_of_the_scene_set_the_seconds_of_a_step`). we-sim `sky::body_env`,
+  `outside_env` and the dwelling, we-links `open_fight` and we-world `outside_point` fill lux, slope and surface.
+  The slope of a BodyEnv is unsigned, so it is read as uphill. we-links `travel_minutes` still walks on flat dry
+  ground: it covers a whole route, and links carry no ground.
+- DONE: item 5 - `types` has the total `From<&BodyEvent> for we_contracts::body::BodyEvent` and
+  `From<&BodyEventKind> for we_contracts::scales::BodyEventKind`, without a catch-all arm (tests
+  `every_body_event_becomes_a_valid_contract_event`, `mapped_and_contract_only_kinds_cover_the_scale`). we-world's
+  body cues use the kind mapping. `cause`, `at_s` and the IllnessId of FellIll/Recovered are not in the contract
+  record.
+- DONE: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the skipped days of a catch-up and the
+  rollup (tests `wb07_*` in crates/we-sim/src/tests_body_wiring.rs). A refusal is the gap `sim.body.age`. `grow_to` is
+  now all or nothing (test `a_refused_grow_to_changes_nothing`).
+- DONE: we-sim 29 (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
+  persons and creatures and from the scene body tick for held persons (tests `req_sim_29_*`,
+  `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`).

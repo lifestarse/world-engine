@@ -183,3 +183,13 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+## r1-body-wiring status (2026-12-25)
+
+- DONE, not yet built: `pending_seconds` uses `Body::timing_view` on the scene's ground and light instead of its own
+  `TimingView` on flat dry ground (Pass 4 item); `outside_point` takes the site's slope.
+- OPEN (found by reading, not fixed here): `surround::outside_point` writes `EnvPoint.humidity` in percent (0..100),
+  but the contract field is a share 0..1 (`EnvPoint::errors` checks `opt_share`) and every reader takes a share:
+  `EnvPoint::body_env` (`BodyEnv.rh` of every scene body), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
+  (drying). Fix: drop the `* 100.0`. It moves scene goldens, so it needs its own change.
+- OPEN: `outside_point` decides the footing from the surface alone; a steep slope does not make it poor, as
+  `we_environ::ground::slope_slips` would.

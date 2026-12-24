@@ -6,7 +6,8 @@ use crate::swim::SWIM_EFF;
 use crate::util::interp;
 use serde::{Deserialize, Serialize};
 use we_checks::body_ref::G;
-use we_contracts::body::DragPlan;
+use we_contracts::body::{BodyEnv, DragPlan};
+use we_contracts::scales::Surface;
 use we_core::math;
 
 /// Ground surfaces used by terrain tables (shared Surface enum of the space subsystem, 8.11).
@@ -88,6 +89,20 @@ impl Ground {
     }
 }
 
+/// The contract's five surfaces on the finer terrain table. Dry ground is `Dirt`, the ground of
+/// `MoveEnv::default`; shallow water runs over a riverbed (its depth is `MoveEnv.depth_m`).
+impl From<Surface> for Ground {
+    fn from(s: Surface) -> Ground {
+        match s {
+            Surface::Dry => Ground::Dirt,
+            Surface::Mud => Ground::Mud,
+            Surface::Snow => Ground::Snow,
+            Surface::Ice => Ground::Ice,
+            Surface::ShallowWater => Ground::Riverbed,
+        }
+    }
+}
+
 /// Gait.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,6 +168,28 @@ pub struct MoveEnv {
 impl Default for MoveEnv {
     fn default() -> Self {
         MoveEnv { slope: 0.0, ground: Ground::Dirt, depth_m: 0.0, lux: None, load_kg: 0.0 }
+    }
+}
+
+impl MoveEnv {
+    /// The ground and light of a body environment, for a mover carrying `load_kg` on top of its own
+    /// `MoverView.load_frac`.
+    ///
+    /// `BodyEnv.slope_deg` is the unsigned inclination of the ground (0..90), so the slope is taken as
+    /// uphill (positive rise/run). A caller that knows the mover's heading overrides it:
+    /// `MoveEnv { slope: signed, ..MoveEnv::from_body_env(env, load_kg) }`. At 90 degrees the tangent is
+    /// huge but finite and the walking speed is 0.
+    ///
+    /// Unknown inputs: no surface = the ground of `MoveEnv::default`, no slope = level, no depth = no
+    /// water (as `Body::step` reads it), no lux = still unknown (`None`, no darkness factor).
+    pub fn from_body_env(env: &BodyEnv, load_kg: f64) -> MoveEnv {
+        MoveEnv {
+            slope: env.slope_deg.map_or(0.0, |d| math::tan(d.to_radians())),
+            ground: env.surface.map_or(MoveEnv::default().ground, Ground::from),
+            depth_m: env.depth_m.unwrap_or(0.0),
+            lux: env.lux,
+            load_kg,
+        }
     }
 }
 
@@ -514,6 +551,62 @@ mod tests {
         assert!((speed_ms(&lying, Gait::Walk, &MoveEnv::default(), &p) - 0.97 * 7.5 * 0.15).abs() < 1e-12);
         assert!((tobler_factor(-0.05) - math::exp(0.175)).abs() < 1e-12);
         assert!((tobler_factor(0.0) - 1.0).abs() < 1e-12);
+    }
+
+    /// A dry, level, waterless point.
+    fn dry_level() -> BodyEnv {
+        BodyEnv { slope_deg: Some(0.0), surface: Some(Surface::Dry), depth_m: Some(0.0), ..BodyEnv::default() }
+    }
+
+    #[test]
+    fn body_env_sets_the_move_cost() {
+        let p = BodyParams::default();
+        let v = adult();
+        let walk = |env: &BodyEnv, load_kg: f64| speed_ms(&v, Gait::Walk, &MoveEnv::from_body_env(env, load_kg), &p);
+        let base = walk(&dry_level(), 0.0);
+        assert_eq!(base, speed_ms(&v, Gait::Walk, &MoveEnv::default(), &p));
+
+        let hill = walk(&BodyEnv { slope_deg: Some(15.0), ..dry_level() }, 0.0);
+        assert!((hill - base * tobler_factor(math::tan(15f64.to_radians()))).abs() < 1e-12 && hill < base, "{hill} {base}");
+        let loaded = walk(&dry_level(), 30.0);
+        assert!(loaded < base, "{loaded} {base}");
+        for s in [Surface::Mud, Surface::Snow] {
+            let w = walk(&BodyEnv { surface: Some(s), ..dry_level() }, 30.0);
+            assert!(w < loaded, "{s}: {w} {loaded}");
+        }
+        let ice = walk(&BodyEnv { surface: Some(Surface::Ice), ..dry_level() }, 0.0);
+        assert!(ice < base, "{ice} {base}");
+        let dark = walk(&BodyEnv { lux: Some(0.1), ..dry_level() }, 0.0);
+        assert!((dark - 0.45 * base).abs() < 1e-12, "{dark} {base}");
+        let wade = walk(&BodyEnv { depth_m: Some(0.8), ..dry_level() }, 0.0);
+        assert!(wade > 0.0 && wade < base, "{wade} {base}");
+    }
+
+    #[test]
+    fn body_env_cliff_has_no_speed_and_no_nan() {
+        let p = BodyParams::default();
+        for depth_m in [0.0, 0.5] {
+            let env = MoveEnv::from_body_env(&BodyEnv { slope_deg: Some(90.0), depth_m: Some(depth_m), ..dry_level() }, 10.0);
+            assert!(env.slope.is_finite() && env.slope > 1e6, "{}", env.slope);
+            for mode in [Gait::Walk, Gait::Run, Gait::Sprint] {
+                let s = speed_ms(&adult(), mode, &env, &p);
+                assert!((0.0..1e-9).contains(&s), "{mode:?} at {depth_m} m: {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn body_env_unknowns_and_every_surface() {
+        // nothing known: the default environment, and the darkness stays unknown
+        assert_eq!(MoveEnv::from_body_env(&BodyEnv::default(), 0.0), MoveEnv::default());
+        let full = BodyEnv { slope_deg: Some(45.0), surface: Some(Surface::Mud), depth_m: Some(0.3), lux: Some(5.0), ..BodyEnv::default() };
+        let m = MoveEnv::from_body_env(&full, 12.0);
+        assert!((m.slope - 1.0).abs() < 1e-12, "{}", m.slope);
+        assert_eq!((m.ground, m.depth_m, m.lux, m.load_kg), (Ground::Mud, 0.3, Some(5.0), 12.0));
+
+        let want = [Ground::Dirt, Ground::Mud, Ground::Snow, Ground::Ice, Ground::Riverbed];
+        let got: Vec<Ground> = Surface::ALL.iter().map(|&s| MoveEnv::from_body_env(&BodyEnv { surface: Some(s), ..dry_level() }, 0.0).ground).collect();
+        assert_eq!(got, want);
     }
 
     #[test]

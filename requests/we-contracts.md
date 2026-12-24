@@ -69,14 +69,13 @@ unchanged against them):
 
 - we-body 2 (contract part DONE): `BodyEnv.lux`, `BodyEnv.slope_deg` (0..90, as `GroundAt.slope_deg`) and
   `BodyEnv.surface`; `EnvPoint::body_env` fills them from the point's light and ground (tests
-  `env_ground_and_light`, `body_env_carries_light_and_ground`). Still OPEN for we-body:
-  `MoveEnv::from_body_env(&BodyEnv)`; for we-environ / we-world: fill them where a BodyEnv is built by hand
-  (e.g. we-sim/src/sky.rs body_env).
+  `env_ground_and_light`, `body_env_carries_light_and_ground`). The rest (`MoveEnv::from_body_env`,
+  filling the hand-built BodyEnvs) is in requests/we-body.md, r1-body-wiring status.
 - we-body 5 (contract part DONE): `scales::BodyEventKind` now names every `we_body::types::BodyEventKind`
   variant (appended after Hangover, so older scale indices are unchanged); `BodyEvent` gained `other`
   (ReleasedHold) and `level` (Shock class, Dehydration pct, Fever/Sepsis add_c_x10) (test
-  `body_event_payloads`). Still OPEN for we-body: the total `impl From<&we_body::types::BodyEvent...>` must
-  live in we-body (orphan rule; we-contracts cannot depend on we-body). Not carried: the IllnessId of
+  `body_event_payloads`). The total `impl From<&we_body::types::BodyEvent...>` lives in
+  we-body (orphan rule; see requests/we-body.md, r1-body-wiring status). Not carried: the IllnessId of
   FellIll/Recovered (a we-checks DiseaseId; we-contracts does not depend on we-checks).
 - we-acts 2 / we-acts-social 3 (PARTLY): new `Effect::EntityState{entity, from, to}` (open state keys of a
   non-place entity; owner Acts) and `Effect::ItemOwner{item, to}` (owner Space); `effect::IdSource` and

@@ -31,8 +31,6 @@ pub fn daylight_factor(light: Light) -> Option<f64> {
     }
 }
 
-/// The outside point of an hour of weather with the sky's illuminance (w3 3.6.1). The ground is
-/// read from the hour: snow falling at or below freezing lies, rain makes mud \[NEW\].
 /// \[NEW\] A weather hour from a coarse weather sample (bare worlds without a planet model): vapour
 /// pressure from the relative humidity by the Magnus formula over water (Alduchov and Eskridge
 /// 1996: e_s = 6.1094 exp(17.625 T / (T + 243.04)) hPa), standard sea-level pressure, the wind
@@ -82,7 +80,10 @@ pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> Wea
     }
 }
 
-pub fn outside_point(h: &WeatherHour, lux: f64) -> EnvPoint {
+/// The outside point of an hour of weather with the sky's illuminance (w3 3.6.1), on ground
+/// inclined by `slope_deg` (degrees 0..=90). The surface is read from the hour by the rule of the
+/// daily body environment (`we_sim::sky::surface_of`) \[NEW\].
+pub fn outside_point(h: &WeatherHour, lux: f64, slope_deg: f64) -> EnvPoint {
     let lux = if lux.is_finite() { lux.max(0.0) } else { 0.0 };
     let snow = if h.snow_mm.is_finite() {
         h.snow_mm.max(0.0)
@@ -94,13 +95,7 @@ pub fn outside_point(h: &WeatherHour, lux: f64) -> EnvPoint {
     } else {
         0.0
     };
-    let surface = if snow > 0.0 && h.temp_c <= 0.0 {
-        Surface::Snow
-    } else if rain > 0.0 {
-        Surface::Mud
-    } else {
-        Surface::Dry
-    };
+    let surface = we_sim::sky::surface_of(rain, snow, h.temp_c);
     let footing = if surface == Surface::Snow && snow >= SNOW_POOR_MM || surface == Surface::Mud {
         Footing::Poor
     } else {
@@ -117,7 +112,7 @@ pub fn outside_point(h: &WeatherHour, lux: f64) -> EnvPoint {
         water: None,
         ground: GroundAt {
             footing,
-            slope_deg: 0.0,
+            slope_deg,
             surface,
             snow_we_mm: if surface == Surface::Snow { snow } else { 0.0 },
         },
@@ -296,7 +291,7 @@ mod tests {
     #[test]
     fn indoors_takes_the_daylight_factor_and_keeps_the_day() {
         let h = WeatherHour::calm(12.0, 30.0);
-        let out = outside_point(&h, 20_000.0);
+        let out = outside_point(&h, 20_000.0, 0.0);
         assert!(out.is_day && !out.indoors);
         let inner = inside_point(&out, Light::Indoor, None);
         assert!(inner.indoors && inner.is_day);
@@ -304,8 +299,16 @@ mod tests {
         assert_eq!(inner.wind_ms, 0.0);
         let win = inside_point(&out, Light::Window, None);
         assert!((win.lux - 400.0).abs() < 1e-9);
-        let night = outside_point(&WeatherHour::calm(5.0, -30.0), 0.002);
+        let night = outside_point(&WeatherHour::calm(5.0, -30.0), 0.002, 0.0);
         assert!(!night.is_day);
+    }
+
+    #[test]
+    fn the_slope_of_the_site_is_the_ground_outdoors_only() {
+        let out = outside_point(&WeatherHour::calm(12.0, 30.0), 20_000.0, 7.0);
+        assert_eq!((out.ground.slope_deg, out.ground.surface), (7.0, Surface::Dry));
+        assert_eq!(inside_point(&out, Light::Outdoor, None).ground.slope_deg, 7.0);
+        assert_eq!(inside_point(&out, Light::Window, None).ground.slope_deg, 0.0, "a floor is level");
     }
 
     #[test]

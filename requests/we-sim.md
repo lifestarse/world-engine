@@ -207,3 +207,8 @@ Still open (new):
 38. we-world / we-sim (life:WB-03 sinks): a tax rate in `PolityFacts` (we-society `StateCard.tax`) so
     a household can pay its polity; adding the field breaks the struct literals in we-world
     genesis.rs and we-links tests, and w1 has no person-level tax rule (owner decision).
+
+## r1-body-wiring status (2026-12-25)
+
+- Item 29 c (wounds outside the schema) DONE, not yet built: gap `sim.body.wound_row`, see requests/we-body.md.
+- Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN.

@@ -1136,10 +1136,13 @@ impl Body {
     /// * the physical body (`phys`) of the new profile, whose mass is the ledger's mass.
     ///
     /// BMR and the food and water capacities follow, since they are computed from the reserves.
+    ///
+    /// All or nothing: on Err (a profile the physical body refuses) the body keeps its age and its
+    /// reserves, so a caller that retries every day does not add the same growth again.
     pub fn grow_to(&mut self, new_age: f64) -> Result<(), CheckError> {
         self.sync_mass();
         let mut np = self.profile.grow(new_age)?;
-        let r = &mut self.needs.reserves;
+        let mut r = self.needs.reserves.clone();
         if self.profile.age < crate::profile::GROWTH_END_Y {
             let dk = np.kg - self.profile.kg;
             let ff = np.fat_frac;
@@ -1166,6 +1169,7 @@ impl Body {
         self.effort.w0_j = fresh.w0_j;
         self.effort.w_bal_j = fresh.w0_j * share;
         self.effort.mass_kg = fresh.mass_kg;
+        self.needs.reserves = r;
         self.phys = phys;
         self.profile = np;
         Ok(())
@@ -1200,14 +1204,19 @@ impl Body {
     pub fn spend_kcal(&self, minutes: f64, act: &BodyAction) -> f64 {
         self.needs.reserves.spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
     }
-    /// \[NEW\] Timing view of the body now (s06 3.23): mover view with `load_kg`, walk speed on
-    /// `MoveEnv::default`, sprint speed, rise time, fine hands (arousal fine motor), maximal force and
-    /// `reaction_ms` as the caller measured it. Ready for `timing::action_seconds` and for a
-    /// per-body timing port (requests/we-acts-social.md 6).
-    pub fn timing_view(&self, load_kg: f64, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
+    /// \[NEW\] Timing view of the body now (s06 3.23): mover view with `load_kg`, walk speed on the
+    /// ground, slope, water and light of `env`, sprint speed, rise time, fine hands (arousal fine
+    /// motor), maximal force and `reaction_ms` as the caller measured it. Ready for
+    /// `timing::action_seconds` and for a per-body timing port (requests/we-acts-social.md 6).
+    ///
+    /// `load_kg` is the whole load the body carries (it becomes `MoverView::load_frac`);
+    /// `env.load_kg` is extra and `speed_ms` adds it on top, so a load belongs in one of the two,
+    /// never in both. Only `walk_ms` reads `env`: `sprint_ms` is the bare sprint speed (the vmax of
+    /// a dash in s06 3.23) and `rise_s` knows only `load_kg`.
+    pub fn timing_view(&self, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
         let mover = self.mover_view(load_kg, ctx, p);
         crate::timing::TimingView {
-            walk_ms: crate::locomotion::speed_ms(&mover, crate::locomotion::Gait::Walk, &crate::locomotion::MoveEnv::default(), p),
+            walk_ms: crate::locomotion::speed_ms(&mover, crate::locomotion::Gait::Walk, env, p),
             sprint_ms: crate::locomotion::sprint_ms(&mover),
             rise_s: crate::locomotion::rise_seconds(mover.speed_cap, mover.load_frac, p),
             fine_hands: self.arousal.fine_motor(p),
@@ -1217,9 +1226,9 @@ impl Body {
         }
     }
     /// \[NEW\] Seconds this body takes for a timed action now (`timing::action_seconds` over
-    /// `timing_view`).
-    pub fn action_seconds(&self, kind: &crate::timing::ActionKind, load_kg: f64, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> f64 {
-        crate::timing::action_seconds(kind, &self.timing_view(load_kg, reaction_ms, ctx, p), p)
+    /// `timing_view`, whose doc says what `load_kg` and `env` mean).
+    pub fn action_seconds(&self, kind: &crate::timing::ActionKind, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> f64 {
+        crate::timing::action_seconds(kind, &self.timing_view(load_kg, env, reaction_ms, ctx, p), p)
     }
     /// Stable-partitions the wounds so the ones that fit the schema come first and returns their
     /// count; records `DataGap::WoundRow` when any does not fit (w1 3.15 c).
@@ -1798,6 +1807,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_grow_to_changes_nothing() {
+        let mut kid = person(8, 2.0, Sex::Male, 1440.0);
+        kid.sync_mass();
+        kid.profile.fitness = 2.0; // outside the -1..=1 the physical body accepts
+        let (reserves, profile) = (kid.needs.reserves.clone(), kid.profile.clone());
+        for _ in 0..3 {
+            assert!(kid.grow_to(3.0).is_err());
+            assert_eq!(kid.needs.reserves, reserves, "no growth without its age");
+            assert_eq!(kid.profile, profile);
+        }
+        kid.profile.fitness = 0.0;
+        kid.grow_to(3.0).unwrap();
+        assert_eq!((kid.profile.age, kid.needs.reserves.age), (3.0, 3.0));
+        assert!(kid.needs.reserves.kg > reserves.kg);
+    }
+
+    #[test]
     fn watered_at_the_norm_nobody_stays_dry_or_thirsty() {
         let p = BodyParams::default();
         for day_min in [1130.0, 1706.0] {
@@ -1859,11 +1885,48 @@ mod tests {
         let p = BodyParams::default();
         let ctx = StepCtx::default();
         let b = body(13);
-        let v = b.timing_view(0.0, 240.0, &ctx, &p);
+        let env = crate::locomotion::MoveEnv::default();
+        let v = b.timing_view(0.0, &env, 240.0, &ctx, &p);
         assert!(v.walk_ms > 0.8 && v.sprint_ms > v.walk_ms);
-        let door = b.action_seconds(&crate::timing::ActionKind::DoorOpen, 0.0, 240.0, &ctx, &p);
+        let door = b.action_seconds(&crate::timing::ActionKind::DoorOpen, 0.0, &env, 240.0, &ctx, &p);
         assert_eq!(door, crate::timing::action_seconds(&crate::timing::ActionKind::DoorOpen, &v, &p));
         assert!(door.is_finite() && door > 0.0);
+    }
+
+    #[test]
+    fn the_ground_slows_a_timed_step_but_not_a_door() {
+        use crate::locomotion::{Ground, MoveEnv};
+        use crate::timing::ActionKind;
+        let p = BodyParams::default();
+        let ctx = StepCtx::default();
+        let b = body(13);
+        let secs = |kind: &ActionKind, load_kg: f64, env: &MoveEnv| b.action_seconds(kind, load_kg, env, 240.0, &ctx, &p);
+        let step = ActionKind::Step { n: 1 };
+        let flat = MoveEnv { slope: 0.0, ground: Ground::Dirt, depth_m: 0.0, lux: None, load_kg: 0.0 };
+        let hill = MoveEnv { slope: 0.3, ..flat.clone() };
+        let ice = MoveEnv { ground: Ground::Ice, ..flat.clone() };
+        let mud = MoveEnv { ground: Ground::Mud, ..flat.clone() };
+        let base = secs(&step, 0.0, &flat);
+        assert!(base.is_finite() && base > 0.0);
+        assert_eq!(base, secs(&step, 0.0, &MoveEnv::default()));
+        for env in [&hill, &ice] {
+            let s = secs(&step, 0.0, env);
+            assert!(s.is_finite() && s > base, "{env:?}: {s} vs {base}");
+        }
+        // mud with a load: slower than the default ground, and slower than the same load on dirt
+        let (on_mud, on_dirt) = (secs(&step, 20.0, &mud), secs(&step, 20.0, &flat));
+        assert!(on_mud.is_finite() && on_mud > on_dirt && on_dirt > base, "{on_mud} {on_dirt} {base}");
+        // a door is hand work: the same time everywhere
+        let door = secs(&ActionKind::DoorOpen, 0.0, &flat);
+        for (load_kg, env) in [(0.0, &hill), (0.0, &ice), (20.0, &mud)] {
+            assert_eq!(secs(&ActionKind::DoorOpen, load_kg, env), door, "{env:?}");
+        }
+        // a load counts once, in either place; the sprint speed and the rise time ignore the ground
+        let carried = b.timing_view(20.0, &flat, 240.0, &ctx, &p);
+        let extra = b.timing_view(0.0, &MoveEnv { load_kg: 20.0, ..flat.clone() }, 240.0, &ctx, &p);
+        assert!((carried.walk_ms - extra.walk_ms).abs() < 1e-9, "{} {}", carried.walk_ms, extra.walk_ms);
+        let steep = b.timing_view(20.0, &hill, 240.0, &ctx, &p);
+        assert_eq!((steep.sprint_ms, steep.rise_s), (carried.sprint_ms, carried.rise_s));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::ids::{ActionId, FireId, LinkId, PortId, Target};
 use crate::registry::{HandMove, Link, LinkWorld, PortCall};
 use crate::scene::{Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use we_contracts::keys::{ItemId, SideId, WoundId, ZoneId};
-use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Volume, WoundKind};
+use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Surface, Volume, WoundKind};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::scale::BodyPart;
@@ -85,6 +85,33 @@ fn grapples_end_out_of_reach_and_the_fight_env_follows_the_scene() {
     crate::fight::FightLink.before_inputs(&mut s).unwrap();
     assert!(!s.fight.as_ref().unwrap().grabbed.contains_key(&a), "out of reach: released");
     assert_eq!(s.fight.as_ref().unwrap().env.lux, 3.0, "the light of the moment");
+}
+
+#[test]
+fn the_fight_body_env_takes_light_slope_and_surface_only() {
+    use we_contracts::body::BodyEnv;
+    let mut s = scene("fight-ground");
+    add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 2, 8.0, 5.0, 2);
+    let e = s.env.as_mut().unwrap();
+    e.lux = 50.0;
+    e.ground.slope_deg = 12.0;
+    e.ground.surface = Surface::Mud;
+    assert!(crate::fight::open_fight(&mut s));
+    let body = s.fight.as_ref().unwrap().env.body.clone();
+    assert_eq!(body.air_c, None, "the scene's air stays with the world's body tick");
+    assert_eq!(body, BodyEnv { lux: Some(50.0), slope_deg: Some(12.0), surface: Some(Surface::Mud), ..BodyEnv::default() });
+    // the scene's light and ground change during the fight: the next moment sees them
+    let e = s.env.as_mut().unwrap();
+    e.lux = 3.0;
+    e.ground.slope_deg = 20.0;
+    e.ground.surface = Surface::Ice;
+    crate::fight::FightLink.before_inputs(&mut s).unwrap();
+    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv { lux: Some(3.0), slope_deg: Some(20.0), surface: Some(Surface::Ice), ..BodyEnv::default() });
+    // no env: nothing invented
+    s.env = None;
+    assert!(crate::fight::open_fight(&mut s));
+    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv::default(), "light, slope and surface unknown");
 }
 
 #[test]

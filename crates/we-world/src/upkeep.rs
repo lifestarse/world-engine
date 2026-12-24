@@ -73,7 +73,8 @@ impl<S: EventStore> Engine<S> {
             );
             let lux = self.lux_of(site, at);
             if let (Some(w), Some(elev), Some(lux)) = (sample, elev, lux) {
-                let out = surround::outside_point(&surround::sample_hour(&w, elev), lux);
+                // A bare world has no relief: its ground is level by definition.
+                let out = surround::outside_point(&surround::sample_hour(&w, elev), lux, 0.0);
                 s.env = Some(surround::inside_point(&out, s.light, None));
                 s.outside = Some(out);
             }
@@ -100,7 +101,11 @@ impl<S: EventStore> Engine<S> {
                 return;
             }
         };
-        let out = surround::outside_point(&wh, lux);
+        let Some(slope) = we_sim::sky::slope_deg(&self.or, lat, lon) else {
+            self.gap("world.scene.env", "no ground slope");
+            return;
+        };
+        let out = surround::outside_point(&wh, lux, slope);
         let height = s
             .actors
             .values()
@@ -1146,6 +1151,84 @@ mod tests {
         assert!(run.codes.contains(&"light.dawn".to_string()));
         assert!(run.codes.contains(&"weather.rain_stop".to_string()));
         assert_eq!(run.amb.day, Some(true));
+    }
+
+    #[test]
+    fn the_ground_and_light_of_the_scene_set_the_seconds_of_a_step() {
+        use we_contracts::scales::Surface;
+        let mut e = bare(65, 3, |_| {});
+        let p = people(&e);
+        let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        e.st.people.get_mut(p[0]).and_then(|x| x.body.as_mut()).unwrap().posture =
+            we_contracts::scales::Posture::Stand;
+        let mut run = e.scenes.remove(&id).unwrap();
+        let at = run.next_time();
+        let pending = |verb: &str| crate::control::Pending {
+            kind: crate::control::MenuKind::World {
+                verb: verb.into(),
+                target: None,
+            },
+            say: None,
+            to: None,
+        };
+        let mut secs = |verb: &str, slope_deg: f64, surface: Surface, lux: f64| {
+            let env = run.scene.env.as_mut().expect("a bare scene has an env");
+            env.ground.slope_deg = slope_deg;
+            env.ground.surface = surface;
+            env.lux = lux;
+            e.pending_seconds(&run, ActorId::Person(p[0]), &pending(verb), at)
+        };
+        let flat = secs("walk", 0.0, Surface::Dry, 1000.0);
+        assert!(flat > 0.0 && flat < 60.0, "{flat}");
+        for (what, s) in [
+            ("hill", secs("walk", 15.0, Surface::Dry, 1000.0)),
+            ("ice", secs("walk", 0.0, Surface::Ice, 1000.0)),
+            ("dark", secs("walk", 0.0, Surface::Dry, 0.5)),
+        ] {
+            assert!(s > flat, "{what}: {s} vs {flat}");
+        }
+        // Hand work does not depend on the ground.
+        assert_eq!(
+            secs("open_door", 15.0, Surface::Ice, 1000.0),
+            secs("open_door", 0.0, Surface::Dry, 1000.0)
+        );
+    }
+
+    #[test]
+    fn an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world() {
+        use we_core::id::WoundId;
+        let mut e = bare(66, 3, |_| {});
+        let p = people(&e);
+        let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        let (site, now) = (e.scenes[&id].site, e.st.now);
+        let mut w = we_body::types::Wound::new(
+            WoundId(3),
+            we_core::scale::BodyPart::LeftArm,
+            we_contracts::scales::WoundKind::Blunt,
+            1,
+            0.0,
+            now,
+        );
+        // `Wound::new` clamps the severity; a stored row can carry any value.
+        w.severity = 9;
+        let body = e.st.people.get_mut(p[0]).and_then(|x| x.body.as_mut());
+        body.unwrap().wounds.push(w);
+        let settled = e.st.sites.get(site).unwrap().daily_done;
+        e.run_until_decision(Span::minutes(1)).unwrap();
+        assert_eq!(
+            e.st.sites.get(site).unwrap().daily_done,
+            settled,
+            "no daily tick ran: the scene reported the gap"
+        );
+        let got: Vec<&str> = e
+            .st
+            .gaps
+            .seen()
+            .filter(|(c, _)| c.as_str() == we_sim::daily::WOUND_ROW_GAP)
+            .filter_map(|(_, about)| about)
+            .collect();
+        let want = format!("{:?}:{}", ActorId::Person(p[0]), WoundId(3));
+        assert_eq!(got, vec![want.as_str()]);
     }
 
     #[test]
