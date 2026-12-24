@@ -77,7 +77,7 @@ the pack). The `lang-ru` feature is not declared.
 
 ## Integration v3, coordinator round 1 status (2026-12-21, chunk r1-names)
 
-- RESOLVED: item 1. `approx` moved to `we_checks::approx`; the we-names module and its re-export are
+- RESOLVED (merge 8f1916c): REQ-NAMES-1-2, item 1. `approx` moved to `we_checks::approx`; the we-names module and its re-export are
   deleted (we-names never used them), so no `we-names -> we-checks` edge is added (ARCHITECTURE.md 4,
   rule 5 example). we-perception can reach it over its existing `checks` edge. This closes the move only:
   `crates/we-perception/tests/approx.rs` calls `we_checks::approx` directly and exercises no perception code.
@@ -92,7 +92,7 @@ the pack). The `lang-ru` feature is not declared.
   - Done when: a test through the perception entry point (not through `we_checks`) shows an observer who sees
     37 coins getting `About(40)` and never the exact 37.
   - Owner: we-perception, with we-contracts and we-world (also to be listed in requests/we-perception.md).
-- RESOLVED: item 2, the generator hash only (s05 8.10); the use of `WorldState.names` is the next OPEN
+- RESOLVED (merge 8f1916c): REQ-NAMES-1-2, item 2, the generator hash only (s05 8.10); the use of `WorldState.names` is the next OPEN
   item. The we-world snapshot stores `names_generator`
   (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` is 4, and `Engine::open` refuses a save of
   another generator with `LoadError::NamesGenerator { save, engine }`; rollback refuses such a save
@@ -228,6 +228,6 @@ the pack). The `lang-ru` feature is not declared.
   ("N" + id, "Street n") without a gap. Persons are renamed or reported by `genesis::name_people`; a
   settlement, a province, a country and the home street (`HomeSetup.address`) keep the placeholder unreported.
   The done-when test is in the matching item of requests/we-society.md. Owner: we-society with we-world.
-- RESOLVED: REQ-NAMES-DEC17. Spec s05 section 1 now says "64-entry meaning list, DECISIONS 17", and the
+- RESOLVED (merge 8f1916c): REQ-NAMES-DEC17. Spec s05 section 1 now says "64-entry meaning list, DECISIONS 17", and the
   data table of ARCHITECTURE.md (10.1) says "lexicon of 64 meanings (DECISIONS.md 17)". The we-names test
   `table_shape` (src/meaning.rs) asserts 64 rows.
