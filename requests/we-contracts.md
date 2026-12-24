@@ -101,7 +101,8 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
 - RESOLVED (integration v3 round 1, branch fix/r1-effects-contract): Effect::Trace has `key: keys::TraceKey`
   (the exact family key; `TraceKey::from(TraceKind)` for a core trace), carried through `we_acts::ActEffect::Trace`,
   the acts `TraceRec` / `TraceSeen` / `ActEvent::TraceLeft`, we-acts-social and we-acts-material lowering, we-links
-  water earthworks and we-sim. we-perception has no trace path yet, so nothing renders the key there.
+  water earthworks and we-sim. The observation renders it: `WhereView.traces` (`TraceView`: exact key, channel,
+  freshness band), filled by we-world `observe.rs` from the acts trace store. we-perception itself has no trace path.
 - RESOLVED (same round): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
   Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, `Item.owner`).
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.

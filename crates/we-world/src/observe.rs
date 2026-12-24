@@ -11,12 +11,12 @@ use std::collections::BTreeMap;
 use we_contracts::control::{
     EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView, KnownFact, MenuItem, MoveId,
     NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem, PerceivedTime, SeenEntity,
-    SelfView, TickMode, WhereView, WoundView,
+    SelfView, TickMode, TraceView, WhereView, WoundView,
 };
-use we_contracts::keys::{TopicKey, VerbKey};
+use we_contracts::keys::{TopicKey, TraceKey, VerbKey};
 use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{
-    Band3, Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView,
+    Band3, Band4, BearingKey, Breath, Channel, CostClass, EntityKind, FearState, HearLevel, LightView,
     MemoryTopic, MoveClass, NeedKey, PainBand, PerceptLevel, Posture, SceneKind, SightLevel,
     TargetKind, ThingClass,
 };
@@ -59,6 +59,18 @@ pub fn pain_band(p: f64) -> PainBand {
         PainBand::Moderate
     } else {
         PainBand::Severe
+    }
+}
+
+/// Freshness band of a trace from its freshness 1..0 (\[NEW\]: thirds of its life; a permanent
+/// trace stays fresh).
+pub fn fresh_band(fresh: f64) -> Band3 {
+    if fresh >= 2.0 / 3.0 {
+        Band3::High
+    } else if fresh >= 1.0 / 3.0 {
+        Band3::Mid
+    } else {
+        Band3::Low
     }
 }
 
@@ -219,6 +231,42 @@ impl<S: EventStore> Engine<S> {
         visible_at(&all, ViewRange::of_sight(level))
     }
 
+    /// \[NEW\] The traces the person perceives at the place he is in (s11 3.11): by eye unless it is
+    /// dark, by smell in any light, nothing while asleep or unconscious. One entry per key and
+    /// channel, the freshest, in key order: neither the author nor the number or order of the
+    /// traces is told.
+    fn traces_seen(
+        &self,
+        me: ActorId,
+        here: PlaceId,
+        light: LightView,
+        scene: Option<&we_links::scene::SceneActor>,
+    ) -> Vec<TraceView> {
+        let awake = match scene {
+            Some(a) => a.alive && !a.asleep && !a.unconscious,
+            None => me
+                .person()
+                .and_then(|p| self.st.people.get(p))
+                .and_then(|p| p.body.as_ref())
+                .is_none_or(|b| b.vit.alive && b.vit.conscious() && !b.asleep()),
+        };
+        if !awake {
+            return Vec::new();
+        }
+        let mut freshest: BTreeMap<(TraceKey, Channel), f64> = BTreeMap::new();
+        for t in self.st.acts.traces.present(here, self.st.now) {
+            if t.channel == Channel::Sight && light == LightView::Dark {
+                continue;
+            }
+            let f = freshest.entry((t.key, t.channel)).or_insert(t.fresh);
+            *f = f.max(t.fresh);
+        }
+        freshest
+            .into_iter()
+            .map(|((key, channel), fresh)| TraceView { key, channel, fresh: fresh_band(fresh) })
+            .collect()
+    }
+
     fn where_view(&self, s: &mut Session, pid: PersonId, here: PlaceId) -> Option<WhereView> {
         let p = self.st.people.get(pid)?;
         let g = self.graphs.get(&p.core.site)?;
@@ -291,6 +339,7 @@ impl<S: EventStore> Engine<S> {
                 }
             })
             .collect();
+        let traces = self.traces_seen(me, here, light, run.and_then(|r| r.scene.actors.get(&me)));
         Some(WhereView {
             here: EntityRef::Place(Handle(s.handle(HKey::Place(here)))),
             kind: place.kind,
@@ -302,6 +351,7 @@ impl<S: EventStore> Engine<S> {
             exits,
             near: Vec::new(),
             far: Vec::new(),
+            traces,
         })
     }
 
@@ -915,5 +965,84 @@ mod pain_scale_tests {
         assert_eq!(pain_band(pain01(80.0)), PainBand::Severe);
         assert_eq!(pain01(250.0), 1.0);
         assert_eq!(pain01(f64::NAN), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+    use crate::control::ControlMode;
+    use we_contracts::effect::{Effect, TraceKind};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_core::time::Span;
+
+    /// REQ-TRACEKEY end to end: a trace left at a place reaches the observation of a person there
+    /// by its exact key, with its channel and a freshness band.
+    #[test]
+    fn a_trace_left_at_the_place_is_perceived_by_its_exact_key() {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 2;
+        let mut e = Engine::genesis(
+            WorldSeed(71),
+            &spec,
+            crate::config::EngineConfig::bare(),
+            MemStore::new(),
+        )
+        .unwrap();
+        let who = e.info().head.unwrap();
+        let other = e.st.people.keys().find(|p| *p != who).unwrap();
+        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        assert!(e.observe(c).unwrap().place.traces.is_empty());
+
+        let now = e.st.now;
+        let old = now - Span::minutes(50);
+        let mut lay = |place: PlaceId, kind: TraceKind, key: &str, at| {
+            let fx = Effect::Trace {
+                place,
+                kind,
+                key: TraceKey::new(key).unwrap(),
+                by: ActorId::Person(other),
+                life: Span::hours(1),
+            };
+            we_sim::apply_effects(&mut e.st, &e.or, &[fx], None, at).unwrap();
+        };
+        lay(here, TraceKind::Debris, "lock_scratches", old);
+        lay(here, TraceKind::Debris, "lock_scratches", now);
+        lay(here, TraceKind::Smell, "smoke_smell", old);
+        lay(PlaceId(77), TraceKind::Ash, "pyre_ash", now);
+
+        let seen = |key: &str, channel, fresh| TraceView {
+            key: TraceKey::new(key).unwrap(),
+            channel,
+            fresh,
+        };
+        let smell = seen("smoke_smell", Channel::Smell, Band3::Low);
+        let obs = e.observe(c).unwrap();
+        // Two scratches of one key are one entry, the freshest; the ash of another place is not here.
+        assert_eq!(
+            obs.place.traces,
+            vec![seen("lock_scratches", Channel::Sight, Band3::High), smell.clone()]
+        );
+        assert!(obs.boundary_leaks(ObservationDetail::Coarse).is_empty());
+
+        // In the dark only the smell is left.
+        e.cfg.bare_lux = Some(0.0);
+        assert_eq!(e.observe(c).unwrap().place.traces, vec![smell]);
+
+        // A sleeper perceives none.
+        let ctx = e.st.step_ctx(who, now);
+        let mut ev = Vec::new();
+        let body = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+        body.fall_asleep(Some(60.0), None, &ctx, &mut ev);
+        assert!(e.observe(c).unwrap().place.traces.is_empty());
+    }
+
+    #[test]
+    fn freshness_is_banded_in_thirds() {
+        let bands = [1.0, 0.67, 0.5, 0.34, 0.33, 0.01].map(fresh_band);
+        use Band3::{High, Low, Mid};
+        assert_eq!(bands, [High, High, Mid, Mid, Low, Low]);
     }
 }

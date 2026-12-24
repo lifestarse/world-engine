@@ -1590,7 +1590,8 @@ pub enum Effect {
     Wound { who: ActorId, wound: WoundSpec },                   Learn { who: PersonId, fact: FactRef, source: Source },
     ItemState { item: ItemId, from: StateKey, to: StateKey },   ItemMade { spec: ThingSpec, by: ActorId, at: PlaceId },
     Move { who: ActorId, to: Location },                        Posture { who: ActorId, to: Posture },
-    Trace { place: PlaceId, kind: TraceKind, by: ActorId },     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
+    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, life: Span },
+    Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },                                  Signal { from: ActorId, signature: Signature },
     // ... closed enum, one variant per store operation
 }
@@ -1635,7 +1636,8 @@ pub struct Observation {
     pub tick: ObsTick,                 // opaque counter + mode: Daily | Scene { step_s }
     pub time: PerceivedTime,           // day part, season and calendar as far as the person can tell
     pub me: SelfView,                  // own signs: needs levels, pain bands, wound tiers, posture, breath, held items, coins
-    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split)
+    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split),
+                                       // traces seen or smelled (exact key, channel, freshness band; never who left them)
     pub seen: Vec<SeenEntity>,         // who and what, at their perception level; handle, bearing, distance band, visible signs
     pub heard: Vec<HeardItem>,         // utterances at the level heard (noise, voice, words, foreign, gist) and other sounds
     pub felt: Vec<FeltItem>,           // touch, smell, vibration, contacts in a fight

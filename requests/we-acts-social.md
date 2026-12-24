@@ -5,6 +5,7 @@ Workarounds are local; nothing upstream was edited.
 1. **we-contracts: exact trace keys.** `effect::TraceKind` has 11 coarse kinds. The families produce exact keys
    ("lock_scratches", "rope_bits", "pyre_ash", "scent_transfer" ...). Workaround: `common::Trace.kind` keeps the exact key,
    and `family::trace_kind` / `Trace::contract_kind` map it to the coarse kind. Request: a `TraceKey` (slug) next to `TraceKind`.
+   RESOLVED (integration v3 round 1): `Effect::Trace.key: TraceKey`, kept by both lowerings and shown in `WhereView.traces`.
 2. **we-acts: typed family facts on the ActFamily hooks.** The hooks see only the generic `we_acts::Facts`, so the adapters in
    `family.rs` give skill, difficulty, seconds, MET and traces only. The full engines (`violence::run`, `motion::run`,
    `knowledge::run`, `things::run`, `talk::run`, `paf::resolve`) need typed facts. Request: an opaque typed payload on
@@ -28,6 +29,8 @@ Workarounds are local; nothing upstream was edited.
    obligation IdSource knows (Close), and an unfinished process (ProcessOp::Start). `SeqIds` is a deterministic local
    allocator. Still kept: Close/Trust ties, Stress mood, Estimate, Perceive, Rehearse, Record, Fx, Request, Owner, goods
    obligations, unknown settlements, non-ItemState item states, and unfinished moves.
+   RESOLVED (integration v3 round 1): Stress mood (`MoodAxis::Stress`), Owner of an item (`Effect::ItemOwner`) and open item states
+   (`Effect::EntityState`) are lowered; `SeqIds` / `IdSource` are the we-contracts ones, re-exported.
 4. **we-contracts: TieScale has only Fear, Respect, Grudge and Debt.** The talk tables also need Close and Trust.
    Workaround: `common::TieAxis` has five axes.
 5. **we-contracts: OffenceKind lacks Wounded, Abducted, Robbed and Disobeyed.** Workaround: `common::Offence` has 12 kinds, and

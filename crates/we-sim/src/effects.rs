@@ -449,10 +449,11 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 let id = op.id();
                 if st.acts.processes.contains_key(&id) {
                     // The acts store owns it: an interrupt from outside stops it there and its
-                    // contract effects (other than process reports) are applied in turn.
+                    // contract effects are applied in turn, other than process reports and the
+                    // traces, which the acts store has already laid itself.
                     if let ProcessOp::Interrupt { .. } = op {
                         if let Some(rep) = st.acts.interrupt(id, at, None) {
-                            let follow: Vec<Effect> = rep.contract.into_iter().filter(|x| !matches!(x, Effect::Process { .. })).collect();
+                            let follow: Vec<Effect> = rep.contract.into_iter().filter(|x| !matches!(x, Effect::Process { .. } | Effect::Trace { .. })).collect();
                             if !follow.is_empty() {
                                 match apply_effects(st, or, &follow, src, at) {
                                     Ok(ev) => out.extend(ev),

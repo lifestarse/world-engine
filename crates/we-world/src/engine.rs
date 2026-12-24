@@ -31,8 +31,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused.
-pub const SNAPSHOT_FORMAT: u32 = 3;
+/// daily again and is refused. 4: a stored trace carries its exact key (`TraceRec.key`), so a
+/// format-3 save with traces cannot be read and is refused.
+pub const SNAPSHOT_FORMAT: u32 = 4;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +86,8 @@ impl SceneFailure {
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Snapshot {
+    /// Always `SNAPSHOT_FORMAT`: decoding refuses any other number.
+    #[serde(deserialize_with = "this_format")]
     pub format: u32,
     pub seed: WorldSeed,
     pub spec: GenesisSpec,
@@ -102,6 +105,19 @@ pub(crate) struct Snapshot {
     /// World-side state of the act families (absent while empty).
     #[serde(default)]
     pub acts_ext: crate::dispatch::ActsExt,
+}
+
+/// Refuses a snapshot of another format while it is being decoded. Canonical JSON sorts its keys,
+/// so `format` is read before `state`, `link` and `scenes`: a save whose state no longer decodes
+/// is refused by its format number, not by the first field it lacks.
+fn this_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let format = u32::deserialize(d)?;
+    if format != SNAPSHOT_FORMAT {
+        return Err(serde::de::Error::custom(format!(
+            "snapshot format {format} (engine {SNAPSHOT_FORMAT})"
+        )));
+    }
+    Ok(format)
 }
 
 fn acts_ext_idle(x: &&crate::dispatch::ActsExt) -> bool {
@@ -965,12 +981,6 @@ impl<S: EventStore> Engine<S> {
     /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
     pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
         let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(format!(
-                "snapshot format {} (engine {})",
-                snap.format, SNAPSHOT_FORMAT
-            ));
-        }
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }

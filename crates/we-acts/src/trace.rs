@@ -147,7 +147,7 @@ impl TraceStore {
             .map(|l| l.iter().filter(|t| family.is_none_or(|f| &t.family == f)).filter_map(|t| t.fresh(now).map(|f| (t.clone(), f))).collect())
             .unwrap_or_default()
     }
-    /// (kind, channel, freshness) of the traces present at a place.
+    /// (kind, exact key, channel, freshness) of the traces present at a place.
     pub fn present(&self, place: PlaceId, now: Instant) -> Vec<TraceSeen> {
         self.by_place
             .get(&place)

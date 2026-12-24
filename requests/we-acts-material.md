@@ -20,6 +20,7 @@ These are upstream needs found while implementing crate we-acts-material (s12, f
 
 4. **TraceKind is coarse (11 kinds).** The families have about 120 trace keys, which `family::trace_kind` maps onto TraceKind.
    - Request: a `TraceKind::Family(String)` or a dotted trace key, so the exact kind survives for perception.
+   - RESOLVED (integration v3 round 1): `Effect::Trace.key: TraceKey`, kept by the lowering and shown in `WhereView.traces`.
 5. **EntityFacts has no food state, craft material, form or tool capability fields.**
    - Workaround: the props-based adapters cannot tell a sharp knife from a blunt one.
    - Request: optional typed attachments.
@@ -64,6 +65,6 @@ The element ports remain a contract to the fire, water and hazard subsystems. `e
 10. **(new) outcome_extra is not told the actor (spec-acts ACTS-2).** `ActFamily::outcome_extra(plan, degree, facts, out)` gets neither the actor nor the roll number n, and `we_acts::Facts` has no actor field. The pipeline pushes `ActEffect::Time` only after the hook has run (we-acts/src/system.rs, step 8), so the old fallback to `Time` never matched and the generic family traces and mishap wounds named `Person(0)`.
    - Local fix (family.rs): the generic path takes the actor from the core outcome's own effects in `out` (each carries `OutcomeCtx.actor`), then from a Myself entity; with neither it lays no trace and no wound. The wound n comes from a core `Made` key when there is one, else it is still 0.
    - Still open: on a fumble the core outcome often adds nothing, so a family mishap wound is dropped when the frame names no Myself entity, and its n is 0 (key acts:0) in most cases.
-   - Request (we-acts): add `actor: ActorId` and `n: u64` to the `outcome_extra` call (or an `actor` field on `Facts`, filled by `ActsStore::attempt` and the process tick paths). The same change is needed by we-acts-social `family::actor_of`, which still falls back to `Person(0)`.
+   - Request (we-acts): add `actor: ActorId` and `n: u64` to the `outcome_extra` call (or an `actor` field on `Facts`, filled by `ActsStore::attempt` and the process tick paths). The same change would help we-acts-social `family::actor_of`, which now takes the actor the same way and returns None instead of `Person(0)` (integration v3 round 1, C5).
 11. **(REQ-ACTS-MAT-ELEM) Element ports and residue routing are not wired by the world.** No crate outside this one uses `ElementPort`, `LocalPorts` or `route::ResidueRouter`. Request (we-world / we-environ): implement `ElementPort` over we_environ::fire::compartment and the water model, and run a `ResidueRouter` with a world `ResidueSink` on the effects of material attempts and process ticks; until then wire `LocalPorts` so port effects are not silently dropped.
 - Resolved here: s12 3.6.2 rate of the human hour classes (hunt, fish, herd, lead) now applies skill_mult, body_mult and (1 + q/100). Note that the fish, herd and hunt ops use the clock hours as the spec gives them, so only the step's `units` change; the catch itself is unchanged. The `onet-embedded` pack test now runs in the default test run (`TradesPack::embedded` is built under `cfg(test)` too).

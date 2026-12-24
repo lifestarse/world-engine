@@ -196,6 +196,33 @@ fn entity_state_owner_and_trace_key_are_applied() {
 }
 
 #[test]
+fn an_interrupt_from_outside_leaves_each_trace_once() {
+    // The acts store lays the traces of a process it stops (s11 3.10); the follow-up effects of the
+    // same interrupt must not lay them a second time.
+    use we_contracts::effect::{ProcessOp, TraceKind};
+    use we_contracts::keys::{ClassId, TraceKey};
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(6, &or, 1);
+    let at = st.now;
+    let me = ActorId::Person(ids[0]);
+    let place = PlaceId(77);
+    let key = TraceKey::new("sweepings").expect("key");
+    let frame = we_contracts::acts::ActFrame { cls: ClassId::new("sweep").expect("key"), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
+    let plan = we_acts::Plan { frame, steps: vec![] };
+    let trace = we_acts::ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), by: me, life: Some(we_core::time::Span::hours(1)) };
+    let id = st.acts.start_process(&mut st.ids, me, plan, 90.0, Some(place), vec![trace], we_acts::FamilyId::core(), we_contracts::simple::SimpleValue::NULL, at);
+    // Some work done on a failed roll: the trace of the mishap stands when it is stopped.
+    let run = st.acts.processes.get_mut(&id).expect("going");
+    run.done_s = 1.0;
+    run.degree = Some(we_core::scale::Degree::Fumble);
+    let why = we_contracts::actions::CodeKey::new("t.stop").expect("key");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::Process { op: ProcessOp::Interrupt { id, why } }], None, at).expect("interrupt");
+    assert_eq!(st.acts.processes.get(&id).map(|p| p.state), Some(we_acts::ProcState::Stopped));
+    let keys: Vec<&TraceKey> = st.acts.traces.by_place.values().flatten().map(|t| &t.key).collect();
+    assert_eq!(keys, vec![&key]);
+}
+
+#[test]
 fn carried_gear_becomes_items_idempotently() {
     let or = WorldOracles::bare();
     let (mut st, ids) = small_world(7, &or, 1);

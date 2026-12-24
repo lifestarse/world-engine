@@ -555,6 +555,12 @@ impl<S: EventStore> Engine<S> {
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
     /// with their mass and food state; its `ItemMade` effects are not applied a second time, and
     /// they still account for the made records.
+    ///
+    /// `Effect::Trace` is left out for every caller: the acts store that lowered the contract has
+    /// already committed the same traces (`ActsStore`: an act done at once, a finished and an
+    /// interrupted process), with their family and the life of their environment. Applying them
+    /// here would lay each trace a second time under the core family. Traces that no act of the
+    /// store left (scene links) go to `we_sim::apply_effects` directly, not through here.
     pub(crate) fn apply_act_contract(
         &mut self,
         contract: &[we_contracts::effect::Effect],
@@ -564,7 +570,11 @@ impl<S: EventStore> Engine<S> {
     ) {
         let applied: Vec<we_contracts::effect::Effect> = contract
             .iter()
-            .filter(|e| !(residue_makes && matches!(e, we_contracts::effect::Effect::ItemMade { .. })))
+            .filter(|e| match e {
+                we_contracts::effect::Effect::Trace { .. } => false,
+                we_contracts::effect::Effect::ItemMade { .. } => !residue_makes,
+                _ => true,
+            })
             .cloned()
             .collect();
         if !applied.is_empty() {
@@ -1107,6 +1117,38 @@ mod tests {
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
     }
 
+    /// The acts store lays the traces of an act itself (s11 3.11): the contract of the same act
+    /// must not lay them again. The other effects of the contract are still applied.
+    #[test]
+    fn a_free_act_leaves_each_trace_once() {
+        use we_contracts::effect::TraceKind;
+        use we_contracts::scales::Role;
+        let (mut e, c, who, item, bread, knife) = bread_and_knife(70);
+        let me = ActorId::Person(who);
+        let place = e.st.whereabouts.place_of(me).unwrap();
+        let now = e.st.now;
+        let key = we_contracts::keys::TraceKey::from(TraceKind::Shavings);
+        let laid = |e: &Engine<we_core::record::MemStore>| -> Vec<we_acts::TraceRec> {
+            e.st.acts
+                .traces_at(place, now, None)
+                .into_iter()
+                .map(|(t, _)| t)
+                .filter(|t| t.key == key)
+                .collect()
+        };
+        assert!(laid(&e).is_empty(), "no shavings before the act");
+        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+        assert!(e.dispatch_free(c, who, &cut).0, "cut: gaps {:?}", e.st.gaps);
+        let got = laid(&e);
+        assert_eq!(got.len(), 1, "one cut leaves its shavings once: {got:?}");
+        assert_eq!((got[0].kind, got[0].by, got[0].at), (TraceKind::Shavings, me, now));
+        assert_eq!(
+            e.st.entity_states.get(&TargetRef::Item(item)).map(|k| k.as_str()),
+            Some("cut"),
+            "the rest of the contract is applied"
+        );
+    }
+
     /// REQ-ACTS-2 in the running world: the open state an act leaves is stored and read back by
     /// the next act, and a thing handed over belongs to its new owner.
     #[test]
@@ -1405,8 +1447,8 @@ mod long_act_tests {
     use crate::control::ControlMode;
     use crate::events::LeftReason;
     use we_contracts::control::{Choice, Intent};
-    use we_contracts::effect::{Effect, ThingSpec};
-    use we_contracts::keys::{SceneKey, SpecKey};
+    use we_contracts::effect::{Effect, ThingSpec, TraceKind};
+    use we_contracts::keys::{SceneKey, SpecKey, TraceKey};
     use we_contracts::scales::{CastTier, ItemKind, Role, SceneKind};
     use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::id::{SceneId, WorldSeed};
@@ -1657,6 +1699,64 @@ mod long_act_tests {
         assert!(e.staged_end(&rep(ProcState::Stopped)));
         assert!(e.acts_ext.staged_procs.is_empty(), "the ended act is forgotten");
         assert!(e.acts_ext.is_empty());
+    }
+
+    /// Gives the going long act of `p` a trace among its deferred effects and returns its id.
+    fn defer_trace(e: &mut Engine<MemStore>, p: PersonId, key: &TraceKey) -> ProcessId {
+        let me = ActorId::Person(p);
+        let place = e.st.whereabouts.place_of(me).unwrap();
+        let pid = e.going_acts(me)[0];
+        e.st.acts.processes.get_mut(&pid).unwrap().effects.push(we_acts::ActEffect::Trace {
+            place: Some(place),
+            kind: TraceKind::Debris,
+            key: key.clone(),
+            by: me,
+            life: Some(Span::hours(1)),
+        });
+        pid
+    }
+
+    /// Who left each stored trace with this key, one entry per record.
+    fn left_by(e: &Engine<MemStore>, key: &TraceKey) -> Vec<ActorId> {
+        e.st.acts
+            .traces
+            .by_place
+            .values()
+            .flatten()
+            .filter(|t| t.key == *key)
+            .map(|t| t.by)
+            .collect()
+    }
+
+    #[test]
+    fn a_finished_long_act_leaves_each_trace_once() {
+        let (mut e, c, p, _) = scene(63);
+        start(&mut e, c, p);
+        let key = TraceKey::new("sweepings").unwrap();
+        let pid = defer_trace(&mut e, p[1], &key);
+        // All the work is done but the end: the next moment finishes the act.
+        let run = e.st.acts.processes.get_mut(&pid).unwrap();
+        run.done_s = run.need_s;
+        assert!(left_by(&e, &key).is_empty(), "the trace waits for the end of the act");
+        go_on(&mut e, c);
+        assert_eq!(ends(&e, p[1]), vec!["done".to_string()]);
+        assert_eq!(left_by(&e, &key), vec![ActorId::Person(p[1])]);
+    }
+
+    #[test]
+    fn a_broken_off_long_act_leaves_each_trace_once() {
+        let (mut e, c, p, _) = scene(63);
+        start(&mut e, c, p);
+        let key = TraceKey::new("sweepings").unwrap();
+        let pid = defer_trace(&mut e, p[1], &key);
+        // Some work done on a failed roll: the trace of the mishap stands when he stops (s11 3.10).
+        let run = e.st.acts.processes.get_mut(&pid).unwrap();
+        run.done_s = 1.0;
+        run.degree = Some(we_core::scale::Degree::Fumble);
+        let (me, now) = (ActorId::Person(p[1]), e.st.now);
+        assert_eq!(e.interrupt_acts_of(me, None, now), 1);
+        assert_eq!(going(&e, p[1]), 0);
+        assert_eq!(left_by(&e, &key), vec![me]);
     }
 
     /// How many distinct gaps of a code the world state has seen.
