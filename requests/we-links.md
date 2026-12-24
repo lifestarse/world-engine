@@ -51,3 +51,26 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 - DONE (we-world pass 4, first half): `SceneItem::from_item(&we_contracts::items::Item, holder)` maps id, spec, kind, mass, state, grips, holder, slot, worn, place position, soak (when wet), the weapon key and the torch flag. Test `a_scene_item_is_built_from_a_world_item`. we-world `load_gear` can use it. Still open: the scene-end fold-back of scene items into the world item registry.
 - DONE (we-world item 4, first half): `population::actor_of(st, or, pid, pos, now) -> Option<SceneActor>` builds the actor from the stored body profile, the body's posture, sleep, pain, needs, life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the languages. This is the same reading we-world does today in scene.rs cast seating plus `load_actor`. Test `a_scene_actor_is_built_from_a_world_person`. Still open: folding the scene body state back into `we_body::Body` at close. Today that goes only through `Scene.effects`, and a direct fold-back would apply wounds twice unless we-world stops applying the wound effects.
 - `hazards::harm_step` now records the gap `hazards.no_settle` when a host sets the site facts without the settlement figures, instead of silently using a one-resident disc and a 24 h day (test `a_host_set_site_without_settlement_figures_is_a_gap`).
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
+blessed. Decision and deviations: DECISIONS.md 24.
+
+- DONE (requests/we-society.md item 4): `social::ChecksPersuader` is the real persuader of a group address. It runs the
+  we-checks `persuade` (p6 3.16) per listener with the check sheets of both sides, the listener's trust and the scene dice.
+  If a sheet cannot be built, the action is refused with the gap `society.address.sheet` (`society.address.check` when the
+  check rejects its input; no scene input is known to reach that one, so it has no scene test). Tests in
+  `tests::t_people`: `the_persuader_is_the_we_checks_persuasion_check`,
+  `heartening_in_a_scene_uses_the_speakers_persuasion_skill`, `an_address_without_a_usable_sheet_is_refused_with_a_gap`.
+- CHANGED: `SocietyScene::refusals` is keyed by (speaker, hearer, `AddressKind`), so another speaker or another kind of address
+  starts from 0. Each earlier refusal costs the p6 repeat penalty. A speech barrier is not counted, and an agreement keeps
+  the count. The count lasts for the scene. Tests: `refusals_are_counted_per_speaker_hearer_and_kind`,
+  `only_refusals_of_the_same_address_make_it_harder`, `a_speech_barrier_is_not_a_refusal`,
+  `society_scene_with_refusals_round_trips`.
+- CONSEQUENCE: the new key changes the saved scene, so the we-world `SNAPSHOT_FORMAT` goes from 3 to 4 and older saves are
+  refused by their format number (we-world `engine::tests::a_format_3_snapshot_is_refused` and
+  `tests/persist.rs::a_save_of_format_3_is_refused_by_its_format`). Goldens that store an engine fingerprint move.
+- Limits: the rejected grounds and the attitude shift that p6 returns are not kept.
+- OPEN, unchanged: item 8. The new `SpeciesProfile` fields hold a manipulator grade, not a hand count, so
+  `WorldActionContext::species_hands` still gives every person two hands. The other open items are not part of this chunk.

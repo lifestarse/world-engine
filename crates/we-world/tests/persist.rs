@@ -9,7 +9,7 @@ use we_contracts::scales::{CastTier, SceneKind};
 use we_contracts::scene::{CastRole, SceneSpec};
 use we_core::event::{Audience, Event, Scope};
 use we_core::id::{ActorId, EventSeq};
-use we_core::record::{MemStore, Record};
+use we_core::record::{MemStore, Record, SnapshotWrite};
 use we_core::time::Span;
 use we_world::{ControlMode, Engine, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
 
@@ -414,6 +414,44 @@ fn scene_due_now(seed: u64) -> Engine<MemStore> {
     e.run_until_decision(Span::hours(1)).unwrap();
     e.open_scene(spec_at(&e, e.now())).unwrap();
     e
+}
+
+/// Replaces the current snapshot of a save by a changed copy, under a valid mark of its own.
+fn rewrite_snapshot(store: MemStore, change: impl FnOnce(&mut serde_json::Value)) -> MemStore {
+    let mut r = Record::open(store).unwrap();
+    let bytes = r.load_snapshot().unwrap().expect("a closed world has a snapshot");
+    let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    change(&mut v);
+    let bytes = we_core::canon::value_bytes(&v).unwrap();
+    r.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    r.into_store()
+}
+
+#[test]
+fn a_save_of_format_3_is_refused_by_its_format() {
+    let mut e = scene_due_now(85);
+    let who = ActorId::Person(e.info().head.unwrap());
+    e.close().unwrap();
+    let fp = fingerprint_of(&e);
+    let store = e.into_store();
+    // The rewriting itself breaks nothing: the same snapshot under a new mark opens.
+    let same = Engine::open(rewrite_snapshot(store.clone(), |_| {}), None).unwrap();
+    assert_eq!(fingerprint_of(&same), fp);
+    let refused = |store: MemStore| match Engine::open(store, None) {
+        Err(LoadError::Snapshot(m)) => assert!(m.contains("snapshot format 3 (engine "), "{m}"),
+        Err(e) => panic!("expected the format error, got {e}"),
+        Ok(_) => panic!("a format-3 save opened"),
+    };
+    // A format-3 save that still parses must not go on under another society.
+    refused(rewrite_snapshot(store.clone(), |v| v["format"] = 3.into()));
+    // One with the old refusal counts (hearer -> count) in an open scene does not parse as
+    // today's scene: the error still names the format, not the field.
+    refused(rewrite_snapshot(store, |v| {
+        v["format"] = 3.into();
+        let refusals = &mut v["scenes"][0]["scene"]["society"]["refusals"];
+        assert!(refusals.is_array(), "no open scene in the snapshot: {refusals}");
+        *refusals = serde_json::json!([[who, 2]]);
+    }));
 }
 
 #[test]

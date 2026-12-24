@@ -123,3 +123,22 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   the s09 [NEW] defaults stay (no code change: the defaults already matched s09); unsetting a key makes it pending.
   The s01 3.19 sketch is corrected. Test `config::tests::space_defaults_follow_s09` pins every s09 value and
   the pending/round-trip behaviour of an unset key.
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
+blessed. Decision and deviations: DECISIONS.md 24.
+
+Of the "Not done here" list in the v2 section:
+
+- DONE: SpeciesProfile mass/sexes (we-cosmos 3) - new required fields `mass_kg` (> 0), `sex_system`, `manipulator` (0..1) and
+  `tech_cap` (0..=`TECH_CAP_MAX` = 16; the last two are we-society 6). Tests:
+  `world::tests::{species_profile_body_ranges, species_profile_new_fields_required, species_profile_round_trip}`.
+- DONE: PlanetConditions (we-cosmos 4) - new required field `hydrothermal_vents`. Test:
+  `world::tests::planet_conditions_vents_required_and_round_trip`.
+- DONE: the `PlanetCosmos` and `Life` part of "Port signatures" (we-cosmos 1/2/6) - every method except `cache_info` returns
+  `PortResult` (`error::PortError`), and `Life::genesis_body` takes `&SpeciesProfile`. we-cosmos 6 is settled by the call order
+  documented on `PlanetCosmos::genesis_world`, not by a signature. Test: `port_stubs::planet_and_cosmos_contracts`.
+- Not part of this chunk: the `Society` port (we-society 1/2/9/12), whose methods are still infallible except `trip`;
+  `FightPorts` (we-fight 4/6); we-body 10; and the other entries of that list.
+- Remaining limit: `BodyDraft.sex` is still the two-valued `Sex`, although the profile names the species' own sex system.

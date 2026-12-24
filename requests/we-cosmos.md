@@ -121,3 +121,35 @@ Nothing here blocks the crate; each item is worked around locally as noted.
   (crates/we-contracts/src/ports.rs). we-world follows it on creation and on load (`genesis::derive` -> `assemble_world`).
 - OPEN: the rest of item 12 - the address-tree fan-out ignores the preset, so the outer bodies of a larger catalogue
   have no address.
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
+blessed. Decision and deviations: DECISIONS.md 24.
+This section adds the tests to the shorter one above.
+
+- RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult` (`PortError`:
+  `BadAddress`, `ForgedRef`, `BadArg`, `Unavailable`). A bad path is refused instead of folded, a forged ref is an error
+  instead of a panic, and we-world genesis passes the cause on as `GenesisError::Cosmos`. Tests:
+  we-cosmos `service::tests::refs_and_refusals`, we-contracts `port_stubs::planet_and_cosmos_contracts`,
+  we-world `genesis::tests::a_planet_path_outside_the_tree_is_a_cosmos_error`.
+- RESOLVED: items 2 and 11 - `Life::genesis_body(&SpeciesProfile, &GenesisSpec, Stream)` depends on its arguments alone.
+  The remembered lead species and `genesis_body_for` are gone. Test
+  `life::service::tests::genesis_bodies_are_pure_in_their_arguments`.
+- RESOLVED: item 3 - `SpeciesProfile` carries `mass_kg`, `sex_system`, `manipulator` and `tech_cap`, all required on read.
+  The estimate `profile_mass_factor` and the registry (`remember_species`, `remember_biosphere`) are gone. Tests:
+  `life::service::tests::{profiles_carry_mass_sexes_grip_and_cap, brain_power_follows_the_profile_mass}`, we-contracts
+  `world::tests::{species_profile_body_ranges, species_profile_new_fields_required, species_profile_round_trip}`.
+  Remaining limit: `BodyDraft.sex` is two-valued. An even index in the species' sex list is Female, an odd one Male, and
+  a requested sex that the species has no body for is an error.
+- RESOLVED: item 4 - `PlanetConditions.hydrothermal_vents` is filled by `service::hydrothermal_vents` (plate tectonics or
+  volcanism >= High, and a sea); `LifeService::set_env` and `LifeEnv` are gone. Tests:
+  `life::service::tests::vents_change_aquatic_caps`, `service::tests::far_card_equals_the_planet_card`, we-contracts
+  `world::tests::planet_conditions_vents_required_and_round_trip`.
+- RESOLVED by documentation (the second option of the request): item 6 - the preset is still a per-seed registry in
+  `PlanetCosmosService` and not part of a `PlanetRef`. The trait doc of `PlanetCosmos` and of `genesis_world` in we-contracts
+  `ports.rs` now says that `genesis_world` comes before any query of the genesis system, also after a load, and what a
+  missing call gives (the ordinary planet at that address, with no error). we-world makes the call in `genesis::derive`,
+  on creation and on load. Tests: `service::tests::{the_preset_changes_only_the_first_world,
+  a_refused_path_registers_nothing}`; no test covers a missing call.
+- Not part of this chunk: items 5, 7-10, 13, 14, and the fan-out part of item 12, which stays OPEN.

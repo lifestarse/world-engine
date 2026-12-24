@@ -84,9 +84,24 @@ impl SceneFailure {
     }
 }
 
+/// Reads the format of a snapshot and refuses every format but this build's. The check is part of
+/// the parse because an old save may not parse as today's types at all: canonical JSON sorts its
+/// keys, so `format` is read before `info`, `link`, `scenes` and `state`, and an old save is
+/// refused by its format number instead of an error about a field that changed since.
+fn this_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let format = u32::deserialize(d)?;
+    if format != SNAPSHOT_FORMAT {
+        return Err(serde::de::Error::custom(format!(
+            "snapshot format {format} (engine {SNAPSHOT_FORMAT})"
+        )));
+    }
+    Ok(format)
+}
+
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Snapshot {
+    #[serde(deserialize_with = "this_format")]
     pub format: u32,
     pub seed: WorldSeed,
     pub spec: GenesisSpec,
@@ -967,12 +982,6 @@ impl<S: EventStore> Engine<S> {
     /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
     pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
         let snap: Snapshot = canon::from_json_bytes(bytes).map_err(|e| e.to_string())?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(format!(
-                "snapshot format {} (engine {})",
-                snap.format, SNAPSHOT_FORMAT
-            ));
-        }
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }

@@ -113,3 +113,28 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 - RESOLVED: item 11 - we-world `targets::CosmosTargets` implements `TargetProvider` over we-cosmos and genesis plugs it in.
   `SyntheticTargets` is test code only; the space branch without a provider is `SocietyError::NoTargetProvider`.
 - OPEN: `AddressKind::Incite` still has no target of its own (s04b E-5).
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
+blessed. Decision and deviations: DECISIONS.md 24.
+This section adds the tests to the shorter one above.
+
+- RESOLVED: item 4 - `we_links::social::ChecksPersuader` implements `address::Persuader` over the we-checks `persuade`.
+  `KeyedPersuader` is removed. `Persuader::persuade` returns a `Result`, and a check without an answer fails the whole
+  address. Tests: `address::tests::{a_check_without_an_answer_fails_the_address, only_a_real_refusal_is_counted}`,
+  we-links `tests::t_people::{the_persuader_is_the_we_checks_persuasion_check,
+  heartening_in_a_scene_uses_the_speakers_persuasion_skill}`; the refusal count is described in requests/we-links.md.
+- RESOLVED: item 6 - `civ::Body` is read from `SpeciesProfile.manipulator` and `tech_cap` for every species, humans included
+  (the template now has grip 1.0, not 0.9; cap 16 as before). The keyed draw is removed, and a species without a body has
+  cap 0. Tests: `civ::tests::{bodies_come_from_the_species_profile, no_body_means_no_capability}`.
+- RESOLVED: item 11 - we-world `targets::CosmosTargets` implements `TargetProvider` over the we-cosmos star map, and
+  `genesis::derive` always plugs it in with `with_targets`. The production `SyntheticTargets` is removed; a type of that name
+  is left in the test module of `civ::space` only. `ChronicleConfig.space` without a provider is
+  `SocietyError::NoTargetProvider`. Tests: `engine::tests::the_space_branch_needs_a_provider_and_asks_it_once`,
+  `civ::space::tests::colonies_go_only_to_targets`, we-world
+  `targets::tests::{targets_are_living_planets_of_the_real_star_map,
+  the_ocean_flag_splits_at_no_sea_and_at_an_ocean_world, genesis_works_with_the_space_branch_on}`.
+- Unchanged by this chunk, OPEN: items 1, 2, 3, 9 and 12.
+- Unchanged by this chunk, but already met: item 10 - `hist::params_hash` uses `we_core::canon::blake2b64`, and a test in
+  `hist.rs` expects the Python value `8c7c59cef594cb8e`. The "OPEN: items ... 9-12" lines above are out of date for it.

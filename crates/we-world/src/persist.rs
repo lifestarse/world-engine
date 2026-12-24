@@ -7,7 +7,7 @@
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
-use crate::engine::{versions, Engine, Snapshot, SNAPSHOT_FORMAT};
+use crate::engine::{versions, Engine, Snapshot};
 use crate::error::{GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
@@ -48,9 +48,6 @@ impl<S: EventStore> Engine<S> {
         let bytes = record.load_snapshot()?.ok_or(LoadError::Empty)?;
         let snap: Snapshot =
             canon::from_json_bytes(&bytes).map_err(|e| LoadError::Snapshot(e.to_string()))?;
-        if snap.format != SNAPSHOT_FORMAT {
-            return Err(LoadError::Snapshot(format!("format {}", snap.format)));
-        }
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -290,10 +287,8 @@ impl<S: EventStore> Engine<S> {
         let kept = self.record.kept_snapshot(to)?;
         let probe: Snapshot =
             canon::from_json_bytes(&kept).map_err(|e| RollbackError::Snapshot(e.to_string()))?;
-        if probe.format != SNAPSHOT_FORMAT || probe.seed != self.seed {
-            return Err(RollbackError::Snapshot(
-                "save point of another world or format".into(),
-            ));
+        if probe.seed != self.seed {
+            return Err(RollbackError::Snapshot("save point of another world".into()));
         }
         let at = self.st.now;
         let bytes = self.record.rewind(to, at)?;
