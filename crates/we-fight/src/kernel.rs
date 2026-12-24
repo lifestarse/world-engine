@@ -8,7 +8,7 @@
 use crate::ops::cond;
 use we_checks::actor::{self as ca, Actor, Condition as CCond};
 use we_checks::body_ref::{make_body, BodyAttr, BodyOverrides};
-use we_checks::combat::{self as cb, AttackOpts, Catalog};
+use we_checks::combat::{self as cb, AttackLedger, AttackOpts, Catalog};
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_checks::resolve::{CheckCtx, Env as CEnv, Footing as CFooting};
 use we_checks::saves::SaveEffect;
@@ -214,27 +214,24 @@ pub struct KernelPorts {
     pub round_s: f64,
     /// \[NEW\] Water discs; the deepest disc holding a point is the water there. Empty = all land.
     pub water: Vec<WaterZone>,
+    /// The attacks these ports resolved (p6 8.1): every strike is `Judge::attack_logged` into it and its
+    /// damage is resolved by id from it. Ports answer through `&self`, so the ledger is a cell; the owner
+    /// takes the records out with `take_attacks` and keeps them in its own store.
+    pub attacks: std::cell::RefCell<AttackLedger>,
 }
 
 impl KernelPorts {
     pub fn new(stream: Stream) -> KernelPorts {
-        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), stream, round_s: ROUND_S, water: Vec::new() }
+        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), stream, round_s: ROUND_S, water: Vec::new(), attacks: std::cell::RefCell::new(AttackLedger::new()) }
+    }
+    /// The attack records resolved since the last call (the ledger is left empty).
+    pub fn take_attacks(&self) -> AttackLedger {
+        self.attacks.take()
     }
     #[must_use]
     pub fn with_water(mut self, z: WaterZone) -> KernelPorts {
         self.water.push(z);
         self
-    }
-    /// Missile weapons of the catalogue as FightCtx.ranged rows (record reach_m is their max range).
-    pub fn ranged_specs(&self) -> std::collections::BTreeMap<WeaponKey, crate::ctx::RangedSpec> {
-        self.catalog
-            .weapons
-            .values()
-            .filter_map(|w| {
-                let (r, mx) = (w.range_m?, w.max_range()?);
-                Some((WeaponKey::new(w.name.clone()).ok()?, crate::ctx::RangedSpec { range_m: r, max_range_m: mx }))
-            })
-            .collect()
     }
 }
 
@@ -329,12 +326,17 @@ fn contract_check(r: &we_checks::CheckResult) -> CheckResult {
     CheckResult { target: i32::from(r.plan.target), roll, degree: we_checks::resolve::Rolled::degree(r), key: r.key.raw() }
 }
 
-fn record_of(w: &cb::Weapon) -> WeaponRecord {
+/// The contract record of a catalogue weapon: skill, contact area and the missile range come from the
+/// catalogue row (s10 2.8 WeaponRec); reach_m is the longest strike distance (the max range of a missile).
+pub fn record_of(w: &cb::Weapon) -> WeaponRecord {
     WeaponRecord {
         key: WeaponKey::new(w.name.clone()).unwrap_or_else(|_| crate::predicates::fist_key()),
+        skill: w.skill,
         mass_kg: w.mass_kg,
         speed_m_s: w.speed_m_s,
+        contact_cm2: w.contact_cm2,
         reach_m: w.max_range().unwrap_or_else(|| w.reach()),
+        range_m: w.range_m,
         kind: wk(w.kind),
     }
 }
@@ -476,14 +478,17 @@ impl FightPorts for KernelPorts {
             defense_disadvantage: spec.defense_disadvantage,
         };
         let (s, k) = src(rng);
-        let rec = tryk!(self.judge.attack(&att, &def, &weapon, &s, &k, &opts));
+        // p6 8.1: the record goes into the engine's ledger and the damage is resolved by its id.
+        let id = tryk!(self.judge.attack_logged(&mut self.attacks.borrow_mut(), &att, &def, &weapon, &s, &k, &opts));
+        let ledger = self.attacks.borrow();
+        let Some(rec) = ledger.get(id) else { return Known::Gap(Gap::new("checks.attack_not_logged")) };
         let attack = rec.attack_check().map(contract_check).unwrap_or(CheckResult { target: 0, roll: 100, degree: Degree::Impossible, key: k.raw() });
         let defense_r = rec.defense_check().map(contract_check);
         let mut sheet = defender.clone();
         let mut striker_sheet = attacker.clone();
         let (mut wound, mut striker_wound) = (None, None);
         if rec.hit() {
-            let dmg = tryk!(self.judge.resolve_damage(&rec, &att, &def, &weapon, &s, Some(&armor)));
+            let dmg = tryk!(self.judge.resolve_damage_by_id(&ledger, id, &att, &def, &weapon, &s, Some(&armor)));
             if let Some(w) = dmg.wound() {
                 let cw = wound_of(w);
                 if !sheet.wounds.iter().any(|x| x.id == cw.id) {

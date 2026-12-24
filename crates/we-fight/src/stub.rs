@@ -58,11 +58,11 @@ pub struct StubPorts {
 
 impl Default for StubPorts {
     fn default() -> Self {
-        let fist = WeaponRecord { key: WeaponKey::new("fist").expect("valid"), mass_kg: 2.5, speed_m_s: 8.0, reach_m: 0.7, kind: WoundKind::Blunt };
+        let fist = WeaponRecord { key: WeaponKey::new("fist").expect("valid"), skill: SkillId::MELEE, mass_kg: 2.5, speed_m_s: 8.0, contact_cm2: 25.0, reach_m: 0.7, range_m: None, kind: WoundKind::Blunt };
         let mut weapons = BTreeMap::new();
         weapons.insert(fist.key.clone(), fist);
-        for (k, m, v, r, kind) in [("sword", 2.0, 12.0, 1.4, WoundKind::Cut), ("spear", 2.5, 7.0, 2.5, WoundKind::Pierce), ("teeth", 0.4, 6.0, 0.5, WoundKind::Pierce)] {
-            let w = WeaponRecord { key: WeaponKey::new(k).expect("valid"), mass_kg: m, speed_m_s: v, reach_m: r, kind };
+        for (k, m, v, c, r, kind) in [("sword", 2.0, 12.0, 1.0, 1.4, WoundKind::Cut), ("spear", 2.5, 7.0, 0.5, 2.5, WoundKind::Pierce), ("teeth", 0.4, 6.0, 0.5, 0.5, WoundKind::Pierce)] {
+            let w = WeaponRecord { key: WeaponKey::new(k).expect("valid"), skill: SkillId::MELEE, mass_kg: m, speed_m_s: v, contact_cm2: c, reach_m: r, range_m: None, kind };
             weapons.insert(w.key.clone(), w);
         }
         StubPorts {

@@ -400,6 +400,10 @@ pub struct WorldState {
     /// external processes (see `marks`) \[NEW\].
     #[serde(default)]
     pub marks: crate::marks::Marks,
+    /// The engine's attack ledger (p6 8.1): every attack the fights resolved, kept so that a saved and
+    /// reopened world holds the same records (loading checks each record's digest and id).
+    #[serde(default, skip_serializing_if = "we_checks::combat::AttackLedger::is_empty")]
+    pub attacks: we_checks::combat::AttackLedger,
 }
 
 /// What `add_person` needs.
@@ -460,6 +464,7 @@ impl WorldState {
             act: ActState::default(),
             place_states: BTreeMap::new(),
             marks: Default::default(),
+            attacks: Default::default(),
         }
     }
 

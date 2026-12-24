@@ -102,6 +102,11 @@ pub fn is_beast(st: &FightState, a: ActorId) -> bool {
     st.info.get(&a).is_some_and(|i| i.kind == CombatantKind::Beast)
 }
 
+/// A hungry beast (s10 2.8 FighterInfo.hungry): it hunts, closing on its prey before it strikes (s10 5.11).
+pub fn hunting(st: &FightState, a: ActorId) -> bool {
+    st.info.get(&a).is_some_and(|i| i.kind == CombatantKind::Beast && i.hungry)
+}
+
 /// Down: not able, prone, or Under (s10 5.2 'ally_down').
 pub fn down(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     !able(cx, st, a) || prone(st, a) || status(st, a, FightStatus::Under)
@@ -166,9 +171,9 @@ pub fn reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
     wielded(cx, st, a).map(|(w, _)| w.reach_m)
 }
 
-/// \[NEW\] The wielded weapon is a missile weapon (FightCtx.ranged).
+/// \[NEW\] The wielded weapon is a missile weapon (WeaponRecord.range_m).
 pub fn wields_ranged(cx: &Cx, st: &FightState, a: ActorId) -> bool {
-    wielded(cx, st, a).value().is_some_and(|(w, _)| cx.ctx.ranged.contains_key(&w.key))
+    wielded(cx, st, a).value().is_some_and(|(w, _)| w.is_ranged())
 }
 
 /// \[NEW\] Engagement reach: weapon reach, or arm reach for a missile weapon (a bow does not threaten

@@ -298,7 +298,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         }
         match (k, mv.target.clone()) {
             (MoveKind::Strike, Some(TargetRef::Actor(d))) => {
-                if is_beast(&snap, a) && ctx.beasts.contains_key(&a) {
+                if hunting(&snap, a) {
                     hits.extend(beast_attack(&cx, &snap, a, d, &mut b));
                 } else {
                     hits.extend(strike(&cx, &snap, a, d, &mut b, false));

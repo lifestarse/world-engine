@@ -18,7 +18,7 @@ use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::rng::Stream;
 use we_core::scale::{Difficulty, SkillId};
-use we_fight::ctx::{BeastDrive, FightCtx, Prey};
+use we_fight::ctx::FightCtx;
 use we_fight::kernel::{KernelPorts, WaterZone};
 use we_mind::mind::morale::{fear_intensity, MoraleEventKind, PerceivedMoraleEvent};
 
@@ -209,8 +209,9 @@ impl FightPorts for ScenePorts {
     fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult> {
         self.kernel.strike_wound(attacker, defender, spec, rng, env)
     }
+    /// The body's aid rule (`we_body::Body::aid_by`, requests/we-body.md 10), see `aid_by_body_rule`.
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-        self.kernel.aid(helper, patient, kind, rng)
+        aid_by_body_rule(helper, patient, kind, rng)
     }
     fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         self.kernel.fall_wound(sheet, height_m, surface, rng)
@@ -325,6 +326,90 @@ impl FightPorts for ScenePorts {
     }
 }
 
+/// \[NEW\] A fight aid by the rule of `we_body::Body::aid_by` (s06 3.13, requests/we-body.md 10) on the
+/// sheets the fight holds: the helper is the we-checks actor of his sheet and must be able to act, the
+/// patient must be alive; the aid takes the patient's worst bleeder (`Body::aid_target`: highest
+/// bleeding, not under a tourniquet, a limb for a tourniquet; ties by the lower id). Bandage: the
+/// helper's surgery check with an improvised tool (a fight bandage is no surgery tool), bleeding times
+/// `bandage_factor` of the degree (severity 5: not below `BANDAGE_FLOOR_SEV5`), treated >= dressing,
+/// done = success; the factor applies on a failed check too, as in the body. Tourniquet: every wound
+/// of that limb gets the tourniquet and stops bleeding. Press: bleeding times `PRESS_FACTOR`. Legs up:
+/// no wound. The scene holds the patient's sheet, not the body: the same aid reaches the world's
+/// body through the `Effect::Aid` of each treated wound, and the body's own bleeding over the aid
+/// seconds is the world's body tick.
+pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
+    use we_body::bleeding::{bandage_factor, BANDAGE_FLOOR_SEV5, IMPROVISED_QUALITY, PRESS_FACTOR};
+    let no = |sheet: &ActorSheet, why: &str| Known::Value(AidResult { done: false, sheet: sheet.clone(), reason: we_contracts::actions::CodeKey::new(why).ok() });
+    let h = match we_fight::kernel::actor_of(helper) {
+        Ok(h) => h,
+        Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.helper_sheet")),
+    };
+    // the sheet's own out-of-it marks (s10 5.1 'able') count as the body's vit.loc_cause
+    let out = |sh: &ActorSheet| sh.conditions.keys().any(|k| [we_fight::ops::cond::FAINTED, we_fight::ops::cond::UNCONSCIOUS, we_fight::ops::cond::DEAD].contains(&k.as_str()));
+    if !we_checks::actor::can_act(&h) || out(helper) {
+        return no(patient, "aid.helper_cannot_act");
+    }
+    let dead = match we_fight::kernel::actor_of(patient) {
+        Ok(p) => we_checks::actor::vital_status(&p) == we_checks::actor::VitalStatus::Dead,
+        Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.patient_sheet")),
+    };
+    if dead || patient.conditions.keys().any(|k| k.as_str() == we_fight::ops::cond::DEAD) {
+        return no(patient, "aid.patient_dead");
+    }
+    let mut sheet = patient.clone();
+    if kind == AidKind::LegsUp {
+        return Known::Value(AidResult { done: true, sheet, reason: None });
+    }
+    let on_limb = |w: &Wound| w.part.is_some_and(|p| LIMBS.contains(&p));
+    let target = sheet
+        .wounds
+        .iter()
+        .filter(|w| kind != AidKind::Tourniquet || on_limb(w))
+        .filter(|w| w.bleed_ml_min > 0.0 && w.tourniquet_s.is_none())
+        .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(b.id.cmp(&a.id)))
+        .map(|w| w.id);
+    let Some(id) = target else { return no(patient, "aid.no_wound") };
+    let done = match kind {
+        AidKind::Bandage => {
+            let tool = we_checks::Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]);
+            let cctx = we_checks::CheckCtx { tool: Some(tool), ..we_checks::CheckCtx::default() };
+            let src = we_checks::dice::DiceSource::from_root(rng, we_checks::dice::DiceScope::Fight);
+            let key = we_checks::dice::RollKey::from_raw(rng.key());
+            let degree = match we_checks::Judge::standard().check(&h, SkillId::SURGERY, &src, &key, &cctx) {
+                Ok(r) => r.degree(),
+                Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.check")),
+            };
+            if let Some(w) = sheet.wounds.iter_mut().find(|w| w.id == id) {
+                let mut f = bandage_factor(degree);
+                if w.severity >= 5 {
+                    f = f.max(BANDAGE_FLOOR_SEV5);
+                }
+                w.bleed_ml_min *= f;
+                w.treated = w.treated.max(Treatment::Dressing);
+            }
+            degree.is_success()
+        }
+        AidKind::Tourniquet => {
+            let part = sheet.wounds.iter().find(|w| w.id == id).and_then(|w| w.part);
+            for w in sheet.wounds.iter_mut().filter(|w| w.part == part) {
+                if w.tourniquet_s.is_none() {
+                    w.tourniquet_s = Some(0.0);
+                }
+                w.bleed_ml_min = 0.0;
+            }
+            true
+        }
+        AidKind::Press | AidKind::LegsUp => {
+            if let Some(w) = sheet.wounds.iter_mut().find(|w| w.id == id) {
+                w.bleed_ml_min *= PRESS_FACTOR;
+            }
+            true
+        }
+    };
+    let reason = (!done).then(|| we_contracts::actions::CodeKey::new("aid.failed").ok()).flatten();
+    Known::Value(AidResult { done, sheet, reason })
+}
+
 /// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
 /// the arena with a side becomes a combatant with its sheet, position and facing; beasts carry their
 /// natural weapons; the env takes the scene's light and footing. Replaces any fight already there.
@@ -362,7 +447,8 @@ pub fn open_fight(s: &mut Scene) -> bool {
             Some(b) => (CombatantKind::Beast, b.species, natural_keys(a)),
             None => (CombatantKind::Person, None, vec![]),
         };
-        st.info.insert(a.id, CombatantInfo { kind, width_m: Some(geom::shoulder_m(a.height_m())), species, natural_weapons: natural, buoyancy_n: None });
+        let (hungry, eats) = beast_drive(a, s.minute);
+        st.info.insert(a.id, CombatantInfo { kind, width_m: Some(geom::shoulder_m(a.height_m())), species, natural_weapons: natural, buoyancy_n: None, hungry, eats });
     }
     let live = st.active_sides().len() >= 2;
     s.fight = Some(st);
@@ -478,19 +564,16 @@ fn mirror_gear(s: &mut Scene, st: &FightState) {
     }
 }
 
-/// Beast drives of the fight (hungry = alive and fed time passed).
-pub fn beast_drives(s: &Scene) -> BTreeMap<ActorId, BeastDrive> {
-    let mut out = BTreeMap::new();
-    for a in s.actors.values() {
-        if let Some(b) = &a.beast {
-            let mut eats = BTreeSet::new();
-            if b.eats_humans {
-                eats.insert(Prey::Sapient);
-            }
-            out.insert(a.id, BeastDrive { hungry: a.alive && b.carnivore && b.full_min <= s.minute, eats });
-        }
+/// Hunger and diet of a scene actor at scene minute `minute` (s10 2.8 FighterInfo.hungry / eats): a
+/// beast is hungry while alive, a carnivore and past its digestion; a man-eater preys on persons.
+/// A person has neither.
+pub fn beast_drive(a: &crate::scene::SceneActor, minute: i64) -> (bool, BTreeSet<DietItem>) {
+    let Some(b) = &a.beast else { return (false, BTreeSet::new()) };
+    let mut eats = BTreeSet::new();
+    if b.eats_humans {
+        eats.insert(DietItem::Sapient);
     }
-    out
+    (a.alive && b.carnivore && b.full_min <= minute, eats)
 }
 
 /// Moves of the moment for the fight: actors in the fight with a fight key.
@@ -520,13 +603,11 @@ pub fn fight_moves(s: &Scene, moves: &Moves) -> BTreeMap<ActorId, Move> {
     out
 }
 
-/// The fight context of the scene's current moment (dice stream, moment length, beast drives, missile
-/// ranges): the one builder for the resolver, the options and the outcome, so they read the same fight.
-pub fn scene_ctx<'a>(s: &Scene, ports: &ScenePorts) -> FightCtx<'a> {
-    let mut ctx = FightCtx::new(s.key_stream("fight"), s.step_s);
-    ctx.beasts = beast_drives(s);
-    ctx.ranged = ports.kernel.ranged_specs();
-    ctx
+/// The fight context of the scene's current moment (dice stream, moment length): the one builder for
+/// the resolver, the options and the outcome, so they read the same fight. Hunger and diet are the
+/// fighters' own info (`refresh_bodies`), missile ranges the weapon records' (`WeaponRecord.range_m`).
+pub fn scene_ctx<'a>(s: &Scene) -> FightCtx<'a> {
+    FightCtx::new(s.key_stream("fight"), s.step_s)
 }
 
 /// Runs `f` with the fight rule context of the scene (ports, context, current moment) over the scene's
@@ -534,7 +615,7 @@ pub fn scene_ctx<'a>(s: &Scene, ports: &ScenePorts) -> FightCtx<'a> {
 pub fn with_cx<R>(s: &Scene, f: impl FnOnce(&we_fight::ctx::Cx, &FightState) -> R) -> Option<R> {
     let st = s.fight.as_ref()?;
     let ports = ScenePorts::of(s);
-    let ctx = scene_ctx(s, &ports);
+    let ctx = scene_ctx(s);
     let cx = we_fight::ctx::Cx { p: &ports, ctx: &ctx, m: s.moment };
     Some(f(&cx, st))
 }
@@ -582,8 +663,15 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     let Some(state) = s.fight.clone() else { return vec![] };
     let fm = fight_moves(s, moves);
     let ports = ScenePorts::of(s);
-    let ctx = scene_ctx(s, &ports);
-    let r = match we_fight::resolve::resolve_moment(&state, &fm, &ctx, &ports) {
+    let ctx = scene_ctx(s);
+    let r = we_fight::resolve::resolve_moment(&state, &fm, &ctx, &ports);
+    // the attacks of the moment go to the scene's ledger (p6 8.1), for the world to keep
+    for rec in ports.kernel.take_attacks().iter() {
+        if let Err(e) = s.attacks.insert(rec.clone()) {
+            s.gap(LinkId::Fight, "fight.attack_ledger", e.to_string());
+        }
+    }
+    let r = match r {
         Ok(r) => r,
         Err(e) => {
             s.gap(LinkId::Fight, "fight.resolve", e.to_string());
@@ -639,13 +727,19 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
 
 /// The fight's body copies follow the scene sheets before every fight moment: wounds and
 /// conditions laid on by other links since the last moment (fire burns, hazard harm, aid of the
-/// touch link) are seen by the resolver and never overwritten by the stale copy.
+/// touch link) are seen by the resolver and never overwritten by the stale copy. The fighters'
+/// hunger and diet follow the scene's beasts the same way (a beast fed or killed since is not hungry).
 pub fn refresh_bodies(s: &mut Scene) {
-    let sheets: Vec<(ActorId, ActorSheet)> = s.actors.values().map(|a| (a.id, a.sheet.clone())).collect();
+    let minute = s.minute;
+    let rows: Vec<(ActorId, ActorSheet, (bool, BTreeSet<DietItem>))> = s.actors.values().map(|a| (a.id, a.sheet.clone(), beast_drive(a, minute))).collect();
     if let Some(f) = s.fight.as_mut() {
-        for (a, sh) in sheets {
+        for (a, sh, (hungry, eats)) in rows {
             if let Some(b) = f.bodies.get_mut(&a) {
                 *b = sh;
+            }
+            if let Some(i) = f.info.get_mut(&a) {
+                i.hungry = hungry;
+                i.eats = eats;
             }
         }
     }

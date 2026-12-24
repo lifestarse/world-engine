@@ -582,6 +582,10 @@ pub struct Scene {
     /// Battle background noise sources (perception link).
     pub bg_sources: Vec<we_contracts::perception::BgSound>,
     pub fight_facts: Vec<RawFightFact>,
+    /// Attack records of the fight moments not yet taken by the world (p6 8.1: the engine's attack
+    /// ledger; the world layer moves them into `WorldState.attacks` after every moment).
+    #[serde(default, skip_serializing_if = "we_checks::combat::AttackLedger::is_empty")]
+    pub attacks: we_checks::combat::AttackLedger,
     /// Every event of the scene (end rule "event").
     pub events: Vec<SceneEvent>,
     /// Effects for the world, applied by the world layer at moment or scene end.
@@ -639,6 +643,7 @@ impl Scene {
             processes: Default::default(),
             bg_sources: vec![],
             fight_facts: vec![],
+            attacks: Default::default(),
             events: vec![],
             effects: vec![],
             diag: vec![],

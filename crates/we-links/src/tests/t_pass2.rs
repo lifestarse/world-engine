@@ -570,3 +570,133 @@ fn same_seed_same_chase_through_water() {
     };
     assert_eq!(run(), run());
 }
+
+/// REQ-FIGHT-2: the fight's fighter info carries the beast's hunger and diet (s10 2.8 FighterInfo), and
+/// follows the scene beast when it is fed.
+#[test]
+fn fight_info_carries_the_beast_drive() {
+    let mut s = scene("wolf_drive");
+    let cid = ActorId::Creature(we_core::id::CreatureId(7));
+    let mut wolf = crate::creatures::individual(&s, &fauna_rows(), 10.0, "wolf", cid, 7, 4.0, Xy::new(10.0, 10.0)).expect("a wolf");
+    wolf.side = Some(SideId(9));
+    {
+        let b = wolf.beast.as_mut().unwrap();
+        b.eats_humans = true;
+        b.full_min = s.minute;
+    }
+    s.actors.insert(cid, wolf);
+    let man = add_side(&mut s, 1, 9.0, 10.0, 1);
+    assert!(crate::fight::open_fight(&mut s));
+    let info = &s.fight.as_ref().unwrap().info;
+    assert!(info[&cid].hungry);
+    assert!(info[&cid].eats.contains(&we_contracts::fight::DietItem::Sapient));
+    assert!(!info[&man].hungry && info[&man].eats.is_empty());
+    assert_eq!(crate::fight::with_cx(&s, |cx, st| we_fight::strike::choose_prey(cx, st, cid)).flatten(), Some(man));
+    // fed since: the next refresh makes the fight's wolf sated
+    s.actors.get_mut(&cid).unwrap().beast.as_mut().unwrap().full_min = s.minute + 600;
+    crate::fight::refresh_bodies(&mut s);
+    assert!(!s.fight.as_ref().unwrap().info[&cid].hungry);
+    assert_eq!(crate::fight::with_cx(&s, |cx, st| we_fight::strike::choose_prey(cx, st, cid)).flatten(), None);
+}
+
+/// REQ-CHECKS-4-LEDGER: every blow of a scene fight moment leaves its attack record in the scene's
+/// ledger (p6 8.1), one per strike.
+#[test]
+fn fight_moments_log_their_attacks() {
+    let mut s = scene("ledger");
+    let a = add_side(&mut s, 1, 10.0, 10.0, 1);
+    let b = add_side(&mut s, 2, 10.5, 10.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let mut blows = 0;
+    for _ in 0..4 {
+        let moves: Moves = [(a, b), (b, a)].into_iter().map(|(x, y)| (x, MoveRec { fight: Some("strike".into()), target: Target::Actor(y), ..MoveRec::default() })).collect();
+        let ev = crate::fight::run_moment(&mut s, &moves);
+        blows += ev.iter().filter(|e| matches!(&e.kind, SceneEventKind::Fight { code, .. } if matches!(code.as_str(), "hit" | "miss" | "dodged" | "parried"))).count();
+        s.moment += 1;
+    }
+    assert!(blows > 0);
+    assert_eq!(s.attacks.len(), blows, "one ledger record per blow");
+    for rec in s.attacks.iter() {
+        assert!(rec.verify());
+        assert!([a, b].contains(&rec.attacker()) && [a, b].contains(&rec.defender()));
+    }
+    // the ledger survives the scene's wire form
+    let back: Scene = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back.attacks, s.attacks);
+}
+
+/// REQ-BODY-10: the scene's aid port follows the body's aid rule (`Body::aid_by`): one wound, the
+/// worst bleeder, the helper's surgery check and the body's bandage factor; a helper who cannot act
+/// does nothing; a tourniquet goes on the limb of the worst limb bleeder.
+#[test]
+fn scene_aid_follows_the_body_rule() {
+    use we_contracts::body::Wound;
+    use we_contracts::fight::ActorSheet;
+    use we_contracts::scales::{AidKind, Treatment, WoundKind};
+    use we_core::scale::BodyPart;
+    let sheet = |n: u64| ActorSheet { actor: pid(n), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new() };
+    let wound = |id: u64, part: BodyPart, bleed: f64| {
+        let mut w = Wound::new(we_contracts::keys::WoundId(id), Some(part), WoundKind::Cut, 2, start());
+        w.bleed_ml_min = bleed;
+        w
+    };
+    let helper = sheet(1);
+    let mut patient = sheet(2);
+    patient.wounds = vec![wound(1, BodyPart::Chest, 80.0), wound(2, BodyPart::LeftArm, 40.0), wound(3, BodyPart::LeftArm, 10.0)];
+    let mut bandaged = 0;
+    for i in 0..20u64 {
+        let rng = we_core::rng::Stream::root(SEED).sub(("aid", i));
+        let r = crate::fight::aid_by_body_rule(&helper, &patient, AidKind::Bandage, rng).value().unwrap();
+        // only the worst bleeder is touched, by a factor of the body's table
+        assert_eq!(r.sheet.wounds[1], patient.wounds[1]);
+        assert_eq!(r.sheet.wounds[2], patient.wounds[2]);
+        let f = r.sheet.wounds[0].bleed_ml_min / 80.0;
+        assert!([0.1, 0.2, 0.35, 0.7, 0.9, 1.0].iter().any(|x| (x - f).abs() < 1e-9), "{f}");
+        assert_eq!(r.sheet.wounds[0].treated, Treatment::Dressing);
+        assert_eq!(r.done, f < 0.5, "a success is a factor below a half");
+        bandaged += usize::from(r.done);
+    }
+    assert!(bandaged > 0);
+    // a tourniquet: the worst limb wound's limb, both its wounds, the chest untouched
+    let r = crate::fight::aid_by_body_rule(&helper, &patient, AidKind::Tourniquet, we_core::rng::Stream::root(SEED)).value().unwrap();
+    assert!(r.done);
+    assert_eq!(r.sheet.wounds[0], patient.wounds[0]);
+    assert!(r.sheet.wounds[1..].iter().all(|w| w.tourniquet_s == Some(0.0) && w.bleed_ml_min == 0.0));
+    // an unconscious helper cannot aid
+    let mut out = helper.clone();
+    out.conditions.insert(we_contracts::keys::ConditionKey::new("unconscious").unwrap(), we_contracts::fight::SheetCondition { level: 1, until_s: None });
+    let r = crate::fight::aid_by_body_rule(&out, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED)).value().unwrap();
+    assert!(!r.done);
+    assert_eq!(r.sheet, patient);
+}
+
+/// REQ-BODY-10: a fight bandage in the scene reaches the world's body as the aid of the one wound the
+/// body rule treats (the worst bleeder), not of every bleeding wound.
+#[test]
+fn a_fight_bandage_sends_the_aid_of_the_treated_wound_only() {
+    use we_contracts::scales::{ItemKind, WoundKind};
+    use we_core::scale::BodyPart;
+    let mut s = scene("bandage");
+    let helper = add_side(&mut s, 1, 10.0, 10.0, 1);
+    let patient = add_side(&mut s, 2, 10.5, 10.0, 1);
+    add_side(&mut s, 3, 2.0, 2.0, 2);
+    for (id, part, bleed) in [(1u64, BodyPart::Chest, 80.0), (2, BodyPart::LeftArm, 30.0)] {
+        let mut w = we_contracts::body::Wound::new(we_contracts::keys::WoundId(id), Some(part), WoundKind::Cut, 2, start());
+        w.bleed_ml_min = bleed;
+        s.actors.get_mut(&patient).unwrap().sheet.wounds.push(w);
+    }
+    let mut it = crate::scene::SceneItem::new(ItemId(50), "bandage", ItemKind::Misc, 0.1);
+    it.holder = Some(helper);
+    s.items.insert(ItemId(50), it);
+    assert!(crate::fight::open_fight(&mut s));
+    let moves: Moves = [(helper, MoveRec { fight: Some("bandage".into()), target: Target::Actor(patient), ..MoveRec::default() })].into_iter().collect();
+    let ev = crate::fight::run_moment(&mut s, &moves);
+    let codes: Vec<String> = ev.iter().filter_map(|e| match &e.kind { SceneEventKind::Fight { code, .. } => Some(code.clone()), _ => None }).collect();
+    assert!(codes.iter().any(|c| c == "aided" || c == "aid_failed"), "{codes:?}");
+    let aids: Vec<_> = s.effects.iter().filter_map(|e| match e { Effect::Aid { who, wound, .. } => Some((*who, wound.0)), _ => None }).collect();
+    assert!(!aids.is_empty(), "{codes:?}");
+    assert!(aids.iter().all(|a| *a == (patient, 1)), "only the worst bleeder: {aids:?}");
+    // the other wound is untouched on the fight sheet
+    let arm = s.fight.as_ref().unwrap().bodies[&patient].wounds.iter().find(|w| w.id.0 == 2).unwrap().bleed_ml_min;
+    assert!((arm - 30.0).abs() < 1e-9);
+}

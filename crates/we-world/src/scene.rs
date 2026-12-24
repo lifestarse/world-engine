@@ -1177,6 +1177,7 @@ impl<S: EventStore> Engine<S> {
                 return self.fail_scene(id, &e);
             }
         };
+        self.keep_attacks(&mut run.scene);
         let outcomes = events.len() as u32;
         let rows: Vec<moment::FightRow> = events
             .iter()
@@ -2296,6 +2297,18 @@ impl<S: EventStore> Engine<S> {
             error: e.cause.clone(),
         });
         self.failures.push(crate::engine::SceneFailure::of(id, e));
+    }
+
+    /// Moves the attack records of the scene's fight moments into the world's ledger (p6 8.1), so a
+    /// saved and reopened world holds them. A record that clashes with a kept one under the same id
+    /// is refused by the ledger and recorded as a gap.
+    pub(crate) fn keep_attacks(&mut self, scene: &mut we_links::scene::Scene) {
+        let moment = std::mem::take(&mut scene.attacks);
+        for rec in moment.iter() {
+            if let Err(e) = self.st.attacks.insert(rec.clone()) {
+                self.gap("world.scene.attack_ledger", e);
+            }
+        }
     }
 
     /// Closes a scene (w3 3.18): link end point, fold-back, release of the cast.

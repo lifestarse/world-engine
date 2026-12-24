@@ -121,3 +121,25 @@ Checked against the tree (integration v2). Contract lines are crates/we-contract
     (layer 2, while we-mind is layer 3). So the rule cannot move into KernelPorts::morale. In the intended design
     (ARCHITECTURE.md:214), FightPorts::morale is the hook and we-links implements it. A contract-level
     `MoraleMods`, or passing the fight's events with a stream (item 6), would be a we-contracts change.
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
+
+- RESOLVED: item 2 (REQ-FIGHT-2). `CombatantInfo.hungry` and `CombatantInfo.eats: BTreeSet<DietItem>` (we-contracts
+  fight.rs, `DietItem::{Sapient, Species}`). `strike::wants_to_attack`, `predicates::hunting` (options and the resolver's
+  beast-attack dispatch) read them. `FightCtx.beasts`, `BeastDrive` and `Prey` are gone. we-links fills them in
+  `open_fight` and refreshes them in `refresh_bodies` (a beast fed since is sated). Behaviour change: only a hungry beast
+  closes in with `beast_attack`; before, every scene beast did (every scene beast had a drive entry). Tests
+  `beast_hunger_and_diet_come_from_the_fighter_info`, we-links `fight_info_carries_the_beast_drive`.
+  Not done: `species_card` (s10 2.8). The contract has no SpeciesCard type yet (see REQ-COSMOS-3 SpeciesProfile).
+- RESOLVED: item 8 (REQ-FIGHT-8). `WeaponRecord.skill`, `contact_cm2` and `range_m: Option<f64>` (`is_ranged()`).
+  `kernel::record_of` fills them from the we-checks catalogue row. `FightCtx.ranged`, `RangedSpec` and
+  `KernelPorts::ranged_specs` are gone; the strike event's `ranged.max_range_m` is the record's `reach_m`. Test
+  `kernel_weapon_record_carries_the_catalogue_row`.
+- RESOLVED (we-checks round 4 item 4, REQ-CHECKS-4-LEDGER): `KernelPorts::strike_wound` uses `Judge::attack_logged`
+  into `KernelPorts.attacks` (a RefCell: ports answer through `&self`) and `resolve_damage_by_id`. `take_attacks`
+  hands the records over. Test `kernel_strike_logs_every_attack`.
+- FIXED (found by the ledger): a free strike used the key `("strike", m, att, def)` of the attacker's own strike at the
+  same foe in the same moment, so both blows rolled the same dice (one exchange, two blows). A free strike is now
+  keyed `("free_strike", m, att, def)`. Test `free_strike_is_its_own_exchange`.
+- CHANGED (we-body item 10): `rescue::aid` sends `Effect::Aid` only for the wounds the port's sheet changed, not for
+  every bleeding wound.

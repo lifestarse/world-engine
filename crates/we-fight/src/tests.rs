@@ -3,18 +3,18 @@
 use crate::catalog::MoveKind;
 use crate::codes::Code;
 use crate::controller::{choose_moves, DefaultController, FightController};
-use crate::ctx::{BeastDrive, Cx, FightCtx, Prey};
+use crate::ctx::{Cx, FightCtx};
 use crate::kernel::KernelPorts;
 use crate::ops::{apply, cond, ck, Op};
 use crate::outcome::outcome;
 use crate::resolve::{resolve_moment, MomentResult};
 use crate::stub::{sheet, StubPorts};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::TargetRef;
 use we_contracts::body::BodyEnv;
 use we_contracts::effect::Effect;
 use we_contracts::fight::*;
-use we_contracts::keys::{ItemId, SideId, WeaponKey, ZoneId};
+use we_contracts::keys::{ItemId, SideId, SpeciesId, WeaponKey, ZoneId};
 use we_contracts::scales::*;
 use we_core::geo::Xy;
 use we_core::id::{ActorId, CreatureId, PersonId, WorldSeed};
@@ -50,7 +50,7 @@ fn state(rows: &[(u64, f64, f64, u64)]) -> FightState {
     for (n, x, y, s) in rows {
         let a = p(*n);
         st.bodies.insert(a, sheet(a));
-        st.info.insert(a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None });
+        st.info.insert(a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None, hungry: false, eats: BTreeSet::new() });
         st.sides.insert(a, SideId(*s));
         st.gear.insert(a, Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
         st.arena.pos.insert(a, Xy::new(*x, *y));
@@ -607,18 +607,52 @@ fn beast_hunts_with_natural_weapon() {
     st.bodies.insert(wolf, sheet(wolf));
     st.sides.insert(wolf, SideId(5));
     st.arena.pos.insert(wolf, Xy::new(6.0, 0.0));
-    st.info.insert(wolf, CombatantInfo { kind: CombatantKind::Beast, width_m: Some(0.4), species: None, natural_weapons: vec![WeaponKey::new("teeth").unwrap()], buoyancy_n: None });
+    let eats: BTreeSet<DietItem> = [DietItem::Sapient].into_iter().collect();
+    st.info.insert(wolf, CombatantInfo { kind: CombatantKind::Beast, width_m: Some(0.4), species: None, natural_weapons: vec![WeaponKey::new("teeth").unwrap()], buoyancy_n: None, hungry: true, eats });
     let mut ports = StubPorts::default();
     ports.sectors.insert((p(1), wolf), RelRaw::Rear);
-    let mut drive = BeastDrive { hungry: true, ..BeastDrive::default() };
-    drive.eats.insert(Prey::Sapient);
-    let c = ctx().with_beast(wolf, drive);
+    let c = ctx();
     let cxx = cx(&ports, &c, 0);
     assert_eq!(crate::strike::choose_prey(&cxx, &st, wolf), Some(p(1)));
     let m = DefaultController.choose(&cxx, &st, wolf).unwrap();
     let r = run(&st, vec![(wolf, m)], &ports, &c);
     assert_eq!(has(&r, Code::BeastAttack, Some(wolf)), 1);
     assert_eq!(r.state.bodies[&p(1)].wounds.len(), 1, "{:?}", r.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>());
+}
+
+/// REQ-FIGHT-2: hunger and diet are the fighter's own info (s10 2.8 FighterInfo), carried by the state.
+#[test]
+fn beast_hunger_and_diet_come_from_the_fighter_info() {
+    let mut st = state(&[(1, 0.0, 0.0, 1)]);
+    let wolf = ActorId::Creature(CreatureId(9));
+    st.bodies.insert(wolf, sheet(wolf));
+    st.sides.insert(wolf, SideId(5));
+    st.arena.pos.insert(wolf, Xy::new(6.0, 0.0));
+    let eats: BTreeSet<DietItem> = [DietItem::Sapient].into_iter().collect();
+    st.info.insert(wolf, CombatantInfo { kind: CombatantKind::Beast, width_m: Some(0.4), species: None, natural_weapons: vec![WeaponKey::new("teeth").unwrap()], buoyancy_n: None, hungry: true, eats });
+    let mut ports = StubPorts::default();
+    ports.sectors.insert((p(1), wolf), RelRaw::Rear);
+    let c = ctx();
+    let cxx = cx(&ports, &c, 0);
+    // the drive survives the state's wire form
+    let back: FightState = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+    assert_eq!(back, st);
+    assert_eq!(crate::strike::choose_prey(&cxx, &back, wolf), Some(p(1)));
+    // the same strike order of the hungry wolf is a beast attack that closes in
+    let r = run(&st, vec![mv(wolf, MoveKind::Strike, at(p(1)), TargetKind::Enemy)], &ports, &c);
+    assert_eq!(has(&r, Code::BeastAttack, Some(wolf)), 1);
+    // a sated wolf does not hunt, and its strike at 6 m is a plain strike out of reach
+    let mut sated = st.clone();
+    sated.info.get_mut(&wolf).unwrap().hungry = false;
+    assert_eq!(crate::strike::choose_prey(&cxx, &sated, wolf), None);
+    let r = run(&sated, vec![mv(wolf, MoveKind::Strike, at(p(1)), TargetKind::Enemy)], &ports, &c);
+    assert_eq!(has(&r, Code::BeastAttack, Some(wolf)), 0);
+    assert_eq!(r.state.arena.pos[&wolf], st.arena.pos[&wolf], "a sated beast does not close in: {:?}", r.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>());
+    assert!(r.state.bodies[&p(1)].wounds.is_empty());
+    // a hungry wolf that eats only deer leaves the person alone
+    let mut picky = st.clone();
+    picky.info.get_mut(&wolf).unwrap().eats = [DietItem::Species(SpeciesId::of_fauna(WorldSeed(1), "deer"))].into_iter().collect();
+    assert_eq!(crate::strike::choose_prey(&cxx, &picky, wolf), None);
 }
 
 #[test]
@@ -700,6 +734,36 @@ fn kernel_strike_uses_checks_kernel() {
     assert!(hits > 0 && hits < 30, "{hits}");
 }
 
+/// REQ-CHECKS-4-LEDGER (p6 8.1): every kernel strike is logged in the ports' attack ledger and its damage
+/// is resolved by id from it; the records leave the ports through `take_attacks` and survive the wire.
+#[test]
+fn kernel_strike_logs_every_attack() {
+    let ports = KernelPorts::new(Stream::root(WorldSeed(3)));
+    let (a, d) = (sheet(p(1)), sheet(p(2)));
+    let spec = StrikeSpec { weapon: WeaponKey::new("sword").unwrap(), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor: vec![], distance_m: 1.0 };
+    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default() };
+    let mut results = Vec::new();
+    for i in 0..12u64 {
+        results.push(ports.strike_wound(&a, &d, &spec, Stream::root(WorldSeed(i)), &env).value().unwrap());
+    }
+    let ledger = ports.take_attacks();
+    assert_eq!(ledger.len(), results.len(), "one record per strike");
+    assert!(ports.attacks.borrow().is_empty(), "take_attacks empties the ports' ledger");
+    let hits = ledger.iter().filter(|r| r.hit()).count();
+    assert_eq!(hits, results.iter().filter(|r| r.hit).count());
+    assert!(hits > 0);
+    for rec in ledger.iter() {
+        assert!(rec.verify());
+        assert_eq!((rec.attacker(), rec.defender()), (p(1), p(2)));
+    }
+    // the same strike again is the same record: the ledger keeps one
+    ports.strike_wound(&a, &d, &spec, Stream::root(WorldSeed(0)), &env).value().unwrap();
+    ports.strike_wound(&a, &d, &spec, Stream::root(WorldSeed(0)), &env).value().unwrap();
+    assert_eq!(ports.take_attacks().len(), 1);
+    let back: we_checks::combat::AttackLedger = serde_json::from_str(&serde_json::to_string(&ledger).unwrap()).unwrap();
+    assert_eq!(back, ledger);
+}
+
 #[test]
 fn public_view_and_facts() {
     let st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
@@ -717,22 +781,27 @@ fn public_view_and_facts() {
 
 // ---- pass 2: ranged weapons, wet mass, world moves, body-environment events, kernel water and proptests
 
-fn bow_state() -> (FightState, StubPorts, BTreeMap<WeaponKey, crate::ctx::RangedSpec>) {
+fn bow_state() -> (FightState, StubPorts) {
     let mut st = state(&[(1, 0.0, 0.0, 1), (2, 30.0, 0.0, 2)]);
     let mut ports = StubPorts::default();
-    let bow = WeaponRecord { key: WeaponKey::new("bow").unwrap(), mass_kg: 0.06, speed_m_s: 55.0, reach_m: 220.0, kind: WoundKind::Pierce };
+    let bow = WeaponRecord { key: WeaponKey::new("bow").unwrap(), skill: SkillId::ARCHERY, mass_kg: 0.06, speed_m_s: 55.0, contact_cm2: 0.3, reach_m: 220.0, range_m: Some(60.0), kind: WoundKind::Pierce };
     ports.weapons.insert(bow.key.clone(), bow.clone());
     st.items.insert(ItemId(5), FightItem { kind: FightItemKind::Weapon, weapon: Some(bow.key.clone()), mass_kg: 1.0, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
     st.gear.get_mut(&p(1)).unwrap().hands[0] = Some(ItemId(5));
-    let mut r = BTreeMap::new();
-    r.insert(bow.key, crate::ctx::RangedSpec { range_m: 60.0, max_range_m: 220.0 });
-    (st, ports, r)
+    (st, ports)
+}
+
+/// The same bow record without its missile range: a melee weapon of 220 m reach.
+fn as_melee(ports: &StubPorts) -> StubPorts {
+    let mut melee = ports.clone();
+    melee.weapons.get_mut(&WeaponKey::new("bow").unwrap()).unwrap().range_m = None;
+    melee
 }
 
 #[test]
 fn ranged_strike_at_distance_and_point_blank() {
-    let (st, ports, ranged) = bow_state();
-    let c = ctx().with_ranged(ranged);
+    let (st, ports) = bow_state();
+    let c = ctx();
     let r = run(&st, vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)], &ports, &c);
     assert_eq!(has(&r, Code::OutOfReach, Some(p(1))), 0, "{:?}", r.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>());
     let hit = r.events.iter().find(|e| matches!(e.code.as_str(), "hit" | "miss" | "dodged" | "parried")).expect("a shot");
@@ -745,38 +814,47 @@ fn ranged_strike_at_distance_and_point_blank() {
     let r = run(&close, vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)], &ports, &c);
     let hit = r.events.iter().find(|e| matches!(e.code.as_str(), "hit" | "miss" | "dodged" | "parried")).expect("a shot");
     assert_eq!(hit.data.get()["point_blank"], serde_json::json!(true));
-    // without the ranged table the same record is melee: 30 m is still within its 220 m reach_m
+    // without range_m the same record is melee: 30 m is still within its 220 m reach_m
     let cxx = cx(&ports, &c, 0);
     assert!(crate::predicates::wields_ranged(&cxx, &st, p(1)));
     assert!((crate::predicates::melee_reach(&cxx, &st, p(1)).value().unwrap() - 0.7).abs() < 1e-9);
-    let plain = ctx();
-    let cxp = cx(&ports, &plain, 0);
+    let melee = as_melee(&ports);
+    let cxp = cx(&melee, &c, 0);
     assert!(!crate::predicates::wields_ranged(&cxp, &st, p(1)));
     assert!((crate::predicates::melee_reach(&cxp, &st, p(1)).value().unwrap() - 220.0).abs() < 1e-9);
 }
 
 #[test]
 fn ranged_wielder_gets_no_free_strike() {
-    let (mut st, ports, ranged) = bow_state();
+    let (mut st, ports) = bow_state();
     st.arena.pos.insert(p(2), Xy::new(5.0, 0.0));
-    let c = ctx().with_ranged(ranged.clone());
+    let c = ctx();
     let cxx = cx(&ports, &c, 0);
     let evs = crate::strike::free_strikes(&cxx, &st, p(2), &mut BTreeMap::new());
     assert!(evs.is_empty(), "a bow does not threaten 5 m around its holder");
-    let plain = ctx();
-    let cxp = cx(&ports, &plain, 0);
+    let melee = as_melee(&ports);
+    let cxp = cx(&melee, &c, 0);
     let evs = crate::strike::free_strikes(&cxp, &st, p(2), &mut BTreeMap::new());
     assert!(!evs.is_empty(), "as melee its 220 m reach would threaten");
 }
 
 #[test]
-fn kernel_ranged_table_lists_missiles() {
+/// REQ-FIGHT-8: the kernel's weapon record carries the catalogue row's skill, contact area and missile range.
+fn kernel_weapon_record_carries_the_catalogue_row() {
     let k = KernelPorts::new(Stream::root(WorldSeed(1)));
-    let t = k.ranged_specs();
-    let bow = t.get(&WeaponKey::new("longbow_arrow").unwrap()).expect("longbow in the standard catalogue");
-    assert!(bow.max_range_m >= bow.range_m && bow.range_m > 0.0);
-    assert!(!t.contains_key(&WeaponKey::new("sword").unwrap()));
-    assert!((k.weapon(&WeaponKey::new("longbow_arrow").unwrap()).value().unwrap().reach_m - bow.max_range_m).abs() < 1e-9);
+    let row = k.catalog.weapon("longbow_arrow").expect("longbow in the standard catalogue").clone();
+    let bow = k.weapon(&WeaponKey::new("longbow_arrow").unwrap()).value().unwrap();
+    assert_eq!(bow.range_m, row.range_m);
+    assert!(bow.range_m.is_some_and(|r| r > 0.0 && bow.reach_m >= r));
+    assert!((bow.reach_m - row.max_range().unwrap()).abs() < 1e-9);
+    assert_eq!(bow.skill, row.skill);
+    assert!((bow.contact_cm2 - row.contact_cm2).abs() < 1e-12);
+    let sword_row = k.catalog.weapon("sword").unwrap().clone();
+    let sword = k.weapon(&WeaponKey::new("sword").unwrap()).value().unwrap();
+    assert_eq!(sword.range_m, None);
+    assert!(!sword.is_ranged());
+    assert_eq!(sword.skill, sword_row.skill);
+    assert!((sword.contact_cm2 - sword_row.contact_cm2).abs() < 1e-12);
 }
 
 #[test]
@@ -1291,6 +1369,23 @@ fn cold_shock_costs_the_reaction_for_free_strikes() {
     assert_eq!(has(&r, Code::ColdShock, Some(p(2))), 1);
     assert_eq!(has(&r, Code::FreeStrike, Some(p(2))), 0, "gasping: no reaction left");
     assert!(r.ops.iter().any(|o| matches!(o, Op::Turn(a, t) if *a == p(2) && t.reaction == 0)));
+}
+
+/// A free strike is its own exchange: the attacker's strike and his free strike at the same leaver in one
+/// moment are two records of the attack ledger with their own dice (they once shared the strike key).
+#[test]
+fn free_strike_is_its_own_exchange() {
+    let st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
+    let ports = KernelPorts::new(Stream::root(WorldSeed(5)));
+    let c = ctx();
+    let moves = vec![mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy), mv(p(1), MoveKind::Retreat, at(p(2)), TargetKind::Enemy)];
+    let r = resolve_moment(&st, &moves.into_iter().collect(), &c, &ports).expect("resolves");
+    let blows = r.events.iter().filter(|e| e.actor == Some(p(2)) && matches!(e.code.as_str(), "hit" | "miss" | "dodged" | "parried")).count();
+    assert_eq!(blows, 2, "{:?}", r.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>());
+    let ledger = ports.take_attacks();
+    assert_eq!(ledger.len(), 2, "two blows, two exchanges");
+    let keys: BTreeSet<_> = ledger.iter().map(|x| x.key()).collect();
+    assert_eq!(keys.len(), 2);
 }
 
 #[test]

@@ -96,3 +96,15 @@ the type or implement `Ord` by `value()` before other crates start sorting by de
   `combat::advance_bleeding` loses no blood from a limb wound under a tourniquet. `validate` refuses an entry with no
   matching wound, or `healed` outside 0..=1. we-body can now fill `wound_care` in `actor_sheet` and stop baking healing and
   tourniquets into the body. `caps::bake` is still needed for state, old wounds and shock.
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
+
+- RESOLVED: item 4, provenance (REQ-CHECKS-4-LEDGER). we-fight `KernelPorts::strike_wound` now calls `attack_logged`
+  and `resolve_damage_by_id`. The records go from the ports to `Scene.attacks` (we-links `run_moment`), and then into
+  `WorldState.attacks` after every scene moment (we-world `Engine::keep_attacks`). A clash under one id is a gap
+  (`fight.attack_ledger` / `world.scene.attack_ledger`), never dropped silently. The world ledger is saved with the
+  state (skipped while empty, so worlds without a fight keep their bytes). Tests: we-fight
+  `kernel_strike_logs_every_attack`, we-links `fight_moments_log_their_attacks`, we-world
+  `the_attack_ledger_is_kept_and_reopens` (replay and snapshot reopen give the same records and fingerprint).
+  Open: the ledger grows by one record per blow and is never pruned. A retention rule (for example dropping records
+  of closed scenes once their damage is in the log) would be an owner decision.

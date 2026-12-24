@@ -62,6 +62,13 @@ fn spec_at<S: we_core::record::EventStore>(
 /// A controller who attacks every moment: the first fight row aimed at somebody, else the first
 /// fight row, else wait.
 fn fight_run(seed: u64) -> (we_core::canon::Hash128, Vec<WorldEvent>, Vec<String>) {
+    let (e, verbs) = fight_world(seed);
+    let evs = e.god().events_of::<WorldEvent>().unwrap();
+    (fingerprint_of(&e), evs, verbs)
+}
+
+/// The world after `fight_run`'s fight, with the menu verbs seen.
+fn fight_world(seed: u64) -> (Engine<MemStore>, Vec<String>) {
     let mut e = bare(seed, 4);
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
@@ -100,8 +107,30 @@ fn fight_run(seed: u64) -> (we_core::canon::Hash128, Vec<WorldEvent>, Vec<String
         }
     }
     e.run_until_decision(Span::minutes(5)).unwrap();
-    let evs = e.god().events_of::<WorldEvent>().unwrap();
-    (fingerprint_of(&e), evs, verbs)
+    (e, verbs)
+}
+
+/// REQ-CHECKS-4-LEDGER (p6 8.1): the fight's attacks are kept in the world's attack ledger, and a
+/// reopened world (from its closing snapshot, or replayed from its log) holds the same records and
+/// gives the same fingerprint.
+#[test]
+fn the_attack_ledger_is_kept_and_reopens() {
+    let (e, _) = fight_world(71);
+    let kept = e.god().state().attacks.clone();
+    assert!(!kept.is_empty(), "the fight's blows are in the world's ledger");
+    assert!(kept.iter().all(|r| r.verify()));
+    let fp = fingerprint_of(&e);
+    // no close: the world is replayed from its log
+    let replayed = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!(replayed.god().state().attacks, kept);
+    assert_eq!(fingerprint_of(&replayed), fp);
+    // closed: the world loads from its closing snapshot
+    let (mut e, _) = fight_world(71);
+    e.close().unwrap();
+    let fp = fingerprint_of(&e);
+    let reopened = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!(reopened.god().state().attacks, kept);
+    assert_eq!(fingerprint_of(&reopened), fp);
 }
 
 #[test]

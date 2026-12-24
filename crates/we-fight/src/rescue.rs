@@ -167,7 +167,10 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
     };
     // Only a consumed item disappears (s10 5.10, FightItem.consumed).
     let consumed: Vec<Op> = if st.items.get(&item).is_some_and(|x| !x.consumed) { vec![] } else { vec![Op::ItemGone(item)] };
-    let effects: Vec<Effect> = sp.wounds.iter().filter(|w| w.bleed_ml_min > 0.0).map(|w| Effect::Aid { who: patient, wound: w.id, kind, ok: r.done }).collect();
+    // The world's body gets the aid of exactly the wounds the port treated (a failed bandage may still
+    // have slowed one: the body rule applies the factor of the check degree either way).
+    let treated = |w: &we_contracts::body::Wound| r.sheet.wounds.iter().find(|x| x.id == w.id).is_some_and(|x| x.bleed_ml_min != w.bleed_ml_min || x.treated != w.treated || x.tourniquet_s != w.tourniquet_s);
+    let effects: Vec<Effect> = sp.wounds.iter().filter(|w| treated(w)).map(|w| Effect::Aid { who: patient, wound: w.id, kind, ok: r.done }).collect();
     if r.done {
         (vec![Ev::new(Code::Aided, m).actor(helper).target(pt).data(json!({"kind": kind.key(), "item": item.0})).op(Op::Sheet(patient, r.sheet)).ops(consumed)], effects)
     } else {

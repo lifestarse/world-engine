@@ -4,7 +4,7 @@
 //! resolver only orchestrates: cover interception, side, awareness, defense choice and reaction budget.
 
 use crate::codes::{Code, Sound};
-use crate::ctx::{Cx, Prey};
+use crate::ctx::Cx;
 use crate::defense::{body_width, gap_ev, intercept_share};
 use crate::ops::{apply, Ev, Op};
 use crate::predicates::*;
@@ -48,6 +48,9 @@ fn defense_item(st: &FightState, a: ActorId) -> Option<ItemId> {
 /// defense).
 pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budgets, free: bool) -> Vec<Ev> {
     let m = cx.m;
+    // A free strike is a blow of its own: its dice never repeat the attacker's strike of the same moment
+    // at the same foe (two blows, two exchanges in the attack ledger).
+    let tag = if free { "free_strike" } else { "strike" };
     let tgt = Some(TargetRef::Actor(def));
     if !able(cx, st, att) {
         return vec![Ev::new(Code::NoOption, m).actor(att).target(tgt).data(json!({"key": "strike", "why": "not_able"}))];
@@ -67,7 +70,7 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
         return vec![Ev::new(Code::OutOfReach, m).actor(att).target(tgt).data(json!({"distance_m": d, "reach_m": w.reach_m, "weapon": w.key.as_str()}))];
     }
     // \[NEW\] A missile shot at a foe within arm reach is awkward (FightParams.point_blank_disadvantage).
-    let ranged = cx.ctx.ranged.get(&w.key).copied();
+    let ranged = w.range_m;
     let point_blank = ranged.is_some() && arm_reach(cx, st, att).value().is_some_and(|r| d <= r + 1e-9);
     let mut out = Vec::new();
     // 2. cover
@@ -140,7 +143,7 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
         armor,
         distance_m: d,
     };
-    let r = match cx.p.strike_wound(sa, sd, &spec, cx.key(("strike", m, att, defender)), &st.env) {
+    let r = match cx.p.strike_wound(sa, sd, &spec, cx.key((tag, m, att, defender)), &st.env) {
         Known::Value(r) => r,
         Known::Gap(g) => {
             out.push(gap_ev(cx, &g, Some(att)));
@@ -152,7 +155,7 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
         "defense": defense.map(|x| x.key()), "defense_item": def_item.map(|i| i.0),
         "p_hit": f64::from(r.attack.target) / 100.0, "mass_kg": w.mass_kg, "speed_m_s": w.speed_m_s, "reach_m": w.reach_m,
         "distance_m": d, "free": free,
-        "ranged": ranged.map(|r| json!({"range_m": r.range_m, "max_range_m": r.max_range_m})), "point_blank": point_blank,
+        "ranged": ranged.map(|r| json!({"range_m": r, "max_range_m": w.reach_m})), "point_blank": point_blank,
     });
     let dt = Some(TargetRef::Actor(defender));
     if r.hit {
@@ -228,21 +231,21 @@ pub fn free_strikes(cx: &Cx, st: &FightState, leaver: ActorId, b: &mut Budgets) 
 }
 
 /// The diet kind of a prey.
-fn prey_kind(st: &FightState, prey: ActorId) -> Option<Prey> {
+fn prey_kind(st: &FightState, prey: ActorId) -> Option<DietItem> {
     let info = st.info.get(&prey);
     match info.map(|i| i.kind) {
-        Some(CombatantKind::Beast) => info.and_then(|i| i.species).map(Prey::Species),
-        _ => Some(Prey::Sapient),
+        Some(CombatantKind::Beast) => info.and_then(|i| i.species).map(DietItem::Species),
+        _ => Some(DietItem::Sapient),
     }
 }
 
-/// Hungry, both able, prey in the diet, prey noticed (s10 5.11).
+/// Hungry, both able, prey in the diet, prey noticed (s10 5.11; hunger and diet are FighterInfo's).
 pub fn wants_to_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId) -> Known<bool> {
-    let Some(drive) = cx.ctx.beasts.get(&beast) else { return Known::Value(false) };
-    if !drive.hungry || !able(cx, st, beast) || !able(cx, st, prey) {
+    let Some(info) = st.info.get(&beast) else { return Known::Value(false) };
+    if !hunting(st, beast) || !able(cx, st, beast) || !able(cx, st, prey) {
         return Known::Value(false);
     }
-    if !prey_kind(st, prey).is_some_and(|k| drive.eats.contains(&k)) {
+    if !prey_kind(st, prey).is_some_and(|k| info.eats.contains(&k)) {
         return Known::Value(false);
     }
     noticed(cx, st, beast, prey, false)

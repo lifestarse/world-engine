@@ -165,7 +165,7 @@ pub fn candidates(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind, kind: Targe
     };
     // distance filters
     // A hunting beast closes in before it bites (s10 5.11), so its strike is not limited to reach.
-    let hunting = k == MoveKind::Strike && is_beast(st, a) && cx.ctx.beasts.contains_key(&a);
+    let hunting = k == MoveKind::Strike && hunting(st, a);
     if (e.needs.reach && !hunting) || e.needs.adjacent {
         let limit = if e.needs.reach { reach(cx, st, a).value() } else { arm_reach(cx, st, a).value() };
         out.retain(|t| {

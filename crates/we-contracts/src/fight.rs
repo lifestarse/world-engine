@@ -203,6 +203,22 @@ pub struct CombatantInfo {
     pub natural_weapons: Vec<WeaponKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buoyancy_n: Option<f64>,
+    /// s10 2.8 FighterInfo.hungry: a beast that hunts now (s10 5.11 wants_to_attack). A hungry beast
+    /// closes on its prey before it strikes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hungry: bool,
+    /// s10 2.8 FighterInfo.eats: what a beast preys on (s10 5.11 "prey kind in diet").
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub eats: BTreeSet<DietItem>,
+}
+
+/// One entry of a beast's diet (s10 2.8 DietItem).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DietItem {
+    /// Persons (the "Sapient" of the diet lists).
+    Sapient,
+    Species(SpeciesId),
 }
 
 /// Gear of a combatant.
@@ -613,10 +629,26 @@ pub struct MoraleResult {
 #[serde(deny_unknown_fields)]
 pub struct WeaponRecord {
     pub key: WeaponKey,
+    /// The skill the weapon is used with (s10 2.8 WeaponRec.skill).
+    pub skill: SkillId,
     pub mass_kg: f64,
     pub speed_m_s: f64,
+    /// Striking surface, cm2 (s10 2.8 WeaponRec.contact_cm2).
+    pub contact_cm2: f64,
+    /// Longest strike distance, m: the melee reach, or the maximum range of a missile weapon.
     pub reach_m: f64,
+    /// Effective range of a missile weapon, m (s10 2.8 WeaponRec.range_m); None = melee (s10 5.5 step 1:
+    /// a weapon without range_m is out of reach beyond reach_m). A missile weapon does not engage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_m: Option<f64>,
     pub kind: WoundKind,
+}
+
+impl WeaponRecord {
+    /// A missile weapon (it has an effective range).
+    pub fn is_ranged(&self) -> bool {
+        self.range_m.is_some()
+    }
 }
 
 /// The ports of the fight resolver (s01 3.13 PORT_SIGNATURES). Every method is deterministic in its

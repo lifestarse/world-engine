@@ -69,3 +69,17 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
   implementation.
 - FIXED: the `hold_in_water` doc line sits on `hold_in_water` again (round 4 had put it on `faint_from_fight`).
 - OPEN: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10.
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
+
+- PARTLY: item 10 (REQ-BODY-10). The port signature is unchanged: the scene holds the fighters' sheets, not their
+  bodies, and we-fight (layer 2) cannot see we-body. Instead, we-links `ScenePorts::aid` now follows the
+  `Body::aid_by` rule (`fight::aid_by_body_rule`). The helper is the we-checks actor of his sheet and must be able to
+  act. It takes the worst bleeder (`aid_target`). A bandage uses the helper's surgery check with an improvised tool and
+  `bandage_factor` of the degree (severity-5 floor). A tourniquet covers the whole limb. Press uses `PRESS_FACTOR`.
+  we-fight `rescue::aid` then sends `Effect::Aid` only for the treated wound, so the world's `Body::aid` treats the
+  same wound. Tests: we-links `scene_aid_follows_the_body_rule` and
+  `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`.
+  Still open: the bleeding while the helper works (aid_by's press for `seconds`) is left to the world's body tick.
+  `Effect::Aid` carries `ok`, not the check degree, so the world applies the Success/Failure factor, not the rolled
+  degree. Removing that gap needs `Effect::Aid { degree }` (we-contracts) or the fight holding the patient bodies.
