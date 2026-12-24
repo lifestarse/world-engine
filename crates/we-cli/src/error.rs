@@ -101,6 +101,7 @@ impl From<LoadError> for CliError {
         let d = e.to_string();
         match e {
             LoadError::VersionMismatch { .. } => CliError::new(EXIT_VERSION, "version_mismatch", d),
+            LoadError::NamesGenerator { .. } => CliError::new(EXIT_VERSION, "names_generator", d),
             LoadError::Store(s) => CliError::from(s),
             LoadError::Empty => CliError::runtime("empty", d),
             LoadError::Snapshot(_) => CliError::verify("snapshot", d),
@@ -243,6 +244,12 @@ mod tests {
             CliError::from(LoadError::Drift("d".into())).exit,
             EXIT_VERIFY
         );
+        // A save of another names generator is a build mismatch, with its own stable code (s05 8.10).
+        let ng = CliError::from(LoadError::NamesGenerator {
+            save: we_core::canon::Hash128::ZERO,
+            engine: we_core::canon::Hash128::ZERO,
+        });
+        assert_eq!((ng.exit, ng.code.as_ref()), (EXIT_VERSION, "names_generator"));
         assert_eq!(CliError::from(LoadError::Empty).exit, EXIT_RUNTIME);
         assert_eq!(
             CliError::from(GenesisError::Config("c".into())).exit,
