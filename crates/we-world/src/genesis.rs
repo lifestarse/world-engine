@@ -1433,6 +1433,7 @@ mod tests {
     /// [`settle_new`] and the engine into the event record.
     #[test]
     fn an_unnameable_resident_materialised_later_is_a_logged_gap() {
+        use we_core::event::GapReported;
         use we_core::id::EventSeq;
         let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
         spec.persons = 2000;
@@ -1445,16 +1446,20 @@ mod tests {
         let who = we_sim::det::person_id(e.st.seed, &format!("genesis.hh.{}.head", RESIDENT_WINDOW - 1));
         e.attach(who, crate::control::ControlMode::External).unwrap();
         e.commit(false, false).unwrap();
+        // The record keeps a gap as `core.gap`, with the code and its subject apart
+        // (`we_sim::events::to_event`), not as a `sim.event` row.
         let mut gaps = Vec::new();
         for (_, ev) in e.god().events(EventSeq(head.0 + 1), e.head()).unwrap() {
-            if let Some(SimEvent::Gap { code }) = ev.decode::<SimEvent>().unwrap() {
-                gaps.push(code);
+            if let Some(g) = ev.decode::<GapReported>().unwrap() {
+                if g.code == we_sim::vital::NAME_GAP {
+                    gaps.push(g.subject.expect("a name gap says who has no name"));
+                }
             }
         }
         let mut unnamed = 0;
         for (pid, p) in e.st.people.iter().filter(|(id, _)| !before.contains(id)) {
-            let code = format!("{}:{pid:?}:", we_sim::vital::NAME_GAP);
-            let n = gaps.iter().filter(|c| c.starts_with(&code)).count();
+            let subject = format!("{pid:?}:");
+            let n = gaps.iter().filter(|s| s.starts_with(&subject)).count();
             assert_eq!(n, usize::from(p.core.name.is_none()), "{pid:?}: {:?} {gaps:?}", p.core.name);
             unnamed += n;
         }
