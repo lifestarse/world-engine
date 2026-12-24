@@ -30,7 +30,7 @@ pub struct NBodyOpts {
     pub integrator: Integrator,
     /// None: period of a circular orbit at the innermost pericentre / 20 (p2 7.2 fixed).
     pub dt_yr: Option<f64>,
-    /// Relative tolerance of the adaptive integrator.
+    /// Relative tolerance of the adaptive integrator (finite and > 0).
     pub tolerance: f64,
     /// Scale of each planet's initial semi-major axis (calibration).
     pub a_scale: BTreeMap<String, f64>,
@@ -227,8 +227,25 @@ fn helio_accel(gm_star: f64, gm: &[f64], r: &[V]) -> Vec<V> {
         .collect()
 }
 
-/// Generic adaptive Dormand-Prince 5(4) for y' = f(t, y) on [t0, t1].
-pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], t1: f64, tol: f64, h0: f64) -> (Vec<f64>, f64) {
+/// Trial steps (accepted or not) one [`dormand_prince`] call may take.
+const DP_MAX_STEPS: u64 = 10_000_000;
+
+/// Generic adaptive Dormand-Prince 5(4) for y' = f(t, y) on [t0, t1]. Returns y(t1) and the
+/// next step size to try. It is an error if t1 cannot be reached: the step underflows (a
+/// singularity, a non-finite derivative or a tolerance below round-off) or the step limit runs out.
+pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], t1: f64, tol: f64, h0: f64) -> AstroResult<(Vec<f64>, f64)> {
+    dormand_prince_limited(f, t0, y0, t1, tol, h0, DP_MAX_STEPS)
+}
+
+fn dormand_prince_limited(
+    f: &dyn Fn(f64, &[f64]) -> Vec<f64>,
+    t0: f64,
+    y0: &[f64],
+    t1: f64,
+    tol: f64,
+    h0: f64,
+    max_steps: u64,
+) -> AstroResult<(Vec<f64>, f64)> {
     const C: [f64; 7] = [0.0, 0.2, 0.3, 0.8, 8.0 / 9.0, 1.0, 1.0];
     const A: [[f64; 6]; 7] = [
         [0.0; 6],
@@ -241,16 +258,27 @@ pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], 
     ];
     const B5: [f64; 7] = [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0, 0.0];
     const B4: [f64; 7] = [5179.0 / 57600.0, 0.0, 7571.0 / 16695.0, 393.0 / 640.0, -92097.0 / 339200.0, 187.0 / 2100.0, 1.0 / 40.0];
+    let t0 = crate::error::number("t0", t0)?;
+    let t1 = crate::error::number("t1", t1)?;
+    let tol = crate::error::positive("tolerance", tol)?;
+    let h0 = crate::error::number("h0", h0)?;
     let n = y0.len();
     let mut y = y0.to_vec();
     let mut t = t0;
     let dir = if t1 >= t0 { 1.0 } else { -1.0 };
-    let mut h = h0.abs().max(1e-12) * dir;
-    let mut guard = 0u64;
-    while (t1 - t) * dir > 0.0 && guard < 10_000_000 {
-        guard += 1;
+    // The first step must advance t; from then on only the error control can make h underflow.
+    let mut h = h0.abs().max(1e-12).max(4.0 * f64::EPSILON * t0.abs()) * dir;
+    let mut steps = 0u64;
+    while (t1 - t) * dir > 0.0 {
+        if steps >= max_steps {
+            return Err(AstroError::BadParam("integration step limit reached before the end time"));
+        }
+        steps += 1;
         if (t + h - t1) * dir > 0.0 {
             h = t1 - t;
+        }
+        if t + h == t {
+            return Err(AstroError::BadParam("integration step underflow: singular or non-finite state, or tolerance too small"));
         }
         let mut k: Vec<Vec<f64>> = Vec::with_capacity(7);
         for s in 0..7 {
@@ -276,7 +304,9 @@ pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], 
             }
             y5[i] += h * d5;
             let scale = tol * (1.0 + y[i].abs().max(y5[i].abs()));
-            err = err.max((h * (d5 - d4)).abs() / scale);
+            let e = (h * (d5 - d4)).abs() / scale;
+            // A non-finite trial is rejected and retried with a smaller step (f64::max drops a NaN).
+            err = err.max(if e.is_nan() || !y5[i].is_finite() { f64::INFINITY } else { e });
         }
         if err <= 1.0 {
             t += h;
@@ -285,7 +315,7 @@ pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], 
         let factor = if err > 0.0 { (0.9 * math::powf(err, -0.2)).clamp(0.2, 5.0) } else { 5.0 };
         h *= factor;
     }
-    (y, h.abs())
+    Ok((y, h.abs()))
 }
 
 fn pack(states: &[StateVec]) -> Vec<f64> {
@@ -320,6 +350,7 @@ pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> Ast
         Some(d) => crate::error::positive("dt_yr", d)?,
         None => default_dt(sys, &states),
     };
+    let tolerance = crate::error::positive("tolerance", opts.tolerance)?;
     if times.windows(2).any(|w| w[1] < w[0]) || times.iter().any(|t| !t.is_finite() || *t < opts.t0_yr) {
         return Err(AstroError::BadParam("times must be finite, sorted and >= t0"));
     }
@@ -356,7 +387,7 @@ pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> Ast
             let mut h = dt / 4.0;
             for &target in times {
                 if target > t {
-                    let (ny, nh) = dormand_prince(&f, t, &y, target, opts.tolerance, h);
+                    let (ny, nh) = dormand_prince(&f, t, &y, target, tolerance, h)?;
                     y = ny;
                     h = nh;
                     t = target;
@@ -551,7 +582,7 @@ pub fn moon_stability_with(sys: &StarSystem, planet: &str, orbits: f64, with_sta
     let total = orbits * p_inner;
     for c in 1..=checks {
         let t1 = total * c as f64 / checks as f64;
-        let (ny, nh) = dormand_prince(&f, t, &y, t1, 1e-10, h);
+        let (ny, nh) = dormand_prince(&f, t, &y, t1, 1e-10, h)?;
         y = ny;
         h = nh;
         t = t1;
@@ -793,6 +824,50 @@ mod tests {
         let rep = planet_stability(&sys, 2000.0, 20).unwrap();
         assert_eq!(rep.crossing_frames, 0);
         assert_eq!(moon_stability(&sys, "Earth", 30.0).unwrap(), MoonStability::Stable);
+    }
+
+    #[test]
+    fn invalid_tolerance_and_times_are_errors() {
+        let sys = solar_system();
+        for integrator in [Integrator::DormandPrince, Integrator::WisdomHolman] {
+            for tolerance in [0.0, -1e-10, f64::NAN, f64::INFINITY] {
+                match integrate_nbody(&sys, &[50.0], &NBodyOpts { integrator, tolerance, ..NBodyOpts::default() }) {
+                    Err(AstroError::Invalid(e)) => assert_eq!(e.field, "tolerance"),
+                    other => panic!("{integrator:?}, tolerance {tolerance}: {other:?}"),
+                }
+            }
+        }
+        let f = |_: f64, y: &[f64]| vec![y[0]];
+        for tol in [0.0, -1e-10, f64::NAN] {
+            assert!(dormand_prince(&f, 0.0, &[1.0], 1.0, tol, 0.1).is_err(), "{tol}");
+        }
+        assert!(dormand_prince(&f, 0.0, &[1.0], f64::NAN, 1e-10, 0.1).is_err());
+        // A NaN span used to skip the integration and report the moons as stable.
+        assert!(moon_stability(&sys, "Earth", f64::NAN).is_err());
+    }
+
+    #[test]
+    fn dormand_prince_reaches_the_end_time_or_fails() {
+        let grow = |_: f64, y: &[f64]| vec![y[0]];
+        let (y, _) = dormand_prince(&grow, 0.0, &[1.0], 1.0, 1e-10, 1e-3).unwrap();
+        assert!((y[0] - math::exp(1.0)).abs() < 1e-8, "{}", y[0]);
+        // The step limit runs out before t1.
+        assert!(dormand_prince_limited(&grow, 0.0, &[1.0], 1.0, 1e-10, 1e-3, 3).is_err());
+        // y = 1 / (1 - t) has no value at t = 2.
+        assert!(dormand_prince(&|_, y| vec![y[0] * y[0]], 0.0, &[1.0], 2.0, 1e-10, 1e-3).is_err());
+        // No derivative after t = 0.5.
+        assert!(dormand_prince(&|t, _| vec![if t > 0.5 { f64::NAN } else { 1.0 }], 0.0, &[0.0], 1.0, 1e-10, 0.1).is_err());
+        // A first step below the resolution of t still advances.
+        let (y, _) = dormand_prince(&|_, _| vec![1.0], 1e9, &[0.0], 1e9 + 1.0, 1e-10, 1e-12).unwrap();
+        assert!((y[0] - 1.0).abs() < 1e-5, "{}", y[0]);
+    }
+
+    #[test]
+    fn dormand_prince_retries_a_non_finite_trial_step() {
+        // The first trial steps overshoot to y < 0, where the derivative is NaN.
+        let f = |_: f64, y: &[f64]| vec![if y[0] < 0.0 { f64::NAN } else { -50.0 * y[0] }];
+        let (y, _) = dormand_prince(&f, 0.0, &[1.0], 0.2, 1e-10, 1.0).unwrap();
+        assert!((y[0] - math::exp(-10.0)).abs() < 1e-8, "{}", y[0]);
     }
 
     #[test]
