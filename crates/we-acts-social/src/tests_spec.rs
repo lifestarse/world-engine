@@ -815,6 +815,7 @@ mod contract_spec {
                 SocEffect::Move { who: p(1), cls: "walk".into(), metres: 3.0, target: Some(Ent::Place(we_core::id::PlaceId(9))), up_m: 0.0, finished: false },
                 SocEffect::State { who: Ent::Item(ItemId(3)), key: "broken".into(), on: true, vals: Vals::new() },
                 SocEffect::State { who: Ent::Item(ItemId(3)), key: "spoiled".into(), on: true, vals: Vals::new() },
+                SocEffect::State { who: Ent::Item(ItemId(3)), key: "marked".into(), on: true, vals: Vals::new() },
                 SocEffect::State { who: Ent::Place(we_core::id::PlaceId(9)), key: "festive".into(), on: true, vals: Vals::new() },
                 SocEffect::Made { by: p(1), spec: "text".into(), on: Some(Ent::Item(ItemId(3))), vals: Vals::new() },
                 SocEffect::Made { by: p(1), spec: "figurine".into(), on: None, vals: Vals::new() },
@@ -832,13 +833,17 @@ mod contract_spec {
         assert!(e.iter().any(|x| matches!(x, Effect::PlaceState { .. })));
         assert!(e.iter().any(|x| matches!(x, Effect::Text { op: TextOp::Write, .. })));
         assert!(e.iter().any(|x| matches!(x, Effect::ItemMade { at, spec, .. } if at.0 == 9 && (spec.mass_kg - MADE_MASS_KG).abs() < 1e-12)));
-        // Kept: unknown need, the unfinished move, the item state with no contract scale.
-        assert_eq!(low.kept.len(), 3, "{:?}", low.kept);
+        // "spoiled" is the closed scale's Broken, as in we_acts::lower.
+        assert_eq!(e.iter().filter(|x| matches!(x, Effect::ItemState { to: ItemState::Broken, .. })).count(), 2, "{e:?}");
+        // REQ-ACTS-2: an open key goes to the entity-state store.
+        assert!(e.iter().any(|x| matches!(x, Effect::EntityState { entity: Ent::Item(ItemId(3)), to, .. } if to.as_str() == "marked")), "{e:?}");
+        // Kept: unknown need, the unfinished move.
+        assert_eq!(low.kept.len(), 2, "{:?}", low.kept);
         // Lossless: total rows accounted for.
         assert_eq!(low.effects.len() + low.kept.len(), o.effects.len());
         // Without a place the figurine is kept.
         let low2 = ctx_lower(&o, &mut SeqIds::default(), None);
-        assert_eq!(low2.kept.len(), 4);
+        assert_eq!(low2.kept.len(), 3);
     }
 
     #[test]

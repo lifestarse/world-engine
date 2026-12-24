@@ -167,6 +167,24 @@ fn entity_state_owner_and_trace_key_are_applied() {
     assert!(crate::effects::apply_effects(&mut st, &or, &[Effect::ItemOwner { item: we_core::id::ItemId(987_654), to: None }], None, at).is_err());
     crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: Some(tied), to: loose.clone() }], None, at).expect("untie");
     assert_eq!(st.entity_states.get(&EntityId::Item(item)), Some(&loose));
+    // One state per thing: a newer closed state replaces the open key, and the precheck knows it.
+    let wet = Effect::ItemState { item, from: None, to: ItemState::Wet };
+    let stale = Effect::EntityState { entity: EntityId::Item(item), from: Some(loose.clone()), to: loose.clone() };
+    assert!(crate::effects::apply_effects(&mut st, &or, &[wet.clone(), stale], None, at).is_err());
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), Some(&loose));
+    crate::effects::apply_effects(&mut st, &or, &[wet], None, at).expect("wet");
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), None);
+    // An unknown person has no state.
+    let nobody = EntityId::Actor(ActorId::Person(we_core::id::PersonId(987_654)));
+    assert!(crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: nobody, from: None, to: loose.clone() }], None, at).is_err());
+    // A used-up thing leaves no state behind.
+    let rag = ThingSpec { spec: SpecKey::new("rag").expect("key"), kind: ItemKind::Misc, mass_kg: 1.0, from: vec![], state: ItemState::Whole };
+    crate::effects::apply_effects(&mut st, &or, &[Effect::ItemMade { spec: rag.clone(), by: me, at: place }], None, at).expect("rag");
+    let old = st.items.at_place(place).iter().map(|i| i.id).find(|i| *i != item).expect("rag");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(old), from: None, to: loose.clone() }, Effect::ItemMade { spec: ThingSpec { from: vec![old], ..rag }, by: me, at: place }], None, at).expect("used");
+    assert!(st.items.get(old).is_none());
+    assert_eq!(st.entity_states.get(&EntityId::Item(old)), None);
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: None, to: loose.clone() }], None, at).expect("loose again");
     // The store survives a snapshot round trip.
     let back: WorldState = serde_json::from_slice(&st.snapshot().expect("snapshot")).expect("restore");
     assert_eq!(back.entity_states, st.entity_states);

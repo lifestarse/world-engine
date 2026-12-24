@@ -468,6 +468,12 @@ impl WorldState {
         }
     }
 
+    /// Takes an item out of the registry together with its open state key.
+    pub fn remove_item(&mut self, id: we_core::id::ItemId) -> Option<we_contracts::items::Item> {
+        self.entity_states.remove(&we_contracts::actions::EntityId::Item(id));
+        self.items.remove(id)
+    }
+
     /// Canonical JSON bytes of the whole state: the snapshot (ARCHITECTURE.md 8.2).
     pub fn snapshot(&self) -> SimResult<Vec<u8>> {
         canon::to_canon_bytes(self).map_err(|e| SimError::Snapshot(e.to_string()))

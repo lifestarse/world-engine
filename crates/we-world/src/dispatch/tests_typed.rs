@@ -274,6 +274,14 @@ fn social_mood_and_tie_rows_reach_the_mind() {
     let tie0 = e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0);
     e.apply_soc(&cls, &SocEffect::Tie { who: TargetRef::Actor(ActorId::Person(a)), toward: ActorId::Person(b), axis: TieAxis::Close, delta: 1 }, e.st.now);
     assert!(e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0) > tie0, "gaps {:?}", e.st.gaps);
+    // REQ-ACTS-2: a thing given up with no new owner loses its owner on the item record.
+    let me = ActorId::Person(a);
+    let place = e.st.whereabouts.place_of(me).unwrap();
+    let floor = we_contracts::items::ItemAt::Place { slot: we_contracts::scales::PlaceSlot::Place, holder: place, pos: None };
+    let spec = we_contracts::keys::SpecKey::new("bread").unwrap();
+    let id = e.st.items.create(&mut e.st.ids, we_contracts::scales::ItemKind::Food, spec, 0.5, we_contracts::scales::ItemSize::Small, floor, Some(me));
+    e.apply_soc(&cls, &SocEffect::Owner { item: TargetRef::Item(id), to: None }, e.st.now);
+    assert_eq!(e.st.items.get(id).map(|i| i.owner), Some(None), "gaps {:?}", e.st.gaps);
     // spec-mind-perc:F1: a stress mood reaches mood.stress_add (it used to be a gap).
     let now = e.st.now;
     let stress0 = e.st.people.get(a).unwrap().mind.stress_at(now.minute().0, &e.or.mind.mood);

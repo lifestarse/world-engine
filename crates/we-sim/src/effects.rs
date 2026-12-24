@@ -8,6 +8,7 @@ use crate::law::{record_offence, surrender, RawCase};
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::actions::EntityId;
 use we_contracts::effect::{Effect, Party, StoreOwner};
 use we_contracts::scales::NeedKey;
 use we_contracts::validate::Record;
@@ -46,7 +47,7 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
     let fail = |m: String| Err(SimError::Effects(m));
     let mut items: BTreeMap<we_core::id::ItemId, Option<IS>> = BTreeMap::new();
     let mut places: BTreeMap<we_core::id::PlaceId, Option<StateKeyOf>> = BTreeMap::new();
-    let mut ents: BTreeMap<we_contracts::actions::EntityId, StateKeyOf> = BTreeMap::new();
+    let mut ents: BTreeMap<EntityId, Option<StateKeyOf>> = BTreeMap::new();
     let mut whereis: BTreeMap<ActorId, SimWhere> = BTreeMap::new();
     let item_now = |items: &BTreeMap<we_core::id::ItemId, Option<IS>>, id: we_core::id::ItemId| -> Option<IS> {
         match items.get(&id) {
@@ -67,22 +68,24 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
                 Some(s) if from.is_some_and(|f| f != s) => return fail(format!("item {item:?} is not in the expected state")),
                 Some(_) => {
                     items.insert(*item, Some(*to));
+                    ents.insert(EntityId::Item(*item), None);
                 }
             },
             Effect::ItemMoved { item, .. } | Effect::ItemHidden { item, .. } | Effect::ItemOwner { item, .. } if item_now(&items, *item).is_none() => return fail(format!("no item {item:?}")),
             Effect::EntityState { entity, from, to } => {
-                if let we_contracts::actions::EntityId::Item(item) = entity {
-                    if item_now(&items, *item).is_none() {
-                        return fail(format!("no item {item:?}"));
-                    }
+                match entity {
+                    EntityId::Item(item) if item_now(&items, *item).is_none() => return fail(format!("no item {item:?}")),
+                    EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _) if !st.people.contains(*p) => return Err(SimError::UnknownPerson(format!("{p:?}"))),
+                    _ => {}
                 }
-                let cur = ents.get(entity).or_else(|| st.entity_states.get(entity));
-                if let Some(f) = from {
-                    if cur != Some(f) {
-                        return fail(format!("{entity:?} is not in the expected state"));
-                    }
+                let cur = match ents.get(entity) {
+                    Some(s) => s.as_ref(),
+                    None => st.entity_states.get(entity),
+                };
+                if from.is_some() && cur != from.as_ref() {
+                    return fail(format!("{entity:?} is not in the expected state"));
                 }
-                ents.insert(entity.clone(), to.clone());
+                ents.insert(entity.clone(), Some(to.clone()));
             }
             Effect::Text { item, .. } if item_now(&items, *item).is_none() => return fail(format!("no text item {item:?}")),
             Effect::ItemMade { spec, .. } => {
@@ -345,6 +348,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 if let Some(it) = st.items.get_mut(*item) {
                     it.state = *to;
                 }
+                // One state per thing: the newer closed state replaces an open key ("cut", then "wet").
+                st.entity_states.remove(&EntityId::Item(*item));
                 out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::ItemMoved { item, to } => {
@@ -361,7 +366,7 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
             }
             Effect::ItemMade { spec, by, at: place } => {
                 for used in &spec.from {
-                    st.items.remove(*used);
+                    st.remove_item(*used);
                 }
                 let size = we_space::items::mass_of(spec.spec.as_str()).map_or(we_contracts::scales::ItemSize::Small, |(_, s)| s);
                 let mass = if spec.mass_kg.is_finite() && spec.mass_kg > 0.0 { spec.mass_kg } else { we_space::items::mass_of(spec.spec.as_str()).map_or(0.1, |(m, _)| m) };

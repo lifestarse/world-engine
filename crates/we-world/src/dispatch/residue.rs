@@ -207,12 +207,13 @@ impl<S: EventStore> Engine<S> {
         let Some(it) = self.st.items.get_mut(id) else { return };
         if food::food_level(&state) >= SpoilLevel::Spoiled {
             it.state = ItemState::Broken;
+            self.st.entity_states.remove(&TargetRef::Item(id));
         }
         self.acts_ext.food.insert(id, state);
     }
 
     fn remove_item(&mut self, id: ItemId) {
-        self.st.items.remove(id);
+        self.st.remove_item(id);
         self.acts_ext.food.remove(&id);
     }
 
@@ -488,7 +489,7 @@ impl<S: EventStore> Engine<S> {
                 ActEffect::Time { .. } | ActEffect::Wait { .. } => {}
                 // Lowered by we-acts (`AttemptReport.contract`), else of an owner not wired here
                 // yet (practice, found things, process control, non-gesture signals, needs and
-                // learning of beings that are not persons, rich item states): recorded, not dropped.
+                // learning of beings that are not persons): recorded, not dropped.
                 other => {
                     if we_acts::outcome::lower(std::slice::from_ref(other), facts).is_empty() {
                         self.gap("world.acts.effect", format!("{verb}:{}", act_kind(other)));

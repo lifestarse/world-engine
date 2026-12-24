@@ -308,7 +308,7 @@ impl<S: EventStore> Engine<S> {
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
                 // Carrying a thing does not make it his: owner and mine come from the item record.
                 let held = slot == we_contracts::scales::PersonSlot::Hand;
-                match thing_facts(cat, it, actor, held, true) {
+                match thing_facts(cat, it, self.st.entity_states.get(&TargetRef::Item(it.id)), actor, held, true) {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
                         facts.item_kinds.insert(TargetRef::Item(it.id), it.kind);
@@ -401,7 +401,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(crate::scene::kind_code(role));
                     continue;
                 };
-                match thing_facts(cat, it, actor, false, role_reach(actor, &id, scene)) {
+                match thing_facts(cat, it, self.st.entity_states.get(&id), actor, false, role_reach(actor, &id, scene)) {
                     Ok(f) => {
                         act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -515,19 +515,23 @@ impl<S: EventStore> Engine<S> {
 
 /// The act facts of a thing from its item record (s11 3.8): the spec is its word, the props are the
 /// catalogue union over its kind, word and state ("whole" adds none), the mass and the owner are
-/// the record's, and it is `mine` when `actor` owns it. `held`: it is in the actor's hand.
+/// the record's, and it is `mine` when `actor` owns it. `open`: the open state key acts gave it
+/// (`WorldState.entity_states`: cut, cooked...), which is newer than the state of the record (a
+/// change of the record clears it). `held`: it is in the actor's hand.
 /// Err: the item state has no valid state key.
 pub(crate) fn thing_facts(
     cat: &ActsCatalog,
     it: &we_contracts::items::Item,
+    open: Option<&StateKey>,
     actor: ActorId,
     held: bool,
     reach: bool,
 ) -> Result<EntityFacts, String> {
     let words = vec![it.spec.as_str().to_string()];
-    let state = match it.state {
-        we_contracts::scales::ItemState::Whole => None,
-        s => Some(StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?),
+    let state = match (open, it.state) {
+        (Some(k), _) => Some(k.clone()),
+        (None, we_contracts::scales::ItemState::Whole) => None,
+        (None, s) => Some(StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?),
     };
     let props = cat.thing_props(Some(it.kind), &words, state.as_ref(), &[]);
     Ok(EntityFacts {
@@ -629,7 +633,7 @@ impl<S: EventStore> Engine<S> {
             }
             if let TargetRef::Item(i) = id {
                 let Some(it) = self.st.items.get(*i) else { continue };
-                match thing_facts(cat, it, actor, false, role_reach(actor, id, scene)) {
+                match thing_facts(cat, it, self.st.entity_states.get(id), actor, false, role_reach(actor, id, scene)) {
                     Ok(f) => {
                         facts.act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -1101,6 +1105,36 @@ mod tests {
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
         let (done, _, _) = e.dispatch_free(c, who, &eat);
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
+
+    /// REQ-ACTS-2 in the running world: the open state an act leaves is stored and read back by
+    /// the next act, and a thing handed over belongs to its new owner.
+    #[test]
+    fn an_act_leaves_its_open_state_and_the_new_owner() {
+        use we_contracts::scales::Role;
+        let (mut e, c, who, item, bread, knife) = bread_and_knife(70);
+        let id = TargetRef::Item(item);
+        let cut = frame("cut", &[(Role::Patient, bread.clone()), (Role::Instrument, knife)]);
+        assert!(e.dispatch_free(c, who, &cut).0, "cut: gaps {:?}", e.st.gaps);
+        assert_eq!(e.st.entity_states.get(&id).map(|k| k.as_str()), Some("cut"), "gaps {:?}", e.st.gaps);
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let seen = e.act_facts(who, &cat).act.entities[&id].state.clone();
+        assert_eq!(seen.as_ref().map(|k| k.as_str()), Some("cut"));
+        // The record's own state, when newer, replaces it.
+        let now = e.st.now;
+        let wet = we_contracts::effect::Effect::ItemState { item, from: None, to: we_contracts::scales::ItemState::Wet };
+        e.apply_act_contract(&[wet], false, now, "t.contract");
+        let seen = e.act_facts(who, &cat).act.entities[&id].state.clone();
+        assert_eq!(seen.as_ref().map(|k| k.as_str()), Some("wet"));
+        let other = e.st.people.keys().find(|p| *p != who).unwrap();
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(ActorId::Person(other)));
+        let give = frame(
+            "transfer_possession",
+            &[(Role::Patient, bread), (Role::Recipient, EntityRef::Stranger(we_contracts::control::Handle(h)))],
+        );
+        assert_eq!(e.st.items.get(item).and_then(|i| i.owner), Some(ActorId::Person(who)));
+        assert!(e.dispatch_free(c, who, &give).0, "give: gaps {:?}", e.st.gaps);
+        assert_eq!(e.st.items.get(item).and_then(|i| i.owner), Some(ActorId::Person(other)));
     }
 
     /// A new item of `spec` at `at`, owned by `owner`.

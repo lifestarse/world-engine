@@ -280,7 +280,10 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
         }
         SocEffect::Move { who, target: Some(Ent::Place(pl)), finished: true, .. } => vec![Effect::Move { who: *who, to: Location { place: *pl, pos: None } }],
         SocEffect::State { who: Ent::Place(pl), key, on: true, vals } if vals.is_empty() => vec![Effect::PlaceState { place: *pl, from: None, to: StateKey::new(key.clone()).ok()? }],
-        SocEffect::State { who: Ent::Item(i), key, on: true, vals } if vals.is_empty() => vec![Effect::ItemState { item: *i, from: None, to: ItemState::from_key(key)? }],
+        SocEffect::State { who, key, on: true, vals } if vals.is_empty() => match (who, we_acts::outcome::item_state_of(key)) {
+            (Ent::Item(i), Some(to)) => vec![Effect::ItemState { item: *i, from: None, to }],
+            _ => vec![Effect::EntityState { entity: who.clone(), from: None, to: StateKey::new(key.clone()).ok()? }],
+        },
         SocEffect::Made { by, spec, on: Some(Ent::Item(i)), .. } if made_kind(spec) == ItemKind::Text => vec![Effect::Text { who: *by, item: *i, op: TextOp::Write }],
         SocEffect::Made { by, spec, on: None, vals } => {
             let at = cx.at?;

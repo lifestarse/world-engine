@@ -293,6 +293,8 @@ impl<S: EventStore> Engine<S> {
                 }
                 _ => self.gap("world.acts.social", unrouted),
             },
+            // Given up with no new owner (a new owner went with the pipeline's owner change).
+            SocEffect::Owner { item: Ent::Item(item), to: None } => self.apply_soc_effect(Effect::ItemOwner { item: *item, to: None }, at),
             _ => self.gap("world.acts.social", unrouted),
         }
     }

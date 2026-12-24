@@ -583,7 +583,8 @@ fn declared_effects_are_emitted() {
     assert_eq!(fx, vec![ActEffect::Learn { who: person(1), about: KnowRef::Entity(item(3)) }]);
     let fx = run(frame("feed", &[(Role::Patient, item(2)), (Role::Recipient, b.clone())]));
     assert_eq!(fx, vec![ActEffect::OwnerChange { entity: item(2), to: b.clone() }]);
-    assert!(matches!(lower(&fx, &f)[0], Effect::ItemMoved { .. }));
+    // REQ-ACTS-2: handed over means into the hand and his by the item record.
+    assert!(matches!(&lower(&fx, &f)[..], [Effect::ItemMoved { .. }, Effect::ItemOwner { to: Some(o), .. }] if Some(*o) == b.actor()));
     let fx = run(with_text(frame("posture", &[]), Role::Manner, "sit"));
     assert_eq!(lower(&fx, &f), vec![Effect::Posture { who: person(1), to: we_contracts::scales::Posture::Sit }]);
     assert!(matches!(run(frame("bind", &[(Role::Recipient, b.clone())]))[0], ActEffect::Obligation { .. }));
@@ -594,7 +595,10 @@ fn declared_effects_are_emitted() {
     let fx = run(frame("harvest", &[(Role::Patient, item(6))]));
     assert_eq!(fx.iter().filter(|e| matches!(e, ActEffect::Made { .. })).count(), 1);
     assert!(fx.iter().any(|e| matches!(e, ActEffect::StateChange { to, .. } if to.as_str() == "picked")));
-    assert!(matches!(&lower(&fx, &f)[0], Effect::ItemMade { spec, .. } if spec.mass_kg == 2.0 && spec.kind == ItemKind::Food));
+    let low = lower(&fx, &f);
+    // The open state goes to the entity-state store, then the thing is used up by the product.
+    assert!(matches!(&low[0], Effect::EntityState { entity, from: None, to } if *entity == item(6) && to.as_str() == "picked"), "{low:?}");
+    assert!(matches!(&low[1], Effect::ItemMade { spec, .. } if spec.mass_kg == 2.0 && spec.kind == ItemKind::Food), "{low:?}");
     // a strike on a person leaves the state to the fight family; on a thing it marks it.
     assert!(run(frame("strike", &[(Role::Patient, b)])).is_empty());
     assert!(matches!(&run(frame("strike", &[(Role::Patient, item(3))]))[0], ActEffect::StateChange { to, .. } if to.as_str() == "struck"));
@@ -1422,6 +1426,35 @@ fn verb_coverage_on_reference_corpora() {
     let c = r.compendium.as_ref().unwrap();
     assert!(c.total >= 1000, "{}", c.total);
     eprintln!("atus {:?} verbnet {:?} compendium {:?}", a.levels, r.verbnet_levels, c.levels);
+}
+
+#[test]
+fn state_changes_lower_in_batch_order() {
+    // REQ-ACTS-2: open keys go to EntityState, closed ones to the item record; every step reads the
+    // facts from before the act, so the second change expects what the first one left.
+    let key = |s: &str| StateKey::new(s).unwrap();
+    let change = |n: u64, from: Option<&str>, to: &str| ActEffect::StateChange { entity: item(n), from: from.map(key), to: key(to) };
+    let open = |n: u64, from: Option<&str>, to: &str| Effect::EntityState { entity: item(n), from: from.map(key), to: key(to) };
+    let f = kitchen();
+    use we_contracts::scales::ItemState;
+    let low = lower(&[change(1, Some("cut"), "cooked"), change(1, Some("cut"), "coated"), change(1, Some("cut"), "wet"), change(1, Some("cut"), "worn")], &f);
+    let wet = Effect::ItemState { item: ItemId(1), from: None, to: ItemState::Wet };
+    assert_eq!(low, vec![open(1, Some("cut"), "cooked"), open(1, Some("cooked"), "coated"), wet, open(1, None, "worn")]);
+    // A closed 'from' is not in the open-state store.
+    assert_eq!(lower(&[change(1, Some("wet"), "worn")], &f), vec![open(1, None, "worn")]);
+    // A thing used up by a product of the same act has no state left to change.
+    let mut crop = entity(EntityKind::Thing, &[]);
+    crop.mass_kg = Some(2.0);
+    let f = f.with_entity(item(6), crop);
+    let made = ActEffect::Made { key: MadeKey { n: 1, k: 0 }, kind: we_contracts::keys::SpecKey::new("mixture").unwrap(), from: vec![item(6)], by: person(1), at: Some(PlaceId(9)) };
+    let low = lower(&[made, change(6, None, "cooked"), change(6, None, "wet")], &f);
+    assert!(matches!(&low[..], [Effect::ItemMade { .. }]), "{low:?}");
+    // The owner of the typed effect is the owner of what it lowers to.
+    for fx in [change(1, None, "cut"), change(1, None, "wet"), ActEffect::OwnerChange { entity: item(1), to: EntityId::Actor(person(2)) }] {
+        for l in lower(std::slice::from_ref(&fx), &f) {
+            assert_eq!(l.owner(), fx.owner(), "{fx:?} -> {l:?}");
+        }
+    }
 }
 
 #[test]
