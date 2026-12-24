@@ -557,7 +557,8 @@ fn harm(ev: &HazardEvent, im: &Impact, who: PersonId, place: Option<&PlaceInfo>,
 
 /// Expected lethality of an event for a person (fear intensity in scenes). Outdoor slides use the
 /// same `params.burial_death` as the harm roll (s10 3.10). `collapse` is the collapse share of the
-/// person's building for this event (its class, s10 9.8; 0 outdoors).
+/// person's building for this event (its class, s10 9.8); a quake or a storm reads it only through
+/// `indoor` / `collapsed`, an eruption adds it for everyone (s10 3.10).
 pub fn expected_lethality(ev: &HazardEvent, indoor: bool, collapsed: bool, collapse: f64, height_m: f64, params: &HazardParams) -> f64 {
     if collapsed {
         return COLLAPSE_LETHALITY;

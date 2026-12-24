@@ -10,8 +10,10 @@ use crate::life::apply_deaths;
 use crate::oracles::{WeatherOracle, WorldOracles};
 use crate::state::WorldState;
 use std::collections::BTreeSet;
-use we_checks::{DiceScope, DiceSource};
+use we_checks::saves::SaveEffect;
+use we_checks::{DiceScope, DiceSource, RollKey};
 use we_contracts::effect::Effect;
+use we_contracts::scales::FearState;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{DayClock, Instant, LocalDay};
 use we_contracts::genesis::TechTier;
@@ -26,11 +28,11 @@ pub const MIN_SETTLE_KM: f64 = 0.3;
 /// Importance of an eyewitness hazard rumour (w1 3.28) \[unverified\].
 pub const RUMOUR_IMPORTANCE: f64 = 0.7;
 
-/// Radius of a settlement disc from its population (area = pop / density) \[NEW\].
 /// No hearths for the house-fire roll of `we_hazards::local::daily`: household fires are rolled
 /// per address in `wide` (an empty list switches the hazards roll off by its contract).
 const NO_HEARTHS: &[we_hazards::local::Hearth] = &[];
 
+/// Radius of a settlement disc from its population (area = pop / density) \[NEW\].
 pub fn settle_km(population: u64) -> f64 {
     ((population as f64 / SETTLED_PER_KM2) / core::f64::consts::PI).sqrt().max(MIN_SETTLE_KM)
 }
@@ -179,6 +181,43 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     out
 }
 
+/// Raises the stored fear (`mind.fear`, s07 8.5) of living people a hazard caught, at `at`
+/// \[NEW\] (spec-mind-perc:F4). The intensity is 0..100 = 100 x probability of death (s06 3.18),
+/// kept at the three decimals of s07 3.4; one no stronger than the fear the person still has
+/// changes nothing and gives no event. The threat then meets the s06 3.17 fear save (composure,
+/// as in a scene): a person who panics has at least the fear of the panic arousal floor
+/// (`arousal_fear_level`, 0.9 = 90), so panic - the fear state that flees - is what passes the flee
+/// threshold when the hazard itself was mostly survivable (a collapsed house is 10). A risk under
+/// the d100 resolution (`MIN_ROLLED_RISK`) is not rolled. `source` keys the save.
+pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, source: &str, fear: impl IntoIterator<Item = (PersonId, f64)>) -> Vec<SimEvent> {
+    let now = at.minute().0;
+    let dice = DiceSource::new(st.seed, DiceScope::Hazard);
+    let mut out = Vec::new();
+    for (who, x) in fear {
+        let mut x = we_mind::mind::morale::round3(x);
+        if !st.people.get(who).is_some_and(|p| p.core.alive && x > p.mind.fear.at(now, &or.mind.morale)) {
+            continue;
+        }
+        if x >= 100.0 * we_checks::saves::MIN_ROLLED_RISK {
+            // no sheet: a person without a body has no composure to roll, the threat alone counts
+            if let Some(sheet) = crate::action::sheet_of(st, or, who, at) {
+                match or.judge.save_fear(&sheet, x.min(100.0), &dice, &RollKey::new(("hazard_fear", source, who, now))) {
+                    Ok(r) if r.effect == SaveEffect::Panic => {
+                        if let Some(floor) = or.body.cfg.arousal_fear_level.get(&FearState::Panic) {
+                            x = x.max(100.0 * floor);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => out.extend(st.gap("sim.hazards.fear", format!("{who:?}:{e}"))),
+                }
+            }
+        }
+        let Some(p) = st.people.get_mut(who) else { continue };
+        out.push(SimEvent::Mind(we_mind::effects::raise_fear(&mut p.mind, who, now, x, &or.mind)));
+    }
+    out
+}
+
 /// Applies the effects of the hazard stepper through the world's writers. \[NEW\]
 /// (spec-mind-perc:F4, s07 8.5) A person the hazard threatened or wounded is frightened: their
 /// stored fear (`mind.fear`) is raised at `at` to the strongest threat of the day, 100 x the
@@ -189,7 +228,7 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
     let mut moved = false;
     let mut fear: std::collections::BTreeMap<PersonId, f64> = std::collections::BTreeMap::new();
-    let mut frighten = |who: PersonId, x: f64| {
+    let mut scare = |who: PersonId, x: f64| {
         let f = fear.entry(who).or_insert(0.0);
         *f = f.max(x);
     };
@@ -219,12 +258,12 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
                 if let Some(b) = st.people.get(*person).and_then(|p| p.body.as_ref()) {
                     if b.wounds.len() > before {
                         if let Some(bw) = b.wounds.last() {
-                            frighten(*person, we_body::arousal::threat_level(&we_body::arousal::ThreatKind::Strike(bw), &b.phys, b.blood_volume_l(), &or.body));
+                            scare(*person, we_body::arousal::threat_level(&we_body::arousal::ThreatKind::Strike(bw), &b.phys, b.blood_volume_l(), &or.body));
                         }
                     }
                 }
             }
-            WorldEffect::Threat { person, lethality, .. } => frighten(*person, 100.0 * lethality),
+            WorldEffect::Threat { person, lethality, .. } => scare(*person, 100.0 * lethality),
             WorldEffect::Death { person, cause, .. } => deaths.push((*person, format!("{cause:?}").to_lowercase())),
             WorldEffect::Displaced { person, displaced, .. } | WorldEffect::Fled { person, displaced, .. } => {
                 let cause = format!("{:?}", displaced.cause).to_lowercase();
@@ -245,14 +284,7 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
         }
     }
     out.extend(apply_deaths(st, &deaths, at));
-    let now = at.minute().0;
-    for (who, x) in fear {
-        let Some(p) = st.people.get_mut(who) else { continue };
-        if !p.core.alive || !(x > p.mind.fear.at(now, &or.mind.morale)) {
-            continue;
-        }
-        out.push(SimEvent::Mind(we_mind::effects::raise_fear(&mut p.mind, who, now, x, &or.mind)));
-    }
+    out.extend(frighten(st, or, at, "local", fear));
     if moved {
         crate::homes::assign(st);
     }
@@ -268,7 +300,8 @@ pub const HOME_SHELTER: f64 = 0.7;
 /// open-air shelter) gives the onsets of nodes reaching the site (reported once each, as
 /// `Hazard { kind: "cataclysm" }`), and each living resident not held by a scene dies with one keyed
 /// roll against `1 - exp(-H)` (H times `HOME_SHELTER` when the person has a home). The cause is the
-/// node kind with the largest integrated hazard. No schedule = nothing happens (a world without
+/// node kind with the largest integrated hazard; who survives the roll is frightened by the chance of
+/// death it was (`frighten`, spec-mind-perc:F4). No schedule = nothing happens (a world without
 /// cataclysms is a valid configuration); a failed query is a gap.
 pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
@@ -336,17 +369,22 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
     let cause = by_kind.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| k.clone()).unwrap_or_else(|| "cataclysm".to_string());
     let roll = crate::det::stream(st.seed, crate::det::D_WIDE).sub("cataclysm").sub(site).sub(day);
     let mut deaths = Vec::new();
+    let mut fear = Vec::new();
     for pid in st.residents(site) {
         let Some(p) = st.people.get(pid) else { continue };
         if !p.core.alive || p.scene_held.is_some() {
             continue;
         }
         let h = if p.ext.home.is_some() { total * HOME_SHELTER } else { total };
-        if roll.unit(pid) < 1.0 - we_core::math::exp(-h) {
+        let p_death = 1.0 - we_core::math::exp(-h);
+        if roll.unit(pid) < p_death {
             deaths.push((pid, cause.clone()));
+        } else {
+            fear.push((pid, 100.0 * p_death));
         }
     }
     out.extend(apply_deaths(st, &deaths, at));
+    out.extend(frighten(st, or, at, "cataclysm", fear));
     out
 }
 

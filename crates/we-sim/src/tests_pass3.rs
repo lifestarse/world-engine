@@ -76,6 +76,25 @@ fn cataclysm_onset_is_reported_once_and_is_deterministic() {
     assert!(!ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")));
 }
 
+/// spec-mind-perc:F4: who survives a day of deadly cataclysm is frightened by the chance of death
+/// it was; without a schedule nobody is.
+#[test]
+fn cataclysm_survivors_are_frightened() {
+    let run = |cw: Option<Arc<we_hazards::cataclysm::CataclysmWorld>>| {
+        let mut or = WorldOracles::bare();
+        or.cataclysm = cw;
+        let (mut st, ids) = small_world(4, &or, 40);
+        let day = st.sites.get(site()).expect("site").clock(st.epoch).local(st.now).day;
+        let at = st.sites.get(site()).expect("site").clock(st.epoch).day_start(we_core::time::LocalDay(day.0 + 1));
+        crate::hazards::cataclysm_day(&mut st, &or, site(), day, at);
+        let alive: Vec<f64> = ids.iter().filter_map(|p| st.people.get(*p)).filter(|p| p.core.alive).map(|p| p.mind.fear.at(at.minute().0, &or.mind.morale)).collect();
+        alive
+    };
+    let hit = run(Some(quake_world()));
+    assert!(!hit.is_empty() && hit.iter().all(|f| *f > 0.0), "{hit:?}");
+    assert!(run(None).iter().all(|f| *f == 0.0));
+}
+
 #[test]
 fn engagement_tally_moves_the_war_score() {
     let or = WorldOracles::bare();

@@ -992,10 +992,10 @@ fn spec5_05_homes_get_their_building_class() {
 
 /// spec-mind-perc:F4: hazard harm runs in the daily pass, and a person it catches is frightened:
 /// a quake that brings the houses down and a house fire raise the stored fear of everyone caught
-/// who survives (above what it was), and a threat strong enough makes the frightened NPC flee home.
+/// who survives.
 #[test]
-fn f4_a_person_caught_by_a_hazard_is_frightened_and_flees_home() {
-    use we_hazards::local::{HazardEvent, HazardKind, WorldEffect};
+fn f4_a_person_caught_by_a_hazard_is_frightened() {
+    use we_hazards::local::{HazardEvent, HazardKind};
     let (mut st, or) = stormy_world(34);
     let residents = st.residents(site_a());
     for (i, pid) in residents.iter().enumerate() {
@@ -1034,21 +1034,69 @@ fn f4_a_person_caught_by_a_hazard_is_frightened_and_flees_home() {
     let fear_of = |st: &WorldState, p: PersonId| st.people.get(p).expect("p").mind.fear.at(now, &or2.mind.morale);
     assert!(fear_of(&st2, res2[0]) > 0.0, "the resident of the burning house is frightened");
     assert_eq!(fear_of(&st2, res2[1]), 0.0, "the neighbour is not");
-    // A strong threat (expected lethality 0.9, a tsunami survived) makes an NPC away from home flee home.
+}
+
+/// spec-mind-perc:F4: the whole chain from the event to the flight. A quake brings the houses
+/// down in the daily pass; the survivors meet the s06 fear save, those who panic are frightened
+/// past the flee threshold, and the NPC loop runs them home from the street. The rest keep the
+/// fear of the threat itself (a collapsed house: 10) and do not run.
+#[test]
+fn f4_a_person_caught_in_a_quake_flees_home() {
+    use we_hazards::local::{HazardEvent, HazardKind};
+    let (mut fled, mut kept_calm) = (0, 0);
+    for seed in 40..52 {
+        let (mut st, or) = stormy_world(seed);
+        let residents = st.residents(site_a());
+        let street = PlaceId(80);
+        for (i, pid) in residents.iter().enumerate() {
+            st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+            place(&mut st, &or, *pid, street);
+        }
+        let d0 = first_day(&st, site_a());
+        let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
+        st.sites.get_mut(site_a()).expect("site").hazards.events.push(HazardEvent { id: "quake.test".into(), day: d0, minute: 600, dur_min: 1, near: true, start: d0 * day_min + 600, data: HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi: 10.0, collapse: 1.0, main: true, level: 4 } });
+        let at = day_end(&st, site_a(), d0);
+        crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d0), at);
+        st.now = at;
+        let pm = at.minute().0;
+        let limit = or.mind.morale.flee_threshold;
+        let scared: Vec<PersonId> = residents.iter().copied().filter(|p| st.people.get(*p).is_some_and(|p| p.core.alive && p.mind.fear.at(pm, &or.mind.morale) >= limit)).collect();
+        for p in &residents {
+            // all needs just met: fear is the only pressing one (a need over its limit scores 1000,
+            // above the 10 x 90 of a panic)
+            let p = st.people.get_mut(*p).expect("p");
+            p.plan.busy_until = pm;
+            for m in [&mut p.ext.woke, &mut p.ext.last_meal, &mut p.ext.last_drink, &mut p.ext.last_wash, &mut p.ext.last_talk] {
+                *m = pm;
+            }
+        }
+        let (_, ev) = crate::agents::run_npcs(&mut st, &or, &mut NoExecutor, at, 8);
+        let ran = |me: PersonId| ev.iter().any(|e| matches!(e, SimEvent::Action { actor, verb, done: true, .. } if *actor == ActorId::Person(me) && verb.as_str() == "flee"));
+        for me in residents.iter().copied().filter(|p| st.people.get(*p).is_some_and(|p| p.core.alive) && !scared.contains(p)) {
+            assert!(!ran(me), "seed {seed} {me:?} ran without panic");
+            kept_calm += 1;
+        }
+        for me in scared {
+            assert!(ran(me), "seed {seed} {me:?}: {ev:?}");
+            assert_eq!(st.whereabouts.place_of(ActorId::Person(me)), st.people.get(me).expect("p").ext.home);
+            fled += 1;
+        }
+    }
+    assert!(fled > 0 && kept_calm > fled, "{fled} fled, {kept_calm} kept calm");
+}
+
+/// spec-mind-perc:F4: the household fires of the daily pass (`wide::house_fires`, the only house
+/// fires of the world: the stepper gets no hearths) frighten the residents who get out: the death
+/// risk of the fire, or the panic floor for one who fails the fear save badly.
+#[test]
+fn f4_a_household_fire_frightens_its_survivors() {
     let or = oracles(false);
-    let (mut st, ids) = world(29, &or);
-    let me = ids[2];
-    let (home, street) = (PlaceId(81), PlaceId(80));
-    st.people.get_mut(me).expect("me").ext.home = Some(home);
-    place(&mut st, &or, me, street);
-    let pm = st.now.minute().0;
-    st.people.get_mut(me).expect("me").plan.busy_until = pm;
-    let now = st.now;
-    let day = st.clock_of(me).local(now).day;
-    let fx = [WorldEffect::Threat { event: "tsunami.test".into(), person: me, lethality: 0.9 }];
-    let ev = crate::hazards::apply_world_effects(&mut st, &or, site_a(), day, now, &fx);
-    assert!(ev.iter().any(|e| matches!(e, SimEvent::Mind(we_mind::events::MindEvent::FearChanged(f)) if f.pid == me && (f.fear - 90.0).abs() < 1e-9)), "{ev:?}");
-    let (_, ev) = crate::agents::run_npcs(&mut st, &or, &mut NoExecutor, now, 8);
-    assert!(ev.iter().any(|e| matches!(e, SimEvent::Action { actor, verb, done: true, .. } if *actor == ActorId::Person(me) && verb.as_str() == "flee")), "{ev:?}");
-    assert_eq!(st.whereabouts.place_of(ActorId::Person(me)), Some(home));
+    let (mut st, _) = world(43, &or);
+    let at = st.now;
+    let day = LocalDay(first_day(&st, site_a()));
+    crate::wide::house_fires(&mut st, &or, site_a(), day, at, 1.0);
+    let fear = |s: SiteId| -> Vec<f64> { st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == s).map(|(_, p)| p.mind.fear.at(at.minute().0, &or.mind.morale)).collect() };
+    let burnt = fear(site_a());
+    assert!(!burnt.is_empty() && burnt.iter().all(|f| *f == 100.0 * crate::wide::FIRE_DEATH_P || *f == 90.0), "{burnt:?}");
+    assert!(fear(site_b()).iter().all(|f| *f == 0.0), "the other town did not burn");
 }

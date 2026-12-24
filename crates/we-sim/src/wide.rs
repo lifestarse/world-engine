@@ -1,6 +1,7 @@
 //! Wide hazards (w1 3.28): household fires per dwelling and day, damage, displacement, items
 //! lost in damaged homes, eyewitness rumour. One keyed roll per (site, day, address), so the
-//! result does not depend on how time is split. House fires hurt the residents (fixes w1 7.16).
+//! result does not depend on how time is split. House fires hurt the residents (fixes w1 7.16) and
+//! frighten those who get out (spec-mind-perc:F4).
 use crate::det::{stream, D_WIDE};
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
@@ -99,6 +100,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
         out.push(SimEvent::HomeDamaged { site, address: key.clone(), level: HOUSE_FIRE_LEVEL, cause: "house_fire".to_string() });
         let residents = homes::residents_of(st, site, &a);
         let mut deaths: Vec<(PersonId, String)> = Vec::new();
+        let mut fear: Vec<(PersonId, f64)> = Vec::new();
         for pid in residents {
             // Items lying in the burnt home are gone: the household stock of consumables (w1 3.28 gear).
             let lost: Vec<(we_contracts::keys::GoodId, u32)> = st.people.get(pid).map(|p| p.econ.stock.0.iter().filter(|(g, n)| **n > 0 && crate::gear::spec(g.as_str()).is_none()).map(|(g, n)| (g.clone(), *n)).collect()).unwrap_or_default();
@@ -111,6 +113,8 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
             }
             if s.sub("death").unit(pid) < FIRE_DEATH_P {
                 deaths.push((pid, "house_fire".to_string()));
+            } else {
+                fear.push((pid, 100.0 * FIRE_DEATH_P));
             }
             if let Some(p) = st.people.get_mut(pid) {
                 p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a.clone() });
@@ -118,6 +122,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
             out.push(SimEvent::Displaced { who: pid, cause: "house_fire".to_string() });
         }
         out.extend(apply_deaths(st, &deaths, at));
+        out.extend(crate::hazards::frighten(st, or, at, "house_fire", fear));
     }
     if any {
         rumor(st, site, "house_fire", day, 0.6, at);
