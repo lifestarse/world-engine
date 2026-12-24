@@ -181,7 +181,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   we-sim (Statistical tier) / we-world (`Engine::long_skip`); the matrix window then needs Rollup and tier events.
 - OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.
   Debug == release is covered by the `default` and `release-goldens` stages of `scripts/check.sh`, which compare
-  against the same json (checked by hand before; release-goldens run through the script: pending the build step).
+  against the same json (checked by hand before; release-goldens passed through
+  the script on 99de8ab, 2026-12-25, in 194 s, compilation included).
   There is no CI service, so the script has to be started. No aarch64 machine was available for the other match.
 
 ## Full test run: gaps outside scripts/check.sh
