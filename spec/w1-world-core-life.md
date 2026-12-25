@@ -1773,15 +1773,17 @@ blake2b / repr mixes. Bit-compatibility with Python is *not* a goal.
 * **Folded days** (DECISIONS 26): the days of a long skip beyond the catch-up horizon. Each of the first
   `ROLLUP_EXACT_DAYS` = 3660 runs, in the order of 8.6, bodies (only of people with an open wound or an illness), talks
   and ties decay, hazards, economy and weather. Weather and hazard rows are logged on their own day; background days,
-  skill gains and tie changes are not. For the days beyond that the economy is sampled (7 days, scaled) and the pay
-  and rent dates move past the sampled days; only the cataclysms are settled, and people with an open wound or an illness
-  live their days in their bodies until they are well.
-* **Statistical** (DECISIONS 26): every site in a skip over `far_threshold_years`. One step per timeline year, at the
-  last local midnight of the year, so it does not depend on how a skip is split: natural deaths, cataclysms, owner and
-  wars of the year (8.10), population growth, one `Rollup` and one `RolledUp` row. Nobody works, buys or talks. No cash
-  moves: paydays, other incomes and rents that fall due in these years lapse, and their dates move on by whole periods.
-  People with an open wound or an illness live their days in their bodies until they are well. When the site is in focus
-  again, its local hazards are caught up to the last step (3.28) and the days since it are settled as off-screen days.
+  skill gains and tie changes are not. For the days beyond that wages, other incomes and rents are paid exactly
+  by whole periods (what cannot be paid stays owed) and only the living costs are sampled (7 days, scaled); only the
+  cataclysms are settled, and people with an open wound or an illness live their days in their bodies until they are well.
+* **Statistical** (DECISIONS 26): every site in a skip over `far_threshold_years`. Besides the days of the hurt and the
+  ill (below), one step per timeline year, at the last local midnight of the year, so it does not depend on how a skip is
+  split: natural deaths, cataclysms, owner and wars of the year (8.10), population growth, one `Rollup` and one
+  `RolledUp` row. Nobody works, buys or talks. No cash moves: paydays, other incomes and rents that fall due in these years lapse, and their dates move on by whole periods.
+  As long as somebody there has an open wound or an illness, the site also steps at each local midnight: the natural
+  deaths up to it, then the day in the bodies of the hurt and the ill (nobody infects anybody), at the same midnights in
+  a fold and in slices. This includes the days of the last, unfinished year. When the site is in focus again, its local
+  hazards are caught up to the last yearly step (3.28) and the days since it are settled as off-screen days.
 A person keeps one state struct across tiers; tier changes are explicit events.
 
 ### 8.5 Persons as first-class, born and stored [NEW]

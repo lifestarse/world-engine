@@ -1495,12 +1495,13 @@ Rules:
   `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 26):
   * A Statistical site takes one step per timeline year, at its last local midnight of the year: natural deaths,
     cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row. No cash
-    moves: paydays and rents of these years lapse. The hurt and the ill live their days until they are well.
+    moves: paydays and rents of these years lapse. The hurt and the ill live their days until they are well, in a
+    step of their own at each local midnight (`daily::statistical_step`), in time order with the natural deaths.
   * A Background site runs the daily pipeline off screen, with talks in place of the acts. Days older than the
     catch-up horizon (`sim.max_catchup_days`, default 400, on a fixed grid counted from the epoch) are folded: a
     folded day runs bodies (only of the hurt and the ill), talks and ties decay, hazards, economy and weather, and
-    logs its weather and hazard rows. Beyond `ROLLUP_EXACT_DAYS` (3660) days of one fold the economy is sampled and
-    only cataclysms run.
+    logs its weather and hazard rows. Beyond `ROLLUP_EXACT_DAYS` (3660) days of one fold wages, incomes and
+    rents are paid by whole periods, the living costs are sampled and only cataclysms run.
   * At the end of a far skip the sites in focus first settle the local hazards up to their last yearly step (at most
     366 local days) and the days since it as missed days; then a new generation of residents fills the home
     settlement around the survivors (`genesis::RosterEpoch`, saved in the snapshot, 10.2).

@@ -270,6 +270,11 @@ Still open (new):
     Needed: compare the present dwellings, as `hazards::home_on` does, with a test of a home lost inside a fold. We-world
     `the_place_graphs_follow_the_homes_inside_a_long_skip` proves the refresh at each midnight by the shared purse, so
     it then needs another witness.
+42. OPEN - we-sim (known limit of DECISIONS 26, sampled days; found by reading, not run): `daily::sampled_economy` does
+    not apply the goods and the money of a sampled day to its copy of the economy, so all 7 sample days start from the
+    same larder: with food in it at the start the days have no food cost at all, with an empty one about double. Needed:
+    apply the effects of each sampled day to the copy, with a test that compares the sampled cost of a stretch with the
+    cost of the same days lived one by one, for a full and for an empty larder.
 
 
 ## Integration v3, chunk r1-far-skip-rollup (2026-12-25)
@@ -285,8 +290,11 @@ and no golden was blessed. The rules are in DECISIONS 26.
   `folded_days_have_the_ties_weather_and_hazards_of_simulated_ones`; through the engine, we-world tests/skip_live.rs
   `a_skipped_month_talks_and_spends_like_a_lived_one` and `a_skipped_month_has_the_weather_and_hazards_of_a_lived_one` (30 days,
   skip against live; no fold in them). Their bounds come from the rules, not from a run: both print their numbers.
-- Found in review and fixed: paydays, incomes and rents of Statistical years and of sampled days lapse instead of being
-  paid at the return (`daily::lapse_dues`); wounds and illnesses pass in these stretches (`daily::settle_unwell`);
+- Found in review and fixed: paydays, incomes and rents of Statistical years lapse instead of being paid at the return
+  (`daily::lapse_dues`), and those of sampled days are paid exactly by whole periods, outside the scaled sample
+  (`daily::settle_periodic`); wounds and illnesses pass in these stretches, at each local midnight of a Statistical site
+  (`daily::statistical_step`, so a split of the skip changes nothing:
+  `a_split_far_skip_has_the_same_wounds_and_illnesses`) and at once in the sampled days (`daily::settle_unwell`);
   attendance is not judged on days nobody acted on; the owner of a site is read on its first refresh of each year at
   every level of detail (`polity::refresh`); ties fade by their half-lives (requests/we-mind.md item 10). Tests: DECISIONS 26.
 - spec-world:WSPEC-06: the queue runs the request at pm + road. Tests in `agents::tests`:
@@ -303,7 +311,8 @@ Golden keys expected to move (by reading, not observed):
 - `planet_s1_p8.y1000`, `planet_s2_p8.y1000`: certain. The sites settle 999 years one by one (population, owner and wars of
   the year, cataclysms and their dead), the home site settles its missed days at the return, and a new generation of
   residents lives there, where the old end state had nobody alive. The paydays and rents of the skipped years lapse, and
-  the local hazards of the last year fall on the survivors at the return.
+  the local hazards of the last year fall on the survivors at the return. If somebody is hurt or ill when the skip starts,
+  also the order of the deaths, the body cursors, and no infections in the last partial year.
 - `planet_s1_p8.y1`, `planet_s2_p8.y1`, `bare_s3_p40.y1`: the window is a long skip of 335 days with every site in Background.
   Its days now have off-screen talks, so the ties of people who share a site differ. Folded days are not a reason here
   unless the planet has a very short day: with `max_catchup_days` 400 a skip that ends 365 days after genesis folds only

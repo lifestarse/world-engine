@@ -242,7 +242,8 @@ pub(crate) fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day
             b.clothing.worn = b.clothing.clo > 0.0;
         }
         let act = BodyAction { met, ..BodyAction::default() };
-        b.step(dt, env, &act, ctx, params, sink);    };
+        b.step(dt, env, &act, ctx, params, sink);
+    };
     let first = slices.first().map_or(to, |s| s.from.max(from).min(to));
     live(b, from, first, day_env, &mut held);
     let mut reached = first;
@@ -317,23 +318,44 @@ fn rest_bodies(st: &mut WorldState, site: SiteId, at: Instant, skipped: impl Fn(
     }
 }
 
-/// \[NEW\] The hurt and the ill of a site live the days from its cursor to `at` in their bodies, one by one
-/// like on a folded day (`bodies`), until nobody is unwell any more or the stretch ends. For a stretch
-/// settled in one step (`statistical_year`, `sampled_days`): it must not carry a wound or an illness over
-/// its years as fresh as on its first day. The natural deaths up to each of these days go first, so nobody
-/// dies of a wound after the end of the life span; who does not heal at all has no days beyond it.
+/// \[NEW\] The local midnights at which the hurt and the ill of a site settled in longer steps have a day to
+/// live in their bodies (`unwell_day`): for each of them the first one after its body cursor and `after`, up
+/// to what `until` gives for the site (None = not this site). Who dies of age by that midnight has no day to
+/// live. The body cursors say what is lived, so nothing is lived twice and a split of the skip changes nothing.
+fn unwell_days<'a>(st: &'a WorldState, after: Instant, until: impl Fn(SiteId) -> Option<Instant> + 'a) -> impl Iterator<Item = (Instant, SiteId, LocalDay)> + 'a {
+    st.people.values().filter(|p| p.core.alive && p.scene_held.is_none() && is_unwell(p)).filter_map(move |p| {
+        let site = p.core.site;
+        let end = until(site)?;
+        let s = st.sites.get(site)?;
+        let (day, t) = s.clock(st.epoch).days_between(after.max(s.daily_done).max(p.cursor), end).next()?;
+        (p.core.dies > t).then_some((t, site, day))
+    })
+}
+
+/// \[NEW\] The hurt and the ill of a site live the day that ends at the local midnight `at` in their bodies,
+/// like on a folded day (`bodies`); nothing happens when nobody has a day to live there. The natural deaths
+/// up to `at` go first, so nobody dies of a wound after the end of the life span. The cursor of the site stays.
+fn unwell_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Vec<(Instant, SimEvent)> {
+    if !st.people.values().any(|p| p.core.alive && p.core.site == site && p.scene_held.is_none() && is_unwell(p) && p.cursor < at && p.core.dies > at) {
+        return Vec::new();
+    }
+    let mut out = settle_off_screen(st, site, at);
+    let mut ev = Vec::new();
+    bodies(st, or, site, at, DayMode::Folded, &mut ev);
+    out.extend(ev.into_iter().map(|e| (at, e)));
+    out
+}
+
+/// \[NEW\] The hurt and the ill of a site live the days from its cursor to `at` one by one (`unwell_day`), until
+/// nobody is unwell any more or the stretch ends. For a stretch settled in one step (`sampled_days`): it must
+/// not carry a wound or an illness over its years as fresh as on its first day. The days of a Statistical
+/// site are steps of their own instead (`statistical_step`).
 fn settle_unwell(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Vec<(Instant, SimEvent)> {
     let mut out = Vec::new();
-    let Some(s) = st.sites.get(site) else { return out };
-    let (clock, from) = (s.clock(st.epoch), s.daily_done);
-    for (_, t) in clock.days_between(from, at) {
-        if !st.people.iter().any(|(_, p)| p.core.alive && p.core.site == site && p.scene_held.is_none() && is_unwell(p)) {
-            break;
-        }
-        out.extend(settle_off_screen(st, site, t));
-        let mut ev = Vec::new();
-        bodies(st, or, site, t, DayMode::Folded, &mut ev);
-        out.extend(ev.into_iter().map(|e| (t, e)));
+    let mut done = Instant::MIN;
+    while let Some(t) = unwell_days(st, done, |s| (s == site).then_some(at)).map(|(t, ..)| t).min() {
+        out.extend(unwell_day(st, or, site, t));
+        done = t;
     }
     out
 }
@@ -621,20 +643,25 @@ fn year_ends(clock: DayClock, after: Instant, until: Instant) -> impl Iterator<I
     })
 }
 
+fn is_statistical(st: &WorldState, site: SiteId) -> bool {
+    st.sites.get(site).is_some_and(|s| s.lod == Lod::Statistical)
+}
+
 /// Earliest boundary of any site in `(after, until]`: a local midnight, of a Statistical site only the
-/// last one of a timeline year (`year_ends`).
+/// last one of a timeline year (`year_ends`) and those its hurt and ill live to (`unwell_days`).
 pub fn next_boundary(st: &WorldState, after: Instant, until: Instant) -> Option<Instant> {
     let next = |s: &crate::state::SiteState| {
         let clock = s.clock(st.epoch);
         if s.lod == Lod::Statistical { year_ends(clock, after, until).next() } else { clock.days_between(after, until).next() }
     };
-    st.sites.values().filter_map(|s| next(s).map(|(_, t)| t)).min()
+    let unwell = unwell_days(st, after, |s| is_statistical(st, s).then_some(until)).map(|(t, ..)| t);
+    st.sites.values().filter_map(|s| next(s).map(|(_, t)| t)).chain(unwell).min()
 }
 
 /// Runs the daily pipeline of every simulated site for every local-day boundary in
 /// `(site.daily_done, until]`, sites in id order per boundary time. Days beyond
 /// `max_catchup_days` are folded into one `Rollup` (long skips, ARCHITECTURE.md 7.2). A Statistical site
-/// settles the timeline years that ended in the interval instead (`statistical_year`).
+/// settles the timeline years that ended in the interval instead (`statistical_step`).
 pub fn catch_up(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<SimEvent> {
     catch_up_timed(st, or, until).into_iter().map(|(_, e)| e).collect()
 }
@@ -648,7 +675,7 @@ pub fn catch_up_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) ->
 /// `catch_up_timed`. `missed`: the clock had passed these days before the sites came into focus, so nobody
 /// acted on them whatever tier the sites have now.
 fn settle_days(st: &mut WorldState, or: &WorldOracles, until: Instant, missed: bool) -> Vec<(Instant, SimEvent)> {
-    let mut due: Vec<(Instant, SiteId, LocalDay)> = Vec::new();
+    let mut due: std::collections::BTreeSet<(Instant, SiteId, LocalDay)> = Default::default();
     let mut fold: Vec<(SiteId, Instant)> = Vec::new();
     let ids: Vec<SiteId> = st.sites.keys().collect();
     for id in ids {
@@ -665,12 +692,13 @@ fn settle_days(st: &mut WorldState, or: &WorldOracles, until: Instant, missed: b
         }
         due.extend(days.into_iter().skip(skip).map(|(d, t)| (t, id, d)));
     }
+    due.extend(unwell_days(st, Instant::MIN, |s| is_statistical(st, s).then_some(until)));
     let mut out = fold_sites(st, or, &fold);
-    due.sort();
-    for (t, site, day) in due {
+    while let Some((t, site, day)) = due.pop_first() {
         let Some(lod) = st.sites.get(site).map(|s| s.lod) else { continue };
         if lod == Lod::Statistical {
-            out.extend(statistical_year(st, or, site, day, t));
+            out.extend(statistical_step(st, or, site, day, t));
+            due.extend(unwell_days(st, t, |s| (s == site).then_some(until)));
             continue;
         }
         let mode = if lod >= Lod::Active && !missed { DayMode::Watched } else { DayMode::OffScreen };
@@ -685,13 +713,12 @@ fn settle_days(st: &mut WorldState, or: &WorldOracles, until: Instant, missed: b
     out
 }
 
-/// Days of background economy sampled per resident for the part of a fold beyond
-/// `ROLLUP_EXACT_DAYS` \[NEW\]: one week, so the workday/rest-day rhythm of the week calendar is in
-/// the sample.
+/// Days of living costs sampled per resident for the part of a fold beyond `ROLLUP_EXACT_DAYS` \[NEW\]:
+/// one week. What falls due by the month is not sampled (`sampled_economy`).
 pub const ROLLUP_SAMPLE_DAYS: u32 = 7;
 /// Folded days that run day by day (`folded_day`) \[NEW\]: ten years. Within this span a rollup moves the
 /// same money as the full pipeline and has its talks, weather and hazards, so none of them depends on
-/// where an advance is split; only in folds longer than this the economy is sampled and scaled.
+/// where an advance is split; only in folds longer than this the living costs are sampled and scaled.
 pub const ROLLUP_EXACT_DAYS: u32 = 3660;
 /// Yearly population growth of a settlement \[NEW\] \[unverified\]: 0.1 % (pre-modern long-run
 /// growth was about 0.04-0.1 % a year).
@@ -718,81 +745,114 @@ fn resident_cash(st: &WorldState, site: SiteId) -> i64 {
     st.residents(site).into_iter().filter_map(|p| st.people.get(p)).map(|p| p.econ.wallet.cash.0).fold(0i64, i64::saturating_add)
 }
 
-/// The sampled economy of `rest` folded days of `site` from `first` \[NEW\] (the part of a fold
-/// beyond `ROLLUP_EXACT_DAYS`): every resident, with or without a job, lives `ROLLUP_SAMPLE_DAYS`
-/// background days on a copy of its household economy (`household::pooled_econ`, as the exact
-/// part does: integration v3, life:WB-12, jobless dependents used to be skipped), and its net cash,
-/// scaled to `rest`, is moved once at `to`. A loss is capped at what the person can still pay
-/// from its own cash and its purse when its move is applied, and what a member lacks is paid by
-/// the head (`household::pay_from_purse`). Moves are applied person by person, so one member's
-/// share never overdraws the purse another has already spent. The shares have the wages, incomes and rents
-/// of these days in them, so their dates move past the days (`lapse_dues`).
+/// The economy of `rest` folded days of `site` from `first` \[NEW\] (the part of a fold beyond
+/// `ROLLUP_EXACT_DAYS`), moved at `to`, the start of the last of them. Wages, other incomes and rents have
+/// a period of a month, which no sample of a week can stand for, so each that falls due is paid exactly
+/// (`settle_periodic`): the incomes first, the rents last, each with its date. Only the daily living costs
+/// are sampled: every resident, with or without a job, lives `ROLLUP_SAMPLE_DAYS` background days on a copy
+/// of its household economy (`household::pooled_econ`, as the exact part does: integration v3, life:WB-12,
+/// jobless dependents used to be skipped) with the job, the incomes and the home set aside, and what it
+/// spends, scaled to `rest`, is paid once. A share is capped at what the person can still pay from its
+/// own cash and its purse when its move is applied, and what a member lacks is paid by the head
+/// (`household::pay_from_purse`). Moves are applied person by person, so one member's share never
+/// overdraws the purse another has already spent.
 pub(crate) fn sampled_economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, first: LocalDay, rest: u32, to: Instant) -> Vec<SimEvent> {
-    let mut out = Vec::new();
-    let Some(s) = st.sites.get(site) else { return out };
+    let Some(s) = st.sites.get(site) else { return Vec::new() };
     let (clock, ref_income) = (s.clock(st.epoch), s.ref_income);
     let cal = crate::time::week_calendar(st.seed);
     let dice = DiceSource::new(st.seed, DiceScope::Daily);
     let n = ROLLUP_SAMPLE_DAYS.min(rest);
     if n == 0 {
-        return out;
+        return Vec::new();
     }
-    // Every share is sampled on the economies as the fold found them, then applied in id order.
+    // The day that starts at `to` is lived after the fold.
+    let last = LocalDay(clock.local(to).day.0 - 1);
+    // The payments of a folded day are no rows of the log (`folded_day`), so these are none either.
+    let mut out = settle_periodic(st, or, site, to, |econ, pid, _| we_mind::effects::econ_day(econ, pid, last).0);
+    // Every share is sampled on the economies with their incomes, then applied in id order.
     let mut shares: Vec<(PersonId, i64)> = Vec::new();
     for pid in st.residents(site) {
         let Some(p) = st.people.get(pid) else { continue };
         if !p.core.alive || p.scene_held.is_some() {
             continue;
         }
-        let Some(mut econ) = crate::household::pooled_econ(st, pid) else { continue };
+        let Some(pooled) = crate::household::pooled_econ(st, pid) else { continue };
+        let mut econ = we_mind::Econ { job: None, dues: Vec::new(), home: None, ..pooled };
         let Ok(sheet) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), p.econ.job.as_ref().and_then(|j| j.years), &p.mind.learned) else { continue };
         let mut mind = p.mind.clone();
-        let mut net = 0i64;
+        let mut spent = 0i64;
         for k in 0..n {
             let d = LocalDay(first.0 + i64::from(k));
             let end = clock.day_start(LocalDay(d.0 + 1)).minute().0;
             let ctx = we_mind::agency::background::BackgroundCtx { seed: st.seed, pid, day: d, end_minute: end, cal: &cal, ref_income, shop: Party::World, temper: we_mind::mind::mood::temper(st.seed, pid), sheet, dice: &dice, health_p: 0.0, cfg: &or.mind };
             let sum = we_mind::agency::background::background_day(&mut econ, &mut mind, &ctx);
-            for e in &sum.effects {
-                if let we_contracts::effect::Effect::Money { from, to, amount } = e {
-                    if *to == Party::Person(pid) {
-                        net += amount.0;
-                    }
-                    if *from == Party::Person(pid) {
-                        net -= amount.0;
-                    }
-                }
-            }
+            spent += sum.effects.iter().filter_map(|e| match e {
+                we_contracts::effect::Effect::Money { from, amount, .. } if *from == Party::Person(pid) => Some(amount.0),
+                _ => None,
+            }).sum::<i64>();
         }
-        let scaled = (i128::from(net) * i128::from(rest) / i128::from(n)).clamp(i128::from(i64::MIN / 2), i128::from(i64::MAX / 2)) as i64;
-        if scaled != 0 {
+        let scaled = (i128::from(spent) * i128::from(rest) / i128::from(n)).min(i128::from(i64::MAX / 2)) as i64;
+        if scaled > 0 {
             shares.push((pid, scaled));
         }
     }
     for (pid, scaled) in shares {
-        let mv = if scaled > 0 {
-            we_contracts::effect::Effect::Money { from: Party::World, to: Party::Person(pid), amount: we_core::units::Money(scaled) }
-        } else {
-            let Some(purse) = crate::household::pooled_econ(st, pid) else { continue };
-            let loss = (-scaled).min(purse.wallet.cash.0.max(0));
-            if loss == 0 {
-                continue;
-            }
-            we_contracts::effect::Effect::Money { from: Party::Person(pid), to: Party::World, amount: we_core::units::Money(loss) }
-        };
+        let Some(purse) = crate::household::pooled_econ(st, pid) else { continue };
+        let cost = scaled.min(purse.wallet.cash.0.max(0));
+        if cost == 0 {
+            continue;
+        }
+        let mv = we_contracts::effect::Effect::Money { from: Party::Person(pid), to: Party::World, amount: we_core::units::Money(cost) };
         let fx = crate::household::pay_from_purse(st, pid, vec![mv]);
         match apply_effects(st, or, &fx, None, to) {
             Ok(ev) => out.extend(ev),
             Err(e) => out.extend(st.gap("sim.rollup.economy", format!("{site:?}:{pid:?}:{e}"))),
         }
     }
-    let last = LocalDay(clock.local(to).day.0 - 1);
+    out.extend(settle_periodic(st, or, site, to, |econ, pid, cash| rents_due(econ, pid, cash, last)));
+    out
+}
+
+/// \[NEW\] (DECISIONS 26) One batch of payments per resident of `site`, in id order: `due` gets the economy of
+/// the person and the cash of its purse, moves the dates of what it settles and returns the transfers.
+/// A refused batch puts the dates back, so everything in it stays owed, as on any other day (`economy`).
+/// Whom a scene holds is left alone.
+fn settle_periodic(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, due: impl Fn(&mut we_mind::Econ, PersonId, i64) -> Vec<we_contracts::effect::Effect>) -> Vec<SimEvent> {
+    let mut out = Vec::new();
     for pid in st.residents(site) {
-        if let Some(p) = st.people.get_mut(pid).filter(|p| p.scene_held.is_none()) {
-            lapse_dues(&mut p.econ, last);
+        let Some(purse) = crate::household::pooled_econ(st, pid) else { continue };
+        let Some(p) = st.people.get_mut(pid).filter(|p| p.scene_held.is_none()) else { continue };
+        let econ0 = p.econ.clone();
+        let fx = due(&mut p.econ, pid, purse.wallet.cash.0);
+        if fx.is_empty() {
+            continue;
+        }
+        let fx = crate::household::pay_from_purse(st, pid, fx);
+        match apply_effects(st, or, &fx, None, at) {
+            Ok(ev) => out.extend(ev),
+            Err(e) => {
+                if let Some(p) = st.people.get_mut(pid) {
+                    p.econ = econ0;
+                }
+                out.extend(st.gap("sim.rollup.economy", format!("{site:?}:{pid:?}:{e}")));
+            }
         }
     }
     out
+}
+
+/// \[NEW\] The rents of `pid` due up to the local day `last`, month by month, as far as `cash` pays for whole
+/// ones. The date moves with each rent paid; what is not paid stays owed, as on a background day.
+fn rents_due(econ: &mut we_mind::Econ, pid: PersonId, mut cash: i64, last: LocalDay) -> Vec<we_contracts::effect::Effect> {
+    use we_mind::person::money::{rent_owed, MONTH_DAYS};
+    let mut fx = Vec::new();
+    let Some(h) = econ.home.as_mut() else { return fx };
+    while rent_owed(h, last).0 > 0 && cash >= h.rent.0 {
+        cash -= h.rent.0;
+        h.paid_to = LocalDay(h.paid_to.0 + MONTH_DAYS);
+        fx.push(we_contracts::effect::Effect::Money { from: Party::Person(pid), to: h.landlord, amount: h.rent });
+    }
+    fx
 }
 
 /// A row of a stretch that ends at `at`: a death keeps its own instant.
@@ -838,22 +898,36 @@ fn folded_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
     (out, net_cash)
 }
 
+/// \[NEW\] The step of a Statistical site at the local midnight `at`, which starts `day`: the day of its hurt and
+/// ill (`unwell_day`), then, at the end of a timeline year, the year (`statistical_year`). A fold and the
+/// slices of an advance (`next_boundary`) take these steps at the same midnights, in time order with the
+/// natural deaths. Lived only at the end of the year, the days would come after the deaths of the whole
+/// year in slices and before them in a fold.
+fn statistical_step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<(Instant, SimEvent)> {
+    let mut out = unwell_day(st, or, site, at);
+    let ends_year = st.sites.get(site).is_some_and(|s| year_ends(s.clock(st.epoch), at.saturating_add(Span::ms(-1)), at).next().is_some());
+    if ends_year {
+        out.extend(statistical_year(st, or, site, day, at));
+    }
+    out
+}
+
 /// \[NEW\] (goldens:G6, ARCHITECTURE.md 7.2) The Statistical tier of a site: the time from its cursor to
 /// `at`, the last local midnight of a timeline year (`year_ends`), in one step. Only the polity and the
 /// planetary tier run: natural deaths, the cataclysms of the span (`hazards::cataclysm_span`), the
 /// country of the year with its wars and their dead (`polity::refresh_year`: the step stands at the end
 /// of the year whose days it settles, so nobody falls on days the daily pipeline settles later), and the
 /// growth of the population. Nobody works, buys or talks, so no cash moves, and the paydays and rents of
-/// these days lapse (`lapse_dues`). Only the hurt and the ill live their days, until they are well
-/// (`settle_unwell`). The step writes one `Rollup` and one `RolledUp` row. What is left of
-/// the last year of a skip is settled as missed days when the site is simulated again (`settle_missed`).
+/// these days lapse (`lapse_dues`). Only the hurt and the ill live their days, until they are well; they
+/// have lived them when the year is settled (`statistical_step`). The step writes one `Rollup` and one
+/// `RolledUp` row. What is left of the last year of a skip is settled as missed days when the site is
+/// simulated again (`settle_missed`).
 fn statistical_year(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<(Instant, SimEvent)> {
     let Some(s) = st.sites.get(site) else { return Vec::new() };
     let (from, before) = (s.daily_done, s.population);
     let first = LocalDay(s.clock(st.epoch).local(from).day.0 + 1);
     let days = u32::try_from(day.0 - first.0 + 1).unwrap_or(u32::MAX);
-    let mut out = settle_unwell(st, or, site, at);
-    out.extend(settle_off_screen(st, site, at));
+    let mut out = settle_off_screen(st, site, at);
     out.extend(crate::hazards::cataclysm_span(st, or, site, from, at));
     out.extend(crate::polity::refresh_year(st, or, site, day, at, days).into_iter().map(|e| (at, e)));
     rest_bodies(st, site, at, |_| true);
@@ -868,8 +942,7 @@ fn statistical_year(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: L
 
 /// \[NEW\] (DECISIONS 26) The paydays, other incomes and rents due up to the local day `last` lapse: their
 /// dates move past it by whole periods and nothing is paid. The payers settle everything that is overdue,
-/// so without this the first day after a far skip would pay the income of all its years, and the first day
-/// after a sampled stretch (`sampled_economy`) would pay that of the stretch a second time.
+/// so without this the first day after a far skip would pay the income of all its years.
 fn lapse_dues(econ: &mut we_mind::Econ, last: LocalDay) {
     use we_mind::person::money::MONTH_DAYS;
     let next = |due: LocalDay| LocalDay(due.0 + ((last.0 - due.0).div_euclid(MONTH_DAYS) + 1).max(0) * MONTH_DAYS);
@@ -885,9 +958,10 @@ fn lapse_dues(econ: &mut we_mind::Econ, last: LocalDay) {
 }
 
 /// The `rest` days of a fold beyond `ROLLUP_EXACT_DAYS`, from the site's cursor to `at`, the start of the last
-/// of them; `first` is the first. The economy is sampled (`sampled_economy`), the hurt and the ill live their
-/// days until they are well (`settle_unwell`), and the natural deaths and the cataclysms are settled as in
-/// the Statistical tier. Returns the rows and the net cash moved to the residents.
+/// of them; `first` is the first. Incomes and rents are paid and the living costs sampled
+/// (`sampled_economy`), the hurt and the ill live their days until they are well (`settle_unwell`), and the
+/// natural deaths and the cataclysms are settled as in the Statistical tier. Returns the rows and the net
+/// cash moved to the residents.
 fn sampled_days(st: &mut WorldState, or: &WorldOracles, site: SiteId, first: LocalDay, rest: u32, at: Instant) -> (Vec<(Instant, SimEvent)>, i64) {
     let from = st.sites.get(site).map_or(at, |s| s.daily_done);
     let cash0 = resident_cash(st, site);
@@ -922,7 +996,8 @@ struct Fold {
 }
 
 /// \[NEW\] (ARCHITECTURE.md 7.2 long skips) Folds the listed sites, each up to its last local midnight by the
-/// given instant. A Statistical site settles the timeline years that ended by then (`statistical_year`).
+/// given instant. A Statistical site settles the timeline years that ended by then and the days its hurt and
+/// ill live (`statistical_step`).
 /// Any other site lives the first `ROLLUP_EXACT_DAYS` days one by one (`folded_day`) and the rest in one
 /// step (`sampled_days`).
 /// Days and years run in time order over all sites, and the world clock goes along with them. The rows
@@ -930,8 +1005,10 @@ struct Fold {
 fn fold_sites(st: &mut WorldState, or: &WorldOracles, sites: &[(SiteId, Instant)]) -> Vec<(Instant, SimEvent)> {
     let mut out: Vec<(Instant, SimEvent)> = Vec::new();
     let mut folds: Vec<Fold> = Vec::new();
-    // The steps, each with the index of the fold its day belongs to; None = a year of a Statistical site.
-    let mut due: Vec<(Instant, SiteId, LocalDay, Option<usize>)> = Vec::new();
+    // The steps, each with the index of the fold its day belongs to; None = a step of a Statistical site.
+    let mut due: std::collections::BTreeSet<(Instant, SiteId, LocalDay, Option<usize>)> = Default::default();
+    let ends: std::collections::BTreeMap<SiteId, Instant> = sites.iter().copied().filter(|(site, _)| is_statistical(st, *site)).collect();
+    due.extend(unwell_days(st, Instant::MIN, |s| ends.get(&s).copied()).map(|(t, site, day)| (t, site, day, None)));
     for &(site, to) in sites {
         let Some(s) = st.sites.get(site) else { continue };
         let clock = s.clock(st.epoch);
@@ -948,10 +1025,12 @@ fn fold_sites(st: &mut WorldState, or: &WorldOracles, sites: &[(SiteId, Instant)
         due.extend((first..first + i64::from(days.min(ROLLUP_EXACT_DAYS))).map(|d| (clock.day_start(LocalDay(d)), site, LocalDay(d), Some(k))));
         folds.push(Fold { site, first: LocalDay(first), last: LocalDay(last), at: clock.day_start(LocalDay(last)), days, population: s.population, net_cash: 0 });
     }
-    due.sort();
-    for (t, site, day, fold) in due {
+    while let Some((t, site, day, fold)) = due.pop_first() {
         match fold.and_then(|k| folds.get_mut(k)) {
-            None => out.extend(statistical_year(st, or, site, day, t)),
+            None => {
+                out.extend(statistical_step(st, or, site, day, t));
+                due.extend(unwell_days(st, t, |s| if s == site { ends.get(&s).copied() } else { None }).map(|(t, site, day)| (t, site, day, None)));
+            }
             Some(f) => {
                 let (ev, net) = folded_day(st, or, site, day, t);
                 out.extend(ev);
@@ -1035,8 +1114,8 @@ fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -> Instant {
 /// calls it once with the end of the whole skip, because the horizon of a slice lies behind the clock.
 /// The fold ends on a fixed grid of blocks of `max_catchup_days` longest days counted from the
 /// epoch, so the fold points do not depend on the call; the folded quantities (economy, talks, weather,
-/// hazards, population, deaths, and the years of a Statistical site) are computed so that they do not
-/// depend on the split either.
+/// hazards, population, deaths, and the years of a Statistical site with the days of its hurt and ill) are
+/// computed so that they do not depend on the split either.
 pub fn fold_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(Instant, SimEvent)> {
     let longest = st.sites.values().map(|s| i64::from(s.day_min)).max().unwrap_or(1440);
     let block = longest.saturating_mul(i64::from(or.cfg.max_catchup_days));
@@ -1858,6 +1937,79 @@ mod fold_tests {
         assert_well_again(&before, &st, who, done);
     }
 
+    /// The hurt and the ill of a Statistical site live their days between the deaths of its other people, in a
+    /// fold as in slices: who dies of a wound does so before a natural death that would come later, the
+    /// clocks of the dead stop at their deaths, and no body cursor depends on where the skip is split.
+    #[test]
+    fn a_split_far_skip_has_the_same_wounds_and_illnesses() {
+        const DAY: i64 = 1440;
+        let whole = 3 * MINUTES_PER_YEAR + 100 * DAY;
+        for max_catchup_days in [5, 400] {
+            let mut or = one_war(max_catchup_days);
+            // an infection never clears, and sepsis kills on its first day
+            or.body.infection_clear_p.values_mut().for_each(|p| *p = 0.0);
+            or.body.cfg.sepsis_death_day = 1.0;
+            let run = |steps: &[i64]| {
+                let (mut st, ids) = world(44, &or);
+                let start = st.now;
+                for site in [site_a(), site_b()] {
+                    st.set_site_lod(site, Lod::Statistical).expect("lod");
+                }
+                for (_, p) in st.people.iter_mut() {
+                    p.core.dies = start.saturating_add(Span::minutes(50 * MINUTES_PER_YEAR));
+                }
+                // At site a a healthy person (0) and an ill one (3) die of age while others are unwell, and the
+                // hurt one (1) would later. At site b the only ill person (5) does, then a healthy one (7).
+                for (k, minutes) in [(0, 5 * DAY + 222), (1, 200 * DAY + 333), (3, 3 * DAY + 333), (5, 3 * DAY + 444), (7, 20 * DAY + 111)] {
+                    st.people.get_mut(ids[k]).expect("p").core.dies = start.saturating_add(Span::minutes(minutes));
+                }
+                let cut = WoundSpec { part: Some(we_core::scale::BodyPart::LeftArm), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 0.0, dirty_water: false };
+                let b = st.people.get_mut(ids[1]).and_then(|p| p.body.as_mut()).expect("body");
+                assert!(wound_body(b, &cut));
+                for w in &mut b.wounds {
+                    (w.infected, w.infected_day) = (true, Some(4));
+                }
+                for k in [2, 3, 5] {
+                    let b = st.people.get_mut(ids[k]).and_then(|p| p.body.as_mut()).expect("body");
+                    let since = b.now_min();
+                    b.illnesses.push(we_body::illness::Illness { id: we_body::types::IllnessId::named("common_cold"), since, days: 7, severe: false });
+                }
+                let mut ev = Vec::new();
+                for m in steps {
+                    let until = st.now.saturating_add(Span::minutes(*m));
+                    ev.extend(advance_timed(&mut st, &or, &mut NoExecutor, until).expect("advance"));
+                }
+                let skipped = st.clone();
+                st.set_site_lod(site_a(), Lod::Active).expect("lod");
+                advance_minutes(&mut st, &or, &mut NoExecutor, 600).expect("advance");
+                (start, ids, skipped, ev, st.fingerprint().expect("fp"))
+            };
+            let (start, ids, st, ev, back) = run(&[whole]);
+            let case = format!("fold beyond {max_catchup_days} days");
+            let person = |k: usize| st.people.get(ids[k]).expect("p");
+            let cause = |k: usize| ev.iter().find_map(|(_, e)| match e { SimEvent::PersonDied { who, cause, .. } if *who == ids[k] => Some(cause.as_str()), _ => None });
+            assert_eq!([0, 3, 5, 7].map(cause), [Some("lifespan"); 4], "{case}");
+            assert!(cause(1).is_some_and(|c| c != "lifespan"), "{case}: {:?}", cause(1));
+            assert!(person(1).core.dies < start.saturating_add(Span::minutes(20 * DAY)), "{case}: the wound kills in its days");
+            for k in [0, 1, 3, 5, 7] {
+                assert_eq!(person(k).plan.busy_until, person(k).core.dies.minute().0, "{case}: the clock of {k} stops at the death");
+            }
+            // the healthy rest day by day as long as somebody at the site is unwell, and no longer
+            for (healthy, last) in [(0, 0), (7, 5)] {
+                let clock = st.sites.get(person(healthy).core.site).expect("site").clock(st.epoch);
+                assert_eq!(person(healthy).cursor, clock.day_start(clock.local(person(last).core.dies).day), "{case}: {healthy}");
+            }
+            assert!(person(2).core.alive && person(2).body.as_ref().expect("body").illnesses.is_empty(), "{case}: the cold passed");
+            // split among these days, and long after them
+            for split in [4 * DAY + 77, 500 * DAY + 77] {
+                let (_, _, st2, ev2, back2) = run(&[split, whole - split]);
+                assert_eq!(ev, ev2, "{case}, split at {split}");
+                assert_eq!(st.fingerprint().expect("fp"), st2.fingerprint().expect("fp"), "{case}, split at {split}");
+                assert_eq!(back, back2, "{case}, split at {split}: the first day back in focus");
+            }
+        }
+    }
+
     /// So they are in the sampled days of a very long fold.
     #[test]
     fn wounds_and_illnesses_pass_in_the_sampled_days_of_a_fold() {
@@ -1872,10 +2024,51 @@ mod fold_tests {
         assert_well_again(&before, &st, who, at);
     }
 
-    /// The scaled shares of the sampled days have their wages, pensions and rents in them, so no day after
-    /// them pays them again: the next of each falls due after the last of these days.
+    /// The sampled days pay each wage, pension and rent that falls due in them once, whether or not its day is
+    /// in the sampled week, and only the food is scaled. The next of each falls due after these days.
     #[test]
     fn the_sampled_part_of_a_fold_pays_its_paydays_once() {
+        use we_core::units::Money;
+        use we_mind::person::money::{Due, Home, Housing, IncomeKind};
+        const CASH: i64 = 1_000_000;
+        let or = oracles(true);
+        // Cash after 70 sampled days with (or without) a job, a pension and a rent, and the days of their next.
+        let run = |periodic: bool| -> (i64, Option<[i64; 3]>) {
+            let (mut st, ids) = world(44, &or);
+            let s = st.sites.get(site_a()).expect("a");
+            let clock = s.clock(st.epoch);
+            let today = clock.local(s.daily_done).day.0;
+            let p = st.people.get_mut(ids[2]).expect("p");
+            p.core.dies = Instant::MAX;
+            let econ = &mut p.econ;
+            econ.wallet.cash = Money(CASH);
+            econ.stock = Default::default();
+            if periodic {
+                let job = econ.job.as_mut().expect("job");
+                (job.wage, job.period_days, job.paid_to) = (Money(9000), 30, LocalDay(today - 10));
+                econ.dues = vec![Due { kind: IncomeKind::Pension, day: LocalDay(today + 5), amount: Money(700), payer: Party::World }];
+                econ.home = Some(Home { place: None, housing: Housing::Rented, rent: Money(300), paid_to: LocalDay(today + 12), landlord: Party::World });
+            } else {
+                (econ.job, econ.dues, econ.home) = (None, Vec::new(), None);
+            }
+            sampled_days(&mut st, &or, site_a(), LocalDay(today + 1), 70, clock.day_start(LocalDay(today + 70)));
+            let econ = &st.people.get(ids[2]).expect("p").econ;
+            let next = econ.job.as_ref().zip(econ.home.as_ref()).map(|(j, h)| [j.paid_to.0 + 30 - today, econ.dues[0].day.0 - today, h.paid_to.0 - today]);
+            (econ.wallet.cash.0, next)
+        };
+        let (fed, _) = run(false);
+        let (paid, next) = run(true);
+        assert!(fed < CASH, "the food of the days is paid");
+        // wages of the days 20 and 50, pensions of 5, 35 and 65, rents of 12 and 42
+        assert_eq!(paid - fed, 2 * 9000 + 3 * 700 - 2 * 300, "the payments, besides the same food");
+        // the day today + 70 itself is lived after the fold
+        assert_eq!(next, Some([80, 95, 72]));
+    }
+
+    /// What cannot be paid in the sampled days stays owed, as on any other day: a rent above the purse, and an
+    /// income whose payer the books refuse, which is reported.
+    #[test]
+    fn the_sampled_part_of_a_fold_leaves_unpaid_dues_owed() {
         use we_core::units::Money;
         use we_mind::person::money::{Due, Home, Housing, IncomeKind};
         let or = oracles(true);
@@ -1883,18 +2076,19 @@ mod fold_tests {
         let s = st.sites.get(site_a()).expect("a");
         let clock = s.clock(st.epoch);
         let today = clock.local(s.daily_done).day.0;
-        let econ = &mut st.people.get_mut(ids[2]).expect("p").econ;
-        let job = econ.job.as_mut().expect("job");
-        (job.period_days, job.paid_to) = (30, LocalDay(today - 10));
-        econ.dues = vec![Due { kind: IncomeKind::Pension, day: LocalDay(today + 5), amount: Money(700), payer: Party::World }];
-        econ.home = Some(Home { place: None, housing: Housing::Rented, rent: Money(300), paid_to: LocalDay(today + 12), landlord: Party::World });
-
-        let last = today + 70;
-        sampled_days(&mut st, &or, site_a(), LocalDay(today + 1), 70, clock.day_start(LocalDay(last)));
-        let econ = &st.people.get(ids[2]).expect("p").econ;
-        let next = [econ.job.as_ref().expect("job").paid_to.0 + 30, econ.dues[0].day.0, econ.home.as_ref().expect("home").paid_to.0];
-        // the day `last` itself is lived after the fold
-        assert_eq!(next, [today + 80, today + 95, today + 72]);
+        let nobody = Party::Person(PersonId(987_654_321));
+        let p = st.people.get_mut(ids[3]).expect("p");
+        p.core.dies = Instant::MAX;
+        p.econ.wallet.cash = Money(0);
+        p.econ.job = None;
+        p.econ.dues = vec![Due { kind: IncomeKind::Pension, day: LocalDay(today + 5), amount: Money(700), payer: nobody }];
+        p.econ.home = Some(Home { place: None, housing: Housing::Rented, rent: Money(300), paid_to: LocalDay(today + 12), landlord: Party::World });
+        let (ev, _) = sampled_days(&mut st, &or, site_a(), LocalDay(today + 1), 70, clock.day_start(LocalDay(today + 70)));
+        let econ = &st.people.get(ids[3]).expect("p").econ;
+        assert_eq!(econ.wallet.cash, Money(0));
+        assert_eq!(econ.dues[0].day, LocalDay(today + 5), "the pension is still due");
+        assert_eq!(econ.home.as_ref().expect("home").paid_to, LocalDay(today + 12), "the rent is still owed");
+        assert!(ev.iter().any(|(_, e)| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.rollup.economy:"))), "{ev:?}");
     }
 
     /// s07 3.11: a fold runs the daily decay of ties on each of its days, and a grudge or a respect fades in it
