@@ -498,7 +498,8 @@ impl<S: EventStore> Engine<S> {
                 self.acts_ext.staged_procs.insert(pid);
             }
         }
-        self.apply_act_contract(&report.contract, residue_makes, now, "world.dispatch.effects");
+        let end = act_end(&report.contract, actor, now);
+        self.apply_act_contract(&report.contract, residue_makes, end, "world.dispatch.effects");
         self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
@@ -524,6 +525,16 @@ impl<S: EventStore> Engine<S> {
             verb,
         }
     }
+}
+
+/// When what `contract` reports of `who` from `from` on is over: its Time effect says how long the act, or
+/// the reported tick of a long act, took. A long act that only starts, or is broken off, has none.
+fn act_end(contract: &[we_contracts::effect::Effect], who: ActorId, from: Instant) -> Instant {
+    let spent = contract.iter().rev().find_map(|e| match e {
+        we_contracts::effect::Effect::Time { who: w, spent } if *w == who => Some(*spent),
+        _ => None,
+    });
+    from.saturating_add(spent.unwrap_or(we_core::time::Span::ZERO))
 }
 
 /// The act facts of a thing from its item record (s11 3.8): the spec is its word, the props are the
@@ -563,7 +574,8 @@ impl<S: EventStore> Engine<S> {
     /// silently kept or dropped. The made records are taken out, so the store stays bounded.
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
     /// with their mass and food state; its `ItemMade` effects are not applied a second time, and
-    /// they still account for the made records.
+    /// they still account for the made records. `at` is the end of the act or of the reported tick
+    /// (`act_end`), as `we_sim::apply_effects` expects of a batch with a Time effect.
     pub(crate) fn apply_act_contract(
         &mut self,
         contract: &[we_contracts::effect::Effect],
@@ -726,7 +738,8 @@ impl<S: EventStore> Engine<S> {
         );
         for rep in &reports {
             let residue_makes = self.staged_end(rep);
-            self.apply_act_contract(&rep.contract, residue_makes, at, "world.acts.process");
+            let end = act_end(&rep.contract, rep.actor, at);
+            self.apply_act_contract(&rep.contract, residue_makes, end, "world.acts.process");
             self.emit_long_act(rep);
         }
         self.st.acts.sweep_processes();
@@ -1138,6 +1151,22 @@ mod tests {
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
         let (done, _, _) = e.dispatch_free(c, who, &eat);
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
+
+    /// w1 3.10: a free act of the daily mode keeps him on screen until it ends, as every verb does.
+    #[test]
+    fn a_free_act_keeps_him_on_screen_until_it_ends() {
+        use we_contracts::scales::Role;
+        use we_core::time::Span;
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let now = e.st.now;
+        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+        let (done, _, _) = e.dispatch_free(c, who, &cut);
+        assert!(done, "cut bread with knife: gaps {:?}", e.st.gaps);
+        let seconds = e.st.acts.log.last().expect("the act is logged").seconds;
+        assert!(seconds > 0.0);
+        let spent = Span::from_seconds_f64(seconds).unwrap();
+        assert_eq!(e.st.people.get(who).unwrap().ext.onscreen, Some(now.saturating_add(spent)));
     }
 
     /// Who went to bed at ten in the evening acts at six in the morning. The daily step at midnight
@@ -1564,6 +1593,17 @@ mod long_act_tests {
     fn go_on(e: &mut Engine<MemStore>, c: [ControllerId; 2]) {
         e.submit(c[0], Intent::wait()).unwrap();
         e.submit(c[1], Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
+    }
+
+    /// A tick of a long act ends with the moment it ran in, and he is on screen until then (w1 3.10).
+    #[test]
+    fn a_long_act_keeps_him_on_screen_to_the_end_of_the_moment() {
+        let (mut e, c, p, id) = scene(63);
+        let at = e.scenes[&id].next_time();
+        start(&mut e, c, p);
+        assert_eq!(e.scenes[&id].scene.moment, 1);
+        let end = at.saturating_add(Span::seconds(20));
+        assert_eq!(e.st.people.get(p[1]).unwrap().ext.onscreen, Some(end));
     }
 
     #[test]

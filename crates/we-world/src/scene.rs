@@ -1768,7 +1768,9 @@ impl<S: EventStore> Engine<S> {
     /// The links wake the scene copy of a sleeper; the sleep itself belongs to the body (w3 3.15),
     /// and the body tick copies it back into the scene. So each body of `woken` is caught up to
     /// `at` and woken there, with its sleep inertia and its Woke event. An unconscious body
-    /// does not wake from a sound or a touch.
+    /// does not wake from a sound or a touch. The end of the sleep that was broken off holds nobody
+    /// any longer: who is woken is free from that minute on, once the scene lets him go
+    /// (DECISIONS.md 30).
     fn wake_bodies(
         &mut self,
         run: &SceneRun,
@@ -1793,10 +1795,19 @@ impl<S: EventStore> Engine<S> {
             };
             let mut evs = Vec::new();
             catch_up_body(p, at, &env, &ctx, &params, &mut evs);
-            if let Some(b) = p.body.as_mut().filter(|b| b.vit.conscious()) {
+            let mut held_until = None;
+            if let Some(b) = p.body.as_mut().filter(|b| b.vit.conscious() && b.asleep()) {
                 b.wake(*cause, &ctx, &params, &mut evs);
+                let minute = at.minute().0;
+                let old = p.plan.busy_until;
+                p.plan.busy_until = old.min(minute);
+                p.ext.woke = p.ext.woke.min(minute);
+                held_until = Some(old);
             }
             cues.extend(evs.iter().map(|e| body_cue_row(*a, e)));
+            if held_until.is_some() {
+                self.st.schedule_wake(pid, held_until);
+            }
         }
         self.tell_body_events(id, &run.scene.present(), cues, percepts, inbox);
     }
@@ -3440,6 +3451,28 @@ mod tests {
             bearing: None,
         };
         assert_eq!(e.observe(c).unwrap().felt, vec![woke]);
+    }
+
+    /// Who sleeps from exhaustion is busy until that sleep ends. Woken in a scene he is not: he is asked
+    /// as soon as the scene lets him go.
+    #[test]
+    fn who_is_woken_from_his_exhaustion_is_asked_when_the_scene_lets_him_go() {
+        let (mut e, p) = world();
+        let c = e.attach(p[2], ControlMode::External).unwrap();
+        slept_out(&mut e, p[2], Span::ZERO);
+        let now = e.st.now.minute().0;
+        assert!(e.run_until_decision(Span::ZERO).unwrap().waiting.is_empty(), "asked asleep");
+        let busy = |e: &Engine<MemStore>| e.st.people.get(p[2]).unwrap().plan.busy_until;
+        assert!(busy(&e) > now + 60, "busy until {} at {now}", busy(&e));
+
+        let id = open(&mut e, &p[..3]).unwrap();
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+        assert_eq!(e.run_until_decision(Span::seconds(30)).unwrap().waiting, vec![c]);
+        e.close_scene(id, "test", None).unwrap();
+        assert!(!e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().asleep());
+        assert_eq!(busy(&e), now);
+        assert_eq!(e.waiting(), vec![c]);
     }
 
     /// Refused for the stored skills of `who`, not as a bad scene spec: the request is sound.

@@ -395,7 +395,9 @@ impl<S: EventStore> Engine<S> {
     /// mode, his body and those of the people at his place are brought to the clock, so that what he
     /// feels, sees and may do is of this minute. An observation itself never steps a body. An off-screen
     /// night a driven person still lies in is broken off here, also when his body already stands at the
-    /// clock (DECISIONS.md 30). True when a body moved.
+    /// clock. Who sleeps from exhaustion or by his own choice is busy until that sleep ends, and is not
+    /// asked before (DECISIONS.md 30). True when anybody was changed: a body moved or woke, or a sleeper
+    /// became busy.
     pub(crate) fn bodies_to_clock(&mut self) -> bool {
         let now = self.st.now;
         let mut behind: BTreeSet<PersonId> = BTreeSet::new();
@@ -412,19 +414,19 @@ impl<S: EventStore> Engine<S> {
         }
         let mut moved = false;
         for pid in behind {
-            let Some(cursor) = self
-                .st
-                .people
-                .get(pid)
-                .filter(|p| p.scene_held.is_none())
-                .map(|p| p.cursor)
-            else {
+            let stand = |st: &we_sim::WorldState| {
+                st.people.get(pid).filter(|p| p.scene_held.is_none()).map(|p| {
+                    let asleep = p.body.as_ref().is_some_and(|b| b.asleep());
+                    (p.cursor, p.plan.busy_until, asleep)
+                })
+            };
+            let Some(before) = stand(&self.st) else {
                 continue;
             };
             let evs = we_sim::daily::bring_to_decision(&mut self.st, &self.or, pid, now);
             self.log_sim(evs);
             // A body that cannot be stepped (dead, without a site) stays where it was.
-            moved |= self.st.people.get(pid).is_some_and(|p| p.cursor != cursor);
+            moved |= stand(&self.st).is_some_and(|after| after != before);
         }
         moved
     }
@@ -1133,6 +1135,49 @@ mod tests {
         assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
     }
 
+    /// Who has fallen asleep from exhaustion decides nothing until that sleep ends: he is not asked, and
+    /// what is submitted for him is stale and moves nobody. Live and on replay.
+    #[test]
+    fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
+        let (mut e, head) = world();
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        let obs = e.observe(c).expect("observation");
+        let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+        let go = go.expect("an exit").id;
+        let from = e.now();
+        let ctx = e.st.step_ctx(head, from);
+        let p = e.st.people.get_mut(head).expect("the head");
+        // He acted just now, so no off-screen night is given.
+        p.ext.onscreen = Some(from);
+        // Eight 24ths of a day, as the body gives a sleep from exhaustion (s06 3.21).
+        p.body.as_mut().expect("a body").fall_asleep(None, None, &ctx, &mut Vec::new());
+        // No input does this: the snapshot of `close` keeps it.
+        e.close().expect("snapshot");
+
+        let r = e.run_until_decision(Span::ZERO).expect("run");
+        assert!(r.waiting.is_empty(), "asked asleep");
+        assert!(body(&e, head).asleep());
+        let state = |e: &Engine<MemStore>| {
+            let p = e.st.people.get(head).expect("the head");
+            let place = e.st.whereabouts.place_of(ActorId::Person(head));
+            (place, p.ext.met_min, p.ext.met_cover_min, p.ext.onscreen, p.plan.busy_until)
+        };
+        let before = state(&e);
+        let issues = e.submit(c, Intent::pick(go)).expect("submit");
+        assert_eq!(issues, vec![IntentIssue::Stale]);
+        assert_eq!(state(&e), before);
+
+        e.run_until_decision(Span::std_days(2)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        assert!(!body(&e, head).asleep());
+        let third = i64::from(e.st.clock_of(head).local(from).day_minutes) / 3;
+        let slept = e.now().minute().0 - from.minute().0;
+        assert!((third..=third + 1).contains(&slept), "asked after {slept} minutes, not {third}");
+        let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+        let again = Engine::open(e.into_store(), None).expect("the save opens");
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
+    }
+
     /// Two of one place are taken one after the other in the night. The first look brings the second to
     /// the clock as a bystander, asleep; taken at that same instant, he too is awake when he is asked.
     #[test]
@@ -1223,9 +1268,10 @@ mod tests {
             let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
             e.submit(c, Intent::pick(go.expect("an exit").id)).expect("submit");
             let p = e.st.people.get(head).expect("the head");
-            assert!(p.ext.onscreen.is_some_and(|t| t > from), "{:?}", p.ext.onscreen);
             assert!(p.ext.met_min > 0 && p.ext.met_cover_min > 0, "the effort is logged");
             let arrives = p.plan.busy_until;
+            let road = Span::minutes(arrives - from.minute().0);
+            assert_eq!(p.ext.onscreen, Some(from.saturating_add(road)), "on screen until he arrives");
             assert!(!long || arrives == from.minute().0 + 30, "he left at {from:?}, busy till {arrives}");
             e.run_until_decision(Span::std_days(1)).expect("run");
             assert_eq!(e.waiting(), vec![c]);

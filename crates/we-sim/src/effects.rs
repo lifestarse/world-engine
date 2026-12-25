@@ -331,9 +331,11 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
             Effect::Surrender { who: ActorId::Person(pid), to } => {
                 st.society.captives.insert(*pid, surrender(*pid, &format!("{to:?}"), at));
             }
-            Effect::Time { who: ActorId::Person(pid), spent } => {
+            Effect::Time { who: ActorId::Person(pid), .. } => {
+                // w1 3.10: `onscreen_m` is the end of the action, and a batch is applied when its act
+                // ends (`act_start`): `at` already holds the time spent.
                 if let Some(p) = st.people.get_mut(*pid) {
-                    p.ext.onscreen = Some(at.saturating_add(*spent));
+                    p.ext.onscreen = Some(at);
                 }
             }
             Effect::Aid { who: ActorId::Person(pid), wound, kind, ok } => {
@@ -479,6 +481,30 @@ pub fn note_arrival(st: &mut WorldState, pid: PersonId, place: we_core::id::Plac
         let at_work = p.econ.job.as_ref().and_then(|j| j.place) == Some(place);
         if at_work && p.ext.arrived_work.map(|(d, _)| d) != Some(lt.day) {
             p.ext.arrived_work = Some((lt.day, lt.minute));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::action::{self, NoExecutor};
+    use crate::tests::{oracles, req, with_args, world};
+    use we_core::time::Span;
+
+    /// w1 3.10: a person is on screen until the end of his action, not for its length once more.
+    #[test]
+    fn he_is_on_screen_until_his_act_ends() {
+        let or = oracles(true);
+        for minutes in [420, 480] {
+            let (mut st, ids) = world(54, &or);
+            let me = ids[3];
+            let bed = st.now;
+            let sleep = with_args(req(me, "sleep"), serde_json::json!({ "minutes": minutes }));
+            let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &sleep, None);
+            assert!(out.done, "{:?}", out.verdict);
+            assert_eq!(i64::from(out.cost.minutes), minutes);
+            let p = st.people.get(me).expect("me");
+            assert_eq!(p.ext.onscreen, Some(bed.saturating_add(Span::minutes(minutes))));
         }
     }
 }

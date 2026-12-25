@@ -349,9 +349,10 @@ fn dwelling(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, o
 /// last step; `fed`: it lives an off-screen day, fed and watered, and has one night of eight 24ths a
 /// local day. With `bed` it goes to bed at the cursor for what it has not slept yet of that night; a
 /// night broken off is slept on at the next step. Who is driven by a controller is asked at `at`, so
-/// each part of his night ends a minute before, and a night he has missed (he is up since before this
-/// local midnight) begins at the first step that feeds him (DECISIONS.md 30). The end of the part he is
-/// given is kept in `ext.night_until`. The cause when it dies of it.
+/// each part of his night ends a minute before. He goes to bed only for a night he has begun or missed
+/// (he is up since before this local midnight), at the first step that feeds him: who got up within the
+/// day stays up until midnight, at the daily tick too (DECISIONS.md 30). The end of the part he is given
+/// is kept in `ext.night_until`. The cause when it dies of it.
 fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at: Instant, fed: bool, bed: bool) -> Option<String> {
     let cursor = p.cursor;
     let dt = at.since(cursor).as_seconds_f64();
@@ -370,7 +371,8 @@ fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at:
         let rest = 8.0 * d.ctx.day_min / 24.0 - had;
         let driven = matches!(p.control, ControlKind::External(_));
         // In a scene he sleeps and wakes by the scene.
-        let goes = bed || (p.scene_held.is_none() && (had > 0.0 || (driven && up_since(b) <= midnight)));
+        let free = bed || p.scene_held.is_none();
+        let goes = free && (had > 0.0 || if driven { up_since(b) <= midnight } else { bed });
         let minutes = if driven { rest.min(dt / 60.0 - 1.0) } else { rest };
         if goes && rest >= 1.0 && minutes > 0.0 && sleep_on(b, had, minutes, &d.ctx, &mut sink) {
             p.ext.night_until = Some(b.needs.sleep.until);
@@ -417,27 +419,37 @@ fn sleep_on(b: &mut Body, had: f64, minutes: f64, ctx: &StepCtx, sink: &mut Vec<
     abed
 }
 
+/// \[NEW\] Minutes. What is left of a sleep below this is the rounding of the body's clock: the sleep is over.
+const SLEEP_ROUNDING_MIN: f64 = 1e-3;
+
 /// \[NEW\] `catch_up_person` for who is asked at `at`, or is seen there by one who is. A person driven by
 /// a controller may still lie in the off-screen night he was given while nobody drove him: it is broken
 /// off here, also when his body already stands at `at`, and slept on when he only waits (DECISIONS.md 30).
 /// Only that night is (`ext.night_until` is its end): a sleep he fell into from exhaustion, by himself or
-/// in a scene, runs on (s06 3.21). So does a sleep he chose himself (`Effect::Need` of sleep sets
-/// `ext.woke` to its end), and that of who is busy or in a scene: he is not asked now.
+/// in a scene, runs on (s06 3.21), and so does a sleep he chose himself (`Effect::Need` of sleep sets
+/// `ext.woke` to its end). A sleeper decides nothing: he is busy until that sleep is over, and is asked
+/// then. The sleep of who is busy or in a scene is left alone: he is not asked now.
 pub fn bring_to_decision(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Vec<SimEvent> {
     let out = catch_up_person(st, or, pid, at);
     let ctx = st.step_ctx(pid, at);
     let now = at.minute().0;
     let Some(p) = st.people.get_mut(pid) else { return out };
     let asked = p.core.alive && matches!(p.control, ControlKind::External(_)) && p.scene_held.is_none() && p.plan.busy_until <= now;
-    if !asked || p.ext.woke > now {
+    if !asked {
         return out;
     }
-    let given = p.ext.night_until;
-    if let Some(b) = p.body.as_mut().filter(|b| b.asleep() && given == Some(b.needs.sleep.until)) {
+    let given = p.ext.night_until.filter(|_| p.ext.woke <= now);
+    let Some(b) = p.body.as_mut().filter(|b| b.asleep()) else { return out };
+    let left = b.needs.sleep.until - b.now_min();
+    if given == Some(b.needs.sleep.until) || left < SLEEP_ROUNDING_MIN {
         let night = b.needs.sleep.clone();
         b.wake(we_body::types::Cause::Rested, &ctx, &or.body, &mut Vec::new());
         // The night stays on record up to this minute, as one that ended by itself does.
         b.needs.sleep = we_body::needs::SleepAnchor { until: b.now_min(), ..night };
+    } else {
+        // `left` is on the body's own clock, which a fold leaves behind the world's.
+        let old = std::mem::replace(&mut p.plan.busy_until, now.saturating_add(left.ceil() as i64));
+        st.schedule_wake(pid, Some(old));
     }
     out
 }
@@ -1403,13 +1415,13 @@ mod body_clock_tests {
             assert_eq!(body(&st, me).asleep(), !driven);
             let s = &body(&st, me).needs.sleep;
             assert!(s.asleep && (s.since - midnight(3).total_ms() as f64 / 60_000.0).abs() < 1e-3, "he slept that night: {s:?}");
-            // A tick that finds him in the evening, not slept that day, puts a driven person to bed only
-            // until its end.
+            // A tick that finds him in the evening, up since before the last midnight, puts a driven person
+            // to bed only until its end.
             if driven {
                 catch_up_person(&mut st, &or, me, midnight(3).saturating_add(Span::hours(20)));
                 let p = st.people.get_mut(me).expect("me");
                 let b = p.body.as_mut().expect("a body");
-                b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.2);
+                b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min() - 21.0 * 60.0, 0.2);
                 bodies(&mut st, &or, site_a(), midnight(4), &mut Vec::new());
                 let b = body(&st, me);
                 assert!(b.needs.sleep.asleep && !b.asleep(), "{:?}", b.needs.sleep);
@@ -1452,6 +1464,13 @@ mod body_clock_tests {
     fn slept_min(st: &WorldState, me: PersonId) -> f64 {
         let s = &body(st, me).needs.sleep;
         if s.asleep { s.until - s.since } else { 0.0 }
+    }
+
+    /// He is busy to the minute his sleep ends in.
+    fn asked_when_awake(st: &WorldState, me: PersonId) {
+        let p = st.people.get(me).expect("me");
+        let over = p.plan.busy_until as f64 - body(st, me).needs.sleep.until;
+        assert!((-1e-3..1.0 + 1e-3).contains(&over), "busy until {}: {:?}", p.plan.busy_until, body(st, me).needs.sleep);
     }
 
     /// Who only waits, half an hour or an hour at a time, sleeps his whole night between the times he
@@ -1509,8 +1528,9 @@ mod body_clock_tests {
     }
 
     /// A fresh body woke at 07:00 local (we-body `Needs::start`). Who is driven from noon on has missed no
-    /// night: he waits awake until midnight and sleeps then. Who is driven from three in the morning is up
-    /// since the day before, and sleeps between his waits at once.
+    /// night: he waits awake until midnight, over the daily tick too and however his waits are cut, and
+    /// sleeps then. Who is driven from three in the morning is up since the day before, and sleeps between
+    /// his waits at once.
     #[test]
     fn a_fresh_person_driven_by_day_stays_up_until_midnight() {
         let or = oracles(true);
@@ -1526,23 +1546,32 @@ mod body_clock_tests {
             assert_eq!(st.people.get(me).expect("me").cursor, st.now);
             (st, me, move |m: i64| night.saturating_add(Span::minutes(m)))
         };
-        for step in [30, 60] {
+        for step in [30, 60, 720] {
             let (mut st, me, at) = fresh(12);
-            waits(&mut st, &or, me, &at, (720, 1380, step));
-            let s = &body(&st, me).needs.sleep;
-            assert!(!s.asleep && (s.since - at(420).total_ms() as f64 / 60_000.0).abs() < 1e-3, "waiting {step}: {s:?}");
-            waits(&mut st, &or, me, &at, (1380, 1440 + 720, step));
+            for (from, to) in [(720, 1380), (1380, 1440)] {
+                waits(&mut st, &or, me, &at, (from, to, step));
+                let s = &body(&st, me).needs.sleep;
+                assert!(!s.asleep && (s.since - at(420).total_ms() as f64 / 60_000.0).abs() < 1e-3, "minute {to}, waiting {step}: {s:?}");
+            }
+            waits(&mut st, &or, me, &at, (1440, 1440 + 720, step));
             assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "waiting {step}: {:?}", body(&st, me).needs.sleep);
 
             let (mut st, me, at) = fresh(3);
             waits(&mut st, &or, me, &at, (180, 780, step));
             assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "waiting {step}: {:?}", body(&st, me).needs.sleep);
         }
+        // One wait from noon till two in the morning: he has slept since midnight, to a minute before.
+        let (mut st, me, at) = fresh(12);
+        waits(&mut st, &or, me, &at, (720, 1440 + 120, 840));
+        let s = &body(&st, me).needs.sleep;
+        assert!((s.since - at(1440).total_ms() as f64 / 60_000.0).abs() < 1e-3, "{s:?}");
+        assert!((slept_min(&st, me) - 119.0).abs() < 1e-3, "{s:?}");
     }
 
     /// He was brought to the clock as a bystander nobody drove, asleep for the whole night, and is taken
     /// by a controller at that very instant: he is awake when he is asked, and sleeps the rest between
-    /// his waits. A sleep he chose himself runs on, and so does that of who is not asked.
+    /// his waits. A sleep he chose himself runs on and he is asked at its end, and so does that of who is
+    /// not asked.
     #[test]
     fn a_bystander_taken_in_his_night_is_awake_when_he_is_asked() {
         let or = oracles(true);
@@ -1563,6 +1592,9 @@ mod body_clock_tests {
         for (busy, chosen, driven) in [(480, 0, true), (0, 480, true), (0, 0, false)] {
             let (st, me, _) = taken(busy, chosen, driven);
             assert!(body(&st, me).asleep(), "busy {busy}, chosen {chosen}, driven {driven}");
+            if driven {
+                asked_when_awake(&st, me);
+            }
         }
         let (mut st, me, at) = taken(180, 0, true);
         assert!(!body(&st, me).asleep());
@@ -1571,9 +1603,28 @@ mod body_clock_tests {
         assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
     }
 
+    /// The end of a sleep that the rounding of the body's clock puts just after the minute he is asked in is
+    /// no sleep to be waited out: he is awake, and is not held a minute longer.
+    #[test]
+    fn the_rounding_of_a_sleep_holds_nobody() {
+        let or = oracles(true);
+        let (mut st, me, at) = after_three_days(53, &or);
+        st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
+        waits(&mut st, &or, me, &at, (0, 481, 481));
+        let b = st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body");
+        let now = b.now_min();
+        b.needs.sleep = we_body::needs::SleepAnchor { asleep: true, since: now - 480.0, s0: 0.5, until: now + 1e-6, q: None };
+        assert!(b.asleep());
+        let busy = st.people.get(me).expect("me").plan.busy_until;
+        bring_to_decision(&mut st, &or, me, at(481));
+        assert!(!body(&st, me).asleep());
+        assert_eq!(st.people.get(me).expect("me").plan.busy_until, busy);
+    }
+
     /// Who acts day and night gets no off-screen night, and falls asleep from exhaustion (s06 3.21). That
     /// sleep is not the night that is broken off when he is asked: it runs its eight hours, whether his body
-    /// rolled it in the step that brings him to the instant or a scene left him in it.
+    /// rolled it in the step that brings him to the instant or a scene left him in it, and he is busy, so
+    /// not asked, until it is over.
     #[test]
     fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
         let or = oracles(true);
@@ -1603,6 +1654,7 @@ mod body_clock_tests {
             bring_to_decision(&mut st, &or, me, at(m + later));
             assert!(body(&st, me).asleep(), "{later} minutes on");
             assert_eq!(body(&st, me).needs.sleep, doze);
+            asked_when_awake(&st, me);
         }
         bring_to_decision(&mut st, &or, me, at(m + 481));
         assert!(!body(&st, me).asleep());
@@ -1616,6 +1668,7 @@ mod body_clock_tests {
         for m in [481, 541] {
             bring_to_decision(&mut st, &or, me, at(m));
             assert!(body(&st, me).asleep(), "minute {m}");
+            asked_when_awake(&st, me);
         }
     }
 
