@@ -4,8 +4,8 @@
 //! through the world's single writers (wounds via `apply_effects`, deaths via `life`, displacement
 //! and rumour via `wide`). Household fires stay with `wide` (one roll per address), so the stepper
 //! is given no hearths. Places come from the place graph of the site (`WorldOracles::place_graph`),
-//! people stand where the whereabouts registry has them, and at home on a site whose people are not
-//! stepped (`stand_of`, DECISIONS 34). Missing planet, weather or place data is a gap, never a substituted site or
+//! people stand where the whereabouts registry has them, and at home on days nobody steps them
+//! (`stand_of`, DECISIONS 34). Missing planet, weather or place data is a gap, never a substituted site or
 //! sky.
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
@@ -82,8 +82,8 @@ impl hz::WeatherSource for OracleDays<'_> {
 /// Gap: nobody gave the place graph of the site, so only the homes of its people are known places.
 pub const NO_GRAPH_GAP: &str = "sim.hazards.no_place_graph";
 /// Gap: living residents of the site have no whereabouts row, or stand in a place that is not a place
-/// of the site, or have no home on a site whose people are not stepped (`stand_of`). The pass puts them
-/// in no place (no roof is assumed).
+/// of the site, or have no home on a day nobody steps them (`stand_of`). The pass puts them in no place
+/// (no roof is assumed).
 pub const NO_PLACE_GAP: &str = "sim.hazards.no_place";
 
 /// The home a place belongs to: the nearest of the place itself and its parents that is a home of
@@ -129,13 +129,14 @@ pub(crate) enum Stand<'a> {
     Unknown,
 }
 
-/// Where a person of the site stands, among its `places` (sorted by id): where the whereabouts registry
-/// has him while the people of the site are stepped (Active or Scene) or a scene holds him. Nobody moves
-/// the others: their rows stay as the site left the focus, and `daily::bodies` lives their days in a
-/// dwelling, so they are at home.
-pub(crate) fn stand_of<'a>(st: &WorldState, places: &'a [PlaceInfo], pid: PersonId) -> Stand<'a> {
+/// Where a person of the site stands on the day that ends at `at`, among its `places` (sorted by id):
+/// where the whereabouts registry has him if the people of the site are stepped (Active or Scene) through
+/// that day, or if a scene holds him. A day that ends at or before `st.now` (the start of the slice being
+/// advanced) is caught up: the clock passed it before, so nobody was stepped through it, whatever the tier
+/// is now, and the registry tells of a later moment. Nobody moves the people of such days: they are at home.
+pub(crate) fn stand_of<'a>(st: &WorldState, places: &'a [PlaceInfo], pid: PersonId, at: Instant) -> Stand<'a> {
     let Some(p) = st.people.get(pid) else { return Stand::Unknown };
-    let stepped = st.sites.get(p.core.site).is_some_and(|s| matches!(s.lod, Lod::Active | Lod::Scene));
+    let stepped = at > st.now && st.sites.get(p.core.site).is_some_and(|s| matches!(s.lod, Lod::Active | Lod::Scene));
     let here = if stepped || p.scene_held.is_some() {
         match st.whereabouts.where_is(ActorId::Person(pid)) {
             Some(w) if w.transit.is_some() => return Stand::Road,
@@ -196,7 +197,7 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     let mut unplaced = false;
     for pid in &residents {
         let Some(p) = st.people.get(*pid) else { continue };
-        let place = match stand_of(st, &places, *pid) {
+        let place = match stand_of(st, &places, *pid, at) {
             Stand::In(info) => Some(info.id),
             Stand::Road => None,
             Stand::Unknown => {
@@ -372,7 +373,7 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
         if !p.core.alive || p.scene_held.is_some() {
             continue;
         }
-        let h = match stand_of(st, &places, pid) {
+        let h = match stand_of(st, &places, pid, at) {
             Stand::In(info) if info.indoor => total * HOME_SHELTER,
             Stand::In(_) | Stand::Road => total,
             Stand::Unknown => {
@@ -424,6 +425,7 @@ mod tests {
     use crate::tests::{site_a, spot, world, Mild};
     use std::sync::Arc;
     use we_contracts::scales::{Light, PlaceKind};
+    use we_core::time::Span;
 
     const HOUSE: PlaceId = PlaceId(301);
     const FIELD: PlaceId = PlaceId(304);
@@ -459,29 +461,46 @@ mod tests {
         (st, or, ids)
     }
 
+    /// Who of the people in the field is hurt by a storm that fells a tree on everybody in the open, some
+    /// days after the start. The day is run while the clock stands `past` minutes after its end.
+    fn hurt_by_a_storm(lod: Lod, past: i64) -> Vec<bool> {
+        let (mut st, or, ids) = in_the_field(lod);
+        let (now, epoch) = (st.now, st.epoch);
+        let s = st.sites.get_mut(site_a()).expect("site");
+        let clock = s.clock(epoch);
+        let d = clock.local(now).day.0 + 3;
+        s.hazard_site = Some(hz::Site::flat(we_planet::Biome::Grassland));
+        s.hazards.state.day = Some(d - 1);
+        let data = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+        s.hazards.events.push(hz::HazardEvent { id: "only.x".to_string(), day: d, minute: 600, dur_min: 60, near: true, start: d * i64::from(s.day_min) + 600, data });
+        let at = clock.day_start(LocalDay(d + 1));
+        st.now = at.saturating_add(Span::minutes(past));
+        let ev = local_day(&mut st, &or, site_a(), LocalDay(d), at);
+        assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.hazards"))), "{ev:?}");
+        ids.iter().map(|pid| {
+            let p = st.person(*pid).expect("p");
+            !p.core.alive || !p.body.as_ref().expect("body").wounds.is_empty()
+        }).collect()
+    }
+
+    /// The clock of a slice that steps through the end of the day.
+    const LIVED: i64 = -600;
+
     /// stubs:S12: who stood in the field when his site left the focus is at home on the days nobody steps
-    /// him: a storm that fells a tree on everybody in the open some days later hurts nobody there.
+    /// him: a storm some days later hurts nobody there.
     #[test]
     fn s12_people_of_a_site_out_of_focus_are_at_home() {
-        let hurt = |lod: Lod| {
-            let (mut st, or, ids) = in_the_field(lod);
-            let (now, epoch) = (st.now, st.epoch);
-            let s = st.sites.get_mut(site_a()).expect("site");
-            let clock = s.clock(epoch);
-            let d = clock.local(now).day.0 + 3;
-            s.hazard_site = Some(hz::Site::flat(we_planet::Biome::Grassland));
-            s.hazards.state.day = Some(d - 1);
-            let data = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
-            s.hazards.events.push(hz::HazardEvent { id: "only.x".to_string(), day: d, minute: 600, dur_min: 60, near: true, start: d * i64::from(s.day_min) + 600, data });
-            let ev = local_day(&mut st, &or, site_a(), LocalDay(d), clock.day_start(LocalDay(d + 1)));
-            assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.hazards"))), "{ev:?}");
-            ids.iter().map(|pid| {
-                let p = st.person(*pid).expect("p");
-                !p.core.alive || !p.body.as_ref().expect("body").wounds.is_empty()
-            }).collect::<Vec<bool>>()
-        };
-        assert_eq!(hurt(Lod::Active), [true; 5], "stepped people are where they stand");
-        assert_eq!(hurt(Lod::Background), [false; 5], "the others are at home");
+        assert_eq!(hurt_by_a_storm(Lod::Active, LIVED), [true; 5], "stepped people are where they stand");
+        assert_eq!(hurt_by_a_storm(Lod::Background, LIVED), [false; 5], "the others are at home");
+    }
+
+    /// stubs:S12: a day the clock passed before it was run (a site back from the Statistical tier) was lived by
+    /// nobody: the place where people stand now, at an Active site, is not where its storm met them.
+    #[test]
+    fn s12_a_day_caught_up_later_finds_people_at_home() {
+        for past in [0, 1, 300 * 1440] {
+            assert_eq!(hurt_by_a_storm(Lod::Active, past), [false; 5], "{past} minutes after the day");
+        }
     }
 
     /// Off the focus a scene still knows where its people are, and who has no home is in no known place.
@@ -490,16 +509,18 @@ mod tests {
         let (mut st, or, ids) = in_the_field(Lod::Background);
         st.people.get_mut(ids[1]).expect("held").scene_held = Some(we_core::id::SceneId(1));
         st.people.get_mut(ids[2]).expect("homeless").ext.home = None;
-        let stands = |st: &WorldState| -> Vec<Option<PlaceId>> {
+        let stands = |st: &WorldState, at: Instant| -> Vec<Option<PlaceId>> {
             let places = site_places(st, &or, site_a());
-            ids[..3].iter().map(|pid| match stand_of(st, &places, *pid) {
+            ids[..3].iter().map(|pid| match stand_of(st, &places, *pid, at) {
                 Stand::In(p) => Some(p.id),
                 Stand::Road | Stand::Unknown => None,
             }).collect()
         };
-        assert_eq!(stands(&st), [Some(HOUSE), Some(FIELD), None]);
+        let ahead = st.now.saturating_add(Span::minutes(1));
+        assert_eq!(stands(&st, ahead), [Some(HOUSE), Some(FIELD), None]);
         st.set_site_lod(site_a(), Lod::Active).expect("lod");
-        assert_eq!(stands(&st), [Some(FIELD); 3]);
+        assert_eq!(stands(&st, ahead), [Some(FIELD); 3]);
+        assert_eq!(stands(&st, st.now), [Some(HOUSE), Some(FIELD), None], "a day caught up");
     }
 
     #[test]

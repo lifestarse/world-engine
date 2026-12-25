@@ -337,19 +337,21 @@ Bless later, in the dedicated step and not on this branch: one test per run, `WE
 
 - RESOLVED, not built: item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
-  whereabouts registry, outdoor places included (DECISIONS.md 34); on a Background site, whose people nobody steps, who is not
-  held by a scene is at his home. The graph is not stored in `WorldState`: we-world derives it at each `refresh_places` and
-  saves the graphs in use in its snapshot (`Snapshot::places`).
+  whereabouts registry, outdoor places included (DECISIONS.md 34); on a day nobody steps them (a Background
+  site, a day caught up later), who is not held by a scene is at his home. The graph is not stored in `WorldState`: we-world
+  derives it at each `refresh_places` and saves the graphs in use in its snapshot (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
 - OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
 - RESOLVED, not built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
-  rule for a Background site; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and in the
-  house fires.
+  rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
+  in the house fires.
 - RESOLVED, not built: `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
   the gap `sim.hazards.no_place`.
 - OPEN: a guest in a burning home is not harmed by the fire.
-- OPEN: days caught up after a site leaves the Statistical tier, and squad members on Active sites, still use a registry place
-  that nobody updates.
+- RESOLVED, not built: days caught up after a site leaves the Statistical tier find its people at home in all three hazard
+  passes: `stand_of` reads the registry only for a day that ends after `st.now` (test
+  `s12_a_day_caught_up_later_finds_people_at_home`).
+- OPEN: squad members on Active sites still use a registry place that nobody updates.
 - OPEN: other unmerged branches also use `SNAPSHOT_FORMAT` 6; the later merge takes the next free number.
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
 

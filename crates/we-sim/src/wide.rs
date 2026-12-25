@@ -80,14 +80,15 @@ pub fn rumor(st: &mut WorldState, site: SiteId, kind: &str, day: LocalDay, impor
     }
 }
 
-/// Whether a resident is inside his home: in an indoor place of it (the yard is outside). Who is held by
-/// a scene does not count, the scene knows where he is. None = he is in no known place of the site.
-fn is_inside_home(st: &WorldState, places: &[PlaceInfo], pid: PersonId) -> Option<bool> {
+/// Whether a resident is inside his home on the day that ends at `at` (`stand_of`): in an indoor place of
+/// it (the yard is outside). Who is held by a scene does not count, the scene knows where he is. None = he
+/// is in no known place of the site.
+fn is_inside_home(st: &WorldState, places: &[PlaceInfo], pid: PersonId, at: Instant) -> Option<bool> {
     let Some(p) = st.people.get(pid) else { return Some(false) };
     if p.scene_held.is_some() {
         return Some(false);
     }
-    match stand_of(st, places, pid) {
+    match stand_of(st, places, pid, at) {
         Stand::In(info) => Some(info.indoor && info.home.is_some() && info.home == p.ext.home),
         Stand::Road => Some(false),
         Stand::Unknown => None,
@@ -130,7 +131,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
                     Err(e) => out.extend(st.gap("sim.wide.items", e)),
                 }
             }
-            match is_inside_home(st, &places, pid) {
+            match is_inside_home(st, &places, pid, at) {
                 Some(true) if s.sub("death").unit(pid) < FIRE_DEATH_P => deaths.push((pid, "house_fire".to_string())),
                 Some(_) => {}
                 None => unplaced = true,
@@ -240,8 +241,9 @@ mod tests {
                 }
                 lost |= matches!(at, At::NoRow | At::Place(PlaceId(999)));
             }
-            let now = st.now;
-            let ev = house_fires(&mut st, &or, site_a(), LocalDay(3), now, 1.0);
+            // The day ends ahead of the clock: its people were stepped through it.
+            let at = st.now.saturating_add(we_core::time::Span::minutes(1));
+            let ev = house_fires(&mut st, &or, site_a(), LocalDay(3), at, 1.0);
             assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::HomeDamaged { .. })).count(), 2, "{ev:?}");
             for e in &ev {
                 if let SimEvent::PersonDied { who, cause, .. } = e {
@@ -259,5 +261,20 @@ mod tests {
             assert_eq!(told, lost, "seed {seed}: {ev:?}");
         }
         assert!(died > 0, "in 400 worlds nobody died in his burning home");
+    }
+
+    /// stubs:S12: a day caught up later (it ends at the clock or before it) was lived by nobody, so its fire
+    /// finds at home who stands in the workshop now.
+    #[test]
+    fn s12_a_house_fire_of_a_day_caught_up_finds_people_at_home() {
+        let or = fire_oracles();
+        let (mut st, _) = world(1, &or);
+        let pid = st.residents(site_a())[0];
+        st.people.get_mut(pid).expect("p").ext.home = Some(HOUSE);
+        stand(&mut st, pid, At::Place(WORKSHOP));
+        let places = site_places(&st, &or, site_a());
+        let ahead = st.now.saturating_add(we_core::time::Span::minutes(1));
+        assert_eq!(is_inside_home(&st, &places, pid, ahead), Some(false));
+        assert_eq!(is_inside_home(&st, &places, pid, st.now), Some(true));
     }
 }

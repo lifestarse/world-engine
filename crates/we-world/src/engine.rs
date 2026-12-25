@@ -1228,6 +1228,34 @@ mod tests {
         assert!(p.body.as_ref().expect("body").wounds.is_empty(), "a tree fell on him");
     }
 
+    /// DECISIONS 34: a far skip makes the home site Statistical, and its last days are caught up only when it is
+    /// Active again. Nobody lived them, so a storm of those days spares who stands on the street after the skip.
+    #[test]
+    fn a_storm_of_a_far_skip_spares_who_is_on_the_street_when_it_is_caught_up() {
+        let days = EngineConfig::bare().far_threshold_years * MINUTES_PER_YEAR / STD_DAY_MINUTES + 2;
+        let trees = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+        let mut e = with_hazard(54, days - 3, trees);
+        // The storm is inside the days that are run one by one.
+        e.or.cfg.max_catchup_days = 5;
+        let site = e.info.home_site;
+        let target = e.st.now.saturating_add(Span::minutes(days * STD_DAY_MINUTES));
+        e.long_skip(target).expect("skip");
+        let skipped = e.god().events_of::<WorldEvent>().expect("events");
+        assert!(skipped.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })));
+        assert_eq!(e.st.sites.get(site).expect("home site").lod, Lod::Active);
+        let who = e.st.people.iter().find(|(_, p)| p.core.alive && p.core.site == site).map(|(id, _)| id).expect("a survivor");
+        let street = e.graphs[&site].street;
+        assert!(put(&mut e.st, ActorId::Person(who), street));
+        // The days up to the end of the skip, before anybody takes a step.
+        we_sim::catch_up(&mut e.st, &e.or, target);
+        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(street));
+        let met = &e.st.sites.get(site).expect("home site").hazards.applied;
+        assert!(met.get(EVENT).is_some_and(|p| p.contains(&who)), "the storm came: {met:?}");
+        let p = e.st.people.get(who).expect("survivor");
+        assert!(p.core.alive);
+        assert!(p.body.as_ref().expect("body").wounds.is_empty(), "a tree fell on him");
+    }
+
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
         let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
         s.persons = persons;

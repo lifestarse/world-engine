@@ -596,9 +596,10 @@ Processed in (abs minute, id) order once the world clock passes the event start;
 - Burning: lightning/house fire → hit place burns timber at current timber moisture; wildfire reach → outdoor
   field, yard and forest [NEW] burn (fuel and moisture of the front, damage 2), other outdoor places do not;
   indoor places ignite with `u01(eid,place,"ember") < bldg_p` (damage 4).
-- People of the settlement (living, not held by an active scene): `u = u01(eid, who, "harm")`. On an Active
-  or Scene site, and when a scene holds him, each is where the whereabouts registry has him when the pass runs, at the day
-  boundary, not at the hour of the event; on a Background site nobody moves and each is at his home (DECISIONS 34). Who is
+- People of the settlement (living, not held by an active scene): `u = u01(eid, who, "harm")`. On a day an
+  Active or Scene site was stepped through, and when a scene holds him, each is where the whereabouts registry has him when the
+  pass runs, at the day boundary, not at the hour of the event; on any other day (a Background site, a day caught up after the
+  clock passed it) nobody moved and each is at his home (DECISIONS 34). Who is
   on the road or in no known place is in no place: he counts as outdoors, and only the lines below that need no hit,
   collapsed or burning place reach him.
   - collapsed: u < 0.1 → death (crushed); u < 0.1·(1+3) = 0.4 → crush wound (severity 4, body part from
