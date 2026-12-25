@@ -194,6 +194,10 @@ Of the "Not done here" list in the v2 section:
 
 ## Integration v3 round 1 status (2026-12-25, chunk r1-fight-records)
 
+Merged into main in 2220bec (2026-12-25): the contract parts of REQ-FIGHT-2, REQ-FIGHT-8 and REQ-BODY-10 are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3493 passed, 0 failed, 3 ignored, goldens included.
+What is marked OPEN below stays open.
+
 Decision: DECISIONS.md 42. The we-fight and we-links side is in requests/we-fight.md and requests/we-body.md.
 
 - RESOLVED: we-fight 2 - `CombatantInfo.{hungry, eats, species_card}`, `DietItem`, `SpeciesCard{run, swim}` (test

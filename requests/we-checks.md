@@ -99,6 +99,10 @@ the type or implement `Ord` by `value()` before other crates start sorting by de
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
 
+Merged into main in 2220bec (2026-12-25): round 4 item 4, provenance (REQ-CHECKS-4-LEDGER) is RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3493 passed, 0 failed, 3 ignored, goldens included.
+What is marked OPEN below stays open.
+
 - RESOLVED: item 4, provenance (REQ-CHECKS-4-LEDGER). we-fight `KernelPorts::strike_wound` now calls `attack_logged`
   and `resolve_damage_by_id`. The records go from the ports to `Scene.attacks` (we-links `run_moment`), and then into
   `WorldState.attacks` after every resolved scene moment and when the scene closes (we-world `Engine::keep_attacks`), so a

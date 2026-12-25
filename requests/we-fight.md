@@ -185,6 +185,10 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
 
+Merged into main in 2220bec (2026-12-25): items 2 (REQ-FIGHT-2) and 8 (REQ-FIGHT-8), with we-body 10 and we-checks round 4 item 4, are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3493 passed, 0 failed, 3 ignored, goldens included.
+What is marked OPEN below stays open.
+
 - RESOLVED: item 2 (REQ-FIGHT-2). `CombatantInfo.hungry` and `CombatantInfo.eats: BTreeSet<DietItem>` (we-contracts
   fight.rs, `DietItem::{Sapient, Species}`). `strike::wants_to_attack` reads them, and the options
   and the resolver's beast-attack dispatch ask it per target. `FightCtx.beasts`, `BeastDrive` and `Prey` are gone. we-links fills them in

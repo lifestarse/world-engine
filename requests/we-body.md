@@ -72,6 +72,10 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
 
+Merged into main in 2220bec (2026-12-25): item 10 (REQ-BODY-10) is RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3493 passed, 0 failed, 3 ignored, goldens included.
+What is marked OPEN below stays open.
+
 - RESOLVED: item 10 (REQ-BODY-10), except the pressing time of the aid and the source of the aid items ("Still open" and "OPEN"
   below). The port signature is unchanged: the scene holds the fighters' sheets, not their bodies, and we-fight (layer 2) cannot
   see we-body. Instead, we-fight `KernelPorts::aid` now follows the `Body::aid_by` rule, and we-links `ScenePorts::aid` delegates to it. The helper is the we-checks actor of his sheet and must be able to
