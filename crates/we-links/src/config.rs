@@ -57,7 +57,7 @@ pub struct LinkConfig {
     pub door_loss_db: f64,
     /// Perception \[REG\] numbers of the scene glue (s08 8.6: attention capacity, carry moments, ...),
     /// loadable from TOML with the documented defaults; read by `attend::attend`. A default value is
-    /// left out of the written config (older scene snapshots stay byte-identical).
+    /// left out of the written config.
     #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
     pub perception: we_perception::PerceptionConfig,
     /// Rumor \[REG\] numbers of the scene-end meeting (s08 8.6: weights, secret prefixes, ...);

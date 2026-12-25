@@ -627,9 +627,10 @@ fn ev_at(id: &str, day: i64, minute: i64, dur_min: i64, data: HazardKind) -> Haz
     HazardEvent { id: id.into(), day, minute, dur_min, near: true, start: day * 1440 + minute, data }
 }
 
-/// Review fix (stubs:S7, s10 9.4 calibration): the day's roof-strike roll covers the whole
-/// settlement disc, so a strike lands on a given modelled building only with probability
-/// ROOF_COLLECT_KM2 / disc; a disc no larger than the modelled buildings puts every strike on one.
+/// Review fix (stubs:S7, s10 9.4 calibration): the roof-strike roll of each thunder hour covers
+/// the disc passed as `settle_km`, so a strike lands on a given modelled building only with
+/// probability min(ROOF_COLLECT_KM2 / disc, 1 / buildings); a disc no larger than the buildings'
+/// collection areas together puts every strike on one of them.
 #[test]
 fn lightning_roof_strike_scales_with_modelled_buildings() {
     let site = Site::flat(Biome::Grassland);

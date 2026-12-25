@@ -15,11 +15,12 @@ use we_contracts::keys::PropKey;
 use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
 use we_contracts::space::{Link, Place, PlaceGraph};
 use we_core::id::{derive_id, PersonId, PlaceId, SiteId, WorldSeed};
-use we_core::rng::{Domain, Stream};
+use we_core::rng::Stream;
 use we_sim::WorldState;
 
-/// RNG domain of derived place ids.
-pub const DOMAIN_PLACES: Domain = Domain("world.places");
+/// RNG domain of derived place ids. we-sim owns it, because its hazard pass derives the place of a
+/// dwelling that is not in the graph yet (`we_sim::hazards::home_place_id`).
+pub use we_sim::hazards::DOMAIN_PLACES;
 
 /// Floor area per resident of a dwelling, m2 \[unverified\]: historical one-room houses 4-8 m2 per head.
 pub const HOME_M2_PER_HEAD: f64 = 8.0;
@@ -177,7 +178,8 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
     let mut work_of = BTreeMap::new();
     for (addr, who) in &homes {
         let key = format!("home.{addr}");
-        let id = place_id(seed, site, &key);
+        // the one source of dwelling ids: the hazard pass and the graph name the same place
+        let id = we_sim::hazards::home_place_id(seed, site, addr);
         let area = (HOME_M2_PER_HEAD * who.len() as f64).max(HOME_MIN_M2);
         let mut p = place(
             id,
@@ -316,6 +318,27 @@ mod tests {
         // Dwellings are sized by their residents.
         for p in g.graph.places.iter().filter(|p| p.kind == PlaceKind::Room) {
             assert!(p.area_m2.is_some_and(|a| a >= HOME_MIN_M2));
+        }
+    }
+
+    /// The hazard pass of we-sim names a dwelling by its address before the graph is rebuilt
+    /// (`we_sim::hazards::home_place_id`): it must be the place the graph then has for it.
+    #[test]
+    fn the_graph_and_the_hazard_pass_give_a_dwelling_one_id() {
+        let mut st = state(12);
+        // One of them has no address and is housed under their own key.
+        let unaddressed = st.people.keys().next().unwrap();
+        st.people.get_mut(unaddressed).unwrap().ext.address = None;
+        let site = genesis::BARE_SITE;
+        let g = site_graph(&st, site, false);
+        for (pid, p) in st.people.iter() {
+            let address = match &p.ext.address {
+                Some(a) => a.to_string(),
+                None => format!("p{}", p.core.natural),
+            };
+            let id = we_sim::hazards::home_place_id(st.seed, site, &address);
+            assert_eq!(g.home_of[&pid], id, "{pid:?}");
+            assert_eq!(g.keys[&format!("home.{address}")], id, "{pid:?}");
         }
     }
 

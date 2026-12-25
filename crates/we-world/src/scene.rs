@@ -28,7 +28,7 @@ use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
-use we_links::scene::{MoveRec, Moves, Scene, SceneActor};
+use we_links::scene::{MoveRec, Moves, Scene};
 use we_links::Target;
 use we_sim::state::SceneSlot;
 
@@ -39,6 +39,10 @@ pub const AUTO_PLACE_MAX: usize = 40;
 /// Threat intensity (0..100, s06 3.18) a body feels in every moment of a live fight
 /// (\[NEW\] \[unverified\]: a fight in reach is a strong, not a maximal, threat).
 pub const FIGHT_THREAT: f64 = 60.0;
+
+/// Cause in the log of a scene death that neither a link nor the body explains (\[NEW\]); the gap
+/// `world.scene.death_cause` goes with it.
+pub const DEATH_CAUSE_UNKNOWN: &str = "unknown";
 
 /// Something heard, before the speaker is turned into a handle of the listener.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,8 +147,11 @@ pub struct SceneRun {
     /// \[NEW\] Consecutive moments in which no chaser perceived any quarry (chase scenes).
     #[serde(default)]
     pub quarry_unseen: u32,
-    /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already in the event log. No serde
-    /// default: a run without it would log all of its gaps a second time.
+    /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already handed to the world: a scan
+    /// cursor only, so that a moment does not go through the old rows again. It is not saved. A
+    /// restored run goes through them once more, and `WorldState.gaps`, which is saved, keeps each
+    /// gap to one row of the event log.
+    #[serde(skip)]
     pub diag_logged: usize,
 }
 
@@ -181,6 +188,24 @@ pub(crate) fn kind_code<T: Serialize>(k: &T) -> String {
         Ok(serde_json::Value::Object(m)) => m.keys().next().cloned().unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// Cause of a death a link reports, as the event log names it. A hazard death has the text of the
+/// daily hazard pass (`we_sim::hazards`), so the log says the same whether a scene was open or not.
+fn link_death_code(c: &we_links::scene::DeathCause) -> String {
+    use we_hazards::local::DeathCause as Hazard;
+    use we_links::scene::DeathCause as Link;
+    let hazard = match c {
+        Link::Rubble => Hazard::CrushedInCollapse,
+        Link::Drowned => Hazard::Drowned,
+        Link::CarriedAway => Hazard::SweptByWave,
+        Link::Pyroclastic => Hazard::PyroclasticFlow,
+        Link::Buried => Hazard::Buried,
+        Link::Lightning => Hazard::Lightning,
+        Link::Fire | Link::Wounds => return kind_code(c),
+        Link::Other(text) => return text.clone(),
+    };
+    format!("{hazard:?}").to_lowercase()
 }
 
 impl<S: EventStore> Engine<S> {
@@ -334,7 +359,6 @@ impl<S: EventStore> Engine<S> {
         let mut envc = crate::upkeep::EnvCache::default();
         self.refresh_env(&mut s, site, medium == PlaceMedium::Water, &mut envc, now);
         let placed = self.seat_cast(&spec, s.env.as_ref(), side_m);
-        let params = self.or.body.clone();
         for c in &spec.cast {
             let Some(pid) = c.actor.person() else {
                 continue;
@@ -346,27 +370,12 @@ impl<S: EventStore> Engine<S> {
                 },
                 0.0,
             ));
-            let mut a = SceneActor::person(c.actor, pos);
+            let mut a =
+                we_links::population::actor_of(&self.st, &self.or, pid, pos, spec.start)
+                    .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
             a.facing = c.face_deg.unwrap_or(we_core::units::Compass::new(face));
             a.side = c.side;
             a.group = c.group;
-            if let Some(p) = self.st.people.get(pid) {
-                if let Some(b) = p.body.as_ref() {
-                    we_links::population::apply_profile(&mut a, &b.profile);
-                    let ctx = self.st.step_ctx(pid, now);
-                    a.posture = b.posture;
-                    a.asleep = b.asleep();
-                    a.pain = crate::observe::pain01(b.pain);
-                    let nv = b.needs_view(&ctx, &params);
-                    a.needs = Some(we_links::scene::NeedsSnap {
-                        hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0),
-                        thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0),
-                        sleep_debt_h: 0.0,
-                    });
-                }
-                a.job = p.core.occupation.clone();
-            }
-            self.load_actor(&mut a, pid, spec.start);
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
         }
@@ -480,7 +489,6 @@ impl<S: EventStore> Engine<S> {
         if p.scene_held.is_some() {
             return Err(SceneError::Held(actor));
         }
-        let profile = p.body.as_ref().map(|b| (b.profile.clone(), b.posture));
         let run = self.scenes.get_mut(&id).ok_or(SceneError::Unknown)?;
         if p.core.site != run.site {
             return Err(SceneError::Spec("the person is at another site".into()));
@@ -495,7 +503,10 @@ impl<S: EventStore> Engine<S> {
         let taken: Vec<we_core::geo::Xy> =
             run.scene.actors.values().filter_map(|x| x.pos).collect();
         let pos = stage::wall_spot(door_at, &taken, side);
-        let mut a = SceneActor::person(actor, pos);
+        let now = self.st.now;
+        let first = run.next_time().max(now);
+        let mut a = we_links::population::actor_of(&self.st, &self.or, who, pos, first)
+            .ok_or_else(|| SceneError::Spec(format!("unknown person {who:?}")))?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
             we_core::geo::Xy {
@@ -503,16 +514,6 @@ impl<S: EventStore> Engine<S> {
                 y: side / 2.0,
             },
         ));
-        if let Some((prof, posture)) = profile {
-            we_links::population::apply_profile(&mut a, &prof);
-            a.posture = posture;
-        }
-        let now = self.st.now;
-        let first = run.next_time().max(now);
-        self.load_actor(&mut a, who, first);
-        let Some(run) = self.scenes.get_mut(&id) else {
-            return Err(SceneError::Unknown);
-        };
         run.scene.actors.insert(actor, a);
         let mut sc = std::mem::replace(
             &mut run.scene,
@@ -539,42 +540,6 @@ impl<S: EventStore> Engine<S> {
             door,
         });
         Ok(())
-    }
-
-    /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
-    /// consciousness of the body, the skill sheet of the mind, the languages, the fear state of the
-    /// stored fear (`felt_fear`, as outside scenes) at `first`, the actor's first moment. A scene
-    /// never lowers a fear state, so who comes in panicking stays in panic until the scene ends or
-    /// they leave it; a fear that calms before a scene that starts later is not brought in.
-    fn load_actor(&self, a: &mut SceneActor, pid: PersonId, first: Instant) {
-        let Some(p) = self.st.people.get(pid) else {
-            return;
-        };
-        if let Some(b) = p.body.as_ref() {
-            a.alive = b.vit.alive;
-            a.unconscious = b.vit.loc_cause.is_some();
-            if b.blood.lost_l.is_finite() {
-                a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
-            }
-            // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
-            a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-        }
-        let years = p.econ.job.as_ref().and_then(|j| j.years);
-        if let Ok(sk) = we_mind::mind::skills::skill_sheet(
-            self.seed,
-            pid,
-            p.core.occupation.as_deref(),
-            years,
-            &p.mind.learned,
-        ) {
-            a.sheet.skills = we_mind::mind::skills::all_skills()
-                .filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l)))
-                .collect();
-        }
-        a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
-        a.native = p.langs.first().map(|l| l.lang);
-        a.home_lang = a.native;
-        a.fear = self.felt_fear(pid, first);
     }
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
@@ -1331,25 +1296,38 @@ impl<S: EventStore> Engine<S> {
             &after,
             &mut inbox,
         );
-        let dead: Vec<(PersonId, String)> = run
-            .scene
-            .actors
-            .iter()
-            .filter(|(_, x)| !x.alive)
-            .filter_map(|(a, _)| a.person())
-            .filter(|p| self.st.people.get(*p).is_some_and(|x| x.core.alive))
-            .map(|p| {
-                let cause = self
-                    .st
-                    .people
-                    .get(p)
-                    .and_then(|x| x.body.as_ref())
-                    .and_then(|b| b.vit.death_cause)
-                    .map(|c| kind_code(&c))
-                    .unwrap_or_else(|| "scene".to_string());
-                (p, cause)
-            })
-            .collect();
+        // Deaths (w2 2.4). A link that killed somebody says of what in its `Death` event. That was
+        // before the body tick of the moment, so it goes before what the body says. A death that
+        // neither explains is a gap.
+        let mut link_causes: BTreeMap<ActorId, String> = BTreeMap::new();
+        for ev in &events {
+            if let (we_links::scene::SceneEventKind::Death { cause }, Some(a)) =
+                (&ev.kind, ev.actor)
+            {
+                link_causes
+                    .entry(a)
+                    .or_insert_with(|| link_death_code(cause));
+            }
+        }
+        let mut dead: Vec<(PersonId, String)> = Vec::new();
+        for (a, _) in run.scene.actors.iter().filter(|(_, x)| !x.alive) {
+            let Some(p) = a.person() else { continue };
+            let Some(x) = self.st.people.get(p).filter(|x| x.core.alive) else {
+                continue;
+            };
+            let cause = link_causes.remove(a).or_else(|| {
+                let of_body = x.body.as_ref().and_then(|b| b.vit.death_cause);
+                of_body.map(|c| kind_code(&c))
+            });
+            let cause = match cause {
+                Some(c) => c,
+                None => {
+                    self.gap("world.scene.death_cause", format!("{p:?}"));
+                    DEATH_CAUSE_UNKNOWN.to_string()
+                }
+            };
+            dead.push((p, cause));
+        }
         if !dead.is_empty() {
             for (p, _) in &dead {
                 run.busy.remove(&ActorId::Person(*p));
@@ -2904,16 +2882,24 @@ mod tests {
         for p in [cast, admitted] {
             let mind = &mut e.st.people.get_mut(p).unwrap().mind;
             we_mind::effects::raise_fear(mind, p, now.minute().0, 90.0, &e.or.mind);
-            assert_eq!(e.felt_fear(p, now), FearState::Panic);
+            let felt = we_links::population::felt_fear(e.st.people.get(p).unwrap(), &e.or, now);
+            assert_eq!(felt, FearState::Panic);
         }
         let mut spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
         spec.start = now.saturating_add(Span::hours(1));
         let id = e.open_scene(spec).unwrap();
+        // Who is admitted brings the state of the body and the job too, as the cast does.
+        let x = e.st.people.get_mut(admitted).unwrap();
+        x.core.occupation = Some("cook".to_string());
+        x.body.as_mut().unwrap().pain = 50.0;
         e.admit(id, admitted).unwrap();
         for p in [cast, admitted] {
             let fear = e.scenes[&id].scene.actors[&ActorId::Person(p)].fear;
             assert_eq!(fear, FearState::Steady, "{p:?}");
         }
+        let a = &e.scenes[&id].scene.actors[&ActorId::Person(admitted)];
+        assert_eq!((a.pain, a.job.as_deref()), (0.5, Some("cook")));
+        assert!(a.needs.is_some());
     }
 
     /// A deadly hazard of the current moment threatened `who`, as `harm_step` notes it.
@@ -3287,6 +3273,98 @@ mod tests {
         e.advance(Span::minutes(1)).unwrap();
         assert!(e.open_scenes().contains(&id));
         assert_eq!(link_gaps(&e), vec![gap_row("test.resolve", "Perception: door")]);
+    }
+
+    /// The cursor over the gaps of the links is not saved: a restored run goes through all of them
+    /// again, and the saved gap log of the world keeps the event log free of a second row.
+    #[test]
+    fn a_restored_scene_does_not_log_its_gaps_again() {
+        let (mut e, spec) = noting(None);
+        let id = e.open_scene(spec).unwrap();
+        e.advance(Span::minutes(1)).unwrap();
+        let run = e.scenes.remove(&id).expect("the scene is open");
+        let rows = run.scene.diag.len();
+        assert!(rows > 0 && run.diag_logged == rows, "all handed over");
+        let bytes = canon::to_canon_bytes(&run).unwrap();
+        let back: SceneRun = canon::from_json_bytes(&bytes).unwrap();
+        assert_eq!((back.diag_logged, back.scene.diag.len()), (0, rows));
+        e.scenes.insert(id, back);
+        e.advance(Span::minutes(1)).unwrap();
+        assert_eq!(link_gaps(&e), vec![gap_row("test.resolve", "Perception: door")]);
+    }
+
+    /// The deaths in the event log: who and of what.
+    fn deaths(e: &Engine<MemStore>) -> Vec<(PersonId, String)> {
+        let evs = e.god().events_of::<SimEvent>().unwrap();
+        evs.into_iter()
+            .filter_map(|ev| match ev {
+                SimEvent::PersonDied { who, cause, .. } => Some((who, cause)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Who died in a scene without a known cause, by the gap log.
+    fn unexplained(e: &Engine<MemStore>) -> Vec<String> {
+        e.god()
+            .events_of::<GapReported>()
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.code == "world.scene.death_cause")
+            .map(|g| g.subject.unwrap())
+            .collect()
+    }
+
+    /// w2 2.4: a wave that kills the cast of an open scene is the cause of their deaths in the event
+    /// log, by the name the daily hazard pass gives it.
+    #[test]
+    fn a_hazard_death_in_a_scene_keeps_its_cause() {
+        use we_hazards::local::{DeathCause, HazardEvent, HazardKind, Site};
+        let mut e = bare(62, 5);
+        let p = people(&e);
+        let site = e.st.people.get(p[0]).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&p[0]];
+        e.st.sites.get_mut(site).unwrap().hazard_site =
+            Some(Site::flat(we_planet::Biome::Grassland));
+        let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let start = we_links::hazards::window(s).0;
+        s.hazards.ledger.as_mut().unwrap().events.push(HazardEvent {
+            id: "tsunami.test".to_string(),
+            day: start.div_euclid(1440),
+            minute: start.rem_euclid(1440),
+            dur_min: 5,
+            near: true,
+            start,
+            data: HazardKind::Tsunami {
+                wave_m: 3.0,
+                death: 1.0,
+                mw: 8.5,
+            },
+        });
+        e.settle().unwrap();
+        let by_day = format!("{:?}", DeathCause::SweptByWave).to_lowercase();
+        let mut want = vec![(p[0], by_day.clone()), (p[1], by_day)];
+        want.sort();
+        let mut got = deaths(&e);
+        got.sort();
+        assert_eq!(got, want);
+        assert_eq!(unexplained(&e), Vec::<String>::new());
+    }
+
+    /// A death that neither a link nor the body explains is logged as unknown, with a gap.
+    #[test]
+    fn a_scene_death_without_a_cause_is_a_gap() {
+        let (mut e, spec) = noting(None);
+        let id = e.open_scene(spec).unwrap();
+        let who = people(&e)[0];
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.actors.get_mut(&ActorId::Person(who)).unwrap().alive = false;
+        e.settle().unwrap();
+        assert_eq!(deaths(&e), vec![(who, DEATH_CAUSE_UNKNOWN.to_string())]);
+        assert_eq!(unexplained(&e), vec![format!("{who:?}")]);
     }
 
     #[test]

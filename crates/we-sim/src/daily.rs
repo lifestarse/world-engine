@@ -790,17 +790,15 @@ fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -> Instant {
     t.max(carry).max(from).min(to)
 }
 
-/// `advance` with the instant of every event \[NEW\] (requests/we-world.md item 2: events used to
-/// be stamped with the end of the call, a whole year in a long skip). Stamps never decrease.
-pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, until: Instant) -> SimResult<Vec<(Instant, SimEvent)>> {
-    if until < st.now {
-        return Err(bad("until", "the clock never moves back"));
-    }
+/// \[NEW\] The fold of an advance to `until` (ARCHITECTURE.md 7.2): everything older than its catch-up
+/// horizon is rolled up and the clock moves to that horizon; nothing happens when the horizon is not
+/// ahead of the clock. `advance_timed` starts with it. A caller that cuts one long skip into slices
+/// calls it once with the end of the whole skip, because the horizon of a slice lies behind the clock.
+/// The fold ends on a fixed grid of blocks of `max_catchup_days` longest days counted from the
+/// epoch, so the fold points do not depend on the call; the folded quantities (economy,
+/// population, deaths) are computed so that they do not depend on the split either.
+pub fn fold_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(Instant, SimEvent)> {
     let mut out: Vec<(Instant, SimEvent)> = Vec::new();
-    // Long skips (ARCHITECTURE.md 7.2): everything older than the catch-up horizon is rolled up.
-    // The fold ends on a fixed grid of blocks of `max_catchup_days` longest days counted from the
-    // epoch, so the fold points do not depend on the call; the folded quantities (economy,
-    // population, deaths) are computed so that they do not depend on the split either.
     let longest = st.sites.values().map(|s| i64::from(s.day_min)).max().unwrap_or(1440);
     let block = longest.saturating_mul(i64::from(or.cfg.max_catchup_days));
     let horizon = if block > 0 {
@@ -819,6 +817,16 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
         }
         st.now = horizon;
     }
+    out
+}
+
+/// `advance` with the instant of every event \[NEW\] (requests/we-world.md item 2: events used to
+/// be stamped with the end of the call, a whole year in a long skip). Stamps never decrease.
+pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, until: Instant) -> SimResult<Vec<(Instant, SimEvent)>> {
+    if until < st.now {
+        return Err(bad("until", "the clock never moves back"));
+    }
+    let mut out = fold_timed(st, or, until);
     while st.now < until {
         // Fixed boundaries: local-day starts and natural-death instants (so nobody acts after dying,
         // however the interval is split).

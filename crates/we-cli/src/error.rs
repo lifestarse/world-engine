@@ -127,17 +127,6 @@ impl From<RollbackError> for CliError {
     }
 }
 
-/// Stable protocol code of a rollback failure. A damaged or foreign save point and a failing store are
-/// the generic `rollback`; one of another snapshot format has the code `open` gives it.
-pub fn rollback_code(e: &RollbackError) -> &'static str {
-    match e {
-        RollbackError::NotKept(_) => "not_kept",
-        RollbackError::Commit(_) => "commit_failed",
-        RollbackError::VersionMismatch { .. } => "version_mismatch",
-        RollbackError::Store(_) | RollbackError::Snapshot(_) => "rollback",
-    }
-}
-
 /// Stable code of an attach failure (also the protocol error code).
 pub fn attach_code(e: &AttachError) -> &'static str {
     match e {
@@ -170,6 +159,16 @@ pub fn scene_code(e: &SceneError) -> &'static str {
         SceneError::Link(_) => "scene_link",
         SceneError::Unknown => "unknown_scene",
         SceneError::Commit(_) => "commit_failed",
+    }
+}
+
+/// Protocol error code of a failed rollback. Every variant is named, so a new one needs its own decision.
+pub fn rollback_code(e: &RollbackError) -> &'static str {
+    match e {
+        RollbackError::NotKept(_) => "not_kept",
+        RollbackError::Commit(_) => "commit_failed",
+        RollbackError::VersionMismatch { .. } => "version_mismatch",
+        RollbackError::Store(_) | RollbackError::Snapshot(_) => "rollback",
     }
 }
 

@@ -94,8 +94,30 @@ fn a_certain_death_needs_no_roll_and_is_recorded_as_applied() {
     assert!(reg.resolve(&mut s, &Moves::new()).unwrap().iter().all(|e| !matches!(e.kind, SceneEventKind::Death { .. })));
     let mut w = LinkWorld::new(&mut st, &mut data);
     reg.scene_end(&mut s, &mut w, None).unwrap();
-    let applied = &w.state.sites.get(site()).unwrap().hazards.applied["tsunami.d0.0"];
-    assert_eq!(applied.len(), 2);
+    let ss = w.state.sites.get(site()).unwrap();
+    assert_eq!(ss.hazards.applied["tsunami.d0.0"].len(), 2);
+    // The site ledger is the only record of the settled (DECISIONS 24), so its daily trim must drop
+    // the scene's record together with the event: kept while the event is in the window, gone with it.
+    use we_hazards::local as hz;
+    let who = we_core::id::PersonId(1);
+    let day_min = i64::from(ss.day_min);
+    let hsite = ss.hazard_site.clone().unwrap();
+    let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
+    let dice = we_sim::hazards::site_dice(w.state.seed, site());
+    let params = hz::HazardParams::default();
+    let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min, settle_km: 1.0, tech: ss.tech, places: &[], people: &[], hearths: &[], dice: &dice, params: &params };
+    let mut ledger = ss.hazards.clone();
+    let next = HazardEvent { id: "quake.d1.0".into(), day: 1, start: day_min + 600, ..quake() };
+    ledger.applied.insert(next.id.clone(), [who].into());
+    ledger.events.push(next);
+    hz::daily(&mut ledger, &ctx, params.ledger_days);
+    assert_eq!(ledger.applied["tsunami.d0.0"].len(), 2, "the last day of the window keeps the record");
+    assert!(ledger.done.contains("tsunami.d0.0") && ledger.done.contains("quake.d1.0"));
+    hz::daily(&mut ledger, &ctx, params.ledger_days + 1);
+    assert!(ledger.events.iter().all(|e| e.id != "tsunami.d0.0") && !ledger.done.contains("tsunami.d0.0"));
+    assert!(!ledger.applied.contains_key("tsunami.d0.0"), "the record goes with its event");
+    assert!(ledger.events.iter().any(|e| e.id == "quake.d1.0") && ledger.done.contains("quake.d1.0"));
+    assert!(ledger.applied["quake.d1.0"].contains(&who), "a younger event keeps its people");
 }
 
 #[test]
@@ -682,7 +704,7 @@ fn a_scene_item_is_built_from_a_world_item() {
 
 #[test]
 fn a_scene_actor_is_built_from_a_world_person() {
-    // we-world request 4: population::actor_of(st, or, pid, pos, now)
+    // we-world request 4: population::actor_of(st, or, pid, pos, first)
     let or = we_sim::WorldOracles::bare();
     let (mut st, _data) = world_with(vec![]);
     let who = st.add_person(&or, we_sim::PersonInit::new("actor.of", site())).unwrap().0;

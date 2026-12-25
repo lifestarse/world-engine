@@ -586,8 +586,9 @@ HouseFire at `floor(u01("house_fire_m", day, home) * day_min)`, dur 60, place = 
 
 Processed in (abs minute, id) order once the world clock passes the event start; each event once.
 - Drought → grain price factor `(1 - min(0.95, loss))^(1/ε)` with ε = grain demand elasticity (configuration, negative;
-  Python needs an "owner decision" — the engine takes it from a `EconomyParams` config, default [NEW] −0.3; at most −0.01 [NEW] (DECISIONS 24), so that the factor
-  stays finite at a loss of 0.95); DroughtEnd removes the shock.
+  Python needs an "owner decision" — the engine takes it from `SimConfig.hazards.grain_demand_elasticity` (config key
+  `sim.hazards.grain_demand_elasticity`) through `HazardParams::from_config`, default [NEW] −0.3; at most −0.01 [NEW]
+  (DECISIONS 24), so that the factor stays finite at a loss of 0.95); DroughtEnd removes the shock.
 - Not `near`, Wildfire (ignition), VolcanoSigns → no physical consequence (rumour only).
 - Flood: only if depth > yesterday's max flood depth or onset (no new victims for a non-rising flood).
 - Hit places: slides/avalanche → `n` places chosen by `u01(eid,"place",k)` over sorted place ids, deduplicated; house
@@ -636,8 +637,8 @@ Processed in (abs minute, id) order once the world clock passes the event start;
     world raises their stored fear from it (s07 8.5). A slide threatens only the people of the places it hit (a person
     with no place: 0). Only an event that started on the settled day gives a `Threat`; the wounds of an older one (a
     catch-up) are marked `fresh: false`.
-  - In a scene the fear check of a starting event uses the highest figure of the window's events, by the same rule (the
-    home-fire minimum included), with two exceptions (w2 3.6): a flood uses the water threat (depth against chest height, raised by flow),
+  - In a scene the fear check of each starting event uses that event's own figure, by the same rule (the home-fire
+    minimum included), not the highest of the window's events, with two exceptions (w2 3.6): a flood uses the water threat (depth against chest height, raised by flow),
     not drown_share, so the same flood gives a different intensity in a scene and in the daily pass; thunder harms but
     starts no fear check of its own.
 - Scene-time hazards: events whose [start, start+dur) intersects the scene window feed cue percepts (3.10a) and

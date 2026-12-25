@@ -190,12 +190,15 @@ New requests:
       off the old action after the release (`Engine::act_on_fear`). It checks everybody the scene releases, so fear
       that the daily pass stored during the scene (household fires) breaks off the old action too.
     - The other way round: DONE in code, not built yet. A controlled person outside a scene is shown the state of
-      the stored fear (`Engine::felt_fear`), and everybody enters a scene in that state (`Engine::load_actor`).
+      the stored fear (`we_links::population::felt_fear`), and everybody enters a scene in that state
+      (`we_links::population::actor_of`).
     - DONE in code, not built yet: a person who leaves a scene is written into the `applied` set of the site ledger at
       once (`hazards::leave`), so a daily pass before the end of the scene does not settle the same event for them again
       (we-world `who_left_the_scene_is_not_struck_again_at_midnight`).
     - DONE in code, not built yet: `homes::plan` and `homes::assign_new` avoid every lost address (`wide.damage`, level
       `DISPLACE_LEVEL` or more; hazards write that row for the address a person loses, as household fires do).
+      A full street leads on to the next streets, then to the next flat numbers; a settlement with no free address
+      leaves people without one, with the gap `sim.homes.no_address` (once per site).
     - OPEN: the damage rows (`HazardLedger.damage` of level 3 or more and `wide.damage`) are never cleared, because
       nothing rebuilds a house, so a lost address stays out of use for good. `homes::plan` also gives no address to a
       household whose head is itself placed later in the same plan.
@@ -279,7 +282,8 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   keeps main's text for 4 and gives ours the new number), DECISIONS 24 and the note above it, every place that cites
   `DECISIONS 24` for this chunk, requests/we-world.md (MERGE RULE), and this section. The test
   `a_snapshot_of_another_format_is_refused_by_its_format` compares format 3 with the constant, so it needs no new
-  number, but it does not catch a number used twice either.
+  number, but it does not catch a number used twice either. The refusal code itself also exists twice; see the MERGE
+  RULE in requests/we-world.md.
 - Every planet fingerprint after the first local midnight also moves for certain, whatever happened in the world:
   `after_30h`, and `.d1`, `.d30`, `.y1` and `.y1000` of `planet_s1_p8` and `planet_s2_p8`. The first daily pass of a
   site stores `SiteState.hazard_site` (`we_sim::hazards::local_day`), and `we_hazards::local::site_of` now always
@@ -307,8 +311,10 @@ Read from the code only; nothing was built, run or blessed. For the build step:
     added by an effect (`daily::wound_body` now derives them from the body, the instant and an index) and the infection,
     clearing and sepsis dice keyed by them, NPCs who go home for household verbs from wherever they stand, the rank of
     Flee, the stored field `Displaced.home`, the new `wide.damage` rows of homes lost to a hazard and the other addresses
-    that follow from them, and the new fields of a scene open at that instant (`HazardScene`,
-    `SceneRun.diag_logged`). Name the cause of each key from a diff of the snapshots before a bless; a key that
+    that follow from them, and the new fields of a scene open at that instant (`HazardScene`),
+    and the cause of a death in a scene: it is logged as the link reports it, in the text of the daily pass (for example
+    `sweptbywave`), instead of "scene"; a death that neither a link nor the body explains is logged as `unknown` with the
+    gap `world.scene.death_cause`. Name the cause of each key from a diff of the snapshots before a bless; a key that
     moved with none of these is a determinism break or an unwanted change.
   - `scenes.json` and the later `bare_*` keys may move by the gap log: we-world now logs the gaps of the scene
     links, and a bare world has no hazard site and no hourly hazard weather (`hazards.no_site`,
@@ -322,3 +328,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   wildfire that lit a home there may no longer do so; a lightning roof strike does not depend on the class.
   Please check that the need still holds. If it does not, choose another seed or window that has a burning
   place; do not drop the need. Check `hazard:place_damaged` in `planet_s1_p8.d30` in the same run.
+- The `.y1` windows of matrix.json contain a long skip of up to 400 days. It now runs in slices of a standard day
+  with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
+  run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts
+  from the `.y1` state and can move with them.

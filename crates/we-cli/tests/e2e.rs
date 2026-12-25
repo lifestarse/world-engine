@@ -284,6 +284,43 @@ fn rollback_returns_to_a_save_point_and_the_same_future_follows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save point of another snapshot format is one of another build: `we rollback` exits 3 and the
+/// protocol answers with the same code; the save itself still opens.
+#[test]
+fn rollback_to_a_save_point_of_another_format_exits_3() {
+    use we_core::record::{DirStore, Record, SnapshotWrite};
+    use we_world::engine::SNAPSHOT_FORMAT;
+    let dir = tmp("rollback-format");
+    new_bare(&dir, 22, 2);
+    let seq = {
+        let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+        let current = rec.load_snapshot().unwrap().unwrap();
+        let mut older: Value = serde_json::from_slice(&current).unwrap();
+        older["format"] = json!(SNAPSHOT_FORMAT - 1);
+        let bytes = serde_json::to_vec(&older).unwrap();
+        let kept = rec.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap();
+        rec.commit(Some(SnapshotWrite {
+            bytes: current,
+            keep: false,
+        }))
+        .unwrap();
+        kept.seq.0
+    };
+    let before = fingerprint(&dir);
+    let (code, v) = we1(&["rollback", &s(&dir), "--to", &seq.to_string()]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (3, Some("version_mismatch")),
+        "{v}"
+    );
+    let input = json!({"id": 1, "op": "rollback", "to": seq}).to_string();
+    let (code, out) = we(&["serve", &s(&dir)], &input);
+    assert_eq!(code, 0, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], "version_mismatch", "{out:?}");
+    assert_eq!(fingerprint(&dir), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Does a text carry an entity id in its text form (`<tag>_<16 hex>`)?
 fn has_id_text(t: &str) -> bool {
     let b = t.as_bytes();
@@ -865,14 +902,18 @@ fn verify_separates_manifest_data_and_version_problems() {
 /// A save whose snapshot has another format is one of another build: exit 3, as for the versions of
 /// the manifest, with and without the replay, and for opening the world.
 #[test]
-fn a_save_of_another_snapshot_format_exits_3() {
+fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
     use we_core::record::{DirStore, Record, SnapshotWrite};
     use we_world::engine::SNAPSHOT_FORMAT;
     let dir = tmp("snapshot-format");
     new_bare(&dir, 74, 2);
     let (code, v) = we1(&["verify", &s(&dir)]);
     assert_eq!(code, 0, "{v}");
-    assert_eq!(v["versions"]["save_snapshot_format"], json!(SNAPSHOT_FORMAT));
+    assert_eq!(
+        v["versions"]["snapshot_format"],
+        json!({"save": SNAPSHOT_FORMAT, "engine": SNAPSHOT_FORMAT, "match": true}),
+        "{v}"
+    );
     {
         let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
         let bytes = rec.load_snapshot().unwrap().unwrap();
@@ -889,8 +930,12 @@ fn a_save_of_another_snapshot_format_exits_3() {
         assert_eq!(code, 3, "{args:?}: {v}");
         assert_eq!(v["ok"], false);
         assert_eq!(v["record"]["ok"], true, "the record itself is sound: {v}");
-        assert!(v["problems"].as_array().unwrap().contains(&json!("snapshot_format")), "{v}");
-        assert_eq!(v["versions"]["save_snapshot_format"], json!(SNAPSHOT_FORMAT - 1));
+        assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+        assert_eq!(
+            v["versions"]["snapshot_format"],
+            json!({"save": SNAPSHOT_FORMAT - 1, "engine": SNAPSHOT_FORMAT, "match": false}),
+            "{v}"
+        );
     }
     let (code, v) = we1(&["inspect", &s(&dir)]);
     assert_eq!((code, v["error"]["code"].as_str()), (3, Some("version_mismatch")), "{v}");

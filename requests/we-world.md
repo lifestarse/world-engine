@@ -34,6 +34,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
    literacy are not loaded, and the scene body state is not folded back into `we_body::Body` on close (only
    `Scene.effects` are applied). Wanted: `population::actor_of(st, data, or, pid, at) -> SceneActor` and a
    fold-back function.
+   Status 2026-12-25: the builder half is DONE as `we_links::population::actor_of(st, or, pid, pos, first)`, used by
+   `open_scene` and `admit` (gear and ties are loaded by we-world). OPEN: the fold-back of the scene body state at close.
 
 5. **we-sim / we-space: who owns the place graph of a site (see requests/we-sim.md 27, 28).** we-world derives a
    minimal graph per site in `places::site_graph` (street, market, optional water, one dwelling per address, one
@@ -193,12 +195,28 @@ Read from the code only; nothing of this was built or run yet.
   carries the graphs in use when the state has moved on from them (`Snapshot.places`), and a load rebuilds none. Test
   `a_reopened_world_keeps_the_places_of_a_home_just_lost`.
 - RESOLVED: `we verify` did not look at the snapshot format, so it passed a save this build refuses to open. It now
-  reports `snapshot_format` with exit 3 (`engine::snapshot_format`), with and without `--replay`. Test
-  `a_save_of_another_snapshot_format_exits_3`.
+  reports the problem `version_mismatch` with exit 3, with and without `--replay`, and the numbers in
+  `versions.snapshot_format: {save, engine, match}`. The format is compared only when the log and manifest.json agree and
+  name this build. A snapshot whose format cannot be read is the problem `snapshot`, a save without a snapshot the problem
+  `empty` (both exit 2, the texts in `snapshot_errors`). Tests
+  `a_save_of_another_snapshot_format_exits_with_the_version_code`, `a_save_without_a_snapshot_fails_verification`.
+- RESOLVED: in a long skip the place graphs stayed those of its start, so who was rehomed inside it was still judged in
+  the ruin. `Engine::long_skip` now folds once (`we_sim::daily::fold_timed`) and refreshes the graphs at every standard
+  midnight of the rest. Tests `who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it`,
+  `a_long_skip_over_the_catch_up_horizon_still_folds`.
 - MERGE RULE for `SNAPSHOT_FORMAT` 4: main already uses 4 for the names round (merge 8f1916c), and other branches claim
   4 or 5 for other layouts; git does not always report a conflict on the constant. Each later merge, this one included,
   takes the next number free on main and adds what changed to the doc comment of the constant (we-world engine.rs), to
   DECISIONS and to requests/we-sim.md, "goldens", which also has the command that lists who claims which number.
+  Main also has the code of the refusal, not only the number: `SnapshotError` and `Snapshot::decode`
+  (we-world engine.rs), `RollbackError::VersionMismatch` (error.rs), `SnapshotRefusal` and `decode_for` (persist.rs),
+  `snapshot_format(&Value)` (we-cli store.rs) and the `version_mismatch` problem of `we verify`. Keep main's
+  implementation. Drop ours: `SnapshotReadError` with its two `From` impls, `read_snapshot`, the public
+  `engine::snapshot_format`, and our second `RollbackError::VersionMismatch` (keeping both does not compile). Move our
+  tests onto main's API: `a_snapshot_of_another_format_is_refused_by_its_format`,
+  `a_rollback_refusal_keeps_the_format_mismatch_apart`, `a_save_of_another_snapshot_format_is_a_version_mismatch`,
+  `an_older_save_point_is_refused_by_its_format_on_rollback_and_open` and the we-cli ones. `Snapshot.places` and
+  `Engine::load_snapshot` without a refresh are ours and stay.
 - OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 24).
 - OPEN (we-world / we-links): flight from fear in a scene without a fight. A person who enters in Panic (stored fear
   from 90), or panics there, flees only a fire or its heat: `we_links::attend::utility_policy` knows only `FireFlee` and

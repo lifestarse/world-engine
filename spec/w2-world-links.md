@@ -584,9 +584,11 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   - no age → no body: deaths still decided, wounds skipped with ONE gap per call.
   Wounds appended to `body.wounds`; deaths → `apply_deaths`.
 * Displacement: anyone whose home place has damage level ≥ 3 from this day and not yet displaced from that home ([NEW]
-  DECISIONS 24: who was rehomed can lose the next home) → record and rebuild housing graph.
+  DECISIONS 24: who was rehomed can lose the next home) → record. [NEW] (DECISIONS 24) Rust does not rebuild the housing graph at
+  the loss: `Engine::refresh_places` does it at the next standard midnight or listed input (w1 3.21.1). Until then `ext.home` still
+  names the lost place and `Displaced.home` marks it as lost; graphs the state has moved on from are saved in `Snapshot.places`.
 
-**Scene:** `scene_start` stores site + `fired:set`, thunder hour cache, and `building` = wall and roof class of the scene place
+**Scene:** `scene_start` stores site + `fired:set`, the hourly weather rows of the scene's local day (`HazardScene.weather`), and `building` = wall and roof class of the scene place
 (`we_sim::hazards::building_class`), and `homes` = the places of the daily step (`we_sim::hazards::home_places`): slides and roof
 strikes are drawn over `homes` plus the scene place [NEW] (DECISIONS 24). Window `[minute, minute + ceil(step_s/60))`, in
 ledger minutes [NEW] (DECISIONS 24): `minute` = scene minute + `HazardScene.ledger_off_min`, the offset of the site's local-day clock
@@ -597,7 +599,8 @@ when only thunder strikes.
 quake now → vibration (threat) + rumble; tsunami/slide/eruption now → own sign (threat); eruption with ash ≥ 1 mm and outside
 view (outdoor/window) → ash; volcano_signs at moment 0 → tremor; storm → wind (threat if now) + trees if trees·cover>0; flood →
 water noise + (seen outside) flood (threat); wildfire_reach when the scene place itself is not burning → smoke smell (threat) +
-fire near (seen outside); thunder this hour (weather_at thunder flag) → thunder; outside view → far fires: smoke by day / glow by
+fire near (seen outside); thunder in an hour the moment touches (the thunder flag of that hour's row in `HazardScene.weather`, on the
+ledger clock) → thunder; outside view → far fires: smoke by day / glow by
 night, and smoke smell if any active far fire's plume (`fire_burn_kg_s(fuel, ros, front_m)`, downwind distance
 `dist·cos(wind_from − bearing)` > 0) reaches `≥ 35 µg/m³`; moment 0 and place damaged → damage sight (level figure).
 **resolve:** for each near event starting in the window, not fired, kind not in {thunder, drought, drought_end, wildfire,
@@ -614,10 +617,11 @@ daily step settles the loss of the home.
 **scene_end** [NEW] (DECISIONS 24): when a person leaves (`hazards::leave`) and at the end for the rest, their
 rows of `applied` go back into the ledger (a local midnight while the scene is still open must not settle the event again for who
 left), and the stored fear (`mind.fear`, s07 8.5) of the living the scene's hazards threatened, hurt or burnt is raised to 100 × expected
-lethality (a burn: the intensity of its fear check), at least the panic floor (90) for who is in Panic, calmed for the minutes since the
-threat (from the start of the event, not of its moment). The scene has rolled its fear save already; there is no second roll. Each rise is a `FearChanged` in `HazardScene.raised`, which
-the host logs and acts on. A save that cannot be made → gap `fear.save`; no panic level in the body config → gap `hazards.fear_level`
-(the fear of the threat is still stored).
+lethality or the s06 3.18 threat level of the hazard wound received, whichever is higher (a burn: the intensity of its fear check), at least the panic floor (90) for who is in Panic, calmed for the minutes since the
+threat (from the start of the event, not of its moment). An event frightens a person once, when it is settled for them at its start; one that
+was already going on when the moment began frightens nobody anew. The scene has rolled its fear save already; there is no second roll. Each rise is a `FearChanged` in `HazardScene.raised`, which
+the host logs and acts on. A save that cannot be made → gap `fear.save`; no panic level in the body config → gap `hazards.fear_level`;
+a sheet that gives no body for the threat level of a wound → gap `hazards.wound_fear` (the fear of the threat is still stored).
 **Port hazard.at** → kinds now, burning (`burning_at` the window start), damage, outdoor.
 
 ### 3.7 Space (link_space)

@@ -33,11 +33,11 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
 /// daily again and is refused. 4: the hazard state of an open scene carries the offset of the
 /// site's ledger clock (`HazardScene.ledger_off_min`), its building, the homes of the settlement
-/// (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`), and the
-/// scene run the number of link gaps already logged (`SceneRun.diag_logged`); a format-3 scene has
-/// no offset and would read the ledger on the wrong clock. The place graphs in use are saved while
-/// the state has moved on from them (`Snapshot.places`). The world state changed too, with or without
-/// an open scene: `SiteState.hazard_site` carries the required `Site.t_cold_c`, so a format-3 save of
+/// (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`); a
+/// format-3 scene has no offset and would read the ledger on the wrong clock. It no longer has the
+/// flag `thunder`: the thunder sign is read from the hourly rows in `HazardScene.weather`. The place
+/// graphs in use are saved while the state has moved on from them (`Snapshot.places`). The world
+/// state changed too, with or without an open scene: `SiteState.hazard_site` carries the required `Site.t_cold_c`, so a format-3 save of
 /// a planet world that has had its first daily hazard pass does not parse; and a displaced person
 /// carries the home place it lost (`we_sim::wide::Displaced.home`), which an older save does not name.
 /// `LinkWorldData.hazards_applied` is gone: the people a scene settled an event for are kept only in
@@ -496,9 +496,10 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Logs the gaps the links noted in a scene (`Scene.diag`) since the last call: `logged` counts
-    /// the rows already taken over. The subject leads with the link that noted the gap (w2 3.1:
-    /// `scene_end: <link>: <msg>`), so equal texts of two links stay two gaps, each with its
-    /// source. The world reports each of them once, as every gap.
+    /// the rows already taken over. It is only a scan cursor and is not saved: `WorldState.gaps`
+    /// (through `report_gap`) keeps each gap to one row of the log. The subject leads with the link
+    /// that noted the gap (w2 3.1: `scene_end: <link>: <msg>`), so equal texts of two links stay two
+    /// gaps, each with its source.
     pub(crate) fn log_link_gaps(&mut self, s: &we_links::Scene, logged: &mut usize) {
         let evs: Vec<SimEvent> = s
             .diag
@@ -924,10 +925,7 @@ impl<S: EventStore> Engine<S> {
         } else {
             STD_DAY_MINUTES
         };
-        let m = now.minute().0;
-        let next_grid =
-            Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid));
-        let mut next = target.min(next_grid);
+        let mut next = target.min(next_on_grid(now, grid));
         // A deferred family effect lands at its own instant, not at the next grid point.
         if let Some(due) = self.acts_ext.router.next_due() {
             let t = crate::dispatch::due_instant(due);
@@ -1024,6 +1022,13 @@ impl<S: EventStore> Engine<S> {
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
     /// the focus is promoted again at the end; detail inside the skip is folded.
+    ///
+    /// The days that are not folded run the daily pipeline, which reads the homes of the place
+    /// graphs (`ext.home`: who a hazard finds in which building). So the graphs are brought up to
+    /// date at every standard midnight, as in the master loop: who lost a home in the skip is judged
+    /// at the new one from then on (DECISIONS 24). The fold comes first and by itself, because its
+    /// end depends on the end of the skip and not on that of a slice. A far skip has no daily
+    /// pipeline (every site is Statistical) and runs in one piece.
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
@@ -1055,7 +1060,16 @@ impl<S: EventStore> Engine<S> {
         for s in sites {
             self.set_lod(s, lod);
         }
-        self.advance_world(target);
+        if far {
+            self.advance_world(target);
+        } else {
+            let folded = we_sim::daily::fold_timed(&mut self.st, &self.or, target);
+            self.log_sim_at(folded);
+            while !self.ended && self.st.now < target {
+                self.refresh_places();
+                self.advance_world(target.min(next_on_grid(self.st.now, STD_DAY_MINUTES)));
+            }
+        }
         self.reassign_lod();
         self.refresh_places();
         Ok(())
@@ -1112,6 +1126,12 @@ impl<S: EventStore> Engine<S> {
         self.use_graphs(graphs);
         Ok(())
     }
+}
+
+/// The first instant after `now` on the grid of every `grid` standard minutes.
+fn next_on_grid(now: Instant, grid: i64) -> Instant {
+    let m = now.minute().0;
+    Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid))
 }
 
 /// Moves an actor to a place at once (the registry's `place` is for first placement only).
@@ -1301,6 +1321,123 @@ mod tests {
         e.rollback(sp).expect("rollback");
         assert_eq!(e.fingerprint().expect("fingerprint"), saved);
         assert_eq!(targets(&e), run_to);
+    }
+
+    /// Mild days without any storm: the hazard stepper brings no event of its own.
+    struct CalmDays;
+
+    impl we_sim::oracles::WeatherOracle for CalmDays {
+        fn at(&self, _: f64, _: f64, _: Instant) -> Option<we_sim::WeatherSample> {
+            EngineConfig::bare().bare_weather
+        }
+        fn hazard_hours(
+            &self,
+            _: f64,
+            _: f64,
+            _: Instant,
+            hours: u32,
+        ) -> Option<Vec<we_hazards::local::HazardHour>> {
+            let hour = we_hazards::local::HazardHour::calm(15.0, 60.0);
+            Some(vec![hour; hours as usize])
+        }
+        fn month_climate(
+            &self,
+            _: f64,
+            _: f64,
+            _: Instant,
+        ) -> Option<we_hazards::local::MonthClimate> {
+            Some(we_hazards::local::MonthClimate::default())
+        }
+    }
+
+    /// Two quakes inside one long skip bring down every house. Who was rehomed after the first one
+    /// is judged at the new home by the second and loses that too, as in a world that runs day by
+    /// day (DECISIONS 24): the place graphs follow the homes inside the skip.
+    #[test]
+    fn who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it() {
+        use we_contracts::genesis::TechTier;
+        use we_hazards::local::{HazardEvent, HazardKind, Site};
+        let mut e = bare(74, 8);
+        let site = e.info.home_site;
+        let people: Vec<PersonId> = e.st.residents(site);
+        let first: BTreeSet<PlaceId> = people
+            .iter()
+            .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
+            .collect();
+        assert!(!first.is_empty(), "everybody starts in a home of the graph");
+        e.or.weather = Some(Arc::new(CalmDays));
+        let (now, epoch) = (e.st.now, e.st.epoch);
+        let s = e.st.sites.get_mut(site).expect("home site");
+        s.hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
+        // Timber houses: the collapse share of the event is that of each of them.
+        s.tech = TechTier::Medieval;
+        let today = s.clock(epoch).local(now).day.0;
+        for day in [today + 5, today + 25] {
+            s.hazards.events.push(HazardEvent {
+                id: format!("quake.d{day}.test"),
+                day,
+                minute: 600,
+                dur_min: 1,
+                near: true,
+                start: day * i64::from(s.day_min) + 600,
+                data: HazardKind::Quake {
+                    mw: 6.5,
+                    dist_km: 10.0,
+                    mmi: 7.0,
+                    collapse: 1.0,
+                    main: true,
+                    level: 2,
+                },
+            });
+        }
+        e.advance(Span::std_days(45)).expect("advance");
+
+        let skips = e.god().events_of::<WorldEvent>().expect("events");
+        assert!(
+            skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: false, .. })),
+            "the span runs as one long skip"
+        );
+        let evs = e.god().events_of::<SimEvent>().expect("events");
+        let mut survivors = 0;
+        for pid in people {
+            let p = e.st.people.get(pid).expect("known");
+            if !p.core.alive {
+                continue;
+            }
+            survivors += 1;
+            let lost = evs
+                .iter()
+                .filter(|ev| matches!(ev, SimEvent::Displaced { who, cause } if *who == pid && cause == "quake"))
+                .count();
+            assert_eq!(lost, 2, "{pid:?} loses the first home and the next one");
+            let last = p.ext.displaced.as_ref().and_then(|d| d.home).expect("a lost home");
+            assert!(!first.contains(&last), "{pid:?}: the second quake found the ruin");
+        }
+        assert!(survivors > 0, "somebody lives through both quakes");
+    }
+
+    /// The daily slices of a long skip do not replace its fold: the days before the catch-up horizon
+    /// of the whole skip are rolled up once, and only the rest runs day by day.
+    #[test]
+    fn a_long_skip_over_the_catch_up_horizon_still_folds() {
+        let mut e = bare(74, 4);
+        e.or.cfg.max_catchup_days = 40;
+        let target = e.st.now.saturating_add(Span::std_days(100));
+        e.advance(Span::std_days(100)).expect("advance");
+        assert_eq!(e.st.now, target);
+        let folded: Vec<u32> = e
+            .god()
+            .events_of::<SimEvent>()
+            .expect("events")
+            .into_iter()
+            .filter_map(|ev| match ev {
+                SimEvent::RolledUp { days, .. } => Some(days),
+                _ => None,
+            })
+            .collect();
+        // The fold ends on a grid of blocks of 40 days, at least one block before the target.
+        assert_eq!(folded.len(), 1, "one site, folded once: {folded:?}");
+        assert!((19..=61).contains(&folded[0]), "{folded:?}");
     }
 
     /// Two links whose scene end fails with the same text leave two gaps, each naming its link.

@@ -1042,7 +1042,7 @@ fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mu
 pub fn settle_new(st: &mut WorldState, or: &WorldOracles, d: &Derived, new: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     let now = st.now;
     name_people(st, or, new);
-    we_sim::homes::assign_new(st, new);
+    events.extend(we_sim::homes::assign_new(st, new));
     origins_and_gear(st, new, radius_km(d));
     for pid in new {
         let Some(site) = st.people.get(*pid).map(|p| p.core.site) else {
@@ -1192,7 +1192,7 @@ pub fn populate(
     }
     let ids: BTreeSet<PersonId> = st.people.keys().collect();
     name_people(&mut st, or, &ids);
-    we_sim::homes::assign(&mut st);
+    events.extend(we_sim::homes::assign(&mut st));
     origins_and_gear(&mut st, &ids, radius_km(d));
     let sites: Vec<SiteId> = st.sites.keys().collect();
     for s in sites {

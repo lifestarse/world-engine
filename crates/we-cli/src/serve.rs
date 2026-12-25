@@ -718,6 +718,60 @@ mod tests {
         assert_eq!(back[0]["fingerprint"], out[1]["fingerprint"]);
     }
 
+    /// A save point of another snapshot format answers with the code `open` has for such a save,
+    /// not with the generic "rollback", and the refused request leaves the world as it was.
+    #[test]
+    fn rollback_to_a_save_point_of_another_format_is_a_version_mismatch() {
+        use we_core::record::{Record, Shared, SnapshotWrite};
+        use we_world::engine::SNAPSHOT_FORMAT;
+        let store = Shared::new(MemStore::new());
+        let spec = we_contracts::genesis::GenesisSpec {
+            persons: 3,
+            ..Default::default()
+        };
+        drop(
+            Engine::genesis(
+                we_core::id::WorldSeed(8),
+                &spec,
+                EngineConfig::bare(),
+                store.clone(),
+            )
+            .unwrap(),
+        );
+        // The older snapshot is a sound save point; the current snapshot stays this build's, so
+        // the save opens.
+        let seq = {
+            let mut rec = Record::open(store.clone()).unwrap();
+            let current = rec.load_snapshot().unwrap().unwrap();
+            let mut older: Value = serde_json::from_slice(&current).unwrap();
+            older["format"] = json!(SNAPSHOT_FORMAT - 1);
+            let bytes = serde_json::to_vec(&older).unwrap();
+            let kept = rec.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap();
+            rec.commit(Some(SnapshotWrite {
+                bytes: current,
+                keep: false,
+            }))
+            .unwrap();
+            kept.seq.0
+        };
+        let mut s = Server::new(Engine::open(store, None).unwrap(), false);
+        let out = script(
+            &mut s,
+            &[
+                json!({"id": 1, "op": "save_points"}),
+                json!({"id": 2, "op": "fingerprint"}),
+                json!({"id": 3, "op": "rollback", "to": seq}),
+                json!({"id": 2, "op": "fingerprint"}),
+            ],
+        );
+        assert_eq!(out[0]["save_points"], json!([seq]), "{out:?}");
+        assert_eq!(out[2]["ok"], false, "{out:?}");
+        assert_eq!(out[2]["error"]["code"], "version_mismatch", "{out:?}");
+        // The two fingerprint requests share an id, so the whole lines (with clock and head) agree.
+        assert_eq!(out[1]["ok"], true, "{out:?}");
+        assert_eq!(out[1], out[3]);
+    }
+
     #[test]
     fn the_adult_filter_bounds_the_age() {
         let f = FilterIn {

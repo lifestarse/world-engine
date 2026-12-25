@@ -894,6 +894,48 @@ mod tests {
         assert!(!f.has_status(ids[1], FightStatus::Panic));
     }
 
+    /// The same for a creature, whose check is the kernel rule: two enemies against one give it a
+    /// fear to save against, and a sheet without a body refuses the save. The port is asked directly
+    /// for the subject of the gap, because the forced phase of the moment notes the same code about
+    /// the same actor (its vital status needs the body too).
+    #[test]
+    fn a_creature_without_a_body_names_itself_in_the_gap_and_keeps_its_panic() {
+        for held in [FearState::Panic, FearState::Steady] {
+            let mut s = scene("morale_beast_no_body");
+            add_side(&mut s, 1, 4.0, 5.0, 1);
+            add_side(&mut s, 2, 4.0, 9.0, 1);
+            let beast = ActorId::Creature(we_core::id::CreatureId(3));
+            let mut a = crate::scene::SceneActor::person(beast, Xy::new(16.0, 5.0));
+            a.beast = Some(crate::scene::BeastInfo::default());
+            a.hands = vec![];
+            a.side = Some(SideId(2));
+            a.sheet.mass_kg = 0.0;
+            a.fear = held;
+            s.actors.insert(beast, a);
+            assert!(open_fight(&mut s));
+
+            let ports = ScenePorts::of(&s);
+            let answer = ports.morale(s.fight.as_ref().unwrap(), beast, &[]);
+            let kept = ports.gaps.take();
+            let gap = if held == FearState::Panic {
+                assert_eq!(kept.len(), 1, "{kept:?}");
+                kept.first()
+            } else {
+                assert!(kept.is_empty(), "{kept:?}");
+                answer.gap()
+            };
+            let gap = gap.unwrap_or_else(|| panic!("{held:?}: no gap in {answer:?}"));
+            assert!(gap.code.as_str().starts_with("checks."), "{gap:?}");
+            assert_eq!(gap.subject, Some(beast.to_string()), "{gap:?}");
+
+            run_moment(&mut s, &Moves::new());
+            assert!(s.diag.iter().any(|d| d.link == LinkId::Fight && d.code == gap.code.as_str() && d.subject == beast.to_string()), "{:?}", s.diag);
+            let f = s.fight.as_ref().unwrap();
+            assert_eq!(f.has_status(beast, FightStatus::Panic), held == FearState::Panic, "{held:?}: {:?}", f.status);
+            assert_eq!(f.forced.get(&beast).is_some_and(|m| m.cause == ForcedCause::Panic), held == FearState::Panic, "{held:?}: {:?}", f.forced);
+        }
+    }
+
     /// A check that was not made does not calm a panic of the fight down to the weaker held fear.
     #[test]
     fn an_unmade_fear_save_leaves_a_panic_of_the_fight() {

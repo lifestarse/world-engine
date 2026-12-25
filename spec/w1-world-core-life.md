@@ -123,6 +123,7 @@ pub struct World {
     // caches (never serialised, always re-derivable from seed + state):
     // day length, place graph + whereabouts registry [PY-BUG: registry events are state, see 7.14], homes plan,
     // buildings, slope, daylight, provinces/origin, polity model, sky system, weather history rows, map overlays
+    // [NEW] (DECISIONS 24) Rust saves the place graphs in use while the state has moved on from them (3.21.1)
 }
 
 pub struct Focus {                         // where the fine-grained scene is, Python ScenePoint + scene glue
@@ -1062,6 +1063,13 @@ with a workplace, build = building of the head's dwelling)`; then dwellings of e
 household stock (3.18.3); then **wild places** by the biome of the settlement cell
 (`wild.wild_places(seed, sid, biome, biome word, canopy cover, front = "street.home" or home, tech)`; only places with
 new ids and links touching them are added).
+[NEW] (DECISIONS 24) Rust: one graph per site with living materialised people, and neither "dropped" nor "never
+serialised" holds. The graphs in use are rebuilt from the state only by `Engine::refresh_places`: at genesis, at every
+standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at each standard
+midnight that is not folded, and at its end). Nothing in between (a home lost, a birth, a death) changes them, and a
+load does not refresh them (it moves nobody). A snapshot therefore saves them in `Snapshot.places` when they differ from
+the graphs the state would give now; absent = they are equal, and the load derives them from the state. This is state, not a cache: who flees, and where to, is read
+from the graphs in use, so without it a reopened world would run on differently from one that was never closed.
 
 #### 3.21.2 Labels and the registry
 `label_place(pid, label)`: Home -> the person's dwelling entry (head: `graph.home`); Work -> head: `graph.work`;
@@ -1295,6 +1303,10 @@ else the neutral-word hash rule. No names service or no language -> None.
   collapse/level from the hazards model); wounds and death for residents at home (not for house fires
   [PY-BUG 7.16]); damage level >= 3 -> `displaced[pid] = {day, cause, home}` and the place graph is dropped; deaths
   via `apply_deaths`.
+  [NEW] (DECISIONS 24) Rust does not drop the place graph at a loss: it and `ext.home` are brought up to date by the next
+  `Engine::refresh_places` (3.21.1). `ext.address` changes when the person is rehoused, but until that refresh
+  `ext.home` still names the lost place, and `Displaced.home` (the same place id) marks it as lost: it is no shelter
+  to flee to, and a child born in between inherits both from the mother.
   [NEW] (DECISIONS 24) Rust has no separate rules for these settlements: every simulated site takes the daily step of
   s10 3.10, which replaces the hit chance and the collapse above. Lightning fire follows its roof-strike rule: a given
   modelled building is hit with `min(ROOF_COLLECT_KM2 / disc, 1 / buildings)` (disc = that of the simulated residents),
@@ -1783,7 +1795,8 @@ durations; guard pursuit as a process; bail/fines from the law table.
 
 ### 8.11 Persistence
 `serde` snapshot with a canonical encoding (sorted maps), blake2b-128 fingerprint kept as the regression primitive;
-caches never serialised; `World: Clone` replaces scene copies; save points are snapshot ids in the event log;
+caches never serialised (the place graphs in use are state while they differ from those of the state: 3.21.1, [NEW]
+DECISIONS 24); `World: Clone` replaces scene copies; save points are snapshot ids in the event log;
 version stamp `{format, engine semver, data hash}`.
 
 ### 8.12 Diagnostics

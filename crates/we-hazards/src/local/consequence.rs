@@ -345,16 +345,15 @@ fn sorted_places(ctx_places: &[PlaceInfo]) -> Vec<PlaceInfo> {
     v
 }
 
-fn pick_places(ev: &HazardEvent, places: &[PlaceInfo], n: u32, indoor_only: bool, dice: &DiceSource) -> BTreeSet<PlaceId> {
-    let pool: Vec<&PlaceInfo> = places.iter().filter(|p| !indoor_only || p.indoor).collect();
+fn pick_places(ev: &HazardEvent, places: &[PlaceInfo], n: u32, dice: &DiceSource) -> BTreeSet<PlaceId> {
     let mut out = BTreeSet::new();
-    if pool.is_empty() {
+    if places.is_empty() {
         return out;
     }
     for k in 0..n {
         let u = u01(dice, (ev.id.as_str(), "place", k));
-        let i = ((u * pool.len() as f64).floor() as usize).min(pool.len() - 1);
-        out.insert(pool[i].id);
+        let i = ((u * places.len() as f64).floor() as usize).min(places.len() - 1);
+        out.insert(places[i].id);
     }
     out
 }
@@ -422,7 +421,7 @@ fn is_slide(k: &HazardKind) -> bool {
 fn impact_of(ev: &HazardEvent, places: &[PlaceInfo], settle_km: f64, g: f64, dice: &DiceSource, params: &HazardParams, burning_now: &BTreeMap<PlaceId, BurningPlace>) -> Impact {
     let mut im = Impact::default();
     match &ev.data {
-        HazardKind::Landslide { n, .. } | HazardKind::Mudflow { n, .. } | HazardKind::Avalanche { n, .. } => im.hit = pick_places(ev, places, *n, false, dice),
+        HazardKind::Landslide { n, .. } | HazardKind::Mudflow { n, .. } | HazardKind::Avalanche { n, .. } => im.hit = pick_places(ev, places, *n, dice),
         HazardKind::LightningFire { .. } => im.hit = roof_strike(ev, places, settle_km, dice),
         HazardKind::HouseFire { place } => {
             im.hit.insert(*place);
@@ -1084,7 +1083,7 @@ mod threat_tests {
         }
         for k in 0..20 {
             let ev = event(format!("landslide.d3.{k}"), 3, 600, HazardKind::Landslide { n: 1, roll: 0.5 });
-            let hit = pick_places(&ev, &sorted_places(&places), 1, false, &dice);
+            let hit = pick_places(&ev, &sorted_places(&places), 1, &dice);
             assert_eq!(hit.len(), 1);
             for (place, threat) in in_scene(&ev) {
                 let want = match place {
@@ -1246,5 +1245,14 @@ mod threat_tests {
             assert!((lo..hi).contains(&share), "{roof:?} at {} m/s2: {share}", site.g_m_s2);
             assert_eq!(down(&settle_on(&site, &places, &[], 2, 3, &ash), &ash), rolled_down(&places, &ash, share), "{roof:?} at {} m/s2", site.g_m_s2);
         }
+
+        // 0.2 m of wet ash on sheet roofs; the same ash dry would give about 0.69
+        for p in &mut places {
+            p.roof = RoofClass::Sap;
+        }
+        let wet = event("eruption.d3.0".into(), 3, 600, HazardKind::Eruption { vei: 5.0, dist_km: 30.0, wet: true, ash_m: 0.2, collapse: 0.0, pyro: false, death: 0.0 });
+        let share = round_to(ash_collapse_share(0.2, G0, true, RoofClass::Sap), 4);
+        assert!(share > 0.95, "{share}");
+        assert_eq!(down(&settle(&places, &[], 2, 3, &wet), &wet), rolled_down(&places, &wet, share));
     }
 }

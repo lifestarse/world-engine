@@ -12,10 +12,12 @@
    `nobody_flees_into_a_ruined_or_burning_home`.
 2. RESOLVED (stubs:S7, life:WB-05) - the simulated footprint `sim_footprint_km(residents)` stays as the disc of the
    stepper; there is no return to the whole-settlement disc. The roof-strike thinning (`local::consequence::roof_strike`)
-   is independent of it: a strike lands on a given modelled building with probability `ROOF_COLLECT_KM2 / (pi settle_km^2)`
-   (at most 1 / buildings), so below that cap, and while a strike in one hour is unlikely, a modelled house burns at
-   about `flash * ROOF_COLLECT_KM2 * LCC_SHARE` whatever disc is passed. The footprint decides how many strikes are
-   rolled, and also the wildfire reach and nearest ignition distance. Recorded in DECISIONS 24.
+   works together with it: a strike lands on a given modelled building with probability `ROOF_COLLECT_KM2 / (pi settle_km^2)`
+   (at most 1 / buildings), which divides by the same disc that the strike roll of `step_day` multiplies by. So below that
+   cap, and while a strike in one hour is unlikely, a modelled house burns at about `flash * ROOF_COLLECT_KM2 * LCC_SHARE`
+   whatever disc is passed, as long as the roll and the thinning get the same one: never change only one of them. The
+   footprint decides how many strikes are rolled, and also the wildfire reach and nearest ignition distance. Recorded in
+   DECISIONS 24.
    Test: we-sim `wb05_roof_strikes_are_rolled_for_the_simulated_footprint`.
 3. RESOLVED (spec-body-env:SPEC5-05, s10 9.8) - `PlaceInfo` has `class: BuildingClass` and `roof: RoofClass` (both required:
    a graph without them is rejected). The class sets the quake intensity shift, the wind curve and the ember factor, the roof the ash
@@ -50,6 +52,7 @@
    OPEN: the factor is only stored in the hazard ledger and logged. Food prices come from we-mind
    `person::money::unit_price` / `meal_price`, shares of the reference income, so no purchase costs more in a drought
    (requests/we-sim.md 39).
-   OPEN, owner: s10 3.10 gives a default of -0.3, w2 3.6 and w2 "Config parameters" say the key has none and a missing one
-   turns the feature off with a gap. The engine follows s10. While unset, the key is listed by
+   OPEN, owner: s10 3.10 gives a default of -0.3, but w2 originally gave the key none (missing = feature off with a gap).
+   The engine follows s10, and w2 3.6 and w2 "Config parameters" now record -0.3 without a gap as a provisional exception
+   (DECISIONS 24). Please confirm -0.3, or ask for the original w2 behaviour. While unset, the key is listed by
    `we config --pending` as `sim.hazards.grain_demand_elasticity` (we-world `EngineConfig::pending`).

@@ -31,7 +31,8 @@ pub struct Displaced {
     pub cause: String,
     pub from: Address,
     /// \[NEW\] The home place that was lost (`ext.home` at that moment). `ext.home` keeps naming it
-    /// until the place graph is rebuilt. None = the person had no home place.
+    /// until the place graph is rebuilt or the next home is lost too (`hazards::home_on`). None = the
+    /// person had no home place.
     pub home: Option<PlaceId>,
 }
 
@@ -104,7 +105,8 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
     let mut addrs: Vec<Address> = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).filter_map(|(_, p)| p.ext.address.clone()).collect();
     addrs.sort();
     addrs.dedup();
-    let s = stream(st.seed, D_WIDE).sub("house_fire").sub(site).sub(day);
+    let seed = st.seed;
+    let s = stream(seed, D_WIDE).sub("house_fire").sub(site).sub(day);
     let mut any = false;
     let mut fear: Vec<(PersonId, f64)> = Vec::new();
     for a in addrs {
@@ -135,7 +137,10 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
                 fear.push((pid, 100.0 * FIRE_DEATH_P));
             }
             if let Some(p) = st.people.get_mut(pid) {
-                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a.clone(), home: p.ext.home });
+                // the home of this day: `ext.home` can still name one lost before the graph was rebuilt
+                let home = crate::hazards::home_on(seed, p, day);
+                p.ext.home = home;
+                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a.clone(), home });
             }
             out.push(SimEvent::Displaced { who: pid, cause: "house_fire".to_string() });
         }
@@ -143,7 +148,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
     }
     if any {
         out.extend(rumor(st, site, "house_fire", day, 0.6, at));
-        homes::assign(st);
+        out.extend(homes::assign(st));
         // after the new addresses: they decide where the frightened can run
         out.extend(crate::hazards::frighten(st, or, at, "house_fire", fear));
     }
@@ -196,6 +201,36 @@ mod tests {
         let ev = rumor(&mut st, site_a(), "Bad Kind", LocalDay(3), 0.6, at);
         assert_eq!(rumor_gaps(&ev).len(), 1, "{ev:?}");
         assert!(st.site(site_a()).expect("a").wide.told.is_empty());
+    }
+
+    /// Review pass 3: household fires on two days without a rebuilt place graph in between. The second
+    /// record names the home the people had moved to, not the first ruin that `ext.home` still named.
+    #[test]
+    fn a_second_household_fire_names_the_second_home_without_a_rebuilt_graph() {
+        let or = oracles(false);
+        let mut twice = 0;
+        for seed in 40..50 {
+            let (mut st, _) = world(seed, &or);
+            let place_of = |a: &Address| crate::hazards::home_place_id(we_core::id::WorldSeed(seed), site_a(), &a.to_string());
+            for pid in st.residents(site_a()) {
+                let ext = &mut st.people.get_mut(pid).expect("p").ext;
+                ext.home = ext.address.as_ref().map(place_of);
+            }
+            let at = st.now;
+            house_fires(&mut st, &or, site_a(), LocalDay(3), at, 1.0);
+            let second: Vec<(PersonId, Address)> = st.residents(site_a()).into_iter().map(|p| (p, st.people.get(p).and_then(|p| p.ext.address.clone()).expect("address"))).collect();
+            house_fires(&mut st, &or, site_a(), LocalDay(4), at, 1.0);
+            for (pid, a) in second {
+                let p = st.people.get(pid).expect("p");
+                if !p.core.alive {
+                    continue;
+                }
+                twice += 1;
+                let d = p.ext.displaced.as_ref().expect("displaced");
+                assert_eq!((&d.from, d.home, p.ext.home), (&a, Some(place_of(&a)), Some(place_of(&a))), "seed {seed}: {pid:?}");
+            }
+        }
+        assert!(twice > 0, "somebody lives through both fires");
     }
 
     #[test]

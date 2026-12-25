@@ -21,7 +21,8 @@ use we_contracts::genesis::GenesisSpec;
 use we_core::id::{EventSeq, WorldSeed};
 use we_core::record::{DirStore, EventStore, Record};
 use we_core::time::{Instant, Span};
-use we_world::{Engine, StopReason};
+use we_world::engine::SNAPSHOT_FORMAT;
+use we_world::{Engine, LoadError, StopReason};
 
 /// \[NEW\] Most `advance` calls one `we run` makes (each deferral of a waiting controller costs
 /// one); beyond it the run stops and reports `stalled`.
@@ -382,11 +383,14 @@ pub fn cmd_serve(a: &ServeArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
 
 /// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
 /// manifest (`Record::verify`), the versions of this build, the format of the current snapshot, the
-/// world file and, with `--replay`, a full open of the world on an in-memory copy. Exit 2 on any
-/// problem, 3 on a version mismatch (another build, other embedded data or another snapshot format).
-/// The exit code is the same with and without `--replay` as long as the replay finds nothing new: a
-/// `manifest.json` of this build over a log whose manifest row names other versions is an integrity
-/// problem (`manifest_mismatch`, exit 2), also when the replay refuses it as a version mismatch.
+/// world file and, with `--replay`, a full read-only open of the world. Exit 2 on any problem, 3 when
+/// another build wrote the save: the problems `version` and `data` (manifest) and `version_mismatch`
+/// (snapshot format).
+///
+/// A `manifest.json` of this build over a log whose manifest row names other versions is a broken
+/// save (`manifest_mismatch`, exit 2), whatever format its snapshot has and with or without
+/// `--replay`. A save without a snapshot is the problem `empty`, a snapshot without a readable format
+/// `snapshot`; the texts are in `snapshot_errors`. A format that was not compared has a null `match`.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -403,10 +407,11 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     if let Some(p) = manifest_problem {
         problems.push(json!(p));
     }
+    let manifest_ok = version_ok && data_ok;
     // [NEW] A snapshot of another format belongs to another build: this one refuses to open it.
     let mut save_format: Option<u32> = None;
-    // Why the current snapshot could not be read.
-    let mut snapshot_error: Option<String> = None;
+    // Why the format of the current snapshot could not be read.
+    let mut snapshot_errors: Vec<CliError> = Vec::new();
     let report = match Record::open(store) {
         Ok(rec) => {
             let rep = rec.verify();
@@ -414,22 +419,30 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             for p in &rep.problems {
                 problems.push(val(p));
             }
-            match rec.load_snapshot() {
-                Ok(Some(bytes)) => match we_world::engine::snapshot_format(&bytes) {
-                    Ok(f) => save_format = Some(f),
-                    Err(why) => {
-                        problems.push(json!("snapshot"));
-                        snapshot_error = Some(why);
+            // The snapshot is read under the checks of `Engine::open`: the log and manifest.json
+            // agree on the build that wrote the save, and it is this one. Otherwise the save already
+            // has its problem (`manifest_mismatch`, `version` or `data`), which decides the exit code.
+            if manifest_ok && rec.versions().is_ok() {
+                match rec.load_snapshot() {
+                    Ok(Some(bytes)) => match we_world::engine::snapshot_format(&bytes) {
+                        Ok(f) => save_format = Some(f),
+                        Err(why) => {
+                            problems.push(json!("snapshot"));
+                            snapshot_errors.push(CliError::verify("snapshot", why));
+                        }
+                    },
+                    // No command opens a save without a snapshot (`we new` killed during genesis).
+                    Ok(None) => {
+                        problems.push(json!("empty"));
+                        snapshot_errors.push(LoadError::Empty.into());
                     }
-                },
-                // a save without a snapshot has no format to compare
-                Ok(None) => {}
-                Err(err) => {
-                    // the report has named the problem, unless its own checks passed
-                    if rep.ok {
-                        problems.push(json!("snapshot"));
+                    Err(err) => {
+                        // the report has named the problem, unless its own checks passed
+                        if rep.ok {
+                            problems.push(json!("snapshot"));
+                        }
+                        snapshot_errors.push(err.into());
                     }
-                    snapshot_error = Some(err.to_string());
                 }
             }
             json!({
@@ -478,7 +491,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"present": true, "error": e.detail})
         }
     };
-    let format_ok = save_format.is_none_or(|f| f == we_world::engine::SNAPSHOT_FORMAT);
+    let format_match = save_format.map(|f| f == SNAPSHOT_FORMAT);
+    // A format that was not read is no version mismatch: the save has another problem.
+    let format_ok = format_match != Some(false);
     let replay = if a.replay {
         match DirStore::open_read_only(&a.dir)
             .map_err(CliError::from)
@@ -493,7 +508,12 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                 }
             },
             Err(err) => {
-                problems.push(json!("replay"));
+                // A refusal of another build's save repeats the problem `version`, `data` or
+                // `version_mismatch` reported below.
+                let reported = err.exit == EXIT_VERSION && !(manifest_ok && format_ok);
+                if !reported {
+                    problems.push(json!("replay"));
+                }
                 json!({"ok": false, "error": {"code": err.code, "detail": err.detail}})
             }
         }
@@ -510,12 +530,12 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
         problems.push(json!("data"));
     }
     if !format_ok {
-        problems.push(json!("snapshot_format"));
+        problems.push(json!("version_mismatch"));
     }
-    let ok = rec_ok && version_ok && data_ok && problems.is_empty();
+    let ok = rec_ok && manifest_ok && problems.is_empty();
     let exit = if have.is_none() {
         EXIT_VERIFY
-    } else if !version_ok || !data_ok || !format_ok {
+    } else if !manifest_ok || !format_ok {
         EXIT_VERSION
     } else if !ok {
         EXIT_VERIFY
@@ -533,10 +553,16 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                 "engine": val(&want),
                 "match": version_ok,
                 "data_match": data_ok,
-                "save_snapshot_format": save_format,
-                "engine_snapshot_format": we_world::engine::SNAPSHOT_FORMAT,
-                "snapshot_error": snapshot_error,
+                "snapshot_format": {
+                    "save": save_format,
+                    "engine": SNAPSHOT_FORMAT,
+                    "match": format_match,
+                },
             },
+            "snapshot_errors": snapshot_errors
+                .iter()
+                .map(|e| json!({"code": e.code, "detail": e.detail}))
+                .collect::<Vec<_>>(),
             "world_file": world,
             "replay": replay,
         })),
@@ -594,7 +620,8 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use we_core::record::SnapshotWrite;
+    use we_core::canon::Versions;
+    use we_core::record::{SnapshotWrite, StoreError};
 
     /// A fresh temp directory path (absent) for one test.
     fn tmp(name: &str) -> PathBuf {
@@ -626,35 +653,93 @@ mod tests {
         (o.exit, o.value.unwrap())
     }
 
+    /// Commits the current snapshot again, changed by `change`: a valid record commit, so the
+    /// chain, the snapshot mark and the manifest stay sound.
+    fn recommit(dir: &Path, change: impl FnOnce(&mut Value)) {
+        let mut rec = Record::open(DirStore::open(dir).unwrap()).unwrap();
+        let bytes = rec.load_snapshot().unwrap().unwrap();
+        let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
+        change(&mut snap);
+        let bytes = serde_json::to_vec(&snap).unwrap();
+        rec.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    }
+
+    /// A save at `dir` whose manifest.json and log both name `versions`, with the snapshot `snap`.
+    fn save_of_build(dir: &Path, versions: &Versions, snap: &Value) {
+        let _ = std::fs::remove_dir_all(dir);
+        let mut rec = Record::open(DirStore::create(dir, versions).unwrap()).unwrap();
+        rec.stamp(versions.clone()).unwrap();
+        let bytes = serde_json::to_vec(snap).unwrap();
+        rec.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    }
+
+    /// The report of a snapshot whose format was not read.
+    fn unread_format() -> Value {
+        json!({"save": null, "engine": SNAPSHOT_FORMAT, "match": null})
+    }
+
+    /// Every command that opens the world refuses a save of another snapshot format with exit 3;
+    /// `verify` says so without `--replay`, and once with it.
     #[test]
-    fn verify_says_why_a_snapshot_cannot_be_read() {
-        let dir = tmp("snapshot-error");
+    fn verify_reports_another_snapshot_format_with_and_without_replay() {
+        let dir = tmp("format");
+        new_bare(&dir);
+        let (exit, v) = verify(&dir, false);
+        assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
+        assert_eq!(
+            v["versions"]["snapshot_format"],
+            json!({"save": SNAPSHOT_FORMAT, "engine": SNAPSHOT_FORMAT, "match": true}),
+            "{v}"
+        );
+        recommit(&dir, |snap| snap["format"] = json!(SNAPSHOT_FORMAT - 1));
+        for replay in [false, true] {
+            let (exit, v) = verify(&dir, replay);
+            assert_eq!(exit, EXIT_VERSION, "{v}");
+            assert_eq!(v["ok"], false, "{v}");
+            assert_eq!(v["record"]["ok"], true, "{v}");
+            assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+            assert_eq!(
+                v["versions"]["snapshot_format"],
+                json!({"save": SNAPSHOT_FORMAT - 1, "engine": SNAPSHOT_FORMAT, "match": false}),
+                "{v}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A snapshot without a readable format number is a damaged save, not one of another build.
+    #[test]
+    fn a_snapshot_without_a_format_number_fails_verification() {
+        let dir = tmp("no-format");
         new_bare(&dir);
         let (exit, v) = verify(&dir, false);
         assert_eq!(exit, EXIT_OK, "{v}");
-        assert_eq!(v["versions"]["snapshot_error"], Value::Null);
-
-        // A sound record whose snapshot names no format.
-        let why = {
-            let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
-            let bytes = rec.load_snapshot().unwrap().unwrap();
-            let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["snapshot_errors"], json!([]), "{v}");
+        recommit(&dir, |snap| {
             snap.as_object_mut().unwrap().remove("format").unwrap();
-            let bytes = serde_json::to_vec(&snap).unwrap();
-            let why = we_world::engine::snapshot_format(&bytes).unwrap_err();
-            rec.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
-            why
-        };
+        });
+        let bytes = std::fs::read(dir.join("snapshot.json")).unwrap();
+        let why = we_world::engine::snapshot_format(&bytes).unwrap_err();
         assert!(why.contains("format"), "{why}");
         let (exit, v) = verify(&dir, false);
         assert_eq!(exit, EXIT_VERIFY, "{v}");
         assert_eq!(v["record"]["ok"], true, "{v}");
         assert_eq!(v["problems"], json!(["snapshot"]), "{v}");
-        assert_eq!(v["versions"]["save_snapshot_format"], Value::Null);
-        assert_eq!(v["versions"]["snapshot_error"], json!(why), "{v}");
+        assert_eq!(v["versions"]["snapshot_format"], unread_format(), "{v}");
+        assert_eq!(v["snapshot_errors"], json!([{"code": "snapshot", "detail": why}]), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
-        // A snapshot that is not the one the log names: the store's own error is shown.
-        std::fs::write(dir.join("snapshot.json"), b"{}").unwrap();
+    /// The format of a snapshot that does not match its mark is not believed: exit 2, not 3, and the
+    /// store's own error is shown.
+    #[test]
+    fn a_tampered_snapshot_is_not_a_version_mismatch() {
+        let dir = tmp("tampered");
+        new_bare(&dir);
+        let path = dir.join("snapshot.json");
+        let mut snap: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        snap["format"] = json!(SNAPSHOT_FORMAT - 1);
+        std::fs::write(&path, serde_json::to_vec(&snap).unwrap()).unwrap();
         let why = Record::open(DirStore::open_read_only(&dir).unwrap())
             .unwrap()
             .load_snapshot()
@@ -663,39 +748,72 @@ mod tests {
         let (exit, v) = verify(&dir, false);
         assert_eq!(exit, EXIT_VERIFY, "{v}");
         assert_eq!(v["record"]["ok"], false, "{v}");
-        assert_eq!(v["versions"]["snapshot_error"], json!(why), "{v}");
+        assert_eq!(v["problems"], json!(["snapshot_hash"]), "{v}");
+        assert_eq!(v["versions"]["snapshot_format"], unread_format(), "{v}");
+        assert_eq!(v["snapshot_errors"][0]["detail"], json!(why), "{v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An older save whose manifest.json was replaced by one of this build: the log and the file
-    /// disagree, which is a broken save (exit 2) and not a save of another build (exit 3).
+    /// `we new` killed during genesis leaves a store without rows and without a snapshot. No command
+    /// opens it, so `verify` does not call it sound.
     #[test]
-    fn a_replaced_manifest_exits_2_with_and_without_the_replay() {
+    fn a_save_without_a_snapshot_fails_verification() {
+        let dir = tmp("empty");
+        drop(DirStore::create(&dir, &we_world::engine::versions()).unwrap());
+        for (replay, problems) in [(false, json!(["empty"])), (true, json!(["empty", "replay"]))] {
+            let (exit, v) = verify(&dir, replay);
+            assert_eq!(exit, EXIT_VERIFY, "{v}");
+            assert_eq!(v["ok"], false, "{v}");
+            assert_eq!(v["problems"], problems, "{v}");
+            assert_eq!(
+                v["snapshot_errors"],
+                json!([{"code": "empty", "detail": LoadError::Empty.to_string()}]),
+                "{v}"
+            );
+        }
+        assert_eq!(verify(&dir, true).1["replay"]["error"]["code"], "empty");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The manifest.json of this build copied over the save of an older one: the log still names the
+    /// older build, so the save is damaged (exit 2), and neither `--replay` nor the format of its
+    /// snapshot turns that into a save of another build (exit 3).
+    #[test]
+    fn a_manifest_that_disagrees_with_the_log_fails_verification() {
         let dir = tmp("manifest-row");
         let (now, old) = (dir.join("now"), dir.join("old"));
         new_bare(&now);
-        let bytes = DirStore::open_read_only(&now)
-            .unwrap()
-            .current_snapshot()
-            .unwrap()
-            .unwrap();
-        let mut versions = we_world::engine::versions();
-        versions.engine.push_str("-older");
-        {
-            let mut rec = Record::open(DirStore::create(&old, &versions).unwrap()).unwrap();
-            rec.stamp(versions).unwrap();
-            rec.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
-        }
-        assert_eq!(verify(&old, false).0, EXIT_VERSION, "as it was written");
-        std::fs::copy(now.join("manifest.json"), old.join("manifest.json")).unwrap();
+        let bytes = std::fs::read(now.join("snapshot.json")).unwrap();
+        let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
+        let this = we_world::engine::versions();
+        let mut older = this.clone();
+        older.engine.push_str("-older");
+        let refusal = CliError::from(StoreError::VersionMismatch { found: this });
+        for format in [SNAPSHOT_FORMAT, SNAPSHOT_FORMAT - 1] {
+            snap["format"] = json!(format);
+            save_of_build(&old, &older, &snap);
+            // As it was written: an intact save of another build, said once.
+            for replay in [false, true] {
+                let (exit, v) = verify(&old, replay);
+                assert_eq!(exit, EXIT_VERSION, "format {format}: {v}");
+                assert_eq!(v["problems"], json!(["version"]), "format {format}: {v}");
+                assert_eq!(v["versions"]["snapshot_format"], unread_format(), "{v}");
+            }
+            std::fs::copy(now.join("manifest.json"), old.join("manifest.json")).unwrap();
 
-        let (exit, v) = verify(&old, false);
-        assert_eq!(exit, EXIT_VERIFY, "{v}");
-        assert_eq!(v["problems"], json!(["manifest_mismatch"]), "{v}");
-        let (exit, v) = verify(&old, true);
-        assert_eq!(exit, EXIT_VERIFY, "{v}");
-        assert_eq!(v["problems"], json!(["manifest_mismatch", "replay"]), "{v}");
-        assert_eq!(v["replay"]["error"]["code"], "version_mismatch", "{v}");
+            let (exit, v) = verify(&old, false);
+            assert_eq!(exit, EXIT_VERIFY, "format {format}: {v}");
+            assert_eq!(v["problems"], json!(["manifest_mismatch"]), "format {format}: {v}");
+            assert_eq!(v["versions"]["snapshot_format"], unread_format(), "{v}");
+            let (exit, v) = verify(&old, true);
+            assert_eq!(exit, EXIT_VERIFY, "format {format}: {v}");
+            assert_eq!(
+                v["problems"],
+                json!(["manifest_mismatch", "replay"]),
+                "format {format}: {v}"
+            );
+            assert_eq!(v["replay"]["error"]["code"], refusal.code, "format {format}: {v}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
