@@ -359,7 +359,7 @@ fn listeners(trust: i32) -> Vec<we_society::address::Hearer> {
 /// Person 1 with this persuasion skill before the 'listeners', always on the same dice and key.
 fn persuader_before_listeners(skill: u8) -> social::ChecksPersuader {
     social::ChecksPersuader {
-        judge: crate::fear::judge(),
+        judge: crate::fear::judge(we_checks::Rules::default()),
         dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
         speaker: we_checks::actor::sheet(pid(1), 30.0, &[(we_core::scale::SkillId::PERSUASION, skill)], &[]).unwrap(),
         hearers: listeners(0).iter().map(|h| (h.id, we_checks::actor::sheet(h.id, 30.0, &[], &[]).unwrap())).collect(),
@@ -546,7 +546,7 @@ fn a_speech_barrier_is_not_a_refusal() {
     let (speaker, man) = (pid(1), pid(2));
     let answer_to = |speaker_age: f64| {
         let p = social::ChecksPersuader {
-            judge: crate::fear::judge(),
+            judge: crate::fear::judge(we_checks::Rules::default()),
             dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
             speaker: we_checks::actor::sheet(speaker, speaker_age, &[], &[]).unwrap(),
             hearers: BTreeMap::from([(man, we_checks::actor::sheet(man, 30.0, &[], &[]).unwrap())]),
@@ -578,6 +578,16 @@ fn an_address_without_a_usable_sheet_is_refused_with_a_gap() {
     assert_eq!((social::fear_shift(&s, man), social::fear_shift(&s, other)), (0.0, 0.0));
     assert!(s.society.refusals.is_empty());
     assert_eq!(s.effects.len(), effects);
+}
+
+#[test]
+fn the_fight_of_a_scene_uses_the_check_rules_of_its_world() {
+    use we_checks::Rules;
+    let (mut s, ..) = squad("fight_rules");
+    for rules in [Rules::default(), Rules::python_parity()] {
+        s.config.rules = rules;
+        assert_eq!(crate::fight::ScenePorts::of(&s).kernel.judge.rules, rules);
+    }
 }
 
 #[test]

@@ -844,6 +844,25 @@ mod tests {
     use we_core::record::MemStore;
     use we_cosmos::life::service::timing_of;
 
+    /// The stages change exactly at 12, 18 and 55 standard years.
+    #[test]
+    fn life_stages_cover_the_line() {
+        for (age, want) in [
+            (0.0, "child"),
+            (11.9, "child"),
+            (12.0, "teen"),
+            (15.0, "teen"),
+            (17.9, "teen"),
+            (18.0, "adult"),
+            (30.0, "adult"),
+            (54.9, "adult"),
+            (55.0, "elder"),
+            (75.0, "elder"),
+        ] {
+            assert_eq!(life_stage(age), want, "age {age}");
+        }
+    }
+
     /// Persons of a native species get human ages, so their life stage is read on the human timing:
     /// in a world led by a species that is not adult at 40, a person of 40 is still an adult.
     #[test]

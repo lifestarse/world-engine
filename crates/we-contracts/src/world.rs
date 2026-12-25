@@ -125,6 +125,11 @@ pub struct SpeciesProfile {
 /// Highest tech tier of the scale (`SpeciesProfile::tech_cap` <= this).
 pub const TECH_CAP_MAX: u8 = 16;
 
+/// Lowest manipulator grade (`SpeciesProfile::manipulator`) that does fine work: s03 3.34 (`Write`,
+/// `can_hold` with `fine`), the Fine tag and the top living-tech limit of the tech tree (s04b C.2,
+/// C.3.1), and the species gate of an act (s11 3.4).
+pub const FINE_GRIP: f64 = 0.6;
+
 impl Record for SpeciesProfile {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();

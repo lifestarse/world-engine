@@ -56,7 +56,9 @@ pub trait PlanetCosmos {
     /// * `Path` changes no planet: the world is the ordinary planet at that address.
     /// * Repeating the call with the same preset changes nothing. A different preset replaces the
     ///   earlier one and empties the planet caches; values handed out before keep the old physics.
-    /// * A `Path` outside the tree is `PortError::BadAddress`, and then nothing is registered.
+    /// * A `Path` outside the tree is `PortError::BadAddress`, and a `Random` host star age outside
+    ///   `genesis::HOST_AGE_RANGE_GYR` (or not finite) is `PortError::BadArg`. In both cases nothing is
+    ///   registered: an earlier preset stays in force.
     fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PortResult<PlanetRef>;
     /// A path outside the tree is an error (never folded into another planet).
     fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef>;

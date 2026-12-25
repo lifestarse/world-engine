@@ -660,7 +660,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
         if b.hands > 0 && (a.hands < 1 || a.grip < 0.25) {
             return Err(refuse("species_cannot"));
         }
-        if a.grip < b.grip || (b.fine && a.grip < 0.6) {
+        if a.grip < b.grip || (b.fine && a.grip < we_contracts::world::FINE_GRIP) {
             return Err(refuse("species_cannot"));
         }
         if a.hands < b.hands {

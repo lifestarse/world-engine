@@ -29,7 +29,7 @@ use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
 use we_links::scene::{Delegate, MoveRec, Moves, Scene, SceneActor, SceneEvent};
-use we_links::{ActionId, Target};
+use we_links::{ActionId, PortFail, Target};
 use we_sim::state::SceneSlot;
 
 /// Most cast members of an automatically opened scene (\[NEW\]: the scene model is O(n^2)).
@@ -324,6 +324,7 @@ impl<S: EventStore> Engine<S> {
             spec.step_seconds(),
             side_m,
         );
+        s.config.rules = self.or.judge.rules;
         s.place_kind = Some(place_kind);
         s.light = light;
         s.indoors = light != Light::Outdoor && medium != PlaceMedium::Water;
@@ -366,7 +367,6 @@ impl<S: EventStore> Engine<S> {
             self.load_gear(&mut s, c.actor);
         }
         self.load_ties(&mut s, now);
-        we_links::society::load_kin(&mut s, &self.st);
         let started = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
@@ -375,7 +375,7 @@ impl<S: EventStore> Engine<S> {
         if let Err(e) = started {
             // The scene is dropped here: what its links missed, and what failed while the started
             // ones were rolled back, is in its diagnostics only (w2 3.1).
-            self.scene_gaps(&s);
+            self.scene_gaps(&s.diag);
             return Err(SceneError::Link(format!("{e:?}")));
         }
         let fight_opened = spec.kind == SceneKind::Fight && we_links::fight::open_fight(&mut s);
@@ -533,15 +533,22 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The scene actor of a world person standing at `pos` (w3 3.2), for the cast and for people let
-    /// in later. Facing, side, group and gear are the caller's.
+    /// in later. Facing, side, group and gear are the caller's. A person whose skill sheet is refused
+    /// is not put in a scene; a species the biosphere does not list is the gap
+    /// `world.dispatch.species`.
     fn actor_at(
-        &self,
+        &mut self,
         pid: PersonId,
         pos: we_core::geo::Xy,
         now: Instant,
     ) -> Result<SceneActor, SceneError> {
-        we_links::population::actor_of(&self.st, &self.or, pid, pos, now)
-            .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))
+        let (a, gap) = we_links::population::actor_of(&self.st, &self.or, pid, pos, now)
+            .map_err(|e| SceneError::Spec(e.to_string()))?;
+        if let Some(g) = gap {
+            let ev = self.st.report_gap(g);
+            self.log_sim(ev.into_iter().collect());
+        }
+        Ok(a)
     }
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
@@ -781,8 +788,10 @@ impl<S: EventStore> Engine<S> {
                     if let Some((text, volume, act)) = pending.as_ref().and_then(|p| p.say.clone())
                     {
                         let to = pending.as_ref().and_then(|p| p.to);
-                        self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
-                        spoke.push(a);
+                        let said = self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
+                        if said.is_some() {
+                            spoke.push(a);
+                        }
                     }
                     if let Ok(v) = VerbKey::new(&verb) {
                         views.insert(
@@ -924,10 +933,13 @@ impl<S: EventStore> Engine<S> {
                             verb_of.insert(a, "wait".into());
                         }
                     }
-                    if let Some((text, volume, act)) = say.clone() {
-                        rec.speech = Some(volume);
-                        self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
-                        spoke.push(a);
+                    if let Some((text, volume, act)) = say.as_mut() {
+                        rec.speech =
+                            self.utter(&mut run, id, a, text, *volume, *act, to, &mut inbox);
+                        if let Some(v) = rec.speech {
+                            *volume = v;
+                            spoke.push(a);
+                        }
                         acted = true;
                     }
                     if let Some(v) = view {
@@ -997,15 +1009,16 @@ impl<S: EventStore> Engine<S> {
                         acted = true;
                         continue;
                     }
-                    let mut say: Option<Say> = None;
                     if let Some(intent) = we_links::attend::utility_policy(reg, &mut run.scene, a) {
-                        let mut rec = MoveRec {
+                        let rec = MoveRec {
                             action: Some(intent.action),
                             target: intent.target.clone(),
                             ..MoveRec::default()
                         };
                         let verb = kind_code(&intent.action);
-                        match self.apply_link(
+                        // The policy chooses no action that is speech ([`link_words`]): there is
+                        // nothing to utter here.
+                        if let Err(e) = self.apply_link(
                             &mut run,
                             id,
                             a,
@@ -1014,35 +1027,19 @@ impl<S: EventStore> Engine<S> {
                             None,
                             &mut deeds,
                         ) {
-                            Ok(m) => say = m.say,
-                            Err(e) => {
-                                link_err = Some(e);
-                                break;
-                            }
-                        }
-                        if let Some((text, volume, act)) = say.clone() {
-                            rec.speech = Some(volume);
-                            let to = intent.target.actor();
-                            self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
-                            spoke.push(a);
+                            link_err = Some(e);
+                            break;
                         }
                         if let Ok(v) = VerbKey::new(&verb) {
-                            let mut mi = MomentIntent::new(a, v, IntentSource::Npc);
-                            mi.say = say.as_ref().map(|s| s.0.clone());
-                            mi.volume = say.as_ref().map(|s| s.1);
-                            mi.act = say.as_ref().map(|s| s.2);
-                            intents.push(mi);
+                            intents.push(MomentIntent::new(a, v, IntentSource::Npc));
                         }
                         verb_of.insert(a, verb);
                         moves.insert(a, rec);
                         acted = true;
                     }
                     // NPC speech (w3 3.11 "must speak", \[NEW\] lines of stage::npc_reply): a
-                    // visitor just in greets; whoever was addressed answers. Who already spoke in his
-                    // action does it in his next moment.
-                    let line = if say.is_some() {
-                        None
-                    } else if run.greet.remove(&a) {
+                    // visitor just in greets; whoever was addressed answers.
+                    let line = if run.greet.remove(&a) {
                         Some((SpeechAct::Greeting, "Good day.", None))
                     } else if let Some((asker, heard)) = run.asked.remove(&a) {
                         let hostile = match (
@@ -1058,7 +1055,8 @@ impl<S: EventStore> Engine<S> {
                     };
                     if let Some((act, text, to)) = line {
                         let text = SpeechText(text.to_string());
-                        self.utter(&mut run, id, a, &text, Volume::Normal, act, to, &mut inbox);
+                        let volume = Volume::Normal;
+                        let said = self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
                         // A greeting answered is not answered again (no ping-pong of greetings).
                         if let Some(t) = to {
                             if act == SpeechAct::Greeting
@@ -1067,12 +1065,14 @@ impl<S: EventStore> Engine<S> {
                                 run.asked.remove(&t);
                             }
                         }
-                        spoke.push(a);
+                        if said.is_some() {
+                            spoke.push(a);
+                        }
                         acted = true;
                         if let (Ok(v), false) = (VerbKey::new("speak"), verb_of.contains_key(&a)) {
                             let mut mi = MomentIntent::new(a, v, IntentSource::Npc);
                             mi.say = Some(text);
-                            mi.volume = Some(Volume::Normal);
+                            mi.volume = said.or(Some(volume));
                             mi.act = Some(act);
                             intents.push(mi);
                             verb_of.insert(a, "speak".into());
@@ -1582,7 +1582,9 @@ impl<S: EventStore> Engine<S> {
     /// Applies a link action of `a` (w3 3.12 "link verb row": own feel, public aside). Its public
     /// event goes to the scene log and to `deeds`, the events of the moment. An action that is
     /// speech ([`link_words`]) is said aloud: with the actor's own words `said`, else with its
-    /// line. Who has no breath for the first word says nothing, so nobody is addressed.
+    /// line, and no louder than his body lets him. Who has no breath for the first word, or cannot
+    /// speak for another reason (the link refuses with `NoWords` and hands no speech over), says
+    /// nothing, so nobody is addressed.
     fn apply_link(
         &mut self,
         run: &mut SceneRun,
@@ -1599,9 +1601,7 @@ impl<S: EventStore> Engine<S> {
             let (text, volume) = said
                 .as_ref()
                 .map_or((line, volume), |(t, v, _)| (t.0.as_str(), *v));
-            let budget = a
-                .person()
-                .map_or(0, |p| self.speech_budget(p, run.spec.step_seconds(), volume));
+            let (budget, volume) = self.voice(a, run.spec.step_seconds(), volume);
             if stage::fit_speech(text, budget, self.cfg.scene.say_over).is_none() {
                 self.emit(WorldEvent::MoveFailed {
                     scene: id,
@@ -1638,7 +1638,11 @@ impl<S: EventStore> Engine<S> {
             let ev = SceneEvent::new(kind, Some(a), run.scene.moment).on(res.target);
             deeds.push(run.scene.emit(ev));
         }
+        let mute = words.is_some() && matches!(res.reason, Some(PortFail::NoWords));
         let say = match (res.delegate, words, said) {
+            // The link found that he cannot speak: his own words stay unsaid too. (Words that were
+            // said, but that nobody could take in, have the same reason and come with the speech.)
+            (None, _, _) if mute => None,
             (None, _, said) | (Some(Delegate::Speech { .. }), _, said @ Some(_)) => said,
             (Some(Delegate::Speech { volume }), Some((act, line, _)), None) => {
                 Some((SpeechText(line.to_string()), volume, act))
@@ -1654,11 +1658,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Hands what the links missed since the last call to the world gaps.
     fn tell_gaps(&mut self, run: &mut SceneRun) {
-        let n = run.scene.diag.len();
-        if n > run.gaps_told {
-            self.scene_gaps(&run.scene);
-            run.gaps_told = n;
-        }
+        self.scene_gaps(&run.scene.diag[run.gaps_told..]);
+        run.gaps_told = run.scene.diag.len();
     }
 
     /// Seconds of a decided act for the resolve order (w3 3.12 step 1 `action_seconds(verb)`,
@@ -2185,7 +2186,9 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Speech of a moment (w3 3.11): budget, truncation, dedupe, audibility.
+    /// Speech of a moment (w3 3.11): budget, truncation, dedupe, audibility. Returns the volume he
+    /// spoke at, which is `volume` or the loudest his body manages; None when he had no breath for a
+    /// word.
     pub(crate) fn utter(
         &mut self,
         run: &mut SceneRun,
@@ -2196,7 +2199,8 @@ impl<S: EventStore> Engine<S> {
         act: SpeechAct,
         to: Option<ActorId>,
         inbox: &mut BTreeMap<ActorId, Inbox>,
-    ) {
+    ) -> Option<Volume> {
+        let (budget, volume) = self.voice(speaker, run.spec.step_seconds(), volume);
         // Words addressed to a visitor at the door reach him through it (w3 8.8): he comes in.
         // A loud call with no addressee reaches every visitor waiting there.
         let loud_call = act == SpeechAct::Call && volume >= Volume::Loud && to.is_none();
@@ -2206,17 +2210,13 @@ impl<S: EventStore> Engine<S> {
                 run.called.insert(v);
             }
         }
-        let budget = speaker
-            .person()
-            .map(|p| self.speech_budget(p, run.spec.step_seconds(), volume))
-            .unwrap_or(0);
         let Some((kept, cut)) = stage::fit_speech(&text.0, budget, self.cfg.scene.say_over) else {
             self.emit(WorldEvent::MoveFailed {
                 scene: id,
                 actor: speaker,
                 cause: "speech.no_breath".into(),
             });
-            return;
+            return None;
         };
         let heard = we_links::attend::hears(&run.scene, speaker, volume, &[]);
         let word_set: Vec<ActorId> = heard
@@ -2241,7 +2241,7 @@ impl<S: EventStore> Engine<S> {
                 actor: speaker,
                 cause: "say_repeat:simultaneous".into(),
             });
-            return;
+            return Some(volume);
         }
         // Who the words are for (w3 3.11 `addressed = to == listener`): the named addressee, or
         // the one listener who heard words when nobody was named.
@@ -2308,17 +2308,27 @@ impl<S: EventStore> Engine<S> {
             cut,
             listeners,
         });
+        Some(volume)
+    }
+
+    /// What the body of `a` makes of words meant at `volume` (w3 3.11, we-body speech budget): the
+    /// syllables he can say in `seconds`, and the volume he reaches, `<= budget.max_volume`. Who has
+    /// no voice or no body has 0 syllables.
+    fn voice(&self, a: ActorId, seconds: f64, volume: Volume) -> (u32, Volume) {
+        let budget = a.person().and_then(|pid| {
+            let b = self.st.people.get(pid)?.body.as_ref()?;
+            let ctx = self.st.step_ctx(pid, self.st.now);
+            Some(b.speech_budget(seconds, volume, &ctx, &self.or.body))
+        });
+        match budget.and_then(|b| Some((b.syllables, b.max_volume?))) {
+            Some((syllables, max)) => (syllables, volume.min(max)),
+            None => (0, volume),
+        }
     }
 
     /// Syllables a person can say in `seconds` at `volume` (we-body speech budget).
     pub(crate) fn speech_budget(&self, pid: PersonId, seconds: f64, volume: Volume) -> u32 {
-        let Some(p) = self.st.people.get(pid) else {
-            return 0;
-        };
-        let Some(b) = p.body.as_ref() else { return 0 };
-        let ctx = self.st.step_ctx(pid, self.st.now);
-        b.speech_budget(seconds, volume, &ctx, &self.or.body)
-            .syllables
+        self.voice(ActorId::Person(pid), seconds, volume).0
     }
 
     /// Gives a person back to the world layer at `to` (or where they were).
@@ -2891,22 +2901,37 @@ mod tests {
         }
     }
 
-    fn decide(e: &mut Engine<MemStore>, c: ControllerId, kind: MenuKind) {
+    fn decide(e: &mut Engine<MemStore>, c: ControllerId, kind: MenuKind, say: Option<Say>) {
         e.sessions.get_mut(&c).unwrap().pending = Some(Pending {
             kind,
-            say: None,
+            say,
             to: None,
         });
     }
 
-    /// Two controlled comrades against one man; the first heartens the others, the second waits.
-    /// One moment is resolved.
-    fn hearten(
-        change: impl FnOnce(&mut Engine<MemStore>, PersonId),
-    ) -> (Engine<MemStore>, SceneId, [ActorId; 2], ControllerId) {
+    fn link(action: ActionId, target: Target) -> MenuKind {
+        MenuKind::Link { action, target }
+    }
+
+    fn words(text: &str, volume: Volume) -> Option<Say> {
+        Some((SpeechText(text.into()), volume, SpeechAct::Statement))
+    }
+
+    /// The only open scene.
+    fn stage_of(e: &mut Engine<MemStore>) -> &mut Scene {
+        &mut e.scenes.values_mut().next().unwrap().scene
+    }
+
+    /// Two comrades (the first two) against one man, all controlled. The first does `kind` and says
+    /// `say`, the others wait; one moment is resolved.
+    fn fight_moment(
+        kind: MenuKind,
+        say: Option<Say>,
+        change: impl FnOnce(&mut Engine<MemStore>, [PersonId; 3]),
+    ) -> (Engine<MemStore>, SceneId, [ActorId; 3], [ControllerId; 3]) {
         let (mut e, p) = world(66, 5);
-        let ca = e.attach(p[0], ControlMode::External).unwrap();
-        let cb = e.attach(p[1], ControlMode::External).unwrap();
+        let p = [p[0], p[1], p[2]];
+        let c = p.map(|who| e.attach(who, ControlMode::External).unwrap());
         let cast = [(p[0], Some(1)), (p[1], Some(1)), (p[2], Some(2))];
         let sp = spec(&e, SceneKind::Fight, &cast);
         let id = e.open_scene(sp).unwrap();
@@ -2916,21 +2941,58 @@ mod tests {
         for (who, x, y) in [(p[0], mid, mid), (p[1], mid + 1.0, mid), (p[2], 0.0, 0.0)] {
             sc.set_pos(ActorId::Person(who), we_core::geo::Xy { x, y });
         }
-        change(&mut e, p[0]);
-        let all = MenuKind::Link {
-            action: ActionId::Hearten,
-            target: Target::All,
-        };
-        decide(&mut e, ca, all);
-        decide(&mut e, cb, MenuKind::Wait);
+        // The listeners are awake and share the language of the speaker.
+        let langs = sc.actors[&ActorId::Person(p[0])].langs.clone();
+        for a in sc.actors.values_mut() {
+            a.langs = langs.clone();
+            a.asleep = false;
+        }
+        change(&mut e, p);
+        decide(&mut e, c[0], kind, say);
+        decide(&mut e, c[1], MenuKind::Wait, None);
+        decide(&mut e, c[2], MenuKind::Wait, None);
         e.run_scenes().unwrap();
         assert_eq!(e.scenes[&id].scene.moment, 1);
-        (e, id, [ActorId::Person(p[0]), ActorId::Person(p[1])], cb)
+        (e, id, p.map(ActorId::Person), c)
+    }
+
+    /// [`fight_moment`] in which the first man heartens his side with the line of the action.
+    fn hearten(
+        change: impl FnOnce(&mut Engine<MemStore>, [PersonId; 3]),
+    ) -> (Engine<MemStore>, SceneId, [ActorId; 3], [ControllerId; 3]) {
+        fight_moment(link(ActionId::Hearten, Target::All), None, change)
+    }
+
+    /// Puts `who` in a corner: at least 2.1 m from the middle, where a whisper (words up to about
+    /// 1.3 m) does not reach him and a loud voice does.
+    fn stand_off(e: &mut Engine<MemStore>, who: PersonId) {
+        let sc = stage_of(e);
+        let far = we_core::geo::Xy {
+            x: sc.side_m,
+            y: sc.side_m,
+        };
+        sc.set_pos(ActorId::Person(who), far);
+    }
+
+    /// Was anybody asked by an address: every listener who was has agreed (fear) or refused.
+    fn asked(s: &Scene) -> bool {
+        !(s.society.fear.is_empty() && s.society.refusals.is_empty())
+    }
+
+    /// What the controller heard from `from` in the last moment.
+    fn heard_from(e: &Engine<MemStore>, c: ControllerId, from: ActorId) -> Option<&HeardItem> {
+        let heard = &e.sessions[&c].inbox.heard;
+        heard.iter().find(|h| h.from == Some(from)).map(|h| &h.item)
+    }
+
+    fn world_events(e: &mut Engine<MemStore>) -> Vec<WorldEvent> {
+        e.save_point().unwrap();
+        e.god().events_of().unwrap()
     }
 
     #[test]
     fn a_group_address_is_heard_and_seen_in_the_world() {
-        let (e, id, [speaker, _], listener) = hearten(|_, _| {});
+        let (e, id, [speaker, ..], [_, listener, _]) = hearten(|_, _| {});
         let run = &e.scenes[&id];
         assert!(run.codes.iter().any(|c| c == "addressed"), "{:?}", run.codes);
         let seen: Vec<&SceneEvent> = run
@@ -2958,7 +3020,7 @@ mod tests {
     /// nobody is moved by it.
     #[test]
     fn who_has_no_breath_addresses_nobody() {
-        let (e, id, [speaker, _], listener) = hearten(|e, who| {
+        let (e, id, [speaker, ..], [_, listener, _]) = hearten(|e, [who, ..]| {
             let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
             b.airway = we_body::types::AirwayState::Held;
         });
@@ -2968,6 +3030,188 @@ mod tests {
         let heard = &e.sessions[&listener].inbox.heard;
         assert!(heard.iter().all(|h| h.from != Some(speaker)));
         assert!(run.spoke_last.is_empty());
+    }
+
+    /// w3 3.11: the volume is `<= budget.max_volume`, for the line of an address, for own words in
+    /// it and for plain speech. With a bad neck wound that is a whisper, so a comrade out of its
+    /// range is not asked.
+    #[test]
+    fn nobody_speaks_louder_than_his_body_lets_him() {
+        let hearten = || link(ActionId::Hearten, Target::All);
+        for (kind, say) in [
+            (hearten(), None),
+            (hearten(), words("Go!", Volume::Loud)),
+            (MenuKind::Wait, words("Go!", Volume::Loud)),
+        ] {
+            let case = format!("{kind:?} {say:?}");
+            let (e, id, [speaker, ..], [_, listener, _]) =
+                fight_moment(kind, say, |e, [who, comrade, _]| {
+                    stand_off(e, comrade);
+                    let now = e.st.now;
+                    let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+                    let mut w = we_body::types::Wound::new(
+                        we_core::id::WoundId(9001),
+                        we_core::scale::BodyPart::Neck,
+                        we_contracts::scales::WoundKind::Cut,
+                        3,
+                        0.0,
+                        now,
+                    );
+                    // Half healed, so that he has the syllables for the line.
+                    w.healed = 0.5;
+                    b.wounds.push(w);
+                });
+            let run = &e.scenes[&id];
+            assert_eq!(run.spoke_last, [speaker], "{case}");
+            let spoke = &run.scene.perception.spoke;
+            assert_eq!(spoke.get(&speaker), Some(&Volume::Whisper), "{case}");
+            let intents = &run.log[0].intents;
+            let mine = intents.iter().find(|i| i.actor == speaker).unwrap();
+            assert_eq!(mine.volume, Some(Volume::Whisper), "{case}");
+            assert!(!asked(&run.scene), "{case}");
+            let heard = heard_from(&e, listener, speaker);
+            assert!(heard.is_none_or(|h| h.text.is_none()), "{case}");
+        }
+    }
+
+    /// An address is made with the person's own words, and only who hears them is asked.
+    #[test]
+    fn own_words_carry_an_address_as_far_as_they_are_heard() {
+        for (volume, reaches) in [(Volume::Whisper, false), (Volume::Loud, true)] {
+            let (e, id, [speaker, ..], [_, listener, _]) = fight_moment(
+                link(ActionId::Hearten, Target::All),
+                words("Stand with me", volume),
+                |e, [_, comrade, _]| stand_off(e, comrade),
+            );
+            let run = &e.scenes[&id];
+            assert_eq!(run.scene.perception.spoke.get(&speaker), Some(&volume));
+            assert_eq!(asked(&run.scene), reaches, "{volume:?}");
+            let text = heard_from(&e, listener, speaker).and_then(|h| h.text.clone());
+            let own = SpeechText("Stand with me".into());
+            assert_eq!(text, reaches.then_some(own), "{volume:?}");
+        }
+    }
+
+    #[test]
+    fn a_threat_is_addressed_to_the_man_it_is_meant_for() {
+        // The same world as in `fight_moment`: its third person is the enemy.
+        let enemy = ActorId::Person(world(66, 5).1[2]);
+        let kind = link(ActionId::Intimidate, Target::Actor(enemy));
+        let (e, _, [speaker, _, third], [_, comrade, foe]) = fight_moment(kind, None, |_, _| {});
+        assert_eq!(third, enemy);
+        let to_foe = heard_from(&e, foe, speaker).expect("the enemy hears him");
+        assert_eq!(to_foe.act, Some(SpeechAct::Threat));
+        assert!(to_foe.to_me);
+        let aside = heard_from(&e, comrade, speaker).expect("the comrade hears him");
+        assert!(!aside.to_me);
+    }
+
+    /// The links judge the speaker by his check sheet (p6 speech barrier), the budget by the world
+    /// body. Who fails the first says nothing even with breath and words of his own (w2 3.9).
+    #[test]
+    fn who_cannot_speak_keeps_his_own_words_to_himself() {
+        let (mut e, id, [speaker, ..], [_, listener, _]) = fight_moment(
+            link(ActionId::Hearten, Target::All),
+            words("Stand with me", Volume::Loud),
+            |e, [who, ..]| {
+                let sc = stage_of(e);
+                let sheet = &mut sc.actor_mut(ActorId::Person(who)).unwrap().sheet;
+                sheet.age_years = 1.0;
+                sheet.mass_kg = 10.0;
+                sheet.height_m = 0.75;
+            },
+        );
+        let run = &e.scenes[&id];
+        assert!(!run.codes.iter().any(|c| c == "addressed"), "{:?}", run.codes);
+        assert!(!asked(&run.scene));
+        assert!(run.spoke_last.is_empty() && run.scene.perception.spoke.is_empty());
+        assert_eq!(heard_from(&e, listener, speaker), None);
+        let evs = world_events(&mut e);
+        assert!(!evs.iter().any(|w| matches!(w, WorldEvent::Utterance { .. })));
+        assert!(evs.iter().any(|w| matches!(
+            w,
+            WorldEvent::MoveFailed { actor, cause, .. } if *actor == speaker && cause == "no_words"
+        )));
+    }
+
+    /// The public event of a link action reaches the world with the target the link resolved.
+    #[test]
+    fn a_touch_is_felt_by_the_person_next_to_him() {
+        let (mut e, p) = world(61, 4);
+        let ca = e.attach(p[0], ControlMode::External).unwrap();
+        let cb = e.attach(p[1], ControlMode::External).unwrap();
+        let sp = spec(&e, SceneKind::Daily, &[(p[0], None), (p[1], None), (p[2], None)]);
+        let id = e.open_scene(sp).unwrap();
+        let sc = stage_of(&mut e);
+        let mid = sc.side_m / 2.0;
+        for (who, x, y) in [(p[0], mid, mid), (p[1], mid + 0.5, mid), (p[2], 0.0, 0.0)] {
+            sc.set_pos(ActorId::Person(who), we_core::geo::Xy { x, y });
+        }
+        decide(&mut e, ca, link(ActionId::Touch, Target::None), None);
+        decide(&mut e, cb, MenuKind::Wait, None);
+        e.run_scenes().unwrap();
+        let (by, on) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
+        let run = &e.scenes[&id];
+        let touches: Vec<_> = run
+            .scene
+            .events
+            .iter()
+            .filter(|ev| ev.kind == SceneEventKind::Touch)
+            .map(|ev| (ev.actor, ev.target.clone()))
+            .collect();
+        assert_eq!(touches, [(Some(by), Target::Actor(on))]);
+        assert!(run.codes.iter().any(|c| c == "touch"), "{:?}", run.codes);
+        let felt = |c: ControllerId| {
+            let felt = &e.sessions[&c].inbox.felt;
+            felt.iter().filter(|f| f.kind == FeltKind::Touch).count()
+        };
+        assert_eq!((felt(ca), felt(cb)), (0, 1));
+        let rows: Vec<ActorId> = world_events(&mut e)
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::Felt { target, code, .. } if code == "touch" => Some(target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows, [on]);
+    }
+
+    /// The action reports the ignition with who did it; the fire link does not report it again when
+    /// it steps the room in the same moment.
+    #[test]
+    fn a_house_set_on_fire_is_reported_once() {
+        use we_links::fire::{acts, FireBody, FireLabel, PlaceFire};
+        use we_links::FireId;
+        let (mut e, p) = world(61, 4);
+        let c = e.attach(p[0], ControlMode::External).unwrap();
+        let sp = spec(&e, SceneKind::Daily, &[(p[0], None)]);
+        let id = e.open_scene(sp).unwrap();
+        let who = ActorId::Person(p[0]);
+        let sc = stage_of(&mut e);
+        // A room with a lit candle at hand.
+        sc.place_kind = Some(we_contracts::scales::PlaceKind::Room);
+        sc.fire.fire_ok = true;
+        acts::build_room_fire(sc);
+        let kind = we_environ::fire::sources::SourceKind::Candle;
+        let mut at = sc.pos(who).unwrap();
+        at.x += 0.6;
+        let candle = PlaceFire {
+            body: FireBody::Source(acts::new_source(kind, 0.05, 0.0, true)),
+            at,
+            label: FireLabel::Candle,
+            radius_m: 0.0,
+        };
+        sc.fire.fires.insert(FireId::World(9001), candle);
+        decide(&mut e, c, link(ActionId::FireSet, Target::House), None);
+        e.run_scenes().unwrap();
+        let lit: Vec<_> = e.scenes[&id]
+            .scene
+            .events
+            .iter()
+            .filter(|ev| ev.kind == SceneEventKind::FireLit { fire: FireId::Room })
+            .map(|ev| (ev.actor, ev.target.clone()))
+            .collect();
+        assert_eq!(lit, [(Some(who), Target::House)]);
     }
 
     #[test]
@@ -2983,6 +3227,111 @@ mod tests {
             let a = &e.scenes[&id].scene.actors[&ActorId::Person(who)];
             assert_eq!(a.pain, 0.5, "{who:?}");
             assert!(a.needs.is_some(), "{who:?}");
+        }
+    }
+
+    /// A person whose skill sheet is refused is not put in a scene, neither with the cast nor later:
+    /// an actor without one would roll every check with skill 0.
+    #[test]
+    fn a_person_without_a_skill_sheet_is_not_put_in_a_scene() {
+        let (mut e, p) = world(61, 4);
+        let mut job: we_mind::person::work::Job = serde_json::from_value(serde_json::json!({
+            "person": p[1],
+            "occupation": "clerk",
+            "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
+            "workdays": 127,
+            "wage": 0,
+            "period_days": 7,
+            "paid_to": 0,
+            "state": "employed"
+        }))
+        .unwrap();
+        job.years = Some(-1.0);
+        e.st.people.get_mut(p[1]).unwrap().econ.job = Some(job);
+        let refused = |r: Result<(), SceneError>| match r {
+            Err(SceneError::Spec(why)) => assert!(why.contains("skill sheet"), "{why}"),
+            got => panic!("not a spec error: {got:?}"),
+        };
+        let both = spec(&e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        refused(e.open_scene(both).map(|_| ()));
+        assert!(e.scenes.is_empty());
+        let alone = spec(&e, SceneKind::Daily, &[(p[0], None)]);
+        let id = e.open_scene(alone).unwrap();
+        refused(e.admit(id, p[1]));
+        let outside = ActorId::Person(p[1]);
+        assert!(!e.scenes[&id].scene.actors.contains_key(&outside));
+        assert_eq!(e.st.people.get(p[1]).unwrap().scene_held, None);
+    }
+
+    /// The hand slots of a scene actor are those of the species: a body that cannot grip holds
+    /// nothing, also when an item record says that a thing is in its hand.
+    #[test]
+    fn a_cast_member_has_the_hands_of_the_species() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::keys::{SpecKey, SpeciesId};
+        use we_contracts::scales::{ItemKind, ItemSize, PersonSlot};
+        let model = crate::dispatch::tests::native_model(&[(78, 0.4), (79, 0.12)]);
+        for (species, slots, holds) in [(78, 2, true), (79, 0, false)] {
+            let (mut e, p) = world(61, 4);
+            e.or.model = Some(std::sync::Arc::clone(&model));
+            e.st.people.get_mut(p[0]).unwrap().core.species = Some(SpeciesId(species));
+            let me = ActorId::Person(p[0]);
+            let knife = e.st.items.create(
+                &mut e.st.ids,
+                ItemKind::Weapon,
+                SpecKey::new("knife").unwrap(),
+                0.2,
+                ItemSize::Small,
+                ItemAt::Person {
+                    slot: PersonSlot::Hand,
+                    holder: me,
+                },
+                Some(me),
+            );
+            let sp = spec(&e, SceneKind::Daily, &[(p[0], None)]);
+            let id = e.open_scene(sp).unwrap();
+            let sc = &e.scenes[&id].scene;
+            assert!(sc.items.contains_key(&knife), "species {species}");
+            assert_eq!(sc.actors[&me].hands.len(), slots, "species {species}");
+            assert_eq!(sc.actors[&me].holds(knife), holds, "species {species}");
+        }
+    }
+
+    #[test]
+    fn a_species_missing_from_the_biosphere_is_a_gap_of_the_world_once() {
+        use we_contracts::keys::SpeciesId;
+        let (mut e, p) = world(61, 4);
+        e.or.model = Some(crate::dispatch::tests::native_model(&[(78, 0.4)]));
+        for who in [p[0], p[1], p[2]] {
+            e.st.people.get_mut(who).unwrap().core.species = Some(SpeciesId(99));
+        }
+        let sp = spec(&e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        let id = e.open_scene(sp).unwrap();
+        e.admit(id, p[2]).unwrap();
+        let hands = |who: PersonId| e.scenes[&id].scene.actors[&ActorId::Person(who)].hands.len();
+        assert_eq!([p[0], p[1], p[2]].map(hands), [2, 2, 2]);
+        e.save_point().unwrap();
+        let gaps: Vec<GapReported> = e.god().events_of().unwrap();
+        let told = gaps.iter().filter(|g| g.code == "world.dispatch.species");
+        assert_eq!(told.count(), 1, "{gaps:?}");
+    }
+
+    /// The check rules of the world reach its scenes.
+    #[test]
+    fn a_scene_has_the_check_rules_of_its_world() {
+        use we_checks::Rules;
+        for (python_parity, want) in [(true, Rules::python_parity()), (false, Rules::default())] {
+            let mut g: GenesisSpec = serde_json::from_str("{}").unwrap();
+            g.persons = 4;
+            let cfg = EngineConfig {
+                python_parity,
+                ..EngineConfig::bare()
+            };
+            let mut e = Engine::genesis(WorldSeed(61), &g, cfg, MemStore::new()).unwrap();
+            let who = e.candidates(&BodyFilter::default())[0].person;
+            let sp = spec(&e, SceneKind::Daily, &[(who, None)]);
+            let id = e.open_scene(sp).unwrap();
+            assert_eq!(e.scenes[&id].scene.config.rules, want, "parity {python_parity}");
         }
     }
 

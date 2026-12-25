@@ -138,24 +138,29 @@ pub trait SceneQueries {
 ```rust
 pub struct ActionDecl {
     pub id: ActionId,                          // enum, not a Russian string (see §8)
-    pub offer: Option<fn(&Scene, ActorId) -> Vec<OfferRow>>,   // None => offered to everyone with no target
+    pub offer: Option<fn(&Scene, ActorId) -> Vec<Target>>,   // one row per target; None => offered to everyone with no target
     pub apply: fn(&mut Scene, ActorId, &Intent) -> ActionResult,
     pub hidden: bool,                          // alias reachable from free intent only (e.g. BreathAsk, ShowPalm aliases)
 }
-pub struct OfferRow { pub target: TargetRef, pub kind: TargetKind }   // TargetKind: None|Person|Thing|Item|Process|Free
-pub struct Intent { pub action: ActionId, pub target: TargetRef, pub say: Option<Utterance>, pub to: Option<ActorId>, pub volume: Volume }
+pub struct OfferRow { pub action: ActionId, pub target: Target }   // Target: None|Myself|Actor|Item|Fire|House|Grass|Place|Zone|All
+pub struct Intent { pub action: ActionId, pub target: Target, pub volume: Option<Volume>, pub amount: Option<f64> }   // no words: the host keeps them
 pub struct ActionResult {
     pub done: bool,
-    pub target: Option<TargetRef>, pub target_kind: Option<TargetKind>,
-    pub public_event: Option<SceneEventKind>,  // replaces "line" (text for everyone)
-    pub private_feel: Option<FeelCode>,        // replaces "own" (text only to actor)
-    pub seconds: Option<f64>,                  // action duration (actor busy)
-    pub cost_minutes: Option<u32>,
-    pub delegate: Option<Delegate>,            // execute through another path (world catalog, fight move, go)
-    pub speech: Option<SpeechAct>,             // delegate of speech (say/to/volume/mode)
+    pub target: Target,
+    pub public: Option<SceneEventKind>,        // replaces "line" (text for everyone)
+    pub feel: Option<Feel>,                    // replaces "own" (text only to actor)
+    pub reason: Option<PortFail>,              // why it is not done
+    pub seconds: Option<f64>,                  // action duration
+    pub delegate: Option<Delegate>,            // execute through another path (fight move, go, speech)
 }
-pub enum Delegate { World{action: ActionId, target: TargetRef}, Fight{move_key: FightMoveKey, target: Option<ActorId>}, Go{place: PlaceId} }
+pub enum Delegate { Fight{move_key: String, target: Option<ActorId>}, Go{place: PlaceId}, Speech{volume: Volume} }
 ```
+[NEW] (DECISIONS.md 25) An action that is spoken (order, the group addresses and intimidate of §3.9) returns
+`Delegate::Speech { volume }`, and the host (we-world, through `Engine::apply_link`) utters the actor's own words at their
+own volume, else a fixed line at `volume`. The line and the speech act come from the we-world table `link_words`, so a new spoken
+action needs a row there too. Because of that row the host refuses a speaker without breath (`speech.no_breath`) before it calls
+`apply`, and passes the volume of the words in `Intent.volume`. There is no separate `speech` field and no `World` variant. No link
+returns `Fight` or `Go` today: the host has no path for them and records the gap `world.scene.link_delegate`.
 
 ### 2.4 Events
 
@@ -294,6 +299,7 @@ pub struct SocietyScene { prof: BTreeMap<ActorId, SocialProfile{status, langs, n
     fear: BTreeMap<ActorId, f64>,       // fear shift points (0..100 scale)
     refusals: BTreeMap<(ActorId /*speaker*/, ActorId /*hearer*/, AddressKind), u32>, // [NEW] refused addresses (3.9); no entry = 0
     land_law: Option<LandLaw>,          // [NEW] (DECISIONS.md 25) of the settlement's state, for the status rule; no state = communal, None = unknown (gap)
+    urban: bool,                        // [NEW] (DECISIONS.md 25) the settlement is a town: the estate of an unlisted occupation under feudal law
     captives: BTreeMap<ActorId, Captive /*state Asked|Held|Released, bound, disarmed, guarded_by*/>,
     specs: SideSpecs, relations: SideRelations, groups: BTreeMap<GroupId, Group{leader, members}>, jobs: Vec<Job> }
 pub struct KnowledgeScene { pairs: BTreeSet<(ActorId /*speaker*/, ActorId /*listener*/)> }

@@ -121,8 +121,8 @@ impl Default for PlanetPreset {
 
 /// Host-star age of the default genesis planet, Gyr (DECISIONS 13; the Sun is 4.57 Gyr).
 pub const DEFAULT_HOST_AGE_GYR: f64 = 4.6;
-/// Ages of the host star a `PlanetPreset::Random` world can ask for, Gyr. The cosmos refuses the
-/// same range (we-cosmos `chain::resolve_charted`).
+/// Ages of the host star a `PlanetPreset::Random` world can ask for, Gyr, both ends included. The
+/// cosmos accepts the same range and refuses an age outside it (we-cosmos `chain::resolve_charted`).
 pub const HOST_AGE_RANGE_GYR: (f64, f64) = (0.8, 12.0);
 
 /// How a world's first observed persons are placed. No canon: every person field is optional and

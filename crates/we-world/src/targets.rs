@@ -121,6 +121,7 @@ mod tests {
     use std::collections::BTreeSet;
     use we_contracts::genesis::{ChronicleConfig, GenesisSpec, TechConfig, TechTier};
     use we_cosmos::life::tables::PLANS;
+    use we_cosmos::life::BIO_EPOCH_YEARS;
     use we_cosmos::service::CosmosConfig;
     use we_society::civ::Stores;
 
@@ -198,7 +199,9 @@ mod tests {
             // Minds follow the planet's own life: none before its mind window or after its life.
             if let Some(m) = x.minds_from {
                 assert!(!p.minds(&w, x, m - 1.0) && !p.minds(&w, x, x.dies + 1.0));
-                assert_eq!(p.minds(&w, x, m), minds(&r, epoch_of(m)) > 0);
+                for y in (0..8).map(|k| m + k as f64 * BIO_EPOCH_YEARS).take_while(|y| *y <= x.dies) {
+                    assert_eq!(p.minds(&w, x, y), minds(&r, epoch_of(y)) > 0, "{x:?} in the year {y}");
+                }
             } else {
                 assert!(!p.minds(&w, x, x.born));
             }
@@ -217,6 +220,42 @@ mod tests {
         // A forged world is refused, not answered with some other sky.
         assert!(p.targets(&CivWorld { planet: w.planet ^ 1, ..w.clone() }).is_err());
         assert_eq!(p.targets(&CivWorld { minds_from: None, ..w }).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn minds_are_answered_for_the_life_epoch_of_the_year_asked() {
+        // The planets around the home star, each with the same mind window of eight life epochs: how
+        // many of them really have a window depends on the seed, and the answer must not hang on that.
+        let (cosmos, w) = world();
+        let p = CosmosTargets::new(cosmos.clone());
+        let [a, b, c, d, _] = address::path_from_i64(w.path).unwrap();
+        let (from, dies) = (4.0e9, 4.0e9 + 8.0 * BIO_EPOCH_YEARS);
+        // Planets with minds in some of the epochs and none in others.
+        let mut changing = 0;
+        for s in address::stars_within(SEED, [a, b, c, d], TARGET_RADIUS_LY).unwrap() {
+            for r in cosmos.try_planets_of(SEED, address::path_to_i64(s.system)).unwrap() {
+                let x = SpaceTarget {
+                    key: r.planet_id.0,
+                    path: r.path,
+                    system: s.system[3],
+                    ly: s.gap_ly,
+                    same: false,
+                    born: from,
+                    dies,
+                    ocean: None,
+                    minds_from: Some(from),
+                };
+                let mut seen = BTreeSet::new();
+                for k in 0..8 {
+                    let y = from + (k as f64 + 0.5) * BIO_EPOCH_YEARS;
+                    let got = p.minds(&w, &x, y);
+                    assert_eq!(got, minds(&r, epoch_of(y)) > 0, "{x:?} in the year {y}");
+                    seen.insert(got);
+                }
+                changing += usize::from(seen.len() == 2);
+            }
+        }
+        assert!(changing > 0, "no planet around the home star has minds in some epochs only");
     }
 
     #[test]

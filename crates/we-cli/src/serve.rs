@@ -512,7 +512,8 @@ impl<S: EventStore> Server<S> {
                         we_world::RollbackError::NotKept(_) => "not_kept",
                         we_world::RollbackError::Commit(_) => "commit_failed",
                         we_world::RollbackError::VersionMismatch { .. } => "version_mismatch",
-                        _ => "rollback",
+                        we_world::RollbackError::Store(_)
+                        | we_world::RollbackError::Snapshot(_) => "rollback",
                     };
                     ProtoError::new(code, x.to_string())
                 })?;
@@ -641,7 +642,9 @@ pub fn run<S: EventStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use we_core::record::MemStore;
+    use we_core::canon;
+    use we_core::record::{MemStore, Record, SnapshotWrite};
+    use we_world::engine::SNAPSHOT_FORMAT;
     use we_world::EngineConfig;
 
     fn server(seed: u64, god: bool) -> Server<MemStore> {
@@ -721,6 +724,57 @@ mod tests {
         // The save point's own mark row is the fingerprint after the commit; the clock is back.
         assert_eq!(back[0]["now"], out[1]["now"]);
         assert_eq!(back[0]["fingerprint"], out[1]["fingerprint"]);
+    }
+
+    /// A save point of another build is named by its own code, not the general `rollback`, and the
+    /// refused request leaves the world and the record as they were (ARCHITECTURE.md 10.2).
+    #[test]
+    fn rollback_over_the_protocol_names_a_save_point_of_another_build() {
+        // The save point is the genesis snapshot under an older format number; the current snapshot
+        // stays one of this build, so the world itself opens.
+        let older = SNAPSHOT_FORMAT - 1;
+        let mut record = Record::open(server(6, false).into_engine().into_store()).unwrap();
+        let current = record
+            .load_snapshot()
+            .unwrap()
+            .expect("genesis writes a snapshot");
+        let mut snap: Value = serde_json::from_slice(&current).unwrap();
+        assert_eq!(snap["format"], json!(SNAPSHOT_FORMAT));
+        snap["format"] = json!(older);
+        let bytes = canon::value_bytes(&snap).unwrap();
+        let seq = record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .unwrap()
+            .seq;
+        record
+            .commit(Some(SnapshotWrite {
+                bytes: current,
+                keep: false,
+            }))
+            .unwrap();
+        let e = Engine::open(record.into_store(), None).unwrap();
+        let mut s = Server::new(e, false);
+
+        let out = script(
+            &mut s,
+            &[
+                json!({"op": "save_points"}),
+                json!({"op": "fingerprint"}),
+                json!({"op": "rollback", "to": seq.0}),
+                json!({"op": "fingerprint"}),
+            ],
+        );
+        assert_eq!(out[0]["save_points"], json!([seq.0]), "{out:?}");
+        assert_eq!(out[2]["ok"], false, "{out:?}");
+        assert_eq!(out[2]["error"]["code"], "version_mismatch", "{out:?}");
+        let detail = out[2]["error"]["detail"].as_str().expect("a detail");
+        assert!(
+            detail.contains(&format!("snapshot format {older}")),
+            "{detail}"
+        );
+        // Head, clock and fingerprint.
+        assert_eq!(out[1]["ok"], true, "{out:?}");
+        assert_eq!(out[3], out[1], "a refused rollback changes nothing");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::error::{CosmosError, CosmosResult};
 use serde::{Deserialize, Serialize};
 use we_contracts::keys::SpeciesId;
 use we_contracts::scales::Sex;
-use we_contracts::world::{BodyDraft, LifeStage};
+use we_contracts::world::{BodyDraft, LifeStage, FINE_GRIP};
 use we_core::math::{self, clamp, round_to};
 
 /// Life timing of a species: enough to age a body.
@@ -206,7 +206,7 @@ pub fn can(sp: &Species, what: Capability, age: Option<f64>) -> Result<(), Unabl
             sp.fire && sp.grip >= 0.5 && !sp.limits.iter().any(|l| matches!(l, Limit::NoFireUnderwater | Limit::VentsOnly | Limit::ThinAir | Limit::NoGrip)),
             grown,
         ),
-        Capability::Write => (sp.grip >= 0.6 && !sp.limited(Limit::NoFineWork), grown),
+        Capability::Write => (sp.grip >= FINE_GRIP && !sp.limited(Limit::NoFineWork), grown),
         Capability::Fly => (sp.habitat == Habitat::Air, grown),
         Capability::Swim => (
             sp.habitat == Habitat::Water || matches!(sp.plan, BodyPlan::Upright | BodyPlan::Furred),
@@ -269,7 +269,7 @@ pub fn can_hold(sp: &Species, req: HoldRequest) -> Result<(), Unable> {
     if req.items >= u32::from(sp.hands) {
         return Err(Unable::HandsFull);
     }
-    if req.fine && sp.grip < 0.6 {
+    if req.fine && sp.grip < FINE_GRIP {
         return Err(Unable::BodyUnable);
     }
     if req.fine && maturity(sp, req.age) < 0.3 {
@@ -353,7 +353,8 @@ mod tests {
         assert_eq!(strength(&h, Some(30.0)), 1.0);
         assert_eq!(strength(&h, Some(60.0)), 0.75);
         assert!(strength(&h, Some(1.0)) < 0.05);
-        let sex = |roll| h.sexes[sex_index(h.sexes.len(), roll)];
+        let sexes = sexes_of(h.sex_system);
+        let sex = |roll| sexes[sex_index(sexes.len(), roll)];
         assert_eq!(sex(0.2), SexName::Female);
         assert_eq!(sex(0.7), SexName::Male);
         assert_eq!(sex(1.0), SexName::Male);

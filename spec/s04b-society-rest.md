@@ -92,7 +92,8 @@ enum CivEventKind {                         // Python Russian strings; MINOR = W
 }
 struct CivEvent { age: f64 /*years since epoch start*/, kind: CivEventKind, what: CivEventArg /*node list, colony key, count*/ }
 // Rust: `arg: u64` = colony index for Colony / ColonyLost / Secession, planet id of the target for Contact, gift index for
-// GiftAbsorbed, cause code for Extinction and Loss
+// GiftAbsorbed. Extinction: cause code, 0 exhaustion (no shock before it), 1 war, 2 epidemic, 3 climate, 4 fall, 5 mass extinction.
+// Loss: no cause code, 1 = faded after a species change, 0 = lost in a shock or in the mass extinction. 0 for every other kind
 
 struct Colony { to: TargetKey, system: SystemKey, ly: f64, start: f64, end: f64, limit: f64,
                 free: Option<f64> /*seceded at*/, kid: SpeciesId, r: f64, k: f64, natives: bool, speed: f64 }
@@ -733,7 +734,7 @@ pub struct Hearer { pub id: PersonId, pub trust: i32 /*-100..100 toward speaker*
                     pub refusals: u32 /*[NEW] earlier refusals of this speaker's address of this kind (E-5)*/ }
 pub struct AddressResult { pub fear: f64, pub ties: BTreeMap<TieScale, i32>,
                            pub outcome: AddressOutcome /*Agreed | Refused | NoWords (p6 CannotCommunicate) | NotHeard*/, pub agreed: bool,
-                           pub refusals: u32 /*[NEW] count after this address, to write back*/ }
+                           pub refusals: u32 /*[NEW] count after this address; the scene keeps it per (speaker, hearer, kind), DECISIONS.md 25*/ }
 /// [NEW] (DECISIONS.md 25) the persuasion check, implemented above we-society
 pub trait Persuader { fn persuade(&self, hearer: &Hearer, grounds: &[Ground], topic: &str, cost: u32) -> Result<PersuadeVerdict, PersuadeError>; }
 pub struct PersuadeVerdict { pub agreed: bool, pub refused: bool /*a real refusal; false when no words could pass*/, pub degree: i32 }
@@ -865,7 +866,9 @@ RAIL_TIERS (`minutes = max(1, ceil(km / 120 × 60))`), else walking at `4.2 × 1
 ### F.4 Genesis home (Python first_home / first_map; Rust `genesis_home` / `genesis_map`, s01 4.2)
 
 1. The genesis species must be in the biosphere (Python: an ordinary human, else error). Tier = `spec.tech` capped by fire;
-   error if the map at that tier has no sites ("planet cannot hold the requested tech").
+   error if the map at that tier has no sites ("planet cannot hold the requested tech"). [NEW] (DECISIONS.md 25) The genesis
+   species is the lead species of the genesis map (grid, tier, history) at the home year and at every other year, whatever its
+   share; other species are counted in its settlements by affinity (F.2 step 3).
 2. Population anchor: `total = round(8.2e9 × land_km2 / 1.49e8)` (Earth 2026 density on land, 55.0 per km2) for the genesis year;
    [NEW] generalise to `civ_people` / Emergent capacity for tiers other than Modern. The pair (total, sim world population) is
    remembered; `genesis_map` at another year uses `total × pop(year) / pop(home_year)` so the same countries and settlements

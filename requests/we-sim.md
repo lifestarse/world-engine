@@ -215,10 +215,17 @@ Still open (new):
     sexes from the `SpeciesProfile` of the world's biosphere. Today `WorldState::add_person_at` only stores
     `PersonInit.species`; it builds the body with `we_body::profile::make_profile`, which takes no species, and draws a
     missing sex evenly between Female and Male. So `mass_kg` never reaches a person, and `sex_system` reaches only the head of
-    the genesis household (we-world `genesis::genesis_sex`). The other places that choose a sex without the species are the
-    genesis roster (we-world `Roster::members`: heads, partners, children, elders) and `vital::births`. Wanted: look the
-    profile up in `WorldOracles.model` by the person's species, and take mass and sex from it (`Life::genesis_body` /
-    `young_body`, or a species argument of `make_profile`). `we_links::population::profile_of` also calls `make_profile`
+    the genesis household (we-world `genesis::genesis_sex`). The other places that choose a sex without the species are:
+    - the genesis roster (we-world `Roster::members`: heads, partners, children, elders);
+    - the kin of the genesis home: `we_society::household::person_sex` (the relation word, else an even draw between two
+      sexes) fills `KnownPerson.sex` in the society engine, and we-world `genesis::populate` copies it;
+    - `vital::births`;
+    - `guests::materialize`: Resident and Courier draw one of two sexes, Muster takes the sex of the `MusterCard`, which
+      `we_society::muster` picks from the levy rule of the culture pack.
+    The three guest branches also leave `PersonInit.species` empty, so in a world led by a native species these people have
+    no species at all. They must take the species of their settlement; `SiteState` does not record one yet.
+    Wanted: look the profile up in `WorldOracles.model` by the person's species, and take mass and sex from it
+    (`Life::genesis_body` / `young_body`, or a species argument of `make_profile`). `we_links::population::profile_of` also calls `make_profile`
     and must follow the same rule. Genesis reports the gap `world.genesis.species_body` for a native species until then.
     In the same change switch we-world `control::life_stage` from the human timing to that of the species (we-cosmos
     `timing_of`), and let speech, swimming, digging and the mouth of `dispatch::species_caps` follow the profile.

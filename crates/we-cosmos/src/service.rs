@@ -288,12 +288,17 @@ impl PlanetCosmosService {
     /// physics of the seed's first world (Earth: the Earth preset; Random: a generated habitable
     /// world; Path: an ordinary planet), so it must be registered before that world or another
     /// planet of its system is queried: the engine does it once at genesis and again on load
-    /// (the full contract is on [`PlanetCosmos::genesis_world`]).
+    /// (the full contract is on [`PlanetCosmos::genesis_world`]). A path outside the tree and a host
+    /// star age outside [`chain::HOST_AGE_RANGE_GYR`] are refused, and then nothing is registered.
     pub fn try_genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> CosmosResult<PlanetRef> {
         let first = address::first_path(seed);
         let r = match &spec.planet_preset {
             PlanetPreset::Path(p) => self.try_planet_ref(seed, *p)?,
-            _ => self.try_planet_ref(seed, path_to_i64(first))?,
+            PlanetPreset::Random { host_age_gyr } => {
+                chain::checked_host_age(*host_age_gyr)?;
+                self.try_planet_ref(seed, path_to_i64(first))?
+            }
+            PlanetPreset::Earth => self.try_planet_ref(seed, path_to_i64(first))?,
         };
         let changed = lock(&self.presets).insert(seed, spec.planet_preset.clone()).as_ref() != Some(&spec.planet_preset);
         if changed {
@@ -724,9 +729,26 @@ mod tests {
         let s = svc();
         let r = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Earth, ..GenesisSpec::default() }).unwrap();
         let earth = s.far(&r).unwrap();
-        let bad = GenesisSpec { planet_preset: PlanetPreset::Path([-1, 0, 0, 0, 0]), ..GenesisSpec::default() };
-        assert!(s.try_genesis_world(S, &bad).is_err());
-        assert_eq!(s.preset_of(S, &address::first_path(S)), Some(PlanetPreset::Earth));
-        assert_eq!(s.far(&r).unwrap(), earth, "the earlier preset stays in force");
+        let spec = |planet_preset: PlanetPreset| GenesisSpec { planet_preset, ..GenesisSpec::default() };
+        let still_earth = |bad: &PlanetPreset| {
+            assert_eq!(s.preset_of(S, &address::first_path(S)), Some(PlanetPreset::Earth), "{bad:?}");
+            assert_eq!(s.far(&r).unwrap(), earth, "the earlier preset stays in force after {bad:?}");
+        };
+        let path = PlanetPreset::Path([-1, 0, 0, 0, 0]);
+        assert!(s.try_genesis_world(S, &spec(path.clone())).is_err());
+        still_earth(&path);
+        // A host age the cosmos cannot build is refused by the call that brings it, not by every
+        // later query of the genesis system.
+        let (lo, hi) = chain::HOST_AGE_RANGE_GYR;
+        for host_age_gyr in [lo - 1e-9, hi + 1e-9, 50.0, f64::NAN, f64::INFINITY] {
+            let bad = PlanetPreset::Random { host_age_gyr };
+            assert!(matches!(s.try_genesis_world(S, &spec(bad.clone())), Err(CosmosError::BadArg(_))), "{bad:?}");
+            assert!(matches!(PlanetCosmos::genesis_world(&s, S, &spec(bad.clone())), Err(PortError::BadArg(_))), "{bad:?}");
+            still_earth(&bad);
+        }
+        // The ends of the range are in it.
+        for host_age_gyr in [lo, hi] {
+            assert_eq!(s.try_genesis_world(S, &spec(PlanetPreset::Random { host_age_gyr })).unwrap(), r);
+        }
     }
 }

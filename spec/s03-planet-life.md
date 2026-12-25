@@ -367,7 +367,7 @@ pub struct Species {
     pub comm: Vec<Signal>,               // usable signal channels, first is primary
     pub life_y: f64, pub teen_y: f64, pub adult_y: f64, pub old_y: f64,   // in the species' planet years
     pub stages: [StageName;4],           // the species' own stage names; template human: Child, Teen, Adult, Elder
-    pub repro: (ReproMode, u32 /* litter */), pub sex_system: SexSystem, pub sexes: Vec<SexName>,
+    pub repro: (ReproMode, u32 /* litter */), pub sex_system: SexSystem,   // the list of sexes follows from it (table SexSystem -> sexes, 3.29); not stored
     pub diet: Diet, pub social: Social,
     pub fire: bool, pub tech_cap: u8,    // 0..=16
     pub speed: f64,                      // m/s-like walking pace scale (human 2.0)
@@ -1678,14 +1678,14 @@ impl LifeService {
     pub fn new(config: LifeConfig, placement: Option<Box<dyn Placement>>) -> Self;
     pub fn may_have_humans(&self, r: &PlanetRef, year: f64) -> bool;
     pub fn biosphere(&self, c: &PlanetConditions, year: f64) -> Option<Biosphere>;
-    pub fn founder_biosphere(&self, c: &PlanetConditions, year: f64) -> Result<Biosphere, LifeError>; // template only, shares (1.0)
+    pub fn founder_biosphere(&self, c: &PlanetConditions, year: f64) -> CosmosResult<Biosphere>; // template only, shares (1.0)
     pub fn species(&self, c: &PlanetConditions, id: SpeciesId) -> Option<Arc<Species>>;   // [NEW] full record, see 8.3
-    pub fn body_facts(&self, p: &SpeciesProfile, age_years: f64) -> Result<BodyFacts, LifeError>;
+    pub fn body_facts(&self, p: &SpeciesProfile, age_years: f64) -> CosmosResult<BodyFacts>;
     pub fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> CosmosResult<BodyDraft>;   // [NEW] the stream key replaces (seed, key)
     // [NEW] (DECISIONS.md 25) sex and age from the spec when given, else drawn; a sex the species has no body for is an error
     pub fn genesis_body_of(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> CosmosResult<BodyDraft>;
     // an invalid SpeciesProfile is an error in body_facts, young_body, genesis_body_of and brain_power
-    pub fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> Result<f64, LifeError>;
+    pub fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> CosmosResult<f64>;
 }
 pub fn human_can_live(c: &PlanetConditions) -> bool;
 pub fn biocard(c: &PlanetConditions) -> BioCard;

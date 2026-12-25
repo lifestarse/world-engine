@@ -15,7 +15,7 @@ use tree::{KnowMask, Tag, TagMask};
 use we_contracts::genesis::{TechConfig, TechTier};
 use we_contracts::keys::SpeciesId;
 use we_contracts::scales::Habitat;
-use we_contracts::world::{Biosphere, PlanetConditions, SpeciesProfile};
+use we_contracts::world::{Biosphere, PlanetConditions, SpeciesProfile, FINE_GRIP};
 use we_core::math;
 
 pub type Year = i64;
@@ -131,7 +131,7 @@ impl CivWorld {
         set(rare >= 0.25, Tag::Rare);
         set(self.fertile >= 0.22 && self.sea_fraction >= 0.1, Tag::Farm);
         set(bio_t, Tag::Bio);
-        set(grip >= 0.6, Tag::Fine);
+        set(grip >= FINE_GRIP, Tag::Fine);
         set(grip >= 0.3, Tag::Grip);
         set(self.gravity_g <= 1.35, Tag::Launch);
         set(self.pressure_bar >= 0.5 && land, Tag::Air);

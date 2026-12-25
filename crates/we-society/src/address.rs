@@ -126,7 +126,9 @@ pub struct AddressResult {
     pub ties: BTreeMap<TieScale, i32>,
     pub outcome: AddressOutcome,
     pub agreed: bool,
-    /// The listener's refusal count after this address (write back to the person).
+    /// How often this listener has refused this speaker's address of this kind, this address included.
+    /// The caller keeps the count per (speaker, hearer, kind) for the scene, not in the person state
+    /// (DECISIONS.md 25).
     pub refusals: u32,
 }
 

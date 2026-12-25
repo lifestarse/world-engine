@@ -5,8 +5,8 @@ use we_contracts::genesis::{GenesisSpec, PlanetPreset};
 use we_contracts::ports::PlanetCosmos;
 use we_contracts::world::{LifeConfig, RefineLevel};
 use we_core::id::WorldSeed;
-use we_cosmos::assembly::{assemble, assemble_world, cell_region_id};
-use we_cosmos::{CosmosConfig, CosmosError, LifeService, Origin, PlanetCosmosService};
+use we_cosmos::assembly::{assemble, cell_region_id};
+use we_cosmos::{CosmosConfig, CosmosError, CosmosResult, LifeService, Origin, PlanetCosmosService, PlanetModel};
 
 fn svc() -> PlanetCosmosService {
     PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 4, card_cache: 4096, ..CosmosConfig::default() }).expect("a valid config")
@@ -16,6 +16,15 @@ fn spec(preset: PlanetPreset) -> GenesisSpec {
     GenesisSpec { planet_preset: preset, ..GenesisSpec::default() }
 }
 
+/// The genesis model of a seed with its biosphere at the snapshot year.
+fn model_with_life(cosmos: &PlanetCosmosService, life: &LifeService, seed: WorldSeed, g: &GenesisSpec) -> CosmosResult<PlanetModel> {
+    let r = cosmos.try_genesis_world(seed, g)?;
+    let mut m = assemble(cosmos, &r)?;
+    let year = m.window.snapshot;
+    m.with_life(life, g, year)?;
+    Ok(m)
+}
+
 #[test]
 fn default_genesis_models_build_for_seeds_0_to_29() {
     let cosmos = svc();
@@ -23,7 +32,7 @@ fn default_genesis_models_build_for_seeds_0_to_29() {
     let g = GenesisSpec::default();
     for seed in 0..30u64 {
         let seed = WorldSeed(seed);
-        let m = assemble_world(&cosmos, &life, seed, &g).unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
+        let m = model_with_life(&cosmos, &life, seed, &g).unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
         assert_eq!(m.consistency(), Vec::<String>::new(), "seed {seed:?}");
         assert_eq!(m.refs, cosmos.genesis_world(seed, &g).unwrap());
         assert!(m.conditions.has_life, "seed {seed:?}");
@@ -196,7 +205,7 @@ fn default_genesis_models_build_at_subdivision_5() {
     let g = GenesisSpec::default();
     for seed in 0..30u64 {
         let seed = WorldSeed(seed);
-        let m = assemble_world(&cosmos, &life, seed, &g).unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
+        let m = model_with_life(&cosmos, &life, seed, &g).unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
         assert_eq!(m.consistency(), Vec::<String>::new(), "seed {seed:?}");
         assert!(m.conditions.has_life, "seed {seed:?}");
     }

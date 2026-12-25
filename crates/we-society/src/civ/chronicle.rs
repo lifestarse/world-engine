@@ -170,7 +170,9 @@ pub struct CivEvent {
     pub nodes: KnowMask,
     /// Colony, ColonyLost, Secession: index into 'Chronicle::colonies'. Contact: planet id of the
     /// planet met ('SpaceTarget::key'), which need not become a colony. GiftAbsorbed: gift index.
-    /// Extinction: cause code. Loss: 1 = faded after a species change, 0 = lost in a shock.
+    /// Extinction: cause code, 0 exhaustion (no shock before it), 1 war, 2 epidemic, 3 climate, 4 fall,
+    /// 5 mass extinction. Loss: 1 = faded after a species change, 0 = lost in a shock or in the mass
+    /// extinction. 0 for every other kind.
     pub arg: u64,
 }
 

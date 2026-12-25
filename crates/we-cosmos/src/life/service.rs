@@ -866,13 +866,14 @@ mod tests {
             let Some(bio) = s.biosphere(&c, Y) else { continue };
             for p in bio.species.iter().filter(|p| !is_template(p)) {
                 let full = s.species(&c, Y, p.species_id).unwrap();
+                let sexes = sexes_of(full.sex_system);
                 assert!(p.check().is_ok(), "{:?}", p.errors());
                 assert_eq!((p.mass_kg, p.manipulator, p.tech_cap), (full.mass_kg, full.grip, full.tech_cap));
                 assert_eq!(p.sex_system, full.sex_system);
                 // A profile alone gives what the full record gives: no registry, no estimate.
                 let t = Timing::of(&full);
                 assert_eq!(timing_of(p), t);
-                assert_eq!(profile_sexes(p), full.sexes.as_slice());
+                assert_eq!(profile_sexes(p), sexes);
                 for age in [0.5 * full.teen_y, full.adult_y, 0.9 * full.life_y] {
                     assert_eq!(s.brain_power(p, age).unwrap(), biology::brain_power(full.mass_kg, biology::maturity(&full, Some(age))));
                 }
@@ -880,7 +881,7 @@ mod tests {
                     let rng = Stream::root(WorldSeed(5)).sub(("young", i, k));
                     let of_record = |phase| {
                         let (age, span) = biology::body_years(&t, phase, rng.unit("age"), rng.unit("span"), rng.unit("rest"));
-                        biology::body_draft(full.id, &t, age, span, biology::sex_index(full.sexes.len(), rng.unit("sex")))
+                        biology::body_draft(full.id, &t, age, span, biology::sex_index(sexes.len(), rng.unit("sex")))
                     };
                     assert_eq!(s.young_body(p, rng).unwrap(), of_record(Phase::Immature));
                     assert_eq!(svc(0.0).young_body(p, rng), s.young_body(p, rng), "the same in a fresh service");
@@ -892,19 +893,19 @@ mod tests {
                     let span = full.life_y.max(age + 1.0);
                     for n in 0..8u64 {
                         let rng = Stream::root(WorldSeed(5)).sub(("aged", i, n));
-                        for (k, sex) in [Sex::Female, Sex::Male].into_iter().enumerate().take(full.sexes.len()) {
+                        for (k, sex) in [Sex::Female, Sex::Male].into_iter().enumerate().take(sexes.len()) {
                             let asked = GenesisSpec { sex: Some(sex), age_years: Some(age), ..GenesisSpec::default() };
                             assert_eq!(s.genesis_body_of(p, &asked, rng).unwrap(), biology::body_draft(full.id, &t, age, span, k));
                         }
                         let any_sex = GenesisSpec { age_years: Some(age), ..GenesisSpec::default() };
-                        let k = biology::sex_index(full.sexes.len(), rng.unit("sex"));
+                        let k = biology::sex_index(sexes.len(), rng.unit("sex"));
                         assert_eq!(s.genesis_body_of(p, &any_sex, rng).unwrap(), biology::body_draft(full.id, &t, age, span, k));
                     }
                 }
                 // A requested sex: a species whose sexes cannot map onto it is refused.
                 let male = GenesisSpec { sex: Some(Sex::Male), age_years: Some(full.adult_y + 1.0), ..GenesisSpec::default() };
                 let got = s.genesis_body_of(p, &male, Stream::root(WorldSeed(5)));
-                if full.sexes.len() >= 2 {
+                if sexes.len() >= 2 {
                     let g = got.unwrap();
                     assert_eq!((g.sex, g.age_years), (Sex::Male, full.adult_y + 1.0));
                 } else {

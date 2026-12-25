@@ -312,7 +312,7 @@ Mersenne Twister streams, the 3-multiply mixer, SplitMix64).
   PTRS above), gamma, beta, weighted pick, Fisher-Yates shuffle, `die(sides)`.
 * **Domains** are `&'static str` constants named `"<crate>.<purpose>"`; every crate exports
   `pub const DOMAINS: &[Domain]`; a workspace test in `we-world` asserts global uniqueness. Domain names
-  and the key layout of each draw are part of the save format.
+  and the key layout of each draw are part of the save format; 10.2 says which format number a change bumps.
 * `RNG_VERSION` is stored in every save. Changing the encoding, the mixer or a distribution algorithm bumps it.
 * Dice of p6 (`d100`, advantage, initiative) are built on this scheme in `we-checks`; the SHA-256 dice,
   HMAC seals and their golden vectors are not ported.
@@ -1787,9 +1787,15 @@ myworld/
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`
   (`we_world::engine`), the number stored in the snapshot itself; the manifest `format` (we-core
-  `FORMAT_VERSION`) bumps on any change of the record layout or of the RNG domain names, next to the engine,
-  RNG and data stamps of `Versions`. `SNAPSHOT_FORMAT` covers everything the snapshot embeds, the we-sim
-  `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
+  `FORMAT_VERSION`) bumps on any change of the record layout, next to the engine, RNG and data stamps of
+  `Versions`. A change of the RNG domains (a name added to or removed from the draws, or another key layout)
+  bumps one of the two, by the crate that owns the domain: `FORMAT_VERSION` for the domains of we-core (the
+  ids of ledger entities and the root of all streams), `SNAPSHOT_FORMAT` for those of every other crate. Their
+  draws only reach what a load derives again from the seed or replays after the snapshot, and no load, replay or
+  rollback gets there before the number in the snapshot is checked. So the three domains of we-society that
+  DECISIONS.md 25 removes (`society.civ.body`, `society.address`, `society.civ.space`) are covered by
+  `SNAPSHOT_FORMAT` 5, and `FORMAT_VERSION` stays 1. `SNAPSHOT_FORMAT` covers everything the snapshot
+  embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) Version 1 offers no migration, only a clear `VersionMismatch`
   naming both sides, for the manifest or for another snapshot format.

@@ -9,9 +9,11 @@ use crate::state::{ControlKind, WorldState};
 use we_checks::{Actor, CheckCtx, Condition, DiceScope, DiceSource, RollKey};
 use we_contracts::actions::{ActionRequest, CheckSpec, CodeKey, Cost, Outcome, TargetRef, Verdict, KEY_REPEAT};
 use we_contracts::effect::{Effect, Party};
-use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::keys::{GoodId, VerbKey, HUMAN_SPECIES};
 use we_contracts::simple::SimpleValue;
+use we_contracts::world::SpeciesProfile;
 use we_contracts::world_acts::{ActTargetKind, HookResult};
+use we_core::gap::Gap;
 use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::scale::{Degree, Difficulty, SkillId};
 use we_core::time::{Instant, Span};
@@ -468,11 +470,38 @@ fn person_of(a: Option<ActorId>) -> Option<PersonId> {
     a.and_then(|x| x.person())
 }
 
+/// Hands of a species \[NEW\]. The profile has no hand count (requests/we-links.md item 8): a body
+/// that grips (`GRIP_MIN`) has two like the human, one that does not has none, as the only such body
+/// plan of s03 3.30 (Cetacean: grip 0.12, 0 hands). The one rule for the world verbs, the free acts
+/// and the scenes.
+pub fn hands_of(p: &SpeciesProfile) -> u8 {
+    if p.manipulator >= we_acts::catalog::GRIP_MIN {
+        we_acts::human_caps().hands
+    } else {
+        0
+    }
+}
+
+/// The profile of a person's native species, from the biosphere of the world's planet. Ok(None) =
+/// the human card applies: the template human, a person without a species, an unknown person or a
+/// bare world (no planet model). Err = the biosphere does not list the species: the caller
+/// reports the gap and the person has human hands.
+pub fn native_profile<'a>(st: &WorldState, or: &'a WorldOracles, pid: PersonId) -> Result<Option<&'a SpeciesProfile>, Gap> {
+    let Some(id) = st.people.get(pid).and_then(|p| p.core.species).filter(|id| *id != HUMAN_SPECIES) else { return Ok(None) };
+    let Some(model) = or.model.as_ref() else { return Ok(None) };
+    match model.biosphere.as_ref().and_then(|b| b.species(id)) {
+        Some(p) => Ok(Some(p)),
+        None => Err(Gap::new("world.dispatch.species").about(format!("{id:?}: not in the biosphere, acts with human hands"))),
+    }
+}
+
 struct Judged {
     facts: Facts,
     plan: Option<VerbPlan>,
     sheet: Option<Actor>,
     start: Instant,
+    /// The verb needs hands and the actor's species is unknown (`native_profile`): `run` reports it.
+    gap: Option<Gap>,
 }
 
 fn open_ctx<'a>(st: &WorldState, pid: PersonId, at: Instant, cal: &'a we_mind::person::work::WeekCalendar) -> OpenCtx<'a> {
@@ -506,9 +535,9 @@ fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, entry: Opti
         (None, Some(p)) => st.now.max(Instant::at_minute(p.plan.busy_until)),
         (None, None) => st.now,
     };
-    let (Some(pid), Some(person), Some(entry)) = (pid, person, entry) else { return Judged { facts: f, plan: None, sheet: None, start } };
+    let (Some(pid), Some(person), Some(entry)) = (pid, person, entry) else { return Judged { facts: f, plan: None, sheet: None, start, gap: None } };
     if !f.actor_alive {
-        return Judged { facts: f, plan: None, sheet: None, start };
+        return Judged { facts: f, plan: None, sheet: None, start, gap: None };
     }
     let sheet = sheet_of(st, or, pid, start);
     f.has_sheet = sheet.is_some();
@@ -541,8 +570,18 @@ fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, entry: Opti
         let ctx = CheckCtx { difficulty, ..CheckCtx::default() };
         f.impossible = or.judge.compute_target(sh, skill, &ctx).map(|p| !p.possible).unwrap_or(true);
     }
+    // `needs_ok` (w1 3.7.2): the hands of the species, less those the gear keeps busy.
+    let mut gap = None;
     if entry.hands > 0 {
-        f.hands_ok = crate::gear::hands_free(st, pid, 2) >= entry.hands.min(2) || entry.hands <= 2 && crate::gear::fight_gear(st, pid).hands.iter().all(|h| h.is_none());
+        let hands = match native_profile(st, or, pid) {
+            Ok(Some(p)) => hands_of(p),
+            Ok(None) => we_acts::human_caps().hands,
+            Err(g) => {
+                gap = Some(g);
+                we_acts::human_caps().hands
+            }
+        };
+        f.hands_ok = crate::gear::hands_free(st, pid, hands) >= entry.hands;
     }
     if entry.handler == Handler::Travel {
         f.trip = match target_site(req) {
@@ -570,7 +609,7 @@ fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, entry: Opti
             },
         }
     }
-    Judged { facts: f, plan, sheet, start }
+    Judged { facts: f, plan, sheet, start, gap }
 }
 
 fn verdict_of(j: &Judged, entry: Option<&CatalogEntry>) -> Verdict {
@@ -704,7 +743,8 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
     let entry = entry(req.verb.as_str());
     let j = facts_of(st, or, req, entry, at);
     let verdict = verdict_of(&j, entry);
-    let (Some(entry), true, Some(pid)) = (entry, verdict.ok, req.actor.person()) else { return (Outcome::refused(0, verdict), Vec::new()) };
+    let species_gap = j.gap.clone().and_then(|g| st.report_gap(g));
+    let (Some(entry), true, Some(pid)) = (entry, verdict.ok, req.actor.person()) else { return (Outcome::refused(0, verdict), species_gap.into_iter().collect()) };
     st.act.n += 1;
     let n = st.act.n;
     if !req.key.is_empty() {
@@ -808,7 +848,8 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
         }
     };
     let end = start.saturating_add(done.time);
-    let mut events = commute_events;
+    let mut events: Vec<SimEvent> = species_gap.into_iter().collect();
+    events.extend(commute_events);
     let mut ok = done.ok;
     let mut reason = done.reason.clone();
     let mut effects = done.effects;
@@ -1003,4 +1044,117 @@ pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str) -> Option<we_c
     }
     let home = p.ext.home?;
     (work == Some(here) && home != here).then_some(home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::LocalExecutor;
+    use crate::state::{PersonInit, SiteState};
+    use std::sync::Arc;
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::keys::SpeciesId;
+    use we_contracts::world::{Biosphere, CosmicYear};
+    use we_core::id::{CellId, WorldSeed};
+    use we_cosmos::service::{CosmosConfig, PlanetCosmosService};
+
+    /// A world with one adult, on a planet with two native species: 78 just grips, 79 does not.
+    fn native_world() -> (WorldState, WorldOracles, PersonId) {
+        let mut or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let mut st = WorldState::new(WorldSeed(3), now);
+        let site = SiteId { cell: CellId(9), nth: 1 };
+        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        let init = PersonInit { age: Some(30.0), occupation: Some("cook".into()), ..PersonInit::new("action.native", site) };
+        let who = st.add_person(&or, init).unwrap().0;
+        let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap();
+        let planet = cosmos.try_genesis_world(WorldSeed(1), &GenesisSpec::default()).unwrap();
+        let mut model = we_cosmos::assemble(&cosmos, &planet).unwrap();
+        let native = |id, manipulator| SpeciesProfile { species_id: SpeciesId(id), is_human: false, manipulator, ..we_cosmos::life::species::human_profile() };
+        model.biosphere = Some(Biosphere {
+            planet: model.refs.clone(),
+            epoch: 0,
+            year: CosmicYear(0.0),
+            species: vec![native(78, we_acts::catalog::GRIP_MIN), native(79, 0.12)],
+            shares: vec![0.5, 0.5],
+            genesis: true,
+        });
+        or.model = Some(Arc::new(model));
+        (st, or, who)
+    }
+
+    /// The person becomes one of `species` with `gear` as the only gear.
+    fn become_native(st: &mut WorldState, who: PersonId, species: Option<SpeciesId>, gear: Option<&str>) {
+        let p = st.people.get_mut(who).unwrap();
+        p.core.species = species;
+        p.ext.gear = gear.map(|g| (g.to_string(), 1)).into_iter().collect();
+    }
+
+    fn req(who: PersonId, verb: &str) -> ActionRequest {
+        ActionRequest::new(ActorId::Person(who), VerbKey::new(verb).unwrap())
+    }
+
+    /// w1 3.7.2 `needs_ok`: the hands are those of the species, less the busy ones. With the human
+    /// two for everybody species 79 bandages, drinks and climbs.
+    #[test]
+    fn the_hands_of_the_species_gate_the_hand_verbs() {
+        let (mut st, mut or, who) = native_world();
+        let needs = Some(RefusalCode::BodyNeeds.code().to_string());
+        let mut refusal = |or: &WorldOracles, species: Option<u64>, gear: Option<&str>, verb: &str| {
+            become_native(&mut st, who, species.map(SpeciesId), gear);
+            let v = judge(&st, or, &req(who, verb));
+            v.code.filter(|_| !v.ok).map(|c| c.as_str().to_string())
+        };
+        // One-handed and two-handed verbs of a species that grips, then of the human card.
+        for species in [Some(78), Some(HUMAN_SPECIES.0), None, Some(99)] {
+            assert_eq!(refusal(&or, species, None, "bandage"), None, "{species:?}");
+            assert_eq!(refusal(&or, species, None, "climb_over"), None, "{species:?}");
+            assert_eq!(refusal(&or, species, Some("sword"), "bandage"), None, "{species:?}: one hand is free");
+            assert_eq!(refusal(&or, species, Some("sword"), "climb_over"), needs, "{species:?}: a sword in one hand");
+            assert_eq!(refusal(&or, species, Some("bow"), "bandage"), needs, "{species:?}: a bow in both");
+        }
+        for verb in ["bandage", "tourniquet", "drink_alcohol", "climb_over"] {
+            assert_eq!(refusal(&or, Some(79), None, verb), needs, "{verb} without hands");
+        }
+        assert_eq!(refusal(&or, Some(79), None, "kneel"), None, "no hands needed");
+        // A bare world has no biosphere to read: the human card.
+        or.model = None;
+        assert_eq!(refusal(&or, Some(79), None, "bandage"), None);
+    }
+
+    #[test]
+    fn a_body_without_hands_is_offered_no_hand_verb_and_runs_none() {
+        let (mut st, or, who) = native_world();
+        become_native(&mut st, who, Some(SpeciesId(79)), None);
+        for (verb, v) in menu(&st, &or, who) {
+            assert!(!v.ok || entry(verb).unwrap().hands == 0, "{verb} is on the menu of a body without hands");
+        }
+        let body = |st: &WorldState| serde_json::to_string(st.people.get(who).unwrap().body.as_ref().unwrap()).unwrap();
+        let before = body(&st);
+        let (out, _) = run(&mut st, &or, &mut LocalExecutor, &req(who, "drink_alcohol"), None);
+        assert!(!out.done, "{:?}", out.verdict);
+        assert_eq!(body(&st), before);
+        become_native(&mut st, who, Some(SpeciesId(78)), None);
+        let (out, _) = run(&mut st, &or, &mut LocalExecutor, &req(who, "drink_alcohol"), None);
+        assert!(out.done, "{:?}", out.verdict);
+        assert_ne!(body(&st), before);
+        assert!(st.gaps.seen().all(|(c, _)| c.as_str() != "world.dispatch.species"), "both species are listed: {:?}", st.gaps);
+    }
+
+    /// A species the biosphere does not list has human hands and is reported once, by `run`, and
+    /// only for a verb that needs hands; a refused run reports it too.
+    #[test]
+    fn a_species_missing_from_the_biosphere_is_a_gap() {
+        let gaps = |ev: &[SimEvent]| ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("world.dispatch.species"))).count();
+        for (gear, done) in [(None, true), (Some("bow"), false)] {
+            let (mut st, or, who) = native_world();
+            become_native(&mut st, who, Some(SpeciesId(99)), gear);
+            let (_, ev) = run(&mut st, &or, &mut LocalExecutor, &req(who, "kneel"), None);
+            assert_eq!(gaps(&ev), 0);
+            let (out, ev) = run(&mut st, &or, &mut LocalExecutor, &req(who, "drink_alcohol"), None);
+            assert_eq!((out.done, gaps(&ev)), (done, 1), "{:?}", out.verdict);
+            let (_, ev) = run(&mut st, &or, &mut LocalExecutor, &req(who, "drink_alcohol"), None);
+            assert_eq!(gaps(&ev), 0, "once");
+        }
+    }
 }

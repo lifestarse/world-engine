@@ -117,7 +117,8 @@ blessed. Decision and deviations: DECISIONS.md 25.
 - RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult` (`PortError`:
   `BadAddress`, `ForgedRef`, `BadArg`, `Unavailable`). A bad path is refused instead of folded, a forged ref is an error
   instead of a panic (`address::check_ref` checks the fan-out and the id). we-world genesis reports a path outside the tree
-  as `GenesisError::Spec` (we-cli exit 1, code `genesis_spec`) and every other cosmos failure as `GenesisError::Cosmos`.
+  and a requested species the planet does not have as `GenesisError::Spec` (we-cli exit 1, code `genesis_spec`), and the
+  other cosmos failures as `GenesisError::Cosmos`.
   Tests: we-cosmos `service::tests::refs_and_refusals`, we-contracts `port_stubs::planet_and_cosmos_contracts`. For the
   `Spec` / `Cosmos` split only, since genesis already took the fallible `try_genesis_world`: we-world
   `genesis::tests::a_planet_path_outside_the_tree_is_a_spec_error`, we-cli `tests/e2e.rs`

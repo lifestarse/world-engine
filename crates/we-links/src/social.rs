@@ -322,12 +322,13 @@ fn land_law(s: &mut Scene) -> LandLaw {
 
 /// Status of an actor by the society rules, from what the scene knows: job, post (the rank), income
 /// against the settlement median, age, sex. Estates (and the scores of clergy and nobility) exist
-/// only under a feudal land law (s04b D.1); a town scene is urban.
+/// only under a feudal land law (s04b D.1), and there an occupation without an estate of its own is a
+/// townsman's in an urban settlement and a peasant's elsewhere (`SocietyScene.urban`).
 fn status_in(s: &Scene, x: ActorId, land_law: LandLaw) -> Result<Status, StatusError> {
     let me = s.actor(x);
     let job = s.society.prof.get(&x).and_then(|p| p.job.clone()).or_else(|| me.and_then(|p| p.job.clone()));
     let input = StatusInput { occupation: job, post: me.and_then(|p| post_of(p.rank)), income: me.and_then(|p| p.income), age_y: me.map(|p| p.sheet.age_years), sex: me.and_then(|p| p.sheet.sex), ..Default::default() };
-    let ctx = StatusCtx { land_law, urban: s.place_tags.contains("urban"), median_income: s.society.median_income, ..StatusCtx::default() };
+    let ctx = StatusCtx { land_law, urban: s.society.urban, median_income: s.society.median_income, ..StatusCtx::default() };
     status::status_of(&input, &ctx, CulturePack::default_pack())
 }
 
@@ -345,7 +346,8 @@ fn weight(s: &Scene, a: ActorId, hearers: &[ActorId], land_law: LandLaw) -> Resu
 /// refusal costs the repeat penalty, but the rejected grounds are not remembered, so the same grounds
 /// (status, crowd) may be tried again.
 pub struct ChecksPersuader {
-    pub judge: &'static Judge,
+    /// The check rules of the world the scene belongs to (`LinkConfig.rules`).
+    pub judge: Judge,
     pub dice: DiceSource,
     pub speaker: we_checks::Actor,
     pub hearers: BTreeMap<ActorId, we_checks::Actor>,
@@ -354,7 +356,8 @@ pub struct ChecksPersuader {
 }
 
 impl ChecksPersuader {
-    /// The persuader of a scene address: sheets of the speaker and the reached listeners, scene dice.
+    /// The persuader of a scene address: sheets of the speaker and the reached listeners, scene dice,
+    /// the check rules the world gave the scene.
     pub fn of_scene(s: &Scene, speaker: ActorId, hearers: &[ActorId], key: RollKey) -> Result<ChecksPersuader, PersuadeError> {
         let sheet = |id: ActorId| -> Result<we_checks::Actor, PersuadeError> {
             let a = s.actors.get(&id).ok_or(PersuadeError::NoSheet(id))?;
@@ -364,7 +367,7 @@ impl ChecksPersuader {
         for h in hearers {
             sheets.insert(*h, sheet(*h)?);
         }
-        Ok(ChecksPersuader { judge: crate::fear::judge(), dice: DiceSource::from_root(s.rng, DiceScope::Scene), speaker: sheet(speaker)?, hearers: sheets, key })
+        Ok(ChecksPersuader { judge: crate::fear::judge(s.config.rules), dice: DiceSource::from_root(s.rng, DiceScope::Scene), speaker: sheet(speaker)?, hearers: sheets, key })
     }
 }
 
@@ -551,7 +554,7 @@ pub fn post_of(rank: u8) -> Option<we_society::culture::Rank> {
 
 /// How a addresses b in the scene (w2 4 address_form): both statuses are derived by the society
 /// rules from what the scene knows (job, post, income against the settlement median, age, sex,
-/// urban place, land law), then the culture's rule: polite and titled only upward and never between kin
+/// urban settlement, land law), then the culture's rule: polite and titled only upward and never between kin
 /// (the kin term comes from the world at scene start, `society::load_kin`). A status that
 /// cannot be derived is a gap and the plain form.
 pub fn address_form(s: &mut Scene, a: ActorId, b: ActorId) -> AddressForm {
@@ -571,9 +574,12 @@ pub fn address_form(s: &mut Scene, a: ActorId, b: ActorId) -> AddressForm {
 mod tests {
     use super::*;
     use crate::fixtures::{add_side, pid, scene, SEED};
-    use we_contracts::scales::TieScale;
+    use we_contracts::body::Wound;
+    use we_contracts::keys::WoundId;
+    use we_contracts::scales::{TieScale, WoundKind};
     use we_core::id::{CreatureId, PersonId};
-    use we_core::scale::SkillId;
+    use we_core::scale::{BodyPart, SkillId};
+    use we_society::culture::Estate;
 
     /// The first person of the fixture world whose conformity T-score passes the test.
     fn person_with(ok: impl Fn(u8) -> bool) -> u64 {
@@ -755,6 +761,52 @@ mod tests {
         assert!(!s.has_gap("society.no_land_law"));
         assert_eq!(address_form(&mut s, farmers[0], priest).title, None);
         assert!(s.has_gap("society.no_land_law"));
+    }
+
+    #[test]
+    fn an_unlisted_occupation_is_a_townsmans_in_a_feudal_town_and_a_peasants_outside() {
+        let mut s = scene("urban_estate");
+        let man = crate::fixtures::add(&mut s, 1, 5.0, 5.0);
+        for job in [None, Some("no_such_job")] {
+            s.actor_mut(man).unwrap().job = job.map(String::from);
+            for (urban, law, estate, sign) in [
+                (true, LandLaw::Feudal, Estate::Townsfolk, Some("town_clothes")),
+                (false, LandLaw::Feudal, Estate::Peasants, Some("homespun_clothes")),
+                (true, LandLaw::Communal, Estate::Free, None),
+            ] {
+                s.society.urban = urban;
+                let st = status_in(&s, man, law).unwrap();
+                assert_eq!(st.estate, estate, "{job:?} {urban} {law:?}");
+                if let Some(k) = sign {
+                    assert!(st.signs.iter().any(|x| x.as_str() == k), "{:?}", st.signs);
+                }
+            }
+        }
+    }
+
+    /// p6 7.7: under the improved rules a concussed listener resists less, under the Python-parity
+    /// rules the raw insight counts. The persuader of a scene follows the rules of its world.
+    #[test]
+    fn the_persuader_of_a_scene_uses_the_check_rules_of_its_world() {
+        use we_checks::Rules;
+        let (mut s, boss) = fight_with("check_rules", &[2]);
+        let man = pid(2);
+        s.actor_mut(boss).unwrap().sheet.skills.insert(SkillId::PERSUASION, 50);
+        s.actor_mut(man).unwrap().sheet.skills.insert(SkillId::INSIGHT, 100);
+        let mut dazed = s.clone();
+        let wound = Wound::new(WoundId(9), Some(BodyPart::Head), WoundKind::Blunt, 3, crate::fixtures::start());
+        dazed.actor_mut(man).unwrap().sheet.wounds.push(wound);
+        let target = |s: &Scene, rules: Rules| {
+            let mut s = s.clone();
+            s.config.rules = rules;
+            let p = ChecksPersuader::of_scene(&s, boss, &[man], RollKey::new("check_rules")).unwrap();
+            let ground = we_checks::social::Ground { kind: we_checks::social::GroundKind::Argument, id: GroundId::named("status"), weight: 0.5 };
+            let ask = Ask { topic: TopicId::named("hearten"), cost: 20.0 };
+            let (r, _) = p.judge.persuade(&p.speaker, &p.hearers[&man], &Attitude::new(0), &ask, &[ground], &p.dice, &p.key).unwrap();
+            r.check.expect("a ground gives a roll").plan.target
+        };
+        assert!(target(&dazed, Rules::default()) > target(&s, Rules::default()));
+        assert_eq!(target(&dazed, Rules::python_parity()), target(&s, Rules::python_parity()));
     }
 
     /// The land law makes the status argument worth 30 points or 15 (s04b E.4), so with the same dice

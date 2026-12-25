@@ -47,5 +47,5 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 
 ## Integration round 3 status (2026-12-20)
 
-- RESOLVED: life stage per species - `Embodiable.life_stage` and `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report it as `age_band`. Corrected in integration v3: `life_stage` and `age_band` use the human 12 / 18 / 55 bands for every species until requests/we-sim.md item 39.
+- OPEN (was RESOLVED; reopened by chunk r1-species-profile, DECISIONS.md 25): life stage per species. Blocked on requests/we-sim.md item 39. The fields exist (`Embodiable.life_stage`, `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report them as `age_band`), but they use the human 12 / 18 / 55 bands for every species, because the person model gives everybody human ages. The species' own timing comes with item 39.
 - NEW: `we run --live` advances in slices of `skip_threshold_days`, so a long run lives every day instead of folding into a long skip.

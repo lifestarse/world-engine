@@ -502,12 +502,18 @@ fn chart_forced(seed: WorldSeed, pid: u64, host_age_gyr: f64, attempts: u32, fai
     Err(CosmosError::Astro(format!("none of {attempts} attempts gives a charted system: {failure}{last}")))
 }
 
+/// The host star age of a `PlanetPreset::Random`, Gyr, when it is in [`HOST_AGE_RANGE_GYR`]; an error
+/// otherwise. The service asks it before it registers a preset, [`resolve_charted`] before it searches.
+pub fn checked_host_age(host_age_gyr: f64) -> CosmosResult<f64> {
+    in_range(host_age_gyr, HOST_AGE_RANGE_GYR.0, HOST_AGE_RANGE_GYR.1).ok_or(CosmosError::BadArg("host_age_gyr must be in 0.8..=12"))
+}
+
 /// Resolve a generated habitable world (PlanetPreset::Random) around a host star of the asked age:
 /// the first attempt that suits the template species. An age outside [`HOST_AGE_RANGE_GYR`] is an
 /// error.
 pub fn resolve_charted(seed: WorldSeed, path: &[u64; 5], host_age_gyr: f64) -> CosmosResult<Resolved> {
     let pid = address::planet_id(seed, path).0;
-    let age = in_range(host_age_gyr, HOST_AGE_RANGE_GYR.0, HOST_AGE_RANGE_GYR.1).ok_or(CosmosError::BadArg("host_age_gyr must be in 0.8..=12"))?;
+    let age = checked_host_age(host_age_gyr)?;
     chart_search(seed, pid, age, MAX_CHART_ATTEMPTS)
 }
 

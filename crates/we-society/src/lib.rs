@@ -60,7 +60,8 @@ pub const DOM_HOME: Domain = Domain("society.home");
 pub const DOM_PLACE: Domain = Domain("society.place");
 pub const DOM_LAW: Domain = Domain("society.law");
 
-/// Every RNG domain of this crate (unique across the workspace by the "society." prefix).
+/// Every RNG domain of this crate (unique across the workspace by the "society." prefix). The names are part
+/// of the save format: ARCHITECTURE.md 10.2 says which format number rises when one is added, renamed or dropped.
 pub const DOMAINS: &[Domain] = &[
     DOM_SEED, DOM_SITE, DOM_CULTURE, DOM_HIST, DOM_POLITY, DOM_CIV, DOM_CIV_STEP, DOM_MUSTER, DOM_ORDER, DOM_HOME,
     DOM_PLACE, DOM_LAW,

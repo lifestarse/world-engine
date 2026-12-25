@@ -2,7 +2,6 @@
 //! threat, keyed by the scene stream, and the threat intensities of each kind.
 
 use crate::scene::{Scene, SceneEvent, SceneEventKind};
-use std::sync::OnceLock;
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_checks::saves::SaveEffect;
 use we_checks::Judge;
@@ -11,9 +10,9 @@ use we_contracts::scales::FearState;
 use we_core::id::ActorId;
 use we_core::rng::KeyPart;
 
-pub(crate) fn judge() -> &'static Judge {
-    static J: OnceLock<Judge> = OnceLock::new();
-    J.get_or_init(Judge::standard)
+/// The judge of a scene: the standard skills under the check rules of its world (`LinkConfig.rules`).
+pub(crate) fn judge(rules: we_checks::Rules) -> Judge {
+    Judge::new(we_checks::SkillRegistry::standard(), rules)
 }
 
 /// A threat for a fear check.
@@ -62,7 +61,7 @@ pub fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> FearSta
     let Ok(actor) = we_fight::kernel::actor_of(sheet) else { return FearState::Steady };
     let src = DiceSource::from_root(s.rng, DiceScope::Scene);
     let k = RollKey::new(("fear", key));
-    match judge().save_fear(&actor, x.clamp(0.0, 100.0), &src, &k) {
+    match judge(s.config.rules).save_fear(&actor, x.clamp(0.0, 100.0), &src, &k) {
         Ok(r) => match r.effect {
             SaveEffect::Panic => FearState::Panic,
             SaveEffect::Shaken => FearState::Shaken,

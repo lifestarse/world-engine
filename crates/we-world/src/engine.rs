@@ -36,9 +36,11 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// stores `NameService::generator_hash` (s05 8.10). 5 (DECISIONS.md 25): `SocietyScene::refusals`
 /// is keyed by (speaker, hearer, kind), the site and the scene hold the land law of their state,
 /// `WorldState` has lost its own `format`, and a load derives the society again from species profiles
-/// that carry their own grip and tech ceiling, so a format-4 save is refused. `Snapshot::decode`
-/// refuses every other number, so it must rise with every change of the snapshot layout or its
-/// meaning. This is the only number of the snapshot: it also covers the embedded `WorldState` and
+/// that carry their own grip and tech ceiling, so a format-4 save is refused; the RNG domains
+/// `society.civ.body`, `society.address` and `society.civ.space` of we-society are gone.
+/// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
+/// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
+/// we-core (ARCHITECTURE.md 10.2). This is the only number of the snapshot: it also covers the embedded `WorldState` and
 /// `LinkWorldData` with the tables of the lower crates in them. A branch that changes any of them
 /// takes the next free number when it merges.
 pub const SNAPSHOT_FORMAT: u32 = 5;
@@ -446,11 +448,10 @@ impl<S: EventStore> Engine<S> {
         self.log_sim(ev.into_iter().collect());
     }
 
-    /// Copies the inputs the links missed in a scene into the world gaps, each once. The scene keeps
-    /// its own list: the links read it back.
-    pub(crate) fn scene_gaps(&mut self, scene: &we_links::Scene) {
-        let evs: Vec<SimEvent> = scene
-            .diag
+    /// Copies inputs the links missed in a scene (new entries of `Scene.diag`) into the world gaps,
+    /// each once. The scene keeps its own list: the links read it back.
+    pub(crate) fn scene_gaps(&mut self, diag: &[we_links::scene::Diag]) {
+        let evs: Vec<SimEvent> = diag
             .iter()
             .filter(|d| d.is_gap())
             .filter_map(|d| self.st.report_gap(Gap::owned(d.code.clone()).about(&d.subject)))

@@ -244,16 +244,6 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
     })
 }
 
-/// Genesis in one call: register the preset, pick the world, assemble its model and resolve the
-/// genesis biosphere at the planet's snapshot year.
-pub fn assemble_world(cosmos: &PlanetCosmosService, life: &LifeService, seed: WorldSeed, spec: &GenesisSpec) -> CosmosResult<PlanetModel> {
-    let r = cosmos.try_genesis_world(seed, spec)?;
-    let mut model = assemble(cosmos, &r)?;
-    let year = model.window.snapshot;
-    model.with_life(life, spec, year)?;
-    Ok(model)
-}
-
 /// Plain-number star input of the cataclysm model (p5 2.2).
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

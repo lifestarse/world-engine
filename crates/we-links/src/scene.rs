@@ -50,7 +50,8 @@ pub struct NeedsSnap {
     pub hunger: f64,
     /// 0..1.
     pub thirst: f64,
-    /// Hours of sleep debt.
+    /// Hours of sleep debt: awake-equivalent hours over the waking part of a normal day
+    /// (`population::sleep_debt_h`); a sleeper has the part not slept off yet.
     pub sleep_debt_h: f64,
 }
 

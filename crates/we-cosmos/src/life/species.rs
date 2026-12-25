@@ -199,8 +199,8 @@ pub struct Species {
     pub old_y: f64,
     pub stages: [StageName; 4],
     pub repro: (ReproMode, u32),
+    /// The species' sexes follow from it: [`sexes_of`].
     pub sex_system: SexSystem,
-    pub sexes: Vec<SexName>,
     pub diet: Diet,
     pub social: Social,
     pub fire: bool,
@@ -244,7 +244,6 @@ pub fn human() -> Species {
         stages: [StageName::Child, StageName::Teen, StageName::Adult, StageName::Elder],
         repro: (ReproMode::LiveBirth, 1),
         sex_system: SexSystem::Two,
-        sexes: vec![SexName::Female, SexName::Male],
         diet: Diet::Omnivore,
         social: Social::Communes,
         fire: true,
@@ -502,7 +501,6 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
         stages: row.stages,
         repro: (mode, litter),
         sex_system,
-        sexes: sexes_of(sex_system).to_vec(),
         diet,
         social,
         fire,
@@ -673,7 +671,7 @@ pub(crate) mod tests {
                 assert!(!sp.comm.is_empty() && sp.comm.iter().all(|s| sp.has(s.sense())));
                 assert!(sp.scene_group >= 2 && sp.tech_cap <= TECH_CAP_MAX && sp.speed > 0.0);
                 assert!((0.4..=1.8).contains(&sp.growth) && sp.abundance > 0.0);
-                assert!(!sp.sexes.is_empty() && sp.name.len() >= 4);
+                assert!(row.sexes.contains(&sp.sex_system) && !sexes_of(sp.sex_system).is_empty() && sp.name.len() >= 4);
                 if sp.habitat == Habitat::Water {
                     assert!(!sp.fire && sp.tech_cap == 0 && sp.limited(Limit::NoFireUnderwater));
                 }

@@ -49,7 +49,7 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 
 - DONE (we-world pass 2): `LinkRegistry::percepts_of(&Scene)` and `registry::percepts_of(&Scene)` give the percepts of the perceive point without touching the caller's scene. The sense and perceive hooks still take `&mut Scene` (wake rolls, attention), so the copy now happens inside we-links instead of at we-world scene.rs:1121. Test `percepts_of_reads_the_perceive_point_and_leaves_the_scene_alone`. we-world can drop its probe clone and call this.
 - DONE (we-world pass 4, first half): `SceneItem::from_item(&we_contracts::items::Item, holder)` maps id, spec, kind, mass, state, grips, holder, slot, worn, place position, soak (when wet), the weapon key and the torch flag. Test `a_scene_item_is_built_from_a_world_item`. we-world `load_gear` can use it. Still open: the scene-end fold-back of scene items into the world item registry.
-- DONE (we-world item 4, first half): `population::actor_of(st, or, pid, pos, now) -> Option<SceneActor>` builds the actor from the stored body profile, the body's posture, sleep, pain, needs, life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the languages. This is the same reading we-world does today in scene.rs cast seating plus `load_actor`. Test `a_scene_actor_is_built_from_a_world_person`. Still open: folding the scene body state back into `we_body::Body` at close. Today that goes only through `Scene.effects`, and a direct fold-back would apply wounds twice unless we-world stops applying the wound effects.
+- DONE (we-world item 4, first half): `population::actor_of(st, or, pid, pos, now) -> Result<(SceneActor, Option<Gap>), ActorError>` (signature since chunk r1-species-profile; it also gives the hands of the species and the real sleep debt) builds the actor from the stored body profile, the body's posture, sleep, pain, needs, life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the languages. This is the same reading we-world does today in scene.rs cast seating plus `load_actor`. Test `a_scene_actor_is_built_from_a_world_person`. Still open: folding the scene body state back into `we_body::Body` at close. Today that goes only through `Scene.effects`, and a direct fold-back would apply wounds twice unless we-world stops applying the wound effects.
 - `hazards::harm_step` now records the gap `hazards.no_settle` when a host sets the site facts without the settlement figures, instead of silently using a one-resident disc and a 24 h day (test `a_host_set_site_without_settlement_figures_is_a_gap`).
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
@@ -83,6 +83,9 @@ blessed. Decision and deviations: DECISIONS.md 25.
 - DONE: a link that fails at the end of a scene, also in the rollback of a scene that did not open, is the gap `scene_end` with
   the link and its error as the subject. Tests: `tests::t_registry::{scene_end_runs_all_and_returns_first_error,
   scene_start_failure_rolls_back_only_started_links}`.
+- OPEN: `social::address_form` (w2 section 4) has no caller outside tests, so no title or polite form appears in a running world,
+  and `SceneActor.kin`, which only it reads, has no reader in a running world. Needed: we-world fills `SeenEntity.address` (w3 section 2, only
+  if not the default form) from it.
 - OPEN: `social::apply_order` still reaches a sleeping recipient; an address does not.
 - CHANGED: `SocietyScene::refusals` is keyed by (speaker, hearer, `AddressKind`), so another speaker or another kind of address
   starts from 0. Each earlier refusal costs the p6 repeat penalty. A speech barrier is not counted, and an agreement keeps
@@ -94,6 +97,7 @@ blessed. Decision and deviations: DECISIONS.md 25.
   we-world `engine::tests::snapshots_of_formats_3_and_4_are_refused_by_their_number`,
   `tests/persist.rs::a_save_with_the_old_refusal_counts_is_a_version_mismatch`. Goldens that store an engine fingerprint move.
 - Limits: the rejected grounds and the attitude shift that p6 returns are not kept.
-- OPEN, unchanged: item 8. The new `SpeciesProfile` fields hold a manipulator grade, not a hand count. The species gate of
-  we-world (`dispatch::species_caps`) gives no hands below grip 0.25 and two above it, but
-  `WorldActionContext::species_hands` still gives every person two. Needed: a hand count in `SpeciesProfile` (s03 3.30). The other open items are not part of this chunk.
+- PARTLY: item 8. The new `SpeciesProfile` fields hold a manipulator grade, not a hand count. One rule
+  (`we_sim::action::hands_of`, re-exported by `population`) gives no hands below grip 0.25 and two from there on, for the
+  species gate of we-world (`dispatch::species_caps`), the world verbs, the scene actors and
+  `WorldActionContext::species_hands`. Still OPEN: a hand count in `SpeciesProfile` (s03 3.30). The other open items are not part of this chunk.

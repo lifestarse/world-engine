@@ -104,6 +104,7 @@ impl ScenePorts {
     pub fn of(s: &Scene) -> ScenePorts {
         let mut kernel = KernelPorts::new(s.key_stream("fight.ports"));
         kernel.round_s = s.step_s;
+        kernel.judge = crate::fear::judge(s.config.rules);
         // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
         for a in s.actors.values() {
             let Some(b) = &a.beast else { continue };
@@ -307,7 +308,7 @@ impl FightPorts for ScenePorts {
         let Ok(a) = we_fight::kernel::actor_of(sheet) else { return Known::Gap(we_core::gap::Gap::new("fight.morale.sheet")) };
         let src = we_checks::dice::DiceSource::from_root(self.stream, we_checks::dice::DiceScope::Scene);
         let key = we_checks::dice::RollKey::new(("fight", "fear", state.moment, actor));
-        let effect = match crate::fear::judge().save_fear(&a, x, &src, &key) {
+        let effect = match self.kernel.judge.save_fear(&a, x, &src, &key) {
             Ok(r) => match r.effect {
                 we_checks::saves::SaveEffect::Panic => FearState::Panic,
                 we_checks::saves::SaveEffect::Shaken => FearState::Shaken,

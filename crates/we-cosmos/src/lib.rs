@@ -28,7 +28,7 @@ pub mod life;
 pub mod service;
 
 pub use address::{distance_ly, fanout, first_path, planet_id, position, stars_within, validate, CosmicPos, Level, Path};
-pub use assembly::{assemble, assemble_world, CataclysmPlanet, ModelFingerprints, PlanetMaterialized, PlanetModel, KIND_AUDIENCES};
+pub use assembly::{assemble, CataclysmPlanet, ModelFingerprints, PlanetMaterialized, PlanetModel, KIND_AUDIENCES};
 pub use chain::{system_star, ChartFailure, Origin, Resolved, SystemStar};
 pub use error::{CosmosError, CosmosResult};
 pub use habitat::{life_span, life_span_with, HabitatOptions, LifeSpan};
