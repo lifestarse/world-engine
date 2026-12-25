@@ -274,7 +274,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   every key of `crates/we-world/tests/golden/matrix.json`, and `fight_seed5` and `controlled_seed9` of
   `scenes.json`. The other keys are not fingerprints: `seed`, `persons`, `subdiv` and `year` of `genesis.json`
   must not move, and `fight_scene_events` should not (below).
-- The layout is format 5 and the decision is DECISIONS 25 since main (names round: format 4, entry 24) was merged
+- The layout of this chunk is format 5 (6 with `Snapshot.roster` of chunk r1-far-skip-rollup) and the decision is DECISIONS 25 since main (names round: format 4, entry 24) was merged
   into fix/r1-far-skip-rollup. Both numbers stay provisional until this reaches main: every branch that changes the
   saved layout takes the next format free on main at its merge. Two layouts under one number are not always a git
   conflict, and a save of one would pass the format check of the other.
@@ -297,7 +297,8 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   that pass reports. `after_30h` is the world of `planet_s1_p8` (same `genesis` hash) six hours after `.d1`.
 - To tell the wanted changes from others, compare in a scratch copy (never commit it, never bless from it) that
   takes out the changes of the stored form. Run only the golden tests there:
-  - `SNAPSHOT_FORMAT` back to the number the goldens were blessed with (4);
+  - `SNAPSHOT_FORMAT` back to the number the goldens were blessed with (4), and the field `roster` out of
+    `SnapshotRef` (chunk r1-far-skip-rollup, format 6, DECISIONS 26);
   - `#[serde(default, skip_serializing)]` on `Site.t_cold_c` (we-hazards local/site.rs). The value stays in memory,
     so the building classes are still those of the real climate; do not set it to another value instead (only for golden
     runs that do not reload a snapshot: a reload would read 0.0 C);

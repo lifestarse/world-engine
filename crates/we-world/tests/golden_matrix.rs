@@ -2,7 +2,8 @@
 //! (seed, genesis, script) the world fingerprint after genesis, +1 day, +30 days, +1 year and a
 //! +1000-year long skip. Every window must have done something before its fingerprint counts: each
 //! names the subsystem events it has to contain (people act, weather days, birthdays, hazards, the
-//! folded skip), so a golden can never pin a world in which nothing happened. The scripted scenes
+//! folded skip), and somebody has to live in the home settlement at its end, so a golden can never pin a
+//! world in which nothing happened. The scripted scenes
 //! (a fought scene and a controller's daily scene) are the scene goldens of `stage_env.rs`.
 //! Blessing: see `check_golden` in tests/common (WE_BLESS=1, WE_BLESS_ONLY, WE_BLESS_REASON).
 #![allow(clippy::unwrap_used)]
@@ -42,7 +43,7 @@ struct Window {
 }
 
 /// Runs `e` through `windows`, records `<name>.genesis` and `<name>.<label>` fingerprints into
-/// `out`, and checks that every window grew each of its needed counts. Same inputs twice give the
+/// `out`, and checks that every window grew each of its needed counts and left somebody alive at home. Same inputs twice give the
 /// same fingerprints (the second engine is built by `make` again).
 fn scenario(
     out: &mut serde_json::Map<String, serde_json::Value>,
@@ -84,6 +85,11 @@ fn scenario(
                 w.label
             );
         }
+        assert!(
+            !e.god().state().residents(e.info().home_site).is_empty(),
+            "{name}.{}: nobody lives in the home settlement",
+            w.label
+        );
         out.insert(
             format!("{name}.{}", w.label),
             fingerprint_of(&e).hex().into(),
@@ -109,8 +115,8 @@ fn golden_matrix() {
     // burning place within the year.
     // In the y1000 window the sites settle one timeline year after the other (ARCHITECTURE 7.2,
     // `we_sim::daily`): a Rollup and a RolledUp row each, and the cataclysms that reach the site.
-    // OPEN (goldens:G6, requests/we-world.md "goldens v3"): natural deaths still settle everyone who
-    // lived at the start and nobody takes their place, so the window cannot ask for somebody alive.
+    // Everybody who lived at the start dies in it; at its end a new generation of the roster lives in the
+    // home settlement (DECISIONS 26).
     let planet_windows = |extra_d30: &'static [&'static str], extra_y1: &'static [&'static str]| {
         [
             Window {

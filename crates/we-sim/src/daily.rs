@@ -302,9 +302,9 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
     Some(true)
 }
 
-/// Whether a person has a wound that has not healed yet.
-fn is_hurt(p: &crate::state::Person) -> bool {
-    p.body.as_ref().is_some_and(|b| !b.wounds.is_empty())
+/// Whether a person has a wound that has not healed yet, or an illness that is not over.
+fn is_unwell(p: &crate::state::Person) -> bool {
+    p.body.as_ref().is_some_and(|b| !b.wounds.is_empty() || !b.illnesses.is_empty())
 }
 
 /// The body clocks of the residents of a site who are `skipped` jump to `at`: they were fed, watered and
@@ -317,14 +317,15 @@ fn rest_bodies(st: &mut WorldState, site: SiteId, at: Instant, skipped: impl Fn(
     }
 }
 
-/// The bodies of a site up to `at`. On a folded day only the hurt live the day in their bodies: a hazard
-/// of the fold wounds people, and without the days between them the wounds of years would all be fresh
-/// at its end. The healthy skip the day (`rest_bodies`), nobody infects anybody, and the creatures wait.
+/// The bodies of a site up to `at`. On a folded day only the hurt and the ill live the day in their bodies:
+/// a hazard of the fold wounds people, and without the days between them the wounds of years would all be
+/// fresh at its end, as an illness from before it would still be at the same day of its course. The healthy
+/// skip the day (`rest_bodies`), nobody infects anybody, and the creatures wait.
 fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, mode: DayMode, out: &mut Vec<SimEvent>) {
     let folded = mode == DayMode::Folded;
     if folded {
-        rest_bodies(st, site, at, |p| !is_hurt(p));
-        if !st.people.iter().any(|(_, p)| p.core.alive && p.core.site == site && is_hurt(p)) {
+        rest_bodies(st, site, at, |p| !is_unwell(p));
+        if !st.people.iter().any(|(_, p)| p.core.alive && p.core.site == site && is_unwell(p)) {
             return;
         }
     }
@@ -353,7 +354,7 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, mod
     let exposure = if folded { Default::default() } else { illness_contacts(st, site) };
     for pid in st.residents(site) {
         let Some(p) = st.people.get_mut(pid) else { continue };
-        if p.scene_held.is_some() || (folded && !is_hurt(p)) {
+        if p.scene_held.is_some() || (folded && !is_unwell(p)) {
             continue;
         }
         if let (Some(b), Some(rows)) = (p.body.as_mut(), exposure.get(&pid)) {
@@ -811,7 +812,7 @@ fn folded_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
 /// of the year whose days it settles, so nobody falls on days the daily pipeline settles later), and the
 /// growth of the population. Nobody works, buys or talks, so no cash moves. The step writes one
 /// `Rollup` and one `RolledUp` row. What is left of the last year of a skip is settled as missed days
-/// when the site is simulated again (`advance_timed`).
+/// when the site is simulated again (`settle_missed`).
 fn statistical_year(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<(Instant, SimEvent)> {
     let Some(s) = st.sites.get(site) else { return Vec::new() };
     let (from, before) = (s.daily_done, s.population);
@@ -992,6 +993,24 @@ pub fn fold_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec
     out
 }
 
+/// \[NEW\] Settles the local days that sites missed up to the clock while they were Statistical and that are
+/// simulated again: nobody acted on them. Nothing is left to settle when it is called again.
+/// `advance_timed` calls it before any NPC turn; a caller that adds people to a site it brings back into
+/// focus calls it before that, or the newcomers would live the days before they came.
+pub fn settle_missed(st: &mut WorldState, or: &WorldOracles) -> Vec<(Instant, SimEvent)> {
+    let now = st.now;
+    let mut missed = settle_days(st, or, now, true);
+    // A child born in a missed day starts its personal clock at that day's midnight, on a site the
+    // NPC loop runs again: it passed the days since then off screen, like everybody else.
+    for (_, e) in &missed {
+        if let SimEvent::PersonBorn { who, .. } = e {
+            pass_off_screen(st, *who, now);
+        }
+    }
+    missed.sort_by_key(|(t, _)| *t);
+    missed
+}
+
 /// `advance` with the instant of every event \[NEW\] (requests/we-world.md item 2: events used to
 /// be stamped with the end of the call, a whole year in a long skip). After the fold, and before any
 /// NPC turn, it settles the local days a site missed up to the clock; their events keep the instants
@@ -1007,16 +1026,7 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
     // before anybody acts on from it: their hazards can break off an action, which must never rewind a
     // person over hours the NPC turns of this call have already run (w1 6.1). Nobody acted on them.
     if st.now < until {
-        let now = st.now;
-        let missed = settle_days(st, or, now, true);
-        // A child born in a missed day starts its personal clock at that day's midnight, on a site the
-        // NPC loop runs again: it passed the days since then off screen, like everybody else.
-        for (_, e) in &missed {
-            if let SimEvent::PersonBorn { who, .. } = e {
-                pass_off_screen(st, *who, now);
-            }
-        }
-        out.extend(missed);
+        out.extend(settle_missed(st, or));
     }
     while st.now < until {
         // Fixed boundaries: local-day starts and natural-death instants (so nobody acts after dying,
@@ -1521,6 +1531,20 @@ mod fold_tests {
         assert!(ev.windows(2).all(|w| w[0].0 <= w[1].0), "the rows never go back in time");
     }
 
+    /// Before the first year of a Statistical site ends nothing is settled: its days stay missed.
+    #[test]
+    fn a_statistical_site_waits_for_the_end_of_the_year() {
+        let or = one_war(5);
+        let start = world(44, &or).0;
+        let (st, ev) = far(&or, &[100 * 1440]);
+        assert!(!ev.iter().any(|(_, e)| matches!(e, SimEvent::Rollup { .. } | SimEvent::RolledUp { .. })));
+        for site in [site_a(), site_b()] {
+            let (was, is) = (start.sites.get(site).expect("site"), st.sites.get(site).expect("site"));
+            assert_eq!((is.daily_done, is.population), (was.daily_done, was.population), "{site:?}");
+        }
+        assert_eq!(st.now, start.now.saturating_add(Span::minutes(100 * 1440)), "the clock moved");
+    }
+
     /// The years of a Statistical site do not depend on how a skip is split, with and without a fold in
     /// it (w1 6.1), and neither does the first day back in focus.
     #[test]
@@ -1606,6 +1630,29 @@ mod fold_tests {
         assert!(clock(&st, hurt).since(hurt0) >= Span::std_days(1), "the hurt body lived the days");
         assert_eq!(clock(&st, well), well0, "the healthy body did not");
         assert_eq!(st.people.get(well).expect("p").cursor, st.sites.get(site_a()).expect("a").daily_done);
+    }
+
+    /// An illness runs its course in a fold: who fell ill before a long skip is not still ill after it.
+    #[test]
+    fn an_illness_passes_in_a_fold() {
+        let mut or = oracles(true);
+        or.cfg.max_catchup_days = 5;
+        let (mut st, ids) = world(44, &or);
+        for site in [site_a(), site_b()] {
+            st.set_site_lod(site, Lod::Background).expect("lod");
+        }
+        let sick = ids[2];
+        let cold = we_body::types::IllnessId::named("common_cold");
+        assert!(or.body.illnesses.contains_key(&cold));
+        let b = st.people.get_mut(sick).and_then(|p| p.body.as_mut()).expect("body");
+        let since = b.now_min();
+        b.illnesses.push(we_body::illness::Illness { id: cold, since, days: 7, severe: false });
+        let until = st.now.saturating_add(Span::std_days(60));
+        assert!(!fold_timed(&mut st, &or, until).is_empty());
+        let p = st.people.get(sick).expect("p");
+        let b = p.body.as_ref().expect("body");
+        assert!(p.core.alive && b.illnesses.is_empty(), "{:?}", b.illnesses);
+        assert!(b.immune.contains_key(&cold), "it recovered");
     }
 }
 

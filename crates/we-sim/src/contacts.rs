@@ -1,20 +1,17 @@
 //! Off-screen contact \[NEW\] (life:WB-12): the talks of a day nobody simulated in detail, by the
-//! rules of the active path. Who talks and to whom is the choice of the NPC queue
-//! (`agents::agent_view`, we-mind `talk_target`), how often follows the social need (s07 8.3,
-//! `social_limit`), and what a talk does is the talk rule of ties (s07 ties, w1 3.13).
+//! rules of the active path. When somebody talks and to whom is the choice of the NPC queue
+//! (`agents::agent_view`, we-mind `best_roles` and `talk_target`), and what a talk does is the talk
+//! rule of ties (s07 ties, w1 3.13).
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, WorldState};
 use we_core::id::{PersonId, SiteId};
-use we_core::rng::Domain;
 use we_core::time::{Instant, LocalDay};
-use we_mind::agency::choose::{social_limit, talk_target};
-use we_mind::agency::schedule::{wake, DAY, SLEEP_MIN};
+use we_core::units::Money;
+use we_mind::agency::choose::{best_roles, talk_target, AgentView};
+use we_mind::agency::schedule::Role;
 use we_mind::events::{MindEvent, TieChanged};
-use we_mind::person::verbs::verb;
-
-/// Number and minutes of the off-screen talks, keyed by person and local day.
-pub const D_CONTACT: Domain = Domain("sim.contact");
+use we_mind::person::verbs::{plan_verb, verb, vkey, VerbArgs};
 
 /// Whether a person goes about its own daily life: alive, with a body, driven by the NPC loop, and not a
 /// soldier in a squad, a prisoner or in the cast of a scene. On an Active site these are the
@@ -30,33 +27,56 @@ fn lives_at(st: &WorldState, pid: PersonId, m: i64) -> bool {
     st.people.get(pid).is_some_and(|p| p.core.born <= t && t < p.core.dies)
 }
 
-/// Talks of one day: waking minutes over the social limit; the fraction left over is one more talk
-/// with that probability (`u` is the keyed draw).
-fn talks_of_day(u: f64, waking: i64, limit: u32) -> i64 {
-    let n = waking as f64 / f64::from(limit.max(1));
-    n.floor() as i64 + i64::from(u < n.fract())
+/// The minutes in `[start, end)`, one local day, at which a person starts a talk: the choices of the NPC
+/// queue (`best_roles`: windows of the day, needs, traits, mood) one after the other, each lasting as long
+/// as its verb. A choice that only counts minutes of a need would miss the free hours, in which a talkative
+/// person talks again and again. The person eats, washes and sleeps when it wants to (off screen it is fed);
+/// rent and fear are not its business here. The walk begins a day earlier with every need met, so that the
+/// day does not depend on what was simulated before it, and a night shift needs no special case.
+fn talk_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, ids: &[PersonId], day: LocalDay, (start, end): (i64, i64)) -> Vec<i64> {
+    let mut out = Vec::new();
+    let Some(p) = st.people.get(pid) else { return out };
+    // Whom it talks to is decided at the talk; here it only matters that there is somebody.
+    let Some(other) = ids.iter().copied().find(|o| *o != pid) else { return out };
+    let len = end - start;
+    let clock = st.clock_of(pid);
+    let noon = |from: i64| crate::agents::agent_view(st, or, &[other], pid, from + len / 2);
+    let (eve, today) = (noon(start - len), noon(start));
+    let mut t = start - len;
+    let (mut ate, mut drank, mut woke, mut washed, mut talked) = (t, t, t, t, t);
+    let mut last = None;
+    while t < end {
+        let since = |m: i64| Some((t - m).clamp(0, i64::from(u32::MAX)) as u32);
+        let base = if t < start { &eve } else { &today };
+        let view = AgentView { pm: t, last, food_min: since(ate), drink_min: since(drank), awake_min: since(woke), wash_min: since(washed), talk_min: since(talked), rent_overdue_min: None, fear: 0.0, ..base.clone() };
+        let minute = clock.local(Instant::at_minute(t)).minute;
+        let role = best_roles(&view, minute, &or.mind).into_iter().map(|(r, _)| r).find(|r| !matches!(r, Role::Housing | Role::Flee)).unwrap_or(Role::Rest);
+        // The key of each of these roles is its verb.
+        let slot = plan_verb(&vkey(role.key()), &VerbArgs::default(), &p.econ, Money::ZERO, day).map_or(0, |plan| plan.minutes).max(or.mind.agency.min_minutes);
+        match role {
+            Role::Eat => ate = t,
+            Role::Drink => drank = t,
+            Role::Wash => washed = t,
+            Role::Sleep => woke = t + i64::from(slot),
+            Role::Talk => {
+                talked = t;
+                if t >= start {
+                    out.push(t);
+                }
+            }
+            Role::Work | Role::Rest | Role::Housing | Role::Flee => {}
+        }
+        last = Some(role);
+        t += i64::from(slot.max(1));
+    }
+    out
 }
 
-/// The talks `ids` start on the local day `day` that ends at `at`, in (minute, person) order: the
-/// waking hours of a person (its `schedule::wake`, by its shift) are cut into as many equal parts as
-/// it has talks, one talk at a keyed minute of each.
-fn planned_talks(st: &WorldState, ids: &[PersonId], day_min: u32, day: LocalDay, at: Instant) -> Vec<(i64, PersonId)> {
-    let len = i64::from(day_min.max(1));
-    let local = |std: i32| i64::from(std) * len / i64::from(DAY);
-    let waking = local(DAY - SLEEP_MIN);
-    let start = at.minute().0.saturating_sub(len);
-    let root = crate::det::stream(st.seed, D_CONTACT);
-    let mut out = Vec::new();
-    for pid in ids {
-        let Some(p) = st.people.get(*pid) else { continue };
-        let shift = p.econ.job.as_ref().filter(|j| j.employed()).and_then(|j| j.shift.as_ref()).map(|s| s.to_std(day_min));
-        let key = root.sub((*pid, day));
-        let n = talks_of_day(key.unit("count"), waking, social_limit(Some(we_mind::traits_of(st.seed, *pid))));
-        for k in 0..n {
-            let awake = ((k as f64 + key.unit(("minute", k))) * waking as f64 / n as f64) as i64;
-            out.push((start.saturating_add((local(wake(shift)) + awake).rem_euclid(len)), *pid));
-        }
-    }
+/// The talks `ids` start on the local day `day` that ends at `at`, in (minute, person) order.
+fn planned_talks(st: &WorldState, or: &WorldOracles, ids: &[PersonId], day_min: u32, day: LocalDay, at: Instant) -> Vec<(i64, PersonId)> {
+    let end = at.minute().0;
+    let start = end.saturating_sub(i64::from(day_min.max(1)));
+    let mut out: Vec<(i64, PersonId)> = ids.iter().flat_map(|pid| talk_minutes(st, or, *pid, ids, day, (start, end)).into_iter().map(|m| (m, *pid))).collect();
     out.sort();
     out
 }
@@ -71,16 +91,16 @@ pub(crate) fn talk(st: &mut WorldState, or: &WorldOracles, a: PersonId, b: Perso
 }
 
 /// Lives the talks of the residents of `site` on the local day `day` that ended at `at`, the boundary
-/// the daily pipeline runs at. The caller decides that the day was off screen. Every draw is keyed by
-/// person and day, so the result does not depend on how a skip is split, as long as the callers
-/// name a day the same way. The need anchors stay as they are (`daily::pass_off_screen` moves them).
+/// the daily pipeline runs at. The caller decides that the day was off screen. The talks are planned
+/// from the state and the day alone, so the result does not depend on how a skip is split, as long as
+/// the callers name a day the same way. The need anchors stay as they are (`daily::pass_off_screen` moves them).
 pub(crate) fn off_screen_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(day_min) = st.sites.get(site).map(|s| s.day_min) else { return out };
     let ids: Vec<PersonId> = st.residents(site).into_iter().filter(|id| goes_about(st, *id)).collect();
     // The world may have been created in the middle of its first day.
     let created = st.epoch.origin.minute().0;
-    for (m, pid) in planned_talks(st, &ids, day_min, day, at) {
+    for (m, pid) in planned_talks(st, or, &ids, day_min, day, at) {
         if m < created || !lives_at(st, pid, m) {
             continue;
         }
@@ -206,33 +226,38 @@ mod tests {
         }
     }
 
+    /// One rule with the queue (life:WB-12): who is more talkative than the average talks in every free
+    /// hour, several times a day, the others when the need asks for it, once or twice.
     #[test]
-    fn the_talk_count_follows_the_trait() {
+    fn the_talks_of_a_day_follow_the_choices_of_the_queue() {
+        use we_mind::mind::traits::Trait;
         let or = oracles(false);
-        let (st, ids) = world(23, &or);
-        let ids = &ids[..5];
-        let n = 400;
-        let mut count = std::collections::BTreeMap::new();
-        for (day, at) in days(&st, n) {
-            let talks = planned_talks(&st, ids, 1440, day, at);
-            assert!(talks.is_sorted());
-            for (m, pid) in talks {
-                let lt = st.clock_of(pid).local(Instant::at_minute(m));
-                assert_eq!(lt.day, day);
-                if pid == ids[4] {
-                    assert!((420..1320).contains(&lt.minute), "a child without a shift talks from 7 to 22: {lt:?}");
+        let n = 60;
+        let (mut quiet, mut talkative) = (0, 0);
+        for seed in 23..29 {
+            let (st, ids) = world(seed, &or);
+            let ids = &ids[..5];
+            let mut count = std::collections::BTreeMap::new();
+            for (day, at) in days(&st, n) {
+                let talks = planned_talks(&st, &or, ids, 1440, day, at);
+                assert!(talks.is_sorted());
+                for (m, pid) in talks {
+                    assert_eq!(st.clock_of(pid).local(Instant::at_minute(m)).day, day);
+                    *count.entry(pid).or_insert(0u32) += 1;
                 }
-                *count.entry(pid).or_insert(0u32) += 1;
+            }
+            for pid in ids {
+                let share = we_mind::traits_of(st.seed, *pid).share(Trait::Talk);
+                let a_day = f64::from(count.get(pid).copied().unwrap_or(0)) / n as f64;
+                if share < 0.5 {
+                    quiet += 1;
+                    assert!((0.4..=2.5).contains(&a_day), "{pid:?}, share {share}: {a_day} talks a day");
+                } else if share > 0.5 {
+                    talkative += 1;
+                    assert!((2.5..=8.5).contains(&a_day), "{pid:?}, share {share}: {a_day} talks a day");
+                }
             }
         }
-        for pid in ids {
-            let limit = social_limit(Some(we_mind::traits_of(st.seed, *pid)));
-            let want = n as f64 * 900.0 / f64::from(limit);
-            let got = f64::from(count.get(pid).copied().unwrap_or(0));
-            assert!((got / want - 1.0).abs() < 0.15, "{pid:?}: {got} talks, limit {limit} asks for {want}");
-        }
-        // 1.875 and 0.625 talks a day at the ends of the trait
-        assert_eq!([0.0, 0.874, 0.876].map(|u| talks_of_day(u, 900, 480)), [2, 2, 1]);
-        assert_eq!([0.0, 0.624, 0.626].map(|u| talks_of_day(u, 900, 1440)), [1, 1, 0]);
+        assert!(quiet > 0 && talkative > 0, "{quiet} {talkative}");
     }
 }

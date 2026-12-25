@@ -1493,7 +1493,8 @@ Rules:
   only the polity and planetary tiers run; persons that matter are kept through ledger identities and
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
   `Rollup` rows written for what was not simulated in detail). A Statistical site takes one step per
-  timeline year, at its last local midnight of the year (DECISIONS.md 26).
+  timeline year, at its last local midnight of the year (DECISIONS.md 26). At the end of a far skip a new
+  generation of residents fills the home settlement around the survivors (`genesis::RosterEpoch`).
 
 ### 7.3 Level of detail
 
@@ -1786,7 +1787,7 @@ myworld/
   head.anchor          { seq, hash }                       written tmp + fsync + rename after every commit
   log/000001.jsonl     one canonical-JSON row per line: { seq, at, body, hash }   (segments of 64 MiB)
   snapshot.json        canonical JSON of Snapshot { format, seed, names_generator, spec, cfg, info,
-                       state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
+                       roster: RosterEpoch, state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
                        ended, acts_ext }   (acts_ext is absent while empty; the agenda is part of state)
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model

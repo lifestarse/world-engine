@@ -82,7 +82,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         same_home(&snap, &cfg, &derived)?;
-        let roster = genesis::roster(snap.seed, &snap.spec, &cfg, &derived, &snap.state)?;
+        let roster = genesis::roster(snap.seed, &snap.spec, &cfg, &derived, snap.roster)?;
         let mut e = Engine {
             cfg,
             seed: snap.seed,

@@ -708,14 +708,30 @@ pub struct RosterHousehold {
     pub size: u32,
 }
 
+/// \[NEW\] (goldens:G6) Who fills the home settlement since when. Generation 0 are the residents of
+/// genesis (natural keys `genesis.hh.<k>.*`). After a skip that outlives them the settlement is
+/// filled again by generation g > 0 (natural keys `gen.<g>.hh.<k>.*`): other people from draws of
+/// their own, by the same rules.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RosterEpoch {
+    pub generation: u32,
+    /// The instant the ages of this generation are drawn for.
+    pub at: Instant,
+    /// Persons who live in the settlement apart from this generation; its households start after them.
+    pub base: u32,
+}
+
 /// \[NEW\] The statistical roster of the home settlement (owner decision 10, w1 8.5): the
 /// households that fill it up to the asked number of persons, as a pure function of the seed.
-/// Household `i` is materialised (its persons are added to the world state, by natural key
-/// `genesis.hh.<i>.*`) only when it is near an observed agent; until then it costs nothing and
-/// is simulated by nobody. Never serialized: re-derived from the seed, the genesis spec and the
-/// genesis household; which households are materialised is read from the world state.
+/// Household `i` is materialised (its persons are added to the world state, by the natural keys of
+/// its generation, see [`RosterEpoch`]) only when it is near an observed agent; until then it costs
+/// nothing and is simulated by nobody. Never serialized: re-derived from the seed, the genesis spec
+/// and the epoch, which is all a save has to keep; which households are materialised is read from the
+/// world state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Roster {
+    /// Which generation of residents this is.
+    pub epoch: RosterEpoch,
     pub site: SiteId,
     pub species: Option<we_contracts::keys::SpeciesId>,
     /// The F.5 job rows open at the home settlement with their weights (occupation, weight).
@@ -727,13 +743,13 @@ pub struct Roster {
 }
 
 impl Roster {
-    /// The roster that fills `site` from `base` persons (the genesis household) up to `want`.
+    /// The roster that fills `site` from the `epoch.base` persons who are there already up to `want`.
     pub fn plan(
         seed: WorldSeed,
         site: SiteId,
         species: Option<we_contracts::keys::SpeciesId>,
         place: &JobPlace,
-        base: u32,
+        epoch: RosterEpoch,
         want: u32,
     ) -> Result<Roster, GenesisError> {
         let jobs = we_society::household::HouseholdPack::builtin()
@@ -742,6 +758,7 @@ impl Roster {
             .map(|(j, w)| (j.occupation.clone(), w))
             .collect();
         let mut r = Roster {
+            epoch,
             site,
             species,
             jobs,
@@ -749,7 +766,7 @@ impl Roster {
             households: Vec::new(),
             seed,
         };
-        let mut placed = base;
+        let mut placed = epoch.base;
         while placed < want {
             let left = want - placed;
             let size = r.draw(r.households.len() as u32, left)?.len() as u32;
@@ -764,11 +781,28 @@ impl Roster {
         self.households.iter().map(|h| h.size).sum()
     }
 
-    /// Roster position of a person's household: household `i` is at `i + 1`; the genesis
-    /// household and everybody who is not a roster resident at 0.
-    pub fn position(natural: &str) -> u32 {
+    /// What the natural keys of this generation start with; the household number follows.
+    fn key_prefix(&self) -> String {
+        match self.epoch.generation {
+            0 => "genesis.hh.".to_string(),
+            g => format!("gen.{g}.hh."),
+        }
+    }
+
+    /// The draws of household `k` of this generation.
+    fn stream(&self, k: u32) -> we_core::rng::Stream {
+        let s = we_core::rng::Stream::root(self.seed).domain(DOMAIN_GENESIS);
+        match self.epoch.generation {
+            0 => s.sub(k),
+            g => s.sub("generation").sub(g).sub(k),
+        }
+    }
+
+    /// Roster position of a person's household: household `i` of this generation is at `i + 1`; the
+    /// genesis household, the residents of other generations and everybody else at 0.
+    pub fn position(&self, natural: &str) -> u32 {
         natural
-            .strip_prefix("genesis.hh.")
+            .strip_prefix(self.key_prefix().as_str())
             .and_then(|r| r.split('.').next())
             .and_then(|k| k.parse::<u32>().ok())
             .map_or(0, |k| k.saturating_add(1))
@@ -786,7 +820,7 @@ impl Roster {
         out.into_iter().collect()
     }
 
-    /// The persons of household `i` at genesis, head first; the others name no head yet.
+    /// The persons of household `i` at `epoch.at`, head first; the others name no head yet.
     pub fn members(&self, i: usize) -> Result<Vec<PersonInit>, GenesisError> {
         match self.households.get(i) {
             Some(h) => self.draw(i as u32, h.left),
@@ -795,8 +829,8 @@ impl Roster {
     }
 
     /// \[NEW\] The draws of household `k` with `left` persons still to place: a working head,
-    /// usually a partner, children and sometimes a parent of the head. Every draw is keyed by
-    /// the household number, so the same seed gives the same people.
+    /// usually a partner, children and sometimes a parent of the head. Every draw is keyed by the
+    /// generation and the household number, so the same seed gives the same people.
     fn draw(&self, k: u32, left: u32) -> Result<Vec<PersonInit>, GenesisError> {
         use we_contracts::scales::Sex;
         let site = self.site;
@@ -810,10 +844,8 @@ impl Roster {
                 .ok_or_else(|| GenesisError::Sim(format!("no household job at tech tier {}", self.tier)))
         };
         let children_work = usize::from(self.tier) < we_contracts::genesis::TechTier::Industrial.index();
-        let s = we_core::rng::Stream::root(self.seed)
-            .domain(DOMAIN_GENESIS)
-            .sub(k);
-        let key = format!("genesis.hh.{k}");
+        let s = self.stream(k);
+        let key = format!("{}{k}", self.key_prefix());
         let mut out = Vec::new();
         if left == 0 {
             return Ok(out);
@@ -933,27 +965,45 @@ pub fn home_place(spec: &GenesisSpec, d: &Derived) -> Result<(SiteId, JobPlace),
     }
 }
 
-/// The resident roster of a world (see [`Roster`]): the home settlement and its job place from
-/// [`home_place`], the genesis household from `st`.
-pub fn roster(seed: WorldSeed, spec: &GenesisSpec, cfg: &EngineConfig, d: &Derived, st: &WorldState) -> Result<Roster, GenesisError> {
+/// Generation 0 of the resident roster: the residents of the first instant, after the genesis
+/// household in `st`.
+pub fn first_epoch(d: &Derived, st: &WorldState) -> RosterEpoch {
+    RosterEpoch { generation: 0, at: d.start(), base: genesis_household(st) }
+}
+
+/// \[NEW\] (goldens:G6) The generation after `prev`: it fills `site` at `now` around the residents
+/// still living there. Everybody who has died by `now` must be settled as dead in `st` already.
+pub fn next_epoch(prev: RosterEpoch, st: &WorldState, site: SiteId, now: Instant) -> RosterEpoch {
+    RosterEpoch { generation: prev.generation + 1, at: now, base: st.residents(site).len() as u32 }
+}
+
+/// The resident roster of a world (see [`Roster`]) in `epoch`: the home settlement and its job place
+/// from [`home_place`].
+///
+/// Known limit: the job place (tech tier, size rank, town or countryside, site reasons) is that of the
+/// genesis map for every generation. In a world whose tech timeline takes a step, or whose home grows
+/// into another size rank, a later generation should draw from the job rows of its own year; nothing
+/// moves the tech tier of a site after genesis yet (`SiteState.tech`), so the roster does not pretend
+/// to know it.
+pub fn roster(seed: WorldSeed, spec: &GenesisSpec, cfg: &EngineConfig, d: &Derived, epoch: RosterEpoch) -> Result<Roster, GenesisError> {
     let (site, place) = home_place(spec, d)?;
     let want = spec.persons.clamp(1, cfg.max_genesis_persons.max(1));
-    Roster::plan(seed, site, spec.species, &place, genesis_household(st), want)
+    Roster::plan(seed, site, spec.species, &place, epoch, want)
 }
 
 /// \[NEW\] Materialises household `i` of the roster at `now` (idempotent: persons that exist are
-/// kept). Every person keeps the birth and life span it has at genesis (`start`), so the same
-/// resident is the same whenever it is first observed; a resident whose span ended before `now`
-/// died unobserved and is not created. Returns the persons added.
+/// kept). Every person keeps the birth and life span it has at the start of its generation
+/// (`roster.epoch.at`), so the same resident is the same whenever it is first observed; a resident
+/// whose span ended before `now` died unobserved and is not created. Returns the persons added.
 pub fn materialise_household(
     st: &mut WorldState,
     or: &WorldOracles,
     roster: &Roster,
     i: usize,
-    start: Instant,
     now: Instant,
     events: &mut Vec<SimEvent>,
 ) -> Result<Vec<PersonId>, GenesisError> {
+    let start = roster.epoch.at;
     let elapsed_y = now.since(start).as_minutes_floor().max(0) as f64 / we_core::time::MINUTES_PER_YEAR as f64;
     let mut head: Option<PersonId> = None;
     let mut added = Vec::new();
@@ -1219,9 +1269,9 @@ pub fn populate(
     // Further residents of the home settlement: the roster households near the genesis household
     // are materialised from natural keys (w1 3.16) as whole households; the rest of the roster
     // stays statistical until an observed agent comes near (owner decision 10, w1 8.5).
-    let roster = roster(seed, spec, cfg, d, &st)?;
+    let roster = roster(seed, spec, cfg, d, first_epoch(d, &st))?;
     for i in roster.near(&BTreeSet::from([0])) {
-        materialise_household(&mut st, or, &roster, i, now, now, &mut events)?;
+        materialise_household(&mut st, or, &roster, i, now, &mut events)?;
     }
     let ids: BTreeSet<PersonId> = st.people.keys().collect();
     name_people(&mut st, or, &ids, &mut events);
@@ -1348,6 +1398,41 @@ mod tests {
         assert_eq!(old.and_then(|id| polity.facts(id, year)), None, "a dead country has no facts");
     }
 
+    /// goldens:G6: the facts of a year read from the counts are those of the full, named map of that year,
+    /// made by a society engine of its own.
+    #[test]
+    fn facts_of_later_years_are_those_of_the_full_map() {
+        let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        let d = derive(WorldSeed(1), &spec, &cfg).unwrap();
+        let model = d.model.clone().unwrap();
+        let polity = MapPolity::new(d.society.clone().unwrap(), model.clone(), spec.clone(), d.year, d.map.as_deref());
+        let mapping = Arc::new(SocietyEngine::new(cfg.tech.clone(), d.names.clone()));
+        let reference = MapPolity::new(mapping.clone(), model.clone(), spec.clone(), d.year, None);
+        let bio = model.biosphere.as_ref().unwrap();
+        for later in [1, 2, 10, 50] {
+            let year = d.year.floor() as i64 + later;
+            let (map, _) = mapping
+                .try_genesis_map(&*model.surface, &model.conditions, bio, &spec, CosmicYear(d.year), CosmicYear(year as f64))
+                .unwrap();
+            let counts = counts_of(&map);
+            assert_eq!(counts.countries.len(), map.countries.len());
+            let mut known = 0;
+            for c in &map.countries {
+                let got = polity.facts(c.country_id, year);
+                assert_eq!(got, reference.facts_from_sim(&counts, c.country_id, year), "{:?} +{later}", c.country_id);
+                if let Some(f) = got {
+                    assert_eq!((f.polity, f.population), (c.country_id, c.population), "+{later}");
+                    known += 1;
+                }
+            }
+            assert!(known > 0, "+{later}");
+            for s in &map.settlements {
+                assert_eq!(polity.site_polity(s.settlement_id, year), s.country_id, "{:?} +{later}", s.settlement_id);
+            }
+        }
+    }
+
     #[test]
     fn the_clock_starts_at_the_ceiling_minute_of_the_year() {
         let d = Derived {
@@ -1378,15 +1463,21 @@ mod tests {
         assert_eq!(relation_of("anything_else"), Relation::Acquaintance);
     }
 
+    /// Generation 0 at the zero instant after `base` persons.
+    fn genesis_epoch(base: u32) -> RosterEpoch {
+        RosterEpoch { generation: 0, at: Instant::ZERO, base }
+    }
+
     #[test]
     fn roster_positions_and_windows() {
-        assert_eq!(Roster::position("genesis.hh.0.head"), 1);
-        assert_eq!(Roster::position("genesis.hh.41.child.2"), 42);
-        assert_eq!(Roster::position("genesis.head"), 0);
-        assert_eq!(Roster::position("genesis.kin.7"), 0);
-        assert_eq!(Roster::position("genesis.hh.x.head"), 0);
         let village = JobPlace { tier: 0, rank: 0, in_town: false, reasons: Vec::new() };
-        let r = Roster::plan(WorldSeed(3), BARE_SITE, None, &village, 1, 2000).unwrap();
+        let r = Roster::plan(WorldSeed(3), BARE_SITE, None, &village, genesis_epoch(1), 2000).unwrap();
+        assert_eq!(r.position("genesis.hh.0.head"), 1);
+        assert_eq!(r.position("genesis.hh.41.child.2"), 42);
+        assert_eq!(r.position("genesis.head"), 0);
+        assert_eq!(r.position("genesis.kin.7"), 0);
+        assert_eq!(r.position("genesis.hh.x.head"), 0);
+        assert_eq!(r.position("gen.1.hh.0.head"), 0, "a later generation");
         assert_eq!(r.persons(), 1999);
         let n = r.households.len();
         let w = RESIDENT_WINDOW as usize;
@@ -1402,6 +1493,106 @@ mod tests {
         }
     }
 
+    /// goldens:G6: generation 0 keeps the natural keys and the draws the residents of genesis always had
+    /// (stream: seed, domain, household number).
+    #[test]
+    fn generation_zero_are_the_residents_of_genesis() {
+        let seed = WorldSeed(3);
+        let village = JobPlace { tier: 0, rank: 0, in_town: false, reasons: Vec::new() };
+        let r = Roster::plan(seed, BARE_SITE, None, &village, genesis_epoch(1), 300).unwrap();
+        for i in 0..r.households.len() {
+            let people = r.members(i).unwrap();
+            let key = format!("genesis.hh.{i}.");
+            assert!(people.iter().all(|p| p.natural.starts_with(&key)), "{people:?}");
+            assert_eq!(people[0].natural, format!("{key}head"));
+            let s = we_core::rng::Stream::root(seed).domain(DOMAIN_GENESIS).sub(i as u32);
+            assert_eq!(people[0].age, Some(head_age(s.unit("age"))), "household {i}");
+        }
+    }
+
+    /// goldens:G6: after a millennium everybody of genesis is dead; the next generation fills the
+    /// settlement to the asked number with other people of the same age rules, and the one after it
+    /// fills the places of those who have died since.
+    #[test]
+    fn later_generations_fill_the_settlement_again() {
+        let cfg = EngineConfig::bare();
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 200;
+        let seed = WorldSeed(8);
+        let d = derive(seed, &spec, &cfg).unwrap();
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (mut st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let first = roster(seed, &spec, &cfg, &d, first_epoch(&d, &st)).unwrap();
+        let pass = |st: &mut WorldState, years: i64| {
+            st.now = st.now.saturating_add(Span::minutes(years * we_core::time::MINUTES_PER_YEAR));
+            let now = st.now;
+            we_sim::life::settle_deaths(st, now);
+            now
+        };
+
+        let far = pass(&mut st, 1000);
+        assert!(st.residents(BARE_SITE).is_empty());
+        let epoch = next_epoch(first.epoch, &st, BARE_SITE, far);
+        assert_eq!(epoch, RosterEpoch { generation: 1, at: far, base: 0 });
+        let second = roster(seed, &spec, &cfg, &d, epoch).unwrap();
+        assert_eq!(second.persons(), 200);
+        let mut late = st.clone();
+        materialise_all(&mut st, &or, &second);
+        let living = st.residents(BARE_SITE);
+        assert_eq!(living.len(), 200);
+        let of_genesis: BTreeSet<PersonId> = (0..first.households.len())
+            .flat_map(|i| first.members(i).unwrap())
+            .map(|p| we_sim::det::person_id(seed, &p.natural))
+            .collect();
+        for pid in &living {
+            let core = &st.people.get(*pid).unwrap().core;
+            assert!(!of_genesis.contains(pid) && core.natural.starts_with("gen.1.hh."), "{}", core.natural);
+            assert!(second.position(&core.natural) > 0);
+            assert_eq!(first.position(&core.natural), 0, "{}", core.natural);
+            let age = core.age_years(far);
+            let (lo, hi) = match core.relation {
+                Some(Relation::Head) => (HEAD_AGE_MIN, HEAD_AGE_MAX),
+                Some(Relation::Son | Relation::Daughter) => (0.0, CHILD_LEAVES),
+                _ => (MOTHER_FIRST, HH_MAX_AGE),
+            };
+            assert!(age > lo - 0.01 && age < hi + 0.01, "{}: {age}", core.natural);
+        }
+        assert_eq!(second.position("genesis.hh.0.head"), 0, "a resident of the generation before");
+        // Not the people of genesis under other keys: the draws are others too.
+        for i in 0..first.households.len().min(second.households.len()) {
+            assert_ne!(first.members(i).unwrap()[0].age, second.members(i).unwrap()[0].age, "household {i}");
+        }
+
+        // Thirty years on: who is first observed only now was born and dies as if observed at once.
+        let later = pass(&mut st, 30);
+        let mut seen = 0;
+        for i in 0..10 {
+            for pid in materialise_household(&mut late, &or, &second, i, later, &mut Vec::new()).unwrap() {
+                let (x, y) = (&st.people.get(pid).unwrap().core, &late.people.get(pid).unwrap().core);
+                assert_eq!((x.born, x.dies, x.alive), (y.born, y.dies, true), "{}", x.natural);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+
+        // The survivors stay; the generation after them takes the free places only.
+        let left = st.residents(BARE_SITE).len() as u32;
+        assert!(left > 0 && left < 200, "{left}");
+        let epoch = next_epoch(second.epoch, &st, BARE_SITE, later);
+        assert_eq!(epoch, RosterEpoch { generation: 2, at: later, base: left });
+        let third = roster(seed, &spec, &cfg, &d, epoch).unwrap();
+        assert_eq!(third.persons() + left, 200);
+        assert_eq!(third.position("gen.2.hh.4.partner"), 5);
+        for other in ["gen.1.hh.4.partner", "gen.21.hh.4.partner", "genesis.hh.4.partner"] {
+            assert_eq!(third.position(other), 0, "{other}");
+        }
+        materialise_all(&mut st, &or, &third);
+        assert_eq!(st.residents(BARE_SITE).len(), 200);
+        // Nobody is missing: the next generation would be empty.
+        let full = roster(seed, &spec, &cfg, &d, next_epoch(third.epoch, &st, BARE_SITE, later)).unwrap();
+        assert!(full.households.is_empty());
+    }
+
     #[test]
     fn a_resident_first_observed_late_keeps_its_genesis_birth_and_span() {
         let cfg = EngineConfig::bare();
@@ -1411,18 +1602,21 @@ mod tests {
         let d = derive(seed, &spec, &cfg).unwrap();
         let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
         let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
-        let r = roster(seed, &spec, &cfg, &d, &st).unwrap();
         let start = d.start();
+        let epoch = first_epoch(&d, &st);
+        // A bare genesis household is the head alone; the residents near it do not count.
+        assert_eq!(epoch, RosterEpoch { generation: 0, at: start, base: 1 });
+        let r = roster(seed, &spec, &cfg, &d, epoch).unwrap();
         let i = RESIDENT_WINDOW as usize;
         let mut early = st.clone();
         let mut ev = Vec::new();
-        let a = materialise_household(&mut early, &or, &r, i, start, start, &mut ev).unwrap();
+        let a = materialise_household(&mut early, &or, &r, i, start, &mut ev).unwrap();
         assert_eq!(a.len() as u32, r.households[i].size);
         // Idempotent.
-        assert!(materialise_household(&mut early, &or, &r, i, start, start, &mut ev).unwrap().is_empty());
+        assert!(materialise_household(&mut early, &or, &r, i, start, &mut ev).unwrap().is_empty());
         let later = start.saturating_add(Span::minutes(5 * we_core::time::MINUTES_PER_YEAR));
         let mut late = st.clone();
-        let b = materialise_household(&mut late, &or, &r, i, start, later, &mut ev).unwrap();
+        let b = materialise_household(&mut late, &or, &r, i, later, &mut ev).unwrap();
         for pid in &b {
             let (x, y) = (early.people.get(*pid).unwrap(), late.people.get(*pid).unwrap());
             assert_eq!((x.core.born, x.core.dies), (y.core.born, y.core.dies), "{pid:?}");
@@ -1435,8 +1629,8 @@ mod tests {
         let mut seen_dead = 0;
         for j in RESIDENT_WINDOW as usize..r.households.len().min(RESIDENT_WINDOW as usize + 40) {
             let mut probe = st.clone();
-            let all = materialise_household(&mut probe, &or, &r, j, start, start, &mut ev).unwrap();
-            let got = materialise_household(&mut old, &or, &r, j, start, far, &mut ev).unwrap();
+            let all = materialise_household(&mut probe, &or, &r, j, start, &mut ev).unwrap();
+            let got = materialise_household(&mut old, &or, &r, j, far, &mut ev).unwrap();
             for pid in &all {
                 let dies = probe.people.get(*pid).unwrap().core.dies;
                 assert_eq!(got.contains(pid), dies > far, "{pid:?}");
@@ -1572,11 +1766,11 @@ mod tests {
         }
     }
 
-    /// Materialises every household of `roster` into `st` at genesis.
+    /// Materialises every household of `roster` into `st` at its clock.
     fn materialise_all(st: &mut WorldState, or: &WorldOracles, roster: &Roster) {
         let now = st.now;
         for i in 0..roster.households.len() {
-            materialise_household(st, or, roster, i, now, now, &mut Vec::new()).unwrap();
+            materialise_household(st, or, roster, i, now, &mut Vec::new()).unwrap();
         }
     }
 
@@ -1589,7 +1783,7 @@ mod tests {
         let d = derive(seed, &spec, &cfg).unwrap();
         let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
         let mut st = populate(seed, &spec, &cfg, &d, &or).unwrap().0;
-        let r = roster(seed, &spec, &cfg, &d, &st).unwrap();
+        let r = roster(seed, &spec, &cfg, &d, first_epoch(&d, &st)).unwrap();
         materialise_all(&mut st, &or, &r);
         assert_eq!(st.people.len() as u32, persons);
         st
@@ -1651,7 +1845,7 @@ mod tests {
         let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
         let mut st = WorldState::new(seed, d.start());
         st.add_site(SiteState::new(BARE_SITE, BARE_LAT, BARE_LON, d.start()));
-        let r = Roster::plan(seed, BARE_SITE, None, place, 0, want).unwrap();
+        let r = Roster::plan(seed, BARE_SITE, None, place, genesis_epoch(0), want).unwrap();
         materialise_all(&mut st, &or, &r);
         st
     }

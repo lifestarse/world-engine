@@ -493,3 +493,40 @@ fn creature_bodies_are_ticked_daily() {
     assert_eq!(died, 1);
     assert!(!st.creatures.get(cid).expect("creature").alive);
 }
+
+/// life:WB-12: a skip and a live run of the same month bring the neighbours equally close to each other.
+/// Off screen nobody acts, so the talks of a day come from `contacts`; they have to be as many as the NPC
+/// queue makes. Closeness is capped, so a month alone hides a wrong count: the first days show it.
+#[test]
+fn a_month_off_screen_brings_people_as_close_as_a_month_on_screen() {
+    const SEEDS: u64 = 6;
+    let or = oracles(true);
+    // the closeness of all pairs of site a after five days and after the month, over all seeds
+    let closeness = |lod: Lod| -> [i64; 2] {
+        let mut sum = [0i64; 2];
+        for seed in 1..=SEEDS {
+            let (mut st, ids) = world(seed, &or);
+            for (_, p) in st.people.iter_mut() {
+                // strangers with money: no kin base, and no death ends the talks of one run only
+                (p.core.relation, p.core.head, p.core.dies) = (Some(Relation::Neighbor), None, Instant::MAX);
+                p.econ.wallet.cash = we_core::units::Money(10_000_000);
+            }
+            st.set_site_lod(site_a(), lod).expect("lod");
+            // The world begins 40 minutes after a midnight of site a. Each step ends in the night after
+            // one, so that no waking hours of the off-screen run are left unsettled.
+            for (total, minutes) in sum.iter_mut().zip([5 * 1440 + 60, 25 * 1440]) {
+                advance_minutes(&mut st, &or, &mut NoExecutor, minutes).expect("advance");
+                for a in &ids[..5] {
+                    *total += ids[..5].iter().filter_map(|b| st.ties.get(*a, *b)).map(|t| i64::from(t.close)).sum::<i64>();
+                }
+            }
+        }
+        sum
+    };
+    let (live, skip) = (closeness(Lod::Active), closeness(Lod::Background));
+    for (when, l, s) in [("five days", live[0], skip[0]), ("a month", live[1], skip[1])] {
+        assert!(l > 0, "people talk on screen within {when}");
+        let ratio = s as f64 / l as f64;
+        assert!((0.7..=1.4).contains(&ratio), "after {when}: closeness {s} off screen, {l} on screen");
+    }
+}

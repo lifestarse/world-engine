@@ -175,15 +175,18 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## Integration v3: goldens v3 (golden matrix, ARCHITECTURE 11.6)
 
-- PARTLY FIXED (chunk r1-far-skip-rollup, written without a build, nothing run yet): a far long skip (over
+- FIXED IN CODE (chunk r1-far-skip-rollup, written without a build, nothing run yet): a far long skip (over
   `far_threshold_years`) used to run nothing of ARCHITECTURE 7.2 for its Statistical sites. They now settle one timeline
   year after the other (`we_sim::daily`, DECISIONS 26): polity and planetary tier, population, `Rollup` and
   `RolledUp` rows, which the +1000 y window of tests/golden_matrix.rs asks for.
-  - OPEN: all persons still die in the 999 years and nobody follows them: the roster (`genesis::Roster`) knows only the
-    households of the genesis year, so the return from the skip has no one to materialise. Needed: residents of the
-    present year derived from the seed on return (ARCHITECTURE 7.3 "Materialisation"). Then the +1000 y window asserts
-    that somebody is alive.
-  - The +1 y and +1000 y keys of matrix.json move (off-screen talks, yearly steps); not blessed.
+  - Everybody of genesis dies in the 999 years. At the end of a far skip a new generation of the roster
+    (`genesis::RosterEpoch`) fills the home settlement, after the missed days of the last year are settled. Every window
+    of the matrix asserts that somebody lives there. The save keeps the epoch: `SNAPSHOT_FORMAT` 5 -> 6.
+  - OPEN: later generations take their jobs from the tech tier and size rank of the genesis year
+    (`genesis::roster`). Needed: a tech tier of the site that follows the timeline.
+  - Goldens, none blessed: every fingerprint moves with the format number and the new snapshot field `roster`, the
+    `genesis` keys too. By behaviour: `.y1` (off-screen talks by the choices of the queue, folded days, illness in a
+    fold) and `.y1000` (yearly steps, missed days settled at the return, the new generation).
   - To time at the build: `MapPolity` reads one `try_genesis_counts` per year, 999 in that window.
 - OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.
   Debug == release is covered by the `default` and `release-goldens` stages of `scripts/check.sh`, which compare
