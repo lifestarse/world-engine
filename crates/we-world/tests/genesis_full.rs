@@ -50,7 +50,7 @@ fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
         .knowledge
         .memory(we_core::id::ActorId::Person(head))
         .expect("memory");
-    assert!(mem.records.keys().any(|k| k.as_str() == "home.settlement"));
+    assert!(mem.records.keys().any(|k| k.as_str() == "home.city"));
     let fp0 = fingerprint_of(&e);
 
     // Same inputs, same world; and it lives on the same way.
@@ -100,6 +100,7 @@ fn polity_facts_come_from_the_polity_simulator() {
     assert_eq!(f0.polity, home);
     assert!(f0.population > 0);
     assert!(f0.law.is_some(), "law code of the state");
+    assert!(f0.land.is_some(), "land law of the state");
     assert!(f0.food_months.is_some_and(|m| m.is_finite() && m > 0.0), "food stock: {:?}", f0.food_months);
     let later = polity.facts(home, y0 + 5).expect("facts five years on");
     assert!(later.army > 0, "the state keeps an army: {later:?}");

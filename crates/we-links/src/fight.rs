@@ -5,7 +5,8 @@ use crate::error::LinkResult;
 use crate::geom;
 use crate::ids::{LinkId, Target};
 use crate::registry::Link;
-use crate::scene::{Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
+use crate::scene::{DeathCause, Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::TargetRef;
 use we_contracts::body::{BodyEnv, Wound};
@@ -14,7 +15,7 @@ use we_contracts::fight::*;
 use we_contracts::keys::*;
 use we_contracts::scales::*;
 use we_contracts::simple::SimpleValue;
-use we_core::gap::Known;
+use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::rng::Stream;
@@ -140,12 +141,16 @@ pub struct ScenePorts {
     pub stress: BTreeMap<ActorId, i16>,
     /// The world's morale constants (`Scene.morale.config`, else the defaults).
     pub morale: we_mind::config::MoraleConfig,
+    /// Gaps of morale answers that still have a value (the fear the actor already holds): the port
+    /// can answer a value or a gap, not both. `run_moment` moves them into `Scene.diag`.
+    pub gaps: RefCell<Vec<Gap>>,
 }
 
 impl ScenePorts {
     pub fn of(s: &Scene) -> ScenePorts {
         let mut kernel = KernelPorts::new();
         kernel.round_s = s.step_s;
+        kernel.judge = crate::fear::judge(s.config.rules);
         // one owner of a head under water and of the blood: the world body where there is one (w3 3.15)
         let embodied: BTreeSet<ActorId> = s.actors.values().filter(|a| a.world_body).map(|a| a.id).collect();
         kernel.water_breath_elsewhere = embodied.clone();
@@ -211,26 +216,39 @@ impl ScenePorts {
         let traits = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))).collect();
         let stress = s.morale.stress.clone();
         let morale = s.morale.config.clone().unwrap_or_default();
-        ScenePorts { kernel, fear, shift, cohesion, extras, fell, fell_late: s.morale.fell_late.clone(), wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, traits, stress, morale }
+        ScenePorts { kernel, fear, shift, cohesion, extras, fell, fell_late: s.morale.fell_late.clone(), wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, traits, stress, morale, gaps: RefCell::default() }
+    }
+
+    /// The answer of a fear check that could not be made (DECISIONS 29: a gap, never a silent pass).
+    /// Fear the scene holds stays in force and the gap is kept in `gaps`. Without held fear, or
+    /// when the fight itself has the actor in a panic worse than the held fear, the answer is the
+    /// gap, and the resolver leaves the fight's own state of the actor as it is.
+    fn unmade_fear_check(&self, state: &FightState, actor: ActorId, gap: Gap) -> Known<MoraleResult> {
+        let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
+        if held == FearState::Steady || (held < FearState::Panic && state.has_status(actor, FightStatus::Panic)) {
+            return Known::Gap(gap);
+        }
+        self.gaps.borrow_mut().push(gap);
+        Known::Value(MoraleResult { effect: held, until_s: None })
     }
 }
 
 /// Why a composure save says nothing about the actor's nerve.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SaveRefused {
     /// The kernel refuses the sheet.
-    Sheet,
+    Sheet(we_checks::CheckError),
     /// The save refuses its input (an intensity that is no number).
-    Save,
+    Save(we_checks::CheckError),
 }
 
-/// The composure save (p6 3.15) of a sheet at a fear intensity 0..100, on the dice of `root` under
-/// `key`: the fear it leaves, or why there is no answer.
-pub(crate) fn composure_save(sheet: &ActorSheet, x: f64, root: Stream, key: &we_checks::dice::RollKey) -> Result<FearState, SaveRefused> {
+/// The composure save (p6 3.15) of a sheet at a fear intensity 0..100, under the check rules of `judge`, on
+/// the dice of `root` under `key`: the fear it leaves, or why there is no answer.
+pub(crate) fn composure_save(judge: &we_checks::Judge, sheet: &ActorSheet, x: f64, root: Stream, key: &we_checks::dice::RollKey) -> Result<FearState, SaveRefused> {
     use we_checks::saves::SaveEffect;
-    let actor = we_fight::kernel::actor_of(sheet).map_err(|_| SaveRefused::Sheet)?;
+    let actor = we_fight::kernel::actor_of(sheet).map_err(SaveRefused::Sheet)?;
     let src = we_checks::dice::DiceSource::from_root(root, we_checks::dice::DiceScope::Scene);
-    let r = crate::fear::judge().save_fear(&actor, x, &src, key).map_err(|_| SaveRefused::Save)?;
+    let r = judge.save_fear(&actor, x, &src, key).map_err(SaveRefused::Save)?;
     Ok(match r.effect {
         SaveEffect::Panic => FearState::Panic,
         SaveEffect::Shaken => FearState::Shaken,
@@ -286,7 +304,7 @@ impl FightPorts for ScenePorts {
     }
     /// The body's aid rule (`we_body::Body::aid_by`, requests/we-body.md 10), see `aid_by_body_rule`.
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-        aid_by_body_rule(helper, patient, kind, rng)
+        aid_by_body_rule(&self.kernel.judge, helper, patient, kind, rng)
     }
     fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         self.kernel.fall_wound(sheet, height_m, surface, rng)
@@ -331,9 +349,9 @@ impl FightPorts for ScenePorts {
     /// in water), self_wounded{lethality} (worst wound of this moment by the body physics; one that
     /// threatens nothing, like a closed bruise, is no event), plus the space extras. No events: no fear
     /// check. x = fear_intensity + fear_shift, clamped to 0..100; one composure save on the stream the
-    /// fight gives (keyed by it per moment and actor). The fear already held in the scene is a floor, so
-    /// a fighter already in panic is in panic whatever a refused save would have said; below panic a
-    /// refused save stays a gap. A creature (no person id) keeps the kernel rule.
+    /// fight gives (keyed by it per moment and actor). The fear already held in the scene is a floor, also
+    /// when the check cannot be made (`unmade_fear_check`: a gap that names the actor and the error). A
+    /// creature (no person id) keeps the kernel rule.
     fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult> {
         let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
         let floor = |mut r: MoraleResult| {
@@ -342,11 +360,14 @@ impl FightPorts for ScenePorts {
             }
             Known::Value(r)
         };
-        let refused = |g: we_core::gap::Gap| if held == FearState::Panic { Known::Value(MoraleResult { effect: held, until_s: None }) } else { Known::Gap(g) };
+        let unmade = |code: &'static str, e: &dyn std::fmt::Display| self.unmade_fear_check(state, actor, Gap::new(code).about(format!("{actor}:{e}")));
         let (Some(pid), Some(sheet)) = (actor.person(), state.bodies.get(&actor)) else {
             return match self.kernel.morale(state, actor, events, rng) {
                 Known::Value(r) => floor(r),
-                Known::Gap(g) => refused(g),
+                Known::Gap(g) => {
+                    let g = if g.subject.is_some() { g } else { g.about(actor) };
+                    self.unmade_fear_check(state, actor, g)
+                }
             };
         };
         let my = state.sides.get(&actor);
@@ -378,19 +399,19 @@ impl FightPorts for ScenePorts {
         }
         let perceived: Vec<PerceivedMoraleEvent> = ev.into_iter().map(|kind| PerceivedMoraleEvent { perceiver: pid, kind }).collect();
         // every person of the scene has traits: one without is not in it, and nobody knows his nerve
-        let Some(tr) = self.traits.get(&actor).copied() else { return refused(we_core::gap::Gap::new("fight.morale.traits").about(actor)) };
+        let Some(tr) = self.traits.get(&actor).copied() else { return self.unmade_fear_check(state, actor, Gap::new("fight.morale.traits").about(actor)) };
         let coh = self.cohesion.get(&actor).copied().unwrap_or(0.0);
         let stress = self.stress.get(&actor).copied().unwrap_or(0);
         let base = match fear_intensity(pid, &perceived, &tr, stress, coh, &self.morale) {
             Ok(x) => x,
-            Err(_) => return refused(we_core::gap::Gap::new("fight.morale.intensity").about(actor)),
+            Err(e) => return unmade("fight.morale.intensity", &e),
         };
         let x = (base + self.shift.get(&actor).copied().unwrap_or(0.0)).clamp(0.0, 100.0);
         // a refused save says nothing about the fighter's nerve: unknown, not calm
-        let effect = match composure_save(sheet, x, rng, &we_checks::dice::RollKey::from_raw(rng.key())) {
+        let effect = match composure_save(&self.kernel.judge, sheet, x, rng, &we_checks::dice::RollKey::from_raw(rng.key())) {
             Ok(effect) => effect,
-            Err(SaveRefused::Sheet) => return refused(we_core::gap::Gap::new("fight.morale.sheet").about(actor)),
-            Err(SaveRefused::Save) => return refused(we_core::gap::Gap::new("fight.morale.save").about(actor)),
+            Err(SaveRefused::Sheet(e)) => return unmade("fight.morale.sheet", &e),
+            Err(SaveRefused::Save(e)) => return unmade("fight.morale.save", &e),
         };
         floor(MoraleResult { effect, until_s: None })
     }
@@ -406,7 +427,8 @@ impl FightPorts for ScenePorts {
 /// sheets the fight holds: the helper is the we-checks actor of his sheet and must be able to act, the
 /// patient must be alive; the aid takes the patient's worst bleeder (`we_fight::rescue::aid_target`, the
 /// rule of `Body::aid_target` on a sheet; the default fighters choose an aid by it too). Bandage: the
-/// helper's surgery check with an improvised tool (a fight bandage is no surgery tool), bleeding times
+/// helper's surgery check under the check rules of `judge` (the scene's, from `ScenePorts`) with an
+/// improvised tool (a fight bandage is no surgery tool), bleeding times
 /// `bandage_bleed_factor` of the wound's severity and the degree, treated >= dressing, done = success;
 /// the factor applies on a failed check too, as in the body. Tourniquet: every wound
 /// of that limb gets the tourniquet and stops bleeding. Press: bleeding times `PRESS_FACTOR`. Legs up:
@@ -414,7 +436,7 @@ impl FightPorts for ScenePorts {
 /// body through the `Effect::Aid` of each treated wound, which carries the degree of the check, and the
 /// body's own bleeding over the aid seconds is the world's body tick. A patient whose death shows only in
 /// his fight status is refused before the port is asked (`we_fight::rescue::aid`).
-pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
+pub fn aid_by_body_rule(judge: &we_checks::Judge, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
     use we_body::bleeding::{bandage_bleed_factor, IMPROVISED_QUALITY, PRESS_FACTOR};
     let no = |sheet: &ActorSheet, why: &str| Known::Value(AidResult { done: false, sheet: sheet.clone(), reason: we_contracts::actions::CodeKey::new(why).ok(), degree: None });
     let h = match we_fight::kernel::actor_of(helper) {
@@ -444,7 +466,7 @@ pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind
             let cctx = we_checks::CheckCtx { tool: Some(tool), ..we_checks::CheckCtx::default() };
             let src = we_checks::dice::DiceSource::from_root(rng, we_checks::dice::DiceScope::Fight);
             let key = we_checks::dice::RollKey::from_raw(rng.key());
-            let degree = match we_checks::Judge::standard().check(&h, SkillId::SURGERY, &src, &key, &cctx) {
+            let degree = match judge.check(&h, SkillId::SURGERY, &src, &key, &cctx) {
                 Ok(r) => r.degree(),
                 Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.check")),
             };
@@ -479,7 +501,7 @@ pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind
 /// the arena with a side becomes a combatant with its sheet, position and facing; beasts carry their
 /// natural weapons; the env takes the scene's light and footing. Replaces any fight already there.
 ///
-/// Two parts of the env stay empty on purpose (DECISIONS 26). `body`: the world body owns heat and cold
+/// Two parts of the env stay empty on purpose (DECISIONS 38). `body`: the world body owns heat and cold
 /// and steps in the scene's own environment (w3 3.15). `blow_db` / `ambient_db`: in a scene hearing alone
 /// does not make a fighter aware of a strike (s10 5.5 step 4), so the blow gives no sound signal.
 pub fn open_fight(s: &mut Scene) -> bool {
@@ -660,7 +682,8 @@ pub fn fight_moves(s: &Scene, moves: &Moves) -> BTreeMap<ActorId, Move> {
             continue;
         }
         let Some(k) = m.fight.as_ref().and_then(|k| MoveKey::new(k.clone()).ok()) else { continue };
-        // a holder on a hold order does not flee (w2 3.9): the move is dropped, he stands
+        // a holder on a hold order does not flee (w2 3.9): the move is dropped, he stands, and
+        // `run_moment` reports it (`society::refused_flights`)
         if k.as_str() == "flee" && crate::society::holds_ground(s, *a) {
             continue;
         }
@@ -815,8 +838,20 @@ fn flow_speed(data: &serde_json::Value) -> Option<f64> {
     }
 }
 
+/// The gaps of a fight moment (events of code `gap`: what is missing, about whom) as rows of
+/// `Scene.diag`, which the world logs. The subject is what the gap is about, else the actor of the
+/// event, else the scene.
+fn note_fight_gaps(s: &mut Scene, events: &[FightEvent]) {
+    for e in events.iter().filter(|e| e.code.as_str() == we_fight::codes::Code::Gap.key()) {
+        let text = |k: &str| e.data.get().get(k).and_then(|v| v.as_str());
+        let subject = text("about").map(str::to_string).or_else(|| e.actor.map(|a| a.to_string())).unwrap_or_else(|| s.key.clone());
+        s.gap(LinkId::Fight, text("what").unwrap_or("fight.gap_without_code"), subject);
+    }
+}
+
 /// Runs one fight moment in place: the new state replaces the scene's, positions are mirrored back,
-/// events become scene events and raw facts for the body link, effects leave the scene.
+/// events become scene events and raw facts for the body link, gaps become rows of `Scene.diag`,
+/// effects leave the scene.
 ///
 /// The body of a fighter who left the scene takes no part: what it does now happens elsewhere, so here it
 /// neither bleeds, faints, dies nor fears. The fight keeps it as it is, for the outcome counts it.
@@ -828,20 +863,25 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     state.bodies = here;
     let fm = fight_moves(s, moves);
     let ports = ScenePorts::of(s);
-    let r = resolve_in(s, &state, &fm, &ports);
+    let resolved = resolve_in(s, &state, &fm, &ports);
     // the attacks of the moment go to the scene's ledger (p6 8.1), for the world to keep
     for rec in ports.kernel.take_attacks().iter() {
         if let Err(e) = s.attacks.insert(rec.clone()) {
             s.gap(LinkId::Fight, "fight.attack_ledger", e.to_string());
         }
     }
-    let (r, dead) = match r {
+    for g in ports.gaps.take() {
+        let subject = g.subject.unwrap_or_else(|| s.key.clone());
+        s.gap(LinkId::Fight, g.code.as_str(), subject);
+    }
+    let (r, dead) = match resolved {
         Ok(x) => x,
         Err(e) => {
             s.gap(LinkId::Fight, "fight.resolve", e.to_string());
             return vec![];
         }
     };
+    note_fight_gaps(s, &r.events);
     let mut out = Vec::new();
     for (a, f) in &r.state.arena.facing {
         if let Some(x) = s.actors.get_mut(a) {
@@ -849,12 +889,6 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         }
     }
     for e in &r.events {
-        if e.code.as_str() == we_fight::Code::Gap.key() {
-            // the row carries only the code "gap": what was missing, and for whom, goes to the scene's gaps
-            let text = |k: &str| e.data.get().get(k).and_then(|v| v.as_str()).map(str::to_string);
-            let about = text("about").or_else(|| e.actor.map(|a| a.to_string())).unwrap_or_else(|| s.key.clone());
-            s.gap(LinkId::Fight, &text("what").unwrap_or_else(|| "fight.gap".to_string()), about);
-        }
         let target = e.target.as_ref().and_then(|t| t.actor());
         let p_hit = e.data.get().get("p_hit").and_then(|v| v.as_f64());
         // a water row names the body in the water as its actor, and its target is a zone or nothing: he is
@@ -869,6 +903,13 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             ev = ev.on(Target::Actor(t));
         }
         out.push(ev);
+        // A death the fight can explain (shock, a choke, cold, heat) says of what. A `died` row without
+        // a cause makes no `Death` event: the world then asks the body, and notes a gap if it is silent.
+        if e.code.as_str() == we_fight::codes::Code::Died.key() {
+            if let Some(cause) = e.data.get().get("cause").and_then(|v| v.as_str()) {
+                out.push(SceneEvent::new(SceneEventKind::Death { cause: DeathCause::Other(cause.to_string()) }, e.actor, s.moment));
+            }
+        }
     }
     // positions out of the arena are clamped back onto it; a fighter the fight let flee is off it
     let side = s.side_m;
@@ -888,6 +929,9 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         }
     }
     crate::society::note_fight_deeds(s, &r.events);
+    // a holder's dropped flight is a failure row of his own; last, because the forced phase (w3 3.12.1)
+    // is read from the head of the rows
+    out.extend(crate::society::refused_flights(s, moves, &r.events));
     s.effects.extend(r.effects);
     mirror_gear(s, &r.state);
     // what the fight used up (a bandage on a wound) is gone from the scene too, else `sync_gear` brings it back
@@ -1519,8 +1563,8 @@ mod tests {
         s.society.fear.insert(a, f64::NAN);
         assert!(open_fight(&mut s));
         run_moment(&mut s, &Moves::new());
-        assert!(s.has_gap_for("fight.morale.save", a), "{:?}", s.diag);
-        assert!(!s.has_gap_for("fight.morale.save", b), "{:?}", s.diag);
+        let told = |who: ActorId| s.diag.iter().any(|d| d.link == LinkId::Fight && d.code == "fight.morale.save" && d.subject.starts_with(&format!("{who}:")));
+        assert!(told(a) && !told(b), "{:?}", s.diag);
     }
 
     #[test]
@@ -1589,9 +1633,13 @@ mod tests {
         assert!(open_fight(&mut s));
         run_moment(&mut s, &Moves::new());
         let f = s.fight.as_ref().unwrap();
-        assert!(f.has_status(a, FightStatus::Panic) && !s.has_gap_for("fight.morale.save", a), "no save calms a panic: {:?}", s.diag);
-        // shaken may become panic or not: that is unknown
-        assert!(!f.has_status(b, FightStatus::Panic) && s.has_gap_for("fight.morale.save", b), "{:?}", s.diag);
+        assert!(f.has_status(a, FightStatus::Panic), "no save calms a panic");
+        // shaken may become panic or not: that is unknown, and he stays shaken
+        assert!(!f.has_status(b, FightStatus::Panic));
+        // neither save was made: both are told (DECISIONS 29)
+        for x in [a, b] {
+            assert!(s.diag.iter().any(|d| d.code == "fight.morale.save" && d.subject.starts_with(&format!("{x}:"))), "{x}: {:?}", s.diag);
+        }
     }
 
     /// Person 1 with a spear strikes person 2 from `gap_m` south of him in a scene that has percepts;
@@ -1919,5 +1967,205 @@ mod tests {
             by_status(s, b);
             s.fight.as_mut().unwrap().grabbed.insert(a, Grab { target: b, what: GrabWhat::Body, item: None });
         }), "nor does it feel a grip");
+    }
+
+    /// A fight in the dark (a morale event for everybody) with a fear shift that is no number for
+    /// fighters 1..=3, so that their saves are refused: 1 holds a panic, 2 holds no fear, 3 is shaken.
+    fn unmade_saves() -> (Scene, [ActorId; 3]) {
+        let mut s = scene("morale_unmade");
+        if let Some(e) = s.env.as_mut() {
+            e.lux = 0.0;
+        }
+        let ids = [add_side(&mut s, 1, 4.0, 5.0, 1), add_side(&mut s, 2, 4.0, 9.0, 1), add_side(&mut s, 3, 16.0, 5.0, 2)];
+        for (a, fear) in ids.iter().zip([FearState::Panic, FearState::Steady, FearState::Shaken]) {
+            s.actor_mut(*a).unwrap().fear = fear;
+            s.society.fear.insert(*a, f64::NAN);
+        }
+        assert!(open_fight(&mut s));
+        (s, ids)
+    }
+
+    /// Review pass 2 (DECISIONS 29): a fear save of a fight that cannot be made is a row of
+    /// `Scene.diag` for each actor, and the fear the actor holds stays in force.
+    #[test]
+    fn an_unmade_fight_fear_save_is_noted_and_keeps_the_held_fear() {
+        let (mut s, [panicked, steady, shaken]) = unmade_saves();
+        let events = run_moment(&mut s, &Moves::new());
+        let rows: Vec<&str> = s.diag.iter().filter(|d| d.link == LinkId::Fight && d.code == "fight.morale.save").map(|d| d.subject.as_str()).collect();
+        assert_eq!(rows.len(), 3, "{:?}", s.diag);
+        for a in [panicked, steady, shaken] {
+            assert_eq!(rows.iter().filter(|r| r.starts_with(&format!("{a}:"))).count(), 1, "{a}: {rows:?}");
+        }
+        let fears = |a: ActorId| -> Vec<(&str, bool)> {
+            events
+                .iter()
+                .filter(|e| e.actor == Some(a))
+                .filter_map(|e| match &e.kind {
+                    SceneEventKind::Fight { code, forced, .. } if ["panic", "shaken", "steady"].contains(&code.as_str()) => Some((code.as_str(), *forced)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(fears(panicked), vec![("panic", true)]);
+        assert_eq!(fears(steady), vec![]);
+        assert_eq!(fears(shaken), vec![("shaken", false)]);
+        assert!(s.fight.as_ref().unwrap().has_status(panicked, FightStatus::Panic));
+    }
+
+    /// The same for a sheet that gives no body (mass 0): the gap is that of the sheet, and a held
+    /// panic still makes the actor flee.
+    #[test]
+    fn a_fighter_without_a_body_leaves_the_sheet_gap_and_keeps_its_panic() {
+        let mut s = scene("morale_no_body");
+        if let Some(e) = s.env.as_mut() {
+            e.lux = 0.0;
+        }
+        let ids = [add_side(&mut s, 1, 4.0, 5.0, 1), add_side(&mut s, 2, 16.0, 5.0, 2)];
+        for (a, fear) in ids.iter().zip([FearState::Panic, FearState::Steady]) {
+            let x = s.actor_mut(*a).unwrap();
+            x.sheet.mass_kg = 0.0;
+            x.fear = fear;
+        }
+        assert!(open_fight(&mut s));
+        run_moment(&mut s, &Moves::new());
+        assert!(s.has_gap("fight.morale.sheet"), "{:?}", s.diag);
+        for a in ids {
+            let who = format!("{a}:");
+            assert!(s.diag.iter().any(|d| d.code == "fight.morale.sheet" && d.subject.starts_with(&who)), "{a}: {:?}", s.diag);
+        }
+        let f = s.fight.as_ref().unwrap();
+        assert!(f.has_status(ids[0], FightStatus::Panic));
+        assert!(f.forced.get(&ids[0]).is_some_and(|m| m.cause == ForcedCause::Panic), "{:?}", f.forced);
+        assert!(!f.has_status(ids[1], FightStatus::Panic));
+    }
+
+    /// The same for a creature, whose check is the kernel rule: two enemies against one give it a
+    /// fear to save against, and a sheet without a body refuses the save. The port is asked directly
+    /// for the subject of the gap, because the forced phase of the moment notes the same code about
+    /// the same actor (its vital status needs the body too).
+    #[test]
+    fn a_creature_without_a_body_names_itself_in_the_gap_and_keeps_its_panic() {
+        for held in [FearState::Panic, FearState::Steady] {
+            let mut s = scene("morale_beast_no_body");
+            add_side(&mut s, 1, 4.0, 5.0, 1);
+            add_side(&mut s, 2, 4.0, 9.0, 1);
+            let beast = ActorId::Creature(we_core::id::CreatureId(3));
+            let mut a = crate::scene::SceneActor::person(beast, Xy::new(16.0, 5.0));
+            a.beast = Some(crate::scene::BeastInfo::default());
+            a.hands = vec![];
+            a.side = Some(SideId(2));
+            a.sheet.mass_kg = 0.0;
+            a.fear = held;
+            s.actors.insert(beast, a);
+            assert!(open_fight(&mut s));
+
+            let ports = ScenePorts::of(&s);
+            let answer = ports.morale(s.fight.as_ref().unwrap(), beast, &[], Stream::root(WorldSeed(1)));
+            let kept = ports.gaps.take();
+            let gap = if held == FearState::Panic {
+                assert_eq!(kept.len(), 1, "{kept:?}");
+                kept.first()
+            } else {
+                assert!(kept.is_empty(), "{kept:?}");
+                answer.gap()
+            };
+            let gap = gap.unwrap_or_else(|| panic!("{held:?}: no gap in {answer:?}"));
+            assert!(gap.code.as_str().starts_with("checks."), "{gap:?}");
+            assert_eq!(gap.subject, Some(beast.to_string()), "{gap:?}");
+
+            run_moment(&mut s, &Moves::new());
+            assert!(s.diag.iter().any(|d| d.link == LinkId::Fight && d.code == gap.code.as_str() && d.subject == beast.to_string()), "{:?}", s.diag);
+            let f = s.fight.as_ref().unwrap();
+            assert_eq!(f.has_status(beast, FightStatus::Panic), held == FearState::Panic, "{held:?}: {:?}", f.status);
+            assert_eq!(f.forced.get(&beast).is_some_and(|m| m.cause == ForcedCause::Panic), held == FearState::Panic, "{held:?}: {:?}", f.forced);
+        }
+    }
+
+    /// A check that was not made does not calm a panic of the fight down to the weaker held fear.
+    #[test]
+    fn an_unmade_fear_save_leaves_a_panic_of_the_fight() {
+        let (mut s, [_, _, shaken]) = unmade_saves();
+        s.fight.as_mut().unwrap().status.entry(shaken).or_default().insert(FightStatus::Panic);
+        let answer = ScenePorts::of(&s).morale(s.fight.as_ref().unwrap(), shaken, &[], Stream::root(WorldSeed(1)));
+        assert_eq!(answer.gap().map(|g| g.code.as_str()), Some("fight.morale.save"));
+    }
+
+    /// Who died in the events of a moment, and of what.
+    fn deaths(events: &[SceneEvent]) -> Vec<(Option<ActorId>, DeathCause)> {
+        events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                SceneEventKind::Death { cause } => Some((e.actor, cause.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Review pass 4: a choke held longer than a body bears kills, and the scene is told of what.
+    #[test]
+    fn a_choke_that_kills_is_a_death_with_its_cause() {
+        use we_fight::{kernel::CHOKE_DEATH_S, MoveKind};
+        let mut s = scene("choke_death");
+        s.step_s = CHOKE_DEATH_S + 60.0;
+        let holder = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let held = add_side(&mut s, 2, 5.5, 5.0, 2);
+        for k in [cond::GRABBED, cond::PRONE, cond::FAINTED] {
+            s.actor_mut(held).unwrap().sheet.conditions.insert(ConditionKey::new(k).unwrap(), SheetCondition { level: 1, until_s: None });
+        }
+        assert!(open_fight(&mut s));
+        s.fight.as_mut().unwrap().grabbed.insert(holder, Grab { target: held, what: GrabWhat::Body, item: None });
+        let mut m = Moves::new();
+        let keep = MoveKind::Keep.move_key().as_str().to_string();
+        m.insert(holder, crate::scene::MoveRec { fight: Some(keep), target: Target::Actor(held), ..Default::default() });
+        let ev = run_moment(&mut s, &m);
+        assert_eq!(deaths(&ev), vec![(Some(held), DeathCause::Other("asphyxia".to_string()))], "{ev:?}");
+        assert!(!s.actors[&held].alive);
+    }
+
+    /// A fighter whose core falls below the line of death by cold dies of what the body model calls
+    /// it (`we_body::DeathCause::Hypothermia`), not of the name of the fight phase that noticed it.
+    #[test]
+    fn a_death_by_cold_in_a_fight_is_hypothermia() {
+        use we_fight::kernel::DEATH_CORE_C;
+        let mut s = scene("cold_death");
+        s.step_s = 3600.0;
+        add_side(&mut s, 1, 5.0, 5.0, 1);
+        let cold = add_side(&mut s, 2, 15.0, 5.0, 2);
+        s.actor_mut(cold).unwrap().sheet.body.core_c = Some(DEATH_CORE_C + 0.5);
+        assert!(open_fight(&mut s));
+        // `open_fight` leaves the air of the fight's body env unset, so the test sets it
+        s.fight.as_mut().unwrap().env.body.air_c = Some(-30.0);
+        let ev = run_moment(&mut s, &Moves::new());
+        assert_eq!(deaths(&ev), vec![(Some(cold), DeathCause::Other("hypothermia".to_string()))], "{ev:?}");
+        assert!(!s.actors[&cold].alive);
+    }
+
+    /// Every gap event of a fight moment is noted: about what it names, else about its actor, else
+    /// about the scene; other events are not.
+    #[test]
+    fn gap_events_of_a_fight_become_diag_rows() {
+        let mut s = scene("fight_gaps");
+        let event = |code: &str, actor: Option<ActorId>, data: serde_json::Value| FightEvent {
+            code: we_contracts::actions::CodeKey::new(code).unwrap(),
+            actor,
+            target: None,
+            forced: false,
+            part: None,
+            sound: None,
+            moment: 0,
+            data: SimpleValue::new(data).unwrap(),
+        };
+        let who = pid(1);
+        let events = [
+            event("gap", Some(who), serde_json::json!({"what": "fight.edge.drop_m", "about": "zone 4"})),
+            event("gap", Some(who), serde_json::json!({"what": "fight.position", "about": null})),
+            event("gap", None, serde_json::json!({"what": "fight.no_sheet", "about": null})),
+            event("hit", Some(who), serde_json::json!({"what": "not a gap"})),
+        ];
+        note_fight_gaps(&mut s, &events);
+        assert!(s.has_gap_for("fight.edge.drop_m", "zone 4"), "{:?}", s.diag);
+        assert!(s.has_gap_for("fight.position", who), "{:?}", s.diag);
+        assert!(s.has_gap_for("fight.no_sheet", "fight_gaps"), "{:?}", s.diag);
+        assert_eq!(s.diag.len(), 3, "{:?}", s.diag);
     }
 }

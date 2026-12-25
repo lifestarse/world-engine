@@ -91,6 +91,9 @@ enum CivEventKind {                         // Python Russian strings; MINOR = W
     Contact, Colony, ColonyLost, Secession, Empire, EmpireFell, GiftAbsorbed,
 }
 struct CivEvent { age: f64 /*years since epoch start*/, kind: CivEventKind, what: CivEventArg /*node list, colony key, count*/ }
+// Rust: `arg: u64` = colony index for Colony / ColonyLost / Secession, planet id of the target for Contact, gift index for
+// GiftAbsorbed. Extinction: cause code, 0 exhaustion (no shock before it), 1 war, 2 epidemic, 3 climate, 4 fall, 5 mass extinction.
+// Loss: no cause code, 1 = faded after a species change, 0 = lost in a shock or in the mass extinction. 0 for every other kind
 
 struct Colony { to: TargetKey, system: SystemKey, ly: f64, start: f64, end: f64, limit: f64,
                 free: Option<f64> /*seceded at*/, kid: SpeciesId, r: f64, k: f64, natives: bool, speed: f64 }
@@ -262,9 +265,11 @@ Inputs: planet surface columns, PlanetConditions, Biosphere species, epoch index
 1. Land cells = non-sea cells (all cells if none). Area-weighted means over them (weight = cell area fraction):
    `metal = clamp(2 * mean(max(res_iron, res_copper, res_tin)), 0, 1)`; `fuel = clamp(3 * mean(res_coal), 0, 1)`;
    `fertile = clamp(mean(res_fertile_soil), 0, 1)`.
-2. Body per species: human -> `(grip 0.9, cap 16)`; otherwise `u = keyed [civ.body](species_id)`,
-   `grip = 0.3 + 0.6u`, `cap = 12 + floor(5u)` if the species uses fire else 9. (SpeciesProfile has no grip/tech ceiling;
-   [NEW] when s03/s06 give the species a manipulator grade and a tech ceiling, read those instead.)
+2. Body per species. Python: human -> `(grip 0.9, cap 16)`; otherwise `u = keyed [civ.body](species_id)`,
+   `grip = 0.3 + 0.6u`, `cap = 12 + floor(5u)` if the species uses fire else 9 (its SpeciesProfile has no grip or tech
+   ceiling). [NEW] (DECISIONS.md 41) Rust: `grip = SpeciesProfile.manipulator`, `cap = SpeciesProfile.tech_cap` for every
+   species, humans included (s03 3.30, 3.31); no keyed draw and no human special case. A species without a body has no
+   capability: cap 0, bio 0.
 3. Tags: Land = any species not water-dwelling; Water = any water-dwelling; Fire = any species uses fire and
    `pO2 >= FIRE_MIN_O2_BAR (0.10)`; Metal = (metal >= 0.3 && Land) || Vents; Fuel = fuel >= 0.22 && Land;
    Rare = `unit[civ.res](planet, e / RUIN_EPOCHS, "rare")^1.2 >= 0.25` (rare stock changes only every 3 epochs);
@@ -273,7 +278,8 @@ Inputs: planet surface columns, PlanetConditions, Biosphere species, epoch index
    Air = pressure_bar >= 0.5 && Land; Vents = any underground species.
 4. `cap = max body cap`; `bio = max bio_limit(grip)` if Bio else 0; `ban = body_ban(cap, bio)`;
    lead = first of lead_order (descending share, then species id); `growth = mean clamp(25 / maturity_y, 0.3, 1.4)`;
-   `drive = exp((unit[civ.drive](planet, e) - 0.5) * 2.4)` (0.30..3.32); war = plague = 1.0; life = mean lifespan_y.
+   `drive = exp((unit[civ.drive](planet, e) - 0.5) * 2.4)` (0.30..3.32); war = plague = 1.0
+   (species-blind, still open: bug C-6); life = mean lifespan_y.
 
 #### C.3.2 simulate(seed, ident, profile, span, heritage, gifts, targets, minds, start, doom) -> Chronicle
 
@@ -337,7 +343,8 @@ Step loop, `year = 0`, while `year < span`:
 12. `if pop < VIABLE`: `pop = 0; mask = 0; extinct = year`; event Extinction(doom if doomed else last cause).
 13. Deliver queued arrivals with arrival age <= year (events Contact / Colony at their arrival age).
 14. If extinct: write a final frame (pop 0, mask 0, trade 0, held count) and stop.
-15. Space (only when a target provider is given; Python production passes none - bug C-3): see C.3.4.
+15. Space (only when a target provider is given; Python production passes none - bug C-3; [NEW] Rust: only when
+    `ChronicleConfig.space` is on): see C.3.4.
 16. Gifts: see C.3.5.
 17. `ever |= mask`. Write a frame if mask changed since the last frame, or `year - last_frame >= FRAME_YEARS`, or
     `|pop / max(frame_pop, 1e-9) - 1| > 0.3`, or `year >= span`.
@@ -366,12 +373,34 @@ ineq0, held 0). Unfinished colonies (end = inf) end at `span + (0.2 + unit[civ.t
 
 Runs when `(mask & SHIPS != 0 || colonies non-empty) && targets present`. `targets()` is fetched once: list of
 `{key, path, system, ly, same: bool (same star system), born, dies, ocean: Option<bool>}`; `minds(target, abs_year) -> bool`.
+[NEW] (DECISIONS.md 41) In Rust the targets come through the port `civ::space::TargetProvider`, set with
+`SocietyEngine::with_targets`. we-society has no provider of its own outside its tests; `ChronicleConfig.space` on without one is the
+error `NoTargetProvider`, and a provider that cannot list its targets fails the query (`TargetError`): never an empty or invented sky.
+* Target record `SpaceTarget {key, path, system, ly, same, born, dies, ocean, minds_from}`: `key` = planet id, `path` = its address
+  path, `system` = its star system, `born` / `dies` = absolute years, `minds_from: Option` = absolute year from which the target
+  can have minds of its own (None = never).
+* `targets(world)` lists every candidate, nearest first; it is asked once per world and cached. `minds(world, target, abs_year) -> bool`
+  is asked at the arrival year `start + arrive`, not at the launch year, and is the only answer about natives: `minds_from` alone does
+  not decide it.
+* Implementation: `CosmosTargets` in we-world over we-cosmos (we-society does not depend on we-cosmos). Targets = planets with a
+  biosphere, in the home system and in the systems within 60 ly (`TARGET_RADIUS_LY` [NEW, unverified]), whose life window overlaps
+  the home mind window; sorted by (ly, key). `born` / `dies` = start and end of the biosphere. `minds` =
+  `minds_from <= abs_year <= dies` and the species count of the target's life epoch at that year is not 0.
+* `ocean` = Some(true) at a sea share `>= OCEAN_WORLD` (0.92: no land body plan), Some(false) below `WET` (0.25: too little sea for
+  any aquatic body plan), None between them, where both find room (limits of s03 3.28 and 3.29). The sea share is a coarse one: the
+  planet's surface generated at grid subdivision 2 (162 cells, `PlanetCosmosService::coarse_sea_fraction`), so that a whole neighbourhood
+  can be scanned. It approximates `PlanetConditions.sea_fraction`, which comes from the grid of the service (default
+  subdivision 5), and equals it only when the service itself runs at subdivision 2. Accepted: near either limit the flag can
+  disagree with the target's own conditions, e.g. Some(true) for a planet whose conditions still allow land life.
+
+Steps:
 * `held` = colonies not seceded with end > year (snapshot before this step's launches).
 * Launch if `SHIPS known && possible & SHIPS && colonies < 32 && targets non-empty && rnd() < min(0.5, dt 2.5e-4 stab (0.4 + pop))`:
   `star = Starships known`; `speed = min(LIGHT_MAX, (0.004 + 0.012 max(0, energy - 8)) × (5 if star else 1))`; candidates =
   targets with `(star || same)`, key unused, `born <= start + year < dies`, and `ocean` unset or equal to "lead is water-dwelling";
   if star: first 6 foreign + first 2 same-system; truncate to 8; pick `floor(rnd() × n)`; `arrive = year + ly / speed`; valid if
-  `born <= start + arrive <= dies`. `natives = minds(t, start + arrive)`; natives -> `encounters += 1`, queued Contact. Colonise if
+  `born <= start + arrive <= dies`. `natives = minds(t, start + arrive)`; natives -> `encounters += 1`, queued Contact (carries the target
+  key: the planet need not become a colony). Colonise if
   `!natives || rnd() < 0.4` (draw only when natives): colony `{start: arrive, end: inf, limit: dies - start, r: 0.5 + rnd(),
   k: 2e5 + 4e7 rnd()^3, kid: lead}`; `reach = max(reach, 1 if same else 2)`; queued Colony; arrivals kept sorted.
 * Each live colony (start <= year < end): lost if `rnd() < min(0.3, dt 1.5e-5 (1 + 6 (1 - stab)))` (`end = year`, ColonyLost);
@@ -438,7 +467,7 @@ pub enum TechConfig {
     Schedule { initial: TechTier, changes: Vec<(Year, TechTier)> },   // strictly increasing years; regress allowed
     Chronicle(ChronicleConfig),                            // part C simulation (opt-in until calibrated, see 8b)
 }
-pub struct ChronicleConfig { pub gifts: Vec<Gift>, pub space: bool /*C.3.4 on; needs a TargetProvider*/, pub doom: bool /*bug C-3 fix*/ }
+pub struct ChronicleConfig { pub gifts: Vec<Gift>, pub space: bool /*C.3.4 on; [NEW] needs a TargetProvider (we-world CosmosTargets over we-cosmos), error without one*/, pub doom: bool /*bug C-3 fix*/ }
 
 /// Built once per world from WorldConfig.tech + planet + biosphere; pure; memoises chronicles internally.
 pub struct Civ { /* config, planet ref, profiles per epoch, chronicle cache */ }
@@ -462,7 +491,8 @@ impl Civ {
 Rules:
 1. **Fire cap in every mode** (moved here from polity normalize_tech): if the species cannot use fire on this planet
    (`species.fire && habitat != water && pO2 >= 0.10` is false), `tech_tier` returns `min(tier, Neolithic)`. Parts A and B no
-   longer apply their own cap.
+   longer apply their own cap. The rule stands above the body ceiling: a fire-less species with tech_cap 2 (aquatic, hydrothermal
+   vents, s03 8.10) is still Neolithic; the cap only limits `known` and `rung` (DECISIONS.md 41).
 2. **Fixed**: same tier for every species and year (the species argument only feeds the fire cap).
 3. **Schedule**: tier = `initial` before the first change, else the tier of the last change with `year_c <= year`.
 4. **Chronicle**: tier = `TechTier::from_rung(rung(mask(age), cap, bio))` for the epoch of the year, except that each change of
@@ -471,6 +501,7 @@ Rules:
    readers check population, not tier, for emptiness.
 5. **Species**: Chronicle mode simulates one aggregate civilisation per planet (Python); every species gets the same rung
    capped by its own body (`cap`, `bio` of that species rather than the planet maximum - [NEW], Python uses the planet maximum).
+   [NEW] A species id the world does not have has no body and no fire: Neolithic, rung 0.
 6. **Genesis** (s01 4.2 `GenesisSpec.tech`): Python `first_home` builds the genesis map at `spec.tech` directly. Rust: in Fixed
    and Schedule mode the genesis year must satisfy `tech_tier(species, year) == spec.tech` (error otherwise); in Chronicle mode
    the genesis search (w1 3.x) walks candidate planets/years until it does.
@@ -699,15 +730,38 @@ pub enum AddressKind { Hearten, Hold, Charge, Intimidate, Incite }
 // EFFECT (fear change per success degree, degree capped at 3): Hearten -10, Hold -6, Charge -8, Intimidate +10, Incite -4
 // TIE_EFFECT on agreement: Hearten respect+3; Hold respect+2; Charge respect+3; Intimidate fear+5 grudge+3; Incite trust+2
 pub struct Hearer { pub id: PersonId, pub trust: i32 /*-100..100 toward speaker*/, pub conformity_t: f64 /*T-score*/,
-                    pub heard: bool /*default true*/, pub understood: bool }
-pub struct AddressResult { pub fear: f64, pub ties: BTreeMap<TieScale, i32>, pub outcome: PersuadeOutcome /*or NotHeard*/, pub agreed: bool }
+                    pub heard: bool /*default true*/, pub understood: bool,
+                    pub refusals: u32 /*[NEW] earlier refusals of this speaker's address of this kind (E-5)*/ }
+pub struct AddressResult { pub fear: f64, pub ties: BTreeMap<TieScale, i32>,
+                           pub outcome: AddressOutcome /*Agreed | Refused | NoWords (p6 CannotCommunicate) | NotHeard*/, pub agreed: bool,
+                           pub refusals: u32 /*[NEW] count after this address; the scene keeps it per (speaker, hearer, kind), DECISIONS.md 41*/ }
+/// [NEW] (DECISIONS.md 41) the persuasion check, implemented above we-society
+pub trait Persuader { fn persuade(&self, hearer: &Hearer, grounds: &[Ground], topic: &str, cost: u32) -> Result<PersuadeVerdict, PersuadeError>; }
+pub struct PersuadeVerdict { pub agreed: bool, pub refused: bool /*a real refusal; false when no words could pass*/, pub degree: i32 }
+pub enum PersuadeError { NoSheet(ActorId), Check(String) }
 ~~~
-`address_group(speaker, status_weight, hearers, kind, dice, key)` (persuade = p6 `persuade`, called directly in Rust):
+`address_group(speaker, status_weight, hearers, kind, dice, key)` (persuade = p6 `persuade`; [NEW] in Rust it arrives through the
+`Persuader` trait, see below):
 reached = heard && understood; `crowd = |reached| > 1`. For each reached hearer: grounds = [(GROUND[kind], "status",
 clamp(status_weight, 0, 1))] + if crowd [(Argument, "crowd", Φ((conformity - 50) / 10))] (social proof, Cialdini 1984);
 attitude = (trust, no refusals); ask = (topic "address:kind", COST[kind]); `degree = check.degree or (1 if agreed else 0)`;
 `k = clamp(degree, 1, 3)` if agreed else 0; `fear = EFFECT[kind] × k`; ties = TIE_EFFECT[kind] if k > 0. Not reached ->
 (0, {}, NotHeard, false). Results are adjustments for morale and ties, not commands.
+
+[NEW] (DECISIONS.md 41) Rust: `address_group(status_weight, hearers, kind, &dyn Persuader) -> Result<BTreeMap<ActorId, AddressResult>,
+PersuadeError>`. we-society does not depend on we-checks; speaker, dice and key live in the persuader.
+* Implementation: `ChecksPersuader` in we-links over the we-checks `persuade` check, with the check sheets of the speaker and of every
+  reached hearer, the scene dice, and one roll per hearer keyed under the key of the address.
+* A missing sheet is `NoSheet`, an input the check rejects is `Check`. Either fails the whole address: no hearer gets a made-up verdict.
+  The scene records a gap and refuses the action. An unreached hearer is not asked about.
+* The attitude is (trust, standing refusal with `attempts = refusals` when that is > 0), so each earlier refusal costs the repeat penalty
+  of p6. Only the number of refusals stands: the rejected grounds are not remembered, so the same grounds (status, crowd) may be tried
+  again. A refusal adds 1 to the count; agreement, NotHeard and an attempt stopped by a speech barrier (p6
+  CannotCommunicate, `refused = false`, outcome `NoWords`) leave it as it was.
+* A sleeping hearer is not reached. `conformity_t` is the hearer's conformity trait (s07 3.1); a creature has no traits and counts as
+  T 50, with the gap `society.address.no_traits`.
+* The scene counts refusals per (speaker, hearer, kind): a refusal given to one speaker, or to one kind of address, makes no other
+  speaker's address and no other kind harder. Only counts > 0 are stored.
 
 ### E.5 Scene society: side signs from people, scene groups
 
@@ -812,7 +866,9 @@ RAIL_TIERS (`minutes = max(1, ceil(km / 120 × 60))`), else walking at `4.2 × 1
 ### F.4 Genesis home (Python first_home / first_map; Rust `genesis_home` / `genesis_map`, s01 4.2)
 
 1. The genesis species must be in the biosphere (Python: an ordinary human, else error). Tier = `spec.tech` capped by fire;
-   error if the map at that tier has no sites ("planet cannot hold the requested tech").
+   error if the map at that tier has no sites ("planet cannot hold the requested tech"). [NEW] (DECISIONS.md 41) The genesis
+   species is the lead species of the genesis map (grid, tier, history) at the home year and at every other year, whatever its
+   share; other species are counted in its settlements by affinity (F.2 step 3).
 2. Population anchor: `total = round(8.2e9 × land_km2 / 1.49e8)` (Earth 2026 density on land, 55.0 per km2) for the genesis year;
    [NEW] generalise to `civ_people` / Emergent capacity for tiers other than Modern. The pair (total, sim world population) is
    remembered; `genesis_map` at another year uses `total × pop(year) / pop(home_year)` so the same countries and settlements
@@ -902,8 +958,8 @@ pub fn reaches(o: &Order, heard: &BTreeMap<PersonId, HearLevel>, understood: &dy
 pub fn relation_of(groups: &[GroupSpec], giver: &PersonId, receiver: &PersonId) -> Option<CommandRelation>;
 pub fn tally(o: &EngagementOutcome, groups: &[GroupSpec]) -> Tally;
 pub fn war_delta(t: &Tally, side_state: &BTreeMap<SideId, StateId>, war: (StateId, StateId), armies: &BTreeMap<StateId, u64>) -> WarDelta;
-pub fn address_group(speaker: &CheckSheet, status_w: f64, hearers: &[(Hearer, &CheckSheet)], kind: AddressKind,
-                     dice: &dyn DiceSource, key: &CheckKey) -> BTreeMap<PersonId, AddressResult>;
+pub fn address_group(status_w: f64, hearers: &[Hearer], kind: AddressKind,
+                     persuader: &dyn Persuader) -> Result<BTreeMap<ActorId, AddressResult>, PersuadeError>;   // [NEW] E.4
 pub fn side_specs(members: &BTreeMap<SideId, Vec<Vec<SideSign>>>, tasks: &BTreeMap<SideId, TaskKey>) -> BTreeMap<SideId, SideSpec>;
 pub fn build_groups(roles: &[(PersonId, SideId, GroupId)], scores: &BTreeMap<PersonId, f64>) -> BTreeMap<GroupId, GroupSpec>;
 // --- service (F): implements s01 trait Society ----------------------------------------------------------------
@@ -982,15 +1038,21 @@ C - civ:
    chain, not a reset).
 3. **C-3 Dead branches in production.** `civ_link` passes `targets = None, minds = None, doom = None`; `end_star` is an unused
    parameter. Colonies, empires, encounters and end-of-epoch mass extinctions never happen in a real world. Rust: `doom` from the
-   life subsystem's epoch end (cause known there), space behind `ChronicleConfig.space` with a `TargetProvider` from `we-cosmos`
-   (off in version 1: one planet per world, open question 7).
+   life subsystem's epoch end (cause known there), space behind `ChronicleConfig.space` with a `TargetProvider`:
+   [NEW] (DECISIONS.md 41) `CosmosTargets` in we-world over we-cosmos (C.3.4), an error when space is on without a provider
+   (off by default in version 1: one planet per world, open question 7).
 4. **C-4 Sequential stream.** One xorshift64* stream per epoch, consumed conditionally (discovery draws only with candidates,
    the natives draw only when natives exist, etc.): any change shifts everything after it. Rust: addressed draws (8b-C2).
 5. **C-5 Uncapped rungs in bookkeeping.** `mark`, `peak` and `declined` use `rung(mask)` without the body caps; `overview` caps
    machines but not bio. Rust: one `rung_for(profile)` everywhere.
 6. **C-6 Species-blind parameters.** `war = plague = 1.0` and `cities = true` in civ_link (tree.profile had per-species values);
-   grip and tech ceiling of non-human species are hashed from the id, not derived from the body. Rust: read from s03/s06 species
-   traits when present; keep the hash fallback.
+   grip and tech ceiling of non-human species are hashed from the id, not derived from the body. Rust: read all of them from the
+   s03/s06 species traits.
+   * Grip and tech ceiling: done, [NEW] (DECISIONS.md 41) from `SpeciesProfile.manipulator` and `tech_cap`, which every profile
+     carries (C.3.1 step 2); the hash fallback is not kept.
+   * War, plague and cities: OPEN. The chronicle still uses 1.0, 1.0 and "always" for every species (C.3.1 steps 3 and 4). The s03
+     3.30 species record has `war` and `plague` (Castes: 1.3 and 1.3), but `SpeciesProfile` does not carry them; read them once it
+     does. s03 has no trait that says whether a species builds cities, so that one needs a rule there first.
 7. **C-7 Fire cap applied late and only to the tier.** A fire-less bio-path species can reach rung 11, yet its polity tier is
    forced to Neolithic by `normalize_tech` in another module. Rust: the cap lives in `tech_tier` (C.5 rule 1); optional bio
    tiers (8b-C4).
@@ -1029,8 +1091,10 @@ E - muster, command, engagement:
    go negative; with 3+ sides only the best two are compared. Rust: one outcome per person (`Stayed | Dead | Fled | Captured` plus a
    `wounded` flag), membership deduplicated, winner = strict minimum over all sides.
 5. **E-5 Address results are not cumulative.** `address_group` builds a fresh attitude (no refusals) for every call and discards
-   the updated attitude persuade returns, so repeated exhortations never wear out; the incite target is not modelled. Rust: thread
-   the listener's `Attitude` from person state and write it back; `Incite` takes a target.
+   the updated attitude persuade returns, so repeated exhortations never wear out; the incite target is not modelled. Rust: [NEW]
+   (DECISIONS.md 41) the check arrives through the `Persuader` trait, implemented in we-links over we-checks `persuade` (E.4); a missing
+   sheet is an error. Refusals are counted per (speaker, hearer, kind) in the scene, given to the check as the standing refusal and
+   written back after the address. `Incite` takes a target (still open: the scene addresses the whole own side).
 6. **E-6 Fragile side signs.** Side signs are the intersection over all members: one person without the banner hides it for the
    whole side. Rust: signs held by at least a share of the side (config, default 0.6).
 7. **E-7 Relations only from "fighting".** Allies never appear and the polity war state is ignored (w1 3.23 compensates). Rust:

@@ -39,8 +39,8 @@ pub struct EnvCache {
 
 /// Default standing height when a body has none, m (\[NEW\] \[unverified\]).
 pub const DEFAULT_HEIGHT_M: f64 = 1.7;
-/// Sight of an observer for the seating range (\[NEW\] \[unverified\]: normal acuity, the
-/// observer's own senses are read by the perception pass, not at the open).
+/// Sight of an observer whose own acuity is unknown (no body, or the senses refuse the view) for
+/// the seating range (\[NEW\] \[unverified\]: normal acuity).
 pub const SEAT_SIGHT: f64 = 1.0;
 
 /// The fight keeps the head of this world body under water for its next step
@@ -61,6 +61,15 @@ pub(crate) fn put_under(scene: &Scene, a: ActorId, b: &Body, fight_move: Option<
     } else {
         under && b.water.head != HeadPos::Under
     }
+}
+
+/// The sky over a point at an instant, in a world with a planet model (`Engine::outdoor_sky`).
+struct OutdoorSky {
+    wx: we_sim::EngineWeather,
+    hour: we_environ::weather::WeatherHour,
+    view: we_sky::light::SkyView,
+    /// Outdoor light, lx.
+    lux: f64,
 }
 
 /// A pursuit to open after a fight scene closed in flight (w3 8.10).
@@ -102,28 +111,14 @@ impl<S: EventStore> Engine<S> {
             }
             return;
         };
-        let wx = we_sim::EngineWeather::from_model(&model, self.st.epoch);
-        let Some(h) = wx.hour(lat, lon, at) else {
-            self.gap("world.scene.env", "no weather hour");
-            return;
-        };
-        let wh = we_environ::weather::WeatherHour::from(&h);
-        let t = self.st.epoch.seconds(at);
-        let view = match we_sky::light::sky_view(&model.sky, lat, lon, t) {
-            Ok(v) => v,
+        let sky = match self.outdoor_sky(&model, lat, lon, at) {
+            Ok(x) => x,
             Err(e) => {
-                self.gap("world.scene.env", e.to_string());
+                self.gap("world.scene.env", e);
                 return;
             }
         };
-        let lux = match we_sky::light::lux_outdoor(&view, wh.cloud, wh.fog) {
-            Ok(l) => l,
-            Err(e) => {
-                self.gap("world.scene.env", e.to_string());
-                return;
-            }
-        };
-        let out = surround::outside_point(&wh, lux);
+        let out = surround::outside_point(&sky.hour, sky.lux);
         let height = s
             .actors
             .values()
@@ -131,12 +126,49 @@ impl<S: EventStore> Engine<S> {
             .find(|h| h.is_finite() && *h > 0.0)
             .unwrap_or(DEFAULT_HEIGHT_M);
         let w = if water {
-            self.water_of(&model, &wx, (lat, lon), at, view.flux_ratio, height, c)
+            self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, height, c)
         } else {
             None
         };
         s.env = Some(surround::inside_point(&out, s.light, w));
         s.outside = Some(out);
+    }
+
+    /// The sky and the weather hour over a point of a world with a planet model, and the outdoor
+    /// light they give (w1 3.27 `sky_light.lux_outdoor(sky, weather)`: sun, moons and stars under
+    /// the cloud and fog of the hour). The scene environment, the observation and the acts all take
+    /// their light from here (DECISIONS 25).
+    fn outdoor_sky(
+        &self,
+        model: &we_cosmos::assembly::PlanetModel,
+        lat: f64,
+        lon: f64,
+        at: Instant,
+    ) -> Result<OutdoorSky, String> {
+        let wx = we_sim::EngineWeather::from_model(model, self.st.epoch);
+        let hour = wx
+            .hour(lat, lon, at)
+            .map(|h| we_environ::weather::WeatherHour::from(&h))
+            .ok_or("no weather hour")?;
+        let view = we_sky::light::sky_view(&model.sky, lat, lon, self.st.epoch.seconds(at))
+            .map_err(|e| e.to_string())?;
+        let lux = we_sky::light::lux_outdoor(&view, hour.cloud, hour.fog)
+            .map_err(|e| e.to_string())?;
+        Ok(OutdoorSky {
+            wx,
+            hour,
+            view,
+            lux,
+        })
+    }
+
+    /// Outdoor light at a point, lx: of the planet's sky (`outdoor_sky`), or the constant light of
+    /// a bare world. None = unknown.
+    pub(crate) fn outdoor_lux(&self, lat: f64, lon: f64, at: Instant) -> Option<f64> {
+        match &self.or.model {
+            Some(model) => self.outdoor_sky(model, lat, lon, at).ok().map(|x| x.lux),
+            None => self.cfg.bare_lux.filter(|l| l.is_finite() && *l >= 0.0),
+        }
     }
 
     /// The water of a water place for the weather hour of `at` (w3 3.16), cached per hour.
@@ -238,6 +270,21 @@ impl<S: EventStore> Engine<S> {
             })
             .collect();
         let lux = env.map(|e| e.lux);
+        // A malformed wound is left out of the senses with a gap for each person (w3 3.6.3).
+        for pid in spec.cast.iter().filter_map(|c| c.actor.person()) {
+            let unfit = self
+                .st
+                .people
+                .get(pid)
+                .and_then(|p| p.body.as_ref())
+                .is_some_and(|b| !b.wounds.iter().all(|w| w.fits_schema()));
+            if unfit {
+                self.gap(
+                    "seat.wound",
+                    format!("{pid:?}: a malformed wound is left out of the senses"),
+                );
+            }
+        }
         // The observer's own sight (s08 3.9 senses_of over the body) and the sight path of the
         // place (a forest shortens it, w3 3.3).
         let sight: BTreeMap<ActorId, f64> = spec
@@ -574,7 +621,7 @@ impl<S: EventStore> Engine<S> {
         }
         for (a, w) in admit {
             let Some(pid) = a.person() else { continue };
-            match self.admit_inner(id, pid) {
+            match self.admit(id, pid) {
                 Ok(()) => {
                     if let Some(run) = self.scenes.get_mut(&id) {
                         run.visitors.insert(a);
@@ -587,10 +634,7 @@ impl<S: EventStore> Engine<S> {
                     if let Some(run) = self.scenes.get_mut(&id) {
                         run.world_seen.insert(a);
                     }
-                    // Who died before he could come in is a recorded death, not missing data.
-                    if self.st.people.get(pid).is_some_and(|p| p.core.alive) {
-                        self.gap("world.scene.visitor", e.to_string());
-                    }
+                    self.gap("world.scene.visitor", e.to_string());
                 }
             }
         }
@@ -604,35 +648,54 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The acuity of a person for the seating (s08 3.9 senses_of): age, blood alcohol, pain,
-    /// fatigue and sleep of the body; None without a body or when the senses refuse the view.
+    /// The acuity of a person for the seating; None when his senses are unknown.
     pub(crate) fn seat_sight(&self, pid: PersonId) -> Option<f64> {
+        self.person_senses(pid)
+            .map(|s| s.sight)
+            .filter(|x| x.is_finite() && *x >= 0.0)
+    }
+
+    /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue, sleep,
+    /// blood-loss shock, the head under water and the wounded eyes and ears (s06 3.12) of the body;
+    /// None without a body or when the senses refuse the view. The percepts of a running scene
+    /// (we-links `perception`) do not use them: they take normal acuity and the hearing loss of the
+    /// body profile (w3 3.6.3, OPEN in requests/we-world.md).
+    pub(crate) fn person_senses(&self, pid: PersonId) -> Option<we_contracts::perception::Senses> {
         let p = self.st.people.get(pid)?;
         let b = p.body.as_ref()?;
         let ctx = self.st.step_ctx(pid, self.st.now);
         let nv = b.needs_view(&ctx, &self.or.body);
         let view = we_contracts::perception::SensesBodyView {
             bac_g_l: Some(b.intox.bac_g_l).filter(|x| x.is_finite()),
-            pain: Some(b.pain).filter(|x| x.is_finite()).map(crate::observe::pain01),
+            pain: Some(b.pain).filter(|x| x.is_finite()).map(we_body::pain::pain01),
             arousal: Some(0.0),
             asleep: Some(b.asleep()),
             age_years: Some(p.core.age_years(self.st.now)).filter(|x| x.is_finite()),
             fatigue: Some(f64::from(nv.exhausted.min(3)) / 3.0),
+            // A wound has a part, not a side of the head: no eye is reported on its own.
+            part_functions: Some(sense_functions(&b.wounds)),
+            submerged: Some(
+                b.water.in_water && b.water.head == we_body::types::HeadPos::Under,
+            ),
+            // w3 3.6.3: the shock of the blood-loss share alone (class 2 begins at the 0.15 of
+            // the kernel's vital_status), not the cold shock.
+            shock: Some(
+                we_body::bleeding::shock_class_of(b.blood.lost_l, b.blood_volume_l()) >= 2,
+            ),
             ..Default::default()
         };
-        let s = we_perception::senses::observer::senses_of(
+        we_perception::senses::observer::senses_of(
             &view,
             &we_perception::senses::observer::SenseTraits::default(),
             None,
         )
-        .ok()?;
-        (s.sight.is_finite() && s.sight >= 0.0).then_some(s.sight)
+        .ok()
     }
 
-    /// Outdoor light at a site (w1 3.27 lux_at), or the constant light of a bare world.
+    /// Outdoor light at a site (`outdoor_lux`). None = unknown.
     pub(crate) fn lux_of(&self, site: SiteId, at: Instant) -> Option<f64> {
-        we_sim::sky::lux_at(&self.st, &self.or, site, at)
-            .or(self.cfg.bare_lux.filter(|l| l.is_finite() && *l >= 0.0))
+        let s = self.st.sites.get(site)?;
+        self.outdoor_lux(s.lat, s.lon, at)
     }
 
     /// How many moments a visitor waits at a closed door (w3 8.8, \[NEW\] derived instead of the
@@ -990,6 +1053,22 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
+/// The functions of eyes, ears and head left by the wounds (w3 3.6.3 `part_functions`); wounds
+/// that do not fit the schema are skipped.
+fn sense_functions(
+    wounds: &[we_body::types::Wound],
+) -> we_contracts::perception::SensesPartFunctions {
+    let fit: Vec<we_body::types::Wound> =
+        wounds.iter().filter(|w| w.fits_schema()).cloned().collect();
+    let f = we_body::injury::part_functions(&fit);
+    we_contracts::perception::SensesPartFunctions {
+        eyes: Some(f.eyes),
+        ears: Some(f.ears),
+        head: Some(f.head),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1021,6 +1100,16 @@ mod tests {
         kind: SceneKind,
         cast: &[(PersonId, Option<u64>)],
     ) -> SceneId {
+        open_with_step(e, kind, cast, 6)
+    }
+
+    /// A scene of at most 20 moments of `step_s` seconds at the place of the first of the cast.
+    fn open_with_step(
+        e: &mut Engine<MemStore>,
+        kind: SceneKind,
+        cast: &[(PersonId, Option<u64>)],
+        step_s: i64,
+    ) -> SceneId {
         let place =
             e.st.whereabouts
                 .place_of(ActorId::Person(cast[0].0))
@@ -1033,7 +1122,7 @@ mod tests {
             kind,
             place,
             start: e.st.now,
-            step: Span::seconds(6),
+            step: Span::seconds(step_s),
             cast: cast
                 .iter()
                 .map(|(p, side)| CastRole {
@@ -1261,6 +1350,234 @@ mod tests {
         assert!(e.patience(p[2], &[]) <= 2);
         let with = e.patience(p[2], &[p[0], p[1], p[3], p[4]]);
         assert!(with >= e.patience(p[2], &[]));
+    }
+
+    fn wound(
+        id: u64,
+        part: we_core::scale::BodyPart,
+        severity: u8,
+        at: Instant,
+    ) -> we_body::types::Wound {
+        let kind = we_contracts::scales::WoundKind::Blunt;
+        we_body::types::Wound::new(we_core::id::WoundId(id), part, kind, severity, 0.0, at)
+    }
+
+    #[test]
+    fn wounds_of_the_head_set_the_functions_of_the_senses() {
+        use we_core::scale::BodyPart;
+        let f = sense_functions(&[]);
+        assert_eq!((f.eyes, f.ears, f.head), (Some(1.0), Some(1.0), Some(1.0)));
+        let at = Instant::ZERO;
+        let f = sense_functions(&[wound(1, BodyPart::Head, 4, at)]);
+        assert_eq!((f.eyes, f.ears, f.head), (Some(0.2), Some(0.2), Some(0.2)));
+        // The neck carries the head but not the eyes and ears.
+        let f = sense_functions(&[wound(1, BodyPart::Neck, 4, at)]);
+        assert_eq!((f.eyes, f.ears, f.head), (Some(1.0), Some(1.0), Some(0.2)));
+    }
+
+    #[test]
+    fn a_head_wound_lowers_the_sight_for_the_seating() {
+        use we_core::scale::BodyPart;
+        let mut e = bare(7, 4, |_| {});
+        let p = people(&e);
+        let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        let spec = e.scenes[&id].spec.clone();
+        let now = e.st.now;
+        let ctx = e.st.step_ctx(p[0], now);
+        let set = |e: &mut Engine<MemStore>, wounds: Vec<we_body::types::Wound>| {
+            let b = e.st.people.get_mut(p[0]).unwrap().body.as_mut().unwrap();
+            b.wake(
+                we_body::types::Cause::Sound,
+                &ctx,
+                &e.or.body,
+                &mut Vec::new(),
+            );
+            assert!(!b.asleep());
+            b.wounds = wounds;
+        };
+        let gaps = |e: &Engine<MemStore>| {
+            e.st.gaps
+                .seen()
+                .filter(|(c, _)| c.as_str() == "seat.wound")
+                .map(|(_, about)| about.unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        set(&mut e, Vec::new());
+        let healthy = e.seat_sight(p[0]).unwrap();
+        assert!(healthy > 0.0);
+        set(&mut e, vec![wound(1, BodyPart::Head, 4, now)]);
+        let hurt = e.seat_sight(p[0]).unwrap();
+        assert!(
+            (hurt - 0.2 * healthy).abs() < 1e-12,
+            "healthy {healthy}, hurt {hurt}"
+        );
+        e.seat_cast(&spec, None, 30.0);
+        assert!(gaps(&e).is_empty(), "a well-formed wound is no gap");
+        // A stored row outside the schema does not blind him; the seating reports it.
+        let mut bad = wound(2, BodyPart::Head, 1, now);
+        bad.severity = 9;
+        set(&mut e, vec![bad.clone()]);
+        assert_eq!(e.seat_sight(p[0]), Some(healthy));
+        e.seat_cast(&spec, None, 30.0);
+        let one = gaps(&e);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(one[0].contains(&format!("{:?}", p[0])), "{one:?}");
+        // A second person hurt the same way is reported too, by his own id; the first is not
+        // repeated.
+        let b = e.st.people.get_mut(p[1]).unwrap().body.as_mut().unwrap();
+        b.wounds = vec![bad];
+        e.seat_cast(&spec, None, 30.0);
+        let two = gaps(&e);
+        assert_eq!(two.len(), 2, "{two:?}");
+        for who in &p[..2] {
+            let id = format!("{who:?}");
+            assert!(two.iter().any(|g| g.contains(&id)), "{id}: {two:?}");
+        }
+    }
+
+    /// The seating takes its acuity from the same senses the observation uses: a drunk sees worse,
+    /// a sleeper sees nothing, and without a body both are unknown.
+    #[test]
+    fn the_seat_sight_is_the_sight_of_the_persons_senses() {
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let sober = e.person_senses(p).unwrap();
+        assert!(sober.sight > 0.0 && sober.smell > 0.0);
+        assert_eq!(e.seat_sight(p), Some(sober.sight));
+
+        e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().intox.bac_g_l = 2.0;
+        let drunk = e.seat_sight(p).unwrap();
+        assert!(drunk < sober.sight, "{drunk} < {}", sober.sight);
+
+        let ctx = e.st.step_ctx(p, e.st.now);
+        let mut ev = Vec::new();
+        let body = e.st.people.get_mut(p).unwrap().body.as_mut().unwrap();
+        body.fall_asleep(Some(60.0), None, &ctx, &mut ev);
+        assert_eq!(e.seat_sight(p), Some(0.0));
+
+        e.st.people.get_mut(p).unwrap().body = None;
+        assert!(e.person_senses(p).is_none());
+        assert_eq!(e.seat_sight(p), None);
+    }
+
+    /// A head wound takes the eyes and ears by its severity (s06 3.12: 4 leaves a fifth, 5 nothing),
+    /// for the seating and for the traces alike; a wound elsewhere takes neither.
+    #[test]
+    fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_senses() {
+        use we_body::types::Wound;
+        use we_contracts::scales::{Channel, WoundKind};
+        use we_core::id::WoundId;
+        use we_core::scale::BodyPart;
+        use we_perception::senses::{perceive_traces, TraceAt};
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let now = e.st.now;
+        let mark = [TraceAt {
+            key: we_contracts::keys::TraceKey::new("lock_scratches").unwrap(),
+            channel: Channel::Sight,
+            fresh: 1.0,
+        }];
+        let sees_mark = |s: &we_contracts::perception::Senses| {
+            !perceive_traces(s, Some(10_000.0), &mark).is_empty()
+        };
+        let whole = e.person_senses(p).unwrap();
+        assert!(whole.sight > 0.0 && whole.hearing > 0.0 && sees_mark(&whole));
+
+        let mut wounded = |part: BodyPart, severity: u8| {
+            let w = Wound::new(WoundId(1), part, WoundKind::Blunt, severity, 0.0, now);
+            e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().wounds = vec![w];
+            let s = e.person_senses(p).unwrap();
+            assert_eq!(e.seat_sight(p), Some(s.sight));
+            s
+        };
+        let leg = wounded(BodyPart::LeftLeg, 4);
+        assert_eq!((leg.sight, leg.hearing), (whole.sight, whole.hearing));
+        let hurt = wounded(BodyPart::Head, 4);
+        assert!(
+            (hurt.sight - whole.sight * 0.2).abs() < 1e-12,
+            "{} of {}",
+            hurt.sight,
+            whole.sight
+        );
+        assert!(hurt.hearing < whole.hearing);
+        let blind = wounded(BodyPart::Head, 5);
+        assert_eq!((blind.sight, blind.hearing), (0.0, 0.0));
+        assert!(!sees_mark(&blind));
+    }
+
+    /// w3 3.6.3: a person in blood-loss shock sees half as sharply and hears 10 dB worse, for the
+    /// seating and for the traces alike; a loss below the shock share takes neither.
+    #[test]
+    fn blood_loss_shock_halves_the_sight_and_dulls_the_hearing_of_the_persons_senses() {
+        use we_perception::senses::observer::{SHOCK_LOSS_DB, SHOCK_SIGHT};
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let whole = e.person_senses(p).unwrap();
+        let whole_loss = whole.hearing_loss_db.unwrap();
+        assert!(whole.sight > 0.0);
+
+        let mut bled = |share: f64| {
+            let b = e.st.people.get_mut(p).unwrap().body.as_mut().unwrap();
+            b.blood.lost_l = share * b.blood_volume_l();
+            let s = e.person_senses(p).unwrap();
+            assert_eq!(e.seat_sight(p), Some(s.sight));
+            s
+        };
+        assert_eq!(bled(0.1), whole);
+        // Shock (0.2) and the unconscious share (0.4) alike.
+        for share in [0.2, 0.42] {
+            let s = bled(share);
+            assert!(
+                (s.sight - whole.sight * SHOCK_SIGHT).abs() < 1e-12,
+                "{share}: {} of {}",
+                s.sight,
+                whole.sight
+            );
+            let loss = s.hearing_loss_db.unwrap();
+            assert!(
+                (loss - whole_loss - SHOCK_LOSS_DB).abs() < 1e-9,
+                "{share}: {loss} dB of {whole_loss} dB"
+            );
+        }
+    }
+
+    /// s08 3.9: with the head under water nothing is smelled and the acuity is a tenth. The mouth in
+    /// the water is not the head under it, and out of the water the head position says nothing.
+    #[test]
+    fn a_head_under_water_smells_nothing_and_sees_a_tenth() {
+        use we_body::types::HeadPos;
+        use we_contracts::scales::Channel;
+        use we_perception::senses::{perceive_traces, TraceAt};
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let smoke = [TraceAt {
+            key: we_contracts::keys::TraceKey::new("smoke_smell").unwrap(),
+            channel: Channel::Smell,
+            fresh: 1.0,
+        }];
+        let dry = e.person_senses(p).unwrap();
+        assert!(dry.sight > 0.0 && dry.smell > 0.0);
+        assert_eq!(perceive_traces(&dry, None, &smoke).len(), 1);
+
+        let mut senses = |in_water: bool, head: HeadPos| {
+            let b = e.st.people.get_mut(p).unwrap().body.as_mut().unwrap();
+            b.water.in_water = in_water;
+            b.water.head = head;
+            e.person_senses(p).unwrap()
+        };
+        assert_eq!(senses(true, HeadPos::Above), dry);
+        assert_eq!(senses(true, HeadPos::MouthIn), dry);
+        assert_eq!(senses(false, HeadPos::Under), dry);
+
+        let under = senses(true, HeadPos::Under);
+        assert_eq!(under.smell, 0.0);
+        assert!(perceive_traces(&under, None, &smoke).is_empty());
+        assert!(
+            (under.sight - dry.sight * 0.1).abs() < 1e-12,
+            "{} of {}",
+            under.sight,
+            dry.sight
+        );
     }
 
     #[test]
@@ -1837,8 +2154,11 @@ mod tests {
             ..Default::default()
         };
         run.scene.fight.as_mut().unwrap().env.body = water.clone();
-        // Out for a cause that does not pass by itself here (no oxygen debt to repay).
+        // He is in the water, awake, before anyone holds him: only a body in water can be held.
+        step_body(&mut e, &run, c, &water, 1.0, None);
         let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+        assert!(b.water.in_water && b.vit.conscious() && !b.water.aspirated);
+        // Out for a cause that does not pass by itself here (no oxygen debt to repay).
         b.vit.loc_cause = Some(LocCause::Asphyxia);
         let at = run.next_time();
         e.sync_fight_sheets(&mut run, at);
@@ -2013,6 +2333,97 @@ mod tests {
         e.log_sim(ev);
         let r = e.advance(Span::minutes(5)).unwrap();
         assert_eq!(r.stopped, StopReason::ControlledPersonDied(c));
+    }
+
+    /// DECISIONS 25 in a world with a planet: every hour of a day the light outside is the one of
+    /// the scene environment, by the same sky and the same cloud and fog.
+    #[test]
+    fn the_light_outside_is_the_light_of_the_scene_environment_all_day() {
+        let cfg = EngineConfig {
+            cosmos_subdiv: 2,
+            ..Default::default()
+        };
+        let spec = GenesisSpec {
+            planet_preset: we_contracts::genesis::PlanetPreset::Earth,
+            ..Default::default()
+        };
+        let mut e = Engine::genesis(WorldSeed(1), &spec, cfg, MemStore::new()).unwrap();
+        assert!(e.or.model.is_some());
+        let who = e.info().head.unwrap();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let street = e.graphs[&site].street;
+        let start = e.st.now;
+        for h in 0..24 {
+            let at = start + Span::hours(h);
+            let mut sc = Scene::new(e.seed, "t.day", SceneKind::Daily, street, at, 6.0, 10.0);
+            e.refresh_env(&mut sc, site, false, &mut EnvCache::default(), at);
+            let scene = sc.outside.as_ref().unwrap().lux;
+            assert_eq!(e.lux_of(site, at), Some(scene), "hour {h}");
+            // The wild patches (`we_sim::daily::SiteSky`) read it from the oracles of we-sim.
+            assert_eq!(we_sim::sky::lux_at(&e.st, &e.or, site, at), Some(scene), "hour {h}");
+        }
+    }
+
+    /// A gap a link notes in a scene reaches the event log, once: here two tsunami waves strike a
+    /// scene in two moments. Its building class is unknown, so the hazards link skips the harm of
+    /// each (ARCHITECTURE.md principle 5) and meets the same gap twice.
+    #[test]
+    fn a_gap_of_a_link_is_logged_once() {
+        use we_hazards::local::{HazardEvent, HazardKind, Site};
+        let mut e = bare(62, 5, |_| {});
+        let p = people(&e);
+        let site = e.st.people.get(p[0]).unwrap().core.site;
+        e.st.sites.get_mut(site).unwrap().hazard_site =
+            Some(Site::flat(we_planet::Biome::Grassland));
+        // Moments of a minute: the second wave starts in the second moment.
+        let id = open_with_step(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)], 60);
+        let run = e.scenes.get_mut(&id).unwrap();
+        let start = we_links::hazards::window(&run.scene).0;
+        let place = run.scene.place;
+        let h = &mut run.scene.hazards;
+        assert!(h.building.take().is_some(), "the link knows the building");
+        for k in 0..2 {
+            let start = start + k;
+            h.ledger.as_mut().unwrap().events.push(HazardEvent {
+                id: format!("tsunami.test.{k}"),
+                day: start.div_euclid(1440),
+                minute: start.rem_euclid(1440),
+                dur_min: 5,
+                near: true,
+                start,
+                data: HazardKind::Tsunami {
+                    wave_m: 3.0,
+                    death: 1.0,
+                    mw: 8.5,
+                },
+            });
+        }
+        let fired = |e: &Engine<MemStore>| -> Vec<String> {
+            e.scenes[&id].scene.hazards.fired.iter().cloned().collect()
+        };
+        e.settle().unwrap();
+        assert_eq!(fired(&e), ["tsunami.test.0"], "moment 0");
+        e.advance(Span::minutes(1)).unwrap();
+        assert_eq!(fired(&e), ["tsunami.test.0", "tsunami.test.1"], "moment 1");
+        for q in [p[0], p[1]] {
+            assert!(e.st.people.get(q).unwrap().core.alive, "no harm without a class");
+        }
+        e.advance(Span::minutes(20)).unwrap();
+        assert!(!e.open_scenes().contains(&id), "at most 20 moments of 60 s");
+        // The event log holds a gap as `core.gap`, not as a `SimEvent`.
+        let gaps: Vec<Option<String>> = e
+            .god()
+            .events_of::<we_core::event::GapReported>()
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.code == "hazards.no_building")
+            .map(|g| g.subject)
+            .collect();
+        assert_eq!(
+            gaps,
+            [Some(format!("Hazards: {place:?}"))],
+            "two waves struck, one missing building"
+        );
     }
 
     #[test]

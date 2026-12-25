@@ -13,6 +13,7 @@
 use crate::error::{CosmosError, CosmosResult};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use we_contracts::world::PlanetRef;
 use we_core::canon::Wide;
 use we_core::id::{derive_id, PlanetId, WorldSeed};
 use we_core::rng::{Domain, Stream};
@@ -149,7 +150,7 @@ pub fn validate(seed: WorldSeed, path: &[u64]) -> CosmosResult<Path> {
     for (index, &value) in path.iter().enumerate() {
         let f = fanout(seed, &path[..index]);
         if value >= f {
-            return Err(CosmosError::BadComponent { index, value: i128::from(value), fanout: f });
+            return Err(CosmosError::BadComponent { index, value, fanout: f });
         }
     }
     Ok(Path::from_slice(path))
@@ -159,7 +160,7 @@ pub fn validate(seed: WorldSeed, path: &[u64]) -> CosmosResult<Path> {
 pub fn path_from_i64<const N: usize>(path: [i64; N]) -> CosmosResult<[u64; N]> {
     let mut out = [0u64; N];
     for (index, &v) in path.iter().enumerate() {
-        out[index] = u64::try_from(v).map_err(|_| CosmosError::BadComponent { index, value: i128::from(v), fanout: 0 })?;
+        out[index] = u64::try_from(v).map_err(|_| CosmosError::NegativeComponent { index, value: v })?;
     }
     Ok(out)
 }
@@ -349,6 +350,18 @@ pub fn planet_id(seed: WorldSeed, path: &[u64; 5]) -> PlanetId {
     derive_id(Stream::root(seed).domain(PLANET_ID_DOMAIN), path)
 }
 
+/// The path of a planet ref, after the address check (every component inside its parent's fan-out)
+/// and the forgery check (the id must be the hash of the path). The fields of a ref are public and
+/// a path outside the tree hashes like any other, so a matching id alone proves nothing.
+pub fn check_ref(r: &PlanetRef) -> CosmosResult<[u64; 5]> {
+    let p = path_from_i64(r.path)?;
+    validate(r.seed, &p)?;
+    if planet_id(r.seed, &p) != r.planet_id {
+        return Err(CosmosError::ForgedRef);
+    }
+    Ok(p)
+}
+
 /// The designated first world of a seed (s02 3.9 first_path): a keyed pick of supercluster,
 /// cluster, galaxy, star and one of the star's planets.
 pub fn first_path(seed: WorldSeed) -> [u64; 5] {
@@ -447,7 +460,7 @@ mod tests {
         assert!(validate(S, &[0, 0, 0, 5, n - 1]).is_ok());
         assert!(validate(S, &[0, 0, 0, 5, n]).is_err());
         assert!(matches!(validate(S, &[0; 10]), Err(CosmosError::PathTooLong(10))));
-        assert!(path_from_i64([0, -1, 0]).is_err());
+        assert_eq!(path_from_i64([0, -1, 0]), Err(CosmosError::NegativeComponent { index: 1, value: -1 }));
         assert_eq!(path_to_i64(path_from_i64([3, 4, 5]).unwrap()), [3, 4, 5]);
         assert_eq!(key(&[4, 70, 868]), "4/70/868");
         assert_eq!(key(&[]), "");

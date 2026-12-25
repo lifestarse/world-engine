@@ -48,7 +48,7 @@ pub struct MomentResult {
     /// Typed world effects of the moment (wounds, posture, holds, forced moves, surrender, aid).
     pub effects: Vec<Effect>,
     /// Who fell, fainted or died (`kernel::fallen`) only after the fear phase: by a shove, a fall or a free
-    /// strike. A death counts also for one who had fallen or fainted before it (a second fall, DECISIONS 26). No
+    /// strike. A death counts also for one who had fallen or fainted before it (a second fall, DECISIONS 38). No
     /// morale call of this moment saw it, and the next one gets only its own events, so a morale rule that goes
     /// by events must take these into the next moment.
     pub fell_late: BTreeSet<ActorId>,
@@ -555,8 +555,12 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                             r.add(vec![e], true);
                         }
                         BodyEnvEventKind::Death if before.get(&a) != Some(&VitalStatus::Dead) && !r.w.has_status(a, FightStatus::Dead) => {
-                            let cause = x.cause.as_ref().map_or("body_env", |c| c.as_str());
-                            let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": cause, "at_s": x.at_s})).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
+                            // a death the body port gives no cause for has none in the row either
+                            let data = match &x.cause {
+                                Some(c) => json!({"cause": c.as_str(), "at_s": x.at_s}),
+                                None => json!({"at_s": x.at_s}),
+                            };
+                            let e = Ev::new(Code::Died, m).actor(a).forced().data(data).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
                             r.add(vec![e], true);
                         }
                         // \[NEW\] Cold shock: the gasp reflex. Under water it is an aspiration (one more
@@ -613,7 +617,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                 // standing up in water that does not cover the standing head. Only where the port owns the breath
                 // of the body, which it shows by the held breath it keeps for a head under water: a port that
                 // leaves the breath to a world body (`KernelPorts.water_breath_elsewhere`) keeps none, and then
-                // that body alone says when the head is up (DECISIONS 26).
+                // that body alone says when the head is up (DECISIONS 38).
                 let own_breath = r.w.bodies.get(&a).is_some_and(|s| s.body.breath_held_s.is_some());
                 if wet && own_breath && r.w.has_status(a, FightStatus::Under) && able(&cx, &r.w, a) {
                     let up = match (ck_k, &water, r.w.bodies.get(&a)) {

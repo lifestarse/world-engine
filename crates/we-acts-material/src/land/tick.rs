@@ -12,10 +12,17 @@ pub struct DayWeather {
     pub density: BTreeMap<String, f64>,
 }
 
-/// Life of a trace kind under the place's weather (hours).
-pub fn trace_life(kind: &str, place: &LaPlace) -> f64 {
+/// Life of a trace kind under the place's weather (hours) and the sense that finds it.
+///
+/// # Panics
+/// On a kind without a valid row, as 'data()' does: 'LaData::parse' refuses such tables.
+#[allow(clippy::panic)]
+pub fn trace_life(kind: &str, place: &LaPlace) -> (f64, Sense) {
     let d = data();
-    let Some(k) = d.traces.kinds.get(kind) else { return 24.0 };
+    let (k, sense) = match d.trace_row(kind) {
+        Ok(row) => row,
+        Err(e) => panic!("embedded land tables are invalid: {e}"),
+    };
     let w = &d.traces.weather;
     let mut h = k.hours;
     if place.rain_mm > w.rain_mm_h {
@@ -27,12 +34,13 @@ pub fn trace_life(kind: &str, place: &LaPlace) -> f64 {
     if place.surface.as_deref() == Some("mud") {
         h *= k.mud;
     }
-    h
+    (h, sense)
 }
 
-/// add_trace: refresh the same kind and maker (t = now, strength = min(1, s + 0.5 * new)). Returns the life (h).
-pub fn add_trace(store: &mut LandStore, place: &LaPlace, kind: &str, by: &str, now_h: f64, s: f64) -> f64 {
-    let life = trace_life(kind, place);
+/// add_trace: refresh the same kind and maker (t = now, strength = min(1, s + 0.5 * new)). Returns the life
+/// (h) and the sense of the kind.
+pub fn add_trace(store: &mut LandStore, place: &LaPlace, kind: &str, by: &str, now_h: f64, s: f64) -> (f64, Sense) {
+    let (life, sense) = trace_life(kind, place);
     let v = store.traces.entry(place.id.clone()).or_default();
     match v.iter_mut().find(|t| t.kind == kind && t.by == by) {
         Some(t) => {
@@ -43,7 +51,7 @@ pub fn add_trace(store: &mut LandStore, place: &LaPlace, kind: &str, by: &str, n
         }
         None => v.push(LaTrace { kind: kind.into(), t_h: now_h, by: by.into(), strength: s.min(1.0), life_h: life }),
     }
-    life
+    (life, sense)
 }
 
 /// strength(now) = s * (1 - age / life).

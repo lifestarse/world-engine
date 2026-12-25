@@ -698,8 +698,8 @@ fn check_interval(t0: f64, t1: f64) -> SkyResult<()> {
     Ok(())
 }
 
-/// High and low waters in the half-open window [t0, t1) (p3 3.9; the step cap applies per call window, larger windows are
-/// refused above MAX_TOTAL_SCAN_STEPS).
+/// High and low waters in the half-open window [t0, t1) (p3 3.9; a window of more than
+/// MAX_TOTAL_SCAN_STEPS steps, or too far from the epoch to tell its steps apart, is refused).
 pub fn tide_extrema(sys: &PlanetSystem, c: &CoastResponse, t0: f64, t1: f64) -> SkyResult<Vec<TideExtremum>> {
     check_interval(t0, t1)?;
     let fastest = c
@@ -714,17 +714,10 @@ pub fn tide_extrema(sys: &PlanetSystem, c: &CoastResponse, t0: f64, t1: f64) -> 
     // extrema with t0 <= t < t1 are kept: an extremum near either end is still bracketed, and two
     // adjacent windows share grid points and brackets, so splitting a window gives exactly the
     // concatenation of the parts (events.rs).
-    let k0 = (t0 / step).floor() - 1.0;
-    let k1 = (t1 / step).ceil() + 1.0;
-    let count = k1 - k0;
-    if !(count.is_finite()) || count > MAX_TOTAL_SCAN_STEPS as f64 {
-        return Err(SkyError::ScanTooLong { steps: if count.is_finite() { count as u64 } else { u64::MAX } });
-    }
-    let count = count as usize;
-    let ts: Vec<f64> = (0..=count).map(|i| (k0 + i as f64) * step).collect();
+    let ts: Vec<f64> = lattice_indices(t0, t1, step, 1.0, MAX_TOTAL_SCAN_STEPS)?.map(|k| k as f64 * step).collect();
     let zs: Vec<f64> = ts.iter().map(|&x| height_m(sys, c, x)).collect();
     let mut out = Vec::new();
-    for i in 1..count {
+    for i in 1..ts.len() - 1 {
         let high = zs[i] >= zs[i - 1] && zs[i] > zs[i + 1];
         let low = zs[i] <= zs[i - 1] && zs[i] < zs[i + 1];
         if !(high || low) {
@@ -742,7 +735,28 @@ pub fn tide_extrema(sys: &PlanetSystem, c: &CoastResponse, t0: f64, t1: f64) -> 
     Ok(out)
 }
 
-/// Syzygies (spring) and quadratures (neap) of one moon while it exists (p3 3.9).
+/// Largest index magnitude of a lattice scan: 2^53, up to which every integer is exact in f64.
+const MAX_LATTICE_INDEX: f64 = 9_007_199_254_740_992.0;
+
+/// Indices k of the lattice `k step` that cover the angles or times [lo, hi], widened by `pad` on each side.
+/// Both checks are made in f64, before the cast to i64 (which saturates, so padding after it would
+/// overflow). More than `max_steps` steps are refused as `ScanTooLong`; a short window so far from the
+/// epoch that neighbouring indices are no longer distinct in f64 is refused as an invalid time.
+pub(crate) fn lattice_indices(lo: f64, hi: f64, step: f64, pad: f64, max_steps: u64) -> SkyResult<core::ops::RangeInclusive<i64>> {
+    let k0 = (lo / step).floor() - pad;
+    let k1 = (hi / step).ceil() + pad;
+    let count = k1 - k0;
+    if !count.is_finite() || count > max_steps as f64 {
+        return Err(SkyError::ScanTooLong { steps: if count.is_finite() { count as u64 } else { u64::MAX } });
+    }
+    if k0.abs().max(k1.abs()) > MAX_LATTICE_INDEX {
+        return Err(invalid("t1", "window too far from the epoch to resolve the steps of the scan"));
+    }
+    Ok(k0 as i64..=k1 as i64)
+}
+
+/// Syzygies (spring) and quadratures (neap) of one moon while it exists (p3 3.9; a window of more than
+/// MAX_TOTAL_SCAN_STEPS quarter lunations is refused).
 pub fn spring_neap(sys: &PlanetSystem, moon_index: usize, t0: f64, t1: f64) -> SkyResult<Vec<SpringNeapEvent>> {
     check_interval(t0, t1)?;
     let moon = sys.moon(moon_index)?;
@@ -754,11 +768,7 @@ pub fn spring_neap(sys: &PlanetSystem, moon_index: usize, t0: f64, t1: f64) -> S
     let base = elong(0.0);
     let lo = (t0 * rate + base).min(t1 * rate + base);
     let hi = (t0 * rate + base).max(t1 * rate + base);
-    let k0 = (lo / (PI / 2.0)).floor() as i64 - 2;
-    let k1 = (hi / (PI / 2.0)).ceil() as i64 + 2;
-    if (k1 - k0) as u64 > MAX_TOTAL_SCAN_STEPS {
-        return Err(SkyError::ScanTooLong { steps: (k1 - k0) as u64 });
-    }
+    let ks = lattice_indices(lo, hi, PI / 2.0, 2.0, MAX_TOTAL_SCAN_STEPS)?;
     let (first, last) = if rate > 0.0 {
         (MoonPhaseName::FirstQuarter, MoonPhaseName::LastQuarter)
     } else {
@@ -771,7 +781,7 @@ pub fn spring_neap(sys: &PlanetSystem, moon_index: usize, t0: f64, t1: f64) -> S
         (SyzygyKind::Neap, last),
     ];
     let mut out = Vec::new();
-    for k in k0..=k1 {
+    for k in ks {
         let target = k as f64 * PI / 2.0;
         let mut t = (target - base) / rate;
         for _ in 0..8 {
@@ -841,4 +851,50 @@ pub fn tidal_power_w(sys: &PlanetSystem) -> f64 {
         .filter(|f| !f.locked)
         .map(|f| tidal_torque(sys.planet.k2_over_q, f.q * sys.planet.mass_kg, sys.planet.radius_m, f.a_m) * f.omega)
         .sum()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::system::{build_system, earth_spec};
+    use we_core::id::WorldSeed;
+    use we_core::rng::Stream;
+
+    fn earth() -> PlanetSystem {
+        build_system(&earth_spec(), Stream::root(WorldSeed(1))).unwrap()
+    }
+
+    #[test]
+    fn a_runaway_spring_neap_window_is_refused_not_overflowed() {
+        let sys = earth();
+        // The lattice index is past i64 at the end, at the start, and at both ends.
+        for (t0, t1) in [(0.0, 1e300), (-1e300, 0.0), (-1e300, 1e300)] {
+            assert_eq!(spring_neap(&sys, 0, t0, t1), Err(SkyError::ScanTooLong { steps: u64::MAX }), "[{t0}, {t1}]");
+        }
+        // About 1.6e6 quarter lunations per 1e12 s: finite, but above the bound.
+        let long = spring_neap(&sys, 0, 0.0, 1e14);
+        assert!(matches!(long, Err(SkyError::ScanTooLong { steps }) if steps > MAX_TOTAL_SCAN_STEPS && steps < u64::MAX), "{long:?}");
+    }
+
+    #[test]
+    fn a_short_spring_neap_window_past_the_exact_index_range_is_refused() {
+        let sys = earth();
+        // Only thousands of steps long, but the indices themselves do not fit in i64.
+        for (t0, t1) in [(1e25, 1.000_000_000_000_001e25), (-1.000_000_000_000_001e25, -1e25)] {
+            let r = spring_neap(&sys, 0, t0, t1);
+            assert!(matches!(r, Err(SkyError::Invalid(_))), "[{t0}, {t1}]: {r:?}");
+        }
+    }
+
+    #[test]
+    fn a_tide_window_past_the_exact_index_range_is_refused_and_a_runaway_one_too() {
+        let sys = earth();
+        let c = coast_response(&sys, &CoastPoint { lat: 30.0, lon: 40.0, ..Default::default() }).unwrap();
+        for (t0, t1) in [(1e25, 1.000_000_000_000_001e25), (-1.000_000_000_000_001e25, -1e25)] {
+            let r = tide_extrema(&sys, &c, t0, t1);
+            assert!(matches!(r, Err(SkyError::Invalid(_))), "[{t0}, {t1}]: {r:?}");
+        }
+        assert_eq!(tide_extrema(&sys, &c, 0.0, 1e300), Err(SkyError::ScanTooLong { steps: u64::MAX }));
+    }
 }

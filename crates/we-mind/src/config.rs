@@ -54,7 +54,8 @@ pub struct MoraleConfig {
     pub cohesion_damp: f64,
     pub fear_half_min: f64,
     pub rally_max: f64,
-    /// [NEW] s07 8.5: fear at or above this makes Flee a role with score 10 * fear.
+    /// [NEW] s07 8.5 (DECISIONS 29): fear at or above this makes Flee a role that scores the highest
+    /// score of the other roles + 10 * fear, so it comes before all of them.
     pub flee_threshold: f64,
 }
 
@@ -132,7 +133,9 @@ impl Default for TieConfig {
 pub struct AgencyConfig {
     /// [NEW] 8.4: personality multiplies talk, rest and work scores.
     pub personality: bool,
-    /// [NEW] 8.3: hygiene and social needs.
+    /// [NEW] 8.3: hygiene and social needs, and the rule of the night's sleep (DECISIONS.md 36): the night
+    /// window sends no rested person back to bed, and nobody goes to bed outside it before a normal waking
+    /// day is over.
     pub extra_needs: bool,
     /// [NEW] 8.2: needs-to-goals expansion (eat -> cook -> buy; housing -> pay rent).
     pub planner: bool,

@@ -56,6 +56,19 @@ fn cannot_slice_water() {
 }
 
 #[test]
+fn both_hands_on_a_two_handed_tool_are_usable_for_the_act() {
+    // s11 8.4: a held thing of the act frees every hand that holds it.
+    let kneaded = |grips: u8| {
+        let mut f = with_tool(with_food(base(), 1, "dough", Where::Near, 0.5), 2, "plank", Where::Hand);
+        f.actor.hands_free = 0;
+        f.things[1].grips = grips;
+        judge(&FoodFrame::new("knead").with(Role::Patient, item(1)).with(Role::Instrument, item(2)), &f).map(|v| v.class).map_err(|e| e.code)
+    };
+    assert_eq!(kneaded(2), Ok("knead".to_string()));
+    assert_eq!(kneaded(1), Err("hands_busy".to_string()));
+}
+
+#[test]
 fn boil_needs_heat_pot_water_and_candle_is_not_enough() {
     let f = with_tool(with_food(with_food(base(), 1, "grain", Where::Near, 1.0), 2, "water", Where::Near, 3.0), 3, "small_pot", Where::Near);
     assert_eq!(judge(&FoodFrame::new("boil").with(Role::Patient, item(1)), &f).unwrap_err().code, "no_heat");

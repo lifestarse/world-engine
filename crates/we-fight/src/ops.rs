@@ -1,7 +1,7 @@
 //! State operations of fight events (s10 2.8 'Op') and their application ('apply').
 //!
 //! The internal 'Ev' carries the ops its event causes; some ops have no event (the body-environment sheet of
-//! a step, the start-of-moment cleanup). The full ordered list is 'MomentResult.ops' (DECISIONS 25): 'apply'
+//! a step, the start-of-moment cleanup). The full ordered list is 'MomentResult.ops' (DECISIONS 37): 'apply'
 //! of it to the start state reproduces the resolved state (except the moment counter, the clock and the
 //! one-moment turn budgets, which 'resolve_moment' advances itself).
 

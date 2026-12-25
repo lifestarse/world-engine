@@ -109,10 +109,10 @@ the type or implement `Ord` by `value()` before other crates start sorting by de
   `the_attack_ledger_is_kept_and_reopens` (replay and snapshot reopen give the same records and fingerprint) and
   `a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows` (crates/we-world/src/scene.rs).
   `Engine::close_scene` takes the records before it applies the scene's queued effects, so the wounds and the records of a
-  failed moment reach the world together. The ledger is one of the reasons for we-world `SNAPSHOT_FORMAT` 6 (DECISIONS.md 27):
-  a format-5 save would open with an empty ledger although fights came before it, so it is refused as a version mismatch.
+  failed moment reach the world together. The ledger is one of the reasons for we-world `SNAPSHOT_FORMAT` 11 (DECISIONS.md 42):
+  a format-10 save would open with an empty ledger although fights came before it, so it is refused as a version mismatch.
   Open: a repeated `SceneSpec.key` repeats the dice and the `AttackId`s, because `open_scene` does not refuse it. A second
   fight of the same people under it then ends in the gap `world.scene.attack_ledger` where its records differ
-  (DECISIONS.md 27). Refusing a used key would be an owner decision.
+  (DECISIONS.md 42). Refusing a used key would be an owner decision.
   Open: the ledger grows by one record per blow and is never pruned. A retention rule (for example dropping records
   of closed scenes once their damage is in the log) would be an owner decision.

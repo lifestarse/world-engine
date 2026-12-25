@@ -87,6 +87,11 @@ unchanged against them):
   instead of its own. Still OPEN (each needs a coordinated breaking change, see below): Signature kind
   widening, goods obligations, Need by duration/source, Learn without a FactRef, estimates, stress mood,
   records, fx.
+  RESOLVED since (merge 3261b2d, integration v3 round 1, branch fix/r1-effects-contract): we-sim `effects.rs` applies both effects
+  (EntityState to `WorldState.entity_states`, except the item keys worn/off, which move the item into and out of
+  `PersonSlot::Worn`, and attached/detached, which set and clear `WorldState::attached`; ItemOwner to the item record's `owner`; test
+  `entity_state_owner_and_trace_key_are_applied`), we-acts-social re-exports the contract `IdSource` / `SeqIds`,
+  and stress mood is `MoodAxis::Stress`. The rest of the OPEN list stands.
 - s01 3.9 / 3.19 `env.mud_rain_mm`: default is now None (owner decision "no value"), so it is pending and
   rain alone never makes mud until a world sets it. Still OPEN: `space.layout.*`, `space.residents.*`,
   `space.places.*` keep the s09 [NEW] defaults; s01 3.19 says unset. Needs a DECISIONS.md entry (s09 vs s01).
@@ -98,13 +103,28 @@ unchanged against them):
 Not done here because they are breaking for downstream crates that build the record with a full struct
 literal or match the enum exhaustively (needs a coordinated change with those crates, in one commit):
 
-- Effect::Trace `key` (we-acts-material 4, we-acts-social 1): constructors in we-acts outcome.rs:421 and
-  we-acts-social contract.rs:143, pattern without `..` in we-sim effects.rs:352.
+- RESOLVED (merge 3261b2d, integration v3 round 1, branch fix/r1-effects-contract): Effect::Trace has `key: keys::TraceKey`
+  (the exact family key; `TraceKey::from(TraceKind)` for a core trace), carried through `we_acts::ActEffect::Trace`,
+  the acts `TraceRec` / `TraceSeen` / `ActEvent::TraceLeft`, we-acts-social and we-acts-material lowering, we-links
+  water earthworks and we-sim. The observation renders it: `WhereView.traces` (`TraceView`: exact key, channel,
+  freshness band): we-world `observe.rs` reads the acts trace store and calls we-perception
+  `senses::perceive_traces` (`senses/traces.rs`), which decides what the person sees, smells and feels (a trace of
+  touch, such as the draft of an aired room).
+- RESOLVED (same merge): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
+  Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, or the worn slot and
+  `WorldState::attached` for the joined item keys worn/off/attached/detached; `Item.owner`);
+  we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
-- BodyCaps / ActFacts / EntityFacts / ActFrame fields (we-acts 1, we-acts-material 5): literals in we-acts
-  plan.rs:113-115, plan.rs:214, offer.rs:38, tests; we-world dispatch.rs:215/315/330; we-acts-material and
-  we-acts-social tests.
+- RESOLVED (merge fb45ab9, integration v3 round 1, branch fix/r1-act-facts-fields): BodyCaps / ActFacts / EntityFacts / ActFrame
+  fields (we-acts 1). `BodyCaps` has `manual`, `mouth_free`, `slots` and `speed_m_s`, `ActFacts`
+  has `consent`, `EntityFacts` has `item_kind`, and `ActFrame.unbound` is `Vec<Unbound>` (a name with its role).
+  we-world `act_facts_without` (through `own_facts`) fills them, except `consent`, for which the world has no record. See the chunk section of
+  requests/we-acts.md.
+- PARTLY RESOLVED (same round and branch): we-acts-material 5. The contract needs no new field: `EntityFacts` gets no
+  food, craft or tool attachments, we-world stages those as typed facts, with the mark `sharp` for a thing in the open
+  state `sharpened`. The mark `mark:sharp` of craft.sharpen sets that state too. Still OPEN in we-world: a store for
+  the other craft marks and any record of a blunt or worn edge. See the chunk section of requests/we-acts-material.md.
 - ActorSheet.body_state (we-fight 5/12/13/15): literals in we-links scene.rs:161, we-fight stub.rs:118.
   (DONE since: see the r1-fight-ports status at the end.)
 - CombatantInfo hungry/eats (we-fight 2): we-links fight.rs:311, we-fight tests.
@@ -131,7 +151,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
 
 The FightPorts change of the "Not done here" list above, contract part (crates/we-contracts/src/fight.rs, scales.rs).
-Decisions: DECISIONS.md 25-26. The we-fight and we-links side, with its own open points, is in requests/we-fight.md and
+Decisions: DECISIONS.md 37-38. The we-fight and we-links side, with its own open points, is in requests/we-fight.md and
 requests/we-links.md.
 
 - RESOLVED: we-fight 4 - `FightPorts::passive_attention(observer, &FightSignal, env)` with
@@ -145,13 +165,36 @@ requests/we-links.md.
   (test `body_state_rides_on_the_sheet`).
 - RESOLVED: we-fight 15, contract part - `scales::Airway{Open, Water, Compressed}` in `PlaceEnv.airway`. `FightStatus::Dead`
   exists since round 2. The heat model of item 15 is a we-checks request and stays open in requests/we-fight.md.
-- DECIDED: we-fight 7 - no op list on `FightEvent` (DECISIONS.md 25), so no contract change.
+- DECIDED: we-fight 7 - no op list on `FightEvent` (DECISIONS.md 37), so no contract change.
 - OPEN, not touched by this chunk: the rest of the "Not done here" list, including the port signatures of we-cosmos 1/2/6
   and we-society 1/2/9/12. (we-fight 2, we-fight 8 and we-body 10: see the next status.)
 
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+Merged into main in ecf94a8 (2026-12-25): the contract parts of REQ-COSMOS-3, REQ-COSMOS-4, REQ-COSMOS-PORTS and REQ-SOC-4-6-11 are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
+
+Of the "Not done here" list in the v2 section:
+
+- DONE: SpeciesProfile mass/sexes (we-cosmos 3) - new required fields `mass_kg` (> 0), `sex_system`, `manipulator` (0..1) and
+  `tech_cap` (0..=`TECH_CAP_MAX` = 16; the last two are we-society 6). Tests:
+  `world::tests::{species_profile_body_ranges, species_profile_new_fields_required, species_profile_round_trip}`.
+- DONE: PlanetConditions (we-cosmos 4) - new required field `hydrothermal_vents`. Test:
+  `world::tests::planet_conditions_vents_required_and_round_trip`.
+- DONE: the `PlanetCosmos` and `Life` part of "Port signatures" (we-cosmos 1/2/6) - every method except `cache_info` returns
+  `PortResult` (`error::PortError`), and `Life::genesis_body` takes `&SpeciesProfile`. we-cosmos 6 is settled by the call order
+  documented on `PlanetCosmos::genesis_world`, not by a signature. Test: `port_stubs::planet_and_cosmos_contracts`.
+- Not part of this chunk: the `Society` port (we-society 1/2/9/12), whose methods are still infallible except `trip`
+  (since this chunk that also hides `SocietyError::NoTargetProvider` and `SocietyError::Targets` as an empty map; use the
+  `SocietyEngine::try_*` methods until the port returns a `Result`);
+  `FightPorts` (we-fight 4/6); we-body 10; and the other entries of that list.
+- Remaining limit: `BodyDraft.sex` is still the two-valued `Sex`, although the profile names the species' own sex system.
+
 ## Integration v3 round 1 status (2026-12-25, chunk r1-fight-records)
 
-Decision: DECISIONS.md 27. The we-fight and we-links side is in requests/we-fight.md and requests/we-body.md.
+Decision: DECISIONS.md 42. The we-fight and we-links side is in requests/we-fight.md and requests/we-body.md.
 
 - RESOLVED: we-fight 2 - `CombatantInfo.{hungry, eats, species_card}`, `DietItem`, `SpeciesCard{run, swim}` (test
   `combatant_info_carries_hunger_diet_and_species_card`).

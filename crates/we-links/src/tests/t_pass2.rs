@@ -373,6 +373,45 @@ fn kin_terms_come_from_the_households_and_silence_titles() {
 }
 
 #[test]
+fn the_world_hooks_count_the_hands_of_the_species() {
+    use we_contracts::keys::SpeciesId;
+    let (mut st, _) = world();
+    let sid = site(&mut st, 1, None);
+    let a = person(&mut st, "hook.native", sid);
+    let mut or = WorldOracles::bare();
+    or.model = Some(native_model(&[(78, 0.4), (79, 0.12)]));
+    let no_hands = (Some(0), Err(HookRefusal::NoHands));
+    let hands = (Some(2), Ok(()));
+    // A species the biosphere does not list (99) has human hands.
+    for (species, want) in [(Some(78), hands), (Some(79), no_hands), (Some(99), hands), (None, hands)] {
+        st.people.get_mut(a).unwrap().core.species = species.map(SpeciesId);
+        let cx = WorldActionContext::new(&st, &or, None);
+        assert_eq!((cx.species_hands(a), cx.needs_check(a, None, 1)), want, "{species:?}");
+    }
+}
+
+#[test]
+fn a_scene_has_the_land_law_of_the_state_of_its_settlement() {
+    use we_society::culture::LandLaw;
+    let (mut st, mut data) = world();
+    let sites = [site(&mut st, 1, Some(7)), site(&mut st, 2, Some(8)), site(&mut st, 3, None)];
+    st.sites.get_mut(sites[0]).unwrap().land_law = Some(LandLaw::Feudal);
+    st.sites.get_mut(sites[0]).unwrap().urban = true;
+    // The law of the state; not known yet; no state at all is the communal law.
+    for (i, (sid, law)) in sites.into_iter().zip([Some(LandLaw::Feudal), None, Some(LandLaw::Communal)]).enumerate() {
+        let mut s = scene(&format!("land.{i}"));
+        s.site = Some(sid);
+        begin(&mut s, &mut st, &mut data);
+        assert_eq!(s.society.land_law, law, "{sid:?}");
+        assert_eq!(s.society.urban, sid == sites[0], "{sid:?}");
+    }
+    let mut nowhere = scene("land.nowhere");
+    begin(&mut nowhere, &mut st, &mut data);
+    assert_eq!(nowhere.society.land_law, None);
+    assert!(!nowhere.society.urban);
+}
+
+#[test]
 fn item_ports_move_things_and_report_law_cases() {
     let mut s = scene("items");
     let a = add(&mut s, 1, 5.0, 5.0);
@@ -709,6 +748,7 @@ fn scene_aid_follows_the_body_rule() {
         w.bleed_ml_min = bleed;
         w
     };
+    let judge = we_checks::Judge::standard();
     let helper = sheet(1);
     let mut patient = sheet(2);
     patient.wounds = vec![wound(1, BodyPart::Chest, 80.0), wound(2, BodyPart::LeftArm, 40.0), wound(3, BodyPart::LeftArm, 10.0)];
@@ -716,7 +756,7 @@ fn scene_aid_follows_the_body_rule() {
     // about one improvised bandage in ten holds in unskilled hands
     for i in 0..200u64 {
         let rng = we_core::rng::Stream::root(SEED).sub(("aid", i));
-        let r = crate::fight::aid_by_body_rule(&helper, &patient, AidKind::Bandage, rng).value().unwrap();
+        let r = crate::fight::aid_by_body_rule(&judge, &helper, &patient, AidKind::Bandage, rng).value().unwrap();
         // only the worst bleeder is touched, by a factor of the body's table
         assert_eq!(r.sheet.wounds[1], patient.wounds[1]);
         assert_eq!(r.sheet.wounds[2], patient.wounds[2]);
@@ -730,7 +770,7 @@ fn scene_aid_follows_the_body_rule() {
     }
     assert!(bandaged > 0 && bandaged < 200, "{bandaged} of 200 succeed");
     // a tourniquet: the worst limb wound's limb, both its wounds, the chest untouched
-    let r = crate::fight::aid_by_body_rule(&helper, &patient, AidKind::Tourniquet, we_core::rng::Stream::root(SEED)).value().unwrap();
+    let r = crate::fight::aid_by_body_rule(&judge, &helper, &patient, AidKind::Tourniquet, we_core::rng::Stream::root(SEED)).value().unwrap();
     assert!(r.done);
     assert_eq!(r.degree, None, "a tourniquet needs no check");
     assert_eq!(r.sheet.wounds[0], patient.wounds[0]);
@@ -738,9 +778,36 @@ fn scene_aid_follows_the_body_rule() {
     // an unconscious helper cannot aid
     let mut out = helper.clone();
     out.conditions.insert(we_contracts::keys::ConditionKey::new("unconscious").unwrap(), we_contracts::fight::SheetCondition { level: 1, until_s: None });
-    let r = crate::fight::aid_by_body_rule(&out, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED)).value().unwrap();
+    let r = crate::fight::aid_by_body_rule(&judge, &out, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED)).value().unwrap();
     assert!(!r.done);
     assert_eq!(r.sheet, patient);
+}
+
+/// The surgery check of a fight aid follows the check rules of the scene's world (`LinkConfig.rules`), as
+/// the blows do: the pain of the helper's own wounds counts only where the rules have it.
+#[test]
+fn the_aid_of_a_scene_uses_the_check_rules_of_its_world() {
+    use we_checks::Rules;
+    use we_contracts::body::Wound;
+    use we_contracts::fight::{ActorSheet, BodyState, FightPorts};
+    use we_contracts::scales::{AidKind, WoundKind};
+    use we_core::scale::{BodyPart, SkillId};
+    let sheet = |n: u64| ActorSheet { actor: pid(n), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
+    let wound = |id: u64, part: BodyPart, severity: u8| Wound::new(we_contracts::keys::WoundId(id), Some(part), WoundKind::Cut, severity, start());
+    let mut helper = sheet(1);
+    helper.skills.insert(SkillId::SURGERY, 80);
+    helper.wounds = (1..=3).map(|i| wound(i, BodyPart::LeftLeg, 3)).collect();
+    let mut patient = sheet(2);
+    patient.wounds = vec![wound(9, BodyPart::Chest, 2)];
+    patient.wounds[0].bleed_ml_min = 80.0;
+    let mut s = scene("aid_rules");
+    let mut held = |rules: Rules| {
+        s.config.rules = rules;
+        let ports = crate::fight::ScenePorts::of(&s);
+        (0..200u64).filter(|i| ports.aid(&helper, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED).sub(("aid", *i))).value().unwrap().done).count()
+    };
+    let (with_pain, without) = (held(Rules::default()), held(Rules { pain: false, ..Rules::default() }));
+    assert!(with_pain > 0 && with_pain < without, "{with_pain} aids hold with the pain, {without} without it");
 }
 
 /// REQ-BODY-10: a fight bandage in the scene reaches the world's body as the aid of the one wound the

@@ -451,7 +451,7 @@ pub enum MatEffect {
     /// The poison of an earlier meal is cut by a share (spit, vomit).
     PoisonCut { who: EntityId, share: f64 },
     Wound { who: EntityId, kind: String, part: String, sev: u8, cause: String },
-    Mood { who: EntityId, axis: String, delta: i16 },
+    Mood { who: EntityId, axis: we_contracts::scales::MoodAxis, delta: i16 },
     Trace { place: Option<EntityId>, kind: String, sense: Sense, fade_h: f64, by: ActorId },
     /// Deferred effects that land when the passive phase ends.
     Process { left_s: f64, attend: bool, then: Vec<MatEffect> },

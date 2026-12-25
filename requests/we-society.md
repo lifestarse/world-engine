@@ -136,3 +136,47 @@ Upstream API needs found while implementing we-society. Each has a local workaro
     DECISIONS 24.
   - Owner: we-society.
 - OPEN: items 1-4, 6, 9-12 (in item 2 only the constructor signature was updated).
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+Merged into main in ecf94a8 (2026-12-25): items 4, 6 and 11 (REQ-SOC-4-6-11; of item 11 the provider) are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
+
+- RESOLVED: item 4 - `we_links::social::ChecksPersuader` implements `address::Persuader` over the we-checks `persuade`.
+  `KeyedPersuader` is removed. `Persuader::persuade` returns a `Result`, and a check without an answer fails the whole
+  address. Tests: `address::tests::{a_check_without_an_answer_fails_the_address, only_a_real_refusal_is_counted}`,
+  we-links `tests::t_people::{the_persuader_is_the_we_checks_persuasion_check,
+  heartening_in_a_scene_uses_the_speakers_persuasion_skill}`; the refusal count is described in requests/we-links.md.
+- OPEN (we-links; next to item 4): `AddressKind::Incite` still has no target of its own (s04b E-5). The scene addresses the
+  whole own side.
+- RESOLVED: item 6 - `civ::Body` is read from `SpeciesProfile.manipulator` and `tech_cap` for every species, humans included
+  (the template now has grip 1.0, not 0.9; cap 16 as before). The keyed draw is removed, and a species without a body has
+  cap 0, like a species id the world does not have (it no longer gets the body of the lead species). Tests:
+  `civ::tests::{bodies_come_from_the_species_profile, no_body_means_no_capability,
+  a_vent_ceiling_does_not_lift_the_fire_cap}`.
+- OPEN: the rest of s04b C-6. `CivWorld::profile` still sets `war: 1.0`, `plague: 1.0` and always `Tag::Cities`. The
+  we-cosmos `Species` record has `war` and `plague` (s03 3.30), but `SpeciesProfile` does not carry them. Request: add both
+  to `SpeciesProfile`, fill them in we-cosmos, then read them here. Cities needs a rule in s03 first.
+- RESOLVED: item 11, the provider only (see the OPEN consumer below) - we-world `targets::CosmosTargets` implements
+  `TargetProvider` over the we-cosmos star map, and `genesis::derive` always plugs it in with `with_targets`. The production `SyntheticTargets` is removed; a type of that name
+  is left in the test module of `civ::space` only. `ChronicleConfig.space` without a provider is
+  `SocietyError::NoTargetProvider`. Tests: `engine::tests::the_space_branch_needs_a_provider_and_asks_it_once`,
+  `civ::space::tests::colonies_go_only_to_targets`, `civ::tests::the_chronicle_uses_the_space_branch`,
+  `civ::chronicle::tests::{carried_ships_that_cannot_be_built_here_launch_nothing, a_contact_names_the_planet_met}`, we-world
+  `targets::tests::{targets_are_living_planets_of_the_real_star_map, a_living_sibling_of_the_home_world_is_a_target,
+  the_ocean_flag_is_false_with_too_little_sea_for_any_aquatic_plan, genesis_works_with_the_space_branch_on}` and
+  `genesis::tests::{genesis_asks_the_real_star_map_for_the_targets_of_the_home_world,
+  a_broken_star_map_ends_genesis_at_the_first_year}`.
+- OPEN: item 11, the consumer. Colonies, contacts, secessions and empires stay in the `Chronicle`: `hist_input` reads only
+  Climate and MassExtinction events, `Chronicle::overview`, `CivOverview` and `colony_people` have no caller,
+  `Heritage.diaspora` is never read, and the `Civ::overview` of s04b 4b does not exist. Request: a query on `SocietyEngine`
+  (for example `try_civ_overview(h, c, b, year)` with the live colonies and their target paths) together with its we-world
+  reader (god view, inspect or history facts).
+- OPEN: the infallible `Society` port (items 1, 2, 9 and 12) also hides the new `NoTargetProvider` and `Targets` errors:
+  `political_map`, `genesis_map` and `genesis_home` answer them with an empty map. Only the `try_*` methods report them.
+  Request: make the port methods return a `Result`, as was done for `PlanetCosmos` and `Life`.
+- Unchanged by this chunk, OPEN: items 1, 2, 3, 9 and 12.
+- Unchanged by this chunk, but already met: item 10 - `hist::params_hash` uses `we_core::canon::blake2b64`, and a test in
+  `hist.rs` expects the Python value `8c7c59cef594cb8e`. The "OPEN: items ... 9-12" lines above are out of date for it.

@@ -27,8 +27,6 @@ pub fn ethanol_g(volume_ml: f64, abv: f64) -> f64 {
 pub struct LinkConfig {
     /// Crackle of a wood fire, dB at 1 m (w2 5: no default; None = no crackle + gap).
     pub crackle_db_1m: Option<f64>,
-    /// Grain demand elasticity (negative; w2 3.6: no default).
-    pub grain_demand_elasticity: Option<f64>,
     /// Substances by item spec key (w2 3.10).
     pub substances: BTreeMap<String, Substance>,
     /// Meets credited to a known relation (w2 3.8: 10; familiarity 1 - exp(-10/3) ~ 0.96).
@@ -60,18 +58,19 @@ pub struct LinkConfig {
     /// Sound loss through the closed door of the scene room, dB (w2 3.8: from the door's building).
     pub door_loss_db: f64,
     /// Perception \[REG\] numbers of the scene glue (s08 8.6: attention capacity, carry moments, ...),
-    /// loadable from TOML with the documented defaults; read by `attend::attend`.
-    #[serde(skip_serializing_if = "is_default")]
+    /// loadable from TOML with the documented defaults; read by `attend::attend`. A default value is
+    /// left out of the written config.
+    #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
     pub perception: we_perception::PerceptionConfig,
     /// Rumor \[REG\] numbers of the scene-end meeting (s08 8.6: weights, secret prefixes, ...);
-    /// read by the knowledge link.
-    #[serde(skip_serializing_if = "is_default")]
+    /// read by the knowledge link. Left out of the written config when default, like `perception`.
+    #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
     pub rumor: we_perception::RumorConfig,
-}
-
-/// A default value is left out of the written config (older scene snapshots stay byte-identical).
-fn is_default<T: Default + PartialEq>(x: &T) -> bool {
-    *x == T::default()
+    /// Check rules of the world (we-checks): the improved ones or the Python-parity ones
+    /// (`EngineConfig.python_parity`). The host sets them when it opens a scene; read by the fear
+    /// saves, the fight and the persuasion of a group address.
+    #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
+    pub rules: we_checks::Rules,
 }
 
 impl Default for LinkConfig {
@@ -86,7 +85,6 @@ impl Default for LinkConfig {
         .collect();
         LinkConfig {
             crackle_db_1m: None,
-            grain_demand_elasticity: None,
             substances: BTreeMap::new(),
             meets_by_relation: 10.0,
             self_wound_lethality: [0.0, 0.05, 0.15, 0.35, 0.6, 0.9],
@@ -102,6 +100,7 @@ impl Default for LinkConfig {
             door_loss_db: crate::perception::DOOR_LOSS_DB,
             perception: we_perception::PerceptionConfig::default(),
             rumor: we_perception::RumorConfig::default(),
+            rules: we_checks::Rules::default(),
         }
     }
 }

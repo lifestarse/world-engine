@@ -108,3 +108,61 @@ Nothing here blocks the crate; each item is worked around locally as noted.
   iteration also changes the planet inputs (moons, obliquity, rotation, lock), so the body physics would be
   recomputed inside a callback anyway. A callback entry point would add we-planet API for little gain; revisit
   only if a profile shows `chain::judge` as hot.
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+Merged into main in ecf94a8 (2026-12-25): items 1 and 2 (REQ-COSMOS-PORTS, with item 6 settled by documentation), 3 (REQ-COSMOS-3) and 4 (REQ-COSMOS-4) are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
+
+- RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult` (`PortError`:
+  `BadAddress`, `ForgedRef`, `BadArg`, `Unavailable`). A bad path is refused instead of folded, a forged ref is an error
+  instead of a panic (`address::check_ref` checks the fan-out and the id). we-world genesis reports a path outside the tree
+  and a requested species the planet does not have as `GenesisError::Spec` (we-cli exit 1, code `genesis_spec`), and the
+  other cosmos failures as `GenesisError::Cosmos`.
+  Tests: we-cosmos `service::tests::refs_and_refusals`, we-contracts `port_stubs::planet_and_cosmos_contracts`. For the
+  `Spec` / `Cosmos` split only, since genesis already took the fallible `try_genesis_world`: we-world
+  `genesis::tests::a_planet_path_outside_the_tree_is_a_spec_error`, we-cli `tests/e2e.rs`
+  `a_planet_path_outside_the_tree_is_a_usage_error`.
+- RESOLVED: the two new error paths of genesis have tests. A refusal of the life model in `PlanetModel::with_life`: we-world
+  `genesis::tests::conditions_the_life_model_refuses_end_genesis_with_its_error`, we-cosmos
+  `assembly::tests::{with_life_hands_on_a_refusal_and_sets_no_biosphere, a_model_says_what_its_failed_search_met}`. A broken
+  star map: we-world `genesis::tests::a_broken_star_map_ends_genesis_at_the_first_year`.
+- RESOLVED: items 2 and 11 - `Life::genesis_body(&SpeciesProfile, &GenesisSpec, Stream)` depends on its arguments alone.
+  The remembered lead species and `genesis_body_for` are gone. Test
+  `life::service::tests::genesis_bodies_are_pure_in_their_arguments`.
+- RESOLVED: item 3 - `SpeciesProfile` carries `mass_kg`, `sex_system`, `manipulator` and `tech_cap`, all required on read.
+  The estimate `profile_mass_factor` and the registry (`remember_species`, `remember_biosphere`) are gone. Tests:
+  `life::service::tests::{profiles_carry_mass_sexes_grip_and_cap, brain_power_follows_the_profile_mass}`, we-contracts
+  `world::tests::{species_profile_body_ranges, species_profile_new_fields_required, species_profile_round_trip}`.
+  Remaining limit: `BodyDraft.sex` is two-valued. An even index in the species' sex list is Female, an odd one Male, and
+  a requested sex that the species has no body for is an error.
+- OPEN (we-sim item 41, we-body, we-world; follows from item 3): `mass_kg` does not shape the people of a running world yet,
+  and `sex_system` decides only the sex of the genesis head of a native species (we-world `genesis::genesis_sex`, through
+  `LifeService::genesis_body_of`; a sex the species has no body for is `GenesisError::Spec`). No engine code calls
+  `brain_power` or `young_body`. we-sim `WorldState::add_person_at` builds every body with
+  `we_body::profile::make_profile`, which takes no species, so a resident of a native species still gets a human mass,
+  height, age and span, and everybody but that head gets one of two sexes from an even draw or the relation word. Genesis
+  records this as the gap `world.genesis.species_body`. Needed: a species body reference in `make_profile` and
+  `BodyProfile::grow`, then the profile passed in from `add_person_at`, then `Roster::draw` and `vital::births` by sex
+  system. (`manipulator` and `tech_cap` do reach the world, through the we-society tech tree; `manipulator` also
+  through the species gate of the act pipeline, we-world
+  `dispatch::tests::the_grip_of_the_species_gates_the_acts_of_its_people`. `hydrothermal_vents` reaches
+  the species profiles, but its cap of 2 changes nothing in society, because a species without fire stays Neolithic: s04b
+  C.5 rule 1.)
+- RESOLVED: item 4 - `PlanetConditions.hydrothermal_vents` is filled by `service::hydrothermal_vents` (plate tectonics or
+  volcanism >= High, and a sea); `LifeService::set_env` and `LifeEnv` are gone. Tests:
+  `life::service::tests::vents_change_aquatic_caps`,
+  `service::tests::{vents_need_a_driven_interior_and_a_sea, far_card_equals_the_planet_card}`, we-contracts
+  `world::tests::planet_conditions_vents_required_and_round_trip`.
+- RESOLVED by documentation (the second option of the request): item 6 - the preset is still a per-seed registry in
+  `PlanetCosmosService` and not part of a `PlanetRef`. The trait doc of `PlanetCosmos` and of `genesis_world` in we-contracts
+  `ports.rs` now says that `genesis_world` comes before any query of the genesis system, also after a load, and what a
+  missing call gives (the ordinary planet at that address, with no error). we-world makes the call in `genesis::derive`,
+  on creation and on load. Tests: `service::tests::{the_preset_changes_only_the_first_world,
+  a_refused_path_registers_nothing}`; no test covers a missing call.
+- RESOLVED by documentation: the call-order part of item 12, by the same port contract as item 6.
+- OPEN: the rest of item 12 - the address-tree fan-out ignores the preset, so the outer bodies of a larger catalogue
+  have no address.
+- Not part of this chunk: items 5, 7-10, 13 and 14.

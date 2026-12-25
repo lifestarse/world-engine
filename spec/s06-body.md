@@ -795,8 +795,8 @@ aid(patient, wound, kind, helper, item, seconds): helper must be able to act. Wh
 -15); bleed *= BANDAGE_FACTOR[degree] (severity 5: not below 0.5); treated = max(treated, 1); ok = check success. Tourniquet ->
 only limbs; all wounds on that limb get tourniquet_s = 0. LegsUp -> legs_up = true. Patient death during the aid -> "died".
 A bandage or tourniquet in a fight scene (s10 5.10, `we_links::fight::aid_by_body_rule`) follows the same rule on the fight's
-sheets: the worst bleeder, the improvised tool, the factor of the degree on a failed check too. The world's body then gets it as
-an Aid effect with that degree. It takes one moment, without the pressing for 'seconds' (deviation, DECISIONS 27).
+sheets: the worst bleeder, the improvised tool, the scene's check rules, the factor of the degree on a failed check too. The world's body then gets it as
+an Aid effect with that degree. It takes one moment, without the pressing for 'seconds' (deviation, DECISIONS 42).
 
 restore_blood(minutes, drank_ml): volume: hours = 48 - 24*min(1, drank_ml/(lost*1000)); blood_lost *= exp(-minutes/(hours*60/3)).
 RBC: rbc_lost *= exp(-minutes/(56*day_min/3)).
@@ -1018,7 +1018,7 @@ advance(state, dt, env, action, dice) -> (state, events). Pure: input not mutate
       Drowning: !arrest && breathing_s >= 60;  BloodLoss: status not Unconscious/Dead;  Hypothermia: core >= 28;
       Heatstroke: core < 39;  Alcohol: bac < 3.5;  Shock (fight faint from the kernel's save_shock): unconscious_s >= 20 (SHOCK_WAKE_S
       [unverified]) and status not Unconscious/Dead;  Asphyxia: by step_asphyxia (debt 0), or by the fight's `woke` row through
-      wake_from_fight, which settles the debt to 0 (w3 3.15, DECISIONS 26).     -> Woke(cause)
+      wake_from_fight, which settles the debt to 0 (w3 3.15, DECISIONS 38).     -> Woke(cause)
       No rule wakes a body its blood loss keeps down: a faint whose own cause is over goes on as BloodLoss.
 7. A body that lost consciousness this step while Stand/Kneel/Sit on land -> LieDown.
 8. asleep: asleep_min += dt/60.  met_s += met*dt;  t_s += dt;  end-of-step hold release;  expire mods with until_s <= t_s;  sort events by at_s.
@@ -1109,7 +1109,7 @@ a bare fist hits a rigid armour layer (kernel striker_wound, part RightArm) is a
 in melee the defender's dodge/parry check is rolled by the wrapper with the given disadvantage (key subkey(key,"def")) and compared
 with the attack by the kernel's opposed() rule; against missiles each level of defence disadvantage becomes one level of attacker
 advantage (owner fight.defense_dis_ranged_as_advantage = 1). Aid in a fight targets the wound with the highest bleed_ml_min and
-takes one moment, not action_seconds(bandage | tourniquet) of the helper's hands (deviation, DECISIONS 27).
+takes one moment, not action_seconds(bandage | tourniquet) of the helper's hands (deviation, DECISIONS 42).
 
 ---------------------------------------------------------------------------------------------------------------------
 

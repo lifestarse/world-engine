@@ -1056,7 +1056,8 @@ impl Body {
         self.vit.die(cause, &mut Sink { epoch: self.epoch, out }, at);
         true
     }
-    /// Someone holds this body up in water for the next step.
+    /// Someone holds this body up in water for the next step. Only for a body that is in water already (s06 3.10,
+    /// checked by `care::hold_in_water`): entering water starts a new immersion, which nobody holds yet.
     pub fn hold_in_water(&mut self, by: Option<ActorId>) {
         self.water.held_by = by;
     }
@@ -1897,7 +1898,6 @@ mod tests {
 
     #[test]
     fn grow_to_ages_the_reserves_and_the_physical_body() {
-        let p = BodyParams::default();
         // a two-year-old one year on: taller, heavier, a higher BMR and water norm
         let mut kid = person(8, 2.0, Sex::Male, 1440.0);
         let r0 = kid.needs.reserves.clone();
@@ -1927,7 +1927,6 @@ mod tests {
         assert!((a0.bmr() - a.bmr() - 5.0).abs() < 1e-9);
         assert_eq!(man.phys.mass_kg, a.kg);
         assert_eq!(man.profile.kg, a.kg);
-        let _ = p;
     }
 
     #[test]

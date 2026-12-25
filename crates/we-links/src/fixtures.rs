@@ -122,6 +122,27 @@ pub fn plank(s: &mut Scene, n: u64, kg: f64, to: ActorId) -> ItemId {
     id
 }
 
+/// The genesis planet of seed 1 with a biosphere of native species: (species id, manipulator grade).
+pub fn native_model(natives: &[(u64, f64)]) -> std::sync::Arc<we_cosmos::PlanetModel> {
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::keys::SpeciesId;
+    use we_contracts::world::{Biosphere, CosmicYear, SpeciesProfile};
+    use we_cosmos::{CosmosConfig, PlanetCosmosService};
+    let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap();
+    let planet = cosmos.try_genesis_world(WorldSeed(1), &GenesisSpec::default()).unwrap();
+    let mut model = we_cosmos::assemble(&cosmos, &planet).unwrap();
+    let species = natives.iter().map(|(id, manipulator)| SpeciesProfile { species_id: SpeciesId(*id), is_human: false, manipulator: *manipulator, ..we_cosmos::life::species::human_profile() });
+    model.biosphere = Some(Biosphere {
+        planet: model.refs.clone(),
+        epoch: 0,
+        year: CosmicYear(0.0),
+        species: species.collect(),
+        shares: vec![1.0 / natives.len() as f64; natives.len()],
+        genesis: true,
+    });
+    std::sync::Arc::new(model)
+}
+
 /// Starts a scene with the standard registry.
 pub fn begin(s: &mut Scene, st: &mut WorldState, data: &mut LinkWorldData) -> &'static LinkRegistry {
     let reg = crate::registry::standard();

@@ -61,7 +61,7 @@ mod tests_v2;
 
 pub use action::{judge, menu, run, ActExecutor, CatalogEntry, NoExecutor, PortCall, RefusalCode, CATALOG};
 pub use agents::{run_npcs, step_people};
-pub use daily::{advance, advance_minutes, advance_timed, advance_years, catch_up, catch_up_timed, DailySystem, DAILY_PIPELINE};
+pub use daily::{advance, advance_minutes, advance_timed, advance_years, catch_up, catch_up_timed, fold_timed, DailySystem, DAILY_PIPELINE};
 pub use effects::apply_effects;
 pub use ports::{local_port, LocalExecutor, WithLocal};
 pub use error::{SimError, SimResult};

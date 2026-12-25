@@ -1,5 +1,5 @@
 //! Sky, light and weather glue (w1 3.27): sun elevation and day phase per site from the planet
-//! model, outdoor light under cloud, and the outdoor body environment for the daily tick.
+//! model, outdoor light under cloud and fog, and the outdoor body environment for the daily tick.
 //! Time convention: the sky system is queried with seconds since the world epoch
 //! (`Epoch::seconds`, exact differences, w1 3.1).
 use crate::oracles::{WeatherSample, WorldOracles};
@@ -7,7 +7,6 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use we_contracts::body::BodyEnv;
 use we_core::id::SiteId;
-use we_core::math;
 use we_core::time::Instant;
 
 /// Sun above this elevation = day (USNO: disc radius 16' + refraction 34'), degrees (s10 4.7).
@@ -47,34 +46,14 @@ pub fn day_phase(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) 
     sun_elevation(st, or, s.lat, s.lon, at).map(phase_of)
 }
 
-/// Outdoor horizontal illuminance in lux from the sun's elevation and cloud cover \[NEW\] \[unverified\]:
-/// clear-sky daylight 105 000 lx x sin(h)^1.2, the Kasten & Czeplak (1980) cloud factor
-/// 1 - 0.75 N^3.4, and a log-linear twilight from 400 lx at 0 deg through 3.4 lx at -6 deg
-/// (civil twilight, s10 4.7) down to 0.001 lx at -18 deg (starlight).
-pub fn lux_outdoor(elev_deg: f64, cloud: f64) -> f64 {
-    let n = cloud.clamp(0.0, 1.0);
-    let k = 1.0 - 0.75 * math::powf(n, 3.4);
-    let base = if elev_deg > 0.0 {
-        let day = 105_000.0 * math::powf(math::sin(elev_deg.to_radians()), 1.2);
-        day.max(400.0)
-    } else if elev_deg >= -6.0 {
-        let f = -elev_deg / 6.0;
-        math::powf(10.0, math::log10(400.0) + f * (math::log10(3.4) - math::log10(400.0)))
-    } else if elev_deg >= -18.0 {
-        let f = (-elev_deg - 6.0) / 12.0;
-        math::powf(10.0, math::log10(3.4) + f * (math::log10(0.001) - math::log10(3.4)))
-    } else {
-        0.001
-    };
-    base * k
-}
-
-/// Outdoor lux at a site: sun under cloud. None if sky or weather is unknown (w1 3.27).
+/// Outdoor horizontal illuminance at a site, lux (w1 3.27 `lux_fn_of`): sun, moons and stars under the
+/// cloud and fog of the hour, by the one light model of the engine (`we_sky::light`). None if the sky
+/// or the weather is unknown.
 pub fn lux_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<f64> {
     let s = st.sites.get(site)?;
-    let elev = sun_elevation(st, or, s.lat, s.lon, at)?;
+    let m = or.model.as_ref()?;
     let w = or.weather.as_ref()?.at(s.lat, s.lon, at)?;
-    Some(lux_outdoor(elev, w.cloud))
+    we_sky::light::illuminance_lux(&m.sky, s.lat, s.lon, st.epoch.seconds(at), w.cloud, w.fog).ok()
 }
 
 /// Body environment outdoors from a weather sample.
@@ -237,29 +216,6 @@ mod tests {
         assert_eq!(phase_of(-0.9), DayPhase::Twilight);
         assert_eq!(phase_of(-6.1), DayPhase::Night);
     }
-
-    #[test]
-    fn light_is_monotone_and_dimmed_by_cloud() {
-        let mut last = 0.0;
-        for e in [-30.0, -18.0, -12.0, -6.0, -3.0, 0.0, 1.0, 10.0, 45.0, 90.0] {
-            let l = lux_outdoor(e, 0.0);
-            assert!(l >= last, "{e}: {l} < {last}");
-            last = l;
-        }
-        assert!((lux_outdoor(-6.0, 0.0) - 3.4).abs() < 1e-6);
-        assert!(lux_outdoor(45.0, 1.0) < 0.3 * lux_outdoor(45.0, 0.0));
-    }
-
-    /// The w1 3.27 reference points: 400 lx at the horizon, 0.001 lx (starlight) at -18 deg and
-    /// below, 105 000 lx at the clear zenith and k = 1 - 0.75 = 0.25 of it under full overcast.
-    #[test]
-    fn light_reference_values() {
-        let close = |got: f64, want: f64| (got - want).abs() <= 1e-6 * want;
-        for (e, c, want) in [(0.0, 0.0, 400.0), (-18.0, 0.0, 0.001), (-30.0, 0.0, 0.001), (90.0, 0.0, 105_000.0), (90.0, 1.0, 26_250.0)] {
-            let got = lux_outdoor(e, c);
-            assert!(close(got, want), "lux_outdoor({e}, {c}) = {got}, want {want}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -307,12 +263,12 @@ mod shelter_tests {
     #[test]
     fn a_dwelling_keeps_the_frost_and_the_wind_out_and_opens_in_the_heat() {
         let at = Instant::at_minute(1_000_000);
-        let frost = Const(WeatherSample { air_c: -20.0, rh: 0.8, wind_m_s: 10.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0 });
+        let frost = Const(WeatherSample { air_c: -20.0, rh: 0.8, wind_m_s: 10.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false });
         let e = shelter_at(&frost, 50.0, 10.0, 1440, at).expect("env");
         assert_eq!(e.air_c, Some(HEARTH_C));
         assert_eq!(e.wind_m_s, Some(INDOOR_WIND_M_S));
         assert!(e.rh.is_some_and(|rh| rh < 0.2), "heated winter air is dry: {:?}", e.rh);
-        let heat = Const(WeatherSample { air_c: 32.0, rh: 0.5, wind_m_s: 6.0, cloud: 0.1, precip_mm_h: 0.0, snow_mm_h: 0.0 });
+        let heat = Const(WeatherSample { air_c: 32.0, rh: 0.5, wind_m_s: 6.0, cloud: 0.1, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false });
         let e = shelter_at(&heat, 20.0, 10.0, 1440, at).expect("env");
         assert_eq!(e.air_c, Some(32.0));
         assert_eq!(e.wind_m_s, Some(VENT_WIND_M_S));

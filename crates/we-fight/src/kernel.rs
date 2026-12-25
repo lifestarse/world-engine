@@ -762,7 +762,7 @@ impl FightPorts for KernelPorts {
                     // An overheated core cools to normal at most; a cold one warms from where it is.
                     let core = (core_in + d_c).max(core_in.min(normal));
                     let at = |line: f64| if d_c > 0.0 { ((line - core_in) / d_c * dt).clamp(0.0, dt) } else { dt };
-                    let heat = |kind, line| BodyEnvEvent { kind, cause: cause_key("heat"), at_s: at(line) };
+                    let heat = |kind, line| BodyEnvEvent { kind, cause: cause_key("heatstroke"), at_s: at(line) };
                     if core_in < HEATSTROKE_C && core >= HEATSTROKE_C {
                         events.push(heat(BodyEnvEventKind::Heatstroke, HEATSTROKE_C));
                     }

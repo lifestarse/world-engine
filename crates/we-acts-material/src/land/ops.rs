@@ -225,8 +225,7 @@ pub fn run_step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, env: StepEnv) 
     if used > 0.0 {
         for t in &c.traces {
             let by = f.actor.sp.clone().unwrap_or_else(|| ent_key(&EntityId::Actor(me)));
-            let life = tick::add_trace(store, &f.place, t, &by, f.now_min as f64 / 60.0, 1.0);
-            let sense = d.traces.kinds.get(t).and_then(|k| Sense::of(&k.sense)).unwrap_or(Sense::Sight);
+            let (life, sense) = tick::add_trace(store, &f.place, t, &by, f.now_min as f64 / 60.0, 1.0);
             effects.push(MatEffect::Trace { place: Some(f.place.id.clone()), kind: t.clone(), sense, fade_h: life, by: me });
         }
     }
@@ -350,8 +349,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                     let cid = store.next_id();
                     store.carcass.insert(cid, Carcass { sp, kg, place: f.place.id.clone(), owner: Some(cx.me()), done_kg: 0.0, butchered: false, day: f.day, from: Some(id.clone()) });
                     cx.creature(id, "dead", "hunt");
-                    let life = tick::add_trace(store, &f.place, "blood", &ent_key(id), now as f64 / 60.0, 1.0);
-                    cx.e.push(MatEffect::Trace { place: Some(f.place.id.clone()), kind: "blood".into(), sense: Sense::Smell, fade_h: life, by: cx.me() });
+                    let (life, sense) = tick::add_trace(store, &f.place, "blood", &ent_key(id), now as f64 / 60.0, 1.0);
+                    cx.e.push(MatEffect::Trace { place: Some(f.place.id.clone()), kind: "blood".into(), sense, fade_h: life, by: cx.me() });
                     cx.event("land_kill", Some(id.clone()), 2);
                     true
                 }

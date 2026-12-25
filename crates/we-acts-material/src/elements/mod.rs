@@ -690,11 +690,10 @@ pub fn grade_of(degree: Degree, cap: Option<ElGrade>) -> Result<ElGrade, String>
     Ok(cap.map_or(g, |c| g.max(c)))
 }
 
-/// trace_fade_h(kind, env): rain, wind and snow shorten traces; rain_mult 0 = rain never removes it.
-pub fn trace_fade_h(kind: &str, env: &ElEnv) -> f64 {
-    let d = data();
-    let t = &d.world.thresholds;
-    let Some(tr) = d.world.traces.get(kind) else { return 24.0 };
+/// trace_fade_h(kind, env), the kind given as its table row: rain, wind and snow shorten traces;
+/// rain_mult 0 = rain never removes it.
+pub fn trace_fade_h(tr: &data::TraceDef, env: &ElEnv) -> f64 {
+    let t = &data().world.thresholds;
     let mut h = tr.fade_h;
     if !env.indoors && env.rain_mm >= t.rain_mm_h {
         if tr.rain_mult == 0.0 {
@@ -778,6 +777,26 @@ pub struct ElOutcome {
     pub port_calls: Vec<PortCall>,
 }
 
+/// The traces a class leaves at a grade; a key without a row in 'table', or a row whose sense is
+/// none, is an error: the sense is the channel the trace is perceived by.
+fn traces_left(table: &BTreeMap<String, data::TraceDef>, c: &ElClass, grade: ElGrade, f: &ElFacts) -> Result<Vec<MatEffect>, String> {
+    c.traces
+        .get(grade.key())
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            let tr = table.get(t).ok_or_else(|| format!("{}: unknown trace {t}", c.key))?;
+            Ok(MatEffect::Trace {
+                place: f.at.clone(),
+                kind: t.clone(),
+                sense: Sense::of(&tr.sense).ok_or_else(|| format!("trace {t}: unknown sense {:?}", tr.sense))?,
+                fade_h: trace_fade_h(tr, &f.env),
+                by: f.actor,
+            })
+        })
+        .collect()
+}
+
 /// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls.
 pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) -> Result<ElOutcome, String> {
     let d = data();
@@ -791,16 +810,7 @@ pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) 
     if let Some(s) = cst.seconds {
         effects.push(MatEffect::Time { who: f.actor, seconds: s });
     }
-    for t in c.traces.get(grade.key()).into_iter().flatten() {
-        let td = d.world.traces.get(t);
-        effects.push(MatEffect::Trace {
-            place: f.at.clone(),
-            kind: t.clone(),
-            sense: td.and_then(|x| Sense::of(&x.sense)).unwrap_or(Sense::Sight),
-            fade_h: trace_fade_h(t, &f.env),
-            by: f.actor,
-        });
-    }
+    effects.extend(traces_left(&d.world.traces, c, grade, f)?);
     let injury = (grade == ElGrade::Injury).then(|| c.injury.clone()).flatten();
     if let Some(i) = &injury {
         effects.push(MatEffect::Wound { who: EntityId::Actor(f.actor), kind: i.clone(), part: if i.contains("hand") { "hand".into() } else { "body".into() }, sev: 1, cause: c.key.clone() });
@@ -882,4 +892,44 @@ pub fn offer(f: &ElFacts) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+    use we_core::id::{ActorId, PersonId};
+
+    const GRADES: [ElGrade; 4] = [ElGrade::Full, ElGrade::Partial, ElGrade::Spoil, ElGrade::Injury];
+
+    #[test]
+    fn every_trace_of_every_grade_has_a_row_with_a_sense() {
+        let d = data();
+        let f = ElFacts::human(ActorId::Person(PersonId(1)));
+        for (id, c) in &d.classes {
+            for g in GRADES {
+                let left = traces_left(&d.world.traces, c, g, &f).unwrap_or_else(|e| panic!("{id} {}: {e}", g.key()));
+                assert_eq!(left.len(), c.traces.get(g.key()).map_or(0, Vec::len), "{id} {}", g.key());
+            }
+        }
+    }
+
+    #[test]
+    fn a_trace_of_a_lesser_grade_with_a_bad_row_is_an_error_not_a_sight() {
+        let d = data();
+        let f = ElFacts::human(ActorId::Person(PersonId(1)));
+        // burnt_smell is left by no full grade, so the family build never reads its row
+        let has = |c: &ElClass, g: ElGrade| c.traces.get(g.key()).is_some_and(|ts| ts.iter().any(|t| t == "burnt_smell"));
+        assert!(!d.classes.values().any(|c| has(c, ElGrade::Full)));
+        let (c, g) = d.classes.values().find_map(|c| GRADES.into_iter().find(|g| has(c, *g)).map(|g| (c, g))).expect("a class that leaves burnt_smell");
+        let good = traces_left(&d.world.traces, c, g, &f).unwrap();
+        assert!(good.iter().any(|e| matches!(e, MatEffect::Trace { kind, sense: Sense::Smell, .. } if kind == "burnt_smell")), "{good:?}");
+
+        let mut table = d.world.traces.clone();
+        table.get_mut("burnt_smell").unwrap().sense = "smel".into();
+        let e = traces_left(&table, c, g, &f).unwrap_err();
+        assert_eq!(e, "trace burnt_smell: unknown sense \"smel\"");
+        table.remove("burnt_smell");
+        let e = traces_left(&table, c, g, &f).unwrap_err();
+        assert!(e.contains("unknown trace burnt_smell"), "{e}");
+    }
 }
