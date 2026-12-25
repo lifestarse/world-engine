@@ -281,7 +281,7 @@ fn water_is_drawn_from_open_water_or_rain() {
     assert_eq!(reg.call_port(&mut s, a, PortId::WaterDraw, &rain).reason, Some(PortFail::NoRain));
     assert!((crate::water::rain_kg(10.0, 1.0, 3600.0) - 10.0).abs() < 1e-9);
     // open water fills the pot at once: round(cap) units of 1 kg
-    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: we_core::units::Compass::new(90.0), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
+    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: Some(we_core::units::Compass::new(90.0)), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
     let r = reg.call_port(&mut s, a, PortId::WaterDraw, &PortCall::default());
     assert!(r.ok && r.finished);
     assert_eq!(s.items[&p].water_units, 3);

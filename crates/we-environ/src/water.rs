@@ -72,7 +72,7 @@ pub struct Hydro {
     pub elev_m: Option<f64>,
     /// Area-weighted mean lake depth.
     pub lake_depth_m: Option<f64>,
-    /// Where the water flows TO.
+    /// Where the water flows TO. None = unknown (a planet sample does not say), never assumed.
     pub flow_to_deg: Option<f64>,
     pub bottom: Option<PropKey>,
 }
@@ -152,6 +152,8 @@ pub fn temp_gap_hours(h: &Hydro, temp: Option<&WaterTempState>, law: &ChannelLaw
 }
 
 /// Water at a point: None when dry. 'temp' is the incremental water temperature of the body (or None).
+/// The direction of the current is the one the hydrology gives; without it `flow_to` stays None, also when
+/// `flow_ms` > 0, and whoever needs the direction reports a gap.
 pub fn water_at(cell: &WaterCell, h: &Hydro, temp: Option<&WaterTempState>, height_m: f64, swim_frac: f64, law: &ChannelLaw) -> Option<WaterAt> {
     let mut depth = 0.0;
     let mut flow = 0.0;
@@ -193,7 +195,7 @@ pub fn water_at(cell: &WaterCell, h: &Hydro, temp: Option<&WaterTempState>, heig
     Some(WaterAt {
         depth_m: depth,
         flow_ms: flow,
-        flow_to: Compass::new(h.flow_to_deg.unwrap_or(0.0)),
+        flow_to: h.flow_to_deg.map(Compass::new),
         temp_c: t,
         temp_gap: gap.and_then(|g| CodeKey::new(g).ok()),
         temp_hours_needed: if t.is_none() { temp_gap_hours(h, temp, law).map(|g| g.hours_needed) } else { None },
@@ -222,6 +224,25 @@ mod tests {
         let mid = river_profile(30.0, 7.5, None, &law).unwrap();
         assert!(mid.depth_m < p.depth_m && mid.flow_ms < p.flow_ms);
         assert!(river_profile(0.0, 0.0, None, &law).is_none());
+    }
+
+    #[test]
+    fn a_river_without_a_known_direction_flows_nowhere_in_particular() {
+        let law = ChannelLaw::earth();
+        let river = Hydro { kind: Some(WaterKind::River), river_width_m: Some(30.0), ..Default::default() };
+        // the depth from the channel profile, and the depth of the cell
+        for cell in [WaterCell::default(), WaterCell { depth_m: Some(1.0), ..Default::default() }] {
+            let at = |h: &Hydro| water_at(&cell, h, None, 1.71, SWIM_DEPTH_FRAC, &law).unwrap();
+            let unknown = at(&river);
+            assert!(unknown.flow_ms > 0.0, "{unknown:?}");
+            assert_eq!(unknown.flow_to, None, "an unknown direction is not north");
+            // north given is north, and the direction changes nothing else
+            for deg in [0.0, 90.0] {
+                let known = at(&Hydro { flow_to_deg: Some(deg), ..river.clone() });
+                assert_eq!(known.flow_to, Some(Compass::new(deg)));
+                assert_eq!(WaterAt { flow_to: None, ..known }, unknown);
+            }
+        }
     }
 
     #[test]

@@ -26,16 +26,22 @@ pub fn pulled_apart(cx: &Cx, st: &FightState, holder: ActorId, target: ActorId) 
 }
 
 /// Does the observer notice 'other' (s10 5.5 step 4)? One who is not able (fainted, dead, out) notices nobody,
-/// not even who holds him. Percepts override; else a body hold between the two,
+/// not even who holds him; for the others see 'able_notices'.
+pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
+    if !able(cx, st, observer) {
+        return Known::Value(false);
+    }
+    able_notices(cx, st, observer, other, rear, source_db)
+}
+
+/// 'noticed' for a caller that has already found the observer 'able' in the same 'st' ('able' builds the
+/// observer's kernel body, so it is not asked twice). Percepts override; else a body hold between the two,
 /// either way, is touch contact and gives the other away whatever the eyes see, unless movement has pulled
 /// them apart in 'st' (the hold itself is dropped at the end of the moment); else passive attention on the
 /// signal {distance, size = other's height, occluded = rear, source_db, ambient_db = env}: a rear
 /// attacker is out of sight, but a loud enough sound still gives it away. 'source_db' None = silent: only a
 /// melee strike has a level in the contract (`FightEnv.blow_db`), shots and steps have none.
-pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
-    if !able(cx, st, observer) {
-        return Known::Value(false);
-    }
+pub fn able_notices(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
     if let Some(f) = cx.ctx.percepts {
         return Known::Value(f(observer, other));
     }
@@ -137,9 +143,9 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
             }
         }
     };
-    // 5. defense
+    // 5. defense (one who is aware is able, see 'noticed')
     let mut defense = None;
-    if aware && able(cx, st, defender) && !st.has_status(defender, FightStatus::Frozen) {
+    if aware && !st.has_status(defender, FightStatus::Frozen) {
         let parry_kit = defense_item(st, defender).is_some();
         let kind = if parry_kit && side != RelSide::Rear { Defense::Parry } else { Defense::Dodge };
         if let Known::Value(t) = budget(cx, st, b, defender) {
@@ -278,7 +284,7 @@ pub fn wants_to_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId) 
     if !prey_kind(st, prey).is_some_and(|k| drive.eats.contains(&k)) {
         return Known::Value(false);
     }
-    noticed(cx, st, beast, prey, false, None)
+    able_notices(cx, st, beast, prey, false, None)
 }
 
 /// Nearest wanting prey of another side (ties by dice).

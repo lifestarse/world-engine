@@ -3,7 +3,7 @@
 use crate::codes::ForcedVerb;
 use crate::ctx::Cx;
 use crate::ops::cond;
-use crate::options::{in_water, undirected_flow};
+use crate::options::in_water;
 use crate::predicates::*;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
@@ -58,9 +58,8 @@ pub fn forced_for(cx: &Cx, st: &FightState, a: ActorId, fear: Option<Option<f64>
     }
     if let Some(w) = in_water(cx, st, a) {
         // A current with a speed but no direction sweeps too, but nobody knows where to.
-        let undirected = pos(st, a).and_then(|at| undirected_flow(cx, st, at));
-        let flow = undirected.unwrap_or_else(|| math::hypot(w.flow_m_s.x, w.flow_m_s.y));
-        let swept = || match undirected {
+        let flow = w.undirected_ms.unwrap_or_else(|| math::hypot(w.flow_m_s.x, w.flow_m_s.y));
+        let swept = || match w.undirected_ms {
             Some(_) => Known::Gap(Gap::new("fight.water.flow_to").about(a)),
             None => Known::Value(Some(fm(a, ForcedVerb::Swept, ForcedCause::Swept, Some(end), None))),
         };

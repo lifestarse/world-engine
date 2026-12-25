@@ -790,8 +790,8 @@ fn world_place_emits_moves() {
 #[test]
 fn kernel_water_and_cold_shock() {
     let k = KernelPorts::new()
-        .with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 3.0, depth_m: 1.0, flow_m_s: Xy::new(0.5, 0.0) })
-        .with_water(crate::kernel::WaterZone { center: Xy::new(11.0, 0.0), r_m: 1.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0) });
+        .with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 3.0, depth_m: 1.0, flow_m_s: Xy::new(0.5, 0.0), undirected_ms: None })
+        .with_water(crate::kernel::WaterZone { center: Xy::new(11.0, 0.0), r_m: 1.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0), undirected_ms: None });
     let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
     assert!(k.water_at(&env, Xy::new(0.0, 0.0)).is_none());
     assert_eq!(k.water_at(&env, Xy::new(8.0, 0.0)).unwrap().depth_m, 1.0);
@@ -827,6 +827,12 @@ fn kernel_cooling_builds_up_across_moments() {
         codes.extend(r.events.iter().map(|e| e.kind));
         s = r.sheet;
     }
+    // water that turns cold only after the hands' time is over numbs them at once
+    let mild = BodyEnv { water_c: Some(20.0), ..icy.clone() };
+    let late = k.env_advance(&sheet(p(1)), &pe(&mild), 600.0, rng, 1.0).value().unwrap().sheet;
+    let late = k.env_advance(&late, &pe(&icy), 6.0, rng, 1.0).value().unwrap();
+    let numb: Vec<f64> = late.events.iter().filter(|e| e.kind == BodyEnvEventKind::HandsNumb).map(|e| e.at_s).collect();
+    assert_eq!((numb, late.sheet.body.hands_numb_at_s), (vec![0.0], Some(600.0)));
     let carried = s.body.core_c.expect("core carried");
     let one = k.env_advance(&sheet(p(1)), &pe(&icy), 3600.0, rng, 1.0).value().unwrap();
     let whole = one.sheet.body.core_c.unwrap();
@@ -835,7 +841,10 @@ fn kernel_cooling_builds_up_across_moments() {
     let (left, left_whole) = (s.body.shiver_reserve.expect("reserve carried"), one.sheet.body.shiver_reserve.unwrap());
     assert!((left - left_whole).abs() < 1e-3 && left < 0.76, "reserve {left} vs one step {left_whole}");
     assert!(s.body.immersed_s.is_some_and(|t| (t - 3600.0).abs() < 1e-6));
-    // hands go numb once, after 300 + 60 * 2 = 420 s
+    // hands go numb once, after 300 + 60 * 2 = 420 s, whatever the length of the step
+    for body in [&s.body, &one.sheet.body] {
+        assert!(body.hands_numb_at_s.is_some_and(|t| (t - 420.0).abs() < 1e-6), "{body:?}");
+    }
     assert_eq!(codes.iter().filter(|k| **k == BodyEnvEventKind::HandsNumb).count(), 1);
     assert_eq!(codes.iter().filter(|k| **k == BodyEnvEventKind::ColdShock).count(), 1);
     // hypothermia fires on the crossing only
@@ -908,7 +917,7 @@ fn kernel_breath_hold_aspirate_faint_drown() {
 #[test]
 fn kernel_fight_under_water_drowns_over_moments() {
     let ports = KernelPorts::new()
-        .with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 5.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0) });
+        .with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 5.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0), undirected_ms: None });
     let mut st = state(&[(1, 10.0, 0.0, 1), (2, -20.0, 0.0, 2)]);
     st.env.body.water_c = Some(20.0);
     st.env.body.air_c = Some(20.0);
@@ -1540,6 +1549,10 @@ fn a_loud_rear_blow_is_noticed_and_a_silent_one_is_not() {
     assert!(!k.passive_attention(&obs, &quiet, &env).value().unwrap().possible);
     let blow = FightSignal { source_db: Some(80.0), ..quiet.clone() };
     assert!(k.passive_attention(&obs, &blow, &env).value().unwrap().possible);
+    // the background masks it there too: the blow is 86 dB at 0.5 m and is heard down to 6 dB under the noise
+    let in_noise = |db: f64| k.passive_attention(&obs, &FightSignal { ambient_db: Some(db), ..blow.clone() }, &env).value().unwrap().possible;
+    assert!(in_noise(90.0), "4 dB under the noise: still heard");
+    assert!(!in_noise(100.0), "14 dB under the noise: masked");
     let seen = FightSignal { occluded: false, ..quiet.clone() };
     assert!(k.passive_attention(&obs, &seen, &env).value().unwrap().possible);
     // the size is the other's height: at 200 m a 5 cm shape is below the eye's resolution, a person is not
@@ -1547,9 +1560,14 @@ fn a_loud_rear_blow_is_noticed_and_a_silent_one_is_not() {
     let far_tall = FightSignal { size_m: 1.75, ..far_small.clone() };
     assert!(!k.passive_attention(&obs, &far_small, &env).value().unwrap().possible);
     assert!(k.passive_attention(&obs, &far_tall, &env).value().unwrap().possible);
+    // the resolver hands the fight's own background to the kernel port
+    let cxk = Cx { p: &k, ctx: &c, m: 0 };
+    let hears = |st: &FightState| crate::strike::noticed(&cxk, st, p(2), p(1), true, Some(80.0)).value().unwrap();
+    assert!(hears(&st));
+    loud.env.ambient_db = Some(100.0);
+    assert!(!hears(&loud), "masked by the fight's background");
     // the resolver fills that size in from the other's sheet, not from the observer's or a fixed one
     let mut far = state(&[(1, 0.0, 0.0, 1), (2, 200.0, 0.0, 2)]);
-    let cxk = Cx { p: &k, ctx: &c, m: 0 };
     let sees = |st: &FightState, a: ActorId, b: ActorId| crate::strike::noticed(&cxk, st, a, b, false, None).value().unwrap();
     assert!(sees(&far, p(2), p(1)));
     far.bodies.get_mut(&p(1)).unwrap().height_m = 0.05;
@@ -1583,7 +1601,7 @@ fn kernel_morale_reads_the_moments_events_and_its_stream() {
 fn fainted_body_in_water_sinks_under_and_surfaces_out_of_it() {
     // requests/we-fight.md item 5: the body port sees statuses and posture and reports Under / Surfaced.
     // 0.8 m covers the face of a lying body only, so the sinking depends on the posture the resolver gives.
-    let ports = KernelPorts::new().with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 3.0, depth_m: 0.8, flow_m_s: Xy::new(0.0, 0.0) });
+    let ports = KernelPorts::new().with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 3.0, depth_m: 0.8, flow_m_s: Xy::new(0.0, 0.0), undirected_ms: None });
     let mut st = state(&[(1, 10.0, 0.0, 1), (2, -20.0, 0.0, 2)]);
     st.env.body.water_c = Some(20.0);
     st.status.entry(p(1)).or_default().insert(FightStatus::Fainted);

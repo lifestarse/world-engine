@@ -483,9 +483,10 @@ impl WorldState {
     }
 
     /// Records a gap once; returns the event the first time.
-    pub fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) -> Option<SimEvent> {
+    pub fn gap(&mut self, code: impl Into<std::borrow::Cow<'static, str>>, about: impl core::fmt::Display) -> Option<SimEvent> {
+        let code = we_core::gap::GapCode(code.into());
         let text = format!("{code}:{about}");
-        if self.gaps.report(Gap::new(code).about(about)) { Some(SimEvent::Gap { code: text }) } else { None }
+        if self.gaps.report(Gap { code, subject: None }.about(about)) { Some(SimEvent::Gap { code: text }) } else { None }
     }
 
     /// Adds a site (idempotent by id: an existing site is kept).

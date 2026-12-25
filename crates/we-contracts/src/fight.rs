@@ -172,7 +172,7 @@ pub struct ActorSheet {
 
 /// The body-environment state of a fighter between two `env_advance` steps (requests/we-fight.md
 /// items 12, 13). The body port is the only writer, and the fight carries it on the sheet unchanged. For a
-/// fighter whose world body owns the breath in water the port keeps `breath_held_s` (outside a choke) and
+/// fighter whose world body owns the breath in water the port keeps `breath_held_s` (outside a choke), `aspirated` and
 /// `sank_unconscious` at rest (w3 3.15, DECISIONS 26). None = the resting value (core 37 C, a full
 /// shivering reserve, out of water, breathing, hands warm).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -191,9 +191,15 @@ pub struct BodyState {
     /// body keeps Some whenever the head is under water in the step; None there = a world body owns it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub breath_held_s: Option<f64>,
-    /// Immersion second at which the hands went numb (once per immersion).
+    /// Immersion second (on the clock of `immersed_s`) at which the hands went numb: the moment of the
+    /// `HandsNumb` event, not the end of the step that found it. Some = the event was given, so it comes once
+    /// per immersion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hands_numb_at_s: Option<f64>,
+    /// The body has breathed water in since its head went under (the `Aspirate` event was given, once per
+    /// time under water). False again when the head is up.
+    #[serde(skip_serializing_if = "is_false")]
+    pub aspirated: bool,
     /// Seconds a choked-out body has breathed air since the compression ended (the body comes to after a
     /// while); stays 0 while the neck is compressed or the head is under water.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -351,7 +357,8 @@ pub struct FightEnv {
     pub situation: Option<PropKey>,
     /// Air, water and heat around the fighters, for the body port. A world scene leaves it empty on
     /// purpose: there the world body owns heat and cold (w3 3.15, one owner per fact) and steps in the
-    /// scene's own environment. Where `FightPorts::water_at` finds water, its depth and flow replace these.
+    /// scene's own environment. Its water covers the whole ground, except where `FightPorts::water_at`
+    /// answers: there the depth and flow of that answer (depth 0 = dry) replace these.
     #[serde(default)]
     pub body: BodyEnv,
     /// Sound level of one melee blow at 1 m, dB (s10 5.5 step 4); None = the
@@ -484,6 +491,7 @@ impl Record for FightState {
         e.nonneg("fight.env.lux", self.env.lux);
         e.opt_finite("fight.env.blow_db", self.env.blow_db);
         e.opt_finite("fight.env.ambient_db", self.env.ambient_db);
+        e.nested(&self.env.body);
         e.rule(self.bodies.keys().any(|a| !self.sides.contains_key(a)), "fight.sides", "every body has a side");
         e.rule(self.grabbed.iter().any(|(h, g)| *h == g.target), "fight.grabbed", "grabs oneself");
         e.rule(self.covers.iter().any(|(p, c)| p == c), "fight.covers", "covers oneself");
@@ -683,12 +691,17 @@ pub struct EnvStepResult {
     pub events: Vec<crate::body::BodyEnvEvent>,
 }
 
-/// Water at a fight point: depth and flow vector (m/s east, north). None = land.
+/// Water at a fight point: depth (0 = dry ground) and flow vector (m/s east, north). A current whose
+/// direction is unknown has no vector: its speed is in `undirected_ms`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FightWater {
     pub depth_m: f64,
     pub flow_m_s: Xy,
+    /// Speed (m/s) of a current whose direction is unknown; `flow_m_s` is zero then. None = still water or a
+    /// current with a vector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undirected_ms: Option<f64>,
 }
 
 scale!(
@@ -758,7 +771,9 @@ pub trait FightPorts {
     /// (`Airway::Water`); a port that leaves it to a world body returns None, and then no fight move ends
     /// that fighter's `Under`.
     fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult>;
-    /// None = land.
+    /// The port's own water map at a point. None = the map has no answer there: the depth and flow of
+    /// `FightEnv.body` hold, and the point is land only when that gives no depth either. A port that knows
+    /// the point is dry answers depth 0, or the water of `FightEnv.body` would cover it.
     fn water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater>;
     /// Still water, skill 0..100.
     fn swim_speed_m_s(&self, sheet: &ActorSheet, water: &FightWater) -> Known<f64>;
@@ -819,7 +834,7 @@ mod tests {
         let mut sh = ActorSheet { actor: p(1), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
         // a resting body writes no body field (old sheets parse unchanged)
         assert!(!to_json(&sh).unwrap().contains("\"body\""));
-        sh.body = BodyState { core_c: Some(34.5), shiver_reserve: Some(0.4), immersed_s: Some(0.0), breath_held_s: Some(12.0), hands_numb_at_s: None, choke_out_s: None, sank_unconscious: true };
+        sh.body = BodyState { core_c: Some(34.5), shiver_reserve: Some(0.4), immersed_s: Some(0.0), breath_held_s: Some(12.0), hands_numb_at_s: None, aspirated: true, choke_out_s: None, sank_unconscious: true };
         assert!(sh.check().is_ok());
         let back: ActorSheet = parse(&to_json(&sh).unwrap()).unwrap();
         assert_eq!(back, sh);
@@ -877,6 +892,18 @@ mod tests {
             let mut loud = st.clone();
             (loud.env.blow_db, loud.env.ambient_db) = (blow, ambient);
             assert_eq!(loud.check().is_ok(), ok, "blow {blow:?}, ambient {ambient:?}");
+        }
+        // the body environment of the fight keeps its own contract: rh is a share, depth and flow are not negative
+        let water = BodyEnv { air_c: Some(35.0), rh: Some(0.4), depth_m: Some(0.0), flow_ms: Some(0.0), ..BodyEnv::default() };
+        for (body, ok) in [
+            (water.clone(), true),
+            (BodyEnv { rh: Some(40.0), ..water.clone() }, false),
+            (BodyEnv { flow_ms: Some(-2.0), ..water.clone() }, false),
+            (BodyEnv { depth_m: Some(f64::NAN), ..water.clone() }, false),
+        ] {
+            let mut around = st.clone();
+            around.env.body = body.clone();
+            assert_eq!(around.check().is_ok(), ok, "{body:?}");
         }
         let f = Formation { ranks: vec![vec![p(1), p(2)], vec![p(3)]], facing: Compass::new(0.0) };
         assert_eq!(f.behind(p(1)), Some(p(3)));

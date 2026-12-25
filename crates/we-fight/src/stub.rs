@@ -40,7 +40,7 @@ pub struct StubPorts {
     pub morale: BTreeMap<ActorId, MoraleResult>,
     pub morale_gap: bool,
     pub env_gap: bool,
-    /// Passive attention 'possible' (true unless listed).
+    /// Observers who see nothing. They still hear a sound louder than the background.
     pub blind: BTreeSet<ActorId>,
     /// Shock save outcome per actor (default Holds).
     pub shock: BTreeMap<ActorId, ShockEffect>,
@@ -277,13 +277,15 @@ impl FightPorts for StubPorts {
     fn hold(&self, sheet: &ActorSheet, _what: &HoldWhat) -> Known<f64> {
         Known::Value(self.grip(sheet.actor) * G)
     }
-    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, _seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
+    /// Stub: it owns the breath of every body and counts the seconds without air, with no limit of its own:
+    /// `drown_depth_m` alone drowns. The rest of the sheet stays as it is.
+    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
         if self.env_gap {
             return Known::Gap(Gap::new("stub.env_advance"));
         }
         let env = &place.body_env;
         let mut events = Vec::new();
-        if place.statuses.contains(&FightStatus::Under) && !env.depth_m.is_some_and(|d| d > 0.0) {
+        if place.statuses.contains(&FightStatus::Under) && env.depth_m == Some(0.0) {
             events.push(we_contracts::body::BodyEnvEvent { kind: BodyEnvEventKind::Surfaced, cause: None, at_s: 0.0 });
         }
         if let (Some(dd), Some(d)) = (self.drown_depth_m, env.depth_m) {
@@ -294,11 +296,13 @@ impl FightPorts for StubPorts {
         for k in self.env_events.get(&sheet.actor).into_iter().flatten() {
             events.push(we_contracts::body::BodyEnvEvent { kind: *k, cause: None, at_s: 0.0 });
         }
-        Known::Value(EnvStepResult { sheet: sheet.clone(), events })
+        let mut sheet = sheet.clone();
+        sheet.body.breath_held_s = (place.airway != Airway::Open).then(|| sheet.body.breath_held_s.unwrap_or(0.0) + seconds);
+        Known::Value(EnvStepResult { sheet, events })
     }
     fn water_at(&self, _env: &FightEnv, pos: Xy) -> Option<FightWater> {
         let edge = self.water_x_min?;
-        (pos.x >= edge).then_some(FightWater { depth_m: 1.5, flow_m_s: self.flow })
+        (pos.x >= edge).then_some(FightWater { depth_m: 1.5, flow_m_s: self.flow, undirected_ms: None })
     }
     fn swim_speed_m_s(&self, _s: &ActorSheet, _w: &FightWater) -> Known<f64> {
         Known::Value(self.swim_speed)
@@ -331,3 +335,67 @@ impl FightPorts for StubPorts {
 
 /// Default round of the stubs, s.
 pub const ROUND_S: f64 = we_contracts::fight::ROUND_S;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::MoveKind;
+    use crate::ctx::FightCtx;
+    use crate::resolve::{resolve_moment, MomentResult};
+    use we_core::id::{PersonId, WorldSeed};
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    #[test]
+    fn a_diver_holds_the_breath_and_comes_up_by_a_float_move() {
+        let ports = StubPorts { water_x_min: Some(-1.0), ..StubPorts::default() };
+        let st = fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1)), (p(2), Xy::new(20.0, 0.0), SideId(2))]);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), ROUND_S);
+        let go = |st: &FightState, k: Option<MoveKind>| {
+            let moves = k.map(|k| (p(1), Move { actor: p(1), key: k.move_key(), target: None, target_kind: TargetKind::None })).into_iter().collect();
+            resolve_moment(st, &moves, &ctx, &ports).expect("resolves")
+        };
+        let surfaced = |r: &MomentResult| r.events.iter().filter(|e| e.code.as_str() == "surfaced" && e.actor == Some(p(1))).count();
+        let breath = |r: &MomentResult| r.state.bodies[&p(1)].body.breath_held_s;
+        // down, and still down without a move: the breath runs on
+        let mut r = go(&st, Some(MoveKind::Dive));
+        for held in [ROUND_S, 2.0 * ROUND_S] {
+            assert!(r.state.has_status(p(1), FightStatus::Under), "{:?}", r.events);
+            assert_eq!((surfaced(&r), breath(&r)), (0, Some(held)), "{:?}", r.events);
+            r = go(&r.state, None);
+        }
+        let up = go(&r.state, Some(MoveKind::Float));
+        assert_eq!(surfaced(&up), 1, "{:?}", up.events);
+        assert!(!up.state.has_status(p(1), FightStatus::Under));
+        assert_eq!(breath(&go(&up.state, None)), None, "it breathes again");
+    }
+
+    #[test]
+    fn the_stub_counts_the_breath_only_while_the_airway_is_shut() {
+        let ports = StubPorts::default();
+        let held = |airway: Airway| {
+            let mut s = sheet(p(1));
+            s.body.breath_held_s = Some(4.0);
+            let place = PlaceEnv { airway, ..PlaceEnv::default() };
+            ports.env_advance(&s, &place, 3.0, Stream::root(WorldSeed(1)), 1.0).value().expect("a value").sheet.body.breath_held_s
+        };
+        assert_eq!([Airway::Water, Airway::Compressed, Airway::Open].map(held), [Some(7.0), Some(7.0), None]);
+    }
+
+    #[test]
+    fn a_blind_observer_still_hears_a_loud_blow() {
+        let ports = StubPorts { blind: [p(1)].into(), ..StubPorts::default() };
+        let env = fight_state(&[]).env;
+        let notices = |n: u64, occluded: bool, source_db: Option<f64>| {
+            let signal = FightSignal { distance_m: 1.0, size_m: 1.7, occluded, source_db, ambient_db: None };
+            ports.passive_attention(&sheet(p(n)), &signal, &env).value().expect("a value").possible
+        };
+        // in plain sight: only the one who sees notices a silent blow
+        assert!(!notices(1, false, None) && notices(2, false, None));
+        // from behind: nobody notices a silent one, both hear a loud one
+        assert!(!notices(1, true, None) && !notices(2, true, None));
+        assert!(notices(1, true, Some(90.0)) && notices(2, true, Some(90.0)));
+    }
+}

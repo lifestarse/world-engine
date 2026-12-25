@@ -592,7 +592,7 @@ pub struct EnvPoint {             // engine-only numbers; agents receive words/k
     pub smoke: Option<SmokeAt>,
 }
 pub struct WaterAt {
-    pub depth_m: f64, pub flow_ms: f64, pub flow_dir_deg: Compass,
+    pub depth_m: f64, pub flow_ms: f64, pub flow_dir_deg: Option<Compass>,   // None with a flow = unknown, never assumed
     pub temp_c: Option<f64>, pub temp_gap: Option<String>,   // why temp_c is missing
     pub bottom: String, pub kind: String, pub wade: WadeLevel,
     pub lake_depth_m: Option<f64>,   // area-weighted mean lake depth > 0; None = unknown / not a lake (never guessed)
@@ -946,7 +946,7 @@ pub struct FightState {          // typed version of the Python "Any" fields
     pub covers: BTreeMap<ActorId, ActorId>,       // protected -> protector
     pub formations: BTreeMap<SideId, Formation>,
     pub zones: BTreeMap<ZoneId, ZoneHold>,        // {holder: side, places: [..]}
-    pub env: FightEnv,                            // lux, footing, situation?, blow_db? (one melee blow at 1 m, dB; None = silent), ambient_db? (background, dB; None = the checks' quiet default) + body_env inputs (DECISIONS 26)
+    pub env: FightEnv,                            // lux, footing, situation?, blow_db? (one melee blow at 1 m, dB; None = silent), ambient_db? (background, dB; None = the checks' quiet default) + body_env inputs, validated by FightState::check (DECISIONS 26)
     pub status: BTreeMap<ActorId, BTreeSet<Status>>,  // Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Grabbed, Dead
     pub forced: BTreeMap<ActorId, ForcedMove>,
     pub turns: BTreeMap<ActorId, TurnBudget>,     // start_turn budget {action, reaction, move_m}
@@ -987,7 +987,8 @@ striker_wound (hand bruise), striker_sheet}; aid(helper, patient, bandage|tourni
 fall_wound(sheet, height_m, surface, source, key); step_seconds(kind) (fight = physics round_s);
 duration_s(duration_key, sheet); drag_plan(carriers, load{mass_kg, buoyancy_n, medium}, env) -> {speed_m_s (0 = cannot), force_n, need_n};
 hold(sheet, what{kind, mass_kg}) -> {grip_n}; env_advance(sheet, place_env{body_env, statuses, posture, airway}, seconds, source, key, effort) -> {sheet, events};
-water_at(env, pos) -> {depth_m, flow_m_s:[vx,vy]} | None (land); swim_speed_m_s(sheet, water) (still water, skill 0..100);
+water_at(env, pos) -> {depth_m (0 = dry), flow_m_s:[vx,vy], undirected_ms? (speed of a current of unknown direction)} | None (the map
+has no answer: depth and flow of env's body environment hold, land if that has no depth; s10 5.2); swim_speed_m_s(sheet, water) (still water, skill 0..100);
 head_under(sheet, water, posture); move_speed_m_s(sheet, walk|run|sprint) (0 if grabbed or incapable; step = m/s * step_s);
 rel_angle(arena, observer, other) -> RelRaw; distance(arena, a, b); push_chain(formation, actor) -> rank behind;
 morale(state, actor, events, source, key) -> {effect steady|shaken|panic, until_s?}; species_can(card, action, age) -> (bool, reason);

@@ -499,7 +499,8 @@ impl ActionResult {
     }
 }
 
-/// An engine-side diagnostic (w2 5: never agent input).
+/// A missing input a link met (w2 5: never agent input). The world copies every row into its permanent gap
+/// ledger as `core.gap`, so a refusal the rules ask for or a mark of a link's own does not belong here.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Diag {
     pub link: LinkId,
@@ -520,7 +521,7 @@ pub struct RawFightFact {
     pub p_hit: Option<f64>,
     /// Water depth of a swept / into-water fact; None = unknown.
     pub depth_m: Option<f64>,
-    /// Speed of its current: the length of the row's `flow` vector.
+    /// Speed of its current, known also when its direction is not; None = no depth, so no water told of.
     pub flow_ms: Option<f64>,
     /// Target aware of the attack (miss / parry / dodge count only then).
     pub aware: bool,
@@ -598,6 +599,7 @@ pub struct Scene {
     pub events: Vec<SceneEvent>,
     /// Effects for the world, applied by the world layer at moment or scene end.
     pub effects: Vec<Effect>,
+    /// The gaps of the scene (`Scene::gap`).
     pub diag: Vec<Diag>,
 }
 
@@ -670,7 +672,7 @@ impl Scene {
         self.rng.sub(parts).die("d100", 100)
     }
 
-    /// Records a diagnostic once per (link, code, subject).
+    /// Records a missing input once per (link, code, subject); it reaches the world's gap ledger.
     pub fn gap(&mut self, link: LinkId, code: &str, subject: impl std::fmt::Display) {
         let d = Diag { link, code: code.to_string(), subject: subject.to_string() };
         if !self.diag.contains(&d) {

@@ -12,7 +12,6 @@ use we_contracts::fight::*;
 use we_contracts::scales::{FightPlaceKind, FightStatus, TargetKind};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
-use we_core::math;
 
 /// Why an actor cannot make a move.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,31 +64,18 @@ impl MoveOption {
 /// Water at a point, the one definition of it in the fight: the port's water map, and where that says nothing
 /// the water of the fight's body environment, which covers the whole ground (still when no `flow_ms` is given,
 /// as in `BodyEnv`). None = land. A current with a speed but no direction has no vector: `flow_m_s` is zero
-/// there and `undirected_flow` gives its speed, so whoever needs the current asks that too.
+/// there and `undirected_ms` has its speed. The direction has no default: who needs it reports the gap
+/// `fight.water.flow_to`.
 pub fn water_here(cx: &Cx, st: &FightState, at: Xy) -> Option<FightWater> {
     let around = || {
         let env = &st.env.body;
-        let flow_m_s = match (env.flow_ms, env.flow_to) {
-            (Some(ms), Some(to)) => {
-                let r = math::to_rad(to.deg());
-                Xy::new(ms * math::sin(r), ms * math::cos(r))
-            }
-            _ => Xy::new(0.0, 0.0),
+        let (flow_m_s, undirected_ms) = match (env.flow_ms, env.flow_to) {
+            (Some(ms), Some(to)) => (Xy::new(0.0, 0.0).step(to, ms), None),
+            (ms, _) => (Xy::new(0.0, 0.0), ms.filter(|ms| *ms > 0.0)),
         };
-        env.depth_m.map(|depth_m| FightWater { depth_m, flow_m_s })
+        env.depth_m.map(|depth_m| FightWater { depth_m, flow_m_s, undirected_ms })
     };
     cx.p.water_at(&st.env, at).or_else(around).filter(|w| w.depth_m > 0.0)
-}
-
-/// Speed (m/s) of a current at a point whose direction is not given (`flow_ms` > 0 without `flow_to` in the
-/// body environment, no answer from the water map). None = no current there, or one with a direction. The
-/// direction has no default: a caller who needs it reports the gap `fight.water.flow_to`.
-pub fn undirected_flow(cx: &Cx, st: &FightState, at: Xy) -> Option<f64> {
-    let env = &st.env.body;
-    if env.flow_to.is_some() || !env.in_water() || cx.p.water_at(&st.env, at).is_some() {
-        return None;
-    }
-    env.flow_ms.filter(|ms| *ms > 0.0)
 }
 
 /// Water at the actor (None = land, or nowhere).
@@ -309,6 +295,7 @@ pub fn fill_target(cx: &Cx, st: &FightState, mv: Move) -> (Move, Option<Ev>) {
 mod tests {
     use super::*;
     use crate::ctx::FightCtx;
+    use crate::kernel::{KernelPorts, WaterZone};
     use crate::stub::{fight_state, StubPorts};
     use we_contracts::body::BodyEnv;
     use we_core::id::WorldSeed;
@@ -325,7 +312,7 @@ mod tests {
         let cx = Cx { p: &no_map, ctx: &ctx, m: 0 };
         let mut undirected = |depth_m, flow_ms, flow_to: Option<f64>, cx: &Cx| {
             st.env.body = BodyEnv { depth_m, flow_ms, flow_to: flow_to.map(Compass::new), ..BodyEnv::default() };
-            undirected_flow(cx, &st, at)
+            water_here(cx, &st, at).and_then(|w| w.undirected_ms)
         };
         assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), Some(2.0), "the speed is known, the direction is not");
         assert_eq!(undirected(Some(1.5), Some(2.0), Some(90.0), &cx), None, "a full current");
@@ -337,5 +324,11 @@ mod tests {
         let map = StubPorts { water_x_min: Some(-1.0), ..StubPorts::default() };
         let cx = Cx { p: &map, ctx: &ctx, m: 0 };
         assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), None);
+        // a water map can know the speed alone too
+        let zone = |undirected_ms| KernelPorts::new().with_water(WaterZone { center: at, r_m: 5.0, depth_m: 1.5, flow_m_s: Xy::new(0.0, 0.0), undirected_ms });
+        let maps = [Some(3.0), None].map(|speed| (speed, zone(speed)));
+        for (speed, map) in &maps {
+            assert_eq!(undirected(Some(1.5), Some(2.0), None, &Cx { p: map, ctx: &ctx, m: 0 }), *speed);
+        }
     }
 }

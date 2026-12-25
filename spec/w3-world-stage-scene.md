@@ -212,6 +212,8 @@ world act is not re-run). Any other intent clears `busy`.
 3. **Bodies**: for each cast member `open_body(person.body, body_profile, skills 0..100, now_min)`; a person without a
    body profile -> gap `body.<id>: no body profile` and no body. The person's body section gets `scene_held = true`
    so the daily life tick does not also progress wounds (no double counting).
+   Rust: the world steps bodies at the day boundary only, so the engine first brings each cast body from its cursor to
+   the open as the daily tick would, and again to the first moment if the scene starts later (`Engine::step_bodies_to`).
 4. **Environment** (before the arena: seating needs the light): §3.6.
 5. **Arena**: `area = place.area_m2`; none -> gap `arena: place has no area`, no arena (perception falls back to
    "everyone perceives everything", fight is impossible: gap `fight: no arena`).
@@ -740,7 +742,8 @@ Extra action keys from subsystems for this moment (e.g. wound pressing) are merg
 1. **Holds in water**: `holds = {holder: target}` from fight moves with key in `{hold, drag}` and from swim verbs
    HoldOther whose target resolves to exactly one body. For sorted holders: `hold_in_water(holder, target)`
    (marks live one step); failure with a cause other than `not_in_water` -> event `hold_failed{cause}`.
-2. For bodies sorted by id: `(body, events) = advance(body, step_s, env_of(a), action[a], rng)`; body gaps and peer errors
+2. For bodies sorted by id: `(body, events) = advance(body, step_s, env_of(a), action[a], rng)`, exactly
+   one step, for the bodies stand at the start of the moment already (§3.2 item 3); body gaps and peer errors
    -> scene gaps (each once per body); events -> `{actor, kind, cause}`; then **doze**.
 3. `t_s = (moment + 1) * step_s`; then `sync_fight_sheets` (§3.15).
 
@@ -849,7 +852,10 @@ clock is the choke's), and it does not advance his blood loss (`KernelPorts.bloo
 the body's own step. The sync does not touch `ActorSheet.body`. A dive or a shove under in the fight reaches the body as
 the request `BodyAction.head_under`: the body holds its breath, comes up before that runs out or when he makes a move up
 (float, swim, stand), and the sync writes his Under back. A choke (`choked` row) loads the body's chest compression for the moment; the faint it brings has the cause
-asphyxia and ends by the fight's `woke` row or by the body itself. A fighter the fight killed dies in his body with the
+asphyxia and ends by the fight's `woke` row or by the body itself; the `woke` row also sets the body's hypoxia debt to 0
+(s06 3.11). A body whose blood loss alone keeps it unconscious is not woken by either: its faint goes on with the cause
+blood_loss, and no `Fainted{woke}` is logged (s06 test 28). The sheet and statuses of a fighter who left the scene are not
+synced: the fight keeps him as he was. A fighter the fight killed dies in his body with the
 cause of the `died` row (DECISIONS 26). All three go through the body: `faint_from_fight(cause)`, `wake_from_fight`,
 `die_from_fight(cause)`.
 

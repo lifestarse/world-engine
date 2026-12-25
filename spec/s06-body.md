@@ -723,8 +723,10 @@ a HoldOther holder whose W' hit 0 / lost consciousness / left water emits Releas
 ### 3.11 Chest-compression asphyxia (asphyxia.py)
 CRUSH_LOC_S = 30, CRUSH_DEATH_S = 360 (owner; Fruin 1993, "The causes and prevention of crowd disasters" [unverified]).
 compress_chest(vent 0..1, seconds): keeps the worst vent and the longest duration. Per step: on = min(dt, crush.left_s);
-rate = 1 - vent; debt hypoxia_s grows by rate*on; crossing 30 while conscious -> Faint(asphyxia); crossing 360 -> Death(asphyxia).
-Free breathing for off = dt - on: debt -= off * 30/60; debt reaching 0 wakes a body unconscious by Asphyxia. Airway: Choking
+rate = 1 - vent; debt hypoxia_s grows by rate*on; debt at or above 30 while compressed and conscious -> Faint(asphyxia); crossing 360 -> Death(asphyxia).
+Free breathing for off = dt - on: debt -= off * 30/60; debt reaching 0 wakes a body unconscious by Asphyxia (not one its blood loss keeps
+down: its faint goes on as BloodLoss). A fight wakes a choked-out body after 20 s of breathing air (s10 5.3 step 7); that wake sets the
+debt to 0 and, on land with no compression left, the airway to Normal, so the next choke counts from 0. Airway: Choking
 while compressed, Gasping while debt > 0, then Normal (not in water).
 
 ### 3.12 Injury sources (injury.py)
@@ -1012,7 +1014,9 @@ advance(state, dt, env, action, dice) -> (state, events). Pure: input not mutate
 6. On land, alive, unconscious: unconscious_s += dt (Drowning without arrest: breathing_s += dt). Wake rules by loc_cause:
       Drowning: !arrest && breathing_s >= 60;  BloodLoss: status not Unconscious/Dead;  Hypothermia: core >= 28;
       Heatstroke: core < 39;  Alcohol: bac < 3.5;  Shock (fight faint from the kernel's save_shock): unconscious_s >= 20 (SHOCK_WAKE_S
-      [unverified]) and status not Unconscious/Dead;  Asphyxia: only by step_asphyxia.     -> Woke(cause)
+      [unverified]) and status not Unconscious/Dead;  Asphyxia: by step_asphyxia (debt 0), or by the fight's `woke` row through
+      wake_from_fight, which settles the debt to 0 (w3 3.15, DECISIONS 26).     -> Woke(cause)
+      No rule wakes a body its blood loss keeps down: a faint whose own cause is over goes on as BloodLoss.
 7. A body that lost consciousness this step while Stand/Kneel/Sit on land -> LieDown.
 8. asleep: asleep_min += dt/60.  met_s += met*dt;  t_s += dt;  end-of-step hold release;  expire mods with until_s <= t_s;  sort events by at_s.
 ~~~

@@ -7,7 +7,7 @@ use crate::defense::gap_ev;
 use crate::ops::{apply, Ev, Op};
 use crate::options::in_water;
 use crate::predicates::*;
-use crate::strike::{free_strikes, noticed};
+use crate::strike::{able_notices, free_strikes};
 use crate::turns::{move_budget, spend_move, Budgets};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -38,7 +38,7 @@ pub fn escaped(cx: &Cx, st: &FightState, leaver: ActorId, chasers: &[ActorId]) -
                 Known::Gap(g) => return Known::Gap(g),
             }
         };
-        match noticed(cx, st, e, leaver, rear, None) {
+        match able_notices(cx, st, e, leaver, rear, None) {
             Known::Value(true) => return Known::Value(false),
             Known::Value(false) => {}
             Known::Gap(g) => return Known::Gap(g),

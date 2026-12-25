@@ -183,7 +183,7 @@ fn offer_order(s: &Scene, a: ActorId) -> Vec<Target> {
 }
 
 /// Order (w2 3.9): needs speech; the addressee by id or all under command; heard as words and
-/// understood in full -> reached. Nobody hearing is a gap and a failure. 'amount' is how long the
+/// understood in full -> reached. Nobody hearing is a failure. 'amount' is how long the
 /// order stands, s (None = until the recipient's next move).
 fn apply_order(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let recipients: Vec<ActorId> = match &i.target {
@@ -196,7 +196,6 @@ fn apply_order(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     }
     let heard = attend::hears(s, a, i.volume.unwrap_or(Volume::Normal), &[]);
     if !heard.values().any(|h| *h != HearLevel::None) {
-        s.gap(LinkId::Society, "society.order_unheard", a);
         return ActionResult::refused(PortFail::NoAir);
     }
     let mut ok: BTreeSet<ActorId> = BTreeSet::new();

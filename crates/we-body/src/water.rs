@@ -250,6 +250,8 @@ pub struct WaterIn {
     pub hand_exposure: f64,
     pub w_frac: f64,
     pub water_c: Option<f64>,
+    /// The blood loss alone keeps the body unconscious.
+    pub blood_down: bool,
 }
 
 impl Immersion {
@@ -358,7 +360,7 @@ impl Immersion {
             if vit.loc_cause == Some(LocCause::Drowning) && vit.alive {
                 vit.breathing_s += 1.0;
                 if vit.breathing_s >= WAKE_AFTER_BREATH_S {
-                    vit.wake(Cause::Breathing, sink, at_s);
+                    vit.end_faint(inp.blood_down, Cause::Breathing, sink, at_s);
                     self.hypoxic_s = 0.0;
                 }
             }
@@ -389,8 +391,10 @@ impl Asphyxia {
             None => (v, s),
         });
     }
-    /// One step; returns the airway to show on land (None = leave unchanged).
-    pub fn step(&mut self, vit: &mut Vitals, dt: f64, at0: f64, p: &BodyParams, sink: &mut Sink<'_>) -> Option<AirwayState> {
+    /// One step; returns the airway to show on land (None = leave unchanged). A compressed body whose debt has
+    /// reached the faint line does not stay conscious, also when another faint ended meanwhile. `blood_down`:
+    /// the blood loss alone keeps the body unconscious, so a repaid debt does not wake it.
+    pub fn step(&mut self, vit: &mut Vitals, dt: f64, at0: f64, blood_down: bool, p: &BodyParams, sink: &mut Sink<'_>) -> Option<AirwayState> {
         if self.crush.is_none() && self.hypoxia_s <= 0.0 {
             return None;
         }
@@ -401,20 +405,21 @@ impl Asphyxia {
         self.hypoxia_s += rate * on;
         let loc = p.cfg.crush_loc_s;
         let death = p.cfg.crush_death_s;
-        if before < loc && self.hypoxia_s >= loc && vit.conscious() {
-            let t = if rate > 0.0 { at0 + (loc - before) / rate } else { at0 + on };
-            vit.faint(LocCause::Asphyxia, sink, t);
-        }
-        if before < death && self.hypoxia_s >= death {
-            let t = if rate > 0.0 { at0 + (death - before) / rate } else { at0 + on };
-            vit.die(DeathCause::Asphyxia, sink, t);
+        // the debt grew in this step, so the rate is not 0
+        if self.hypoxia_s > before {
+            if self.hypoxia_s >= loc && vit.conscious() {
+                vit.faint(LocCause::Asphyxia, sink, at0 + ((loc - before) / rate).max(0.0));
+            }
+            if before < death && self.hypoxia_s >= death {
+                vit.die(DeathCause::Asphyxia, sink, at0 + (death - before) / rate);
+            }
         }
         let off = dt - on;
         if off > 0.0 && vit.alive {
             let was = self.hypoxia_s;
             self.hypoxia_s = (self.hypoxia_s - off * CRUSH_REPAY_PER_S).max(0.0);
             if was > 0.0 && self.hypoxia_s <= 0.0 && vit.loc_cause == Some(LocCause::Asphyxia) {
-                vit.wake(Cause::Breathing, sink, at0 + on + was / CRUSH_REPAY_PER_S);
+                vit.end_faint(blood_down, Cause::Breathing, sink, at0 + on + was / CRUSH_REPAY_PER_S);
             }
         }
         let left = left - on;
@@ -464,7 +469,7 @@ mod tests {
         imm.enter(Some(28.0));
         let mut vit = Vitals::default();
         let mut out: Vec<BodyEvent> = Vec::new();
-        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 0.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0) };
+        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 0.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), blood_down: false };
         let mut t = 0.0;
         for _ in 0..4000 {
             t += 1.0;
@@ -484,36 +489,61 @@ mod tests {
     fn a_diver_comes_up_before_his_breath_runs_out() {
         let dice = DiceSource::new(WorldSeed(1), we_checks::DiceScope::Test);
         let key = RollKey::new("dive");
-        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0) };
-        let start = || {
+        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), blood_down: false };
+        let start = |water_c: f64| {
             let mut imm = Immersion::default();
-            imm.enter(inp.water_c);
+            imm.enter(Some(water_c));
             imm.diving = true;
             imm
         };
-        let (mut imm, mut vit, mut out) = (start(), Vitals::default(), Vec::<BodyEvent>::new());
-        let mut under = 0;
-        for t in 1..=200 {
-            let was = imm.held_s;
-            imm.tick(&mut vit, &inp, &dice, &key, f64::from(t), &mut Sink { epoch: Instant::ZERO, out: &mut out });
-            if imm.head == HeadPos::Under {
-                assert_eq!(under, t - 1, "once up he stays up");
-                assert_eq!(imm.held_s, was + 1.0);
-                under = t;
+        // the whole breath-hold at rest: 60 s in warm water, 15 + 45 * 0.7 = 46.5 s at cold shock 0.3 (22 C)
+        for (water_c, last) in [(28.0, 60), (22.0, 46)] {
+            let inp = WaterIn { water_c: Some(water_c), ..inp.clone() };
+            let (mut imm, mut vit, mut out) = (start(water_c), Vitals::default(), Vec::<BodyEvent>::new());
+            let mut under = 0;
+            for t in 1..=200 {
+                let was = imm.held_s;
+                imm.tick(&mut vit, &inp, &dice, &key, f64::from(t), &mut Sink { epoch: Instant::ZERO, out: &mut out });
+                if imm.head == HeadPos::Under {
+                    assert_eq!(under, t - 1, "once up he stays up ({water_c} C)");
+                    assert_eq!(imm.held_s, was + 1.0);
+                    under = t;
+                }
             }
+            assert_eq!(under, last, "{water_c} C");
+            assert!(!imm.diving && !imm.aspirated && vit.conscious());
+            assert!(!out.iter().any(|e| e.kind == BodyEventKind::Aspirate), "{water_c} C: {out:?}");
         }
-        assert_eq!(under, 60, "the whole breath-hold at rest");
-        assert!(!imm.diving && !imm.aspirated && vit.conscious());
-        assert!(!out.iter().any(|e| e.kind == BodyEventKind::Aspirate), "{out:?}");
+        let mut out: Vec<BodyEvent> = Vec::new();
         // held up by another, or unconscious, he does not dive
-        let mut held = start();
+        let mut held = start(28.0);
         held.held_by = Some(ActorId::Person(we_core::id::PersonId(2)));
         let mut fainted = Vitals::default();
         fainted.faint(LocCause::Shock, &mut Sink { epoch: Instant::ZERO, out: &mut out }, 0.0);
-        for (mut imm, mut vit) in [(held, Vitals::default()), (start(), fainted)] {
+        for (mut imm, mut vit) in [(held, Vitals::default()), (start(28.0), fainted)] {
             imm.tick(&mut vit, &inp, &dice, &key, 1.0, &mut Sink { epoch: Instant::ZERO, out: &mut out });
             assert!(!imm.diving);
         }
+    }
+
+    #[test]
+    fn a_diver_who_gasps_in_cold_water_comes_up_at_once() {
+        let dice = DiceSource::new(WorldSeed(1), we_checks::DiceScope::Test);
+        let key = RollKey::new("dive");
+        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(10.0), blood_down: false };
+        let mut imm = Immersion::default();
+        imm.enter(inp.water_c);
+        imm.diving = true;
+        let (mut vit, mut out) = (Vitals::default(), Vec::<BodyEvent>::new());
+        // full cold shock: the first breath under is a gasp of water
+        imm.tick(&mut vit, &inp, &dice, &key, 1.0, &mut Sink { epoch: Instant::ZERO, out: &mut out });
+        assert_eq!(imm.head, HeadPos::Under);
+        assert!(imm.aspirated);
+        assert_eq!(out.iter().map(|e| e.kind).collect::<Vec<_>>(), [BodyEventKind::Gasp, BodyEventKind::Aspirate]);
+        // he does not hold on to the 15 s limit
+        imm.tick(&mut vit, &inp, &dice, &key, 2.0, &mut Sink { epoch: Instant::ZERO, out: &mut out });
+        assert!(!imm.diving && vit.conscious());
+        assert_eq!(imm.head, HeadPos::Above);
     }
 
     #[test]
@@ -535,10 +565,57 @@ mod tests {
         let mut out = Vec::new();
         a.compress(0.0, 40.0);
         let mut sink = Sink { epoch: Instant::ZERO, out: &mut out };
-        a.step(&mut vit, 60.0, 0.0, &p, &mut sink);
+        a.step(&mut vit, 60.0, 0.0, false, &p, &mut sink);
         assert_eq!(vit.loc_cause, Some(LocCause::Asphyxia));
-        a.step(&mut vit, 200.0, 60.0, &p, &mut sink);
+        a.step(&mut vit, 200.0, 60.0, false, &p, &mut sink);
         assert!(vit.conscious());
         assert!(out.iter().any(|e| e.kind == BodyEventKind::Woke));
+    }
+
+    #[test]
+    fn a_debt_past_the_faint_line_faints_a_conscious_body_while_it_is_compressed() {
+        let p = BodyParams::default();
+        // woken from a shock faint with the debt of a choke already above 30 s
+        let run = |choked: bool| {
+            let mut a = Asphyxia { hypoxia_s: 35.0, ..Asphyxia::default() };
+            let (mut vit, mut out) = (Vitals::default(), Vec::<BodyEvent>::new());
+            if choked {
+                a.compress(0.0, 1.0);
+            }
+            a.step(&mut vit, 1.0, 7.0, false, &p, &mut Sink { epoch: Instant::ZERO, out: &mut out });
+            (vit.loc_cause, out.iter().map(|e| (e.kind, e.at_s)).collect::<Vec<_>>())
+        };
+        assert_eq!(run(true), (Some(LocCause::Asphyxia), vec![(BodyEventKind::Faint, 7.0)]));
+        assert_eq!(run(false), (None, vec![]), "breathing freely he stays awake");
+    }
+
+    #[test]
+    fn a_body_its_blood_loss_keeps_down_does_not_wake_from_asphyxia_or_drowning() {
+        let p = BodyParams::default();
+        let dice = DiceSource::new(WorldSeed(1), we_checks::DiceScope::Test);
+        let key = RollKey::new("bled");
+        for (blood_down, after) in [(true, Some(LocCause::BloodLoss)), (false, None)] {
+            let faint = |cause: LocCause| {
+                let (mut vit, mut out) = (Vitals::default(), Vec::<BodyEvent>::new());
+                vit.faint(cause, &mut Sink { epoch: Instant::ZERO, out: &mut out }, 0.0);
+                (vit, Vec::<BodyEvent>::new())
+            };
+            let woke = |out: &[BodyEvent]| out.iter().any(|e| e.kind == BodyEventKind::Woke);
+            // the debt is repaid
+            let (mut vit, mut out) = faint(LocCause::Asphyxia);
+            let mut a = Asphyxia { hypoxia_s: 5.0, ..Asphyxia::default() };
+            a.step(&mut vit, 20.0, 0.0, blood_down, &p, &mut Sink { epoch: Instant::ZERO, out: &mut out });
+            assert_eq!((vit.loc_cause, woke(&out), a.hypoxia_s), (after, !blood_down, 0.0));
+            // the head of a drowning man is held up long enough
+            let (mut vit, mut out) = faint(LocCause::Drowning);
+            let inp = WaterIn { posture: Posture::Stand, depth_m: Some(1.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 0.0, buoyant: true, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), blood_down };
+            let mut imm = Immersion::default();
+            imm.enter(inp.water_c);
+            imm.hypoxic_s = 10.0;
+            for t in 1..=WAKE_AFTER_BREATH_S as i32 {
+                imm.tick(&mut vit, &inp, &dice, &key, f64::from(t), &mut Sink { epoch: Instant::ZERO, out: &mut out });
+            }
+            assert_eq!((vit.loc_cause, woke(&out), imm.hypoxic_s), (after, !blood_down, 0.0));
+        }
     }
 }

@@ -10,7 +10,7 @@ use crate::ctx::{Cx, FightCtx};
 use crate::defense::{cover, gap_ev, hold, nearest_enemy};
 use crate::forced::{fear_state, forced_for, verb_of};
 use crate::grapple::{escape, grab, keep, release_far, wrest};
-use crate::kernel::{FAINT_CORE_C, FELL_CODES, HEAT_FAINT_C, HYPOXIC_FAINT_S};
+use crate::kernel::{core_keeps_out, fallen, HYPOXIC_FAINT_S};
 use crate::movement::{approach, breach, flee, retreat, settle_steps, swept, withdraw};
 use crate::ops::{apply_op, cond, ck, Ev, Op};
 use crate::options::{fill_target, in_water};
@@ -25,7 +25,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, WoundSpec};
 use we_contracts::fight::*;
 use we_contracts::keys::ZoneId;
-use we_contracts::scales::{AidKind, Airway, BodyEnvEventKind, FearState, FightStatus, GrabWhat, Posture, ShockEffect, VitalStatus};
+use we_contracts::scales::{AidKind, Airway, BodyEnvEventKind, FearState, FightPlaceKind, FightStatus, GrabWhat, Posture, ShockEffect, VitalStatus};
 use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
@@ -47,9 +47,10 @@ pub struct MomentResult {
     pub ops: Vec<Op>,
     /// Typed world effects of the moment (wounds, posture, holds, forced moves, surrender, aid).
     pub effects: Vec<Effect>,
-    /// Who fell, fainted or died (`FELL_CODES`) only after the fear phase: by a shove, a fall or a free strike.
-    /// No morale call of this moment saw it, and the next one gets only its own events, so a morale rule that
-    /// goes by events must take these into the next moment.
+    /// Who fell, fainted or died (`kernel::fallen`) only after the fear phase: by a shove, a fall or a free
+    /// strike. A death counts also for one who had fallen or fainted before it (a second fall, DECISIONS 26). No
+    /// morale call of this moment saw it, and the next one gets only its own events, so a morale rule that goes
+    /// by events must take these into the next moment.
     pub fell_late: BTreeSet<ActorId>,
 }
 
@@ -111,9 +112,18 @@ fn port_gap(cx: &Cx, st: &FightState, a: ActorId, g: &Gap) -> Ev {
     gap_ev(cx, g, his.then_some(a))
 }
 
-/// The actors of the falls among the events (down, fainted or dead).
-fn fallen(events: &[FightEvent]) -> BTreeSet<ActorId> {
-    events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).collect()
+/// The actors of the falls that the fear phase did not see, of the events told before and after it: who had not
+/// fallen before, and who died, whatever had put him down before.
+fn fallen_late(told: &[FightEvent], after: &[FightEvent]) -> BTreeSet<ActorId> {
+    let before = fallen(told);
+    let died = |a: &ActorId| after.iter().any(|e| e.actor == Some(*a) && matches!(Code::from_key(e.code.as_str()), Some(Code::Died | Code::Drowned)));
+    fallen(after).into_iter().filter(|a| !before.contains(a) || died(a)).collect()
+}
+
+/// The Water place a fighter stands in, if any.
+fn water_place(st: &FightState, a: ActorId) -> Option<ZoneId> {
+    let at = pos(st, a)?;
+    st.arena.places.iter().find(|(_, pl)| pl.kind == FightPlaceKind::Water && at.dist(pl.pos) <= pl.r_m).map(|(z, _)| *z)
 }
 
 /// The body the holder has hold of (item holds are no grab of the world).
@@ -154,7 +164,7 @@ fn effects_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId
 /// that is the port's hypoxic line for it), or a core past the heat or cold faint line.
 fn body_keeps_out(s: &ActorSheet) -> bool {
     let b = &s.body;
-    b.choke_out_s.is_some() || b.breath_held_s.is_some_and(|h| h >= HYPOXIC_FAINT_S) || b.core_c.is_some_and(|c| c >= HEAT_FAINT_C || c < FAINT_CORE_C)
+    b.choke_out_s.is_some() || b.breath_held_s.is_some_and(|h| h >= HYPOXIC_FAINT_S) || core_keeps_out(b)
 }
 
 /// Chasers of a leaver: chosen chase moves targeting it, by able actors still in the fight.
@@ -396,9 +406,12 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         if wounded.contains(&a) || s.blood_lost_l > 0.0 {
             match p.save_shock(&s, cx.key(("shock", m, a))) {
                 Known::Value(eff @ (ShockEffect::Faint | ShockEffect::Collapse)) => {
-                    let code = if eff == ShockEffect::Faint { Code::Fainted } else { Code::Collapsed };
-                    let e = Ev::new(code, m).actor(a).forced().op(Op::Cond(a, ck(cond::FAINTED), true, None)).op(Op::Status(a, FightStatus::Fainted, true)).op(Op::Cond(a, ck(cond::PRONE), true, None));
-                    r.add(vec![e], true);
+                    // who is out already stays out: one fall is told, and feared by his side, once
+                    if !fainted(&r.w, a) {
+                        let code = if eff == ShockEffect::Faint { Code::Fainted } else { Code::Collapsed };
+                        let e = Ev::new(code, m).actor(a).forced().op(Op::Cond(a, ck(cond::FAINTED), true, None)).op(Op::Status(a, FightStatus::Fainted, true)).op(Op::Cond(a, ck(cond::PRONE), true, None));
+                        r.add(vec![e], true);
+                    }
                 }
                 Known::Value(ShockEffect::Dead) => {
                     // The shock save killed: the death sticks as `FightStatus::Dead` plus Out.
@@ -496,16 +509,22 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         if let Some(wt) = pos(&r.w, a).and_then(|q| p.water_at(&r.w.env, q)) {
             env.depth_m = Some(wt.depth_m);
             let flow = we_core::math::hypot(wt.flow_m_s.x, wt.flow_m_s.y);
-            env.flow_ms = Some(flow);
+            // the speed of a current without a known direction is known all the same; `flow_to` stays None then
+            env.flow_ms = Some(wt.undirected_ms.unwrap_or(flow));
             env.flow_to = we_core::units::Compass::from_vector(wt.flow_m_s.x, wt.flow_m_s.y);
         } else if env.depth_m.is_none() {
-            env.depth_m = Some(0.0);
+            // no depth given: land, except in a Water place, whose depth is then unknown (as for `shove::landing`)
+            match water_place(&r.w, a) {
+                Some(z) => r.add(vec![gap_ev(&cx, &Gap::new("fight.water.depth_m").about(z), Some(a))], false),
+                None => env.depth_m = Some(0.0),
+            }
         }
         let Some(s) = r.w.bodies.get(&a) else { continue };
         // The place of the step: an actor Under in water breathes water, a choked captive breathes
-        // through a compressed airway.
-        let wet = env.depth_m.is_some_and(|d| d > 0.0);
-        let airway = if wet && r.w.has_status(a, FightStatus::Under) {
+        // through a compressed airway. In water of unknown depth a head that was under is still under.
+        let under = r.w.has_status(a, FightStatus::Under);
+        let wet = env.depth_m.map_or(under, |d| d > 0.0);
+        let airway = if wet && under {
             Airway::Water
         } else if chokes.contains_key(&a) {
             Airway::Compressed
@@ -605,7 +624,14 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                         _ => false,
                     };
                     if up {
-                        let e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(a, FightStatus::Under, false));
+                        let mut e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(a, FightStatus::Under, false));
+                        // The head is up and breathes, as after the port's own `surfaced`: the next dive starts anew.
+                        if let Some(mut s) = r.w.bodies.get(&a).cloned() {
+                            s.body.breath_held_s = None;
+                            s.body.aspirated = false;
+                            s.body.sank_unconscious = false;
+                            e = e.op(Op::Sheet(a, s));
+                        }
                         r.add(vec![e], true);
                     }
                 }
@@ -734,7 +760,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
         r.sheet_death(a, None);
     }
     let (told, after) = r.events.split_at(seen_by_fear);
-    let fell_late: BTreeSet<ActorId> = fallen(after).difference(&fallen(told)).copied().collect();
+    let fell_late = fallen_late(told, after);
 
     // ---- holds that movement pulled apart
     let evs = release_far(&cx, &r.w);
@@ -749,7 +775,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::{actor_of as kernel_actor, KernelPorts, WaterZone};
+    use crate::kernel::{actor_of as kernel_actor, KernelPorts, WaterZone, FAINT_CORE_C, HEAT_FAINT_C};
     use crate::stub::{fight_state, StubPorts};
     use we_contracts::body::Wound;
     use we_contracts::keys::{SideId, WoundId};
@@ -771,13 +797,21 @@ mod tests {
         st
     }
 
-    fn go(st: &FightState, moves: &[(ActorId, MoveKind, Option<ActorId>)], ports: &dyn FightPorts) -> MomentResult {
+    fn go_seed(st: &FightState, moves: &[(ActorId, MoveKind, Option<ActorId>)], ports: &dyn FightPorts, seed: u64) -> MomentResult {
         let mv = |(a, k, t): &(ActorId, MoveKind, Option<ActorId>)| {
             let kind = if t.is_some() { TargetKind::Enemy } else { TargetKind::None };
             (*a, Move { actor: *a, key: k.move_key(), target: t.map(TargetRef::Actor), target_kind: kind })
         };
-        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(seed)), 3.0);
         resolve_moment(st, &moves.iter().map(mv).collect(), &ctx, ports).expect("resolves")
+    }
+
+    fn go(st: &FightState, moves: &[(ActorId, MoveKind, Option<ActorId>)], ports: &dyn FightPorts) -> MomentResult {
+        go_seed(st, moves, ports, 7)
+    }
+
+    fn place(kind: FightPlaceKind, r_m: f64, drop_m: Option<f64>) -> FightPlace {
+        FightPlace { pos: Xy::new(0.0, 0.0), r_m, kind, beyond: None, drop_m, line: None, line_side: None, surface: None }
     }
 
     fn count(r: &MomentResult, code: Code, a: ActorId) -> usize {
@@ -785,7 +819,7 @@ mod tests {
     }
 
     fn pool(x: f64, depth_m: f64) -> WaterZone {
-        WaterZone { center: Xy::new(x, 0.0), r_m: 3.0, depth_m, flow_m_s: Xy::new(0.0, 0.0) }
+        WaterZone { center: Xy::new(x, 0.0), r_m: 3.0, depth_m, flow_m_s: Xy::new(0.0, 0.0), undirected_ms: None }
     }
 
     /// Dead for the contract, out of the fight, reported once.
@@ -826,12 +860,14 @@ mod tests {
         let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
         for s in st.bodies.values_mut() {
             s.mass_kg = f64::NAN;
+            // a wounded sheet: the shock save and the fear rule read it too
+            s.blood_lost_l = 0.5;
         }
         let r = go(&st, &[], &ports);
         let gaps: Vec<Option<ActorId>> = r.events.iter().filter(|e| e.code.as_str() == Code::Gap.key()).map(|e| e.actor).collect();
-        // the forced, the body-env and the fear phase each ask about each of the two
+        // the forced, the shock, the body-env and the fear phase each ask about each of the two
         for a in [p(1), p(2)] {
-            assert_eq!(gaps.iter().filter(|g| **g == Some(a)).count(), 3, "{:?}", r.events);
+            assert_eq!(gaps.iter().filter(|g| **g == Some(a)).count(), 4, "{:?}", r.events);
         }
         assert!(!gaps.contains(&None), "a gap without a name: {:?}", r.events);
     }
@@ -984,7 +1020,7 @@ mod tests {
 
     #[test]
     fn a_held_shock_save_ends_a_faint_only_when_nothing_else_keeps_the_body_out() {
-        // the stub's shock save holds and its body step leaves the sheet as it is
+        // the stub's shock save holds; it reads the body before the body step of the moment
         let ports = StubPorts::default();
         let core = |c: f64| BodyState { core_c: Some(c), ..BodyState::default() };
         let breath = |s: f64| BodyState { breath_held_s: Some(s), ..BodyState::default() };
@@ -1043,6 +1079,105 @@ mod tests {
                 assert_eq!(r.state.has_status(p(1), FightStatus::Under), up == 0, "{k:?}");
             }
         }
+    }
+
+    #[test]
+    fn one_who_is_out_already_does_not_faint_again() {
+        for (eff, code) in [(ShockEffect::Faint, Code::Fainted), (ShockEffect::Collapse, Code::Collapsed)] {
+            // the shock save fails in every moment
+            let ports = StubPorts { shock: [(p(1), eff)].into(), ..StubPorts::default() };
+            let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+            st.bodies.get_mut(&p(1)).unwrap().blood_lost_l = 0.01;
+            let mut r = go(&st, &[], &ports);
+            assert_eq!(count(&r, code, p(1)), 1, "{:?}", r.events);
+            for i in 0..3 {
+                r = go(&r.state, &[], &ports);
+                assert!(r.state.has_status(p(1), FightStatus::Fainted), "moment {i}");
+                assert_eq!(count(&r, code, p(1)), 0, "moment {i}: {:?}", r.events);
+            }
+        }
+    }
+
+    #[test]
+    fn a_death_after_the_fear_phase_counts_for_one_who_had_collapsed_before_it() {
+        let ports = KernelPorts::new();
+        let mut st = state(&[(0.0, 0.0), (0.5, 0.0)]);
+        // 35 % of the blood: conscious, but the shock save mostly fails (phase 5)
+        let s = st.bodies.get_mut(&p(1)).unwrap();
+        s.blood_lost_l = 0.35 * we_checks::body_ref::blood_volume_l(&kernel_actor(s).unwrap().body);
+        // wherever the shove takes him he goes off the edge (phase 9), and a fall on the head kills
+        st.arena.places.insert(ZoneId(1), place(FightPlaceKind::Edge, 50.0, Some(20.0)));
+        let (mut died, mut lived) = (0, 0);
+        for seed in 0..400 {
+            let r = go_seed(&st, &[(p(2), MoveKind::Shove, Some(p(1)))], &ports, seed);
+            if count(&r, Code::Collapsed, p(1)) == 0 {
+                continue;
+            }
+            if count(&r, Code::Died, p(1)) == 1 {
+                died += 1;
+                assert_eq!(r.fell_late, [p(1)].into(), "seed {seed}: {:?}", r.events);
+            } else {
+                lived += 1;
+                assert!(r.fell_late.is_empty(), "seed {seed}: the fear phase saw the collapse: {:?}", r.events);
+            }
+        }
+        assert!(died > 0 && lived > 0, "died {died}, lived {lived}");
+    }
+
+    #[test]
+    fn a_water_place_of_unknown_depth_is_a_gap_of_the_body_step() {
+        let ports = KernelPorts::new();
+        let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+        st.arena.places.insert(ZoneId(7), place(FightPlaceKind::Water, 1.0, None));
+        st.status.entry(p(1)).or_default().insert(FightStatus::Fainted);
+        let gaps = |r: &MomentResult| -> Vec<(Option<ActorId>, serde_json::Value)> {
+            r.events.iter().filter(|e| e.data.get().get("what") == Some(&json!("fight.water.depth_m"))).map(|e| (e.actor, e.data.get()["about"].clone())).collect()
+        };
+        // only for the one who lies in the water, in every moment
+        let mut r = go(&st, &[], &ports);
+        assert_eq!(gaps(&r), vec![(Some(p(1)), json!(ZoneId(7).to_string()))]);
+        r = go(&r.state, &[], &ports);
+        assert_eq!(gaps(&r).len(), 1, "{:?}", r.events);
+        // who was under when he came there is still under, with the breath he held
+        let mut under = st.clone();
+        under.status.entry(p(1)).or_default().insert(FightStatus::Under);
+        let body = &mut under.bodies.get_mut(&p(1)).unwrap().body;
+        (body.immersed_s, body.breath_held_s) = (Some(9.0), Some(6.0));
+        let r = go(&under, &[], &ports);
+        assert!(r.state.has_status(p(1), FightStatus::Under) && count(&r, Code::Surfaced, p(1)) == 0, "{:?}", r.events);
+        assert_eq!(r.state.bodies[&p(1)].body, under.bodies[&p(1)].body);
+        // a depth from the body env or from the water map is no gap, and he sinks
+        let mut deep = st.clone();
+        deep.env.body.depth_m = Some(2.5);
+        for (st, ports) in [(&deep, KernelPorts::new()), (&st, KernelPorts::new().with_water(pool(0.0, 2.5)))] {
+            let r = go(st, &[], &ports);
+            assert!(gaps(&r).is_empty(), "{:?}", r.events);
+            assert!(r.state.has_status(p(1), FightStatus::Under), "{:?}", r.events);
+        }
+    }
+
+    #[test]
+    fn a_diver_who_came_up_by_a_move_dives_with_a_new_breath() {
+        let ports = KernelPorts::new().with_water(pool(0.0, 2.5));
+        let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+        st.status.entry(p(1)).or_default().insert(FightStatus::Under);
+        let body = &mut st.bodies.get_mut(&p(1)).unwrap().body;
+        body.breath_held_s = Some(27.0);
+        body.aspirated = true;
+        body.sank_unconscious = true;
+        let r = go(&st, &[(p(1), MoveKind::Float, None)], &ports);
+        assert_eq!(count(&r, Code::Surfaced, p(1)), 1, "{:?}", r.events);
+        let up = &r.state.bodies[&p(1)].body;
+        assert!(up.breath_held_s.is_none() && !up.aspirated && !up.sank_unconscious, "{up:?}");
+        // the ops tell the same
+        let mut replayed = st.clone();
+        crate::ops::apply(&mut replayed, &r.ops, &ports);
+        assert_eq!(replayed.bodies, r.state.bodies);
+        let r = go(&r.state, &[(p(1), MoveKind::Dive, None)], &ports);
+        assert_eq!(count(&r, Code::Dived, p(1)), 1, "{:?}", r.events);
+        let down = &r.state.bodies[&p(1)].body;
+        assert!(down.breath_held_s == Some(3.0) && !down.sank_unconscious, "{down:?}");
+        assert_eq!(count(&r, Code::Aspirated, p(1)), 0, "{:?}", r.events);
     }
 
     #[test]

@@ -848,7 +848,8 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
 4. **wounds**: apply all hit ops at once (mutual strikes both land). A grab of a Surrendered body adds Captive.
 5. **shock** (order): newly dead by the sheet (a mortal wound, the blood share) → Dead + Out (event died). Wounded
    this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who): faint/collapse → Fainted + prone (events
-   fainted/collapsed); dead → Dead + Out (event died, cause shock); else if Fainted and nothing in the body's own state
+   fainted/collapsed); dead → Dead + Out (event died, cause shock). A failed save of a body already Fainted changes nothing and
+   gives no second fainted/collapsed row. Else if Fainted and nothing in the body's own state
    keeps it out → clear (event shock). Kept out: choked out (choke_out_s on the sheet; that faint ends only by the
    port's woke), without air for 30 s or more, or a core at or above 41 C or below 30 C. Newly prone and not fainted →
    fell. A sheet the port refuses is a gap that names its fighter; a missing port is one actor-less gap (so in 7, 8).
@@ -865,13 +866,17 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    way (event died, cause blood_loss), unless a world body owns its blood (w3 3.15; `KernelPorts.blood_elsewhere`).
    Faints and deaths of cold carry the cause hypothermia, those of a choke asphyxia. A captive who had fainted before
    the choke counts as choked out from 15 s of it, with no second faint; he comes to after 20 s of breathing air, a wait
-   that stands at 0 while the neck is shut or the head is under water. A body state that is no number → gap
-   `fight.body_state`. The port reports surfaced for an Under body when it is out of the water, when
+   that stands at 0 while the neck is shut or the head is under water. If his core is then at or above 41 C or below
+   30 C, the wait ends without woke and he stays fainted under the core rule of step 5. A body state that is no number →
+   gap `fight.body_state`; a body environment outside its contract → gap `fight.body_env`. A fighter in a water place
+   without a depth from the water map or the body environment → gap `fight.water.depth_m`: the depth stays unknown, not
+   0, and what hangs on it (immersion, a head under and its breath) stays as it was. The port reports surfaced for an Under body when it is out of the water, when
    it is unconscious and the water no longer covers its face when lying, or when it sank unconscious
    (`ActorSheet.body.sank_unconscious`) and is awake again in water that does not cover a standing head: it raises its
    head in the step in which it is awake, before it stands up. A chosen dive or a shove under does not end that way,
    because the port does not see moves; the resolver ends it (event surfaced): Under, able, and the chosen move is
-   float or swim, or a stand that worked in water that does not cover the standing head. It does so only where the port
+   float or swim, or a stand that worked in water that does not cover the standing head. It then also clears
+   breath_held_s, aspirated and sank_unconscious, so the next dive starts a new breath. It does so only where the port
    owns the breath, which shows in the breath_held_s it keeps for a head under water. A fighter of the world whose
    breath in water his world body owns (w3 3.15; `KernelPorts.water_breath_elsewhere`) neither sinks nor drowns
    through this port, and no move of the fight surfaces him; his Under and Drowned come from that body. Missing port →
@@ -884,8 +889,9 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    `chasers_of(who)` = actors whose chosen move ∈ {approach, strike, shove, press, grab, keep, drag} targets who, able,
    not Fled/Captive/Surrendered (forced moves never count as chasing).
 10. **breach** (order). 11. **step**: approaches (order), then contested steps/swims (5.8). Then deaths of phases 9-11
-    (a free strike, a fall): newly dead by the sheet → Dead + Out (event died). Who fell, fainted or died in phases 9-11
-    without a row the fear phase saw is `MomentResult.fell_late`: his side fears it in the next moment (w2 3.11).
+    (a free strike, a fall): newly dead by the sheet → Dead + Out (event died). Who fell or fainted in phases 9-11
+    without an earlier fall row in the moment, and everybody who died in them, even if he had fallen or fainted before (a
+    second fall), is `MomentResult.fell_late`: his side fears it in the next moment (w2 3.11).
 12. **release_far**: drop grabs with `dist(holder, target) > arm_reach(holder) + (body_r_m or 0)` (gap → untouched).
 13. moment += 1, time_s += step_s, turns cleared.
 
@@ -897,7 +903,7 @@ identical result.
 Dead, Drowned or Out → none: a corpse makes no move and has no feeling, and a current does not carry it (DECISIONS 26;
 the sheet of a drowned body may still read ok). end = time_s + step_s. vital unconscious → Lie/Unconscious; Fainted →
 Collapse/Shock; sheet.unconscious → Lie/Unconscious; in water with |flow| > 0: not able → Swept, |flow| > own swim
-speed → Swept (a current of the body environment with a speed but no direction: the gap `fight.water.flow_to` instead
+speed → Swept (a current with a speed but no direction, of the water map or the body environment: the gap `fight.water.flow_to` instead
 of Swept); condition grabbed and the first holder (by id) gripping you is able → Escape(target = holder); fear
 Panic and able → Flee/Panic until fear.until or end. Feelings (memory keys): blackout, legs_gave_way, water_took_me,
 held_fast, legs_ran, shoved_back, knocked_down.
@@ -950,9 +956,12 @@ wins without dice; else wrestling checks with modifier ±clamp(15·log2(Fa/Fb), 
 Win → contact t = duration_s("shove", lead), `x = 0.5 (Fa − Ft)/M · t²` (M = Σ target-row mass; from rest under constant
 net force), capped at the lead's move_m; direction = unit(target − pushers' centroid) (coincident → +x); target row and
 pushers all shift by x (event pushed). Landing at the target's new point: edge place containing it → fall_wound(drop_m,
-surface) + prone, moved to `beyond` if given (off_edge; gap if no drop_m); water place → into_water{depth, flow} (flow null for
-a current without a direction; unknown depth → gap `fight.water.depth_m`, no depth or flow in the row, head_under not
-asked); if head_under(sheet, water, prone) → Under; otherwise athletics check with env footing; failure → prone (fell).
+surface) + prone, moved to `beyond` if given (off_edge; gap if no drop_m); water at the point (the port's water map, else
+FightEnv.body), with or without a water place around it → into_water{depth, flow, flow_ms}, with the place as target if
+there is one (flow null for a current without a direction, flow_ms its speed). A water place whose depth is known to be 0 is
+ground; one of unknown depth → gap `fight.water.depth_m`, no depth or flow in the row, neither head_under nor footing
+asked. If head_under(sheet, water, posture) → Under, with the posture of 5.3 step 7 (lying if prone, fainted or
+unconscious, else standing); otherwise (land, or water that does not cover the head) athletics check with env footing; failure → prone (fell).
 Test: displacement(140 N, 70 kg, 1 s) = 1.0 m; 3 pushers' force equals the sum; order of pushers irrelevant.
 
 ### 5.8 Movement
@@ -1099,7 +1108,7 @@ pub trait FightPorts {   // [NEW] one trait object instead of a global mutable p
     fn hold(&self, s: &BodySheet, what: &HeldThing) -> f64 /*grip N*/;
     fn env_advance(&self, s: &BodySheet, place: &PlaceEnv, secs: f64, dice: &dyn Dice, key: &str,
                    effort: Effort) -> EnvAdvance;
-    fn water_at(&self, env: &FightEnv, p: [f64; 2]) -> Option<Water>;   // depth_m, flow_m_s
+    fn water_at(&self, env: &FightEnv, p: [f64; 2]) -> Option<Water>;   // depth_m, flow_m_s, undirected_ms? (speed, direction unknown)
     fn swim_speed_m_s(&self, s: &BodySheet, w: &Water) -> f64;
     fn head_under(&self, s: &BodySheet, w: &Water, posture: Posture) -> bool;
     fn move_speed_m_s(&self, s: &BodySheet, mode: Gait) -> Option<f64>;  // None → turn.move_m fallback
@@ -1115,7 +1124,9 @@ pub fn fill_target(m: Move, st: &FightState, p) -> (Move, Option<FightEvent>);
 pub fn resolve_moment(st: &FightState, moves: &BTreeMap<FighterId, Move>, dice: &dyn Dice, step_s: f64,
                       percepts: Option<&dyn Fn(&FighterId, &FighterId) -> bool>, p: &dyn FightPorts)
                       -> Result<MomentResult, FightError>;
-     // MomentResult {state, events, ops, effects}; ops = every op of the moment in order (DECISIONS 25)
+     // MomentResult {state, events, ops, effects, fell_late}; ops = every op of the moment in order (DECISIONS 25);
+     // fell_late = who fell, fainted or died only after the fear phase (5.3 step 11); no later event repeats it, so the
+     // caller hands these actors to the morale of the next moment (w2 3.11)
      // FightError: ActorMismatch{key, actor} (a move filed under another actor) | BadStep(step_s) (not finite or ≤ 0)
 pub fn outcome(st: &FightState, hits: Option<u32>, p) -> Option<FightEnd>;
 pub fn apply(st: &mut FightState, ops: &[Op], p);   // replays MomentResult.ops
@@ -1223,7 +1234,8 @@ Fight:
     attention; deterministic per dice. A loud rear blow (blow_db over the ambient level) is noticed, a silent or masked
     one is not.
 32. Shove: displacement formula; 3-vs-1 push moves target away (+x) with summed force; held → no movement; order of
-    pushers irrelevant; into water when landing in a water place.
+    pushers irrelevant; into water when landing in water, with or without a water place; a water place of known depth 0 is
+    ground.
 33. Defense: hold → reaction 2, action 0, Holding; intercept share cases; cover geometry.
 34. Rescue: two carriers out in one moment, body at bank (0,0), carried pairs; three carriers → three assist/redundant
     events; far carrier fails; bandage needs item; consumed bandage disappears.

@@ -380,15 +380,17 @@ impl<S: EventStore> Engine<S> {
                     });
                 }
                 Some(faint::FaintAct::Wake) => {
-                    b.wake_from_fight(&mut Vec::new());
-                    if let Some(x) = run.scene.actors.get_mut(&a) {
-                        x.unconscious = false;
+                    // A body its blood loss keeps down stays out: the sync tells the fight so.
+                    if b.wake_from_fight(&mut Vec::new()) {
+                        if let Some(x) = run.scene.actors.get_mut(&a) {
+                            x.unconscious = false;
+                        }
+                        self.emit(WorldEvent::Fainted {
+                            scene: id,
+                            actor: a,
+                            woke: true,
+                        });
                     }
-                    self.emit(WorldEvent::Fainted {
-                        scene: id,
-                        actor: a,
-                        woke: true,
-                    });
                 }
                 None => {}
             }
@@ -401,13 +403,20 @@ impl<S: EventStore> Engine<S> {
     /// (`ActorSheet.body`) is the fight's port's alone: `KernelPorts.water_breath_elsewhere` keeps
     /// the breath in water of a fighter with a world body off its clock, so nothing is cleared
     /// here. A fighter without a world body (a beast) has no other owner of his state: the fight's
-    /// own sheet and statuses stand, Under included, which the port sets and clears.
+    /// own sheet and statuses stand, Under included, which the port sets and clears. So do those of
+    /// a fighter who left the scene: he is `Fled` in the fight as he was when he left, and what
+    /// becomes of his body elsewhere is no loss of this fight.
     pub(crate) fn sync_fight_sheets(&self, run: &mut SceneRun, at: Instant) {
         let scene = &mut run.scene;
         let Some(f) = scene.fight.as_mut() else {
             return;
         };
-        let ids: Vec<ActorId> = f.bodies.keys().copied().collect();
+        let ids: Vec<ActorId> = f
+            .bodies
+            .keys()
+            .copied()
+            .filter(|a| scene.actors.contains_key(a))
+            .collect();
         for a in ids {
             let body = a
                 .person()
@@ -578,7 +587,10 @@ impl<S: EventStore> Engine<S> {
                     if let Some(run) = self.scenes.get_mut(&id) {
                         run.world_seen.insert(a);
                     }
-                    self.gap("world.scene.visitor", e.to_string());
+                    // Who died before he could come in is a recorded death, not missing data.
+                    if self.st.people.get(pid).is_some_and(|p| p.core.alive) {
+                        self.gap("world.scene.visitor", e.to_string());
+                    }
                 }
             }
         }
@@ -1510,6 +1522,56 @@ mod tests {
         assert!(has_row(&rows, Code::Woke, ca), "{rows:?}");
         assert!(vit(&e, c).conscious());
         assert!(!status(&run, ca, FightStatus::Fainted));
+    }
+
+    #[test]
+    fn a_woke_row_does_not_wake_a_body_its_blood_loss_keeps_down() {
+        let (mut e, mut run, h, c) = duel(7);
+        let ca = ActorId::Person(c);
+        choke_out(&mut e, &mut run, h, c);
+        assert_eq!(vit(&e, c).loc_cause, Some(LocCause::Asphyxia));
+        let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+        b.blood.lost_l = 0.45 * b.blood_volume_l();
+        let sheet = run.scene.fight.as_mut().unwrap().bodies.get_mut(&ca);
+        let conds = &mut sheet.unwrap().conditions;
+        conds.retain(|k, _| k.as_str() != faint::FAINTED);
+        let id = run.id;
+        let woke = [FightRow::new(Code::Woke.key(), Some(ca), None)];
+        e.body_faint(&mut run, id, &woke, &[ca].into());
+        assert_eq!(vit(&e, c).loc_cause, Some(LocCause::BloodLoss));
+        assert!(run.scene.actors[&ca].unconscious);
+        let at = run.next_time();
+        e.sync_fight_sheets(&mut run, at);
+        let conds = &run.scene.fight.as_ref().unwrap().bodies[&ca].conditions;
+        let out = conds.keys().any(|k| k.as_str() == "unconscious");
+        assert!(out, "out in the fight too: {conds:?}");
+        e.commit(false, false).unwrap();
+        let told = e.god().events_of::<WorldEvent>().unwrap();
+        assert!(!told
+            .iter()
+            .any(|w| matches!(w, WorldEvent::Fainted { woke: true, .. })));
+    }
+
+    #[test]
+    fn what_becomes_of_a_fighter_who_left_is_no_loss_of_the_fight() {
+        let (mut e, mut run, _, c) = duel(7);
+        let ca = ActorId::Person(c);
+        run.scene.actors.remove(&ca);
+        let f = run.scene.fight.as_mut().unwrap();
+        f.status.entry(ca).or_default().insert(FightStatus::Fled);
+        let (sheet, flags) = (f.bodies[&ca].clone(), f.status[&ca].clone());
+        let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+        b.blood.lost_l = 0.45 * b.blood_volume_l();
+        b.water.in_water = true;
+        b.water.head = HeadPos::Under;
+        assert!(b.die_from_fight(we_body::types::DeathCause::Drowning, &mut Vec::new()));
+        let at = run.next_time();
+        e.sync_fight_sheets(&mut run, at);
+        let f = run.scene.fight.as_ref().unwrap();
+        assert_eq!((&f.bodies[&ca], &f.status[&ca]), (&sheet, &flags));
+        let l = we_links::fight::with_cx(&run.scene, we_fight::outcome::losses).unwrap();
+        assert!(l.fled.contains(&ca));
+        assert!(!l.killed.contains(&ca) && !l.drowned.contains(&ca));
     }
 
     #[test]

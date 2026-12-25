@@ -186,8 +186,9 @@ pub(crate) fn ration(b: &mut Body, cfg: &crate::oracles::SimConfig, params: &we_
 /// takes to arrive evenly over a step): it is released to the gut slice by slice in proportion to
 /// the time, so slicing the day does not move the whole day's food into the first hour (where it
 /// would overflow the short-term store into fat).
+/// Public because the world steps the part of a day before a scene with it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day_env: &BodyEnv, from: Instant, to: Instant, met: Option<f64>, ctx: &StepCtx, params: &we_body::params::BodyParams, sink: &mut Vec<we_body::types::BodyEvent>) {
+pub fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day_env: &BodyEnv, from: Instant, to: Instant, met: Option<f64>, ctx: &StepCtx, params: &we_body::params::BodyParams, sink: &mut Vec<we_body::types::BodyEvent>) {
     let span = to.since(from).as_seconds_f64();
     if span <= 0.0 {
         return;
