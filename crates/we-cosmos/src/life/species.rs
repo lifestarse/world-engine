@@ -383,7 +383,7 @@ pub fn species_id(seed: WorldSeed, world: u64, epoch: i64, slot: u32) -> Species
 /// Generate one species (Python species._make). `vents`: the planet has hydrothermal vents an
 /// aquatic species with good grip can use as a heat source (s03 8.10). They raise its `tech_cap` from 0 to 2,
 /// but are not fire: `fire` stays false, and in the society a species without fire stays Neolithic whatever its
-/// cap (s04b C.5 rule 1, DECISIONS.md 25).
+/// cap (s04b C.5 rule 1, DECISIONS.md 41).
 pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &PlanRow, card: &BioCard, vents: bool) -> Species {
     let k = Stream::root(seed).domain(KIND_DOMAIN).sub((world, epoch, slot));
     let unit = |f: &str| k.unit(f);

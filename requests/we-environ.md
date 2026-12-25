@@ -35,3 +35,9 @@ If no other crate uses it, it can be dropped from [workspace.dependencies].
 
 ## Owner decision (2026-12-20)
 - RESOLVED by DECISIONS.md item 16.
+
+## Integration v3 round 1 status (2026-12-25, chunk r1-fight-ports)
+
+- RESOLVED: `WaterAt.flow_to` is optional: without a direction from the hydrology `water_at` leaves it None and no longer invents north.
+- OPEN: `Hydro::from_sample` has no flow direction, because the we-planet `Sample` gives no downstream bearing of the river. A real direction
+  needs that field.

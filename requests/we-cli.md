@@ -39,7 +39,7 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 
 ## Integration round 2 status (2026-12-20)
 
-- RESOLVED: item 1 - `GodView::sky_at(lat, lon, at) -> SkySample` (sun, moons, cloud, lux, lux_sky); `crates/we-cli/src/sky.rs` was deleted and `inspect sky` uses it.
+- RESOLVED: item 1 - `GodView::sky_at(lat, lon, at) -> SkySample` (sun, moons, cloud, lux; `lux_sky` was dropped later, when `lux` became the light of the full sky model under cloud and fog); `crates/we-cli/src/sky.rs` was deleted and `inspect sky` uses it.
 - RESOLVED: item 2 - `Engine::open_read_only` / `DirStore::open_read_only` (no Resumed row, commit refused); `inspect`, `verify --replay` and `rollback` without `--to` use it.
 - RESOLVED: item 4 - the CLI writes `StepReport` through serde (`report_json = val(r)`).
 - RESOLVED: review items - `advance` now defers waiting controllers itself (`run_until_decision` keeps the old behaviour); `Engine::open` checks the data hash and refuses a config override that changes world keys (`LoadError::WorldKeys`).
@@ -47,8 +47,16 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 
 ## Integration round 3 status (2026-12-20)
 
-- OPEN (was RESOLVED; reopened by chunk r1-species-profile, DECISIONS.md 25): life stage per species. Blocked on requests/we-sim.md item 39. The fields exist (`Embodiable.life_stage`, `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report them as `age_band`), but they use the human 12 / 18 / 55 bands for every species, because the person model gives everybody human ages. The species' own timing comes with item 39.
+- OPEN (was RESOLVED; reopened by chunk r1-species-profile, DECISIONS.md 41): life stage per species. Blocked on requests/we-sim.md item 41. The fields exist (`Embodiable.life_stage`, `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report them as `age_band`), but they use the human 12 / 18 / 55 bands for every species, because the person model gives everybody human ages. The species' own timing comes with item 41.
 - NEW: `we run --live` advances in slices of `skip_threshold_days`, so a long run lives every day instead of folding into a long skip.
+
+## Changes inside we-cli's own manifest
+
+- `we-links` added to `[dev-dependencies]` of `crates/we-cli/Cargo.toml` (an existing workspace dependency), only for
+  the tests: the test fixture `observe::fixture` in `src/observe.rs` builds a `LinkRegistry` with a link that rejects a
+  scene; the tests of `src/commands.rs`, `src/observe.rs` and `src/serve.rs` use it to check that `run`, `observe` and
+  `serve` report the `SceneFailure`, and `src/error.rs` builds an `ActorError`. The shipped crate
+  still depends only on core, contracts and world (ARCHITECTURE.md 4).
 
 ## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
 

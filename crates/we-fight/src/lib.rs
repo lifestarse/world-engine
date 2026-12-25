@@ -32,7 +32,7 @@ mod tests;
 
 pub use catalog::{MoveKind, CATALOG};
 pub use codes::{Code, CostTag, Feeling, ForcedVerb};
-pub use ctx::{BeastDrive, Cx, FightCtx, FightParams, Prey};
+pub use ctx::{Cx, FightCtx, FightParams};
 pub use ops::{apply, Ev, Op};
 pub use options::{fill_target, options, MoveOption};
 pub use resolve::{resolve_moment, FightError, MomentResult};

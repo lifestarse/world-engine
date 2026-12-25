@@ -6,7 +6,7 @@ use crate::ops::cond;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::keys::{ItemId, SideId, WeaponKey};
-use we_contracts::scales::{CombatantKind, FightItemKind, FightStatus, RelSide, VitalStatus};
+use we_contracts::scales::{CombatantKind, FightItemKind, FightStatus, Posture, RelSide, VitalStatus};
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -36,21 +36,27 @@ pub fn status(st: &FightState, a: ActorId, s: FightStatus) -> bool {
 }
 
 /// Vital status through the port; a gap reads as Ok (the body is not declared dead on missing data).
-/// A sheet carrying the fight's `dead` condition (a body-port or shock death) is Dead whatever the port says.
+/// A fighter with `FightStatus::Dead` is Dead whatever the port says: every death in the fight but a drowning
+/// sets it, and a body-port or shock death shows nowhere else.
 pub fn vital(cx: &Cx, st: &FightState, a: ActorId) -> Option<VitalStatus> {
     let s = st.bodies.get(&a)?;
-    if st.has_status(a, FightStatus::Dead) || has_cond(s, cond::DEAD) {
+    if st.has_status(a, FightStatus::Dead) {
         return Some(VitalStatus::Dead);
     }
     Some(cx.p.vital_status(s).value().unwrap_or(VitalStatus::Ok))
+}
+
+/// The posture the body port sees: lying when prone or unconscious, also when only the status or the vital
+/// state tells of it (a faint synced from the world body sets no `prone`); else standing.
+pub fn posture_of(cx: &Cx, st: &FightState, a: ActorId) -> Posture {
+    let unconscious = fainted(st, a) || st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::UNCONSCIOUS)) || vital(cx, st, a) == Some(VitalStatus::Unconscious);
+    if prone(st, a) || unconscious { Posture::LieDown } else { Posture::Stand }
 }
 
 /// Sheet exists, not dead, not drowned.
 pub fn alive(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     matches!(vital(cx, st, a), Some(v) if v != VitalStatus::Dead)
         && !status(st, a, FightStatus::Drowned)
-        && !status(st, a, FightStatus::Dead)
-        && !st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::DEAD))
 }
 
 /// Sheet exists, not dead or unconscious, no unconscious flag, not Out/Drowned/fainted.
@@ -61,10 +67,8 @@ pub fn able(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     }
     let s = &st.bodies[&a];
     !has_cond(s, cond::UNCONSCIOUS)
-        && !has_cond(s, cond::DEAD)
         && !has_cond(s, cond::FAINTED)
         && !status(st, a, FightStatus::Fainted)
-        && !status(st, a, FightStatus::Dead)
         && !status(st, a, FightStatus::Out)
         && !status(st, a, FightStatus::Drowned)
 }
@@ -102,28 +106,36 @@ pub fn is_beast(st: &FightState, a: ActorId) -> bool {
     st.info.get(&a).is_some_and(|i| i.kind == CombatantKind::Beast)
 }
 
+/// A hungry beast (s10 2.8 FighterInfo.hungry): it hunts, closing on its prey before it strikes (s10 5.11).
+pub fn hunting(st: &FightState, a: ActorId) -> bool {
+    st.info.get(&a).is_some_and(|i| i.kind == CombatantKind::Beast && i.hungry)
+}
+
 /// Down: not able, prone, or Under (s10 5.2 'ally_down').
 pub fn down(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     !able(cx, st, a) || prone(st, a) || status(st, a, FightStatus::Under)
 }
 
-/// Strongest natural weapon (max mass * speed^2, ties by key).
-pub fn best_natural(cx: &Cx, st: &FightState, a: ActorId) -> Option<WeaponRecord> {
-    let info = st.info.get(&a)?;
-    let s = st.bodies.get(&a)?;
+/// Strongest natural weapon (max mass * speed^2, ties by key). A natural weapon without a record is a gap:
+/// the beast does not quietly fight on with the others.
+pub fn best_natural(cx: &Cx, st: &FightState, a: ActorId) -> Known<WeaponRecord> {
+    let none = || Gap::new("fight.beast.no_natural_weapon").about(a);
+    let (Some(info), Some(s)) = (st.info.get(&a), st.bodies.get(&a)) else { return Known::Gap(none()) };
     let mut ws = cx.p.natural_weapons(info, s);
     if ws.is_empty() {
         for k in &info.natural_weapons {
-            if let Some(w) = cx.p.weapon(k).value() {
-                ws.push(w);
+            match cx.p.weapon(k) {
+                Known::Value(w) => ws.push(w),
+                Known::Gap(g) => return Known::Gap(g),
             }
         }
     }
-    ws.into_iter().max_by(|x, y| {
+    let best = ws.into_iter().max_by(|x, y| {
         (x.mass_kg * x.speed_m_s * x.speed_m_s)
             .total_cmp(&(y.mass_kg * y.speed_m_s * y.speed_m_s))
             .then_with(|| y.key.cmp(&x.key))
-    })
+    });
+    Known::from_option(best, none)
 }
 
 /// The weapon used: first hand item with a weapon record; else a beast's natural weapon; else the fist.
@@ -136,7 +148,7 @@ pub fn wielded(cx: &Cx, st: &FightState, a: ActorId) -> Known<(WeaponRecord, Opt
         }
     }
     if is_beast(st, a) {
-        return Known::from_option(best_natural(cx, st, a).map(|w| (w, None)), || Gap::new("fight.beast.no_natural_weapon").about(a));
+        return best_natural(cx, st, a).map(|w| (w, None));
     }
     cx.p.weapon(&fist_key()).map(|w| (w, None))
 }
@@ -166,9 +178,9 @@ pub fn reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
     wielded(cx, st, a).map(|(w, _)| w.reach_m)
 }
 
-/// \[NEW\] The wielded weapon is a missile weapon (FightCtx.ranged).
+/// \[NEW\] The wielded weapon is a missile weapon (WeaponRecord.range_m).
 pub fn wields_ranged(cx: &Cx, st: &FightState, a: ActorId) -> bool {
-    wielded(cx, st, a).value().is_some_and(|(w, _)| cx.ctx.ranged.contains_key(&w.key))
+    wielded(cx, st, a).value().is_some_and(|(w, _)| w.is_ranged())
 }
 
 /// \[NEW\] Engagement reach: weapon reach, or arm reach for a missile weapon (a bow does not threaten
@@ -183,7 +195,7 @@ pub fn melee_reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
 /// Arm reach: fist reach (beast: natural weapon reach).
 pub fn arm_reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
     if is_beast(st, a) {
-        return Known::from_option(best_natural(cx, st, a).map(|w| w.reach_m), || Gap::new("fight.beast.no_natural_weapon").about(a));
+        return best_natural(cx, st, a).map(|w| w.reach_m);
     }
     cx.p.weapon(&fist_key()).map(|w| w.reach_m)
 }
@@ -296,4 +308,41 @@ pub fn held(st: &FightState, a: ActorId) -> bool {
 /// Facing as a compass, default north.
 pub fn facing(st: &FightState, a: ActorId) -> we_core::units::Compass {
     st.arena.facing.get(&a).copied().unwrap_or_else(|| we_core::units::Compass::new(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctx::FightCtx;
+    use crate::kernel::KernelPorts;
+    use crate::stub::fight_state;
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
+
+    #[test]
+    fn a_natural_weapon_without_a_record_is_a_gap_and_not_skipped() {
+        let mut k = KernelPorts::new();
+        let mut bad = k.catalog.weapon("club").unwrap().clone();
+        bad.name = "Bad Club!".to_string();
+        k.catalog.weapons.insert("bad_club".to_string(), bad);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let a = ActorId::Person(PersonId(1));
+        let beast = |weapons: &[&str]| {
+            let mut st = fight_state(&[(a, Xy::new(0.0, 0.0), SideId(1))]);
+            let info = st.info.get_mut(&a).unwrap();
+            info.kind = CombatantKind::Beast;
+            info.natural_weapons = weapons.iter().map(|w| WeaponKey::new(*w).unwrap()).collect();
+            st
+        };
+        let armed = beast(&["club"]);
+        assert_eq!(wielded(&cx, &armed, a).map(|(w, i)| (w.key.as_str().to_string(), i)), Known::Value(("club".to_string(), None)));
+        assert!(arm_reach(&cx, &armed, a).is_known());
+        let half = beast(&["club", "bad_club"]);
+        let gap = Gap::new("fight.weapon_key").about("Bad Club!");
+        assert_eq!(wielded(&cx, &half, a).gap(), Some(&gap));
+        assert_eq!(arm_reach(&cx, &half, a), Known::Gap(gap));
+        let none = Gap::new("fight.beast.no_natural_weapon").about(a);
+        assert_eq!(wielded(&cx, &beast(&[]), a).gap(), Some(&none));
+    }
 }

@@ -21,11 +21,10 @@ pub struct SkySample {
     pub view: Option<we_sky::light::SkyView>,
     /// Cloud cover 0..1 of the weather oracle; None without weather.
     pub cloud: Option<f64>,
-    /// Outdoor light the engine gives people (w1 3.27 `we_sim::sky::lux_outdoor`: sun under cloud);
-    /// in a bare world the constant `EngineConfig.bare_lux`.
+    /// Outdoor light the engine gives people and scenes (w1 3.27, `Engine::outdoor_lux`): sun, moons
+    /// and stars under the cloud and fog of the hour; in a bare world the constant
+    /// `EngineConfig.bare_lux`.
     pub lux: Option<f64>,
-    /// Outdoor light of the full sky model (we-sky p6 3.17: sun, moons and starlight under cloud).
-    pub lux_sky: Option<f64>,
 }
 
 /// The all-seeing read view.
@@ -77,18 +76,13 @@ impl<'a, S: EventStore> GodView<'a, S> {
         let or = &self.engine.or;
         let t_s = st.epoch.seconds(at);
         let cloud = or.weather.as_ref().and_then(|w| w.at(lat, lon, at)).map(|w| w.cloud);
+        let lux = self.engine.outdoor_lux(lat, lon, at);
         let Some(m) = or.model.as_ref() else {
-            let lux = self.engine.cfg.bare_lux.filter(|l| l.is_finite() && *l >= 0.0);
-            return Some(SkySample { t_s, sun: None, view: None, cloud, lux, lux_sky: None });
+            return Some(SkySample { t_s, sun: None, view: None, cloud, lux });
         };
         let sun = we_sky::sky::sun_at(&m.sky, lat, lon, t_s).ok()?;
         let view = we_sky::light::sky_view(&m.sky, lat, lon, t_s).ok();
-        let lux = cloud.map(|c| we_sim::sky::lux_outdoor(sun.altitude_deg, c));
-        let lux_sky = match (&view, cloud) {
-            (Some(v), Some(c)) => we_sky::light::lux_outdoor(v, c, false).ok(),
-            _ => None,
-        };
-        Some(SkySample { t_s, sun: Some(sun), view, cloud, lux, lux_sky })
+        Some(SkySample { t_s, sun: Some(sun), view, cloud, lux })
     }
     /// The derived place graph of a site.
     pub fn places(&self, site: SiteId) -> Option<&'a SiteGraph> {

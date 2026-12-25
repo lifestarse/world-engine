@@ -63,26 +63,18 @@ pub(crate) fn road_between(st: &WorldState, or: &WorldOracles, pid: PersonId, fr
 }
 
 /// Road minutes a role costs before its request runs (w1 3.14, line 813: "run the chosen request
-/// at pm + road"): the commute to the workplace for work, the way home from the workplace for the
-/// roles done at home (the places `action::commute_target` moves the person to). Drinking and
-/// talking happen where the person stands; fleeing pays its own road (`flee`).
-pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role: Role) -> u32 {
+/// at pm + road"), chosen at `at`: the commute to the workplace for work, the way home from wherever
+/// the person stands for the roles done at home (`action::way_home`, the place
+/// `action::commute_target` moves the person to). Drinking and talking happen where the person
+/// stands; fleeing pays its own road (`flee`).
+pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role: Role, at: Instant) -> u32 {
     match role {
         Role::Work => road_lead(st, or, pid),
         Role::Drink | Role::Talk | Role::Flee => 0,
-        _ => {
-            let Some(p) = st.people.get(pid) else { return 0 };
-            if p.control != ControlKind::Npc || p.scene_held.is_some() || p.ext.squad.is_some() {
-                return 0;
-            }
-            let (Some(here), Some(home)) = (st.whereabouts.place_of(we_core::id::ActorId::Person(pid)), p.ext.home) else { return 0 };
-            let work = p.econ.job.as_ref().and_then(|j| j.place);
-            if work == Some(here) && home != here {
-                road_between(st, or, pid, here, home)
-            } else {
-                0
-            }
-        }
+        _ => match (st.whereabouts.place_of(we_core::id::ActorId::Person(pid)), action::way_home(st, pid, at)) {
+            (Some(here), Some(home)) => road_between(st, or, pid, here, home),
+            _ => 0,
+        },
     }
 }
 
@@ -110,6 +102,19 @@ impl Daily<'_> {
             }
         }
     }
+}
+
+/// \[NEW\] The sleep pressure of a person at `at` as the minutes awake that build it (s06 3.2), read off the
+/// body without stepping it. Who still lies in a sleep has not slept it off: it is the pressure he went to
+/// bed with. None without a body.
+fn sleep_pressure(p: &crate::state::Person, at: Instant) -> Option<u32> {
+    let b = p.body.as_ref()?;
+    // On the body's own clock, which a fold leaves behind the world's.
+    let t = b.now_min() + at.since(p.cursor).as_seconds_f64() / 60.0;
+    let s = &b.needs.sleep;
+    // Less than a minute is the rounding of the anchor: that sleep is over.
+    let abed = s.asleep && s.since <= t && s.until - t >= 1.0;
+    Some(we_body::needs::awake_equiv_min(if abed { s.s0 } else { s.s_at(t) }) as u32)
 }
 
 /// The NPC's view at personal minute `pm` (w1 3.14, s07 8): needs, shift, mood, personality, fear,
@@ -142,6 +147,7 @@ pub(crate) fn agent_view(st: &WorldState, or: &WorldOracles, actors: &[PersonId]
         // Personality (s07 8.4) and the trait-scaled social need (8.3), on by default.
         traits: Some(we_mind::mind::traits::traits_of(st.seed, pid)),
         stress: p.map(|p| p.mind.stress_at(pm, &cfg.mood)).unwrap_or(0),
+        sleep_pressure_min: p.and_then(|p| sleep_pressure(p, at)),
         wash_min: p.and_then(|p| since(p.ext.last_wash)),
         talk_min: p.and_then(|p| since(p.ext.last_talk)),
         rent_overdue_min: rent_overdue,
@@ -170,8 +176,8 @@ impl DailyWorld for Daily<'_> {
     fn view(&self, pid: PersonId, pm: i64) -> AgentView {
         agent_view(self.st, self.or, &self.actors, pid, pm)
     }
-    fn road_minutes(&self, pid: PersonId, role: Role) -> u32 {
-        role_road_minutes(self.st, self.or, pid, role)
+    fn road_minutes(&self, pid: PersonId, role: Role, pm: i64) -> u32 {
+        role_road_minutes(self.st, self.or, pid, role, Instant::at_minute(pm))
     }
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32 {
         self.st.clock_of(pid).local(Instant::at_minute(pm)).minute
@@ -246,4 +252,61 @@ pub fn step_people(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExe
     }
     let now = st.now;
     Ok(run_npcs(st, or, exec, now, limit))
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::*;
+    use crate::action::NoExecutor;
+    use crate::tests::{oracles, req, site_a, world};
+    use we_core::id::ActorId;
+    use we_core::time::Span;
+    use we_mind::agency::choose::{RESTED_MIN, WAKING_DAY};
+
+    /// People who decide for themselves sleep one night a day (s07 3.10), not a second one because
+    /// they woke before the night window closed.
+    #[test]
+    fn people_sleep_about_eight_hours_a_day() {
+        const DAYS: i64 = 10;
+        let or = oracles(true);
+        for seed in [44, 45, 46] {
+            let (mut st, _) = world(seed, &or);
+            let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, DAYS * 1440).expect("advance");
+            let people: Vec<PersonId> = st.residents(site_a()).into_iter().filter(|pid| st.people.get(*pid).is_some_and(|p| p.core.alive && p.core.born < Instant::at_minute(10_000))).collect();
+            assert!(!people.is_empty(), "seed {seed}");
+            for me in people {
+                let slept: i64 = ev
+                    .iter()
+                    .filter_map(|e| match e {
+                        SimEvent::Action { actor, verb, done: true, cost, .. } if *actor == ActorId::Person(me) && verb.as_str() == "sleep" => Some(i64::from(cost.minutes)),
+                        _ => None,
+                    })
+                    .sum();
+                let hours = slept as f64 / 60.0 / DAYS as f64;
+                assert!((6.5..=9.5).contains(&hours), "seed {seed} {me:?}: {hours} h a day");
+            }
+        }
+    }
+
+    /// The view tells a night slept off from one that was broken off, though both have just ended.
+    #[test]
+    fn the_view_knows_whether_the_night_was_slept_off() {
+        let or = oracles(true);
+        let (mut st, ids) = world(41, &or);
+        let me = ids[3];
+        let bed = st.now;
+        let pressure = |st: &WorldState, at: Instant| agent_view(st, &or, &ids, me, at.minute().0).sleep_pressure_min.expect("a body");
+        let evening = pressure(&st, bed);
+        assert!(evening > RESTED_MIN && evening <= WAKING_DAY, "{evening}");
+        let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &req(me, "sleep"), None);
+        assert!(out.done, "{:?}", out.verdict);
+        let woken = bed.saturating_add(Span::hours(1));
+        assert_eq!(pressure(&st, woken), evening, "he still sleeps");
+        assert!(pressure(&st, bed.saturating_add(Span::minutes(i64::from(out.cost.minutes)))) < 60);
+        crate::daily::catch_up_person(&mut st, &or, me, woken);
+        let ctx = st.step_ctx(me, woken);
+        st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body").wake(we_body::types::Cause::Forced, &ctx, &or.body, &mut Vec::new());
+        let left = pressure(&st, woken);
+        assert!(left >= RESTED_MIN && left < evening, "{left}");
+    }
 }

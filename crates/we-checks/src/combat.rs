@@ -73,6 +73,10 @@ pub const BLEED_ML_MIN: [f64; 6] = [0.0, 0.0, 3.0, 15.0, 60.0, 800.0];
 pub const BLEED_KIND: [f64; 3] = [0.15, 1.0, 0.7];
 /// Clotting time constant by severity, s; None = never clots.
 pub const CLOT_TAU_S: [Option<f64>; 6] = [Some(1.0), Some(120.0), Some(300.0), Some(900.0), Some(1200.0), None];
+/// Pressing a wound multiplies its bleeding (owner).
+pub const PRESS_FACTOR: f64 = 0.2;
+/// Bandage floor for severity 5 (owner).
+const BANDAGE_FLOOR_SEV5: f64 = 0.5;
 /// Share of blow energy passed through armour that was not penetrated. // [unverified]
 pub const BLUNT_TRANSFER: f64 = 0.25;
 /// A missile faster than this cannot be dodged without anticipation.
@@ -91,6 +95,30 @@ pub fn degree_bonus(d: Degree) -> f64 {
         Degree::Critical => 1.3,
         Degree::Great => 1.15,
         _ => 1.0,
+    }
+}
+
+/// Bandage factor by surgery check degree (owner).
+fn bandage_factor(d: Degree) -> f64 {
+    match d.value() {
+        3 => 0.1,
+        2 => 0.2,
+        1 => 0.35,
+        -1 => 0.7,
+        -2 => 0.9,
+        _ => 1.0,
+    }
+}
+
+/// What a bandage multiplies the bleeding of a wound of `severity` by: `bandage_factor` of the surgery
+/// check degree, for severity 5 not below `BANDAGE_FLOOR_SEV5` (s06 3.13 aid). The one rule for every
+/// bandage, on a body and on a sheet.
+pub fn bandage_bleed_factor(severity: u8, degree: Degree) -> f64 {
+    let f = bandage_factor(degree);
+    if severity >= 5 {
+        f.max(BANDAGE_FLOOR_SEV5)
+    } else {
+        f
     }
 }
 
@@ -1315,6 +1343,16 @@ mod tests {
         let a = c.weapon("longbow_arrow").unwrap();
         assert!((kinetic_energy_j(a.mass_kg, a.speed_m_s) - 90.75).abs() < 1e-9);
         assert!((c.weapon("shield_bash").unwrap().speed_m_s - 8.0 * (2.5f64 / 7.5).sqrt()).abs() < 0.005);
+    }
+
+    #[test]
+    fn bandage_bleed_factor_has_the_severity_five_floor() {
+        assert_eq!(bandage_bleed_factor(4, Degree::Critical), 0.1);
+        assert_eq!(bandage_bleed_factor(5, Degree::Critical), 0.5);
+        assert_eq!(bandage_bleed_factor(5, Degree::Failure), 0.7);
+        for severity in [4, 5] {
+            assert_eq!(bandage_bleed_factor(severity, Degree::Impossible), 1.0);
+        }
     }
 
     #[test]

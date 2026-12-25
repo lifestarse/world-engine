@@ -68,7 +68,7 @@ pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> Wea
         } else {
             0.5
         },
-        fog: false,
+        fog: w.fog,
         // The sample's own snow split when it has one, else rain above 0 C and snow at or below.
         rain_mm: if w.snow_mm_h > 0.0 { (p - w.snow_mm_h).max(0.0) } else if t > 0.0 { p } else { 0.0 },
         snow_mm: if w.snow_mm_h > 0.0 { w.snow_mm_h.min(p) } else if t <= 0.0 { p } else { 0.0 },

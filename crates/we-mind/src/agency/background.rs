@@ -157,7 +157,6 @@ pub fn background_day_in(econ: &mut Econ, mind: &mut MindState, ctx: &Background
         let owed = rent_owed(h, ctx.day);
         if owed.0 > 0 {
             if cash >= owed.0 {
-                cash -= owed.0;
                 rent_paid = owed;
                 h.paid_to = LocalDay(h.paid_to.0 + MONTH_DAYS);
                 fx.push(Effect::Money { from: me, to: h.landlord, amount: owed });
@@ -166,7 +165,6 @@ pub fn background_day_in(econ: &mut Econ, mind: &mut MindState, ctx: &Background
             }
         }
     }
-    let _ = cash;
     // Mood of the day: meals please, hunger and missed rent distress.
     let m = ctx.end_minute;
     if meals > 0 {

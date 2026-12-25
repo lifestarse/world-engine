@@ -169,10 +169,10 @@ pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalD
                 p.ext.squad = None;
                 p.plan.where_ = WhereLabel::Home;
                 p.plan.goal = None;
-                let old = p.plan.busy_until;
-                p.plan.busy_until = old.max(at.minute().0);
-                st.schedule_wake(pid, Some(old));
             }
+            // A soldier is fed and sleeps off screen at any level of detail (`daily`), so the needs
+            // go along with the clock.
+            crate::daily::pass_off_screen(st, pid, at);
         }
     }
     if let Some(s) = st.sites.get_mut(site) {
@@ -532,6 +532,87 @@ mod tests {
         assert_eq!(muster_size(1000, 2000, 100_000), 20);
         assert_eq!(muster_size(1000, 2000, 0), 0);
         assert_eq!((UNIT_SIZE, COMPANY), (10, 100));
+    }
+
+    /// Oracles whose country (of site a) is at war or at peace.
+    fn country(at_war: bool) -> WorldOracles {
+        let enemy = PolityId(2);
+        let mut t = crate::society::PolityTimeline::new();
+        t.insert(0, crate::oracles::PolityFacts { polity: PolityId(1), population: 10_000, army: 400, wars: at_war.then_some(enemy).into_iter().collect(), allies: Default::default(), conscription: LevyWay::Levy, guard: 0, law: None, land: None, food_months: None });
+        let mut or = crate::tests::oracles(true);
+        // nobody falls: the test follows the soldiers home
+        or.cfg.war_loss_per_day = 0.0;
+        or.polity = Some(std::sync::Arc::new(t));
+        or
+    }
+
+    /// A world at the local midnight of site a that made soldiers of two of its people.
+    fn mustered() -> (WorldState, Vec<PersonId>) {
+        use crate::tests::{site_a, world};
+        let or = country(true);
+        let (mut st, ids) = world(44, &or);
+        st.sites.get_mut(site_a()).expect("a").polity = Some(PolityId(1));
+        for pid in [ids[0], ids[2]] {
+            st.people.get_mut(pid).expect("p").core.sex = Some(Sex::Male);
+        }
+        let now = st.now;
+        let midnight = st.sites.get(site_a()).expect("a").clock(st.epoch).days_between(now, now + we_core::time::Span::minutes(1440)).next().expect("a midnight within a day").1;
+        crate::daily::advance(&mut st, &or, &mut crate::action::NoExecutor, midnight).expect("a day in focus");
+        let soldiers: Vec<PersonId> = st.society.drafted.keys().copied().collect();
+        assert!(soldiers.contains(&ids[0]) && soldiers.contains(&ids[2]), "{soldiers:?}");
+        assert!(soldiers.iter().all(|p| st.people.get(*p).is_some_and(|x| x.ext.squad.is_some())));
+        (st, soldiers)
+    }
+
+    /// Minutes from the last meal, drink, sleep, wash and talk to the personal clock.
+    fn needs(st: &WorldState, pid: PersonId) -> [i64; 5] {
+        let p = st.people.get(pid).expect("p");
+        [p.ext.last_meal, p.ext.last_drink, p.ext.woke, p.ext.last_wash, p.ext.last_talk].map(|m| p.plan.busy_until - m)
+    }
+
+    /// The war ends at the next local midnight. Who is discharged there was fed and slept off screen
+    /// until then, on an Active site and out of focus, so nobody comes home with the hunger of the
+    /// service.
+    #[test]
+    fn a_discharged_soldier_brings_no_hunger_home() {
+        use we_core::sched::Lod;
+        for lod in [Lod::Active, Lod::Background] {
+            let (mut st, soldiers) = mustered();
+            st.set_site_lod(crate::tests::site_a(), lod).expect("lod");
+            let before: Vec<[i64; 5]> = soldiers.iter().map(|p| needs(&st, *p)).collect();
+            let ev = crate::daily::advance_minutes(&mut st, &country(false), &mut crate::action::NoExecutor, 1440).expect("advance");
+            assert!(ev.iter().any(|e| matches!(e, SimEvent::WarEnded { .. })), "{lod:?}: the war ends");
+            assert!(st.society.drafted.is_empty(), "{lod:?}");
+            let now = st.now.minute().0;
+            for (pid, old) in soldiers.iter().zip(&before) {
+                let p = st.people.get(*pid).expect("p");
+                assert!(p.core.alive && p.ext.squad.is_none(), "{lod:?}: {pid:?}");
+                assert_eq!((p.plan.where_, p.plan.busy_until), (WhereLabel::Home, now), "{lod:?}: {pid:?}");
+                assert_eq!(needs(&st, *pid), *old, "{lod:?}: {pid:?} was fed and slept as a soldier");
+                assert!(st.agenda.iter().any(|w| (w.0, w.1, w.2) == (st.now, crate::state::PHASE_WAKE, pid.0)), "{lod:?}: {pid:?} wakes at the clock");
+            }
+        }
+    }
+
+    /// The people a war gives back in a skip do not depend on how the skip is split (w1 6.1). The cut
+    /// lies inside the last slice before the discharge.
+    #[test]
+    fn a_split_skip_discharges_the_same_soldiers() {
+        use we_core::sched::Lod;
+        let run = |steps: &[i64]| {
+            let (mut st, _) = mustered();
+            let or = country(false);
+            let site = crate::tests::site_a();
+            st.set_site_lod(site, Lod::Background).expect("lod");
+            for m in steps {
+                crate::daily::advance_minutes(&mut st, &or, &mut crate::action::NoExecutor, *m).expect("skip");
+            }
+            assert!(st.society.drafted.is_empty(), "the war ended in the skip");
+            st.set_site_lod(site, Lod::Active).expect("lod");
+            crate::daily::advance_minutes(&mut st, &or, &mut crate::action::NoExecutor, 600).expect("back in focus");
+            st.fingerprint().expect("fp")
+        };
+        assert_eq!(run(&[2880]), run(&[1200, 1680]));
     }
 
     #[test]

@@ -723,7 +723,7 @@ Kill: alive = false, died, cause, P = army = a = 0; vassals freed; wars and trea
   place's province in that year; place-scope events for that settlement/province), half-open [t0, t1), never beyond "now";
   blocks older than two blocks back are summarised by one era_turnover row. Sort key (t, kind, state, place).
   Events of the current unfinished year are produced by stepping a *clone* (a peek) - the world itself is not advanced.
-  [NEW] (DECISIONS.md 26) An unknown state, province or settlement is an error whatever the window, never an empty list; a state
+  [NEW] (DECISIONS.md 52) An unknown state, province or settlement is an error whatever the window, never an empty list; a state
   founded in the running year is known once its first event has passed.
 * ledger(state, year): the yearly row. monthly(state, year): 12 rows; tax weights 1 + 2.2*exp(-(circular month distance to the
   peak/1.3)^2), peak month index 8 (north) or 2 (south) - taxes after harvest; the last month takes the remainder so the sum is

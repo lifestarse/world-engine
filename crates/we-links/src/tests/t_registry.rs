@@ -53,10 +53,9 @@ fn scene_end_runs_all_and_returns_first_error() {
     assert_eq!((err.link, err.point), (LinkId::Body, Point::SceneEnd));
     let l = log.lock().unwrap().clone();
     assert_eq!(l, vec!["end:Body:false", "end:Fire:false", "end:Touch:false"]);
-    // Both failures are in the diagnostics. A gap of the world keeps only code and subject, so the
-    // subject names the link: two links failing alike are two gaps.
-    let ends: Vec<&str> = s.diag.iter().filter(|d| d.code == "scene_end").map(|d| d.subject.as_str()).collect();
-    assert_eq!(ends, ["Body: end failed", "Fire: end failed"]);
+    // Both failures are in the diagnostics, each with its link: the world names it in the gap.
+    let ends: Vec<(LinkId, &str)> = s.diag.iter().filter(|d| d.code == "scene_end").map(|d| (d.link, d.subject.as_str())).collect();
+    assert_eq!(ends, [(LinkId::Body, "end failed"), (LinkId::Fire, "end failed")]);
 }
 
 #[test]
@@ -73,7 +72,7 @@ fn scene_start_failure_rolls_back_only_started_links() {
     assert_eq!(l, vec!["start:Body", "start:Fire", "end:Body:false"]);
     // the rollback error went to the diagnostics, the original error was returned
     let ends: Vec<(LinkId, &str)> = s.diag.iter().filter(|d| d.code == "scene_end").map(|d| (d.link, d.subject.as_str())).collect();
-    assert_eq!(ends, [(LinkId::Body, "Body: end failed")]);
+    assert_eq!(ends, [(LinkId::Body, "end failed")]);
 }
 
 fn noop(_: &mut Scene, _: ActorId, _: &Intent) -> ActionResult {

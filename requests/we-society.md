@@ -106,7 +106,7 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 ## Integration v3 round 1 (chunk r1-society-port-planet, 2026-12-21, updated 2026-12-25)
 
 Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. RESOLVED below means done in the code of the branch. Decision and deviations: DECISIONS.md 26.
+blessed. RESOLVED below means done in the code of the branch. Decision and deviations: DECISIONS.md 52.
 
 - RESOLVED: item 1 - the `Society` port is fallible (`Result<_, we_contracts::polity::SocietyFault>`); the
   degenerate-home / empty-map / clamped-roll fallbacks of the port impl are gone (`empty_map` deleted). The faults of
@@ -146,7 +146,7 @@ blessed. RESOLVED below means done in the code of the branch. Decision and devia
   partner, cousin, friend, neighbour and landlord from the F.5 job rows open where they live (`household::person_job`,
   keyed `("job", pid)`), and for the colleague and boss, who work with the head, from the rows open at the home whose
   workplace is the head's (`household::coworker_job`, same key; never empty, the head's own row is one of them); none for
-  children and grandparents ([NEW] [unverified], s04b F.5, DECISIONS.md 26). we-world genesis copies it to the known
+  children and grandparents ([NEW] [unverified], s04b F.5, DECISIONS.md 52). we-world genesis copies it to the known
   people of the home.
   Tests: `household::tests::{person_job_draws_only_open_rows, person_job_is_deterministic_and_keyed_by_the_person,
   coworker_job_draws_every_row_of_the_workplace_and_no_other, known_person_works_covers_every_drawn_relation}`,
@@ -195,8 +195,10 @@ blessed. RESOLVED below means done in the code of the branch. Decision and devia
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
-Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 25.
+Merged into main in ecf94a8 (2026-12-25): items 4, 6 and 11 (REQ-SOC-4-6-11; of item 11 the provider) are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
 
 - RESOLVED: item 4 - `we_links::social::ChecksPersuader` implements `address::Persuader` over the we-checks `persuade`.
   `KeyedPersuader` is removed. `Persuader::persuade` returns a `Result`, and a check without an answer fails the whole
@@ -228,7 +230,7 @@ blessed. Decision and deviations: DECISIONS.md 25.
   `Heritage.diaspora` is never read, and the `Civ::overview` of s04b 4b does not exist. Request: a query on `SocietyEngine`
   (for example `try_civ_overview(h, c, b, year)` with the live colonies and their target paths) together with its we-world
   reader (god view, inspect or history facts).
-- RESOLVED by chunk r1-society-port-planet (DECISIONS.md 26): items 1, 2, 3, 9 and 12. The port also reports the new
+- RESOLVED by chunk r1-society-port-planet (DECISIONS.md 52): items 1, 2, 3, 9 and 12. The port also reports the new
   `NoTargetProvider` and `Targets` errors (`SocietyFault`).
 - Unchanged by this chunk, but already met: item 10 - `hist::params_hash` uses `we_core::canon::blake2b64`, and a test in
   `hist.rs` expects the Python value `8c7c59cef594cb8e`. The "OPEN: items ... 9-12" lines above are out of date for it.

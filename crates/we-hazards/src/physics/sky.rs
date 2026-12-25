@@ -16,8 +16,10 @@ pub const FLASH_PER_THUNDER_HOUR: f64 = 0.054;
 /// \[NEW\] Lightning collection area of one modelled building, km2 (s10 9.4 calibration): IEC 62305-2
 /// Annex A, A_d = L·W + 6H(L + W) + 9πH² for a 10 x 7 m house 4 m high (~930 m2), times the
 /// location factor C_d = 0.5 of a structure among others of the same height \[unverified\].
-/// The roof-strike roll of a day uses the whole settlement disc; a strike lands on one given
-/// modelled building with probability ROOF_COLLECT_KM2 / disc, the rest fall on unmodelled roofs.
+/// The roof-strike roll of each thunder hour (at most one strike an hour) uses the disc passed as
+/// `settle_km` (in we-sim and we-links the footprint of the simulated residents, DECISIONS 29); a
+/// strike lands on one given modelled building with probability
+/// min(ROOF_COLLECT_KM2 / disc, 1 / buildings), the rest fall on unmodelled roofs.
 pub const ROOF_COLLECT_KM2: f64 = 4.65e-4;
 /// Share of people struck by lightning who die (~90 % survive, Holle et al.).
 pub const STRIKE_DEATH: f64 = 0.1;
@@ -134,13 +136,13 @@ pub fn tree_down_share(gust_ms: f64, profile: TreeProfile) -> f64 {
     ((gust_ms - a) / (b - a)).clamp(0.0, 1.0)
 }
 
-/// [NEW] Lognormal wind fragility of houses (s10 9.8): Phi(ln(g/median)/beta); median = EF level-3
-/// threshold (half the houses lose exterior walls), beta = 0.07 so level 4 gives ~0.98 [unverified].
-pub fn wind_collapse_fragility(gust_ms: f64) -> f64 {
+/// [NEW] Lognormal wind fragility Phi(ln(g/median)/beta) of a building (s10 9.8). The curve of each
+/// class is `local::BuildingClass::wind_curve`.
+pub fn wind_fragility(gust_ms: f64, median_ms: f64, beta: f64) -> f64 {
     if !(gust_ms > 0.0) {
         return 0.0;
     }
-    norm_cdf(ln(gust_ms / (132.0 * MPH)) / 0.07)
+    norm_cdf(ln(gust_ms / median_ms) / beta)
 }
 /// Python wind collapse shares {level 3: 0.5, level 4: 1.0}.
 pub fn wind_collapse_legacy(level: u8) -> f64 {
@@ -304,8 +306,10 @@ mod tests {
             prev = l;
         }
         assert_eq!(wind_damage(97.0 * MPH), 1);
-        assert!((wind_collapse_fragility(132.0 * MPH) - 0.5).abs() < 1e-12);
-        assert!(wind_collapse_fragility(152.0 * MPH) > 0.95);
+        // the light-timber curve: half the houses at the EF level-3 threshold, nearly all at level 4
+        let (median, beta) = crate::local::BuildingClass::Timber.wind_curve();
+        assert!((wind_fragility(132.0 * MPH, median, beta) - 0.5).abs() < 1e-12);
+        assert!(wind_fragility(152.0 * MPH, median, beta) > 0.95);
     }
 
     #[test]

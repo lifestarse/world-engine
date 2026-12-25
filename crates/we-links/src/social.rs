@@ -190,7 +190,8 @@ fn offer_order(s: &Scene, a: ActorId) -> Vec<Target> {
 }
 
 /// Order (w2 3.9): needs speech; the addressee by id or all under command; heard as words and
-/// understood in full -> reached. Nobody hearing is a gap and a failure. 'amount' is how long the
+/// understood in full -> reached. An order nobody hears is refused (`PortFail::NoAir`): an outcome of
+/// distance and noise, not a missing input, so it is no gap (DECISIONS 29). 'amount' is how long the
 /// order stands, s (None = until the recipient's next move).
 fn apply_order(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let recipients: Vec<ActorId> = match &i.target {
@@ -203,7 +204,6 @@ fn apply_order(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     }
     let heard = attend::hears(s, a, i.volume.unwrap_or(Volume::Normal), &[]);
     if !heard.values().any(|h| *h != HearLevel::None) {
-        s.gap(LinkId::Society, "society.order_unheard", a);
         return ActionResult::refused(PortFail::NoAir);
     }
     let mut ok: BTreeSet<ActorId> = BTreeSet::new();
@@ -342,7 +342,7 @@ fn weight(s: &Scene, a: ActorId, hearers: &[ActorId], land_law: LandLaw) -> Resu
 /// with the speaker's and the listener's check sheets, the listener's trust as the attitude and its
 /// earlier refusals of the same kind of address from the same speaker as the standing refusal.
 ///
-/// \[NEW\] (bug E-5, DECISIONS.md 25) The standing refusal is a count of attempts only: each earlier
+/// \[NEW\] (bug E-5, DECISIONS.md 41) The standing refusal is a count of attempts only: each earlier
 /// refusal costs the repeat penalty, but the rejected grounds are not remembered, so the same grounds
 /// (status, crowd) may be tried again.
 pub struct ChecksPersuader {
@@ -857,5 +857,28 @@ mod tests {
         };
         assert_eq!(say(true), (Some(PortFail::NoWords), 0));
         assert_eq!(say(false), (None, 1), "a real refusal has no port failure");
+    }
+
+    /// Review pass 2 (DECISIONS 29): an order drowned by the noise of a battle is refused and stands
+    /// for nobody; it is an outcome of the scene, so `Scene.diag` gets no row.
+    #[test]
+    fn an_unheard_order_is_refused_without_a_gap() {
+        let mut s = scene("order_unheard");
+        let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let man = add_side(&mut s, 2, 7.0, 5.0, 1);
+        {
+            let x = s.actor_mut(boss).unwrap();
+            x.rank = 3;
+            x.command_power = 1.0;
+        }
+        s.perception.battle_db = Some(110.0);
+        let order = Intent::new(ActionId::Order, Target::Actor(man));
+        let r = crate::registry::standard().apply(&mut s, boss, &order).unwrap();
+        assert!(!r.done);
+        // not `NoReach`: the man is under command, he only hears nothing
+        assert_eq!(r.reason, Some(PortFail::NoAir));
+        assert!(s.society.order_log.is_empty());
+        assert!(orders_for(&s, man).is_empty());
+        assert!(s.diag.is_empty(), "{:?}", s.diag);
     }
 }

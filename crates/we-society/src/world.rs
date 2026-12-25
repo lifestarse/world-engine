@@ -886,9 +886,25 @@ mod tests {
         let general = f.iter().find(|c| c.role == Role::General).unwrap().clone();
         assert!(w.fix_figure(id, general.id));
         w.advance(200.0).unwrap();
-        let later = w.figures(id);
-        if let Ok(later) = later {
-            let _ = later;
+        let (y0, y) = (y, w.year());
+        let later = w.figures(id).unwrap();
+        assert_eq!(later[0].role, Role::Ruler);
+        assert!(later.iter().all(|c| c.death.is_none_or(|d| d <= y) && c.until.is_none_or(|u| u <= y)), "year {y}: {later:?}");
+        // Two centuries are many tenures: every office of a living state has a holder whose term began
+        // after the old "now" and covers the new one. A dead state shows only its last ruler.
+        let tenure = w.tenure();
+        assert!(!w.states(true).is_empty(), "no state is alive in {y}");
+        for s in w.states(false) {
+            let cards = w.figures(s).unwrap();
+            if !w.sim.state(s).unwrap().alive {
+                assert_eq!(cards.len(), 1, "dead state {s}: {cards:?}");
+                continue;
+            }
+            for role in Role::OFFICES {
+                let c = cards.iter().find(|c| c.role == role).unwrap();
+                assert!(c.since > y0 && c.since <= y && y < c.since + tenure, "state {s}, year {y}, tenure {tenure}: {c:?}");
+                assert_ne!(c.id, general.id, "the pinned general's term is over");
+            }
         }
         assert_eq!(w.pinned.get(&general.id).map(|c| c.name.clone()), Some(general.name.clone()));
     }

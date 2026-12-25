@@ -24,7 +24,7 @@ fn sky_at_refuses_points_out_of_range() {
 fn a_bare_world_has_no_sun_and_gives_the_configured_light() {
     let e = bare(2, 1);
     let s = e.god().sky_at(10.0, 20.0, e.now()).unwrap();
-    assert!(s.sun.is_none() && s.view.is_none() && s.lux_sky.is_none());
+    assert!(s.sun.is_none() && s.view.is_none());
     assert_eq!(s.lux, EngineConfig::bare().bare_lux);
     let cloud = EngineConfig::bare().bare_weather.unwrap().cloud;
     assert_eq!(s.cloud, Some(cloud));
@@ -32,7 +32,7 @@ fn a_bare_world_has_no_sun_and_gives_the_configured_light() {
 }
 
 #[test]
-fn with_a_planet_the_light_is_the_engines_sun_under_the_weathers_cloud() {
+fn with_a_planet_the_light_is_sun_moons_and_stars_under_cloud_and_fog() {
     let mut e = Engine::genesis(WorldSeed(1), &spec(2), full_cfg(), MemStore::new()).expect("full genesis");
     // Several instants across a day, so the sun is seen both up and down.
     let mut saw_day = false;
@@ -46,9 +46,10 @@ fn with_a_planet_the_light_is_the_engines_sun_under_the_weathers_cloud() {
         assert!(sun.declination_deg.abs() <= 90.0, "{sun:?}");
         let cloud = s.cloud.expect("a planet has weather");
         assert!((0.0..=1.0).contains(&cloud));
-        // The glue: exactly the w1 3.27 light the engine gives people.
-        assert_eq!(s.lux, Some(we_sim::sky::lux_outdoor(sun.altitude_deg, cloud)));
-        assert!(s.view.is_some() && s.lux_sky.is_some_and(|l| l.is_finite() && l >= 0.0));
+        // The glue: exactly the w1 3.27 light of the full sky under the weather of the hour.
+        let w = e.god().oracles().weather.as_ref().unwrap().at(-33.9, 151.2, now).unwrap();
+        let view = s.view.as_ref().expect("a planet has a sky");
+        assert_eq!(s.lux, Some(we_sky::light::lux_outdoor(view, w.cloud, w.fog).unwrap()));
         saw_day |= sun.altitude_deg > 0.0;
         saw_night |= sun.altitude_deg < 0.0;
         e.advance(Span::hours(3)).unwrap();

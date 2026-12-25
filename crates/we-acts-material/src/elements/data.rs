@@ -230,16 +230,23 @@ pub const NEEDS: &[&str] = &[
 ];
 
 impl ElData {
-    pub fn parse() -> Result<ElData, String> {
-        let c: ClassesFile = serde_json::from_str(CLASSES_JSON).map_err(|e| format!("elements classes: {e}"))?;
-        let world: WorldFile = serde_json::from_str(WORLD_JSON).map_err(|e| format!("elements world: {e}"))?;
+    /// Parse the two tables; an inconsistent set ('validate') is an error.
+    pub fn parse(classes: &str, world: &str) -> Result<ElData, String> {
+        let c: ClassesFile = serde_json::from_str(classes).map_err(|e| format!("elements classes: {e}"))?;
+        let world: WorldFile = serde_json::from_str(world).map_err(|e| format!("elements world: {e}"))?;
         let mut classes = BTreeMap::new();
         for k in c.classes {
             if classes.insert(k.key.clone(), k).is_some() {
                 return Err("duplicate elements class".into());
             }
         }
-        Ok(ElData { classes, world })
+        let d = ElData { classes, world };
+        let errs = d.validate();
+        if errs.is_empty() {
+            Ok(d)
+        } else {
+            Err(errs.join("; "))
+        }
     }
 
     pub fn validate(&self) -> Vec<String> {
@@ -278,6 +285,11 @@ impl ElData {
                 }
             }
         }
+        for (k, t) in &self.world.traces {
+            if crate::common::Sense::of(&t.sense).is_none() {
+                e.push(format!("trace {k}: unknown sense {:?}", t.sense));
+            }
+        }
         for s in SHELTER_ORDER {
             if !self.world.shelter_kinds.contains_key(s) {
                 e.push(format!("shelter kind {s} missing"));
@@ -292,7 +304,7 @@ static DATA: OnceLock<Result<ElData, String>> = OnceLock::new();
 /// The embedded tables.
 #[allow(clippy::panic)]
 pub fn data() -> &'static ElData {
-    match DATA.get_or_init(ElData::parse) {
+    match DATA.get_or_init(|| ElData::parse(CLASSES_JSON, WORLD_JSON)) {
         Ok(d) => d,
         Err(e) => panic!("embedded elements tables are invalid: {e}"),
     }

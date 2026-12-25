@@ -176,6 +176,7 @@ pub fn scene_code(e: &SceneError) -> &'static str {
     match e {
         SceneError::StartBeforeClock => "scene_before_clock",
         SceneError::Spec(_) => "scene_spec",
+        SceneError::Actor(_) => "scene_actor",
         SceneError::Held(_) => "scene_held",
         SceneError::NoPlace(_) => "scene_no_place",
         SceneError::Link(_) => "scene_link",
@@ -301,6 +302,14 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_person_is_not_a_bad_scene_spec() {
+        let broken = we_links::population::ActorError::NoBody(we_core::id::PersonId(1));
+        let code = engine_code(&EngineError::Scene(SceneError::Actor(broken)));
+        assert_eq!(code, "scene_actor");
+        assert_ne!(code, scene_code(&SceneError::Spec("x".into())));
+    }
+
+    #[test]
     fn load_errors_keep_version_and_verification_apart() {
         let vm = LoadError::VersionMismatch {
             save: "a".into(),
@@ -368,7 +377,7 @@ mod tests {
     }
 
     /// Only the cosmos knows the fan-out of the address tree, so a planet path outside it passes the
-    /// check of the spec file. It is still a bad input file, not a failed genesis (DECISIONS.md 25).
+    /// check of the spec file. It is still a bad input file, not a failed genesis (DECISIONS.md 41).
     #[test]
     fn a_planet_path_outside_the_tree_is_a_bad_genesis_spec() {
         let spec: we_contracts::genesis::GenesisSpec =

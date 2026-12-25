@@ -1,8 +1,8 @@
 use crate::fire::acts::new_source;
 use crate::fire::{self, FireBody, FireLabel, PlaceFire};
 use crate::fixtures::*;
-use crate::ids::{ActionId, FireId, PortFail, Target};
-use crate::registry::LinkWorld;
+use crate::ids::{ActionId, FireId, PortFail, PortId, Target};
+use crate::registry::{LinkWorld, PortCall, Primitive};
 use crate::scene::{Intent, Moves, Scene, SceneEventKind};
 use we_contracts::scales::ItemKind;
 use we_core::geo::Xy;
@@ -356,4 +356,71 @@ fn held_torch_burns_down_after_its_burn_time() {
     let reg = crate::registry::standard();
     let mut w = LinkWorld::new(&mut st, &mut data);
     reg.scene_end(&mut s, &mut w, None).unwrap();
+}
+
+// ---------------------------------------------------------------- ports: which fire
+
+/// A lit flame of 500 W (small: it goes out without water) at x metres along the arena.
+fn small_flame(s: &mut Scene, id: FireId, x: f64, label: FireLabel) {
+    let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
+    src.power_w = Some(500.0);
+    s.fire.fires.insert(id, PlaceFire { body: FireBody::Source(src), at: Xy::new(x, 5.0), label, radius_m: 0.0 });
+}
+
+fn quench_port(s: &mut Scene, a: ActorId, call: &PortCall) -> Vec<FireId> {
+    let r = crate::registry::standard().call_port(s, a, PortId::FireQuench, call);
+    assert!(r.ok, "{r:?}");
+    s.fire.fires.iter().filter(|(_, f)| f.lit()).map(|(id, _)| *id).collect()
+}
+
+#[test]
+fn the_quench_port_without_a_target_takes_the_nearest_fire_it_can_quench() {
+    // burning clothes are quenched by person: the burning thing goes out, though the cloth is nearer
+    let mut s = scene("quench-cloth");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    small_flame(&mut s, FireId::Cloth(1), 5.1, FireLabel::BurningCloth);
+    small_flame(&mut s, FireId::Thing(1), 5.4, FireLabel::BurningThing);
+    assert_eq!(quench_port(&mut s, a, &PortCall::default()), vec![FireId::Cloth(1)]);
+    // the nearer of two campfires, not the lower id
+    let mut s = scene("quench-nearest");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    small_flame(&mut s, FireId::Kindled(1), 5.6, FireLabel::Campfire);
+    small_flame(&mut s, FireId::Kindled(2), 5.3, FireLabel::Campfire);
+    assert_eq!(quench_port(&mut s, a, &PortCall::default()), vec![FireId::Kindled(1)]);
+}
+
+#[test]
+fn the_quench_port_puts_out_the_fire_named_as_destination() {
+    let mut s = scene("quench-named");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    small_flame(&mut s, FireId::Kindled(1), 5.6, FireLabel::Campfire);
+    small_flame(&mut s, FireId::Kindled(2), 5.3, FireLabel::Campfire);
+    let call = PortCall { destination: Target::Fire(FireId::Kindled(1)), ..Default::default() };
+    assert_eq!(quench_port(&mut s, a, &call), vec![FireId::Kindled(2)]);
+}
+
+#[test]
+fn the_quench_port_refuses_when_no_fire_is_in_reach() {
+    let mut s = scene("quench-far");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    small_flame(&mut s, FireId::Kindled(1), 15.0, FireLabel::Campfire);
+    let r = crate::registry::standard().call_port(&mut s, a, PortId::FireQuench, &PortCall::default());
+    assert_eq!((r.ok, r.reason), (false, Some(PortFail::NoReach)));
+    assert!(s.fire.fires[&FireId::Kindled(1)].lit());
+}
+
+#[test]
+fn the_heat_port_uses_the_nearest_fire_not_the_lowest_id() {
+    let mut s = scene("heat-nearest");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    for (n, x, w) in [(1, 5.6, 900.0), (2, 5.3, 400.0)] {
+        let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
+        src.power_w = Some(w);
+        s.fire.fires.insert(FireId::Kindled(n), PlaceFire { body: FireBody::Source(src), at: Xy::new(x, 5.0), label: FireLabel::Campfire, radius_m: 0.0 });
+    }
+    let want = fire::power_of(&s, FireId::Kindled(2));
+    let r = crate::registry::standard().call_port(&mut s, a, PortId::FireHeat, &PortCall { primitive: Primitive::Query, ..Default::default() });
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.data.get("power_w"), Some(&want));
+    assert_ne!(want, fire::power_of(&s, FireId::Kindled(1)));
 }

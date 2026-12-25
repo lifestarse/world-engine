@@ -128,7 +128,7 @@ pub struct AddressResult {
     pub agreed: bool,
     /// How often this listener has refused this speaker's address of this kind, this address included.
     /// The caller keeps the count per (speaker, hearer, kind) for the scene, not in the person state
-    /// (DECISIONS.md 25).
+    /// (DECISIONS.md 41).
     pub refusals: u32,
 }
 

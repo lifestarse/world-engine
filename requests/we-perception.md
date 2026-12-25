@@ -1,8 +1,8 @@
 # Requests from we-perception (wave 2)
 
 1. **we-contracts: `FactValue::Blurred`** (or `FactValue::Unclear`). A ledger value can decay into
-   "something, I no longer recall what" (s08 3.3 distortion of strings). The port's KnowledgeView now
-   maps it to `FactValue::Text("")`, which can't be told apart from a real empty string.
+   "something, I no longer recall what" (s08 3.3 distortion of strings). DONE: `FactValue::Blurred`
+   exists in we-contracts control.rs, and `knowledge::port::fact_value` maps `Value::Blurred` to it.
 2. **we-contracts: `PerceptFlag::Stale`**. Attention carry-over (s08 3.14, fix B12) marks percepts
    of sources that are no longer present. we-perception keeps this in `senses::attention::Noticed.stale`
    because the flag scale has no such value. With the flag, renderers could read it straight off the Percept.
@@ -38,6 +38,21 @@
 
 - NEW API for we-sim request 7: `we_perception::senses::plain::{perceive, perceive_in, Segment, Walls}`. You pass an observer, sources and wall segments in plain metres, plus the ambient lux (None means 0 lx; lamps among the sources still give light). It calls `perceive_one` through a segment geometry. Sight and smell are blocked by any crossed segment, and the sound losses of all crossed segments add up. Tests are in `senses/plain.rs`. The patch side is still OPEN in we-sim: `PatchRun::sense` has to be replaced by this call.
 - s08 8.2 bridge: `learn_percepts` now also skips percepts carrying `PerceptFlag::Stale`, not only `Noticed.stale`. New `bridge::learn_noticed(&[Percept])` and `bridge::SceneNoticed` gather the best non-stale percept per (observer, source, channel) over a scene and run one bridge pass with `learn_into`. The wiring is still OPEN in we-links. `PerceptionLink::perceive` should call `SceneNoticed::note` after `attend`, and a scene-end hook with `LinkWorld` should call `learn_into(&mut w.state.knowledge, ..)`.
+
+## Integration v3 round 1 status (branch fix/r1-effects-contract)
+
+- NEW (REQ-TRACEKEY, DECISIONS.md 25): `we_perception::senses::traces::perceive_traces(&Senses, lux, &[TraceAt]) -> Vec<TraceView>`
+  (also exported from `senses`) decides which traces a person perceives at the place he is in. A sight trace needs known
+  light and `SightLevel::Figure` or better, with its freshness as contrast; a smell trace needs a smell above threshold and
+  no light; a touch trace (the "draft" of an aired room) is felt by whoever is awake with a sense of touch, in any light. The
+  freshness bands are those of s13 5.3.5 (0.25 and 0.75), shared with we-acts-social through `we_contracts::scales`. The result has the exact `TraceKey`, the channel and a freshness band, one entry per channel and key (the freshest).
+  The size, distance and smell strength constants are [NEW] [unverified]. Tests are in `senses/traces.rs`.
+- WIRED: we-world `observe.rs` (`traces_seen`) passes the rows of the acts trace store with the person's own senses and puts the
+  result in `WhereView.traces`; a person who is asleep, unconscious, dead or without a body gets none. Tests in `observe::trace_tests`:
+  `a_trace_left_at_the_place_is_perceived_by_its_exact_key` (a sleeper, no body) and
+  `the_unconscious_and_the_dead_perceive_no_trace` (an unconscious and a dead body; an unconscious, sleeping and dead actor of a
+  running scene). `person_senses` does not tell `senses_of` about consciousness, so for the unconscious the `awake` gate of
+  `traces_seen` is the only guard. Nothing is open here.
 
 ## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
 

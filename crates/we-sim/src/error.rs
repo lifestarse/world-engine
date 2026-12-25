@@ -16,6 +16,10 @@ pub enum SimError {
     /// An effect batch was refused by its owner; nothing was changed by that owner.
     #[error("effects refused: {0}")]
     Effects(String),
+    /// The mind-owned part of an effect batch was refused (money, goods, obligations, skills), with
+    /// its typed cause; nothing was changed.
+    #[error("effects refused: {0}")]
+    Mind(#[source] we_mind::MindError),
     /// A lower crate refused.
     #[error("{0}")]
     Lower(String),

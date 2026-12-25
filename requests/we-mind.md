@@ -44,6 +44,8 @@
    `Stress => "stress"` to `MoodAxis` (we-contracts/src/scales.rs:40) and map it in we-acts-social contract.rs:76.
    Then we-mind effects.rs sums a third component per person and passes it as `dstress` to `MindState::feel`
    (today hard-wired 0). Not done here: the variant does not exist, and we-mind cannot add it.
+   RESOLVED (merge 3261b2d, integration v3 round 1): `MoodAxis::Stress` exists; `apply_action_effects` sums it per person and
+   passes it as `dstress` (test `stress_effect_moves_stress_and_weights_memory`).
 9. **Skill decay call in the active day (spec-mind-perc:F6).** `SkillConfig::default().decay` is now `false`
    (s07 8.10 "off by default"), and `background_day` runs `MindState::decay_skills` after growth. Persons on the
    active path never reach `background_day`; request for we-sim daily.rs: once per person and local day, call

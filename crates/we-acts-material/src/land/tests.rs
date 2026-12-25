@@ -31,6 +31,24 @@ fn tables_validate() {
 }
 
 #[test]
+fn a_bad_trace_is_refused_at_load() {
+    use super::data::{LaData, CLASSES_JSON, TRACES_JSON};
+    assert!(LaData::parse(CLASSES_JSON, TRACES_JSON).is_ok());
+    let e = LaData::parse(&CLASSES_JSON.replace("\"prints_man\"", "\"prints_mna\""), TRACES_JSON).unwrap_err();
+    assert!(e.contains("unknown trace prints_mna"), "{e}");
+    let mut traces: serde_json::Value = serde_json::from_str(TRACES_JSON).unwrap();
+    traces["kinds"]["furrow"]["sense"] = "sihgt".into();
+    let e = LaData::parse(CLASSES_JSON, &traces.to_string()).unwrap_err();
+    assert_eq!(e, "trace furrow: unknown sense \"sihgt\"");
+}
+
+#[test]
+#[should_panic(expected = "embedded land tables are invalid: unknown trace prints_mna")]
+fn an_unknown_trace_has_no_life_of_a_day() {
+    tick::trace_life("prints_mna", &LaPlace::field(place()));
+}
+
+#[test]
 fn plow_sow_grow_reap_thresh() {
     let mut store = LandStore::default();
     let mut f = facts();
@@ -47,7 +65,7 @@ fn plow_sow_grow_reap_thresh() {
     assert!(r.refusal.is_none(), "{:?}", r.refusal);
     assert_eq!(store.plots[&place()].crop.as_deref(), Some("wheat"));
     for day in 1..200 {
-        daily(&mut store, day, &|_| DayWeather { t_c: 18.0, rain_mm: 2.0, density: BTreeMap::new() }, we_core::rng::Stream::root(WorldSeed(1)), day as f64 * 24.0);
+        daily(&mut store, day, &|_| Some(DayWeather { t_c: 18.0, rain_mm: 2.0, density: BTreeMap::new() }), we_core::rng::Stream::root(WorldSeed(1)), day as f64 * 24.0).unwrap();
     }
     assert!(store.plots[&place()].ripe);
     let mut f3 = facts();
@@ -57,6 +75,7 @@ fn plow_sow_grow_reap_thresh() {
     assert_eq!(store.lots.len(), 1);
     let mut f4 = facts();
     f4.held.push(item(4, "flail", 1.8));
+    f4.near.push(item(5, "sheaves", 100.0));
     let r = step(&LaFrame::new("thresh"), &f4, &mut store, 3600.0, Degree::Success);
     assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "wheat")));
 }
@@ -140,7 +159,7 @@ fn trap_daily_is_deterministic_and_carcass_fresh() {
         let mut dens = BTreeMap::new();
         dens.insert("rodent".to_string(), 900.0);
         for day in 1..30 {
-            daily(&mut store, day, &|_| DayWeather { t_c: 10.0, rain_mm: 0.0, density: dens.clone() }, we_core::rng::Stream::root(WorldSeed(42)), day as f64 * 24.0);
+            daily(&mut store, day, &|_| Some(DayWeather { t_c: 10.0, rain_mm: 0.0, density: dens.clone() }), we_core::rng::Stream::root(WorldSeed(42)), day as f64 * 24.0).unwrap();
         }
         store
     };
@@ -203,8 +222,10 @@ fn grades_and_offer() {
 fn trace_refresh_and_decay() {
     let mut store = LandStore::default();
     let p = LaPlace::field(place());
-    let life = tick::add_trace(&mut store, &p, "prints_man", "p1", 0.0, 1.0);
-    assert_eq!(life, 36.0);
+    let laid = tick::add_trace(&mut store, &p, "prints_man", "p1", 0.0, 1.0);
+    assert_eq!(laid, (36.0, Sense::Sight));
+    // The sense is the one of the row.
+    assert_eq!(tick::trace_life("blood", &p).1, Sense::Smell);
     tick::add_trace(&mut store, &p, "prints_man", "p1", 1.0, 1.0);
     assert_eq!(store.traces[&place()].len(), 1);
     tick::decay(&mut store, 100.0);
@@ -402,6 +423,9 @@ fn reap_rye_yields_sheaves_with_grain_then_thresh() {
     let lot = *store.lots.keys().next().unwrap();
     let mut f2 = facts();
     f2.held.push(item(4, "flail", 1.8));
+    // The record of the lot is no sheaf.
+    assert_eq!(judge(&LaFrame::new("thresh").on(LaRef::Lot(lot)), &f2, &store).unwrap_err().code, "no_patient");
+    f2.near.push(item(5, "sheaves", sh.kg));
     let r = step(&LaFrame::new("thresh").on(LaRef::Lot(lot)), &f2, &mut store, 3600.0, Degree::Success);
     assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "rye")), "{r:?}");
 }
@@ -504,7 +528,7 @@ fn traces_fade_and_rain_shortens_but_keeps_them() {
     assert!(tick::traces_at(&store, &place(), 1000.0).is_empty());
     let mut wet = LaPlace::field(TargetRef::Place(PlaceId(8)));
     wet.rain_mm = 2.0;
-    let life = tick::add_trace(&mut store, &wet, "prints_man", "p1", 0.0, 1.0);
+    let (life, _) = tick::add_trace(&mut store, &wet, "prints_man", "p1", 0.0, 1.0);
     assert!(life < 36.0);
     assert_eq!(tick::traces_at(&store, &wet.id, 1.0).len(), 1);
 }
@@ -583,4 +607,117 @@ fn work_marks_the_place_seen_and_store_roundtrips() {
     let txt = serde_json::to_string(&store).unwrap();
     let back: LandStore = serde_json::from_str(&txt).unwrap();
     assert_eq!(back, store);
+}
+
+// ---- a broken thing is no working tool (DECISIONS 40) ----
+
+fn broken(n: u64, spec: &str, kg: f64) -> LaItem {
+    LaItem { broken: true, ..item(n, spec, kg) }
+}
+fn thing(n: u64) -> EntityId {
+    TargetRef::Item(ItemId(n))
+}
+/// A tilled plot and a seed potato (thing 9) in the hand: `plant` works with a spade or by hand.
+fn planting() -> (LaFacts, LandStore) {
+    let mut store = LandStore::default();
+    store.plot(&place()).tilled = 1.0;
+    let mut f = facts();
+    f.held.push(item(9, "potato", 5.0));
+    (f, store)
+}
+
+#[test]
+fn a_named_broken_spade_refuses_the_act() {
+    // Plowing: also with a whole spade at hand, and also when the broken one lies near.
+    let store = LandStore::default();
+    let named = LaFrame::new("plow").with(thing(1));
+    let mut f = facts();
+    f.held.push(broken(1, "spade", 2.0));
+    let e = judge(&named, &f, &store).unwrap_err();
+    assert_eq!(e.code, "no_tool");
+    assert!(e.attempted);
+    f.held.push(item(2, "spade", 2.0));
+    assert_eq!(judge(&named, &f, &store).unwrap_err().code, "no_tool");
+    let lying = f.held.remove(0);
+    f.near.push(lying);
+    assert_eq!(judge(&named, &f, &store).unwrap_err().code, "no_tool");
+    // The other spade was there to be used all along.
+    assert_eq!(judge(&LaFrame::new("plow"), &f, &store).unwrap().tool.unwrap().item, Some(thing(2)));
+    // Planting goes by hand too, but the hands do not take the place of the spade that was named.
+    let (mut f, store) = planting();
+    f.held.push(broken(1, "spade", 2.0));
+    assert_eq!(judge(&LaFrame::new("plant").with(thing(1)), &f, &store).unwrap_err().code, "no_tool");
+    f.held[1].broken = false;
+    assert_eq!(judge(&LaFrame::new("plant").with(thing(1)), &f, &store).unwrap().tool.unwrap().item, Some(thing(1)));
+}
+
+#[test]
+fn an_unnamed_broken_spade_gives_no_tool_bonus() {
+    let c = &data().classes["plant"];
+    let run = |spade: Option<LaItem>| {
+        let (mut f, store) = planting();
+        f.held.extend(spade);
+        let r = judge(&LaFrame::new("plant"), &f, &store).unwrap();
+        let rate = rate_per_h(c, &r, &f);
+        (r.tool.unwrap().item, r.quality, rate)
+    };
+    let hands = run(None);
+    assert_eq!(hands.0, None);
+    assert_eq!(run(Some(broken(1, "spade", 2.0))), hands);
+    let whole = run(Some(item(1, "spade", 2.0)));
+    assert_eq!(whole.0, Some(thing(1)));
+    assert!(whole.2 > hands.2, "{whole:?} {hands:?}");
+    // Bare hands do not plow, so there the broken spade leaves no tool at all.
+    let mut f = facts();
+    f.held.push(broken(1, "spade", 2.0));
+    assert_eq!(judge(&LaFrame::new("plow"), &f, &LandStore::default()).unwrap_err().code, "no_tool");
+}
+
+#[test]
+fn the_whole_tool_is_used_and_not_the_broken_one() {
+    let store = LandStore::default();
+    // The broken one comes first in the order of ids, and a broken hoe would be the faster tool.
+    let mut f = facts();
+    f.held.push(broken(1, "spade", 2.0));
+    f.held.push(broken(2, "hoe", 1.5));
+    f.held.push(item(3, "spade", 2.0));
+    let t = judge(&LaFrame::new("plow"), &f, &store).unwrap().tool.unwrap();
+    assert_eq!((t.item, t.alt.tag.as_str()), (Some(thing(3)), "spade"));
+    // A broken bucket holds nothing: the milk goes into the jug, as much as the jug holds (3 l).
+    let mut store = LandStore::default();
+    let c = cow(5);
+    store.herd.insert(c.id.clone(), HerdRec { tamed: true, tame: 1.0, ..HerdRec::default() });
+    let mut f = facts();
+    f.creatures.push(c.clone());
+    f.held.push(broken(1, "bucket", 1.2));
+    f.held.push(item(2, "jug", 1.5));
+    let r = step(&LaFrame::new("milk").on(LaRef::Creature(c.id.clone())), &f, &mut store, 3600.0, Degree::Success);
+    let milk = r.effects.iter().find_map(|e| if let MatEffect::Made(m) = e { Some(m.clone()) } else { None }).unwrap();
+    assert_eq!(milk.at, Some(thing(2)));
+    assert!((milk.kg - 3.0).abs() < 1e-9, "{}", milk.kg);
+}
+
+#[test]
+fn a_broken_thing_stays_what_it_is_but_not_as_a_tool() {
+    let whole = item(1, "bucket", 1.2);
+    let b = broken(1, "bucket", 1.2);
+    assert_eq!(b.tags(), whole.tags());
+    assert_eq!(whole.tool_tags(), whole.tags());
+    assert!(b.tool_tags().is_empty());
+    assert_eq!((whole.cap_l(), b.cap_l()), (Some(10.0), None));
+    let pail = item(1, "milk_pail", 1.0);
+    assert_eq!((pail.quality(), broken(1, "milk_pail", 1.0).quality()), (5.0, 0.0));
+    // As the material of the act it still counts: seed is seed.
+    let (mut f, store) = planting();
+    f.held[0].broken = true;
+    assert_eq!(judge(&LaFrame::new("plant"), &f, &store).unwrap().material, Some(thing(9)));
+}
+
+#[test]
+fn an_item_saved_without_the_broken_flag_is_whole() {
+    let b = broken(1, "spade", 2.0);
+    let mut v = serde_json::to_value(&b).unwrap();
+    assert_eq!(serde_json::from_value::<LaItem>(v.clone()).unwrap(), b);
+    assert_eq!(v.as_object_mut().unwrap().remove("broken"), Some(serde_json::Value::Bool(true)));
+    assert_eq!(serde_json::from_value::<LaItem>(v).unwrap(), item(1, "spade", 2.0));
 }

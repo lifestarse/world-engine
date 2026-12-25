@@ -1266,7 +1266,7 @@ pub mod data {
     pub fn parse_json<T: serde::de::DeserializeOwned>(e: &Embedded) -> Result<T, DataError>;
     /// Tab-separated text with a header row; '#' starts a comment line. Rows as string slices.
     pub fn parse_tsv<'a>(e: &'a Embedded, columns: &[&str]) -> Result<Vec<Vec<&'a str>>, DataError>;
-    /// Hash of a set of data texts in name order; meant for canon::Versions.data (not used there yet, 10.1).
+    /// Hash of a set of data texts in name order; we-world makes canon::Versions.data with it (10.1).
     pub fn data_hash(parts: &[&Embedded]) -> crate::canon::Hash128;
     /// Optional runtime pack: a directory with an index.json listing files and their hashes.
     pub struct DataPack { /* ... */ }
@@ -1563,6 +1563,8 @@ pub struct WorldState {
     pub agenda: Agenda<Wake>,
     pub gaps: GapLog,
     pub lod: Table<PersonId, Lod>,
+    pub attacks: AttackLedger,                     // we-checks: one record per blow of the scene fights, taken from the scenes
+                                                   //   by we-world, never pruned (DECISIONS.md 42); absent while empty
 }
 pub struct Person {                                // one aggregate across all tiers (s07 8.1, w1 8.5)
     pub core: PersonCore,                          // species, sex, born, origin, home site, lifespan draw key
@@ -1597,7 +1599,8 @@ pub enum Effect {
     Wound { who: ActorId, wound: WoundSpec },                   Learn { who: PersonId, fact: FactRef, source: Source },
     ItemState { item: ItemId, from: StateKey, to: StateKey },   ItemMade { spec: ThingSpec, by: ActorId, at: PlaceId },
     Move { who: ActorId, to: Location },                        Posture { who: ActorId, to: Posture },
-    Trace { place: PlaceId, kind: TraceKind, by: ActorId },     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
+    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Span },
+    Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },                                  Signal { from: ActorId, signature: Signature },
     // ... closed enum, one variant per store operation
 }
@@ -1644,7 +1647,8 @@ pub struct Observation {
     pub tick: ObsTick,                 // opaque counter + mode: Daily | Scene { step_s }
     pub time: PerceivedTime,           // day part, season and calendar as far as the person can tell
     pub me: SelfView,                  // own signs: needs levels, pain bands, wound tiers, posture, breath, held items, coins
-    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split)
+    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split),
+                                       // traces seen, smelled or felt (exact key, channel, freshness band; never who left them)
     pub seen: Vec<SeenEntity>,         // who and what, at their perception level; handle, bearing, distance band, visible signs
     pub heard: Vec<HeardItem>,         // utterances at the level heard (noise, voice, words, foreign, gist) and other sounds
     pub felt: Vec<FeltItem>,           // touch, smell, vibration, contacts in a fight
@@ -1701,13 +1705,19 @@ impl Engine {
     pub fn waiting(&self) -> Vec<ControllerId>;                          // controllers whose person can act now
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError>;
     pub fn submit(&mut self, c: ControllerId, intent: Intent) -> Result<Vec<IntentIssue>, ControlError>;
+    pub fn take_failures(&mut self) -> Vec<SceneFailure>;                // stopped scenes not reported yet, each handed out once
     pub fn watch(&mut self, site: SiteId, on: bool);                     // keep a site Active without embodying anyone
 
     // god view (never reachable through a ControllerId)
     pub fn god(&self) -> GodView<'_>;                                    // state(), person(id), site(id), oracles(), events(range)
 }
 pub enum ControlMode { External, Scripted(Box<dyn Controller>) }
-pub struct StepReport { pub now: Instant, pub stopped: StopReason, pub events: u64, pub waiting: Vec<ControllerId> }
+pub struct StepReport {
+    pub now: Instant, pub stopped: StopReason, pub events: u64, pub waiting: Vec<ControllerId>,
+    pub deferred: u64,                 // decisions this call left to the NPC policy (`advance` only)
+    pub failed: Vec<SceneFailure>,     // scenes a link error stopped, not yet handed out by `take_failures`
+}
+pub struct SceneFailure { pub scene: SceneId, pub link: LinkId, pub point: Point, pub error: String }
 pub enum StopReason { BudgetSpent, NeedDecision, ControlledPersonDied(ControllerId), WorldEnded }
 ~~~
 
@@ -1727,10 +1737,22 @@ loop:
 * **Blind and simultaneous in scenes.** All observations of a moment are built before any intent is applied;
   all intents of the moment are resolved together in reaction-time order (w3 3.12).
 * **Daily mode.** Outside scenes a decision point occurs when `busy_until <= now`; the menu is the judged
-  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`).
+  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`). A body outside scenes stands at its
+  last daily step; before a decision point the person's body and those at his place are brought to the clock.
 * **Validation.** `submit` checks menu membership, target handles, speech budget and volume (w3 3.11), and
-  for free frames that every role refers to a perceived or held entity (s11 frame validation). Intents and
-  their normalized form are logged, so a run with external controllers is replayable.
+  for free frames that every role refers to a perceived or held entity (s11 frame validation).
+* **Replay.** A run with controllers replays from the record without them. Intents and their normalized form
+  are logged (`IntentSubmitted`), and so are deferrals and waits. `observe` at a decision point can change the
+  session (new handles, a new menu); such a change is logged as an `Observed` input row, so that replay gives
+  later handles the same numbers. The observation the engine makes itself for an `IntentSubmitted` has no row
+  of its own: replay repeats it with the intent. Away from a decision point `observe` changes and logs nothing.
+  A due scene moment that was made ready and waits for a controller is logged as `MomentReady` (not an input):
+  replay settles the world before an input that follows a `MomentReady`, `MomentResolved` or `SceneFailed` row,
+  as the run that logged them did.
+* **Stopped scenes.** A link error stops its scene (w2 3.1): the scene closes and a `SceneFailed` row is
+  logged. `step` and `advance` return such scenes in `StepReport.failed`. `submit`, `defer` and `wait` can stop
+  a scene too but return no report, and a run that ends in an `Err` has none either: the client then calls
+  `take_failures`, or finds the failures in the next report.
 * **Embodiment rules.** One controller per person; a person in `Statistical` Lod must be materialised first
   (`attach` does it). When the person dies the session ends with `ControlledPersonDied`; attaching to
   another person is a new, explicit call. No memory travels between bodies.
@@ -1770,11 +1792,11 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
 Rules: no file I/O below `we-world` except `DirStore` and `DataPack` in core; a crate works with its
-embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. Today that stamp
-is a constant bumped by hand (`data_hash` in `crates/we-world/src/engine.rs`), not a hash of the tables: a
-change of any embedded table must bump it in the same commit, and a forgotten bump is not detected. The
-target is `we_core::data::data_hash` over the embedded tables of all crates, plus the hashes of loaded packs
-once packs are used (version 1 loads none, DECISIONS.md 12); this is OPEN in requests/we-world.md. Data tables are imported
+embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. The stamp
+is `we_core::data::data_hash` over the data files of all crates (`EMBEDDED_DATA` in
+`crates/we-world/src/engine.rs`), so any edit of a table makes older saves another build's; a unit test finds a
+data file that is missing from the list. Tables written as Rust constants are code and are not in it. Once packs
+are used, the hashes of the loaded ones must join it (version 1 loads none, DECISIONS.md 12). Data tables are imported
 once from the tables printed in the specs (and, for the large packs, from the original data files); the
 Python sources are not a runtime dependency.
 
@@ -1802,8 +1824,8 @@ myworld/
   names of people born or materialised later, with the parts taken from the recorded parents (only people born
   in the simulation have them) and from the spouse, come from the generator, so another names generator would
   give names that do not fit the stored ones. A site name is also copied into the residents' knowledge ledger
-  (`home.settlement`), and from there into the ledger of anyone who learned it by rumor
-  (`about.<teller>.home.settlement`, we-perception `rumor::pass_facts`). Even with the same generator, a name
+  (`home.city`), and from there into the ledger of anyone who learned it by rumor
+  (`about.<teller>.home.city`, we-perception `rumor::pass_facts`). Even with the same generator, a name
   part taken from a relative may differ from that relative's stored name, above all for genesis kin and a
   head named in the spec (DECISIONS.md 24, known limit; OPEN in requests/we-names.md).
 * A world has one names service (`we_world::genesis::Derived.names`): `SocietyEngine`, which names the
@@ -1853,19 +1875,19 @@ myworld/
   ids of ledger entities and the root of all streams), `SNAPSHOT_FORMAT` for those of every other crate. Their
   draws only reach what a load derives again from the seed or replays after the snapshot, and no load, replay or
   rollback gets there before the number in the snapshot is checked. So the three domains of we-society that
-  DECISIONS.md 25 removes (`society.civ.body`, `society.address`, `society.civ.space`) are covered by
-  `SNAPSHOT_FORMAT` 5, and `FORMAT_VERSION` stays 1. `SNAPSHOT_FORMAT` 6 (DECISIONS.md 26) keeps the layout of 5
+  DECISIONS.md 41 removes (`society.civ.body`, `society.address`, `society.civ.space`) are covered by
+  `SNAPSHOT_FORMAT` 10, and `FORMAT_VERSION` stays 1. `SNAPSHOT_FORMAT` 13 (DECISIONS.md 52) keeps the layout of 12
   but not its meaning: a load derives the society from the planet columns (`PlanetHandle::columns`, 8.4) where
-  format 5 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
+  format 12 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
   draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
-  1 here too. `SNAPSHOT_FORMAT` covers everything the snapshot embeds, the we-sim `WorldState` and all its
-  tables included: a change in a lower crate bumps it too, and it is the only number a load checks for them. (A
-  `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
-  it, so a change there bumps both.) The data stamp is bumped by hand (10.1), so it refuses an old save after
-  a table change only if the bump was made; the names generator hash covers the meaning list by content, no
-  other embedded table. Version 1 offers no migration, only a clear refusal: `LoadError::VersionMismatch`
-  naming both sides for the manifest or for another snapshot format, `LoadError::NamesGenerator` naming both
-  hashes for another names generator.
+  1 here too. `SNAPSHOT_FORMAT` covers everything the snapshot
+  embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
+  a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
+  it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it
+  refuses an old save after any table change; the names generator hash also covers the version and the settings of
+  the names generator. Version 1 offers no migration, only a clear refusal: `LoadError::VersionMismatch` naming
+  both sides for the manifest or for another snapshot format, `LoadError::NamesGenerator` naming both hashes for
+  another names generator.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
   without touching hashes, which are always over uncompressed bytes.
 
@@ -1922,6 +1944,8 @@ Unsolicited lines come only after a `subscribe`: `{"event": ...}`, or
 rows stay due, and each later request tries them again. A `subscribe` during an active subscription only
 replaces its `kinds`: undelivered rows stay due, under the new kinds, and `from` in its response is the first of
 them. `unsubscribe` gives them up; a new subscription starts at the head.
+A response, success or failure, also has `"failed":[{scene, link, point, error}]` when a link error stopped
+scenes (w2 3.1) that no earlier response named; each is named once (9.4 Stopped scenes).
 
 ~~~text
 -> {"id":1,"op":"hello"}

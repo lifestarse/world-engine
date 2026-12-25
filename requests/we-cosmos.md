@@ -111,8 +111,10 @@ Nothing here blocks the crate; each item is worked around locally as noted.
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
-Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 25.
+Merged into main in ecf94a8 (2026-12-25): items 1 and 2 (REQ-COSMOS-PORTS, with item 6 settled by documentation), 3 (REQ-COSMOS-3) and 4 (REQ-COSMOS-4) are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
 
 - RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult` (`PortError`:
   `BadAddress`, `ForgedRef`, `BadArg`, `Unavailable`). A bad path is refused instead of folded, a forged ref is an error
@@ -136,7 +138,7 @@ blessed. Decision and deviations: DECISIONS.md 25.
   `world::tests::{species_profile_body_ranges, species_profile_new_fields_required, species_profile_round_trip}`.
   Remaining limit: `BodyDraft.sex` is two-valued. An even index in the species' sex list is Female, an odd one Male, and
   a requested sex that the species has no body for is an error.
-- OPEN (we-sim item 39, we-body, we-world; follows from item 3): `mass_kg` does not shape the people of a running world yet,
+- OPEN (we-sim item 41, we-body, we-world; follows from item 3): `mass_kg` does not shape the people of a running world yet,
   and `sex_system` decides only the sex of the genesis head of a native species (we-world `genesis::genesis_sex`, through
   `LifeService::genesis_body_of`; a sex the species has no body for is `GenesisError::Spec`). No engine code calls
   `brain_power` or `young_body`. we-sim `WorldState::add_person_at` builds every body with
