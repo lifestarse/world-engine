@@ -39,6 +39,35 @@ fn bare_genesis_creates_the_household_and_a_first_snapshot() {
 }
 
 #[test]
+fn we_sim_reads_the_place_graph_of_the_engine() {
+    // REQ-WORLD-5: the oracles of we-sim answer with the graph the engine keeps now, outdoor places
+    // included, and not with the one of genesis. Returns the number of its places.
+    fn same_graph(e: &Engine<MemStore>) -> usize {
+        let g = e.god();
+        let home = e.info().home_site;
+        let own = &g.places(home).expect("the engine's graph").graph;
+        let seen = g.oracles().place_graph(home).expect("the graph we-sim reads");
+        assert_eq!(seen, own);
+        assert!(seen.places.iter().any(|p| !p.is_indoors()), "an outdoor place");
+        for (pid, p) in g.state().people.iter() {
+            assert_eq!(p.core.site, home);
+            let who = we_core::id::ActorId::Person(pid);
+            let here = g.state().whereabouts.place_of(who).expect("placed");
+            assert!(seen.place(here).is_ok(), "{pid:?} stands in a place we-sim knows");
+        }
+        seen.places.len()
+    }
+    let mut e = bare(92, 2000);
+    let (people, places) = (e.god().state().people.len(), same_graph(&e));
+    // Taking the last materialised household materialises the households near it, with new homes.
+    let last = we_world::genesis::RESIDENT_WINDOW - 1;
+    let who = we_sim::det::person_id(e.god().state().seed, &format!("genesis.hh.{last}.head"));
+    e.attach(who, we_world::ControlMode::External).unwrap();
+    assert!(e.god().state().people.len() > people, "residents were added");
+    assert!(same_graph(&e) > places, "their homes are in the graph");
+}
+
+#[test]
 fn same_seed_same_world_other_seed_other_world() {
     let (mut a, mut b, mut c) = (bare(11, 8), bare(11, 8), bare(12, 8));
     assert_eq!(fingerprint_of(&a), fingerprint_of(&b));

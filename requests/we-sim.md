@@ -337,5 +337,6 @@ Bless later, in the dedicated step and not on this branch: one test per run, `WE
   whereabouts registry, outdoor places included (DECISIONS.md 34). The graph is not stored in `WorldState`: it is derived.
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
 - OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
-- OPEN: `cataclysm_day` still shelters everybody by `ext.home`.
+- DONE, not yet built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home; a person in
+  no known place is the gap `sim.hazards.no_place` in both hazard passes.
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.

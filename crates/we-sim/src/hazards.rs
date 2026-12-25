@@ -79,8 +79,9 @@ impl hz::WeatherSource for OracleDays<'_> {
 
 /// Gap: nobody gave the place graph of the site, so only the homes of its people are known places.
 pub const NO_GRAPH_GAP: &str = "sim.hazards.no_place_graph";
-/// Gap: living residents of the site have no whereabouts row; the day has them at home.
-pub const NO_WHEREABOUTS_GAP: &str = "sim.hazards.no_whereabouts";
+/// Gap: living residents of the site have no whereabouts row, or stand in a place that is not a place
+/// of the site. The pass puts them in no place (no roof is assumed), never at home.
+pub const NO_PLACE_GAP: &str = "sim.hazards.no_place";
 
 /// The home a place belongs to: the nearest of the place itself and its parents that is a home of
 /// somebody (a room or a yard belongs to the entry of its dwelling, DECISIONS 32).
@@ -109,8 +110,34 @@ pub fn places_of(graph: Option<&PlaceGraph>, homes: &BTreeSet<PlaceId>) -> Vec<P
     out.into_values().collect()
 }
 
+/// The places of a site now (`places_of`): its graph and the homes of its living residents.
+fn site_places(st: &WorldState, or: &WorldOracles, site: SiteId) -> Vec<PlaceInfo> {
+    let homes: BTreeSet<PlaceId> = st.residents(site).into_iter().filter_map(|pid| st.people.get(pid)?.ext.home).collect();
+    places_of(or.place_graph(site), &homes)
+}
+
+/// Where a person stands when a hazard pass runs.
+enum Stand<'a> {
+    /// In a place of the site.
+    In(&'a PlaceInfo),
+    /// On the road: in no place, under the open sky.
+    Road,
+    /// No whereabouts row, or a place the site does not have (`NO_PLACE_GAP`).
+    Unknown,
+}
+
+/// Where the whereabouts registry has a person, among the `places` of the site (sorted by id).
+fn stand_of<'a>(st: &WorldState, places: &'a [PlaceInfo], pid: PersonId) -> Stand<'a> {
+    match st.whereabouts.where_is(ActorId::Person(pid)) {
+        None => Stand::Unknown,
+        Some(w) if w.transit.is_some() => Stand::Road,
+        Some(w) => places.binary_search_by_key(&w.place, |p| p.id).map_or(Stand::Unknown, |i| Stand::In(&places[i])),
+    }
+}
+
 /// Steps the local hazards of `site` over the local day `day` (the day that just ended at `at`).
-/// The registry keeps no history, so every event of the day meets people where they stand at `at`.
+/// Limit: the pass runs at the day boundary and the registry saves no history, so every event of the
+/// day meets people where they stand at `at`, not where they stood at its own hour.
 pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(s) = st.sites.get(site) else { return out };
@@ -150,33 +177,30 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
         return out;
     }
     let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month, missing: core::cell::RefCell::new(Vec::new()) };
-    // Residents where the registry has them. Who is on the road is in no place, under the open sky.
+    // Residents where the registry has them. A home counts as lost wherever its owner stands.
     let residents = st.residents(site);
-    let mut homes: BTreeSet<PlaceId> = BTreeSet::new();
+    let places = site_places(st, or, site);
     let mut people: Vec<PersonInfo> = Vec::new();
     let mut unplaced = false;
     for pid in &residents {
         let Some(p) = st.people.get(*pid) else { continue };
-        if let Some(h) = p.ext.home {
-            homes.insert(h);
-        }
-        let place = match st.whereabouts.where_is(ActorId::Person(*pid)) {
-            Some(w) => w.transit.is_none().then_some(w.place),
-            None => {
-                unplaced |= p.core.alive;
-                p.ext.home
+        let place = match stand_of(st, &places, *pid) {
+            Stand::In(info) => Some(info.id),
+            Stand::Road => None,
+            Stand::Unknown => {
+                // The scene that holds a person knows where he is; this pass does not harm him.
+                unplaced |= p.scene_held.is_none();
+                None
             }
         };
         let (h_m, kg) = p.body.as_ref().map(|b| (b.profile.cm / 100.0, b.profile.kg)).unwrap_or((1.7, 70.0));
         people.push(PersonInfo { id: *pid, place, home: p.ext.home, height_m: h_m, mass_kg: kg, alive: p.core.alive, in_scene: p.scene_held.is_some() });
     }
-    let graph = or.place_graph(site);
-    let places = places_of(graph, &homes);
-    if graph.is_none() {
+    if or.place_graph(site).is_none() {
         out.extend(st.gap(NO_GRAPH_GAP, format!("{site:?}")));
     }
     if unplaced {
-        out.extend(st.gap(NO_WHEREABOUTS_GAP, format!("{site:?}")));
+        out.extend(st.gap(NO_PLACE_GAP, format!("{site:?}")));
     }
     let tables = hz::tables_for(&hsite, f64::from(day_min));
     let dice = site_dice(st.seed, site);
@@ -251,7 +275,7 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
     out
 }
 
-/// Share of the cataclysm day hazard a person meets at home indoors \[NEW\] \[unverified\]
+/// Share of the cataclysm day hazard a person meets in an indoor place \[NEW\] \[unverified\]
 /// (p5 8.6 shelter: a common house shelters less than `Shelter::reinforced`).
 pub const HOME_SHELTER: f64 = 0.7;
 
@@ -259,9 +283,10 @@ pub const HOME_SHELTER: f64 = 0.7;
 /// integrated hazard of every acting node over the day (`CataclysmWorld::exposure` on `[t0, t1]`,
 /// open-air shelter) gives the onsets of nodes reaching the site (reported once each, as
 /// `Hazard { kind: "cataclysm" }`), and each living resident not held by a scene dies with one keyed
-/// roll against `1 - exp(-H)` (H times `HOME_SHELTER` when the person has a home). The cause is the
-/// node kind with the largest integrated hazard. No schedule = nothing happens (a world without
-/// cataclysms is a valid configuration); a failed query is a gap.
+/// roll against `1 - exp(-H)` (H times `HOME_SHELTER` for who stands in an indoor place of the site at
+/// `at`, the same limit as `local_day`; no shelter outdoors, on the road or in an unknown place, the last
+/// with `NO_PLACE_GAP`). The cause is the node kind with the largest integrated hazard. No schedule =
+/// nothing happens (a world without cataclysms is a valid configuration); a failed query is a gap.
 pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(cw) = or.cataclysm.as_ref() else { return out };
@@ -327,16 +352,28 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
     }
     let cause = by_kind.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| k.clone()).unwrap_or_else(|| "cataclysm".to_string());
     let roll = crate::det::stream(st.seed, crate::det::D_WIDE).sub("cataclysm").sub(site).sub(day);
+    let places = site_places(st, or, site);
     let mut deaths = Vec::new();
+    let mut unplaced = false;
     for pid in st.residents(site) {
         let Some(p) = st.people.get(pid) else { continue };
         if !p.core.alive || p.scene_held.is_some() {
             continue;
         }
-        let h = if p.ext.home.is_some() { total * HOME_SHELTER } else { total };
+        let h = match stand_of(st, &places, pid) {
+            Stand::In(info) if info.indoor => total * HOME_SHELTER,
+            Stand::In(_) | Stand::Road => total,
+            Stand::Unknown => {
+                unplaced = true;
+                total
+            }
+        };
         if roll.unit(pid) < 1.0 - we_core::math::exp(-h) {
             deaths.push((pid, cause.clone()));
         }
+    }
+    if unplaced {
+        out.extend(st.gap(NO_PLACE_GAP, format!("{site:?}")));
     }
     out.extend(apply_deaths(st, &deaths, at));
     out
