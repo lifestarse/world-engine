@@ -119,7 +119,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
 - RESOLVED (integration v3 round 1, branch fix/r1-act-facts-fields): BodyCaps / ActFacts / EntityFacts / ActFrame
   fields (we-acts 1). `BodyCaps` has `manual`, `mouth_free`, `slots` and `speed_m_s`, `ActFacts`
   has `consent`, `EntityFacts` has `item_kind`, and `ActFrame.unbound` is `Vec<Unbound>` (a name with its role).
-  we-world `act_facts` fills them, except `consent`, for which the world has no record. See the chunk section of
+  we-world `act_facts_without` (through `own_facts`) fills them, except `consent`, for which the world has no record. See the chunk section of
   requests/we-acts.md.
 - PARTLY RESOLVED (same round and branch): we-acts-material 5. The contract needs no new field: `EntityFacts` gets no
   food, craft or tool attachments, we-world stages those as typed facts, with the mark `sharp` for a thing in the open

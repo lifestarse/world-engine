@@ -240,12 +240,9 @@ impl<S: EventStore> Engine<S> {
     /// wet things (`we_space::items::load_kg`).
     ///
     /// `consent` stays empty: the world keeps no record of who asked for or permitted an act.
-    pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
-        self.act_facts_without(person, cat, &BTreeSet::new())
-    }
-
-    /// As `act_facts`, for a person who no longer has the things `gone`, though their records still
-    /// name him: they are not among his things, fill no hand and weigh nothing on him.
+    ///
+    /// `gone`: the things the person no longer has, though their records still name him
+    /// (`own_facts`). They are not among his things, fill no hand and weigh nothing on him.
     fn act_facts_without(&mut self, person: PersonId, cat: &ActsCatalog, gone: &BTreeSet<ItemId>) -> we_acts::Facts {
         let actor = ActorId::Person(person);
         let mut act: ActFacts = we_acts::human_facts();
@@ -382,6 +379,13 @@ impl<S: EventStore> Engine<S> {
         slots.push(GraspSlot::new(SlotKind::Mouth, SlotUse::Free));
         act.body.slots = Some(slots);
         act
+    }
+
+    /// The facts by the item records alone, with nothing `gone`, for the tests. An act is judged by
+    /// `own_facts`, which also knows what an open scene took from the person.
+    #[cfg(test)]
+    pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
+        self.act_facts_without(person, cat, &BTreeSet::new())
     }
 
     /// A person whose stored data make no character sheet: a gap, once per person. His act is
@@ -672,9 +676,9 @@ impl<S: EventStore> Engine<S> {
             .find(|(_, holder)| *holder != it.at.holder_actor())
     }
 
-    /// The facts of a person for an act (`act_facts`) without the things that were dropped or wrested
-    /// from him in an open scene (`moved_copy`): the record still has them on him, but he can no longer
-    /// act on them as his own, the hands that held them are free and he does not carry them.
+    /// The facts of a person for an act (`act_facts_without`) without the things that were dropped or
+    /// wrested from him in an open scene (`moved_copy`): the record still has them on him, but he can
+    /// no longer act on them as his own, the hands that held them are free and he does not carry them.
     fn own_facts(&mut self, person: PersonId, cat: &ActsCatalog, scene: Option<&crate::scene::SceneRun>) -> we_acts::Facts {
         let on_him = self.st.items.on(ActorId::Person(person));
         let gone: BTreeSet<ItemId> = on_him.into_iter().filter(|it| self.moved_copy(it, scene).is_some()).map(|it| it.id).collect();
