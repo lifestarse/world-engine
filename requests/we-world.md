@@ -180,7 +180,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   year after the other (`we_sim::daily`, DECISIONS 26): polity and planetary tier, population, `Rollup` and
   `RolledUp` rows, which the +1000 y window of tests/golden_matrix.rs asks for.
   - Everybody of genesis dies in the 999 years. At the end of a far skip a new generation of the roster
-    (`genesis::RosterEpoch`) fills the home settlement, after the missed days of the last year are settled. Every window
+    (`genesis::RosterEpoch`) fills the home settlement, after the local hazards up to the last yearly step
+    (`Engine::hazards_to_cursor`) and the missed days of the last year are settled. Every window
     of the matrix asserts that somebody lives there. The save keeps the epoch: `SNAPSHOT_FORMAT` 5 -> 6.
   - OPEN: later generations take their jobs from the tech tier and size rank of the genesis year
     (`genesis::roster`). Needed: a tech tier of the site that follows the timeline.
@@ -194,12 +195,15 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     (`a_far_skip_of_the_same_world_ends_in_the_same_world`, `the_yearly_rows_of_a_far_skip_are_in_time_order`: it needs a war
     and a cataclysm of the home within 80 years for planet seed 1, inferred from other tests and not observed).
   - OPEN (order of the log only, no effect on the state): `Engine::retier` logs the `LodChanged` and `SiteLod` rows of a
-    promotion at the instant of the return and after them the rows of `settle_missed`, which carry the earlier instants
-    of the missed days. So the log after a far skip is in time order for the yearly rows, not as a whole. Logging the missed
+    promotion at the instant of the return and after them the rows of the hazard catch-up up to the last yearly step
+    (`hazards_to_cursor`) together with those of `settle_missed`, sorted by time, which carry the earlier instants of
+    that step and of the missed days. So the log after a far skip is in time order for the yearly rows, not as a whole. Logging the missed
     days first would order a far skip; for `Engine::watch` on a Statistical site the log already stands at the present.
   - Also fixed in code, not built yet: life:WB-12 and spec-world:WSPEC-06 (requests/we-sim.md, "Integration v3, chunk
     r1-far-skip-rollup").
   - Goldens: the keys expected to move, each with its reason, are in the same section of requests/we-sim.md. None blessed.
+    One more reason for `.y1000`: the local hazards of the last year now fall on the survivors at the return, not on
+    generation 1 at the next local midnight.
   - To time at the build: `MapPolity` reads one `try_genesis_counts` per year, 999 in that window.
   - Also fixed in code, not built yet: replay skipped `Detached` rows with `died: true`, so a controller that left after
     the death of its person came back when the save was reopened without a closing snapshot. Every `Detached` row is a

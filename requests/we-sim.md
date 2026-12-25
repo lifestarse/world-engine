@@ -285,6 +285,10 @@ and no golden was blessed. The rules are in DECISIONS 26.
   `folded_days_have_the_ties_weather_and_hazards_of_simulated_ones`; through the engine, we-world tests/skip_live.rs
   `a_skipped_month_talks_and_spends_like_a_lived_one` and `a_skipped_month_has_the_weather_and_hazards_of_a_lived_one` (30 days,
   skip against live; no fold in them). Their bounds come from the rules, not from a run: both print their numbers.
+- Found in review and fixed: paydays, incomes and rents of Statistical years and of sampled days lapse instead of being
+  paid at the return (`daily::lapse_dues`); wounds and illnesses pass in these stretches (`daily::settle_unwell`);
+  attendance is not judged on days nobody acted on; the owner of a site is read on its first refresh of each year at
+  every level of detail (`polity::refresh`); ties fade by their half-lives (requests/we-mind.md item 10). Tests: DECISIONS 26.
 - spec-world:WSPEC-06: the queue runs the request at pm + road. Tests in `agents::tests`:
   `wspec06_the_queue_runs_work_at_pm_plus_road`, `wspec06_who_leaves_in_time_starts_with_the_shift`,
   `wspec06_only_a_role_done_elsewhere_waits_for_the_road`, `wspec06_the_chosen_minutes_include_the_road`. By reading, they
@@ -298,16 +302,20 @@ Golden keys expected to move (by reading, not observed):
   still move there because of this chunk.
 - `planet_s1_p8.y1000`, `planet_s2_p8.y1000`: certain. The sites settle 999 years one by one (population, owner and wars of
   the year, cataclysms and their dead), the home site settles its missed days at the return, and a new generation of
-  residents lives there, where the old end state had nobody alive.
+  residents lives there, where the old end state had nobody alive. The paydays and rents of the skipped years lapse, and
+  the local hazards of the last year fall on the survivors at the return.
 - `planet_s1_p8.y1`, `planet_s2_p8.y1`, `bare_s3_p40.y1`: the window is a long skip of 335 days with every site in Background.
   Its days now have off-screen talks, so the ties of people who share a site differ. Folded days are not a reason here
   unless the planet has a very short day: with `max_catchup_days` 400 a skip that ends 365 days after genesis folds only
-  if the longest local day of its sites is at most 657 minutes.
+  if the longest local day of its sites is at most 657 minutes. In the planet windows a site whose country changes at a new
+  year now follows its new owner (wars end, soldiers come home), and it is no `sim.polity.unavailable` gap any more.
+- Any window with a fear, respect or grudge on a tie: such a scale now keeps its value and anchor in the snapshot and
+  fades by its half-life; the daily call used to store the rounded value with a new anchor.
 - `after_30h` of `genesis.json`, `planet_s1_p8.d1`, `.d30`, `planet_s2_p8.d1`, `.d30`: only if off-screen contact reaches them,
   that is, if at least two genesis relatives live together in one Background settlement. The home site is Active in
   these windows and its talks are acts, as before.
-- `bare_s3_p40.d1`, `.d30`: should not move by behaviour of this chunk. The bare world has one site and it is Active.
-- `scenes.json`: no reason in this chunk apart from the stored form.
+- `bare_s3_p40.d1`, `.d30`: the bare world has one site and it is Active, so only the ties above can move them.
+- `scenes.json`: no reason in this chunk apart from the stored form, and the ties above if a local midnight passes.
 
 
 ## Integration v3, chunk r1-hazards-places: goldens (2026-12-24)

@@ -735,7 +735,8 @@ scale_at(tie, s, now, base, day_min=1440):
 shift_scale(book, a, b, s, delta, now, base): d = clamp(round(delta), -MAX_STEP 30, 30);
    cur = scale_at; new = clamp(cur + d); if new == cur and tie existed: no-op
    else store; anchor = now (close/trust -> last_m)
-decay(book, now): rewrite every decaying scale to its value at now; drop sparse scales that reach 0 with base 0
+decay(book, now): drop sparse scales whose value at now is 0 with base 0; value and anchor of the others stay,
+   scale_at reads them lazily [NEW] (DECISIONS 26)
 ~~~
 Base per pair can come from kinship (society.kin).
 

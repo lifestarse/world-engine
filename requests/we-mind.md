@@ -49,11 +49,11 @@
    active path never reach `background_day`; request for we-sim daily.rs: once per person and local day, call
    `p.mind.decay_skills(&derived_sheet(seed, pid, occ, years)?, now, &or.mind)` (a no-op while the switch is off;
    the pass is lazy, so it catches up the unused span since the last pass or use).
-10. OPEN - we-mind (found by reading in chunk r1-far-skip-rollup, not run): **`TieBook::decay` stops the decay when it is
-    called often.** It stores the value rounded to an integer and moves its anchor to now. `DailySystem::TiesDecay` calls
-    it on the whole book once per site and local day, so with two sites at most about 16 h apart a grudge (half-life 30
-    days) sticks at about 32: the loss since the last call is under half a point and is rounded away. More sites make it
-    worse. Proposed: leave value and anchor alone (`scale_at` reads them lazily) and only remove a sparse scale whose
-    value at now is 0 with base 0. That departs from s07 ("rewrite every decaying scale to its value at now"), so it
-    needs a DECISIONS.md entry, and `sparse_scales` expects the moved anchor (10, 7 * 1440). Test wanted: calls every
-    few hours for 30 days give the same `value` as no call. Goldens with fear, respect or grudge may move.
+10. RESOLVED in code, not built yet (chunk r1-far-skip-rollup, DECISIONS 26): **`TieBook::decay` stopped the decay when it
+    was called often.** It stored the value rounded to an integer and moved its anchor to now. `DailySystem::TiesDecay`
+    calls it on the whole book once per site and local day. One site with a 24 h day was enough: over 330 daily calls a
+    grudge of 60 ended at 21 and a respect of 60 stayed at 60. More sites made it worse (two sites about 16 h apart: a
+    grudge stuck at about 32), and this chunk also runs the call on every folded day. Now value and anchor stay
+    (`scale_at` reads them lazily) and only a sparse scale whose value at now is 0 with base 0 is removed. Tests:
+    `frequent_decay_calls_do_not_stop_the_decay`, `sparse_scales`, we-sim `ties_fade_in_a_fold_by_their_half_lives`.
+    Goldens with fear, respect or grudge may move.

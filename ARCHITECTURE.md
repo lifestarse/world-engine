@@ -1494,15 +1494,16 @@ Rules:
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
   `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 26):
   * A Statistical site takes one step per timeline year, at its last local midnight of the year: natural deaths,
-    cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row.
+    cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row. No cash
+    moves: paydays and rents of these years lapse. The hurt and the ill live their days until they are well.
   * A Background site runs the daily pipeline off screen, with talks in place of the acts. Days older than the
     catch-up horizon (`sim.max_catchup_days`, default 400, on a fixed grid counted from the epoch) are folded: a
     folded day runs bodies (only of the hurt and the ill), talks and ties decay, hazards, economy and weather, and
     logs its weather and hazard rows. Beyond `ROLLUP_EXACT_DAYS` (3660) days of one fold the economy is sampled and
     only cataclysms run.
-  * At the end of a far skip the sites in focus first settle the days since their last yearly step as missed
-    days; then a new generation of residents fills the home settlement around the survivors
-    (`genesis::RosterEpoch`, saved in the snapshot, 10.2).
+  * At the end of a far skip the sites in focus first settle the local hazards up to their last yearly step (at most
+    366 local days) and the days since it as missed days; then a new generation of residents fills the home
+    settlement around the survivors (`genesis::RosterEpoch`, saved in the snapshot, 10.2).
 
 ### 7.3 Level of detail
 
@@ -1523,8 +1524,9 @@ Rules:
   identity exists". Unobserved, unchanged materialised persons may be evicted (they re-derive identically).
 * **Promotion and demotion are events** (`world.lod_changed`). Demotion folds unsimulated detail into a
   ledger `Rollup`; promotion runs the closed-form catch-up (needs, money, age) from the person's cursor.
-  A Statistical site that comes back into focus settles its missed local days as off-screen days before anybody
-  new is materialised (`we_sim::daily::settle_missed`).
+  A Statistical site that comes back into focus first catches up its local hazards to its cursor
+  (`Engine::hazards_to_cursor`), then settles its missed local days as off-screen days
+  (`we_sim::daily::settle_missed`), before anybody new is materialised.
 * **Scenes open automatically** (w3 8.10) when fine resolution matters: hostile stances within mutual
   detection range, a body entering water, a pursuit, a death-risk hazard event at an Active site, or a
   controller asking for one. They close by the end rules of w3 3.17. Several scenes run at once if their

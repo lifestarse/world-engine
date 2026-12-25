@@ -107,13 +107,21 @@ pub fn muster_size(army: u64, site_pop: u64, country_pop: u64) -> u32 {
 }
 
 /// Daily refresh of one site (w1 3.22.2): reads the country, notices new and ended wars, posts
-/// muster notices, drafts the eligible, demobilises when a war ends \[NEW\] (w1 8.10, bug 7.20).
+/// muster notices, drafts the eligible, demobilises when a war ends \[NEW\] (w1 8.10, bug 7.20). The first
+/// refresh of a timeline year also reads who owns the site in that year (`change_owner`), at every level of
+/// detail: a dead country has no facts, so its site would never hear of the end of its wars.
 pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
+    let year = at.year();
+    let Some(s) = st.sites.get(site) else { return out };
+    if s.polity_now.as_ref().map(|n| n.year) != Some(year) {
+        if let Some(owner) = or.polity.as_ref().and_then(|p| p.site_polity(site, year)) {
+            out.extend(change_owner(st, site, owner, at));
+        }
+    }
     let Some(s) = st.sites.get(site) else { return out };
     let Some(polity) = s.polity else { return out };
     let site_pop = s.population;
-    let year = at.year();
     let facts = match or.polity.as_ref().and_then(|p| p.facts(polity, year)) {
         Some(f) => f,
         None => {
@@ -192,15 +200,11 @@ fn end_war(st: &mut WorldState, site: SiteId, enemy: PolityId, at: Instant) -> S
 
 /// \[NEW\] (goldens:G6) The yearly polity step of a site in a long skip (ARCHITECTURE.md 7.2, the
 /// Statistical tier, `daily::statistical_year`), called once per site and timeline year at the last local
-/// midnight `at` of that year, after the natural deaths up to `at` (`life::settle_deaths_at`): the owner
-/// of the year (`change_owner`), the `refresh` of that year, then the war casualties of the `days` days
-/// that end at `at`.
+/// midnight `at` of that year, after the natural deaths up to `at` (`life::settle_deaths_at`): the
+/// `refresh` of that year, which also reads its owner, then the war casualties of the `days` days that end
+/// at `at`.
 pub(crate) fn refresh_year(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, days: u32) -> Vec<SimEvent> {
-    let mut out = Vec::new();
-    if let Some(owner) = or.polity.as_ref().and_then(|p| p.site_polity(site, at.year())) {
-        out.extend(change_owner(st, site, owner, at));
-    }
-    out.extend(refresh(st, or, site, day, at));
+    let mut out = refresh(st, or, site, day, at);
     let lost = casualties_of_year(st, or, site, at.year(), days);
     for (pid, _) in &lost {
         // the clock and the needs of the fallen stop at the death, like those of everyone who dies off screen
@@ -212,7 +216,7 @@ pub(crate) fn refresh_year(st: &mut WorldState, or: &WorldOracles, site: SiteId,
 
 /// The site belongs to `owner` from now on; nothing happens when it already does. The wars of the old
 /// country end here with it, also one the new country fights against the same enemy: that is a war of its
-/// own, which the next `refresh` declares, dates and musters for. Without this the soldiers of a dead
+/// own, which the `refresh` that called this declares, dates and musters for. Without this the soldiers of a dead
 /// country would stay drafted, at worst against the country they now live in.
 fn change_owner(st: &mut WorldState, site: SiteId, owner: PolityId, at: Instant) -> Vec<SimEvent> {
     let Some(s) = st.sites.get_mut(site) else { return Vec::new() };
@@ -775,6 +779,42 @@ mod tests {
                 assert_eq!(st.society.drafted.get(&pid).copied(), want, "{case}: {pid:?}");
             }
         }
+    }
+
+    /// The same on simulated days: the first refresh in the new year reads its owner, without a yearly step.
+    #[test]
+    fn the_first_refresh_of_a_year_follows_the_owner() {
+        use we_core::sched::Lod;
+        let (dead, enemy, heir) = (PolityId(1), PolityId(2), PolityId(3));
+        let site = crate::tests::site_a();
+        let or = history(&[(1, dead, &[enemy]), (2, heir, &[])], &[(1, dead), (2, heir)], 0.0);
+        let (mut st, men) = men();
+        st.set_site_lod(site, Lod::Active).expect("lod");
+        let clock = st.sites.get(site).expect("a").clock(st.epoch);
+        let new_year = Instant::at_minute(2 * we_core::time::MINUTES_PER_YEAR);
+        let last = clock.local(new_year.saturating_add(we_core::time::Span::ms(-1))).day;
+        let step = |st: &mut WorldState, k: i64, year: i64| {
+            let day = LocalDay(last.0 + k);
+            let at = clock.day_start(day);
+            assert_eq!(at.year(), year);
+            let ev = refresh(st, &or, site, day, at);
+            assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { .. })), "{ev:?}");
+            enlist(st, site, at);
+            wars(&ev)
+        };
+        assert_eq!(step(&mut st, 0, 1), [(true, enemy)]);
+        assert!(men.iter().all(|p| st.people.get(*p).expect("p").ext.squad.is_some()));
+
+        assert_eq!(step(&mut st, 1, 2), [(false, enemy)]);
+        let s = st.sites.get(site).expect("a");
+        assert_eq!(s.polity, Some(heir));
+        assert_eq!(s.polity_now.as_ref().map(|n| (n.year, n.polity)), Some((2, heir)));
+        assert!(st.society.drafted.is_empty(), "the soldiers are released");
+        for pid in men {
+            let p = st.people.get(pid).expect("p");
+            assert!(p.ext.squad.is_none() && p.plan.where_ == WhereLabel::Home, "{pid:?} left the old army");
+        }
+        assert!(step(&mut st, 2, 2).is_empty(), "nothing new on the next day");
     }
 
     /// An oracle that knows no owners leaves the site where it is, and the dead country is a gap.

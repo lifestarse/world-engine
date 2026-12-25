@@ -1773,12 +1773,15 @@ blake2b / repr mixes. Bit-compatibility with Python is *not* a goal.
 * **Folded days** (DECISIONS 26): the days of a long skip beyond the catch-up horizon. Each of the first
   `ROLLUP_EXACT_DAYS` = 3660 runs, in the order of 8.6, bodies (only of people with an open wound or an illness), talks
   and ties decay, hazards, economy and weather. Weather and hazard rows are logged on their own day; background days,
-  skill gains and tie changes are not. For the days beyond that the economy is sampled (7 days, scaled) and only the
-  cataclysms are settled.
+  skill gains and tie changes are not. For the days beyond that the economy is sampled (7 days, scaled) and the pay
+  and rent dates move past the sampled days; only the cataclysms are settled, and people with an open wound or an illness
+  live their days in their bodies until they are well.
 * **Statistical** (DECISIONS 26): every site in a skip over `far_threshold_years`. One step per timeline year, at the
   last local midnight of the year, so it does not depend on how a skip is split: natural deaths, cataclysms, owner and
-  wars of the year (8.10), population growth, one `Rollup` and one `RolledUp` row. Nobody works, buys or talks. The days
-  since the last step are settled as off-screen days when the site is in focus again.
+  wars of the year (8.10), population growth, one `Rollup` and one `RolledUp` row. Nobody works, buys or talks. No cash
+  moves: paydays, other incomes and rents that fall due in these years lapse, and their dates move on by whole periods.
+  People with an open wound or an illness live their days in their bodies until they are well. When the site is in focus
+  again, its local hazards are caught up to the last step (3.28) and the days since it are settled as off-screen days.
 A person keeps one state struct across tiers; tier changes are explicit events.
 
 ### 8.5 Persons as first-class, born and stored [NEW]
@@ -1819,7 +1822,8 @@ Demobilisation when a war leaves `state.wars` (squad dissolved, kit kept or retu
 `war.army` losses applied to drafted persons proportionally (keyed roll), desertion as an action; sentences with
 durations; guard pursuit as a process; bail/fines from the law table.
 [NEW] (DECISIONS 26) A Statistical year rolls the casualties once per soldier, with p = 1 - (1 - `war_loss_per_day`)^days.
-When a settlement changes its country in such a year, the wars of the old country end for it and its soldiers come home.
+The owner of a settlement is read on its first refresh of each year, on simulated, off-screen and missed days as in a
+Statistical year. When it changes, the wars of the old country end for the settlement and its soldiers come home.
 
 ### 8.11 Persistence
 `serde` snapshot with a canonical encoding (sorted maps), blake2b-128 fingerprint kept as the regression primitive;

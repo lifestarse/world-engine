@@ -694,8 +694,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Focus sites are Active, the others Background. Statistical sites stay Statistical until they enter
-    /// the focus (ARCHITECTURE.md 7.3). The days such a site missed are settled at once, by the people who
-    /// lived them: whoever is materialised after this did not.
+    /// the focus (ARCHITECTURE.md 7.3). What such a site missed, the local hazards of its yearly steps
+    /// (`hazards_to_cursor`) and the days since the last of them, is settled at once, by the people who
+    /// lived it: whoever is materialised after this did not.
     fn retier(&mut self) {
         let focus = self.focus();
         let plan: Vec<(SiteId, Lod)> = self
@@ -713,19 +714,45 @@ impl<S: EventStore> Engine<S> {
                 (want != s.lod).then_some((id, want))
             })
             .collect();
-        let back = plan
+        let back: Vec<SiteId> = plan
             .iter()
-            .any(|(site, _)| self.st.sites.get(*site).is_some_and(|s| s.lod == Lod::Statistical));
+            .map(|(site, _)| *site)
+            .filter(|site| self.st.sites.get(*site).is_some_and(|s| s.lod == Lod::Statistical))
+            .collect();
         for (site, lod) in plan {
             self.set_lod(site, lod);
         }
-        if back {
+        if !back.is_empty() {
             self.refresh_places();
             let before = self.links_day();
-            let missed = we_sim::daily::settle_missed(&mut self.st, &self.or);
-            self.log_sim_at(missed);
+            let mut past = self.hazards_to_cursor(&back);
+            past.extend(we_sim::daily::settle_missed(&mut self.st, &self.or));
+            past.sort_by_key(|(t, _)| *t);
+            self.log_sim_at(past);
             self.clock_moved(before);
         }
+    }
+
+    /// \[NEW\] (DECISIONS 26) Brings the local hazards of `sites` up to their cursors (`daily_done`). The
+    /// yearly step of a Statistical site moves the cursor and not the hazard ledger, and the next daily
+    /// pass applies every day the ledger is behind to whoever lives there by then. A skip that ends
+    /// before the next local midnight leaves no missed day to do that in time. A ledger that was never
+    /// stepped starts with the day of its first pass and has nothing to catch up.
+    fn hazards_to_cursor(&mut self, sites: &[SiteId]) -> Vec<(Instant, SimEvent)> {
+        let mut out = Vec::new();
+        for site in sites {
+            let Some(s) = self.st.sites.get(*site) else {
+                continue;
+            };
+            let at = s.daily_done;
+            // the local day that ended at the cursor
+            let day = we_core::time::LocalDay(s.clock(self.st.epoch).local(at).day.0 - 1);
+            if s.hazards.state.day.is_some_and(|last| last < day.0) {
+                let ev = we_sim::hazards::local_day(&mut self.st, &self.or, *site, day, at);
+                out.extend(ev.into_iter().map(|e| (at, e)));
+            }
+        }
+        out
     }
 
     /// \[NEW\] (goldens:G6, DECISIONS 26) The return from a far skip: a new generation of residents fills the
@@ -1072,8 +1099,9 @@ impl<S: EventStore> Engine<S> {
     /// to the target itself, so the facade work it owes is done at its end (`clock_moved`) and does not
     /// wait for a slice that may not come. A far skip has no daily pipeline: every site is Statistical and
     /// settles its timeline years (`we_sim::daily`: polity, cataclysms, population). It runs in one piece
-    /// and refreshes the graphs only at its end. There the sites in focus settle what is left of their last
-    /// year as missed days (`retier`), and then a new generation of residents fills the places of the dead
+    /// and refreshes the graphs only at its end. There the sites in focus settle the local
+    /// hazards of the last days of these years and what is left of their last year as missed days
+    /// (`retier`), and then a new generation of residents fills the places of the dead
     /// (`next_generation`); a site out of focus stays Statistical.
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
@@ -1659,6 +1687,64 @@ mod tests {
         e.rollback(sp).expect("rollback");
         assert_eq!(e.roster.epoch, first);
         assert_eq!(e.fingerprint().expect("fingerprint"), young);
+    }
+
+    /// DECISIONS 26: a far skip that ends between the last local midnight of a year and the next one leaves
+    /// no missed day. The local hazards before that midnight are settled all the same before the new
+    /// generation comes: they hit those who still live there, and no newcomer at the next daily pass.
+    #[test]
+    fn newcomers_are_not_hit_by_the_hazards_before_the_last_midnight_of_a_far_skip() {
+        for years in [7, 1000] {
+            let mut e = bare(74, 20);
+            let home = e.info.home_site;
+            // The ledger is in use before the skip, as in a world that has run for some days.
+            quakes(&mut e, &[]);
+            e.advance(Span::std_days(2)).expect("advance");
+            let s = e.st.sites.get(home).expect("home site");
+            assert!(s.hazards.state.day.is_some(), "the daily pass has run");
+
+            let clock = s.clock(e.st.epoch);
+            let next_year = Instant::at_minute((e.st.now.year() + years + 1) * MINUTES_PER_YEAR);
+            let last = clock.local(next_year.saturating_add(Span::ms(-1))).day;
+            let midnight = clock.day_start(last);
+            let hit_day = last.0 - 1;
+            let today = clock.local(e.st.now).day.0;
+            quakes(&mut e, &[hit_day - today]);
+            let quake = format!("quake.d{hit_day}.test");
+            let back = midnight.saturating_add(Span::hours(10));
+            e.advance(back.since(e.st.now)).expect("skip");
+            assert_eq!(e.st.now, back);
+            let skips = e.god().events_of::<WorldEvent>().expect("events");
+            assert!(skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })), "{years} years");
+
+            let s = e.st.sites.get(home).expect("home site");
+            assert_eq!(s.daily_done, midnight, "{years} years: no missed day after the yearly step");
+            assert_eq!(s.hazards.state.day, Some(hit_day), "{years} years");
+            assert!(s.hazards.done.contains(&quake), "{years} years");
+            let newcomers: Vec<PersonId> = e
+                .st
+                .residents(home)
+                .into_iter()
+                .filter(|p| e.st.people.get(*p).expect("resident").core.natural.starts_with("gen.1."))
+                .collect();
+
+            // Over the next local midnight, the first daily pass the newcomers live through.
+            let next = clock.day_start(we_core::time::LocalDay(last.0 + 1));
+            e.advance(next.since(back).saturating_add(Span::minutes(1))).expect("advance");
+            let s = e.st.sites.get(home).expect("home site");
+            assert_eq!(s.hazards.state.day, Some(last.0), "{years} years");
+            let met = s.hazards.applied.get(&quake).cloned().unwrap_or_default();
+            for pid in &newcomers {
+                assert!(!met.contains(pid), "{years} years: {pid:?} met a quake from before it came");
+                let lost = e.st.people.get(*pid).expect("newcomer").ext.displaced.as_ref();
+                assert!(lost.is_none_or(|d| d.cause != "quake"), "{years} years: {pid:?} lost a home to it");
+            }
+            if years == 1000 {
+                assert!(!newcomers.is_empty(), "a new generation came");
+            } else {
+                assert!(!met.is_empty(), "the quake hits those who lived through the skip");
+            }
+        }
     }
 
     /// The households of a new generation that nobody has observed yet are the same people in the saved
