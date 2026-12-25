@@ -69,7 +69,7 @@ pub struct LinkConfig {
     /// Check rules of the world (we-checks): the improved ones or the Python-parity ones
     /// (`EngineConfig.python_parity`). The host sets them when it opens a scene; read by the fear
     /// saves, the fight and the persuasion of a group address.
-    #[serde(skip_serializing_if = "is_default")]
+    #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
     pub rules: we_checks::Rules,
 }
 
