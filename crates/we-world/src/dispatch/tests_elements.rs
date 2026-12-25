@@ -689,6 +689,37 @@ fn an_act_with_a_thing_that_will_not_do_leaves_the_world_as_it_was() {
     }
 }
 
+/// DECISIONS 43: the grass of the field allows a kindle and a feed (s12 3.5.2), but the port has no such fuel. The
+/// act is not staged and the gap names the fact; no port call is made that could only fail.
+#[test]
+fn the_grass_of_the_field_is_no_fuel_for_the_port() {
+    let why = |key: &str| format!("elements.{key}: the fuel of the place is not modelled");
+    let (mut e, c, who, field) = with_nothing_at(140, "field");
+    // Without a flame the refusal is certain, whatever lies there.
+    assert_eq!(elements_refusal(&mut e, who, "el.kindle").as_deref(), Some("no_flame"));
+    give(&mut e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Hand);
+    assert_eq!(elements_facts(&mut e, who, "el.kindle", &[]).unwrap_err(), why("kindle"));
+    e.dispatch_free_in(c, who, &frame("el.kindle"), None);
+    assert_eq!(gaps(&e, "world.acts.typed"), [why("kindle")]);
+    assert!(gaps(&e, "world.acts.port").is_empty(), "{:?}", e.st.gaps);
+    assert!(e.acts_ext.elements.fires.is_empty());
+
+    let (mut e, c, who, field2) = with_nothing_at(140, "field");
+    assert_eq!(field, field2);
+    put_fire(&mut e, who, field, true);
+    assert_eq!(elements_facts(&mut e, who, "el.feed", &[]).unwrap_err(), why("feed"));
+    e.dispatch_free_in(c, who, &frame("el.feed"), None);
+    assert_eq!(gaps(&e, "world.acts.typed"), [why("feed")]);
+    assert!(gaps(&e, "world.acts.port").is_empty(), "{:?}", e.st.gaps);
+    assert!(e.acts_ext.elements.fires[&field].source.fuel_kg <= 5.0);
+    // With wood at hand both are staged and allowed.
+    give(&mut e, who, ItemKind::Misc, "firewood", 1.0, PersonSlot::Hand);
+    give(&mut e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Bag);
+    for class in ["el.feed", "el.kindle"] {
+        assert_eq!(elements_refusal(&mut e, who, class), None, "{class}");
+    }
+}
+
 /// The offences of the world so far, with their victims.
 fn cases(e: &Engine<MemStore>) -> Vec<(OffenceKind, Option<PersonId>)> {
     e.st.society.raw.iter().map(|r| (r.kind, r.victim)).collect()

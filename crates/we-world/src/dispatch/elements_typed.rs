@@ -8,10 +8,11 @@
 //!
 //! What it does not know: whether the ground is frozen, what ice, snow, mud or puddles lie on it from before,
 //! the temperature of open water (the ports read it from the weather history, the facts do not), cover at a
-//! place that states none and has no finished shelter, the water supply of a building, and the fires a scene
-//! derives for a room (`NO_HEARTH`). Such a fact is never replaced by a default. The act is judged with the
-//! unknown facts at their best (`unknown`): if it could be done then, its outcome hangs on what nobody knows,
-//! and it is not staged; if it is refused even so, the refusal is certain and the act is staged to be refused.
+//! place that states none and has no finished shelter, the water supply of a building, the fuel that lies at
+//! a place (branches, grass, leaves), and the fires a scene derives for a room (`NO_HEARTH`). Such a fact is
+//! never replaced by a default. The act is judged with the unknown facts at their best (`unknown`): if it
+//! could be done then, its outcome hangs on what nobody knows, and it is not staged; if it is refused even
+//! so, the refusal is certain and the act is staged to be refused.
 use super::elements::shelter_share;
 use super::typed::{fires_unknown, soil_of, usable_hands, NotStaged, Seen, NO_HEARTH};
 use crate::engine::Engine;
@@ -45,6 +46,7 @@ const OPEN_WATER: &str = "open";
 const NO_FROST: &str = "frozen ground is not modelled";
 const NO_LYING_SNOW: &str = "lying snow is not modelled";
 const NO_COVER: &str = "cover from wind and rain is not modelled";
+const NO_PLACE_FUEL: &str = "the fuel of the place is not modelled";
 
 /// The water at a place, as `ElFacts.water_near` names it: by a tag of the place, else by its kind
 /// (`elements_world.json` place_water), else open water when the place itself is water. The judge and the
@@ -151,6 +153,10 @@ fn unknown(c: &ElClass, frame: &ElFrame, f: &ElFacts, here: &TargetRef, g: &Gaps
     if g.fires && lacks_fire {
         miss.push(NO_HEARTH);
         best.fires.push(ElFire { id: here.clone(), lit: true, smoulder: false, dist_m: Some(0.0) });
+    }
+    // The branches, grass or leaves of the place allow the act (s12 3.5.2), but the port has no such fuel.
+    if matches!(key, "kindle" | "feed") && !fails("fuel") && !elements::fuel_at_hand(c, frame, f) {
+        miss.push(NO_PLACE_FUEL);
     }
 
     let reads_flow = matches!(key, "dam" | "draw_water" | "wallow") || (g.in_water && matches!(key, "kindle" | "set_fire"));

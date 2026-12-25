@@ -337,8 +337,9 @@ impl NeedCtx<'_> {
                 // What the hands hold is the family's affair: its tools are not in the roles of every step.
                 Need::Hands(n) if hands => self.hands(*n, Some(step.prim), working(true), working(false) > 0)?,
                 // s11 8.6: the fire can go out while the act runs, and the typed facts of the family are used
-                // up by then. Only the fire of the place heats: 'place_has' would take a flint in the pocket.
-                // (The fire `ignite` asks for is the igniter, which the family has judged.)
+                // up by then. Only the fire of the place heats: 'place_has' would take a flint in the
+                // pocket or a torch in the hand. (The fire `ignite` asks for is the igniter, which the family
+                // has judged.)
                 Need::PlaceHas(set) if step.prim == Prim::Heat && !props_meet(&self.facts.place.props, set) => return Err(place_lacks(set)),
                 _ => {}
             }
@@ -735,7 +736,8 @@ mod tests {
         assert_eq!(alone("bask", &asleep, None), Some((RefuseReason::BodyDown, false)));
     }
 
-    /// s11 8.6: heating is broken off when the fire of the place goes out. A flint at hand is no fire.
+    /// s11 8.6: heating is broken off when the fire of the place goes out. A flint or a burning
+    /// thing at hand is no fire of the place.
     #[test]
     fn a_heating_judged_by_its_family_stops_when_the_fire_goes_out() {
         let mut burning = human_facts()
@@ -748,6 +750,10 @@ mod tests {
         let no_fire = Some((RefuseReason::PlaceNoFire, false));
         assert_eq!(alone("simmer", &burning, Some(&out)), no_fire);
         assert_eq!(alone("simmer", &out, None), no_fire);
+        // Nor is a burning thing at hand, though 'place_has' would count it (DECISIONS 43).
+        let torch = out.clone().with_entity(EntityId::Item(ItemId(3)), entity(EntityKind::Thing, &["grabbable", "burning", "heat_source"]));
+        assert_eq!(alone("simmer", &torch, None), no_fire);
+        assert_eq!(alone("simmer", &burning, Some(&torch)), no_fire);
         // Work that heats nothing asks for no fire.
         assert_eq!(alone("till", &out, None), None);
     }
