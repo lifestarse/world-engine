@@ -256,9 +256,15 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - DONE: `fetch` (move_self > grasp) takes a thing at another place: its reach is taken from the place an earlier `move_self` of the
   same plan leads to (`Engine::reach_along`), at the start of the act and in its re-checks. Tests:
   `fetch_takes_the_thing_at_the_place_it_goes_to`, `a_long_fetch_is_re_checked_at_the_place_it_goes_to`.
-- OPEN: we-links `apply_drop` (touch.rs) and `mirror_gear` (fight.rs) move things only in the scene copy and give no
-  `Effect::ItemMoved`, so `settle_late` and `act_facts`, which read the record, still place a dropped or wrested thing with its old
-  holder.
+- DONE: while a scene is open, acts and the gear of a cast member follow the scene's copy of a thing its links moved
+  (`Engine::moved_copy`, `Engine::own_facts`, `Engine::load_gear`; DECISIONS 28): the one the record still names cannot use it or lay
+  it down, and does not bring it into a second scene or back into the first. Tests:
+  `one_who_lost_a_thing_in_a_scene_cannot_lay_it_down`, `one_who_lost_a_thing_in_a_scene_does_not_bring_it_along`.
+- OPEN: the record itself is not updated. we-links `apply_drop` (touch.rs) and `mirror_gear` (fight.rs) move things only in the scene
+  copy and give no `Effect::ItemMoved`, so `settle_late`, the held list of the observation (observe.rs) and everything after the scene
+  closes still place a dropped or wrested thing with its old holder. The same gap exists in `port_act` pick_up and give (items.rs) and
+  in `CaptiveDisarm` (society.rs). Note for the fix: link effects are applied only after the moment resolves, so a queued `ItemMoved`
+  can overwrite a free act of the same moment on that thing. The record should be written from the scene's final holder.
 - OPEN: a named tool (`Need::Tool`) is not checked for reach by the judge, so a knife lying elsewhere still serves when it is named.
 - OPEN: a held mass (`MatEffect::Num` "mass_kg": drying, baking, frying) is still the mass planned at the start of the act, so what
   others took of the thing meanwhile comes back when it lands.

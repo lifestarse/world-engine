@@ -354,7 +354,7 @@ impl<S: EventStore> Engine<S> {
                 return fail(verb);
             }
         };
-        let mut facts = self.act_facts(person, cat);
+        let mut facts = self.own_facts(person, cat, scene);
         if let Some(p) = self.st.people.get(person) {
             let site = p.core.site;
             if self.lux_of(site, self.st.now).is_none() {
@@ -580,10 +580,47 @@ impl<S: EventStore> Engine<S> {
         scene.map_or_else(|| self.st.whereabouts.place_of(actor), |run| Some(run.scene.place))
     }
 
+    /// Where a scene has a thing that its links moved: the place of the scene and who has the thing
+    /// there (None: it lies there). The links drop and wrest things in the scene's copy only, so the
+    /// record still names the old holder, also after he left (DECISIONS.md 28). What changes a record
+    /// brings the copies in step (`with_open_gear`), so a copy with another holder than the record is
+    /// the newer of the two. `scene`: the one that is running, out of `self.scenes` meanwhile; it goes
+    /// before the other open ones. None = no scene has moved it.
+    pub(crate) fn moved_copy(&self, it: &we_contracts::items::Item, scene: Option<&crate::scene::SceneRun>) -> Option<(PlaceId, Option<ActorId>)> {
+        scene
+            .into_iter()
+            .chain(self.scenes.values())
+            .filter_map(|run| Some((run.scene.place, run.scene.items.get(&it.id)?.holder)))
+            .find(|(_, holder)| *holder != it.at.holder_actor())
+    }
+
+    /// The facts of a person for an act (`act_facts`) without the things that were dropped or wrested
+    /// from him in an open scene (`moved_copy`): the record still has them on him, but he can no longer
+    /// act on them as his own, and the hands that held them are free.
+    fn own_facts(&mut self, person: PersonId, cat: &ActsCatalog, scene: Option<&crate::scene::SceneRun>) -> we_acts::Facts {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PersonSlot;
+        let mut facts = self.act_facts(person, cat);
+        let (mut recorded, mut held) = (0usize, 0usize);
+        for it in self.st.items.on(ActorId::Person(person)) {
+            let in_hand = usize::from(matches!(it.at, ItemAt::Person { slot: PersonSlot::Hand, .. }));
+            recorded += in_hand;
+            if self.moved_copy(it, scene).is_some() {
+                facts.act.entities.remove(&TargetRef::Item(it.id));
+                facts.item_kinds.remove(&TargetRef::Item(it.id));
+            } else {
+                held += in_hand;
+            }
+        }
+        // `act_facts` took off a hand for each recorded thing, two at most.
+        facts.act.body.free_hands += (recorded.min(2) - held.min(2)) as u8;
+        facts
+    }
+
     /// Whether a thing is in reach of the actor when he is at `here`: on him; on another within arm's
     /// reach in the scene (one who left it is not), or at the same place outside scenes; or lying at
-    /// that place. Who has a thing in a scene is what the scene's copy of it says: the links drop and
-    /// wrest things there, and the record does not know it.
+    /// that place. Who has a thing in a scene is what the scene's copy of it says, for those outside
+    /// that scene too (`moved_copy`).
     fn item_reach(
         &self,
         actor: ActorId,
@@ -592,9 +629,9 @@ impl<S: EventStore> Engine<S> {
         here: Option<PlaceId>,
     ) -> bool {
         use we_contracts::items::ItemAt;
-        let copy = scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&it.id)?)));
-        let (holder, lies) = match (copy, &it.at) {
-            (Some((place, x)), _) => (x.holder, Some(place)),
+        let own = scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&it.id)?.holder)));
+        let (holder, lies) = match (self.moved_copy(it, scene).or(own), &it.at) {
+            (Some((place, holder)), _) => (holder, Some(place)),
             (None, ItemAt::Person { holder, .. }) => (Some(*holder), None),
             (None, ItemAt::Place { holder, .. }) => (None, Some(*holder)),
         };
@@ -771,7 +808,7 @@ impl<S: EventStore> Engine<S> {
         scene: Option<&crate::scene::SceneRun>,
     ) -> Option<we_acts::Facts> {
         let person = actor.person()?;
-        let mut facts = self.act_facts(person, cat);
+        let mut facts = self.own_facts(person, cat, scene);
         for fill in roles.values() {
             let RoleFill::Entity(id) = fill else { continue };
             if facts.act.entities.contains_key(id) {
@@ -2859,6 +2896,113 @@ mod long_act_tests {
             e.admit(id, p[1]).unwrap();
             assert!(!e.scenes[&id].scene.actors[&b].holds(knife), "{way}");
             grasp_is_out_of_reach(&mut e, c[1], p[1], id, knife);
+        }
+    }
+
+    /// A thing wrested from one or dropped by him in a scene is no longer his to act on, though the
+    /// record still names him: neither in that scene, nor elsewhere once he left it, in the daily mode
+    /// or in a second scene. It stays with the one who has it now, or on the floor.
+    #[test]
+    fn one_who_lost_a_thing_in_a_scene_cannot_lay_it_down() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PersonSlot;
+        use we_core::geo::Xy;
+        for (wrested, from) in [
+            (true, "the scene"),
+            (true, "the daily mode"),
+            (true, "a second scene"),
+            (false, "the daily mode"),
+            (false, "a second scene"),
+        ] {
+            let case = format!("wrested {wrested}, from {from}");
+            let (mut e, c, p, id, knife, away) = knife_scene(1);
+            let [a, b] = p.map(ActorId::Person);
+            let decide = |e: &mut Engine<MemStore>, c: ControllerId, kind: MenuKind| {
+                e.sessions.get_mut(&c).unwrap().pending = Some(Pending { kind, say: None, to: None });
+            };
+            if wrested {
+                // What the fight link leaves of a wrest: the scene's copy and the hands there.
+                let scene = &mut e.scenes.get_mut(&id).unwrap().scene;
+                scene.items.get_mut(&knife).unwrap().holder = Some(a);
+                for (who, x, has) in [(a, 6.0, Some(knife)), (b, 1.0, None)] {
+                    let actor = scene.actors.get_mut(&who).unwrap();
+                    actor.hands[0] = has;
+                    actor.hands[1] = None;
+                    actor.pos = Some(Xy::new(x, 1.0));
+                }
+            } else {
+                decide(&mut e, c[0], MenuKind::Wait);
+                decide(&mut e, c[1], MenuKind::Link { action: we_links::ActionId::Drop, target: we_links::Target::Item(knife) });
+                e.settle().unwrap();
+            }
+            let has = wrested.then_some(a);
+            assert_eq!(e.scenes[&id].scene.items[&knife].holder, has, "{case}");
+            let recorded = ItemAt::Person { slot: PersonSlot::Hand, holder: b };
+            assert_eq!(e.st.items.get(knife).unwrap().at, recorded, "{case}: the links leave the record alone");
+            let cat = Arc::clone(&e.acts);
+            let facts = e.own_facts(p[1], &cat.catalog, None);
+            assert!(!facts.act.entities.contains_key(&TargetRef::Item(knife)), "{case}");
+            assert_eq!(facts.act.body.free_hands, 2, "{case}");
+            let release = on_thing(&mut e, c[1], "release", knife);
+            match from {
+                "the scene" => {
+                    decide(&mut e, c[0], MenuKind::Wait);
+                    decide(&mut e, c[1], MenuKind::Free { frame: release });
+                    e.settle().unwrap();
+                }
+                "the daily mode" => {
+                    out_of_cast(&mut e, p, id);
+                    assert!(crate::engine::put(&mut e.st, b, away));
+                    assert!(!e.dispatch_free(c[1], p[1], &release).0, "{case}");
+                }
+                _ => {
+                    second_scene(&mut e, p, id, away);
+                    decide(&mut e, c[1], MenuKind::Free { frame: release });
+                    e.settle().unwrap();
+                }
+            }
+            let last = e.st.acts.log.last().unwrap();
+            assert_eq!(last.actor, b, "{case}");
+            let why = last.refusal.as_ref().map(|r| r.reason);
+            assert_eq!(why, Some(we_contracts::scales::RefuseReason::ThingNotHeld), "{case}");
+            assert_eq!(e.st.items.get(knife).unwrap().at, recorded, "{case}");
+            let scene = &e.scenes[&id].scene;
+            assert_eq!(scene.items.get(&knife).map(|x| x.holder), Some(has), "{case}: it stays where the scene has it");
+            assert_eq!(scene.actors[&a].holds(knife), wrested, "{case}");
+        }
+    }
+
+    /// One who left the scene where a thing was wrested from him or dropped by him does not bring it
+    /// along, though the record still names him: not into a second scene, and not back into the first,
+    /// where it stays with the one who has it, or on the floor.
+    #[test]
+    fn one_who_lost_a_thing_in_a_scene_does_not_bring_it_along() {
+        for wrested in [true, false] {
+            for back in [false, true] {
+                let case = format!("wrested {wrested}, back {back}");
+                let (mut e, _, p, id, knife, away) = knife_scene(1);
+                let [a, b] = p.map(ActorId::Person);
+                let has = wrested.then_some(a);
+                // What the links leave of a wrest or a drop: the scene's copy and the hands there.
+                let scene = &mut e.scenes.get_mut(&id).unwrap().scene;
+                scene.items.get_mut(&knife).unwrap().holder = has;
+                scene.actors.get_mut(&a).unwrap().hands[0] = has.map(|_| knife);
+                let now_in = if back {
+                    out_of_cast(&mut e, p, id);
+                    e.admit(id, p[1]).unwrap();
+                    id
+                } else {
+                    let other = second_scene(&mut e, p, id, away);
+                    assert!(!e.scenes[&other].scene.items.contains_key(&knife), "{case}");
+                    other
+                };
+                assert!(!e.scenes[&now_in].scene.actors[&b].holds(knife), "{case}");
+                assert_eq!(e.st.items.get(knife).unwrap().at.holder_actor(), Some(b), "{case}: the record");
+                let first = &e.scenes[&id].scene;
+                assert_eq!(first.items[&knife].holder, has, "{case}");
+                assert_eq!(first.actors[&a].holds(knife), wrested, "{case}");
+            }
         }
     }
 

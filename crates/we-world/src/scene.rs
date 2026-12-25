@@ -587,12 +587,20 @@ impl<S: EventStore> Engine<S> {
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
     /// wears or carries becomes a scene item with its holder and slot, and what is in his hands
-    /// fills his hands in order. Items already in the scene keep their scene state.
+    /// fills his hands in order. Items already in the scene keep their scene state. A thing dropped
+    /// by him or wrested from him in an open scene, this one or another, is not his to bring, though
+    /// the record still names him (`moved_copy`, DECISIONS.md 28).
     pub(crate) fn load_gear(&self, s: &mut Scene, actor: ActorId) {
         for it in self.st.items.on(actor) {
             let ItemAt::Person { slot, .. } = it.at else {
                 continue;
             };
+            // `s` is out of `self.scenes` while it loads, so it is asked first.
+            if s.items.get(&it.id).is_some_and(|x| x.holder != Some(actor))
+                || self.moved_copy(it, None).is_some()
+            {
+                continue;
+            }
             s.items
                 .entry(it.id)
                 .or_insert_with(|| scene_item(it, actor, slot));
