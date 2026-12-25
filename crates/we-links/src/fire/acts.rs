@@ -299,12 +299,12 @@ pub fn hazard_fires(s: &mut Scene, w: &LinkWorld<'_>) {
     }
     let Some(site) = s.site else { return };
     let Some(st) = w.state.sites.get(site) else { return };
-    let fires = we_hazards::local::place_fires(&st.hazards);
+    // The hazards link starts after this one, so `hazards::window` has no ledger offset yet: the
+    // start is converted here.
+    let at = st.ledger_minute(w.state.epoch, s.start);
+    // A fire that has burnt out before the scene starts is not lit again (not listed).
+    let fires = crate::hazards::place_fires(w, site, at);
     let Some(bp) = fires.get(&s.place) else { return };
-    // A fire that has burnt out before the scene starts is not lit again.
-    if !bp.burning_at(crate::hazards::window(s).0) {
-        return;
-    }
     if s.fire.room.is_some() && s.indoors {
         ignite_room(s, None);
     } else {
@@ -807,10 +807,6 @@ fn water_held(s: &Scene, a: ActorId) -> Vec<ItemId> {
 }
 
 /// What the actor can quench now (the quench offer rows).
-pub fn quench_targets(s: &Scene, a: ActorId) -> Vec<Target> {
-    offer_quench(s, a)
-}
-
 fn offer_quench(s: &Scene, a: ActorId) -> Vec<Target> {
     if !s.actor(a).is_some_and(|x| x.able()) {
         return vec![];
@@ -981,8 +977,20 @@ fn apply_flee(s: &mut Scene, a: ActorId, _i: &Intent) -> ActionResult {
 
 // ------------------------------------------------------------------ ports
 
+/// The fire of `ids` whose edge is nearest to the actor (ties by id).
+fn nearest_fire(s: &Scene, a: ActorId, ids: impl Iterator<Item = FireId>) -> Option<FireId> {
+    let p = s.pos(a)?;
+    ids.filter_map(|id| s.fire.fires.get(&id).map(|f| (p.dist(f.at) - f.radius_m, id))).min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1))).map(|(_, id)| id)
+}
+
 fn nearest_lit_in_reach(s: &Scene, a: ActorId) -> Option<FireId> {
-    s.fire.fires.iter().filter(|(_, f)| f.lit() && in_reach(s, a, f)).map(|(id, _)| *id).next()
+    nearest_fire(s, a, s.fire.fires.iter().filter(|(_, f)| f.lit() && in_reach(s, a, f)).map(|(id, _)| *id))
+}
+
+/// The nearest fire the actor is offered to quench. Burning clothes and the burning room are fires of
+/// their own, quenched as a person and as the house, so they are never picked here.
+fn nearest_quenchable(s: &Scene, a: ActorId) -> Option<FireId> {
+    nearest_fire(s, a, offer_quench(s, a).into_iter().filter_map(|t| if let Target::Fire(id) = t { Some(id) } else { None }))
 }
 
 /// fire.heat: query "is a lit fire in reach?" or heat an item in a pot (boil, melt, warm).
@@ -1096,10 +1104,12 @@ fn port_feed(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
 fn port_set(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     via(apply_set, ActionId::FireSet, s, a, c)
 }
+/// fire.quench: the fire, person, thing or house named as patient or destination; with neither, the
+/// nearest fire the actor can quench (none: refused, nothing in reach).
 fn port_quench(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     let mut c2 = c.clone();
-    if c2.patient == Target::None {
-        if let Some(f) = nearest_lit_in_reach(s, a) {
+    if c2.patient == Target::None && c2.destination == Target::None {
+        if let Some(f) = nearest_quenchable(s, a) {
             c2.patient = Target::Fire(f);
         }
     }
@@ -1172,5 +1182,78 @@ impl Link for FireActsLink {
             (PortId::FireIgnite, port_ignite as PortFn),
             (PortId::FireCarry, port_carry as PortFn),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{begin, room, scene, world};
+    use we_core::id::{CellId, SiteId};
+    use we_core::time::{Epoch, Instant};
+    use we_hazards::local::{self as hz, HazardEvent, HazardKind, PlaceInfo};
+    use we_sim::state::SiteState;
+
+    /// The ledger after the daily step of local day 10, when the place caught fire at 23:00 for
+    /// `dur_min` minutes.
+    fn burnt_at_night(place: PlaceId, indoor: bool, dur_min: i64) -> hz::HazardLedger {
+        let site = hz::Site::flat(we_planet::Biome::Grassland);
+        let tables = hz::tables_for(&site, 1440.0);
+        let weather = crate::hazards::SceneWeather { day: 10, hours: vec![], month: hz::MonthClimate::default() };
+        let dice = we_sim::hazards::site_dice(crate::fixtures::SEED, SiteId { cell: CellId(0), nth: 0 });
+        let params = hz::HazardParams::default();
+        let places = [PlaceInfo { id: place, indoor, home: None, class: hz::BuildingClass::Timber, roof: we_hazards::physics::volcano::RoofClass::Timber }];
+        let ctx = hz::SettlementCtx {
+            site: &site,
+            tables: &tables,
+            weather: &weather,
+            day_min: 1440,
+            settle_km: 1.0,
+            tech: we_contracts::genesis::TechTier::DEFAULT,
+            places: &places,
+            people: &[],
+            hearths: &[],
+            dice: &dice,
+            params: &params,
+        };
+        let mut l = hz::HazardLedger::new();
+        // dry enough for the cells of an outdoor place to burn
+        l.state.fuel.insert(Fuel::Timber, 10.0);
+        l.events.push(HazardEvent { id: "house_fire.d10.0".into(), day: 10, minute: 1380, dur_min, near: true, start: 10 * 1440 + 1380, data: HazardKind::HouseFire { place } });
+        hz::daily(&mut l, &ctx, 10);
+        assert_eq!(l.burning.get(&place).map(|b| b.until), Some(10 * 1440 + 1380 + dur_min), "the daily step wrote the row");
+        l
+    }
+
+    /// Starts the scene at 00:10 local time of local day 11, at longitude 120 E of a world whose
+    /// epoch is year 1400, after its place caught fire at 23:00 for `dur_min` minutes. Returns
+    /// (lit cells, burning room).
+    fn started(mut s: Scene, dur_min: i64) -> (bool, bool) {
+        const EPOCH_MIN: i64 = 1400 * 525_600;
+        // 120 E is 8 h ahead: local day 11 00:10 is 16:10 of day 10 at longitude 0
+        let start = Instant::at_minute(EPOCH_MIN + 10 * 1440 + 16 * 60 + 10);
+        let site = SiteId { cell: CellId(0), nth: 0 };
+        let (mut st, mut data) = world();
+        st.epoch = Epoch::new(Instant::at_minute(EPOCH_MIN));
+        let mut ss = SiteState::new(site, 45.0, 120.0, start);
+        ss.hazards = burnt_at_night(s.place, s.indoors, dur_min);
+        st.sites.insert(site, ss);
+        s.site = Some(site);
+        s.start = start;
+        s.minute = start.minute().0;
+        begin(&mut s, &mut st, &mut data);
+        let cells = s.fire.fires.values().any(|f| f.lit() && matches!(f.body, FireBody::Cell(_)));
+        (cells, s.fire.room.as_ref().is_some_and(|r| r.any_burning()))
+    }
+
+    /// Review fix (spec-body-env:SPEC5-02): the row's end is a ledger minute (local solar time since
+    /// the epoch). Read with the world minute no fire ever burns; read without the longitude the
+    /// fire that went out at midnight is lit again.
+    #[test]
+    fn hazard_fires_are_read_on_the_ledger_clock_of_the_site() {
+        assert_eq!(started(scene("ledger_clock"), 90), (true, false), "burns until 00:30");
+        assert_eq!(started(scene("ledger_clock"), 60), (false, false), "out at 00:00");
+        assert_eq!(started(room("ledger_clock_room"), 90), (false, true), "the room burns until 00:30");
+        assert_eq!(started(room("ledger_clock_room"), 60), (false, false), "the room is out at 00:00");
     }
 }

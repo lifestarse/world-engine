@@ -1700,13 +1700,19 @@ impl Engine {
     pub fn waiting(&self) -> Vec<ControllerId>;                          // controllers whose person can act now
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError>;
     pub fn submit(&mut self, c: ControllerId, intent: Intent) -> Result<Vec<IntentIssue>, ControlError>;
+    pub fn take_failures(&mut self) -> Vec<SceneFailure>;                // stopped scenes not reported yet, each handed out once
     pub fn watch(&mut self, site: SiteId, on: bool);                     // keep a site Active without embodying anyone
 
     // god view (never reachable through a ControllerId)
     pub fn god(&self) -> GodView<'_>;                                    // state(), person(id), site(id), oracles(), events(range)
 }
 pub enum ControlMode { External, Scripted(Box<dyn Controller>) }
-pub struct StepReport { pub now: Instant, pub stopped: StopReason, pub events: u64, pub waiting: Vec<ControllerId> }
+pub struct StepReport {
+    pub now: Instant, pub stopped: StopReason, pub events: u64, pub waiting: Vec<ControllerId>,
+    pub deferred: u64,                 // decisions this call left to the NPC policy (`advance` only)
+    pub failed: Vec<SceneFailure>,     // scenes a link error stopped, not yet handed out by `take_failures`
+}
+pub struct SceneFailure { pub scene: SceneId, pub link: LinkId, pub point: Point, pub error: String }
 pub enum StopReason { BudgetSpent, NeedDecision, ControlledPersonDied(ControllerId), WorldEnded }
 ~~~
 
@@ -1726,10 +1732,22 @@ loop:
 * **Blind and simultaneous in scenes.** All observations of a moment are built before any intent is applied;
   all intents of the moment are resolved together in reaction-time order (w3 3.12).
 * **Daily mode.** Outside scenes a decision point occurs when `busy_until <= now`; the menu is the judged
-  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`).
+  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`). A body outside scenes stands at its
+  last daily step; before a decision point the person's body and those at his place are brought to the clock.
 * **Validation.** `submit` checks menu membership, target handles, speech budget and volume (w3 3.11), and
-  for free frames that every role refers to a perceived or held entity (s11 frame validation). Intents and
-  their normalized form are logged, so a run with external controllers is replayable.
+  for free frames that every role refers to a perceived or held entity (s11 frame validation).
+* **Replay.** A run with controllers replays from the record without them. Intents and their normalized form
+  are logged (`IntentSubmitted`), and so are deferrals and waits. `observe` at a decision point can change the
+  session (new handles, a new menu); such a change is logged as an `Observed` input row, so that replay gives
+  later handles the same numbers. The observation the engine makes itself for an `IntentSubmitted` has no row
+  of its own: replay repeats it with the intent. Away from a decision point `observe` changes and logs nothing.
+  A due scene moment that was made ready and waits for a controller is logged as `MomentReady` (not an input):
+  replay settles the world before an input that follows a `MomentReady`, `MomentResolved` or `SceneFailed` row,
+  as the run that logged them did.
+* **Stopped scenes.** A link error stops its scene (w2 3.1): the scene closes and a `SceneFailed` row is
+  logged. `step` and `advance` return such scenes in `StepReport.failed`. `submit`, `defer` and `wait` can stop
+  a scene too but return no report, and a run that ends in an `Err` has none either: the client then calls
+  `take_failures`, or finds the failures in the next report.
 * **Embodiment rules.** One controller per person; a person in `Statistical` Lod must be materialised first
   (`attach` does it). When the person dies the session ends with `ControlledPersonDied`; attaching to
   another person is a new, explicit call. No memory travels between bodies.
@@ -1801,8 +1819,8 @@ myworld/
   names of people born or materialised later, with the parts taken from the recorded parents (only people born
   in the simulation have them) and from the spouse, come from the generator, so another names generator would
   give names that do not fit the stored ones. A site name is also copied into the residents' knowledge ledger
-  (`home.settlement`), and from there into the ledger of anyone who learned it by rumor
-  (`about.<teller>.home.settlement`, we-perception `rumor::pass_facts`). Even with the same generator, a name
+  (`home.city`), and from there into the ledger of anyone who learned it by rumor
+  (`about.<teller>.home.city`, we-perception `rumor::pass_facts`). Even with the same generator, a name
   part taken from a relative may differ from that relative's stored name, above all for genesis kin and a
   head named in the spec (DECISIONS.md 24, known limit; OPEN in requests/we-names.md).
 * A world has one names service (`we_world::genesis::Derived.names`): `SocietyEngine`, which names the
@@ -1904,6 +1922,8 @@ Unsolicited lines come only after a `subscribe`: `{"event": ...}`, or
 rows stay due, and each later request tries them again. A `subscribe` during an active subscription only
 replaces its `kinds`: undelivered rows stay due, under the new kinds, and `from` in its response is the first of
 them. `unsubscribe` gives them up; a new subscription starts at the head.
+A response, success or failure, also has `"failed":[{scene, link, point, error}]` when a link error stopped
+scenes (w2 3.1) that no earlier response named; each is named once (9.4 Stopped scenes).
 
 ~~~text
 -> {"id":1,"op":"hello"}

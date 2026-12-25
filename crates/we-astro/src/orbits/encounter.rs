@@ -1,7 +1,7 @@
 //! MOID and close-approach search with a no-miss guarantee (p2 3.13-3.15): the step never exceeds
 //! what the largest possible relative speed allows.
 
-use super::consts::{AU_KM, AU_YR_TO_KMS, DEG, G_SI, MU_SUN, TWO_PI};
+use super::consts::{AU_KM, AU_YR_TO_KMS, G_SI, MU_SUN, TWO_PI};
 use super::kepler::{kepler_raw, orbit_frame, OrbitShape};
 use super::small::{small_bodies, small_body_elements, small_body_position, small_mean_motion, SmallBody, SmallKind};
 use super::system::{Detail, StarSystem};
@@ -233,10 +233,6 @@ pub fn moid_samples(el1: &OrbitShape, el2: &OrbitShape, samples: usize) -> MoidR
         }
     }
     MoidResult { dist_au: math::sqrt(best.0), u1: crate::util::wrap_2pi(true_to_ecc(best.1, el1.e)), u2: crate::util::wrap_2pi(best.2) }
-}
-
-pub fn body_shape(b: &SmallBody) -> OrbitShape {
-    OrbitShape { a: b.a_au, e: b.e, inc: b.i_deg * DEG, node: b.node_deg * DEG, argp: b.argp_deg * DEG }
 }
 
 /// \[NEW\] Orbit shape of a small body at t, with its secular perturbation (p2 7.12).

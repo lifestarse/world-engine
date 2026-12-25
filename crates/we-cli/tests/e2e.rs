@@ -284,6 +284,43 @@ fn rollback_returns_to_a_save_point_and_the_same_future_follows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save point of another snapshot format is one of another build: `we rollback` exits 3 and the
+/// protocol answers with the same code; the save itself still opens.
+#[test]
+fn rollback_to_a_save_point_of_another_format_exits_3() {
+    use we_core::record::{DirStore, Record, SnapshotWrite};
+    use we_world::engine::SNAPSHOT_FORMAT;
+    let dir = tmp("rollback-format");
+    new_bare(&dir, 22, 2);
+    let seq = {
+        let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+        let current = rec.load_snapshot().unwrap().unwrap();
+        let mut older: Value = serde_json::from_slice(&current).unwrap();
+        older["format"] = json!(SNAPSHOT_FORMAT - 1);
+        let bytes = serde_json::to_vec(&older).unwrap();
+        let kept = rec.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap();
+        rec.commit(Some(SnapshotWrite {
+            bytes: current,
+            keep: false,
+        }))
+        .unwrap();
+        kept.seq.0
+    };
+    let before = fingerprint(&dir);
+    let (code, v) = we1(&["rollback", &s(&dir), "--to", &seq.to_string()]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (3, Some("version_mismatch")),
+        "{v}"
+    );
+    let input = json!({"id": 1, "op": "rollback", "to": seq}).to_string();
+    let (code, out) = we(&["serve", &s(&dir)], &input);
+    assert_eq!(code, 0, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], "version_mismatch", "{out:?}");
+    assert_eq!(fingerprint(&dir), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Does a text carry an entity id in its text form (`<tag>_<16 hex>`)?
 fn has_id_text(t: &str) -> bool {
     let b = t.as_bytes();
@@ -536,6 +573,10 @@ fn config_lists_pending_keys_and_validates_files() {
         .as_array()
         .unwrap()
         .contains(&json!("sim.death_penalty")));
+    assert!(v["pending"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("sim.hazards.grain_demand_elasticity")));
     assert!(v.get("config").is_none());
     let (code, v) = we1(&["config", "--defaults", "--bare"]);
     assert_eq!(code, 0);
@@ -547,17 +588,16 @@ fn config_lists_pending_keys_and_validates_files() {
     let good = dir.join("good.json");
     std::fs::write(
         &good,
-        r#"{"sim":{"death_penalty":false},"scene":{"idle_moments":6}}"#,
+        r#"{"sim":{"death_penalty":false,"hazards":{"grain_demand_elasticity":-0.3}},"scene":{"idle_moments":6}}"#,
     )
     .unwrap();
     let (code, v) = we1(&["config", "--config", &s(&good)]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["config"]["scene"]["idle_moments"], 6);
     assert_eq!(v["config"]["scene"]["min_moments"], 3);
-    assert!(!v["pending"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("sim.death_penalty")));
+    for key in ["sim.death_penalty", "sim.hazards.grain_demand_elasticity"] {
+        assert!(!v["pending"].as_array().unwrap().contains(&json!(key)), "{key}");
+    }
     let bad = dir.join("bad.json");
     std::fs::write(&bad, r#"{"no_such_key": 1}"#).unwrap();
     let (code, v) = we1(&["config", "--config", &s(&bad)]);
@@ -1001,8 +1041,6 @@ fn protocol_advance_and_step_defer_a_waiting_controller() {
     ]);
     let (code, out) = we(&["serve", &s(&dir), "--dry-run"], &reqs);
     assert_eq!(code, 0, "{out:?}");
-    let m0 = out[0]["now"].as_object().map(|_| ());
-    let _ = m0;
     let t = |i: usize| out[i]["now"]["minute"].as_i64().unwrap();
     assert_eq!(out[1]["stopped"], "budget_spent", "{out:?}");
     assert_eq!(t(2) - t(1), 1440, "{out:?}");

@@ -530,7 +530,7 @@ judge(frame, facts) -> Ruling | Refuse(reason)    (pure, deterministic; first re
  4 lift: lift_kg > 0 and heaviest used thing > lift_kg and class not in {fire_clay, tan, dye} -> body.too_heavy
  5 tool = pick_tool(spec, pool = named instrument only, or all things; exclude used)
      candidates sorted (held first, id); skip patient
-     [NEW] DECISIONS 30: a broken thing has no cap (here, in tools_more and as the vessel); named as the instrument -> things.no_tool
+     [NEW] DECISIONS 40: a broken thing has no cap (here, in tools_more and as the vessel); named as the instrument -> things.no_tool
      proper cap: quality caps[need] if tool hardness >= patient hardness or need is hardness-free
                  (whet, abrasive, hammer, anvil, loom, spindle, brush, vessel, crucible, vessel_heat, mold)
      substitute cap: only if patient.hard <= max_hard_alt(1) and tool.hard >= patient.hard; q = caps[cap] * alt[cap]

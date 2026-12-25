@@ -76,6 +76,46 @@ fn cataclysm_onset_is_reported_once_and_is_deterministic() {
     assert!(!ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")));
 }
 
+/// spec-mind-perc:F4: who survives a day of deadly cataclysm is frightened by the chance of death
+/// it was, 100 x (1 - exp(-H)) with H the day's integrated hazard (times `HOME_SHELTER` for a person
+/// with a home), or by the panic floor (90) when the fear save fails; without a schedule nobody is.
+#[test]
+fn cataclysm_survivors_are_frightened() {
+    // The integrated hazard of the day and the (has a home, fear) of every survivor.
+    let run = |cw: Option<Arc<we_hazards::cataclysm::CataclysmWorld>>| -> (f64, Vec<(bool, f64)>) {
+        use we_hazards::cataclysm::{years_of, Detail, Shelter};
+        let mut or = WorldOracles::bare();
+        or.cataclysm = cw;
+        let (mut st, ids) = small_world(4, &or, 40);
+        for (i, pid) in ids.iter().enumerate() {
+            st.people.get_mut(*pid).expect("p").ext.home = (i % 2 == 0).then_some(PlaceId(900 + i as u64));
+        }
+        let s = st.sites.get(site()).expect("site");
+        let (clock, lat, lon) = (s.clock(st.epoch), s.lat, s.lon);
+        let day = clock.local(st.now).day;
+        let (from, at) = (clock.day_start(day), clock.day_start(we_core::time::LocalDay(day.0 + 1)));
+        // The world has no time before its epoch: the first day starts there.
+        let (t0, t1) = (years_of(&st.epoch, from).max(0.0), years_of(&st.epoch, at));
+        let hazard: f64 = or.cataclysm.as_ref().map_or(0.0, |cw| cw.day_at(lat, lon, t0, t1, Detail::Near, &Shelter::default()).expect("day").exposure.iter().map(|x| x.integrated_hazard).sum());
+        crate::hazards::cataclysm_day(&mut st, &or, site(), day, at);
+        let alive = ids.iter().filter_map(|p| st.people.get(*p)).filter(|p| p.core.alive).map(|p| (p.ext.home.is_some(), p.mind.fear.at(at.minute().0, &or.mind.morale))).collect();
+        (hazard, alive)
+    };
+    const PANIC: f64 = 90.0;
+    let (hazard, hit) = run(Some(quake_world()));
+    let fear_of = |h: f64| we_mind::mind::morale::round3(100.0 * (1.0 - we_core::math::exp(-h)));
+    let (open, sheltered) = (fear_of(hazard), fear_of(hazard * crate::hazards::HOME_SHELTER));
+    assert!(0.0 < sheltered && sheltered < open && open < PANIC, "the shelter shows in the fear: {sheltered} {open}");
+    for (home, want) in [(false, open), (true, sheltered)] {
+        let fear: Vec<f64> = hit.iter().filter(|(h, _)| *h == home).map(|(_, f)| *f).collect();
+        assert!(fear.iter().all(|f| *f == want || *f == PANIC), "home {home}: want {want} or {PANIC}, got {fear:?}");
+        assert!(fear.contains(&want), "home {home}: somebody keeps their head, want {want}, got {fear:?}");
+    }
+    let (_, calm) = run(None);
+    assert_eq!(calm.len(), 40);
+    assert!(calm.iter().all(|(_, f)| *f == 0.0), "{calm:?}");
+}
+
 #[test]
 fn engagement_tally_moves_the_war_score() {
     let or = WorldOracles::bare();
@@ -253,26 +293,49 @@ fn carried_gear_becomes_items_idempotently() {
     assert_eq!(swords(&st), 1);
 }
 
+/// A contest verb is won by the p6 3.12 opposed rule over the two checks of its contest: the active
+/// side must succeed and beat the passive side (the rule itself is tested in we-checks).
 #[test]
 fn contests_use_opposed_rolls() {
-    use we_checks::resolve::Rolled;
-    use we_core::scale::Degree;
-    struct R(ActorId, Degree, Option<i32>);
-    impl Rolled for R {
-        fn actor(&self) -> ActorId {
-            self.0
+    use we_checks::resolve::{act_key, opposed, Role};
+    use we_checks::{DiceScope, DiceSource};
+    use we_core::scale::SkillId;
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(8, &or, 2);
+    let (me, other) = (ids[0], ids[1]);
+    st.people.get_mut(me).expect("me").mind.learned.extend([(SkillId::DECEPTION, 60), (SkillId::WRESTLING, 50)]);
+    st.people.get_mut(other).expect("other").mind.learned.extend([(SkillId::INSIGHT, 50), (SkillId::WRESTLING, 50)]);
+    for verb in ["lie", "wrestle"] {
+        let (mut wins, mut beaten, mut better_failure) = (0, 0, 0);
+        for _ in 0..100 {
+            let mut r = crate::tests::req(me, verb);
+            r.versus = Some(ActorId::Person(other));
+            let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
+            let mine = crate::action::sheet_of(&st, &or, me, start).expect("my sheet").expect("a body");
+            let theirs = crate::action::sheet_of(&st, &or, other, start).expect("their sheet").expect("a body");
+            let (out, _) = crate::action::run(&mut st, &or, &mut NoExecutor, &r, None);
+            assert!(out.n > 0, "{verb}: {:?}", out.verdict);
+            let dice = DiceSource::new(st.seed, DiceScope::Act);
+            let key = act_key(out.n, Role::Actor).expect("a numbered action");
+            let (a, b) = if verb == "lie" {
+                let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &key, 0.0, 0.0).expect("lie");
+                (c.lie, c.probe)
+            } else {
+                let c = or.judge.force_vs_force(&mine, &theirs, &dice, &key).expect("wrestle");
+                (c.a_check, c.b_check)
+            };
+            let (a, b) = (a.expect("the active side rolls"), b.expect("the passive side rolls"));
+            let won = opposed(&a, &b, true).active_won;
+            assert_eq!(out.done, won, "{verb} {}: {:?}", out.n, out.verdict);
+            let recorded = out.check.as_ref().and_then(|c| c.get("won")).and_then(|v| v.get().as_bool());
+            assert_eq!(recorded, Some(won), "{verb} {}: recorded", out.n);
+            wins += usize::from(won);
+            beaten += usize::from(a.success() && !won);
+            better_failure += usize::from(opposed(&a, &b, false).active_won && !won);
         }
-        fn degree(&self) -> Degree {
-            self.1
-        }
-        fn margin(&self) -> Option<i32> {
-            self.2
-        }
+        // The cases that tell the opposed rule from "own success" and from "higher roll wins".
+        assert!(wins > 0 && beaten > 0 && better_failure > 0, "{verb}: {wins} won, {beaten} succeeded but were beaten, {better_failure} failed less badly");
     }
-    let (a, b) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)));
-    assert!(crate::action::contest_won(&R(a, Degree::Success, Some(10)), &R(b, Degree::Success, Some(3))));
-    assert!(!crate::action::contest_won(&R(a, Degree::Success, Some(3)), &R(b, Degree::Success, Some(3))), "a tie keeps the status quo");
-    assert!(!crate::action::contest_won(&R(a, Degree::Failure, Some(-1)), &R(b, Degree::Fumble, Some(-50))), "the active side must succeed");
 }
 
 #[test]

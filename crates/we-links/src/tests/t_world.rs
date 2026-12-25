@@ -1,3 +1,4 @@
+use crate::fire::FireBody;
 use crate::fixtures::*;
 use crate::hazards;
 use crate::ids::{PortFail, PortId, Target};
@@ -15,7 +16,11 @@ fn site() -> SiteId {
 
 fn world_with(events: Vec<HazardEvent>) -> (WorldState, LinkWorldData) {
     let (mut st, data) = world();
-    let mut ss = SiteState::new(site(), 45.0, 10.0, start());
+    // The events of these tests are stamped in scene minutes. The ledger counts minutes of the
+    // site's local days since the epoch, so the site stands on the prime meridian of a world whose
+    // epoch is minute 0: there both clocks agree.
+    st.epoch = we_core::time::Epoch::new(we_core::time::Instant::at_minute(0));
+    let mut ss = SiteState::new(site(), 45.0, 0.0, start());
     ss.hazards.events = events;
     ss.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
     st.sites.insert(site(), ss);
@@ -32,6 +37,13 @@ fn quake() -> HazardEvent {
 
 fn what(p: &Percepts, a: we_core::id::ActorId, code: &str) -> bool {
     p.get(&a).is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == code)))
+}
+
+/// A hand-made stream for direct calls of the morale port, one per person 'i'. It stands in for the
+/// resolver's: that the resolver keys its stream per moment and actor is checked where the key is made
+/// (we-fight, `resolver_gives_morale_the_moments_events_and_a_stream_per_actor_and_moment`).
+fn fear_rng(i: u64) -> we_core::rng::Stream {
+    we_core::rng::Stream::root(SEED).sub(("fear", 0u32, pid(i)))
 }
 
 #[test]
@@ -89,14 +101,30 @@ fn a_certain_death_needs_no_roll_and_is_recorded_as_applied() {
     assert!(reg.resolve(&mut s, &Moves::new()).unwrap().iter().all(|e| !matches!(e.kind, SceneEventKind::Death { .. })));
     let mut w = LinkWorld::new(&mut st, &mut data);
     reg.scene_end(&mut s, &mut w, None).unwrap();
-    let applied = &w.state.sites.get(site()).unwrap().hazards.applied["tsunami.d0.0"];
-    assert_eq!(applied.len(), 2);
-    assert_eq!(w.data.hazards_applied["tsunami.d0.0"].len(), 2);
-    // the daily trim keeps records of events the ledger still holds, and drops the rest
-    w.data.hazards_applied.insert("gone.d0.0".into(), vec![a]);
-    reg.daily(&mut w, 1).unwrap();
-    assert!(w.data.hazards_applied.contains_key("tsunami.d0.0"));
-    assert!(!w.data.hazards_applied.contains_key("gone.d0.0"));
+    let ss = w.state.sites.get(site()).unwrap();
+    assert_eq!(ss.hazards.applied["tsunami.d0.0"].len(), 2);
+    // The site ledger is the only record of the settled (DECISIONS 29), so its daily trim must drop
+    // the scene's record together with the event: kept while the event is in the window, gone with it.
+    use we_hazards::local as hz;
+    let who = we_core::id::PersonId(1);
+    let day_min = i64::from(ss.day_min);
+    let hsite = ss.hazard_site.clone().unwrap();
+    let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
+    let dice = we_sim::hazards::site_dice(w.state.seed, site());
+    let params = hz::HazardParams::default();
+    let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min, settle_km: 1.0, tech: ss.tech, places: &[], people: &[], hearths: &[], dice: &dice, params: &params };
+    let mut ledger = ss.hazards.clone();
+    let next = HazardEvent { id: "quake.d1.0".into(), day: 1, start: day_min + 600, ..quake() };
+    ledger.applied.insert(next.id.clone(), [who].into());
+    ledger.events.push(next);
+    hz::daily(&mut ledger, &ctx, params.ledger_days);
+    assert_eq!(ledger.applied["tsunami.d0.0"].len(), 2, "the last day of the window keeps the record");
+    assert!(ledger.done.contains("tsunami.d0.0") && ledger.done.contains("quake.d1.0"));
+    hz::daily(&mut ledger, &ctx, params.ledger_days + 1);
+    assert!(ledger.events.iter().all(|e| e.id != "tsunami.d0.0") && !ledger.done.contains("tsunami.d0.0"));
+    assert!(!ledger.applied.contains_key("tsunami.d0.0"), "the record goes with its event");
+    assert!(ledger.events.iter().any(|e| e.id == "quake.d1.0") && ledger.done.contains("quake.d1.0"));
+    assert!(ledger.applied["quake.d1.0"].contains(&who), "a younger event keeps its people");
 }
 
 #[test]
@@ -180,7 +208,9 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
         let dice = we_sim::hazards::site_dice(st2.seed, site());
         let params = hz::HazardParams::default();
-        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place) }];
+        let (class, roof) = we_sim::hazards::building_class(ss.tech, &hsite, ss.urban);
+        assert_eq!(s.hazards.building, Some((class, roof)), "the scene resolves with the daily step's building");
+        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place), class, roof }];
         let people = [PersonInfo { id: we_core::id::PersonId(1), place: Some(s.place), home: Some(s.place), height_m: h, mass_kg: kg, alive: true, in_scene: false }];
         let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min: i64::from(ss.day_min), settle_km: we_sim::hazards::sim_footprint_km(st2.residents(site()).len()), tech: s.tech, places: &places, people: &people, hearths: &[], dice: &dice, params: &params };
         let mut ledger = ss.hazards.clone();
@@ -191,6 +221,31 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         seen.insert(in_scene);
     }
     assert!(seen.len() >= 2, "the events must not all end alike: {seen:?}");
+}
+
+#[test]
+fn scene_start_takes_the_building_class_from_the_settlement() {
+    // spec-body-env:SPEC5-05: the class follows the settlement's tech level and housing (s09 3.2).
+    // None of these is the default pair (Timber, Timber) that a medieval grassland house gets.
+    use we_contracts::genesis::TechTier;
+    use we_hazards::local::BuildingClass;
+    use we_hazards::physics::volcano::RoofClass;
+    let cases = [
+        (TechTier::Modern, true, (BuildingClass::Concrete, RoofClass::RcOld)),
+        (TechTier::Modern, false, (BuildingClass::Masonry, RoofClass::Timber)),
+        (TechTier::Industrial, false, (BuildingClass::Masonry, RoofClass::Sap)),
+    ];
+    for (tech, urban, want) in cases {
+        let (mut st, mut data) = world_with(vec![]);
+        let ss = st.sites.get_mut(site()).unwrap();
+        ss.tech = tech;
+        ss.urban = urban;
+        let mut s = room("building_class");
+        s.site = Some(site());
+        add(&mut s, 1, 3.0, 3.0);
+        begin(&mut s, &mut st, &mut data);
+        assert_eq!(s.hazards.building, Some(want), "{tech:?}, urban {urban}");
+    }
 }
 
 #[test]
@@ -274,7 +329,7 @@ fn water_is_drawn_from_open_water_or_rain() {
     assert_eq!(reg.call_port(&mut s, a, PortId::WaterDraw, &rain).reason, Some(PortFail::NoRain));
     assert!((crate::water::rain_kg(10.0, 1.0, 3600.0) - 10.0).abs() < 1e-9);
     // open water fills the pot at once: round(cap) units of 1 kg
-    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: we_core::units::Compass::new(90.0), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
+    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: Some(we_core::units::Compass::new(90.0)), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
     let r = reg.call_port(&mut s, a, PortId::WaterDraw, &PortCall::default());
     assert!(r.ok && r.finished);
     assert_eq!(s.items[&p].water_units, 3);
@@ -391,7 +446,7 @@ fn morale_uses_the_world_stress_and_morale_config() {
     let mut worse = 0;
     for i in [1u64, 2, 3, 4, 11, 12, 13, 14] {
         tense.stress.insert(pid(i), 1000);
-        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[]).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[]).value().map(|r| r.effect)));
+        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)));
         assert!(r1 >= r0, "fighter {i}");
         worse += usize::from(r1 > r0);
     }
@@ -582,29 +637,29 @@ fn the_rumor_talk_share_is_the_talkativeness_trait() {
 }
 
 #[test]
-fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
+fn fight_ports_use_the_scene_step_and_morale_repeats_on_one_stream() {
     let (s, _, _) = scenario("ports");
     use we_contracts::fight::FightPorts;
     let ports = crate::fight::ScenePorts::of(&s);
     assert_eq!(ports.step_seconds(we_contracts::scales::SceneKind::Fight), 6.0);
     let st = s.fight.as_ref().unwrap();
     // no events for anybody: steady, no roll
-    let m = ports.morale(st, pid(1), &[]);
+    let m = ports.morale(st, pid(1), &[], fear_rng(1));
     assert_eq!(m.value().map(|r| r.effect), Some(we_contracts::scales::FearState::Steady));
-    // darkness alone is an event; the same key gives the same answer
+    // darkness alone is an event; the same stream gives the same answer
     let mut dark = crate::fight::ScenePorts::of(&s);
     dark.lux = Some(0.0);
-    let a = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
-    let b = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let a = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
+    let b = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert_eq!(a, b);
     // a fear shift from an intimidation can only make it worse
     let rank = |f: Option<we_contracts::scales::FearState>| f.map_or(0, |f| f as u8);
     dark.shift.insert(pid(1), 100.0);
-    let c = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let c = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert!(rank(c) >= rank(a));
     // fear held in the scene is a floor
     dark.fear.insert(pid(1), we_contracts::scales::FearState::Panic);
-    assert_eq!(dark.morale(st, pid(1), &[]).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
+    assert_eq!(dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
 }
 
 
@@ -658,7 +713,8 @@ fn a_scene_item_is_built_from_a_world_item() {
 
 #[test]
 fn a_scene_actor_is_built_from_a_world_person() {
-    // we-world request 4: population::actor_of(st, or, pid, pos, now)
+    // we-world request 4: population::actor_of(st, or, pid, pos, first)
+    use crate::population::ActorError;
     let or = we_sim::WorldOracles::bare();
     let (mut st, _data) = world_with(vec![]);
     let who = st.add_person(&or, we_sim::PersonInit::new("actor.of", site())).unwrap().0;
@@ -666,7 +722,15 @@ fn a_scene_actor_is_built_from_a_world_person() {
         let b = st.people.get_mut(who).unwrap().body.as_mut().expect("a body");
         b.blood.lost_l = 0.4;
         b.pain = 50.0;
+        let mut cut = we_body::types::Wound::new(we_core::id::WoundId(3), we_core::scale::BodyPart::LeftLeg, we_contracts::scales::WoundKind::Cut, 3, 30.0, b.now());
+        cut.infected = true;
+        cut.infected_day = Some(2);
+        b.wounds.push(cut);
+        b.vit.loc_cause = Some(we_body::types::LocCause::Shock);
     }
+    // above the cap of the levels derived from a job (90), so it can only be the learned one
+    let craft = we_core::scale::SkillId::CRAFT;
+    st.people.get_mut(who).unwrap().mind.learned.insert(craft, 97);
     let pos = we_core::geo::Xy::new(4.0, 5.0);
     let a = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
     let p = st.people.get(who).unwrap();
@@ -677,10 +741,26 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!((a.sheet.sex, a.posture, a.alive), (b.profile.sex, b.posture, b.vit.alive));
     assert_eq!((a.sheet.blood_lost_l, a.pain), (0.4, 0.5));
     assert!(a.needs.is_some());
+    assert!(a.world_body, "the world body owns his breath in water");
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
-    assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
-    assert!(crate::population::actor_of(&st, &or, we_core::id::PersonId(u64::MAX), pos, st.now).is_none());
+    // a wounded and unconscious person does not enter the scene as a healthy one
+    assert!(a.unconscious);
+    assert_eq!(a.sheet.wounds, b.wounds.iter().map(we_contracts::body::Wound::from).collect::<Vec<_>>());
+    assert_eq!(a.sheet.wounds.iter().map(|w| (w.id, w.part, w.severity, w.bleed_ml_min, w.infected)).collect::<Vec<_>>(), [(we_core::id::WoundId(3), Some(we_core::scale::BodyPart::LeftLeg), 3, 30.0, true)]);
+    // the mind's whole skill sheet, the learned level over the derived one
+    let years = p.econ.job.as_ref().and_then(|j| j.years);
+    let levels = we_mind::mind::skills::skill_sheet(st.seed, who, p.core.occupation.as_deref(), years, &p.mind.learned).unwrap();
+    assert_eq!(a.sheet.skills, levels.pairs().into_iter().collect::<std::collections::BTreeMap<_, _>>());
+    assert_eq!(a.sheet.skills[&craft], 97);
+    let nobody = we_core::id::PersonId(u64::MAX);
+    assert_eq!(crate::population::actor_of(&st, &or, nobody, pos, st.now).err(), Some(ActorError::Unknown(nobody)));
+    // Skills that cannot be read are an error, not an actor without skills.
+    let odd = we_core::scale::SkillId(u16::MAX);
+    st.people.get_mut(who).unwrap().mind.learned.insert(odd, 50);
+    assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).err(), Some(ActorError::Skills(who, we_mind::MindError::UnknownSkill(odd))));
+    st.people.get_mut(who).unwrap().body = None;
+    assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).err(), Some(ActorError::NoBody(who)));
 }
 
 #[test]
@@ -694,4 +774,109 @@ fn a_host_set_site_without_settlement_figures_is_a_gap() {
     s.hazards.settle = None;
     reg.resolve(&mut s, &Moves::new()).unwrap();
     assert!(s.diag.iter().any(|d| d.code == "hazards.no_settle"));
+}
+
+#[test]
+fn a_host_set_site_without_a_building_skips_harm_with_a_gap() {
+    // spec-body-env:SPEC5-05: no stand-in building class; the event is announced, nobody is harmed
+    // and the ledger goes back to the scene.
+    let ev = event("tsunami.d0.0", 600, 30, HazardKind::Tsunami { wave_m: 12.0, death: 1.0, mw: 9.0 });
+    let (mut st, mut data) = world_with(vec![ev]);
+    let mut s = scene("tsunami_no_building");
+    s.site = Some(site());
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    assert!(s.hazards.building.is_some(), "scene start copies the building with the site");
+    s.hazards.building = None;
+    let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+    assert!(evs.iter().any(|e| matches!(&e.kind, SceneEventKind::Hazard { kind, .. } if kind == "tsunami")), "still announced");
+    assert!(evs.iter().all(|e| !matches!(e.kind, SceneEventKind::Death { .. })));
+    assert!(s.actors[&a].alive);
+    assert!(s.diag.iter().any(|d| d.code == "hazards.no_building"));
+    let ledger = s.hazards.ledger.as_ref().expect("the ledger is put back");
+    assert!(ledger.events.iter().any(|e| e.id == "tsunami.d0.0"));
+    // the skipped harm is not recorded as applied: the daily step still owes it
+    assert!(!ledger.applied.contains_key("tsunami.d0.0") && s.hazards.applied.is_empty());
+}
+
+#[test]
+fn thunder_alone_reports_the_missing_scene_facts() {
+    // thunder starts no public event, but its lightning harm needs the same facts: a missing one is
+    // a gap, not a silent skip or default.
+    let (mut st, mut data) = world_with(vec![event("thunder.d0.all", 600, 60, HazardKind::Thunder { hours: 1, ng: 0.054 })]);
+    let mut s = scene("thunder_no_facts");
+    s.site = Some(site());
+    add(&mut s, 1, 5.0, 5.0);
+    let reg = begin(&mut s, &mut st, &mut data);
+    s.hazards.settle = None;
+    s.hazards.building = None;
+    let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+    assert!(evs.iter().all(|e| !matches!(e.kind, SceneEventKind::Hazard { .. })), "thunder is not announced");
+    for code in ["hazards.no_settle", "hazards.no_building"] {
+        assert!(s.has_gap(code), "{code}");
+    }
+}
+
+#[test]
+fn the_same_storm_harms_by_the_building_class_of_the_scene() {
+    // spec-body-env:SPEC5-05: a 70 m/s gust is above the timber wall median (132 mph = 59 m/s,
+    // collapse share about 0.99) and below the concrete one (200 mph = 89 m/s, about 0.01). The
+    // dice are keyed by event, place and person, so only the class differs between the two runs.
+    use we_contracts::effect::Effect;
+    use we_hazards::local::BuildingClass;
+    use we_hazards::physics::volcano::RoofClass;
+    let outcomes = |building: (BuildingClass, RoofClass)| -> Vec<String> {
+        (0..32u32)
+            .map(|k| {
+                let ev = event(&format!("storm.d0.{k}"), 600, 60, HazardKind::Storm { gust_ms: 70.0, level: 4, trees: 0.0, cover: 0.0 });
+                let (mut st, mut data) = world_with(vec![ev]);
+                let mut s = room(&format!("storm_class_{k}"));
+                s.site = Some(site());
+                let a = add(&mut s, 1, 3.0, 3.0);
+                let reg = begin(&mut s, &mut st, &mut data);
+                s.hazards.building = Some(building);
+                let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+                let dead = evs.iter().any(|e| matches!(e.kind, SceneEventKind::Death { .. }) && e.actor == Some(a));
+                let wounds = s.effects.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { (*who == a).then(|| wound.clone()) } else { None }).collect();
+                outcome(dead, wounds)
+            })
+            .collect()
+    };
+    let unharmed = outcome(false, vec![]);
+    let timber = outcomes((BuildingClass::Timber, RoofClass::Timber));
+    let concrete = outcomes((BuildingClass::Concrete, RoofClass::RcOld));
+    let hurt = |v: &[String]| v.iter().filter(|o| **o != unharmed).count();
+    assert!(hurt(&timber) > hurt(&concrete), "timber {timber:?}, concrete {concrete:?}");
+    // what brings concrete down brings timber down too, with the same harm
+    for (t, c) in timber.iter().zip(&concrete) {
+        assert!(*c == unharmed || c == t, "concrete {c}, timber {t}");
+    }
+}
+
+/// Review fix (spec-body-env:SPEC5-02): a ledger row whose fire ended earlier the same day (the
+/// daily step drops it only at the end of the day) is not a burning place for the hazard.at port,
+/// the world fire query or the fire layer of the started scene; a fire still burning is.
+#[test]
+fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
+    let run = |mut s: Scene, until: i64| {
+        let (mut st, mut data) = world_with(vec![]);
+        s.site = Some(site());
+        add(&mut s, 1, 5.0, 5.0);
+        let row = we_hazards::local::BurningPlace { fuel: we_hazards::physics::sky::Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 0, until };
+        st.sites.get_mut(site()).unwrap().hazards.burning.insert(s.place, row);
+        let reg = begin(&mut s, &mut st, &mut data);
+        let w0 = hazards::window(&s).0;
+        assert_eq!(w0, 600);
+        let port = reg.call_port(&mut s, pid(1), PortId::HazardAt, &PortCall::default()).data["burning"];
+        // what hazard_fires lit: burning cells outdoors, the burning room indoors (a hearth or a
+        // lamp of the place is a source, not a cell, so it does not count)
+        let cells = s.fire.fires.values().any(|f| f.lit() && matches!(f.body, FireBody::Cell(_)));
+        let room = s.fire.room.as_ref().is_some_and(|r| r.any_burning());
+        let w = LinkWorld::new(&mut st, &mut data);
+        (port, hazards::place_fires(&w, site(), w0).contains_key(&s.place), cells, room)
+    };
+    assert_eq!(run(scene("burnt_out"), 500), (0.0, false, false, false), "burnt out at 08:20, the scene opens at 10:00");
+    assert_eq!(run(scene("burnt_out"), 700), (1.0, true, true, false), "still burning at 10:00");
+    assert_eq!(run(room("burnt_out_room"), 500), (0.0, false, false, false), "the room burnt out at 08:20");
+    assert_eq!(run(room("burnt_out_room"), 700), (1.0, true, false, true), "the room still burns at 10:00");
 }

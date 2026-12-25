@@ -145,9 +145,11 @@ struct Fought {
 
 /// A fought scene to its end. The controlled fighter (side 1) and the NPC (side 2) start within
 /// arm's reach in the middle of the arena. The controller strikes (or closes in when the other is
-/// out of reach) at every decision; the NPC fights back with the s10 default FightController moves
-/// (A2). The fight ends by its own rules when one side is down (`side_stopped`), well before the
-/// scene's 40-moment limit.
+/// out of reach) at every decision, and gives ground once, after his first wound; the NPC fights back
+/// with the s10 default FightController moves (A2). The fight ends by its own rules when one side is
+/// down (`side_stopped`), before the scene's limit of 120 moments (6 minutes).
+/// The step back is chosen, not left to a panic: fists leave closed bruises, which frighten nobody
+/// (DECISIONS 38), so fear alone seldom drives a fighter off.
 /// The fighters are named by natural key (the first roster household's head controls, the genesis
 /// head is the NPC), not by their place in the candidate list: that order follows the person ids,
 /// so any change to who the genesis households hold would silently swap in other fighters.
@@ -172,7 +174,7 @@ fn fought(seed: u64) -> Fought {
     cast[0].at_m = at(2.0);
     cast[1].at_m = at(2.6);
     let id = e
-        .open_scene(spec(&e, "g.fight", SceneKind::Fight, place, cast, 3, 40))
+        .open_scene(spec(&e, "g.fight", SceneKind::Fight, place, cast, 3, 120))
         .unwrap();
     let seats: std::collections::BTreeMap<ActorId, we_core::geo::Xy> = e
         .god()
@@ -187,7 +189,14 @@ fn fought(seed: u64) -> Fought {
     let mut npc_verbs: Vec<String> = Vec::new();
     let mut moved_m = 0.0f64;
     let (mut seen, mut seen_log) = (0, 0);
-    let npc = ActorId::Person(p[1]);
+    let (me, npc) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
+    let my_wounds = |e: &Engine<MemStore>| {
+        e.god()
+            .scene(id)
+            .map_or(0, |run| run.scene.actors[&me].sheet.wounds.len())
+    };
+    let old_wounds = my_wounds(&e);
+    let mut gave_ground = false;
     loop {
         let r = e.run_until_decision(Span::minutes(3)).unwrap();
         if let Some(run) = e.god().scene(id) {
@@ -220,7 +229,9 @@ fn fought(seed: u64) -> Fought {
                 .find(|m| m.verb.as_str() == verb && m.target.is_some() == aimed)
                 .map(|m| m.id)
         };
-        match find("strike", true).or_else(|| find("approach", true)) {
+        let back = find("retreat", true).filter(|_| !gave_ground && my_wounds(&e) > old_wounds);
+        gave_ground |= back.is_some();
+        match back.or_else(|| find("strike", true)).or_else(|| find("approach", true)) {
             Some(i) => e.submit(c, Intent::pick(i)).unwrap(),
             None => e.submit(c, Intent::wait()).unwrap(),
         };
@@ -300,11 +311,14 @@ fn controlled(seed: u64) -> String {
 
 #[test]
 fn scene_goldens() {
-    let f = fought(5);
+    // Seed 12: the arena is a home, a windowed room (s09 3.1.4 LIGHT_OF), so 200 lx of the bare
+    // world's 10 000: no dark penalty on strikes and no fear of the dark (we-checks
+    // `light_modifier` is 0 from 100 lx).
+    let f = fought(12);
     // The golden pins a real fight (goldens:G4): blows landed, somebody moved, the fight ended it.
-    // Both fighters choose moves: the controller closes in and strikes, the NPC strikes back and
-    // closes in with its default FightController moves (A2); shaken fighters back off (forced
-    // moves); both land wounds, and the fight ends when one side is down, not at the moment limit.
+    // Both fighters choose moves: the controller strikes, steps back once when he is first wounded and
+    // closes in again; the NPC strikes back and follows him with its default FightController moves
+    // (A2); both land wounds, and the fight ends when one side is down, not at the moment limit.
     for code in ["chosen", "approach", "retreat", "hit", "wound"] {
         assert!(f.codes.iter().any(|c| c == code), "no {code}: {:?}", f.codes);
     }
@@ -315,11 +329,11 @@ fn scene_goldens() {
     assert!(f.own_wounds > 0, "the NPC never wounded the controlled fighter");
     assert!(f.moved_m > 0.1, "nobody moved ({} m)", f.moved_m);
     assert_eq!((f.end.as_str(), f.reason), ("side_stopped", None), "the fight did not end the scene");
-    let again = fought(5);
+    let again = fought(12);
     assert_eq!((&again.fp, again.events), (&f.fp, f.events));
     let ctl = controlled(9);
     assert_eq!(controlled(9), ctl);
-    let got = serde_json::json!({ "fight_seed5": f.fp, "fight_scene_events": f.events, "controlled_seed9": ctl });
+    let got = serde_json::json!({ "fight_seed12": f.fp, "fight_scene_events": f.events, "controlled_seed9": ctl });
     // A missing golden is a failure; a bless needs WE_BLESS=1, WE_BLESS_ONLY and a reason.
     check_golden("scene_goldens", "scenes.json", &got);
 }

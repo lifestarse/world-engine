@@ -31,8 +31,14 @@ use we_mind::{Econ, MindState, ObligationStore, TieBook};
 /// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1"). 2: a stored trace carries its
 /// exact key and its sense (`TraceRec.key`, `TraceRec.channel`) and the state has `WorldState::entity_states` and
 /// `WorldState::attached`, so a format-1 state with traces cannot be read and a format-1 reader would lose the open
-/// entity states and what is attached.
-pub const SAVE_FORMAT: u32 = 2;
+/// entity states and what is attached. 3: `SiteState.hazard_site` carries the required `Site.t_cold_c` and a displaced
+/// person the home place it lost (`Displaced.home`), so a format-2 state with a hazard site cannot be read
+/// (DECISIONS 29). 4: `PlanExt` lost the counters `ate_kcal` and `drank_ml`, which an older save would drop in
+/// silence, and the checks and contests of acts roll under `we_checks::resolve::act_key`, so a world continued from
+/// an older save would get other dice than the build that wrote it. 5: the deferred effects of a going act in
+/// `WorldState::acts` name the doer of a wound (`ActEffect::Wound.by`) and its frame keeps the unresolved names per
+/// role (`ActFrame.unbound`), so a format-4 state with such an act cannot be read.
+pub const SAVE_FORMAT: u32 = 5;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
 
@@ -177,17 +183,16 @@ pub struct PlanExt {
     pub last_meal: i64,
     pub last_drink: i64,
     pub woke: i64,
+    /// End, in minutes of the body's clock, of the last sleep the off-screen day gave this person
+    /// (`daily::live_until`). Only that sleep is broken off when a controller is asked (DECISIONS.md 35).
+    #[serde(default)]
+    pub night_until: Option<f64>,
     pub last_wash: i64,
     pub last_talk: i64,
     /// End of the last action this person performed (w1 3.15 `onscreen_m`).
     pub onscreen: Option<Instant>,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,
-    /// Energy (kcal) and water (ml) taken through actions since the last body step.
-    #[serde(default)]
-    pub ate_kcal: i64,
-    #[serde(default)]
-    pub drank_ml: i64,
     /// Minutes of the day covered by actions that reported MET-minutes (`met_min`), so the
     /// body step can fill the rest of the span with the resting baseline (1 MET) instead of
     /// counting the baseline twice.
@@ -359,6 +364,14 @@ impl SiteState {
     pub fn clock(&self, epoch: Epoch) -> DayClock {
         crate::time::site_clock(epoch.origin, self.day_min, self.lon)
     }
+    /// \[NEW\] (DECISIONS 29) The instant on the minute scale of the site's hazard ledger
+    /// (`HazardEvent.start`, `BurningPlace.until`): local day times the day length plus the minute of
+    /// that day, on the site's own clock, as the daily step stamps its events. Never the world
+    /// minute: the two differ by the epoch and by the longitude of the site.
+    pub fn ledger_minute(&self, epoch: Epoch, at: Instant) -> i64 {
+        let l = self.clock(epoch).local(at);
+        l.day.0 * i64::from(l.day_minutes) + i64::from(l.minute)
+    }
 }
 
 /// Action counter and idempotency keys (w1 3.7.1).
@@ -511,8 +524,18 @@ impl WorldState {
 
     /// Records a gap once; returns the event the first time.
     pub fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) -> Option<SimEvent> {
-        let text = format!("{code}:{about}");
-        if self.gaps.report(Gap::new(code).about(about)) { Some(SimEvent::Gap { code: text }) } else { None }
+        self.report_gap(Gap::new(code).about(about))
+    }
+
+    /// \[NEW\] Records a gap whose code is only known at run time (a missing input noted by a scene
+    /// link) once; returns the event the first time. Only for missing inputs (`we_core::gap`): the
+    /// log is saved with the world and drops repeats, so it is no record of what people did.
+    pub fn report_gap(&mut self, gap: Gap) -> Option<SimEvent> {
+        let code = match &gap.subject {
+            Some(about) => format!("{}:{about}", gap.code),
+            None => gap.code.to_string(),
+        };
+        self.gaps.report(gap).then_some(SimEvent::Gap { code })
     }
 
     /// Adds a site (idempotent by id: an existing site is kept).
@@ -686,6 +709,22 @@ mod save_format_tests {
     use we_contracts::effect::TraceKind;
     use we_contracts::keys::TraceKey;
     use we_contracts::scales::Channel;
+
+    /// A save of format 1, 3 (`PlanExt` with the intake counters, act dice under the old key) or 4 still
+    /// decodes, so only its number can refuse it.
+    #[test]
+    fn an_older_save_is_refused_by_its_format() {
+        let st = WorldState::new(WorldSeed(7), Instant::at_minute(0));
+        let bytes = st.snapshot().expect("snapshot");
+        let back = WorldState::restore(&bytes).expect("this build's own format");
+        assert_eq!(back.snapshot().expect("snapshot"), bytes);
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        for format in [1, 3, 4] {
+            old["format"] = format.into();
+            let old = serde_json::to_vec(&old).expect("bytes");
+            assert_eq!(WorldState::restore(&old).err(), Some(SimError::Snapshot(format!("format {format} is not {SAVE_FORMAT}"))));
+        }
+    }
 
     fn refusal(state: &serde_json::Value) -> String {
         match WorldState::restore(&serde_json::to_vec(state).expect("bytes")) {

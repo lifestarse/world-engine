@@ -1222,7 +1222,7 @@ impl Inflector for TestInflector {
     fn inflect(
         &self,
         d: &NameDraft,
-        kind: NameKind,
+        _kind: NameKind,
         _c: Option<&CultureCode>,
         _n: Number,
     ) -> InflectedForms {
@@ -1238,7 +1238,6 @@ impl Inflector for TestInflector {
             parts: Vec::new(),
         };
         let mut f = one(d, FormSource::Rule);
-        let _ = kind;
         f.parts = d
             .parts
             .iter()

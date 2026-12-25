@@ -10,42 +10,46 @@ use we_body::types::{DeathCause, LocCause};
 use we_contracts::fight::SheetCondition;
 use we_contracts::keys::ConditionKey;
 use we_contracts::scales::{FightStatus, Posture};
+use we_fight::ops::cond;
+/// Sheet conditions of the fight faint and of an unconscious body (the fight's `able` reads both).
+pub use we_fight::ops::cond::{FAINTED, UNCONSCIOUS};
 
-/// Fight rows that put a conscious body out (failed shock save).
+/// Fight rows that put a conscious body out (a failed shock save, a choke, the body port).
 pub const FAINT_CODES: [&str; 2] = ["fainted", "collapsed"];
-/// Conditions the fight owns, kept from the old sheet (`fight_ports.FIGHT_CONDS`), plus the
-/// fight's own `dead` condition (\[NEW\]: a body-port death the sheet's vital status may not show).
-pub const FIGHT_CONDS: [&str; 4] = ["prone", "grabbed", "fainted", "dead"];
+/// Fight rows that may end the faint the fight gave: a passed shock save, and the body port's
+/// `woke` once a choked-out body has breathed long enough after the release.
+pub const WAKE_CODES: [&str; 2] = ["shock", "woke"];
+/// Conditions the fight owns, kept from the old sheet (`fight_ports.FIGHT_CONDS`). A body-port
+/// death is the fight's `FightStatus::Dead`, and the body-environment state rides on
+/// `ActorSheet.body`, so neither needs a condition here.
+pub const FIGHT_CONDS: [&str; 3] = [cond::PRONE, cond::GRABBED, cond::FAINTED];
 /// Unconscious seconds a fight faint starts with (`FAINT_ON_S`: unconscious, not yet counting).
 pub const FAINT_ON_S: f64 = we_body::body::FIGHT_FAINT_ON_S;
 /// Postures a fainting body falls from.
 pub const LIE_FROM: [Posture; 3] = [Posture::Stand, Posture::Kneel, Posture::Sit];
-/// Sheet condition of the fight faint.
-pub const FAINTED: &str = "fainted";
-/// Sheet condition of an unconscious body (the fight's `able` reads it).
-pub const UNCONSCIOUS: &str = "unconscious";
 
 /// What a fight row does to the body.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FaintAct {
-    /// Unconscious with the shock cause, posture to lying.
+    /// Unconscious (from shock; from asphyxia when a choke did it, `body_faint`), posture to lying.
     Faint,
-    /// The shock faint ends.
+    /// The fight's faint ends.
     Wake,
 }
 
 /// The rule of `body_faint` for one row: `fainted` / `collapsed` on a conscious body faints it;
-/// `shock` whose ops cleared the fainted condition wakes a body out from shock (any other cause,
-/// e.g. drowning, is left alone).
+/// `shock` / `woke` whose ops cleared the fainted condition wakes a body out from a faint the
+/// fight may end with that row (`fight_cause`: shock, or asphyxia for `woke`). Any other cause,
+/// e.g. drowning, is left alone.
 pub fn faint_act(
     code: &str,
     conscious: bool,
-    shock_cause: bool,
+    fight_cause: bool,
     cleared_fainted: bool,
 ) -> Option<FaintAct> {
     if FAINT_CODES.contains(&code) && conscious {
         Some(FaintAct::Faint)
-    } else if code == "shock" && cleared_fainted && shock_cause {
+    } else if WAKE_CODES.contains(&code) && cleared_fainted && fight_cause {
         Some(FaintAct::Wake)
     } else {
         None
@@ -73,7 +77,7 @@ pub fn drowned(alive: bool, cause: Option<DeathCause>, final_: bool, in_water: b
 /// The flags of one fighter after a body tick.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Flags {
-    /// Head under water (cleared on land or without a body).
+    /// Head under water by the world body, buoyancy and holds included (cleared on land).
     pub under: bool,
     /// Set when drowned; never cleared.
     pub drowned: bool,
@@ -103,7 +107,8 @@ pub fn flags(
     }
 }
 
-/// Applies the flags to the fighter's status set and sheet conditions.
+/// Applies the flags to the fighter's status set and sheet conditions. The faint is kept on both:
+/// the fight's rules and its body port (`PlaceEnv.statuses`) read `FightStatus::Fainted`.
 pub fn apply_flags(
     status: &mut BTreeSet<FightStatus>,
     conds: &mut BTreeMap<ConditionKey, SheetCondition>,
@@ -119,12 +124,14 @@ pub fn apply_flags(
     }
     match (f.fainted, ConditionKey::new(FAINTED)) {
         (Some(true), Ok(k)) => {
+            status.insert(FightStatus::Fainted);
             conds.entry(k).or_insert(SheetCondition {
                 level: 1,
                 until_s: None,
             });
         }
         (Some(false), _) => {
+            status.remove(&FightStatus::Fainted);
             conds.retain(|k, _| k.as_str() != FAINTED);
         }
         _ => {}
@@ -211,6 +218,10 @@ mod tests {
         // A body out for another cause is left untouched.
         assert_eq!(faint_act("shock", false, false, true), None);
         assert_eq!(faint_act("shock", false, true, false), None);
+        // A choked-out body the fight brings to wakes in the world too, by the same rule.
+        assert_eq!(faint_act("woke", false, true, true), Some(FaintAct::Wake));
+        assert_eq!(faint_act("woke", false, false, true), None);
+        assert_eq!(faint_act("woke", false, true, false), None);
         assert_eq!(faint_posture(Posture::Kneel), Posture::LieDown);
         assert_eq!(faint_posture(Posture::Swim), Posture::Swim);
     }
@@ -249,19 +260,30 @@ mod tests {
             &mut conds,
             flags(true, Some(LocCause::Shock), false, false, false),
         );
-        assert!(conds.contains_key(&k(FAINTED)));
+        assert!(conds.contains_key(&k(FAINTED)) && status.contains(&FightStatus::Fainted));
         apply_flags(
             &mut status,
             &mut conds,
             flags(true, Some(LocCause::Drowning), true, true, false),
         );
         assert!(conds.contains_key(&k(FAINTED)) && status.contains(&FightStatus::Under));
+        // Choked out (an asphyxia faint): the fight's faint stands until the body is awake.
+        apply_flags(
+            &mut status,
+            &mut conds,
+            flags(true, Some(LocCause::Asphyxia), false, false, false),
+        );
+        assert!(conds.contains_key(&k(FAINTED)) && status.contains(&FightStatus::Fainted));
         apply_flags(
             &mut status,
             &mut conds,
             flags(true, None, true, false, false),
         );
         assert!(!conds.contains_key(&k(FAINTED)) && !status.contains(&FightStatus::Under));
+        assert!(
+            !status.contains(&FightStatus::Fainted),
+            "an awake body is not Fainted for the fight or its body port"
+        );
     }
 
     #[test]

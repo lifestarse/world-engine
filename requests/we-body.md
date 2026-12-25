@@ -26,7 +26,7 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 
 - RESOLVED: item 8 - the unused workspace `libm` warning is gone.
 - OPEN: items 1-7, 9, 10 - not implemented; workarounds stay.
-- NOTE (integration finding): `Body::pain` is 0..100 while we-world read it as 0..1 (every thirsty person was "severely hurt"); fixed on the we-world side with `observe::pain01`. A doc line on the field already says 0..100; a typed scale would prevent a repeat.
+- NOTE (integration finding): `Body::pain` is 0..100 while we-world read it as 0..1 (every thirsty person was "severely hurt"); first fixed on the we-world side with `observe::pain01`. That function was removed in chunk r1-dead-won: the one conversion to 0..1 is now `we_body::pain::pain01`, shared by we-body `signs`, we-links and we-world. A doc line on the field already says 0..100; a typed scale would prevent a repeat.
 
 ## Integration round 2 status (2026-12-20)
 

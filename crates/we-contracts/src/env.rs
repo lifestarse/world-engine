@@ -55,8 +55,9 @@ pub fn wade_level(depth_m: f64, height_m: f64, swim_frac: f64) -> Option<WadeLev
 pub struct WaterAt {
     pub depth_m: f64,
     pub flow_ms: f64,
-    /// Where the water flows TO.
-    pub flow_to: Compass,
+    /// Where the water flows TO. None with a positive `flow_ms` = unknown, never assumed: who needs the
+    /// direction reports a gap.
+    pub flow_to: Option<Compass>,
     pub temp_c: Option<f64>,
     /// Why temp_c is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,7 +175,7 @@ impl EnvPoint {
             depth_m: Some(self.water.as_ref().map_or(0.0, |w| w.depth_m)),
             wave_m: None,
             flow_ms: self.water.as_ref().map(|w| w.flow_ms),
-            flow_to: self.water.as_ref().map(|w| w.flow_to),
+            flow_to: self.water.as_ref().and_then(|w| w.flow_to),
             heat_w_m2: if self.heat_sources.is_empty() { None } else { area.map(|a| heat / a) },
             water_density: None,
             water_clean: None,
@@ -306,6 +307,20 @@ mod tests {
         let e = p.body_env(Some(1.8));
         assert_eq!((e.lux, e.slope_deg, e.surface), (Some(100.0), Some(12.0), Some(Surface::Snow)));
         assert!(e.check().is_ok());
+    }
+
+    #[test]
+    fn body_env_carries_an_unknown_current_direction_as_unknown() {
+        let mut p = point(&[]);
+        for flow_to in [None, Some(Compass::new(90.0))] {
+            p.water = Some(WaterAt {
+                depth_m: 1.0, flow_ms: 1.0, flow_to, temp_c: Some(15.0), temp_gap: None, temp_hours_needed: None,
+                bottom: PropKey::new("sand").unwrap(), kind: PropKey::new("river").unwrap(), wade: WadeLevel::Waist,
+                lake_depth_m: None, temp_window_full: true,
+            });
+            let e = p.body_env(None);
+            assert_eq!((e.flow_ms, e.flow_to), (Some(1.0), flow_to));
+        }
     }
 
     #[test]

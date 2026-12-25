@@ -684,6 +684,28 @@ fn exposure_and_transitions() {
     assert!(tr.iter().any(|t| matches!(t, NodeTransition::CataclysmNodeEnded { node_id, .. } if *node_id == n.id)));
 }
 
+/// `Exposure.start` is the local arrival of the node, whatever the window: at its source its own start,
+/// far from it that plus the travel delay, the instant from which `acting` names the node there.
+#[test]
+fn exposure_starts_at_the_local_arrival() {
+    let at_source = world(13, &planet(13), vec![], vec![ForcedEventSpec::new(Kind::ReactorAccident, 100.0).at(0.0, 0.0).num("severity", 1.0)]);
+    let n = at_source.chain(&EventId::Forced { i: 0, kind: Kind::ReactorAccident }).unwrap().nodes[0].clone();
+    for (t0, t1) in [(100.0, 130.0), (110.0, 120.0)] {
+        let ex = at_source.exposure(n.lat, n.lon, t0, t1, None, &Shelter::default()).unwrap();
+        assert_eq!(ex.iter().find(|x| x.node == n.id).unwrap().start, n.t_start, "window {t0}..{t1}");
+    }
+
+    let epochs = vec![TechEpoch { t0: 0.0, t1: 1000.0, spread_km_yr: 1000.0, ..TechEpoch::default() }];
+    let w = world(11, &planet(11), epochs, vec![forced(Kind::Pandemic).num("mortality", 0.3).num("r0", 2.5)]);
+    let n = w.chain(&EventId::Forced { i: 0, kind: Kind::Pandemic }).unwrap().nodes[0].clone();
+    let (lat, lon) = (-n.lat, n.lon + 180.0);
+    let ex = w.exposure(lat, lon, n.t_start, n.t_end + 30.0, None, &Shelter::default()).unwrap();
+    let start = ex.iter().find(|x| x.node == n.id).unwrap().start;
+    assert!(start > n.t_start + 19.0, "half way round the planet at 1000 km a year: {start}");
+    let acts = |t: f64| w.acting(lat, lon, t, t, Detail::Near, None).unwrap().iter().any(|a| a.node == n.id);
+    assert!(!acts(start - 1e-6) && acts(start + 1e-6), "acting from {start}");
+}
+
 #[test]
 fn force_appends_and_replays() {
     let mut w = world(3, &planet(3), vec![], vec![]);

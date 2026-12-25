@@ -466,6 +466,19 @@ impl Vitals {
             sink.push(BodyEventKind::Woke, Some(cause), at_s);
         }
     }
+    /// The cause of a faint is over: the body wakes, unless its blood loss keeps it down (`blood_down`). Then the
+    /// faint goes on without an event as a blood-loss faint, which ends when the blood is back. True when it woke.
+    pub fn end_faint(&mut self, blood_down: bool, cause: Cause, sink: &mut Sink<'_>, at_s: f64) -> bool {
+        if !self.alive || self.loc_cause.is_none() {
+            return false;
+        }
+        if blood_down {
+            self.loc_cause = Some(LocCause::BloodLoss);
+            return false;
+        }
+        self.wake(cause, sink, at_s);
+        true
+    }
     /// Final death: emitted exactly once.
     pub fn die(&mut self, cause: DeathCause, sink: &mut Sink<'_>, at_s: f64) {
         if !self.death_reported {

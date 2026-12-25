@@ -349,7 +349,8 @@ impl<'a> Mind<'a> {
         shift_number(&rec.value, roll).unwrap_or(Value::Blurred)
     }
 
-    /// s08 3.2.4.
+    /// s08 3.2.4, except that a replaced value is not believed while what replaced it is remembered
+    /// (DECISIONS.md 34).
     pub(crate) fn belief(&self, fact: &FactId, t: Instant) -> Option<Belief> {
         let bucket = self.mem.records.get(fact)?;
         let recs: Vec<&Record> = bucket.iter().filter(|r| r.t <= t).collect();
@@ -382,6 +383,12 @@ impl<'a> Mind<'a> {
                 continue;
             }
             let v = self.remembered(r, dist);
+            // [NEW] Judged against the recorded value of the final record: a blurred former value goes
+            // too, and a refuted theory (same value) stays (DECISIONS.md 34).
+            let fin = final_of(*r);
+            if fin.id != r.id && self.state_sub(fin, sub).0 && v.canonical() != fin.value.canonical() {
+                continue;
+            }
             latest.insert(v.canonical(), (*r, rr, v));
         }
         let mut best: Option<(f64, Belief)> = None;
@@ -671,6 +678,23 @@ impl Ledger {
         let Some(m) = self.mind(a) else { return Ok(false) };
         let bucket = m.mem.records.get(fact).map(Vec::as_slice).unwrap_or(&[]);
         Ok(bucket.iter().filter(|r| touched.contains(&r.id)).any(|r| m.alive_at(r, t)))
+    }
+
+    /// \[NEW\] A rehearsal of the memory the actor goes by: only the record his belief stands on. What it
+    /// has replaced is left to fade, where `rehearse` would refresh a former value along with the present
+    /// one. False when he holds no belief about the fact, or this instant is already in the record.
+    pub fn rehearse_held(&mut self, a: ActorId, fact: &FactId, t: Instant) -> KResult<bool> {
+        self.check_alive(a, t)?;
+        let Some(held) = self.belief(a, fact, t).map(|b| b.record.id) else { return Ok(false) };
+        let Some(rec) = self.minds.get_mut(&a).and_then(|m| m.records.get_mut(fact)).and_then(|b| b.iter_mut().find(|r| r.id == held)) else { return Ok(false) };
+        if rec.t >= t || rec.rehearsals.contains(&t) {
+            return Ok(false);
+        }
+        let pos = rec.rehearsals.partition_point(|m| *m < t);
+        rec.rehearsals.insert(pos, t);
+        rec.cold = false;
+        self.advance(t);
+        Ok(true)
     }
 
     /// s08 3.1.4 `suspend`.

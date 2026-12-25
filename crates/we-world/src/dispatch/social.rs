@@ -562,14 +562,14 @@ mod tests {
     /// A fact with fields is stored with them, a heard one with who told it.
     #[test]
     fn facts_of_a_social_act_reach_the_knowledge_store() {
-        use we_acts_social::common::{actor_key, vals, Val, Vals};
+        use we_acts_social::common::{vals, Val, Vals};
         use we_contracts::keys::FactId;
         use we_contracts::scales::MemorySource;
         use we_perception::knowledge::Provenance;
         let mut e = bare(100);
         let (a, b) = two(&e);
         let (me, teller) = (ActorId::Person(a), ActorId::Person(b));
-        let said = format!("said.{}.oath", actor_key(teller));
+        let said = format!("said.{teller}.oath");
         let now = e.st.now;
         let known = |key: &str, vals: Vals| SocEffect::Known { who: me, key: key.into(), vals };
         e.apply_soc(&cls("talk_society.swear"), &[known(&said, Vals::new()), known("mark:t2", vals(vec![("kind", Val::Text("notch".into()))]))], None, now);

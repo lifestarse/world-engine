@@ -60,7 +60,7 @@ pub trait ActFamily: Send + Sync {
     }
     /// Add, change or remove effects of the core outcome. \[NEW\] 'actor' is the acting actor and 'n' the
     /// act sequence number of the store, the same 'n' as in 'MadeKey', in the wounds of the core outcome
-    /// and in 'ActLogEntry' (DECISIONS 29): a family's own things and wounds are named with them, also
+    /// and in 'ActLogEntry' (DECISIONS 39): a family's own things and wounds are named with them, also
     /// when the core outcome is empty and the facts carry no 'Myself' entity.
     fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _actor: ActorId, _n: u64, _out: &mut Vec<ActEffect>) {}
     /// Opaque payload stored on a process this family's class starts.
@@ -631,8 +631,9 @@ impl ActsStore {
     }
 
     /// Advance every going process by 'dt_s' seconds at the actor's current tempo, in id order. A
-    /// finished process commits its deferred effects; a process whose plan the judge now refuses is
-    /// interrupted (s11 8.6); observers notice the step being worked on.
+    /// finished process commits its deferred effects, and an offence that only the re-check of its last
+    /// tick finds (the owner had taken his thing back since) is tagged then; a process whose plan the
+    /// judge now refuses is interrupted (s11 8.6); observers notice the step being worked on.
     pub fn advance_processes(&mut self, cat: &ActsCatalog, rules: &JudgeRules, world: &dyn ProcessWorld, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
         self.advance_processes_with(cat, rules, None, world, now, dt_s)
     }
@@ -658,9 +659,13 @@ impl ActsStore {
         for id in ids {
             let Some(p) = self.processes.get(&id).cloned() else { continue };
             let facts = world.facts(p.actor);
+            // The offences the act is by the facts of now. Only those of the core judge: a family's own
+            // may rest on facts staged for the attempt alone, and it tagged them then.
+            let mut quals = Vec::new();
             if let Some(f) = &facts {
                 let mut ruling = judge_with(cat, &p.plan, f, rules);
                 if ruling.ok {
+                    quals = ruling.quals.clone();
                     if let Some(fam) = families.and_then(|fs| fs.get(&p.family)) {
                         self.load_family(fam);
                         let extra = fam.judge_extra(&p.plan, f, &ruling);
@@ -701,6 +706,11 @@ impl ActsStore {
                 feel = p.feel;
                 self.commit(now, p.actor, &p.family, &effects, &mut events);
                 contract.push(Effect::Process { op: ProcessOp::Finish { id } });
+                let fresh: Vec<Offence> = quals.into_iter().filter(|q| !p.quals.contains(q)).collect();
+                contract.extend(offence_effects(p.actor, &fresh));
+                for q in &fresh {
+                    events.push(ActEvent::OffenceCommitted { kind: q.kind, actor: p.actor, victim: q.victim, witnesses: noticed.iter().map(|x| x.observer).collect() });
+                }
                 contract.extend(lower(&effects, f));
                 events.push(ActEvent::ProcessFinished { pid: id, actor: p.actor, family: p.family.clone() });
                 if let Some(m) = p.met {
@@ -709,6 +719,7 @@ impl ActsStore {
                 }
                 if let Some(row) = self.log.iter_mut().rev().find(|r| r.process == Some(id)) {
                     row.effects = effects.clone();
+                    row.quals.extend(fresh);
                 }
             } else {
                 effects.push(ActEffect::Time { who: p.actor, seconds: dt_s.max(0.0) });
@@ -724,8 +735,9 @@ impl ActsStore {
         out
     }
 
-    /// Interrupt a going process: deferred state changes become "half" if any work was done. None when
-    /// the process does not exist or is not going.
+    /// Interrupt a going process: deferred state changes become "half" if any work was done (a join such
+    /// as worn or attached is left out, see `Process::interrupt`). None when the process does not exist
+    /// or is not going.
     pub fn interrupt(&mut self, id: ProcessId, now: Instant, facts: Option<&Facts>) -> Option<ProcessReport> {
         let p = self.processes.get_mut(&id).filter(|p| p.state == ProcState::Going)?;
         let effects = p.interrupt();

@@ -352,9 +352,11 @@ pub enum SocEffect {
     /// The owner of an item changes (None = ownerless).
     Owner { item: Ent, to: Option<ActorId> },
     Door { door: Ent, from: Option<DoorState>, to: DoorState },
-    /// A fact becomes known ("saw.bind.p1", "count:t3", "said.p2.oath" ...).
+    /// A fact becomes known ("saw.bind.p_0000000000000001", "said.p_0000000000000002.oath" ...). An
+    /// entity in the key is its `TargetRef::fact_word`, so an observation can show it as a handle.
     Known { who: ActorId, key: String, vals: Vals },
-    /// An estimate on a fixed ordinal scale (s13 5.3.5).
+    /// An estimate on a fixed ordinal scale (s13 5.3.5). `about` is "count:<word>", "length:<word>",
+    /// "mass:<word>" or "dir:<word>"; an entity in it is its `TargetRef::fact_word`, as in `Known`.
     Estimate { who: ActorId, about: String, est: crate::knowledge::Estimate },
     Posture { who: ActorId, to: Posture },
     /// Self-motion over a distance.
@@ -476,21 +478,20 @@ pub trait Physics {
     fn check(&self, actor: ActorId, spec: &CheckSpec, key: &RollKey) -> Option<Degree>;
     /// Opposed check: (active degree, passive degree, active won).
     fn opposed(&self, actor: ActorId, other: ActorId, spec: &CheckSpec, key: &RollKey) -> Option<(Degree, Degree, bool)>;
-    /// Force against force: does 'a' win?
-    fn force_vs_force(&self, a: ActorId, b: ActorId, key: &RollKey) -> Option<bool>;
+    /// Force against force: (does 'a' win?, the degree of a's own wrestling check). The degree is None
+    /// when physics decides without dice.
+    fn force_vs_force(&self, a: ActorId, b: ActorId, key: &RollKey) -> Option<(bool, Option<Degree>)>;
     /// Effective pulling force of an actor, N.
     fn effective_force_n(&self, a: ActorId) -> Option<f64>;
-    /// Hiding against one observer: (hide degree, detected).
-    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, key: &RollKey) -> Option<(Degree, bool)>;
+    /// Hiding against one observer: (hide degree, detected). The hider rolls stealth at the difficulty
+    /// and modifier of 'spec' (w1 7.10 / 8.7); the observer's side does not see it.
+    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, spec: &CheckSpec, key: &RollKey) -> Option<(Degree, bool)>;
     /// Persuasion: agreed?
     fn persuade(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, key: &RollKey) -> Option<bool>;
     /// Persuasion with grounds (p6 3.16): agreed? None = no answer (a missing sheet: a gap).
-    /// The default ignores the grounds; a port that can weigh them overrides it.
+    /// Every port answers it itself: a default could only drop the grounds unseen.
     #[allow(clippy::too_many_arguments)]
-    fn persuade_with(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, grounds: &[we_checks::social::Ground], key: &RollKey) -> Option<bool> {
-        let _ = grounds;
-        self.persuade(actor, target, trust, topic, cost, key)
-    }
+    fn persuade_with(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, grounds: &[we_checks::social::Ground], key: &RollKey) -> Option<bool>;
     /// A keyed die 1..=sides.
     fn die(&self, key: &RollKey, sides: u32) -> u32;
 }
@@ -533,16 +534,16 @@ impl Physics for JudgePhysics {
         let o = we_checks::resolve::opposed(&ra, &rb, false);
         Some((ra.degree(), rb.degree(), o.active_won))
     }
-    fn force_vs_force(&self, a: ActorId, b: ActorId, key: &RollKey) -> Option<bool> {
+    fn force_vs_force(&self, a: ActorId, b: ActorId, key: &RollKey) -> Option<(bool, Option<Degree>)> {
         let (x, y) = (self.sheets.get(&a)?, self.sheets.get(&b)?);
-        self.judge.force_vs_force(x, y, &self.dice, key).ok().map(|r| r.a_wins)
+        self.judge.force_vs_force(x, y, &self.dice, key).ok().map(|r| (r.a_wins, r.a_check.as_ref().map(|c| c.degree())))
     }
     fn effective_force_n(&self, a: ActorId) -> Option<f64> {
         self.sheets.get(&a).map(we_checks::contests::effective_force_n)
     }
-    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, key: &RollKey) -> Option<(Degree, bool)> {
+    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, active: bool, spec: &CheckSpec, key: &RollKey) -> Option<(Degree, bool)> {
         let (h, o) = (self.sheets.get(&hider)?, self.sheets.get(&observer)?);
-        self.judge.stealth_vs_attention(h, o, &self.dice, key, None, active, None, None).ok().map(|r| (r.hide.degree(), r.detected))
+        self.judge.stealth_vs_attention_with(h, o, &self.dice, key, None, active, None, &Self::ctx(spec)).ok().map(|r| (r.hide.degree(), r.detected))
     }
     fn persuade(&self, actor: ActorId, target: ActorId, trust: i32, topic: &str, cost: f64, key: &RollKey) -> Option<bool> {
         self.persuade_with(actor, target, trust, topic, cost, &[], key)
@@ -563,9 +564,11 @@ impl Physics for JudgePhysics {
 pub struct FixedPhysics {
     pub degrees: BTreeMap<(ActorId, SkillId), Degree>,
     pub default: Option<Degree>,
+    /// Does the active side win its opposed contests? A hider who wins is not detected.
     pub versus_won: Option<bool>,
     pub force_won: Option<bool>,
     pub force_n: BTreeMap<ActorId, f64>,
+    /// Detection by single observers; overrides what 'versus_won' says for them.
     pub detected: BTreeMap<ActorId, bool>,
     pub agreed: Option<bool>,
     pub dies: BTreeMap<u32, u32>,
@@ -587,17 +590,25 @@ impl Physics for FixedPhysics {
         let d = self.check(actor, spec, key)?;
         Some((d, Degree::Failure, self.versus_won?))
     }
-    fn force_vs_force(&self, _a: ActorId, _b: ActorId, _key: &RollKey) -> Option<bool> {
-        self.force_won
+    /// The outcome is fixed without dice, so there is no degree of an own check.
+    fn force_vs_force(&self, _a: ActorId, _b: ActorId, _key: &RollKey) -> Option<(bool, Option<Degree>)> {
+        self.force_won.map(|won| (won, None))
     }
     fn effective_force_n(&self, a: ActorId) -> Option<f64> {
         self.force_n.get(&a).copied()
     }
-    fn stealth_vs_attention(&self, _hider: ActorId, observer: ActorId, _active: bool, _key: &RollKey) -> Option<(Degree, bool)> {
-        let det = self.detected.get(&observer).copied().unwrap_or(false);
-        Some((self.default.unwrap_or(Degree::Success), det))
+    /// The degree and the detection are fixed, so the difficulty does not move them. An observer without
+    /// an entry of its own follows 'versus_won'; with neither there is no answer.
+    fn stealth_vs_attention(&self, hider: ActorId, observer: ActorId, _active: bool, spec: &CheckSpec, key: &RollKey) -> Option<(Degree, bool)> {
+        let d = self.check(hider, spec, key)?;
+        let detected = self.detected.get(&observer).copied().or_else(|| self.versus_won.map(|won| !won))?;
+        Some((d, detected))
     }
     fn persuade(&self, _actor: ActorId, _target: ActorId, _trust: i32, _topic: &str, _cost: f64, _key: &RollKey) -> Option<bool> {
+        self.agreed
+    }
+    /// The answer is fixed, so the grounds do not move it.
+    fn persuade_with(&self, _actor: ActorId, _target: ActorId, _trust: i32, _topic: &str, _cost: f64, _grounds: &[we_checks::social::Ground], _key: &RollKey) -> Option<bool> {
         self.agreed
     }
     fn die(&self, key: &RollKey, sides: u32) -> u32 {
@@ -734,4 +745,91 @@ pub struct Outcome {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<Gap>,
     pub seconds: f64,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use we_core::id::PersonId;
+
+    /// w1 7.10 / 8.7: the difficulty and the modifier of the act's spec reach the hide roll of a watched
+    /// contest, whether the observer searches or not.
+    #[test]
+    fn the_spec_of_a_watched_hide_reaches_its_roll() {
+        let p = |n: u64| ActorId::Person(PersonId(n));
+        let phys = JudgePhysics::new(WorldSeed(11)).with_sheet(p(1), 30.0, &[(SkillId::STEALTH, 60)]).with_sheet(p(2), 30.0, &[(SkillId::ATTENTION, 40)]);
+        let average = CheckSpec::plain(SkillId::STEALTH, Difficulty::Average);
+        let very_hard = CheckSpec::plain(SkillId::STEALTH, Difficulty::VeryHard);
+        let hindered = CheckSpec { modifier: -30, ..average.clone() };
+        for active in [false, true] {
+            for spec in [&very_hard, &hindered] {
+                let (mut worse, mut newly_seen) = (0, 0);
+                for n in 0..300u64 {
+                    let key = RollKey::new(("watched-hide", n));
+                    let (base, base_seen) = phys.stealth_vs_attention(p(1), p(2), active, &average, &key).unwrap();
+                    let (d, seen) = phys.stealth_vs_attention(p(1), p(2), active, spec, &key).unwrap();
+                    // The same dice: a harder check never hides better.
+                    assert!(d.value() <= base.value(), "{n} active {active} {spec:?}: {d:?} {base:?}");
+                    assert!(seen || !base_seen, "{n} active {active} {spec:?}");
+                    worse += usize::from(d.value() < base.value());
+                    newly_seen += usize::from(seen && !base_seen);
+                }
+                assert!(worse > 0 && newly_seen > 0, "active {active} {spec:?}: worse {worse}, newly seen {newly_seen}");
+            }
+        }
+    }
+
+    /// The fixed port never invents a roll or a blind watcher: without an answer it answers None.
+    #[test]
+    fn a_fixed_hide_without_an_answer_is_none() {
+        let p = |n: u64| ActorId::Person(PersonId(n));
+        let spec = CheckSpec::plain(SkillId::STEALTH, Difficulty::Average);
+        let ask = |phys: &FixedPhysics| phys.stealth_vs_attention(p(1), p(3), false, &spec, &RollKey::new("fixed-hide"));
+        assert_eq!(ask(&FixedPhysics::default()), None);
+        // Only the degree, only the contest.
+        assert_eq!(ask(&FixedPhysics { default: Some(Degree::Success), ..FixedPhysics::default() }), None);
+        assert_eq!(ask(&FixedPhysics { versus_won: Some(true), ..FixedPhysics::default() }), None);
+        // The contest decides the detection, and the observer's own entry goes before it.
+        let mut phys = FixedPhysics::degree(Degree::Success);
+        assert_eq!(ask(&phys), Some((Degree::Success, false)));
+        phys.versus_won = Some(false);
+        assert_eq!(ask(&phys), Some((Degree::Success, true)));
+        phys.detected.insert(p(3), false);
+        assert_eq!(ask(&phys), Some((Degree::Success, false)));
+        // The hider's own degree goes before the default.
+        phys.degrees.insert((p(1), SkillId::STEALTH), Degree::Failure);
+        assert_eq!(ask(&phys), Some((Degree::Failure, false)));
+    }
+
+    /// A staged covert act follows the pipeline's degree: a failed one is noticed by whoever watches.
+    #[test]
+    fn a_failed_staged_covert_act_is_noticed_by_its_watcher() {
+        use crate::staging::Staged;
+        use crate::things::{Slot, Watcher, XCls, XEnt, XFacts, XFrame, XItem};
+        use we_contracts::scales::ItemKind;
+        use we_core::id::ItemId;
+        let p = |n: u64| ActorId::Person(PersonId(n));
+        let here = PlaceId(5);
+        let mut x = XFacts::new(p(1)).with(ItemId(1), XItem::new("mug", ItemKind::Misc, Slot::Place, Ent::Place(here), 0.3).owned(p(2)));
+        x.place = Some(here);
+        x.present = vec![p(1), p(2), p(3), p(4)];
+        x.watchers = vec![Watcher { id: p(3), sees: true }, Watcher { id: p(4), sees: false }];
+        let thief = p(1);
+        for (cls, fact) in [
+            (XCls::Appropriate, format!("saw.appropriate.{thief}")),
+            (XCls::Steal, format!("saw.steal.{thief}")),
+            (XCls::Hide, format!("item:{}", Ent::Item(ItemId(1)).fact_word())),
+        ] {
+            let staged = Staged::Things { f: XFrame::new(cls, p(1)).p(XEnt::Item(ItemId(1))), x: x.clone(), roll: RollCtx::new(crate::things::FAMILY, cls.key(), p(1), None, 1000, 7) };
+            for (degree, noticed) in [(Degree::Failure, true), (Degree::Success, false)] {
+                let run = staged.run_at(degree);
+                assert_eq!(run.refusal, None, "{} {degree:?}", cls.key());
+                let o = run.outcome.unwrap();
+                let told: Vec<ActorId> = o.effects.iter().filter_map(|e| if let SocEffect::Known { who, key, .. } = e { (*key == fact).then_some(*who) } else { None }).collect();
+                let want = if noticed { vec![p(3)] } else { Vec::new() };
+                assert_eq!(told, want, "{} {degree:?}: {o:?}", cls.key());
+            }
+        }
+    }
 }

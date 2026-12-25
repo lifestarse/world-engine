@@ -9,19 +9,18 @@ use crate::error::ControlError;
 use crate::stage;
 use std::collections::BTreeMap;
 use we_contracts::control::{
-    EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView, KnownFact, MenuItem, MoveId,
-    NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem, PerceivedTime, SeenEntity,
-    SelfView, TickMode, TraceView, WhereView, WoundView,
+    has_id_text, redact_ids, EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView,
+    MenuItem, MoveId, NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem,
+    PerceivedTime, SeenEntity, SelfView, TickMode, TraceView, WhereView, WoundView,
 };
 use we_contracts::keys::{TopicKey, VerbKey};
 use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{
-    Band3, Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView,
-    MemoryTopic, MoveClass, NeedKey, PainBand, PerceptLevel, Posture, SceneKind, SightLevel,
-    TargetKind, ThingClass,
+    Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView, MoveClass,
+    NeedKey, PainBand, PerceptLevel, Posture, SceneKind, SightLevel, TargetKind, ThingClass,
 };
 use we_contracts::scene::{move_class, move_rank};
-use we_core::id::{ActorId, PersonId, PlaceId};
+use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId};
 use we_core::record::EventStore;
 use we_links::Target;
 use we_perception::senses::{perceive_traces, TraceAt};
@@ -38,31 +37,6 @@ fn band4(level: u8) -> Band4 {
     }
 }
 
-/// \[NEW\] Pain 0..1 of the body's pain (we-body keeps `Body::pain` on 0..100; the scene, the
-/// senses and the observation bands work on 0..1). Reading the body's number as 0..1 made every
-/// thirsty person "severely hurt".
-pub fn pain01(body_pain: f64) -> f64 {
-    if body_pain.is_finite() {
-        (body_pain / 100.0).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-/// Pain band of pain 0..1: quarters of the scale (\[NEW\]; numeric rating scale 1-3 mild, 4-6
-/// moderate, 7-10 severe, Serlin et al. 1995).
-pub fn pain_band(p: f64) -> PainBand {
-    if !(p >= 0.05) {
-        PainBand::None
-    } else if p < 0.35 {
-        PainBand::Mild
-    } else if p < 0.65 {
-        PainBand::Moderate
-    } else {
-        PainBand::Severe
-    }
-}
-
 /// The safe verbs of a menu (w3 3.10): kept in a fight and used to pad a short menu, in order.
 /// They change nothing in the world: the moment counts as idle for them.
 pub const SAFE_VERBS: [&str; 3] = ["look_around", "listen", "be_silent"];
@@ -76,6 +50,40 @@ struct Draft {
     cost: CostClass,
     urgent: bool,
     kind: MenuKind,
+}
+
+/// The world entity named by one word of a fact key (the text form of its id); None for any
+/// other word.
+fn world_key(word: &str) -> Option<HKey> {
+    if let Ok(p) = word.parse::<PersonId>() {
+        return Some(HKey::Actor(ActorId::Person(p)));
+    }
+    if let Ok(c) = word.parse::<CreatureId>() {
+        return Some(HKey::Actor(ActorId::Creature(c)));
+    }
+    if let Ok(i) = word.parse::<ItemId>() {
+        return Some(HKey::Item(i));
+    }
+    word.parse::<PlaceId>().ok().map(HKey::Place)
+}
+
+/// A fact key as its knower may see it: the observer's own id is "me", another entity is "n" and
+/// its session handle (the label form of `PersonRef::slug`), and the id of something a session
+/// has no handle for (a site, a scene) is "_".
+fn handle_key(s: &mut Session, me: ActorId, key: &str) -> String {
+    const SEPARATORS: [char; 3] = ['.', ':', '-'];
+    let mut out = String::with_capacity(key.len());
+    for part in key.split_inclusive(SEPARATORS) {
+        let word = part.trim_end_matches(SEPARATORS);
+        match world_key(word) {
+            Some(HKey::Actor(a)) if a == me => out.push_str("me"),
+            Some(k) => out.push_str(&format!("n{}", s.handle(k))),
+            None if has_id_text(word) => out.push('_'),
+            None => out.push_str(word),
+        }
+        out.push_str(&part[word.len()..]);
+    }
+    out
 }
 
 impl<S: EventStore> Engine<S> {
@@ -112,7 +120,7 @@ impl<S: EventStore> Engine<S> {
         pid: PersonId,
         scene: Option<&we_links::scene::SceneActor>,
         step_s: f64,
-    ) -> SelfView {
+    ) -> Result<SelfView, ControlError> {
         let mut needs = BTreeMap::new();
         let mut pain = PainBand::None;
         let mut posture = Posture::Stand;
@@ -128,7 +136,7 @@ impl<S: EventStore> Engine<S> {
             needs.insert(NeedKey::Thirst, band4(nv.felt_water_level));
             needs.insert(NeedKey::Sleep, band4(nv.sleep_level));
             needs.insert(NeedKey::Fatigue, band4(nv.exhausted));
-            pain = pain_band(pain01(b.pain));
+            pain = we_body::pain::band(b.pain);
             posture = b.posture;
             let sb = b.speech_budget(
                 step_s,
@@ -142,31 +150,28 @@ impl<S: EventStore> Engine<S> {
         let (breath, fear) = match scene {
             Some(a) => {
                 posture = a.posture;
-                pain = pain.max(pain_band(a.pain));
+                // The scene keeps pain on 0..1, the band rule reads the body's 0..100.
+                pain = pain.max(we_body::pain::band(a.pain * 100.0));
                 (a.breath, a.fear)
             }
-            None => (Breath::Even, FearState::Steady),
+            None => {
+                // Outside a scene the person has the state of the stored fear (spec-mind-perc:F4).
+                let fear = self.st.people.get(pid).map_or(FearState::Steady, |p| {
+                    we_links::population::felt_fear(p, &self.or, self.st.now)
+                });
+                (Breath::Even, fear)
+            }
         };
         let coins = self.st.people.get(pid).map_or(0, |p| p.econ.wallet.cash.0);
-        // Wounds as the bearer feels them (w3 3.6.8, 8.9): tier by severity, bleeding while the
-        // body's bleed is active.
-        let wounds: Vec<WoundView> = self
-            .st
-            .people
-            .get(pid)
-            .and_then(|p| p.body.as_ref())
-            .map(|b| {
-                b.wounds
-                    .iter()
-                    .filter(|w| w.healed < 1.0)
-                    .map(|w| WoundView {
-                        part: w.part,
-                        tier: wound_tier(w.severity),
-                        bleeding: we_body::bleeding::bleeding_active(w),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Wounds as the bearer feels them. A wound outside the schema is left out, as in the
+        // senses (w3 3.6.3).
+        let mut wounds: Vec<WoundView> = Vec::new();
+        if let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) {
+            let volume_l = b.blood_volume_l();
+            for w in b.wounds.iter().filter(|w| w.fits_schema() && w.healed < 1.0) {
+                wounds.extend(wound_view(w, volume_l)?);
+            }
+        }
         // What the person holds, wears and carries (the item registry), as handles of his own.
         let mut held: Vec<HeldView> = Vec::new();
         for it in self.st.items.on(ActorId::Person(pid)) {
@@ -178,7 +183,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        SelfView {
+        Ok(SelfView {
             needs,
             pain,
             wounds,
@@ -190,7 +195,7 @@ impl<S: EventStore> Engine<S> {
             coins,
             max_volume,
             speech_syllables: syll,
-        }
+        })
     }
 
     /// Signs of another body as the viewer sees them (w3 3.6 "body signs only by eye"): the
@@ -349,62 +354,50 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
+    /// What the person remembers (ARCHITECTURE.md 9.2): the top-ranked facts of the sealed
+    /// `AgentPort` of this moment. The port knows people by the slug inside a fact key and the
+    /// world keys them by actor id; here every such id becomes a handle of this session, in
+    /// `about` and in the key. Only the `Display` form of an id is recognised, so every writer of
+    /// a fact key must use it. `names` are the names already perceived in this observation.
     fn knowledge_view(
         &self,
-        s: &Session,
+        s: &mut Session,
         pid: PersonId,
-        names: BTreeMap<Handle, String>,
-    ) -> KnowledgeView {
-        let mut facts = Vec::new();
-        if let Some(mem) = self.st.knowledge.memory(ActorId::Person(pid)) {
-            for (fact, recs) in &mem.records {
-                let Some(r) = recs.last() else { continue };
-                let text = match &r.value {
-                    we_perception::knowledge::Value::Str(t) => {
-                        FactValue::Text(we_contracts::control::redact_ids(t))
+        mut names: BTreeMap<Handle, String>,
+    ) -> Result<KnowledgeView, ControlError> {
+        let me = ActorId::Person(pid);
+        let port = self.st.knowledge.port(me, self.st.now);
+        let mut view = port.knowledge_view(self.cfg.knowledge_limit, &mut |slug: &str| {
+            match world_key(slug)? {
+                HKey::Actor(a) if a == me => Some(EntityRef::Me),
+                HKey::Actor(ActorId::Person(p)) => {
+                    let (who, name) = self.person_ref(s, pid, p);
+                    if let (EntityRef::Known(h), Some(n)) = (who, name) {
+                        names.insert(h, n);
                     }
-                    we_perception::knowledge::Value::Bool(b) => FactValue::Flag(*b),
-                    we_perception::knowledge::Value::Int(n) => FactValue::Count(*n),
-                    we_perception::knowledge::Value::Blurred => FactValue::Blurred,
-                    _ => continue,
-                };
-                let key = fact.as_str();
-                let topic = if key.starts_with("home.") {
-                    MemoryTopic::Home
-                } else if key.starts_with("work.") {
-                    MemoryTopic::Work
-                } else if key.starts_with("money.") {
-                    MemoryTopic::Money
-                } else if key.starts_with("person.") || key.starts_with("people.") {
-                    MemoryTopic::People
-                } else if key.starts_with("self.") {
-                    MemoryTopic::Myself
-                } else {
-                    MemoryTopic::Things
-                };
-                let Ok(tk) = TopicKey::new(key) else { continue };
-                let confidence = if r.conf >= 0.75 {
-                    Band3::High
-                } else if r.conf >= 0.4 {
-                    Band3::Mid
-                } else {
-                    Band3::Low
-                };
-                facts.push(KnownFact {
-                    topic,
-                    key: tk,
-                    value: text,
-                    about: None,
-                    source: r.source,
-                    confidence,
-                });
-                if facts.len() >= self.cfg.knowledge_limit {
-                    break;
+                    Some(who)
                 }
+                k @ HKey::Actor(ActorId::Creature(_)) => {
+                    Some(EntityRef::Stranger(Handle(s.handle(k))))
+                }
+                HKey::Item(_) | HKey::Place(_) => None,
+            }
+        });
+        for f in &mut view.facts {
+            if has_id_text(f.key.as_str()) {
+                f.key = TopicKey::new(handle_key(s, me, f.key.as_str()))
+                    .map_err(|e| ControlError::Observation(format!("fact key: {e:?}")))?;
+            }
+            if let FactValue::Text(t) = &mut f.value {
+                *t = redact_ids(t);
             }
         }
-        let _ = s;
-        KnowledgeView { facts, names }
+        for n in view.names.values_mut() {
+            *n = redact_ids(n);
+        }
+        // A name perceived now wins over a remembered one.
+        view.names.extend(names);
+        Ok(view)
     }
 
     /// Ranks the drafts (w3 3.10): class order of the scene kind, stable inside a class; the cap
@@ -769,7 +762,7 @@ impl<S: EventStore> Engine<S> {
                     TickMode::Scene {
                         step: run.spec.step,
                     },
-                    self.self_view(s, pid, actor, run.spec.step_seconds()),
+                    self.self_view(s, pid, actor, run.spec.step_seconds())?,
                     run.spec.kind,
                     fight,
                 )
@@ -838,7 +831,7 @@ impl<S: EventStore> Engine<S> {
                 }
                 (
                     TickMode::Daily,
-                    self.self_view(s, pid, None, 60.0),
+                    self.self_view(s, pid, None, 60.0)?,
                     SceneKind::Daily,
                     false,
                 )
@@ -906,7 +899,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        let knowledge = self.knowledge_view(s, pid, names);
+        let knowledge = self.knowledge_view(s, pid, names)?;
         let numeric = (self.cfg.detail == ObservationDetail::Numeric)
             .then_some(NumericDetail { values: numeric });
         Ok(Observation {
@@ -936,29 +929,283 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
-/// Tier of a wound as its bearer feels it (\[NEW\]: severity 0-2 light, 3-4 heavy, 5 mortal, on the
-/// 0..=5 combat severity scale).
-pub(crate) fn wound_tier(severity: u8) -> we_contracts::scales::WoundTier {
-    match severity {
-        0..=2 => we_contracts::scales::WoundTier::Light,
-        3..=4 => we_contracts::scales::WoundTier::Heavy,
-        _ => we_contracts::scales::WoundTier::Mortal,
+/// A wound as its bearer feels it (w3 3.6.8, 8.9): its tier on the shared scale of s01 3.8 from the
+/// severity and the lethality of this wound alone (the shock class belongs to the whole body), and
+/// whether it bleeds. None when the wound has no tier: there is nothing to feel.
+fn wound_view(
+    w: &we_body::types::Wound,
+    blood_volume_l: f64,
+) -> Result<Option<WoundView>, ControlError> {
+    let lethality = we_body::bleeding::wound_lethality(w, blood_volume_l);
+    let tier = we_contracts::body::tier_from(w.severity, lethality, 0)
+        .map_err(|e| ControlError::Observation(format!("wound {:?}: {e}", w.id)))?;
+    Ok(tier.map(|tier| WoundView {
+        part: w.part,
+        tier,
+        bleeding: we_body::bleeding::bleeding_active(w),
+    }))
+}
+
+#[cfg(test)]
+mod own_body_tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::ControlMode;
+    use we_body::types::Wound;
+    use we_contracts::body::OwnSign;
+    use we_contracts::scales::{WoundKind, WoundTier};
+    use we_core::id::{WorldSeed, WoundId};
+    use we_core::record::MemStore;
+    use we_core::scale::BodyPart;
+
+    /// A bare world with one attached person without wounds.
+    fn world() -> (Engine<MemStore>, PersonId, Session) {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 1;
+        let mut e =
+            Engine::genesis(WorldSeed(91), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let s = e.sessions.get(&c).cloned().unwrap();
+        body(&mut e, who).wounds.clear();
+        (e, who, s)
+    }
+
+    fn body(e: &mut Engine<MemStore>, who: PersonId) -> &mut we_body::body::Body {
+        e.st.people.get_mut(who).unwrap().body.as_mut().unwrap()
+    }
+
+    /// The pain band and the own signs of one view come from one rule (s06 3.16: below 1 none,
+    /// below 5 mild, below 7 moderate, else severe on the 0..10 scale), whether the pain is the
+    /// body's 0..100 or the scene's 0..1.
+    #[test]
+    fn pain_is_banded_by_the_body_rule() {
+        let (mut e, who, mut s) = world();
+        for (pain, want) in [
+            (0.0, PainBand::None),
+            (9.0, PainBand::None),
+            (10.0, PainBand::Mild),
+            (40.0, PainBand::Mild),
+            (49.0, PainBand::Mild),
+            (50.0, PainBand::Moderate),
+            (67.0, PainBand::Moderate),
+            (70.0, PainBand::Severe),
+            (100.0, PainBand::Severe),
+        ] {
+            body(&mut e, who).pain = pain;
+            let me = e.build_observation(&mut s).unwrap().me;
+            assert_eq!(me.pain, want, "body pain {pain}");
+            assert_eq!(me.signs.contains(&OwnSign::SeverePain), want == PainBand::Severe, "{pain}");
+            let some = matches!(want, PainBand::Mild | PainBand::Moderate);
+            assert_eq!(me.signs.contains(&OwnSign::Pain), some, "{pain}");
+            // The same pain on the scene's scale, with a body that does not hurt.
+            body(&mut e, who).pain = 0.0;
+            let at = we_core::geo::Xy::new(0.0, 0.0);
+            let mut actor = we_links::scene::SceneActor::person(ActorId::Person(who), at);
+            actor.pain = we_body::pain::pain01(pain);
+            let me = e.self_view(&mut s, who, Some(&actor), 1.0).unwrap();
+            assert_eq!(me.pain, want, "scene pain {pain}");
+        }
+    }
+
+    /// Each wound is shown with the tier of the shared scale (s01 3.8): severity alone is never
+    /// mortal, a heavy bleed makes a small wound heavy, and what has no tier is not shown.
+    #[test]
+    fn a_wound_is_shown_on_the_shared_tier_scale() {
+        let (mut e, who, mut s) = world();
+        let now = body(&mut e, who).now();
+        let w = |part, sev, bleed| Wound::new(WoundId(1), part, WoundKind::Cut, sev, bleed, now);
+        let mut malformed = w(BodyPart::LeftArm, 2, 0.0);
+        malformed.severity = 9;
+        for (wound, want) in [
+            // Not lethal: 0.36 L in 6 h.
+            (w(BodyPart::LeftLeg, 5, 1.0), Some(WoundTier::Heavy)),
+            (w(BodyPart::Neck, 5, 1.0), Some(WoundTier::Mortal)),
+            // 1 L before it clots: about 0.4 of the lethal loss.
+            (w(BodyPart::LeftLeg, 1, 500.0), Some(WoundTier::Heavy)),
+            (w(BodyPart::LeftLeg, 2, 0.0), Some(WoundTier::Light)),
+            (w(BodyPart::LeftLeg, 3, 0.0), Some(WoundTier::Heavy)),
+            (w(BodyPart::LeftLeg, 0, 0.0), None),
+            (malformed, None),
+        ] {
+            body(&mut e, who).wounds = vec![wound.clone()];
+            let seen = e.build_observation(&mut s).unwrap().me.wounds;
+            let tiers: Vec<WoundTier> = seen.iter().map(|x| x.tier).collect();
+            assert_eq!(tiers, Vec::from_iter(want), "{wound:?}");
+        }
     }
 }
 
 #[cfg(test)]
-mod pain_scale_tests {
+mod knowledge_tests {
     use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::ControlMode;
+    use std::collections::BTreeSet;
+    use we_contracts::keys::FactId;
+    use we_contracts::scales::{MemorySource, MemoryTopic};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_core::time::LocalDay;
+    use we_perception::knowledge::{Learn, PersonRef, Provenance, TellerRef, Value};
+
+    /// A bare world with an attached person: the engine, the person, another resident, a session.
+    fn world(seed: u64) -> (Engine<MemStore>, PersonId, PersonId, Session) {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut e =
+            Engine::genesis(WorldSeed(seed), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let other = e.st.people.iter().map(|(p, _)| p).find(|p| *p != who).unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let s = e.sessions.get(&c).cloned().unwrap();
+        (e, who, other, s)
+    }
+
+    fn learn(e: &mut Engine<MemStore>, who: PersonId, l: Learn) {
+        e.st.knowledge.learn(ActorId::Person(who), l).unwrap();
+    }
+
+    fn seen(e: &Engine<MemStore>, key: &str, value: Value) -> Learn {
+        Learn::new(FactId::new(key).unwrap(), value, e.st.now)
+    }
+
+    /// More remembered hazards than the view holds do not hide what genesis told the person about
+    /// the home and the work: the view is cut by rank (importance and recall), not by the alphabet.
+    #[test]
+    fn the_view_is_ranked_not_alphabetical() {
+        let (mut e, who, _, mut s) = world(81);
+        // The facts genesis stored, with the importance genesis gave them.
+        let own: BTreeSet<String> = e
+            .st
+            .knowledge
+            .beliefs(ActorId::Person(who), e.st.now)
+            .into_keys()
+            .map(|k| k.as_str().to_string())
+            .filter(|k| k.starts_with("home.") || k.starts_with("work."))
+            .collect();
+        assert!(own.contains("home.address"), "{own:?}");
+        let site = e.st.people.get(who).unwrap().core.site;
+        let now = e.st.now;
+        let limit = e.cfg.knowledge_limit;
+        for d in 0..limit as i64 + 2 {
+            let imp = we_sim::hazards::RUMOUR_IMPORTANCE;
+            let lost = we_sim::wide::rumor(&mut e.st, site, "flood", LocalDay(d), imp, now);
+            assert!(lost.is_empty(), "{lost:?}");
+        }
+        let facts = e.build_observation(&mut s).unwrap().knowledge.facts;
+        assert_eq!(facts.len(), limit);
+        let (first, rest) = facts.split_at(own.len());
+        let shown: BTreeSet<String> = first.iter().map(|f| f.key.as_str().to_string()).collect();
+        assert_eq!(shown, own);
+        for f in first {
+            let home = f.key.as_str().starts_with("home.");
+            assert_eq!(f.topic, if home { MemoryTopic::Home } else { MemoryTopic::Work });
+        }
+        assert!(rest.iter().all(|f| f.key.as_str().starts_with("hazard.flood.")), "{rest:?}");
+    }
+
+    /// A remembered name is shown for a known person only while no better one is at hand: the name
+    /// the person is known by now wins. A remembered name never carries a world id.
+    #[test]
+    fn a_remembered_name_is_redacted_and_yields_to_the_known_one() {
+        let (mut e, who, other, mut s) = world(85);
+        s.known.push(other);
+        let l = seen(&e, &format!("about.{other}.self.name"), Value::text(format!("Ox of {other}")))
+            .with_imp(1.0);
+        learn(&mut e, who, l);
+        let real = e.st.people.get(other).unwrap().core.name.clone().expect("genesis names people");
+        let obs = e.build_observation(&mut s).unwrap();
+        let h = Handle(s.handle(HKey::Actor(ActorId::Person(other))));
+        assert_eq!(obs.knowledge.names.get(&h), Some(&real));
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+        // Nothing but the memory names him.
+        e.st.people.get_mut(other).unwrap().core.name = None;
+        let obs = e.build_observation(&mut s).unwrap();
+        assert_eq!(obs.knowledge.names.get(&h).map(String::as_str), Some("Ox of ?"));
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+    }
+
+    /// What an act taught about an entity is keyed by the id text the observation recognises: the
+    /// controller sees the handle, never the raw number.
+    #[test]
+    fn a_fact_learned_by_an_act_names_its_entity_by_handle() {
+        use we_acts::outcome::KnowRef;
+        use we_acts::ActEffect;
+        use we_contracts::actions::TargetRef;
+        let (mut e, who, other, mut s) = world(86);
+        let item = ItemId(1_234_567_890);
+        let person = ActorId::Person(other);
+        let effects: Vec<ActEffect> = [
+            KnowRef::Entity(TargetRef::Actor(person)),
+            KnowRef::Entity(TargetRef::Item(item)),
+            KnowRef::Topic(format!("saw.steal.{person}")),
+        ]
+        .into_iter()
+        .map(|about| ActEffect::Learn { who: ActorId::Person(who), about })
+        .collect();
+        let at = e.st.now;
+        e.route_typed("look", &effects, false, &we_acts::human_facts(), at);
+        let obs = e.build_observation(&mut s).unwrap();
+        let (p, i) = (s.handle(HKey::Actor(person)), s.handle(HKey::Item(item)));
+        let keys: Vec<&str> = obs.knowledge.facts.iter().map(|f| f.key.as_str()).collect();
+        for want in [format!("acts.known.n{p}"), format!("acts.known.n{i}"), format!("saw.steal.n{p}")] {
+            assert!(keys.contains(&want.as_str()), "no {want}: {keys:?}");
+        }
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+    }
+
+    /// A lie about another resident reaches the controller as hearsay, tied to that person's
+    /// handle, with no world id in the key or in the value.
+    #[test]
+    fn a_lie_shows_as_heard_and_people_are_handles() {
+        let (mut e, who, other, mut s) = world(82);
+        let teller = TellerRef::new(Some(ActorId::Person(other)), PersonRef::Someone);
+        let lie = seen(&e, &format!("about.{other}.work.debt"), Value::text(format!("owes {who}")))
+            .with_source(MemorySource::Lie)
+            .with_from(Provenance::One(teller))
+            .with_imp(1.0);
+        learn(&mut e, who, lie);
+        let mine = seen(&e, &format!("about.{who}.work.skill"), Value::Bool(true)).with_imp(1.0);
+        learn(&mut e, who, mine);
+        let obs = e.build_observation(&mut s).unwrap();
+        assert!(obs.id_leaks().is_empty(), "{:?}", obs.id_leaks());
+        let find = |end: &str| {
+            let f = obs.knowledge.facts.iter().find(|f| f.key.as_str().ends_with(end));
+            f.unwrap_or_else(|| panic!("no fact {end}: {:?}", obs.knowledge.facts))
+        };
+        let f = find("work.debt");
+        assert_eq!(f.source, MemorySource::Heard);
+        assert_eq!(f.topic, MemoryTopic::People);
+        assert_eq!(f.value, FactValue::Text("owes ?".into()));
+        let h = f.about.and_then(EntityRef::handle).expect("the fact is about a tracked person");
+        assert_eq!(s.resolve(h.0), Some(HKey::Actor(ActorId::Person(other))));
+        assert_eq!(f.key.as_str(), format!("about.n{}.work.debt", h.0));
+        let f = find("work.skill");
+        assert_eq!(f.about, Some(EntityRef::Me));
+        assert_eq!(f.key.as_str(), "about.me.work.skill");
+    }
+
+    /// A value the controller vocabulary has no variant for is given as text, not dropped.
+    #[test]
+    fn a_fractional_value_is_kept() {
+        let (mut e, who, _, mut s) = world(83);
+        let l = seen(&e, "work.share", Value::float(0.25).unwrap()).with_imp(1.0);
+        learn(&mut e, who, l);
+        let facts = e.build_observation(&mut s).unwrap().knowledge.facts;
+        let f = facts.iter().find(|f| f.key.as_str() == "work.share").expect("the fact is shown");
+        assert_eq!(f.value, FactValue::Text("0.25".into()));
+    }
 
     #[test]
-    fn the_bodys_pain_is_read_on_its_own_scale() {
-        // we-body: thirst alone gives about 10 of 100; that is mild pain, not severe.
-        assert_eq!(pain_band(pain01(10.0)), PainBand::Mild);
-        assert_eq!(pain_band(pain01(0.0)), PainBand::None);
-        assert_eq!(pain_band(pain01(50.0)), PainBand::Moderate);
-        assert_eq!(pain_band(pain01(80.0)), PainBand::Severe);
-        assert_eq!(pain01(250.0), 1.0);
-        assert_eq!(pain01(f64::NAN), 0.0);
+    fn a_key_loses_every_world_id() {
+        let (_, who, _, mut s) = world(84);
+        let me = ActorId::Person(who);
+        let item = ItemId(9);
+        let key = handle_key(&mut s, me, &format!("seen_by.{item}:s_4_1-act.steal"));
+        let h = s.handle(HKey::Item(item));
+        assert_eq!(key, format!("seen_by.n{h}:_-act.steal"));
+        assert_eq!(handle_key(&mut s, me, "home.address"), "home.address");
     }
 }
 
@@ -968,7 +1215,7 @@ mod trace_tests {
     use crate::control::ControlMode;
     use we_contracts::effect::{Effect, TraceKind};
     use we_contracts::keys::{ControllerId, TraceKey};
-    use we_contracts::scales::Channel;
+    use we_contracts::scales::{Band3, Channel};
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
     use we_core::time::{Instant, Span};
@@ -1266,7 +1513,7 @@ mod trace_tests {
         let awake = e.st.people.get(who).unwrap().body.clone().unwrap();
 
         let mut out = awake.clone();
-        assert!(out.faint_from_fight(&mut Vec::new()));
+        assert!(out.faint_from_fight(we_body::types::LocCause::Shock, &mut Vec::new()));
         assert!(!out.asleep());
         e.st.people.get_mut(who).unwrap().body = Some(out);
         assert!(keys(&mut e, c).is_empty(), "unconscious");
@@ -1292,5 +1539,47 @@ mod trace_tests {
         assert!(keys(&mut e, c).is_empty(), "dead in the scene");
         set(&mut e, |a| a.alive = true);
         assert_eq!(keys(&mut e, c), both);
+    }
+}
+
+#[cfg(test)]
+mod fear_view_tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::ControlMode;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    /// spec-mind-perc:F4: a controlled person outside a scene is told the fear a hazard left in its
+    /// mind, and is calm again as that fear halves.
+    #[test]
+    fn a_controlled_person_feels_its_stored_fear_outside_scenes() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 4;
+        let mut e = Engine::genesis(WorldSeed(61), &spec, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis");
+        let who = e.info.head.expect("head");
+        let c = e.attach(who, ControlMode::External).expect("attach");
+        let now = e.st.now.minute().0;
+        // (stored fear, minutes since it was raised) -> the state shown.
+        let rows = [
+            (0.0, 0, FearState::Steady),
+            (10.0, 0, FearState::Steady),
+            (70.0, 0, FearState::Shaken),
+            (90.0, 0, FearState::Panic),
+            (100.0, 0, FearState::Panic),
+            // 90 -> 73.1 after 3 minutes, 68.2 after 4.
+            (90.0, 3, FearState::Shaken),
+            (90.0, 4, FearState::Steady),
+        ];
+        for (fear, ago, want) in rows {
+            let mind = &mut e.st.people.get_mut(who).expect("head").mind;
+            mind.fear = Default::default();
+            we_mind::effects::raise_fear(mind, who, now - ago, fear, &e.or.mind);
+            let obs = e.observe(c).expect("observation");
+            assert_eq!(obs.tick.mode, TickMode::Daily);
+            assert_eq!(obs.me.fear, want, "{fear} raised {ago} min ago");
+        }
     }
 }

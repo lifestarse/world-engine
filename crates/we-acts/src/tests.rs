@@ -1048,6 +1048,49 @@ fn long_acts_run_as_processes() {
 }
 
 #[test]
+fn an_offence_that_first_arises_at_the_end_of_a_long_act_is_tagged_then() {
+    // DECISIONS.md 28: the owner takes his cloak back while person 1 is dressing in it; at the end person 1
+    // takes it from him.
+    let c = cat();
+    let fams = Families::new();
+    let roller = FixedRoller(Rolled::NoSheet);
+    let obs = [ObserverView { observer: person(3), seen: SightLevel::Figure, heard: HearLevel::None, smelt: SmellLevel::None, bearing: BearingKey::Ahead }];
+    let a = ctx(&c, &fams, &roller, Some(10.0), &obs);
+    let stole = Offence { kind: OffenceKind::Stole, victim: person(2) };
+    let tagged = |es: &[Effect]| es.iter().filter(|e| matches!(e, Effect::Offence { .. })).cloned().collect::<Vec<_>>();
+    let theft = Effect::Offence { kind: OffenceKind::Stole, actor: PersonId(1), victim: Some(PersonId(2)) };
+    let with = |held: bool, reach: bool| {
+        let mut cloak = entity(EntityKind::Thing, &["grabbable", "wearable"]);
+        (cloak.owner, cloak.held, cloak.reach) = (Some(person(2)), held, reach);
+        World { facts: kitchen().with_entity(item(10), cloak), tempo: 1.0, obs: obs.to_vec() }
+    };
+    // Held at the start, then at the end: held and in reach; thefts at the start and at the end.
+    for (first, last, at_start, at_end) in [
+        (true, (false, true), 0, 1),
+        (true, (true, true), 0, 0),
+        (false, (false, true), 1, 0),
+        // Carried off: the act is broken off and takes nothing.
+        (true, (false, false), 0, 0),
+    ] {
+        let mut store = ActsStore::new();
+        let start = with(first, true);
+        let rep = store.attempt(&a, &mut IdAlloc::default(), person(1), &start.facts, &frame("dress", &[(Role::Patient, item(10))]));
+        let pid = rep.process.expect("longer than the step");
+        assert_eq!(tagged(&rep.contract), vec![theft.clone(); at_start]);
+        let rules = JudgeRules::default();
+        let reps = store.advance_processes(&c, &rules, &start, a.now + Span::seconds(5), 5.0);
+        assert_eq!((reps[0].state, tagged(&reps[0].contract)), (ProcState::Going, vec![]));
+        let reps = store.advance_processes(&c, &rules, &with(last.0, last.1), a.now + Span::seconds(65), 60.0);
+        assert_eq!(reps[0].state, if last.0 || last.1 { ProcState::Done } else { ProcState::Stopped });
+        assert_eq!(tagged(&reps[0].contract), vec![theft.clone(); at_end], "held {first}, then {last:?}");
+        let seen_by: Vec<&Vec<ActorId>> = reps[0].events.iter().filter_map(|e| if let ActEvent::OffenceCommitted { witnesses, .. } = e { Some(witnesses) } else { None }).collect();
+        assert_eq!(seen_by, vec![&vec![person(3)]; at_end]);
+        let row = store.log.iter().find(|r| r.process == Some(pid)).expect("logged");
+        assert_eq!(row.quals, vec![stole; at_start + at_end]);
+    }
+}
+
+#[test]
 fn advance_processes_of_moves_only_the_named_actors() {
     // [NEW] One scene clock per scene: a moment advances the long acts of its own cast only.
     let c = cat();

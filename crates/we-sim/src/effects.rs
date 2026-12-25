@@ -169,6 +169,20 @@ impl<'a> Things<'a> {
     }
 }
 
+/// The things an effect changes or uses up.
+fn things_of(e: &Effect) -> &[ItemId] {
+    match e {
+        Effect::EntityState { entity: EntityId::Item(item), .. }
+        | Effect::ItemState { item, .. }
+        | Effect::ItemMoved { item, .. }
+        | Effect::ItemHidden { item, .. }
+        | Effect::ItemOwner { item, .. }
+        | Effect::Text { item, .. } => std::slice::from_ref(item),
+        Effect::ItemMade { spec, .. } => &spec.from,
+        _ => &[],
+    }
+}
+
 fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
     let fail = |m: String| Err(SimError::Effects(m));
     let mut things = Things::new(st);
@@ -260,20 +274,38 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
 /// (or the one an earlier effect of the batch leaves), and the effects left out, for the caller to
 /// report: those on a thing or person no longer there, a product whose material is not all there any
 /// more (it would be made of nothing), and the putting on of a thing nobody has on him any more.
+///
+/// Nobody takes a thing from afar: its coming into the hand of one who neither has it nor is at its
+/// place (on the way or nowhere counts as not there) is left out, and so is every later effect of the
+/// batch on that thing, which was to happen to it in his hand (else the one who carried a cloak off
+/// would be the one to wear it).
 pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Effect>) {
     let mut things = Things::new(st);
     let mut places: BTreeMap<PlaceId, StateKey> = BTreeMap::new();
+    // Who the batch has moved so far; None: on the way.
+    let mut went: BTreeMap<ActorId, Option<PlaceId>> = BTreeMap::new();
+    let place_of = |went: &BTreeMap<ActorId, Option<PlaceId>>, a: ActorId| went.get(&a).copied().unwrap_or_else(|| st.whereabouts.place_of(a));
+    let mut not_taken: BTreeSet<ItemId> = BTreeSet::new();
     let (mut kept, mut left_out) = (Vec::new(), Vec::new());
     for e in effects {
-        let possible = match e {
-            Effect::EntityState { entity: EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _), .. } => st.people.contains(*p),
-            Effect::EntityState { entity: entity @ EntityId::Item(item), to, .. } => {
-                things.item(*item).is_some() && join_of(entity, to).is_none_or(|(item, join)| things.can_join(item, join))
-            }
-            Effect::ItemState { item, .. } | Effect::ItemMoved { item, .. } | Effect::ItemHidden { item, .. } | Effect::ItemOwner { item, .. } | Effect::Text { item, .. } => things.item(*item).is_some(),
-            Effect::ItemMade { spec, .. } => spec.from.iter().all(|used| things.item(*used).is_some()),
-            _ => true,
-        };
+        let there = things_of(e).iter().all(|item| things.item(*item).is_some() && !not_taken.contains(item));
+        let possible = there
+            && match e {
+                Effect::EntityState { entity: EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _), .. } => st.people.contains(*p),
+                Effect::EntityState { entity, to, .. } => join_of(entity, to).is_none_or(|(item, join)| things.can_join(item, join)),
+                Effect::ItemMoved { item, to: ItemAt::Person { slot: PersonSlot::Hand, holder } } => {
+                    let here = place_of(&went, *holder);
+                    let at_hand = things.item(*item).is_some_and(|it| match &it.at {
+                        ItemAt::Person { holder: has, .. } => has == holder || (here.is_some() && place_of(&went, *has) == here),
+                        ItemAt::Place { holder: place, .. } => here == Some(*place),
+                    });
+                    if !at_hand {
+                        not_taken.insert(*item);
+                    }
+                    at_hand
+                }
+                _ => true,
+            };
         if !possible {
             left_out.push(e.clone());
             continue;
@@ -287,9 +319,37 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
             }
             _ => e.clone(),
         });
+        match e {
+            Effect::Move { who, to } => {
+                went.insert(*who, Some(to.place));
+            }
+            Effect::Transit { who, .. } => {
+                went.insert(*who, None);
+            }
+            _ => {}
+        }
         things.note(e);
     }
     (kept, left_out)
+}
+
+/// When the act of `who` behind a batch applied at `at` began: a batch is applied when its act ends, and
+/// its Time effect says how long the act took. Without one the batch is a moment of its own.
+fn act_start(effects: &[Effect], who: PersonId, at: Instant) -> Instant {
+    let spent = effects.iter().rev().find_map(|e| match e {
+        Effect::Time { who: ActorId::Person(w), spent } if *w == who => Some(spent.0.max(0)),
+        _ => None,
+    });
+    at.saturating_add(we_core::time::Span(-spent.unwrap_or(0)))
+}
+
+/// Whose body this effect starts a course in (a sleep, a drink), which runs from the moment of the act.
+fn starts_a_course(e: &Effect) -> Option<PersonId> {
+    match e {
+        Effect::Need { who, need: NeedKey::Sleep, delta } if *delta > 0 => Some(*who),
+        Effect::Intox { who: ActorId::Person(p), .. } => Some(*p),
+        _ => None,
+    }
 }
 
 /// Applies a batch of effects at `at`. `src` names the action that produced them (memories and
@@ -345,7 +405,7 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
         let bases = crate::kin::bases_among(st, &tied);
         let events = {
             let mut stores = MindStores { minds: &mut minds, econs: &mut econs, accounts: &mut st.accounts, ties: &mut st.ties, obligations: &mut st.obligations };
-            we_mind::apply_action_effects(effects, src, &mut stores, now, st.seed, &bases, day_min, &or.mind).map_err(|e| SimError::Effects(e.to_string()))?
+            we_mind::apply_action_effects(effects, src, &mut stores, now, st.seed, &bases, day_min, &or.mind).map_err(SimError::Mind)?
         };
         for (id, m) in minds {
             if let Some(p) = st.people.get_mut(id) {
@@ -359,11 +419,19 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
         }
         out.extend(events.into_iter().map(SimEvent::Mind));
     }
+    // [NEW] A body is stepped once a day, so between two steps its clock stands at the last midnight. A
+    // sleep and a drink run from the start of their act: the body is first brought there, or a sleep
+    // of ten in the evening would have been slept by the morning before, and the drink burnt off.
+    // Before the loop, which logs the effort of this very act for the next step.
+    for pid in effects.iter().filter_map(starts_a_course).collect::<BTreeSet<PersonId>>() {
+        out.extend(crate::daily::catch_up_person(st, or, pid, act_start(effects, pid, at)));
+    }
     // 2. Everything else, in order.
     for e in effects {
         match e {
             Effect::Need { who, need, delta } => {
                 let ctx = st.step_ctx(*who, at);
+                let began = act_start(effects, *who, at).minute().0;
                 let Some(p) = st.people.get_mut(*who) else { continue };
                 let mut sink = Vec::new();
                 match need {
@@ -383,7 +451,6 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                             let kcal = f64::from(*delta).min(room).round();
                             if kcal > 0.0 {
                                 b.eat(kcal, 0.0);
-                                p.ext.ate_kcal += kcal as i64;
                             }
                         }
                         p.ext.last_meal = now;
@@ -394,7 +461,6 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                             // to satiety (we-body `drink_to_satiety_ml`, requests/we-sim.md 9).
                             let ml = b.needs.reserves.drink_to_satiety_ml(f64::from(*delta)).round();
                             b.drink(ml, false, false, &or.body);
-                            p.ext.drank_ml += ml as i64;
                         }
                         p.ext.last_drink = now;
                     }
@@ -402,12 +468,12 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
                             b.fall_asleep(Some(f64::from(*delta)), None, &ctx, &mut sink);
                         }
-                        p.ext.woke = now + i64::from((*delta).max(0));
+                        p.ext.woke = began + i64::from((*delta).max(0));
                     }
                     NeedKey::Fatigue => {
                         p.ext.met_min += i64::from(*delta);
                         // Minutes the effort covered: the action's own Time effect in this batch.
-                        let cover = effects.iter().find_map(|x| match x {
+                        let cover = effects.iter().rev().find_map(|x| match x {
                             Effect::Time { who: ActorId::Person(w), spent } if w == who => Some(spent.as_minutes_ceil()),
                             _ => None,
                         });
@@ -475,9 +541,11 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
             Effect::Surrender { who: ActorId::Person(pid), to } => {
                 st.society.captives.insert(*pid, surrender(*pid, &format!("{to:?}"), at));
             }
-            Effect::Time { who: ActorId::Person(pid), spent } => {
+            Effect::Time { who: ActorId::Person(pid), .. } => {
+                // w1 3.10: `onscreen_m` is the end of the action, and a batch is applied when its act
+                // ends (`act_start`): `at` already holds the time spent.
                 if let Some(p) = st.people.get_mut(*pid) {
-                    p.ext.onscreen = Some(at.saturating_add(*spent));
+                    p.ext.onscreen = Some(at);
                 }
             }
             Effect::Aid { who: ActorId::Person(pid), wound, kind, ok } => {
@@ -494,8 +562,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                     out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) });
                 }
             }
-            Effect::ItemState { item, from, to } => {
-                let _ = from; // checked by the precheck, in batch order
+            // `from` was checked by the precheck, in batch order.
+            Effect::ItemState { item, from: _, to } => {
                 if let Some(it) = st.items.get_mut(*item) {
                     if mends(it.state, *to) {
                         st.attached.remove(item);
@@ -540,8 +608,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 }
                 out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
-            Effect::PlaceState { place, from, to } => {
-                let _ = from; // checked by the precheck, in batch order
+            // `from` was checked by the precheck, in batch order.
+            Effect::PlaceState { place, from: _, to } => {
                 st.place_states.insert(*place, to.clone());
                 out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
@@ -824,6 +892,56 @@ mod tests {
         assert_eq!(settle_late(&st, &[one.clone(), one.clone()]), (vec![one.clone()], vec![one]));
     }
 
+    /// A late taking needs the thing at hand: what is left out takes everything else that was to happen to
+    /// the thing with it, and the rest of the act stays.
+    #[test]
+    fn a_late_act_takes_nothing_from_another_place() {
+        let or = WorldOracles::bare();
+        let (mut st, who, cloak) = world(&or);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        let mut init = PersonInit::new("p1".to_string(), site);
+        init.age = Some(30.0);
+        let other = ActorId::Person(st.add_person(&or, init).expect("person").0);
+        let me = ActorId::Person(who);
+        let away = PlaceId(78);
+        let put = |st: &mut WorldState, a: ActorId, place: PlaceId| {
+            st.whereabouts.remove(a);
+            st.whereabouts.place(a, place, None, None).expect("place");
+        };
+        let hand = |holder| ItemAt::Person { slot: PersonSlot::Hand, holder };
+        let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+        let take = Effect::ItemMoved { item: cloak, to: hand(me) };
+        let owned = Effect::ItemOwner { item: cloak, to: Some(me) };
+        let mark = Effect::Skill { who, skill: SkillId::CRAFT, mark: true };
+        let late = [take.clone(), open(cloak, None, "worn"), mark.clone(), owned.clone()];
+        put(&mut st, me, PLACE);
+        for (other_at, at, taken) in [
+            (PLACE, hand(other), true),
+            (away, hand(other), false),
+            (away, lying(PLACE), true),
+            (PLACE, lying(away), false),
+            // He has it already, wherever the others are.
+            (away, hand(me), true),
+        ] {
+            put(&mut st, other, other_at);
+            st.items.get_mut(cloak).expect("cloak").at = at.clone();
+            let (kept, left_out) = settle_late(&st, &late);
+            if taken {
+                assert_eq!((kept, left_out), (late.to_vec(), vec![]), "{at:?}");
+            } else {
+                assert_eq!((kept, left_out), (vec![mark.clone()], vec![take.clone(), open(cloak, None, "worn"), owned.clone()]), "{at:?}");
+            }
+        }
+        // Where the batch itself takes him counts; whoever is nowhere has nothing at hand.
+        st.items.get_mut(cloak).expect("cloak").at = lying(away);
+        let go = Effect::Move { who: me, to: we_contracts::effect::Location { place: away, pos: None } };
+        assert_eq!(settle_late(&st, &[go.clone(), take.clone()]), (vec![go, take.clone()], vec![]));
+        st.items.get_mut(cloak).expect("cloak").at = hand(other);
+        st.whereabouts.remove(me);
+        st.whereabouts.remove(other);
+        assert_eq!(settle_late(&st, std::slice::from_ref(&take)), (vec![], vec![take]));
+    }
+
     #[test]
     fn an_attached_thing_stays_attached_until_it_is_detached() {
         let or = WorldOracles::bare();
@@ -872,5 +990,29 @@ mod tests {
         apply_effects(&mut st, &or, &[wear, Effect::ItemMoved { item: cloak, to: floor.clone() }], None, at).expect("wear, drop");
         assert!(apply_effects(&mut st, &or, &[open(cloak, Some("worn"), "cut")], None, at).is_err());
         assert_eq!((at_of(&st), state_of(&st, cloak)), (Some(floor), None));
+    }
+}
+
+#[cfg(test)]
+mod on_screen_tests {
+    use crate::action::{self, NoExecutor};
+    use crate::tests::{oracles, req, with_args, world};
+    use we_core::time::Span;
+
+    /// w1 3.10: a person is on screen until the end of his action, not for its length once more.
+    #[test]
+    fn he_is_on_screen_until_his_act_ends() {
+        let or = oracles(true);
+        for minutes in [420, 480] {
+            let (mut st, ids) = world(54, &or);
+            let me = ids[3];
+            let bed = st.now;
+            let sleep = with_args(req(me, "sleep"), serde_json::json!({ "minutes": minutes }));
+            let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &sleep, None);
+            assert!(out.done, "{:?}", out.verdict);
+            assert_eq!(i64::from(out.cost.minutes), minutes);
+            let p = st.people.get(me).expect("me");
+            assert_eq!(p.ext.onscreen, Some(bed.saturating_add(Span::minutes(minutes))));
+        }
     }
 }
