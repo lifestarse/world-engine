@@ -4,7 +4,8 @@ Workarounds are local; nothing upstream was edited.
 
 1. **we-contracts: exact trace keys.** `effect::TraceKind` has 11 coarse kinds. The families produce exact keys
    ("lock_scratches", "rope_bits", "pyre_ash", "scent_transfer" ...). Workaround: `common::Trace.kind` keeps the exact key,
-   and `family::trace_kind` / `Trace::contract_kind` map it to the coarse kind. Request: a `TraceKey` (slug) next to `TraceKind`.
+   and `family::trace_kind` maps it to the coarse kind. Request: a `TraceKey` (slug) next to `TraceKind`.
+   RESOLVED (merge 3261b2d, integration v3 round 1): `Effect::Trace.key: TraceKey`, kept by both lowerings and shown in `WhereView.traces`.
 2. **we-acts: typed family facts on the ActFamily hooks.** The hooks see only the generic `we_acts::Facts`, so the adapters in
    `family.rs` give skill, difficulty, seconds, MET and traces only. The full engines (`violence::run`, `motion::run`,
    `knowledge::run`, `things::run`, `talk::run`, `paf::resolve`) need typed facts. Request: an opaque typed payload on
@@ -28,6 +29,9 @@ Workarounds are local; nothing upstream was edited.
    obligation IdSource knows (Close), and an unfinished process (ProcessOp::Start). `SeqIds` is a deterministic local
    allocator. Still kept: Close/Trust ties, Stress mood, Estimate, Perceive, Rehearse, Record, Fx, Request, Owner, goods
    obligations, unknown settlements, non-ItemState item states, and unfinished moves.
+   PARTLY RESOLVED (merge 3261b2d, integration v3 round 1): Stress mood (`MoodAxis::Stress`), Owner of an item (`Effect::ItemOwner`) and open item
+   states (`Effect::EntityState`) are lowered; `SeqIds` / `IdSource` are the we-contracts ones, re-exported. The state flags of an
+   actor and the other rows named in the v3 round 1 status below are still kept.
 4. **we-contracts: TieScale has only Fear, Respect, Grudge and Debt.** The talk tables also need Close and Trust.
    Workaround: `common::TieAxis` has five axes.
 5. **we-contracts: OffenceKind lacks Wounded, Abducted, Robbed and Disobeyed.** Workaround: `common::Offence` has 12 kinds, and
@@ -123,3 +127,68 @@ Pass 5 (review fixes):
   finite number keeps its row in `Lowered.kept`; `known_value` used to store it as true or null.
 - OPEN: haggle does not stop on cannot_communicate (s13 6.3.2), because the persuade port returns only a bool.
 - OPEN: items 1-3, 6, 11.
+
+## Integration v3 round 1 status (branch fix/r1-effects-contract)
+
+- RESOLVED: item 1 - `Effect::Trace` and `ActEffect::Trace` carry `key: TraceKey` next to the coarse kind. `family::lower_trace`
+  and `contract::lower_outcome` keep the exact key, and the observation shows it in `WhereView.traces`. A key that is no valid
+  `TraceKey` is never coarsened: `lower_outcome` leaves it in `Lowered.kept_traces`, the family hook in the typed outcome, where
+  `Engine::settle_social` finds it by the same `lower_trace` and records the gap `world.acts.social` (`<class>:trace:<kind>`). A bad
+  key in a class table, the play/art/faith variant lists included, fails the family build (tests `traces_keep_their_exact_key`,
+  `a_staged_act_lays_its_exact_trace_keys`, `a_bad_trace_key_of_a_class_or_a_variant_fails_the_build`; we-world
+  `a_trace_without_a_valid_key_is_a_gap`, we-acts-social `lower_trace_refuses_a_key_that_is_no_trace_key`). The trace also carries the
+  sense of its row in the family trace table (`family::trace_channel`), and the class-table path gives it the lifetime the typed
+  engine would (test `generic_traces_keep_the_life_and_sense_of_their_family`).
+- PARTLY: item 3 - now lowered by `contract.rs`: Stress mood (`SocEffect::Mood` carries the contract `MoodAxis`,
+  re-exported from `common`; we-mind sends it to `mood.stress_add`), Owner of
+  an item (`Effect::ItemOwner`, also to nobody) and, in `lower_outcome_in`, open states of items and of other things
+  (`Effect::EntityState`; place states stay `PlaceState`, closed item keys `ItemState`, a plain "hidden"
+  `ItemHidden`). `IdSource` / `SeqIds` are re-exported from we-contracts. we-sim applies the new effects.
+  Still kept in `Lowered.kept` even with a context: Estimate, Perceive, Rehearse, Record, Fx, Request, goods obligations and
+  goods settlements, a money settlement whose obligation `IdSource` does not know, states that are cleared or carry values
+  (except a plain "hidden"), every state flag of an actor (in_water, swept, riding...: he has several at once, and `EntityState`
+  holds one per entity), unfinished moves and moves to anything but a place, unknown need keys, rows whose key is no valid
+  contract key, things made with no known place, things made on something (except a text written on an item), and mind rows (tie, mood, skill, need,
+  knowledge) of an actor that is not a person.
+- NOTE: we-world does not call `lower_outcome` / `lower_outcome_in`. It takes the typed outcome (`take_outcome`) and
+  `dispatch/social.rs` routes Mood, Tie, an Owner given up to nobody, a plain "hidden" of an item (set and cleared) and Known
+  through `contract::lower_one`; a row it cannot route is the gap `world.acts.social`. A heard fact ("said.p2.oath", "gift.p2")
+  names its teller, whom `known_teller` reads from the key; without one the knowledge store refuses it. Inferred facts
+  ("reckon:*") carry no bases and are refused too (gap `world.acts.social.apply`).
+- NOTE: the audience rows of a play/art/faith act reach who watches it (we-world test `a_full_rite_relieves_its_audience`,
+  DECISIONS.md 27).
+- NOTE: what produces these rows in a running world. Only play/art/faith is staged, and `paf::resolve` writes its moods as symbolic
+  rows (`Fx{what: "mood", key: "p" | "a" | "stress"}`), never as `SocEffect::Mood`. we-world `fx_mood` gives each step its size
+  (DECISIONS.md, "One step of a symbolic mood row") and sends it to the mind, so a staged act moves stress (test
+  `a_play_art_faith_act_relieves_stress`). The omen of a divination is no mood axis and stays a gap. The talk engine, the only
+  one that writes `SocEffect::Mood` itself (pleasure only), is not staged (item 2), and neither are the engines that write actor flags.
+- NOTE: `family::lower_act` leaves a State row with values (who stole it, when) in the typed outcome; the world records it as the gap
+  `world.acts.social` (`<class>:state`, we-world test `a_social_state_with_values_is_a_gap`). It also leaves there the flags of an
+  actor (the same gap, test `flags_of_an_actor_are_gaps`), "hidden" of an item, a fact with values or not seen, and an item put
+  in another slot than the hand.
+- NOTE: things_exchange give, lend and return keep the owner (`ClassMeta.keep_owner`, s13 6.3.7; we-world test
+  `only_a_gift_of_an_own_thing_changes_its_owner`). A lend on the class-table path still records no debt.
+  `talk_society.negotiate` has no `exchange` step, so it moves nothing. A class-table `buy` brings the thing to the actor and makes
+  it his (`ClassMeta.to_actor`; test `buying_brings_the_thing_and_negotiating_does_not`). It is refused with `thing.none` when the frame names no person as the
+  seller (role recipient; a shop included) or when the thing is not owned by a named seller (role patient; tests
+  `a_purchase_needs_a_seller_whose_thing_it_is`, we-world `a_purchase_from_nobody_is_refused`). A class-table `sell` of a thing of a
+  third person is a `Stole` with him as the victim (s13 6.3.4; `ClassMeta.sells`, tests
+  `selling_a_thing_of_somebody_else_is_a_theft_from_the_owner`, we-world `selling_a_thing_of_a_third_person_is_a_theft_from_him`). The stake of a game goes into the
+  winner's hand with its ownership, unless it belongs to somebody who does not play (DECISIONS.md 27; test `the_stake_of_a_game_goes_to_the_winner`).
+- OPEN: until the things family is staged, a class-table `buy` or `sell` moves no money, and `barter` does not hand over the
+  `material`. A purchase from a shop is refused instead of delegated to the shop `buy` (s13 6), and the seller must own the thing,
+  because the generic facts do not tell who holds it (s13 6.3.1 `seller_has`).
+- NEW, item 13 - **we-contracts: clearing an entity state.** `Effect::EntityState` only sets a key, so a State row with `on: false` has no
+  contract form and stays kept.
+- NOTE: the state a core act leaves on a person or a place ("groomed", "clean") is stored in the world and is in the facts of the
+  next act that names him or it (we-world test `the_state_of_a_person_and_of_a_place_is_read_by_the_next_act`).
+- RESOLVED (merge 3261b2d; C5): `family::actor_of` no longer falls back to `PersonId(0)`. It returns the Myself entity, else the doer of the core
+  outcome's own effects, else None. With None the hooks find no staged act and lay no trace (tests
+  `generic_traces_name_the_actor_or_nobody`, `hooks_without_an_actor_find_no_staging`). Telling the hook its actor and the
+  roll number n is still requested (requests/we-acts-material.md 10).
+- NEW, item 12 - **we-acts: typed rows of an act that becomes a long process.** The staged engine runs when the act starts. A process
+  keeps only its `ActEffect` rows until the work is done, so nothing holds the family's moods and ties (and the other rows with no
+  `ActEffect`) until then. They are not applied at the start: each is the gap `world.acts.social` (`<class>:going:<row>`, test
+  `a_going_act_moves_no_mood_yet`; dispatched: `a_dispatched_long_act_moves_no_mood_at_its_start`). Request: a process that carries the typed outcome (or `ActEffect` variants for Mood and Tie),
+  handed back when it finishes or is interrupted.
+- OPEN: items 2, 3 (the kept rows above), 6, 11, 12, 13.

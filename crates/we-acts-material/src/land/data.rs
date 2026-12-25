@@ -7,6 +7,7 @@
 //! 10-20); hand tool masses; MET from the Compendium of Physical Activities (Ainsworth et al.);
 //! 1 MET = 1 kcal/kg/h.
 
+use crate::common::Sense;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -398,16 +399,31 @@ pub const OPS: &[&str] = &[
 pub const PATIENTS: &[&str] = &["plot", "tree", "forage", "creature", "herd", "carcass", "trap", "water", "tracks", "place", "self", "person", "item:sheaves"];
 
 impl LaData {
-    pub fn parse() -> Result<LaData, String> {
-        let c: ClassesFile = serde_json::from_str(CLASSES_JSON).map_err(|e| format!("land classes: {e}"))?;
-        Ok(LaData {
+    /// Parse the class and the trace table with the other embedded tables; an inconsistent set
+    /// ('validate') is an error.
+    pub fn parse(classes: &str, traces: &str) -> Result<LaData, String> {
+        let c: ClassesFile = serde_json::from_str(classes).map_err(|e| format!("land classes: {e}"))?;
+        let d = LaData {
             classes: c.classes,
             crops: serde_json::from_str(CROPS_JSON).map_err(|e| format!("land crops: {e}"))?,
             beasts: serde_json::from_str(BEASTS_JSON).map_err(|e| format!("land beasts: {e}"))?,
             forage: serde_json::from_str(FORAGE_JSON).map_err(|e| format!("land forage: {e}"))?,
             tools: serde_json::from_str(TOOLS_JSON).map_err(|e| format!("land tools: {e}"))?,
-            traces: serde_json::from_str(TRACES_JSON).map_err(|e| format!("land traces: {e}"))?,
-        })
+            traces: serde_json::from_str(traces).map_err(|e| format!("land traces: {e}"))?,
+        };
+        let errs = d.validate();
+        if errs.is_empty() {
+            Ok(d)
+        } else {
+            Err(errs.join("; "))
+        }
+    }
+
+    /// The row of a trace kind and its sense; a kind without a row, or a sense that is none, is an error.
+    pub fn trace_row(&self, kind: &str) -> Result<(&TraceKind, Sense), String> {
+        let row = self.traces.kinds.get(kind).ok_or_else(|| format!("unknown trace {kind}"))?;
+        let sense = Sense::of(&row.sense).ok_or_else(|| format!("trace {kind}: unknown sense {:?}", row.sense))?;
+        Ok((row, sense))
     }
 
     pub fn validate(&self) -> Vec<String> {
@@ -455,6 +471,8 @@ impl LaData {
                 e.push(format!("{k}: job without job_min"));
             }
         }
+        // Every row, and the trace the engine itself leaves (a wounded animal's blood, 'land::ops').
+        e.extend(self.traces.kinds.keys().map(String::as_str).chain(["blood"]).filter_map(|t| self.trace_row(t).err()));
         for (k, s) in &self.beasts.species {
             if crate::common::difficulty_of(&s.stalk).is_none() {
                 e.push(format!("{k}: unknown stalk {}", s.stalk));
@@ -474,7 +492,7 @@ static DATA: OnceLock<Result<LaData, String>> = OnceLock::new();
 /// The embedded tables.
 #[allow(clippy::panic)]
 pub fn data() -> &'static LaData {
-    match DATA.get_or_init(LaData::parse) {
+    match DATA.get_or_init(|| LaData::parse(CLASSES_JSON, TRACES_JSON)) {
         Ok(d) => d,
         Err(e) => panic!("embedded land tables are invalid: {e}"),
     }

@@ -28,11 +28,15 @@ use we_mind::person::money::{Accounts, Stock};
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, MindState, ObligationStore, TieBook};
 
-/// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1"). 2: `PlanExt` lost the
-/// counters `ate_kcal` and `drank_ml`, which a format-1 save would drop in silence, and the
-/// checks and contests of acts roll under `we_checks::resolve::act_key`, so a world continued
-/// from a format-1 save would get other dice than the build that wrote it.
-pub const SAVE_FORMAT: u32 = 2;
+/// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1"). 2: a stored trace carries its
+/// exact key and its sense (`TraceRec.key`, `TraceRec.channel`) and the state has `WorldState::entity_states` and
+/// `WorldState::attached`, so a format-1 state with traces cannot be read and a format-1 reader would lose the open
+/// entity states and what is attached. 3: `SiteState.hazard_site` carries the required `Site.t_cold_c` and a displaced
+/// person the home place it lost (`Displaced.home`), so a format-2 state with a hazard site cannot be read
+/// (DECISIONS 29). 4: `PlanExt` lost the counters `ate_kcal` and `drank_ml`, which an older save would drop in
+/// silence, and the checks and contests of acts roll under `we_checks::resolve::act_key`, so a world continued from
+/// an older save would get other dice than the build that wrote it.
+pub const SAVE_FORMAT: u32 = 4;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
 
@@ -178,7 +182,7 @@ pub struct PlanExt {
     pub last_drink: i64,
     pub woke: i64,
     /// End, in minutes of the body's clock, of the last sleep the off-screen day gave this person
-    /// (`daily::live_until`). Only that sleep is broken off when a controller is asked (DECISIONS.md 30).
+    /// (`daily::live_until`). Only that sleep is broken off when a controller is asked (DECISIONS.md 35).
     #[serde(default)]
     pub night_until: Option<f64>,
     pub last_wash: i64,
@@ -358,6 +362,14 @@ impl SiteState {
     pub fn clock(&self, epoch: Epoch) -> DayClock {
         crate::time::site_clock(epoch.origin, self.day_min, self.lon)
     }
+    /// \[NEW\] (DECISIONS 29) The instant on the minute scale of the site's hazard ledger
+    /// (`HazardEvent.start`, `BurningPlace.until`): local day times the day length plus the minute of
+    /// that day, on the site's own clock, as the daily step stamps its events. Never the world
+    /// minute: the two differ by the epoch and by the longitude of the site.
+    pub fn ledger_minute(&self, epoch: Epoch, at: Instant) -> i64 {
+        let l = self.clock(epoch).local(at);
+        l.day.0 * i64::from(l.day_minutes) + i64::from(l.minute)
+    }
 }
 
 /// Action counter and idempotency keys (w1 3.7.1).
@@ -398,6 +410,15 @@ pub struct WorldState {
     /// Named states of places set by acts (`Effect::PlaceState`, e.g. "fire.lit") \[NEW\].
     #[serde(default)]
     pub place_states: BTreeMap<we_core::id::PlaceId, we_contracts::keys::StateKey>,
+    /// Open state keys of other entities set by acts (`Effect::EntityState`, e.g. a rope "tied")
+    /// \[NEW\] (requests REQ-ACTS-2). Written as pairs: an entity id is not a JSON map key.
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    pub entity_states: BTreeMap<we_contracts::actions::EntityId, we_contracts::keys::StateKey>,
+    /// Things an act attached to another (key "attached" of `Effect::EntityState`) until they are
+    /// detached or mended \[NEW\]. Kept apart from `entity_states`: it holds next to the condition of the
+    /// thing (cut, wet).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub attached: std::collections::BTreeSet<we_core::id::ItemId>,
     /// Scene-scale marks: doors, holds, concealment, lies, signals, texts, forced states and
     /// external processes (see `marks`) \[NEW\].
     #[serde(default)]
@@ -461,8 +482,17 @@ impl WorldState {
             lod: Table::new(),
             act: ActState::default(),
             place_states: BTreeMap::new(),
+            entity_states: BTreeMap::new(),
+            attached: Default::default(),
             marks: Default::default(),
         }
+    }
+
+    /// Takes an item out of the registry together with its open state key and its place in `attached`.
+    pub fn remove_item(&mut self, id: we_core::id::ItemId) -> Option<we_contracts::items::Item> {
+        self.entity_states.remove(&we_contracts::actions::EntityId::Item(id));
+        self.attached.remove(&id);
+        self.items.remove(id)
     }
 
     /// Canonical JSON bytes of the whole state: the snapshot (ARCHITECTURE.md 8.2).
@@ -470,13 +500,19 @@ impl WorldState {
         canon::to_canon_bytes(self).map_err(|e| SimError::Snapshot(e.to_string()))
     }
 
-    /// Restores a snapshot; another save format is refused (w1 3.32.1).
+    /// Restores a snapshot; another save format is refused (w1 3.32.1). The number is read before
+    /// the state is decoded: canonical JSON sorts `acts` before `format`, so a full decode would
+    /// refuse an old state by the first field it lacks and not by its format.
     pub fn restore(bytes: &[u8]) -> SimResult<WorldState> {
-        let st: WorldState = canon::from_json_bytes(bytes).map_err(|e| SimError::Snapshot(e.to_string()))?;
-        if st.format != SAVE_FORMAT {
-            return Err(SimError::Snapshot(format!("format {} is not {}", st.format, SAVE_FORMAT)));
+        #[derive(Deserialize)]
+        struct FormatOnly {
+            format: u32,
         }
-        Ok(st)
+        let FormatOnly { format } = canon::from_json_bytes(bytes).map_err(|e| SimError::Snapshot(e.to_string()))?;
+        if format != SAVE_FORMAT {
+            return Err(SimError::Snapshot(format!("format {format} is not {SAVE_FORMAT}")));
+        }
+        canon::from_json_bytes(bytes).map_err(|e| SimError::Snapshot(e.to_string()))
     }
 
     /// BLAKE2b-128 of the canonical snapshot (w1 3.32.1).
@@ -486,8 +522,18 @@ impl WorldState {
 
     /// Records a gap once; returns the event the first time.
     pub fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) -> Option<SimEvent> {
-        let text = format!("{code}:{about}");
-        if self.gaps.report(Gap::new(code).about(about)) { Some(SimEvent::Gap { code: text }) } else { None }
+        self.report_gap(Gap::new(code).about(about))
+    }
+
+    /// \[NEW\] Records a gap whose code is only known at run time (a missing input noted by a scene
+    /// link) once; returns the event the first time. Only for missing inputs (`we_core::gap`): the
+    /// log is saved with the world and drops repeats, so it is no record of what people did.
+    pub fn report_gap(&mut self, gap: Gap) -> Option<SimEvent> {
+        let code = match &gap.subject {
+            Some(about) => format!("{}:{about}", gap.code),
+            None => gap.code.to_string(),
+        };
+        self.gaps.report(gap).then_some(SimEvent::Gap { code })
     }
 
     /// Adds a site (idempotent by id: an existing site is kept).
@@ -658,19 +704,95 @@ impl WorldState {
 #[cfg(test)]
 mod save_format_tests {
     use super::*;
+    use we_contracts::effect::TraceKind;
+    use we_contracts::keys::TraceKey;
+    use we_contracts::scales::Channel;
 
-    /// A format-1 save (`PlanExt` with the intake counters, act dice under the old key) still
+    /// A save of format 1 or 3 (`PlanExt` with the intake counters, act dice under the old key) still
     /// decodes, so only its number can refuse it.
     #[test]
-    fn a_format_1_save_is_refused_by_its_format() {
+    fn an_older_save_is_refused_by_its_format() {
         let st = WorldState::new(WorldSeed(7), Instant::at_minute(0));
         let bytes = st.snapshot().expect("snapshot");
         let back = WorldState::restore(&bytes).expect("this build's own format");
         assert_eq!(back.snapshot().expect("snapshot"), bytes);
         let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        old["format"] = 1.into();
-        let old = serde_json::to_vec(&old).expect("bytes");
-        assert_eq!(WorldState::restore(&old).err(), Some(SimError::Snapshot(format!("format 1 is not {SAVE_FORMAT}"))));
+        for format in [1, 3] {
+            old["format"] = format.into();
+            let old = serde_json::to_vec(&old).expect("bytes");
+            assert_eq!(WorldState::restore(&old).err(), Some(SimError::Snapshot(format!("format {format} is not {SAVE_FORMAT}"))));
+        }
+    }
+
+    fn refusal(state: &serde_json::Value) -> String {
+        match WorldState::restore(&serde_json::to_vec(state).expect("bytes")) {
+            Ok(_) => panic!("the state was accepted"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn an_old_state_is_refused_by_its_format_number() {
+        let now = Instant::at_minute(0);
+        let mut st = WorldState::new(WorldSeed(1), now);
+        let old_format = format!("format 1 is not {SAVE_FORMAT}");
+        // Without traces every field of a format-1 state still decodes: only the number tells.
+        let mut bare = serde_json::from_slice::<serde_json::Value>(&st.snapshot().expect("snapshot")).expect("json");
+        bare["format"] = serde_json::json!(1);
+        let msg = refusal(&bare);
+        assert!(msg.contains(&old_format), "{msg}");
+        // A format-1 trace has no key: the state no longer decodes and is still refused by number.
+        st.acts.traces.add(PlaceId(77), TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, ActorId::Person(PersonId(5)), now, we_acts::FamilyId::core(), Some(we_core::time::Span::std_days(3)), we_contracts::simple::SimpleValue::NULL);
+        let bytes = st.snapshot().expect("snapshot");
+        assert_eq!(WorldState::restore(&bytes).expect("this format").acts, st.acts);
+        let mut keyless = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
+        let places = keyless["acts"]["traces"]["by_place"].as_object_mut().expect("places");
+        for trace in places.values_mut().flat_map(|l| l.as_array_mut().expect("traces")) {
+            assert!(trace.as_object_mut().expect("trace").remove("key").is_some());
+        }
+        let msg = refusal(&keyless);
+        assert!(msg.contains("missing field `key`"), "{msg}");
+        keyless["format"] = serde_json::json!(1);
+        let msg = refusal(&keyless);
+        assert!(msg.contains(&old_format), "{msg}");
+    }
+}
+
+#[cfg(test)]
+mod remove_item_tests {
+    use super::*;
+    use we_contracts::actions::EntityId;
+    use we_contracts::keys::StateKey;
+    use we_core::id::{CellId, ItemId};
+
+    /// The gear bridge drops extra items through `remove_item`: no open state outlives its item.
+    #[test]
+    fn dropped_extra_gear_leaves_no_open_state() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        let mut st = WorldState::new(WorldSeed(6), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        let mut init = PersonInit::new("p0", site);
+        init.age = Some(30.0);
+        let who = st.add_person(&or, init).expect("person").0;
+        let ropes = |st: &mut WorldState, n: u32| -> Vec<ItemId> {
+            st.people.get_mut(who).expect("person").ext.gear = BTreeMap::from([("rope".to_string(), n)]);
+            crate::gear::materialize_items(st, who);
+            st.items.on(ActorId::Person(who)).iter().map(|i| i.id).collect()
+        };
+        let two = ropes(&mut st, 2);
+        assert_eq!(two.len(), 2);
+        let tied = StateKey::new("tied").expect("key");
+        for id in &two {
+            st.entity_states.insert(EntityId::Item(*id), tied.clone());
+            st.attached.insert(*id);
+        }
+        let left = ropes(&mut st, 1);
+        assert_eq!(left.len(), 1);
+        // Only the rope still carried keeps its state and stays attached.
+        assert_eq!(st.entity_states, BTreeMap::from([(EntityId::Item(left[0]), tied)]));
+        assert_eq!(st.attached.into_iter().collect::<Vec<_>>(), left);
     }
 }
 

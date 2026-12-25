@@ -1,12 +1,12 @@
 //! Food binding, judgement, cost, outcome and offer (s12 3.1.3 - 3.1.5).
 
-use super::data::{data, FoodClass};
+use super::data::{data, FoodClass, TraceDef};
 use super::*;
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::actions::EntityId;
-use we_contracts::scales::Role;
+use we_contracts::scales::{MoodAxis, Role};
 use we_core::id::ActorId;
 use we_core::scale::Degree;
 
@@ -886,7 +886,17 @@ impl Out<'_> {
     }
 }
 
+/// Sense and lifetime (h) of a trace key; a key without a row, or a sense that is none, is an error.
+fn trace_row(table: &BTreeMap<String, TraceDef>, key: &str) -> Result<(Sense, f64), String> {
+    let d = table.get(key).ok_or_else(|| format!("unknown trace {key}"))?;
+    let sense = Sense::of(&d.sense).ok_or_else(|| format!("trace {key}: unknown sense {:?}", d.sense))?;
+    Ok((sense, d.fade_h))
+}
+
 /// outcome(verdict, degree, facts, dice) (s12 3.1.5).
+///
+/// # Panics
+/// On a class trace without a valid row, as `data()` does: `FoodData::parse` refuses such tables.
 pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice: &dyn Dice) -> FoodOutcome {
     let cls = v.class.as_str();
     let c = class(cls);
@@ -1168,7 +1178,7 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             o.ingest(EntityId::Actor(me), "", s, m, share);
             o.consume(false, p, Some(m));
             if s.has(FoodLabel::Burnt) {
-                o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: "p".into(), delta: -5 });
+                o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: MoodAxis::Pleasure, delta: -5 });
             }
         }
         ("drink", Some(p), Some(s)) => {
@@ -1249,7 +1259,7 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             o.now.push(MatEffect::PoisonCut { who: EntityId::Actor(me), share: data().spoil.spit_cut });
         }
         "vomit" => {
-            o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: "p".into(), delta: -10 });
+            o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: MoodAxis::Pleasure, delta: -10 });
             if let Some(p) = &facts.actor.poison {
                 if (facts.now_min - p.from_min) as f64 <= data().spoil.vomit_window_min {
                     let r = dice.die(":vomit", 100).unwrap_or(100);
@@ -1274,14 +1284,11 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
     // Traces (none on partial, except cut and butcher).
     if kind != "partial" || ["cut", "butcher"].contains(&cls) {
         for t in c.map(|c| c.traces.as_slice()).unwrap_or(&[]) {
-            let def = data().traces.get(t);
-            o.now.push(MatEffect::Trace {
-                place: facts.place.id.clone(),
-                kind: t.clone(),
-                sense: def.and_then(|d| d.sense.as_deref()).and_then(Sense::of).unwrap_or(Sense::Sight),
-                fade_h: def.map_or(24.0, |d| d.fade_h),
-                by: me,
-            });
+            let (sense, fade_h) = match trace_row(&data().traces, t) {
+                Ok(row) => row,
+                Err(e) => panic!("embedded food tables are invalid: class {cls}: {e}"),
+            };
+            o.now.push(MatEffect::Trace { place: facts.place.id.clone(), kind: t.clone(), sense, fade_h, by: me });
         }
     }
     for q in &v.quals {
@@ -1407,5 +1414,42 @@ fn push_row(rows: &mut Vec<ActionOption>, cls: &str, fr: &FoodFrame, facts: &Foo
     let row = ActionOption { family: FOOD.into(), class: cls.into(), bindings: v.frame.roles.clone(), rank };
     if !rows.iter().any(|r| r.class == row.class && r.bindings == row.bindings) {
         rows.push(row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::food::data::{FoodData, CLASSES_JSON, FOODS_JSON, SPOIL_JSON, TOOLS_JSON};
+
+    #[test]
+    fn a_trace_without_a_valid_row_is_an_error_not_a_sight_of_a_day() {
+        let row = |sense: &str| TraceDef { sense: sense.into(), fade_h: 48.0 };
+        let table: BTreeMap<String, TraceDef> = [("vomit".to_string(), row("smell")), ("odd".to_string(), row("taste"))].into();
+        assert_eq!(trace_row(&table, "vomit"), Ok((Sense::Smell, 48.0)));
+        assert!(trace_row(&table, "vomitt").unwrap_err().contains("vomitt"));
+        assert!(trace_row(&table, "odd").unwrap_err().contains("taste"));
+    }
+
+    #[test]
+    fn every_class_trace_has_a_row_and_a_misspelled_one_is_refused_at_load() {
+        for (id, c) in &data().classes {
+            for t in &c.traces {
+                assert!(trace_row(&data().traces, t).is_ok(), "{id}: {t}");
+            }
+        }
+        let mut classes: serde_json::Value = serde_json::from_str(CLASSES_JSON).unwrap();
+        classes["classes"]["vomit"]["traces"] = serde_json::json!(["vomitt"]);
+        let err = FoodData::parse(FOODS_JSON, TOOLS_JSON, &classes.to_string(), SPOIL_JSON).unwrap_err();
+        assert!(err.contains("class vomit: unknown trace vomitt"), "{err}");
+    }
+
+    #[test]
+    fn an_outcome_lays_the_table_sense_and_lifetime() {
+        let facts = FoodFacts::new(FoodActor::human(ActorId::Person(we_core::id::PersonId(1))));
+        let v = judge(&FoodFrame::new("vomit"), &facts).unwrap();
+        let out = outcome(&v, None, &facts, &NoDice);
+        let laid: Vec<_> = out.effects.iter().filter_map(|e| if let MatEffect::Trace { kind, sense, fade_h, .. } = e { Some((kind.as_str(), *sense, *fade_h)) } else { None }).collect();
+        assert_eq!(laid, [("vomit", Sense::Smell, 48.0)]);
     }
 }

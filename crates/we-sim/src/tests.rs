@@ -18,7 +18,7 @@ pub(crate) struct Mild;
 impl WeatherOracle for Mild {
     fn at(&self, lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
         let h = (at.minute().0.rem_euclid(1440)) as f64 / 60.0;
-        Some(WeatherSample { air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3, rh: 0.6, wind_m_s: 2.0, cloud: 0.4, precip_mm_h: 0.0, snow_mm_h: 0.0 })
+        Some(WeatherSample { air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3, rh: 0.6, wind_m_s: 2.0, cloud: 0.4, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })
     }
 }
 

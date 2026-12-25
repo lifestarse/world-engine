@@ -350,7 +350,7 @@ impl<'a> Mind<'a> {
     }
 
     /// s08 3.2.4, except that a replaced value is not believed while what replaced it is remembered
-    /// (DECISIONS.md 29).
+    /// (DECISIONS.md 34).
     pub(crate) fn belief(&self, fact: &FactId, t: Instant) -> Option<Belief> {
         let bucket = self.mem.records.get(fact)?;
         let recs: Vec<&Record> = bucket.iter().filter(|r| r.t <= t).collect();
@@ -384,7 +384,7 @@ impl<'a> Mind<'a> {
             }
             let v = self.remembered(r, dist);
             // [NEW] Judged against the recorded value of the final record: a blurred former value goes
-            // too, and a refuted theory (same value) stays (DECISIONS.md 29).
+            // too, and a refuted theory (same value) stays (DECISIONS.md 34).
             let fin = final_of(*r);
             if fin.id != r.id && self.state_sub(fin, sub).0 && v.canonical() != fin.value.canonical() {
                 continue;

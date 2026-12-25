@@ -550,7 +550,13 @@ fn mean_motion_calibration_feeds_the_model() {
     assert!((dl - 1.5 * n0 * 2e-4 * 100.0).abs() < 1e-9, "{dl}");
     assert_eq!(StarSystem::from_json(&cal.to_json().unwrap()).unwrap(), cal);
     assert!(sys.with_mean_motion_calibration(&[("Vulcan".to_string(), 1.0)].into_iter().collect()).is_err());
-    assert!(sys.with_mean_motion_calibration(&[(name, f64::NAN)].into_iter().collect()).is_err());
+    // A scale must be finite and > 0, as in `NBodyOpts::a_scale`.
+    for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        match sys.with_mean_motion_calibration(&[(name.clone(), bad)].into_iter().collect()) {
+            Err(crate::error::AstroError::Invalid(e)) => assert_eq!(e.field, "a_scale", "{bad}"),
+            other => panic!("scale {bad}: {other:?}"),
+        }
+    }
 }
 
 #[test]

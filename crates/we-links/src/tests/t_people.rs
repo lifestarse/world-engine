@@ -1,7 +1,7 @@
 use crate::attend;
 use crate::creatures::{self, Reaction};
 use crate::fixtures::*;
-use crate::ids::{ActionId, PortId, Target};
+use crate::ids::{ActionId, LinkId, PortId, Target};
 use crate::registry::{LinkWorld, PortCall, Primitive};
 use crate::scene::{BeastInfo, Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use crate::social::{self, SideGuess};
@@ -557,6 +557,7 @@ fn creature_reactions_follow_the_rule_order() {
     let e2 = reg().resolve(&mut s, &Moves::new()).unwrap();
     let n = |e: &[crate::scene::SceneEvent]| e.iter().filter(|x| matches!(&x.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks")).count();
     assert_eq!((n(&e1), n(&e2)), (1, 0));
+    assert!(!s.diag.iter().any(|d| d.link == LinkId::Creatures), "an attack is an event, not a gap: {:?}", s.diag);
 }
 
 fn waist_water(s: &mut Scene, depth_m: f64) {

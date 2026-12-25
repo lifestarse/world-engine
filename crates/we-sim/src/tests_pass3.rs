@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use we_contracts::effect::{Effect, ThingSpec};
 use we_contracts::keys::{PolityId, SpecKey, StateKey};
-use we_contracts::scales::{ItemKind, ItemState, Posture};
+use we_contracts::scales::{Channel, ItemKind, ItemState, Posture};
 use we_core::event::Scope;
 use we_core::id::{ActorId, CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::sched::Lod;
@@ -76,6 +76,46 @@ fn cataclysm_onset_is_reported_once_and_is_deterministic() {
     assert!(!ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")));
 }
 
+/// spec-mind-perc:F4: who survives a day of deadly cataclysm is frightened by the chance of death
+/// it was, 100 x (1 - exp(-H)) with H the day's integrated hazard (times `HOME_SHELTER` for a person
+/// with a home), or by the panic floor (90) when the fear save fails; without a schedule nobody is.
+#[test]
+fn cataclysm_survivors_are_frightened() {
+    // The integrated hazard of the day and the (has a home, fear) of every survivor.
+    let run = |cw: Option<Arc<we_hazards::cataclysm::CataclysmWorld>>| -> (f64, Vec<(bool, f64)>) {
+        use we_hazards::cataclysm::{years_of, Detail, Shelter};
+        let mut or = WorldOracles::bare();
+        or.cataclysm = cw;
+        let (mut st, ids) = small_world(4, &or, 40);
+        for (i, pid) in ids.iter().enumerate() {
+            st.people.get_mut(*pid).expect("p").ext.home = (i % 2 == 0).then_some(PlaceId(900 + i as u64));
+        }
+        let s = st.sites.get(site()).expect("site");
+        let (clock, lat, lon) = (s.clock(st.epoch), s.lat, s.lon);
+        let day = clock.local(st.now).day;
+        let (from, at) = (clock.day_start(day), clock.day_start(we_core::time::LocalDay(day.0 + 1)));
+        // The world has no time before its epoch: the first day starts there.
+        let (t0, t1) = (years_of(&st.epoch, from).max(0.0), years_of(&st.epoch, at));
+        let hazard: f64 = or.cataclysm.as_ref().map_or(0.0, |cw| cw.day_at(lat, lon, t0, t1, Detail::Near, &Shelter::default()).expect("day").exposure.iter().map(|x| x.integrated_hazard).sum());
+        crate::hazards::cataclysm_day(&mut st, &or, site(), day, at);
+        let alive = ids.iter().filter_map(|p| st.people.get(*p)).filter(|p| p.core.alive).map(|p| (p.ext.home.is_some(), p.mind.fear.at(at.minute().0, &or.mind.morale))).collect();
+        (hazard, alive)
+    };
+    const PANIC: f64 = 90.0;
+    let (hazard, hit) = run(Some(quake_world()));
+    let fear_of = |h: f64| we_mind::mind::morale::round3(100.0 * (1.0 - we_core::math::exp(-h)));
+    let (open, sheltered) = (fear_of(hazard), fear_of(hazard * crate::hazards::HOME_SHELTER));
+    assert!(0.0 < sheltered && sheltered < open && open < PANIC, "the shelter shows in the fear: {sheltered} {open}");
+    for (home, want) in [(false, open), (true, sheltered)] {
+        let fear: Vec<f64> = hit.iter().filter(|(h, _)| *h == home).map(|(_, f)| *f).collect();
+        assert!(fear.iter().all(|f| *f == want || *f == PANIC), "home {home}: want {want} or {PANIC}, got {fear:?}");
+        assert!(fear.contains(&want), "home {home}: somebody keeps their head, want {want}, got {fear:?}");
+    }
+    let (_, calm) = run(None);
+    assert_eq!(calm.len(), 40);
+    assert!(calm.iter().all(|(_, f)| *f == 0.0), "{calm:?}");
+}
+
 #[test]
 fn engagement_tally_moves_the_war_score() {
     let or = WorldOracles::bare();
@@ -136,6 +176,101 @@ fn store_effects_are_applied_and_checked_before_writing() {
     let lit = StateKey::new("fire.lit").expect("key");
     crate::effects::apply_effects(&mut st, &or, &[Effect::PlaceState { place, from: None, to: lit.clone() }], None, at).expect("place");
     assert_eq!(st.place_states.get(&place), Some(&lit));
+}
+
+#[test]
+fn entity_state_owner_and_trace_key_are_applied() {
+    // REQ-ACTS-2: EntityState and ItemOwner reach their stores (they used to be only Routed);
+    // REQ-TRACEKEY: a trace keeps its exact key in the acts store.
+    use we_contracts::actions::EntityId;
+    use we_contracts::effect::TraceKind;
+    use we_contracts::keys::TraceKey;
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(6, &or, 2);
+    let at = st.now;
+    let (me, you) = (ActorId::Person(ids[0]), ActorId::Person(ids[1]));
+    let place = PlaceId(77);
+    let spec = ThingSpec { spec: SpecKey::new("rope").expect("key"), kind: ItemKind::Misc, mass_kg: 1.0, from: vec![], state: ItemState::Whole };
+    crate::effects::apply_effects(&mut st, &or, &[Effect::ItemMade { spec, by: me, at: place }], None, at).expect("made");
+    let item = st.items.at_place(place).first().map(|i| i.id).expect("made");
+    let tied = StateKey::new("tied").expect("key");
+    let ev = crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: None, to: tied.clone() }, Effect::ItemOwner { item, to: Some(you) }], None, at).expect("apply");
+    assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::Applied { .. })).count(), 2, "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, SimEvent::Routed { .. })), "{ev:?}");
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), Some(&tied));
+    assert_eq!(st.items.get(item).and_then(|i| i.owner), Some(you));
+    // The expected state is checked before anything is written; an unknown item refuses the batch.
+    let loose = StateKey::new("loose").expect("key");
+    let bad = [Effect::ItemOwner { item, to: None }, Effect::EntityState { entity: EntityId::Item(item), from: Some(loose.clone()), to: tied.clone() }];
+    assert!(crate::effects::apply_effects(&mut st, &or, &bad, None, at).is_err());
+    assert_eq!(st.items.get(item).and_then(|i| i.owner), Some(you));
+    assert!(crate::effects::apply_effects(&mut st, &or, &[Effect::ItemOwner { item: we_core::id::ItemId(987_654), to: None }], None, at).is_err());
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: Some(tied), to: loose.clone() }], None, at).expect("untie");
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), Some(&loose));
+    // One state per thing: a newer closed state replaces the open key, and the precheck knows it.
+    let wet = Effect::ItemState { item, from: None, to: ItemState::Wet };
+    let stale = Effect::EntityState { entity: EntityId::Item(item), from: Some(loose.clone()), to: loose.clone() };
+    assert!(crate::effects::apply_effects(&mut st, &or, &[wet.clone(), stale], None, at).is_err());
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), Some(&loose));
+    crate::effects::apply_effects(&mut st, &or, &[wet], None, at).expect("wet");
+    assert_eq!(st.entity_states.get(&EntityId::Item(item)), None);
+    // An unknown person has no state.
+    let nobody = EntityId::Actor(ActorId::Person(we_core::id::PersonId(987_654)));
+    assert!(crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: nobody, from: None, to: loose.clone() }], None, at).is_err());
+    // A used-up thing leaves no state behind.
+    let rag = ThingSpec { spec: SpecKey::new("rag").expect("key"), kind: ItemKind::Misc, mass_kg: 1.0, from: vec![], state: ItemState::Whole };
+    crate::effects::apply_effects(&mut st, &or, &[Effect::ItemMade { spec: rag.clone(), by: me, at: place }], None, at).expect("rag");
+    let old = st.items.at_place(place).iter().map(|i| i.id).find(|i| *i != item).expect("rag");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(old), from: None, to: loose.clone() }, Effect::ItemMade { spec: ThingSpec { from: vec![old], ..rag }, by: me, at: place }], None, at).expect("used");
+    assert!(st.items.get(old).is_none());
+    assert_eq!(st.entity_states.get(&EntityId::Item(old)), None);
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: None, to: loose.clone() }], None, at).expect("loose again");
+    let attached = StateKey::new("attached").expect("key");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::EntityState { entity: EntityId::Item(item), from: None, to: attached }], None, at).expect("attached");
+    // Both stores survive a snapshot round trip.
+    let back: WorldState = serde_json::from_slice(&st.snapshot().expect("snapshot")).expect("restore");
+    assert_eq!(back.entity_states, st.entity_states);
+    assert_eq!(back.entity_states.get(&EntityId::Item(item)), Some(&loose), "attached holds next to the open state");
+    assert!(back.attached.contains(&item) && back.attached == st.attached);
+    let key = TraceKey::new("rope_bits").expect("key");
+    crate::effects::apply_effects(&mut st, &or, &[Effect::Trace { place, kind: TraceKind::Debris, key: key.clone(), channel: Channel::Smell, by: me, life: we_core::time::Span::hours(1) }], None, at).expect("trace");
+    let alive = st.acts.traces_at(place, at, None);
+    assert_eq!(alive.len(), 1);
+    assert_eq!((alive[0].0.kind, &alive[0].0.key, alive[0].0.channel), (TraceKind::Debris, &key, Channel::Smell));
+}
+
+#[test]
+fn an_interrupt_from_outside_leaves_each_trace_once() {
+    // The acts store lays the traces of a process it stops (s11 3.10); the report of that stop must not
+    // lay them a second time.
+    use we_contracts::effect::{ProcessOp, TraceKind};
+    use we_contracts::keys::{ClassId, TraceKey};
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(6, &or, 1);
+    let at = st.now;
+    let me = ActorId::Person(ids[0]);
+    let place = PlaceId(77);
+    let key = TraceKey::new("sweepings").expect("key");
+    let frame = we_contracts::acts::ActFrame { cls: ClassId::new("sweep").expect("key"), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
+    let plan = we_acts::Plan { frame, steps: vec![] };
+    let trace = we_acts::ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), channel: Channel::Sight, by: me, life: Some(we_core::time::Span::hours(1)) };
+    let id = st.acts.start_process(&mut st.ids, me, plan, 90.0, Some(place), vec![trace], we_acts::FamilyId::core(), we_contracts::simple::SimpleValue::NULL, at);
+    // Some work done on a failed roll: the trace of the mishap stands when it is stopped.
+    let run = st.acts.processes.get_mut(&id).expect("going");
+    run.done_s = 1.0;
+    run.degree = Some(we_core::scale::Degree::Fumble);
+    let why = we_contracts::actions::CodeKey::new("t.stop").expect("key");
+    let op = Effect::Process { op: ProcessOp::Interrupt { id, why } };
+    let keys = |st: &WorldState| -> Vec<TraceKey> { st.acts.traces.by_place.values().flatten().map(|t| t.key.clone()).collect() };
+    // An effect does not stop a going act: the batch is refused and nothing is laid.
+    assert!(crate::effects::apply_effects(&mut st, &or, std::slice::from_ref(&op), None, at).is_err());
+    assert_eq!(st.acts.processes.get(&id).map(|p| p.state), Some(we_acts::ProcState::Going));
+    assert_eq!(keys(&st), vec![]);
+    // The acts store stops it and lays the trace; the op is then only its report.
+    st.acts.interrupt(id, at, None).expect("going");
+    crate::effects::apply_effects(&mut st, &or, &[op], None, at).expect("report");
+    assert_eq!(st.acts.processes.get(&id).map(|p| p.state), Some(we_acts::ProcState::Stopped));
+    assert_eq!(keys(&st), vec![key]);
 }
 
 #[test]

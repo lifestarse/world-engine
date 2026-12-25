@@ -36,8 +36,9 @@ scale!(
     /// \[NEW\] Union of the needs other crates may change through effects (body reserves and mind needs).
     NeedKey { Hunger => "hunger", Thirst => "thirst", Sleep => "sleep", Fatigue => "fatigue", Warmth => "warmth", Hygiene => "hygiene", Bladder => "bladder", Social => "social" });
 scale!(
-    /// Mood axes (s07: pleasure p and arousal a, permille -1000..=1000).
-    MoodAxis { Pleasure => "pleasure", Arousal => "arousal" });
+    /// Mood axes (s07: pleasure p and arousal a, permille -1000..=1000) and the stress anchor
+    /// (w1 3.11: a mood effect keyed `stress` goes to `mood.stress_add`; s07 3.3 weights the memory by dp, da, ds).
+    MoodAxis { Pleasure => "pleasure", Arousal => "arousal", Stress => "stress" });
 
 // ---------------------------------------------------------------- body: effort and speech (s01 3.6)
 
@@ -362,6 +363,11 @@ pub fn level_rank(ch: Channel, level: PerceptLevel) -> Result<usize, crate::erro
 pub fn at_least(level: PerceptLevel, need: PerceptLevel) -> bool {
     level.channel() == need.channel() && level.rank() >= need.rank()
 }
+
+/// A trace is fresh up to this share of its life (age / life, s13 5.3.5).
+pub const TRACE_FRESH: f64 = 0.25;
+/// A trace is recent up to this share of its life, then old (s13 5.3.5).
+pub const TRACE_OLD: f64 = 0.75;
 
 // ---------------------------------------------------------------- space (s01 3.11)
 

@@ -23,7 +23,8 @@ pub const FED_SHARE: f64 = 0.8;
 /// Body store of the scene.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BodyScene {
-    /// Wounds already seen per actor (new wounds raise fear once).
+    /// Wounds already seen per actor (new wounds raise fear once); the ones an actor comes in with
+    /// are noted by [`join`].
     #[serde(with = "we_contracts::validate::pairs")]
     pub seen: BTreeMap<ActorId, usize>,
     /// Body clock: world minute at scene start (w2 3.10 scene_start).
@@ -45,7 +46,7 @@ pub fn needs_pain(n: &crate::scene::NeedsSnap) -> f64 {
 
 /// Sleep level 0..5 of s06 3.2 from the sleep debt: 16 h (a normal waking span) plus the debt, against
 /// the thresholds of we-body on a 24 h day (the debt is already in such hours). It holds for a sleeper
-/// too, who still owes the debt: s06 3.21 raises his wake threshold by it (DECISIONS.md 28).
+/// too, who still owes the debt: s06 3.21 raises his wake threshold by it (DECISIONS.md 33).
 pub fn sleep_level(n: Option<&crate::scene::NeedsSnap>) -> u8 {
     use we_body::needs::{sleep_level_of, EARTH_DAY_MIN, NORM_WAKE};
     n.map_or(0, |n| sleep_level_of(n.sleep_debt_h * 60.0 + NORM_WAKE, EARTH_DAY_MIN))
@@ -57,8 +58,10 @@ fn params() -> &'static we_body::params::BodyParams {
 }
 
 /// An actor joins the scene, at its start or later (w2 3.10): his needs are noted into pain, and the
-/// wounds he brings are known, so only a wound gained in the scene raises fear. A body without needs
-/// is a gap (once per actor), never a default; a beast has none.
+/// wounds he brings are known, so only a wound taken in the scene is feared as a new one
+/// ([`fear_step`]). A body without needs is a gap (once per actor), never a default; a beast has none.
+/// Scene start does it for the cast; a host that puts an actor into a running scene calls it right
+/// after the insertion.
 pub fn join(s: &mut Scene, a: ActorId) {
     let Some(x) = s.actor_mut(a) else { return };
     let wounds = x.sheet.wounds.len();
@@ -322,6 +325,43 @@ impl Link for BodyLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{add, begin, scene, start, world};
+    use we_contracts::body::Wound;
+    use we_contracts::keys::WoundId;
+    use we_contracts::scales::{FearState, WoundKind};
+    use we_core::scale::BodyPart;
+
+    /// Review pass 4: who comes into a running scene with old grave wounds is not frightened by them,
+    /// as the cast of the scene start is not; a wound taken after the arrival is feared.
+    #[test]
+    fn wounds_brought_into_a_running_scene_are_not_new() {
+        let hurt = |s: &mut Scene, a: ActorId, id: u64| {
+            let w = Wound::new(WoundId(id), Some(BodyPart::Chest), WoundKind::Crush, 4, start());
+            s.actor_mut(a).unwrap().sheet.wounds.push(w);
+        };
+        let (mut st, mut data) = world();
+        let mut s = scene("arrivals");
+        let cast = add(&mut s, 1, 1.0, 1.0);
+        hurt(&mut s, cast, 1);
+        begin(&mut s, &mut st, &mut data);
+        assert!(fear_step(&mut s).is_empty(), "the cast knows its wounds");
+
+        let came: Vec<ActorId> = (0..30u64).map(|i| add(&mut s, i + 2, 1.0 + (i % 10) as f64, 2.0 + (i / 10) as f64)).collect();
+        for a in &came {
+            hurt(&mut s, *a, 1);
+            join(&mut s, *a);
+        }
+        assert!(came.iter().all(|a| s.body.seen.get(a) == Some(&1)), "{:?}", s.body.seen);
+        assert!(fear_step(&mut s).is_empty(), "no new wound, no fear");
+        assert!(s.actors.values().all(|x| x.fear == FearState::Steady));
+
+        for a in &came {
+            hurt(&mut s, *a, 2);
+        }
+        let ev = fear_step(&mut s);
+        let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
+        assert!(afraid > 3, "a grave new wound frightens most: {afraid}/30");
+    }
 
     #[test]
     fn widmark() {

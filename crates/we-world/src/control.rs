@@ -396,7 +396,7 @@ impl<S: EventStore> Engine<S> {
     /// feels, sees and may do is of this minute. An observation itself never steps a body. An off-screen
     /// night a driven person still lies in is broken off here, also when his body already stands at the
     /// clock. Who sleeps from exhaustion or by his own choice is busy until that sleep ends, and is not
-    /// asked before (DECISIONS.md 30). True when anybody was changed: a body moved or woke, or a sleeper
+    /// asked before (DECISIONS.md 35). True when anybody was changed: a body moved or woke, or a sleeper
     /// became busy.
     pub(crate) fn bodies_to_clock(&mut self) -> bool {
         let now = self.st.now;
@@ -885,7 +885,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// A walk of `minutes` from now is an act like every other daily verb: its effort is logged and he
-    /// is on screen until its end, so the time on the road is no off-screen rest (DECISIONS.md 30).
+    /// is on screen until its end, so the time on the road is no off-screen rest (DECISIONS.md 35).
     fn walked(&mut self, person: PersonId, minutes: i64, pace_m_s: f64) {
         use we_contracts::effect::Effect;
         use we_contracts::scales::NeedKey;

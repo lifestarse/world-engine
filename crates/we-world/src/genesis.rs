@@ -23,6 +23,7 @@ use we_core::time::{Epoch, Instant, Minute};
 use we_cosmos::assembly::{assemble_world, PlanetModel};
 use we_cosmos::life::service::LifeService;
 use we_cosmos::service::{CosmosConfig, PlanetCosmosService};
+use we_names::NameService;
 use we_perception::knowledge::seed::SEED_CONF;
 use we_perception::knowledge::{Learn, Value};
 use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
@@ -40,6 +41,10 @@ pub const BARE_LON: f64 = 10.0;
 
 /// Everything derived from the inputs (ARCHITECTURE.md 8.1 "derived oracles").
 pub struct Derived {
+    /// The one names generator of the world, shared by the society engine (settlements of the map,
+    /// people of the genesis home) and `WorldOracles.names` (everybody else). The snapshot stores its
+    /// hash (s05 8.10).
+    pub names: Arc<NameService>,
     pub model: Option<Arc<PlanetModel>>,
     pub society: Option<Arc<SocietyEngine>>,
     pub map: Option<Arc<PoliticalMap>>,
@@ -66,6 +71,12 @@ impl Derived {
     }
 }
 
+/// The names generator every world of this build runs on. It depends on neither the seed (a seed is part
+/// of each name request) nor the spec nor the configuration, which has no names section.
+pub(crate) fn world_names() -> Arc<NameService> {
+    Arc::new(NameService::default_service())
+}
+
 /// First candidate year (w1 3.2 `_first_moment`): `first_block_year` years into the block of the
 /// snapshot, one block later if that is before the snapshot.
 pub fn first_year(snapshot: f64, block: i64, into: i64) -> f64 {
@@ -89,8 +100,10 @@ pub fn derive(
     }
     spec.check()
         .map_err(|e| GenesisError::Spec(format!("{e:?}")))?;
+    let names = world_names();
     if cfg.genesis == GenesisMode::Bare {
         return Ok(Derived {
+            names,
             model: None,
             society: None,
             map: None,
@@ -116,7 +129,7 @@ pub fn derive(
     .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
     let mut model = assemble_world(&cosmos, &life, seed, spec)
         .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
-    let society = SocietyEngine::new(cfg.tech.clone());
+    let society = SocietyEngine::new(cfg.tech.clone(), names.clone());
     let snapshot = model.window.snapshot;
     let base = first_year(snapshot, cfg.block_years, cfg.first_block_year);
     let mut last = String::from("no attempt");
@@ -152,6 +165,7 @@ pub fn derive(
                 if in_country && pop.is_empty() && home.check().is_ok() {
                     let home_reasons = home_reasons(&lore, home.city_id)?;
                     return Ok(Derived {
+                        names,
                         model: Some(Arc::new(model)),
                         society: Some(Arc::new(society)),
                         map: Some(Arc::new(map)),
@@ -537,6 +551,7 @@ pub fn oracles(
         gaps.push("world.genesis.harsh_home".to_string());
     }
     let mut or = WorldOracles::bare();
+    or.names = d.names.clone();
     or.cfg = cfg.sim.clone();
     or.judge = if cfg.python_parity {
         we_checks::Judge::python_parity()
@@ -962,8 +977,8 @@ pub fn materialise_household(
 
 /// \[NEW\] Gives every listed person without a real name one from the names generator, in the
 /// language of the settlement. The map's fallback names ("N" + id digits, used when the map could
-/// not name a person without a sex) are replaced too. A person the generator refuses keeps what he
-/// has, with a gap.
+/// not name a person without a sex) are replaced too. A person the generator cannot name keeps what
+/// he has and is reported as a gap (`we_sim::vital::NAME_GAP`).
 fn name_people(st: &mut WorldState, or: &WorldOracles, ids: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     let todo: Vec<(PersonId, SiteId, we_contracts::scales::Sex)> = st
         .people
@@ -976,13 +991,10 @@ fn name_people(st: &mut WorldState, or: &WorldOracles, ids: &BTreeSet<PersonId>,
         .filter_map(|(id, p)| p.core.sex.map(|s| (id, p.core.site, s)))
         .collect();
     for (pid, site, sex) in todo {
-        match we_sim::vital::person_name(st, or, site, pid, sex) {
-            Ok(name) => {
-                if let Some(p) = st.people.get_mut(pid) {
-                    p.core.name = Some(name);
-                }
-            }
-            Err(e) => events.extend(st.gap("world.genesis.name", format!("{pid:?}:{e}"))),
+        let (name, gap) = we_sim::vital::person_name(st, or, site, pid, sex);
+        events.extend(gap);
+        if let (Some(name), Some(p)) = (name, st.people.get_mut(pid)) {
+            p.core.name = Some(name);
         }
     }
 }
@@ -1052,7 +1064,7 @@ fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mu
 pub fn settle_new(st: &mut WorldState, or: &WorldOracles, d: &Derived, new: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     let now = st.now;
     name_people(st, or, new, events);
-    we_sim::homes::assign_new(st, new);
+    events.extend(we_sim::homes::assign_new(st, new));
     origins_and_gear(st, new, radius_km(d));
     for pid in new {
         let Some(site) = st.people.get(*pid).map(|p| p.core.site) else {
@@ -1202,7 +1214,7 @@ pub fn populate(
     }
     let ids: BTreeSet<PersonId> = st.people.keys().collect();
     name_people(&mut st, or, &ids, &mut events);
-    we_sim::homes::assign(&mut st);
+    events.extend(we_sim::homes::assign(&mut st));
     origins_and_gear(&mut st, &ids, radius_km(d));
     let sites: Vec<SiteId> = st.sites.keys().collect();
     for s in sites {
@@ -1298,6 +1310,7 @@ mod tests {
     #[test]
     fn the_clock_starts_at_the_ceiling_minute_of_the_year() {
         let d = Derived {
+            names: world_names(),
             model: None,
             society: None,
             map: None,
@@ -1394,6 +1407,71 @@ mod tests {
         assert!(seen_dead > 0);
     }
 
+    /// A names service that can name hardly anybody: one syllable of at most two phonemes in one
+    /// attempt.
+    fn tight_names() -> Arc<NameService> {
+        let tight = we_names::NamesSettings { max_syllables: 1, max_phonemes: 2, attempts: 1, ..Default::default() };
+        Arc::new(NameService::new(tight).unwrap())
+    }
+
+    /// A genesis person the names service cannot name is reported, not left unnamed in silence.
+    #[test]
+    fn an_unnameable_genesis_person_is_a_gap() {
+        let cfg = EngineConfig::bare();
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 7;
+        let seed = WorldSeed(5);
+        let mut d = derive(seed, &spec, &cfg).unwrap();
+        d.names = tight_names();
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (st, events, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let mut unnamed = 0;
+        for (pid, p) in st.people.iter() {
+            let code = format!("{}:{pid:?}:", we_sim::vital::NAME_GAP);
+            let gap = events.iter().any(|e| matches!(e, SimEvent::Gap { code: c } if c.starts_with(&code)));
+            assert_eq!(p.core.name.is_none(), gap, "{pid:?}: {:?}", p.core.name);
+            unnamed += usize::from(gap);
+        }
+        assert!(unnamed > 0, "the settings are too tight for names");
+    }
+
+    /// The same holds for residents materialised after genesis: the gap goes through
+    /// [`settle_new`] and the engine into the event record.
+    #[test]
+    fn an_unnameable_resident_materialised_later_is_a_logged_gap() {
+        use we_core::event::GapReported;
+        use we_core::id::EventSeq;
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 2000;
+        let store = we_core::record::MemStore::new();
+        let mut e = crate::engine::Engine::genesis(WorldSeed(92), &spec, EngineConfig::bare(), store).unwrap();
+        let before: BTreeSet<PersonId> = e.st.people.keys().collect();
+        let head = e.head();
+        e.or.names = tight_names();
+        // Controlling the last materialised household brings in the households after it.
+        let who = we_sim::det::person_id(e.st.seed, &format!("genesis.hh.{}.head", RESIDENT_WINDOW - 1));
+        e.attach(who, crate::control::ControlMode::External).unwrap();
+        e.commit(false, false).unwrap();
+        // The record keeps a gap as `core.gap`, with the code and its subject apart
+        // (`we_sim::events::to_event`), not as a `sim.event` row.
+        let mut gaps = Vec::new();
+        for (_, ev) in e.god().events(EventSeq(head.0 + 1), e.head()).unwrap() {
+            if let Some(g) = ev.decode::<GapReported>().unwrap() {
+                if g.code == we_sim::vital::NAME_GAP {
+                    gaps.push(g.subject.expect("a name gap says who has no name"));
+                }
+            }
+        }
+        let mut unnamed = 0;
+        for (pid, p) in e.st.people.iter().filter(|(id, _)| !before.contains(id)) {
+            let subject = format!("{pid:?}:");
+            let n = gaps.iter().filter(|s| s.starts_with(&subject)).count();
+            assert_eq!(n, usize::from(p.core.name.is_none()), "{pid:?}: {:?} {gaps:?}", p.core.name);
+            unnamed += n;
+        }
+        assert!(unnamed > 0, "somebody new cannot be named");
+    }
+
     #[test]
     fn a_bare_world_derives_nothing_and_populates_one_site() {
         let cfg = EngineConfig::bare();
@@ -1404,6 +1482,7 @@ mod tests {
         assert!(d.model.is_none() && d.home.is_none());
         let (or, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
         assert!(gaps.is_empty() && or.weather.is_some() && or.model.is_none());
+        assert!(Arc::ptr_eq(&or.names, &d.names), "one names service per world");
         let (st, _events, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
         assert_eq!((st.people.len(), st.sites.len(), info.persons), (7, 1, 7));
         assert_eq!(info.home_site, BARE_SITE);
@@ -1538,33 +1617,24 @@ mod tests {
         let seed = WorldSeed(5);
         let d = derive(seed, &spec, &cfg).unwrap();
         let (mut or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
-        let (mut st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let (st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
         let head = info.head.unwrap();
-        let named = std::mem::replace(
-            &mut or.names,
-            std::sync::Arc::new(
-                we_names::NameService::new(we_names::NamesSettings {
-                    enabled: false,
-                    ..Default::default()
-                })
-                .unwrap(),
-            ),
-        );
-        let mut run = |or: &WorldOracles| {
+        // Whether the head gets a name in the base language `lang` of the site.
+        let named = |or: &WorldOracles, lang: u32| {
+            let mut st = st.clone();
             st.people.get_mut(head).unwrap().core.name = None;
+            st.sites.get_mut(BARE_SITE).unwrap().name_lang = Some(lang);
             let mut events = Vec::new();
             name_people(&mut st, or, &BTreeSet::from([head]), &mut events);
-            (st.people.get(head).unwrap().core.name.clone(), events)
+            let some = st.people.get(head).unwrap().core.name.is_some();
+            let code = format!("{}:{head:?}:", we_sim::vital::NAME_GAP);
+            let gap = matches!(&events[..], [SimEvent::Gap { code: c }] if c.starts_with(&code));
+            assert_eq!((some, events.is_empty()), (!gap, !gap), "{lang}: {events:?}");
+            some
         };
-        let (name, events) = run(&or);
-        assert_eq!(name, None);
-        assert!(
-            matches!(&events[..], [SimEvent::Gap { code }] if code.starts_with("world.genesis.name:")),
-            "{events:?}"
-        );
-        or.names = named;
-        let (name, events) = run(&or);
-        assert!(name.is_some() && events.is_empty(), "{events:?}");
+        assert!((0..40).any(|lang| named(&or, lang)));
+        or.names = tight_names();
+        assert!(!(0..40).all(|lang| named(&or, lang)));
     }
 
     #[test]

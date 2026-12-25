@@ -43,16 +43,26 @@ pub struct MoveSpec {
 }
 
 /// Codes by which an own move failed (w3 3.12.1 MOVE_FAIL_OWN).
-pub const MOVE_FAIL_OWN: [&str; 5] = ["out_of_reach", "miss", "target_bad", "gap", "no_option"];
-/// Codes by which a push was held (MOVE_FAIL_HELD): the one who stood firm is the actor.
-pub const MOVE_FAIL_HELD: [&str; 1] = ["push_held"];
-/// Results of an own move (OWN_RESULT): the first one after "chosen" decides.
-pub const OWN_RESULT: [&str; 36] = [
+/// \[NEW\] `holds_ground`: he chose to flee and stood on a hold order; the dropped move has no "chosen"
+/// row (we-links `society::refused_flights`).
+pub const MOVE_FAIL_OWN: [&str; 6] = [
     "out_of_reach",
     "miss",
     "target_bad",
     "gap",
     "no_option",
+    we_links::society::HOLDS_GROUND,
+];
+/// Codes by which a push was held (MOVE_FAIL_HELD): the one who stood firm is the actor.
+pub const MOVE_FAIL_HELD: [&str; 1] = ["push_held"];
+/// Results of an own move (OWN_RESULT): the first one after "chosen" decides.
+pub const OWN_RESULT: [&str; 37] = [
+    "out_of_reach",
+    "miss",
+    "target_bad",
+    "gap",
+    "no_option",
+    we_links::society::HOLDS_GROUND,
     "no_weapon",
     "hit",
     "parried",
@@ -759,6 +769,20 @@ mod tests {
         assert_eq!(move_fail(p(1), &ev, Some(&mv("push", Some(2)))), Some(1));
         let ev = vec![r("no_option", Some(1), None)];
         assert_eq!(move_fail(p(1), &ev, None), Some(0));
+    }
+
+    /// Review pass 4: a holder whose flight was dropped has no "chosen" row; his own row fails the
+    /// move, and nobody else's.
+    #[test]
+    fn a_refused_flight_fails_the_move_of_the_holder() {
+        let ev = vec![
+            r("chosen", Some(2), Some(1)),
+            r("holds_ground", Some(1), None),
+        ];
+        let flee = mv("flee", None);
+        assert_eq!(move_fail(p(1), &ev, Some(&flee)), Some(1));
+        assert!(settle(p(1), true, &ev, &BTreeSet::new(), "flee", Some(&flee)).failed);
+        assert_eq!(move_fail(p(2), &ev, Some(&mv("strike", Some(1)))), None);
     }
 
     #[test]

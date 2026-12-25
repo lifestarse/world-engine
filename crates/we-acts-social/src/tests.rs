@@ -924,9 +924,40 @@ mod paf_t {
         let phys = FixedPhysics::degree(Degree::Success);
         let r = resolve(&fr, &x, &phys, &rc(FAMILY, "dice"));
         assert_eq!(r.grade, Some(Grade::Win));
-        assert!(r.effects.iter().any(|e| matches!(e, SocEffect::Owner { to: Some(a), .. } if *a == p(1))));
+        // The stake goes to the winner's hand and is his; the lost one to the other player.
+        let stake = |r: &PResult| -> Vec<SocEffect> { r.effects.iter().filter(|e| matches!(e, SocEffect::Item { .. } | SocEffect::Owner { .. })).cloned().collect() };
+        let to = |a: ActorId| {
+            let item = Ent::Item(ItemId(4));
+            vec![SocEffect::Item { item: item.clone(), from: None, to: Ent::Actor(a), slot: Some("hand".into()) }, SocEffect::Owner { item, to: Some(a) }]
+        };
+        assert_eq!(stake(&r), to(p(1)));
+        let lost = FixedPhysics { versus_won: Some(false), ..FixedPhysics::degree(Degree::Failure) };
+        assert_eq!(stake(&resolve(&fr, &x, &lost, &rc(FAMILY, "dice"))), to(p(2)));
         assert!(r.quals.iter().any(|q| q.key == "gamble" && q.event.is_none()));
         assert_eq!(r, resolve(&fr, &x, &phys, &rc(FAMILY, "dice")));
+    }
+
+    /// Tricks are rolled against who watches them: he is no partner, so the rows for the audience are his.
+    #[test]
+    fn tricks_are_against_a_spectator_who_stays_in_the_audience() {
+        let x = PafFacts { audience: Some(vec![p(1), p(2), p(3)]), ..PafFacts::default() };
+        let c = class("tricks").unwrap();
+        assert_eq!(opponent(c, &f("tricks"), &x), Some(p(2)));
+        assert!(matches!(check_of(c, &f("tricks"), &x, &BTreeSet::new()), PCheck::Opposed(s) if s.opponent == Some(p(2))));
+        // A game that needs a partner is not played against somebody who only watches.
+        assert_eq!(opponent(class("dice").unwrap(), &f("dice"), &x), None);
+        let moods = |won: bool, d: Degree| {
+            let phys = FixedPhysics { versus_won: Some(won), ..FixedPhysics::degree(d) };
+            let r = resolve(&f("tricks"), &x, &phys, &rc(FAMILY, "tricks"));
+            let rows: Vec<(Ent, String, String)> = r.effects.iter().filter_map(|e| match e {
+                SocEffect::Fx { who, what, key, delta } if what == FxWhat::Mood.key() => Some((who.clone(), key.clone(), delta.clone())),
+                _ => None,
+            }).collect();
+            (r.grade, rows)
+        };
+        let row = |n: u64, key: &str, delta: &str| (Ent::Actor(p(n)), key.to_string(), delta.to_string());
+        assert_eq!(moods(true, Degree::Great), (Some(Grade::Win), vec![row(2, "p", "improve"), row(3, "p", "improve"), row(2, "a", "up"), row(3, "a", "up")]));
+        assert_eq!(moods(false, Degree::Failure), (Some(Grade::Lose), vec![row(1, "p", "worsen")]));
     }
 
     #[test]

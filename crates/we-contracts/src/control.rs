@@ -4,7 +4,7 @@
 //! unheard utterances; no names never learned.
 
 use crate::body::{OwnSign, VisibleSign};
-use crate::keys::{ClassId, ControllerId, GoodId, SpecKey, TopicKey, VerbKey};
+use crate::keys::{ClassId, ControllerId, GoodId, SpecKey, TopicKey, TraceKey, VerbKey};
 use crate::perception::SpeechText;
 use crate::scales::*;
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,20 @@ pub struct ExitView {
     pub to: Option<PlaceKind>,
 }
 
+/// \[NEW\] A trace the person perceives where they are ("lock_scratches", "pyre_ash"): what it is, never
+/// who left it or when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceView {
+    /// The exact trace key, not coarsened to a 'TraceKind'.
+    pub key: TraceKey,
+    /// How it is perceived: Sight, Smell or Touch (a draught).
+    pub channel: Channel,
+    /// How fresh it seems (s13 5.3.5): High = fresh (up to a quarter of its life), Mid = recent (up to
+    /// three quarters), Low = old.
+    pub fresh: Band3,
+}
+
 /// Where the person is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,6 +157,9 @@ pub struct WhereView {
     pub near: Vec<EntityRef>,
     /// Entities further away.
     pub far: Vec<EntityRef>,
+    /// \[NEW\] What lies, smells or is felt at the place, as the person perceives it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<TraceView>,
 }
 
 /// Someone or something seen.
@@ -865,6 +882,7 @@ pub(crate) mod tests {
                 exits: vec![ExitView { exit: EntityRef::Thing(h(9)), kind: LinkKind::Door, door: Some(DoorState::Closed), bearing: Some(BearingKey::Left), to: None }],
                 near: vec![EntityRef::Stranger(h(2))],
                 far: vec![],
+                traces: vec![],
             },
             seen: vec![SeenEntity { who: EntityRef::Stranger(h(2)), kind: EntityKind::Person, level: SightLevel::Face, bearing: Some(BearingKey::Ahead), distance: Some(DistBand::TwoSteps), signs: vec![VisibleSign::Blood], name: None, thing: None, what: None, side_sign: None }],
             heard: vec![HeardItem { from: Some(EntityRef::Stranger(h(2))), level: HearLevel::Words, act: Some(SpeechAct::Threat), text: Some(SpeechText("give it".into())), lang: Some(LangView::Spoken(0)), sound: None, bearing: Some(BearingKey::Ahead), volume: Some(Volume::Loud), to_me: true }],
@@ -906,6 +924,38 @@ pub(crate) mod tests {
         let j = serde_json::to_string(&dbg).unwrap();
         assert_eq!(serde_json::from_str::<Observation>(&j).unwrap(), dbg);
         assert!(!serde_json::to_string(&o).unwrap().contains("numeric"));
+    }
+
+    #[test]
+    fn traces_reach_the_controller_by_exact_key() {
+        use crate::perception::LeakCode;
+        let mut o = sample_obs();
+        o.place.traces = vec![
+            TraceView { key: TraceKey::new("lock_scratches").unwrap(), channel: Channel::Sight, fresh: Band3::High },
+            TraceView { key: TraceKey::new("smoke_smell").unwrap(), channel: Channel::Smell, fresh: Band3::Low },
+        ];
+        let j = serde_json::to_string(&o).unwrap();
+        assert_eq!(serde_json::from_str::<Observation>(&j).unwrap(), o);
+        assert!(o.boundary_leaks(ObservationDetail::Coarse).is_empty());
+        // key, channel and a band: no engine number and no author
+        let v = serde_json::to_value(&o).unwrap();
+        assert_eq!(v["place"]["traces"][0], serde_json::json!({"key": "lock_scratches", "channel": "sight", "fresh": "high"}));
+        assert!(serde_json::from_str::<TraceView>(r#"{"key":"lock_scratches","channel":"sight","fresh":"high","by":{"person":7}}"#).is_err());
+        assert!(serde_json::from_str::<TraceView>(r#"{"key":"lock_scratches","channel":"sight","fresh":0.5}"#).is_err());
+        // a world id is a well-formed key, so the boundary scan has to catch it
+        let id = we_core::id::PersonId(9).to_string();
+        o.place.traces[1].key = TraceKey::new(id).unwrap();
+        assert_eq!(o.boundary_leaks(ObservationDetail::Coarse), vec![ObservationLeak { code: LeakCode::WorldId, path: "place.traces[1].key".into() }]);
+    }
+
+    #[test]
+    fn no_traces_leave_the_json_unchanged() {
+        let o = sample_obs();
+        assert!(o.place.traces.is_empty());
+        let v = serde_json::to_value(&o).unwrap();
+        assert!(v["place"].get("traces").is_none(), "{v}");
+        // JSON written before the field existed still reads
+        assert_eq!(serde_json::from_value::<Observation>(v).unwrap(), o);
     }
 
     #[test]

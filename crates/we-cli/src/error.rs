@@ -1,7 +1,13 @@
 //! Exit codes and the JSON error envelope of the CLI (ARCHITECTURE.md 10.3).
 //!
-//! Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (all from 10.3), and
-//! \[NEW\] 4 for a runtime failure that is none of those (I/O, a locked save, a failed genesis).
+//! Exit codes (all from 10.3): 0 ok, 1 usage, 2 verification failed, 3 version mismatch, 4 runtime
+//! failure (I/O, a locked save, a save whose snapshot a writer kept replacing during the read
+//! (`busy`), a genesis that found no place, an engine error; DECISIONS.md 20).
+//! Exit 3 covers a save written by another record or snapshot format, engine, RNG or embedded-data
+//! version (`version_mismatch`) or by another names generator (`names_generator`, s05 8.10). A
+//! manifest.json that names this build but disagrees with the log is damage: exit 2,
+//! `manifest_mismatch`.
+use crate::inspect::InspectError;
 use serde_json::{json, Value};
 use we_core::record::StoreError;
 use we_world::{
@@ -14,9 +20,11 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 1;
 /// The save failed verification (10.3).
 pub const EXIT_VERIFY: i32 = 2;
-/// The save was written by another format, engine or RNG version (10.3).
+/// The save was written by another record or snapshot format, engine, RNG or embedded-data version
+/// (10.3), or by another names generator (s05 8.10).
 pub const EXIT_VERSION: i32 = 3;
-/// \[NEW\] A runtime failure: I/O, a locked save, a genesis that found no place.
+/// A runtime failure (10.3): I/O, a locked save, a save whose snapshot a writer kept replacing
+/// during the read (`busy`), a genesis that found no place, an engine error.
 pub const EXIT_RUNTIME: i32 = 4;
 
 /// A failure of one command: an exit code, a stable snake_case code and a detail text.
@@ -64,6 +72,15 @@ impl From<StoreError> for CliError {
     fn from(e: StoreError) -> CliError {
         let d = e.to_string();
         match e {
+            // `found` is manifest.json. If it names this build, the manifest row of the log does
+            // not (`Record::versions`, or the copy of the log for `--dry-run`): the save is
+            // damaged, and no other build would open it.
+            StoreError::VersionMismatch { found } if found == we_world::engine::versions() => {
+                CliError::verify(
+                    "manifest_mismatch",
+                    "manifest.json names this build but differs from the manifest row of the log",
+                )
+            }
             StoreError::VersionMismatch { .. } => {
                 CliError::new(EXIT_VERSION, "version_mismatch", d)
             }
@@ -101,6 +118,7 @@ impl From<LoadError> for CliError {
         let d = e.to_string();
         match e {
             LoadError::VersionMismatch { .. } => CliError::new(EXIT_VERSION, "version_mismatch", d),
+            LoadError::NamesGenerator { .. } => CliError::new(EXIT_VERSION, "names_generator", d),
             LoadError::Store(s) => CliError::from(s),
             LoadError::Empty => CliError::runtime("empty", d),
             LoadError::Snapshot(_) => CliError::verify("snapshot", d),
@@ -118,6 +136,13 @@ impl From<RollbackError> for CliError {
         match e {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
             RollbackError::Store(s) => CliError::from(s),
+            // A save point of another build is a build mismatch, exactly as on open (10.2).
+            RollbackError::VersionMismatch { .. } => {
+                CliError::new(EXIT_VERSION, "version_mismatch", d)
+            }
+            RollbackError::NamesGenerator { .. } => {
+                CliError::new(EXIT_VERSION, "names_generator", d)
+            }
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
             RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
         }
@@ -160,6 +185,17 @@ pub fn scene_code(e: &SceneError) -> &'static str {
     }
 }
 
+/// Protocol error code of a failed rollback. Every variant is named, so a new one needs its own decision.
+pub fn rollback_code(e: &RollbackError) -> &'static str {
+    match e {
+        RollbackError::NotKept(_) => "not_kept",
+        RollbackError::Commit(_) => "commit_failed",
+        RollbackError::VersionMismatch { .. } => "version_mismatch",
+        RollbackError::NamesGenerator { .. } => "names_generator",
+        RollbackError::Store(_) | RollbackError::Snapshot(_) => "rollback",
+    }
+}
+
 /// Stable code of an engine failure (also the protocol error code).
 pub fn engine_code(e: &EngineError) -> &'static str {
     match e {
@@ -191,6 +227,17 @@ impl From<EngineError> for CliError {
     }
 }
 
+/// Only a selector that names something unknown is the user's mistake; a log that cannot be read or
+/// a world without a fingerprint is a runtime failure.
+impl From<InspectError> for CliError {
+    fn from(e: InspectError) -> CliError {
+        match e.code {
+            "not_found" => CliError::usage(e.code, e.detail),
+            _ => CliError::runtime(e.code, e.detail),
+        }
+    }
+}
+
 impl From<ControlError> for CliError {
     fn from(e: ControlError) -> CliError {
         match e {
@@ -212,11 +259,12 @@ mod tests {
 
     #[test]
     fn store_errors_map_to_the_spec_exit_codes() {
-        let v = we_world::engine::versions();
-        assert_eq!(
-            CliError::from(StoreError::VersionMismatch { found: v }).exit,
-            EXIT_VERSION
-        );
+        let other = we_core::canon::Versions {
+            engine: "0.0.0".into(),
+            ..we_world::engine::versions()
+        };
+        let vm = CliError::from(StoreError::VersionMismatch { found: other });
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
         assert_eq!(
             CliError::from(StoreError::Corrupt("x".into())).exit,
             EXIT_VERIFY
@@ -231,6 +279,26 @@ mod tests {
         assert_eq!(j["ok"], false);
         assert_eq!(j["exit"], 1);
         assert_eq!(j["error"]["code"], "bad");
+    }
+
+    /// A manifest.json of this build over the log of another one is a damaged save (exit 2) on
+    /// every path that opens a store, not a save to be opened with another build (exit 3).
+    #[test]
+    fn a_manifest_of_this_build_that_disagrees_with_the_log_is_damage() {
+        let mismatch = || StoreError::VersionMismatch {
+            found: we_world::engine::versions(),
+        };
+        let errors = [
+            CliError::from(mismatch()),
+            CliError::from(LoadError::Store(mismatch())),
+            CliError::from(GenesisError::Store(mismatch())),
+            CliError::from(RollbackError::Store(mismatch())),
+            CliError::from(EngineError::Store(mismatch())),
+        ];
+        for e in errors {
+            assert_eq!((e.exit, e.code), (EXIT_VERIFY, "manifest_mismatch"), "{e}");
+            assert!(e.detail.contains("manifest row of the log"), "{e}");
+        }
     }
 
     #[test]
@@ -252,11 +320,60 @@ mod tests {
             CliError::from(LoadError::Drift("d".into())).exit,
             EXIT_VERIFY
         );
+        // A save of another names generator is a build mismatch, with its own stable code (s05 8.10).
+        let ng = CliError::from(LoadError::NamesGenerator {
+            save: we_core::canon::Hash128::ZERO,
+            engine: we_core::canon::Hash128::ZERO,
+        });
+        assert_eq!((ng.exit, ng.code), (EXIT_VERSION, "names_generator"));
         assert_eq!(CliError::from(LoadError::Empty).exit, EXIT_RUNTIME);
         assert_eq!(
             CliError::from(GenesisError::Config("c".into())).exit,
             EXIT_USAGE
         );
+    }
+
+    /// Rollback makes the same two snapshot checks as open (ARCHITECTURE.md 10.2), so a save point
+    /// of another build gets the same exit and codes; only a damaged one fails verification.
+    #[test]
+    fn rollback_errors_keep_version_and_verification_apart() {
+        let vm = CliError::from(RollbackError::VersionMismatch {
+            save: "snapshot format 1".into(),
+            engine: "snapshot format 2".into(),
+        });
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
+        assert!(
+            vm.detail.contains("snapshot format 1") && vm.detail.contains("snapshot format 2"),
+            "both sides are named: {}",
+            vm.detail
+        );
+        let ng = CliError::from(RollbackError::NamesGenerator {
+            save: we_core::canon::Hash128::ZERO,
+            engine: we_core::canon::Hash128::ZERO,
+        });
+        assert_eq!((ng.exit, ng.code), (EXIT_VERSION, "names_generator"));
+        let damaged = CliError::from(RollbackError::Snapshot("x".into()));
+        assert_eq!((damaged.exit, damaged.code), (EXIT_VERIFY, "snapshot"));
+    }
+
+    /// The serve protocol tells a save point of another build from a damaged one too.
+    #[test]
+    fn rollback_protocol_codes_name_a_save_point_of_another_build() {
+        let zero = we_core::canon::Hash128::ZERO;
+        let codes = [
+            (RollbackError::NotKept(we_core::id::EventSeq(3)), "not_kept"),
+            (RollbackError::Commit("x".into()), "commit_failed"),
+            (
+                RollbackError::VersionMismatch { save: "a".into(), engine: "b".into() },
+                "version_mismatch",
+            ),
+            (RollbackError::NamesGenerator { save: zero, engine: zero }, "names_generator"),
+            (RollbackError::Store(StoreError::Locked), "rollback"),
+            (RollbackError::Snapshot("x".into()), "rollback"),
+        ];
+        for (e, code) in codes {
+            assert_eq!(rollback_code(&e), code, "{e}");
+        }
     }
 
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with

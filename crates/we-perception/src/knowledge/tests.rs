@@ -358,7 +358,7 @@ fn refuted_theory_stays_down() {
 }
 
 /// What was rehearsed for twenty years has a higher R than what replaced it a day ago, yet it does not
-/// come back while the new value is remembered (DECISIONS.md 29).
+/// come back while the new value is remembered (DECISIONS.md 34).
 #[test]
 fn a_replaced_value_does_not_come_back_while_its_successor_lives() {
     let day = |n: i64| y(0.0).saturating_add(we_core::time::Span::std_days(n));

@@ -17,8 +17,8 @@ use we_checks::{DiceScope, DiceSource, Judge};
 use we_contracts::actions::EntityId;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::effect::{Effect, OffenceKind, TraceKind};
-use we_contracts::keys::{ActorId, ClassId, ItemId, PersonId, PlaceId, PropKey, StateKey};
-use we_contracts::scales::{BearingKey, Channel, CostClass, EntityKind, Feel, FrameSource, HearLevel, ItemKind, RefuseReason, Role, SightLevel, SmellLevel, WoundKind};
+use we_contracts::keys::{ActorId, ClassId, DoorId, ItemId, PersonId, PlaceId, PropKey, StateKey, TraceKey};
+use we_contracts::scales::{BearingKey, Channel, CostClass, DoorState, EntityKind, Feel, FrameSource, HearLevel, ItemKind, ItemState, RefuseReason, Role, SightLevel, SmellLevel, WoundKind};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{CreatureId, IdAlloc, WorldSeed};
 use we_core::scale::{BodyPart, Degree, Difficulty, SkillId};
@@ -172,6 +172,41 @@ fn props_and_rules() {
     for r in RefuseReason::ALL {
         assert!(!r.key().is_empty());
     }
+}
+
+/// [NEW] row of the prop table: what 'attach' left can be detached, and only that. How a thing is joined
+/// ('attached', 'worn') holds next to its condition, so the menu offers the acts of both.
+#[test]
+fn an_attached_thing_can_be_detached() {
+    let c = cat();
+    assert_eq!(c.props_of("state:attached"), [pk("attached")]);
+    assert_eq!(c.offers_of("state:attached"), [ClassId::new("detach").unwrap()]);
+    let thing = |kind: ItemKind, word: &str, state: Option<&str>, joined: &[&str]| {
+        let state = state.map(|s| StateKey::new(s).unwrap());
+        let joined: Vec<PropKey> = joined.iter().map(|p| pk(p)).collect();
+        let mut e = held(entity(EntityKind::Thing, &[]));
+        e.words = vec![word.into()];
+        e.props = c.thing_props(Some(kind), &e.words, state.as_ref(), &joined);
+        e.state = state;
+        let mut f = Facts::human().with_entity(item(1), e);
+        f.item_kinds.insert(item(1), kind);
+        f
+    };
+    let detach = plan_of(&c, &frame("detach", &[(Role::Patient, item(1))]));
+    let offered = |f: &Facts| -> Vec<String> {
+        offer(&c, f, 20, &PlainUtility, &JudgeRules::default()).into_iter().map(|r| r.class.as_str().to_string()).collect()
+    };
+    let has = |f: &Facts, class: &str| offered(f).iter().any(|x| x == class);
+    let loose = thing(ItemKind::Rope, "rope", None, &[]);
+    assert_eq!(judge(&c, &detach, &loose).reason, Some(RefuseReason::ThingUnfit));
+    assert!(!has(&loose, "detach"));
+    let tied = thing(ItemKind::Rope, "rope", Some("attached"), &[]);
+    assert!(judge(&c, &detach, &tied).ok);
+    assert!(has(&tied, "detach"));
+    let wet = thing(ItemKind::Rope, "rope", Some("wet"), &["attached"]);
+    assert!(has(&wet, "detach") && has(&wet, "dry"), "{:?}", offered(&wet));
+    let cloak = thing(ItemKind::Clothing, "cloak", Some("wet"), &["worn"]);
+    assert!(has(&cloak, "undress") && has(&cloak, "dry"), "{:?}", offered(&cloak));
 }
 
 #[test]
@@ -478,6 +513,31 @@ fn social_qualification() {
 }
 
 #[test]
+fn putting_on_what_another_owns_takes_it() {
+    // DECISIONS.md 28 (s11 3.5 does not list 'wear'): a cloak that is not in the hand is taken before it is
+    // put on, so it is a theft like 'grasp'.
+    let c = cat();
+    let dress = plan_of(&c, &frame("dress", &[(Role::Patient, item(10))]));
+    let ruled = |change: fn(&mut EntityFacts), consent: bool| {
+        let mut cloak = entity(EntityKind::Thing, &["grabbable", "wearable"]);
+        cloak.owner = Some(person(2));
+        change(&mut cloak);
+        let mut f = kitchen().with_entity(item(10), cloak);
+        if consent {
+            f.consent.insert(person(2));
+        }
+        let r = judge(&c, &dress, &f);
+        assert!(r.ok, "society never forbids: {r:?}");
+        r.quals
+    };
+    assert_eq!(ruled(|_| {}, false), vec![Offence { kind: OffenceKind::Stole, victim: person(2) }]);
+    assert_eq!(ruled(|e| e.held = true, false), vec![], "held: whoever took it took it before");
+    assert_eq!(ruled(|e| e.mine = true, false), vec![]);
+    assert_eq!(ruled(|e| e.owner = None, false), vec![]);
+    assert_eq!(ruled(|_| {}, true), vec![]);
+}
+
+#[test]
 fn frame_validation() {
     let c = cat();
     let f = kitchen();
@@ -581,9 +641,23 @@ fn declared_effects_are_emitted() {
     assert!(matches!(&fx[0], ActEffect::Signal { kind: SignalKind::Say, to: Some(_), topic: Some(t), .. } if t == "weather"));
     let fx = run(frame("look", &[(Role::Patient, item(3))]));
     assert_eq!(fx, vec![ActEffect::Learn { who: person(1), about: KnowRef::Entity(item(3)) }]);
-    let fx = run(frame("feed", &[(Role::Patient, item(2)), (Role::Recipient, b.clone())]));
-    assert_eq!(fx, vec![ActEffect::OwnerChange { entity: item(2), to: b.clone() }]);
-    assert!(matches!(lower(&fx, &f)[0], Effect::ItemMoved { .. }));
+    // REQ-ACTS-2: handed over means into the hand; the other's by the item record only when it was the
+    // actor's to give, not when it is someone else's.
+    let feed = frame("feed", &[(Role::Patient, item(2)), (Role::Recipient, b.clone())]);
+    let hand_over = ActEffect::MoveEntity { entity: item(2), to: MoveTo::At(b.clone()) };
+    let fed = |mine: bool, owner: ActorId| {
+        let mut facts = f.clone();
+        let e = facts.act.entities.get_mut(&item(2)).unwrap();
+        (e.mine, e.owner) = (mine, Some(owner));
+        let ctx = OutcomeCtx { cat: &c, actor: person(1), facts: &facts, ruling: None, place: Some(PlaceId(9)), n: 1 };
+        (outcome(&ctx, &plan_of(&c, &feed), None, 1.0).effects, facts)
+    };
+    let (fx, theirs) = fed(false, person(3));
+    assert_eq!(fx, vec![hand_over.clone()]);
+    assert!(matches!(&lower(&fx, &theirs)[..], [Effect::ItemMoved { item: ItemId(2), .. }]));
+    let (fx, own) = fed(true, person(1));
+    assert_eq!(fx, vec![hand_over, ActEffect::OwnerChange { entity: item(2), to: b.clone() }]);
+    assert!(matches!(&lower(&fx, &own)[..], [Effect::ItemMoved { .. }, Effect::ItemOwner { to: Some(o), .. }] if Some(*o) == b.actor()));
     let fx = run(with_text(frame("posture", &[]), Role::Manner, "sit"));
     assert_eq!(lower(&fx, &f), vec![Effect::Posture { who: person(1), to: we_contracts::scales::Posture::Sit }]);
     assert!(matches!(run(frame("bind", &[(Role::Recipient, b.clone())]))[0], ActEffect::Obligation { .. }));
@@ -594,7 +668,10 @@ fn declared_effects_are_emitted() {
     let fx = run(frame("harvest", &[(Role::Patient, item(6))]));
     assert_eq!(fx.iter().filter(|e| matches!(e, ActEffect::Made { .. })).count(), 1);
     assert!(fx.iter().any(|e| matches!(e, ActEffect::StateChange { to, .. } if to.as_str() == "picked")));
-    assert!(matches!(&lower(&fx, &f)[0], Effect::ItemMade { spec, .. } if spec.mass_kg == 2.0 && spec.kind == ItemKind::Food));
+    let low = lower(&fx, &f);
+    // The open state goes to the entity-state store, then the thing is used up by the product.
+    assert!(matches!(&low[0], Effect::EntityState { entity, from: None, to } if *entity == item(6) && to.as_str() == "picked"), "{low:?}");
+    assert!(matches!(&low[1], Effect::ItemMade { spec, .. } if spec.mass_kg == 2.0 && spec.kind == ItemKind::Food), "{low:?}");
     // a strike on a person leaves the state to the fight family; on a thing it marks it.
     assert!(run(frame("strike", &[(Role::Patient, b)])).is_empty());
     assert!(matches!(&run(frame("strike", &[(Role::Patient, item(3))]))[0], ActEffect::StateChange { to, .. } if to.as_str() == "struck"));
@@ -652,7 +729,7 @@ fn trace_lifetimes_and_store() {
     let pl = PlaceId(1);
     let t0 = Instant::ZERO;
     let fam = FamilyId::new("elements").unwrap();
-    s.add(pl, TraceKind::Ash, person(1), t0, out, fam.clone(), Some(Some(Span::seconds(600))), SimpleValue::text("on"));
+    s.add(pl, TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, person(1), t0, fam.clone(), Some(Span::seconds(600)), SimpleValue::text("on"));
     let alive = s.alive(pl, t0 + Span::seconds(300), None);
     assert_eq!(alive.len(), 1);
     assert_eq!(alive[0].1, 0.5);
@@ -661,17 +738,26 @@ fn trace_lifetimes_and_store() {
     assert!(s.alive(pl, t0 + Span::seconds(300), Some(&FamilyId::core())).is_empty());
     assert_eq!(s.alive(pl, t0 + Span::seconds(300), Some(&fam)).len(), 1);
     // future-dated: hidden now, kept by decay; expired: dropped with its place.
-    s.add(PlaceId(2), TraceKind::Smell, person(1), t0 + Span::hours(1), out, FamilyId::core(), None, SimpleValue::NULL);
+    s.add(PlaceId(2), TraceKind::Smell, TraceKey::new("smoke_smell").unwrap(), Channel::Smell, person(1), t0 + Span::hours(1), FamilyId::core(), Some(life_of(TraceKind::Smell, out)), SimpleValue::NULL);
     assert!(s.present(PlaceId(2), t0).is_empty());
     s.decay(t0 + Span::seconds(700));
     assert_eq!(s.len(), 1);
     assert!(!s.by_place.contains_key(&pl));
     let seen = s.present(PlaceId(2), t0 + Span::hours(2));
     assert_eq!((seen[0].kind, seen[0].channel, seen[0].fresh), (TraceKind::Smell, Channel::Smell, 0.5));
+    // The exact key survives next to the coarse kind (REQ-TRACEKEY).
+    assert_eq!(seen[0].key.as_str(), "smoke_smell");
     // permanent family trace.
-    s.add(pl, TraceKind::Other, person(1), t0, out, fam, Some(None), SimpleValue::NULL);
+    s.add(pl, TraceKind::Other, TraceKey::new("pyre_ash").unwrap(), Channel::Sight, person(1), t0, fam, None, SimpleValue::NULL);
     s.decay(t0 + Span::std_days(10_000));
     assert_eq!(s.alive(pl, t0 + Span::std_days(10_000), None)[0].1, 1.0);
+    // The sense is the trace's own, not the one of its coarse kind (s12 trace tables).
+    let far = PlaceId(3);
+    for (kind, key, channel) in [(TraceKind::Other, "vomit", Channel::Smell), (TraceKind::Smell, "steam", Channel::Sight)] {
+        s.add(far, kind, TraceKey::new(key).unwrap(), channel, person(1), t0, FamilyId::core(), Some(life_of(kind, out)), SimpleValue::NULL);
+    }
+    let senses: Vec<(String, Channel)> = s.present(far, t0).into_iter().map(|t| (t.key.as_str().to_string(), t.channel)).collect();
+    assert_eq!(senses, [("vomit".to_string(), Channel::Smell), ("steam".to_string(), Channel::Sight)]);
 }
 
 // -------------------------------------------------------------------------------------------- notice
@@ -797,7 +883,10 @@ fn attempt_commits_at_once() {
     assert_eq!(rep.noticed.len(), 1);
     assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::SkillUsed { skill: SkillId::CRAFT, .. })));
     assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Time { seconds, .. } if *seconds == 4.0)));
-    assert!(rep.contract.iter().any(|e| matches!(e, Effect::Trace { .. })));
+    // A core trace carries its kind as its exact key, in the contract effect, the store and the event.
+    assert!(rep.contract.iter().any(|e| matches!(e, Effect::Trace { kind: TraceKind::Shavings, key, .. } if key.as_str() == "shavings")));
+    assert_eq!(store.traces.present(PlaceId(9), a.now)[0].key.as_str(), "shavings");
+    assert!(rep.events.iter().any(|e| matches!(e, ActEvent::TraceLeft { kind: TraceKind::Shavings, key, .. } if key.as_str() == "shavings")));
     assert!(rep.contract.iter().any(|e| matches!(e, Effect::Skill { .. })));
     assert!(rep.contract.iter().any(|e| matches!(e, Effect::Time { spent, .. } if *spent == Span::seconds(4))));
     for e in &rep.contract {
@@ -933,6 +1022,49 @@ fn long_acts_run_as_processes() {
 }
 
 #[test]
+fn an_offence_that_first_arises_at_the_end_of_a_long_act_is_tagged_then() {
+    // DECISIONS.md 28: the owner takes his cloak back while person 1 is dressing in it; at the end person 1
+    // takes it from him.
+    let c = cat();
+    let fams = Families::new();
+    let roller = FixedRoller(Rolled::NoSheet);
+    let obs = [ObserverView { observer: person(3), seen: SightLevel::Figure, heard: HearLevel::None, smelt: SmellLevel::None, bearing: BearingKey::Ahead }];
+    let a = ctx(&c, &fams, &roller, Some(10.0), &obs);
+    let stole = Offence { kind: OffenceKind::Stole, victim: person(2) };
+    let tagged = |es: &[Effect]| es.iter().filter(|e| matches!(e, Effect::Offence { .. })).cloned().collect::<Vec<_>>();
+    let theft = Effect::Offence { kind: OffenceKind::Stole, actor: PersonId(1), victim: Some(PersonId(2)) };
+    let with = |held: bool, reach: bool| {
+        let mut cloak = entity(EntityKind::Thing, &["grabbable", "wearable"]);
+        (cloak.owner, cloak.held, cloak.reach) = (Some(person(2)), held, reach);
+        World { facts: kitchen().with_entity(item(10), cloak), tempo: 1.0, obs: obs.to_vec() }
+    };
+    // Held at the start, then at the end: held and in reach; thefts at the start and at the end.
+    for (first, last, at_start, at_end) in [
+        (true, (false, true), 0, 1),
+        (true, (true, true), 0, 0),
+        (false, (false, true), 1, 0),
+        // Carried off: the act is broken off and takes nothing.
+        (true, (false, false), 0, 0),
+    ] {
+        let mut store = ActsStore::new();
+        let start = with(first, true);
+        let rep = store.attempt(&a, &mut IdAlloc::default(), person(1), &start.facts, &frame("dress", &[(Role::Patient, item(10))]));
+        let pid = rep.process.expect("longer than the step");
+        assert_eq!(tagged(&rep.contract), vec![theft.clone(); at_start]);
+        let rules = JudgeRules::default();
+        let reps = store.advance_processes(&c, &rules, &start, a.now + Span::seconds(5), 5.0);
+        assert_eq!((reps[0].state, tagged(&reps[0].contract)), (ProcState::Going, vec![]));
+        let reps = store.advance_processes(&c, &rules, &with(last.0, last.1), a.now + Span::seconds(65), 60.0);
+        assert_eq!(reps[0].state, if last.0 || last.1 { ProcState::Done } else { ProcState::Stopped });
+        assert_eq!(tagged(&reps[0].contract), vec![theft.clone(); at_end], "held {first}, then {last:?}");
+        let seen_by: Vec<&Vec<ActorId>> = reps[0].events.iter().filter_map(|e| if let ActEvent::OffenceCommitted { witnesses, .. } = e { Some(witnesses) } else { None }).collect();
+        assert_eq!(seen_by, vec![&vec![person(3)]; at_end]);
+        let row = store.log.iter().find(|r| r.process == Some(pid)).expect("logged");
+        assert_eq!(row.quals, vec![stole; at_start + at_end]);
+    }
+}
+
+#[test]
 fn advance_processes_of_moves_only_the_named_actors() {
     // [NEW] One scene clock per scene: a moment advances the long acts of its own cast only.
     let c = cat();
@@ -972,9 +1104,10 @@ impl ActFamily for Smithy {
     fn difficulty_shift(&self, _: &Plan, _: &Facts) -> i8 {
         2
     }
-    fn outcome_extra(&self, _: &Plan, degree: Degree, _: &Facts, out: &mut Vec<ActEffect>) {
+    fn outcome_extra(&self, _: &Plan, degree: Degree, facts: &Facts, out: &mut Vec<ActEffect>) {
         if degree.is_success() {
             out.push(ActEffect::Practice { who: person(1), topic: Some("smithing".into()), seconds: 1.0 });
+            out.push(ActEffect::Trace { place: facts.place().id, kind: TraceKind::Debris, key: TraceKey::new("lock_scratches").unwrap(), channel: Channel::Sight, by: person(1), life: Some(Span::seconds(3600)) });
         }
     }
 }
@@ -1010,6 +1143,12 @@ fn family_hooks() {
     let rolls = spy.0.lock().unwrap();
     assert_eq!((rolls[0].difficulty, rolls[0].family.as_str(), rolls[0].n), (Difficulty::VeryHard, "craft", 1));
     assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Practice { .. })));
+    // REQ-TRACEKEY: a family trace keeps its exact key, not its coarse kind, in the event, the contract
+    // effect and the store.
+    let exact = |kind: TraceKind, key: &TraceKey| kind == TraceKind::Debris && key.as_str() == "lock_scratches";
+    assert!(rep.events.iter().any(|e| matches!(e, ActEvent::TraceLeft { kind, key, .. } if exact(*kind, key))), "{:?}", rep.events);
+    assert!(rep.contract.iter().any(|e| matches!(e, Effect::Trace { kind, key, .. } if exact(*kind, key))), "{:?}", rep.contract);
+    assert!(store.traces.present(PlaceId(9), a.now).iter().any(|t| exact(t.kind, &t.key)));
     assert_eq!(ActsStore::price(&a, &f, &frame("forge", &[(Role::Patient, item(4)), (Role::Instrument, item(2))])), Some(120.0));
 }
 
@@ -1421,21 +1560,73 @@ fn verb_coverage_on_reference_corpora() {
 }
 
 #[test]
+fn state_changes_lower_in_batch_order() {
+    // REQ-ACTS-2: open keys go to EntityState, closed ones to the item record; every step reads the
+    // facts from before the act, so the second change expects what the first one left.
+    let key = |s: &str| StateKey::new(s).unwrap();
+    let change = |n: u64, from: Option<&str>, to: &str| ActEffect::StateChange { entity: item(n), from: from.map(key), to: key(to) };
+    let open = |n: u64, from: Option<&str>, to: &str| Effect::EntityState { entity: item(n), from: from.map(key), to: key(to) };
+    let f = kitchen();
+    let low = lower(&[change(1, Some("cut"), "cooked"), change(1, Some("cut"), "coated"), change(1, Some("cut"), "wet"), change(1, Some("cut"), "worn")], &f);
+    let wet = Effect::ItemState { item: ItemId(1), from: None, to: ItemState::Wet };
+    assert_eq!(low, vec![open(1, Some("cut"), "cooked"), open(1, Some("cooked"), "coated"), wet, open(1, None, "worn")]);
+    // A closed 'from' is not in the open-state store.
+    assert_eq!(lower(&[change(1, Some("wet"), "worn")], &f), vec![open(1, None, "worn")]);
+    // What the act does to a thing is said before the product that uses it up, whatever the order of the rows.
+    let mut crop = entity(EntityKind::Thing, &[]);
+    crop.mass_kg = Some(2.0);
+    let f = f.with_entity(item(6), crop);
+    let made = ActEffect::Made { key: MadeKey { n: 1, k: 0 }, kind: we_contracts::keys::SpecKey::new("mixture").unwrap(), from: vec![item(6)], by: person(1), at: Some(PlaceId(9)) };
+    let low = lower(&[made, change(6, None, "cooked"), change(6, None, "wet")], &f);
+    assert_eq!(low[..2], [open(6, None, "cooked"), Effect::ItemState { item: ItemId(6), from: None, to: ItemState::Wet }]);
+    assert!(matches!(&low[2..], [Effect::ItemMade { spec, .. }] if spec.from == [ItemId(6)]), "{low:?}");
+}
+
+#[test]
+fn closed_states_never_reach_the_open_state_store() {
+    // The keys of 'ItemState' and 'DoorState' are records of we-space: as 'to' they lower to its effects,
+    // as 'from' of an open key they are not a state the open-state store can be expected to hold.
+    let key = |s: &str| StateKey::new(s).unwrap();
+    let door = EntityId::Door(DoorId(4));
+    let f = kitchen();
+    let check = |entity: &EntityId, from: Option<&str>, to: &str, want: Effect| {
+        let fx = ActEffect::StateChange { entity: entity.clone(), from: from.map(key), to: key(to) };
+        assert_eq!(lower(std::slice::from_ref(&fx), &f), vec![want], "{fx:?}");
+    };
+    let open = |entity: &EntityId, from: Option<&str>, to: &str| Effect::EntityState { entity: entity.clone(), from: from.map(key), to: key(to) };
+    for &st in ItemState::ALL {
+        check(&item(1), None, st.key(), Effect::ItemState { item: ItemId(1), from: None, to: st });
+        check(&item(1), Some(st.key()), "struck", open(&item(1), None, "struck"));
+    }
+    for &st in DoorState::ALL {
+        check(&door, None, st.key(), Effect::Door { door: DoorId(4), to: st });
+        check(&door, Some(st.key()), "struck", open(&door, None, "struck"));
+    }
+    // The rule keys that mean a closed item state are closed for items too.
+    for k in ["apart", "spoiled", "burning", "dry", "out"] {
+        check(&item(1), Some(k), "struck", open(&item(1), None, "struck"));
+    }
+    // A door has its own scale: an item key is open for it, and an open 'from' is kept.
+    check(&door, Some("struck"), "wet", open(&door, Some("struck"), "wet"));
+}
+
+#[test]
 fn effect_owners_match_lowering() {
     use we_contracts::effect::StoreOwner;
     let me = person(1);
-    let need = ActEffect::Need { who: me, need: crate::prim::BodyNeed::Food, seconds: 60.0, source: None };
-    assert_eq!(need.owner(), StoreOwner::Body);
-    let time = ActEffect::Time { who: me, seconds: 5.0 };
-    assert_eq!(time.owner(), StoreOwner::Clock);
-    let place = ActEffect::StateChange { entity: EntityId::Place(PlaceId(3)), from: None, to: StateKey::new("swept").unwrap() };
-    assert_eq!(place.owner(), StoreOwner::Acts);
-    // every lowered contract effect is owned by the store its typed source names
-    for fx in [time, place] {
-        let low = lower(std::slice::from_ref(&fx), &kitchen());
-        for l in &low {
-            assert_eq!(l.owner(), fx.owner(), "{fx:?} -> {l:?}");
-        }
+    let change = |entity: EntityId, to: &str| ActEffect::StateChange { entity, from: None, to: StateKey::new(to).unwrap() };
+    // A typed effect reaches the store that keeps its record by the owner of what it lowers to.
+    for (fx, owners) in [
+        (ActEffect::Time { who: me, seconds: 5.0 }, vec![StoreOwner::Clock]),
+        (change(EntityId::Place(PlaceId(3)), "swept"), vec![StoreOwner::Acts]),
+        (change(item(1), "cut"), vec![StoreOwner::Acts]),
+        (change(item(1), "wet"), vec![StoreOwner::Space]),
+        (change(EntityId::Door(DoorId(4)), "open"), vec![StoreOwner::Space]),
+        (ActEffect::OwnerChange { entity: item(1), to: EntityId::Actor(person(2)) }, vec![StoreOwner::Space]),
+        // No contract variant: the need stays typed, for the world to route.
+        (ActEffect::Need { who: me, need: BodyNeed::Food, seconds: 60.0, source: None }, vec![]),
+    ] {
+        assert_eq!(lower(std::slice::from_ref(&fx), &kitchen()).iter().map(Effect::owner).collect::<Vec<_>>(), owners, "{fx:?}");
     }
 }
 
