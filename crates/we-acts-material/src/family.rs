@@ -628,6 +628,11 @@ impl ActFamily for MaterialFamily {
         if !core.ok {
             return None;
         }
+        // The steps do not read every role (food.knead: the instrument). A name that resolved to nothing
+        // is not seen and never replaced (s11 PY-BUG-4), whichever role it was given for.
+        if let Some(u) = plan.frame.unbound.iter().find(|u| u.role.is_none_or(Role::takes_entity)) {
+            return Some(ActRuling::refuse(RefuseReason::ThingNotSeen, u.role));
+        }
         if let Some(s) = self.find_staged(plan, facts) {
             return Some(match self.typed_verdict(&s) {
                 Err(e) => ActRuling { attempt: e.attempted, ..ActRuling::refuse(e.reason(), None) },
@@ -674,7 +679,9 @@ impl ActFamily for MaterialFamily {
             }
         }
         if m.seconds > 0.0 {
-            m.seconds * facts.manual_factor() / facts.tempo()
+            // s06 3.23: the manual factor slows hand work only, never a class that uses no hands.
+            let manual = if m.hands > 0 { facts.manual_factor() } else { 1.0 };
+            m.seconds * manual / facts.tempo()
         } else {
             base_s
         }
@@ -961,6 +968,28 @@ mod tests {
     }
 
     #[test]
+    fn the_manual_factor_slows_only_classes_that_use_hands() {
+        // s06 3.23: clumsy hands (panic, cold) slow hand work, not running from a fire.
+        let secs = |fam: &MaterialFamily, cls: &str, manual: f64| {
+            let cls = ClassId::new(cls).unwrap();
+            let hands = fam.meta(&cls).unwrap().hands;
+            let plan = Plan { frame: we_contracts::acts::ActFrame { cls, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free }, steps: vec![] };
+            let mut facts = we_acts::human_facts();
+            facts.body.manual = manual;
+            (hands, fam.cost_extra(&plan, &facts, 1.0))
+        };
+        let el = MaterialFamily::elements().unwrap();
+        let land = MaterialFamily::land().unwrap();
+        for (fam, cls, want) in [(&el, "el.flee_fire", 60.0), (&land, "land.herd", 3600.0)] {
+            assert_eq!(secs(fam, cls, 1.0), (0, want), "{cls}");
+            assert_eq!(secs(fam, cls, 3.0), (0, want), "{cls}");
+        }
+        // land.milk: two hands, a job of 8 minutes.
+        assert_eq!(secs(&land, "land.milk", 1.0), (2, 480.0));
+        assert_eq!(secs(&land, "land.milk", 3.0), (2, 1440.0));
+    }
+
+    #[test]
     fn a_core_wound_on_the_patient_does_not_make_the_patient_the_actor() {
         // spec-acts ACTS-2: the core wound names its victim; the family lays its traces for the actor.
         let (fam, plan) = cook_family();
@@ -1040,6 +1069,44 @@ mod tests {
         let lies = |h: i64| store.traces_at(PlaceId(3), ctx.now + Span::hours(h), None).iter().any(|(t, _)| t.key.as_str() == "offcuts");
         assert!(lies(0) && lies(47));
         assert!(!lies(48));
+    }
+
+    /// s11 PY-BUG-4 and PY-BUG-10 on the real data classes: a name that resolved to nothing is refused
+    /// as not seen, whether a step reads its role or not.
+    #[test]
+    fn an_unresolved_name_is_not_seen() {
+        use we_contracts::acts::{ActFrame, RoleFill, Unbound};
+        use we_contracts::actions::TargetRef;
+        use we_contracts::scales::{EntityKind, FrameSource};
+        let fams = MaterialFamily::all().unwrap();
+        let cat = catalog(&fams).unwrap();
+        let food = TargetRef::Item(we_core::id::ItemId(1));
+        let facts = we_acts::human_facts().with_entity(food.clone(), we_acts::entity(EntityKind::Thing, &["grabbable", "cuttable", "deformable", "edible"]));
+        let plan = |cls: &str, unbound: Vec<Unbound>| {
+            let roles = [(Role::Patient, RoleFill::Entity(food.clone()))].into_iter().collect();
+            we_acts::decompose(&cat, &ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles, unbound, source: FrameSource::Free }).unwrap()
+        };
+        let ghost = || vec![Unbound::role(Role::Instrument, "ghost")];
+
+        // food.cut grasps its instrument first: grasp(patient=instrument).
+        for (unbound, reason) in [(ghost(), RefuseReason::ThingNotSeen), (vec![], RefuseReason::ThingNone)] {
+            let r = we_acts::judge(&cat, &plan("food.cut", unbound), &facts);
+            assert_eq!((r.reason, r.failed_step), (Some(reason), Some(0)), "{r:?}");
+        }
+
+        // No step of food.knead reads the instrument, so the core lets it through and the family refuses.
+        let family = MaterialFamily::food().unwrap();
+        let judged = |unbound: Vec<Unbound>| {
+            let plan = plan("food.knead", unbound);
+            let core = we_acts::judge(&cat, &plan, &facts);
+            assert!(core.ok, "{core:?}");
+            let r = family.judge_extra(&plan, &facts, &core).unwrap();
+            (r.ok, r.reason, r.role)
+        };
+        assert_eq!(judged(ghost()), (false, Some(RefuseReason::ThingNotSeen), Some(Role::Instrument)));
+        // A text role names no thing.
+        assert_eq!(judged(vec![Unbound::role(Role::Topic, "ghost")]), (true, None, None));
+        assert_eq!(judged(vec![]), (true, None, None));
     }
 
     #[test]

@@ -509,7 +509,11 @@ Algorithm `plan(frame) -> Result<Plan, UnknownClass>`:
 
 `judge(plan, facts)`: `unbound_for(role)` = some name in `plan.frame.unbound` has this role or no role ([NEW]: a name left
 unresolved for one role counts only for that role, one without a role for all; Python has one flag for the whole frame,
-PY-BUG-10). Steps judged **in order; first refusal wins**.
+PY-BUG-10). Unresolved names carry FRAME roles. For a step whose template binds `mine=theirs` (3.2), the step role `mine`
+is first translated back to its frame role `theirs`: in fill = pour(patient=material,destination=patient) a missing pour
+patient is `ThingNotSeen` when the name left unresolved was for Material, and `ThingNone` when it was for Patient. A role
+the template does not rename, and class-level needs, use the role itself.
+Steps judged **in order; first refusal wins**.
 For each ok step, merge its `bind`; track the hardest skilled step: start with (skill none, diff Routine); a step with a
 skill replaces it when `index(step.diff) >= index(current)` (ties -> later step wins). Final: ok, skill, difficulty
 (Average if no skill), merged bind, quals = social::quals(plan, facts).
@@ -525,15 +529,17 @@ skill replaces it when `index(step.diff) >= index(current)` (ties -> later step 
    - `Light` and !place.lux_ok -> `PlaceDark`.
    - `Reach|Held|Lift|Prop` (only if role in prim.roles):
      - no entity named: if kind==Prop and role in {Instrument, Material, Destination} -> skip (optional role; property
-       required only when named). Else -> `ThingNotSeen` if prim != Wait and unbound_for(role), else `ThingNone`; role=role.
+       required only when named). Else -> `ThingNotSeen` if prim != Wait and unbound_for(frame role of role),
+       else `ThingNone`; role=role.
      - id named but not in facts.entities -> `ThingNotSeen` (role).
      - Reach: !(reach || held) -> `ThingNoReach`.
      - Held: !held && !(reach && props contains "grabbable") -> `ThingNotHeld` if !reach else `ThingUnfit`.
      - Lift: if lift_kg and mass_kg both known and mass > lift_kg -> `BodyWeak` (attempt=true).
      - Prop(set): props ∩ set empty -> `ThingUnfit`.
-   - `Tool(role, set)`: if entity named and known: props ∩ set empty -> `ThingNoTool`. Otherwise (unnamed **or named but
-     unknown**, see PY-BUG-4): found = find_tool(facts, set, exclude = all values of step.roles); none -> `ThingNoTool`;
-     else bind[role] = found.
+   - `Tool(role, set)`: if entity named and known: props ∩ set empty -> `ThingNoTool`. [NEW] Named but unknown, or unnamed
+     and unbound_for(frame role of role) -> `ThingNotSeen` (Python takes another tool, PY-BUG-4).
+     Otherwise: found = find_tool(facts, set, exclude = all values of step.roles); none -> `ThingNoTool`; else
+     bind[role] = found.
    - `PlaceHas(set)`: if !place_has(facts, set) -> reason by FIRST alternative: water->`PlaceNoWater`, fire->`PlaceNoFire`,
      ground->`PlaceNoGround`, else `PlaceMedium`.
    - `Awake`, `Grip`, `Fine` are not checked here (covered by gates 1–2).
@@ -726,7 +732,8 @@ else (d <= -2): look only at the LAST step:
         [Wound{kind: WOUND[risk], site: Hand if last.group in {Matter, Thing} else Body,
                severity: Minor if d == -3 else Moderate}]   who=actor, by=actor, key="acts:<n>"
         // [NEW] DECISIONS 29: risk cut or burn, last.prim.group == Matter and P (the patient) is a Person or Beast other
-        // than the actor: who=P, by=actor, site: Body. The tool or the heat slips into the body worked on.
+        // than the actor and facts.entities[P] is in reach or held: who=P, by=actor, site: Body. The tool or the heat
+        // slips into the body worked on.
     elif last has patient P, facts.entities[P].kind in {Thing, Substance}, and last.prim has any state: effect:
         [State{who=P, to: "spoiled"}]
     else []
@@ -747,7 +754,8 @@ step_effects(step, k):
 
 feel = FEEL_OF[d]: 3,2 -> Done; 1 -> DoneSlow; -1 -> Partial; -2 -> Spoiled; -3,-4 -> Hurt
 if d == -2 and no State effect: feel = Partial
-if d <= -3 and no Wound effect: feel = Spoiled if effects non-empty else Partial
+if d <= -3 and no Wound effect with who=actor: feel = Spoiled if effects non-empty else Partial
+        // [NEW] DECISIONS 29: a wound of the patient is Spoiled, not Hurt
 done = d >= 1
 ```
 Reference (cut of a cuttable thing b, place pl, n=7): d∈{None,3}: [State b cut from "", Trace pl shavings], Done;
@@ -1002,7 +1010,8 @@ fail to import in this environment (`networkx` missing via sim.society) — envi
   {sharp, grabbable, hard} -> ThingUnfit. The intended rule is `remove_substance + sharp -> sharpened`. Rust: sharpen =
   remove_substance(patient, instrument) with Tool(instrument, sharpener).
 - **PY-BUG-4: named-but-unseen instrument is silently replaced.** `tool` need: if the named id is not in entities the
-  judge auto-finds another tool (frame instrument "ghost" -> knife bound). Rust: named-but-unknown -> ThingNotSeen.
+  judge auto-finds another tool (frame instrument "ghost" -> knife bound). Rust: named-but-unknown -> ThingNotSeen,
+  and so is a name left unresolved for the role.
 - **PY-BUG-5: mouth grasp always refused.** species gate allows grasp/carry with mouth for handless animals, but the
   `hands:1` need then checks free_hands (0) -> BodyNoHands. Rust: Hands(n) is satisfied by mouth (1 slot) when the
   species gate admitted the prim via MOUTH_OK. Also delegate plans skip the species gate despite the docstring.

@@ -249,7 +249,7 @@ bind (fill unset roles; deterministic order: in-hand before near, then by ref id
 - milk: source = first beast with species in the milk table; breastfeed: recipient = first infant being.
 
 judge (the first failing rule returns RefuseReason; tried = the attempt happened and visibly failed):
-1. Body: actor dead -> species_cannot; asleep -> asleep; need.hands > 0 and actor.hands == 0 and class not in NOHANDS_OK -> no_hands (NOHANDS_OK = eat, drink, sniff, taste, spit, vomit, feed, breastfeed, give_drink); handless eat/drink/taste without mouth -> species_cannot; hands_free + (bound refs already in hand) < min(need.hands, hands) -> hands_busy; need.lactating and not lactating -> not_lactating.
+1. Body: actor dead -> species_cannot; asleep -> asleep; need.hands > 0 and actor.hands == 0 and class not in NOHANDS_OK -> no_hands (NOHANDS_OK = eat, drink, sniff, taste, spit, vomit, feed, breastfeed, give_drink); handless eat/drink/taste without mouth -> species_cannot; hands_free + (hands that hold bound refs, [NEW] s11 8.4: 2 for a two-handed thing) < min(need.hands, hands) -> hands_busy; need.lactating and not lactating -> not_lactating.
 2. spit needs mouth_has else nothing_to_spit; vomit always ok.
 3. Patient: drink-from-place ok; unknown ref -> unknown_thing; none -> no_patient; not reachable -> out_of_reach; not a food -> not_food; prop mismatch -> not_<prop> (edible -> not_edible, drinkable -> not_drinkable, liquid/pourable -> not_liquid, boilable -> not_cookable, raw_meat -> not_washable, herbivore_food/carnivore_food -> not_edible, otherwise not_<first prop> e.g. not_sliceable); human eat/taste needs Edible; beast eat needs diet_ok else wrong_diet.
 4. Tool: caps(bound reachable instrument) + {Surface if place.surface} must intersect need.tool else no_<cap> (edge, pot, pan, container, grind, crush, churn, lid, cloth, surface). Missing material -> no_salt. Ferment of a food with ferment_needs = salt requires reachable salt (no_salt).
@@ -530,6 +530,7 @@ judge(frame, facts) -> Ruling | Refuse(reason)    (pure, deterministic; first re
  4 lift: lift_kg > 0 and heaviest used thing > lift_kg and class not in {fire_clay, tan, dye} -> body.too_heavy
  5 tool = pick_tool(spec, pool = named instrument only, or all things; exclude used)
      candidates sorted (held first, id); skip patient
+     [NEW] DECISIONS 30: a broken thing has no cap (here, in tools_more and as the vessel); named as the instrument -> things.no_tool
      proper cap: quality caps[need] if tool hardness >= patient hardness or need is hardness-free
                  (whet, abrasive, hammer, anvil, loom, spindle, brush, vessel, crucible, vessel_heat, mold)
      substitute cap: only if patient.hard <= max_hard_alt(1) and tool.hard >= patient.hard; q = caps[cap] * alt[cap]

@@ -596,6 +596,7 @@ fn a_fumbled_cut_wounds_the_living_patient_not_the_actor() {
     let ctx = OutcomeCtx { cat: &c, actor: person(1), facts: &f, ruling: None, place: Some(PlaceId(9)), n: 5 };
     let r = outcome(&ctx, &p, Some(Degree::Fumble), 4.0);
     assert_eq!(r.effects, vec![ActEffect::Wound { who: other, by: person(1), n: 5, kind: ActWound::Cut, site: WoundSite::Body, severity: Severity::Minor }]);
+    assert_eq!(r.feel, Feel::Spoiled, "the actor himself is not hurt");
     // Lowered onto the patient's body, not onto the actor's working arm.
     let low = lower(&r.effects, &f);
     assert!(matches!(&low[..], [Effect::Wound { who, wound }] if *who == other && wound.part == Some(BodyPart::Chest)), "{low:?}");
@@ -609,6 +610,7 @@ fn a_fumbled_cut_wounds_the_living_patient_not_the_actor() {
     let own = plan_of(&c, &frame("cut", &[(Role::Patient, EntityId::Actor(person(1))), (Role::Instrument, item(2))]));
     let r = outcome(&OutcomeCtx { facts: &me, ..ctx }, &own, Some(Degree::Fumble), 4.0);
     assert!(matches!(&r.effects[..], [ActEffect::Wound { who, .. }] if *who == person(1)), "{:?}", r.effects);
+    assert_eq!(r.feel, Feel::Hurt);
 }
 
 #[test]
@@ -1188,6 +1190,7 @@ fn an_attempt_that_burns_a_living_patient_wounds_the_patient() {
     let mut store = ActsStore::new();
     let rep = store.attempt(&ctx(&c, &fams, &roller, None, &[]), &mut IdAlloc::default(), me, &f, &frame("heat", &[(Role::Patient, EntityId::Actor(other))]));
     assert_eq!((rep.observation.refused.as_ref(), rep.ledger.degree), (None, Some(Degree::Fumble)));
+    assert_eq!(rep.observation.feel, Feel::Spoiled, "the actor is not told that he is hurt");
     let wounds: Vec<&ActEffect> = rep.effects.iter().filter(|e| matches!(e, ActEffect::Wound { .. })).collect();
     assert_eq!(wounds, vec![&ActEffect::Wound { who: other, by: me, n: rep.ledger.n, kind: ActWound::Burn, site: WoundSite::Body, severity: Severity::Minor }]);
     let told: Vec<(ActorId, ActorId)> = rep.events.iter().filter_map(|e| if let ActEvent::WoundInflicted { actor, victim, .. } = e { Some((*actor, *victim)) } else { None }).collect();

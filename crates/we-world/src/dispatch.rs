@@ -254,10 +254,12 @@ impl<S: EventStore> Engine<S> {
         let mut lost = [false; 2];
         if let Some(b) = self.st.people.get(person).and_then(|p| p.body.as_ref()) {
             let ctx = self.st.step_ctx(person, now);
-            // s06 3.23: manual actions take base / fine hands (not below the floor); the walking
-            // speed is the body's own on level ground with what it carries.
+            // s06 3.23: manual actions take base / fine capacity (not below the floor). The
+            // capacity already has the hand factor in it (cold and shivering hands), with
+            // arousal, alcohol, tremor, wounds and age, so no second factor is applied. The
+            // walking speed is the body's own on level ground with what it carries.
             let p = &self.or.body;
-            act.body.manual = 1.0 / b.arousal.fine_motor(p).max(p.cfg.manual_floor);
+            act.body.manual = 1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor);
             let mover = b.mover_view(carried_kg, &ctx, p);
             act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
                 &mover,
@@ -1268,13 +1270,33 @@ mod tests {
         // A held thing a step acts on frees its own hand; the other stays full.
         assert_eq!(facts.hands_for(&[&first]), 1);
         // The body's own walking speed (a healthy adult walks at about 1.2-1.6 m/s) and its
-        // manual factor (fine hands of a calm body: about the reference).
+        // manual factor (the fine capacity of a calm body: about the reference).
         let v = facts.body.speed_m_s.expect("a body has a walking speed");
         assert!((0.8..2.0).contains(&v), "walk {v} m/s");
         let b = e.st.people.get(who).and_then(|p| p.body.as_ref()).unwrap();
         let p = &e.or.body;
-        assert_eq!(facts.body.manual, 1.0 / b.arousal.fine_motor(p).max(p.cfg.manual_floor));
+        let ctx = e.st.step_ctx(who, e.st.now);
+        assert_eq!(facts.body.manual, 1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor));
         assert!(facts.body.manual.is_finite() && facts.body.manual >= 1.0, "manual {}", facts.body.manual);
+    }
+
+    #[test]
+    fn numb_hands_and_alcohol_slow_manual_work() {
+        // s06 3.23: manual time is base / (fine capacity with the hand factor); numb hands keep a
+        // tenth of their function (s06 hand_function), 2 g/L of alcohol 0.7 of the fine motor.
+        let (mut e, _c, who, _, _, _) = bread_and_knife(70);
+        let mut manual = |hand_exposure: f64, bac_g_l: f64| {
+            let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+            b.thermal.shiver = 0.0;
+            b.thermal.hand_exposure = hand_exposure;
+            b.intox.bac_g_l = bac_g_l;
+            hands_of(&mut e, who).0.body.manual
+        };
+        let calm = manual(0.0, 0.0);
+        let numb = manual(1.0, 0.0);
+        let drunk = manual(0.0, 2.0);
+        assert!(numb >= 5.0 * calm, "numb {numb}, calm {calm}");
+        assert!(drunk > 1.3 * calm, "drunk {drunk}, calm {calm}");
     }
 
     /// Puts everything in the hands of a person into the bag.

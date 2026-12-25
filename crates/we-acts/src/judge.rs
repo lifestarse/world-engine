@@ -1,6 +1,6 @@
 //! The judge (s11 3.3 to 3.5): physics, body and perception may refuse; society only qualifies.
 
-use crate::catalog::{ActsCatalog, MOUTH_OK};
+use crate::catalog::{ActsCatalog, StepBind, MOUTH_OK};
 use crate::plan::{props_meet, Facts, Plan, Step};
 use crate::prim::{Need, Prim, PrimGroup};
 use serde::{Deserialize, Serialize};
@@ -64,7 +64,8 @@ pub struct JudgeRules {
     pub contact_always_insult: bool,
     /// \[NEW\] s11 8.5: makeshift tools are one step harder, own tools one step easier for craft.
     pub tool_quality: bool,
-    /// PY-BUG-4 reproduced when false: a named but unperceived instrument is silently replaced.
+    /// PY-BUG-4 reproduced when false: an instrument named but not perceived, or left unresolved in
+    /// the frame, is silently replaced.
     pub named_tool_must_be_seen: bool,
     /// PY-BUG-5 fixed when true: a handless animal uses its mouth for 'hands:1'.
     pub mouth_grasp: bool,
@@ -163,10 +164,16 @@ pub fn difficulty_for(base: Difficulty, facts: &Facts) -> Difficulty {
     base.harder(up)
 }
 
-/// Whether the frame left a name unresolved for this role (PY-BUG-10 decided per role); a name
-/// with no role speaks for every role, as in Python.
-fn unbound_for(plan: &Plan, role: Role) -> bool {
-    plan.frame.unbound.iter().any(|u| u.for_role(role))
+/// Whether the frame left a name unresolved for this role of a step (PY-BUG-10 decided per role); a
+/// name with no role speaks for every role, as in Python. Unresolved names carry frame roles, and a
+/// step may take its role from another one ("pour(patient=material)"), so the role is translated back
+/// through the binding of the step first. 'from' is None for class-level needs (frame roles already).
+fn unbound_for(plan: &Plan, from: Option<&StepBind>, role: Role) -> bool {
+    let left = |r: Role| plan.frame.unbound.iter().any(|u| u.for_role(r));
+    match from {
+        Some(StepBind::Explicit(list)) if list.iter().any(|(mine, _)| *mine == role) => list.iter().any(|(mine, theirs)| *mine == role && left(*theirs)),
+        _ => left(role),
+    }
 }
 
 struct NeedCtx<'a> {
@@ -177,8 +184,9 @@ struct NeedCtx<'a> {
 }
 
 impl NeedCtx<'_> {
-    /// Check one need against a role map. 'prim' is None for class-level needs (every role is taken).
-    fn check(&self, need: &Need, prim: Option<Prim>, roles: &BTreeMap<Role, RoleFill>, bind: &mut BTreeMap<Role, EntityId>, shift: &mut i32) -> Result<(), StepNo> {
+    /// Check one need against a role map. 'prim' is None for class-level needs (every role is taken);
+    /// 'from' is how the step took its roles from the frame.
+    fn check(&self, need: &Need, prim: Option<Prim>, from: Option<&StepBind>, roles: &BTreeMap<Role, RoleFill>, bind: &mut BTreeMap<Role, EntityId>, shift: &mut i32) -> Result<(), StepNo> {
         let facts = self.facts;
         let takes = |r: Role| prim.is_none_or(|p| self.cat.prim(p).roles.contains(&r));
         let named = |r: Role, bind: &BTreeMap<Role, EntityId>| -> Option<EntityId> {
@@ -233,7 +241,7 @@ impl NeedCtx<'_> {
                     if matches!(need, Need::Prop(..)) && matches!(role, Role::Instrument | Role::Material | Role::Destination) {
                         return Ok(());
                     }
-                    let unseen = prim != Some(Prim::Wait) && unbound_for(self.plan, role);
+                    let unseen = prim != Some(Prim::Wait) && unbound_for(self.plan, from, role);
                     return Err(no(if unseen { RefuseReason::ThingNotSeen } else { RefuseReason::ThingNone }, Some(role)));
                 };
                 let Some(e) = facts.entity(&id) else {
@@ -275,6 +283,9 @@ impl NeedCtx<'_> {
                         None if self.rules.named_tool_must_be_seen => return Err(no(RefuseReason::ThingNotSeen, Some(role))),
                         None => {}
                     }
+                } else if self.rules.named_tool_must_be_seen && unbound_for(self.plan, from, role) {
+                    // PY-BUG-4: the tool was named and is not there. No other one takes its place.
+                    return Err(no(RefuseReason::ThingNotSeen, Some(role)));
                 }
                 let exclude: Vec<&EntityId> = roles.values().filter_map(|v| if let RoleFill::Entity(e) = v { Some(e) } else { None }).collect();
                 let found = if self.rules.tool_quality { find_tool_ranked(facts, set, &exclude).map(|(id, _)| id) } else { find_tool(facts, set, &exclude) };
@@ -305,8 +316,10 @@ impl NeedCtx<'_> {
         }
     }
 
-    fn step(&self, step: &Step) -> Result<StepOk, StepNo> {
+    /// Judge the step at 'index' of the plan (the steps of a plan follow the template of its class).
+    fn step(&self, index: usize, step: &Step) -> Result<StepOk, StepNo> {
         let def = self.cat.prim(step.prim);
+        let from = self.cat.class(&self.plan.frame.cls).and_then(|c| c.plan.get(index)).map(|t| &t.bind);
         let b = &self.facts.body;
         if !self.cat.species_allowed(step.prim, &self.facts.species) {
             return Err(no(RefuseReason::SpeciesCannot, None));
@@ -320,7 +333,7 @@ impl NeedCtx<'_> {
         let mut bind = BTreeMap::new();
         let mut shift = 0;
         for need in &def.needs {
-            self.check(need, Some(step.prim), &step.roles, &mut bind, &mut shift)?;
+            self.check(need, Some(step.prim), from, &step.roles, &mut bind, &mut shift)?;
         }
         let (skill, difficulty) = match def.skill {
             Some(s) => {
@@ -341,7 +354,7 @@ fn has_prop(e: &EntityFacts, p: &str) -> bool {
 /// Judge one step alone (species gate, body gate, needs).
 pub fn judge_step(cat: &ActsCatalog, plan: &Plan, index: usize, facts: &Facts, rules: &JudgeRules) -> ActRuling {
     let ctx = NeedCtx { cat, facts, plan, rules };
-    match plan.steps.get(index).map(|s| ctx.step(s)) {
+    match plan.steps.get(index).map(|s| ctx.step(index, s)) {
         Some(Ok(ok)) => ActRuling { skill: ok.skill, difficulty: ok.difficulty, bind: ok.bind, ..ActRuling::allow() },
         Some(Err(n)) => ActRuling { attempt: n.attempt, failed_step: Some(index), ..ActRuling::refuse(n.reason, n.role) },
         None => ActRuling::refuse(RefuseReason::Unclear, None),
@@ -360,7 +373,7 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
     let mut out = ActRuling::allow();
     let mut hardest: (Option<SkillId>, Difficulty) = (None, Difficulty::Routine);
     for (i, step) in plan.steps.iter().enumerate() {
-        match ctx.step(step) {
+        match ctx.step(i, step) {
             Ok(ok) => {
                 for (r, id) in ok.bind {
                     out.bind.insert(r, id);
@@ -376,7 +389,7 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
         let mut shift = 0;
         for need in &class.needs {
             let mut bind = out.bind.clone();
-            if let Err(n) = ctx.check(need, None, &plan.frame.roles, &mut bind, &mut shift) {
+            if let Err(n) = ctx.check(need, None, None, &plan.frame.roles, &mut bind, &mut shift) {
                 // Class-level needs are judged after every step: the whole plan was tried.
                 return ActRuling { attempt: n.attempt, failed_step: plan.steps.len().checked_sub(1), ..ActRuling::refuse(n.reason, n.role) };
             }
@@ -449,4 +462,89 @@ pub fn quals(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{ClassDef, CoreData, FamilyData, FamilyId};
+    use crate::plan::{decompose, entity, human_facts};
+    use we_contracts::acts::{ActFrame, Unbound};
+    use we_contracts::keys::{ClassId, ItemId};
+    use we_contracts::scales::FrameSource;
+
+    /// The plan of a class whose controller filled 'roles' and left a name unresolved for each role of
+    /// 'ghosts'.
+    fn plan(cat: &ActsCatalog, cls: &str, roles: &[(Role, u64)], ghosts: &[Role]) -> Plan {
+        let frame = ActFrame {
+            cls: ClassId::new(cls).unwrap(),
+            lemma: None,
+            roles: roles.iter().map(|(r, n)| (*r, RoleFill::Entity(EntityId::Item(ItemId(*n))))).collect(),
+            unbound: ghosts.iter().map(|r| Unbound::role(*r, "ghost")).collect(),
+            source: FrameSource::Free,
+        };
+        decompose(cat, &frame).unwrap()
+    }
+
+    /// The refusal of such a plan: reason, role and step.
+    fn ruling(cat: &ActsCatalog, facts: &Facts, cls: &str, roles: &[(Role, u64)], ghosts: &[Role]) -> (Option<RefuseReason>, Option<Role>, Option<usize>) {
+        let plan = plan(cat, cls, roles, ghosts);
+        let r = judge(cat, &plan, facts);
+        assert!(!r.ok);
+        if let Some(i) = r.failed_step {
+            let alone = judge_step(cat, &plan, i, facts, &JudgeRules::default());
+            assert_eq!((alone.reason, alone.role), (r.reason, r.role), "the step alone and the plan agree");
+        }
+        (r.reason, r.role, r.failed_step)
+    }
+
+    /// PY-BUG-10 per role: fill is pour(patient=material, destination=patient), so the liquid the pour
+    /// misses is the Material of the frame, not its Patient.
+    #[test]
+    fn unbound_name_follows_the_renamed_role_of_fill() {
+        let cat = ActsCatalog::standard();
+        let facts = human_facts().with_entity(EntityId::Item(ItemId(1)), entity(EntityKind::Thing, &["grabbable", "container"]));
+        let step = |reason| (Some(reason), Some(Role::Patient), Some(0));
+        let vessel = [(Role::Patient, 1)];
+        assert_eq!(ruling(&cat, &facts, "fill", &vessel, &[Role::Material]), step(RefuseReason::ThingNotSeen));
+        assert_eq!(ruling(&cat, &facts, "fill", &vessel, &[]), step(RefuseReason::ThingNone));
+        // An unseen vessel says nothing about the liquid that was never named.
+        assert_eq!(ruling(&cat, &facts, "fill", &[], &[Role::Patient]), step(RefuseReason::ThingNone));
+        assert_eq!(ruling(&cat, &facts, "fill", &[], &[Role::Patient, Role::Material]), step(RefuseReason::ThingNotSeen));
+    }
+
+    /// PY-BUG-4: a tool that was named and resolved to nothing is not replaced by another in reach.
+    #[test]
+    fn an_unresolved_tool_is_not_replaced() {
+        let cat = ActsCatalog::standard();
+        let (bread, knife) = (EntityId::Item(ItemId(1)), EntityId::Item(ItemId(2)));
+        let facts = human_facts()
+            .with_entity(bread, entity(EntityKind::Thing, &["grabbable", "cuttable", "edible"]))
+            .with_entity(knife.clone(), entity(EntityKind::Thing, &["grabbable", "sharp"]));
+        let on_bread = [(Role::Patient, 1)];
+        assert_eq!(
+            ruling(&cat, &facts, "cut", &on_bread, &[Role::Instrument]),
+            (Some(RefuseReason::ThingNotSeen), Some(Role::Instrument), Some(0))
+        );
+        // Not named at all, the knife is found; so it is for Python, whatever was named.
+        let r = judge(&cat, &plan(&cat, "cut", &on_bread, &[]), &facts);
+        assert_eq!((r.ok, r.bind.get(&Role::Instrument)), (true, Some(&knife)));
+        let r = judge_with(&cat, &plan(&cat, "cut", &on_bread, &[Role::Instrument]), &facts, &JudgeRules::python_parity());
+        assert_eq!((r.ok, r.bind.get(&Role::Instrument)), (true, Some(&knife)));
+    }
+
+    /// The shape of the data classes of the material families (food.cut: grasp the instrument, then cut).
+    #[test]
+    fn unbound_instrument_is_not_seen_when_the_first_step_grasps_it() {
+        let food = FamilyId::new("food").unwrap();
+        let cut = ClassDef::new("food.cut", &food, "grasp(patient=instrument) > cut(patient,instrument)", 1.0).unwrap();
+        let cat = ActsCatalog::load(&CoreData::embedded(), &[FamilyData { id: Some(food), classes: vec![cut], ..FamilyData::default() }]).unwrap();
+        let facts = human_facts().with_entity(EntityId::Item(ItemId(1)), entity(EntityKind::Thing, &["grabbable", "cuttable", "edible"]));
+        let step = |reason| (Some(reason), Some(Role::Patient), Some(0));
+        let bread = [(Role::Patient, 1)];
+        assert_eq!(ruling(&cat, &facts, "food.cut", &bread, &[Role::Instrument]), step(RefuseReason::ThingNotSeen));
+        assert_eq!(ruling(&cat, &facts, "food.cut", &bread, &[]), step(RefuseReason::ThingNone));
+        // An unseen bread does not make the unnamed knife "not seen".
+        assert_eq!(ruling(&cat, &facts, "food.cut", &[], &[Role::Patient]), step(RefuseReason::ThingNone));
+    }
 }

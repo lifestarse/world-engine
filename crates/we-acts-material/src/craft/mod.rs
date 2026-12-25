@@ -105,8 +105,12 @@ impl CraftThing {
     pub fn hard(&self) -> u8 {
         data().materials.get(&self.mat).map_or(1, |m| m.hard)
     }
-    /// Quality of a cap ("sharp" mark x1.15, capped at 1.2).
+    /// Quality of a cap ("sharp" mark x1.15, capped at 1.2). A broken thing is no working tool: None.
+    /// What the thing is, whole or broken, is in 'caps'.
     pub fn cap(&self, c: &str) -> Option<f64> {
+        if self.broken {
+            return None;
+        }
         let q = *self.caps.get(c)?;
         Some(if self.marks.contains("sharp") { (q * 1.15).min(1.2) } else { q })
     }
@@ -514,6 +518,10 @@ pub fn judge(frame: &CraftFrame, facts: &CraftFacts) -> Result<CraftRuling, FamR
     let mut steps = 0;
     let (mut tool, mut q, mut substitute) = (None, 1.0, false);
     if let Some(spec) = &r.tool {
+        // A broken thing named as the tool is no tool, and teeth or bare hands do not take its place.
+        if frame.instrument.as_ref().and_then(|i| facts.thing(i)).is_some_and(|t| t.broken) {
+            return Err(refuse("things.no_tool"));
+        }
         let pool: Vec<&CraftThing> = match &frame.instrument {
             Some(i) => facts.thing(i).into_iter().filter(|t| !used.contains(&t.id)).collect(),
             None => facts.ordered().into_iter().filter(|t| !used.contains(&t.id)).collect(),
@@ -607,7 +615,7 @@ pub fn judge(frame: &CraftFrame, facts: &CraftFacts) -> Result<CraftRuling, FamR
         Some("material") if !patient.wet && !water && d.materials.get(&patient.mat).is_some_and(|m| m.needs_water) => return Err(refuse("things.not_plastic")),
         _ => {}
     }
-    if c.place.vessel && !p.water && !facts.things.iter().any(|t| t.caps.contains_key("vessel")) {
+    if c.place.vessel && !p.water && !facts.things.iter().any(|t| t.cap("vessel").is_some()) {
         return Err(refuse("place.no_vessel"));
     }
     let heat_key = match r.heat.as_deref() {

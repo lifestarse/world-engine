@@ -26,7 +26,7 @@
 //! not model yet (body sheets of both sides, the place geometry, door and key records, beliefs of
 //! hearers); their acts take the class-table path and say why (`world.acts.typed`).
 use super::residue::Staged;
-use super::typed::{class_key, NotStaged};
+use super::typed::{class_key, names_resolved, usable_hands, NotStaged};
 use crate::engine::Engine;
 use we_acts::system::AttemptReport;
 use we_acts::{ActFamily, Facts};
@@ -201,6 +201,7 @@ impl<S: EventStore> Engine<S> {
         facts: &Facts,
         step_s: Option<f64>,
     ) -> Result<SocStaged, NotStaged> {
+        names_resolved(af)?;
         match family {
             PAF => {
                 let (f, x) = self.paf_typed(person, cls, af, facts, step_s)?;
@@ -219,7 +220,7 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Typed facts of a play/art/faith act (s13 9): the body flags and free hands, what the act
+    /// Typed facts of a play/art/faith act (s13 9): the body flags and usable hands, what the act
     /// sees with its kinds and owners, the partners (`partners_of`) and the people who watch, the
     /// local day. The props of things in the family's own vocabulary ("sacred", "playable"),
     /// local customs, bans and the calendar of feasts are not in the world and stay unknown.
@@ -248,7 +249,7 @@ impl<S: EventStore> Engine<S> {
         };
         let mut x = PafFacts {
             flags: self.known_flags(person, facts),
-            hands_free: Some(facts.body.free_hands),
+            hands_free: Some(usable_hands(af, facts)),
             visible: Some(Self::visible_of(facts)),
             place_id: facts.place.id,
             tempo: facts.tempo(),
@@ -770,6 +771,54 @@ mod tests {
         let c = cls("play_art_faith.relax_muse");
         assert_eq!(other_party(&muse, &frame_of(&c, &[(Role::Patient, who), (Role::Recipient, b)])), Some(b));
         assert_eq!(other_party(&muse, &frame_of(&c, &[])), None);
+    }
+
+    /// s11 3.3: who names an opponent who is not there does not compete with somebody else. The act is
+    /// not staged, and the reason is reported.
+    #[test]
+    fn a_vanished_opponent_is_not_replaced_by_who_is_around() {
+        let mut e = bare(95);
+        let [who, b, _] = three_together(&mut e);
+        let acts = std::sync::Arc::clone(&e.acts);
+        let mut af = frame_of(&cls("play_art_faith.contest"), &[]);
+        let mut facts = e.act_facts(who, &acts.catalog);
+        let s = e.social_typed(PAF, "contest", who, &af, &facts, None).unwrap();
+        assert!(partners_and_audience(&s).0.is_some_and(|v| v.contains(&ActorId::Person(b))), "{s:?}");
+
+        af.unbound = vec![we_contracts::acts::Unbound::role(Role::Recipient, "ghost")];
+        let idx = acts.registry.social.iter().position(|f| f.id().as_str() == PAF).unwrap();
+        let staged = e.stage_social(&acts.registry, idx, who, &af, &mut facts, None);
+        assert!(matches!(staged, Staged::No));
+        let why: Vec<&str> = e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.typed").filter_map(|(_, s)| s).collect();
+        assert!(why.len() == 1 && why[0].contains("recipient"), "{why:?}");
+        // The class-table path still knows who acts.
+        assert_eq!(facts.myself(), Some(ActorId::Person(who)));
+    }
+
+    /// s11 8.4: the hands that hold the thing of the act are usable for it. A drum that fills both hands
+    /// is played by the one who holds it; for another act his hands are full.
+    #[test]
+    fn an_instrument_held_in_both_hands_is_played() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::keys::SpecKey;
+        use we_contracts::scales::{ItemKind, ItemSize, PersonSlot};
+        let mut e = bare(104);
+        let (who, _) = two(&e);
+        let me = ActorId::Person(who);
+        let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        let drum = e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("drum").unwrap(), 2.0, ItemSize::Small, hand, Some(me));
+        e.st.items.get_mut(drum).unwrap().grips = 2;
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        let mut af = frame_of(&cls("play_art_faith.play_instrument"), &[]);
+        let refusal = |af: &ActFrame| e.social_typed(PAF, "play_instrument", who, af, &facts, None).unwrap().refusal().map(|r| r.key);
+        assert_eq!(refusal(&af).as_deref(), Some(paf::PReason::Hands1.key()));
+        af.roles.insert(Role::Instrument, RoleFill::Entity(Ent::Item(drum)));
+        assert_eq!(refusal(&af), None);
     }
 
     /// The challenged person is the opponent, not the first one at the place, awake or asleep;

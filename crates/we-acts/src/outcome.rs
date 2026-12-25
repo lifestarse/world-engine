@@ -343,11 +343,12 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
     }
     let mut feel = feel_of(degree);
     let has_state = effects.iter().any(|e| matches!(e, ActEffect::StateChange { .. }));
-    let has_wound = effects.iter().any(|e| matches!(e, ActEffect::Wound { .. }));
+    // `Hurt` is the actor's own body. A slip that wounded the patient is an act gone wrong: `Spoiled`.
+    let is_hurt = effects.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == ctx.actor));
     if d == -2 && !has_state {
         feel = Feel::Partial;
     }
-    if d <= -3 && !has_wound {
+    if d <= -3 && !is_hurt {
         feel = if effects.is_empty() { Feel::Partial } else { Feel::Spoiled };
     }
     ActResult { done: d >= 1, feel, degree, effects, seconds }
@@ -357,7 +358,9 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
 /// not the actor's own. A cut or a burn of a matter primitive (cut, heat, ignite, extinguish,
 /// assemble, dismantle) is done by the tool or the heat to the thing worked on, so when that
 /// patient is a living body other than the actor (a person or a beast) the slip wounds the
-/// patient. Strain, a fall, a blow and choking stay the actor's own (s11 3.9 'who=actor').
+/// patient. The tool only gets to a body within the actor's reach, and not every primitive asks for
+/// that (assemble has no reach need), so a patient out of reach leaves the slip to the actor's own
+/// hand. Strain, a fall, a blow and choking stay the actor's own (s11 3.9 'who=actor').
 fn living_patient(ctx: &OutcomeCtx<'_>, step: &Step, group: PrimGroup, risk: Risk) -> Option<ActorId> {
     if group != PrimGroup::Matter || !matches!(risk, Risk::Cut | Risk::Burn) {
         return None;
@@ -365,7 +368,7 @@ fn living_patient(ctx: &OutcomeCtx<'_>, step: &Step, group: PrimGroup, risk: Ris
     let id = step.entity(Role::Patient)?;
     let e = ctx.facts.entity(id)?;
     let who = id.actor()?;
-    (matches!(e.kind, EntityKind::Person | EntityKind::Beast) && who != ctx.actor).then_some(who)
+    (matches!(e.kind, EntityKind::Person | EntityKind::Beast) && (e.reach || e.held) && who != ctx.actor).then_some(who)
 }
 
 /// Wound of the body schema for an outcome wound (Python life_acts._as_wound): cut -> cut, burn ->
@@ -595,6 +598,40 @@ mod tests {
         // DECISIONS.md 28: worn is on whoever has it, so the actor takes it into the hand first.
         let taken = Effect::ItemMoved { item: ItemId(1), to: ItemAt::Person { slot: PersonSlot::Hand, holder: person(1) } };
         assert_eq!(dressed(false), vec![taken, worn]);
+    }
+
+    /// The outcome of person 1 doing 'cls' to person 2 (in his reach or not) at a degree. The judge
+    /// lets the act through.
+    fn done_to_person_2(cls: &str, reach: bool, degree: Degree) -> ActResult {
+        let cat = ActsCatalog::standard();
+        let mut other = entity(EntityKind::Person, &["alive"]);
+        other.reach = reach;
+        let mut facts = crate::plan::human_facts().with_entity(EntityId::Actor(person(2)), other);
+        facts.place.props = vec![we_contracts::keys::PropKey::new("fire").unwrap()];
+        let roles = [(Role::Patient, RoleFill::Entity(EntityId::Actor(person(2))))].into_iter().collect();
+        let plan = decompose(&cat, &ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles, unbound: vec![], source: FrameSource::Free }).unwrap();
+        let ruling = crate::judge::judge(&cat, &plan, &facts);
+        assert!(ruling.ok, "{cls} reach {reach}: {ruling:?}");
+        outcome(&OutcomeCtx { cat: &cat, actor: person(1), facts: &facts, ruling: Some(&ruling), place: None, n: 1 }, &plan, Some(degree), 1.0)
+    }
+
+    #[test]
+    fn the_actor_feels_hurt_only_by_a_wound_of_his_own() {
+        for degree in [Degree::Fumble, Degree::Impossible] {
+            for cls in ["heat", "sew"] {
+                let r = done_to_person_2(cls, true, degree);
+                assert!(matches!(&r.effects[..], [ActEffect::Wound { who, by, .. }] if *who == person(2) && *by == person(1)), "{cls}: {:?}", r.effects);
+                assert_eq!(r.feel, Feel::Spoiled, "{cls} {degree:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slip_does_not_wound_a_patient_out_of_reach() {
+        // 'assemble' has no reach need, so the judge lets the sewing through at any distance.
+        let r = done_to_person_2("sew", false, Degree::Fumble);
+        assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), by: person(1), n: 1, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor }]);
+        assert_eq!(r.feel, Feel::Hurt);
     }
 
     #[test]
