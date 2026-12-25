@@ -373,12 +373,12 @@ mod tests {
     use crate::action::NoExecutor;
     use crate::daily::advance_minutes;
     use crate::oracles::{GraphRoads, RoadOracle, WeatherOracle, WeatherSample};
-    use crate::tests::{oracles, req, site_a, world};
+    use crate::tests::{oracles, req, site_a, spot, world};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
     use we_contracts::effect::{Effect, Location};
-    use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium, WoundKind};
-    use we_contracts::space::{Link, Place, PlaceGraph};
+    use we_contracts::scales::{Light, LinkKind, PlaceKind, WoundKind};
+    use we_contracts::space::{Link, PlaceGraph};
     use we_core::id::{ActorId, PlaceId, WorldSeed};
 
     const HOME: PlaceId = PlaceId(1);
@@ -387,7 +387,6 @@ mod tests {
 
     /// home - street - work, 600 m each under the open sky.
     fn roads() -> GraphRoads {
-        let spot = |id: PlaceId, kind: PlaceKind, light: Light| Place { id, kind, name: String::new(), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None };
         let link = |a: PlaceId, b: PlaceId, kind: LinkKind| Link { a, b, kind, length_m: Some(600.0), door_id: None };
         let graph = PlaceGraph {
             seed: WorldSeed(1),

@@ -3,7 +3,9 @@
 //! `WorldState` holds no `PlaceGraph` (requests/we-sim.md item 27), so the facade derives one per
 //! site from what the state stores: the addresses of the residents (`we_sim::homes`), their
 //! occupations and the site record. Place ids are derived from `(site, natural key)`, so the graph
-//! is identical after a reload and grows deterministically when residents materialise.
+//! is identical after a reload and grows deterministically when residents materialise. A place
+//! carries its natural key in `Place.key` and no display name (DECISIONS 32); a dwelling carries the
+//! typed address of its residents. we-sim reads the graph through `WorldOracles::place_graph`.
 //!
 //! Layout: one street; one dwelling per address behind a door; one workplace per occupation; a
 //! market; a water place when the site record says there is open water. Areas are per-capita
@@ -11,7 +13,7 @@
 use std::collections::BTreeMap;
 use we_contracts::keys::PropKey;
 use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
-use we_contracts::space::{Link, Place, PlaceGraph};
+use we_contracts::space::{Address, Link, Place, PlaceGraph};
 use we_core::id::{derive_id, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::rng::{Domain, Stream};
 use we_sim::WorldState;
@@ -57,7 +59,7 @@ fn tag(s: &str) -> Vec<PropKey> {
 fn place(
     id: PlaceId,
     kind: PlaceKind,
-    name: &str,
+    key: &str,
     light: Light,
     medium: PlaceMedium,
     area: f64,
@@ -67,8 +69,9 @@ fn place(
     let capacity = Some((area / 0.5).floor().max(1.0) as u32);
     Place {
         id,
+        key: key.to_string(),
         kind,
-        name: name.to_string(),
+        name: None,
         capacity,
         light,
         medium,
@@ -91,14 +94,13 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
     let mut places: Vec<Place> = Vec::new();
     let mut links: Vec<Link> = Vec::new();
     let mut keys: BTreeMap<String, PlaceId> = BTreeMap::new();
-    let mut add = |places: &mut Vec<Place>, key: String, p: Place| {
-        keys.insert(key, p.id);
+    let mut add = |places: &mut Vec<Place>, p: Place| {
+        keys.insert(p.key.clone(), p.id);
         places.push(p);
     };
     let street = place_id(seed, site, "street");
     add(
         &mut places,
-        "street".into(),
         place(
             street,
             PlaceKind::Street,
@@ -112,7 +114,6 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
     let market = place_id(seed, site, "market");
     add(
         &mut places,
-        "market".into(),
         place(
             market,
             PlaceKind::Market,
@@ -134,7 +135,6 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         let w = place_id(seed, site, "water");
         add(
             &mut places,
-            "water".into(),
             place(
                 w,
                 PlaceKind::Water,
@@ -154,27 +154,28 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         });
     }
     // Dwellings by address, workplaces by occupation: both in sorted order.
-    let mut homes: BTreeMap<String, Vec<PersonId>> = BTreeMap::new();
+    let mut homes: BTreeMap<String, (Option<Address>, Vec<PersonId>)> = BTreeMap::new();
     let mut works: BTreeMap<String, Vec<PersonId>> = BTreeMap::new();
     for (pid, p) in st.people.iter() {
         if p.core.site != site || !p.core.alive {
             continue;
         }
-        let addr = p
-            .ext
-            .address
-            .as_ref()
-            .map(|a| a.to_string())
-            .unwrap_or_else(|| format!("p{}", p.core.natural));
-        homes.entry(addr).or_default().push(pid);
+        // Who has no address yet lives alone in a dwelling keyed by himself, and it has no address.
+        let addr = p.ext.address;
+        let label = addr.map_or_else(|| format!("p{}", p.core.natural), |a| a.to_string());
+        homes
+            .entry(label)
+            .or_insert_with(|| (addr, Vec::new()))
+            .1
+            .push(pid);
         if let Some(job) = p.econ.job.as_ref() {
             works.entry(job.occupation.clone()).or_default().push(pid);
         }
     }
     let mut home_of = BTreeMap::new();
     let mut work_of = BTreeMap::new();
-    for (addr, who) in &homes {
-        let key = format!("home.{addr}");
+    for (label, (addr, who)) in &homes {
+        let key = format!("home.{label}");
         let id = place_id(seed, site, &key);
         let area = (HOME_M2_PER_HEAD * who.len() as f64).max(HOME_MIN_M2);
         let mut p = place(
@@ -186,8 +187,8 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             area,
             tag("home"),
         );
-        p.address = Some(addr.clone());
-        add(&mut places, key, p);
+        p.address = *addr;
+        add(&mut places, p);
         links.push(Link {
             a: street,
             b: id,
@@ -204,11 +205,10 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         let id = place_id(seed, site, &key);
         add(
             &mut places,
-            key,
             place(
                 id,
                 PlaceKind::Work,
-                occ,
+                &key,
                 Light::Indoor,
                 PlaceMedium::Land,
                 WORK_M2,
@@ -313,6 +313,36 @@ mod tests {
         // Dwellings are sized by their residents.
         for p in g.graph.places.iter().filter(|p| p.kind == PlaceKind::Room) {
             assert!(p.area_m2.is_some_and(|a| a >= HOME_MIN_M2));
+        }
+    }
+
+    /// REQ-WORLD-5 (DECISIONS 32): the graph passes the contract check, a place carries its key and no
+    /// display name, and a dwelling the typed address of who lives there, or none.
+    #[test]
+    fn places_carry_their_key_and_typed_address() {
+        use we_contracts::validate::Record;
+        let mut st = state(12);
+        let lost = st.people.iter().map(|(id, _)| id).next().unwrap();
+        st.people.get_mut(lost).unwrap().ext.address = None;
+        let g = site_graph(&st, genesis::BARE_SITE, true);
+        assert!(g.graph.check().is_ok(), "{:?}", g.graph.check());
+        for p in &g.graph.places {
+            assert_eq!(g.keys.get(&p.key), Some(&p.id), "{}", p.key);
+            assert_eq!(p.name, None);
+        }
+        assert_eq!(g.keys.len(), g.graph.places.len());
+        for (pid, home) in &g.home_of {
+            let addr = st.people.get(*pid).unwrap().ext.address;
+            assert_eq!(addr.is_none(), *pid == lost);
+            let p = g.place(*home).unwrap();
+            assert_eq!(p.address, addr);
+            if let Some(a) = addr {
+                assert_eq!(p.key, format!("home.{a}"));
+            }
+        }
+        assert_eq!(g.place(g.street).unwrap().address, None);
+        for work in g.work_of.values() {
+            assert!(g.place(*work).unwrap().key.starts_with("work."));
         }
     }
 

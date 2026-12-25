@@ -3,15 +3,18 @@
 //! [`WeatherOracle`](crate::oracles::WeatherOracle), and every resulting `WorldEffect` applied
 //! through the world's single writers (wounds via `apply_effects`, deaths via `life`, displacement
 //! and rumour via `wide`). Household fires stay with `wide` (one roll per address), so the stepper
-//! is given no hearths. Missing planet or weather data is a gap, never a substituted site or sky.
+//! is given no hearths. Places come from the place graph of the site (`WorldOracles::place_graph`),
+//! people stand where the whereabouts registry has them (DECISIONS 34). Missing planet, weather or
+//! place data is a gap, never a substituted site or sky.
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::life::apply_deaths;
 use crate::oracles::{WeatherOracle, WorldOracles};
 use crate::state::WorldState;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use we_checks::{DiceScope, DiceSource};
 use we_contracts::effect::Effect;
+use we_contracts::space::{Place, PlaceGraph};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{DayClock, Instant, LocalDay};
 use we_hazards::local::{self as hz, HazardHour, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect};
@@ -23,19 +26,19 @@ pub const MIN_SETTLE_KM: f64 = 0.3;
 /// Importance of an eyewitness hazard rumour (w1 3.28) \[unverified\].
 pub const RUMOUR_IMPORTANCE: f64 = 0.7;
 
-/// Radius of a settlement disc from its population (area = pop / density) \[NEW\].
 /// No hearths for the house-fire roll of `we_hazards::local::daily`: household fires are rolled
 /// per address in `wide` (an empty list switches the hazards roll off by its contract).
 const NO_HEARTHS: &[we_hazards::local::Hearth] = &[];
 
+/// Radius of a settlement disc from its population (area = pop / density) \[NEW\].
 pub fn settle_km(population: u64) -> f64 {
     ((population as f64 / SETTLED_PER_KM2) / core::f64::consts::PI).sqrt().max(MIN_SETTLE_KM)
 }
 
 /// Radius of the simulated part of a settlement, km \[NEW\] (integration v2, life:WB-05): the disc
 /// whose area is the plots of the `residents` materialised persons at `SETTLED_PER_KM2` (at least
-/// one plot). Every hazard outcome of the stepper lands on one of their homes, so the lightning
-/// catch area and the reach of a fire front are those of the simulated homes, not of the whole
+/// one plot). Every hazard outcome of the stepper lands on a place of their graph, so the lightning
+/// catch area and the reach of a fire front are those of the simulated places, not of the whole
 /// statistical population (which concentrated a town's strike rate on a handful of houses).
 pub fn sim_footprint_km(residents: usize) -> f64 {
     ((residents.max(1) as f64 / SETTLED_PER_KM2) / core::f64::consts::PI).sqrt()
@@ -74,7 +77,40 @@ impl hz::WeatherSource for OracleDays<'_> {
     }
 }
 
+/// Gap: nobody gave the place graph of the site, so only the homes of its people are known places.
+pub const NO_GRAPH_GAP: &str = "sim.hazards.no_place_graph";
+/// Gap: living residents of the site have no whereabouts row; the day has them at home.
+pub const NO_WHEREABOUTS_GAP: &str = "sim.hazards.no_whereabouts";
+
+/// The home a place belongs to: the nearest of the place itself and its parents that is a home of
+/// somebody (a room or a yard belongs to the entry of its dwelling, DECISIONS 32).
+fn home_of<'a>(place: &'a Place, by_id: &BTreeMap<PlaceId, &'a Place>, homes: &BTreeSet<PlaceId>) -> Option<PlaceId> {
+    let mut cur = place;
+    // A checked graph has no cycle of parents; the bound ends the walk in one that was not checked.
+    for _ in 0..by_id.len() {
+        if homes.contains(&cur.id) {
+            return Some(cur.id);
+        }
+        cur = by_id.get(&cur.parent?)?;
+    }
+    None
+}
+
+/// \[NEW\] The places of a site as the hazard stepper reads them, in id order: every place of its graph,
+/// indoor and outdoor, and the homes the graph does not have (a home is a roof).
+pub fn places_of(graph: Option<&PlaceGraph>, homes: &BTreeSet<PlaceId>) -> Vec<PlaceInfo> {
+    let mut out: BTreeMap<PlaceId, PlaceInfo> = homes.iter().map(|h| (*h, PlaceInfo { id: *h, indoor: true, home: Some(*h), ground_burns: false })).collect();
+    if let Some(g) = graph {
+        let by_id: BTreeMap<PlaceId, &Place> = g.places.iter().map(|p| (p.id, p)).collect();
+        for p in &g.places {
+            out.insert(p.id, PlaceInfo { id: p.id, indoor: p.is_indoors(), home: home_of(p, &by_id, homes), ground_burns: hz::ground_burns(p.kind) });
+        }
+    }
+    out.into_values().collect()
+}
+
 /// Steps the local hazards of `site` over the local day `day` (the day that just ended at `at`).
+/// The registry keeps no history, so every event of the day meets people where they stand at `at`.
 pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(s) = st.sites.get(site) else { return out };
@@ -114,19 +150,34 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
         return out;
     }
     let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month, missing: core::cell::RefCell::new(Vec::new()) };
-    // Settlement graph: one indoor place per home, residents at home unless held by a scene.
+    // Residents where the registry has them. Who is on the road is in no place, under the open sky.
     let residents = st.residents(site);
     let mut homes: BTreeSet<PlaceId> = BTreeSet::new();
     let mut people: Vec<PersonInfo> = Vec::new();
+    let mut unplaced = false;
     for pid in &residents {
         let Some(p) = st.people.get(*pid) else { continue };
         if let Some(h) = p.ext.home {
             homes.insert(h);
         }
+        let place = match st.whereabouts.where_is(ActorId::Person(*pid)) {
+            Some(w) => w.transit.is_none().then_some(w.place),
+            None => {
+                unplaced |= p.core.alive;
+                p.ext.home
+            }
+        };
         let (h_m, kg) = p.body.as_ref().map(|b| (b.profile.cm / 100.0, b.profile.kg)).unwrap_or((1.7, 70.0));
-        people.push(PersonInfo { id: *pid, place: p.ext.home, home: p.ext.home, height_m: h_m, mass_kg: kg, alive: p.core.alive, in_scene: p.scene_held.is_some() });
+        people.push(PersonInfo { id: *pid, place, home: p.ext.home, height_m: h_m, mass_kg: kg, alive: p.core.alive, in_scene: p.scene_held.is_some() });
     }
-    let places: Vec<PlaceInfo> = homes.iter().map(|h| PlaceInfo { id: *h, indoor: true, home: Some(*h) }).collect();
+    let graph = or.place_graph(site);
+    let places = places_of(graph, &homes);
+    if graph.is_none() {
+        out.extend(st.gap(NO_GRAPH_GAP, format!("{site:?}")));
+    }
+    if unplaced {
+        out.extend(st.gap(NO_WHEREABOUTS_GAP, format!("{site:?}")));
+    }
     let tables = hz::tables_for(&hsite, f64::from(day_min));
     let dice = site_dice(st.seed, site);
     let params = hz::HazardParams::default();
@@ -173,10 +224,12 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
                 }
             }
             WorldEffect::Death { person, cause, .. } => deaths.push((*person, format!("{cause:?}").to_lowercase())),
-            WorldEffect::Displaced { person, displaced, .. } | WorldEffect::Fled { person, displaced, .. } => {
+            // He ran from a burning place that is not his home: he still has one.
+            WorldEffect::Fled { event, person, displaced: None } => out.push(SimEvent::Hazard { site, kind: "fled".to_string(), detail: format!("{event}:{person:?}") }),
+            WorldEffect::Displaced { person, displaced, .. } | WorldEffect::Fled { person, displaced: Some(displaced), .. } => {
                 let cause = format!("{:?}", displaced.cause).to_lowercase();
                 if let Some(p) = st.people.get_mut(*person) {
-                    if let Some(a) = p.ext.address.clone() {
+                    if let Some(a) = p.ext.address {
                         p.ext.displaced = Some(crate::wide::Displaced { day, cause: cause.clone(), from: a });
                         moved = true;
                     }

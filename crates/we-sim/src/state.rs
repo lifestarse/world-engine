@@ -193,7 +193,7 @@ pub struct PlanExt {
     /// First arrival at the workplace per local day (w1 7.14: attendance reads this field).
     pub arrived_work: Option<(LocalDay, u32)>,
     /// Address of the dwelling (see `homes`).
-    pub address: Option<crate::homes::Address>,
+    pub address: Option<we_contracts::space::Address>,
     pub displaced: Option<crate::wide::Displaced>,
     /// Where the person has lived: (site, since) rows (w1 3.26.1).
     pub trail: Vec<(SiteId, Instant)>,

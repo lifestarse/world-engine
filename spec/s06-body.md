@@ -962,7 +962,7 @@ take 1.0, hand over 1.5, dive 2.0, bandage 60, tourniquet 30 s (owner; Kragh 200
 doors (MTM-1, 1 TMU = 0.036 s; elements R30B 12.9, G1A 2.0, M30B 13.4, T90S 5.4, P3NSD 53.4, APA 10.6, RL1 2.0):
    open = 0.036*(12.9+2.0+5.4+13.4+2.0) = 1.285 s; close = bolt = 0.036*(12.9+2.0+13.4+2.0) = 1.091 s;
    key in lock = 0.036*(53.4+2*5.4+2.0) + 1.0 = 3.383 s; ring = 0.036*(12.9+10.6) = 0.846 s; break = one ROUND_S attempt
-manual actions (take, hand over, draw, stow, bandage, tourniquet, door actions) * 1/max(caps.fine * hand_factor, 0.05)
+manual actions (take, hand over, draw, stow, bandage, tourniquet, door actions) * 1/max(caps.fine, 0.05); caps.fine holds the hand factor (DECISIONS 33)
 spend_actions(list, step_s): sequential until time runs out; reactions floor(step_s/ROUND_S) (min 1); order_key = reaction_ms/1000 + first action s
 order_moves: sort by (reaction_ms, action duration, id)
 step length by scene kind: fight/water/chase = ROUND_S; daily = step_min*60

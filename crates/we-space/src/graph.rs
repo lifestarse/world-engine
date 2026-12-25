@@ -3,9 +3,10 @@
 //! queries with a defined shortest-path tie-break.
 //!
 //! Every place is keyed by its natural s09 key ("street.home", "bld.s12.h7.f3.hall", "pub.shop") which is
-//! stored in 'Place.name' (a symbolic key, never display text) and from which the id is derived
-//! ('ids::Keyer'). Rooms carry 'parent' = the entry place of their dwelling (the contract requires parents
-//! to be places of the graph; the Python base id is not a place).
+//! stored in 'Place.key' and from which the id is derived ('ids::Keyer'). 'Place.name' is a display name and
+//! this generator gives none. Rooms carry 'parent' = the entry place of their dwelling, and the entry of a
+//! dwelling in a building carries 'parent' = the stairs of the building (DECISIONS 32; the contract requires
+//! parents to be places of the graph, and the Python base id is not a place).
 
 use crate::consts::{settlement_area_km2, settlement_kind, SettlementKind, Tile, AREA_KM2, CELL_M, GRID};
 use crate::ids::Keyer;
@@ -16,7 +17,7 @@ use we_contracts::config::SpaceConfig;
 use we_contracts::genesis::TechTier;
 use we_contracts::keys::{BiomeKey, DoorId, PropKey};
 use we_contracts::scales::{DoorKind, DoorState, Light, LinkKind, PlaceKind, PlaceMedium};
-use we_contracts::space::{Door, Fastener, Link, Place, PlaceGraph};
+use we_contracts::space::{Address, Door, Fastener, Link, Place, PlaceGraph};
 use we_contracts::scales::FastenerKind;
 use we_core::id::{ActorId, PersonId, PlaceId, PlanetId, SiteId, WorldSeed};
 use we_core::math;
@@ -183,37 +184,6 @@ pub fn region_m2(tiles: &[Vec<Tile>], mark: Tile, cell: CellXy) -> f64 {
 
 // ---------------------------------------------------------------- inputs
 
-/// Address of a dwelling (s09 2.2): street number, house, optional flat. Replaces the Russian address text.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Address {
-    pub street: u32,
-    pub house: u32,
-    pub flat: Option<u32>,
-}
-
-impl Address {
-    /// "bld.s{street % 100000}.h{house}".
-    pub fn building_key(&self) -> String {
-        format!("bld.s{}.h{}", self.street % 100_000, self.house)
-    }
-    /// Building key plus ".f{flat}".
-    pub fn base_key(&self) -> String {
-        match self.flat {
-            Some(f) => format!("{}.f{}", self.building_key(), f),
-            None => self.building_key(),
-        }
-    }
-    pub fn building(&self) -> Address {
-        Address { flat: None, ..*self }
-    }
-}
-
-impl core::fmt::Display for Address {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&self.base_key())
-    }
-}
-
 /// A workplace as a typed entity (the Python workplace-name matcher is dropped, s09 3.1.3).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct WorkplaceRef {
@@ -324,7 +294,7 @@ impl SiteMap {
     }
     /// Natural key of a place.
     pub fn key_of(&self, id: PlaceId) -> Option<&str> {
-        self.place(id).map(|p| p.name.as_str())
+        self.place(id).map(|p| p.key.as_str())
     }
     /// Unknown-length estimates for routing (s09 7.1).
     pub fn path_opts(&self, windows: bool) -> PathOpts {
@@ -339,8 +309,9 @@ impl SiteMap {
         let medium = if kind == PlaceKind::Water { PlaceMedium::Water } else { PlaceMedium::Land };
         self.graph.places.push(Place {
             id,
+            key: key.to_string(),
             kind,
-            name: key.to_string(),
+            name: None,
             capacity: capacity_of(area),
             light: light_of(kind),
             medium,
@@ -571,7 +542,7 @@ impl SiteMap {
             if spec.key != "stairs" {
                 let p = self.place_mut(id);
                 if let Some(p) = p {
-                    p.address = Some(addr.to_string());
+                    p.address = Some(*addr);
                     if own {
                         p.tags = vec![tag(tags::HOME)];
                         if spec.own {
@@ -580,7 +551,7 @@ impl SiteMap {
                     }
                 }
             } else if let Some(p) = self.place_mut(id) {
-                p.address = Some(addr.building().to_string());
+                p.address = Some(addr.building());
             }
             ids.insert(rk.clone(), id);
             areas.insert(rk.clone(), area);
@@ -588,6 +559,12 @@ impl SiteMap {
         ids.insert("street".into(), street);
         let entry_key = if ids.contains_key("hall") { "hall" } else { "room0" };
         let entry = ids.get(entry_key).copied().unwrap_or(street);
+        // DECISIONS 32: the entry of a dwelling in a building belongs to the building through its stairs.
+        if let Some(stairs) = ids.get("stairs").copied() {
+            if let Some(p) = self.place_mut(entry) {
+                p.parent = Some(stairs);
+            }
+        }
         for (rk, id) in &ids {
             if rk != entry_key && rk != "street" && rk != "stairs" {
                 if let Some(p) = self.place_mut(*id) {
@@ -734,8 +711,7 @@ pub fn build_places(seed: WorldSeed, hh: &Household, st: &SettlementInfo, tiles:
         let pid = m.add_place(&w.key, w.kind, Some(area), cfg);
         if w.key == "pub.station" && !modes.contains(&TransportMode::Train) {
             // s09 3.1.3: the id stays pub.station; only the name becomes "stop" with bus and no train.
-            // Place.name is the natural key here (never display text), so the "stop" naming is carried
-            // as a tag instead of renaming the key.
+            // A tag carries the "stop" naming: clients render it, and the key stays.
             if let Some(p) = m.place_mut(pid) {
                 p.tags.push(tag(tags::STOP));
             }
@@ -1246,8 +1222,9 @@ pub(crate) mod tests_support {
     pub(crate) fn plain(id: u64, kind: PlaceKind, area: Option<f64>) -> Place {
         Place {
             id: PlaceId(id),
+            key: format!("p{id}"),
             kind,
-            name: format!("p{id}"),
+            name: None,
             capacity: capacity_of(area),
             light: light_of(kind),
             medium: PlaceMedium::Land,
@@ -1407,6 +1384,40 @@ mod tests {
         assert!(m.has("pub.shop"));
     }
 
+    /// REQ-SPACE-2, 3, 5 (DECISIONS 32): the natural key is in 'key' and no display name is made up, the
+    /// address is typed, and a room belongs to the entry of its dwelling, the entry to the stairs.
+    #[test]
+    fn places_carry_key_address_and_parent() {
+        let cfg = SpaceConfig::default();
+        for (class, flat, entry, stairs) in [
+            (HousingClass::Flat, Some(9), "bld.s3.h7.f9.hall", true),
+            (HousingClass::RoomInFlat, Some(9), "bld.s3.h7.f9.hall", true),
+            (HousingClass::Dorm, Some(9), "bld.s3.h7.f9.hall", true),
+            (HousingClass::House, None, "bld.s3.h7.hall", false),
+            (HousingClass::RoomInHouse, None, "bld.s3.h7.hall", false),
+        ] {
+            let b = build(class, TechTier::Modern);
+            let mut m = build_places(WorldSeed(1), &hh(class, flat), &site(5000, Some(TechTier::Modern)), None, &[], &b, &cfg);
+            // a second dwelling of the same building shares its stairs
+            let next = Address { street: 3, house: if stairs { 7 } else { 8 }, flat: flat.map(|f| f + 1) };
+            let e2 = add_dwelling(&mut m, &next, class, &[], &b, &cfg);
+            assert!(m.graph.check().is_ok(), "{class:?} {:?}", m.graph.check());
+            assert!(m.graph.places.iter().all(|p| p.name.is_none() && m.get(&p.key) == Some(p.id) && m.key_of(p.id) == Some(p.key.as_str())), "{class:?}");
+            let addr = Address { street: 3, house: 7, flat };
+            let entry = m.get(entry).unwrap();
+            let up = if stairs { m.get("bld.s3.h7.stairs") } else { None };
+            assert_eq!(m.place(entry).unwrap().parent, up, "{class:?}");
+            assert_eq!(m.place(e2).unwrap().parent, up, "{class:?}");
+            assert_eq!(m.place(m.get("street.home").unwrap()).unwrap().address, None);
+            if let Some(s) = up {
+                let s = m.place(s).unwrap();
+                assert_eq!((s.address, s.parent), (Some(addr.building()), None), "{class:?}");
+            }
+            let room = m.place(m.get(&format!("{}.room0", addr.base_key())).unwrap()).unwrap();
+            assert_eq!((room.address, room.parent), (Some(addr), Some(entry)), "{class:?}");
+        }
+    }
+
     #[test]
     fn flat_entrance_is_hall_stairs() {
         let cfg = SpaceConfig::default();
@@ -1435,8 +1446,8 @@ mod tests {
         let cfg = SpaceConfig::default();
         let b = build(HousingClass::House, TechTier::Modern);
         let m = build_places(WorldSeed(1), &hh(HousingClass::House, None), &site(5000, Some(TechTier::Modern)), None, &[], &b, &cfg);
-        let hall = m.get("bld.s3.h7.hall").or_else(|| m.graph.places.iter().find(|p| p.name.ends_with(".hall")).map(|p| p.id)).unwrap();
-        let yard = m.graph.places.iter().find(|p| p.name.ends_with(".yard")).map(|p| p.id).unwrap();
+        let hall = m.get("bld.s3.h7.hall").or_else(|| m.graph.places.iter().find(|p| p.key.ends_with(".hall")).map(|p| p.id)).unwrap();
+        let yard = m.graph.places.iter().find(|p| p.key.ends_with(".yard")).map(|p| p.id).unwrap();
         let d = link_between(&m.graph, hall, yard).unwrap().door_id.unwrap();
         assert_eq!(crate::doors::scene_link(&m, hall), Some(d));
         assert!(!m.sealed_entrances.contains(&d));
@@ -1486,7 +1497,7 @@ mod tests {
         let after = m.graph.links.iter().filter(|l| (l.a == st || l.b == st) && m.place(l.other(st).unwrap()).unwrap().kind == PlaceKind::Street).count();
         assert_eq!(before, after);
         assert_eq!(before, 1);
-        assert_eq!(m.graph.places.iter().filter(|p| p.name.ends_with(".stairs")).count(), 1);
+        assert_eq!(m.graph.places.iter().filter(|p| p.key.ends_with(".stairs")).count(), 1);
         assert_eq!(add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg), e, "idempotent");
         // a new building gets its own street
         add_dwelling(&mut m, &Address { street: 4, house: 1, flat: None }, HousingClass::House, &[], &b, &cfg);

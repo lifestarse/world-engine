@@ -6,6 +6,7 @@ use crate::det::{stream, D_HOME};
 use crate::state::{Relation, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::space::Address;
 use we_core::id::{PersonId, SiteId};
 use we_core::time::LocalDay;
 
@@ -15,40 +16,6 @@ pub const HOUSE_MAX: u64 = 120;
 pub const FLAT_MAX: u64 = 80;
 /// Streets per settlement used for hashing \[NEW\] \[unverified\].
 pub const STREETS: u64 = 40;
-
-/// An address: typed data, rendered by clients.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Address {
-    pub street: u32,
-    pub house: u16,
-    pub flat: Option<u16>,
-}
-
-impl core::fmt::Display for Address {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.flat {
-            Some(fl) => write!(f, "s{}.h{}.f{}", self.street, self.house, fl),
-            None => write!(f, "s{}.h{}", self.street, self.house),
-        }
-    }
-}
-
-impl Address {
-    /// Parses the `Display` form back.
-    pub fn parse(s: &str) -> Option<Address> {
-        let mut it = s.split('.');
-        let street = it.next()?.strip_prefix('s')?.parse().ok()?;
-        let house = it.next()?.strip_prefix('h')?.parse().ok()?;
-        let flat = match it.next() {
-            Some(f) => Some(f.strip_prefix('f')?.parse().ok()?),
-            None => None,
-        };
-        if it.next().is_some() {
-            return None;
-        }
-        Some(Address { street, house, flat })
-    }
-}
 
 /// Kind of housing.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,13 +48,13 @@ pub struct HomeRec {
 
 fn hashed(st: &WorldState, pid: PersonId, urban: bool, salt: &str) -> Address {
     let s = stream(st.seed, D_HOME).sub(pid).sub(salt);
-    Address { street: s.below("street", STREETS) as u32, house: 1 + s.below("house", HOUSE_MAX) as u16, flat: if urban { Some(1 + s.below("flat", FLAT_MAX) as u16) } else { None } }
+    Address { street: s.below("street", STREETS) as u32, house: 1 + s.below("house", HOUSE_MAX) as u32, flat: if urban { Some(1 + s.below("flat", FLAT_MAX) as u32) } else { None } }
 }
 
 fn bump(mut a: Address, used: &BTreeSet<(SiteId, Address)>, site: SiteId) -> Address {
     let mut guard = 0;
-    while used.contains(&(site, a.clone())) && guard < HOUSE_MAX {
-        a.house = 1 + (u64::from(a.house) % HOUSE_MAX) as u16;
+    while used.contains(&(site, a)) && guard < HOUSE_MAX {
+        a.house = 1 + (u64::from(a.house) % HOUSE_MAX) as u32;
         guard += 1;
     }
     a
@@ -125,7 +92,7 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
         }
         let urban = st.sites.get(p.core.site).is_some_and(|s| s.urban);
         let a = bump(hashed(st, pid, urban, "own"), &used, p.core.site);
-        used.insert((p.core.site, a.clone()));
+        used.insert((p.core.site, a));
         let rented = p.econ.home.as_ref().is_some_and(|h| h.rent.0 > 0);
         out.insert(pid, HomeRec { address: a, housing: housing(urban, rented), site: p.core.site, with_head: false, holders: vec![pid], moved: None });
     }
@@ -142,28 +109,28 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
         let urban = hrec.address.flat.is_some();
         let rented = p.econ.home.as_ref().is_some_and(|h| h.rent.0 > 0);
         let rec = if lives_with_head(rel, head_age) {
-            HomeRec { address: hrec.address.clone(), housing: hrec.housing, site: hrec.site, with_head: true, holders: vec![pid, head], moved: None }
+            HomeRec { address: hrec.address, housing: hrec.housing, site: hrec.site, with_head: true, holders: vec![pid, head], moved: None }
         } else if rel == Relation::Neighbor {
             let a = match hrec.address.flat {
                 Some(hf) => {
-                    let mut f = 1 + stream(st.seed, D_HOME).sub(pid).below("flat", FLAT_MAX) as u16;
+                    let mut f = 1 + stream(st.seed, D_HOME).sub(pid).below("flat", FLAT_MAX) as u32;
                     if f == hf {
-                        f = 1 + (u64::from(f) % FLAT_MAX) as u16;
+                        f = 1 + (u64::from(f) % FLAT_MAX) as u32;
                     }
-                    Address { flat: Some(f), ..hrec.address.clone() }
+                    Address { flat: Some(f), ..hrec.address }
                 }
-                None => Address { house: 1 + (u64::from(hrec.address.house) % HOUSE_MAX) as u16, ..hrec.address.clone() },
+                None => Address { house: 1 + (u64::from(hrec.address.house) % HOUSE_MAX) as u32, ..hrec.address },
             };
-            used.insert((hrec.site, a.clone()));
+            used.insert((hrec.site, a));
             HomeRec { address: a, housing: housing(urban, rented), site: hrec.site, with_head: false, holders: vec![pid], moved: None }
         } else if matches!(rel, Relation::Mother | Relation::Father) {
             // Both parents share one address keyed by the head, whoever is processed first.
-            let a = parents_home.entry(head).or_insert_with(|| bump(hashed(st, head, urban, "parents"), &used, hrec.site)).clone();
-            used.insert((hrec.site, a.clone()));
+            let a = *parents_home.entry(head).or_insert_with(|| bump(hashed(st, head, urban, "parents"), &used, hrec.site));
+            used.insert((hrec.site, a));
             HomeRec { address: a, housing: housing(urban, rented), site: hrec.site, with_head: false, holders: vec![pid], moved: None }
         } else {
             let a = bump(hashed(st, pid, urban, "own"), &used, hrec.site);
-            used.insert((hrec.site, a.clone()));
+            used.insert((hrec.site, a));
             HomeRec { address: a, housing: housing(urban, rented), site: hrec.site, with_head: false, holders: vec![pid], moved: None }
         };
         out.insert(pid, rec);
@@ -171,11 +138,11 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
     // Key holders: everyone at an address holds its keys; a landlord holds the head's keys.
     let mut by_addr: BTreeMap<(SiteId, Address), Vec<PersonId>> = BTreeMap::new();
     for (pid, r) in &out {
-        by_addr.entry((r.site, r.address.clone())).or_default().push(*pid);
+        by_addr.entry((r.site, r.address)).or_default().push(*pid);
     }
     for (pid, p) in st.people.iter() {
         if p.core.relation == Some(Relation::Landlord) {
-            if let Some(h) = p.core.head.and_then(|h| out.get(&h)).map(|r| (r.site, r.address.clone())) {
+            if let Some(h) = p.core.head.and_then(|h| out.get(&h)).map(|r| (r.site, r.address)) {
                 if p.core.site == h.0 {
                     by_addr.entry(h).or_default().push(pid);
                 }
@@ -183,7 +150,7 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
         }
     }
     for r in out.values_mut() {
-        if let Some(v) = by_addr.get(&(r.site, r.address.clone())) {
+        if let Some(v) = by_addr.get(&(r.site, r.address)) {
             let mut h = v.clone();
             h.sort();
             h.dedup();
@@ -191,7 +158,7 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
         }
     }
     // Relocation of the displaced (w1 3.18.1): move in with own household kin whose home is not lost, else rent.
-    let lost: BTreeSet<(SiteId, Address)> = st.people.iter().filter_map(|(_, p)| p.ext.displaced.as_ref().map(|d| (p.core.site, d.from.clone()))).collect();
+    let lost: BTreeSet<(SiteId, Address)> = st.people.iter().filter_map(|(_, p)| p.ext.displaced.as_ref().map(|d| (p.core.site, d.from))).collect();
     let displaced: Vec<PersonId> = st.people.iter().filter(|(_, p)| p.core.alive && p.ext.displaced.is_some()).map(|(id, _)| id).collect();
     for pid in displaced {
         let Some(p) = st.people.get(pid) else { continue };
@@ -202,21 +169,21 @@ pub fn plan(st: &WorldState) -> BTreeMap<PersonId, HomeRec> {
             .iter()
             .filter(|(id, x)| *id != pid && x.core.alive && x.core.site == p.core.site && (x.core.head == Some(fam) || *id == fam))
             .filter_map(|(id, _)| out.get(&id).map(|r| (id, r.clone())))
-            .find(|(_, r)| !lost.contains(&(r.site, r.address.clone())));
+            .find(|(_, r)| !lost.contains(&(r.site, r.address)));
         let rec = match host {
             Some((_, r)) => {
                 let mut holders = r.holders.clone();
                 holders.push(pid);
                 holders.sort();
                 holders.dedup();
-                HomeRec { holders, with_head: false, moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from.clone() }), ..r }
+                HomeRec { holders, with_head: false, moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from }), ..r }
             }
             None => {
                 let urban = d.from.flat.is_some();
                 let s = stream(st.seed, D_HOME).sub(pid).sub("moved").sub(d.day);
-                let a = Address { street: d.from.street, house: 1 + s.below("house", HOUSE_MAX) as u16, flat: if urban { Some(1 + s.below("flat", FLAT_MAX) as u16) } else { None } };
+                let a = Address { street: d.from.street, house: 1 + s.below("house", HOUSE_MAX) as u32, flat: if urban { Some(1 + s.below("flat", FLAT_MAX) as u32) } else { None } };
                 let a = bump(a, &lost, p.core.site);
-                HomeRec { address: a, housing: housing(urban, true), site: p.core.site, with_head: false, holders: vec![pid], moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from.clone() }) }
+                HomeRec { address: a, housing: housing(urban, true), site: p.core.site, with_head: false, holders: vec![pid], moved: Some(Moved { day: d.day, cause: d.cause.clone(), from: d.from }) }
             }
         };
         out.insert(pid, rec);
@@ -244,20 +211,20 @@ pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) {
         .people
         .iter()
         .filter(|(id, _)| !new.contains(id))
-        .filter_map(|(_, p)| p.ext.address.clone().map(|a| (p.core.site, a)))
+        .filter_map(|(_, p)| p.ext.address.map(|a| (p.core.site, a)))
         .collect();
     let mut moved: BTreeMap<(SiteId, Address), Address> = BTreeMap::new();
     for (pid, rec) in planned {
         if !new.contains(&pid) {
             continue;
         }
-        let key = (rec.site, rec.address.clone());
+        let key = (rec.site, rec.address);
         let a = match moved.get(&key) {
-            Some(a) => a.clone(),
+            Some(a) => *a,
             None => {
-                let a = bump(rec.address.clone(), &used, rec.site);
-                used.insert((rec.site, a.clone()));
-                moved.insert(key, a.clone());
+                let a = bump(rec.address, &used, rec.site);
+                used.insert((rec.site, a));
+                moved.insert(key, a);
                 a
             }
         };
@@ -277,14 +244,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn address_round_trip() {
-        for a in [Address { street: 3, house: 17, flat: Some(80) }, Address { street: 0, house: 1, flat: None }] {
-            assert_eq!(Address::parse(&a.to_string()), Some(a));
-        }
-        assert_eq!(Address::parse("x1.h2"), None);
-    }
-
-    #[test]
     fn assign_new_never_moves_anybody_who_already_has_an_address() {
         let or = crate::tests::oracles(false);
         let (mut st, ids) = crate::tests::world(5, &or);
@@ -300,16 +259,16 @@ mod tests {
         init.age = Some(38.0);
         let (partner, _) = st.add_person(&or, init).expect("partner");
         // An old resident already lives exactly where the plan would put the new household.
-        let planned = plan(&st).get(&head).expect("planned").address.clone();
+        let planned = plan(&st).get(&head).expect("planned").address;
         let old = ids[2];
-        st.people.get_mut(old).expect("old").ext.address = Some(planned.clone());
-        let before: Vec<(PersonId, Option<Address>)> = ids.iter().map(|id| (*id, st.people.get(*id).expect("p").ext.address.clone())).collect();
+        st.people.get_mut(old).expect("old").ext.address = Some(planned);
+        let before: Vec<(PersonId, Option<Address>)> = ids.iter().map(|id| (*id, st.people.get(*id).expect("p").ext.address)).collect();
         let new: BTreeSet<PersonId> = [head, partner].into_iter().collect();
         assign_new(&mut st, &new);
         for (id, a) in &before {
             assert_eq!(&st.people.get(*id).expect("p").ext.address, a, "{id:?} moved");
         }
-        let got = st.people.get(head).expect("head").ext.address.clone().expect("address");
+        let got = st.people.get(head).expect("head").ext.address.expect("address");
         assert_ne!(got, planned, "the new head is moved off the taken address");
         assert_eq!(st.people.get(partner).expect("partner").ext.address.as_ref(), Some(&got), "the household stays together");
         // The full recompute would have moved the old resident instead.

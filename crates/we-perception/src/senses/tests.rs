@@ -61,6 +61,21 @@ fn facing_away_hears_but_does_not_see() {
     assert_eq!(toward[0].channel(), Channel::Sight, "channel order (C7)");
 }
 
+/// REQ-SPACE-4: who is seen or touched is at a known distance; a sound alone gives none.
+#[test]
+fn sight_and_touch_know_the_distance_and_hearing_does_not() {
+    let e = env(10_000.0);
+    let cfg = PerceptionConfig::default();
+    let ctx = SenseCtx::new(&e, &OpenField, &OpenField, &cfg);
+    let dist = |y: f64, ch: Channel| {
+        let ps = perceive_one(&obs(1, 0.0, 0.0, 0.0), &[speaker(9, 0.0, y, 60.0)], &ctx, None, None).unwrap();
+        ps.iter().find(|p| p.channel() == ch).map(|p| (p.dist_m, p.place))
+    };
+    assert_eq!(dist(10.0, Channel::Sight), Some((Some(10.0), None)));
+    assert_eq!(dist(10.0, Channel::Hearing), Some((None, None)));
+    assert_eq!(dist(0.5, Channel::Touch), Some((Some(0.5), None)));
+}
+
 #[test]
 fn self_and_sleepers() {
     let e = env(10_000.0);
@@ -261,7 +276,7 @@ fn senses_cases() {
 }
 
 fn pc(src: u64, level: PerceptLevel, flags: Vec<PerceptFlag>, strength: f64) -> Percept {
-    Percept { src: PerceptSource::Actor(a(src)), level, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags, strength }
+    Percept { src: PerceptSource::Actor(a(src)), level, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags, strength, dist_m: None, place: None }
 }
 
 #[test]

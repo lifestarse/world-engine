@@ -8,9 +8,11 @@ use crate::state::{ControlKind, PersonInit, Relation, SiteState, WorldState};
 use std::sync::Arc;
 use we_contracts::actions::ActionRequest;
 use we_contracts::keys::{ControllerId, VerbKey};
+use we_contracts::scales::{Light, PlaceKind, PlaceMedium};
 use we_contracts::simple::SimpleValue;
+use we_contracts::space::Place;
 use we_contracts::world_acts::GuestSource;
-use we_core::id::{ActorId, CellId, PersonId, SiteId, WorldSeed};
+use we_core::id::{ActorId, CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
 
@@ -70,6 +72,11 @@ pub(crate) fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>)
     }
     crate::homes::assign(&mut st);
     (st, ids)
+}
+
+/// A place of a test graph: dry land, and nothing known of it but its kind and light.
+pub(crate) fn spot(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
+    Place { id, key: format!("p{}", id.0), kind, name: None, capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None }
 }
 
 pub(crate) fn req(actor: PersonId, verb: &str) -> ActionRequest {

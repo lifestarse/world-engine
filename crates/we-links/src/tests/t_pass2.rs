@@ -29,11 +29,12 @@ fn person(st: &mut WorldState, key: &str, site: SiteId) -> PersonId {
     st.add_person(&WorldOracles::bare(), PersonInit::new(key, site)).unwrap().0
 }
 
-fn place(id: u64, kind: PlaceKind, name: &str, tags: &[&str]) -> Place {
+fn place(id: u64, kind: PlaceKind, key: &str, tags: &[&str]) -> Place {
     Place {
         id: PlaceId(id),
+        key: key.to_string(),
         kind,
-        name: name.to_string(),
+        name: None,
         capacity: None,
         light: Light::Indoor,
         medium: PlaceMedium::Land,

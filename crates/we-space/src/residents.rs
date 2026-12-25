@@ -2,11 +2,11 @@
 //! "res.<building>.<flat>.<n>"), and who the neighbours are.
 
 use crate::consts::SettlementKind;
-use crate::graph::Address;
 use crate::ids::Keyer;
 use serde::{Deserialize, Serialize};
 use we_contracts::config::SpaceConfig;
 use we_contracts::scales::Sex;
+use we_contracts::space::Address;
 use we_core::id::PersonId;
 use we_core::ledger::{person_formula_id, Natural};
 use we_core::rng::Domain;

@@ -153,3 +153,9 @@ Code and tests are written; the branch had not been compiled or run when this wa
 - DONE, not yet built: the fight kernel reads the healing and the tourniquet of a wound (`actor_of` fills
   `Actor::wound_care`; test `a_tied_leg_carries_nobody_and_a_healed_one_runs`).
 - OPEN: items 4, 7, 9 (ron/toml is an owner decision), 10.
+
+## r1-space-place-graph status (2026-12-25)
+
+- DONE, not yet built: the `BodyTiming` port of we-acts-social 6 (`timing::timed_seconds`; DECISIONS.md 35), `Body::hold_limits` and
+  `timing::item_seconds` for we-space 7 and 8, and hand work counts the cold once (`TimingView::fine_hands` = `caps.fine`;
+  DECISIONS.md 33).

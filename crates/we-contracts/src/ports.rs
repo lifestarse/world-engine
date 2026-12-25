@@ -146,6 +146,33 @@ pub trait WoundTierPort {
     }
 }
 
+/// A short bodily act with a duration of its own.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TimedAct {
+    /// Take a thing within reach.
+    Take,
+    /// Hand a thing over.
+    HandOver,
+    DoorOpen,
+    DoorClose,
+    /// Shoot a bolt.
+    Bolt,
+    /// Turn a key in a lock.
+    KeyInLock,
+    /// One round of struggle or heavy work.
+    Round,
+    /// Walk `n` steps.
+    Step { n: u32 },
+}
+
+/// How long short acts take a given body (requests/we-acts-social.md 6).
+pub trait BodyTiming {
+    /// Seconds `act` takes THIS body now: its hands, wounds, load and the ground under it are already
+    /// counted, so a caller must not multiply by a hand slowness again. The answer is finite and not
+    /// negative. None = the body is unknown or cannot do the act (never infinity, never a reference value).
+    fn action_seconds(&self, who: ActorId, act: TimedAct) -> Option<f64>;
+}
+
 /// Default limit of 'Knowledge::top'.
 pub const KNOWLEDGE_LIMIT: usize = 40;
 /// Default refine grid.
@@ -158,7 +185,7 @@ mod tests {
     use crate::validate::Record;
 
     #[allow(clippy::too_many_arguments)]
-    fn _object_safe(_: &dyn PlanetHandle, _: &dyn PlanetCosmos, _: &dyn Life, _: &dyn Society, _: &dyn SceneHandle, _: &dyn ScenePort, _: &dyn ActPort, _: &dyn WoundTierPort, _: &dyn Knowledge<Ledger = Vec<MemoryRow>>) {}
+    fn _object_safe(_: &dyn PlanetHandle, _: &dyn PlanetCosmos, _: &dyn Life, _: &dyn Society, _: &dyn SceneHandle, _: &dyn ScenePort, _: &dyn ActPort, _: &dyn WoundTierPort, _: &dyn BodyTiming, _: &dyn Knowledge<Ledger = Vec<MemoryRow>>) {}
 
     struct Mem;
     impl Knowledge for Mem {

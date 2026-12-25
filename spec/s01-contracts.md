@@ -692,6 +692,9 @@ pub struct Percept {
     pub traits: Vec<(String, String)>,  // traits distinguishable at this level
     pub flags: Vec<PerceptFlag>,
     pub strength: f64,                  // internal margin (angular size in thresholds or SNR) — for attention only, never exported
+    // SPARSE, internal like strength:
+    pub dist_m: Option<f64>,            // metres to a source seen or touched; None = not known
+    pub place: Option<PlaceId>,         // where the source is; None = not known
 }
 pub struct Utterance {
     pub speaker: ActorId, pub pos: Pos3,
@@ -738,18 +741,21 @@ pub enum FastenerKind { Nail, Screw, Spike, Peg, Strap }
 pub enum DistBand { Close, TwoSteps, FewSteps, TenSteps, TwentySteps, Far }   // keys of space.view.dist_band (thresholds owned by space)
 
 pub struct Place {
-    pub id: PlaceId, pub kind: PlaceKind, pub name: String,
+    pub id: PlaceId, pub kind: PlaceKind,
+    pub key: String,                    // natural dotted key, unique in the graph (DECISIONS 32)
+    pub name: Option<String>,           // SPARSE; display name only
     pub capacity: Option<u32>,          // = area / standing area per person (Fruin); None if no area
     pub light: Light, pub medium: PlaceMedium,
     pub cell: Option<(i32, i32)>,       // scene cell; None = outside the 410 x 410 m scene plot
     pub hide_spots: Option<u32>, pub cover: Option<f64 /*0..1*/>,
     // SPARSE:
-    pub area_m2: Option<f64>, pub parent: Option<PlaceId>, pub address: Option<String>, pub tags: Vec<String>,
+    pub area_m2: Option<f64>, pub parent: Option<PlaceId>, pub address: Option<Address>, pub tags: Vec<String>,
     pub sky_light: Option<f64>,         // share of outdoor light under canopy 0..1; None = open
     pub biome: Option<String>,          // wild places only
     pub sight_path_m: Option<f64>,      // free ray length; None = no screen
 }
-// Test: Place{id:"forest:1", kind:Forest, name, capacity:None, light:Outdoor, medium:Land, cell:None,
+pub struct Address { pub street: u32, pub house: u32, pub flat: Option<u32> }   // text form "s3.h17.f80"
+// Test: Place{id:"forest:1", kind:Forest, key, name:None, capacity:None, light:Outdoor, medium:Land, cell:None,
 //       hide_spots:None, cover:None, area_m2:250000.0} round-trips; kind "woods" rejected.
 pub struct Link { pub a: PlaceId, pub b: PlaceId, pub kind: LinkKind, pub length_m: Option<f64>, pub door_id: Option<DoorId> /*SPARSE*/ }
 // invariant: a != b (no loops). length None = not derivable (area/floors not set)
@@ -1479,6 +1485,10 @@ pub trait Knowledge {                                         // Python: takes p
     fn dump(&self, l: &Ledger) -> String; fn load(&self, text: &str) -> Ledger;
 }
 pub trait ActPort { fn judge(&self, r: &ActionRequest) -> Verdict; fn act(&mut self, r: &ActionRequest) -> Outcome; }
+pub trait BodyTiming {                                        // DECISIONS 35
+    fn action_seconds(&self, who: ActorId, act: TimedAct) -> Option<f64>;   // of THIS body now; None = unknown body or impossible
+}
+pub enum TimedAct { Take, HandOver, DoorOpen, DoorClose, Bolt, KeyInLock, Round, Step { n: u32 } }
 pub trait Materials { .. }   pub trait Built { .. }   pub trait ChannelGeometry { .. }   pub trait WoundTierPort { .. }
 ~~~
 Python's runtime `missing(obj, port)` (method/param-name conformance) is replaced by the Rust compiler. Keep one

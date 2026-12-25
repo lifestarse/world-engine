@@ -210,6 +210,29 @@ fn near_is_within_the_personal_distance() {
     assert!(p[&a].iter().all(|x| x.bearing == we_contracts::scales::BearingKey::Near), "1.1 m is near (Hall 1.22 m)");
 }
 
+/// REQ-SPACE-4: a percept of the scene says how far its source is when it was seen or touched, and where;
+/// a voice alone says neither. The witness signature of an act copies what the percept under it knew.
+#[test]
+fn percepts_know_the_distance_and_place_of_what_is_seen_and_touched() {
+    use we_contracts::scales::Channel;
+    let mut s = scene("percept-dist");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 5.0, 8.0);
+    s.perception.spoke.insert(b, Volume::Normal);
+    s.processes.signatures.push((b, we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure), we_contracts::perception::WhatKey::new("dig").unwrap()));
+    let mut p = Percepts::new();
+    reg().perceive(&mut s, &mut p).unwrap();
+    // touches reach the percepts of the moment when it is resolved
+    s.touch.touches.push((b, a));
+    crate::touch::TouchLink.resolve(&mut s, &Moves::new()).unwrap();
+    let last = &s.perception.last[&a];
+    let of = |ch: Channel| -> Vec<(Option<f64>, Option<we_contracts::keys::PlaceId>)> { last.iter().filter(|x| x.channel() == ch).map(|x| (x.dist_m, x.place)).collect() };
+    let there = (Some(3.0), Some(s.place));
+    assert_eq!(of(Channel::Sight), vec![there; 2], "seen, and seen digging: {last:?}");
+    assert_eq!(of(Channel::Hearing), vec![(None, None)], "{last:?}");
+    assert_eq!(of(Channel::Touch), vec![there], "{last:?}");
+}
+
 #[test]
 fn battle_sources_follow_the_weapon_reach() {
     let mut s = scene("clash");

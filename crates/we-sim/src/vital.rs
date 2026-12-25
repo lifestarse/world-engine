@@ -271,7 +271,7 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
             (Some(r), Some(h)) if r.is_partner() => h,
             _ => mother,
         };
-        let (address, home, species) = (m.ext.address.clone(), m.ext.home, m.core.species);
+        let (address, home, species) = (m.ext.address, m.ext.home, m.core.species);
         let (m_nat, f_nat) = (m.core.natural.clone(), st.people.get(father).map(|f| f.core.natural.clone()));
         let (province, lang) = st.sites.get(site).map(|s| (s.province, s.lang)).unwrap_or((None, None));
         let mut init = PersonInit::new(format!("born.{}.{}", mother.0, day.0), site);

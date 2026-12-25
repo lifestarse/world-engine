@@ -87,7 +87,8 @@ pub enum LinkKind { Door, Opening, Stairs, Street, Water, Window, Road }
 pub struct Place {
     pub id: PlaceId,
     pub kind: PlaceKind,
-    pub name_key: NameKey,          // [NEW] symbolic; Python stores a Russian display name
+    pub key: String,                // natural dotted key, unique in the graph (DECISIONS 32)
+    pub name: Option<String>,       // display name only
     pub capacity: Option<u32>,      // standing capacity = floor(area / 0.5 m²), min 1 (Fruin)
     pub light: LightKind,
     pub medium: Medium,
@@ -95,7 +96,7 @@ pub struct Place {
     pub hide_spots: Option<u32>,    // number of spots a standing person can hide behind
     pub cover: Option<f64>,         // 0..1 share of the place offering cover
     pub area_m2: Option<f64>,
-    pub parent: Option<PlaceId>,    // dwelling base id (rooms) or building id (shared stairs)
+    pub parent: Option<PlaceId>,    // entry place of the dwelling (rooms) or stairs of the building (entry of a flat), DECISIONS 32
     pub address: Option<Address>,
     pub tags: SmallSet<PlaceTag>,   // Home, Own, Work, Wild
     pub sky_light: Option<f64>,     // 0..1 fraction of outdoor light under canopy (wild places)
@@ -937,7 +938,7 @@ chain/h → m/s ×20.1168/3600; t/ac → kg/m² ×0.2242; residence τ = 384/σ 
   hide (in hand/bag/place → hidden in place or bag), wear/take_off (kinds clothing, armor, shield, float, container),
   stow (hand → belt/sheath/bag/back; bag rejects large/huge), draw (stowed → hand), search (place or person: hidden or
   bagged items become visible; which ones are found is decided by an external stealth-vs-attention contest).
-  Hold check callbacks: can_hold(kg, held_kg, hands_used) and load_ok(total_kg) from the body subsystem.
+  Hold check: can_hold(kg, held_kg, hands_used) and load_ok(total_kg) of the body's HoldLimits (DECISIONS 33).
   cost_key ("take", "draw:sheath", "stow:bag", "hide:place", "search:person", …) → seconds from a timing table.
 - carried_kg = Σ mass + soak if wet. hands_used = Σ grips in hand.
 - items_phys: c_water 4186, c_ice 2100, L_f 334 000 J/kg (CRC); reheat target 74 °C (USDA FSIS); food c = (3.35·0.75 +

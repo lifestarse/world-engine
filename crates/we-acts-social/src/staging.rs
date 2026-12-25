@@ -136,7 +136,10 @@ impl Staged {
             }
             Staged::Things { f, x, .. } => {
                 let v = crate::things::judge(f, x);
-                v.refusal.is_none().then(|| crate::things::cost(f, x, &v, false))
+                if v.refusal.is_some() {
+                    return None;
+                }
+                crate::things::cost(f, x, &v, false).ok()
             }
             Staged::Talk { f, x, .. } => {
                 let (s, m, _) = crate::talk::cost(f, x);
@@ -203,7 +206,7 @@ impl Staged {
                 }
                 let refused = crate::things::judge(f, x).refusal.as_ref().map(refusal);
                 let result = if r.ok { "ok".to_string() } else { r.reason.clone().unwrap_or_else(|| "fail".into()) };
-                StagedRun { outcome: Some(Outcome { result, effects: r.effects, traces: r.traces, law: r.offences, seconds: r.seconds, ..Outcome::default() }), refusal: refused, delegate: None }
+                StagedRun { outcome: Some(Outcome { result, effects: r.effects, traces: r.traces, law: r.offences, gaps: r.gaps, seconds: r.seconds, ..Outcome::default() }), refusal: refused, delegate: None }
             }
             Staged::Talk { f, x, .. } => match crate::talk::run(f, x, &phys, rc) {
                 Ok((_, o)) => StagedRun { outcome: Some(o), ..none },

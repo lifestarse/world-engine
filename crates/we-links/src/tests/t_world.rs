@@ -180,7 +180,7 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
         let dice = we_sim::hazards::site_dice(st2.seed, site());
         let params = hz::HazardParams::default();
-        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place) }];
+        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place), ground_burns: false }];
         let people = [PersonInfo { id: we_core::id::PersonId(1), place: Some(s.place), home: Some(s.place), height_m: h, mass_kg: kg, alive: true, in_scene: false }];
         let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min: i64::from(ss.day_min), settle_km: we_sim::hazards::sim_footprint_km(st2.residents(site()).len()), tech: s.tech, places: &places, people: &people, hearths: &[], dice: &dice, params: &params };
         let mut ledger = ss.hazards.clone();

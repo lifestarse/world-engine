@@ -3,6 +3,7 @@
 
 use crate::common::*;
 use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::ports::{BodyTiming, TimedAct};
 use we_core::id::{ActorId, ItemId, PersonId, WorldSeed};
 use we_core::scale::{Degree, SkillId};
 
@@ -14,6 +15,22 @@ fn rc(fam: &str, cls: &str) -> RollCtx {
     RollCtx::new(fam, cls, p(1), None, 1000, 7)
 }
 
+/// A timing port of round seconds that knows person 1 only, whose hands are `.0` times as slow as sound ones.
+pub(crate) struct Hands(pub f64);
+
+impl BodyTiming for Hands {
+    fn action_seconds(&self, who: ActorId, act: TimedAct) -> Option<f64> {
+        (who == p(1)).then_some(match act {
+            TimedAct::Take | TimedAct::HandOver => 1.0 * self.0,
+            TimedAct::DoorOpen | TimedAct::DoorClose => 2.0 * self.0,
+            TimedAct::Bolt => 1.5 * self.0,
+            TimedAct::KeyInLock => 3.0 * self.0,
+            TimedAct::Round => we_contracts::fight::ROUND_S,
+            TimedAct::Step { n } => 0.6 * f64::from(n),
+        })
+    }
+}
+
 // =============================================================================================
 // violence
 // =============================================================================================
@@ -23,8 +40,36 @@ mod violence_t {
 
     fn facts_with(patient: VPatient) -> VFacts {
         let mut x = VFacts::new(VActor::person(p(1)));
+        x.timing = Timing::of(&Hands(1.0), p(1));
         x.patient = Some(patient);
         x
+    }
+
+    /// REQ-SOC-6 (DECISIONS 35): the seconds come from the body of the actor and hold its slowness once;
+    /// only the rounds, equal for every body, follow the tempo. An untimed body gives a gap.
+    #[test]
+    fn the_seconds_of_violence_are_those_of_the_actors_body() {
+        let secs = |c: VCls, hands: f64, pace: f64| {
+            let mut x = facts_with(VPatient::person(p(2), 0.5));
+            x.timing = Timing::of(&Hands(hands), p(1));
+            x.actor.pace = pace;
+            cost(&VFrame::new(c, p(1), Some(Ent::Actor(p(2)))), &x).unwrap().seconds
+        };
+        for c in VCls::ALL {
+            let (sound, slow_hands, slow_pace) = (secs(*c, 1.0, 1.0), secs(*c, 2.0, 1.0), secs(*c, 1.0, 0.5));
+            let (by_hands, by_pace) = match class(*c).work.0 {
+                WorkUnit::Manual | WorkUnit::Door => (2.0, 1.0),
+                WorkUnit::Round => (1.0, 2.0),
+                WorkUnit::Step => (1.0, 1.0),
+            };
+            assert!((slow_hands - by_hands * sound).abs() < 0.02 && (slow_pace - by_pace * sound).abs() < 0.02, "{}: {sound} {slow_hands} {slow_pace}", c.key());
+        }
+        let mut x = facts_with(VPatient::person(p(2), 0.5));
+        x.timing = Timing::of(&Hands(1.0), p(2));
+        assert_eq!(x.timing, Timing::default(), "the port does not know this body");
+        for c in VCls::ALL {
+            assert_eq!(cost(&VFrame::new(*c, p(1), Some(Ent::Actor(p(2)))), &x).unwrap_err().what, "timing", "{}", c.key());
+        }
     }
 
     #[test]
@@ -273,6 +318,7 @@ mod things_t {
     }
     fn base() -> XFacts {
         let mut x = XFacts::new(p(HERO));
+        x.timing = timing(&Hands(1.0), p(HERO));
         x.place = Some(here());
         x.present = vec![p(HERO), p(OLGA)];
         x
@@ -343,11 +389,11 @@ mod things_t {
         assert_eq!(v.manner, Some(XManner::Pick));
         assert_eq!(f.manner, None, "the frame is never mutated");
         assert_eq!(v.check.as_ref().map(|c| c.spec.skill), Some(SkillId::LOCKPICKING));
-        let (s, _) = cost(&f, &x, &v, false);
+        let (s, _) = cost(&f, &x, &v, false).unwrap();
         assert_eq!(s, PICK_S);
         let mut y = x.clone();
         y.manual = 2.0;
-        assert_eq!(cost(&f, &y, &judge(&f, &y), false).0, PICK_S * 2.0);
+        assert_eq!(cost(&f, &y, &judge(&f, &y), false).unwrap().0, PICK_S * 2.0);
     }
 
     #[test]
@@ -386,22 +432,64 @@ mod things_t {
         assert_eq!(v.delegate.map(|d| d.verb), Some("bind_prisoner".to_string()));
     }
 
+    /// REQ-SOC-6 (DECISIONS 35): a door act lasts what it takes the actor's body, whose slow hands are in
+    /// the seconds of the port already: `manual` does not slow them again.
     #[test]
-    fn door_timings_scale_with_manual_and_bolt() {
-        for manual in [1.0, 2.5] {
+    fn door_timings_are_those_of_the_body_and_bolt() {
+        for (slow, manual) in [(1.0, 1.0), (2.5, 1.0), (2.5, 2.5)] {
             let mut x = base();
+            x.timing = timing(&Hands(slow), p(HERO));
             x.manual = manual;
+            x.keys.insert(we_contracts::keys::DoorId(1));
             x.doors.insert(we_contracts::keys::DoorId(1), XDoor { state: DoorState::Closed, inside: false, lockable: true, owner: None });
             let f = XFrame::new(XCls::Open, p(HERO)).p(XEnt::Door(we_contracts::keys::DoorId(1)));
             let v = judge(&f, &x);
             assert!(v.ok(), "{v:?}");
-            assert_eq!(cost(&f, &x, &v, false).0, r2(x.timing["open door"] * manual));
+            assert_eq!(cost(&f, &x, &v, false).unwrap().0, r2(2.0 * slow));
+            // From outside a key turns in the lock.
+            let f = XFrame::new(XCls::Lock, p(HERO)).p(XEnt::Door(we_contracts::keys::DoorId(1)));
+            let v = judge(&f, &x);
+            assert!(v.ok(), "{v:?}");
+            assert_eq!(cost(&f, &x, &v, false).unwrap().0, r2(3.0 * slow));
             // Lock from inside uses the bolt.
             x.doors.insert(we_contracts::keys::DoorId(1), XDoor { state: DoorState::Closed, inside: true, lockable: true, owner: None });
             let f = XFrame::new(XCls::Lock, p(HERO)).p(XEnt::Door(we_contracts::keys::DoorId(1)));
             let v = judge(&f, &x);
             assert!(v.ok(), "{v:?}");
-            assert_eq!(cost(&f, &x, &v, false).0, r2(x.timing["bolt"] * manual));
+            assert_eq!(cost(&f, &x, &v, false).unwrap().0, r2(1.5 * slow));
+        }
+    }
+
+    /// REQ-SOC-6: no reference seconds stand in for a body nobody timed; the act does nothing and tells it.
+    #[test]
+    fn an_untimed_body_opens_no_door() {
+        assert!(timing(&Hands(1.0), p(OLGA)).is_empty(), "the port knows the hero only");
+        let door = we_contracts::keys::DoorId(1);
+        let mut x = base();
+        x.doors.insert(door, XDoor { state: DoorState::Closed, inside: false, lockable: true, owner: None });
+        let f = XFrame::new(XCls::Open, p(HERO)).p(XEnt::Door(door));
+        let ok = run(&f, &x, &phys(Degree::Success), &rc(FAMILY, "open"));
+        assert!(ok.ok && ok.gaps.is_empty() && !ok.effects.is_empty(), "{ok:?}");
+        x.timing = timing(&Hands(1.0), p(OLGA));
+        let gap = Gap::new("timing", &["open door"]);
+        assert_eq!(cost(&f, &x, &judge(&f, &x), false), Err(gap.clone()));
+        let r = run(&f, &x, &phys(Degree::Success), &rc(FAMILY, "open"));
+        assert!(!r.ok && r.effects.is_empty(), "{r:?}");
+        assert_eq!((r.reason.as_deref(), r.gaps), (Some("gap"), vec![gap.clone()]));
+        // the staged run hands the gap to the world
+        let s = crate::staging::Staged::Things { f, x, roll: rc(FAMILY, "open") };
+        assert_eq!(s.price(), None);
+        assert_eq!(s.run_at(Degree::Success).outcome.map(|o| (o.result, o.gaps)), Some(("gap".to_string(), vec![gap])));
+    }
+
+    /// The class table quotes the door acts for the reference adult of we-body, not from a list of its own.
+    #[test]
+    fn the_class_table_quotes_the_body_table() {
+        use we_body::timing::{DOOR_CLOSE_S, DOOR_OPEN_S, KEY_IN_LOCK_S};
+        let fam = crate::family::SocialFamily::things().unwrap();
+        for (cls, s) in [(XCls::Open, DOOR_OPEN_S), (XCls::Close, DOOR_CLOSE_S), (XCls::Lock, KEY_IN_LOCK_S), (XCls::Unlock, KEY_IN_LOCK_S), (XCls::Tie, 20.0)] {
+            let id = we_contracts::keys::ClassId::new(format!("{FAMILY}.{}", cls.key())).unwrap();
+            assert_eq!(fam.meta(&id).map(|m| m.seconds), Some(s), "{}", cls.key());
         }
     }
 

@@ -199,21 +199,27 @@ impl SocialFamily {
     /// The things-and-exchange family.
     pub fn things() -> Result<SocialFamily, String> {
         use crate::things::{class, XCls, XPre};
+        // The class table has no actor: a body-timed act is priced for the reference adult, and
+        // `cost_extra` applies the slowness of the real one.
+        let params = we_body::params::BodyParams::default();
+        let adult = we_body::timing::TimingView::reference(&params);
         let rows = XCls::ALL
             .iter()
             .map(|c| {
                 let k = class(*c);
-                let x = crate::things::XFacts::new(we_core::id::ActorId::Person(we_core::id::PersonId(0)));
-                let secs = k.timing.and_then(|t| x.timing.get(t).copied()).unwrap_or(k.base_s);
+                let secs = match k.timing {
+                    Some(act) => we_body::timing::timed_seconds(act, &adult, &params).ok_or_else(|| format!("{THINGS}.{}: no seconds of {act:?}", c.key()))?,
+                    None => k.base_s,
+                };
                 let mut m = ClassMeta::new(None, Difficulty::Average, secs, k.met);
                 m.hands = if k.pre.contains(&XPre::Hands2) { 2 } else if k.pre.contains(&XPre::Grasp) { 1 } else { 0 };
                 m.fine = k.pre.contains(&XPre::Fine);
                 m.speech = k.pre.contains(&XPre::Speech);
                 m.beast_form = !k.pre.contains(&XPre::Trade);
                 let offence = matches!(c, XCls::Steal).then_some(OffenceKind::Stole);
-                (c.key().to_string(), things_prims(*c).to_vec(), m, false, Vec::new(), offence)
+                Ok((c.key().to_string(), things_prims(*c).to_vec(), m, false, Vec::new(), offence))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         Self::build(THINGS, rows)
     }
 

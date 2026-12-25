@@ -117,6 +117,12 @@ pub trait RoadOracle {
     /// Minutes from `from` to `to` inside a site at `pace`; None = unknown, no route, or a pace that
     /// does not get there (the lead is then 0, w1 3.14).
     fn road_minutes(&self, site: SiteId, from: PlaceId, to: PlaceId, pace: &WalkPace) -> Option<f64>;
+
+    /// \[NEW\] The place graph of a site that these roads run over. None = no graph of that site is known;
+    /// the default is for roads whose minutes come from no graph.
+    fn place_graph(&self, _site: SiteId) -> Option<&PlaceGraph> {
+        None
+    }
 }
 
 /// \[NEW\] Metres climbed on stairs, up or down, while the same person walks one metre of level floor
@@ -177,6 +183,10 @@ impl RoadOracle for GraphRoads {
             return Some(0.0);
         }
         walk_minutes(self.graphs.get(&site)?, from, to, pace, &self.opts)
+    }
+
+    fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
+        self.graphs.get(&site)
     }
 }
 
@@ -266,6 +276,12 @@ impl WorldOracles {
         WorldOracles { model: None, cataclysm: None, polity: None, weather: None, bare_lux: None, roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default() }
     }
 
+    /// \[NEW\] The place graph of a site (requests/we-world.md 5): the graph is owned by we-world, which
+    /// derives it and hands it over with the roads. None = nobody gave one for that site.
+    pub fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
+        self.roads.as_ref()?.place_graph(site)
+    }
+
     /// Minutes the person `who` walks from `from` to `to` inside his site when he sets out at `at`
     /// (w1 3.21.4 `road_minutes`): 0 to where he is; None = no roads known, no route, or a person whose
     /// speed is unknown or who cannot walk there.
@@ -317,7 +333,7 @@ impl WorldOracles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{oracles, site_a, world};
+    use crate::tests::{oracles, site_a, spot, world};
     use we_contracts::effect::{Effect, Location};
     use we_contracts::scales::{Light, PlaceKind, Posture, Surface};
     use we_contracts::space::Link;
@@ -329,10 +345,6 @@ mod tests {
     const MARKET: PlaceId = PlaceId(3);
     const ROOM: PlaceId = PlaceId(4);
     const FAR: PlaceId = PlaceId(5);
-
-    fn spot(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
-        Place { id, kind, name: String::new(), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None }
-    }
 
     /// room - home - street - market, 600 m each, and a place without a road.
     fn roads() -> GraphRoads {
@@ -362,6 +374,16 @@ mod tests {
 
     fn close(got: Option<f64>, want: f64) {
         assert!(got.is_some_and(|m| (m - want).abs() < 1e-9), "{got:?} vs {want}");
+    }
+
+    /// REQ-WORLD-5: the graph the roads run over is readable, for the sites that have one.
+    #[test]
+    fn the_place_graph_of_a_site_comes_with_its_roads() {
+        let mut or = WorldOracles::bare();
+        assert!(or.place_graph(site_a()).is_none());
+        or.roads = Some(Arc::new(roads()));
+        assert_eq!(or.place_graph(site_a()).map(|g| g.places.len()), Some(5));
+        assert!(or.place_graph(crate::tests::site_b()).is_none(), "another site has none");
     }
 
     #[test]

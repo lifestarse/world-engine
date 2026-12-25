@@ -478,6 +478,35 @@ impl ScenePort for ToyScenes {
     }
 }
 
+// ------------------------------------------------------------------ body timing
+
+/// What the toy timing knows of a body.
+struct ToyMover {
+    /// Fine use of the hands 0..1; 0 = no usable hand.
+    hands: f64,
+    /// Walking speed under the present load on the present ground, m/s; 0 = cannot walk.
+    walk_ms: f64,
+}
+
+struct ToyTiming {
+    bodies: BTreeMap<ActorId, ToyMover>,
+}
+
+impl BodyTiming for ToyTiming {
+    fn action_seconds(&self, who: ActorId, act: TimedAct) -> Option<f64> {
+        const STEP_M: f64 = 0.75;
+        let b = self.bodies.get(&who)?;
+        let by_hand = |base_s: f64| (b.hands > 0.0).then(|| base_s / b.hands);
+        match act {
+            TimedAct::Take | TimedAct::HandOver | TimedAct::DoorClose | TimedAct::Bolt => by_hand(1.0),
+            TimedAct::DoorOpen => by_hand(1.5),
+            TimedAct::KeyInLock => by_hand(3.0),
+            TimedAct::Round => Some(crate::fight::ROUND_S),
+            TimedAct::Step { n } => (b.walk_ms > 0.0).then(|| f64::from(n) * STEP_M / b.walk_ms),
+        }
+    }
+}
+
 // ------------------------------------------------------------------ tests
 
 fn world() -> (ToyCosmos, PlanetRef, PlanetConditions, Biosphere) {
@@ -610,4 +639,43 @@ fn scene_contracts() {
     let j = serde_json::to_string(&o).unwrap();
     assert!(!j.contains("\"person\":") && !j.contains("planet_id") && !j.contains("settlement_id"));
     assert!(o.id_leaks().is_empty(), "{:?}", o.id_leaks());
+}
+
+#[test]
+fn body_timing_contracts() {
+    let hale = ActorId::Person(PersonId(1));
+    let hurt = ActorId::Person(PersonId(2));
+    let bound = ActorId::Person(PersonId(3));
+    let toy = ToyTiming {
+        bodies: BTreeMap::from([
+            (hale, ToyMover { hands: 1.0, walk_ms: 1.5 }),
+            (hurt, ToyMover { hands: 0.5, walk_ms: 0.75 }),
+            (bound, ToyMover { hands: 0.0, walk_ms: 0.0 }),
+        ]),
+    };
+    let port: &dyn BodyTiming = &toy;
+    let by_hand = [TimedAct::Take, TimedAct::HandOver, TimedAct::DoorOpen, TimedAct::DoorClose, TimedAct::Bolt, TimedAct::KeyInLock];
+    for act in by_hand {
+        let s = port.action_seconds(hale, act).expect("a hale body can");
+        assert!(s.is_finite() && s > 0.0, "{act:?}");
+        // The answer already holds the slow hand, once.
+        assert_eq!(port.action_seconds(hurt, act), Some(2.0 * s), "{act:?}");
+        // No usable hand: the act is impossible, not infinitely long.
+        assert_eq!(port.action_seconds(bound, act), None, "{act:?}");
+    }
+    assert_eq!(port.action_seconds(hale, TimedAct::KeyInLock), Some(3.0));
+    // Steps follow the walk of the body and their number.
+    assert_eq!(port.action_seconds(hale, TimedAct::Step { n: 1 }), Some(0.5));
+    assert_eq!(port.action_seconds(hale, TimedAct::Step { n: 4 }), Some(2.0));
+    assert_eq!(port.action_seconds(hurt, TimedAct::Step { n: 1 }), Some(1.0));
+    assert_eq!(port.action_seconds(bound, TimedAct::Step { n: 1 }), None);
+    // A round lasts the same for every body.
+    assert_eq!(port.action_seconds(hale, TimedAct::Round), Some(crate::fight::ROUND_S));
+    assert_eq!(port.action_seconds(hurt, TimedAct::Round), Some(crate::fight::ROUND_S));
+    // A body the port does not know has no duration at all, a creature with a person's number included.
+    for who in [ActorId::Person(PersonId(9)), ActorId::Creature(CreatureId(1))] {
+        for act in by_hand.into_iter().chain([TimedAct::Round, TimedAct::Step { n: 1 }]) {
+            assert_eq!(port.action_seconds(who, act), None, "{who:?} {act:?}");
+        }
+    }
 }

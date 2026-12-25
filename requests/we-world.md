@@ -323,3 +323,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   the log. A wait or a deferral after a look replays to the same gaps (tests in `observe::view_tests`:
   `an_intent_in_unknown_light_records_the_gap_and_replays_it`, `a_wait_in_unknown_light_records_the_gap_and_replays_it`,
   `a_deferral_in_unknown_light_records_the_gap_and_replays_it`, `a_look_before_a_decision_leaves_nothing_in_the_world`).
+
+## r1-space-place-graph status (2026-12-25)
+
+- DONE, not yet built: item 5 - the site graph stays owned by we-world and reaches we-sim through `GraphRoads` and
+  `WorldOracles::place_graph`; `Address` is the one of we-contracts (DECISIONS.md 32).

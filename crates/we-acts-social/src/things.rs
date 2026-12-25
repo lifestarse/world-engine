@@ -15,6 +15,7 @@ use crate::violence::keyed_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::keys::DoorId;
+use we_contracts::ports::{BodyTiming, TimedAct};
 use we_contracts::scales::{DoorState, ItemKind, ItemSize, MemorySource, RefuseReason, TargetKind};
 use we_core::id::{ActorId, ItemId, PlaceId};
 use we_core::scale::{Degree, Difficulty, SkillId};
@@ -405,7 +406,8 @@ pub struct XFacts {
     #[serde(default)]
     pub debts: Vec<Debt>,
     pub minute: i64,
-    /// Body slowness multiplier (>= 1).
+    /// Body slowness multiplier (>= 1) of the work with base seconds of its own. The seconds in `timing`
+    /// hold the body already and are not multiplied (DECISIONS 35).
     #[serde(default = "onef")]
     pub manual: f64,
     #[serde(default)]
@@ -421,8 +423,9 @@ pub struct XFacts {
     /// Actor's trade skill 0..100 (price band edge).
     #[serde(default)]
     pub trade_skill: u8,
-    /// Body timing keys, s.
-    #[serde(default = "timing")]
+    /// Seconds of the door acts for the actor's body by `timing_key`, from `timing`. An act that is missing
+    /// is one the body cannot do or nobody timed: its cost is a Gap.
+    #[serde(default)]
     pub timing: BTreeMap<String, f64>,
 }
 
@@ -430,9 +433,9 @@ fn onef() -> f64 {
     1.0
 }
 
-/// Reference body timings [unverified]: open/close door 2 s, key in lock 3 s, bolt 1.5 s.
-pub fn timing() -> BTreeMap<String, f64> {
-    [("open door", 2.0), ("close door", 2.0), ("key in lock", 3.0), ("bolt", 1.5)].into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+/// `XFacts::timing` of the body of `who`, answered by the body timing port.
+pub fn timing(port: &dyn BodyTiming, who: ActorId) -> BTreeMap<String, f64> {
+    [TimedAct::DoorOpen, TimedAct::DoorClose, TimedAct::KeyInLock, TimedAct::Bolt].into_iter().filter_map(|act| Some((timing_key(act).to_string(), port.action_seconds(who, act)?))).collect()
 }
 
 impl XFacts {
@@ -465,7 +468,7 @@ impl XFacts {
             present_sellers: false,
             watchers: Vec::new(),
             trade_skill: 30,
-            timing: timing(),
+            timing: BTreeMap::new(),
         }
     }
     /// Add an item, visible.
@@ -638,9 +641,10 @@ impl XFrame {
 pub struct XClass {
     pub cls: XCls,
     pub pre: &'static [XPre],
-    /// Base seconds or a body timing key.
+    /// Base seconds; not used by a class with `timing`.
     pub base_s: f64,
-    pub timing: Option<&'static str>,
+    /// The act of the body whose seconds the class takes.
+    pub timing: Option<TimedAct>,
     pub met: Met,
     pub per_item: bool,
     /// Needs a patient.
@@ -687,9 +691,9 @@ pub fn class(cls: XCls) -> XClass {
         C::Barter => k(&[P::Grasp, P::Trade, P::Have, P::RecipientHere, P::OtherHas, P::BuyerAgrees], 60.0, Met::Stand, "speech"),
     };
     c.timing = match cls {
-        C::Open => Some("open door"),
-        C::Close => Some("close door"),
-        C::Lock | C::Unlock => Some("key in lock"),
+        C::Open => Some(TimedAct::DoorOpen),
+        C::Close => Some(TimedAct::DoorClose),
+        C::Lock | C::Unlock => Some(TimedAct::KeyInLock),
         _ => None,
     };
     c.per_item = matches!(cls, C::Pack | C::Unpack | C::Haggle | C::Share);
@@ -1414,17 +1418,19 @@ pub fn offences_of(f: &XFrame, x: &XFacts, v: &XVerdict) -> Vec<LawEvent> {
 }
 
 /// Seconds and MET of an act (n items / rounds / recipients; failed -> half; refusal without attempt -> 0).
-pub fn cost(f: &XFrame, x: &XFacts, v: &XVerdict, failed: bool) -> (f64, Met) {
+/// The seconds of a door act are those of the actor's body; a missing one is a Gap (s13 1 invariant 7).
+pub fn cost(f: &XFrame, x: &XFacts, v: &XVerdict, failed: bool) -> Result<(f64, Met), Gap> {
     let c = class(f.cls);
     if v.refusal.as_ref().is_some_and(|r| !r.attempt) {
-        return (0.0, c.met);
+        return Ok((0.0, c.met));
     }
     let door_inside = f.patient.iter().any(|e| matches!(e, XEnt::Door(d) if x.doors.get(d).is_some_and(|dd| dd.inside)));
-    let key = match (c.timing, f.cls) {
-        (Some(_), XCls::Lock | XCls::Unlock) if door_inside => Some("bolt"),
+    let act = match (c.timing, f.cls) {
+        (_, XCls::Unlock) if v.manner == Some(XManner::Pick) => None,
+        (Some(_), XCls::Lock | XCls::Unlock) if door_inside => Some(TimedAct::Bolt),
         (t, _) => t,
     };
-    let mut base = key.and_then(|k| x.timing.get(k).copied()).unwrap_or(c.base_s);
+    let mut base = c.base_s;
     if f.cls == XCls::Unlock && v.manner == Some(XManner::Pick) {
         base = PICK_S;
     }
@@ -1446,13 +1452,16 @@ pub fn cost(f: &XFrame, x: &XFacts, v: &XVerdict, failed: bool) -> (f64, Met) {
         XCls::Share => (sharers(f, x).len().saturating_sub(1)).max(1) as f64,
         _ => 1.0,
     };
-    let manual = if x.manual.is_finite() { x.manual.max(1.0) } else { 1.0 };
-    let mut s = base * n * manual;
+    let each = match act {
+        Some(a) => x.timing.get(timing_key(a)).copied().ok_or_else(|| Gap::new("timing", &[timing_key(a)]))?,
+        None => base * if x.manual.is_finite() { x.manual.max(1.0) } else { 1.0 },
+    };
+    let mut s = each * n;
     if failed {
         s *= 0.5;
     }
     let heavy = f.items().iter().any(|i| x.items.get(i).is_some_and(|it| it.mass_kg >= HEAVY_KG));
-    (r2(s), if heavy && c.met == Met::Hands { Met::Lifting } else { c.met })
+    Ok((r2(s), if heavy && c.met == Met::Hands { Met::Lifting } else { c.met }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1501,8 +1510,17 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
     let me = x.actor;
     let c = class(f.cls);
     let blank = |ok: bool, reason: Option<String>, secs: f64, met: Met| XResult { ok, reason, degree: None, effects: Vec::new(), traces: Vec::new(), offences: Vec::new(), seconds: secs, met, covert: c.sense == "covert", detected: Vec::new(), delegate: None, price: None, gaps: Vec::new() };
+    // A price nobody knows: the act does nothing and the hole is told.
+    let unpriced = |reason: &str, g: Gap| {
+        let mut out = blank(false, Some(reason.to_string()), 0.0, c.met);
+        out.gaps.push(g);
+        out
+    };
     if let Some(r) = &v.refusal {
-        let (s, m) = cost(f, x, &v, true);
+        let (s, m) = match cost(f, x, &v, true) {
+            Ok(k) => k,
+            Err(g) => return unpriced(r.reason.key(), g),
+        };
         let mut out = blank(false, Some(r.reason.key().to_string()), s, m);
         out.effects.push(SocEffect::Time { who: me, seconds: s });
         return out;
@@ -1514,7 +1532,10 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
     }
     if v.proposal {
         // [NEW] The counter-party is an agent: the exchange is proposed, its controller answers.
-        let (s, m) = cost(f, x, &v, false);
+        let (s, m) = match cost(f, x, &v, false) {
+            Ok(k) => k,
+            Err(g) => return unpriced("gap", g),
+        };
         let mut out = blank(true, Some(XReason::Pending.key().to_string()), s, m);
         let to = the_other(f).map_or(Ent::Actor(me), Ent::Actor);
         out.effects.push(SocEffect::Request { from: me, to, what: format!("{}:{}", f.cls.key(), good_key(f, x).unwrap_or_default()) });
@@ -1549,7 +1570,10 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
         }
     }
     let failed = degree.is_some_and(|d| d < 1) && !matches!(f.cls, XCls::Search | XCls::Hide | XCls::Appropriate | XCls::Steal);
-    let (seconds, met) = cost(f, x, &v, failed);
+    let (seconds, met) = match cost(f, x, &v, failed) {
+        Ok(k) => k,
+        Err(g) => return unpriced("gap", g),
+    };
     let mut out = blank(true, None, seconds, met);
     out.degree = degree;
     out.detected = detected.clone();

@@ -5,6 +5,9 @@
 use crate::events::{ItemFound, ItemMoved, OwnerChanged};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use we_body::locomotion::HoldLimits;
+use we_body::params::BodyParams;
+use we_body::timing::{item_seconds, TimingView};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{DoorId, SpecKey};
 use we_contracts::scales::{ItemKind, ItemSize, ItemState, PersonSlot, PlaceSlot};
@@ -91,14 +94,13 @@ pub enum ItemFail {
     SelfGive,
 }
 
-/// Body limits of the actor (from the body subsystem).
-pub struct HoldCtx<'a> {
+/// Where the actor is and what his body can hold and carry.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HoldCtx {
     /// The actor's place.
     pub place: PlaceId,
-    /// can_hold(kg of the item, kg already in hand, hands already used).
-    pub can_hold: &'a dyn Fn(f64, f64, u8) -> bool,
-    /// load_ok(total carried kg).
-    pub load_ok: &'a dyn Fn(f64) -> bool,
+    /// Limits of his hands and his load now ('we_body::body::Body::hold_limits').
+    pub limits: HoldLimits,
 }
 
 /// Outcome of an item verb.
@@ -106,7 +108,7 @@ pub struct HoldCtx<'a> {
 pub struct ItemOutcome {
     pub ok: bool,
     pub reason: Option<ItemFail>,
-    /// Timing-table key ("take", "draw:sheath", "stow:bag", "hide:place", ...).
+    /// Timing key ("take", "draw:sheath", "stow:bag", "hide:place", ...) of 'we_body::timing::item_seconds'.
     pub cost_key: String,
     pub moved: Vec<ItemMoved>,
     pub owner: Vec<OwnerChanged>,
@@ -235,11 +237,11 @@ impl ItemRegistry {
         let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: actor };
         let kg = it.mass_kg + if it.state == ItemState::Wet { it.soak.unwrap_or(0.0) } else { 0.0 };
         let hold_ok = |reg: &ItemRegistry| -> Option<ItemFail> {
-            if !(cx.can_hold)(kg, reg.held_kg(actor), reg.hands_used(actor)) {
+            if !cx.limits.can_hold(kg, reg.held_kg(actor), reg.hands_used(actor)) {
                 return Some(ItemFail::CannotHold);
             }
             let extra = if it.at.holder_actor() == Some(actor) { 0.0 } else { kg };
-            if !(cx.load_ok)(reg.carried_kg(actor) + extra) {
+            if !cx.limits.load_ok(reg.carried_kg(actor) + extra) {
                 return Some(ItemFail::TooHeavy);
             }
             None
@@ -314,7 +316,7 @@ impl ItemRegistry {
                     return ItemOutcome::fail(ItemFail::NotHere, "wear");
                 }
                 if mine_slot.is_none() {
-                    if let Some(f) = (cx.load_ok)(self.carried_kg(actor) + kg).then_some(()).map_or(Some(ItemFail::TooHeavy), |_| None) {
+                    if let Some(f) = cx.limits.load_ok(self.carried_kg(actor) + kg).then_some(()).map_or(Some(ItemFail::TooHeavy), |_| None) {
                         return ItemOutcome::fail(f, "wear");
                     }
                 }
@@ -472,44 +474,12 @@ pub fn snow_melt_on_clothing_kg(skin_c: f64, clo: f64, area_m2: f64, seconds: f6
 
 // ---------------------------------------------------------------- timing and the search contest
 
-/// Default seconds per item cost key. [NEW] [unverified]: the Python left the timing table to its caller
-/// (`seconds = timing.get(cost_key)`); these are plausible handling times (one-handed grabs ~1-2 s, a sheath
-/// draw ~1 s, dressing a coat ~30 s, a careful room search ~1 min). A caller table overrides them.
-pub const ITEM_SECONDS: &[(&str, f64)] = &[
-    ("take", 2.0),
-    ("pick_up", 2.0),
-    ("put", 1.5),
-    ("throw", 1.0),
-    ("give", 2.0),
-    ("hide:place", 8.0),
-    ("hide:bag", 5.0),
-    ("wear", 30.0),
-    ("take_off", 20.0),
-    ("stow:belt", 2.0),
-    ("stow:sheath", 1.5),
-    ("stow:bag", 4.0),
-    ("stow:back", 3.0),
-    ("draw:belt", 1.5),
-    ("draw:sheath", 1.0),
-    ("draw:bag", 4.0),
-    ("draw:back", 2.5),
-    ("search:place", 60.0),
-    ("search:person", 20.0),
-];
-
-/// Seconds for a cost key: the caller's table first, then [`ITEM_SECONDS`]; None for an unknown key
-/// (e.g. "none" of an unknown item).
-pub fn item_seconds(cost_key: &str, table: Option<&BTreeMap<String, f64>>) -> Option<f64> {
-    if let Some(s) = table.and_then(|t| t.get(cost_key)) {
-        return Some(*s);
-    }
-    ITEM_SECONDS.iter().find(|(k, _)| *k == cost_key).map(|(_, s)| *s)
-}
-
 impl ItemOutcome {
-    /// Seconds this verb took (s09 3.18: cost_key -> timing table). Failed verbs cost their key too.
-    pub fn seconds(&self, table: Option<&BTreeMap<String, f64>>) -> Option<f64> {
-        item_seconds(&self.cost_key, table)
+    /// Seconds this verb took the body `v` (s09 3.18: cost_key -> timing table; the table is
+    /// `we_body::timing::item_seconds`). Failed verbs cost their key too. None for a key nobody knows
+    /// (e.g. "none" of an unknown item).
+    pub fn seconds(&self, v: &TimingView, p: &BodyParams) -> Option<f64> {
+        item_seconds(&self.cost_key, v, p)
     }
 }
 
@@ -564,6 +534,8 @@ mod tests {
     use super::*;
     use we_core::id::PersonId;
 
+    const LIMITS: HoldLimits = HoldLimits { carry_kg: 30.0, one_hand_kg: 20.0, hands: 2 };
+
     fn reg() -> (ItemRegistry, IdAlloc, ItemId, ItemId) {
         let mut r = ItemRegistry::new();
         let mut ids = IdAlloc::default();
@@ -577,9 +549,7 @@ mod tests {
         let (mut r, _, knife, coat) = reg();
         let a = ActorId::Person(PersonId(1));
         let b = ActorId::Person(PersonId(2));
-        let ok = |_: f64, _: f64, h: u8| h < 2;
-        let load = |kg: f64| kg < 30.0;
-        let cx = HoldCtx { place: PlaceId(1), can_hold: &ok, load_ok: &load };
+        let cx = HoldCtx { place: PlaceId(1), limits: LIMITS };
         let o = r.act(a, knife, &ItemVerb::Take { claim: true }, &cx);
         assert!(o.ok && o.owner.len() == 1 && o.moved.len() == 1);
         assert_eq!(r.hands_used(a), 1);
@@ -621,20 +591,47 @@ mod tests {
         assert_eq!(capacity_l("bucket"), Some(10.0));
     }
 
+    /// REQ-SPACE-7 (DECISIONS 33): the hold check asks the limits of the body, one hand and the whole load apart.
+    #[test]
+    fn the_body_decides_what_is_held_and_carried() {
+        let a = ActorId::Person(PersonId(1));
+        let take = |limits: HoldLimits| {
+            let (mut r, _, _, coat) = reg();
+            r.act(a, coat, &ItemVerb::Take { claim: false }, &HoldCtx { place: PlaceId(1), limits }).reason
+        };
+        assert_eq!(take(LIMITS), None);
+        assert_eq!(take(HoldLimits { hands: 0, ..LIMITS }), Some(ItemFail::CannotHold));
+        assert_eq!(take(HoldLimits { one_hand_kg: 0.9, ..LIMITS }), Some(ItemFail::CannotHold), "2 kg in two hands of 0.9 kg each");
+        // worn, not held: only the whole load counts
+        let wear = |limits: HoldLimits| {
+            let (mut r, _, _, coat) = reg();
+            r.act(a, coat, &ItemVerb::Wear, &HoldCtx { place: PlaceId(1), limits }).reason
+        };
+        assert_eq!(wear(HoldLimits { one_hand_kg: 0.9, ..LIMITS }), None);
+        assert_eq!(wear(HoldLimits { carry_kg: 1.9, ..LIMITS }), Some(ItemFail::TooHeavy));
+    }
+
+    /// REQ-SPACE-8 (DECISIONS 33): the seconds of a verb are those of the body table, for the body that does it.
     #[test]
     fn timing_table() {
-        assert_eq!(item_seconds("draw:sheath", None), Some(1.0));
-        assert_eq!(item_seconds("none", None), None);
-        let mut t = BTreeMap::new();
-        t.insert("take".to_string(), 0.5);
-        assert_eq!(item_seconds("take", Some(&t)), Some(0.5));
-        assert_eq!(item_seconds("put", Some(&t)), Some(1.5));
+        let p = BodyParams::default();
+        let sound = TimingView::reference(&p);
+        let numb = TimingView { fine_hands: 0.5, ..sound.clone() };
         let (mut r, _, knife, _) = reg();
-        let ok = |_: f64, _: f64, h: u8| h < 2;
-        let load = |kg: f64| kg < 30.0;
-        let cx = HoldCtx { place: PlaceId(1), can_hold: &ok, load_ok: &load };
-        let o = r.act(ActorId::Person(PersonId(1)), knife, &ItemVerb::Take { claim: false }, &cx);
-        assert_eq!(o.seconds(None), Some(2.0));
+        let a = ActorId::Person(PersonId(1));
+        let cx = HoldCtx { place: PlaceId(1), limits: LIMITS };
+        for (verb, key, s) in [
+            (ItemVerb::Take { claim: false }, "take", 1.0),
+            (ItemVerb::Stow { slot: PersonSlot::Sheath }, "stow:sheath", 2.25),
+            (ItemVerb::Draw, "draw:sheath", 1.5),
+            (ItemVerb::Put { pos: None }, "put", 1.5),
+        ] {
+            let o = r.act(a, knife, &verb, &cx);
+            assert!(o.ok, "{o:?}");
+            assert_eq!((o.cost_key.as_str(), o.seconds(&sound, &p)), (key, Some(s)));
+            assert_eq!(o.seconds(&numb, &p), Some(2.0 * s), "{key}: poor hands");
+        }
+        assert_eq!(r.act(a, ItemId(424_242), &ItemVerb::Draw, &cx).seconds(&sound, &p), None, "no such thing, no time");
     }
 
     #[test]

@@ -426,14 +426,14 @@ fn town() -> (Vec<PlaceInfo>, Vec<PersonInfo>, Vec<Hearth>) {
     let mut hearths = Vec::new();
     for h in 0..40u64 {
         let home = PlaceId(1000 + h);
-        places.push(PlaceInfo { id: home, indoor: true, home: Some(home) });
+        places.push(PlaceInfo { id: home, indoor: true, home: Some(home), ground_burns: false });
         hearths.push(Hearth { home, place: home });
         for k in 0..3u64 {
             let id = PersonId(h * 10 + k);
             people.push(PersonInfo { id, place: Some(if k == 2 { PlaceId(1) } else { home }), home: Some(home), height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false });
         }
     }
-    places.push(PlaceInfo { id: PlaceId(1), indoor: false, home: None });
+    places.push(PlaceInfo { id: PlaceId(1), indoor: false, home: None, ground_burns: true });
     (places, people, hearths)
 }
 
@@ -766,7 +766,7 @@ fn burial_death_param_drives_harm_and_threat() {
     let d = dice(8);
     let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
     let field = PlaceId(1);
-    let places = [PlaceInfo { id: field, indoor: false, home: None }];
+    let places = [PlaceInfo { id: field, indoor: false, home: None, ground_burns: true }];
     let slide = ev_at("landslide.d3.all", 3, 600, 10, HazardKind::Landslide { n: 1, roll: 0.5 });
     let run = |burial_death: f64| {
         let params = HazardParams { burial_death, ..HazardParams::default() };
@@ -784,4 +784,175 @@ fn burial_death_param_drives_harm_and_threat() {
     assert!(matches!(o, HarmOutcome::Wounds(_)), "{o:?}");
     assert_eq!((threat, e), (0.0, 0.0));
     assert_eq!(run(crate::physics::BURIAL_DEATH).2, crate::physics::BURIAL_DEATH);
+}
+
+/// Places of the mixed graph: a house (hall, room and yard), the field, the market square and a
+/// workshop nobody lives in.
+const HALL: PlaceId = PlaceId(10);
+const ROOM: PlaceId = PlaceId(11);
+const YARD: PlaceId = PlaceId(12);
+const FIELD: PlaceId = PlaceId(20);
+const SQUARE: PlaceId = PlaceId(21);
+const SHOP: PlaceId = PlaceId(30);
+
+fn mixed_places() -> Vec<PlaceInfo> {
+    vec![
+        PlaceInfo { id: HALL, indoor: true, home: Some(HALL), ground_burns: false },
+        PlaceInfo { id: ROOM, indoor: true, home: Some(HALL), ground_burns: false },
+        PlaceInfo { id: YARD, indoor: false, home: Some(HALL), ground_burns: true },
+        PlaceInfo { id: FIELD, indoor: false, home: None, ground_burns: true },
+        PlaceInfo { id: SQUARE, indoor: false, home: None, ground_burns: false },
+        PlaceInfo { id: SHOP, indoor: true, home: None, ground_burns: false },
+    ]
+}
+
+fn person_at(id: u64, place: PlaceId, home: Option<PlaceId>) -> PersonInfo {
+    PersonInfo { id: PersonId(id), place: Some(place), home, height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false }
+}
+
+/// One calm day (day 5) in which only the given event happens, over a prepared ledger.
+fn day5(mut l: HazardLedger, places: &[PlaceInfo], people: &[PersonInfo], data: HazardKind) -> (Vec<WorldEffect>, HazardLedger) {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let d = dice(5);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places, people, hearths: &[], dice: &d, params: &params };
+    l.state.day = Some(4);
+    l.events.push(ev_at("only.d5.x", 5, 600, 60, data));
+    let fx = daily(&mut l, &ctx, 5);
+    (fx, l)
+}
+
+fn front(bldg_p: f64) -> HazardKind {
+    HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p }
+}
+
+/// Every flight of the effects: who, and the home they lost by it.
+fn flights(fx: &[WorldEffect]) -> Vec<(u64, Option<Displaced>)> {
+    fx.iter().filter_map(|e| if let WorldEffect::Fled { person, displaced, .. } = e { Some((person.0, *displaced)) } else { None }).collect()
+}
+
+fn displaced_ids(fx: &[WorldEffect]) -> Vec<u64> {
+    fx.iter().filter_map(|e| if let WorldEffect::Displaced { person, .. } = e { Some(person.0) } else { None }).collect()
+}
+
+fn harmed_ids(fx: &[WorldEffect]) -> BTreeSet<u64> {
+    fx.iter().filter_map(|e| match e {
+        WorldEffect::Wound { person, .. } | WorldEffect::Death { person, .. } => Some(person.0),
+        _ => None,
+    }).collect()
+}
+
+/// stubs:S12: a flight from a burning place that is not the home (field, own yard) keeps the home;
+/// a homeless person flees too, with no invented home.
+#[test]
+fn flight_from_a_burning_field_keeps_the_home() {
+    let people = [person_at(1, FIELD, Some(HALL)), person_at(2, FIELD, None), person_at(3, YARD, Some(HALL)), person_at(4, HALL, Some(HALL))];
+    let (fx, l) = day5(HazardLedger::new(), &mixed_places(), &people, front(0.0));
+    assert_eq!(flights(&fx), vec![(1, None), (2, None), (3, None)], "{fx:?}");
+    assert!(l.fled.is_empty() && l.displaced.is_empty(), "{:?} {:?}", l.fled, l.displaced);
+    assert!(displaced_ids(&fx).is_empty(), "{fx:?}");
+}
+
+/// A flight from the burning home, or from a room of it, still costs the home and is kept.
+#[test]
+fn flight_from_the_burning_home_displaces() {
+    let people = [person_at(1, HALL, Some(HALL)), person_at(2, ROOM, Some(HALL)), person_at(3, SHOP, Some(HALL))];
+    let (fx, l) = day5(HazardLedger::new(), &mixed_places(), &people, front(1.0));
+    let lost = Displaced { day: 5, cause: HazardCause::Wildfire, home: HALL };
+    assert_eq!(flights(&fx), vec![(1, Some(lost)), (2, Some(lost)), (3, None)], "{fx:?}");
+    assert_eq!(l.fled, std::collections::BTreeMap::from([(PersonId(1), lost), (PersonId(2), lost)]));
+    // the house burnt down, so its absent resident is displaced as well
+    assert_eq!(displaced_ids(&fx), vec![1, 2, 3], "{fx:?}");
+}
+
+/// s10 3.10: a front burns the field and the yard, not the paved square; open ground burns with the
+/// moisture of the front.
+#[test]
+fn wildfire_front_burns_open_ground_only() {
+    use we_contracts::scales::PlaceKind;
+    let (fx, _) = day5(HazardLedger::new(), &mixed_places(), &[person_at(1, SQUARE, Some(HALL))], front(0.0));
+    let burning: Vec<(PlaceId, Fuel, f64)> = fx.iter().filter_map(|e| if let WorldEffect::PlaceBurning { place, burning, .. } = e { Some((*place, burning.fuel, burning.moisture_pct)) } else { None }).collect();
+    assert_eq!(burning, vec![(YARD, Fuel::Grass, 5.0), (FIELD, Fuel::Grass, 5.0)]);
+    let damaged: Vec<(PlaceId, u8)> = fx.iter().filter_map(|e| if let WorldEffect::PlaceDamaged { place, damage, .. } = e { Some((*place, damage.level)) } else { None }).collect();
+    assert_eq!(damaged, vec![(YARD, 2), (FIELD, 2)]);
+    assert!(flights(&fx).is_empty(), "nobody flees the square: {fx:?}");
+    assert!([PlaceKind::Field, PlaceKind::Yard, PlaceKind::Forest].into_iter().all(ground_burns));
+    assert!(![PlaceKind::Street, PlaceKind::Market, PlaceKind::Station, PlaceKind::Pier, PlaceKind::Water].into_iter().any(ground_burns));
+}
+
+/// Lightning and falling trees hit the person in the open and spare the one under a roof.
+#[test]
+fn thunder_and_storm_trees_hit_only_outdoors() {
+    let people = [person_at(1, FIELD, Some(HALL)), person_at(2, HALL, Some(HALL)), person_at(3, SQUARE, None), person_at(4, SHOP, None)];
+    let thunder = HazardKind::Thunder { hours: 3, ng: 1e6 };
+    let trees = HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+    for data in [thunder, trees] {
+        let (fx, _) = day5(HazardLedger::new(), &mixed_places(), &people, data.clone());
+        assert_eq!(harmed_ids(&fx), BTreeSet::from([1, 3]), "{data:?}: {fx:?}");
+    }
+}
+
+/// A person away from a destroyed home loses it without being hurt by its collapse.
+#[test]
+fn absent_resident_of_a_destroyed_home_is_displaced_unhurt() {
+    let (places, people, _) = town();
+    let quake = HazardKind::Quake { mw: 7.0, dist_km: 10.0, mmi: 7.5, collapse: 1.0, main: true, level: 3 };
+    let (fx, _) = day5(HazardLedger::new(), &places, &people, quake);
+    let away: BTreeSet<u64> = people.iter().filter(|p| p.place != p.home).map(|p| p.id.0).collect();
+    assert_eq!(away.len(), 40);
+    let displaced: BTreeSet<u64> = displaced_ids(&fx).into_iter().collect();
+    assert!(away.is_subset(&displaced), "{fx:?}");
+    let harmed = harmed_ids(&fx);
+    assert!(!harmed.is_empty(), "the collapse hurts people at home");
+    assert!(harmed.is_disjoint(&away), "{harmed:?}");
+}
+
+/// Old light damage of the home place does not hide a room wrecked today; a wrecked yard is not a
+/// wrecked home.
+#[test]
+fn wrecked_room_displaces_and_wrecked_yard_does_not() {
+    let people = [person_at(1, SQUARE, Some(HALL))];
+    let burning = |id: PlaceId| {
+        let mut l = HazardLedger::new();
+        l.damage.insert(HALL, PlaceDamage { level: 1, cause: HazardCause::Storm, day: 2 });
+        l.burning.insert(id, BurningPlace { fuel: Fuel::Timber, area_m2: None, moisture_pct: 10.0, day: 5, until: Some(6 * 1440) });
+        l
+    };
+    let (fx, _) = day5(burning(ROOM), &mixed_places(), &people, front(0.0));
+    assert_eq!(displaced_ids(&fx), vec![1], "{fx:?}");
+    // a slide buries the yard alone
+    let yard: Vec<PlaceInfo> = mixed_places().into_iter().filter(|p| p.id == YARD).collect();
+    let (fx, l) = day5(HazardLedger::new(), &yard, &people, HazardKind::Landslide { n: 1, roll: 0.5 });
+    assert_eq!(damage_of(&l, YARD).map(|d| d.level), Some(4));
+    assert!(displaced_ids(&fx).is_empty(), "{fx:?}");
+}
+
+/// Roof strikes choose among buildings: each workshop without a home is its own building, and
+/// outdoor places are none.
+#[test]
+fn roof_strike_counts_homeless_buildings_one_by_one() {
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let d = dice(21);
+    let params = HazardParams::default();
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let shop2 = PlaceId(31);
+    let places = [
+        PlaceInfo { id: SHOP, indoor: true, home: None, ground_burns: false },
+        PlaceInfo { id: shop2, indoor: true, home: None, ground_burns: false },
+        PlaceInfo { id: FIELD, indoor: false, home: None, ground_burns: true },
+    ];
+    let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 0.01, tech: TechTier::Iron, places: &places, people: &[], hearths: &[], dice: &d, params: &params };
+    let mut l = HazardLedger::new();
+    let mut struck = Vec::new();
+    for day in 0..200i64 {
+        l.events.push(ev_at(&format!("lightning_fire.d{day}.h12"), day, 750, 60, HazardKind::LightningFire { roll: 0.5 }));
+        struck.extend(daily(&mut l, &ctx, day).into_iter().filter_map(|e| if let WorldEffect::PlaceBurning { place, .. } = e { Some(place) } else { None }));
+    }
+    assert_eq!(struck.len(), 200, "every strike lands on a building");
+    let first = struck.iter().filter(|p| **p == SHOP).count();
+    assert!((60..=140).contains(&first), "{first} of 200 on the first of two equal buildings");
+    assert!(struck.iter().all(|p| *p == SHOP || *p == shop2), "{struck:?}");
 }

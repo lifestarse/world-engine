@@ -216,7 +216,7 @@ pub fn signs(s: &Scene, p: &mut Percepts) {
                     what.push(lv);
                 }
             }
-            p.entry(a.id).or_default().push(Percept { src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32), level: level_of(c), bearing: bearing_of(c.bearing), what, traits: vec![], flags, strength: 1.0 });
+            p.entry(a.id).or_default().push(Percept { src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32), level: level_of(c), bearing: bearing_of(c.bearing), what, traits: vec![], flags, strength: 1.0, dist_m: None, place: None });
         }
     }
 }
@@ -292,7 +292,7 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     let tables = hz::tables_for(&site, settle.day_min as f64);
     let dice = we_sim::hazards::site_dice(s.seed, site_id);
     let params = hz::HazardParams::default();
-    let places = [PlaceInfo { id: s.place, indoor: !outdoor(s), home: None }];
+    let places = [PlaceInfo { id: s.place, indoor: !outdoor(s), home: None, ground_burns: s.place_kind.is_some_and(hz::ground_burns) }];
     let none = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
     let weather = s.hazards.weather.clone().unwrap_or(none);
     let ctx = SettlementCtx { site: &site, tables: &tables, weather: &weather, day_min: settle.day_min, settle_km: settle.settle_km, tech: s.tech, places: &places, people: &[], hearths: &[], dice: &dice, params: &params };

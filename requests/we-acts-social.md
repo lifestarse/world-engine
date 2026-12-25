@@ -86,3 +86,10 @@ Pass 5 (review fixes):
 - NOTE: the light mover view has no age (MActor carries none), so it uses a reference adult of 30. A body port that
   supplies the full MoverView (age, speed caps, effort) would make drag and wade exact for the young, the old and the injured.
 - OPEN: items 1-3, 6, 11.
+
+## r1-space-place-graph status (2026-12-25)
+
+- DONE, not yet built: item 6 - the port `we_contracts::ports::BodyTiming`, its implementation `we_links::timing::WorldTiming`,
+  and `things::timing(port, who)` / `violence::Timing::of(port, who)` instead of the reference constants (DECISIONS.md 35).
+- OPEN, we-world: nothing in production stages `Staged::Things` or `Staged::Violence` yet. Who builds these facts must fill
+  `timing` from `WorldTiming`; without it every body-timed act is a `timing` gap.

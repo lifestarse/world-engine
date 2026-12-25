@@ -8,7 +8,7 @@ use we_contracts::config::SpaceConfig;
 use we_contracts::effect::Effect;
 use we_contracts::keys::{DoorId, ItemId, PlaceId, SpeciesId};
 use we_contracts::scales::{PlaceKind, TravelMode};
-use we_contracts::space::{Place, PlaceGraph, Transit};
+use we_contracts::space::{Address, Place, PlaceGraph, Transit};
 use we_core::id::{ActorId, PersonId};
 use we_core::time::{Instant, Span};
 use we_sim::oracles::{walk_minutes, WalkPace};
@@ -169,15 +169,14 @@ impl<'a> WorldActionContext<'a> {
         self.st.people.get(actor)?.core.species
     }
 
-    /// Resolves a place label over the graph: an exact name, else an exact address; ties by id.
+    /// Resolves a place label over the graph: the natural key, else an exact display name, else the
+    /// address in its text form ("s3.h17.f80", `Address::parse`); ties by id.
     pub fn resolve_label(&self, label: &str) -> Option<PlaceId> {
         let g = self.graph?;
-        let mut by_name: Vec<PlaceId> = g.places.iter().filter(|p| p.name == label).map(|p| p.id).collect();
-        if by_name.is_empty() {
-            by_name = g.places.iter().filter(|p| p.address.as_deref() == Some(label)).map(|p| p.id).collect();
-        }
-        by_name.sort();
-        by_name.first().copied()
+        let first = |hit: &dyn Fn(&Place) -> bool| g.places.iter().filter(|p| hit(p)).map(|p| p.id).min();
+        first(&|p: &Place| p.key == label)
+            .or_else(|| first(&|p: &Place| p.name.as_deref() == Some(label)))
+            .or_else(|| Address::parse(label).and_then(|a| first(&|p: &Place| p.address == Some(a))))
     }
 
     /// `target_known(kind)` (w2 10): a place label resolves; a door exists in the graph; an item is held.
@@ -264,7 +263,7 @@ mod tests {
     }
 
     fn spot(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
-        Place { id, kind, name: String::new(), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None }
+        Place { id, key: format!("p{}", id.0), kind, name: None, capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None }
     }
 
     /// room - hall - street - shop, 300 m each.
@@ -278,6 +277,27 @@ mod tests {
             doors: Vec::new(),
             home: None,
             work: None,
+        }
+    }
+
+    /// REQ-SPACE-2, REQ-WORLD-5: a label is a key, else a display name, else an address; a label that is no
+    /// address does not match the places without one.
+    #[test]
+    fn a_label_is_a_key_a_name_or_an_address() {
+        let (st, _) = crate::fixtures::world();
+        let or = WorldOracles::bare();
+        let mut g = town(SiteId { cell: CellId(1), nth: 0 });
+        let flat = Address { street: 3, house: 17, flat: Some(80) };
+        g.places[0].address = Some(flat);
+        g.places[1].address = Some(flat);
+        g.places[3].name = Some("Old Mill".into());
+        g.places[2].name = Some(g.places[3].key.clone());
+        let cx = WorldActionContext::new(&st, &or, Some(&g));
+        assert_eq!(cx.resolve_label(&g.places[3].key), Some(SHOP), "a key wins over a name");
+        assert_eq!(cx.resolve_label("Old Mill"), Some(SHOP));
+        assert_eq!(cx.resolve_label("s3.h17.f80"), Some(ROOM.min(HALL)), "ties by id");
+        for none in ["s3.h17", "castle", ""] {
+            assert_eq!(cx.resolve_label(none), None, "{none:?}");
         }
     }
 

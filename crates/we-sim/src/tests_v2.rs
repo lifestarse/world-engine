@@ -5,12 +5,15 @@ use we_contracts::effect::{Effect, Location, Party};
 use we_core::id::PlaceId;
 use we_core::units::Money;
 use crate::events::SimEvent;
-use crate::oracles::{WeatherOracle, WeatherSample, WorldOracles};
+use crate::oracles::{GraphRoads, WeatherOracle, WeatherSample, WorldOracles};
 use crate::state::WorldState;
-use crate::tests::{oracles, req, site_a, site_b, stormy_world, with_args, world, Mild, Stormy};
+use crate::tests::{oracles, req, site_a, site_b, spot, stormy_world, with_args, world, Mild, Stormy};
 use std::sync::Arc;
+use we_contracts::scales::{Light, PlaceKind};
+use we_contracts::space::{Place, PlaceGraph};
 use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::time::{Instant, LocalDay};
+use we_hazards::local::{HazardEvent, HazardHour, HazardKind, MonthClimate};
 
 /// The end of local day `d` of `site` (the instant the daily pipeline settles it).
 fn day_end(st: &WorldState, site: SiteId, d: i64) -> Instant {
@@ -162,6 +165,136 @@ fn s12_catch_up_day_without_weather_is_a_gap() {
         _ => None,
     }).collect();
     assert!(!gaps.is_empty(), "{ev:?}");
+}
+
+/// A calm dry day every day, with hourly rows: nothing happens but what a test puts into the ledger.
+struct CalmDays;
+impl WeatherOracle for CalmDays {
+    fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+        Mild.at(lat, lon, at)
+    }
+    fn hazard_hours(&self, _lat: f64, _lon: f64, _start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
+        Some(vec![HazardHour::calm(15.0, 60.0); hours as usize])
+    }
+    fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
+        Some(MonthClimate { precip_mm: 60.0, norm_precip_mm: 60.0, spi3: 0.0 })
+    }
+}
+
+const HOUSE: PlaceId = PlaceId(301);
+const ROOM: PlaceId = PlaceId(302);
+const YARD: PlaceId = PlaceId(303);
+const FIELD: PlaceId = PlaceId(304);
+const SQUARE: PlaceId = PlaceId(305);
+const WORKSHOP: PlaceId = PlaceId(306);
+
+/// The house everybody of site A lives in (hall, room and yard), a field, the square and a workshop.
+fn hazard_graph() -> PlaceGraph {
+    let inside = |id: PlaceId, kind: PlaceKind| Place { parent: Some(HOUSE), ..spot(id, kind, Light::Indoor) };
+    let places = vec![
+        spot(HOUSE, PlaceKind::Hall, Light::Indoor),
+        inside(ROOM, PlaceKind::Room),
+        Place { parent: Some(HOUSE), ..spot(YARD, PlaceKind::Yard, Light::Outdoor) },
+        spot(FIELD, PlaceKind::Field, Light::Outdoor),
+        spot(SQUARE, PlaceKind::Market, Light::Outdoor),
+        spot(WORKSHOP, PlaceKind::Work, Light::Indoor),
+    ];
+    PlaceGraph { seed: we_core::id::WorldSeed(1), settlement: site_a(), places, links: Vec::new(), doors: Vec::new(), home: None, work: None }
+}
+
+/// Site A on a calm day with that graph and one event at 10:00 of the day; the people stand in the room,
+/// in the field, on the square, in the workshop, and the fifth is on the road.
+/// The state after the day, its people and its events.
+fn hazard_day(data: HazardKind) -> (WorldState, Vec<PersonId>, Vec<SimEvent>) {
+    let mut or = WorldOracles::bare();
+    or.weather = Some(Arc::new(CalmDays));
+    or.roads = Some(Arc::new(GraphRoads { graphs: [(site_a(), hazard_graph())].into_iter().collect(), opts: Default::default() }));
+    let (mut st, _) = world(71, &or);
+    let ids = st.residents(site_a());
+    assert_eq!(ids.len(), 5);
+    for pid in &ids {
+        st.people.get_mut(*pid).expect("p").ext.home = Some(HOUSE);
+    }
+    for (pid, at) in ids.iter().zip([ROOM, FIELD, SQUARE, WORKSHOP, HOUSE]) {
+        place(&mut st, &or, *pid, at);
+    }
+    let d = first_day(&st, site_a());
+    let at = day_end(&st, site_a(), d);
+    st.whereabouts.start_move(ActorId::Person(ids[4]), FIELD, at, Some(30.0), we_space::transport::TransportMode::Walk).expect("on the road");
+    let s = st.sites.get_mut(site_a()).expect("site");
+    s.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+    s.hazards.state.day = Some(d - 1);
+    s.hazards.events.push(HazardEvent { id: "only.x".to_string(), day: d, minute: 600, dur_min: 60, near: true, start: d * i64::from(s.day_min) + 600, data });
+    let ev = crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d), at);
+    (st, ids, ev)
+}
+
+/// stubs:S12: people meet a hazard where they are, not at home: falling trees hurt who is in the field, on
+/// the square or on the road, and spare who is in a room or at work under a roof.
+#[test]
+fn s12_an_outdoor_hazard_hurts_who_is_outdoors() {
+    let (st, ids, ev) = hazard_day(HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 });
+    let hurt: Vec<bool> = ids.iter().map(|p| !st.person(*p).expect("p").body.as_ref().expect("body").wounds.is_empty()).collect();
+    assert_eq!(hurt, [false, true, true, false, true], "room, field, square, workshop, road: {ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.hazards"))), "{ev:?}");
+}
+
+/// stubs:S12: a front that burns the field and spares the houses drives out who is in the field, and he
+/// keeps his home.
+#[test]
+fn s12_a_flight_from_the_field_keeps_the_home() {
+    let front = |bldg_p: f64| HazardKind::WildfireReach { fire: "wf1".into(), fuel: we_hazards::physics::Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p };
+    let fled = |ev: &[SimEvent]| ev.iter().filter_map(|e| match e {
+        SimEvent::Hazard { kind, detail, .. } if kind == "fled" => Some(detail.clone()),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let lost = |st: &WorldState, ids: &[PersonId]| ids.iter().filter(|p| st.person(**p).expect("p").ext.displaced.is_some()).count();
+
+    let (st, ids, ev) = hazard_day(front(0.0));
+    assert_eq!(fled(&ev), vec![format!("only.x:{:?}", ids[1])], "{ev:?}");
+    assert_eq!(lost(&st, &ids), 0);
+    assert!(!ev.iter().any(|e| matches!(e, SimEvent::Displaced { .. })), "{ev:?}");
+
+    // With the houses burning as well, whoever lives there loses the home, wherever he is.
+    let (st, ids, ev) = hazard_day(front(1.0));
+    assert_eq!(fled(&ev), vec![format!("only.x:{:?}", ids[1]), format!("only.x:{:?}", ids[3])], "field and workshop: {ev:?}");
+    assert_eq!(lost(&st, &ids), 5);
+}
+
+/// stubs:S12: rooms and the yard belong to the home, other places to none; a home the graph does not have
+/// is still a roof.
+#[test]
+fn s12_hazard_places_are_those_of_the_graph() {
+    let tent = PlaceId(900);
+    let homes: std::collections::BTreeSet<PlaceId> = [HOUSE, tent].into_iter().collect();
+    let rows = crate::hazards::places_of(Some(&hazard_graph()), &homes);
+    let got: Vec<(PlaceId, bool, Option<PlaceId>, bool)> = rows.iter().map(|p| (p.id, p.indoor, p.home, p.ground_burns)).collect();
+    assert_eq!(got, vec![
+        (HOUSE, true, Some(HOUSE), false),
+        (ROOM, true, Some(HOUSE), false),
+        (YARD, false, Some(HOUSE), true),
+        (FIELD, false, None, true),
+        (SQUARE, false, None, false),
+        (WORKSHOP, true, None, false),
+        (tent, true, Some(tent), false),
+    ]);
+    let alone = crate::hazards::places_of(None, &homes);
+    assert_eq!(alone.iter().map(|p| p.id).collect::<Vec<_>>(), vec![HOUSE, tent]);
+}
+
+/// stubs:S12: without the graph, or without whereabouts, the day says so.
+#[test]
+fn s12_unknown_places_are_gaps() {
+    let mut or = WorldOracles::bare();
+    or.weather = Some(Arc::new(CalmDays));
+    let (mut st, _) = world(72, &or);
+    st.sites.get_mut(site_a()).expect("site").hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+    let d = first_day(&st, site_a());
+    let at = day_end(&st, site_a(), d);
+    let ev = crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d), at);
+    for code in [crate::hazards::NO_GRAPH_GAP, crate::hazards::NO_WHEREABOUTS_GAP] {
+        assert!(ev.iter().any(|e| matches!(e, SimEvent::Gap { code: c } if c.starts_with(code))), "{code}: {ev:?}");
+    }
 }
 
 /// life:WB-01: a body fed by the off-screen ration keeps its weight within 2 kg over 365

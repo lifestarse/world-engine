@@ -165,8 +165,9 @@ mod tests {
     fn place(kind: PlaceKind, light: Light) -> Place {
         Place {
             id: PlaceId(1),
+            key: "p".into(),
             kind,
-            name: "p".into(),
+            name: None,
             capacity: None,
             light,
             medium: PlaceMedium::Land,

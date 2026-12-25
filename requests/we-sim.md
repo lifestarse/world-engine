@@ -329,3 +329,13 @@ What must hold; anything else is a regression, not a golden to bless:
 
 Bless later, in the dedicated step and not on this branch: one test per run, `WE_BLESS=1`, `WE_BLESS_ONLY=<test>` and
 `WE_BLESS_REASON` with a reason per key.
+
+## r1-space-place-graph status (2026-12-25)
+
+- DONE, not yet built: item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
+  `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
+  whereabouts registry, outdoor places included (DECISIONS.md 34). The graph is not stored in `WorldState`: it is derived.
+- OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
+- OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
+- OPEN: `cataclysm_day` still shelters everybody by `ext.home`.
+- OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.

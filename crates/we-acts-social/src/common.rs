@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_contracts::effect::{OffenceKind, TraceKind as CTraceKind};
+use we_contracts::ports::TimedAct;
 use we_contracts::scales::{DoorState, Posture, RefuseReason, Role, TargetKind, Volume, WoundKind};
 use we_core::id::{ActorId, PlaceId, WorldSeed};
 use we_core::rng::Stream;
@@ -60,6 +61,20 @@ pub struct Gap {
 impl Gap {
     pub fn new(what: &str, missing: &[&str]) -> Gap {
         Gap { what: what.to_string(), missing: missing.iter().map(|s| (*s).to_string()).collect() }
+    }
+}
+
+/// Name of a body-timed act in the facts and in the gaps (s13 3.3.7, 6.2).
+pub fn timing_key(act: TimedAct) -> &'static str {
+    match act {
+        TimedAct::Take => "take",
+        TimedAct::HandOver => "hand over",
+        TimedAct::DoorOpen => "open door",
+        TimedAct::DoorClose => "close door",
+        TimedAct::Bolt => "bolt",
+        TimedAct::KeyInLock => "key in lock",
+        TimedAct::Round => "round_s",
+        TimedAct::Step { .. } => "step",
     }
 }
 

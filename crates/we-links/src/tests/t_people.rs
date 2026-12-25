@@ -445,7 +445,7 @@ fn a_woke_percept_wakes_and_loud_noise_wakes_by_roll() {
     // the perceive hook
     s.actors.get_mut(&a).unwrap().asleep = true;
     let mut p = Percepts::new();
-    p.insert(a, vec![we_contracts::perception::Percept { src: we_contracts::perception::PerceptSource::Transient(1), level: we_contracts::scales::PerceptLevel::Hearing(HearLevel::Noise), bearing: we_contracts::scales::BearingKey::Near, what: vec![], traits: vec![], flags: vec![PerceptFlag::Woke], strength: 1.0 }]);
+    p.insert(a, vec![we_contracts::perception::Percept { src: we_contracts::perception::PerceptSource::Transient(1), level: we_contracts::scales::PerceptLevel::Hearing(HearLevel::Noise), bearing: we_contracts::scales::BearingKey::Near, what: vec![], traits: vec![], flags: vec![PerceptFlag::Woke], strength: 1.0, dist_m: None, place: None }]);
     let ev = crate::body::wake(&mut s, &p);
     assert_eq!(ev.len(), 1);
     assert!(!s.actors[&a].asleep);

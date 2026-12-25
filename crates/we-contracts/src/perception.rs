@@ -314,6 +314,8 @@ key_type!(
     WhatKey, crate::keys::is_dotted);
 
 /// One percept (engine side). 'strength' is the internal margin for attention only, never exported.
+/// 'dist_m' and 'place' are internal in the same way: the place filter turns them into a distance band
+/// and a neighbouring place, and no viewer is ever shown the metres or the place id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Percept {
@@ -328,6 +330,13 @@ pub struct Percept {
     pub flags: Vec<PerceptFlag>,
     /// Sight: angular size in thresholds; hearing: SNR dB.
     pub strength: f64,
+    /// Metres from the observer to the source when the observer can judge it (sight, touch); None = not
+    /// known. Internal, like 'strength'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dist_m: Option<f64>,
+    /// The place the source is in; None = not known. Internal, like 'strength'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<PlaceId>,
 }
 
 impl Percept {
@@ -340,6 +349,7 @@ impl Record for Percept {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         e.finite("percept.strength", self.strength);
+        e.opt_nonneg("percept.dist_m", self.dist_m);
         e.rule(self.level.is_none(), "percept.level", "a percept at level none");
         e.finish()
     }
@@ -627,6 +637,7 @@ scale!(
 mod tests {
     use super::*;
     use crate::validate::{parse, to_json};
+    use we_core::error::InvalidReason;
     use we_core::id::PersonId;
 
     #[test]
@@ -638,13 +649,43 @@ mod tests {
 
     #[test]
     fn percept_order_is_channel_order() {
-        let p = |ch: PerceptLevel, id: u64| Percept { src: PerceptSource::Actor(ActorId::Person(PersonId(id))), level: ch, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags: vec![], strength: 1.0 };
+        let p = |ch: PerceptLevel, id: u64| Percept { src: PerceptSource::Actor(ActorId::Person(PersonId(id))), level: ch, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags: vec![], strength: 1.0, dist_m: None, place: None };
         let mut v = vec![p(PerceptLevel::Hearing(HearLevel::Voice), 1), p(PerceptLevel::Sight(SightLevel::Figure), 2), p(PerceptLevel::Sight(SightLevel::Face), 2)];
         sort_percepts(&mut v);
         assert_eq!(v[0].level, PerceptLevel::Sight(SightLevel::Face));
         assert_eq!(v[2].channel(), Channel::Hearing);
         let back: Percept = parse(&to_json(&v[0]).unwrap()).unwrap();
         assert_eq!(back, v[0]);
+    }
+
+    fn figure_ahead() -> Percept {
+        Percept { src: PerceptSource::Actor(ActorId::Person(PersonId(2))), level: PerceptLevel::Sight(SightLevel::Figure), bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags: vec![], strength: 1.0, dist_m: None, place: None }
+    }
+
+    #[test]
+    fn percept_without_distance_and_place_keeps_its_json() {
+        // the text written before the two fields existed
+        let old = r#"{"bearing":"ahead","level":{"sight":"figure"},"src":{"actor":{"person":2}},"strength":1.0}"#;
+        assert_eq!(to_json(&figure_ahead()).unwrap(), old);
+        assert_eq!(parse::<Percept>(old).unwrap(), figure_ahead());
+    }
+
+    #[test]
+    fn percept_distance_and_place_round_trip() {
+        let p = Percept { dist_m: Some(3.25), place: Some(PlaceId(7)), ..figure_ahead() };
+        let j = to_json(&p).unwrap();
+        assert_eq!(j, r#"{"bearing":"ahead","dist_m":3.25,"level":{"sight":"figure"},"place":7,"src":{"actor":{"person":2}},"strength":1.0}"#);
+        assert_eq!(parse::<Percept>(&j).unwrap(), p);
+    }
+
+    #[test]
+    fn percept_distance_is_finite_and_not_negative() {
+        let at = |d: f64| Percept { dist_m: Some(d), ..figure_ahead() };
+        assert!(at(0.0).check().is_ok(), "touching: zero metres is a distance, not a gap");
+        for (d, why) in [(f64::NAN, InvalidReason::NonFinite), (f64::INFINITY, InvalidReason::NonFinite), (-0.5, InvalidReason::Negative)] {
+            assert_eq!(at(d).check(), Err(ContractError::invalid("percept.dist_m", why)), "dist_m {d}");
+        }
+        assert!(parse::<Percept>(r#"{"bearing":"ahead","dist_m":-0.5,"level":{"sight":"figure"},"src":{"actor":{"person":2}},"strength":1.0}"#).is_err());
     }
 
     #[test]

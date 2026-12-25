@@ -78,20 +78,11 @@ pub struct SeenEntry {
     pub bearing: Option<BearingKey>,
 }
 
-
-/// A contracts percept with the two facts it lacks for the place filter (s09 3.15; request 4: Percept has no
-/// distance or place). [NEW] adapter so perception can hand its Percepts over directly.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PerceptAt<'a> {
-    pub percept: &'a Percept,
-    pub dist_m: Option<f64>,
-    pub place: Option<PlaceId>,
-}
-
 impl SeenEntry {
-    /// Build a filter entry from a percept. Identity, posture and activity are left to the knowledge layer
-    /// (None); the percept's trait values become signs, sorted and deduplicated.
-    pub fn from_percept(p: &Percept, dist_m: Option<f64>, place: Option<PlaceId>) -> SeenEntry {
+    /// Build a filter entry from a percept: distance and place are the percept's own (s09 3.15). Identity,
+    /// posture and activity are left to the knowledge layer (None); the percept's trait values become signs,
+    /// sorted and deduplicated.
+    pub fn from_percept(p: &Percept) -> SeenEntry {
         let sight = match p.level {
             PerceptLevel::Sight(s) => Some(s),
             _ => None,
@@ -103,8 +94,8 @@ impl SeenEntry {
             src: Some(p.src),
             channel: p.channel(),
             sight,
-            dist_m: dist_m.filter(|d| d.is_finite() && *d >= 0.0),
-            place,
+            dist_m: p.dist_m.filter(|d| d.is_finite() && *d >= 0.0),
+            place: p.place,
             posture: None,
             identity: None,
             activity: None,
@@ -114,9 +105,9 @@ impl SeenEntry {
     }
 }
 
-/// place_view over contracts percepts (see [`PerceptAt`]).
-pub fn place_view_percepts(place: &Place, percepts: &[PerceptAt<'_>], cx: &ViewCtx) -> PlaceView {
-    let entries: Vec<SeenEntry> = percepts.iter().map(|p| SeenEntry::from_percept(p.percept, p.dist_m, p.place)).collect();
+/// place_view over contracts percepts.
+pub fn place_view_percepts(place: &Place, percepts: &[Percept], cx: &ViewCtx) -> PlaceView {
+    let entries: Vec<SeenEntry> = percepts.iter().map(SeenEntry::from_percept).collect();
     place_view(place, &entries, cx)
 }
 
@@ -446,20 +437,35 @@ mod tests {
         let room = g.places.iter().find(|x| x.id == c).unwrap().clone();
         let mut a = arena(vec![(p(1), Pos::at(1.0, 1.0)), (p(2), Pos::at(2.0, 1.0))]);
         a.place = c;
-        let mk = |id: u64, level: PerceptLevel| Percept { src: PerceptSource::Actor(p(id)), level, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags: vec![], strength: 1.0 };
+        let mk = |id: u64, level: PerceptLevel| Percept { src: PerceptSource::Actor(p(id)), level, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags: vec![], strength: 1.0, dist_m: None, place: None };
         let seen = mk(2, PerceptLevel::Sight(SightLevel::Figure));
         let heard = mk(2, PerceptLevel::Hearing(HearLevel::Voice));
-        let e = SeenEntry::from_percept(&seen, Some(f64::NAN), None);
+        let e = SeenEntry::from_percept(&Percept { dist_m: Some(f64::NAN), ..seen.clone() });
         assert_eq!(e.sight, Some(SightLevel::Figure));
         assert_eq!(e.channel, Channel::Sight);
         assert_eq!(e.dist_m, None, "a non-finite distance is a gap");
-        assert_eq!(SeenEntry::from_percept(&heard, None, None).sight, None);
+        assert_eq!(SeenEntry::from_percept(&heard).sight, None);
         let cx = ViewCtx { graph: &g, arena: Some(&a), observer: p(1), items_here: &[], things_seen: &[], daylight: Daylight::Day, lit: true };
-        let pv = place_view_percepts(&room, &[PerceptAt { percept: &heard, dist_m: None, place: None }, PerceptAt { percept: &seen, dist_m: None, place: None }], &cx);
-        let direct = place_view(&room, &[SeenEntry::from_percept(&heard, None, None), SeenEntry::from_percept(&seen, None, None)], &cx);
+        let pv = place_view_percepts(&room, &[heard.clone(), seen.clone()], &cx);
+        let direct = place_view(&room, &[SeenEntry::from_percept(&heard), SeenEntry::from_percept(&seen)], &cx);
         assert_eq!(pv, direct);
         assert_eq!(pv.near.len(), 1);
         assert_eq!(pv.near[0].via, Via::Sight);
         assert_eq!(pv.near[0].bearing, Some(BearingKey::Ahead));
+    }
+
+    /// REQ-SPACE-4: without an arena the distance and the place of a percept are its own, and they decide
+    /// between near, far and outside.
+    #[test]
+    fn a_percept_carries_its_distance_and_place() {
+        let (g, _, c, _) = two_link_graph();
+        let room = g.places.iter().find(|x| x.id == c).unwrap().clone();
+        let mk = |id: u64, dist_m: f64, place: PlaceId| Percept { src: PerceptSource::Actor(p(id)), level: PerceptLevel::Sight(SightLevel::Figure), bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags: vec![], strength: 1.0, dist_m: Some(dist_m), place: Some(place) };
+        let seen = [mk(2, 1.4, c), mk(3, 7.0, c), mk(4, 1.4, PlaceId(2))];
+        let cx = ViewCtx { graph: &g, arena: None, observer: p(1), items_here: &[], things_seen: &[], daylight: Daylight::Day, lit: true };
+        let v = place_view_percepts(&room, &seen, &cx);
+        assert_eq!((v.near.len(), v.far.len(), v.outside.len()), (1, 1, 1));
+        assert_eq!((v.near[0].band, v.far[0].band), (Some(DistBand::TwoSteps), Some(DistBand::TenSteps)));
+        assert_eq!(v.outside[0].band, None);
     }
 }

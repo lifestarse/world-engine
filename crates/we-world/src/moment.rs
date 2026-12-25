@@ -668,6 +668,8 @@ mod tests {
             traits: vec![],
             flags: vec![],
             strength: 1.0,
+            dist_m: None,
+            place: None,
         }
     }
 

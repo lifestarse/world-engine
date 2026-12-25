@@ -205,7 +205,8 @@ fn touch_percepts(s: &mut Scene, p: &mut Percepts) {
             flags.push(PerceptFlag::Woke);
         }
         let what = WhatKey::new("touched").map(|w| vec![w]).unwrap_or_default();
-        p.entry(on).or_default().push(Percept { src: PerceptSource::Actor(by), level: PerceptLevel::Touch(TouchLevel::Touch), bearing: BearingKey::Near, what, traits: vec![], flags, strength: 1.0 });
+        let dist_m = s.pos(by).zip(s.pos(on)).map(|(q, me)| me.dist(q));
+        p.entry(on).or_default().push(Percept { src: PerceptSource::Actor(by), level: PerceptLevel::Touch(TouchLevel::Touch), bearing: BearingKey::Near, what, traits: vec![], flags, strength: 1.0, dist_m, place: Some(s.place) });
     }
 }
 

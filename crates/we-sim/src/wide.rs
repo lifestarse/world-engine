@@ -4,13 +4,14 @@
 use crate::det::{stream, D_WIDE};
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
-use crate::homes::{self, Address};
+use crate::homes;
 use crate::life::apply_deaths;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, Party};
+use we_contracts::space::Address;
 use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::time::{Instant, LocalDay};
 
@@ -82,7 +83,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
     if !(p_day > 0.0) {
         return out;
     }
-    let mut addrs: Vec<Address> = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).filter_map(|(_, p)| p.ext.address.clone()).collect();
+    let mut addrs: Vec<Address> = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).filter_map(|(_, p)| p.ext.address).collect();
     addrs.sort();
     addrs.dedup();
     let s = stream(st.seed, D_WIDE).sub("house_fire").sub(site).sub(day);
@@ -113,7 +114,7 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
                 deaths.push((pid, "house_fire".to_string()));
             }
             if let Some(p) = st.people.get_mut(pid) {
-                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a.clone() });
+                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a });
             }
             out.push(SimEvent::Displaced { who: pid, cause: "house_fire".to_string() });
         }

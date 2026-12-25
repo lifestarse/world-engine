@@ -173,7 +173,7 @@ pub fn witness(s: &mut Scene, p: &mut Percepts) {
             let src = PerceptSource::Actor(actor);
             let seen = list.iter().find(|x| x.src == src && x.level.channel() == need.channel() && x.level.rank() >= need.rank()).cloned();
             if let Some(base) = seen {
-                list.push(Percept { src, level: need, bearing: base.bearing, what: vec![what.clone()], traits: vec![], flags: vec![], strength: base.strength });
+                list.push(Percept { src, level: need, bearing: base.bearing, what: vec![what.clone()], traits: vec![], flags: vec![], strength: base.strength, dist_m: base.dist_m, place: base.place });
             }
         }
     }

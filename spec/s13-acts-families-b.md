@@ -243,7 +243,7 @@ for poison victim = material.owner ∨ patient. Event {kind, actor, victim, at_w
 if resisting && versus → versus_skill. Sneak: difficulty = watched if any witness.sees; else dark if lux<5; else cover/open by place.cover.
 break_free when actor.bound → skill=bonds_skill (craft), difficulty=bonds_difficulty (hard), no versus.
 
-3.3.7 cost: seconds = n × unit_s × mult / max(0.05, pace), rounded to 0.01 s.
+3.3.7 cost: seconds = n × unit_s × mult, for the unit Round also / max(0.05, pace) (DECISIONS 35), rounded to 0.01 s.
 unit_s: Manual = body.timing("take") (~1 s), Door = timing("close door")+timing("key in lock"), Round = ROUND_S (fight round),
 Step = timing("step"). Missing unit_s → hard error (contract violation). mult = resist_mult(2.0) if resisting and unit==Manual else 1.
 bind with manner legs → n = bind_legs_n. met_key = met_resisted if resisting && present else met.
@@ -780,7 +780,7 @@ watched/contest → contest (stealth vs observers); search on person −1 step.
 6.3.5 offences_of(cls): always → victim = owner ∨ holding person ∨ person source; owner_other / owner_known / sells_foreign / gives_foreign_as_own (not return) →
 owner ≠ actor; foreign_lock_no_key → lock_owner; person_unwilling (search a person). Kinds: stole, damaged, trespass, insulted → society.law.qualify.
 6.3.6 cost(frame, n, failed): base = base_s or body.timing[key] (lock/unlock of a door from inside → "bolt"); overrides: unlock pick → 90; hide into bag → 2;
-search a person → 20; untie cut → 3; weigh with scales → 20; per item/round/recipient × max(1, n); × max(1, manual); failed → ×0.5;
+search a person → 20; untie cut → 3; weigh with scales → 20; per item/round/recipient × max(1, n); × max(1, manual), but not on body.timing (DECISIONS 35); failed → ×0.5;
 refusal without attempt → 0 s. MET: class met, or met_heavy if any patient ≥15 kg.
 6.3.7 run (outcome), roll(check) → degree 3..−3 from physics:
 take: counted/cash → materialise n coin/good items into hand (counter −n); item → unpack from container (becomes visible, container opens), take; ownerless → owner=actor.
@@ -814,7 +814,7 @@ ties, covert, detected, seconds, met, sense, feel key (drop), feel_args (drop), 
 take ownerless knife → at hand:hero, owner hero, seconds>0; unseen far item → sense.unseen, visible but far → place.out_of_reach;
 put_in knife → contents of chest; locked chest open → thing.locked; key elsewhere → unlock needs pick; search with degree 2 finds hidden knife + disorder trace;
 break someone's cup degree −1 fails, degree 1 → broken + offence damaged; mouth-only species tie → species.no_hands; tie a person → delegate society bind prisoner;
-open/close door & chest seconds = timing["open door"|"close door"]·manual for manual ∈ {1, 2.5}; lock/unlock from inside use "bolt", outside "key in lock";
+open/close door & chest seconds = timing["open door"|"close door"] of the actor's body, whatever manual; lock/unlock from inside use "bolt", outside "key in lock";
 pick = 90·manual; give 3 cash → econ hero −3; gift moves owner + tie; lend keeps owner + debt; pay debt 5 closes obligations;
 steal unseen cup from place → detected [], offences [{stole, hero, olga}]; buy soap at named price 1 (< floor) → trade.refused;
 share 9 cash among 3 → hero −6; determinism; unknown class → not ok, frame.unknown, attempt false, 0 s.
