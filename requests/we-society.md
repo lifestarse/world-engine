@@ -139,8 +139,10 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
-Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 41.
+Merged into main in ecf94a8 (2026-12-25): items 4, 6 and 11 (REQ-SOC-4-6-11; of item 11 the provider) are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
 
 - RESOLVED: item 4 - `we_links::social::ChecksPersuader` implements `address::Persuader` over the we-checks `persuade`.
   `KeyedPersuader` is removed. `Persuader::persuade` returns a `Result`, and a check without an answer fails the whole

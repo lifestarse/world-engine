@@ -111,8 +111,10 @@ Nothing here blocks the crate; each item is worked around locally as noted.
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
-Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 41.
+Merged into main in ecf94a8 (2026-12-25): items 1 and 2 (REQ-COSMOS-PORTS, with item 6 settled by documentation), 3 (REQ-COSMOS-3) and 4 (REQ-COSMOS-4) are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
 
 - RESOLVED: item 1 - every `PlanetCosmos` and `Life` method except `cache_info` returns `PortResult` (`PortError`:
   `BadAddress`, `ForgedRef`, `BadArg`, `Unavailable`). A bad path is refused instead of folded, a forged ref is an error

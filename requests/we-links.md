@@ -72,8 +72,10 @@ Merged into main in aa372aa (2026-12-25): item 3 (REQ-LINKS-3) is RESOLVED; `wec
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
-Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. Decision and deviations: DECISIONS.md 41.
+Merged into main in ecf94a8 (2026-12-25): the persuader of requests/we-society.md item 4 (REQ-SOC-4-6-11) is RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3439 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in 85b78f1 (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 41.
 
 - DONE (requests/we-society.md item 4): `social::ChecksPersuader` is the real persuader of a group address. It runs the
   we-checks `persuade` (p6 3.16) per listener with the check sheets of both sides, the listener's trust and the scene dice.
