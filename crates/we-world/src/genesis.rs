@@ -2182,15 +2182,15 @@ mod tests {
     #[test]
     fn a_world_of_a_one_sex_species_refuses_a_male_head() {
         let cfg = small_cfg();
-        let found = (1..=80).map(WorldSeed).find_map(|seed| {
-            let (_, model) = planet_of(seed, &neolithic(), &cfg).ok()?;
-            let bio = model.biosphere?;
-            bio.species.iter().filter(|p| we_cosmos::life::service::profile_sexes(p).len() == 1).find_map(|p| {
-                let spec = GenesisSpec { species: Some(p.species_id), ..neolithic() };
-                derive(seed, &spec, &cfg).ok().map(|d| (seed, spec, d))
-            })
+        // The seed is pinned: a search builds a world per seed and took minutes.
+        let seed = WorldSeed(44);
+        let (_, model) = planet_of(seed, &neolithic(), &cfg).unwrap();
+        let bio = model.biosphere.unwrap();
+        let found = bio.species.iter().filter(|p| we_cosmos::life::service::profile_sexes(p).len() == 1).find_map(|p| {
+            let spec = GenesisSpec { species: Some(p.species_id), ..neolithic() };
+            derive(seed, &spec, &cfg).ok().map(|d| (spec, d))
         });
-        let Some((seed, spec, d)) = found else { panic!("no seed with a home for a one-sex species") };
+        let Some((spec, d)) = found else { panic!("{seed:?} has no home for a one-sex species: pin a seed that has") };
         assert_eq!((d.species, d.head_sex), (spec.species, Some(Sex::Female)));
         let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
         let (st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();

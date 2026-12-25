@@ -1377,13 +1377,13 @@ mod tests {
         // The Neolithic needs no fire: a spec every species can meet.
         let spec = GenesisSpec { persons: 40, tech: TechTier::Neolithic, ..GenesisSpec::default() };
         let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
-        let found = (1..=80).map(WorldSeed).find_map(|seed| {
-            let d = crate::genesis::derive(seed, &spec, &cfg).ok()?;
-            let id = d.species?;
-            let timing = timing_of(d.model.as_ref()?.biosphere.as_ref()?.species(id)?);
-            (LIFE_STAGES[timing.stage_index(40.0)] != "adult").then_some((seed, id, timing))
-        });
-        let Some((seed, id, timing)) = found else { panic!("no seed led by a species that is not adult at 40") };
+        // The seed is pinned: a search builds a world per seed and took most of an hour.
+        let seed = WorldSeed(44);
+        let d = crate::genesis::derive(seed, &spec, &cfg).unwrap();
+        let id = d.species.unwrap();
+        let timing = timing_of(d.model.as_ref().unwrap().biosphere.as_ref().unwrap().species(id).unwrap());
+        let at_40 = LIFE_STAGES[timing.stage_index(40.0)];
+        assert_ne!(at_40, "adult", "the lead species of {seed:?} is adult at 40: pin a seed where it is not");
         let e = Engine::genesis(seed, &spec, cfg, MemStore::new()).unwrap();
         let people = e.candidates(&BodyFilter::default());
         let mut moved = 0;
