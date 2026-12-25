@@ -246,10 +246,14 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `food_spoiled_while_it_chills_stays_spoiled`, `food_cooked_while_it_chills_stays_cooked`,
   `a_later_food_state_of_an_act_follows_its_first`, `a_food_change_is_rebased_on_the_food_of_now`.
 - DONE: a thing a role names is in reach only where it is (`Engine::item_reach`; DECISIONS 28), at the start of an act and in its
-  re-checks. Tests: `a_thing_is_in_reach_only_at_the_actors_place`, `a_cloak_carried_out_while_dressing_stays_with_the_taker`.
-- OPEN: `fetch` (move_self > grasp) of a thing at another place is now refused with `thing.no_reach`: the judge (s11 3.3) checks
-  every step against the facts at the start, so the grasp does not count the move before it. Before, the thing was always "in reach".
-  Decide whether the judge simulates the move of an earlier step, or whether the actor goes there first (`MenuKind::Go`).
+  re-checks. In a scene the scene's copy of the thing decides who has it. Tests: `a_thing_is_in_reach_only_at_the_actors_place`,
+  `a_cloak_carried_out_while_dressing_stays_with_the_taker`, `a_thing_is_in_reach_where_the_scene_has_it`.
+- DONE: `fetch` (move_self > grasp) takes a thing at another place: its reach is taken from the place an earlier `move_self` of the
+  same plan leads to (`Engine::reach_along`), at the start of the act and in its re-checks. Tests:
+  `fetch_takes_the_thing_at_the_place_it_goes_to`, `a_long_fetch_is_re_checked_at_the_place_it_goes_to`.
+- OPEN: we-links `apply_drop` (touch.rs) and `mirror_gear` (fight.rs) move things only in the scene copy and give no
+  `Effect::ItemMoved`, so `settle_late` and `act_facts`, which read the record, still place a dropped or wrested thing with its old
+  holder.
 - OPEN: a named tool (`Need::Tool`) is not checked for reach by the judge, so a knife lying elsewhere still serves when it is named.
 - OPEN: a held mass (`MatEffect::Num` "mass_kg": drying, baking, frying) is still the mass planned at the start of the act, so what
   others took of the thing meanwhile comes back when it lands.

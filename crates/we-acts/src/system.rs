@@ -732,8 +732,9 @@ impl ActsStore {
         out
     }
 
-    /// Interrupt a going process: deferred state changes become "half" if any work was done. None when
-    /// the process does not exist or is not going.
+    /// Interrupt a going process: deferred state changes become "half" if any work was done (a join such
+    /// as worn or attached is left out, see `Process::interrupt`). None when the process does not exist
+    /// or is not going.
     pub fn interrupt(&mut self, id: ProcessId, now: Instant, facts: Option<&Facts>) -> Option<ProcessReport> {
         let p = self.processes.get_mut(&id).filter(|p| p.state == ProcState::Going)?;
         let effects = p.interrupt();

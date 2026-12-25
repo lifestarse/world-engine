@@ -3094,59 +3094,67 @@ mod tests {
     }
 
     /// Whoever takes the thing and leaves with it keeps it: the re-check of the next moment finds it out
-    /// of reach and breaks the dressing off (DECISIONS.md 28).
+    /// of reach and breaks the dressing off, which leaves the condition of the thing as it was
+    /// (DECISIONS.md 28).
     #[test]
     fn a_cloak_carried_out_while_dressing_stays_with_the_taker() {
-        let mut s = Stage::new(5);
-        let ([me, other], cloak) = (s.a, s.cloak);
-        let wear = s.act("wear", cloak, None);
-        s.moment(wear);
-        assert!(s.going(), "gaps {:?}", s.e.st.gaps);
-        let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: other };
-        let now = s.e.st.now;
-        let moved = [Effect::ItemMoved { item: cloak, to: theirs.clone() }];
-        s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
-        assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
-        let away = {
-            let (g, here) = s.e.place_of(me.person().unwrap()).unwrap();
-            let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
-            if l.a == here { l.b } else { l.a }
-        };
-        let decide = |s: &mut Stage, who: usize, kind: MenuKind| {
-            s.e.sessions.get_mut(&s.c[who]).unwrap().pending = Some(Pending { kind, say: None, to: None });
-        };
-        decide(&mut s, 0, MenuKind::Continue);
-        decide(&mut s, 1, MenuKind::Go { to: away });
-        s.e.settle().unwrap();
-        assert!(!s.scene().actors.contains_key(&other), "he left");
-        assert_eq!(s.e.st.whereabouts.place_of(other), Some(away));
-        assert!(s.going(), "still dressing when the other leaves");
-        // Outside the scene he has a decision of his own to make: he waits, and the scene goes on.
-        s.e.wait_inner(s.c[1], Span::hours(1));
-        for _ in 0..30 {
-            if !s.going() {
-                break;
+        for open in [None, Some(we_contracts::keys::StateKey::new("cut").unwrap())] {
+            let mut s = Stage::new(5);
+            let ([me, other], cloak) = (s.a, s.cloak);
+            let thing = we_contracts::actions::EntityId::Item(cloak);
+            if let Some(key) = &open {
+                s.e.st.entity_states.insert(thing.clone(), key.clone());
             }
+            let wear = s.act("wear", cloak, None);
+            s.moment(wear);
+            assert!(s.going(), "gaps {:?}", s.e.st.gaps);
+            let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: other };
+            let now = s.e.st.now;
+            let moved = [Effect::ItemMoved { item: cloak, to: theirs.clone() }];
+            s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
+            let away = {
+                let (g, here) = s.e.place_of(me.person().unwrap()).unwrap();
+                let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+                if l.a == here { l.b } else { l.a }
+            };
+            let decide = |s: &mut Stage, who: usize, kind: MenuKind| {
+                s.e.sessions.get_mut(&s.c[who]).unwrap().pending = Some(Pending { kind, say: None, to: None });
+            };
             decide(&mut s, 0, MenuKind::Continue);
+            decide(&mut s, 1, MenuKind::Go { to: away });
             s.e.settle().unwrap();
-            s.e.run_until_decision(Span::minutes(5)).unwrap();
-            assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs, "gaps {:?}", s.e.st.gaps);
+            assert!(!s.scene().actors.contains_key(&other), "he left");
+            assert_eq!(s.e.st.whereabouts.place_of(other), Some(away));
+            assert!(s.going(), "still dressing when the other leaves");
+            // Outside the scene he has a decision of his own to make: he waits, and the scene goes on.
+            s.e.wait_inner(s.c[1], Span::hours(1));
+            for _ in 0..30 {
+                if !s.going() {
+                    break;
+                }
+                decide(&mut s, 0, MenuKind::Continue);
+                s.e.settle().unwrap();
+                s.e.run_until_decision(Span::minutes(5)).unwrap();
+                assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs, "gaps {:?}", s.e.st.gaps);
+            }
+            assert!(!s.going());
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
+            assert_eq!(s.e.st.entity_states.get(&thing), open.as_ref(), "a broken-off dressing leaves the condition of the cloak alone");
+            assert!(s.e.scenes.contains_key(&s.id), "the re-check stopped the act, not the end of the scene");
+            let ends: Vec<String> = s
+                .e
+                .god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::LongAct { actor, end, .. } if actor == me => Some(end),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, ["stopped"]);
         }
-        assert!(!s.going());
-        assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
-        assert!(s.e.scenes.contains_key(&s.id), "the re-check stopped the act, not the end of the scene");
-        let ends: Vec<String> = s
-            .e
-            .god()
-            .events_of::<WorldEvent>()
-            .unwrap()
-            .into_iter()
-            .filter_map(|w| match w {
-                WorldEvent::LongAct { actor, end, .. } if actor == me => Some(end),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(ends, ["stopped"]);
     }
 
     /// What a staged long act does to its things is held until its work time is over and lands

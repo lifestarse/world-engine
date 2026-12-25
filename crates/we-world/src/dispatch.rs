@@ -323,7 +323,8 @@ impl<S: EventStore> Engine<S> {
     /// The free act of a person, inside a scene when `scene` is given (w3 3.12 step 4 "free
     /// act"): the step length bounds the act, the scene cast are its observers (with the levels
     /// at which each perceives the actor this moment) and an actor out of arm's reach is not in
-    /// reach of the act. A thing a role names is in reach only where it is (`item_reach`).
+    /// reach of the act. A thing a role names is in reach only where it is (`item_reach`), from where
+    /// the act has led the actor by then (`reach_along`).
     pub(crate) fn dispatch_free_in(
         &mut self,
         c: ControllerId,
@@ -397,7 +398,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(crate::scene::kind_code(role));
                     continue;
                 };
-                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, self.item_reach(actor, it, scene)) {
+                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
                         act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -423,6 +424,10 @@ impl<S: EventStore> Engine<S> {
             unbound,
             source: we_contracts::scales::FrameSource::Free,
         };
+        // A frame with no plan is refused by the attempt.
+        if let Ok(plan) = we_acts::decompose(cat, &af) {
+            self.reach_along(cat, actor, &plan, scene, &mut facts);
+        }
         let fam_id = reg.route(cat, &frame.class);
         let family = fam_id
             .as_ref()
@@ -568,23 +573,85 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Whether a thing is in the actor's reach: on him; on another within arm's reach in the scene (one
-    /// who left it is not), or at the same place outside scenes; or lying at the actor's place.
+    /// The place an act of the actor starts at: that of his scene, else where he is.
+    fn act_place(&self, actor: ActorId, scene: Option<&crate::scene::SceneRun>) -> Option<PlaceId> {
+        scene.map_or_else(|| self.st.whereabouts.place_of(actor), |run| Some(run.scene.place))
+    }
+
+    /// Whether a thing is in reach of the actor when he is at `here`: on him; on another within arm's
+    /// reach in the scene (one who left it is not), or at the same place outside scenes; or lying at
+    /// that place. Who has a thing in a scene is what the scene's copy of it says: the links drop and
+    /// wrest things there, and the record does not know it.
     fn item_reach(
         &self,
         actor: ActorId,
         it: &we_contracts::items::Item,
         scene: Option<&crate::scene::SceneRun>,
+        here: Option<PlaceId>,
     ) -> bool {
         use we_contracts::items::ItemAt;
-        let here = scene.map_or_else(|| self.st.whereabouts.place_of(actor), |run| Some(run.scene.place));
-        match &it.at {
-            ItemAt::Person { holder, .. } if *holder == actor => true,
-            ItemAt::Person { holder, .. } => match scene {
-                Some(run) => run.scene.dist(actor, *holder).is_some_and(|d| d <= crate::stage::ARM_REACH_M),
-                None => here.is_some() && self.st.whereabouts.place_of(*holder) == here,
+        let copy = scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&it.id)?)));
+        let (holder, lies) = match (copy, &it.at) {
+            (Some((place, x)), _) => (x.holder, Some(place)),
+            (None, ItemAt::Person { holder, .. }) => (Some(*holder), None),
+            (None, ItemAt::Place { holder, .. }) => (None, Some(*holder)),
+        };
+        match holder {
+            Some(h) if h == actor => true,
+            Some(h) => match scene.filter(|run| here == Some(run.scene.place)) {
+                Some(run) => run.scene.dist(actor, h).is_some_and(|d| d <= crate::stage::ARM_REACH_M),
+                None => here.is_some() && self.st.whereabouts.place_of(h) == here,
             },
-            ItemAt::Place { holder, .. } => here == Some(*holder),
+            None => here.is_some() && lies == here,
+        }
+    }
+
+    /// The reach of the things of a plan that moves the actor itself (s11 3.2 `fetch`: move_self, then
+    /// grasp). The judge (s11 3.3) reads one `reach` per thing, so it is set here to the reach from
+    /// where the actor is at the steps that need it: the place an earlier `move_self` led to, not the
+    /// one the act starts at. After a `grasp` the thing goes with him.
+    fn reach_along(
+        &self,
+        cat: &ActsCatalog,
+        actor: ActorId,
+        plan: &we_acts::Plan,
+        scene: Option<&crate::scene::SceneRun>,
+        facts: &mut we_acts::Facts,
+    ) {
+        use we_acts::{Need, Prim};
+        use we_contracts::scales::Role;
+        let start = self.act_place(actor, scene);
+        let mut here = start;
+        let mut moved = false;
+        let mut taken: BTreeSet<&TargetRef> = BTreeSet::new();
+        let mut reach: BTreeMap<&TargetRef, bool> = BTreeMap::new();
+        for step in &plan.steps {
+            for need in &cat.prim(step.prim).needs {
+                let (Need::Reach(role) | Need::Held(role)) = need else { continue };
+                let Some(id) = step.entity(*role).filter(|id| !taken.contains(id)) else { continue };
+                let TargetRef::Item(i) = id else { continue };
+                let Some(it) = self.st.items.get(*i) else { continue };
+                let near = self.item_reach(actor, it, scene, here);
+                reach.entry(id).and_modify(|r| *r &= near).or_insert(near);
+            }
+            match step.prim {
+                Prim::Grasp => taken.extend(step.entity(Role::Patient)),
+                Prim::MoveSelf => {
+                    if let Some(TargetRef::Place(to)) = step.entity(Role::Destination) {
+                        here = Some(*to);
+                        moved |= here != start;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !moved {
+            return;
+        }
+        for (id, near) in reach {
+            if let Some(e) = facts.act.entities.get_mut(id) {
+                e.reach = near;
+            }
         }
     }
 
@@ -710,7 +777,7 @@ impl<S: EventStore> Engine<S> {
             }
             if let TargetRef::Item(i) = id {
                 let Some(it) = self.st.items.get(*i) else { continue };
-                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, self.item_reach(actor, it, scene)) {
+                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
                         facts.act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -767,20 +834,25 @@ impl<S: EventStore> Engine<S> {
         };
         let mut rows = BTreeMap::new();
         for a in &actors {
-            let roles: Vec<BTreeMap<we_contracts::scales::Role, RoleFill>> = self
+            let plans: Vec<we_acts::Plan> = self
                 .st
                 .acts
                 .procs_of(None, Some(*a), true)
                 .iter()
-                .map(|p| p.plan.frame.roles.clone())
+                .map(|p| p.plan.clone())
                 .collect();
             // One actor runs one long act at a time in a scene; the roles of all of them are
             // merged so that the re-check of each sees the entities it names.
             let mut merged = BTreeMap::new();
-            for r in roles {
-                merged.extend(r);
+            for plan in &plans {
+                merged.extend(plan.frame.roles.clone());
             }
-            let facts = self.process_facts(cat, *a, &merged, Some(run));
+            let mut facts = self.process_facts(cat, *a, &merged, Some(run));
+            if let Some(f) = &mut facts {
+                for plan in &plans {
+                    self.reach_along(cat, *a, plan, Some(run), f);
+                }
+            }
             rows.insert(*a, (facts, observers_of(run, *a)));
         }
         let world = ProcWorld { rows };
@@ -1597,6 +1669,52 @@ mod tests {
             let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
             assert_eq!(refused, (!reach).then_some(RefuseReason::ThingNoReach));
         }
+    }
+
+    /// `fetch` goes to the source and takes the thing there (s11 3.2): the step that takes it is judged
+    /// from the place the step before it led to. An act that does not go there does not reach the thing.
+    #[test]
+    fn fetch_takes_the_thing_at_the_place_it_goes_to() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, PlaceSlot, RefuseReason, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(80);
+        let me = ActorId::Person(who);
+        let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let (away, here) = {
+            let (g, at) = e.place_of(who).unwrap();
+            let l = g.graph.links.iter().find(|l| l.a == at || l.b == at).unwrap();
+            (if l.a == at { l.b } else { l.a }, at)
+        };
+        assert_ne!(away, here);
+        let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
+        let loaf = put(&mut e, ItemKind::Food, "bread", 0.5, there.clone(), None);
+        let s = e.sessions.get_mut(&c).unwrap();
+        let patient = (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(loaf)))));
+        let from_here = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(here)))));
+        let from_there = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(away)))));
+        for act in [frame("grasp", &[patient.clone()]), frame("fetch", &[patient.clone(), from_here])] {
+            assert!(!e.dispatch_free(c, who, &act).0, "{act:?}");
+            let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+            assert_eq!(refused, Some(RefuseReason::ThingNoReach), "{act:?}");
+            assert_eq!(e.st.items.get(loaf).unwrap().at, there);
+            assert_eq!(e.st.whereabouts.place_of(me), Some(here));
+        }
+        // The going is rolled (athletics, routine): a failed try changes nothing and is made again.
+        let fetch = frame("fetch", &[patient, from_there]);
+        for _ in 0..40 {
+            let done = e.dispatch_free(c, who, &fetch).0;
+            let refusal = &e.st.acts.log.last().unwrap().refusal;
+            assert!(refusal.is_none(), "{refusal:?}");
+            if done {
+                break;
+            }
+        }
+        assert_eq!(e.st.whereabouts.place_of(me), Some(away), "gaps {:?}", e.st.gaps);
+        assert_eq!(e.st.items.get(loaf).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
     }
 
     /// An item the gear sync drops leaves the registry without an act; its food state goes at the next
@@ -2476,6 +2594,118 @@ mod long_act_tests {
         // The staging is forgotten with the end of the act.
         e.settle_long_act(&rep, None, now, "t.contract");
         assert_eq!(effect_gaps(&e), ["need:food"]);
+    }
+
+    /// Free hands: whatever the two carry goes to the bag.
+    fn empty_hands(e: &mut Engine<MemStore>, p: [PersonId; 2]) {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PersonSlot;
+        for holder in p.map(ActorId::Person) {
+            let ids: Vec<_> = e.st.items.on(holder).iter().map(|it| it.id).collect();
+            for i in ids {
+                e.st.items.get_mut(i).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder };
+            }
+        }
+    }
+
+    /// The re-check of a long `fetch` (s11 8.6) looks for the thing where the act goes, not where the
+    /// actor still is: it goes on while the thing lies there and stops once it does not.
+    #[test]
+    fn a_long_fetch_is_re_checked_at_the_place_it_goes_to() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PlaceSlot};
+        for carried_off in [false, true] {
+            let (mut e, c, p, id) = scene_of(63, 1);
+            let me = ActorId::Person(p[1]);
+            empty_hands(&mut e, p);
+            let run = e.scenes.remove(&id).unwrap();
+            let here = run.scene.place;
+            let away = {
+                let (g, _) = e.place_of(p[1]).unwrap();
+                let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+                if l.a == here { l.b } else { l.a }
+            };
+            let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+            let bread = SpecKey::new("bread").unwrap();
+            let loaf = e.st.items.create(&mut e.st.ids, ItemKind::Food, bread, 0.5, ItemSize::Small, lying(away), None);
+            let s = e.sessions.get_mut(&c[1]).unwrap();
+            let roles = [
+                (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(loaf))))),
+                (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(away))))),
+            ];
+            let fetch = Frame { class: ClassId::new("fetch").unwrap(), roles: roles.into_iter().collect(), amount: None };
+            assert!(e.dispatch_free_in(c[1], p[1], &fetch, Some(&run)).going, "gaps {:?}", e.st.gaps);
+            if carried_off {
+                e.st.items.get_mut(loaf).unwrap().at = lying(here);
+            }
+            let now = e.st.now;
+            let mut last = None;
+            for _ in 0..10 {
+                last = e.advance_acts(&run, now).pop().or(last);
+            }
+            assert!(e.going_acts(me).is_empty());
+            let last = last.unwrap();
+            let end = if carried_off { ProcState::Stopped } else { ProcState::Done };
+            assert_eq!(last.state, end, "{:?}", last.refused);
+        }
+    }
+
+    /// The links drop and wrest things in the scene's copy only. A thing dropped there is in reach of
+    /// those who are there, wherever the one who dropped it stands or if he left; a wrested one is in
+    /// reach of the one who has it now.
+    #[test]
+    fn a_thing_is_in_reach_where_the_scene_has_it() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        use we_core::geo::Xy;
+        let (mut e, c, p, id) = scene(63);
+        let [a, b] = p.map(ActorId::Person);
+        empty_hands(&mut e, p);
+        let hand = |holder| ItemAt::Person { slot: PersonSlot::Hand, holder };
+        let spec = SpecKey::new("knife").unwrap();
+        let knife = e.st.items.create(&mut e.st.ids, ItemKind::Weapon, spec, 0.3, ItemSize::Small, hand(a), None);
+        let mut run = e.scenes.remove(&id).unwrap();
+        for (x, who) in [(6.0, a), (1.0, b)] {
+            let actor = run.scene.actors.get_mut(&who).unwrap();
+            actor.hands.fill(None);
+            actor.pos = Some(Xy::new(x, 1.0));
+        }
+        e.load_gear(&mut run.scene, a);
+        assert!(run.scene.actors[&a].holds(knife));
+        let reach = |e: &Engine<MemStore>, run: &crate::scene::SceneRun, who: ActorId| {
+            e.item_reach(who, e.st.items.get(knife).unwrap(), Some(run), Some(run.scene.place))
+        };
+        assert!(reach(&e, &run, a) && !reach(&e, &run, b), "in the hand of one who stands far off");
+        // The other has wrested it from him; the record still names him.
+        let wrested = run.scene.items.get_mut(&knife).unwrap();
+        wrested.holder = Some(b);
+        assert!(reach(&e, &run, b) && !reach(&e, &run, a));
+        run.scene.items.get_mut(&knife).unwrap().holder = Some(a);
+        e.scenes.insert(id, run);
+        let drop = MenuKind::Link { action: we_links::ActionId::Drop, target: we_links::Target::Item(knife) };
+        for (c, kind) in [(c[0], drop), (c[1], MenuKind::Wait)] {
+            e.sessions.get_mut(&c).unwrap().pending = Some(Pending { kind, say: None, to: None });
+        }
+        e.settle().unwrap();
+        let mut run = e.scenes.remove(&id).unwrap();
+        assert_eq!(run.scene.items[&knife].holder, None, "dropped");
+        run.scene.actors.get_mut(&a).unwrap().pos = Some(Xy::new(6.0, 1.0));
+        run.scene.actors.get_mut(&b).unwrap().pos = Some(Xy::new(1.0, 1.0));
+        let h = Handle(e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Item(knife)));
+        let roles = [(Role::Patient, EntityRef::Thing(h))].into_iter().collect();
+        let grasp = Frame { class: ClassId::new("grasp").unwrap(), roles, amount: None };
+        for left in [false, true] {
+            if left {
+                run.scene.actors.remove(&a);
+            }
+            // The record of a thing dropped by the link: still in his hand.
+            e.st.items.get_mut(knife).unwrap().at = hand(a);
+            assert!(e.dispatch_free_in(c[1], p[1], &grasp, Some(&run)).done, "left {left}: gaps {:?}", e.st.gaps);
+            assert_eq!(e.st.items.get(knife).unwrap().at, hand(b), "left {left}");
+        }
     }
 
     /// How many distinct gaps of a code the world state has seen.
