@@ -173,10 +173,10 @@ New requests:
     the constants, so that clothing can follow a comfort reference.
 32. we-links / we-world (F4): raise fear (`we_mind::effects::raise_fear`) from fight morale, scene
     threats and hazard harm; we-sim now reads the decayed fear and has a `flee` verb.
-    - Hazard harm, the fear: DONE in we-sim (`hazards::frighten`, called for local hazards, household
+    - Hazard harm, the fear: RESOLVED (merge 105d71a; spec-mind-perc:F4) in we-sim (`hazards::frighten`, called for local hazards, household
       fires and cataclysms; DECISIONS 29, owner to confirm; `f4_*` tests in `src/tests_v2.rs`,
       `cataclysm_survivors_are_frightened` in `src/tests_pass3.rs`).
-    - Hazard harm, the flight and the way back: DONE in code, not built yet. `action::flee_target` leads out of a
+    - Hazard harm, the flight and the way back: DONE (merge 105d71a). `action::flee_target` leads out of a
       lost home (to the hosts, else to the nearest outdoor place, `RoadOracle::nearest_outdoor`), and
       `hazards::break_off` ends the current action and wakes the NPC at the minute of the fear
       (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`). Flee scores above
@@ -187,19 +187,19 @@ New requests:
       place graph is not rebuilt yet) and `wide::house_fires` takes everyone with the address, whatever
       `st.whereabouts` says, so harm and fear are judged at home also for who was elsewhere. Needs the place
       graph of item 35.
-    - Hazards inside a scene: DONE in code, not built yet. we-links stores the fear when a person leaves
+    - Hazards inside a scene: DONE (merge 105d71a). we-links stores the fear when a person leaves
       (`hazards::leave`) or at scene end, burns in a place on fire by a hazard included; we-world logs it and breaks
       off the old action after the release (`Engine::act_on_fear`). It checks everybody the scene releases, so fear
       that the daily pass stored during the scene (household fires) breaks off the old action too.
-    - The other way round: DONE in code, not built yet. A controlled person outside a scene is shown the state of
+    - The other way round: DONE (merge 105d71a). A controlled person outside a scene is shown the state of
       the stored fear (`we_links::population::felt_fear`), and everybody enters a scene in that state
       (`we_links::population::actor_of`). Only the view is done. OPEN, owner: the fear of the daily pass does not
       interrupt a controlled person who is busy, so they usually see it only after it has calmed (DECISIONS 29,
       requests/we-world.md).
-    - DONE in code, not built yet: a person who leaves a scene is written into the `applied` set of the site ledger at
+    - DONE (merge 105d71a): a person who leaves a scene is written into the `applied` set of the site ledger at
       once (`hazards::leave`), so a daily pass before the end of the scene does not settle the same event for them again
       (we-world `who_left_the_scene_is_not_struck_again_at_midnight`).
-    - DONE in code, not built yet: `homes::plan` and `homes::assign_new` avoid every lost address (`wide.damage`, level
+    - DONE (merge 105d71a): `homes::plan` and `homes::assign_new` avoid every lost address (`wide.damage`, level
       `DISPLACE_LEVEL` or more; hazards write that row for the address a person loses, as household fires do).
       A full street leads on to the next streets, then to the next flat numbers; a settlement with no free address
       leaves people without one, with the gap `sim.homes.no_address` (once per site).

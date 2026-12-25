@@ -1,6 +1,6 @@
 # Requests from we-hazards (integration v2 fixer)
 
-1. RESOLVED (spec-body-env:SPEC5-02) - we-links read `burning` as row presence, so a fire already out was still listed
+1. RESOLVED (merge 105d71a; spec-body-env:SPEC5-02) - we-links read `burning` as row presence, so a fire already out was still listed
    until `daily` dropped its row at the end of the day. we-hazards now has `burning_at(ledger, place, at)`, and
    `place_fires(ledger, at)` lists only fires still burning at `at`. The `hazard.at` port, the world query
    `place_fires(&World, site, at)` and the scene fire layer (`fire::acts::hazard_fires`) use them, and
@@ -10,7 +10,7 @@
    Tests: we-links `a_fire_that_is_out_is_not_burning_on_the_same_day`,
    `fire::acts::tests::hazard_fires_are_read_on_the_ledger_clock_of_the_site`; we-sim
    `nobody_flees_into_a_ruined_or_burning_home`.
-2. RESOLVED (stubs:S7, life:WB-05) - the simulated footprint `sim_footprint_km(residents)` stays as the disc of the
+2. RESOLVED (merge 105d71a; stubs:S7, life:WB-05) - the simulated footprint `sim_footprint_km(residents)` stays as the disc of the
    stepper; there is no return to the whole-settlement disc. The roof-strike thinning (`local::consequence::roof_strike`)
    works together with it: a strike lands on a given modelled building with probability `ROOF_COLLECT_KM2 / (pi settle_km^2)`
    (at most 1 / buildings), which divides by the same disc that the strike roll of `step_day` multiplies by. So below that
@@ -19,7 +19,7 @@
    footprint decides how many strikes are rolled, and also the wildfire reach and nearest ignition distance. Recorded in
    DECISIONS 29.
    Test: we-sim `wb05_roof_strikes_are_rolled_for_the_simulated_footprint`.
-3. RESOLVED (spec-body-env:SPEC5-05, s10 9.8) - `PlaceInfo` has `class: BuildingClass` and `roof: RoofClass` (both required:
+3. RESOLVED (merge 105d71a; spec-body-env:SPEC5-05, s10 9.8) - `PlaceInfo` has `class: BuildingClass` and `roof: RoofClass` (both required:
    a graph without them is rejected). The class sets the quake intensity shift, the wind curve and the ember factor, the roof the ash
    collapse. The curves are methods of `BuildingClass`, not a table in `HazardParams` as first proposed. we-sim
    (`hazards::building_class`) fills both from the s09 3.2 materials, and the we-links scene uses the same function.
@@ -41,7 +41,7 @@
    at)`, but the relight rule itself is not recorded.
    (c) RESOLVED: the expected lethality of outdoor slides reads `HazardParams.burial_death`, like the harm roll; it is in
    DECISIONS 29, "Hazard fear outside scenes" (owner to confirm). Test: we-hazards `burial_death_param_drives_harm_and_threat`.
-6. PARTLY RESOLVED in code, not built yet: `hazards.grain_demand_elasticity`. `HazardParams::from_config` had no caller, so every
+6. PARTLY RESOLVED (merge 105d71a): `hazards.grain_demand_elasticity`. `HazardParams::from_config` had no caller, so every
    world computed the drought price factor with the default. The key is now `SimConfig.hazards` (we-sim), read by `hazards::local_day`; a
    value that is not finite, not negative, or closer to zero than -0.01 is refused by the engine configuration
    (we-world), and in the daily pass it is the gap `sim.hazards.config`. The unread copy in `LinkConfig` is gone.
