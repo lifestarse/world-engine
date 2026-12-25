@@ -1602,6 +1602,7 @@ mod tests {
             seq: 1,
             k: 0,
             actor: ActorId::Person(e.info.head.expect("head")),
+            class: we_contracts::keys::ClassId::new("food.thaw").unwrap(),
             attend: false,
             effects: Vec::new(),
         });
