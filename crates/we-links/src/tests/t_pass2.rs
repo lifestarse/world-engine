@@ -642,6 +642,32 @@ fn a_beast_brings_its_prey_and_species_card_into_the_fight() {
     assert_eq!((trout_flees, wolf_flees), (Err(GateReason::Species), Ok(())));
 }
 
+/// REQ-FIGHT-2: outside a fight the beast link goes by the same hunger and diet as the fight
+/// (`beast_drive`): only a hungry beast that eats persons closes on one, any other keeps its flight distance.
+#[test]
+fn a_beast_outside_a_fight_closes_only_on_what_it_eats() {
+    use crate::scene::{BeastInfo, SceneActor};
+    use we_contracts::fight::DietItem;
+    let deer = crate::creatures::fauna_species_id(SEED, "deer");
+    // (carnivore, eats persons, fed until later) -> closes on the person
+    for (carnivore, eats_humans, fed, closes) in [(true, true, false, true), (true, true, true, false), (true, false, false, false), (false, true, false, false)] {
+        let mut s = scene("beast_link");
+        let man = add(&mut s, 1, 10.0, 10.0);
+        let id = ActorId::Creature(we_core::id::CreatureId(7));
+        let mut x = SceneActor::person(id, Xy::new(13.0, 10.0));
+        x.hands = vec![];
+        let full_min = if fed { s.minute + 600 } else { s.minute };
+        x.beast = Some(BeastInfo { carnivore, eats_humans, full_min, prey: [deer].into_iter().collect(), flee_m: 5.0, speed_m_min: 30.0, ..BeastInfo::default() });
+        let (hungry, eats) = crate::fight::beast_drive(&x, s.minute);
+        assert_eq!(hungry && eats.contains(&DietItem::Sapient), closes);
+        s.actors.insert(id, x);
+        crate::fight::BeastLink::step(&mut s);
+        let d = s.dist(id, man).unwrap();
+        assert_eq!(d < 3.0, closes, "carnivore {carnivore}, man-eater {eats_humans}, fed {fed}: {d} m");
+        assert_eq!(d > 3.0, !closes, "{d} m");
+    }
+}
+
 /// REQ-CHECKS-4-LEDGER: every blow of a scene fight moment leaves its attack record in the scene's
 /// ledger (p6 8.1), one per strike.
 #[test]
@@ -687,7 +713,8 @@ fn scene_aid_follows_the_body_rule() {
     let mut patient = sheet(2);
     patient.wounds = vec![wound(1, BodyPart::Chest, 80.0), wound(2, BodyPart::LeftArm, 40.0), wound(3, BodyPart::LeftArm, 10.0)];
     let mut bandaged = 0;
-    for i in 0..20u64 {
+    // about one improvised bandage in ten holds in unskilled hands
+    for i in 0..200u64 {
         let rng = we_core::rng::Stream::root(SEED).sub(("aid", i));
         let r = crate::fight::aid_by_body_rule(&helper, &patient, AidKind::Bandage, rng).value().unwrap();
         // only the worst bleeder is touched, by a factor of the body's table
@@ -701,7 +728,7 @@ fn scene_aid_follows_the_body_rule() {
         assert_eq!(r.done, f < 0.5, "a success is a factor below a half");
         bandaged += usize::from(r.done);
     }
-    assert!(bandaged > 0);
+    assert!(bandaged > 0 && bandaged < 200, "{bandaged} of 200 succeed");
     // a tourniquet: the worst limb wound's limb, both its wounds, the chest untouched
     let r = crate::fight::aid_by_body_rule(&helper, &patient, AidKind::Tourniquet, we_core::rng::Stream::root(SEED)).value().unwrap();
     assert!(r.done);
@@ -722,7 +749,32 @@ fn scene_aid_follows_the_body_rule() {
 #[test]
 fn a_fight_bandage_sends_the_aid_of_the_treated_wound_only() {
     let done: Vec<bool> = (0..24).map(|i| bandage_moment(&format!("bandage{i}")).is_success()).collect();
-    assert!(done.contains(&false), "some unskilled bandage fails: {done:?}");
+    assert!(done.contains(&true) && done.contains(&false), "both a success and a failure are checked: {done:?}");
+}
+
+/// A used bandage goes back to the world as a broken item (`ItemsLink::scene_end`) and comes into its
+/// owner's next scene so: there it dresses no wound, nor does a used tourniquet.
+#[test]
+fn a_used_bandage_or_tourniquet_treats_nothing_in_a_later_scene() {
+    use we_contracts::scales::{ItemState, WoundKind};
+    use we_core::scale::BodyPart;
+    for (spec, state, treats) in [("bandage", ItemState::Whole, true), ("bandage", ItemState::Broken, false), ("tourniquet", ItemState::Whole, true), ("tourniquet", ItemState::Broken, false)] {
+        let mut s = scene("used_aid");
+        let helper = add_side(&mut s, 1, 10.0, 10.0, 1);
+        let patient = add_side(&mut s, 2, 10.5, 10.0, 1);
+        add_side(&mut s, 3, 2.0, 2.0, 2);
+        let mut w = we_contracts::body::Wound::new(we_contracts::keys::WoundId(1), Some(BodyPart::LeftArm), WoundKind::Cut, 2, start());
+        w.bleed_ml_min = 30.0;
+        s.actors.get_mut(&patient).unwrap().sheet.wounds.push(w);
+        let mut it = crate::scene::SceneItem::new(ItemId(50), spec, ItemKind::Misc, 0.1);
+        it.holder = Some(helper);
+        it.state = state;
+        s.items.insert(ItemId(50), it);
+        assert!(crate::fight::open_fight(&mut s));
+        let moves: Moves = [(helper, MoveRec { fight: Some(spec.into()), target: Target::Actor(patient), ..MoveRec::default() })].into_iter().collect();
+        crate::fight::run_moment(&mut s, &moves);
+        assert_eq!(s.effects.iter().any(|e| matches!(e, Effect::Aid { .. })), treats, "{spec} {state:?}: {:?}", s.effects);
+    }
 }
 
 /// One bandage in the fight of the scene `key`, checked against its Aid effect. Returns the degree.
@@ -731,6 +783,8 @@ fn bandage_moment(key: &str) -> we_core::scale::Degree {
     use we_core::scale::BodyPart;
     let mut s = scene(key);
     let helper = add_side(&mut s, 1, 10.0, 10.0, 1);
+    // half trained: with an improvised dressing about two bandages in five hold
+    s.actors.get_mut(&helper).unwrap().sheet.skills.insert(we_core::scale::SkillId::SURGERY, 50);
     let patient = add_side(&mut s, 2, 10.5, 10.0, 1);
     add_side(&mut s, 3, 2.0, 2.0, 2);
     for (id, part, bleed) in [(1u64, BodyPart::Chest, 80.0), (2, BodyPart::LeftArm, 30.0)] {

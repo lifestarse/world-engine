@@ -101,10 +101,15 @@ the type or implement `Ord` by `value()` before other crates start sorting by de
 
 - RESOLVED: item 4, provenance (REQ-CHECKS-4-LEDGER). we-fight `KernelPorts::strike_wound` now calls `attack_logged`
   and `resolve_damage_by_id`. The records go from the ports to `Scene.attacks` (we-links `run_moment`), and then into
-  `WorldState.attacks` after every scene moment (we-world `Engine::keep_attacks`). A clash under one id is a gap
+  `WorldState.attacks` after every resolved scene moment and when the scene closes (we-world `Engine::keep_attacks`), so a
+  moment that fails after its fight keeps the records of its blows. A clash under one id is a gap
   (`fight.attack_ledger` / `world.scene.attack_ledger`), never dropped silently. The world ledger is saved with the
   state (skipped while empty, so worlds without a fight keep their bytes). Tests: we-fight
   `kernel_strike_logs_every_attack`, we-links `fight_moments_log_their_attacks`, we-world
-  `the_attack_ledger_is_kept_and_reopens` (replay and snapshot reopen give the same records and fingerprint).
+  `the_attack_ledger_is_kept_and_reopens` (replay and snapshot reopen give the same records and fingerprint) and
+  `a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows` (crates/we-world/src/scene.rs).
+  Open: a repeated `SceneSpec.key` repeats the dice and the `AttackId`s, because `open_scene` does not refuse it. A second
+  fight of the same people under it then ends in the gap `world.scene.attack_ledger` where its records differ
+  (DECISIONS.md 27). Refusing a used key would be an owner decision.
   Open: the ledger grows by one record per blow and is never pruned. A retention rule (for example dropping records
   of closed scenes once their damage is in the log) would be an owner decision.

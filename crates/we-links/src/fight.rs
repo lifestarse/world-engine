@@ -598,8 +598,9 @@ pub fn sync_gear(s: &mut Scene) {
         let kind = match (it.kind, it.spec.as_str()) {
             (ItemKind::Weapon, _) if weapon.is_some() => FightItemKind::Weapon,
             (ItemKind::Shield, _) => FightItemKind::Shield,
-            (_, "bandage") => FightItemKind::Bandage,
-            (_, "tourniquet") => FightItemKind::Tourniquet,
+            // a used one went back to the world broken (`ItemsLink::scene_end`): it dresses nothing more
+            (_, "bandage") if it.state != ItemState::Broken => FightItemKind::Bandage,
+            (_, "tourniquet") if it.state != ItemState::Broken => FightItemKind::Tourniquet,
             _ => FightItemKind::Thing,
         };
         f.items.insert(it.id, FightItem { kind, weapon, mass_kg: it.mass_kg.max(0.0), width_m: None, pos: if mine { None } else { it.at }, wet_mass_kg: None, consumed: true });
@@ -1062,8 +1063,8 @@ impl BeastLink {
             let Some((near, d)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else { continue };
             let Some(q) = s.pos(near) else { continue };
             let step = info.speed_m_min / 60.0 * s.step_s;
-            let hungry = info.carnivore && info.eats_humans && info.full_min <= s.minute;
-            if hungry {
+            let (hungry, eats) = beast_drive(&me, s.minute);
+            if hungry && eats.contains(&DietItem::Sapient) {
                 let np = geom::toward(p, q, step.min((d - geom::FIST_REACH_M).max(0.0)));
                 s.set_pos(b, np);
             } else if d < info.flee_m {

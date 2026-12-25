@@ -778,7 +778,8 @@ impl<S: EventStore> Engine<S> {
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
     /// wears or carries becomes a scene item with its holder and slot, and what is in his hands
-    /// fills his hands in order. Items already in the scene keep their scene state.
+    /// fills his hands in order. Items already in the scene keep their scene state, and one used up in
+    /// the scene stays gone: the world hears of it only at the close.
     pub(crate) fn load_gear(&self, s: &mut Scene, actor: ActorId) {
         let items: Vec<we_contracts::items::Item> =
             self.st.items.on(actor).into_iter().cloned().collect();
@@ -786,6 +787,9 @@ impl<S: EventStore> Engine<S> {
             let we_contracts::items::ItemAt::Person { slot, .. } = it.at else {
                 continue;
             };
+            if s.consumed.contains(&it.id) {
+                continue;
+            }
             if let std::collections::btree_map::Entry::Vacant(slot_in) = s.items.entry(it.id) {
                 let spec = it.spec.as_str();
                 let mut x = we_links::scene::SceneItem::new(it.id, spec, it.kind, it.mass_kg);
@@ -2496,8 +2500,15 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Moves the attack records of the scene's fight moments into the world's ledger (p6 8.1), so a
-    /// saved and reopened world holds them. A record that clashes with a kept one under the same id
-    /// is refused by the ledger and recorded as a gap.
+    /// saved and reopened world holds them. Run after every resolved moment, and at the close before
+    /// the queued effects are applied: a moment that failed after its fight was resolved still gives
+    /// its wounds to the world. A record that clashes with a kept one under the same id is refused by
+    /// the ledger and recorded as a gap.
+    ///
+    /// The id comes from the dice key of the blow: world seed, scene key (w3 3.2), own or free strike,
+    /// moment, attacker and defender. The keys of automatic fights differ by minute and first person,
+    /// but `open_scene` does not refuse a key that an earlier scene had: a second fight of the same
+    /// people under it repeats the dice and the ids, and its differing records end as that gap.
     pub(crate) fn keep_attacks(&mut self, scene: &mut we_links::scene::Scene) {
         let moment = std::mem::take(&mut scene.attacks);
         for rec in moment.iter() {
@@ -2538,6 +2549,7 @@ impl<S: EventStore> Engine<S> {
         };
         // The scene is dropped here: what it still has to tell (a failed moment, the end point).
         self.scene_gaps(&run.scene);
+        self.keep_attacks(&mut run.scene);
         let (end, fight_reason, pursuit) = match ended {
             Ok(()) => (end, fight_reason, pursuit),
             Err(e) => {
@@ -3253,6 +3265,203 @@ mod tests {
             .collect();
         e.resolve_moment(id).unwrap();
         codes
+    }
+
+    /// The two stand half a metre apart in the middle of the arena, in the scene and in its fight.
+    fn side_by_side(e: &mut Engine<MemStore>, id: SceneId, a: PersonId, b: PersonId) {
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let mid = sc.side_m / 2.0;
+        for (p, x) in [(a, mid), (b, mid + 0.5)] {
+            sc.actors.get_mut(&ActorId::Person(p)).unwrap().pos = Some(Xy { x, y: mid });
+        }
+        we_links::Link::before_inputs(&we_links::fight::FightLink, sc).unwrap();
+    }
+
+    /// `who` is driven by a controller who makes the fight move `key` at `target` this moment. Returns
+    /// the same move for a run on a copy of the scene.
+    fn fights(e: &mut Engine<MemStore>, who: PersonId, key: &str, target: PersonId) -> Moves {
+        let target = ActorId::Person(target);
+        let ctrl = e.attach(who, ControlMode::External).unwrap();
+        e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
+            kind: MenuKind::Fight {
+                key: key.into(),
+                target: Some(target),
+            },
+            say: None,
+            to: None,
+        });
+        let rec = MoveRec {
+            fight: Some(key.into()),
+            target: Target::Actor(target),
+            ..MoveRec::default()
+        };
+        Moves::from([(ActorId::Person(who), rec)])
+    }
+
+    /// A link that refuses every moment, after the fight link has resolved it.
+    struct RefusesResolve;
+
+    impl we_links::Link for RefusesResolve {
+        fn id(&self) -> we_links::LinkId {
+            we_links::LinkId::Perception
+        }
+        fn resolve(&self, _s: &mut Scene, _m: &Moves) -> Result<Vec<SceneEvent>, String> {
+            Err("refused".into())
+        }
+    }
+
+    /// REQ-CHECKS-4-LEDGER: the wounds of a moment that fails after its fight still reach the world at
+    /// the close, so the records of its blows do too.
+    #[test]
+    fn a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows() {
+        let (mut e, id, a, b) = pair(SceneKind::Fight);
+        let links: Vec<Box<dyn we_links::Link>> =
+            vec![Box::new(we_links::fight::FightLink), Box::new(RefusesResolve)];
+        let reg = we_links::LinkRegistry::build(links).unwrap();
+        e.set_links(Box::leak(Box::new(reg)));
+        side_by_side(&mut e, id, a, b);
+        all_wait(&mut e, &[b]);
+        let moves = fights(&mut e, a, "strike", b);
+        let mut copy = e.scenes[&id].scene.clone();
+        let rows = we_links::fight::run_moment(&mut copy, &moves);
+        assert!(!copy.attacks.is_empty(), "a blow was struck: {rows:?}");
+        assert!(e.st.attacks.is_empty());
+        e.resolve_moment(id).unwrap();
+        assert!(e.scenes.is_empty(), "the scene failed");
+        let points: Vec<we_links::Point> = e.failures.iter().map(|f| f.point).collect();
+        assert_eq!(points, vec![we_links::Point::Resolve]);
+        assert_eq!(e.st.attacks, copy.attacks);
+        assert_eq!(gap_subjects(&e, "world.scene.attack_ledger"), Vec::<String>::new());
+    }
+
+    /// REQ-BODY-10: a bandage in the fight slows the wound of the world's body by the factor of the
+    /// degree the helper rolled, after a failed check too, and the fight and the body agree on it.
+    #[test]
+    fn a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight() {
+        use we_contracts::body::Wound;
+        use we_contracts::effect::Effect;
+        use we_contracts::keys::ItemId;
+        use we_contracts::scales::{AidKind, ItemKind};
+        use we_core::scale::{Degree, SkillId};
+        const BLEED: f64 = 60.0;
+        const BANDAGE: ItemId = ItemId(1_000_000);
+        // Whether the check succeeded, of the bandages that slowed the wound.
+        let mut seen: BTreeSet<bool> = BTreeSet::new();
+        // Another scene key gives other dice.
+        for n in 0..40 {
+            if seen.len() == 2 {
+                break;
+            }
+            let (mut e, mut spec, h, c) = two(SceneKind::Fight);
+            let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
+            let foe =
+                e.st.people
+                    .iter()
+                    .find(|(p, x)| ![h, c].contains(p) && x.core.alive && x.body.is_some())
+                    .map(|(p, _)| p)
+                    .unwrap();
+            crate::engine::put(&mut e.st, ActorId::Person(foe), spec.place);
+            spec.key = SceneKey::new(format!("t.aid{n}")).unwrap();
+            // Helper and patient on one side; the third person makes it a fight.
+            spec.cast[1].side = spec.cast[0].side;
+            let mut third = spec.cast[0].clone();
+            third.actor = ActorId::Person(foe);
+            third.side = Some(SideId(2));
+            spec.cast.push(third);
+            let id = e.open_scene(spec).unwrap();
+            let mut cut = leg_cut(BLEED, e.st.now);
+            // Below severity 5, where the factor has a floor.
+            cut.severity = 3;
+            e.st.people.get_mut(c).unwrap().body.as_mut().unwrap().wounds.push(cut);
+            let mut run = e.scenes.remove(&id).unwrap();
+            let at = run.next_time();
+            e.sync_fight_sheets(&mut run, at);
+            let x = run.scene.actors.get_mut(&ha).unwrap();
+            x.hands = vec![None, None];
+            x.sheet.skills.insert(SkillId::SURGERY, 70);
+            let mut it = we_links::SceneItem::new(BANDAGE, "bandage", ItemKind::Misc, 0.1);
+            it.holder = Some(ha);
+            assert!(run.scene.items.insert(BANDAGE, it).is_none());
+            e.scenes.insert(id, run);
+            side_by_side(&mut e, id, h, c);
+            all_wait(&mut e, &[c, foe]);
+            let moves = fights(&mut e, h, "bandage", c);
+            // What the fight itself makes of the wound, before any sheet follows the body.
+            let mut copy = e.scenes[&id].scene.clone();
+            let rows = we_links::fight::run_moment(&mut copy, &moves);
+            e.resolve_moment(id).unwrap();
+            e.commit(false, false).unwrap();
+            let aids: Vec<Degree> = e
+                .god()
+                .events_of::<SimEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|ev| match ev {
+                    SimEvent::Applied { effect, .. } => match *effect {
+                        Effect::Aid { who, wound: WoundId(1), kind: AidKind::Bandage, degree }
+                            if who == ca =>
+                        {
+                            Some(degree)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let [degree] = aids[..] else {
+                panic!("scene {n}: one bandage of the wound, not {aids:?}: {rows:?}")
+            };
+            let factor = we_body::bleeding::bandage_bleed_factor(3, degree);
+            let bleed = |ws: &[Wound]| {
+                ws.iter().find(|w| w.id == WoundId(1)).map(|w| w.bleed_ml_min).unwrap()
+            };
+            let own: Vec<Wound> = body(&e, c).wounds.iter().map(Wound::from).collect();
+            let fought = &copy.fight.as_ref().unwrap().bodies[&ca].wounds;
+            let synced = &e.scenes[&id].scene.fight.as_ref().unwrap().bodies[&ca].wounds;
+            // The body step ages the wound; it does not change this rate.
+            for (whose, ws) in [("body", &own), ("fight", fought), ("synced sheet", synced)] {
+                let got = bleed(ws);
+                assert!((got - BLEED * factor).abs() < 1e-9, "scene {n}, {whose}, {degree:?}: {got}");
+            }
+            assert_eq!(synced, &own, "scene {n}");
+            if factor < 1.0 {
+                seen.insert(degree.is_success());
+            }
+        }
+        assert_eq!(seen, BTreeSet::from([false, true]), "one failure and one success");
+    }
+
+    /// What was used up in the scene is still his in the world until the close; the gear of a person who
+    /// comes back into the scene is loaded without it.
+    #[test]
+    fn an_item_used_up_in_the_scene_does_not_come_back_with_its_owner() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, ItemSize, PersonSlot};
+        let (mut e, spec, a, _) = two(SceneKind::Daily);
+        let me = ActorId::Person(a);
+        let mut held = |spec: &str| {
+            e.st.items.create(
+                &mut e.st.ids,
+                ItemKind::Misc,
+                we_contracts::keys::SpecKey::new(spec).unwrap(),
+                0.1,
+                ItemSize::Small,
+                ItemAt::Person {
+                    slot: PersonSlot::Bag,
+                    holder: me,
+                },
+                Some(me),
+            )
+        };
+        let (used, kept) = (held("bandage"), held("bread"));
+        let id = e.open_scene(spec).unwrap();
+        let mut run = e.scenes.remove(&id).unwrap();
+        assert!(run.scene.items.contains_key(&used) && run.scene.items.contains_key(&kept));
+        run.scene.consume(used);
+        run.scene.items.remove(&kept);
+        e.load_gear(&mut run.scene, me);
+        assert!(run.scene.items.contains_key(&kept), "his other things come with him");
+        assert!(!run.scene.items.contains_key(&used), "the bandage is used up");
     }
 
     #[test]

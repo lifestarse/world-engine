@@ -245,8 +245,12 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   treated none keeps it. Before, a failed bandage slowed the bleeding and stayed in the hand, so it could be tried again
   every moment. The rule came from the workflow task of this chunk, not from an owner decision (DECISIONS.md 27, s10 5.10).
   In a scene, we-links `run_moment` now removes what the fight used up; before, `sync_gear` brought it back every moment,
-  after a done aid too. Tests `a_failed_bandage_that_slowed_a_wound_changes_the_sheet_and_is_used_up`, we-links
-  `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`.
+  after a done aid too. The world gets it back broken at the close: `sync_gear` takes a broken bandage or tourniquet as a
+  plain thing, and `Engine::load_gear` does not bring a used item back with an owner who re-enters the scene. Tests
+  `a_failed_bandage_that_slowed_a_wound_changes_the_sheet_and_is_used_up`, we-links
+  `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`, `a_used_bandage_or_tourniquet_treats_nothing_in_a_later_scene`,
+  we-world `an_item_used_up_in_the_scene_does_not_come_back_with_its_owner`.
+- OPEN (older than this chunk): `sync_gear` ignores the state of weapons and shields, so a broken one still fights.
 - FIXED: a catalogue weapon without a valid key was given the fist's key, and a beast's natural weapon without a record was
   skipped. Both are gaps now. Tests `a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist`,
   `a_natural_weapon_without_a_record_is_a_gap_and_not_skipped`.

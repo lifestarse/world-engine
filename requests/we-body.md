@@ -84,5 +84,6 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
   The rolled degree goes with the aid (`AidResult.degree`, `Effect::Aid { degree }`), so the world's body applies the
   factor the fight's sheet has. Tests: we-fight `the_degree_of_an_aid_reaches_the_effect_and_the_sheet`, we-sim
   `a_bandage_slows_the_body_by_the_degree_rolled`, `effects::tests::a_bandage_leaves_the_share_of_its_degree`,
-  `ports::tests::the_aid_hook_passes_on_the_rolled_degree`. An aid the body refuses (no such wound, a tourniquet off a
+  `ports::tests::the_aid_hook_passes_on_the_rolled_degree`, and through the engine we-world
+  `a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight` (crates/we-world/src/scene.rs). An aid the body refuses (no such wound, a tourniquet off a
   limb) is reported as `SimEvent::Routed`, not `Applied` (`effects::tests::an_aid_the_body_refuses_is_not_applied`).
