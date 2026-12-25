@@ -550,6 +550,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Releases the deferred family effects that are due (`ResidueRouter::due`) and applies them.
+    /// They land between the moments of a scene, outside its acts: every open scene takes over what
+    /// they changed of its things (`Engine::with_open_gear`).
     pub(crate) fn residue_due(&mut self) {
         let now = self.st.now;
         if self.acts_ext.router.next_due().is_none_or(|d| d > clock_s(now)) {
@@ -557,7 +559,7 @@ impl<S: EventStore> Engine<S> {
         }
         let mut sink = WorldSink::default();
         self.acts_ext.router.due(clock_s(now), None, &mut sink);
-        self.apply_residue(sink.rows, now);
+        self.with_open_gear(|e| e.apply_residue(sink.rows, now));
     }
 
     /// Routes the typed-only effects of an attempt (those `we_acts::lower` has no contract
@@ -896,6 +898,81 @@ mod tests {
         };
         assert_eq!(seen(&e), ["body_care.wash_hands: tempo must be > 0"]);
         assert_eq!(fam.errors_len(), 0);
+    }
+
+    /// A long meal uses up its food between the moments of a scene, and the links read the scene's
+    /// copy of a thing: a loaf eaten up is out of the scene and of the hand there, one eaten in part
+    /// weighs what is left. One portion of bread is 0.8 kg.
+    #[test]
+    fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
+        use crate::control::ControlMode;
+        use we_contracts::control::{Choice, Frame, Intent};
+        use we_contracts::keys::SceneKey;
+        use we_contracts::scales::{CastTier, SceneKind};
+        use we_contracts::scene::{CastRole, SceneSpec};
+        use we_core::time::Span;
+        for (kg, left) in [(0.8, None), (3.0, Some(2.2_f64))] {
+            let (mut e, who) = bare(63);
+            let other = e.st.people.iter().find(|(p, x)| *p != who && x.core.alive && x.body.is_some()).unwrap().0;
+            let me = ActorId::Person(who);
+            let place = e.st.whereabouts.place_of(me).unwrap();
+            crate::engine::put(&mut e.st, ActorId::Person(other), place);
+            // Free hands: whatever genesis put in them goes to the bag.
+            let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+            for id in carried {
+                let it = e.st.items.get_mut(id).unwrap();
+                if it.at.in_hand_of(me) {
+                    it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+                }
+            }
+            let bread = loaf(&mut e, who);
+            e.st.items.get_mut(bread).unwrap().mass_kg = kg;
+            let c = e.attach(who, ControlMode::External).unwrap();
+            let c_other = e.attach(other, ControlMode::External).unwrap();
+            let role = |p: PersonId| CastRole {
+                actor: ActorId::Person(p),
+                tier: CastTier::Lead,
+                side: None,
+                group: None,
+                at_m: None,
+                face_deg: None,
+            };
+            let spec = SceneSpec {
+                key: SceneKey::new("t.long_meal").unwrap(),
+                kind: SceneKind::Daily,
+                place,
+                start: e.st.now,
+                step: Span::seconds(20),
+                cast: vec![role(who), role(other)],
+                ends: vec![],
+                max_moments: 20,
+                beats: vec![],
+            };
+            let scene = e.open_scene(spec).unwrap();
+            assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting.len(), 2);
+            // No role: the food engine takes what is in his hand.
+            let eat = Frame { class: ClassId::new("food.eat").unwrap(), roles: BTreeMap::new(), amount: None };
+            e.submit(c_other, Intent::wait()).unwrap();
+            e.submit(c, Intent { choice: Choice::Free(eat), ..Intent::wait() }).unwrap();
+            assert_eq!(e.acts_ext.router.pending(), 1, "the meal waits for its end: {:?}", e.st.gaps);
+            let hand = |e: &Engine<MemStore>| {
+                let s = &e.scenes[&scene].scene;
+                let a = &s.actors[&me];
+                (s.items.get(&bread).map(|x| x.mass_kg), a.holds(bread), a.free_hands())
+            };
+            assert_eq!(hand(&e), (Some(kg), true, 1), "still eating");
+
+            e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
+            e.residue_due();
+            assert_eq!(e.acts_ext.router.pending(), 0);
+            let record = e.st.items.get(bread).map(|it| it.mass_kg);
+            assert_eq!(record.is_some(), left.is_some(), "gaps {:?}", e.st.gaps);
+            if let (Some(is), Some(want)) = (record, left) {
+                assert!((is - want).abs() < 1e-9, "left {is}");
+            }
+            let holds = left.is_some();
+            assert_eq!(hand(&e), (record, holds, if holds { 1 } else { 2 }), "loaf of {kg} kg");
+        }
     }
 
     /// One state per thing: food that spoils loses the open state an act left on it ("cut"), so

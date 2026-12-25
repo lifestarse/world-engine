@@ -514,7 +514,8 @@ fn social_qualification() {
 
 #[test]
 fn putting_on_what_another_owns_takes_it() {
-    // s11 3.5: a cloak that is not in the hand is taken before it is put on, so it is a theft like 'grasp'.
+    // DECISIONS.md 28 (s11 3.5 does not list 'wear'): a cloak that is not in the hand is taken before it is
+    // put on, so it is a theft like 'grasp'.
     let c = cat();
     let dress = plan_of(&c, &frame("dress", &[(Role::Patient, item(10))]));
     let ruled = |change: fn(&mut EntityFacts), consent: bool| {

@@ -39,7 +39,7 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 
 ## Integration round 2 status (2026-12-20)
 
-- RESOLVED: item 1 - `GodView::sky_at(lat, lon, at) -> SkySample` (sun, moons, cloud, lux, lux_sky); `crates/we-cli/src/sky.rs` was deleted and `inspect sky` uses it.
+- RESOLVED: item 1 - `GodView::sky_at(lat, lon, at) -> SkySample` (sun, moons, cloud, lux; `lux_sky` was dropped later, when `lux` became the light of the full sky model under cloud and fog); `crates/we-cli/src/sky.rs` was deleted and `inspect sky` uses it.
 - RESOLVED: item 2 - `Engine::open_read_only` / `DirStore::open_read_only` (no Resumed row, commit refused); `inspect`, `verify --replay` and `rollback` without `--to` use it.
 - RESOLVED: item 4 - the CLI writes `StepReport` through serde (`report_json = val(r)`).
 - RESOLVED: review items - `advance` now defers waiting controllers itself (`run_until_decision` keeps the old behaviour); `Engine::open` checks the data hash and refuses a config override that changes world keys (`LoadError::WorldKeys`).

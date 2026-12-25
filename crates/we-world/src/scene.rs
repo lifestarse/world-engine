@@ -623,6 +623,24 @@ impl<S: EventStore> Engine<S> {
         r
     }
 
+    /// As `with_gear`, for something that acts on the world records between the moments of the open
+    /// scenes (the held residue of a long act that lands): every open scene is brought in step.
+    pub(crate) fn with_open_gear<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
+        let before: Vec<(SceneId, BTreeMap<ItemId, Item>)> = self
+            .scenes
+            .iter()
+            .map(|(id, run)| (*id, self.gear_records(&run.scene)))
+            .collect();
+        let r = act(self);
+        for (id, before) in before {
+            if let Some(mut run) = self.scenes.remove(&id) {
+                self.refresh_gear(&mut run.scene, &before);
+                self.scenes.insert(id, run);
+            }
+        }
+        r
+    }
+
     /// `interrupt_acts_of` for an actor of an open scene.
     fn interrupt_in_scene(&mut self, a: ActorId, run: &mut SceneRun, at: Instant) {
         if self.going_acts(a).is_empty() {
@@ -3037,6 +3055,30 @@ mod tests {
             assert!(s.holds(0, s.loaf), "the other hand keeps its thing");
             assert_eq!(s.scene().actors[&me].free_hands(), 1);
         }
+    }
+
+    /// What a staged long act does to its things is held until its work time is over and lands
+    /// between two moments: the eaten loaf leaves the scene and the hand there, too.
+    #[test]
+    fn a_loaf_eaten_by_a_staged_long_act_leaves_the_scene() {
+        let mut s = Stage::new(5);
+        let (me, cloak, loaf) = (s.a[0], s.cloak, s.loaf);
+        // A crust: a minute of eating (the food table: 1200 s per kg), within the scene's moments.
+        s.e.st.items.get_mut(loaf).unwrap().mass_kg = 0.05;
+        let eat = s.act("food.eat", loaf, None);
+        s.moment(eat);
+        assert!(s.going(), "gaps {:?}", s.e.st.gaps);
+        assert_eq!(s.e.acts_ext.router.pending(), 1, "staged, its rows wait: {:?}", s.e.st.gaps);
+        assert!(s.e.st.items.get(loaf).is_some() && s.holds(0, loaf), "not eaten yet");
+        for _ in 0..30 {
+            if s.e.acts_ext.router.pending() > 0 {
+                s.moment(MenuKind::Continue);
+            }
+        }
+        assert!(s.e.st.items.get(loaf).is_none(), "gaps {:?}", s.e.st.gaps);
+        assert!(!s.scene().items.contains_key(&loaf));
+        assert!(!s.holds(0, loaf) && s.holds(0, cloak));
+        assert_eq!(s.scene().actors[&me].free_hands(), 1);
     }
 
     #[test]

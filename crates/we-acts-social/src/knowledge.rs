@@ -6,6 +6,7 @@
 //! 'Estimate' on a fixed scale, and an error lands in the neighbouring bucket with the same confidence.
 
 use crate::common::*;
+use crate::contract::TOLD_BY;
 use crate::violence::keyed_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1164,9 +1165,12 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
             if g != KGrade::Fumble {
                 let key = pat.map_or("text".to_string(), |(id, _)| format!("text:{}", ent_key(id)));
                 let sure = vals(vec![("grade", Val::Text(if g == KGrade::Ok { "ok".into() } else { "rough".into() }))]);
+                // The hearers have it from the reader.
+                let mut told = sure.clone();
+                told.insert(TOLD_BY.into(), Val::Ent(Ent::Actor(me)));
                 for h in x.recipient.iter().chain(x.audience.iter()) {
                     if h.hears.is_none_or(|l| l == HearLevel::Words) {
-                        eff.push(SocEffect::Known { who: h.id, key: key.clone(), vals: sure.clone() });
+                        eff.push(SocEffect::Known { who: h.id, key: key.clone(), vals: told.clone() });
                     }
                 }
                 eff.push(known(key, sure));
@@ -1380,7 +1384,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
             if okish {
                 let about = pat.map_or(format!("said:{}", actor_key(me)), |(id, _)| format!("text:{}", ent_key(id)));
                 for h in x.recipient.iter().chain(x.audience.iter()) {
-                    eff.push(SocEffect::Known { who: h.id, key: about.clone(), vals: vals(vec![("distorted", Val::Bool(g == KGrade::Wrong))]) });
+                    eff.push(SocEffect::Known { who: h.id, key: about.clone(), vals: vals(vec![("distorted", Val::Bool(g == KGrade::Wrong)), (TOLD_BY, Val::Ent(Ent::Actor(me)))]) });
                 }
             }
         }

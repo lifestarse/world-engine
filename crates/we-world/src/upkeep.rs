@@ -40,6 +40,15 @@ pub const DEFAULT_HEIGHT_M: f64 = 1.7;
 /// observer's own senses are read by the perception pass, not at the open).
 pub const SEAT_SIGHT: f64 = 1.0;
 
+/// The sky over a point at an instant, in a world with a planet model (`Engine::outdoor_sky`).
+struct OutdoorSky {
+    wx: we_sim::EngineWeather,
+    hour: we_environ::weather::WeatherHour,
+    view: we_sky::light::SkyView,
+    /// Outdoor light, lx.
+    lux: f64,
+}
+
 /// A pursuit to open after a fight scene closed in flight (w3 8.10).
 pub(crate) type Pursuit = (SiteId, PlaceId, Vec<(PersonId, Option<u64>)>);
 
@@ -79,28 +88,14 @@ impl<S: EventStore> Engine<S> {
             }
             return;
         };
-        let wx = we_sim::EngineWeather::from_model(&model, self.st.epoch);
-        let Some(h) = wx.hour(lat, lon, at) else {
-            self.gap("world.scene.env", "no weather hour");
-            return;
-        };
-        let wh = we_environ::weather::WeatherHour::from(&h);
-        let t = self.st.epoch.seconds(at);
-        let view = match we_sky::light::sky_view(&model.sky, lat, lon, t) {
-            Ok(v) => v,
+        let sky = match self.outdoor_sky(&model, lat, lon, at) {
+            Ok(x) => x,
             Err(e) => {
-                self.gap("world.scene.env", e.to_string());
+                self.gap("world.scene.env", e);
                 return;
             }
         };
-        let lux = match we_sky::light::lux_outdoor(&view, wh.cloud, wh.fog) {
-            Ok(l) => l,
-            Err(e) => {
-                self.gap("world.scene.env", e.to_string());
-                return;
-            }
-        };
-        let out = surround::outside_point(&wh, lux);
+        let out = surround::outside_point(&sky.hour, sky.lux);
         let height = s
             .actors
             .values()
@@ -108,12 +103,49 @@ impl<S: EventStore> Engine<S> {
             .find(|h| h.is_finite() && *h > 0.0)
             .unwrap_or(DEFAULT_HEIGHT_M);
         let w = if water {
-            self.water_of(&model, &wx, (lat, lon), at, view.flux_ratio, height, c)
+            self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, height, c)
         } else {
             None
         };
         s.env = Some(surround::inside_point(&out, s.light, w));
         s.outside = Some(out);
+    }
+
+    /// The sky and the weather hour over a point of a world with a planet model, and the outdoor
+    /// light they give (w1 3.27 `sky_light.lux_outdoor(sky, weather)`: sun, moons and stars under
+    /// the cloud and fog of the hour). The scene environment, the observation and the acts all take
+    /// their light from here (DECISIONS 25).
+    fn outdoor_sky(
+        &self,
+        model: &we_cosmos::assembly::PlanetModel,
+        lat: f64,
+        lon: f64,
+        at: Instant,
+    ) -> Result<OutdoorSky, String> {
+        let wx = we_sim::EngineWeather::from_model(model, self.st.epoch);
+        let hour = wx
+            .hour(lat, lon, at)
+            .map(|h| we_environ::weather::WeatherHour::from(&h))
+            .ok_or("no weather hour")?;
+        let view = we_sky::light::sky_view(&model.sky, lat, lon, self.st.epoch.seconds(at))
+            .map_err(|e| e.to_string())?;
+        let lux = we_sky::light::lux_outdoor(&view, hour.cloud, hour.fog)
+            .map_err(|e| e.to_string())?;
+        Ok(OutdoorSky {
+            wx,
+            hour,
+            view,
+            lux,
+        })
+    }
+
+    /// Outdoor light at a point, lx: of the planet's sky (`outdoor_sky`), or the constant light of
+    /// a bare world. None = unknown.
+    pub(crate) fn outdoor_lux(&self, lat: f64, lon: f64, at: Instant) -> Option<f64> {
+        match &self.or.model {
+            Some(model) => self.outdoor_sky(model, lat, lon, at).ok().map(|x| x.lux),
+            None => self.cfg.bare_lux.filter(|l| l.is_finite() && *l >= 0.0),
+        }
     }
 
     /// The water of a water place for the weather hour of `at` (w3 3.16), cached per hour.
@@ -589,10 +621,10 @@ impl<S: EventStore> Engine<S> {
         .ok()
     }
 
-    /// Outdoor light at a site (w1 3.27 lux_at), or the constant light of a bare world.
+    /// Outdoor light at a site (`outdoor_lux`). None = unknown.
     pub(crate) fn lux_of(&self, site: SiteId, at: Instant) -> Option<f64> {
-        we_sim::sky::lux_at(&self.st, &self.or, site, at)
-            .or(self.cfg.bare_lux.filter(|l| l.is_finite() && *l >= 0.0))
+        let s = self.st.sites.get(site)?;
+        self.outdoor_lux(s.lat, s.lon, at)
     }
 
     /// How many moments a visitor waits at a closed door (w3 8.8, \[NEW\] derived instead of the
@@ -1529,6 +1561,35 @@ mod tests {
         e.log_sim(ev);
         let r = e.advance(Span::minutes(5)).unwrap();
         assert_eq!(r.stopped, StopReason::ControlledPersonDied(c));
+    }
+
+    /// DECISIONS 25 in a world with a planet: every hour of a day the light outside is the one of
+    /// the scene environment, by the same sky and the same cloud and fog.
+    #[test]
+    fn the_light_outside_is_the_light_of_the_scene_environment_all_day() {
+        let cfg = EngineConfig {
+            cosmos_subdiv: 2,
+            ..Default::default()
+        };
+        let spec = GenesisSpec {
+            planet_preset: we_contracts::genesis::PlanetPreset::Earth,
+            ..Default::default()
+        };
+        let mut e = Engine::genesis(WorldSeed(1), &spec, cfg, MemStore::new()).unwrap();
+        assert!(e.or.model.is_some());
+        let who = e.info().head.unwrap();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let street = e.graphs[&site].street;
+        let start = e.st.now;
+        for h in 0..24 {
+            let at = start + Span::hours(h);
+            let mut sc = Scene::new(e.seed, "t.day", SceneKind::Daily, street, at, 6.0, 10.0);
+            e.refresh_env(&mut sc, site, false, &mut EnvCache::default(), at);
+            let scene = sc.outside.as_ref().unwrap().lux;
+            assert_eq!(e.lux_of(site, at), Some(scene), "hour {h}");
+            // The wild patches (`we_sim::daily::SiteSky`) read it from the oracles of we-sim.
+            assert_eq!(we_sim::sky::lux_at(&e.st, &e.or, site, at), Some(scene), "hour {h}");
+        }
     }
 
     #[test]

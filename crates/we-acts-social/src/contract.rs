@@ -474,6 +474,33 @@ mod tests {
         assert_eq!(learn(with_teller(grade(), Val::Ent(Ent::Item(ItemId(3))))), (known_value(&grade()), MemorySource::Heard, None));
     }
 
+    /// What the knowledge engine writes for a text read aloud or translated: the hearer has it from the
+    /// actor, while the reader has seen it himself.
+    #[test]
+    fn a_text_read_or_translated_to_a_hearer_is_heard_from_the_actor() {
+        use crate::knowledge::{run, KCls, KEnt, KFacts, KFrame, KHearer, KProp, FAMILY};
+        use we_contracts::scales::LangLevel;
+        let text = Ent::Item(ItemId(5));
+        let mut page = KEnt::thing().prop(KProp::Text);
+        page.lang = Some("l1".into());
+        let mut x = KFacts::human(p(1)).with(text.clone(), page);
+        x.mind.langs = Some(vec![("l1".into(), LangLevel::Fluent)]);
+        x.recipient = Some(KHearer { id: p(2), present: true, seen: true, hears: None, native: "l0".into(), langs: Vec::new(), skills: Default::default() });
+        let learned = |cls: KCls| -> Vec<Effect> {
+            let f = KFrame::new(cls, p(1)).patient(text.clone());
+            let (_, o) = run(&f, &x, &FixedPhysics::degree(Degree::Success), &RollCtx::new(FAMILY, cls.key(), p(1), None, 1000, 7), 1.0).unwrap();
+            lower_outcome(&o).effects.into_iter().filter(|e| matches!(e, Effect::Learn { .. })).collect()
+        };
+        let learn = |who: u64, vs: Vals, kind: MemorySource, from: Option<ActorId>| {
+            let fact = FactRef { fact: FactId::new("text:t5").unwrap(), value: known_value(&vs), topic: None };
+            Effect::Learn { who: PersonId(who), fact, source: KnowSource { kind, from } }
+        };
+        let grade = || vals(vec![("grade", Val::Text("ok".into()))]);
+        assert_eq!(learned(KCls::ReadAloud), vec![learn(2, grade(), MemorySource::Heard, Some(p(1))), learn(1, grade(), MemorySource::Seen, None)]);
+        let plain = vals(vec![("distorted", Val::Bool(false))]);
+        assert_eq!(learned(KCls::Translate), vec![learn(2, plain, MemorySource::Heard, Some(p(1)))]);
+    }
+
     #[test]
     fn a_trace_lowers_the_same_way_on_both_paths() {
         // Permanent (a mark on paper) and a fade that is no whole number of milliseconds (60 000.6 ms).

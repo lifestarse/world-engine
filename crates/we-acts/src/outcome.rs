@@ -197,7 +197,8 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEf
         let to = rule.as_ref().and_then(|r| r.to.clone()).or_else(|| default_to.filter(|_| !living).cloned());
         if let Some(to) = to {
             // The judge lets a thing within reach stand for a held one. Worn is on whoever has the thing, so
-            // what is not in the actor's hand is taken first: off the ground, or from the other who has it.
+            // what is not in the actor's hand is taken first: off the ground, or from the other who has it
+            // (DECISIONS.md 28; the s11 row of 'wear' has only the worn state).
             if step.prim == Prim::Wear && !e.held {
                 out.push(ActEffect::Hold { who, entity: id.clone() });
             }
@@ -600,7 +601,7 @@ mod tests {
         };
         let worn = Effect::EntityState { entity: item(1), from: None, to: key("worn") };
         assert_eq!(dressed(true), vec![worn.clone()]);
-        // Worn is on whoever has it: the actor takes it into the hand first.
+        // DECISIONS.md 28: worn is on whoever has it, so the actor takes it into the hand first.
         let taken = Effect::ItemMoved { item: ItemId(1), to: ItemAt::Person { slot: PersonSlot::Hand, holder: person(1) } };
         assert_eq!(dressed(false), vec![taken, worn]);
     }

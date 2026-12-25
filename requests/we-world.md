@@ -191,6 +191,11 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   instead of the [unverified] constant `DF_WINDOW`.
 - DONE: a long act that stops unfinished, by the re-check of `advance_acts` or by `interrupt_acts_of`, drops its attended work from
   the residue router (`Engine::settle_long_act`; test `a_staged_long_act_stopped_by_the_re_check_leaves_no_residue`).
+- DONE: one outdoor light. The scene environment, the observation, the acts, `GodView::sky_at` and the wild patches all read the full
+  sky model of `we_sky::light` (w1 3.27: sun, moons and stars under cloud and fog; `Engine::outdoor_lux`, `we_sim::sky::lux_at`). The
+  sun-only formula of we-sim and `SkySample.lux_sky` are gone; `WeatherSample` carries `fog`.
+- DONE: the held residue of a long act that lands between two moments reaches the open scenes (`Engine::with_open_gear`; test
+  `a_loaf_eaten_by_a_staged_long_act_leaves_the_scene`).
 - OPEN, needs a decision: a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check
   only that a used-up thing still exists, not that enough of it is left. When another person took part of it meanwhile, the act takes
   the rest and still gives its full food or product. Decide whether the food and product are scaled by the share left or left out with
