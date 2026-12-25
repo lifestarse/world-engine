@@ -51,9 +51,9 @@ pub fn spoiled_from() -> f64 {
 /// The open state key the core rule "heat cookable" leaves on a thing (we-acts `rules.tsv`).
 const COOKED: &str = "cooked";
 
-/// The open state key the core rule "remove_substance sharp" (class `sharpen`) leaves on a whetted
-/// thing (we-acts `rules.tsv`).
-const SHARPENED: &str = "sharpened";
+/// The open state key of a whetted thing: the core rule "remove_substance sharp" (class `sharpen`,
+/// we-acts `rules.tsv`) and the mark `sharp` of `craft.sharpen` (residue.rs `whet`) both leave it.
+pub(super) const SHARPENED: &str = "sharpened";
 
 /// The food state of a food cooked through on the core path: no longer raw or underdone, doneness
 /// at least 1. It stays the same food with its other labels and its spoilage, since the core rule
@@ -475,7 +475,7 @@ impl<S: EventStore> Engine<S> {
             t.wet = it.state == ItemState::Wet;
             t.owner = it.owner;
             t.grips = it.grips.max(1);
-            // Whetted (the core rule of `sharpen`): the craft engine lifts the caps of a sharp thing.
+            // Whetted (the core class `sharpen` or `craft.sharpen`): the craft engine lifts the caps of a sharp thing.
             if self.open_state(&t.id).is_some_and(|k| k.as_str() == SHARPENED) {
                 t.marks.insert("sharp".into());
             }
