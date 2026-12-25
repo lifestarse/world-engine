@@ -868,10 +868,10 @@ impl<S: EventStore> Engine<S> {
     /// Carries what changed in the records since `before` into the scene: where a thing is (holder,
     /// slot, worn, hands), its state, the water in it and its mass. Only a changed field is written (the
     /// state and the water go together): the links keep changes of their own in the scene copy (a thing
-    /// drawn, lit or stowed there) that the record does not know. Such a change of where a thing
-    /// is ends when an act moves the thing (`moved`), also to where its record had it all along. A thing whose record is gone, or that went to
-    /// somebody or somewhere outside the scene, leaves it; one that came to the cast enters it, unless
-    /// it was used up in the scene.
+    /// drawn, lit or stowed there) that the record does not know. Such a change of where a thing is ends
+    /// when an act moves the thing (`moved`), also to where its record had it all along. A thing whose
+    /// record is gone, or that went to somebody or somewhere outside the scene, leaves it; one that came
+    /// to the cast enters it, unless it was used up in the scene.
     fn refresh_gear(
         &self,
         s: &mut Scene,
