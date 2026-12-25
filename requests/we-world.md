@@ -34,6 +34,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
    literacy are not loaded, and the scene body state is not folded back into `we_body::Body` on close (only
    `Scene.effects` are applied). Wanted: `population::actor_of(st, data, or, pid, at) -> SceneActor` and a
    fold-back function.
+   Status 2026-12-25: the builder half is DONE as `we_links::population::actor_of(st, or, pid, pos, first)`, used by
+   `open_scene` and `admit` (gear and ties are loaded by we-world). OPEN: the fold-back of the scene body state at close.
 
 5. **we-sim / we-space: who owns the place graph of a site (see requests/we-sim.md 27, 28).** we-world derives a
    minimal graph per site in `places::site_graph` (street, market, optional water, one dwelling per address, one
@@ -233,3 +235,49 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   - Done when: a test shows that a changed table text changes the stamp, a test shows that every
     `include_str!` table used outside tests is in the list, and a save with another data stamp is refused with
     `VersionMismatch`. Until then the constant is bumped by hand with every table change.
+
+## Integration v3, chunk r1-hazards-places (2026-12-25)
+
+Read from the code only; nothing of this was built or run yet.
+
+- RESOLVED: a world saved between the loss of a home (local midnight) and the next standard midnight. Opening it
+  rebuilt the place graphs at once, so the reopened world went another way than the one that ran on. The snapshot now
+  carries the graphs in use when the state has moved on from them (`Snapshot.places`), and a load rebuilds none. Test
+  `a_reopened_world_keeps_the_places_of_a_home_just_lost`.
+- RESOLVED: `we verify` did not look at the snapshot format, so it passed a save this build refuses to open. It now
+  reports the problem `version_mismatch` with exit 3, with and without `--replay`, and the numbers in
+  `versions.snapshot_format: {save, engine, match}`. The format is compared only when the log and manifest.json agree and
+  name this build. A snapshot whose format cannot be read is the problem `snapshot`, a save without a snapshot the problem
+  `empty` (both exit 2, the texts in `snapshot_errors`). Tests
+  `a_save_of_another_snapshot_format_exits_with_the_version_code`, `a_save_without_a_snapshot_fails_verification`.
+- RESOLVED: in a long skip the place graphs stayed those of its start, so who was rehomed inside it was still judged in
+  the ruin. The second loss itself is covered by `we_sim::hazards::home_on` (test
+  `who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it`). `Engine::long_skip` now folds once
+  (`we_sim::daily::fold_timed`, test `a_long_skip_over_the_catch_up_horizon_still_folds`) and refreshes the graphs at
+  every standard midnight of the rest (test `the_place_graphs_follow_the_homes_inside_a_long_skip`). The links daily and
+  the due act effects of the folded days are done at the end of the fold (`Engine::clock_moved`), also with
+  `sim.max_catchup_days` 0, where the fold ends on the target and no daily slice follows (test
+  `a_long_skip_folded_to_its_end_runs_the_links_daily_and_the_due_effects`).
+- RESOLVED (merge with main into fix/r1-far-skip-rollup): `SNAPSHOT_FORMAT` 4 stays with the names round of main, the
+  hazards layout is 5 and its decision is DECISIONS 25. Main's code of the refusal is kept (`SnapshotError`,
+  `Snapshot::decode`, `SnapshotRefusal`, `decode_for`, we-cli `snapshot_format`); the second implementation of this
+  chunk is gone and its tests use main's API. The next layout takes the next number free on main, says in the doc
+  comment of the constant (we-world engine.rs) what changed, and is recorded in requests/we-sim.md, "goldens", which
+  also has the command that lists who claims which number.
+- OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 25).
+- OPEN, owner (DECISIONS 25): the fear of the daily hazard pass does not interrupt a controlled person who is busy outside
+  a scene. `hazards::break_off` covers only `ControlKind::Npc`, and `needs_decision` waits for `plan.busy_until`, so the
+  fear has usually calmed by the next decision point. If the owner wants the interruption: `Engine::next_instant` must
+  also stop at the next local midnight of the site of each busy controlled person (a check after `advance_world` alone
+  comes too late, the slice runs on to the standard grid), and `break_off` must cover living `ControlKind::External`
+  people outside scenes, squads and custody without widening `agents::actors`. The player's half of we-sim
+  `fear_breaks_off_only_what_the_npc_loop_drives` and `f4_a_panic_wakes_a_sleeping_body` changes with it. Test wanted: an
+  attached sleeper and a household fire at local midnight; `run_until_decision` stops at that minute with Panic and a
+  `flee` row, also for a scripted controller.
+- OPEN (we-world / we-links): flight from fear in a scene without a fight. A person who enters in Panic (stored fear
+  from 90), or panics there, flees only a fire or its heat: `we_links::attend::utility_policy` knows only `FireFlee` and
+  `FireStepAway`, and `NpcPolicy::utility` adds its weight `flee` to Leave and Retreat rows only while the menu has an
+  enemy. With neither fire nor enemy they do not flee (an NPC without a controller waits). In a fight Panic already
+  forces the flight (s10 5.4). Wanted: in Panic the person leaves the scene by an exit, for both drivers, with a test
+  (stored fear 90, daily scene, no fire, no enemy: the person leaves). s07 8.5 describes the present state and is to be
+  updated with it.

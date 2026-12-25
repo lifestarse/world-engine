@@ -1046,7 +1046,19 @@ Agency
 8.4 Personality in choice [NEW]: multiply talk score by (0.5 + share(talk)), rest by (1 + stress/1000), work by
     (0.75 + 0.5*share(obedience)); keep off by default for Python parity (config flag).
 8.5 Fear inside mind [NEW]: FearAnchor with half-life 10 min; fear >= threshold produces a Flee role with score
-    = 10 * fear (overrides schedule in combat scenes).
+    = highest score of the other roles + 10 * fear [NEW] (DECISIONS 25; was 10 * fear alone): in the
+    NPC loop, that is outside scenes, it comes before the schedule, every need and the mood.
+    [NEW] (DECISIONS 25) Outside scenes: when a hazard of the daily pass raises an NPC's fear to the threshold or above,
+    it breaks off the current action at that minute and wakes, if it has somewhere to run: its standing home, else the
+    home of whoever took it in, else the nearest outdoor place. Without that the fear, halving every 10 min, would be
+    gone before the next decision: a panic of 90 falls below the flee threshold (60) after about 6 minutes.
+    [NEW] In a scene no roles are scored and the flee threshold is not read. The stored fear only sets the fear state a
+    person enters with (Panic from 90), and of these states only Panic leads to flight:
+    - in a fight it forces the flight of a fighter who is able, after the stronger causes (s10 5.4);
+    - outside a fight a person without a controller flees a fire or steps away from its heat, if the scene offers that;
+      from anything else they do not flee (open: requests/we-world.md);
+    - the scripted controller `NpcPolicy` (we-world) adds its weight `flee` to the Leave and Retreat rows, and only
+      while the menu has an enemy; there severe pain counts as Panic does.
 8.6 Controller port [NEW]: Observation = knowledge-filtered view (own body sensations, visible people with
     visible_gear, place, time of day, own wallet/stock, own ties, recall top-k memories) and ActionMenu = list of
     {verb, role, target candidates, VerbPlan (minutes, cost, opens)} filtered by the resource law pre-check. An

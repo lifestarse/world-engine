@@ -162,8 +162,6 @@ pub struct LinkWorldData {
     pub engagements: Vec<Engagement>,
     /// Accumulated war score per side from engagements (w2 3.13).
     pub war_score: BTreeMap<we_contracts::keys::SideId, f64>,
-    /// Hazard events whose harm was applied in a scene, by event id (the daily step skips them).
-    pub hazards_applied: BTreeMap<String, Vec<ActorId>>,
     /// Per-family counters (never global: w2 6 "family counters").
     pub counters: BTreeMap<String, u64>,
     /// Days processed by the daily point (for tests and audits).

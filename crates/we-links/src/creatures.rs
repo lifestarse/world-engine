@@ -227,8 +227,13 @@ impl Link for CreaturesLink {
         let beasts: Vec<ActorId> = s.actors.values().filter(|a| a.beast.is_some() && a.alive && a.pos.is_some()).map(|a| a.id).collect();
         for b in beasts {
             let Some((p, _)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else { continue };
-            if react(s, b, p, None) == Some(Reaction::Attack) && !s.fight.as_ref().is_some_and(|f| f.sides.contains_key(&b)) && !s.has_gap_for("beast.wants_fight", b) {
-                s.gap(LinkId::Creatures, "beast.wants_fight", b);
+            if react(s, b, p, None) != Some(Reaction::Attack) || s.fight.as_ref().is_some_and(|f| f.sides.contains_key(&b)) {
+                continue;
+            }
+            // told once: the event itself, kept by the scene, is the record. Scanned last: the log
+            // grows with the scene, and only a beast about to attack needs the answer
+            let told = s.events.iter().any(|e| e.actor == Some(b) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks"));
+            if !told {
                 out.push(SceneEvent::new(SceneEventKind::Fight { code: "beast_attacks".to_string(), forced: false, weapon: None, part: None }, Some(b), s.moment).on(crate::ids::Target::Actor(p)));
             }
         }

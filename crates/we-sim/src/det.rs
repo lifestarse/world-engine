@@ -25,7 +25,7 @@ pub const D_LANG: Domain = Domain("sim.lang");
 pub const D_VITAL: Domain = Domain("sim.vital");
 
 /// All domains of this crate (checked for uniqueness by we-world).
-pub const DOMAINS: &[Domain] = &[D_PERSON, D_LIFE, D_ORIGIN, D_HOME, D_GUEST, D_PATCH, D_WIDE, D_LAW, D_LANG, D_VITAL];
+pub const DOMAINS: &[Domain] = &[D_PERSON, D_LIFE, D_ORIGIN, D_HOME, D_GUEST, D_PATCH, D_WIDE, D_LAW, D_LANG, D_VITAL, crate::hazards::DOMAIN_PLACES];
 
 /// Root stream of one domain.
 pub fn stream(seed: WorldSeed, d: Domain) -> Stream {

@@ -211,7 +211,8 @@ pub struct RollbackArgs {
 
 #[derive(Debug, Args)]
 pub struct ConfigArgs {
-    /// Undecided keys (they produce gaps, never guesses).
+    /// Undecided keys. Unset, they produce gaps, never guesses, except
+    /// sim.hazards.grain_demand_elasticity, which takes its spec default (-0.3) without a gap.
     #[arg(long)]
     pub pending: bool,
     /// The full configuration.
@@ -236,6 +237,19 @@ mod tests {
     #[test]
     fn the_command_line_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// The one listed key that takes a default instead of a gap is named where the owner reads about
+    /// the list (DECISIONS 25).
+    #[test]
+    fn pending_help_names_the_key_that_takes_a_default() {
+        let cli = Cli::command();
+        let config = cli.find_subcommand("config").unwrap();
+        let pending = config.get_arguments().find(|a| a.get_id() == "pending").unwrap();
+        let help = pending.get_help().unwrap().to_string();
+        let key = "sim.hazards.grain_demand_elasticity";
+        assert!(we_world::EngineConfig::default().pending().contains(&key));
+        assert!(help.contains(&format!("except {key}, which takes its spec default (-0.3)")), "{help}");
     }
 
     #[test]

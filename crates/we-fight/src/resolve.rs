@@ -474,8 +474,12 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                         }
                         BodyEnvEventKind::Death if before.get(&a) != Some(&VitalStatus::Dead) && !r.w.bodies.get(&a).is_some_and(|s| has_cond(s, cond::DEAD)) => {
                             // \[NEW\] the death is kept as a sheet condition so later moments see it.
-                            let cause = x.cause.as_ref().map_or("body_env", |c| c.as_str());
-                            let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": cause, "at_s": x.at_s})).op(Op::Cond(a, ck(cond::DEAD), true, None)).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
+                            // A death the body port gives no cause for has none in the row either.
+                            let data = match &x.cause {
+                                Some(c) => json!({"cause": c.as_str(), "at_s": x.at_s}),
+                                None => json!({"at_s": x.at_s}),
+                            };
+                            let e = Ev::new(Code::Died, m).actor(a).forced().data(data).op(Op::Cond(a, ck(cond::DEAD), true, None)).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
                             r.add(vec![e], true);
                         }
                         // \[NEW\] Cold shock: the gasp reflex. Under water it is an aspiration (one more

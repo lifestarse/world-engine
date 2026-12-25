@@ -94,6 +94,8 @@ struct Site {
     g_m_s2: f64,                        // gravity_g * 9.80665
     precip_mm: f64,                     // annual
     t_mean_c: f64,
+    t_cold_c: f64,                      // [NEW] (DECISIONS 25) cold season: colder solstice of the cell at the point's
+                                        // elevation (3.1.3), 2 decimals; required on read; s09 3.2 turf below -10
     flux_ratio: Option<f64>,            // orbit-mean stellar flux / Earth's (eccentricity ignored)
 }
 struct QuakeSource { dist_km: f64, kind: QuakeKind, sea: bool, length_km: f64 }
@@ -187,8 +189,9 @@ gust 1, trees 3, depth 2, rise 3, flow 2, wave 2, death 4, ash 4, loss 3, spi3 2
 
 ```rust
 struct PlaceDamage { level: u8 /*1..4*/, cause: HazardCause, day: WorldDay }   // keeps max level
-struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay }
-struct Displaced { day: WorldDay, cause: HazardCause, home: PlaceId }
+struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay,
+                      until: AbsMinute /*[NEW] end of the fire; required*/ }
+struct Displaced { day: WorldDay, cause: HazardCause, home: Option<PlaceId> /*[NEW] (DECISIONS 25) None = a person without a home fled*/ }
 struct PriceShock { good: Good /*Grain*/, factor: f64, since: WorldDay }
 enum HarmOutcome { None, Wounds(Vec<Wound>), Death(DeathCause) }
 enum DeathCause { CrushedInCollapse, Drowned, SweptByWave, PyroclasticFlow, Buried, Lightning }
@@ -374,6 +377,10 @@ Pollack et al. 1993; typical plate speed 50 mm/yr, DeMets et al. 2010 MORVEL) [a
 - River mean discharge: if the fine sample has `river_width_m` (bankfull width): `q = channel_discharge(width) / bankfull_ratio()`;
   else if the cell's `flow_km3y > 0`: `q = flow_km3y * 1e9 / YEAR_S`; else None.
 - `g = gravity_g * 9.80665`; `radius_km` default 6371; `volcanism` default 1.0.
+- [NEW] (DECISIONS 25) Cold season: `t_cold_c = min(t_jan, t_jul) + (t_mean_c - cell t_mean_c)` (2 dp): the colder of the
+  two solstice columns of the cell (w1 3.18.2), moved to the elevation of the point by the difference of the annual
+  means. With `t_mean_c`, `precip_mm`, `biome` and `slope_deg` it is the s09 3.2 climate that gives the wall and roof
+  materials, and so the building and roof class of 3.10.
 
 **3.1.4 Channel hydraulics (owned by planet/hydrology; restated).** Leopold & Maddock 1953, USGS PP 252:
 `WIDTH_EXP 0.5, DEPTH_EXP 0.4`; station exponents b = 0.26, f = 0.40, `STATION_SPEED_EXP = 1 - 0.26 - 0.40 = 0.34`.
@@ -579,35 +586,65 @@ HouseFire at `floor(u01("house_fire_m", day, home) * day_min)`, dur 60, place = 
 
 Processed in (abs minute, id) order once the world clock passes the event start; each event once.
 - Drought → grain price factor `(1 - min(0.95, loss))^(1/ε)` with ε = grain demand elasticity (configuration, negative;
-  Python needs an "owner decision" — the engine takes it from a `EconomyParams` config, default [NEW] −0.3); DroughtEnd
-  removes the shock.
+  Python needs an "owner decision" — the engine takes it from `SimConfig.hazards.grain_demand_elasticity` (config key
+  `sim.hazards.grain_demand_elasticity`) through `HazardParams::from_config`, default [NEW] −0.3; at most −0.01 [NEW]
+  (DECISIONS 25), so that the factor stays finite at a loss of 0.95); DroughtEnd removes the shock.
 - Not `near`, Wildfire (ignition), VolcanoSigns → no physical consequence (rumour only).
 - Flood: only if depth > yesterday's max flood depth or onset (no new victims for a non-rising flood).
-- Hit places: slides/avalanche/lightning fire → `n` places chosen by `u01(eid,"place",k)` over sorted place ids (lightning:
-  indoor places only), deduplicated; house fire → its place.
+- Hit places: slides/avalanche → `n` places chosen by `u01(eid,"place",k)` over sorted place ids, deduplicated; house
+  fire → its place; lightning fire → at most one indoor place, by the roof-strike rule below.
+- [NEW] (DECISIONS 25) Roof strike: the LightningFire roll of 3.4 is for a strike on any roof of the settlement disc, but
+  the graph holds only the modelled buildings (indoor places grouped by `home`, a place without one is its own building;
+  sorted by that id; count `N`). `q = min(ROOF_COLLECT_KM2 / (π settle_km²), 1 / N)` (disc not finite or ≤ 0 → `1 / N`),
+  `ROOF_COLLECT_KM2 = 4.65e-4` km2 (IEC 62305-2 Annex A collection area of a 10 x 7 m house 4 m high, ~930 m2, times
+  location factor 0.5) [unverified]. With `u = u01(eid,"place",0)`, building i (from 0) is hit when u ∈ [i·q, (i+1)·q);
+  u ≥ N·q → the strike fell on a roof that is not modelled and no place is hit. In a hit building with several indoor
+  places the one that burns is `floor(u01(eid,"room") * rooms)` over their sorted ids.
 - Collapse per place (outdoor never): slides → place ∈ hit; quake/eruption share = event.collapse; storm share
   {level 3: 0.5, level 4: 1.0} (EF threshold = median, half the houses fail); collapsed if `u01(eid, place, "col") < share`.
+  [NEW] (DECISIONS 25) The share is per building class: `event.collapse` is the share of light timber (timber walls
+  for a quake, timber roof for ash; no class is assumed for a place without one); another class is computed from the
+  event's MMI (shifted, but only from MMI 6 up: below it no class collapses), ash load or gust. Storms
+  use the lognormal wind curve of the class by default; the level shares above are `WindFragility::Legacy`.
 - Place damage level: collapsed → 4; quake/storm min(3, level); flood depth 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
   tsunami 4 if wave > site.elev else 0; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
 - Burning: lightning/house fire → hit place burns timber at current timber moisture; wildfire reach → outdoor
-  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p` (damage 4).
+  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p * ember_factor`
+  (damage 4), `ember_factor` of the building class [NEW] (DECISIONS 25): timber 1, earthen and masonry 0.5, concrete 0.2.
 - People in the settlement graph (living, at a place, not held by an active scene): `u = u01(eid, who, "harm")`
+  - eruption with pyro → dies (pyroclastic flow), whether or not the place collapsed [NEW] (DECISIONS 25: a fallen
+    roof is no shelter from the flow).
   - collapsed: u < 0.1 → death (crushed); u < 0.1·(1+3) = 0.4 → crush wound (severity 4, body part from
     `pick_part(1 + floor(u01(eid,who,"part")*100))`); else knock-down fall wound from centre-of-mass height
     `0.55 * height` (Winter 2009) onto wood (indoor) / soil (outdoor).
   - quake (not collapsed): MMI ≥ 8 → knock-down wound.
   - storm outdoors: u < trees·cover → crush wound.
-  - flood: u < drown_share(depth, fast) → drowned. tsunami: u < death → swept. eruption with pyro → dies.
+  - flood: u < drown_share(depth, fast) → drowned. tsunami: u < death → swept.
   - slide in hit place outdoors: u < BURIAL_DEATH 0.7 (≈30 % survive after 35 min unrescued, Brugger et al. 2001
     [unverified]) → buried, else crush wound.
   - thunder outdoors: `p = ng * strike_area_km2(height)`; u < p → with `u01(eid,who,"strike") < 0.1` death else
     burn wound severity 2.
   - wildfire reach and the person's place is burning → flees (record).
-- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered).
-- Expected lethality (threat intensity for fear response in a scene): collapsed 0.1; tsunami death; eruption
-  death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1.
+- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered);
+  [NEW] (DECISIONS 25) once per person and home, so who was rehomed can lose the next home too. The same holds for the
+  record of fleeing a wildfire; without a home every fire counts.
+- Expected lethality (threat intensity for fear response in a scene): collapsed 0.1 (an eruption: max(0.1, death));
+  tsunami death; eruption death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1; flood
+  drown_share(depth, fast); thunder outdoors `ng * strike_area_km2(height) * 0.1` (0.1 = death share of a strike); any
+  other event 0. `collapse` is the share of the person's building class.
+  - [NEW] (DECISIONS 25) Outside scenes the daily pass reports this figure as `WorldEffect::Threat` for everyone the event
+    threatened and did not kill (at least the home-fire death share where the event set their place burning), and the
+    world raises their stored fear from it (s07 8.5). A slide threatens only the people of the places it hit (a person
+    with no place: 0). Only an event that started on the settled day gives a `Threat`; the wounds of an older one (a
+    catch-up) are marked `fresh: false`.
+  - In a scene the fear check of each starting event uses that event's own figure, by the same rule (the home-fire
+    minimum included), not the highest of the window's events, with two exceptions (w2 3.6): a flood uses the water threat (depth against chest height, raised by flow),
+    not drown_share, so the same flood gives a different intensity in a scene and in the daily pass; thunder harms but
+    starts no fear check of its own.
 - Scene-time hazards: events whose [start, start+dur) intersects the scene window feed cue percepts (3.10a) and
-  apply harm to scene actors at the start minute (once per actor per event; the daily pass then skips them).
+  apply harm to scene actors at the start minute (once per actor per event; the daily pass then skips them). [NEW]
+  (DECISIONS 25) Slide and lightning hits are drawn over the settlement's places plus the scene place, not over the scene
+  place alone.
 
 **3.10a Hazard cues (perception API, replaces `words.py`).** Cue → (channel, level, bearing):
 quake (vibration, felt, below) + quake_sound (hearing, noise, below); tsunami (hearing, noise, ahead); eruption
@@ -993,6 +1030,10 @@ pub fn step_day(state: &mut HazardState, site: &Site, tables: &HazardTables, hou
 pub fn house_fire_p_day(tech: TechEra, temps_c: &[f64], dark_awake_h: f64, cook_h: f64) -> f64;
 pub fn house_fires(day, homes: &[HomeId], p_day: f64, day_min, dice) -> Vec<HazardEvent>;
 
+/// A place of the settlement graph; class and roof [NEW] (9 item 8, DECISIONS 25), both required
+pub struct PlaceInfo { id: PlaceId, indoor: bool, home: Option<PlaceId>, class: BuildingClass, roof: RoofClass }
+pub enum BuildingClass { Timber, Earthen, Masonry, Concrete }     // from the s09 3.2 wall material
+
 /// Consequence engine [NEW as a module; Python had it in world glue]
 pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day window*/, done: BTreeSet<EventId>,
     applied: BTreeMap<EventId, BTreeSet<PersonId>>, damage: BTreeMap<PlaceId, PlaceDamage>,
@@ -1001,12 +1042,13 @@ pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day 
 pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Vec<WorldEffect>;
      // catch-up ≤ 366 days (older skipped with a gap record); runs step_day + house fires; prunes > 30 days;
      // applies due consequences → WorldEffect::{PlaceDamaged, PlaceBurning, Wound, Death, Displaced, Fled,
-     //   PriceShock, Rumour}
+     //   Threat { event, person, lethality } [NEW], PriceShock, Rumour}; Wound { event, person, wound, fresh [NEW] }
 pub fn events_between(ledger, m0: AbsMinute, m1: AbsMinute) -> Vec<&HazardEvent>;   // start < m1 && start+dur >= m0
 pub fn scene_cues(ledger, window, place: &PlaceView, outside: &OutsideWeather) -> Vec<HazardCue>;
 pub fn scene_resolve(ledger, window, place, actors: &mut [SceneActor], dice) -> Vec<SceneHazardEffect>;
 pub fn damage_of(ledger, place) -> Option<PlaceDamage>;
-pub fn place_fires(ledger) -> BTreeMap<PlaceId, BurningPlace>;
+pub fn place_fires(ledger, at: AbsMinute) -> BTreeMap<PlaceId, BurningPlace>;   // only fires still burning at `at`
+pub fn burning_at(ledger, place, at: AbsMinute) -> bool;
 pub fn price_factor(ledger, good) -> f64;   // 1.0 default
 ```
 Events emitted: HazardEvent (above) into the world event log; WorldEffect records for the ledger.
@@ -1097,7 +1139,7 @@ Body parts: head, neck, chest, abdomen, left_arm, right_arm, left_leg, right_leg
 - **Planet** (s02/planet): nearest, cell, sample (land, elev, biome, river, river_width_m, river_dist_km, water,
   precip, t_mean), refine(lat, lon, level ∈ {street 41, city 9, district 5}) → samples + spacing_km, neighbors, seas,
   body (radius_km, gravity_g, flux_earth, solar_day_h, tidally_locked), interior (heat_flow_w_m2, volcanism_index),
-  columns (boundary, sea, sea_id, volcano, flow_km3y), channel hydraulics (3.1.4).
+  columns (boundary, sea, sea_id, volcano, flow_km3y), cell t_mean, t_jan and t_jul (3.1.3), channel hydraulics (3.1.4).
 - **Weather** (p4): hourly rows for a site and month climate (spi3, norms); current-hour thunder for scenes.
 - **Cataclysm physics** (p5): GR rates, MMI, death shares, tsunami, VEI rates, ash, pyroclastic radius.
 - **Fire** (space/fire): fuel models, Rothermel ROS, Schroeder ignition, Gaussian smoke plume `smoke_at`; snow
@@ -1209,7 +1251,8 @@ Fight:
    extinguish when the fire's own fuel moisture ≥ its Mx, or slow fuel ≥ slow Mx (both explicit).
 4. **Lightning density linearised**: Ng = 0.054·TH^1.1 per year is applied as 0.054 per thunder hour (exponent dropped,
    annual vs per-hour mixed). Document as a calibration; Rust: `flashes_per_km2(TH) = 0.054·TH^1.1` scaled to the day's
-   share with a [NEW] per-storm flash-rate option.
+   share with a [NEW] per-storm flash-rate option. Roof fires: a strike on the settlement disc is thinned to the
+   modelled buildings by the [NEW] roof-strike rule of 3.10 (`ROOF_COLLECT_KM2`, DECISIONS 25).
 5. **No flood routing**: all rain arrives in the river the same hour (stated upper bound). Rust [NEW]: optional unit
    hydrograph (linear reservoir with lag k ≈ catchment-size-based) behind a flag; default keeps Python behaviour.
 6. **Event id depends on output index** (`kind.d{day}.{len(out)}`): inserting any new event type shifts ids and thus all
@@ -1218,7 +1261,7 @@ Fight:
    only the nearest future eruption can be signalled; a second eruption within 60 days is hidden. Rust: emit per
    future eruption, deduplicate by (vent, day).
 8. **Collapse share for wind is ad hoc** ({3: 0.5, 4: 1.0}) and quake collapse = death share / 0.1 (circular).
-   Rust: fragility curves (lognormal) per building class [NEW], keep defaults.
+   Rust: fragility curves (lognormal) per building class [NEW], keep defaults. Classes and numbers: DECISIONS 25.
 9. **Scene predation** (`ATTACK = 0.004/min` per same-tile pair) is a probability hack that `fight/beast.py` was written to
    replace; both coexist. Rust: scene hunting delegates to the beast-attack rule (hungry, diet, noticed) and opens a
    fight when a predator commits; keep the per-minute hazard as a fallback for unobserved fauna.

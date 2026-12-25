@@ -272,6 +272,10 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
             _ => mother,
         };
         let (address, home, species) = (m.ext.address.clone(), m.ext.home, m.core.species);
+        // The home the child inherits can be the one the mother has just lost: `ext.home` names the lost
+        // place until the place graph is rebuilt. The record of the loss goes with it (`action::shelter_of`).
+        // `homes::plan` rehouses it after its head, so the child never decides where the family lives.
+        let displaced = m.ext.displaced.clone().filter(|d| home.is_some() && d.home == home);
         let (m_nat, f_nat) = (m.core.natural.clone(), st.people.get(father).map(|f| f.core.natural.clone()));
         let (province, lang) = st.sites.get(site).map(|s| (s.province, s.lang)).unwrap_or((None, None));
         let mut init = PersonInit::new(format!("born.{}.{}", mother.0, day.0), site);
@@ -300,6 +304,7 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
             c.core.origin = Some(Origin { parents: [m_nat, f_nat.unwrap_or_else(|| format!("anc:{}:f", c.core.natural))], born_province: province, born_site: Some(site), native: lang.into_iter().collect() });
             c.ext.address = address;
             c.ext.home = home;
+            c.ext.displaced = displaced;
         }
         if let Some(pl) = place {
             let _ = st.whereabouts.place(ActorId::Person(who), pl, None, None);
@@ -890,5 +895,54 @@ mod tests {
         assert_eq!(whole_years(born, Instant::at_minute(1000 + MINUTES_PER_YEAR - 1)), 0);
         assert_eq!(whole_years(born, Instant::at_minute(1000 + MINUTES_PER_YEAR)), 1);
         assert_eq!(whole_years(born, Instant::at_minute(1000 + 30 * MINUTES_PER_YEAR + 5)), 30);
+    }
+
+    /// Review pass 3: a child born before the place graph is rebuilt inherits the record of the lost
+    /// home. With an id below both parents' ids it used to be rehoused first, and the next
+    /// `homes::assign` moved the whole family out of an undamaged house to one hashed from the child.
+    #[test]
+    fn a_child_born_after_the_loss_of_the_home_does_not_move_its_family() {
+        use we_core::id::PlaceId;
+        let or = crate::tests::oracles(false);
+        let site = crate::tests::site_a();
+        let mut tried = 0;
+        for seed in 1..9 {
+            let (mut st, _) = crate::tests::world(seed, &or);
+            let mut add = |natural: &str, relation: Relation, sex: Sex, head: Option<PersonId>| {
+                let mut init = PersonInit::new(natural, site);
+                (init.relation, init.sex, init.head, init.age) = (Some(relation), Some(sex), head, Some(28.0));
+                st.add_person(&or, init).expect("parent").0
+            };
+            let father = add("fire.father", Relation::Head, Sex::Male, None);
+            let mother = add("fire.mother", Relation::Wife, Sex::Female, Some(father));
+            crate::homes::assign(&mut st);
+            // a day on which the mother bears a child whose id is below both parents' ids
+            let p_day = BIRTHS_PER_WOMAN_YEAR * f64::from(st.sites.get(site).expect("site").day_min) / MINUTES_PER_YEAR as f64;
+            let dice = stream(st.seed, D_VITAL).sub(mother);
+            let first = |d: i64| crate::det::person_id(st.seed, &format!("born.{}.{d}", mother.0)) < father.min(mother);
+            let Some(day) = (0..200_000i64).find(|d| dice.sub(*d).unit("birth") < p_day && first(*d)).map(LocalDay) else { continue };
+            tried += 1;
+            let address = |st: &WorldState, p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone()).expect("address");
+            for pid in [father, mother] {
+                let from = address(&st, pid);
+                let ext = &mut st.people.get_mut(pid).expect("parent").ext;
+                ext.home = Some(PlaceId(900));
+                ext.displaced = Some(crate::wide::Displaced { day, cause: "house_fire".to_string(), from, home: ext.home });
+            }
+            crate::homes::assign(&mut st);
+            let new = address(&st, father);
+            assert_eq!(address(&st, mother), new, "seed {seed}: the parents stay together");
+            let at = st.now;
+            let ev = births(&mut st, &or, site, day, at);
+            let child = ev.iter().find_map(|e| match e { SimEvent::PersonBorn { who, mother: m, .. } if *m == mother => Some(*who), _ => None }).expect("a birth");
+            assert!(child < father.min(mother), "seed {seed}");
+            assert!(st.people.get(child).is_some_and(|c| c.ext.displaced.is_some()), "seed {seed}: the loss is recorded on the child");
+            // any later loss at any site recomputes every address
+            crate::homes::assign(&mut st);
+            for pid in [father, mother, child] {
+                assert_eq!(address(&st, pid), new, "seed {seed}: {pid:?} was moved by the birth");
+            }
+        }
+        assert!(tried > 0, "a birth with an id below both parents' ids");
     }
 }
