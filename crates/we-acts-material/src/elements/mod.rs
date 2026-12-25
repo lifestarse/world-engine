@@ -5,17 +5,21 @@
 //! 'PortCall' and return a 'PortReply'. Duration of energy-type work is decided by the port via
 //! physics (heat needed / fire power).
 
+pub mod bind;
 pub mod data;
 pub mod ports;
 #[cfg(test)]
 mod tests;
 
+pub use bind::bind;
 pub use data::{data, ElClass, Physics};
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::EntityId;
+use we_contracts::effect::OffenceKind;
+use we_core::id::ActorId;
 use we_core::scale::{Degree, Difficulty};
 
 /// Elements grades, in capping order.
@@ -83,6 +87,8 @@ pub struct ElItem {
     pub worn: bool,
     pub in_hand: bool,
     pub cap_kg: Option<f64>,
+    /// Whose it is; None = nobody's.
+    pub owner: Option<ActorId>,
 }
 
 impl ElItem {
@@ -94,13 +100,25 @@ impl ElItem {
         if spec.contains("torch") {
             tags.insert("torch".into());
         }
-        ElItem { id, spec: spec.into(), kind: kind.map(String::from), tags, kg, lit: false, wet: false, fill_water_kg: None, worn: false, in_hand: false, cap_kg: None }
+        ElItem { id, spec: spec.into(), kind: kind.map(String::from), tags, kg, lit: false, wet: false, fill_water_kg: None, worn: false, in_hand: false, cap_kg: None, owner: None }
     }
     pub fn has(&self, t: &str) -> bool {
         self.tags.contains(t) || (t == "wet" && self.wet)
     }
     fn water(&self) -> bool {
         self.tags.contains("water") || self.fill_water_kg.is_some_and(|k| k > 0.0)
+    }
+    /// Something to lay on a fire; what is worn is not burnt.
+    fn burns(&self) -> bool {
+        self.has("fuel") && !self.worn
+    }
+    /// A torch, candle or lamp: lit as a thing, without a fire of the place.
+    fn is_light(&self) -> bool {
+        self.has("light") || self.has("torch")
+    }
+    /// kg of water one dip of the vessel takes.
+    fn dip_kg(&self) -> f64 {
+        self.cap_kg.unwrap_or(if self.kg > 0.0 { self.kg } else { 1.0 })
     }
 }
 
@@ -186,11 +204,23 @@ pub struct ElFacts {
     pub load_ok: bool,
     pub hand_factor: f64,
     pub fuel_wet: bool,
+    /// An unlit stack that can burn lies at the place: a kindle lights it without new fuel (DECISIONS 45).
+    pub laid_fuel: bool,
     pub winded: bool,
     pub step_s: f64,
     pub at: Option<EntityId>,
-    pub place_owned_by_other: bool,
+    /// Whose the place is: the actor when he has a right to it, else one of those who do; None = nobody's.
+    pub place_owner: Option<ActorId>,
+    /// Whose the place is that the act goes to, by the same rule; None = nobody's, or it goes nowhere else.
+    pub dest_owner: Option<ActorId>,
+    /// Whether the place the act goes to gives cover ('gives_cover'); None = it goes nowhere else, or nobody has said.
+    pub dest_cover: Option<bool>,
     pub pinned: bool,
+    /// Seconds the port needs to heat what the act heats (work of the kind "energy"); None = the port has
+    /// not said, and the act has no length of its own.
+    pub heat_s: Option<f64>,
+    /// Seconds of the walk to the place the act goes to; None = it goes nowhere else, or nobody has said.
+    pub move_s: Option<f64>,
 }
 
 impl ElFacts {
@@ -215,11 +245,16 @@ impl ElFacts {
             load_ok: true,
             hand_factor: 1.0,
             fuel_wet: false,
+            laid_fuel: false,
             winded: false,
             step_s: 60.0,
             at: None,
-            place_owned_by_other: false,
+            place_owner: None,
+            dest_owner: None,
+            dest_cover: None,
             pinned: false,
+            heat_s: None,
+            move_s: None,
         }
     }
     /// Place materials by place kind plus the surface.
@@ -232,6 +267,35 @@ impl ElFacts {
     }
     fn all(&self) -> impl Iterator<Item = &ElItem> {
         self.held.iter().chain(self.near.iter())
+    }
+    /// Whose a thing or the place of the act is; a person is his own.
+    fn owner_of(&self, id: &EntityId) -> Option<ActorId> {
+        match id {
+            EntityId::Actor(a) => a.person().map(ActorId::Person),
+            EntityId::Item(_) => self.all().find(|i| i.id == *id).and_then(|i| i.owner),
+            EntityId::Place(_) if self.at.as_ref() == Some(id) => self.place_owner,
+            _ => None,
+        }
+    }
+    /// Whether the act takes the actor to another place than the one it starts at.
+    fn goes_elsewhere(&self, fr: &ElFrame) -> bool {
+        fr.roles.get("destination").is_some_and(|to| matches!(to, EntityId::Place(_)) && self.at.as_ref() != Some(to))
+    }
+    /// Whose the place is where the actor ends up: the destination when it is another place, else the place of the act.
+    fn entered_owner(&self, fr: &ElFrame) -> Option<ActorId> {
+        if self.goes_elsewhere(fr) {
+            self.dest_owner
+        } else {
+            self.place_owner
+        }
+    }
+    /// Whether the place where the actor ends up is known to give cover.
+    fn entered_cover(&self, fr: &ElFrame) -> bool {
+        if self.goes_elsewhere(fr) {
+            self.dest_cover == Some(true)
+        } else {
+            gives_cover(self.env.indoors, !self.env.cover.is_empty(), &self.materials)
+        }
     }
     fn held_tag(&self, t: &str) -> bool {
         self.held.iter().any(|i| i.has(t))
@@ -254,6 +318,12 @@ impl ElFacts {
     fn lit_light_held(&self) -> bool {
         self.held.iter().any(|i| i.lit && i.has("light"))
     }
+}
+
+/// Whether a place gives cover from the weather (s12 3.5.2, the cap of el.shelter): a roof, cover stated for the
+/// place, or branches or stones to get behind.
+pub fn gives_cover(indoors: bool, cover: bool, materials: &BTreeSet<String>) -> bool {
+    indoors || cover || materials.contains("branches") || materials.contains("stones")
 }
 
 /// Active conditions (s12 3.5.2).
@@ -374,6 +444,17 @@ pub fn shelter_kinds(f: &ElFacts) -> Vec<&'static str> {
         .collect()
 }
 
+/// The shelter an act builds: the kind its manner names when it is feasible here, else the first feasible.
+fn shelter_method(fr: &ElFrame, f: &ElFacts) -> Option<String> {
+    let kinds = shelter_kinds(f);
+    fr.manner.clone().filter(|m| kinds.contains(&m.as_str())).or_else(|| kinds.first().map(|s| s.to_string()))
+}
+
+/// Whether a drain bails (a vessel is at hand) or digs a channel.
+fn has_bail(f: &ElFacts) -> bool {
+    f.any_tag("bail") || f.any_tag("container")
+}
+
 /// A typed intent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ElFrame {
@@ -402,6 +483,7 @@ pub struct ElRuling {
     pub conditions: Vec<String>,
     pub cap: Option<ElGrade>,
     pub port: Option<String>,
+    /// Labels of the act (s12 3.5.2), whoever owns what it works on; 'outcome' says which are offences.
     pub society: Vec<String>,
 }
 
@@ -412,6 +494,15 @@ fn refuse(code: &str) -> FamRefusal {
     } else {
         r
     }
+}
+
+/// Whether el.kindle or el.feed has fuel of its own: a thing at hand that burns, the stack that lies ready (it is
+/// lit as it is), or the torch or candle to be lit. Without it the need "fuel" can still pass by the branches,
+/// grass or leaves of the place (s12 3.5.2), which are no thing of the facts: 'bind' leaves the fuel open, and a
+/// port that cannot gather it there has nothing to burn. `fr` is bound.
+pub fn fuel_at_hand(c: &ElClass, fr: &ElFrame, f: &ElFacts) -> bool {
+    let kindled = c.key == "el.kindle" && (f.laid_fuel || taken(fr, f, "material").is_some_and(ElItem::is_light));
+    kindled || f.all().any(ElItem::burns)
 }
 
 /// One need predicate; Err(reason) on failure.
@@ -443,7 +534,7 @@ pub fn need(n: &str, c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Result<(), &'sta
             }
         }
         "load_ok" => ok(f.load_ok, "too_heavy"),
-        "fuel" => ok(f.any_tag("fuel") || ["branches", "grass", "leaves"].iter().any(|m| f.materials.contains(*m)), "no_fuel"),
+        "fuel" => ok(fuel_at_hand(c, fr, f) || ["branches", "grass", "leaves"].iter().any(|m| f.materials.contains(*m)), "no_fuel"),
         "flame_source" => ok(flame_method(f).is_some(), "no_flame"),
         "not_underwater" => ok(!f.deep(), "underwater"),
         "air_for_fire" => ok(f.o2_ok, "no_air"),
@@ -496,25 +587,76 @@ pub fn need(n: &str, c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Result<(), &'sta
     }
 }
 
-/// judge(frame, facts) (s12 3.5.2): needs by stage Body -> Things -> Place; first failure wins.
+/// The thing at hand that has a role.
+fn taken<'a>(fr: &ElFrame, f: &'a ElFacts, role: &str) -> Option<&'a ElItem> {
+    let id = fr.roles.get(role)?;
+    f.all().find(|i| i.id == *id)
+}
+
+/// Whether the things of the bound frame will do for the act; Err(reason) for one the port could not use. A
+/// named thing is never replaced by another ('bind'), so the act is refused (DECISIONS 45). The needs ask only
+/// whether there is such a thing at all.
+fn fit(c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Result<(), &'static str> {
+    let ok = |b: bool, r: &'static str| if b { Ok(()) } else { Err(r) };
+    let has = |role: &str, tags: &[&str]| taken(fr, f, role).is_some_and(|i| tags.iter().any(|t| i.has(t)));
+    match c.key.as_str() {
+        "el.kindle" | "el.feed" => match fr.roles.get("material") {
+            // The branches and the stack of the place and the wood of a store are no things of the facts.
+            None | Some(EntityId::Place(_) | EntityId::Good(_)) => Ok(()),
+            Some(_) => ok(taken(fr, f, "material").is_some_and(|i| i.burns() || (c.key == "el.kindle" && i.is_light())), "not_fuel"),
+        },
+        "el.set_fire" => match fr.roles.get("patient") {
+            None => Err("no_patient"),
+            // Of a place only the stack laid there can be set on fire.
+            Some(p @ EntityId::Place(_)) => ok(f.laid_fuel && f.at.as_ref() == Some(p), "not_fuel"),
+            Some(_) => ok(taken(fr, f, "patient").is_some_and(|i| i.burns() || i.is_light()), "not_fuel"),
+        },
+        "el.pour" | "el.carry_water" => ok(taken(fr, f, "instrument").is_some_and(ElItem::water), "empty_vessel"),
+        "el.extinguish" if fr.roles.contains_key("instrument") => {
+            let covers = |i: &ElItem| !i.worn && (i.has("smother") || i.has("smother_tool"));
+            ok(taken(fr, f, "instrument").is_some_and(|i| i.water() || covers(i)), "empty_vessel")
+        }
+        "el.draw_water" => ok(has("destination", &["water_holder", "container", "sheet"]), "no_container"),
+        "el.boil" => {
+            ok(has("instrument", &["fireproof"]), "no_fireproof")?;
+            // Another thing than the vessel is the water that is poured over into it.
+            let poured = fr.roles.get("patient").filter(|p| matches!(p, EntityId::Item(_)) && Some(*p) != fr.roles.get("instrument"));
+            ok(poured.is_none() || taken(fr, f, "patient").is_some_and(ElItem::water), "empty_vessel")
+        }
+        "el.melt_snow" => {
+            ok(has("instrument", &["fireproof"]), "no_fireproof")?;
+            let snow = fr.roles.get("patient").filter(|p| matches!(p, EntityId::Item(_)));
+            ok(snow.is_none() || taken(fr, f, "patient").is_some_and(|i| i.spec == "snow" || i.spec == "ice"), "no_snow")
+        }
+        "el.carry_fire" => ok(has("instrument", &["coal_carrier", "fireproof", "torch", "light"]), "no_fire_carrier"),
+        _ => Ok(()),
+    }
+}
+
+/// judge(frame, facts) (s12 3.5.2): needs by stage Body -> Things -> Place; first failure wins. The
+/// open roles are bound first ('bind'), and with the needs of the stage Things the things bound must fit.
 pub fn judge(fr: &ElFrame, f: &ElFacts) -> Result<ElRuling, FamRefusal> {
+    let fr = &bind(fr, f);
     let c = data().classes.get(&fr.class).ok_or_else(|| refuse("unclear"))?;
     for stage in [Stage::Body, Stage::Things, Stage::Place] {
         for n in c.needs.iter().filter(|n| stage_of(n) == stage) {
             need(n, c, fr, f).map_err(refuse)?;
         }
+        if stage == Stage::Things {
+            fit(c, fr, f).map_err(refuse)?;
+        }
     }
     let cond = conditions(f);
     let shift: i32 = c.shifts.iter().filter(|(k, _)| cond.contains(k.as_str())).map(|(_, s)| *s).sum();
     let check = c.skill.as_deref().and_then(skill_of).map(|s| CheckSpec::new(s, shift_difficulty(difficulty_of(&c.difficulty).unwrap_or(Difficulty::Easy), shift)));
-    let cap = if c.key == "el.shelter" && !(f.env.indoors || !f.env.cover.is_empty() || f.materials.contains("branches") || f.materials.contains("stones")) { Some(ElGrade::Partial) } else { None };
+    let cap = (c.key == "el.shelter" && !f.entered_cover(fr)).then_some(ElGrade::Partial);
     let port = if !f.lit_within(data().world.thresholds.warm_reach_m) { c.port_alt.get("no_fire").cloned().or_else(|| c.port.clone()) } else { c.port.clone() };
     let society = c
         .society
         .iter()
         .filter_map(|s| match s.as_str() {
             "insult_if_person" => fr.destination_person.then(|| "insult".to_string()),
-            "trespass_if_owned" => f.place_owned_by_other.then(|| "trespass".to_string()),
+            "trespass_if_owned" => wronged("trespass", fr, f).map(|_| "trespass".to_string()),
             o => Some(o.to_string()),
         })
         .collect();
@@ -531,8 +673,12 @@ pub struct ElStep {
     pub port: Option<String>,
 }
 
-/// plan_of(frame, facts): manner filters, release and scoop steps.
+/// plan_of(frame, facts): manner filters, release and scoop steps. The open roles are bound first.
 pub fn plan_of(fr: &ElFrame, f: &ElFacts, port: Option<&str>) -> Vec<ElStep> {
+    plan_bound(&bind(fr, f), f, port)
+}
+
+fn plan_bound(fr: &ElFrame, f: &ElFacts, port: Option<&str>) -> Vec<ElStep> {
     let Some(c) = data().classes.get(&fr.class) else { return Vec::new() };
     let mut steps: Vec<(String, BTreeMap<String, String>, Option<String>)> = Vec::new();
     if c.species.hands > 0 && f.hands_free < c.species.hands && !f.held.is_empty() {
@@ -541,8 +687,8 @@ pub fn plan_of(fr: &ElFrame, f: &ElFacts, port: Option<&str>) -> Vec<ElStep> {
     if c.key == "el.boil" && !f.water_held() {
         steps.push(("place".into(), [("patient".to_string(), "water".to_string()), ("destination".to_string(), "instrument".to_string())].into_iter().collect(), Some("scoop".into())));
     }
-    let has_bail = f.any_tag("bail") || f.any_tag("container");
-    let worn = fr.roles.contains_key("patient") && f.held.iter().chain(&f.near).any(|i| i.worn);
+    let has_bail = has_bail(f);
+    let worn = fr.roles.get("patient").is_some_and(|p| f.all().any(|i| i.worn && i.id == *p));
     for s in &c.plan {
         let keep = match s.manner.as_deref() {
             Some("if_worn_and_hands") | Some("if_doffed") => worn && f.abilities.hands >= 1,
@@ -578,8 +724,12 @@ fn mult(w: &data::WorkDef, cond: &BTreeSet<&str>) -> f64 {
     w.mult.iter().filter(|(k, _)| cond.contains(k.as_str())).map(|(_, m)| *m).product()
 }
 
-/// cost(frame, facts) (s12 3.5.2).
+/// cost(frame, facts) (s12 3.5.2). The open roles are bound first.
 pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
+    cost_bound(&bind(fr, f), f)
+}
+
+fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
     let d = data();
     let Some(c) = d.classes.get(&fr.class) else { return ElCost { seconds: None, open: false, port_decides: false, method: None, tool: None, met: "stand".into(), met_detail: None, process: false } };
     let w = &d.world.work[&c.work];
@@ -605,10 +755,7 @@ pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
                     }
                     .to_string(),
                 ),
-                "build_shelter" => {
-                    let kinds = shelter_kinds(f);
-                    fr.manner.clone().filter(|m| kinds.contains(&m.as_str())).or_else(|| kinds.first().map(|s| s.to_string()))
-                }
+                "build_shelter" => shelter_method(fr, f),
                 _ => None,
             };
             let m = m.or_else(|| w.default.clone());
@@ -626,12 +773,21 @@ pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
                 }
             }
             if w.plus.is_some() {
-                port_decides = true;
+                match f.move_s {
+                    Some(walk) => seconds = seconds.map(|s| s + walk),
+                    None => port_decides = true,
+                }
             }
         }
         "step" => open = true,
-        "energy" | "move" => {
-            port_decides = true;
+        "energy" => {
+            seconds = f.heat_s;
+            port_decides = seconds.is_none();
+            method = w.target.clone();
+        }
+        "move" => {
+            seconds = f.move_s;
+            port_decides = seconds.is_none();
             method = w.target.clone();
         }
         "volume" => {
@@ -649,7 +805,7 @@ pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
             tool = Some(t.to_string());
         }
         "bail" => {
-            let cap = f.held.iter().filter(|i| i.has("bail") || i.has("container") || i.has("water_holder")).map(|i| i.cap_kg.unwrap_or(if i.kg > 0.0 { i.kg } else { 1.0 })).fold(0.0, f64::max);
+            let cap = f.held.iter().filter(|i| i.has("bail") || i.has("container") || i.has("water_holder")).map(ElItem::dip_kg).fold(0.0, f64::max);
             if cap > 0.0 {
                 let kg = fr.amount.or(w.default_kg).unwrap_or(50.0);
                 seconds = Some(r1(kg / cap * w.dip_s.unwrap_or(6.0) / hand));
@@ -717,6 +873,10 @@ pub struct PortCall {
     pub family: String,
     pub port: String,
     pub cls: String,
+    /// Who acts: one pass over deferred effects runs the calls of several actors.
+    pub actor: we_core::id::ActorId,
+    /// Where the act was done; a long act lands there even when the actor has left (None = unknown).
+    pub place: Option<EntityId>,
     pub n: usize,
     pub primitive: String,
     pub roles: BTreeMap<String, EntityId>,
@@ -797,15 +957,70 @@ fn traces_left(table: &BTreeMap<String, data::TraceDef>, c: &ElClass, grade: ElG
         .collect()
 }
 
-/// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls.
+/// Whom an act with a society label wrongs: the owner of the thing burnt, of the water, of the place or of the
+/// place entered, the person poured on. None: the thing or place is the actor's own or nobody's, as rain is.
+fn wronged(label: &str, fr: &ElFrame, f: &ElFacts) -> Option<ActorId> {
+    let owner = |role: &str| fr.roles.get(role).and_then(|id| f.owner_of(id));
+    let who = match label {
+        "arson" | "property_damage" => owner("patient"),
+        "insult" => owner("destination"),
+        "water_take" => match fr.roles.get("source") {
+            Some(EntityId::Item(_)) => owner("source"),
+            _ if f.env.water.depth_m > 0.0 || f.water_near.is_some() => f.place_owner,
+            _ => None,
+        },
+        "trespass" => f.entered_owner(fr),
+        "land_use" | "water_rights" | "wood_take" => f.place_owner,
+        _ => None,
+    };
+    who.filter(|o| *o != f.actor)
+}
+
+/// The offences the core judge tags by itself for the steps of the class ('we_acts::judge::quals', s11 3.5):
+/// another's thing taken is stolen, another's thing ignited is arson.
+fn core_offences(c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Vec<(OffenceKind, ActorId)> {
+    c.plan
+        .iter()
+        .filter_map(|s| {
+            let kind = match s.p.as_str() {
+                "grasp" | "carry" | "harvest" | "cut" | "break" => OffenceKind::Stole,
+                "ignite" => OffenceKind::Arson,
+                _ => return None,
+            };
+            let id = fr.roles.get(s.roles.get("patient")?).filter(|id| matches!(id, EntityId::Item(_)))?;
+            f.owner_of(id).filter(|o| *o != f.actor).map(|o| (kind, o))
+        })
+        .collect()
+}
+
+/// The society labels of an act as rows. A label is an offence only against somebody ('wronged'), and once
+/// per kind and victim, those the core has tagged included; else the row is a label without an offence.
+fn society_rows(labels: &[String], c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Vec<SocialQual> {
+    let mut tagged = core_offences(c, fr, f);
+    labels
+        .iter()
+        .map(|s| {
+            let victim = wronged(s, fr, f);
+            let mut q = SocialQual::new(QualKind::Law, s, f.actor).victim(victim.map(EntityId::Actor)).thing(fr.roles.get("patient").cloned());
+            let offence = q.offence.zip(victim).filter(|o| !tagged.contains(o));
+            tagged.extend(offence);
+            q.offence = offence.map(|(kind, _)| kind);
+            q
+        })
+        .collect()
+}
+
+/// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls. The open roles
+/// are bound first, so the calls name the things the act was judged with.
 pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) -> Result<ElOutcome, String> {
     let d = data();
+    let fr = &bind(fr, f);
     let c = d.classes.get(&fr.class).ok_or("unknown class")?;
     let grade = match degree {
         None => r.cap.unwrap_or(ElGrade::Full),
         Some(dg) => grade_of(dg, r.cap)?,
     };
-    let cst = cost(fr, f);
+    let cst = cost_bound(fr, f);
     let mut effects = Vec::new();
     if let Some(s) = cst.seconds {
         effects.push(MatEffect::Time { who: f.actor, seconds: s });
@@ -815,18 +1030,17 @@ pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) 
     if let Some(i) = &injury {
         effects.push(MatEffect::Wound { who: EntityId::Actor(f.actor), kind: i.clone(), part: if i.contains("hand") { "hand".into() } else { "body".into() }, sev: 1, cause: c.key.clone() });
     }
-    for s in &r.society {
-        let q = SocialQual::new(QualKind::Law, s, f.actor).thing(fr.roles.get("patient").cloned());
-        effects.push(MatEffect::Qual(q));
-    }
+    effects.extend(society_rows(&r.society, c, fr, f).into_iter().map(MatEffect::Qual));
     let mut port_calls = Vec::new();
     if let Some(port) = &r.port {
-        for st in plan_of(fr, f, Some(port)) {
+        for st in plan_bound(fr, f, Some(port)) {
             let roles = st.roles.iter().filter_map(|(pr, frole)| fr.roles.get(frole).map(|id| (pr.clone(), id.clone()))).collect();
             port_calls.push(PortCall {
                 family: ELEMENTS.into(),
                 port: port.clone(),
                 cls: c.key.clone(),
+                actor: f.actor,
+                place: f.at.clone(),
                 n: st.n,
                 primitive: st.prim,
                 roles,
@@ -931,5 +1145,263 @@ mod trace_tests {
         table.remove("burnt_smell");
         let e = traces_left(&table, c, g, &f).unwrap_err();
         assert!(e.contains("unknown trace burnt_smell"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod fuel_tests {
+    use super::*;
+    use we_core::id::{ItemId, PersonId, PlaceId};
+
+    fn item(n: u64, spec: &str) -> ElItem {
+        ElItem::of(EntityId::Item(ItemId(n)), spec, None, 1.0)
+    }
+
+    /// At a place of this kind, by a lit fire, with a flint and these things in the hands.
+    fn at(kind: &str, held: Vec<ElItem>) -> ElFacts {
+        let mut f = ElFacts::human(ActorId::Person(PersonId(1)));
+        let here = EntityId::Place(PlaceId(4));
+        f.at = Some(here.clone());
+        f.materials = ElFacts::place_materials(kind, None, false);
+        f.fires.push(ElFire { id: here, lit: true, smoulder: false, dist_m: Some(0.0) });
+        f.held = held;
+        f.held.push(item(9, "flint_steel"));
+        f
+    }
+
+    /// Whether the act has fuel at hand, and the code of its refusal.
+    fn fuel(fr: &ElFrame, f: &ElFacts) -> (bool, Option<String>) {
+        (fuel_at_hand(&data().classes[&fr.class], &bind(fr, f), f), judge(fr, f).err().map(|r| r.code))
+    }
+
+    /// The grass of a field and the branches of a forest allow the act (s12 3.5.2) but are not at hand, so a
+    /// world whose places give no fuel can tell the two apart.
+    #[test]
+    fn the_fuel_of_the_place_is_not_fuel_at_hand() {
+        let (kindle, feed) = (ElFrame::new("kindle"), ElFrame::new("feed"));
+        for kind in ["field", "forest"] {
+            for fr in [&kindle, &feed] {
+                assert_eq!(fuel(fr, &at(kind, vec![])), (false, None), "{} {kind}", fr.class);
+                assert_eq!(fuel(fr, &at(kind, vec![item(1, "firewood")])), (true, None), "{} {kind}", fr.class);
+            }
+        }
+        // The stack that lies ready is lit, and is not fed to the fire.
+        let mut laid = at("field", vec![]);
+        laid.laid_fuel = true;
+        assert_eq!((fuel(&kindle, &laid).0, fuel(&feed, &laid).0), (true, false));
+        // A torch is its own fuel only when it is the thing named.
+        let torch = at("field", vec![item(2, "torch")]);
+        let mut named = kindle.clone();
+        named.roles.insert("patient".into(), EntityId::Item(ItemId(2)));
+        assert_eq!((fuel(&named, &torch).0, fuel(&kindle, &torch).0), (true, false));
+    }
+
+    /// What is worn is not burnt: neither 'bind' nor a port takes it, so it does not meet the need.
+    #[test]
+    fn what_is_worn_is_no_fuel() {
+        let worn = || vec![ElItem { worn: true, ..item(1, "paper") }];
+        for class in ["kindle", "feed"] {
+            let fr = ElFrame::new(class);
+            assert_eq!(fuel(&fr, &at("yard", worn())), (false, Some("no_fuel".into())), "{class}");
+            assert_eq!(fuel(&fr, &at("yard", vec![item(1, "paper")])), (true, None), "{class}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod society_tests {
+    use super::*;
+    use we_core::id::{CreatureId, ItemId, PersonId, PlaceId};
+
+    const ME: ActorId = ActorId::Person(PersonId(1));
+    const OTHER: ActorId = ActorId::Person(PersonId(2));
+    const THIRD: ActorId = ActorId::Person(PersonId(3));
+
+    /// No offence at all.
+    const NONE: [(OffenceKind, Option<EntityId>); 0] = [];
+
+    fn thing(n: u64) -> EntityId {
+        EntityId::Item(ItemId(n))
+    }
+
+    fn item(n: u64, spec: &str, owner: Option<ActorId>) -> ElItem {
+        ElItem { owner, ..ElItem::of(thing(n), spec, None, 1.0) }
+    }
+
+    /// At a place of 'place_owner' with these things in the hands.
+    fn at_place(place_owner: Option<ActorId>, held: Vec<ElItem>) -> ElFacts {
+        let mut f = ElFacts::human(ME);
+        f.at = Some(EntityId::Place(PlaceId(4)));
+        f.place_owner = place_owner;
+        f.held = held;
+        f
+    }
+
+    fn named(class: &str, role: &str, id: EntityId) -> ElFrame {
+        let mut fr = ElFrame::new(class);
+        fr.destination_person = role == "destination" && matches!(id, EntityId::Actor(_));
+        fr.roles.insert(role.into(), id);
+        fr
+    }
+
+    /// The offences the act leaves to the law, beside those the core tags; every label of the ruling keeps its row.
+    fn offences(fr: &ElFrame, f: &ElFacts) -> Vec<(OffenceKind, Option<EntityId>)> {
+        let r = judge(fr, f).unwrap();
+        let o = outcome(fr, &r, Some(Degree::Success), f).unwrap();
+        let rows: Vec<&SocialQual> = o.effects.iter().filter_map(|e| if let MatEffect::Qual(q) = e { Some(q) } else { None }).collect();
+        assert_eq!(rows.iter().map(|q| q.key.clone()).collect::<Vec<_>>(), r.society);
+        rows.into_iter().filter_map(|q| q.offence.map(|k| (k, q.victim.clone()))).collect()
+    }
+
+    fn against(kind: OffenceKind, who: ActorId) -> (OffenceKind, Option<EntityId>) {
+        (kind, Some(EntityId::Actor(who)))
+    }
+
+    #[test]
+    fn fire_wrongs_the_owner_of_what_burns() {
+        let light = |spec: &str, owner: Option<ActorId>| {
+            let f = at_place(None, vec![item(1, "flint_steel", Some(ME)), item(2, spec, owner)]);
+            let fr = named("set_fire", "patient", thing(2));
+            let c = &data().classes["el.set_fire"];
+            (core_offences(c, &bind(&fr, &f), &f), offences(&fr, &f))
+        };
+        for owner in [Some(ME), None] {
+            assert_eq!(light("torch", owner), (vec![], vec![]), "{owner:?}");
+        }
+        // The core has the arson of another's thing: here is only the damage.
+        assert_eq!(light("firewood", Some(OTHER)), (vec![(OffenceKind::Arson, OTHER)], vec![against(OffenceKind::Damaged, OTHER)]));
+
+        // The core knows no owner of a place, so both are said here.
+        let burn = |owner: Option<ActorId>| {
+            let mut f = at_place(owner, vec![item(1, "flint_steel", Some(ME))]);
+            // The stack that lies there.
+            f.laid_fuel = true;
+            offences(&named("set_fire", "patient", EntityId::Place(PlaceId(4))), &f)
+        };
+        assert_eq!(burn(Some(OTHER)), [against(OffenceKind::Arson, OTHER), against(OffenceKind::Damaged, OTHER)]);
+        assert_eq!(burn(Some(ME)), NONE);
+        assert_eq!(burn(None), NONE);
+    }
+
+    #[test]
+    fn water_is_stolen_only_from_its_owner() {
+        let draw = |place: Option<ActorId>, mug: ActorId, well: bool| {
+            let mut f = at_place(place, vec![item(1, "mug", Some(mug))]);
+            if well {
+                f.water_near = Some("well".into());
+            } else {
+                f.env.rain_mm = 40.0;
+            }
+            offences(&ElFrame::new("draw_water"), &f)
+        };
+        // Rain is nobody's, at whose place it may fall.
+        for place in [None, Some(ME), Some(OTHER)] {
+            assert_eq!(draw(place, ME, false), NONE, "{place:?}");
+        }
+        assert_eq!(draw(None, ME, true), NONE);
+        assert_eq!(draw(Some(ME), ME, true), NONE);
+        assert_eq!(draw(Some(OTHER), ME, true), [against(OffenceKind::Stole, OTHER)]);
+        // His mug was taken too: the core has that theft, and one act robs him once.
+        assert_eq!(draw(Some(OTHER), OTHER, true), NONE);
+        assert_eq!(draw(Some(OTHER), THIRD, true), [against(OffenceKind::Stole, OTHER)]);
+
+        // Out of another's barrel, at a place of nobody.
+        let mut f = at_place(None, vec![item(1, "mug", Some(ME))]);
+        f.near.push(item(2, "barrel", Some(OTHER)));
+        f.water_near = Some("well".into());
+        assert_eq!(offences(&named("draw_water", "source", thing(2)), &f), [against(OffenceKind::Stole, OTHER)]);
+    }
+
+    #[test]
+    fn land_is_trespassed_on_only_when_it_is_anothers() {
+        let build = |owner: Option<ActorId>| {
+            let mut f = at_place(owner, Vec::new());
+            f.materials = ElFacts::place_materials("forest", None, false);
+            offences(&ElFrame::new("build_shelter"), &f)
+        };
+        assert_eq!(build(None), NONE);
+        assert_eq!(build(Some(ME)), NONE);
+        assert_eq!(build(Some(OTHER)), [against(OffenceKind::Trespassed, OTHER), against(OffenceKind::Stole, OTHER)]);
+
+        let shelter = |owner: Option<ActorId>| offences(&ElFrame::new("shelter"), &at_place(owner, Vec::new()));
+        assert_eq!(shelter(Some(ME)), NONE);
+        assert_eq!(shelter(Some(OTHER)), [against(OffenceKind::Trespassed, OTHER)]);
+
+        // Two labels of one kind (water rights and land use) are one offence.
+        let mut f = at_place(Some(OTHER), Vec::new());
+        f.materials.insert("stones".into());
+        f.water_near = Some("stream".into());
+        assert_eq!(offences(&ElFrame::new("dam"), &f), [against(OffenceKind::Trespassed, OTHER)]);
+    }
+
+    /// The trespass is against the owner of the place he shelters in, not of the one he leaves.
+    #[test]
+    fn shelter_elsewhere_trespasses_on_the_place_it_goes_to() {
+        let go = |to: u64, from: Option<ActorId>, dest: Option<ActorId>| {
+            let mut f = at_place(from, Vec::new());
+            f.dest_owner = dest;
+            let fr = named("shelter", "destination", EntityId::Place(PlaceId(to)));
+            (judge(&fr, &f).unwrap().society, offences(&fr, &f))
+        };
+        let trespass = |who: ActorId| (vec!["trespass".to_string()], vec![against(OffenceKind::Trespassed, who)]);
+        // Out of another's home to his own, or to the street.
+        assert_eq!(go(5, Some(OTHER), Some(ME)), (vec![], vec![]));
+        assert_eq!(go(5, Some(OTHER), None), (vec![], vec![]));
+        // From the street, or from his own home, into another's.
+        assert_eq!(go(5, None, Some(OTHER)), trespass(OTHER));
+        assert_eq!(go(5, Some(ME), Some(OTHER)), trespass(OTHER));
+        // From the home of one into that of another.
+        assert_eq!(go(5, Some(OTHER), Some(THIRD)), trespass(THIRD));
+        // The place where he already is, named as the destination.
+        assert_eq!(go(4, Some(OTHER), None), trespass(OTHER));
+        assert_eq!(go(4, Some(ME), None), (vec![], vec![]));
+    }
+
+    /// The cap is that of the place he shelters in: a roof he leaves does not help, and one he goes to does.
+    #[test]
+    fn shelter_elsewhere_is_capped_by_the_cover_of_the_place_it_goes_to() {
+        let cap = |to: u64, indoors: bool, dest_cover: Option<bool>| {
+            let mut f = at_place(None, Vec::new());
+            f.env.indoors = indoors;
+            f.dest_cover = dest_cover;
+            judge(&named("shelter", "destination", EntityId::Place(PlaceId(to))), &f).unwrap().cap
+        };
+        assert_eq!(cap(5, false, Some(true)), None);
+        assert_eq!(cap(5, true, Some(false)), Some(ElGrade::Partial));
+        assert_eq!(cap(5, true, None), Some(ElGrade::Partial), "cover nobody has stated is not granted");
+        // The place where he already is, named as the destination.
+        assert_eq!(cap(4, true, None), None);
+        assert_eq!(cap(4, false, None), Some(ElGrade::Partial));
+    }
+
+    #[test]
+    fn only_another_person_is_insulted_by_the_water() {
+        let pour = |on: ActorId| {
+            let mut mug = item(1, "mug", Some(ME));
+            mug.fill_water_kg = Some(0.3);
+            offences(&named("pour", "destination", EntityId::Actor(on)), &at_place(None, vec![mug]))
+        };
+        assert_eq!(pour(OTHER), [against(OffenceKind::Insulted, OTHER)]);
+        assert_eq!(pour(ME), NONE);
+        assert_eq!(pour(ActorId::Creature(CreatureId(5))), NONE);
+    }
+
+    /// A label of the table that is an offence has a rule in 'wronged': none is dropped unsaid.
+    #[test]
+    fn every_offence_label_of_the_table_has_somebody_it_can_wrong() {
+        let mut f = at_place(Some(OTHER), vec![item(1, "firewood", Some(OTHER))]);
+        f.water_near = Some("well".into());
+        let mut fr = named("pour", "destination", EntityId::Actor(OTHER));
+        fr.roles.insert("patient".into(), thing(1));
+        for (id, c) in &data().classes {
+            for s in &c.society {
+                let label = match s.as_str() {
+                    "insult_if_person" => "insult",
+                    "trespass_if_owned" => "trespass",
+                    o => o,
+                };
+                assert_eq!(wronged(label, &fr, &f).is_some(), offence_of(label).is_some(), "{id}: {label}");
+            }
+        }
     }
 }

@@ -145,6 +145,11 @@ pub struct MaterialFamily {
     residue: Mutex<Vec<Residue>>,
     errors: Mutex<Vec<StageError>>,
     land: Mutex<crate::land::LandStore>,
+    /// [NEW] A stored state that did not decode, kept as it was so that taking the state back
+    /// ('ActFamily::state') does not lose it.
+    undecoded: Mutex<Option<we_contracts::simple::SimpleValue>>,
+    /// [NEW] The last encode or decode failure of the family state ('take_state_fault').
+    state_fault: Mutex<Option<String>>,
 }
 
 impl Clone for MaterialFamily {
@@ -158,6 +163,8 @@ impl Clone for MaterialFamily {
             residue: Mutex::new(lock(&self.residue).clone()),
             errors: Mutex::new(lock(&self.errors).clone()),
             land: Mutex::new(lock(&self.land).clone()),
+            undecoded: Mutex::new(lock(&self.undecoded).clone()),
+            state_fault: Mutex::new(lock(&self.state_fault).clone()),
         }
     }
 }
@@ -280,6 +287,8 @@ impl MaterialFamily {
             residue: Mutex::new(Vec::new()),
             errors: Mutex::new(Vec::new()),
             land: Mutex::new(crate::land::LandStore::default()),
+            undecoded: Mutex::new(None),
+            state_fault: Mutex::new(None),
         })
     }
 
@@ -292,7 +301,9 @@ impl MaterialFamily {
     }
 
     /// [NEW] Stage typed facts for the next act of 'typed.actor()' in class 'cls'. Refused when the
-    /// class is not this family's or the payload belongs to another family. A second stage for the
+    /// class is not this family's or the payload belongs to another family, and while the stored
+    /// family state is one that did not decode: 'ActFamily::state' then gives that stored value
+    /// back, so what the act wrote to the empty store would be lost (DECISIONS 48). A second stage for the
     /// same actor and class replaces the first. The act number comes with the outcome hook, so the
     /// dice, 'MadeKey.n' and the wound n of the staged act are those of 'ActLogEntry.n'.
     pub fn stage(&self, cls: &ClassId, typed: Typed) -> Result<(), String> {
@@ -301,6 +312,9 @@ impl MaterialFamily {
         }
         if typed.family() != self.id.as_str() {
             return Err(format!("{} facts staged on {}", typed.family(), self.id));
+        }
+        if lock(&self.undecoded).is_some() {
+            return Err(format!("{}: the stored land store does not decode", self.id));
         }
         lock(&self.stage).insert((cls.clone(), typed.actor()), Staged { typed });
         Ok(())
@@ -383,8 +397,9 @@ impl MaterialFamily {
         lock(&self.land).clone()
     }
 
-    /// Replace the land store (a loaded save).
+    /// Replace the land store (a loaded save). A stored state that did not decode is given up for it.
     pub fn set_land_store(&self, store: crate::land::LandStore) {
+        *lock(&self.undecoded) = None;
         *lock(&self.land) = store;
     }
 
@@ -397,19 +412,31 @@ impl MaterialFamily {
     /// ticked once, in order (at most MAX_CATCHUP_DAYS), with the adapter's root stream. 'now_h'
     /// is the world hour at 'day' (earlier days are ticked at their own hour, 24 h apart).
     /// 'weather(place, d)' is asked for each replayed day 'd', so a gap across seasons uses
-    /// each day's own weather.
+    /// each day's own weather. A place (of a plot, a trap) whose weather is unknown (None) on a day is left
+    /// as it was and loses that day; the others are ticked. When there are plots and no place at all has known
+    /// weather, the day is not ticked, nor any day after it: the store stays at the last day it could run and
+    /// catches up on a later call. So nothing runs on made-up weather.
     /// Returns the number of days ticked; 0 when the store is current or ahead.
-    pub fn daily_to(&self, day: i64, weather: &dyn Fn(&we_contracts::actions::TargetRef, i64) -> crate::land::DayWeather, now_h: f64) -> u32 {
+    pub fn daily_to(&self, day: i64, weather: &dyn Fn(&we_contracts::actions::TargetRef, i64) -> Option<crate::land::DayWeather>, now_h: f64) -> u32 {
         let mut st = lock(&self.land);
         let first = st.last_day.map_or(day, |d| (d + 1).max(day - MAX_CATCHUP_DAYS + 1));
         let mut n = 0u32;
         for d in first..=day {
             let h = now_h - (day - d) as f64 * 24.0;
             let w = |p: &we_contracts::actions::TargetRef| weather(p, d);
-            crate::land::daily(&mut st, d, &w, self.root, h);
+            // A day on which no place has known weather does not run, nor any day after it.
+            if crate::land::daily(&mut st, d, &w, self.root, h).is_err() {
+                break;
+            }
             n += 1;
         }
         n
+    }
+
+    /// [NEW] What went wrong the last time the stored family state was taken from or handed to
+    /// this adapter (`ActFamily::state` / `load_state`); taken by the caller.
+    pub fn take_state_fault(&self) -> Option<String> {
+        lock(&self.state_fault).take()
     }
 
     /// The staging the judge, cost and MET hooks work with. These hooks are not told the actor. When the
@@ -428,14 +455,24 @@ impl MaterialFamily {
         }
     }
 
+    /// The family judge on a staged act. A land act that goes on with the actor's work asks for no check:
+    /// the degree of that work is rolled once ('kept_land_degree').
     fn typed_verdict(&self, s: &Staged) -> Result<TypedVerdict, FamRefusal> {
         let land = lock(&self.land);
-        judge_typed(&s.typed, Some(&land))
+        let mut v = judge_typed(&s.typed, Some(&land))?;
+        if kept_land_degree(&s.typed, &land).is_some() {
+            v.check = None;
+        }
+        Ok(v)
     }
 
     /// Resolve a staged act, act number 'n': family outcome, lowered effects to 'out' (time is already
-    /// charged by the pipeline), the rest kept as a residue. An act the family engine cannot resolve has no effects
-    /// and is kept as a 'StageError'. The staging is consumed.
+    /// charged by the pipeline), the rest kept as a residue. For LAND_ANIMALS and ELEMENTS the state, thing and
+    /// move effects of the core outcome (for LAND_ANIMALS also what it drops) give way to those of the land
+    /// engine and of the element ports (DECISIONS 43). An act the family engine cannot resolve has no effects
+    /// and is kept as a 'StageError'. The staging is consumed. The first act that writes to a land store no day has
+    /// ticked yet dates it: the tick of the act's own day was at its midnight, so the days due start with the
+    /// next one.
     fn staged_outcome(&self, plan: &Plan, degree: Degree, s: Staged, n: u64, out: &mut Vec<ActEffect>) {
         let me = s.typed.actor();
         let rolled = match self.typed_verdict(&s) {
@@ -445,7 +482,13 @@ impl MaterialFamily {
         let dice = KeyedDice::new(self.root, me, n);
         let resolved = {
             let mut land = lock(&self.land);
-            outcome_typed(&s.typed, rolled.then_some(degree), &dice, Some(&mut land))
+            let done = outcome_typed(&s.typed, rolled.then_some(degree), &dice, Some(&mut land));
+            if let Typed::Land { facts, .. } = &s.typed {
+                if land.last_day.is_none() && *land != crate::land::LandStore::default() {
+                    land.last_day = Some(facts.day);
+                }
+            }
+            done
         };
         lock(&self.stage).remove(&(plan.frame.cls.clone(), me));
         let effects = match resolved {
@@ -455,6 +498,31 @@ impl MaterialFamily {
                 return;
             }
         };
+        match self.id.as_str() {
+            // What the primitives alone would do to the things is not what field work does to them: a
+            // guided spade is not led, thrown seed is sown and not dropped, cut corn is made below. The release
+            // of a plan comes after the whole job, which takes many acts: the tool and the seed stay in hand.
+            LAND => out.retain(|e| {
+                !matches!(
+                    e,
+                    ActEffect::StateChange { .. } | ActEffect::Made { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } | ActEffect::Obligation { .. } | ActEffect::Drop { .. }
+                )
+            }),
+            // The ports own fire, water and works: lit wood is a fire of its place and no burning log, and
+            // laid fuel is used up. What the hands take and let go stays, and so does where a carried
+            // vessel ends up, which its port leaves to the bearer. The plan of 'el.dry' ends in 'wear', and the
+            // core takes a thing in the hand for that: a worn shirt dries on the body.
+            ELEMENTS => {
+                let (carried, dried) = (plan.frame.cls.as_str() == "el.carry_water", plan.frame.cls.as_str() == "el.dry");
+                out.retain(|e| match e {
+                    ActEffect::StateChange { .. } | ActEffect::Made { .. } => false,
+                    ActEffect::MoveEntity { .. } => carried,
+                    ActEffect::Hold { .. } => !dried,
+                    _ => true,
+                });
+            }
+            _ => {}
+        }
         let l = lower_all(&effects, n, me);
         out.extend(l.act.into_iter().filter(|e| !matches!(e, ActEffect::Time { .. })));
         if !l.rest.is_empty() {
@@ -612,6 +680,18 @@ impl MaterialFamily {
     }
 }
 
+/// The degree a land act goes on with: the store holds the actor's work of the same class on the same patient,
+/// and s12 3.6.2 run_step rolls once for the whole of it. None for a new work, or one without a check.
+fn kept_land_degree(t: &Typed, land: &crate::land::LandStore) -> Option<Degree> {
+    let Typed::Land { frame, facts, .. } = t else { return None };
+    let going = land.procs.get(&facts.actor.id)?;
+    let r = crate::land::judge(frame, facts, land).ok()?;
+    if going.cls != r.class || going.patient != r.patient {
+        return None;
+    }
+    going.degree.and_then(Degree::from_value)
+}
+
 fn is_beast(f: &Facts) -> bool {
     f.species.hands == 0 && !f.species.speech
 }
@@ -669,6 +749,26 @@ impl ActFamily for MaterialFamily {
         }
         Some(r)
     }
+    /// LAND_ANIMALS judges a staged act itself: its steps are written for a plot ("control the plough", "deform
+    /// the ground"), and neither the plot nor a guided plough is a thing whose props the core primitives could
+    /// ask for. The land engine has judged tools, light, ground and crop on typed facts. ELEMENTS does too: the
+    /// water drawn and poured and the fire fanned or put out are no things of the facts either. Of the hands the
+    /// engines know only how many the species has and, for work with bare hands, that one is free; hurt and
+    /// lost hands are checked by the core ('judge_family_plan') for the classes that use hands ('uses_hands').
+    fn judges_alone(&self, plan: &Plan, facts: &Facts) -> bool {
+        matches!(self.id.as_str(), LAND | ELEMENTS) && self.find_staged(plan, facts).is_some()
+    }
+    /// The hands count of the class in its table (s12 3.5.1: `el.dry` and `el.extinguish` have 0). Their plans
+    /// still list steps of the hands, which 'plan_bound' keeps only when they apply.
+    fn uses_hands(&self, plan: &Plan) -> bool {
+        self.meta.get(&plan.frame.cls).is_none_or(|m| m.hands > 0)
+    }
+    /// LAND_ANIMALS: a staged act that goes on with the actor's work has the degree of that work, so what is
+    /// reported is what the land engine does.
+    fn kept_degree(&self, plan: &Plan, facts: &Facts) -> Option<Degree> {
+        let s = self.find_staged(plan, facts)?;
+        kept_land_degree(&s.typed, &lock(&self.land))
+    }
     fn cost_extra(&self, plan: &Plan, facts: &Facts, base_s: f64) -> f64 {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return base_s };
         if let Some(s) = self.find_staged(plan, facts) {
@@ -720,6 +820,65 @@ impl ActFamily for MaterialFamily {
             s += 1;
         }
         s
+    }
+    /// LAND_ANIMALS keeps its land store (plots, herds, traps, the last ticked day) in the world
+    /// state: NULL while it is empty, so a world that never used the land saves as before. The
+    /// other families keep nothing. An encode failure (a non-finite number in the store) is a
+    /// fault and gives None, so the store keeps the state it had.
+    fn state(&self) -> Option<we_contracts::simple::SimpleValue> {
+        if self.id.as_str() != LAND {
+            return None;
+        }
+        if let Some(raw) = lock(&self.undecoded).clone() {
+            return Some(raw);
+        }
+        let land = lock(&self.land);
+        if *land == crate::land::LandStore::default() {
+            return Some(we_contracts::simple::SimpleValue::NULL);
+        }
+        match we_contracts::simple::SimpleValue::of(&*land) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                *lock(&self.state_fault) = Some(format!("{}: land store does not encode: {e}", self.id));
+                None
+            }
+        }
+    }
+    /// LAND_ANIMALS: the stored land store (NULL = empty). A stored state that does not decode
+    /// is a fault: the adapter gives the stored value back unchanged, and until a state that decodes
+    /// is loaded it stages no act ('stage') and ticks no day ('daily') (DECISIONS 48).
+    fn load_state(&self, state: &we_contracts::simple::SimpleValue) {
+        if self.id.as_str() != LAND {
+            return;
+        }
+        *lock(&self.undecoded) = None;
+        if state.is_null() {
+            *lock(&self.land) = crate::land::LandStore::default();
+            return;
+        }
+        match serde_json::from_value::<crate::land::LandStore>(state.get().clone()) {
+            Ok(st) => *lock(&self.land) = st,
+            Err(e) => {
+                *lock(&self.land) = crate::land::LandStore::default();
+                *lock(&self.undecoded) = Some(state.clone());
+                *lock(&self.state_fault) = Some(format!("{}: stored land store does not decode: {e}", self.id));
+            }
+        }
+    }
+    /// LAND_ANIMALS: the land tick up to the day ('daily_to'), with the day weather of the world
+    /// and the hour of 'ctx.now'. An empty store has nothing to tick and stays empty (its
+    /// state NULL), so a world that never used the land saves as before; its first tick is that of the
+    /// day after its first act. A stored state that did not decode is not ticked either: the store
+    /// here is not the world's.
+    fn daily(&self, ctx: &we_acts::DailyCtx<'_>) {
+        if self.id.as_str() != LAND || lock(&self.undecoded).is_some() || self.land_is_empty() {
+            return;
+        }
+        let weather = |p: &we_contracts::actions::TargetRef, d: i64| {
+            ctx.world.weather(p, d).map(|w| crate::land::DayWeather { t_c: w.t_c, rain_mm: w.rain_mm, density: w.density })
+        };
+        let now_h = ctx.now.minute().0 as f64 / 60.0;
+        self.daily_to(ctx.day, &weather, now_h);
     }
     fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, actor: ActorId, n: u64, out: &mut Vec<ActEffect>) {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return };
@@ -1022,6 +1181,109 @@ mod tests {
         let mut out = vec![made.clone()];
         fam.outcome_extra(&plan, Degree::Fumble, &facts, person(7), 12, &mut out);
         assert_eq!(out, vec![made, wound]);
+    }
+
+    /// A roller that counts its rolls and gives the degree set last.
+    struct Counted {
+        degree: std::cell::Cell<Degree>,
+        rolls: std::cell::Cell<u32>,
+    }
+    impl we_acts::SkillPort for Counted {
+        fn roll(&self, _: &we_acts::RollSpec) -> we_acts::Rolled {
+            self.rolls.set(self.rolls.get() + 1);
+            we_acts::Rolled::Degree(self.degree.get())
+        }
+    }
+
+    const FIELD: we_contracts::actions::TargetRef = we_contracts::actions::TargetRef::Place(PlaceId(7));
+
+    /// A staged land act of person 7 on the field on a day, with one thing in his hand.
+    fn field_act(class: &str, held: Option<crate::land::LaItem>, day: i64) -> Typed {
+        use crate::land::{LaActor, LaFacts, LaFrame, LaPlace};
+        let mut facts = LaFacts::new(LaActor::human(person(7)), LaPlace::field(FIELD));
+        facts.held.extend(held);
+        facts.day = day;
+        Typed::Land { frame: LaFrame::new(class), facts, seconds: Some(3600.0) }
+    }
+
+    /// Two steps of one field work through the act pipeline, the second with a roller that would give a
+    /// failure. The thing 'spec' is in the hand and named in 'role'. Returns the two reports, the land store
+    /// after each and the number of rolls.
+    fn two_steps(class: &str, spec: &str, kg: f64, role: Role, tilled: f64) -> (Vec<(we_acts::AttemptReport, crate::land::LandStore)>, u32) {
+        use we_acts::{ActsStore, AttemptCtx, JudgeRules};
+        use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
+        use we_contracts::actions::TargetRef;
+        use we_contracts::scales::{EntityKind, FrameSource};
+        let fam = MaterialFamily::land().unwrap();
+        let cat = catalog(std::slice::from_ref(&fam)).unwrap();
+        let mut reg = Families::new();
+        reg.register(&fam).unwrap();
+        let thing = TargetRef::Item(we_core::id::ItemId(1));
+        let facts = we_acts::human_facts().with_entity(thing.clone(), EntityFacts { held: true, ..we_acts::entity(EntityKind::Thing, &["grabbable"]) });
+        let cls = ClassId::new(format!("land.{class}")).unwrap();
+        let frame = ActFrame { cls: cls.clone(), lemma: None, roles: [(role, RoleFill::Entity(thing.clone()))].into_iter().collect(), unbound: vec![], source: FrameSource::Free };
+        let roller = Counted { degree: std::cell::Cell::new(Degree::Great), rolls: std::cell::Cell::new(0) };
+        let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+        let mut store = ActsStore::new();
+        fam.with_land(|l| l.plot(&FIELD).tilled = tilled);
+        store.family_state.insert(fam.id(), fam.state().unwrap());
+        let mut ids = we_core::id::IdAlloc::default();
+        let mut steps = Vec::new();
+        for degree in [Degree::Great, Degree::from_value(-2).unwrap()] {
+            roller.degree.set(degree);
+            fam.stage(&cls, field_act(class, Some(crate::land::LaItem::new(thing.clone(), spec, kg)), 0)).unwrap();
+            let rep = store.attempt(&ctx, &mut ids, person(7), &facts, &frame);
+            assert!(rep.ledger.ok, "{class}: {:?}", rep.ledger);
+            steps.push((rep, serde_json::from_value(store.family_state[&fam.id()].get().clone()).unwrap()));
+        }
+        (steps, roller.rolls.get())
+    }
+
+    /// The release of a land plan comes after the whole job (s12 3.6.2 run_step drops nothing): the spade and
+    /// the rest of the seed stay in the hand for the next step.
+    #[test]
+    fn a_land_step_leaves_the_tool_and_the_seed_in_the_hand() {
+        for (class, spec, kg, role, tilled) in [("plow", "spade", 2.0, Role::Instrument, 0.0), ("sow", "wheat", 50.0, Role::Material, 1.0)] {
+            for (rep, _) in two_steps(class, spec, kg, role, tilled).0 {
+                assert!(!rep.effects.iter().any(|e| matches!(e, ActEffect::Drop { .. })), "{class}: {:?}", rep.effects);
+            }
+        }
+    }
+
+    /// s12 3.6.2 run_step: the check is rolled once per work. The next step of the same work makes no roll and
+    /// reports the degree the land engine works with.
+    #[test]
+    fn a_continued_land_work_keeps_its_degree() {
+        let (steps, rolls) = two_steps("plow", "spade", 2.0, Role::Instrument, 0.0);
+        assert_eq!(rolls, 1);
+        let tilled: Vec<f64> = steps.iter().map(|(_, l)| l.plots[&FIELD].tilled).collect();
+        assert!(tilled[0] > 0.0 && (tilled[1] - 2.0 * tilled[0]).abs() < 1e-9, "{tilled:?}");
+        for (rep, land) in &steps {
+            assert!(rep.observation.done, "{:?}", rep.observation);
+            assert_eq!(rep.ledger.degree, Some(Degree::Great));
+            assert_eq!(land.procs[&person(7)].degree, Some(Degree::Great.value()));
+        }
+    }
+
+    /// The first act that writes to the land store dates it, so a gap right after it is caught up in full; an
+    /// act that wrote nothing leaves the store empty.
+    #[test]
+    fn the_first_land_act_dates_the_store() {
+        let fam = MaterialFamily::land().unwrap();
+        let cls = ClassId::new("land.plow").unwrap();
+        let plan = Plan { frame: we_contracts::acts::ActFrame { cls: cls.clone(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free }, steps: vec![] };
+        let plow = |class: &str, held: Option<crate::land::LaItem>| {
+            fam.stage(&cls, field_act(class, held, 5)).unwrap();
+            fam.outcome_extra(&plan, Degree::Great, &we_acts::human_facts(), person(7), 1, &mut Vec::new());
+        };
+        // Nothing to reap: the engine refuses.
+        plow("reap", None);
+        assert!(fam.land_is_empty(), "{:?}", fam.land_store());
+        plow("plow", Some(crate::land::LaItem::new(we_contracts::actions::TargetRef::Item(we_core::id::ItemId(1)), "spade", 2.0)));
+        assert_eq!(fam.land_store().last_day, Some(5));
+        let weather = |_: &we_contracts::actions::TargetRef, _: i64| Some(crate::land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
+        assert_eq!(fam.daily_to(105, &weather, 2520.0), 100);
+        assert_eq!(fam.land_store().last_day, Some(105));
     }
 
     #[test]

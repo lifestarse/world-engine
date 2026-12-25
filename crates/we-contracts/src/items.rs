@@ -157,7 +157,8 @@ pub struct Item {
     /// Insulation, clo (ISO 9920), >= 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clo: Option<f64>,
-    /// kg water held when soaked, >= 0.
+    /// The water in the thing now, kg, >= 0; valid while its state is Wet. None on a wet thing: the amount
+    /// is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soak: Option<f64>,
     /// Hands needed 0..=2.

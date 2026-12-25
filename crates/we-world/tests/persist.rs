@@ -166,6 +166,17 @@ fn rewrite_snapshot(store: MemStore, change: impl FnOnce(&mut serde_json::Value)
     r.into_store()
 }
 
+/// Opening `store` is a version mismatch that names snapshot format `format` and that of this build.
+fn refused_as_format(format: u32, store: MemStore) {
+    match Engine::open(store, None) {
+        Err(LoadError::VersionMismatch { save, engine }) => {
+            assert_eq!(save, format!("snapshot format {format}"));
+            assert_eq!(engine, format!("snapshot format {}", we_world::engine::SNAPSHOT_FORMAT));
+        }
+        other => panic!("expected the format refusal, got {:?}", other.map(|_| ())),
+    }
+}
+
 #[test]
 fn a_format_3_save_is_refused_by_its_format() {
     let mut e = bare(85, 4);
@@ -192,20 +203,13 @@ fn a_format_3_save_is_refused_by_its_format() {
     let again = Engine::open(now, None).unwrap();
     assert_eq!(again.god().state().acts.traces.len(), 1);
 
-    let refused = |store: MemStore| match Engine::open(store, None) {
-        Err(LoadError::VersionMismatch { save, engine }) => {
-            assert_eq!(save, "snapshot format 3");
-            assert_eq!(engine, format!("snapshot format {}", we_world::engine::SNAPSHOT_FORMAT));
-        }
-        other => panic!("expected the format refusal, got {:?}", other.map(|_| ())),
-    };
     // Every field still decodes: only the number refuses it.
-    refused(rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(3)));
+    refused_as_format(3, rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(3)));
     // A damaged snapshot of this build's format is no version mismatch.
     let damaged = Engine::open(rewrite_snapshot(base.clone(), |v| v["state"] = serde_json::json!("damaged")), None).map(|_| ());
     assert!(matches!(damaged, Err(LoadError::Snapshot(_))), "{damaged:?}");
     // As format 3 wrote a trace, without its key and sense: the format is named, not the missing field.
-    refused(rewrite_snapshot(base, |v| {
+    refused_as_format(3, rewrite_snapshot(base, |v| {
         v["format"] = serde_json::json!(3);
         let mut old = traces.clone();
         for list in old["by_place"].as_object_mut().unwrap().values_mut() {
@@ -214,6 +218,80 @@ fn a_format_3_save_is_refused_by_its_format() {
             }
         }
         v["state"]["acts"]["traces"] = old;
+    }));
+}
+
+/// Format 11 is the layout before the land store, the element store and the doer and place of a
+/// deferred port call. The number is written out, so the test stays about that layout when the format moves on.
+#[test]
+fn a_format_11_save_is_refused_by_its_format() {
+    use we_acts_material::elements::{self, PortCall};
+    use we_acts_material::route::{Deferred, ResidueRouter};
+    use we_acts_material::MatEffect;
+    let mut e = bare(87, 4);
+    e.run_until_decision(Span::hours(2)).unwrap();
+    e.close().unwrap();
+    let me = ActorId::Person(e.info().head.unwrap());
+    let place = e.god().state().whereabouts.place_of(me).unwrap();
+    let (plain, now) = (e.fingerprint().unwrap(), e.now());
+    let base = e.into_store();
+    // Nobody worked the land or lit a fire, so this save has no field that format 11 did not have:
+    // only the number can say that its log was made under other effect rules.
+    refused_as_format(11, rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(11)));
+
+    // The end of a long fanning, still held back.
+    let call = PortCall {
+        family: we_acts_material::common::ELEMENTS.into(),
+        port: "fire.fan".into(),
+        cls: "el.fan".into(),
+        actor: me,
+        place: Some(we_contracts::actions::TargetRef::Place(place)),
+        n: 0,
+        primitive: "exert_force".into(),
+        roles: Default::default(),
+        manner: None,
+        amount: None,
+        topic: None,
+        check: None,
+        degree: None,
+        grade: None,
+        seconds: None,
+        open: false,
+        method: None,
+        tool: None,
+        met: "light".into(),
+        met_detail: None,
+        physics: elements::data().world.physics.clone(),
+    };
+    let held = Deferred {
+        due_s: we_world::dispatch::clock_s(now) + 3600.0,
+        seq: 1,
+        k: 0,
+        actor: me,
+        class: we_contracts::keys::ClassId::new("el.fan").unwrap(),
+        attend: true,
+        effects: vec![MatEffect::Port(Box::new(call))],
+    };
+    let router = canon::to_value(&ResidueRouter { queue: vec![held] }).unwrap();
+    // In this build's format the save opens with the call in it.
+    let ours = rewrite_snapshot(base.clone(), |v| v["acts_ext"]["router"] = router.clone());
+    let again = Engine::open(ours, None).unwrap();
+    assert_ne!(again.fingerprint().unwrap(), plain, "the held call is part of the world");
+    // As format 11 wrote it, without its doer and place: the format is named, not the missing field.
+    let mut old = router;
+    let call = old
+        .pointer_mut("/queue/0/effects/0/port")
+        .and_then(|c| c.as_object_mut())
+        .expect("the held call");
+    for field in ["actor", "place"] {
+        call.remove(field).expect("a call has its doer and place");
+    }
+    let undecodable = rewrite_snapshot(base.clone(), |v| v["acts_ext"]["router"] = old.clone());
+    let undecodable = Engine::open(undecodable, None).map(|_| ());
+    assert!(matches!(undecodable, Err(LoadError::Snapshot(_))), "{undecodable:?}");
+    refused_as_format(11, rewrite_snapshot(base, |v| {
+        v["format"] = serde_json::json!(11);
+        v["acts_ext"]["router"] = old;
     }));
 }
 

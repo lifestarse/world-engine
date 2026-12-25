@@ -159,13 +159,17 @@ pub struct LaItem {
     /// Crop id of a seed item.
     pub crop: Option<String>,
     pub in_hand: bool,
+    /// A broken thing is no working tool (DECISIONS 40); as patient or material it stays what it is.
+    #[serde(default)]
+    pub broken: bool,
 }
 
 impl LaItem {
     pub fn new(id: EntityId, spec: &str, kg: f64) -> LaItem {
-        LaItem { id, spec: spec.into(), kind: None, kg, crop: None, in_hand: true }
+        LaItem { id, spec: spec.into(), kind: None, kg, crop: None, in_hand: true, broken: false }
     }
-    /// Tags: tool row, item kind, seed items, fodder.
+    /// Tags: tool row, item kind, seed items, fodder. What the thing is, whole or broken;
+    /// what it can do as a tool is in `tool_tags`.
     pub fn tags(&self) -> BTreeSet<String> {
         let d = data();
         let mut t: BTreeSet<String> = d.tools.tools.get(&self.spec).map(|x| x.tags.iter().cloned().collect()).unwrap_or_default();
@@ -188,10 +192,25 @@ impl LaItem {
         }
         t
     }
+    /// The tags the thing has as a tool: none when it is broken.
+    pub fn tool_tags(&self) -> BTreeSet<String> {
+        if self.broken {
+            return BTreeSet::new();
+        }
+        self.tags()
+    }
+    /// Quality as a tool (percent): a broken thing gives no bonus.
     pub fn quality(&self) -> f64 {
+        if self.broken {
+            return 0.0;
+        }
         data().tools.tools.get(&self.spec).map_or(0.0, |t| t.quality)
     }
+    /// Litres it holds as a vessel: None when it is broken or no vessel.
     pub fn cap_l(&self) -> Option<f64> {
+        if self.broken {
+            return None;
+        }
         data().tools.tools.get(&self.spec).and_then(|t| t.cap_l)
     }
     pub fn crop_id(&self) -> Option<String> {
@@ -289,11 +308,15 @@ pub struct Plot {
     pub cut: f64,
     pub owner: Option<ActorId>,
     pub watered: bool,
+    /// [NEW] The day the crop was first sown. A tick of that day or of an earlier one that comes late does not
+    /// touch the plot, so the crop never grows for days before it was in the ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sown_day: Option<i64>,
 }
 
 impl Default for Plot {
     fn default() -> Plot {
-        Plot { area_m2: PLOT_M2, tilled: 0.0, crop: None, sown: 0.0, density: 0.0, gdd: 0.0, ripe: false, weeds: 0.0, moisture: 0.5, loss: 0.0, cut: 0.0, owner: None, watered: false }
+        Plot { area_m2: PLOT_M2, tilled: 0.0, crop: None, sown: 0.0, density: 0.0, gdd: 0.0, ripe: false, weeds: 0.0, moisture: 0.5, loss: 0.0, cut: 0.0, owner: None, watered: false, sown_day: None }
     }
 }
 
@@ -557,10 +580,15 @@ fn hand_tag(t: &str) -> bool {
     data().tools.hands.tags.iter().any(|x| x == t)
 }
 
-/// pick_tool (s12 3.6.2).
+/// pick_tool (s12 3.6.2). A broken thing is no working tool (DECISIONS 40): named as the instrument
+/// it refuses the act, unnamed it is passed over.
 pub fn pick_tool(c: &LaClass, f: &LaFacts, crop_kind: Option<&str>, named: Option<&EntityId>) -> Result<Option<PickedTool>, &'static str> {
     if c.tools.is_empty() {
         return Ok(None);
+    }
+    // Neither another tool nor bare hands take the place of a broken thing that was named.
+    if named.and_then(|i| f.item(i)).is_some_and(|i| i.broken) {
+        return Err("no_tool");
     }
     let mut needs_draft = false;
     let mut best: Option<((u8, f64), PickedTool)> = None;
@@ -573,7 +601,7 @@ pub fn pick_tool(c: &LaClass, f: &LaFacts, crop_kind: Option<&str>, named: Optio
         let pick: Option<(Option<EntityId>, bool)> = if hand_tag(&alt.tag) {
             (c.body.hands == 0 || f.actor.free_hands >= 1).then_some((None, false))
         } else {
-            held.iter().find(|i| i.tags().contains(&alt.tag)).map(|i| (Some(i.id.clone()), Some(&i.id) == named))
+            held.iter().find(|i| i.tool_tags().contains(&alt.tag)).map(|i| (Some(i.id.clone()), Some(&i.id) == named))
         };
         let Some((item, is_named)) = pick else { continue };
         if alt.with_.as_deref() == Some("draft") && !f.creatures.iter().any(|cr| data().beasts.species.get(&cr.sp).is_some_and(|s| s.draft) && cr.alive && cr.dist_m <= 10.0) {
@@ -872,7 +900,13 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             owner = cc.owner;
         }
         LaRef::Trap(k) => owner = store.traps.get(k).ok_or_else(|| refuse("no_patient"))?.owner,
-        LaRef::Lot(k) => owner = store.lots.get(k).ok_or_else(|| refuse("no_patient"))?.owner,
+        LaRef::Lot(k) => {
+            owner = store.lots.get(k).ok_or_else(|| refuse("no_patient"))?.owner;
+            // The lot is the record of the grain; what is threshed are the sheaves themselves.
+            if ops::sheaves_at_hand(f).is_none() {
+                return Err(refuse("no_patient"));
+            }
+        }
         _ => {}
     }
     if owner.is_none() && patient.place_kind() && PLACE_OPS.contains(&c.op.as_str()) {

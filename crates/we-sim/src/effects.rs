@@ -84,6 +84,14 @@ fn mends(from: ItemState, to: ItemState) -> bool {
     from == ItemState::Broken && to == ItemState::Whole
 }
 
+/// Gives a thing the state an effect names. The effect does not say how much water is in the thing, so an
+/// amount known from before (`Item.soak`) ends here, also when a wet thing is wetted once more. Who knows
+/// the new amount writes it afterwards.
+fn set_state(it: &mut Item, to: ItemState) {
+    it.state = to;
+    it.soak = None;
+}
+
 /// The things of the world and the open states as the earlier effects of a batch leave them.
 struct Things<'a> {
     st: &'a WorldState,
@@ -146,7 +154,7 @@ impl<'a> Things<'a> {
                 if self.item(*item).is_some_and(|it| mends(it.state, *to)) {
                     self.attached.insert(*item, false);
                 }
-                self.change(*item, |it| it.state = *to);
+                self.change(*item, |it| set_state(it, *to));
                 self.open.insert(EntityId::Item(*item), None);
             }
             Effect::ItemMoved { item, to } => self.change(*item, |it| it.at = to.clone()),
@@ -453,7 +461,10 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                                 b.eat(kcal, 0.0);
                             }
                         }
-                        p.ext.last_meal = now;
+                        // Energy spent is no meal.
+                        if *delta > 0 {
+                            p.ext.last_meal = now;
+                        }
                     }
                     NeedKey::Thirst => {
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
@@ -462,7 +473,10 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                             let ml = b.needs.reserves.drink_to_satiety_ml(f64::from(*delta)).round();
                             b.drink(ml, false, false, &or.body);
                         }
-                        p.ext.last_drink = now;
+                        // Water lost is no drink.
+                        if *delta > 0 {
+                            p.ext.last_drink = now;
+                        }
                     }
                     NeedKey::Sleep => {
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
@@ -574,7 +588,7 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                     if mends(it.state, *to) {
                         st.attached.remove(item);
                     }
-                    it.state = *to;
+                    set_state(it, *to);
                 }
                 // One condition per thing: the newer closed state replaces an open key ("cut", then
                 // "wet"). Whether it is worn or attached is not a condition and stays (`Join`).
@@ -758,6 +772,30 @@ mod tests {
         Effect::EntityState { entity: EntityId::Item(item), from: from.map(key), to: key(to) }
     }
 
+    /// Only what is taken in sets the clock of the last meal and drink: what an act spends, or a row of nothing,
+    /// leaves the person as hungry and thirsty as he was. A full stomach still had its meal.
+    #[test]
+    fn a_need_that_is_spent_is_no_meal_and_no_drink() {
+        let or = WorldOracles::bare();
+        let (mut st, who, _) = world(&or);
+        let at = st.now;
+        let (now, then) = (at.minute().0, at.minute().0 - 480);
+        for (delta, taken) in [(0, false), (-300, false), (300, true)] {
+            for need in [NeedKey::Hunger, NeedKey::Thirst] {
+                let ext = &mut st.people.get_mut(who).expect("person").ext;
+                (ext.last_meal, ext.last_drink) = (then, then);
+                apply_effects(&mut st, &or, &[Effect::Need { who, need, delta }], None, at).expect("applied");
+                let ext = &st.people.get(who).expect("person").ext;
+                let want = match need {
+                    NeedKey::Hunger if taken => (now, then),
+                    NeedKey::Thirst if taken => (then, now),
+                    _ => (then, then),
+                };
+                assert_eq!((ext.last_meal, ext.last_drink), want, "{need:?} {delta}");
+            }
+        }
+    }
+
     fn state_of(st: &WorldState, item: ItemId) -> Option<&str> {
         st.entity_states.get(&EntityId::Item(item)).map(|k| k.as_str())
     }
@@ -837,6 +875,31 @@ mod tests {
         assert_eq!(state_of(&st, loaf), Some("half"));
         assert_eq!(st.items.get(loaf).map(|i| i.state), Some(ItemState::Wet), "an open state does not dry the thing");
         assert!(marked(&st, who));
+    }
+
+    /// A state effect does not say how much water there is: an old amount does not come back with `Wet`, and
+    /// more water on a wet thing makes it unknown. Effects of another kind leave the amount as it is.
+    #[test]
+    fn a_state_effect_ends_the_known_amount_of_water() {
+        let or = WorldOracles::bare();
+        let (mut st, _, loaf) = world(&or);
+        let at = st.now;
+        let record = |to| Effect::ItemState { item: loaf, from: None, to };
+        let water = |st: &WorldState| st.items.get(loaf).map(|i| (i.state, i.soak));
+        let wet_with = |st: &mut WorldState, kg: f64| {
+            let it = st.items.get_mut(loaf).expect("loaf");
+            (it.state, it.soak) = (ItemState::Wet, Some(kg));
+        };
+        wet_with(&mut st, 0.3);
+        apply_effects(&mut st, &or, &[Effect::ItemHidden { item: loaf, hidden: true }, open(loaf, None, "cut")], None, at).expect("hidden, cut");
+        assert_eq!(water(&st), Some((ItemState::Wet, Some(0.3))));
+        apply_effects(&mut st, &or, &[record(ItemState::Whole)], None, at).expect("dry");
+        assert_eq!(water(&st), Some((ItemState::Whole, None)));
+        apply_effects(&mut st, &or, &[record(ItemState::Wet)], None, at).expect("wet");
+        assert_eq!(water(&st), Some((ItemState::Wet, None)));
+        wet_with(&mut st, 0.3);
+        apply_effects(&mut st, &or, &[record(ItemState::Wet)], None, at).expect("wet again");
+        assert_eq!(water(&st), Some((ItemState::Wet, None)));
     }
 
     #[test]

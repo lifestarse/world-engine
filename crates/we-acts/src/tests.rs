@@ -1933,6 +1933,82 @@ fn mid_process_recheck_runs_family_judge_and_energy_is_wall_time() {
 }
 
 
+/// A family that judges its own plans, by the switch: the core asks for a deformable patient.
+struct Alone(Vec<ClassDef>, bool);
+impl Alone {
+    fn new(alone: bool) -> Alone {
+        let fam = FamilyId::new("alone").unwrap();
+        Alone(vec![ClassDef::new("till", &fam, "deform(patient=instrument)", 5.0).unwrap().durative()], alone)
+    }
+}
+impl ActFamily for Alone {
+    fn id(&self) -> FamilyId {
+        FamilyId::new("alone").unwrap()
+    }
+    fn classes(&self) -> &[ClassDef] {
+        &self.0
+    }
+    fn judges_alone(&self, _: &Plan, _: &Facts) -> bool {
+        self.1
+    }
+}
+
+/// DECISIONS 43: a plan the family judges itself is not refused by the needs of the core primitives, but
+/// the body gate and the presence of the named things still hold, at the start and while it runs.
+#[test]
+fn a_family_that_judges_alone_keeps_the_core_gate() {
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let f = kitchen();
+    let fr = frame("till", &[(Role::Instrument, item(2))]);
+    let try_it = |alone: bool, f: &Facts, fr: &ActFrame| {
+        let fam = Alone::new(alone);
+        let mut fams = Families::new();
+        fams.register(&fam).unwrap();
+        let c = fams.catalog().unwrap();
+        let a = ctx(&c, &fams, &roller, None, &[]);
+        let priced = ActsStore::price(&a, f, fr).is_some();
+        let rep = ActsStore::new().attempt(&a, &mut IdAlloc::default(), person(1), f, fr);
+        assert_eq!(priced, rep.ledger.ok, "the price and the attempt judge alike");
+        rep.ledger.refusal.map(|r| r.reason)
+    };
+    assert_eq!(try_it(false, &f, &fr), Some(RefuseReason::ThingUnfit), "a knife is not deformable");
+    assert_eq!(try_it(true, &f, &fr), None);
+    let mut asleep = f.clone();
+    asleep.body.asleep = true;
+    assert_eq!(try_it(true, &asleep, &fr), Some(RefuseReason::BodyDown));
+    let mut spent = f.clone();
+    spent.body.tired = 4;
+    assert_eq!(try_it(true, &spent, &fr), Some(RefuseReason::BodyTired));
+    let mut far = f.clone();
+    let knife = far.entities.get_mut(&item(2)).unwrap();
+    (knife.held, knife.reach) = (false, false);
+    assert_eq!(try_it(true, &far, &fr), Some(RefuseReason::ThingNoReach));
+
+    // while it runs the family no longer answers for the plan (its typed facts are used up): the process
+    // remembers how it was judged, also after a save.
+    let fam = Alone::new(true);
+    let later = Alone::new(false);
+    let (mut fams, mut fams_later) = (Families::new(), Families::new());
+    fams.register(&fam).unwrap();
+    fams_later.register(&later).unwrap();
+    let c = fams.catalog().unwrap();
+    let mut store = ActsStore::new();
+    let rep = store.attempt(&ctx(&c, &fams, &roller, Some(60.0), &[]), &mut IdAlloc::default(), person(1), &f, &fr);
+    let pid = rep.process.expect("a durative class is a process");
+    store.processes.get_mut(&pid).unwrap().need_s = 600.0;
+    let mut store: ActsStore = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
+    let rules = JudgeRules::default();
+    let world = World { facts: f.clone(), tempo: 1.0, obs: vec![] };
+    let reps = store.advance_processes_with(&c, &rules, Some(&fams_later), &world, Instant::at_minute(101), 60.0);
+    assert_eq!((reps[0].id, reps[0].state), (pid, ProcState::Going));
+    let mut gone = f;
+    gone.entities.remove(&item(2));
+    let world = World { facts: gone, tempo: 1.0, obs: vec![] };
+    let reps = store.advance_processes_with(&c, &rules, Some(&fams_later), &world, Instant::at_minute(102), 60.0);
+    assert_eq!(reps[0].state, ProcState::Stopped);
+    assert_eq!(reps[0].refused.as_ref().unwrap().reason, RefuseReason::ThingNotSeen);
+}
+
 // ------------------------------------------------------------------- integration v2: state and day
 
 /// A stateful family: every plow adds a plot; the day upkeep grows each plot by the day's rain.
@@ -1971,15 +2047,15 @@ impl ActFamily for Garden {
         if s.last_day.is_some_and(|d| d >= ctx.day) {
             return;
         }
-        let w = ctx.world.weather(&EntityId::Place(PlaceId(9)), ctx.day);
+        let Some(w) = ctx.world.weather(&EntityId::Place(PlaceId(9)), ctx.day) else { return };
         s.growth_mm += f64::from(s.plots) * w.rain_mm;
         s.last_day = Some(ctx.day);
     }
 }
 struct Rainy;
 impl DailyWorld for Rainy {
-    fn weather(&self, _: &EntityId, day: i64) -> DayWeatherView {
-        DayWeatherView { t_c: 12.0, rain_mm: if day % 2 == 0 { 3.0 } else { 1.0 }, density: BTreeMap::new() }
+    fn weather(&self, _: &EntityId, day: i64) -> Option<DayWeatherView> {
+        Some(DayWeatherView { t_c: 12.0, rain_mm: if day % 2 == 0 { 3.0 } else { 1.0 }, density: BTreeMap::new() })
     }
 }
 fn garden_of(store: &ActsStore) -> GardenState {

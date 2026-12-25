@@ -5,32 +5,54 @@
 //! the world builds here from its own stores and stages on the family adapter right before the
 //! attempt (`MaterialFamily::stage`; the social families in `super::social`).
 //!
-//! Families staged: food, craft, body care and trades. Elements (water, ice, ground, fires and
-//! air of a place) and land/animals (plots, herds and trees of the land store, which the world
-//! neither saves nor ticks with `MaterialFamily::daily_to`) are not.
+//! Families staged: food, craft, body care, trades and the field work of land/animals (its land
+//! store is the family state of `WorldState.acts`, saved with the world and ticked by the day
+//! upkeep, see `land_typed`) and elements (`super::elements_typed`).
+//!
+//! The fire an act lit at a place (`ElementStore.fires`) is a fire for every family: it cooks, it
+//! heats craft work, and the core steps that need a fire at the place find it. The hearths and
+//! lamps a scene derives for a room (`hearths::derive`) are not in the world state, and neither
+//! are ovens and forges: indoors an act that lacks a fire is not staged (`NO_HEARTH`). Outdoors
+//! there is no such fire, so there the act is staged and refused.
 //!
 //! Rule of this module: an act is staged only when the world holds every fact the typed engine
 //! reads for it, or when the engine reads a missing fact as unknown (body care and trades:
-//! "absent = unknown, never forbids"). A fact the world does not model (a hearth, a milk animal,
-//! lactation, a food the food table does not know) is never guessed: the act then takes the
+//! "absent = unknown, never forbids"). A fact the world does not model (a derived hearth, a milk
+//! animal, lactation, a food the food table does not know) is never guessed: the act then takes the
 //! generic path as before and the reason is recorded as a gap (`world.acts.typed`).
+use super::elements::ActFire;
 use super::residue::Staged;
 use crate::engine::Engine;
+use crate::surround;
 use std::collections::BTreeMap;
 use we_acts::{ActsCatalog, Facts, FamilyId};
 use we_acts_material::food::{self, FoodLabel, FoodState};
+use we_acts_material::land;
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill, SpeciesCaps};
 use we_contracts::effect::Effect;
 use we_contracts::items::Item;
 use we_contracts::keys::ClassId;
-use we_contracts::scales::{EntityKind, ItemKind, ItemState, Role};
+use we_contracts::scales::{EntityKind, ItemKind, ItemState, PlaceKind, Role, Surface};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 
 /// Why an act was not staged (the detail of the `world.acts.typed` gap).
 pub(crate) type NotStaged = String;
+
+/// Why an act that lacks a fire is not staged indoors.
+pub(crate) const NO_HEARTH: &str =
+    "no fire that an act lit burns here, and the hearth and lamps a scene derives for a room (hearths::derive) and the ovens and forges of a building are not in the world state";
+
+/// The key of an act-made fire in the heat tables of the food and craft families.
+const ACT_FIRE: &str = "campfire";
+
+/// Whether the place may have a fire the world does not know: a building may, open ground has only
+/// what acts lit there. An actor on the way is at no place, and his camp is not known either.
+pub(crate) fn fires_unknown(facts: &Facts) -> bool {
+    facts.place.indoors || facts.place.id.is_none()
+}
 
 /// \[NEW\] \[unverified\] Outdoor light from which a dry place counts as sunlit for the food
 /// family (sun drying), lx: full daylight; an overcast day gives 1 000 to 2 000 lx.
@@ -91,6 +113,38 @@ pub(super) fn food_contract(cls: &ClassId, staged: bool, contract: &[Effect]) ->
         .collect()
 }
 
+/// The land classes the world stages (`land_typed`): field work on the plot of the actor's
+/// place and threshing its lots.
+pub const LAND_STAGED: [&str; 6] = ["plow", "sow", "plant", "weed", "reap", "thresh"];
+
+/// The namespace of the class ids of the land family ("land.plow"); it is not the family id.
+const LAND_NS: &str = "land";
+
+/// The item the land engine makes of reaped grain and threshes.
+const SHEAVES: &str = "sheaves";
+
+/// Whether the ground of a place kind is soil a field can be worked in: a field is, a built,
+/// paved or water place is not; None for a yard or a forest, whose ground the world does not
+/// describe.
+pub fn soil_of(kind: PlaceKind) -> Option<bool> {
+    match kind {
+        PlaceKind::Field => Some(true),
+        PlaceKind::Yard | PlaceKind::Forest => None,
+        PlaceKind::Room
+        | PlaceKind::Hall
+        | PlaceKind::Stairs
+        | PlaceKind::Street
+        | PlaceKind::Shop
+        | PlaceKind::Cafe
+        | PlaceKind::Market
+        | PlaceKind::Station
+        | PlaceKind::Pier
+        | PlaceKind::Clinic
+        | PlaceKind::Work
+        | PlaceKind::Water => Some(false),
+    }
+}
+
 /// A world item the act sees, with its generic facts.
 pub(crate) struct Seen<'a> {
     pub item: &'a Item,
@@ -134,6 +188,26 @@ fn hands_on(facts: &Facts, id: &TargetRef) -> u8 {
     (facts.hands_for(&[id]) - facts.hands_for(&[])) as u8
 }
 
+/// \[NEW\] The lot of the land store some sheaves are, as the item record keeps no lot: the one that
+/// weighs what they weigh, first among those of the place. Sheaves that lost mass (or wait for a
+/// threshing to end) are the nearest lot of the place, when all its lots are of one crop.
+fn lot_of(sheaves: &Item, lots: &[(u64, land::Lot)], here: PlaceId) -> Option<u64> {
+    let off = |l: &land::Lot| {
+        let straw = land::data().crops.crops.get(&l.crop).map_or(1.0, |c| c.straw);
+        (l.grain_kg * (1.0 + straw) - sheaves.mass_kg).abs()
+    };
+    let is_here = |l: &land::Lot| l.place == TargetRef::Place(here);
+    let same = lots.iter().filter(|(_, l)| off(l) <= 1e-6 * sheaves.mass_kg);
+    if let Some((k, _)) = same.min_by_key(|(k, l)| (!is_here(l), *k)) {
+        return Some(*k);
+    }
+    let near: Vec<&(u64, land::Lot)> = lots.iter().filter(|(_, l)| is_here(l)).collect();
+    if near.windows(2).any(|w| w[0].1.crop != w[1].1.crop) {
+        return None;
+    }
+    near.into_iter().min_by(|a, b| off(&a.1).total_cmp(&off(&b.1))).map(|(k, _)| *k)
+}
+
 fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
     match af.roles.get(&r) {
         Some(RoleFill::Entity(e)) => Some(e.clone()),
@@ -167,7 +241,8 @@ impl<S: EventStore> Engine<S> {
     /// family adapter for the next attempt of the actor (`MaterialFamily::stage`,
     /// `SocialFamily::stage`); the roles a material engine binds are copied into the frame
     /// (`MaterialFamily::prebind`). An act the world cannot give typed
-    /// facts for is left to the generic path and the reason recorded as a gap.
+    /// facts for is left to the generic path and the reason recorded as a gap. `facts` are those of
+    /// `act_facts`, which burns the fires acts lit down to now.
     pub(crate) fn stage_act(
         &mut self,
         reg: &super::FamilyRegistry,
@@ -186,13 +261,16 @@ impl<S: EventStore> Engine<S> {
             };
         };
         let fam = &reg.material[idx];
-        let typed = match self.material_typed(fid.as_str(), person, af, facts, step_s) {
+        let mut typed = match self.material_typed(fid.as_str(), person, af, facts, step_s) {
             Ok(t) => t,
             Err(why) => {
                 self.gap("world.acts.typed", why);
                 return Staged::No;
             }
         };
+        if let Typed::Elements { frame, facts } = &mut typed {
+            facts.heat_s = self.heating_time(frame, facts, self.st.now);
+        }
         if let Err(e) = fam.stage(&af.cls, typed) {
             self.gap("world.acts.stage", e);
             return Staged::No;
@@ -294,6 +372,11 @@ impl<S: EventStore> Engine<S> {
         self.lux_at(site, self.st.whereabouts.place_of(ActorId::Person(person)))
     }
 
+    /// The fire an act lit at a place, while it burns with a flame.
+    pub(crate) fn lit_fire_at(&self, place: Option<PlaceId>) -> Option<&ActFire> {
+        self.acts_ext.elements.fires.get(&place?).filter(|f| f.source.lit && f.burning())
+    }
+
     /// Is the place open water (the water place of a site)?
     pub(crate) fn place_is_water(&self, person: PersonId, place: Option<PlaceId>) -> bool {
         let Some(here) = place else { return false };
@@ -306,7 +389,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Typed facts of a food act (s12 3.1.1): the actor from the body facts, the things from
     /// the world items the act sees (food state, tool row, where, mass, owner), the place from
-    /// the weather, the light and the place graph.
+    /// the weather, the light and the place graph, the heat from the lit things and the fire an act
+    /// lit there.
     pub(crate) fn food_typed(
         &self,
         person: PersonId,
@@ -377,11 +461,15 @@ impl<S: EventStore> Engine<S> {
                 owner: it.owner,
             });
         }
-        if !c.need.heat.is_empty() && heat.is_empty() {
-            return Err(format!("food.{cls}: hearths and fires of a place are not modelled"));
-        }
         let indoors = facts.place.indoors;
         let here = facts.place.id;
+        if self.lit_fire_at(here).is_some() {
+            heat.push(food::HeatSrc { kind: ACT_FIRE.to_string(), lit: true });
+        }
+        let serves = |h: &food::HeatSrc| d.tools.heat_modes.get(&h.kind).is_some_and(|modes| modes.iter().any(|m| c.need.heat.contains(m)));
+        if !c.need.heat.is_empty() && !heat.iter().any(serves) && fires_unknown(facts) {
+            return Err(format!("food.{cls}: {NO_HEARTH}"));
+        }
         let (air_c, rh_pct) = self.act_air(person, indoors).map_err(|why| format!("food.{cls}: {why}"))?;
         let Some(lux) = self.act_lux(person) else {
             return Err(format!("food.{cls}: the light is unknown"));
@@ -408,6 +496,18 @@ impl<S: EventStore> Engine<S> {
             heat,
             ..food::FoodPlace::default()
         };
+        // The water in a vessel (`ElementStore.water`) is no thing of the food engine: an act that would take
+        // it is not refused as if there were none.
+        let holds_water = |t: &food::FoodThing| t.at.reach() && matches!(&t.id, TargetRef::Item(i) if self.acts_ext.elements.water.contains_key(i));
+        if ff.things.iter().any(holds_water) {
+            let named = role_entity(af, Role::Patient);
+            let vessel_named = named.as_ref().is_some_and(|p| ff.things.iter().any(|t| t.id == *p && t.food.is_none() && holds_water(t)));
+            let water_thing = ff.things.iter().any(|t| t.at.reach() && t.food.as_ref().is_some_and(|s| s.food == "water"));
+            let needs_it = (c.need.water && !water && !water_thing) || (cls == "drink" && named.is_none() && !drinkable_thing);
+            if vessel_named || needs_it {
+                return Err(format!("food.{cls}: the water in a vessel is not a food of the food engine yet"));
+            }
+        }
         let mut frame = food::FoodFrame::new(cls);
         for r in [Role::Patient, Role::Instrument, Role::Material, Role::Destination, Role::Source, Role::Recipient] {
             if let Some(e) = role_entity(af, r) {
@@ -452,7 +552,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Typed facts of a craft act (s12 3.3.1): the actor from the body (hand fitness and lifting
     /// strength scaled from the family's reference human by the body capacities), the things in
-    /// reach from the item records, the place from the light, the place graph and the lit things.
+    /// reach from the item records, the place from the light, the place graph, the lit things and the
+    /// fire an act lit there.
     pub(crate) fn craft_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts) -> Result<Typed, NotStaged> {
         use we_acts_material::craft::{self, CraftActor, CraftFacts, CraftFrame, CraftPlace, CraftThing};
         if !craft::data().actions.classes.contains_key(cls) {
@@ -482,7 +583,7 @@ impl<S: EventStore> Engine<S> {
         a.exhausted = b.tired.min(4);
         a.skill = facts.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
         let mut cf = CraftFacts::new(a);
-        let mut heat: Option<f64> = None;
+        let mut heat = self.lit_fire_at(facts.place.id).and_then(|_| CraftPlace::heat_of(ACT_FIRE));
         let mut bellows = false;
         for s in self.seen_items(facts) {
             if !s.facts.reach {
@@ -523,11 +624,11 @@ impl<S: EventStore> Engine<S> {
         frame.patient = role_entity(af, Role::Patient);
         frame.instrument = role_entity(af, Role::Instrument);
         frame.material = role_entity(af, Role::Material).into_iter().collect();
-        // Heat of a place (a hearth, a forge of a smithy) is not in the world: an act that needs
-        // more heat than the lit things in reach give is left to the generic path, not refused.
+        // The hearth or the forge of a building is not in the world: an act that needs more heat than
+        // the lit things in reach and the fire an act lit here give is left to the generic path there.
         if let Err(r) = craft::judge(&frame, &cf) {
-            if matches!(r.code.as_str(), "place.no_heat" | "place.heat_low") {
-                return Err(format!("craft.{cls}: hearths and forges of a place are not modelled"));
+            if matches!(r.code.as_str(), "place.no_heat" | "place.heat_low") && fires_unknown(facts) {
+                return Err(format!("craft.{cls}: {NO_HEARTH}"));
             }
         }
         Ok(Typed::Craft { frame, facts: cf })
@@ -588,6 +689,170 @@ impl<S: EventStore> Engine<S> {
         Ok(Typed::Trades { frame, facts: x })
     }
 
+    /// The sheaves a threshing takes and the lot of the land store that says what grain is in them:
+    /// the sheaves named, else the first ones on the actor or lying at the place whose lot is known.
+    /// None: nothing to thresh here (the engine refuses). Err: another thing was named, or the lots
+    /// of the place have no sheaves any more (burnt, carried off), or nothing says what grain it is.
+    fn threshed(&self, person: PersonId, here: PlaceId, named: Option<TargetRef>) -> Result<Option<(&Item, u64)>, NotStaged> {
+        let id = FamilyId::new(we_acts_material::common::LAND).map_err(|e| e.to_string())?;
+        let fam = self.acts.registry.material_of(&id).ok_or("the land family is not registered")?;
+        let lots: Vec<(u64, land::Lot)> =
+            fam.with_land(|s| s.lots.iter().filter(|(_, l)| l.grain_kg > 0.0).map(|(k, l)| (*k, l.clone())).collect());
+        let at_hand = self.st.items.on(ActorId::Person(person)).into_iter().chain(self.st.items.at_place(here));
+        let mut sheaves = at_hand.filter(|it| it.spec.as_str() == SHEAVES);
+        let unknown = "nothing says what grain is in the sheaves";
+        if let Some(named) = named {
+            let it = sheaves.find(|it| TargetRef::Item(it.id) == named).ok_or("the patient named is no sheaves at hand")?;
+            return Ok(Some((it, lot_of(it, &lots, here).ok_or(unknown)?)));
+        }
+        let mut seen = false;
+        for it in sheaves.filter(|it| !it.hidden) {
+            seen = true;
+            if let Some(lot) = lot_of(it, &lots, here) {
+                return Ok(Some((it, lot)));
+            }
+        }
+        if seen {
+            return Err(unknown.into());
+        }
+        if lots.iter().any(|(_, l)| l.place == TargetRef::Place(here)) {
+            return Err("the sheaves reaped here are gone".into());
+        }
+        Ok(None)
+    }
+
+    /// Typed facts of a land act (s12 3.6.1). The plots, lots and traps live in the land store,
+    /// which is the family state of `WorldState.acts` (saved with the world, ticked by the day
+    /// upkeep). The world stages the field work it holds every fact for: plow, sow, plant,
+    /// weed, reap and thresh. The actor from the body facts and capacities, his hands as the act can
+    /// use them (`usable_hands`: a hand that holds the seed he names can sow it), the things held
+    /// and in reach from the item records (a broken one is no working tool, DECISIONS 40), the place
+    /// from the place graph (a field has soil, a room, a street or open water has none), the air
+    /// (`act_air`), the rain and snow that fall on him there with the ground they make (snow, mud on
+    /// soil; what lies there from before is not in the world) and the light. Threshing takes the
+    /// sheaves at hand (`threshed`). Trees, forage, grass, water nearby, creatures, herds and carcasses
+    /// are not in the world: those classes, the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
+    /// (a plough needs a draft animal) take the generic path with a gap. So does a plot class on a
+    /// patient that is not the ground he stands on, and threshing of a thing that is no sheaves: nothing
+    /// is ever put in the place of what he named.
+    pub(crate) fn land_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
+        use we_acts_material::land::{LaActor, LaFacts, LaFrame, LaItem, LaPlace, LaRef};
+        let d = land::data();
+        let Some(c) = d.classes.get(cls) else {
+            return Err(format!("land_animals.{cls}: not a class of the land table"));
+        };
+        if !LAND_STAGED.contains(&cls) {
+            return Err(format!("land_animals.{cls}: trees, forage, grass, water nearby, creatures and herds of a place are not modelled"));
+        }
+        let me = ActorId::Person(person);
+        let b = &facts.body;
+        let sp = &facts.species;
+        let Some(caps) = self.body_caps(person) else {
+            return Err(format!("land_animals.{cls}: the actor has no body"));
+        };
+        let mut a = LaActor::human(me);
+        a.alive = self.st.people.get(person).is_some_and(|p| p.core.alive);
+        a.conscious = b.conscious;
+        a.asleep = b.asleep;
+        a.hands = sp.hands;
+        a.free_hands = usable_hands(af, facts);
+        // The grip of the species (human 1.0) and the reference adult's 40 kg, scaled by the body's strength.
+        a.grip = (sp.grip * caps.strength).clamp(0.0, 1.0);
+        a.grip_kg *= caps.strength.max(0.0);
+        a.posture = b.posture.key().to_string();
+        a.pain = b.pain.clamp(0.0, 1.0);
+        a.speed_mult = facts.tempo();
+        a.skills = facts
+            .skills
+            .iter()
+            .filter_map(|(id, v)| id.builtin_name().map(|n| (n.to_string(), *v)))
+            .collect();
+        let Some(here) = facts.place.id else {
+            return Err(format!("land_animals.{cls}: the actor is at no place"));
+        };
+        let site = self.st.people.get(person).ok_or("the actor is not a person of the world")?.core.site;
+        let Some(pl) = self.graphs.get(&site).and_then(|g| g.place(here)) else {
+            return Err(format!("land_animals.{cls}: {here:?} is not in the place graph"));
+        };
+        let soil = soil_of(pl.kind);
+        if c.place.needs.as_deref() == Some("soil") && soil.is_none() {
+            return Err(format!("land_animals.{cls}: the soil of a {} is not modelled", pl.kind.key()));
+        }
+        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, self.st.now)
+            .ok_or_else(|| format!("land_animals.{cls}: the weather is unknown"))?;
+        let indoors = facts.place.indoors;
+        let (t_c, _) = self.act_air(person, indoors).map_err(|why| format!("land_animals.{cls}: {why}"))?;
+        let lux = self.act_lux(person).ok_or_else(|| format!("land_animals.{cls}: the light is unknown"))?;
+        // The weather of a scene out of doors (the sun has no part in it); under a roof nothing falls.
+        let out = surround::outside_point(&surround::sample_hour(&w, 0.0), lux);
+        let (rain_mm, snow_mm) = if indoors { (0.0, 0.0) } else { (out.rain_mm, out.snow_mm) };
+        let surface = match out.ground.surface {
+            _ if indoors => None,
+            Surface::Snow => Some("snow"),
+            // Rain makes no mud of a pavement.
+            Surface::Mud if soil != Some(false) => Some("mud"),
+            // Dry weather now says nothing about what lies on the ground.
+            _ => None,
+        };
+        let place = LaPlace {
+            id: TargetRef::Place(here),
+            owner: None,
+            medium: pl.medium.key().to_string(),
+            soil: soil.unwrap_or(false),
+            trees: 0,
+            grass: false,
+            water: self.place_is_water(person, Some(here)),
+            water_near: false,
+            biome: pl.biome.as_ref().map(|k| k.as_str().to_string()),
+            t_c,
+            rain_mm,
+            snow_mm,
+            surface: surface.map(str::to_string),
+            lux,
+            richness: 1.0,
+            wet_days: 0,
+            fish_density: 0.0,
+        };
+        let mut f = LaFacts::new(a, place);
+        f.now_min = self.st.now.minute().0;
+        f.day = self.st.now.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+        let threshes = c.patient.iter().any(|k| k == "item:sheaves");
+        let threshed = if threshes {
+            self.threshed(person, here, role_entity(af, Role::Patient)).map_err(|why| format!("land_animals.{cls}: {why}"))?
+        } else {
+            None
+        };
+        // The engine uses up the sheaves it finds in the facts: a threshing sees only its own.
+        let seen = self.seen_items(facts).into_iter().filter(|s| s.facts.reach && !(threshes && s.item.spec.as_str() == SHEAVES));
+        let sheaves = threshed.map(|(it, _)| (it, it.at.in_hand_of(me)));
+        for (it, held) in seen.map(|s| (s.item, s.facts.held)).chain(sheaves) {
+            let mut li = LaItem::new(TargetRef::Item(it.id), it.spec.as_str(), it.mass_kg);
+            li.kind = Some(it.kind.key().to_string());
+            li.in_hand = held;
+            li.broken = it.state == ItemState::Broken;
+            if held {
+                f.held.push(li);
+            } else {
+                f.near.push(li);
+            }
+        }
+        if let Some(alt) = c.tools.iter().find(|t| t.with_.as_deref() == Some("draft") && f.held.iter().any(|i| i.tool_tags().contains(&t.tag))) {
+            return Err(format!("land_animals.{cls}: a {} needs a draft animal; animals are not modelled", alt.tag));
+        }
+        let mut frame = LaFrame::new(cls);
+        frame.patient = threshed.map(|(_, lot)| LaRef::Lot(lot));
+        if c.patient.iter().any(|k| k == "plot") {
+            let plot = TargetRef::Place(here);
+            if role_entity(af, Role::Patient).is_some_and(|p| p != plot) {
+                return Err(format!("land_animals.{cls}: the patient named is not the plot the actor stands on"));
+            }
+            frame.patient = Some(LaRef::Plot(plot));
+        }
+        frame.instrument = role_entity(af, Role::Instrument);
+        frame.material = role_entity(af, Role::Material);
+        Ok(Typed::Land { frame, facts: f, seconds: step_s })
+    }
+
     /// Typed facts of an act of a material family; `Err` says why the world cannot stage it.
     pub(crate) fn material_typed(
         &self,
@@ -605,12 +870,8 @@ impl<S: EventStore> Engine<S> {
             k::CRAFT => self.craft_typed(person, cls, af, facts),
             k::BODY_CARE => self.body_care_typed(person, cls, af, facts, step_s),
             k::TRADES => self.trades_typed(person, cls, af, facts, step_s),
-            // The element engine reads the water, ice, snow and ground of a place, its fires and
-            // its air supply, none of which the world models.
-            k::ELEMENTS => Err(format!("elements.{cls}: water, ice, ground, fires and air of a place are not modelled")),
-            // Plots, herds and trees live in the land store, which the world neither saves nor
-            // ticks (`MaterialFamily::daily_to`, spec-acts ACTS-10).
-            k::LAND => Err(format!("land_animals.{cls}: the land store is not part of the world state")),
+            k::ELEMENTS => self.elements_typed(person, cls, af, facts, step_s),
+            k::LAND => self.land_typed(person, class_key(&af.cls, LAND_NS), af, facts, step_s),
             other => Err(format!("{other}: typed facts of this family are not built")),
         }
     }
@@ -930,6 +1191,332 @@ mod tests {
         assert!(!e.dispatch_free_in(c, who, &cut, None).done);
         assert_eq!(refused(&e), Some(RefuseReason::ThingNotSeen), "{:?}", e.st.acts.log.last());
         assert_eq!(e.st.items.get(bread), Some(&before));
+    }
+
+    /// A bare-handed person on a field of his site (the street of the derived graph, made a field)
+    /// with his controller, and the plot of the field.
+    fn on_field(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId, TargetRef) {
+        let (mut e, who, c) = bare_handed(seed);
+        let site = e.st.people.get(who).unwrap().core.site;
+        let g = e.graphs.get_mut(&site).unwrap();
+        let field = g.street;
+        g.graph.places.iter_mut().find(|p| p.id == field).unwrap().kind = PlaceKind::Field;
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), field));
+        (e, who, c, TargetRef::Place(field))
+    }
+
+    /// The land frame and facts the world builds for an act, staged by its full class id.
+    fn land_facts(e: &mut Engine<MemStore>, who: PersonId, af: &ActFrame) -> Result<(we_acts_material::land::LaFrame, we_acts_material::land::LaFacts), NotStaged> {
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        // Threshing reads the lots of the land store, which the dispatch loads before the staging.
+        acts.load_states(&e.st.acts);
+        let typed = e.material_typed(we_acts_material::common::LAND, who, af, &facts, None);
+        acts.release_states();
+        match typed? {
+            Typed::Land { frame, facts, .. } => Ok((frame, facts)),
+            other => panic!("not a land act: {other:?}"),
+        }
+    }
+
+    /// The grip of the species reaches the land engine (s12 3.6.2 body gate, s11 3.4): plowing asks for a
+    /// grip of 0.5, so a species with a weaker one is refused, and one as strong as a human's is not.
+    #[test]
+    fn land_acts_are_judged_by_the_grip_of_the_species() {
+        use we_acts_material::land::{self, LandStore};
+        let (mut e, who, _, _) = on_field(85);
+        in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let acts = Arc::clone(&e.acts);
+        let mut facts = e.act_facts(who, &acts.catalog);
+        assert_eq!(facts.species, we_acts::human_caps());
+        for (grip, want) in [(1.0, Ok(())), (0.4, Err("species_cannot".to_string()))] {
+            facts.species.grip = grip;
+            let Typed::Land { frame, facts: seen, .. } = e.land_typed(who, "plow", &act("land.plow", &[]), &facts, None).unwrap() else {
+                panic!("not a land act");
+            };
+            assert_eq!(land::judge(&frame, &seen, &LandStore::default()).map(|_| ()).map_err(|r| r.code), want, "grip {grip}");
+        }
+    }
+
+    /// DECISIONS 40 for the land family: a broken spade named as the tool does not plow, and the whole
+    /// stick in the other hand does not take its place. Not named, it is passed over for the stick.
+    #[test]
+    fn a_named_broken_spade_does_not_plow() {
+        use we_acts_material::land::{self, LandStore};
+        let (mut e, who, c, _) = on_field(83);
+        let spade = in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let stick = in_hand(&mut e, who, ItemKind::Misc, "stick", 0.8);
+        let judged = |e: &mut Engine<MemStore>, roles: &[(Role, ItemId)]| {
+            let (frame, facts) = land_facts(e, who, &act("land.plow", roles)).unwrap();
+            land::judge(&frame, &facts, &LandStore::default()).map(|r| r.tool.and_then(|t| t.item)).map_err(|r| r.code)
+        };
+        let named = [(Role::Instrument, spade)];
+        assert_eq!(judged(&mut e, &named), Ok(Some(TargetRef::Item(spade))));
+        e.st.items.get_mut(spade).unwrap().state = ItemState::Broken;
+        assert_eq!(judged(&mut e, &named), Err("no_tool".to_string()));
+        assert_eq!(judged(&mut e, &[]), Ok(Some(TargetRef::Item(stick))));
+
+        // In the world the act is not done and leaves no plot behind.
+        let plow = told(&mut e, c, "land.plow", &named);
+        let r = e.dispatch_free_in(c, who, &plow, None);
+        assert!(!r.done, "{r:?}");
+        assert!(!e.st.acts.log.last().unwrap().ok, "{:?}", e.st.acts.log.last());
+        let land = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        assert_eq!(e.st.acts.family_state.get(&land), None, "the plot is unchanged");
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.typed"), "staged: {:?}", e.st.gaps);
+
+        // In reach but not in the hand it is known as broken too.
+        to_bag(&mut e, who, spade);
+        let (_, facts) = land_facts(&mut e, who, &act("land.plow", &[])).unwrap();
+        let broken = |items: &[land::LaItem]| items.iter().map(|i| (i.id.clone(), i.broken)).collect::<Vec<_>>();
+        assert_eq!(broken(&facts.near), [(TargetRef::Item(spade), true)]);
+        assert_eq!(broken(&facts.held), [(TargetRef::Item(stick), false)]);
+    }
+
+    /// s11 8.4 for the land family: the hand that holds a thing of the act is usable, the hand that
+    /// holds another thing is not. With a spade in one hand and a rope in the other he plows with the
+    /// spade; with seed and a rope he sows the seed he names, and has no hand to sow with otherwise.
+    #[test]
+    fn land_acts_have_the_hands_that_hold_their_things() {
+        use we_acts_material::land::{self, LandStore};
+        let (mut e, who, _, plot) = on_field(84);
+        let rope = in_hand(&mut e, who, ItemKind::Rope, "rope", 1.0);
+        let spade = in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let seed = in_hand(&mut e, who, ItemKind::Misc, "wheat", 1.0);
+        for id in [rope, spade, seed] {
+            e.st.items.get_mut(id).unwrap().grips = 1;
+        }
+        let judged = |e: &mut Engine<MemStore>, cls: &str, roles: &[(Role, ItemId)], store: &LandStore| {
+            let (frame, facts) = land_facts(e, who, &act(cls, roles)).unwrap();
+            (facts.actor.free_hands, land::judge(&frame, &facts, store).map(|_| ()).map_err(|r| r.code))
+        };
+
+        to_bag(&mut e, who, seed);
+        let wild = LandStore::default();
+        assert_eq!(judged(&mut e, "land.plow", &[(Role::Instrument, spade)], &wild), (1, Ok(())));
+        assert_eq!(judged(&mut e, "land.plow", &[], &wild).0, 0);
+
+        to_bag(&mut e, who, spade);
+        e.st.items.get_mut(seed).unwrap().at = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(who) };
+        let mut tilled = LandStore::default();
+        tilled.plot(&plot).tilled = 1.0;
+        assert_eq!(judged(&mut e, "land.sow", &[(Role::Material, seed)], &tilled), (1, Ok(())));
+        assert_eq!(judged(&mut e, "land.sow", &[], &tilled), (0, Err("no_tool".to_string())));
+    }
+
+    /// A plot class works the ground the actor stands on. Another thing named as its patient is not
+    /// replaced by the plot: the act is not staged.
+    #[test]
+    fn a_named_patient_is_not_replaced_by_the_plot() {
+        let (mut e, who, _, plot) = on_field(85);
+        let spade = in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let bread = in_hand(&mut e, who, ItemKind::Food, "bread", 0.5);
+        let mut af = act("land.plow", &[(Role::Instrument, spade), (Role::Patient, bread)]);
+        let why = land_facts(&mut e, who, &af).unwrap_err();
+        assert!(why.contains("not the plot"), "{why}");
+        af.roles.insert(Role::Patient, RoleFill::Entity(plot.clone()));
+        let (frame, _) = land_facts(&mut e, who, &af).unwrap();
+        assert_eq!(frame.patient, Some(we_acts_material::land::LaRef::Plot(plot)));
+    }
+
+    /// The land family has the air and the rain of the place of the actor: rain falls on the field,
+    /// not on a threshing floor under a roof, where the air is that of the dwelling.
+    #[test]
+    fn rain_does_not_fall_on_a_threshing_floor_indoors() {
+        let mut cfg = EngineConfig::bare();
+        cfg.bare_weather.as_mut().unwrap().precip_mm_h = 2.0;
+        let (mut e, who) = world(86, cfg);
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, open) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+        for (at, indoors, rain) in [(open, false, 2.0), (home, true, 0.0)] {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), at));
+            let (_, facts) = land_facts(&mut e, who, &act("land.thresh", &[])).unwrap();
+            assert_eq!((facts.place.rain_mm, facts.place.snow_mm), (rain, 0.0), "indoors {indoors}");
+            assert_eq!(facts.place.t_c, e.act_air(who, indoors).unwrap().0, "indoors {indoors}");
+        }
+    }
+
+    /// The land acts have the ground the weather of the hour makes (s12 3.6.2 `surface_not`): no weeding
+    /// in falling snow, no threshing on open ground in the rain. Rain makes no mud of a pavement, and snow
+    /// is not counted as rain too.
+    #[test]
+    fn falling_snow_and_rain_make_the_ground_of_land_acts() {
+        use we_acts_material::land::{self, LandStore};
+        let (mut e, who, _, plot) = on_field(87);
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, field) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+        let weather = |e: &mut Engine<MemStore>, air_c: f64, snow_mm_h: f64| {
+            let mut w = EngineConfig::bare().bare_weather.unwrap();
+            (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, 2.0, snow_mm_h);
+            e.or.weather = Some(std::sync::Arc::new(crate::genesis::ConstWeather(w)));
+        };
+        let code = |e: &mut Engine<MemStore>, cls: &str, store: &LandStore| {
+            let (mut frame, mut facts) = land_facts(e, who, &act(cls, &[])).unwrap();
+            if cls == "land.thresh" {
+                frame.patient = store.lots.keys().next().map(|k| land::LaRef::Lot(*k));
+                // The sheaves of the lot.
+                facts.near.push(land::LaItem::new(TargetRef::Item(ItemId(u64::MAX)), SHEAVES, 11.5));
+            }
+            land::judge(&frame, &facts, store).map(|_| ()).map_err(|r| r.code)
+        };
+        let ground = |e: &mut Engine<MemStore>| {
+            let p = land_facts(e, who, &act("land.thresh", &[])).unwrap().1.place;
+            (p.surface, p.rain_mm, p.snow_mm)
+        };
+        let mut store = LandStore::default();
+        store.plot(&plot).weeds = 0.5;
+        store.lots.insert(1, land::Lot { crop: "wheat".into(), grain_kg: 5.0, place: plot.clone(), owner: None });
+        assert_eq!(code(&mut e, "land.weed", &store), Ok(()));
+        assert_eq!(code(&mut e, "land.thresh", &store), Ok(()));
+
+        // The sample splits the snow off, or leaves it to the frost.
+        for snow_mm_h in [2.0, 0.0] {
+            weather(&mut e, -5.0, snow_mm_h);
+            assert_eq!(ground(&mut e), (Some("snow".into()), 0.0, 2.0));
+            assert_eq!(code(&mut e, "land.weed", &store), Err("frozen_ground".to_string()));
+        }
+        weather(&mut e, 8.0, 0.0);
+        assert_eq!(ground(&mut e), (Some("mud".into()), 2.0, 0.0));
+        assert_eq!(code(&mut e, "land.thresh", &store), Err("bad_surface".to_string()));
+        assert_eq!(code(&mut e, "land.weed", &store), Ok(()), "wet soil can be weeded");
+
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
+        assert_eq!(ground(&mut e), (None, 0.0, 0.0));
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), field));
+        e.graphs.get_mut(&site).unwrap().graph.places.iter_mut().find(|p| p.id == field).unwrap().kind = PlaceKind::Street;
+        assert_eq!(ground(&mut e), (None, 2.0, 0.0));
+    }
+
+    /// The mass of the things of a spec in the world, kg.
+    fn kg_of(e: &Engine<MemStore>, spec: &str) -> f64 {
+        e.st.items.iter().filter(|it| it.spec.as_str() == spec).map(|it| it.mass_kg).sum()
+    }
+
+    /// A field with one lot of reaped wheat and its sheaves lying there, reaped by the actor in the world.
+    fn reaped(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId, ItemId) {
+        use we_acts_material::land::LandStore;
+        let (mut e, who, c, plot) = on_field(seed);
+        let sickle = in_hand(&mut e, who, ItemKind::Tool, "sickle", 0.5);
+        let mut store = LandStore::default();
+        let p = store.plot(&plot);
+        (p.crop, p.tilled, p.sown, p.density, p.ripe) = (Some("wheat".to_string()), 1.0, 1.0, 1.0, true);
+        let ripe = we_contracts::simple::SimpleValue::of(&store).unwrap();
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let reap = told(&mut e, c, "land.reap", &[]);
+        for _ in 0..60 {
+            // A fumble cuts the hand, and a hurt hand reaps nothing more.
+            e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
+            e.st.acts.family_state.insert(id.clone(), ripe.clone());
+            e.dispatch_free_in(c, who, &reap, None);
+            let made: Vec<ItemId> = e.st.items.iter().filter(|it| it.spec.as_str() == SHEAVES).map(|it| it.id).collect();
+            if let [sheaves] = made[..] {
+                assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.made_lost"), "the sheaves are made: {:?}", e.st.gaps);
+                to_bag(&mut e, who, sickle);
+                return (e, who, c, sheaves);
+            }
+        }
+        panic!("nothing reaped: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+    }
+
+    fn stored_land(e: &Engine<MemStore>) -> we_acts_material::land::LandStore {
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        serde_json::from_value(e.st.acts.family_state[&id].get().clone()).unwrap()
+    }
+
+    /// s12 3.6.2: threshing uses up the sheaves it makes grain and straw of. They lie on the field, named by
+    /// nobody, and the mass they lose is the mass of what is made.
+    #[test]
+    fn threshing_uses_up_the_sheaves() {
+        let (mut e, who, c, _) = reaped(88);
+        let thresh = told(&mut e, c, "land.thresh", &[]);
+        let all = |e: &Engine<MemStore>| (kg_of(e, SHEAVES), kg_of(e, "wheat"), kg_of(e, "straw"));
+        let grain = |e: &Engine<MemStore>| stored_land(e).lots.values().map(|l| l.grain_kg).sum::<f64>();
+        let (before, lot) = (all(&e), grain(&e));
+        let mut tries = 0;
+        while kg_of(&e, "wheat") <= before.1 {
+            tries += 1;
+            assert!(tries < 60, "nothing threshed: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+            e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
+            e.dispatch_free_in(c, who, &thresh, None);
+        }
+        let after = all(&e);
+        let (lost, wheat, straw) = (before.0 - after.0, after.1 - before.1, after.2 - before.2);
+        assert!(lost > 0.0 && (lost - wheat - straw).abs() < 1e-6, "lost {lost}, wheat {wheat}, straw {straw}");
+        assert!((lot - grain(&e) - wheat).abs() < 1e-6, "the lot has the grain left in the sheaves");
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.typed"), "staged: {:?}", e.st.gaps);
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.made_lost"), "grain and straw are made: {:?}", e.st.gaps);
+    }
+
+    /// Threshing takes the sheaves named and nothing else: a loaf is not replaced by the lot of the place,
+    /// and a lot whose sheaves are gone gives no grain.
+    #[test]
+    fn threshing_needs_the_sheaves_themselves() {
+        use we_acts_material::land::LaRef;
+        let (mut e, who, c, sheaves) = reaped(89);
+        let lot = *stored_land(&e).lots.keys().next().unwrap();
+        let mine = TargetRef::Item(sheaves);
+        let (frame, facts) = land_facts(&mut e, who, &act("land.thresh", &[(Role::Patient, sheaves)])).unwrap();
+        assert_eq!(frame.patient, Some(LaRef::Lot(lot)));
+        assert_eq!(facts.near.iter().filter(|i| i.id == mine).count(), 1, "{:?}", facts.near);
+
+        // Carried to another place they are still that wheat.
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, field) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+        let lying = e.st.items.get(sheaves).unwrap().at.clone();
+        to_bag(&mut e, who, sheaves);
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
+        let (frame, _) = land_facts(&mut e, who, &act("land.thresh", &[])).unwrap();
+        assert_eq!(frame.patient, Some(LaRef::Lot(lot)));
+        e.st.items.get_mut(sheaves).unwrap().at = lying;
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), field));
+
+        let bread = in_hand(&mut e, who, ItemKind::Food, "bread", 0.5);
+        to_bag(&mut e, who, bread);
+        let why = land_facts(&mut e, who, &act("land.thresh", &[(Role::Patient, bread)])).unwrap_err();
+        assert!(why.contains("no sheaves"), "{why}");
+        let (land, wheat, kg) = (stored_land(&e), kg_of(&e, "wheat"), kg_of(&e, SHEAVES));
+        let named = told(&mut e, c, "land.thresh", &[(Role::Patient, bread)]);
+        e.dispatch_free_in(c, who, &named, None);
+        assert_eq!((stored_land(&e).lots, kg_of(&e, "wheat"), kg_of(&e, SHEAVES)), (land.lots.clone(), wheat, kg));
+
+        e.st.remove_item(sheaves).unwrap();
+        let why = land_facts(&mut e, who, &act("land.thresh", &[])).unwrap_err();
+        assert!(why.contains("are gone"), "{why}");
+        let thresh = told(&mut e, c, "land.thresh", &[]);
+        for _ in 0..5 {
+            e.dispatch_free_in(c, who, &thresh, None);
+        }
+        assert_eq!((stored_land(&e).lots, kg_of(&e, "wheat")), (land.lots, wheat));
+    }
+
+    /// The food engine knows no water in a vessel yet. A drink from it, or a boiling that would use it, is a gap
+    /// that says so and no certain refusal; without any water the boiling is refused for the lack of it.
+    #[test]
+    fn the_water_in_a_vessel_is_a_gap_of_the_food_acts() {
+        use super::super::elements::HeldWater;
+        let (mut e, who, _, place) = on_field(90);
+        let TargetRef::Place(place) = place else { panic!("no place") };
+        super::super::tests_typed::put_fire(&mut e, who, place, true);
+        let pot = in_hand(&mut e, who, ItemKind::Container, "small_pot", 0.8);
+        let meat = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+        to_bag(&mut e, who, meat);
+        let acts = std::sync::Arc::clone(&e.acts);
+        let stage = |e: &mut Engine<MemStore>, cls: &str, roles: &[(Role, ItemId)]| {
+            let facts = e.act_facts(who, &acts.catalog);
+            e.food_typed(who, cls, &act(&format!("food.{cls}"), roles), &facts, None)
+        };
+        let boil = [(Role::Patient, meat), (Role::Instrument, pot)];
+        let Typed::Food { frame, facts } = stage(&mut e, "boil", &boil).unwrap() else { panic!("not a food act") };
+        assert_eq!(food::judge(&frame, &facts).err().map(|r| r.code), Some("no_water".to_string()));
+
+        e.acts_ext.elements.water.insert(pot, HeldWater { kg: 1.5, temp_c: 15.0, boiled: false });
+        let cases: [(&str, &[(Role, ItemId)]); 3] = [("boil", &boil), ("drink", &[(Role::Patient, pot)]), ("drink", &[])];
+        for (cls, roles) in cases {
+            let why = stage(&mut e, cls, roles).unwrap_err();
+            assert!(why.contains("the water in a vessel is not a food"), "{cls} {roles:?}: {why}");
+        }
+        // An act that needs no water is not held up by it.
+        assert!(stage(&mut e, "eat", &[(Role::Patient, meat)]).is_ok());
     }
 
     /// Raw meat thawed over a lit torch is still raw, with the risk of raw meat.

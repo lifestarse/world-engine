@@ -214,6 +214,9 @@ fn scene_item(it: &Item, actor: ActorId, slot: PersonSlot) -> SceneItem {
     x.state = it.state;
     x.worn = slot == PersonSlot::Worn;
     x.wet = it.state == ItemState::Wet;
+    if x.wet {
+        x.soak_kg = it.soak;
+    }
     if it.kind == ItemKind::Weapon {
         x.weapon = we_contracts::keys::WeaponKey::new(spec).ok();
     }
@@ -863,12 +866,12 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Carries what changed in the records since `before` into the scene: where a thing is (holder,
-    /// slot, worn, hands), its state and its mass. Only a changed field is written: the links keep
-    /// changes of their own in the scene copy (a thing drawn, lit or stowed there) that the record
-    /// does not know. Such a change of where a thing is ends when an act moves the thing (`moved`),
-    /// also to where its record had it all along. A thing whose record is gone, or that went to
-    /// somebody or somewhere outside the scene, leaves it; one that came to the cast enters it, unless
-    /// it was used up in the scene.
+    /// slot, worn, hands), its state, the water in it and its mass. Only a changed field is written (the
+    /// state and the water go together): the links keep changes of their own in the scene copy (a thing
+    /// drawn, lit or stowed there) that the record does not know. Such a change of where a thing is ends
+    /// when an act moves the thing (`moved`), also to where its record had it all along. A thing whose
+    /// record is gone, or that went to somebody or somewhere outside the scene, leaves it; one that came
+    /// to the cast enters it, unless it was used up in the scene.
     fn refresh_gear(
         &self,
         s: &mut Scene,
@@ -928,7 +931,7 @@ impl<S: EventStore> Engine<S> {
             let (Some(was), Some(now), Some(x)) = (was, now, s.items.get_mut(&i)) else {
                 continue;
             };
-            if was.state != now.state {
+            if was.state != now.state || was.soak != now.soak {
                 x.state = now.state;
                 x.wet = now.state == ItemState::Wet;
                 x.soak_kg = if x.wet { now.soak } else { None };
@@ -3901,6 +3904,42 @@ mod tests {
         assert!(run.scene.actors[&other].holds(cloak));
         assert!(!run.scene.items.contains_key(&loaf));
         assert!(run.scene.consumed.is_empty(), "nothing left to break at the end of the scene");
+    }
+
+    /// How wet a thing is comes into the scene with it and follows its record there, also when the thing is
+    /// wet before and after the change; a wet record that does not say how much makes it unknown there.
+    #[test]
+    fn the_water_in_a_thing_follows_its_record_into_the_scene() {
+        let mut s = Stage::new(20);
+        let (me, cloak) = (s.a[0], s.cloak);
+        let water = |s: &Stage, i: ItemId| {
+            let (x, it) = (&s.scene().items[&i], s.e.st.items.get(i).unwrap());
+            assert_eq!((x.state, x.wet, x.soak_kg), (it.state, it.state == ItemState::Wet, it.soak));
+            (x.wet, x.soak_kg)
+        };
+        // One that comes to the cast while the scene is open.
+        let shirt = s.e.with_open_gear(|e| {
+            let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            let i = e.st.items.create(&mut e.st.ids, ItemKind::Clothing, SpecKey::new("shirt").unwrap(), 0.3, ItemSize::Small, bag, Some(me));
+            let it = e.st.items.get_mut(i).unwrap();
+            (it.state, it.soak) = (ItemState::Wet, Some(0.2));
+            i
+        });
+        assert_eq!(water(&s, shirt), (true, Some(0.2)));
+        // Wetted, wetted more, half dried.
+        for kg in [0.1, 0.25, 0.05] {
+            s.e.with_open_gear(|e| {
+                let it = e.st.items.get_mut(cloak).unwrap();
+                (it.state, it.soak) = (ItemState::Wet, Some(kg));
+            });
+            assert_eq!(water(&s, cloak), (true, Some(kg)));
+        }
+        let now = s.e.st.now;
+        for (to, wet) in [(ItemState::Whole, false), (ItemState::Wet, true)] {
+            let fx = [Effect::ItemState { item: cloak, from: None, to }];
+            s.e.with_open_gear(|e| e.apply_act_contract(&fx, false, now, "t.contract"));
+            assert_eq!(water(&s, cloak), (wet, None));
+        }
     }
 
     /// The record of a thing used up in the scene stands until the close. An act that moves the record

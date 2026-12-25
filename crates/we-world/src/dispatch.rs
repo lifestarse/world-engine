@@ -1,11 +1,16 @@
 //! The family dispatcher and registry (w2 3.14): one catalogue over the twelve act families,
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
+mod elements;
+mod elements_typed;
 mod residue;
 mod social;
 mod typed;
 #[cfg(test)]
+mod tests_elements;
+#[cfg(test)]
 mod tests_typed;
 
+pub use elements::{ActFire, ElementStore, HeldWater};
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
 pub use typed::{spoiled_from, SUN_LUX};
 
@@ -20,10 +25,11 @@ use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound};
 use we_contracts::control::{EntityRef, Frame};
-use we_contracts::keys::{ClassId, ControllerId, ProcessId, StateKey};
+use we_contracts::keys::{ClassId, ControllerId, ProcessId, PropKey, StateKey};
 use we_contracts::scales::EntityKind;
+use we_contracts::simple::SimpleValue;
 use we_contracts::world::{SpeciesProfile, FINE_GRIP};
-use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
 use we_core::record::EventStore;
 
@@ -42,6 +48,9 @@ pub const ORDER: [&str; 12] = [
     "things_exchange",
     "trades",
 ];
+
+/// The place prop the core steps that need a fire ask for (we-acts `place:fire`).
+const FIRE_PROP: &str = "fire";
 
 /// All act families of the build.
 pub struct FamilyRegistry {
@@ -110,12 +119,14 @@ impl FamilyRegistry {
 /// engine (spec-acts ACTS-10): the adapters live as long as the engine, so what a family keeps
 /// between the calls of one act (staging, residue) is the state the next call reads. A derived
 /// cache: never serialized, rebuilt from the embedded tables when a save is opened. That is
-/// sound only while the adapters hold nothing past one act: the world stages typed facts right
-/// before an attempt and takes the residue and outcomes right after it (spec-acts ACTS-1), and
-/// it never stages land acts nor ticks the land store (`MaterialFamily::daily_to`). Whoever
-/// wires the land store must save it with the world state (spec-acts ACTS-10), not leave it
-/// in this cache. The dispatcher checks this after every free act (`held_state`) and records
-/// the gap `world.dispatch.held_state` when an adapter keeps something a save would lose.
+/// sound because the adapters hold nothing a save needs past one call: the world stages typed
+/// facts right before an attempt and takes the residue and outcomes right after it (spec-acts
+/// ACTS-1), and the persistent state of a family (the land store of LAND_ANIMALS) is the
+/// family state of `WorldState.acts` (`ActsStore.family_state`, in the snapshot): it is loaded
+/// into the adapter before a call (`load_states`, and by the acts store around its own hooks),
+/// taken back by the acts store after it and then emptied from the adapter (`release_states`).
+/// The dispatcher checks this after every call (`held_state`) and records the gap
+/// `world.dispatch.held_state` when an adapter keeps something a save would lose.
 pub struct ActsSetup {
     pub registry: FamilyRegistry,
     /// The merged catalogue of the registry.
@@ -138,10 +149,37 @@ impl ActsSetup {
         })
     }
 
+    /// Hands the stored family states of `store` to the adapters ('SimpleValue::NULL' when
+    /// none is stored), for the calls that read them outside the acts store's own hooks (the
+    /// staging and role binding of a free act).
+    pub fn load_states(&self, store: &we_acts::ActsStore) {
+        for m in &self.registry.material {
+            let id = we_acts::ActFamily::id(m);
+            we_acts::ActFamily::load_state(m, store.family_state.get(&id).unwrap_or(&SimpleValue::NULL));
+        }
+    }
+
+    /// Empties the state of every stateful adapter (after the acts store took it back), so the
+    /// cache holds nothing between calls.
+    pub fn release_states(&self) {
+        for m in &self.registry.material {
+            we_acts::ActFamily::load_state(m, &SimpleValue::NULL);
+        }
+    }
+
+    /// The family state faults of the adapters since the last call (a stored state that did not
+    /// decode, a state that did not encode), one line each; taken.
+    pub fn state_faults(&self) -> Vec<String> {
+        self.registry.material.iter().filter_map(MaterialFamily::take_state_fault).collect()
+    }
+
     /// What the adapters keep that the snapshot does not hold: staged facts, undrained
-    /// residues, errors and typed runs, a land store with anything in it. One line per family that
-    /// keeps something, in registry order; empty while the cache is sound.
-    pub fn held_state(&self) -> Vec<String> {
+    /// residues, errors and typed runs, and a family state other than the one `store` holds for the
+    /// family. An empty state (NULL) is nothing a save would lose: a long act of another family runs
+    /// without the land store being loaded. One line per family that keeps something, in registry
+    /// order; empty while the cache is sound. Reading a state may set the state fault of its adapter
+    /// (`state_faults`).
+    pub fn held_state(&self, store: &we_acts::ActsStore) -> Vec<String> {
         let mut out = Vec::new();
         for m in &self.registry.material {
             let mut parts = Vec::new();
@@ -154,8 +192,11 @@ impl ActsSetup {
             if m.errors_len() > 0 {
                 parts.push(format!("{} errors", m.errors_len()));
             }
-            if !m.land_is_empty() {
-                parts.push("land store".to_string());
+            let id = we_acts::ActFamily::id(m);
+            if let Some(state) = we_acts::ActFamily::state(m) {
+                if !state.is_null() && Some(&state) != store.family_state.get(&id) {
+                    parts.push("family state not in the world state".to_string());
+                }
             }
             if !parts.is_empty() {
                 out.push(format!("{}: {}", family_key(&m.id()), parts.join(", ")));
@@ -240,8 +281,11 @@ impl<S: EventStore> Engine<S> {
     /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the abilities of
     /// the species ([`species_caps`]), the reference human adjusted by the body (consciousness,
     /// sleep, posture, fatigue, pain, cold and hurt hands, the grasp slots, the manual-work factor
-    /// and the walking speed), the needs, the place (indoors, light, rain, wind), the skill levels of
-    /// the sheet and the things the person holds.
+    /// and the walking speed), the needs, the place (indoors, light, rain, wind, a fire), the skill
+    /// levels of the sheet and the things the person holds.
+    ///
+    /// The fires acts lit are burnt down to now first. One that burns with a flame at the place gives it
+    /// the prop `fire`, for a new act and for the re-check of a long one alike.
     ///
     /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its kind,
     /// mass, owner and state, and its props as the union the catalogue gives for its kind, word
@@ -264,6 +308,7 @@ impl<S: EventStore> Engine<S> {
         let mut act: ActFacts = we_acts::human_facts();
         act.species = self.species_caps_of(person);
         let now = self.st.now;
+        self.burn_elements(now);
         // The things in the hands, in id order, each once per hand it takes (its grips,
         // s09 3.18 hands_used; at least one, as the scene counts them, w3 3.13).
         let mut in_hands: Vec<ItemId> = Vec::new();
@@ -330,6 +375,9 @@ impl<S: EventStore> Engine<S> {
             act.place.id = here;
             if let (Some(g), Some(h)) = (self.graphs.get(&p.core.site), here) {
                 act.place.indoors = g.indoors(h);
+            }
+            if self.lit_fire_at(here).is_some() {
+                act.place.props.extend(PropKey::new(FIRE_PROP).ok());
             }
             // The light at the place, the same the observation and the scene have.
             let lux = self.lux_at(p.core.site, here);
@@ -525,6 +573,8 @@ impl<S: EventStore> Engine<S> {
         let now = self.st.now;
         // A new act: the actor has left any attended work still in progress.
         self.acts_ext.router.cancel(actor);
+        // The staging and role binding below read the family states (the land store).
+        acts.load_states(&self.st.acts);
         // The typed family facts of the world, staged on the family for this attempt (ACTS-1).
         let staged = self.stage_act(
             reg,
@@ -587,10 +637,7 @@ impl<S: EventStore> Engine<S> {
             seconds,
         });
         // State an adapter keeps past the act lives only in the cache: a save would lose it.
-        let held = acts.held_state();
-        if !held.is_empty() {
-            self.gap("world.dispatch.held_state", format!("{verb}: {}", held.join("; ")));
-        }
+        self.settle_adapters(&acts, &verb);
         let minutes = if seconds.is_finite() && seconds > 0.0 {
             (seconds / 60.0).ceil() as i64
         } else {
@@ -780,13 +827,11 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Applies the contract effects of an act done at once to the world state, then settles what
-    /// the act made: every made record of the acts store must have become an item
-    /// (`Effect::ItemMade` of the same contract); one that did not is a recorded gap, never
-    /// silently kept or dropped. The made records are taken out, so the store stays bounded.
+    /// the act made (`settle_made`).
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
-    /// with their mass and food state; its `ItemMade` effects are not applied a second time, and
-    /// they still account for the made records. `at` is the end of the act or of the reported tick
-    /// (`act_end`), as `we_sim::apply_effects` expects of a batch with a Time effect.
+    /// with their mass and food state; its `ItemMade` effects are not applied a second time.
+    /// `at` is the end of the act or of the reported tick (`act_end`), as
+    /// `we_sim::apply_effects` expects of a batch with a Time effect.
     ///
     /// `Effect::Trace` is left out for every caller: the acts store that lowered the contract has
     /// already committed the same traces (`ActsStore`: an act done at once, a finished and an
@@ -801,7 +846,7 @@ impl<S: EventStore> Engine<S> {
         code: &'static str,
     ) {
         self.apply_contract_batch(&contract_batch(contract, residue_makes), at, code);
-        self.settle_made(contract);
+        self.settle_made(contract, residue_makes, None);
     }
 
     /// As `apply_act_contract`, for a long act that finished or was broken off: its effects were
@@ -809,7 +854,7 @@ impl<S: EventStore> Engine<S> {
     /// first resolved against the world as it is now (`we_sim::effects::settle_late`), so one
     /// vanished thing does not lose the time, the skill use and the products of the act. Each
     /// effect with nothing left to act on, or on a thing that is not where the act could take it, is
-    /// the gap `world.acts.late`.
+    /// the gap `world.acts.late`. The made records of the act are the caller's to settle (`settle_made`).
     fn apply_late_contract(
         &mut self,
         contract: &[we_contracts::effect::Effect],
@@ -823,7 +868,6 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.acts.late", format!("{e:?}"));
         }
         self.apply_contract_batch(&kept, at, code);
-        self.settle_made(contract);
     }
 
     fn apply_contract_batch(&mut self, batch: &[we_contracts::effect::Effect], at: Instant, code: &'static str) {
@@ -839,9 +883,25 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Takes the made records out of the acts store; one without its `ItemMade` in the contract is
-    /// the gap `world.acts.made_lost`.
-    fn settle_made(&mut self, contract: &[we_contracts::effect::Effect]) {
+    /// Takes the made records of an act out of the acts store, so it stays bounded. Each must have
+    /// become an item (`Effect::ItemMade` of the contract); one that did not is the gap
+    /// `world.acts.made_lost`. `residue_makes`: nothing is asked of the contract. It has an
+    /// `ItemMade` only for what is made of things of a known mass, not for the sheaves of a reaped
+    /// field, and the residue that makes the things reports those it cannot make (`world.acts.residue`,
+    /// `world.acts.late`). `act`: the number of the act; the store commits all long acts that end in one
+    /// moment before the first of them is settled, and the records of the others wait for their own
+    /// report. None = the store has only the records of this act.
+    fn settle_made(&mut self, contract: &[we_contracts::effect::Effect], residue_makes: bool, act: Option<u64>) {
+        let (made, others): (Vec<_>, Vec<_>) = self
+            .st
+            .acts
+            .drain_made()
+            .into_iter()
+            .partition(|rec| act.is_none_or(|n| rec.key.n == n));
+        self.st.acts.made = others;
+        if residue_makes {
+            return;
+        }
         let mut items: Vec<(ActorId, &str, PlaceId)> = contract
             .iter()
             .filter_map(|e| match e {
@@ -851,7 +911,7 @@ impl<S: EventStore> Engine<S> {
                 _ => None,
             })
             .collect();
-        for rec in self.st.acts.drain_made() {
+        for rec in made {
             let hit = items.iter().position(|(by, kind, at)| {
                 *by == rec.by && *kind == rec.kind.as_str() && rec.at.is_none_or(|p| p == *at)
             });
@@ -994,10 +1054,7 @@ impl<S: EventStore> Engine<S> {
         }
         self.st.acts.sweep_processes();
         // What the family re-checks leave in the cached adapters a save would lose (ACTS-10).
-        let held = acts.held_state();
-        if !held.is_empty() {
-            self.gap("world.dispatch.held_state", format!("long acts: {}", held.join("; ")));
-        }
+        self.settle_adapters(&acts, "long acts");
         reports
     }
 
@@ -1037,12 +1094,14 @@ impl<S: EventStore> Engine<S> {
         n
     }
 
-    /// Applies the report of a long act to the world: its contract (`apply_late_contract`, a
-    /// refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
+    /// Applies the report of a long act to the world: its contract (`apply_late_contract`, then
+    /// `settle_made`; a refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
     /// `typed::food_contract`), then the typed effects the contract has no variant for
     /// (`route_late`), then its end as an event. An act that stopped unfinished leaves its attended
     /// work with it, whoever stopped it: the residue held for its end (products, food states, needs,
-    /// moods) is dropped. Called before the processes are swept.
+    /// moods) is dropped. Not so the residue of an act that is done, whatever he does next, and that
+    /// of land work, whose step was done on the plot when it started (DECISIONS 47). Called before
+    /// the processes are swept.
     /// `facts`: those of the re-check; None = an actor who is not a person.
     fn settle_long_act(
         &mut self,
@@ -1051,10 +1110,20 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
         code: &'static str,
     ) {
+        let staged = self.staged_end(rep);
+        let (n, land) = self
+            .st
+            .acts
+            .processes
+            .get(&rep.id)
+            .map_or((None, false), |p| (Some(p.n), p.family.as_str() == we_acts_material::common::LAND));
+        let kept = rep.state == ProcState::Done || (rep.state == ProcState::Stopped && land);
+        if let Some(n) = n.filter(|_| staged && kept) {
+            self.keep_residue(rep.actor, n);
+        }
         if rep.state == ProcState::Stopped {
             self.acts_ext.router.cancel(rep.actor);
         }
-        let staged = self.staged_end(rep);
         let contract = match self.st.acts.processes.get(&rep.id) {
             Some(p) => typed::food_contract(&p.plan.frame.cls, staged, &rep.contract),
             None => rep.contract.clone(),
@@ -1062,8 +1131,21 @@ impl<S: EventStore> Engine<S> {
         // The contract lands at the end of the reported tick (`act_end`), as that of an act at once.
         let end = act_end(&contract, rep.actor, at);
         self.apply_late_contract(&contract, staged, end, code);
+        self.settle_made(&contract, staged, n);
         self.route_late(rep, staged, facts, at);
         self.emit_long_act(rep);
+    }
+
+    /// Unties the residue held for the end of act `n` from its actor: it lands at its time, also when
+    /// he leaves or starts something else before. It is the first entry of the act (`settle_act` holds
+    /// the whole residue back as one); the attended tails the family itself planned come after it and
+    /// stay tied to him.
+    fn keep_residue(&mut self, actor: ActorId, n: u64) {
+        for d in &mut self.acts_ext.router.queue {
+            if d.actor == actor && d.seq == n && d.k == 0 {
+                d.attend = false;
+            }
+        }
     }
 
     /// The typed-only effects of a long act (`Engine::route_typed`). They were deferred when it
@@ -1118,16 +1200,54 @@ impl<S: EventStore> Engine<S> {
         });
     }
 
-    /// The day boundary of the acts store (s11 3.11, 8.9): traces past their life are dropped,
-    /// the log of the day that ended is closed (only the rows of long acts still going stay)
-    /// and its time use is logged as one world event when anything was done. The food states of
-    /// things that are gone go too: the sync of a person's gear with the item registry removes
-    /// items without an act.
+    /// After a call into the act families: what an adapter keeps that the world state does not
+    /// hold is the gap `world.dispatch.held_state`, a family state that did not encode or decode
+    /// is the gap `world.acts.family_state`; then the adapters' states are emptied, so the
+    /// cache holds nothing between calls (spec-acts ACTS-10). The faults are taken last, because
+    /// `held_state` encodes the states once more: a fault it sets belongs to this call, not to the next.
+    pub(crate) fn settle_adapters(&mut self, acts: &ActsSetup, what: &str) {
+        let held = acts.held_state(&self.st.acts);
+        for fault in acts.state_faults() {
+            self.gap("world.acts.family_state", format!("{what}: {fault}"));
+        }
+        if !held.is_empty() {
+            self.gap("world.dispatch.held_state", format!("{what}: {}", held.join("; ")));
+        }
+        acts.release_states();
+    }
+
+    /// The day boundary of the acts store (s11 3.11, 8.9): the day upkeep of the act families
+    /// runs for the day that starts (the land store grows its plots and springs its traps,
+    /// `ActFamily::daily`, with the day weather of the world), traces past their life are
+    /// dropped, the log of the day that ended is closed (only the rows of long acts still going
+    /// stay) and its time use is logged as one world event when anything was done. The fires that
+    /// acts lit burn down to the new day. `Engine::long_skip` calls it too, once, for the last midnight
+    /// the skip passed; the families then catch up the days before it. The food states and the water of things that are gone
+    /// go too: the sync of a person's gear with the item registry removes items without an act.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64) {
-        self.st.acts.decay_traces(at);
+        self.burn_elements(at);
         let items = &self.st.items;
         self.acts_ext.food.retain(|id, _| items.get(*id).is_some());
+        self.acts_ext.elements.retain_items(|id| items.get(id).is_some());
         let acts = Arc::clone(&self.acts);
+        match acts.registry.families() {
+            Ok(fams) => {
+                // The store is taken out for the upkeep so that the weather adapter can read
+                // the rest of the engine.
+                let mut store = std::mem::take(&mut self.st.acts);
+                let world = DayWorld { eng: self, sites: Default::default(), misses: Default::default() };
+                store.daily(&fams, &we_acts::DailyCtx { day, now: at, world: &world });
+                let misses = world.misses.into_inner();
+                self.st.acts = store;
+                if !misses.is_empty() {
+                    let list: Vec<String> = misses.into_iter().collect();
+                    self.gap("world.acts.daily", format!("day {day}: weather unknown at {}", list.join(", ")));
+                }
+                self.settle_adapters(&acts, "day upkeep");
+            }
+            Err(e) => self.gap("world.acts.families", e),
+        }
+        self.st.acts.decay_traces(at);
         let d = self.st.acts.close_day(&acts.catalog, day.saturating_sub(1));
         if !d.rows.is_empty() {
             self.emit(WorldEvent::ActsDay {
@@ -1137,6 +1257,59 @@ impl<S: EventStore> Engine<S> {
                 by_major: d.time_use.by_major,
             });
         }
+    }
+}
+
+/// The keys of the open-air places `places::site_graph` gives a site; its other places (dwellings
+/// and workplaces) are under a roof.
+const OPEN_PLACES: [&str; 4] = ["street", "market", "water", "field"];
+
+/// The site an open-air place belongs to; None for a place under a roof or of no site. The answer
+/// comes from the saved state alone: `Engine.graphs` has only the sites somebody lives at, so what is
+/// stored by place must not be looked up there.
+fn open_site(st: &we_sim::WorldState, place: PlaceId) -> Option<SiteId> {
+    st.sites.keys().find(|s| OPEN_PLACES.iter().any(|k| crate::places::place_id(st.seed, *s, k) == place))
+}
+
+/// The world as the day upkeep of the act families sees it (`we_acts::DailyWorld`): the day
+/// weather of a place is the mean of four samples a quarter of a day apart over the standard
+/// day (its air temperature) and their mean rate over the day (its rain, mm), at the site the
+/// place belongs to (`open_site`). A place that is no open place of a site, or a day the weather
+/// oracle does not know, is unknown (and remembered in `misses`). No fauna model: no animal densities.
+struct DayWorld<'a, S: EventStore> {
+    eng: &'a Engine<S>,
+    /// The sites of the places asked for so far: a catch-up asks for each of them every day.
+    sites: std::cell::RefCell<BTreeMap<PlaceId, Option<SiteId>>>,
+    misses: std::cell::RefCell<BTreeSet<String>>,
+}
+
+impl<S: EventStore> we_acts::DailyWorld for DayWorld<'_, S> {
+    fn weather(&self, place: &TargetRef, day: i64) -> Option<we_acts::DayWeatherView> {
+        let w = self.day_weather(place, day);
+        if w.is_none() {
+            self.misses.borrow_mut().insert(format!("{place:?}"));
+        }
+        w
+    }
+}
+
+impl<S: EventStore> DayWorld<'_, S> {
+    fn day_weather(&self, place: &TargetRef, day: i64) -> Option<we_acts::DayWeatherView> {
+        let TargetRef::Place(p) = place else { return None };
+        let e = self.eng;
+        let site = (*self.sites.borrow_mut().entry(*p).or_insert_with(|| open_site(&e.st, *p)))?;
+        let s = e.st.sites.get(site)?;
+        let wx = e.or.weather.as_ref()?;
+        let start = day.checked_mul(we_core::time::STD_DAY_MINUTES)?;
+        let (mut t, mut rain, mut n) = (0.0, 0.0, 0.0);
+        for k in 0..4i64 {
+            let at = Instant::at_minute(start + k * we_core::time::STD_DAY_MINUTES / 4);
+            let w = wx.at(s.lat, s.lon, at)?;
+            t += w.air_c;
+            rain += w.precip_mm_h.max(0.0);
+            n += 1.0;
+        }
+        Some(we_acts::DayWeatherView { t_c: t / n, rain_mm: rain / n * 24.0, density: BTreeMap::new() })
     }
 }
 
@@ -2302,6 +2475,330 @@ pub(crate) mod tests {
         assert!(made[0] > 0.0, "mixture mass {made:?}");
     }
 
+    /// The land store of the world (decoded from `ActsStore.family_state`), None while empty.
+    fn land_of(e: &Engine<we_core::record::MemStore>) -> Option<we_acts_material::land::LandStore> {
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.get(&id).map(|v| serde_json::from_value(v.get().clone()).unwrap())
+    }
+
+    /// A world whose head person stands on the field of his site with only a spade in hand, his
+    /// controller, the person and the field.
+    fn on_field(seed: u64) -> (Engine<we_core::record::MemStore>, ControllerId, PersonId, PlaceId) {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot};
+        let (mut e, c, who, _, _, _) = bread_and_knife(seed);
+        let me = ActorId::Person(who);
+        for it in e.st.items.on(me).iter().map(|it| it.id).collect::<Vec<_>>() {
+            if let Some(it) = e.st.items.get_mut(it) {
+                it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            }
+        }
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        put(&mut e, ItemKind::Tool, "spade", 2.0, hand, Some(me));
+        let site = e.st.people.get(who).unwrap().core.site;
+        let field = e.graphs[&site].keys["field"];
+        assert!(crate::engine::put(&mut e.st, me, field));
+        (e, c, who, field)
+    }
+
+    /// The world of `on_field` after he plowed the field (a free act staged on the land family), the
+    /// controller detached. A bad roll is tried again. Returns the engine and the field.
+    fn plowed(seed: u64) -> (Engine<we_core::record::MemStore>, PlaceId) {
+        let (mut e, c, who, field) = on_field(seed);
+        let done = (0..20).any(|_| e.dispatch_free(c, who, &frame("land.plow", &[])).0);
+        assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        assert!(!held_gap(&e), "{:?}", e.st.gaps);
+        e.detach(c).unwrap();
+        (e, field)
+    }
+
+    /// DECISIONS 43: a step of field work leaves the tool in the hand, so the next step goes on with it.
+    #[test]
+    fn a_second_plow_step_goes_on_with_the_spade_in_the_hand() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PersonSlot;
+        let (mut e, c, who, field) = on_field(81);
+        let plot = TargetRef::Place(field);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(who) };
+        let spade = e.st.items.iter().find(|it| it.spec.as_str() == "spade" && it.at == hand).unwrap().id;
+        let done = (0..20).any(|_| e.dispatch_free(c, who, &frame("land.plow", &[])).0);
+        assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        let first = land_of(&e).unwrap().plots[&plot].tilled;
+        assert!(first > 0.0);
+        assert_eq!(e.st.items.get(spade).unwrap().at, hand);
+        // The work goes on with the roll it began with, so this step cannot fail.
+        let degree = e.st.acts.log.last().unwrap().degree;
+        assert!(e.dispatch_free(c, who, &frame("land.plow", &[])).0, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        assert_eq!(e.st.acts.log.last().unwrap().degree, degree);
+        assert!(land_of(&e).unwrap().plots[&plot].tilled > first);
+        assert_eq!(e.st.items.get(spade).unwrap().at, hand);
+    }
+
+    /// The same for the seed: what is not sown yet stays in the hand of the sower.
+    #[test]
+    fn the_seed_that_is_left_stays_in_the_hand() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot};
+        let (mut e, c, who, field) = on_field(83);
+        let me = ActorId::Person(who);
+        let plot = TargetRef::Place(field);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        for id in e.st.items.on(me).iter().map(|it| it.id).collect::<Vec<_>>() {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let seed = put(&mut e, ItemKind::Misc, "wheat", 50.0, hand.clone(), Some(me));
+        let mut land = we_acts_material::land::LandStore::default();
+        land.plot(&plot).tilled = 1.0;
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        let done = (0..20).any(|_| {
+            e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
+            // A bad roll wastes seed.
+            e.st.items.get_mut(seed).unwrap().mass_kg = 50.0;
+            e.dispatch_free(c, who, &frame("land.sow", &[])).0
+        });
+        assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        let sown = land_of(&e).unwrap().plots[&plot].clone();
+        assert!(sown.sown > 0.0 && sown.crop.as_deref() == Some("wheat"), "{sown:?}");
+        let left = e.st.items.get(seed).unwrap();
+        assert!(left.at == hand && left.mass_kg < 50.0, "{left:?}");
+    }
+
+    /// The first act on the land dates its store, and a long skip ticks every day since: the ground that was
+    /// plowed reverts for each of them, and the store is at today when the skip ends.
+    #[test]
+    fn a_long_skip_after_the_plowing_ticks_every_day() {
+        const DAYS: i64 = 100;
+        let (mut e, field) = plowed(81);
+        let plot = TargetRef::Place(field);
+        let today = |e: &Engine<we_core::record::MemStore>| e.now().minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+        let mut land = land_of(&e).unwrap();
+        assert_eq!(land.last_day, Some(today(&e)), "dated by the act");
+        land.plots.get_mut(&plot).unwrap().tilled = 0.9;
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        assert!(DAYS > e.cfg.skip_threshold_days, "a long skip");
+        e.advance(we_core::time::Span::std_days(DAYS)).unwrap();
+        let after = land_of(&e).unwrap();
+        assert_eq!(after.last_day, Some(today(&e)));
+        let want = 0.9 - DAYS as f64 * we_acts_material::land::data().crops.soil.revert_per_day;
+        assert!((after.plots[&plot].tilled - want).abs() < 1e-9, "{} for {want}", after.plots[&plot].tilled);
+    }
+
+    /// The details of the distinct gaps of a code.
+    fn details(e: &Engine<we_core::record::MemStore>, code: &str) -> Vec<String> {
+        e.st.gaps.seen().filter(|(c, _)| c.as_str() == code).map(|(_, s)| s.unwrap_or("").to_string()).collect()
+    }
+
+    /// REQ-ACTS-MAT-3, spec-acts ACTS-10 and ACTS-1: plowing is staged on the land family and
+    /// writes its land store, which is the family state of the world state, not of the cached
+    /// adapter: it survives a save and reopen, the day upkeep ticks it (its plot changes and its
+    /// last day moves), and the reopened world goes on exactly as the one that was not reopened.
+    #[test]
+    fn a_plowed_field_is_saved_with_the_world_and_ticks_every_day() {
+        let (mut kept, field) = plowed(81);
+        let plot = TargetRef::Place(field);
+        let land = land_of(&kept).expect("plowing fills the land store");
+        let tilled = land.plots[&plot].clone();
+        assert!(tilled.tilled > 0.0, "{tilled:?}");
+        assert!(kept.acts.registry.material.iter().all(MaterialFamily::land_is_empty), "the adapter keeps nothing");
+        assert_eq!(kept.acts.held_state(&kept.st.acts), Vec::<String>::new());
+        // Save and reopen a second, identical world.
+        let (mut other, _) = plowed(81);
+        assert_eq!(land_of(&other), Some(land.clone()));
+        other.close().unwrap();
+        let mut reopened = Engine::open(other.into_store(), None).unwrap();
+        assert_eq!(land_of(&reopened), Some(land.clone()), "the land store is in the save");
+        let start = kept.now();
+        for e in [&mut kept, &mut reopened] {
+            let target = start.saturating_add(we_core::time::Span::std_days(2));
+            while e.now() < target {
+                let before = e.now();
+                e.run_until_decision(target.since(before)).unwrap();
+                assert!(e.now() > before, "the world stands still: {:?}", e.st.gaps);
+            }
+            assert!(!held_gap(e), "{:?}", e.st.gaps);
+            for code in ["world.acts.daily", "world.acts.family_state"] {
+                assert!(details(e, code).is_empty(), "{:?}", e.st.gaps);
+            }
+        }
+        let after = land_of(&kept).unwrap();
+        let day = |at: Instant| at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+        assert_eq!(after.last_day, Some(day(kept.now())), "ticked up to today");
+        assert!(land.last_day.is_none_or(|d| d < day(kept.now())));
+        assert_ne!(after.plots[&plot], tilled, "the plot changed over the days");
+        assert!(after.plots[&plot].tilled < tilled.tilled, "an unsown tilled plot reverts");
+        assert_eq!(land_of(&reopened), Some(after));
+        assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
+    }
+
+    /// A plot whose weather the world does not know is not ticked on made-up weather and does not hold up
+    /// the others; with no weather at all the land store stays at its last day. The miss is a gap that
+    /// names the place.
+    #[test]
+    fn a_day_upkeep_without_weather_leaves_the_land_store_and_records_a_gap() {
+        let (mut e, field) = plowed(82);
+        let before = land_of(&e).unwrap();
+        // A place of no site has no weather.
+        let stray = PlaceId(u64::MAX);
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let mut land = before.clone();
+        land.plots.insert(TargetRef::Place(stray), land.plots[&TargetRef::Place(field)].clone());
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        let at = e.now();
+        let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
+        let known = e.or.weather.take();
+        e.acts_day(at, day);
+        assert_eq!(land_of(&e), Some(land.clone()), "nothing ticked");
+        let misses = details(&e, "world.acts.daily");
+        assert!(misses.len() == 1 && misses[0].contains(&format!("{:?}", TargetRef::Place(field))), "{misses:?}");
+
+        e.or.weather = known;
+        e.acts_day(at, day + 1);
+        let after = land_of(&e).unwrap();
+        assert_eq!(after.last_day, Some(day + 1));
+        let [near, far] = [field, stray].map(TargetRef::Place);
+        assert_eq!(after.plots[&far], land.plots[&far], "no made-up weather");
+        assert!(after.plots[&near].tilled < land.plots[&near].tilled, "the field of the site ticks");
+        let want = format!("day {}: weather unknown at {far:?}", day + 1);
+        assert!(details(&e, "world.acts.daily").contains(&want), "{:?}", e.st.gaps);
+        assert!(!held_gap(&e));
+    }
+
+    /// Every place a site has is either an open one, whose site is found without the place graph, or
+    /// under a roof.
+    #[test]
+    fn the_open_places_of_a_site_are_found_from_the_saved_state() {
+        let (e, _, _, _, _, _) = bread_and_knife(85);
+        let site = crate::genesis::BARE_SITE;
+        let g = crate::places::site_graph(&e.st, site, true);
+        for (key, id) in &g.keys {
+            assert_eq!(open_site(&e.st, *id), (!g.indoors(*id)).then_some(site), "{key}");
+        }
+        for key in OPEN_PLACES {
+            assert!(g.keys.contains_key(key), "{key}");
+        }
+        assert_eq!(open_site(&e.st, PlaceId(u64::MAX)), None);
+    }
+
+    /// The last resident of a site leaves it: its plot has weather as before, and it does not hold up
+    /// the plot at the site he went to.
+    #[test]
+    fn the_plots_of_a_site_nobody_lives_at_tick_with_the_others() {
+        let (mut e, field) = plowed(86);
+        let site = crate::genesis::BARE_SITE;
+        let other = SiteId { nth: site.nth + 1, ..site };
+        let (lat, lon) = e.st.sites.get(site).map(|s| (s.lat, s.lon)).unwrap();
+        e.st.add_site(we_sim::state::SiteState::new(other, lat, lon, e.st.now));
+        for p in e.st.people.keys().collect::<Vec<_>>() {
+            e.st.people.get_mut(p).unwrap().core.site = other;
+        }
+        e.refresh_places();
+        assert_eq!(e.graphs.keys().copied().collect::<Vec<_>>(), [other]);
+        let plots = [TargetRef::Place(field), TargetRef::Place(e.graphs[&other].keys["field"])];
+        let mut land = land_of(&e).unwrap();
+        land.plots.insert(plots[1].clone(), land.plots[&plots[0]].clone());
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        let at = e.now();
+        let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
+        e.acts_day(at, day);
+        assert!(details(&e, "world.acts.daily").is_empty(), "{:?}", e.st.gaps);
+        let after = land_of(&e).unwrap();
+        assert_eq!(after.last_day, Some(day));
+        for p in &plots {
+            assert_ne!(after.plots[p], land.plots[p], "{p:?} did not tick");
+        }
+    }
+
+    /// The last residents of a site die during the day. The place graph of the site is gone from midnight on, and
+    /// the field still ticks, the same in the running world and in a reopened one.
+    #[test]
+    fn a_field_whose_last_residents_died_ticks_the_same_after_a_reopen() {
+        let emptied = || {
+            let (mut e, field) = plowed(87);
+            let all: Vec<(PersonId, String)> = e.st.people.keys().map(|p| (p, "t".to_string())).collect();
+            let now = e.st.now;
+            we_sim::life::apply_deaths(&mut e.st, &all, now);
+            (e, field)
+        };
+        let ((mut kept, field), (mut other, _)) = (emptied(), emptied());
+        let plot = TargetRef::Place(field);
+        let tilled = land_of(&kept).unwrap().plots[&plot].clone();
+        other.close().unwrap();
+        let mut reopened = Engine::open(other.into_store(), None).unwrap();
+        assert!(!kept.graphs.is_empty() && reopened.graphs == kept.graphs, "both have the graph until midnight");
+        for e in [&mut kept, &mut reopened] {
+            e.advance(we_core::time::Span::std_days(1)).unwrap();
+            assert!(e.graphs.is_empty(), "nobody lives there any more");
+            assert!(details(e, "world.acts.daily").is_empty(), "{:?}", e.st.gaps);
+        }
+        let after = land_of(&kept).unwrap();
+        assert_eq!(after.last_day, Some(kept.now().minute().0.div_euclid(we_core::time::STD_DAY_MINUTES)));
+        assert_ne!(after.plots[&plot], tilled, "the plot changed over the night");
+        assert_eq!(land_of(&reopened), Some(after));
+        assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
+    }
+
+    /// A stored land state that does not decode takes no act: the act has one family state gap and one
+    /// staging gap under its own name, the stored value stays as it was, and nothing is left in the
+    /// adapters for the next act.
+    #[test]
+    fn a_land_state_that_does_not_decode_is_a_gap_of_its_act_and_stays_stored() {
+        let (mut e, c, who, _) = on_field(83);
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let raw = SimpleValue::new(serde_json::json!({"plots": 7})).unwrap();
+        e.st.acts.family_state.insert(id.clone(), raw.clone());
+        e.dispatch_free(c, who, &frame("land.plow", &[]));
+        let faults = details(&e, "world.acts.family_state");
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].starts_with("land.plow: ") && faults[0].contains("does not decode"), "{faults:?}");
+        let stage = details(&e, "world.acts.stage");
+        assert_eq!(stage.len(), 1, "{stage:?}");
+        assert!(details(&e, "world.acts.typed").is_empty(), "the world has the facts: {:?}", e.st.gaps);
+        assert_eq!(e.st.acts.family_state.get(&id), Some(&raw), "the stored value is not touched");
+        assert!(!held_gap(&e), "{:?}", e.st.gaps);
+        assert_eq!(e.acts.state_faults(), Vec::<String>::new());
+        assert_eq!(e.acts.held_state(&e.st.acts), Vec::<String>::new());
+        // With a sound state the next act has no gap of either kind.
+        e.st.acts.family_state.remove(&id);
+        e.dispatch_free(c, who, &frame("land.weed", &[]));
+        assert_eq!(details(&e, "world.acts.family_state"), faults);
+        assert_eq!(details(&e, "world.acts.stage"), stage);
+    }
+
+    /// A family state that does not encode is the fault of the call that left it, once: the check of
+    /// what the adapters hold reads the state again and must not leave the fault to the next call.
+    #[test]
+    fn a_family_state_fault_is_recorded_once_under_its_own_act() {
+        let (mut e, _, _, _, _, _) = bread_and_knife(70);
+        let acts = Arc::clone(&e.acts);
+        let land = acts.registry.material_of(&FamilyId::new(we_acts_material::common::LAND).unwrap()).unwrap();
+        land.with_land(|l| l.plot(&TargetRef::Place(PlaceId(1))).tilled = f64::NAN);
+        e.settle_adapters(&acts, "first");
+        e.settle_adapters(&acts, "second");
+        let faults = details(&e, "world.acts.family_state");
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].starts_with("first: "), "{faults:?}");
+        assert!(land.land_is_empty());
+    }
+
+    /// The facts of a free act are those of now: a fire an act lit at the place three days ago has
+    /// burnt out by the time of the act, though no day upkeep ran since.
+    #[test]
+    fn a_free_act_finds_the_fires_burnt_down_to_now() {
+        let (mut e, c, who, field) = on_field(84);
+        let source = we_links::fire::acts::new_source(we_environ::fire::sources::SourceKind::Campfire, 5.0, 15.0, true);
+        e.acts_ext.elements.fires.insert(field, ActFire { source, smoulder: false, by: ActorId::Person(who) });
+        let lit = e.st.now.minute().0;
+        e.acts_ext.elements.burnt_to = Some(lit);
+        e.dispatch_free(c, who, &frame("land.weed", &[]));
+        assert!(e.acts_ext.elements.fires[&field].burning(), "no time has passed");
+        e.st.now = Instant::at_minute(lit + 3 * we_core::time::STD_DAY_MINUTES);
+        e.dispatch_free(c, who, &frame("land.weed", &[]));
+        assert!(e.acts_ext.elements.is_empty(), "{:?}", e.acts_ext.elements);
+    }
+
     #[test]
     fn registry_holds_twelve_families_in_order() {
         let reg = FamilyRegistry::standard().unwrap();
@@ -2381,7 +2878,7 @@ pub(crate) mod tests {
             assert_eq!(done.len(), 1, "{class}: {done:?}");
             // What the adapters keep past the act is state a save would lose: the dispatcher
             // records it as a gap.
-            let held = e.acts.held_state();
+            let held = e.acts.held_state(&e.st.acts);
             assert_eq!(held_gap(&e), !held.is_empty(), "{class}: {held:?}");
             (done[0], fam.staged(&cls, me).is_some(), held)
         };
@@ -2454,7 +2951,7 @@ pub(crate) mod tests {
                 break; // the person can no longer act (dead or gone): what ran so far counts
             }
             acts += 1;
-            assert_eq!(e.acts.held_state(), Vec::<String>::new(), "after {cls:?}");
+            assert_eq!(e.acts.held_state(&e.st.acts), Vec::<String>::new(), "after {cls:?}");
         }
         assert!(acts > 100, "only {acts} free acts ran");
         assert!(!held_gap(&e));
@@ -2756,8 +3253,132 @@ mod long_act_tests {
         food.stage(&cook, typed).unwrap();
         // The next moment has no free act: only the long-act step can see the staging.
         go_on(&mut e, c);
-        assert!(!acts.held_state().is_empty());
+        assert!(!acts.held_state(&e.st.acts).is_empty());
         assert_eq!(gaps(&e, "world.dispatch.held_state"), held + 1);
+    }
+
+    /// The step of a long act of another family does not load the land store: the empty land adapter
+    /// is no state a save would lose, and the stored fields stay.
+    #[test]
+    fn a_long_act_in_a_world_with_fields_holds_no_state() {
+        let (mut e, c, p, _) = scene(63);
+        start(&mut e, c, p);
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let mut land = we_acts_material::land::LandStore::default();
+        land.plot(&TargetRef::Place(PlaceId(1))).tilled = 0.5;
+        let stored = SimpleValue::of(&land).unwrap();
+        e.st.acts.family_state.insert(id.clone(), stored.clone());
+        go_on(&mut e, c);
+        assert_eq!(gaps(&e, "world.dispatch.held_state"), 0, "{:?}", e.st.gaps);
+        assert_eq!(e.st.acts.family_state.get(&id), Some(&stored));
+    }
+
+    /// A long act that needs a fire goes on at the one an act lit at the place: the re-check of every moment
+    /// sees it, as the start did. When it is out, the act is broken off.
+    #[test]
+    fn a_long_heating_goes_on_while_the_fire_of_the_place_burns() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        let (mut e, c, p, _) = scene(63);
+        let me = ActorId::Person(p[1]);
+        let place = e.st.whereabouts.place_of(me).unwrap();
+        let at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        let meat = e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("meat").unwrap(), 0.5, ItemSize::Small, at, Some(me));
+        let handle = e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Item(meat));
+        let source = we_links::fire::acts::new_source(we_environ::fire::sources::SourceKind::Campfire, 5.0, 15.0, true);
+        e.acts_ext.elements.fires.insert(place, ActFire { source, smoulder: false, by: me });
+        let cook = Frame {
+            class: ClassId::new("cook").unwrap(),
+            roles: [(Role::Patient, EntityRef::Thing(we_contracts::control::Handle(handle)))].into_iter().collect(),
+            amount: None,
+        };
+        // Five minutes of heating in steps of 20 s.
+        start_with(&mut e, c, p, Intent { choice: Choice::Free(cook), ..Intent::wait() });
+        go_on(&mut e, c);
+        assert_eq!(going(&e, p[1]), 1, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        assert!(ends(&e, p[1]).is_empty());
+        assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting.len(), 2);
+        e.acts_ext.elements = ElementStore::default();
+        go_on(&mut e, c);
+        assert_eq!(going(&e, p[1]), 0);
+        assert_eq!(ends(&e, p[1]), vec!["stopped".to_string()]);
+    }
+
+    /// The grain lying in the lots of the land store, kg.
+    fn lots_kg(e: &Engine<MemStore>) -> f64 {
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let land: we_acts_material::land::LandStore = serde_json::from_value(e.st.acts.family_state[&id].get().clone()).unwrap();
+        land.lots.values().map(|l| l.grain_kg).sum()
+    }
+
+    /// The mass of the sheaves of the world, kg.
+    fn sheaves_kg(e: &Engine<MemStore>) -> f64 {
+        e.st.items.iter().filter(|it| it.spec.as_str() == "sheaves").map(|it| it.mass_kg).sum()
+    }
+
+    /// DECISIONS 47: land work is done on the plot when its step starts, and what it took from the plot
+    /// comes at the end of the step. Broken off, or done and followed by another act before that time,
+    /// the reaped grain still becomes sheaves: the plot and the things of the world agree.
+    #[test]
+    fn what_a_land_act_took_from_the_plot_is_made_however_it_ends() {
+        use we_acts_material::land::{self, LandStore};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        let land_id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let of = |class: &str, roles: BTreeMap<Role, EntityRef>| Frame { class: ClassId::new(class).unwrap(), roles, amount: None };
+        for finish in [true, false] {
+            let (mut e, c, p, id) = scene(63);
+            let (c, who) = (c[0], p[0]);
+            let me = ActorId::Person(who);
+            let site = e.st.people.get(who).unwrap().core.site;
+            let field = e.graphs[&site].keys["field"];
+            assert!(crate::engine::put(&mut e.st, me, field));
+            let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+            for i in carried {
+                e.st.items.get_mut(i).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            }
+            let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+            e.st.items.create(&mut e.st.ids, ItemKind::Tool, SpecKey::new("sickle").unwrap(), 0.5, ItemSize::Small, hand, Some(me));
+            let mut store = LandStore::default();
+            let plot = store.plot(&TargetRef::Place(field));
+            (plot.crop, plot.tilled, plot.sown, plot.density, plot.ripe) = (Some("wheat".to_string()), 1.0, 1.0, 1.0, true);
+            let ripe = SimpleValue::of(&store).unwrap();
+            let run = e.scenes.remove(&id).unwrap();
+            // Reaping lasts one step and is done at once. Only a bare success, half as long again, runs
+            // on past the step: he reaps the same ripe field until the roll is one.
+            let mut before = 0.0;
+            let going = (0..60).any(|_| {
+                // A fumble cuts the hand, and a hurt hand reaps nothing more.
+                e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
+                e.st.acts.family_state.insert(land_id.clone(), ripe.clone());
+                before = sheaves_kg(&e);
+                e.dispatch_free_in(c, who, &of("land.reap", BTreeMap::new()), Some(&run)).going
+            });
+            assert!(going, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+            let now = e.st.now;
+            assert!(lots_kg(&e) > 0.0, "the plot is cut: {:?}", e.st.gaps);
+            assert_eq!(sheaves_kg(&e), before, "the sheaves wait for the end of the work");
+            assert_eq!(e.acts_ext.router.pending(), 1);
+            let pid = e.going_acts(me)[0];
+            let work = e.st.acts.processes.get_mut(&pid).unwrap();
+            if finish {
+                work.done_s = work.need_s;
+                let reports = e.advance_acts(&run, now);
+                assert!(reports.iter().any(|r| r.id == pid && r.state == ProcState::Done), "{reports:?}");
+            } else {
+                work.done_s = 1.0;
+                assert_eq!(e.interrupt_acts_of(me, None, now), 1);
+            }
+            // He turns to something else at once.
+            e.dispatch_free(c, who, &of("sweep", [(Role::Patient, EntityRef::Me)].into_iter().collect()));
+            assert_eq!(e.acts_ext.router.pending(), 1, "finish {finish}: the reaped grain is lost");
+            e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
+            e.residue_due();
+            assert_eq!(e.acts_ext.router.pending(), 0);
+            let want = lots_kg(&e) * (1.0 + land::data().crops.crops["wheat"].straw);
+            let made = sheaves_kg(&e) - before;
+            assert!((made - want).abs() < 1e-9, "{made} kg, want {want} kg: {:?}", e.st.gaps);
+        }
     }
 
     /// A long act staged on a material family is known as such while it goes, so its end does
@@ -3576,17 +4197,68 @@ mod long_act_tests {
         assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
         assert!(e.st.acts.made.is_empty());
         assert_eq!(breads(&e), 1, "the contract made the bread");
-        // Staged on a material family: the residue makes the thing, the contract does not make
-        // it again, and its ItemMade still accounts for the record (no made_lost gap).
-        e.st.acts.made.push(rec(3));
-        e.apply_act_contract(&[item], true, now, "t.contract");
-        assert_eq!(breads(&e), 1, "no second bread from the contract");
-        assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
-        assert!(e.st.acts.made.is_empty());
+        // Staged on a material family: the residue makes the thing and the contract does not make
+        // it again. No thing is lost, also when the contract has no ItemMade (reaped sheaves are
+        // made of no thing with a mass).
+        for contract in [&[item][..], &[]] {
+            e.st.acts.made.push(rec(3));
+            e.apply_act_contract(contract, true, now, "t.contract");
+            assert_eq!(breads(&e), 1, "no second bread from the contract");
+            assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
+            assert!(e.st.acts.made.is_empty());
+        }
         // Made with no item (no mass known): a recorded gap, and the record does not pile up.
         e.st.acts.made.push(rec(2));
         e.apply_act_contract(&[], false, now, "t.contract");
         assert_eq!(gaps(&e, "world.acts.made_lost"), 1);
         assert!(e.st.acts.made.is_empty());
+    }
+
+    /// Two long acts end in one moment: the acts store has the made records of both before the first
+    /// is settled. The one whose residue makes its thing hides no loss of the other, whichever is first.
+    #[test]
+    fn long_acts_that_end_together_settle_their_own_made_records() {
+        use we_contracts::scales::FrameSource;
+        for staged_first in [true, false] {
+            let (mut e, _, p, _) = scene(63);
+            let now = e.st.now;
+            let mut reports = Vec::new();
+            for (k, who) in p.into_iter().enumerate() {
+                let by = ActorId::Person(who);
+                let n = 900 + k as u64;
+                let staged = (k == 0) == staged_first;
+                let frame = ActFrame { cls: ClassId::new("sweep").unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free };
+                let plan = we_acts::Plan { frame, steps: vec![] };
+                let pid = e.st.acts.start_process(&mut e.st.ids, by, plan, 90.0, None, Vec::new(), FamilyId::core(), we_contracts::simple::SimpleValue::NULL, now);
+                let run = e.st.acts.processes.get_mut(&pid).unwrap();
+                (run.n, run.state) = (n, ProcState::Done);
+                if staged {
+                    e.acts_ext.staged_procs.insert(pid);
+                }
+                e.st.acts.made.push(we_acts::system::MadeRec {
+                    by,
+                    key: we_acts::outcome::MadeKey { n, k: 0 },
+                    kind: SpecKey::new(if staged { "sheaves" } else { "mixture" }).unwrap(),
+                    at: None,
+                });
+                reports.push(ProcessReport {
+                    id: pid,
+                    actor: by,
+                    state: ProcState::Done,
+                    refused: None,
+                    feel: we_contracts::scales::Feel::Done,
+                    effects: Vec::new(),
+                    contract: Vec::new(),
+                    events: Vec::new(),
+                    noticed: Vec::new(),
+                });
+            }
+            for rep in &reports {
+                e.settle_long_act(rep, None, now, "t.contract");
+            }
+            let lost: Vec<&str> = e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.made_lost").filter_map(|(_, s)| s).collect();
+            assert!(matches!(lost[..], [one] if one.contains("made mixture")), "staged first {staged_first}: {lost:?}");
+            assert!(e.st.acts.made.is_empty());
+        }
     }
 }

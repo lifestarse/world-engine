@@ -171,6 +171,22 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// Temperature of the open water of a site at `at`, C, for an act that draws from it (w3 3.16). None
+    /// without a planet model, or when it is unknown (`water_of` records why).
+    pub(crate) fn source_water_c(&mut self, site: SiteId, at: Instant) -> Option<f64> {
+        let (lat, lon) = self.st.sites.get(site).map(|x| (x.lat, x.lon))?;
+        let model = self.or.model.clone()?;
+        let sky = match self.outdoor_sky(&model, lat, lon, at) {
+            Ok(x) => x,
+            Err(e) => {
+                self.gap("water.temp", e);
+                return None;
+            }
+        };
+        let water = self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, DEFAULT_HEIGHT_M, &mut EnvCache::default());
+        water?.temp_c
+    }
+
     /// The water of a water place for the weather hour of `at` (w3 3.16), cached per hour.
     fn water_of(
         &mut self,

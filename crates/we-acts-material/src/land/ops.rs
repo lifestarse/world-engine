@@ -39,6 +39,10 @@ impl Ctx<'_> {
         self.f.actor.id
     }
     fn made(&mut self, spec: &str, kg: f64, notes: &[(&str, f64)], tags: Vec<String>) {
+        self.made_from(spec, kg, notes, tags, Vec::new());
+    }
+    /// A made thing with the things it comes out of: without them there is no such thing.
+    fn made_from(&mut self, spec: &str, kg: f64, notes: &[(&str, f64)], tags: Vec<String>, from: Vec<EntityId>) {
         if kg <= 0.0 {
             return;
         }
@@ -47,6 +51,7 @@ impl Ctx<'_> {
         m.at = Some(self.f.place.id.clone());
         m.notes = notes.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         m.tags = tags;
+        m.from = from;
         self.e.push(MatEffect::Made(m));
     }
     fn consume(&mut self, id: &EntityId, kg: f64) {
@@ -64,6 +69,11 @@ impl Ctx<'_> {
     fn bad(&self) -> bool {
         matches!(self.grade, Grade::Fail | Grade::Spoil | Grade::Harm)
     }
+}
+
+/// The sheaves at hand (held before near) that a threshing uses up.
+pub(super) fn sheaves_at_hand(f: &LaFacts) -> Option<&LaItem> {
+    f.items().find(|i| i.spec == "sheaves" && i.kg > 0.0)
 }
 
 fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
@@ -109,6 +119,7 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
                 plot.ripe = false;
                 plot.loss = 0.0;
                 plot.cut = 0.0;
+                plot.sown_day = Some(cx.f.day);
             }
             let done = plot.sown >= 0.999;
             cx.consume(&item.id, m2 * crop.seed_kg_m2);
@@ -147,6 +158,7 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
                 plot.ripe = false;
                 plot.gdd = 0.0;
                 plot.cut = 0.0;
+                plot.sown_day = None;
                 plot.tilled *= 0.3;
             }
             let owner = plot.owner;
@@ -251,25 +263,23 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
         ("till" | "sow" | "weed" | "water" | "reap", LaRef::Plot(p)) => plot_ops(cx, store, p),
         ("thresh", LaRef::Lot(k)) => {
             let Some(lot) = store.lots.get(k).cloned() else { return true };
+            // The lot says what grain is in the sheaves; the grain itself comes out of the sheaves at hand, and
+            // no more of it than they hold.
+            let Some(sheaves) = sheaves_at_hand(f) else { return true };
             let straw = d.crops.crops.get(&lot.crop).map_or(1.0, |c| c.straw);
-            let kg = cx.units.min(lot.grain_kg);
+            let kg = cx.units.min(lot.grain_kg).min(sheaves.kg / (1.0 + straw));
+            let used = kg * (1.0 + straw);
             let out = if cx.grade == Grade::Spoil { kg * 0.7 } else { kg };
-            cx.made(&lot.crop, out, &[], vec![format!("crop:{}", lot.crop)]);
-            cx.made("straw", kg * straw, &[], Vec::new());
-            if let Some(l) = store.lots.get_mut(k) {
-                l.grain_kg -= kg;
-            }
-            if let Some(item) = f.items().find(|i| i.spec == "sheaves") {
-                let id = item.id.clone();
-                cx.consume(&id, kg * (1.0 + straw));
-            }
-            let left = store.lots.get(k).map_or(0.0, |l| l.grain_kg);
+            cx.made_from(&lot.crop, out, &[], vec![format!("crop:{}", lot.crop)], vec![sheaves.id.clone()]);
+            cx.made_from("straw", kg * straw, &[], Vec::new(), vec![sheaves.id.clone()]);
+            cx.consume(&sheaves.id, used);
+            let left = lot.grain_kg - kg;
             if left <= 1e-9 {
                 store.lots.remove(k);
-                true
-            } else {
-                false
+            } else if let Some(l) = store.lots.get_mut(k) {
+                l.grain_kg = left;
             }
+            left <= 1e-9 || sheaves.kg - used <= 1e-9
         }
         ("fell", LaRef::Tree(p, i)) => {
             let t = &d.forage.trees;
@@ -651,5 +661,72 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
         }
         ("dig" | "mark" | "groom_beast" | "nest" | "display", _) => true,
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::{ItemId, PersonId, PlaceId};
+
+    const LOT: u64 = 1;
+
+    /// One hour with a flail on a lot of 100 kg of wheat (more than an hour can thresh), with these sheaves
+    /// lying near.
+    fn thresh(sheaves: Option<LaItem>) -> (StepResult, LandStore) {
+        let me = ActorId::Person(PersonId(1));
+        let field = EntityId::Place(PlaceId(7));
+        let mut store = LandStore::default();
+        store.lots.insert(LOT, Lot { crop: "wheat".into(), grain_kg: 100.0, place: field.clone(), owner: Some(me) });
+        let mut f = LaFacts::new(LaActor::human(me), LaPlace::field(field));
+        f.held.push(LaItem::new(EntityId::Item(ItemId(1)), "flail", 1.8));
+        f.near.extend(sheaves);
+        let mut roll = |_: &CheckSpec, _: &str| Degree::Great;
+        let r = run_step(&LaFrame::new("thresh").on(LaRef::Lot(LOT)), &f, &mut store, StepEnv { seconds: 3600.0, dice: &NoDice, roll: &mut roll });
+        (r, store)
+    }
+
+    fn sheaves(kg: f64) -> LaItem {
+        let mut i = LaItem::new(EntityId::Item(ItemId(2)), "sheaves", kg);
+        i.in_hand = false;
+        i
+    }
+
+    fn made(r: &StepResult) -> Vec<&MadeThing> {
+        r.effects.iter().filter_map(|e| if let MatEffect::Made(m) = e { Some(m) } else { None }).collect()
+    }
+
+    fn consumed(r: &StepResult) -> Vec<(&EntityId, f64)> {
+        r.effects.iter().filter_map(|e| if let MatEffect::Consumed { thing, kg: Some(kg), .. } = e { Some((thing, *kg)) } else { None }).collect()
+    }
+
+    /// s12 3.6.2: threshing uses the sheaves up. The record of the lot alone is nothing to thresh.
+    #[test]
+    fn a_lot_without_its_sheaves_gives_no_grain() {
+        for none in [None, Some(sheaves(0.0))] {
+            let (r, store) = thresh(none);
+            assert_eq!(r.refusal.as_ref().map(|e| e.code.as_str()), Some("no_patient"));
+            assert!(made(&r).is_empty() && consumed(&r).is_empty(), "{r:?}");
+            assert!(r.done);
+            assert_eq!(store.lots[&LOT].grain_kg, 100.0);
+        }
+    }
+
+    /// What is made weighs what the sheaves lose, and names them, so that it is not made when they are gone by
+    /// the end of the work. Sheaves with less grain than the hour could thresh give what they have and end it.
+    #[test]
+    fn grain_and_straw_come_out_of_the_sheaves_at_hand() {
+        let id = EntityId::Item(ItemId(2));
+        for (kg, all) in [(230.0, false), (4.6, true)] {
+            let (r, store) = thresh(Some(sheaves(kg)));
+            let things = made(&r);
+            assert_eq!(things.iter().map(|m| m.spec.as_str()).collect::<Vec<_>>(), ["wheat", "straw"]);
+            assert!(things.iter().all(|m| m.from == [id.clone()]), "{things:?}");
+            let [(thing, used)] = consumed(&r)[..] else { panic!("{r:?}") };
+            assert_eq!(thing, &id);
+            assert!((things.iter().map(|m| m.kg).sum::<f64>() - used).abs() < 1e-9, "{r:?}");
+            assert!((100.0 - store.lots[&LOT].grain_kg - things[0].kg).abs() < 1e-9);
+            assert_eq!((r.done, (used - kg).abs() < 1e-9), (all, all), "{r:?}");
+        }
     }
 }

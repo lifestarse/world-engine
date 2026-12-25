@@ -63,6 +63,29 @@ mod outcome_errors {
     }
 }
 
+#[cfg(test)]
+mod elements_roles {
+    use super::*;
+    use we_core::id::{ItemId, PersonId, PlaceId};
+
+    /// The pipeline gets the things the elements engine works with, not only the named ones.
+    #[test]
+    fn bound_roles_gives_the_things_an_elements_act_found() {
+        let thing = |n: u64| EntityId::Item(ItemId(n));
+        let mut facts = elements::ElFacts::human(ActorId::Person(PersonId(1)));
+        facts.materials = elements::ElFacts::place_materials("yard", Some("dry"), false);
+        facts.at = Some(EntityId::Place(PlaceId(4)));
+        facts.held = [(1, "firewood"), (2, "flint_steel"), (3, "spade")].map(|(n, s)| elements::ElItem::of(thing(n), s, None, 1.0)).to_vec();
+        let act = |class: &str| Typed::Elements { frame: elements::ElFrame::new(class), facts: facts.clone() };
+        assert_eq!(bound_roles(&act("kindle"), None), BTreeMap::from([(Role::Patient, thing(1)), (Role::Material, thing(1)), (Role::Instrument, thing(2))]));
+        assert_eq!(bound_roles(&act("dig_pit"), None), BTreeMap::from([(Role::Instrument, thing(3)), (Role::Place, EntityId::Place(PlaceId(4)))]));
+        // A named role is kept.
+        let mut frame = elements::ElFrame::new("kindle");
+        frame.roles.insert("instrument".into(), thing(9));
+        assert_eq!(bound_roles(&Typed::Elements { frame, facts: facts.clone() }, None)[&Role::Instrument], thing(9));
+    }
+}
+
 /// Default seconds of one land step when the class is billed by the hour (s12 7: "h" units).
 /// [NEW] one world step of an hour; the world passes its own step length through `Typed::Land`.
 pub const LAND_STEP_S: f64 = 3600.0;
@@ -201,6 +224,9 @@ fn trades_outcome(frame: &trades::TradesFrame, facts: &trades::TradesFacts, degr
 /// Outcome of a typed act for a rolled degree (None = no roll). A refusal at outcome time (the
 /// world changed between judge and outcome) gives the refusal's attempt time only. An error of the
 /// family engine (a bad table row, a degree that is no outcome, a tempo of 0) is returned.
+/// A land act that goes on with the actor's work (same class and patient) keeps the degree in the store
+/// (s12 3.6.2 rolls once per work) and does not read 'degree': the caller makes no roll for it, passes
+/// None and reports the stored degree ('ActFamily::kept_degree').
 pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: Option<&mut land::LandStore>) -> Result<Vec<MatEffect>, String> {
     let me = t.actor();
     let tried = |e: FamRefusal| if e.attempted && e.seconds > 0.0 { vec![MatEffect::Time { who: me, seconds: e.seconds }] } else { Vec::new() };
@@ -239,6 +265,7 @@ pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: 
                 Err(e) => return Ok(tried(e)),
             };
             let d = degree.unwrap_or(Degree::Success);
+            // Asked for a new work only; a continued one has its degree in the store.
             let mut roll = |_: &CheckSpec, _: &str| d;
             land::run_step(frame, facts, st, land::StepEnv { seconds: s, dice, roll: &mut roll }).effects
         }
@@ -261,9 +288,10 @@ fn put_named(m: &mut BTreeMap<Role, EntityId>, roles: &BTreeMap<String, EntityId
 
 /// [NEW] Local workaround for request 9: the pipeline roles the family engine binds for a typed act
 /// (explicit roles first, then what the family's own binder or judge picks: the knife in hand for
-/// food.cut, the patient of a body-care class, the craft tool and first input, the land patient,
-/// tool and material). 'MaterialFamily::prebind' copies them into the 'ActFrame' before the core
-/// judge sees it, so a core step bound to a role the user left open is not refused.
+/// food.cut, the patient of a body-care class, the craft tool and first input, the fuel, flame, fire
+/// and vessel of an elements class, the land patient, tool and material). 'MaterialFamily::prebind'
+/// copies them into the 'ActFrame' before the core judge sees it, so a core step bound to a role the
+/// user left open is not refused.
 pub fn bound_roles(t: &Typed, store: Option<&land::LandStore>) -> BTreeMap<Role, EntityId> {
     let mut m = BTreeMap::new();
     match t {
@@ -288,7 +316,7 @@ pub fn bound_roles(t: &Typed, store: Option<&land::LandStore>) -> BTreeMap<Role,
             }
         }
         Typed::Trades { frame, .. } => put_named(&mut m, &frame.roles),
-        Typed::Elements { frame, .. } => put_named(&mut m, &frame.roles),
+        Typed::Elements { frame, facts } => put_named(&mut m, &elements::bind(frame, facts).roles),
         Typed::Land { frame, facts, .. } => {
             let la_ent = |r: &land::LaRef| -> Option<EntityId> {
                 match r {
