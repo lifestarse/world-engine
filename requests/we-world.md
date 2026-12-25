@@ -241,6 +241,12 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   sun-only formula of we-sim and `SkySample.lux_sky` are gone; `WeatherSample` carries `fog`.
 - DONE: the held residue of a long act that lands between two moments reaches the open scenes (`Engine::with_open_gear`; test
   `a_loaf_eaten_by_a_staged_long_act_leaves_the_scene`).
+- DONE: a held food state lands as the change the act was planned to make, on the food as it is by then (`Engine::land_food`,
+  `ActsExt.planned_from`), so food spoiled, cooked or cut in between stays so. Tests in dispatch/residue.rs:
+  `food_spoiled_while_it_chills_stays_spoiled`, `food_cooked_while_it_chills_stays_cooked`,
+  `a_later_food_state_of_an_act_follows_its_first`, `a_food_change_is_rebased_on_the_food_of_now`.
+- OPEN: a held mass (`MatEffect::Num` "mass_kg": drying, baking, frying) is still the mass planned at the start of the act, so what
+  others took of the thing meanwhile comes back when it lands.
 - OPEN, needs a decision: a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check
   only that a used-up thing still exists, not that enough of it is left. When another person took part of it meanwhile, the act takes
   the rest and still gives its full food or product. Decide whether the food and product are scaled by the share left or left out with

@@ -3057,6 +3057,42 @@ mod tests {
         }
     }
 
+    /// A long `wear` puts the thing on the one who dressed, whoever has it when the act ends
+    /// (DECISIONS.md 28).
+    #[test]
+    fn a_cloak_taken_while_dressing_is_not_worn_by_the_taker() {
+        for taken in [true, false] {
+            let mut s = Stage::new(5);
+            let ([me, other], cloak) = (s.a, s.cloak);
+            let place = s.e.scenes[&s.id].spec.place;
+            let wear = s.act("wear", cloak, None);
+            s.moment(wear);
+            assert!(s.going(), "gaps {:?}", s.e.st.gaps);
+            let to = if taken {
+                ItemAt::Person { slot: PersonSlot::Hand, holder: other }
+            } else {
+                ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None }
+            };
+            let now = s.e.st.now;
+            let moved = [Effect::ItemMoved { item: cloak, to: to.clone() }];
+            s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, to);
+            for _ in 0..30 {
+                if s.going() {
+                    s.moment(MenuKind::Continue);
+                }
+                let at = &s.e.st.items.get(cloak).unwrap().at;
+                assert_ne!(*at, ItemAt::Person { slot: PersonSlot::Worn, holder: other });
+            }
+            assert!(!s.going());
+            let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, worn, "taken {taken}: gaps {:?}", s.e.st.gaps);
+            assert!(!s.holds(1, cloak));
+            let late = s.e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.acts.late");
+            assert!(!late, "{:?}", s.e.st.gaps);
+        }
+    }
+
     /// What a staged long act does to its things is held until its work time is over and lands
     /// between two moments: the eaten loaf leaves the scene and the hand there, too.
     #[test]

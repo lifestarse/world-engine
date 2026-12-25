@@ -35,8 +35,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10). 5: a
 /// stored trace carries its exact key and the sense that finds it (`TraceRec.key`,
 /// `TraceRec.channel`), the state holds `WorldState::entity_states` and `WorldState::attached`, and a
-/// deferred residue effect keeps the class of its act (`ActsExt::router`). An older save with traces
-/// cannot be read, and one without traces would replay its log under other effect rules.
+/// deferred residue effect keeps the class of its act (`ActsExt::router`) and the food state it was
+/// planned from (`ActsExt::planned_from`). An older save with traces cannot be read, and one without
+/// traces would replay its log under other effect rules.
 // Each number belongs to one saved layout. A branch that changes the layout takes the next free
 // number when it merges, even if it also says 5.
 pub const SNAPSHOT_FORMAT: u32 = 5;

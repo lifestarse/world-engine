@@ -196,10 +196,11 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEf
         let living = matches!(e.kind, EntityKind::Person | EntityKind::Beast | EntityKind::Myself);
         let to = rule.as_ref().and_then(|r| r.to.clone()).or_else(|| default_to.filter(|_| !living).cloned());
         if let Some(to) = to {
-            // The judge lets a thing within reach stand for a held one. Worn is on whoever has the thing, so
-            // what is not in the actor's hand is taken first: off the ground, or from the other who has it
-            // (DECISIONS.md 28; the s11 row of 'wear' has only the worn state).
-            if step.prim == Prim::Wear && !e.held {
+            // Worn is on whoever has the thing (the s11 row of 'wear' has only the worn state), so the actor
+            // takes it first: off the ground, or from the other who has it (DECISIONS.md 28). Also when he
+            // holds it now, where the taking changes nothing: the effects of a long act are applied at its end,
+            // and somebody may have taken the thing from him or he may have laid it down by then.
+            if step.prim == Prim::Wear {
                 out.push(ActEffect::Hold { who, entity: id.clone() });
             }
             out.push(ActEffect::StateChange { entity: id.clone(), from: e.state.clone(), to });
@@ -600,10 +601,12 @@ mod tests {
             lower(&outcome(&ctx, &plan, None, 1.0).effects, &facts)
         };
         let worn = Effect::EntityState { entity: item(1), from: None, to: key("worn") };
-        assert_eq!(dressed(true), vec![worn.clone()]);
-        // DECISIONS.md 28: worn is on whoever has it, so the actor takes it into the hand first.
+        // DECISIONS.md 28: worn is on whoever has it, so the actor takes it into the hand first. Held at the
+        // start as well: a long act applies this at its end, when another may have the thing.
         let taken = Effect::ItemMoved { item: ItemId(1), to: ItemAt::Person { slot: PersonSlot::Hand, holder: person(1) } };
-        assert_eq!(dressed(false), vec![taken, worn]);
+        for held in [true, false] {
+            assert_eq!(dressed(held), vec![taken.clone(), worn.clone()], "held {held}");
+        }
     }
 
     #[test]
