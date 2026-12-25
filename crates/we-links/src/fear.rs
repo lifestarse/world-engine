@@ -4,7 +4,6 @@
 use crate::fight::{composure_save, senseless, SaveRefused};
 use crate::ids::LinkId;
 use crate::scene::{Scene, SceneEvent, SceneEventKind};
-use std::sync::OnceLock;
 use we_checks::dice::RollKey;
 use we_checks::{CheckError, Judge};
 use we_contracts::fight::ActorSheet;
@@ -12,9 +11,9 @@ use we_contracts::scales::FearState;
 use we_core::id::ActorId;
 use we_core::rng::KeyPart;
 
-pub(crate) fn judge() -> &'static Judge {
-    static J: OnceLock<Judge> = OnceLock::new();
-    J.get_or_init(Judge::standard)
+/// The judge of a scene: the standard skills under the check rules of its world (`LinkConfig.rules`).
+pub(crate) fn judge(rules: we_checks::Rules) -> Judge {
+    Judge::new(we_checks::SkillRegistry::standard(), rules)
 }
 
 /// A threat for a fear check.
@@ -62,7 +61,7 @@ pub fn intensity(t: &Threat, height_m: f64) -> f64 {
 /// body, a refused check) means that no save was made: it says nothing about the actor's nerve and is
 /// not a Steady result.
 pub(crate) fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> Result<FearState, CheckError> {
-    composure_save(sheet, x.clamp(0.0, 100.0), s.rng, &RollKey::new(("fear", key))).map_err(|(SaveRefused::Sheet(e) | SaveRefused::Save(e))| e)
+    composure_save(&judge(s.config.rules), sheet, x.clamp(0.0, 100.0), s.rng, &RollKey::new(("fear", key))).map_err(|(SaveRefused::Sheet(e) | SaveRefused::Save(e))| e)
 }
 
 /// Fear check of an actor against a threat; raises the actor's fear state (never lowers it in a

@@ -150,6 +150,7 @@ impl ScenePorts {
     pub fn of(s: &Scene) -> ScenePorts {
         let mut kernel = KernelPorts::new();
         kernel.round_s = s.step_s;
+        kernel.judge = crate::fear::judge(s.config.rules);
         // one owner of a head under water and of the blood: the world body where there is one (w3 3.15)
         let embodied: BTreeSet<ActorId> = s.actors.values().filter(|a| a.world_body).map(|a| a.id).collect();
         kernel.water_breath_elsewhere = embodied.clone();
@@ -241,13 +242,13 @@ pub(crate) enum SaveRefused {
     Save(we_checks::CheckError),
 }
 
-/// The composure save (p6 3.15) of a sheet at a fear intensity 0..100, on the dice of `root` under
-/// `key`: the fear it leaves, or why there is no answer.
-pub(crate) fn composure_save(sheet: &ActorSheet, x: f64, root: Stream, key: &we_checks::dice::RollKey) -> Result<FearState, SaveRefused> {
+/// The composure save (p6 3.15) of a sheet at a fear intensity 0..100, under the check rules of `judge`, on
+/// the dice of `root` under `key`: the fear it leaves, or why there is no answer.
+pub(crate) fn composure_save(judge: &we_checks::Judge, sheet: &ActorSheet, x: f64, root: Stream, key: &we_checks::dice::RollKey) -> Result<FearState, SaveRefused> {
     use we_checks::saves::SaveEffect;
     let actor = we_fight::kernel::actor_of(sheet).map_err(SaveRefused::Sheet)?;
     let src = we_checks::dice::DiceSource::from_root(root, we_checks::dice::DiceScope::Scene);
-    let r = crate::fear::judge().save_fear(&actor, x, &src, key).map_err(SaveRefused::Save)?;
+    let r = judge.save_fear(&actor, x, &src, key).map_err(SaveRefused::Save)?;
     Ok(match r.effect {
         SaveEffect::Panic => FearState::Panic,
         SaveEffect::Shaken => FearState::Shaken,
@@ -406,7 +407,7 @@ impl FightPorts for ScenePorts {
         };
         let x = (base + self.shift.get(&actor).copied().unwrap_or(0.0)).clamp(0.0, 100.0);
         // a refused save says nothing about the fighter's nerve: unknown, not calm
-        let effect = match composure_save(sheet, x, rng, &we_checks::dice::RollKey::from_raw(rng.key())) {
+        let effect = match composure_save(&self.kernel.judge, sheet, x, rng, &we_checks::dice::RollKey::from_raw(rng.key())) {
             Ok(effect) => effect,
             Err(SaveRefused::Sheet(e)) => return unmade("fight.morale.sheet", &e),
             Err(SaveRefused::Save(e)) => return unmade("fight.morale.save", &e),

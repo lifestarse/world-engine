@@ -26,7 +26,7 @@
 //! not model yet (body sheets of both sides, the place geometry, door and key records, beliefs of
 //! hearers); their acts take the class-table path and say why (`world.acts.typed`).
 use super::residue::Staged;
-use super::typed::{class_key, names_resolved, usable_hands, NotStaged};
+use super::typed::{abilities, class_key, names_resolved, usable_hands, NotStaged};
 use crate::engine::Engine;
 use we_acts::system::AttemptReport;
 use we_acts::{ActFamily, Facts};
@@ -220,7 +220,8 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Typed facts of a play/art/faith act (s13 9): the body flags and usable hands, what the act
+    /// Typed facts of a play/art/faith act (s13 9): the abilities of the species ([`abilities`];
+    /// the judge reads missing ones as a human's), the body flags and usable hands, what the act
     /// sees with its kinds and owners, the partners (`partners_of`) and the people who watch, the
     /// local day. The props of things in the family's own vocabulary ("sacred", "playable"),
     /// local customs, bans and the calendar of feasts are not in the world and stay unknown.
@@ -247,7 +248,9 @@ impl<S: EventStore> Engine<S> {
             Some(other) => return Err(format!("{PAF}.{cls}: the recipient {other:?} is not an actor")),
             None => None,
         };
+        let have = abilities(&facts.species);
         let mut x = PafFacts {
+            caps: Some(paf::Caps::ALL.iter().copied().filter(|c| have.contains(c.key())).collect()),
             flags: self.known_flags(person, facts),
             hands_free: Some(usable_hands(af, facts)),
             visible: Some(Self::visible_of(facts)),
@@ -424,9 +427,13 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::control::ControlMode;
+    use std::sync::Arc;
     use we_acts_social::common::{TieAxis, Trace};
+    use we_acts_social::paf::PReason;
     use we_contracts::control::Frame;
     use we_contracts::genesis::GenesisSpec;
+    use we_contracts::scales::FrameSource;
+    use we_contracts::world::SpeciesProfile;
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
     use we_core::scale::Degree;
@@ -980,5 +987,32 @@ mod tests {
         assert_eq!(stress(&e, who), 200);
         assert!(memories(&e, who, k).is_empty());
         assert_eq!(gaps(&e), ["play_art_faith.relax_muse:going:fx"]);
+    }
+
+    /// Playing with a beast and a burial are for a species with hands (s13 8.1) and name no free
+    /// hand in their needs, so only the species card can refuse them to a body that cannot grip.
+    #[test]
+    fn play_and_rites_judge_a_native_by_its_own_hands() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut e = Engine::genesis(WorldSeed(82), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let acts = Arc::clone(&e.acts);
+        let mut facts = e.act_facts(who, &acts.catalog);
+        let no_grip = SpeciesProfile { manipulator: 0.12, ..we_cosmos::life::species::human_profile() };
+        for (card, can) in [(we_acts::human_caps(), true), (super::super::species_caps(&no_grip), false)] {
+            facts.species = card;
+            for cls in ["play_beast", "bury"] {
+                let af = ActFrame {
+                    cls: ClassId::new(cls).unwrap(),
+                    lemma: None,
+                    roles: Default::default(),
+                    unbound: Vec::new(),
+                    source: FrameSource::Free,
+                };
+                let (f, x) = e.paf_typed(who, cls, &af, &facts, None).unwrap();
+                assert_eq!(paf::judge(&f, &x) == Some(PReason::Species), !can, "{cls}");
+            }
+        }
     }
 }

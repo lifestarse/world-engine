@@ -93,7 +93,7 @@ Years are `f64` only at subsystem boundaries (cosmos/society APIs); the clock it
 pub type Minute = i64;                 // absolute world minute; year = minute / 525_600
 pub const MINUTES_PER_YEAR: i64 = 525_600;          // sim/core/timebase.MINUTES (365 d * 1440)
 pub const UNIVERSE_AGE_Y: f64 = 1e13;               // end of the time scale (only used by the dropped journey)
-pub const SAVE_FORMAT: u32 = 9;                     // Python memory.SAVE_FORMAT; Rust restarts at 1 [NEW]
+pub const SAVE_FORMAT: u32 = 9;                     // Python memory.SAVE_FORMAT. [NEW] (DECISIONS.md 41) Rust: we_world::engine::SNAPSHOT_FORMAT, on the enclosing snapshot; WorldState has none
 
 pub struct PersonId(pub SmolStr);      // Python: "hero", first-home kin ids ("mother","father","son",...,"neighbor",
                                        // "landlord"), met creatures "c"+16hex, guests "g"+16hex, residents
@@ -1388,7 +1388,8 @@ when non-default: `changes` (digest of the edit ledger), `act` (after the first 
 edits; a world that never acted has no `act` key.
 `fingerprint() = blake2b-16(canonical JSON: sorted keys, separators (",",":"), UTF-8)` hex.
 
-`restore(state, record?)`: format must equal SAVE_FORMAT (old formats refused); with a record: must be writable,
+`restore(state, record?)`: format must equal SAVE_FORMAT (old formats refused; [NEW] (DECISIONS.md 41) in Rust the number is
+`we_world::engine::SNAPSHOT_FORMAT` of the enclosing snapshot, checked by `Snapshot::decode`, and `WorldState` has none); with a record: must be writable,
 versions must match (below), the hash chain must verify (unless empty); services must match the saved planet grid
 (`subdiv`), placement id, names id and home culture; rebuild the death heap from alive persons; load act/people/
 world-data stores; sanity check of the loaded body [CANON]; re-register species profiles; load the knowledge ledger;

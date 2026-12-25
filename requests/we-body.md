@@ -69,3 +69,10 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
   implementation.
 - FIXED: the `hold_in_water` doc line sits on `hold_in_water` again (round 4 had put it on `faint_from_fight`).
 - OPEN: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10.
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+- OPEN (new; requests/we-sim.md 39): `profile::make_profile` and `BodyProfile::grow` need a species body reference (typical
+  adult mass from `SpeciesProfile.mass_kg`, a height or build rule, maturity and lifespan), stored in `BodyProfile` so that
+  growth uses it. Today the anthropometry is the human curve only, so we-sim `add_person_at` cannot give a native species
+  its own mass. Scaling `PopulationParams.bmi_k` is not a substitute, because it keeps the human height.

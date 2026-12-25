@@ -376,6 +376,47 @@ mod tests {
         }
     }
 
+    /// Only the cosmos knows the fan-out of the address tree, so a planet path outside it passes the
+    /// check of the spec file. It is still a bad input file, not a failed genesis (DECISIONS.md 41).
+    #[test]
+    fn a_planet_path_outside_the_tree_is_a_bad_genesis_spec() {
+        let spec: we_contracts::genesis::GenesisSpec =
+            serde_json::from_value(json!({"planet_preset": {"path": [0, 0, 0, 0, 12]}})).unwrap();
+        let cfg = we_world::EngineConfig {
+            cosmos_subdiv: 2,
+            ..we_world::EngineConfig::default()
+        };
+        let Err(e) = we_world::genesis::derive(we_core::id::WorldSeed(1), &spec, &cfg) else {
+            panic!("a world on a planet that does not exist");
+        };
+        let cli = CliError::from(e);
+        assert_eq!((cli.exit, cli.code), (EXIT_USAGE, "genesis_spec"), "{cli}");
+        assert!(cli.detail.contains("component 4 = 12"), "{cli}");
+        // A failure of the model is not blamed on the input file.
+        let model = CliError::from(GenesisError::Cosmos("no sky".into()));
+        assert_eq!((model.exit, model.code), (EXIT_RUNTIME, "genesis"));
+    }
+
+    /// Nor can the check of the spec file know which species a planet has.
+    #[test]
+    fn a_species_the_planet_does_not_have_is_a_bad_genesis_spec() {
+        let species = we_contracts::keys::SpeciesId(12345);
+        let spec = we_contracts::genesis::GenesisSpec {
+            species: Some(species),
+            ..Default::default()
+        };
+        let cfg = we_world::EngineConfig {
+            cosmos_subdiv: 2,
+            ..we_world::EngineConfig::default()
+        };
+        let Err(e) = we_world::genesis::derive(we_core::id::WorldSeed(1), &spec, &cfg) else {
+            panic!("a world of a species that does not exist");
+        };
+        let cli = CliError::from(e);
+        assert_eq!((cli.exit, cli.code), (EXIT_USAGE, "genesis_spec"), "{cli}");
+        assert!(cli.detail.contains(&species.to_string()), "{cli}");
+    }
+
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with
     /// its own code, never a usage error and never a zero hash (external review B1).
     #[test]

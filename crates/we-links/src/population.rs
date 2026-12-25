@@ -21,9 +21,12 @@ use crate::scene::{Scene, SceneActor};
 use we_body::needs::{EARTH_DAY_MIN, NORM_WAKE};
 use we_body::profile::{make_profile, population_params, BodyProfile, Occupation, PopulationParams};
 use we_contracts::scales::FearState;
+use we_core::gap::Gap;
 use we_core::id::{ActorId, PersonId};
 use we_core::time::Instant;
 use we_sim::{Person, Relation, WorldOracles, WorldState};
+
+pub use we_sim::action::{hands_of, native_profile};
 
 /// Heredity key of a person's population (w2 3.11): the country, else the settlement, else the
 /// world.
@@ -139,6 +142,22 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
     }
 }
 
+/// Puts a person's standing on a scene actor, the inputs of the status rule (w2 3.9): occupation,
+/// monthly income (the unit of `SiteState::ref_income`, which gives the median) and the rank of the
+/// squad he serves in. The income is the person's own (`Econ.income`: wage or dues), not that of the
+/// household; zero adds no income term to the status. The rank is numbered as `social::post_of`
+/// reads it (w1 3.22.4: Sergeant = Ten, Captain = Hundred; a private has no post).
+pub fn apply_standing(a: &mut SceneActor, p: &we_sim::Person) {
+    use we_sim::polity::Rank;
+    a.job = p.core.occupation.clone();
+    a.income = Some(p.econ.income.0 as f64);
+    a.rank = match p.ext.squad.as_ref().map(|s| s.rank) {
+        None | Some(Rank::Private) => 0,
+        Some(Rank::Sergeant) => 1,
+        Some(Rank::Captain) => 2,
+    };
+}
+
 /// Why a world person cannot be read as a scene actor.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ActorError {
@@ -197,15 +216,25 @@ pub fn load_sleep(s: &mut Scene, st: &WorldState) {
 /// ([`felt_fear`]) at `first`, the actor's first moment: a scene never lowers a fear state, so a fear
 /// that calms before a scene that starts later is not brought in. Scene placement (facing,
 /// side, group), gear and ties are the host's (they come from the scene spec and the item and tie
-/// books), and so is the call of `load_sleep` once he is in the scene. A person whose skills cannot be read (bad job
-/// years, an unknown learned skill) is an error: he never plays as an unskilled one.
-pub fn actor_of(st: &WorldState, or: &WorldOracles, pid: PersonId, pos: we_core::geo::Xy, first: Instant) -> Result<SceneActor, ActorError> {
+/// books), and so is the call of `load_sleep` once he is in the scene. The hands are those of the
+/// species (`hands_of`), the income and rank come from `apply_standing`. A person whose skills cannot be
+/// read (bad job years, an unknown learned skill) is an error: he never plays as an unskilled one. The
+/// gap is a species the biosphere does not list (`native_profile`): the host reports it.
+pub fn actor_of(st: &WorldState, or: &WorldOracles, pid: PersonId, pos: we_core::geo::Xy, first: Instant) -> Result<(SceneActor, Option<Gap>), ActorError> {
     let p = st.people.get(pid).ok_or(ActorError::Unknown(pid))?;
     let b = p.body.as_ref().ok_or(ActorError::NoBody(pid))?;
     let years = p.econ.job.as_ref().and_then(|j| j.years);
     let skills = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned).map_err(|e| ActorError::Skills(pid, e))?;
     let mut a = SceneActor::person(ActorId::Person(pid), pos);
     a.world_body = true;
+    let gap = match native_profile(st, or, pid) {
+        Ok(Some(sp)) => {
+            a.hands = vec![None; usize::from(hands_of(sp))];
+            None
+        }
+        Ok(None) => None,
+        Err(g) => Some(g),
+    };
     apply_profile(&mut a, &b.profile);
     a.posture = b.posture;
     a.asleep = b.asleep();
@@ -224,25 +253,29 @@ pub fn actor_of(st: &WorldState, or: &WorldOracles, pid: PersonId, pos: we_core:
     // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
     a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
     a.sheet.skills = skills.pairs().into_iter().collect();
-    a.job = p.core.occupation.clone();
+    apply_standing(&mut a, p);
     a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
     a.native = p.langs.first().map(|l| l.lang);
     a.home_lang = a.native;
     a.fear = felt_fear(p, or, first);
-    Ok(a)
+    Ok((a, gap))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{scene, start, world};
+    use crate::fixtures::{native_model, scene, start, world};
     use we_body::needs::{s_norm, SleepAnchor};
     use we_body::sleep::sleep_stage;
     use we_contracts::config::SleepStage;
+    use we_contracts::keys::{SpeciesId, HUMAN_SPECIES};
     use we_core::geo::Xy;
     use we_core::id::{CellId, SiteId};
     use we_core::scale::SkillId;
     use we_core::time::Span;
+    use we_mind::MindError;
+
+    const POS: Xy = Xy { x: 4.0, y: 5.0 };
 
     /// A world with one grown person, his body given to `set` with the body's own minute.
     fn world_of(set: impl FnOnce(&mut we_body::body::Body, f64)) -> (WorldState, we_sim::WorldOracles, PersonId) {
@@ -260,7 +293,7 @@ mod tests {
     /// The scene with the person in it, as the host opens it.
     fn cast(st: &WorldState, or: &we_sim::WorldOracles, who: PersonId) -> (Scene, ActorId) {
         let mut s = scene("sleepers");
-        let a = actor_of(st, or, who, Xy::new(1.0, 1.0), st.now).expect("an actor");
+        let (a, _) = actor_of(st, or, who, Xy::new(1.0, 1.0), st.now).expect("an actor");
         let id = a.id;
         s.actors.insert(id, a);
         load_sleep(&mut s, st);
@@ -362,26 +395,63 @@ mod tests {
         let [scared, calm] = ["scared", "calm"].map(|k| st.add_person(&or, we_sim::PersonInit::new(k, site)).unwrap().0);
         let mind = &mut st.people.get_mut(scared).unwrap().mind;
         we_mind::effects::raise_fear(mind, scared, st.now.minute().0, 90.0, &or.mind);
-        let actor = |p: PersonId, min: i64| actor_of(&st, &or, p, Xy::new(1.0, 2.0), st.now.saturating_add(Span::minutes(min))).unwrap();
+        let actor = |p: PersonId, min: i64| actor_of(&st, &or, p, Xy::new(1.0, 2.0), st.now.saturating_add(Span::minutes(min))).unwrap().0;
         assert_eq!((actor(scared, 0).fear, actor(calm, 0).fear), (FearState::Panic, FearState::Steady));
         // 90 halves every 10 min: 73 after 3 min, 1.4 after an hour
         assert_eq!((actor(scared, 3).fear, actor(scared, 60).fear), (FearState::Shaken, FearState::Steady));
         assert_eq!(actor(scared, 60).needs, actor(scared, 0).needs, "the body is read at the world's now");
     }
 
+    /// A world with one settlement and a smith of 30.
+    fn smith(or: &WorldOracles) -> (WorldState, PersonId) {
+        let (mut st, _) = world();
+        let site = SiteId { cell: CellId(0), nth: 0 };
+        st.sites.insert(site, we_sim::state::SiteState::new(site, 45.0, 10.0, st.now));
+        let init = we_sim::PersonInit { age: Some(30.0), occupation: Some("smith".into()), ..we_sim::PersonInit::new("population.smith", site) };
+        let who = st.add_person(or, init).unwrap().0;
+        (st, who)
+    }
+
     /// A skill sheet the mind refuses is an error that names the person and the reason, not a silent
     /// actor without skills.
     #[test]
-    fn a_refused_skill_sheet_is_an_error() {
+    fn a_refused_skill_sheet_is_an_error_not_an_actor_without_skills() {
         let or = WorldOracles::bare();
-        let (mut st, _) = world();
-        let site = SiteId { cell: CellId(0), nth: 0 };
-        st.sites.insert(site, we_sim::SiteState::new(site, 45.0, 0.0, start()));
-        let who = st.add_person(&or, we_sim::PersonInit::new("odd", site)).unwrap().0;
-        assert!(!actor_of(&st, &or, who, Xy::new(1.0, 2.0), st.now).unwrap().sheet.skills.is_empty());
+        let (mut st, who) = smith(&or);
+        assert!(!actor_of(&st, &or, who, POS, st.now).unwrap().0.sheet.skills.is_empty());
+        st.people.get_mut(who).unwrap().econ.job.as_mut().expect("a smith has a job").years = Some(-1.0);
+        assert_eq!(actor_of(&st, &or, who, POS, st.now), Err(ActorError::Skills(who, MindError::BadYears(-1.0))));
+        let p = st.people.get_mut(who).unwrap();
+        p.econ.job.as_mut().unwrap().years = None;
+        let unknown = SkillId(SkillId::BUILTIN);
+        p.mind.learned.insert(unknown, 40);
+        assert_eq!(actor_of(&st, &or, who, POS, st.now), Err(ActorError::Skills(who, MindError::UnknownSkill(unknown))));
+        let nobody = PersonId(u64::MAX);
+        assert_eq!(actor_of(&st, &or, nobody, POS, st.now), Err(ActorError::Unknown(nobody)));
+        st.people.get_mut(who).unwrap().mind.learned.remove(&unknown);
+        st.people.get_mut(who).unwrap().body = None;
+        assert_eq!(actor_of(&st, &or, who, POS, st.now), Err(ActorError::NoBody(who)));
+    }
 
-        let odd = SkillId(40);
-        st.people.get_mut(who).unwrap().mind.learned.insert(odd, 5);
-        assert_eq!(actor_of(&st, &or, who, Xy::new(1.0, 2.0), st.now).err(), Some(ActorError::Skills(who, we_mind::MindError::UnknownSkill(odd))));
+    #[test]
+    fn a_scene_actor_has_the_hands_of_the_species() {
+        let mut or = WorldOracles::bare();
+        let (mut st, who) = smith(&or);
+        or.model = Some(native_model(&[(78, we_contracts::acts::SpeciesCaps::GRIP_MIN), (79, 0.12)]));
+        let mut built = |or: &WorldOracles, species: Option<SpeciesId>| {
+            st.people.get_mut(who).unwrap().core.species = species;
+            let (a, gap) = actor_of(&st, or, who, POS, st.now).unwrap();
+            (a.hands, gap.map(|g| g.code.to_string()))
+        };
+        let two = vec![None, None];
+        assert_eq!(built(&or, Some(SpeciesId(79))), (vec![], None), "a body that cannot grip has no hands");
+        assert_eq!(built(&or, Some(SpeciesId(78))), (two.clone(), None));
+        // The template human needs no row in the biosphere; another missing species is a gap.
+        assert_eq!(built(&or, Some(HUMAN_SPECIES)), (two.clone(), None));
+        assert_eq!(built(&or, None), (two.clone(), None));
+        assert_eq!(built(&or, Some(SpeciesId(99))), (two.clone(), Some("world.dispatch.species".into())));
+        // A bare world has no biosphere to read.
+        or.model = None;
+        assert_eq!(built(&or, Some(SpeciesId(79))), (two, None));
     }
 }

@@ -282,6 +282,29 @@ fn house_fire_makes_a_room_source_that_only_quenching_ends() {
     assert!(s.pos(a).unwrap().dist(door) < d0);
 }
 
+/// Who sets fire to the house reports the ignition, and the step does not repeat it; a room that
+/// nobody lit by an action is reported by the step.
+#[test]
+fn the_ignition_of_a_house_is_told_once() {
+    let lit = SceneEventKind::FireLit { fire: FireId::Room };
+    for by_action in [true, false] {
+        let (mut st, mut data) = world();
+        let mut s = room("house_once");
+        let a = add(&mut s, 1, 3.0, 3.0);
+        let reg = begin(&mut s, &mut st, &mut data);
+        if by_action {
+            torch(&mut s, 1, a);
+            fire::collect_held(&mut s);
+            let r = reg.apply(&mut s, a, &Intent::new(ActionId::FireSet, Target::House)).unwrap();
+            assert_eq!((r.done, r.public.as_ref()), (true, Some(&lit)));
+        } else {
+            assert!(fire::acts::ignite_room(&mut s, None));
+        }
+        let told: usize = (0..5).map(|_| step(&mut s).iter().filter(|e| e.kind == lit).count()).sum();
+        assert_eq!(told, usize::from(!by_action), "by action: {by_action}");
+    }
+}
+
 #[test]
 fn carbon_monoxide_knocks_out_once() {
     let (mut st, mut data) = world();

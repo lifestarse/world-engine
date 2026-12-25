@@ -659,6 +659,27 @@ fn config_lists_pending_keys_and_validates_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A planet path outside the address tree is a wrong input file (exit 1), not a failed genesis
+/// (exit 4). Only the cosmos knows the fan-out, so the error comes from inside genesis.
+#[test]
+fn a_planet_path_outside_the_tree_is_a_usage_error() {
+    let dir = tmp("bad-path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = dir.join("spec.json");
+    // A star has at most 12 planets, so index 12 names none.
+    std::fs::write(&spec, r#"{"planet_preset": {"path": [0, 0, 0, 0, 12]}}"#).unwrap();
+    let save = dir.join("w");
+    let (code, v) = we1(&["new", &s(&save), "--seed", "1", "--genesis", &s(&spec)]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("genesis_spec")),
+        "{v}"
+    );
+    assert!(v["error"]["detail"].as_str().unwrap().contains("component 4 = 12"), "{v}");
+    assert!(!save.exists(), "nothing is left behind for a bad spec");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn usage_verification_and_version_errors_have_their_exit_codes() {
     let (code, v) = we1(&[]);

@@ -55,11 +55,12 @@ impl<'a, S: EventStore> GodView<'a, S> {
     pub fn links(&self) -> &'a we_links::LinkWorldData {
         &self.engine.link
     }
-    /// Life stage of a person now by its own species (`child` / `teen` / `adult` / `elder`).
+    /// Life stage of a person now (`child` / `teen` / `adult` / `elder`), on the timing of the person
+    /// model that gave its age (`control::life_stage`).
     pub fn life_stage(&self, id: PersonId) -> Option<&'static str> {
         let p = self.engine.st.people.get(id)?;
         let age = self.engine.st.now.since(p.core.born).as_minutes_floor().max(0) as f64 / we_core::time::MINUTES_PER_YEAR as f64;
-        Some(crate::control::life_stage(&self.engine.or, p.core.species, age))
+        Some(crate::control::life_stage(age))
     }
     /// \[NEW\] True when genesis found no settlement that passes the livability test
     /// (`we_sim::daily::livable`) and the home is the untested choice.

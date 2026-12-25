@@ -104,11 +104,11 @@ fn same_seed_same_world_and_snapshot_round_trips() {
     assert_eq!(a.fingerprint().expect("fp"), b.fingerprint().expect("fp"));
     assert_ne!(a.fingerprint().expect("fp"), c.fingerprint().expect("fp"));
     let bytes = a.snapshot().expect("snapshot");
-    let back = WorldState::restore(&bytes).expect("restore");
+    let back: WorldState = we_core::canon::from_json_bytes(&bytes).expect("decode");
     assert_eq!(back.snapshot().expect("snapshot"), bytes);
-    let mut bad = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
-    bad["format"] = serde_json::json!(99);
-    assert!(WorldState::restore(&serde_json::to_vec(&bad).expect("bytes")).is_err());
+    // The number of the enclosing snapshot is the only format number of a save (DECISIONS.md 41).
+    let json = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
+    assert!(json.get("seed").is_some() && json.get("format").is_none(), "{:?}", json.as_object().map(|o| o.keys().collect::<Vec<_>>()));
 }
 
 #[test]

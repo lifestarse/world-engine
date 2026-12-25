@@ -126,7 +126,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 - RESOLVED: item 8 - typed adapter `impl From<&we_cosmos::assembly::CataclysmPlanet> for we_hazards::cataclysm::PlanetInput` (we-hazards now depends on we-cosmos); the serde re-read in `genesis::oracles` is gone. Finding: the old re-read always failed (a cosmos volcano has `caldera: bool`, VolcanoInput has `kind` and denies unknown fields), so every planet world ran without a cataclysm schedule and only logged the gap `world.cataclysm.adapter`. Test `the_cosmos_record_converts_field_for_field_and_validates`.
 - RESOLVED (status corrected): item 2 (events carry their instant) was done in round 1 (`advance_timed`, `Engine::log_sim_at`); round 2 listed it as open by mistake.
-- RESOLVED: we-cli life stage per species - `Embodiable.life_stage`, `we_world::life_stage(or, species, age)`, `GodView::life_stage(pid)`, from the species timing of the biosphere (template human 12 / 18 / 55 otherwise); test `candidates_carry_the_life_stage_of_their_own_species`.
+- PARTLY: we-cli life stage - `Embodiable.life_stage`, `we_world::life_stage(age)`, `GodView::life_stage(pid)`; test `candidates_and_the_god_view_give_the_same_life_stage`. Corrected in integration v3 (DECISIONS.md 41): on the human timing (12 / 18 / 55) for every species, because the person model gives everybody human ages; OPEN: the species' own timing comes with requests/we-sim.md item 41.
 - RESOLVED (finding from the demo): a scene opened in a house struck by lightning up to 30 days before lit a fresh room fire (`hazard_fires` read `HazardLedger.burning`, kept for `ledger_days`), and the household died of heatstroke at 6-13 C air (extra heat 9 kW). `BurningPlace.until` (end of the fire event) and `BurningPlace::burning_at`; `we_links::fire::acts::hazard_fires` skips a burnt-out place.
 - NOT MET: item 10 (speed; was marked PARTLY here, corrected in integration v3, finding E1: the target misses by 2-3 orders of magnitude, numbers in the v3 section below). Done in this round: cataclysm queries: `candidate_chains` filters events by reference (no clone of every event of the 200-year lookback) and tests the latitude gap before the full distance; `CataclysmWorld::day_at` answers the daily step in one scan instead of four. Same results (fingerprints unchanged, test `a_day_query_finds_every_node_the_samples_find`). Release: 30 days of seed 42 (9 people) take about 6.8 s, of which about 2.9 s is the first cataclysm query of a process (building the chains of 200 years); a 40-person year with `run --live` takes about 65 s.
 - OPEN: items 3-7 (polity facts for genesis worlds, SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions. Since then the builder half of item 4 is done, see the r1-dead-won section below.
@@ -170,7 +170,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   - OPEN, needs a decision: the remaining open cost is `genesis::derive` (planet assembly and the genesis year
     search), which ARCHITECTURE.md 8.1 rebuilds from the seed on every load ("Derived oracles ... no: rebuilt
     from the seed"). Caching the derived planet in the save would be a spec deviation (DECISIONS.md entry
-    needed); otherwise the fix is a faster `assemble_world` (we-cosmos / we-life).
+    needed); otherwise the fix is a faster `assemble` (we-cosmos) and a faster year search: `first_home` in we-world, which calls `PlanetModel::with_life` and the society's home search for each candidate year.
   - OPEN: test time. `tests/determinism.rs` is dominated by `people_age_are_born_and_die_over_a_year`
     (8 seeds x 40 people x 400 days, already one thread per seed); it is simulation cost (item 10), and
     shrinking the seed set or window would weaken the birth/death checks. `[profile.test]` is already
@@ -443,3 +443,13 @@ Read from the code only; nothing of this was built or run yet.
   the daily tick, and is out of the water then. Only the time between the open and a later first moment is spent in the water.
 - OPEN: the log names one cause in two ways. A death in the daily body step is `bloodloss` (`we_sim::daily::live_until`), one in a scene is
   `blood_loss` (the code of `we_body::DeathCause`).
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+- OPEN (new; DECISIONS.md 41, requests/we-cosmos.md "follows from item 3"): the people of a non-human species are created by
+  the human person model. `Roster::draw` picks Female or Male evenly and builds two-sex human households, and
+  `PersonInit` carries only the species id. Only the genesis head gets a sex of its own species
+  (`genesis::genesis_sex`). The gap `world.genesis.species_body` records it.
+- DONE: the builder half of item 4 - `Engine::load_actor` seats the cast and admits later arrivals through
+  `we_links::population::actor_of`, and passes on the gap of a species the biosphere does not list. OPEN: folding the scene body state back into
+  `we_body::Body` at close.

@@ -18,10 +18,11 @@ use we_acts::{ActFamily, ActsCatalog, Families, FamilyId, ProcState, ProcessRepo
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
-use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, Unbound};
+use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, StateKey};
 use we_contracts::scales::EntityKind;
+use we_contracts::world::{SpeciesProfile, FINE_GRIP};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::time::Instant;
 use we_core::record::EventStore;
@@ -222,11 +223,25 @@ impl<S: EventStore> Engine<S> {
         (r.done, r.minutes, r.verb)
     }
 
-    /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the reference
-    /// human adjusted by the body (consciousness, sleep, posture, fatigue, pain, cold and hurt
-    /// hands, the grasp slots, the manual-work factor and the walking speed), the needs, the
-    /// place (indoors, light, rain, wind), the skill levels of the sheet and the things the
-    /// person holds.
+    /// What the species of a person can do (s11 3.4 species card): from its profile in the world's
+    /// biosphere ([`species_caps`], found by the rule the scenes share,
+    /// `population::native_profile`); the template human, a person without a species and a bare
+    /// world (no biosphere to read) have the human card. A species the biosphere of the world does
+    /// not list is a gap.
+    fn species_caps_of(&mut self, person: PersonId) -> SpeciesCaps {
+        let card = we_links::population::native_profile(&self.st, &self.or, person)
+            .map(|p| p.map_or_else(we_acts::human_caps, species_caps));
+        card.unwrap_or_else(|g| {
+            self.report_gaps([g]);
+            we_acts::human_caps()
+        })
+    }
+
+    /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the abilities of
+    /// the species ([`species_caps`]), the reference human adjusted by the body (consciousness,
+    /// sleep, posture, fatigue, pain, cold and hurt hands, the grasp slots, the manual-work factor
+    /// and the walking speed), the needs, the place (indoors, light, rain, wind), the skill levels of
+    /// the sheet and the things the person holds.
     ///
     /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its kind,
     /// mass, owner and state, and its props as the union the catalogue gives for its kind, word
@@ -234,7 +249,8 @@ impl<S: EventStore> Engine<S> {
     ///
     /// The hand slots (s11 8.4) hold the things in the hands in id order, the right hand first; a
     /// thing takes as many hands as its grips, at least one (as in the scene), so a two-handed
-    /// thing is in both slots. A hand whose arm does not work is lost (`hand_lost`) and holds
+    /// thing is in both slots. A species has the slots of its own hands: a body that cannot grip has
+    /// only the mouth. A hand whose arm does not work is lost (`hand_lost`) and holds
     /// nothing; grips beyond the working hands get no slot. `free_hands` is the count of the free
     /// hand slots. The walking speed is under the whole carried mass with the water soaked into
     /// wet things (`we_space::items::load_kg`).
@@ -246,6 +262,7 @@ impl<S: EventStore> Engine<S> {
     fn act_facts_without(&mut self, person: PersonId, cat: &ActsCatalog, gone: &BTreeSet<ItemId>) -> we_acts::Facts {
         let actor = ActorId::Person(person);
         let mut act: ActFacts = we_acts::human_facts();
+        act.species = self.species_caps_of(person);
         let now = self.st.now;
         // The things in the hands, in id order, each once per hand it takes (its grips,
         // s09 3.18 hands_used; at least one, as the scene counts them, w3 3.13).
@@ -361,7 +378,7 @@ impl<S: EventStore> Engine<S> {
         let mut gripped = in_hands.into_iter().map(TargetRef::Item);
         let mut slots = Vec::with_capacity(3);
         act.body.free_hands = 0;
-        for (kind, lost) in hands.into_iter().zip(lost) {
+        for (kind, lost) in hands.into_iter().zip(lost).take(usize::from(act.species.hands)) {
             let state = if lost {
                 SlotUse::Lost
             } else {
@@ -1240,6 +1257,21 @@ pub const LUX_OK: f64 = 10.0;
 /// fresh breeze, 8.0-10.7 m/s).
 pub const WINDY_M_S: f64 = 8.0;
 
+/// The s11 3.4 species card of a native species, from its profile. The grip is the manipulator grade
+/// and the grade decides fine work (`FINE_GRIP`). The profile has no hand count
+/// (requests/we-links.md item 8), so the hands follow from the grip too (`population::hands_of`, the
+/// rule the scenes share). The rest is the human card: the people of a running world come from the human person model (gap
+/// `world.genesis.species_body`).
+pub(crate) fn species_caps(p: &SpeciesProfile) -> SpeciesCaps {
+    let human = we_acts::human_caps();
+    SpeciesCaps {
+        hands: we_links::population::hands_of(p),
+        grip: p.manipulator,
+        fine: p.manipulator >= FINE_GRIP,
+        ..human
+    }
+}
+
 /// Coarse posture of a body for the act pipeline.
 pub fn coarse_posture(
     p: we_contracts::scales::Posture,
@@ -1303,8 +1335,36 @@ pub(crate) fn observers_of(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use we_cosmos::life::species::HUMAN_ID;
+
+    /// The genesis planet of seed 1 with a biosphere of native species: (species id, manipulator
+    /// grade).
+    pub(crate) fn native_model(natives: &[(u64, f64)]) -> Arc<we_cosmos::PlanetModel> {
+        use we_contracts::genesis::GenesisSpec;
+        use we_contracts::keys::SpeciesId;
+        use we_contracts::world::{Biosphere, CosmicYear};
+        use we_cosmos::{CosmosConfig, PlanetCosmosService};
+        let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap();
+        let planet = cosmos.try_genesis_world(we_core::id::WorldSeed(1), &GenesisSpec::default()).unwrap();
+        let mut model = we_cosmos::assemble(&cosmos, &planet).unwrap();
+        let species = natives.iter().map(|(id, manipulator)| SpeciesProfile {
+            species_id: SpeciesId(*id),
+            is_human: false,
+            manipulator: *manipulator,
+            ..we_cosmos::life::species::human_profile()
+        });
+        model.biosphere = Some(Biosphere {
+            planet: model.refs.clone(),
+            epoch: 0,
+            year: CosmicYear(0.0),
+            species: species.collect(),
+            shares: vec![1.0 / natives.len() as f64; natives.len()],
+            genesis: true,
+        });
+        Arc::new(model)
+    }
 
     /// A world with one person holding bread and a knife in the hands (s11 3.8: the things have
     /// the facts of their item records), the controller attached and the handles of both things.
@@ -1333,14 +1393,7 @@ mod tests {
         let who = e.info().head.unwrap();
         let me = ActorId::Person(who);
         // Free hands: whatever genesis put in them goes to the bag.
-        let ids: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
-        for id in ids {
-            if let Some(it) = e.st.items.get_mut(id) {
-                if matches!(it.at, ItemAt::Person { slot: PersonSlot::Hand, .. }) {
-                    it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
-                }
-            }
-        }
+        empty_hands(&mut e, who);
         let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
         let bread = e.st.items.create(
             &mut e.st.ids,
@@ -1648,6 +1701,58 @@ mod tests {
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
         let (done, _, _) = e.dispatch_free(c, who, &eat);
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
+
+    /// The manipulator grade of a person's own species decides what its hands can do (s11 3.4):
+    /// cutting is fine work, refused below `FINE_GRIP`; a body that cannot grip has no hands and
+    /// still eats with its mouth. With the human card for everybody all of them cut the bread.
+    #[test]
+    fn the_grip_of_the_species_gates_the_acts_of_its_people() {
+        use we_contracts::keys::SpeciesId;
+        use we_contracts::scales::{RefuseReason, Role};
+        // A planet whose biosphere has three native species, by grip: fine work, grip only, none.
+        let model = native_model(&[(77, FINE_GRIP), (78, 0.4), (79, 0.12)]);
+        // A person of the species with bread and a knife in the hands, in the world of that planet.
+        let world = |id| {
+            let mut w = bread_and_knife(70);
+            w.0.or.model = Some(Arc::clone(&model));
+            w.0.st.people.get_mut(w.2).unwrap().core.species = Some(SpeciesId(id));
+            w
+        };
+        let refused = |e: &Engine<we_core::record::MemStore>| e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        for (id, grip, hands, fine) in [(77, FINE_GRIP, 2, true), (78, 0.4, 2, false), (79, 0.12, 0, false)] {
+            let (mut e, c, who, _, bread, knife) = world(id);
+            let facts = e.act_facts(who, &cat);
+            let s = &facts.species;
+            assert_eq!((s.grip, s.hands, s.fine), (grip, hands, fine), "species {id}");
+            assert_eq!(facts.body.free_hands, 0, "both hands are full, or there are none");
+            e.dispatch_free(c, who, &frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]));
+            let want = (!fine).then_some(RefuseReason::SpeciesCannot);
+            assert_eq!(refused(&e), want, "species {id} cuts: gaps {:?}", e.st.gaps);
+            if hands == 0 {
+                e.dispatch_free(c, who, &frame("food.eat", &[(Role::Patient, bread)]));
+                assert_eq!(refused(&e), None, "species {id} eats: gaps {:?}", e.st.gaps);
+            }
+            // With nothing held the free hands are the hands of the species, not the human two.
+            let (mut e, _, who, _, _, _) = world(id);
+            empty_hands(&mut e, who);
+            assert_eq!(e.act_facts(who, &cat).body.free_hands, hands, "species {id}, empty hands");
+        }
+        let gaps = |e: &Engine<we_core::record::MemStore>| {
+            e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.dispatch.species").count()
+        };
+        // The template human needs no row in the biosphere; another missing species is a gap.
+        for (id, n) in [(HUMAN_ID.0, 0), (99, 1)] {
+            let (mut e, _, who, _, _, _) = world(id);
+            assert_eq!(e.act_facts(who, &cat).species, we_acts::human_caps());
+            assert_eq!(gaps(&e), n, "species {id}");
+        }
+        // A bare world has no biosphere to read.
+        let (mut e, _, who, _, _, _) = world(78);
+        e.or.model = None;
+        assert_eq!(e.act_facts(who, &cat).species, we_acts::human_caps());
+        assert_eq!(gaps(&e), 0);
     }
 
     /// w1 3.10: a free act of the daily mode keeps him on screen until it ends, as every verb does.

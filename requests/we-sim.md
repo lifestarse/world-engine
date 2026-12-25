@@ -341,3 +341,29 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   `plan.busy_until`, the anchors of their needs and the agenda go along with every advance, not only with a fold
   (`daily::pass_off_screen`), so any key whose window has a Background or Statistical site with people moves, and so
   does one in which a war ends and soldiers are discharged. After a skip the NPCs of the home site act from its end on instead of acting the skipped hours out again.
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+- OPEN (new):
+41. we-sim / we-body / we-world (follows from we-cosmos item 3): the people of a running world must take body mass and
+    sexes from the `SpeciesProfile` of the world's biosphere. Today `WorldState::add_person_at` only stores
+    `PersonInit.species`; it builds the body with `we_body::profile::make_profile`, which takes no species, and draws a
+    missing sex evenly between Female and Male. So `mass_kg` never reaches a person, and `sex_system` reaches only the head of
+    the genesis household (we-world `genesis::genesis_sex`). The other places that choose a sex without the species are:
+    - the genesis roster (we-world `Roster::members`: heads, partners, children, elders);
+    - the kin of the genesis home: `we_society::household::person_sex` (the relation word, else an even draw between two
+      sexes) fills `KnownPerson.sex` in the society engine, and we-world `genesis::populate` copies it;
+    - `vital::births`;
+    - `guests::materialize`: Resident and Courier draw one of two sexes, Muster takes the sex of the `MusterCard`, which
+      `we_society::muster` picks from the levy rule of the culture pack.
+    The three guest branches also leave `PersonInit.species` empty, so in a world led by a native species these people have
+    no species at all. They must take the species of their settlement; `SiteState` does not record one yet.
+    Wanted: look the profile up in `WorldOracles.model` by the person's species, and take mass and sex from it
+    (`Life::genesis_body` / `young_body`, or a species argument of `make_profile`). `we_links::population::profile_of` also calls `make_profile`
+    and must follow the same rule. Genesis reports the gap `world.genesis.species_body` for a native species until then.
+    In the same change switch we-world `control::life_stage` from the human timing to that of the species (we-cosmos
+    `timing_of`), and let speech, swimming, digging and the mouth of `dispatch::species_caps` follow the profile.
+- CHANGED: `SAVE_FORMAT`, `WorldState.format` and `WorldState::restore` are gone. The one format number of a save is the
+  `SNAPSHOT_FORMAT` of we-world (10 since this chunk; DECISIONS.md 41). Entries of other chunks that give a `SAVE_FORMAT`
+  tell the state before this.
+

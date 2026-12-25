@@ -20,6 +20,9 @@ pub struct PolityFacts {
     /// Law code of the country (sentences of its courts); None = unknown, the customary default applies.
     #[serde(default)]
     pub law: Option<we_society::culture::LawCode>,
+    /// Land law of the country (estates exist only under a feudal one, s04b D.1); None = unknown.
+    #[serde(default)]
+    pub land: Option<we_society::culture::LandLaw>,
     /// Food stock of the country in months (we-society `StateCard.food`); None = unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub food_months: Option<f64>,

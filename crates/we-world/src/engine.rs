@@ -50,7 +50,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// the `applied` of the site ledger.
 /// 7: `SceneRun.busy` holds the verb only, and the checks and contests of acts roll under
 /// `we_checks::resolve::act_key`, so the rows after an older snapshot would be replayed with other
-/// dice. The embedded save format is 4 (`we_sim::state::SAVE_FORMAT`).
+/// dice.
 /// 8 (DECISIONS.md 38): the body-environment state of a fighter in an open scene is `ActorSheet.body`,
 /// no longer sheet conditions (`core_c`, `breath_held`, ...), `SceneActor.world_body` names the
 /// fighters whose world body owns their breath in water, and the fight's morale save is keyed by its own
@@ -58,12 +58,21 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// with other dice.
 /// 9: the deferred effects of a going act name the doer of a wound next to the wounded body
 /// (`ActEffect::Wound.by`), and the frame of the act keeps its unresolved names per role
-/// (`ActFrame.unbound`). The embedded save format is 5 for the same reason.
+/// (`ActFrame.unbound`).
+/// 10 (DECISIONS.md 41): `SocietyScene::refusals` is keyed by (speaker, hearer, kind), the site and
+/// the scene hold the land law of their state, `WorldState` has lost its own `format`, and a load
+/// derives the society again from species profiles that carry their own grip and tech ceiling; the RNG
+/// domains `society.civ.body`, `society.address` and `society.civ.space` of we-society are gone.
+///
+/// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
+/// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
+/// we-core (ARCHITECTURE.md 10.2). This is the only number of the snapshot: it also covers the
+/// embedded `WorldState` and `LinkWorldData` with the tables of the lower crates in them.
 ///
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 9;
+pub const SNAPSHOT_FORMAT: u32 = 10;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,7 +345,7 @@ impl<S: EventStore> Engine<S> {
             return Err(GenesisError::NotEmpty);
         }
         if record.versions()?.is_none() {
-            record.stamp(Versions::current(data_hash()))?;
+            record.stamp(versions())?;
         }
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
@@ -582,6 +591,12 @@ impl<S: EventStore> Engine<S> {
             })
             .collect();
         *logged = s.diag.len();
+        self.log_sim(evs);
+    }
+
+    /// Records gaps in the world, each once, and logs the new ones.
+    pub(crate) fn report_gaps(&mut self, gaps: impl IntoIterator<Item = we_core::gap::Gap>) {
+        let evs: Vec<SimEvent> = gaps.into_iter().filter_map(|g| self.st.report_gap(g)).collect();
         self.log_sim(evs);
     }
 
@@ -1772,6 +1787,27 @@ mod tests {
         let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
         assert!(Engine::open(store, None).is_ok());
         assert_eq!(Snapshot::decode(&bytes).err(), None);
+    }
+
+    /// Format 9 has other refusal keys and other species ceilings behind its society (DECISIONS.md 41).
+    /// It can parse, so only the number refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_species_profiles_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(9);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(9)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 9");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
     }
 
     /// A snapshot of another format may lack fields of this one: the format number is the reason
