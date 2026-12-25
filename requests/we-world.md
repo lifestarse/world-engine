@@ -248,6 +248,11 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - DONE: a thing a role names is in reach only where it is (`Engine::item_reach`; DECISIONS 28), at the start of an act and in its
   re-checks. In a scene the scene's copy of the thing decides who has it. Tests: `a_thing_is_in_reach_only_at_the_actors_place`,
   `a_cloak_carried_out_while_dressing_stays_with_the_taker`, `a_thing_is_in_reach_where_the_scene_has_it`.
+- DONE: a free act outside the scenes, and the acts, link effects and end of one scene, bring the things of every other open scene
+  in step (`Engine::with_open_gear`; DECISIONS 28). Tests: `a_thing_an_outsider_carried_off_is_out_of_reach_of_the_scene`,
+  `a_thing_laid_down_elsewhere_does_not_come_back_with_its_bearer`,
+  `a_thing_laid_down_in_another_scene_does_not_come_back_with_its_bearer`,
+  `a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_scenes`.
 - DONE: `fetch` (move_self > grasp) takes a thing at another place: its reach is taken from the place an earlier `move_self` of the
   same plan leads to (`Engine::reach_along`), at the start of the act and in its re-checks. Tests:
   `fetch_takes_the_thing_at_the_place_it_goes_to`, `a_long_fetch_is_re_checked_at_the_place_it_goes_to`.

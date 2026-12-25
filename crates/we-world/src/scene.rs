@@ -611,20 +611,23 @@ impl<S: EventStore> Engine<S> {
 
     /// Runs something that acts on the world records from inside a scene (a free act, a step or the
     /// break-off of a long act) and brings the scene's own copy of the things it changed in step.
-    /// The links read that copy (`Scene.items`, `SceneActor.hands`), not the records.
+    /// The links read that copy (`Scene.items`, `SceneActor.hands`), not the records. The other open
+    /// scenes are brought in step too (`with_open_gear`): one who left them with a thing can use it,
+    /// lay it down or hand it on here, and they still have a copy of it.
     fn with_gear<R>(
         &mut self,
         run: &mut SceneRun,
         act: impl FnOnce(&mut Self, &SceneRun) -> R,
     ) -> R {
         let before = self.gear_records(&run.scene);
-        let r = act(self, run);
+        let r = self.with_open_gear(|e| act(e, run));
         self.refresh_gear(&mut run.scene, &before);
         r
     }
 
-    /// As `with_gear`, for something that acts on the world records between the moments of the open
-    /// scenes (the held residue of a long act that lands): every open scene is brought in step.
+    /// Runs something that acts on the world records and brings every open scene in step: the held
+    /// residue of a long act that lands between two moments, a free act outside the scenes, and the
+    /// acts and link effects of a scene that is out of `self.scenes` while it runs, for the others.
     pub(crate) fn with_open_gear<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
         let before: Vec<(SceneId, BTreeMap<ItemId, Item>)> = self
             .scenes
@@ -1422,10 +1425,11 @@ impl<S: EventStore> Engine<S> {
             }
         }
         acted |= was_fight || !events.is_empty();
-        // Wounds and other effects leave the scene as effects on the world state.
+        // Wounds and other effects leave the scene as effects on the world state. This scene has them
+        // already; the other open ones take over what became of their things.
         let fx = std::mem::take(&mut run.scene.effects);
         if !fx.is_empty() {
-            match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
+            match self.with_open_gear(|e| we_sim::apply_effects(&mut e.st, &e.or, &fx, None, at)) {
                 Ok(ev) => self.log_sim(ev),
                 Err(e) => self.gap("world.scene.effects", e.to_string()),
             }
@@ -2470,7 +2474,7 @@ impl<S: EventStore> Engine<S> {
         };
         let fx = std::mem::take(&mut run.scene.effects);
         if !fx.is_empty() {
-            match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
+            match self.with_open_gear(|e| we_sim::apply_effects(&mut e.st, &e.or, &fx, None, at)) {
                 Ok(ev) => self.log_sim(ev),
                 Err(e) => self.gap("world.scene.effects", e.to_string()),
             }
@@ -2486,9 +2490,11 @@ impl<S: EventStore> Engine<S> {
         // The long acts of the cast end with the scene: outside a scene no clock advances them.
         let mut busy: BTreeSet<ActorId> = run.busy.keys().copied().collect();
         busy.extend(run.scene.actors.keys().copied());
-        for a in busy {
-            self.interrupt_acts_of(a, Some(&run), at);
-        }
+        self.with_open_gear(|e| {
+            for a in busy {
+                e.interrupt_acts_of(a, Some(&run), at);
+            }
+        });
         run.busy.clear();
         for a in cast {
             if let Some(p) = a.person() {

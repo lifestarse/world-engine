@@ -206,14 +206,16 @@ pub fn priority(family: &str) -> usize {
 impl<S: EventStore> Engine<S> {
     /// Runs a free act of a controlled person through the act pipeline (w2 3.14): the frame is
     /// bound to what the person perceives, routed to the family of its class and attempted.
-    /// Returns (done, minutes, verb).
+    /// Returns (done, minutes, verb). The act runs outside the scenes, but it can take a thing one of
+    /// them has a copy of (off its floor, or carried out by one who left): every open scene is
+    /// brought in step (`with_open_gear`), as `item_reach` trusts that copy.
     pub(crate) fn dispatch_free(
         &mut self,
         c: ControllerId,
         person: PersonId,
         frame: &Frame,
     ) -> (bool, i64, String) {
-        let r = self.dispatch_free_in(c, person, frame, None);
+        let r = self.with_open_gear(|e| e.dispatch_free_in(c, person, frame, None));
         (r.done, r.minutes, r.verb)
     }
 
@@ -2706,6 +2708,181 @@ mod long_act_tests {
             assert!(e.dispatch_free_in(c[1], p[1], &grasp, Some(&run)).done, "left {left}: gaps {:?}", e.st.gaps);
             assert_eq!(e.st.items.get(knife).unwrap().at, hand(b), "left {left}");
         }
+    }
+
+    /// A scene of two with free hands but for a knife in the hand of `p[who]`, which the scene has a
+    /// copy of; the knife and a place next to that of the scene.
+    fn knife_scene(who: usize) -> (Engine<MemStore>, [ControllerId; 2], [PersonId; 2], SceneId, we_core::id::ItemId, PlaceId) {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        let (mut e, c, p, id) = scene(63);
+        empty_hands(&mut e, p);
+        let holder = ActorId::Person(p[who]);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder };
+        let spec = SpecKey::new("knife").unwrap();
+        let knife = e.st.items.create(&mut e.st.ids, ItemKind::Weapon, spec, 0.3, ItemSize::Small, hand, None);
+        let mut run = e.scenes.remove(&id).unwrap();
+        for a in p.map(ActorId::Person) {
+            run.scene.actors.get_mut(&a).unwrap().hands.fill(None);
+        }
+        e.load_gear(&mut run.scene, holder);
+        assert_eq!(run.scene.items[&knife].holder, Some(holder));
+        let here = run.scene.place;
+        e.scenes.insert(id, run);
+        let away = {
+            let (g, _) = e.place_of(p[0]).unwrap();
+            let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+            if l.a == here { l.b } else { l.a }
+        };
+        (e, c, p, id, knife, away)
+    }
+
+    /// `p[1]` is out of the cast; the scene keeps its copies of the things, as when one leaves it.
+    fn out_of_cast(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId) {
+        let run = e.scenes.get_mut(&id).unwrap();
+        run.scene.actors.remove(&ActorId::Person(p[1])).unwrap();
+        e.st.people.get_mut(p[1]).unwrap().scene_held = None;
+    }
+
+    /// The free act `class` of the controller on a thing.
+    fn on_thing(e: &mut Engine<MemStore>, c: ControllerId, class: &str, item: we_core::id::ItemId) -> Frame {
+        let h = we_contracts::control::Handle(e.sessions.get_mut(&c).unwrap().handle(HKey::Item(item)));
+        let roles = [(Role::Patient, EntityRef::Thing(h))].into_iter().collect();
+        Frame { class: ClassId::new(class).unwrap(), roles, amount: None }
+    }
+
+    /// A `grasp` from inside the scene is refused for want of reach and leaves the thing where it is.
+    fn grasp_is_out_of_reach(e: &mut Engine<MemStore>, c: ControllerId, who: PersonId, id: SceneId, item: we_core::id::ItemId) {
+        let grasp = on_thing(e, c, "grasp", item);
+        let at = e.st.items.get(item).unwrap().at.clone();
+        let run = e.scenes.remove(&id).unwrap();
+        let done = e.dispatch_free_in(c, who, &grasp, Some(&run)).done;
+        e.scenes.insert(id, run);
+        assert!(!done, "taken from {at:?}");
+        let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+        assert_eq!(refused, Some(we_contracts::scales::RefuseReason::ThingNoReach));
+        assert_eq!(e.st.items.get(item).unwrap().at, at);
+    }
+
+    /// One who is not in the scene takes a thing off its floor in the daily mode and goes away: it is
+    /// gone from the scene, and nobody there reaches it any more.
+    #[test]
+    fn a_thing_an_outsider_carried_off_is_out_of_reach_of_the_scene() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{PersonSlot, PlaceSlot};
+        let (mut e, c, p, id, knife, away) = knife_scene(0);
+        let b = ActorId::Person(p[1]);
+        let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: e.scenes[&id].scene.place, pos: None };
+        let now = e.st.now;
+        let laid = [Effect::ItemMoved { item: knife, to: floor }];
+        e.with_open_gear(|e| e.apply_act_contract(&laid, false, now, "t.contract"));
+        assert_eq!(e.scenes[&id].scene.items[&knife].holder, None, "on the floor of the scene");
+        out_of_cast(&mut e, p, id);
+        let grasp = on_thing(&mut e, c[1], "grasp", knife);
+        assert!(e.dispatch_free(c[1], p[1], &grasp).0, "gaps {:?}", e.st.gaps);
+        let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: b };
+        assert_eq!(e.st.items.get(knife).unwrap().at, theirs);
+        assert!(!e.scenes[&id].scene.items.contains_key(&knife), "the scene has it no more");
+        assert!(crate::engine::put(&mut e.st, b, away));
+        grasp_is_out_of_reach(&mut e, c[0], p[0], id, knife);
+    }
+
+    /// One who left the scene with a thing, laid it down elsewhere in the daily mode and came back
+    /// does not have it in his hand again.
+    #[test]
+    fn a_thing_laid_down_elsewhere_does_not_come_back_with_its_bearer() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PlaceSlot;
+        let (mut e, c, p, id, knife, away) = knife_scene(1);
+        let b = ActorId::Person(p[1]);
+        out_of_cast(&mut e, p, id);
+        assert!(crate::engine::put(&mut e.st, b, away));
+        let release = on_thing(&mut e, c[1], "release", knife);
+        assert!(e.dispatch_free(c[1], p[1], &release).0, "gaps {:?}", e.st.gaps);
+        let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
+        assert_eq!(e.st.items.get(knife).unwrap().at, there);
+        e.admit(id, p[1]).unwrap();
+        assert!(!e.scenes[&id].scene.actors[&b].holds(knife));
+        grasp_is_out_of_reach(&mut e, c[1], p[1], id, knife);
+    }
+
+    /// One who left the scene `id` is alone in a second one at `place`, with what he has on him.
+    fn second_scene(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId, place: PlaceId) -> SceneId {
+        let b = ActorId::Person(p[1]);
+        out_of_cast(e, p, id);
+        assert!(crate::engine::put(&mut e.st, b, place));
+        let role = CastRole { actor: b, tier: CastTier::Lead, side: None, group: None, at_m: None, face_deg: None };
+        let spec = SceneSpec {
+            key: SceneKey::new("t.elsewhere").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(20),
+            cast: vec![role],
+            ends: vec![],
+            max_moments: 20,
+            beats: vec![],
+        };
+        e.open_scene(spec).unwrap()
+    }
+
+    /// The same when he laid it down in another scene, by a free act there or by an effect of its
+    /// links (put, throw), at a moment or at the end of that scene: the first scene is brought in step.
+    #[test]
+    fn a_thing_laid_down_in_another_scene_does_not_come_back_with_its_bearer() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PlaceSlot;
+        for way in ["free act", "link at a moment", "link at the end"] {
+            let (mut e, c, p, id, knife, away) = knife_scene(1);
+            let b = ActorId::Person(p[1]);
+            let other = second_scene(&mut e, p, id, away);
+            assert!(e.scenes[&other].scene.actors[&b].holds(knife));
+            assert_eq!(e.scenes[&id].scene.items[&knife].holder, Some(b), "the first scene keeps its copy");
+            let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
+            let kind = if way == "free act" {
+                MenuKind::Free { frame: on_thing(&mut e, c[1], "release", knife) }
+            } else {
+                let put = Effect::ItemMoved { item: knife, to: there.clone() };
+                e.scenes.get_mut(&other).unwrap().scene.effects.push(put);
+                MenuKind::Wait
+            };
+            if way != "link at the end" {
+                e.sessions.get_mut(&c[1]).unwrap().pending = Some(Pending { kind, say: None, to: None });
+                e.settle().unwrap();
+                assert_eq!(e.st.items.get(knife).unwrap().at, there, "{way}: gaps {:?}", e.st.gaps);
+                assert!(!e.scenes[&id].scene.items.contains_key(&knife), "{way}: the first scene has it no more");
+            }
+            e.close_scene(other, "t.end", None).unwrap();
+            assert_eq!(e.st.items.get(knife).unwrap().at, there, "{way}: gaps {:?}", e.st.gaps);
+            assert!(!e.scenes[&id].scene.items.contains_key(&knife), "{way}");
+            e.admit(id, p[1]).unwrap();
+            assert!(!e.scenes[&id].scene.actors[&b].holds(knife), "{way}");
+            grasp_is_out_of_reach(&mut e, c[1], p[1], id, knife);
+        }
+    }
+
+    /// A long act broken off by the end of its scene can still change a thing another open scene has a
+    /// copy of: the mishap of a failed one stands (s11 3.10), and that scene sees it.
+    #[test]
+    fn a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_scenes() {
+        use we_contracts::scales::{FrameSource, ItemState};
+        let (mut e, _, p, id, knife, away) = knife_scene(1);
+        let b = ActorId::Person(p[1]);
+        let other = second_scene(&mut e, p, id, away);
+        let frame = ActFrame { cls: ClassId::new("sweep").unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free };
+        let plan = we_acts::Plan { frame, steps: vec![] };
+        let breaks = we_acts::ActEffect::StateChange { entity: TargetRef::Item(knife), from: None, to: StateKey::new("apart").unwrap() };
+        let now = e.st.now;
+        let pid = e.st.acts.start_process(&mut e.st.ids, b, plan, 90.0, Some(away), vec![breaks], FamilyId::core(), we_contracts::simple::SimpleValue::NULL, now);
+        let run = e.st.acts.processes.get_mut(&pid).unwrap();
+        run.done_s = 1.0;
+        run.degree = Some(we_core::scale::Degree::Fumble);
+        assert_eq!(e.scenes[&id].scene.items[&knife].state, ItemState::Whole);
+        e.close_scene(other, "t.end", None).unwrap();
+        assert_eq!(going(&e, p[1]), 0);
+        assert_eq!(e.st.items.get(knife).unwrap().state, ItemState::Broken, "gaps {:?}", e.st.gaps);
+        assert_eq!(e.scenes[&id].scene.items[&knife].state, ItemState::Broken);
     }
 
     /// How many distinct gaps of a code the world state has seen.
