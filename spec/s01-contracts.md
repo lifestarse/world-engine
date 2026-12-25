@@ -1276,10 +1276,8 @@ pub struct WorldConfig {
     pub body: BodyConfig,
     pub perception: PerceptionConfig,      // values owned by the perception spec (sim/perception/tables.py, observer.py)
     pub fight: FightConfig,
-    pub layout: LayoutConfig,              // all Option: unset => the mechanic reports a gap
-    pub places: PlacesConfig,
-    pub transport: TransportConfig,
-    pub residents: ResidentsConfig,
+    pub space: SpaceConfig,                // layout, places, transport, residents: Option / map fields with the
+                                           // s09 2.10 [NEW] defaults (DECISIONS.md 22); set to None/{} => pending, gap
     pub env: EnvConfig,                    // mud_rain_mm: Option<f64>
     pub fire: FireConfig,                  // crackle_db_1m: Option<f64>
     pub hazards: HazardsConfig,            // grain_demand_elasticity: Option<f64> (negative)

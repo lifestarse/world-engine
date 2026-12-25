@@ -9,7 +9,7 @@ Upstream API needs found while implementing we-society. Each has a local workaro
    empty map / a degenerate home (which fails `home_setup_errors`, visibly). Request: make the port return `Result`.
 
 2. **we-contracts `Society` port: tech config and lore.** The port has no way to pass `WorldConfig.tech`
-   (the engine takes it in `SocietyEngine::new(TechConfig)`), and no way to return the map lore (province language,
+   (the engine takes it in `SocietyEngine::new(TechConfig, Arc<NameService>)`), and no way to return the map lore (province language,
    faith, kinship kind, state level/law/house, site reasons). Workaround: `try_political_map` returns
    `(PoliticalMap, MapLore)`. Request: either add lore fields to `PoliticalMap` or a `lore()` port method.
 
@@ -111,7 +111,7 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 - RESOLVED: item 2 - port methods take `SocietyWorld { planet, conditions, biosphere, tech }` (tech =
   `WorldConfig.tech`) and return the lore: `MapLore`, `StateLore`, `HistoryOrigin`, `RestartCause` and the site
   reason enum (`SiteReason`, re-exported as `geo::Reason`) moved to `we_contracts::polity` unchanged.
-  `SocietyEngine::new(tech)` remains the tech of the inherent `try_*` API only.
+  The `tech` of `SocietyEngine::new(tech, names)` remains the tech of the inherent `try_*` API only.
 - RESOLVED: item 3 / spec-society:SOC-6 - `PlanetHandle::columns() -> PlanetColumns` (cell areas, sea, lake, ice,
   river, flow, next, plate boundary, volcano, seven resources; validated by `PlanetColumns::errors`), implemented
   by we-cosmos `SurfaceHandle` over the we-planet columns. `Surface::from_handle` reads them (fallible:
@@ -126,3 +126,36 @@ Upstream API needs found while implementing we-society. Each has a local workaro
   partner and cousin from the F.5 job rows open where they live (`household::person_job`, keyed
   `("job", pid)`), none for children and grandparents ([NEW] [unverified] - needs a DECISIONS.md entry).
 - OPEN: items 4, 6, 10, 11; `try_genesis_tech` is still an inherent call from we-world (not a port method).
+
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- CHANGED: the constructor is `SocietyEngine::new(tech: TechConfig, names: Arc<NameService>)`; the engine no
+  longer builds its own names service. The caller passes the one service of the world: `genesis::Derived.names`
+  in we-world, also held by `WorldOracles.names`, whose `generator_hash()` the snapshot stores (s05 8.10).
+  `SocietyEngine::names()` returns it. Test: `every_name_comes_from_the_given_names_service` (src/engine.rs).
+- OPEN (also listed in requests/we-names.md, same chunk): `SocietyEngine::name` / `person_name`
+  (src/engine.rs) drop the `NameError` and return a placeholder, with no gap: "S<cell>-<slot>" for a settlement,
+  "P<n>" for a province, "C<id>" for a country, "Street <n>" for the home street, "N<id>" for a known person.
+  we-world repairs or reports only persons (`genesis::name_people`, gap `sim.names.person`); the other
+  placeholders reach the map and the home address as if they were real names.
+  - Needed: we-society returns the failures to the caller with the kind, the key and the `NameError` (`MapLore`,
+    `PoliticalMap` and `HomeSetup` have no field for them), and we-world turns each into a gap at genesis.
+  - Done when: a test with a names service that cannot compose a name (such as the tight `NamesSettings` of
+    `an_unnameable_genesis_person_is_a_gap` in we-world genesis.rs) shows one gap for each unnamed settlement,
+    province, country and home street, and none with the default service.
+  - Owner: we-society with we-world.
+- OPEN: second names generator. `PolityWorld` (src/world.rs: `state_name`, `settlement_name`, `province_name`,
+  `state_card`, `card_of`) makes names with `polity::make_name`, not with the shared `NameService`, so a country
+  or settlement has another name in a `StateCard` / `SettlementView` than on the political map, and
+  `NameService::generator_hash` does not cover it. No wrong save today: the only production reader (`MapPolity`
+  through `we_sim::society::facts_of`) drops the names.
+  - Needed: `SocietyEngine::polity_of` passes its `Arc<NameService>` to `PolityWorld` (`new` and `from_json`),
+    names come from it with the map's keys and languages where the place is on the map, and `make_name` is
+    deleted. s04 B.1 asks for this ("If the names subsystem provides generated languages, delegate to it and
+    drop this"), so it is not a deviation. Polity state ids are not map country ids (map a place with
+    `PolityWorld::state_of(cell)`), so the state name needs a stated rule.
+  - Done when: a test shows that the capital of a genesis state has the same name in `state_card` and on the
+    genesis map, and another names service changes both; then remove the exception from ARCHITECTURE.md 10.2 and
+    DECISIONS 24.
+  - Owner: we-society.
+- OPEN: items 4, 6, 10, 11 (items 1-3, 9 and 12: chunk r1-society-port-planet above).

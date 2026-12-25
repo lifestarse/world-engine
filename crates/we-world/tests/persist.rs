@@ -11,7 +11,7 @@ use we_core::event::{Audience, Event, Scope};
 use we_core::id::{ActorId, EventSeq};
 use we_core::record::{MemStore, Record};
 use we_core::time::Span;
-use we_world::{ControlMode, Engine, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
+use we_world::{ControlMode, Engine, EngineConfig, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
 
 #[test]
 fn rollback_returns_to_the_save_point_and_the_future_repeats() {
@@ -460,6 +460,46 @@ fn a_logged_run_that_the_replay_cannot_finish_fails_the_open() {
     );
     let m = replay_error(Engine::open(store, None));
     assert!(m.starts_with(&format!("row {seq}: run to")), "{m}");
+}
+
+/// The bare configuration with another daily rule (no genesis-defining key).
+fn hungry_cfg() -> EngineConfig {
+    let mut cfg = EngineConfig::bare();
+    assert!(cfg.sim.offscreen_fed, "the bare configuration feeds people off screen");
+    cfg.sim.offscreen_fed = false;
+    cfg
+}
+
+/// Drops `e` without `close` and opens its store with the stored configuration: the world must be
+/// the one that was left, so the rows after the change of configuration are replayed under it.
+fn assert_reopens_under_its_own_config(e: Engine<MemStore>, want: &EngineConfig) {
+    assert_eq!(e.config(), want);
+    let (fp, now) = (fingerprint_of(&e), e.now());
+    let again = Engine::open(e.into_store(), None).unwrap();
+    assert_eq!(again.config(), want);
+    assert_eq!((fingerprint_of(&again), again.now()), (fp, now));
+}
+
+#[test]
+fn a_changed_config_is_stored_when_the_save_is_opened_with_it() {
+    let mut e = bare(85, 4);
+    e.close().unwrap();
+    let cfg = hungry_cfg();
+    let mut e = Engine::open(e.into_store(), Some(cfg.clone())).unwrap();
+    e.advance(Span::hours(72)).unwrap();
+    assert_reopens_under_its_own_config(e, &cfg);
+}
+
+#[test]
+fn a_rollback_to_a_save_point_of_another_config_stores_the_config_of_the_engine() {
+    let mut e = bare(86, 4);
+    let sp = e.save_point().unwrap();
+    e.close().unwrap();
+    let cfg = hungry_cfg();
+    let mut e = Engine::open(e.into_store(), Some(cfg.clone())).unwrap();
+    e.rollback(sp).unwrap();
+    e.advance(Span::hours(72)).unwrap();
+    assert_reopens_under_its_own_config(e, &cfg);
 }
 
 /// A store that counts the rows it hands out, to see how much of the log a load reads.

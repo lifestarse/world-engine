@@ -126,7 +126,8 @@ struct World {
 /// The society engine. Construct once per world.
 pub struct SocietyEngine {
     tech: TechConfig,
-    names: NameService,
+    /// The names generator of the world: every name on a map and in a genesis home comes from it.
+    names: Arc<NameService>,
     surfaces: Mutex<BTreeMap<String, Arc<Surface>>>,
     civs: Mutex<BTreeMap<String, Arc<Civ>>>,
     geos: Mutex<BTreeMap<String, Arc<PolityGeo>>>,
@@ -173,8 +174,16 @@ pub const HOME_TRIES: usize = 40;
 pub const HOME_TRIES_TESTED: usize = 160;
 
 impl SocietyEngine {
-    pub fn new(tech: TechConfig) -> SocietyEngine {
-        SocietyEngine { tech, names: NameService::default_service(), surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: Arc::new(SyntheticTargets) }
+    /// `names` is the one generator of the world, shared with `WorldOracles.names`: the snapshot stamps
+    /// its hash (s05 8.10), and the stored site and kin names come from this engine. There is no default,
+    /// so a caller cannot end up with a second, unstamped generator.
+    pub fn new(tech: TechConfig, names: Arc<NameService>) -> SocietyEngine {
+        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: Arc::new(SyntheticTargets) }
+    }
+
+    /// The names generator behind every name this engine gives.
+    pub fn names(&self) -> &Arc<NameService> {
+        &self.names
     }
 
     /// Replace the space-branch target provider (default: the \[NEW\] SyntheticTargets). Clears the
@@ -1126,7 +1135,7 @@ pub(crate) mod tests {
     }
 
     fn engine(tech: TechConfig) -> SocietyEngine {
-        SocietyEngine::new(tech)
+        SocietyEngine::new(tech, Arc::new(NameService::default_service()))
     }
 
     /// The port's view of a test world.
@@ -1194,10 +1203,10 @@ pub(crate) mod tests {
         let h = handle();
         let c = conditions(&h);
         let b = biosphere(&c, true);
-        let e = SocietyEngine::new(TechConfig::Fixed(TechTier::Bronze));
+        let e = engine(TechConfig::Fixed(TechTier::Bronze));
         let co = e.try_coexistence(&h, &c, &b, CosmicYear(Y), &[]).unwrap();
         assert_eq!(co.species.len(), 2);
-        assert_eq!(co, SocietyEngine::new(TechConfig::Fixed(TechTier::Bronze)).try_coexistence(&h, &c, &b, CosmicYear(Y), &[]).unwrap());
+        assert_eq!(co, engine(TechConfig::Fixed(TechTier::Bronze)).try_coexistence(&h, &c, &b, CosmicYear(Y), &[]).unwrap());
         let lead = &co.species[0];
         assert!(lead.sites > 0 && lead.states > 0 && lead.people > 0.0 && !lead.history.is_empty());
         // The lead layer is the one the port map is built from.
@@ -1219,7 +1228,7 @@ pub(crate) mod tests {
         let h = handle();
         let c = conditions(&h);
         let b = biosphere(&c, true);
-        let poor = SocietyEngine::new(TechConfig::Fixed(TechTier::Bronze));
+        let poor = engine(TechConfig::Fixed(TechTier::Bronze));
         let bronze = TechConfig::Fixed(TechTier::Bronze);
         let (m, _) = poor.political_map(&port(&h, &c, &b, &bronze), CosmicYear(Y), &[]).unwrap();
         assert_eq!(population_errors(&m), vec![]);
@@ -1287,6 +1296,31 @@ pub(crate) mod tests {
         assert_eq!(sched.try_genesis_home(&h, &c, &b, &wrong, CosmicYear(Y)).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Bronze, have: TechTier::Iron });
         let missing = GenesisSpec { species: Some(SpeciesId(99)), ..Default::default() };
         assert_eq!(e.try_genesis_home(&h, &c, &b, &missing, CosmicYear(Y)).unwrap_err(), SocietyError::SpeciesMissing);
+    }
+
+    /// s05 8.10: the names on the map and in the genesis home come from the service the engine was given
+    /// (the one whose hash the snapshot stamps), not from a private default one.
+    #[test]
+    fn every_name_comes_from_the_given_names_service() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let spec = GenesisSpec::default();
+        let (m, home) = engine(TechConfig::default()).genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        let kin = &home.people[0];
+        // Another generator: it may not give the names the default one gave to these two.
+        let taken = [m.settlements[0].name.to_lowercase(), kin.name.to_lowercase()];
+        let svc = Arc::new(NameService::new(we_names::NamesSettings { reserved_substrings: taken.to_vec(), ..Default::default() }).unwrap());
+        assert_ne!(svc.generator_hash().unwrap(), NameService::default_service().generator_hash().unwrap());
+        let e = SocietyEngine::new(TechConfig::default(), svc.clone());
+        assert!(Arc::ptr_eq(e.names(), &svc));
+        let (m2, home2) = e.genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        assert_eq!((m2.population, m2.settlements.len(), home2.city_id), (m.population, m.settlements.len(), home.city_id), "only the names differ");
+        let names: Vec<&String> = m2.settlements.iter().map(|s| &s.name).chain(m2.provinces.iter().map(|p| &p.name)).chain(m2.countries.iter().map(|k| &k.name)).chain(home2.people.iter().map(|p| &p.name)).collect();
+        for n in names {
+            assert!(!taken.iter().any(|t| n.to_lowercase().contains(t.as_str())), "{n} is reserved in the given service ({taken:?})");
+        }
+        assert_eq!(home2.people[0].person_id, kin.person_id);
     }
 
     #[test]

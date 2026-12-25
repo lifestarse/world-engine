@@ -169,23 +169,6 @@ pub struct Appraisal {
     pub stress: i16,
 }
 
-/// Exact rational round-half-even of num / den (den > 0).
-pub fn rdiv_even(num: i64, den: i64) -> i64 {
-    let q = num.div_euclid(den);
-    let r = num.rem_euclid(den);
-    match (2 * r).cmp(&den) {
-        core::cmp::Ordering::Less => q,
-        core::cmp::Ordering::Greater => q + 1,
-        core::cmp::Ordering::Equal => {
-            if q % 2 == 0 {
-                q
-            } else {
-                q + 1
-            }
-        }
-    }
-}
-
 /// Appraisal of an emotion of strength 1..=10: dp = round(P * 50 * strength), da likewise,
 /// stress = max(0, -dp) // 2.
 pub fn appraise(e: Emotion, strength: u8, cfg: &MoodConfig) -> MindResult<Appraisal> {
@@ -194,8 +177,8 @@ pub fn appraise(e: Emotion, strength: u8, cfg: &MoodConfig) -> MindResult<Apprai
     }
     let (p, a) = e.pad_milli();
     let s = i64::from(strength) * cfg.pad_scale;
-    let dp = rdiv_even(p * s, 1000);
-    let da = rdiv_even(a * s, 1000);
+    let dp = math::div_half_even_signed(p * s, 1000);
+    let da = math::div_half_even_signed(a * s, 1000);
     let stress = (-dp).max(0).div_euclid(cfg.stress_per_pain.max(1));
     Ok(Appraisal { dp: dp as i16, da: da as i16, stress: stress as i16 })
 }
@@ -313,9 +296,6 @@ mod tests {
         let a = shift(&MoodAnchor { m: 0, p: 0, a: 0 }, t, 0, d.dp.into(), d.da.into(), &c());
         let a = shift(&a, t, 0, d.dp.into(), d.da.into(), &c());
         assert!(a.p < c().low_pleasure);
-        assert_eq!(rdiv_even(5, 2), 2);
-        assert_eq!(rdiv_even(7, 2), 4);
-        assert_eq!(rdiv_even(-5, 2), -2);
     }
 
     fn ev(m: i64, w: u8) -> MemoryEvent {

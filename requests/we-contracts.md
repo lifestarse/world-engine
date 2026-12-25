@@ -121,3 +121,12 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`),
   truth:T3 (`KnownPerson.occupation`, serde default, skipped when None). Implemented in we-society, we-cosmos
   and the port stubs; used by we-world genesis.
+
+## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
+
+- RESOLVED: item 1 follow-up (pairs adapters) - DECISIONS.md 23 records that `pairs` / `opt_pairs` stay the
+  wire form of ActorId-, TargetRef- and tuple-keyed maps (test `pairs_stay_the_wire_form`).
+- RESOLVED: s01 3.19 vs s09 2.10 (`space.layout.*`, `space.residents.*`, `space.places.*`) - DECISIONS.md 22:
+  the s09 [NEW] defaults stay (no code change: the defaults already matched s09); unsetting a key makes it pending.
+  The s01 3.19 sketch is corrected. Test `config::tests::space_defaults_follow_s09` pins every s09 value and
+  the pending/round-trip behaviour of an unset key.
