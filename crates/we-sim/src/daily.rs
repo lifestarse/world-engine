@@ -349,8 +349,9 @@ fn dwelling(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, o
 /// last step; `fed`: it lives an off-screen day, fed and watered, and has one night of eight 24ths a
 /// local day. With `bed` it goes to bed at the cursor for what it has not slept yet of that night; a
 /// night broken off is slept on at the next step. Who is driven by a controller is asked at `at`, so
-/// each part of his night ends a minute before, and a night he has not begun begins at the first step
-/// that feeds him (DECISIONS.md 30). The cause when it dies of it.
+/// each part of his night ends a minute before, and a night he has missed (he is up since before this
+/// local midnight) begins at the first step that feeds him (DECISIONS.md 30). The end of the part he is
+/// given is kept in `ext.night_until`. The cause when it dies of it.
 fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at: Instant, fed: bool, bed: bool) -> Option<String> {
     let cursor = p.cursor;
     let dt = at.since(cursor).as_seconds_f64();
@@ -363,15 +364,16 @@ fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at:
     if fed {
         ration(b, &or.cfg, &or.body, dt / 60.0, met);
         // On the body's own clock: a fold moves the cursor and leaves the body behind it.
-        let had = slept_past(b, b.now_min() - cursor.since(d.midnight).as_seconds_f64() / 60.0);
+        let midnight = b.now_min() - cursor.since(d.midnight).as_seconds_f64() / 60.0;
+        let had = slept_past(b, midnight);
         // Less than a minute is the rounding of the anchor, not a rest of the night.
         let rest = 8.0 * d.ctx.day_min / 24.0 - had;
         let driven = matches!(p.control, ControlKind::External(_));
         // In a scene he sleeps and wakes by the scene.
-        let goes = bed || (p.scene_held.is_none() && (driven || had > 0.0));
+        let goes = bed || (p.scene_held.is_none() && (had > 0.0 || (driven && up_since(b) <= midnight)));
         let minutes = if driven { rest.min(dt / 60.0 - 1.0) } else { rest };
-        if goes && rest >= 1.0 && minutes > 0.0 {
-            sleep_on(b, had, minutes, &d.ctx, &mut sink);
+        if goes && rest >= 1.0 && minutes > 0.0 && sleep_on(b, had, minutes, &d.ctx, &mut sink) {
+            p.ext.night_until = Some(b.needs.sleep.until);
         }
     }
     step_sheltered(b, &d.slices, &d.env, cursor, at, met, &d.ctx, &or.body, &mut sink);
@@ -390,27 +392,37 @@ fn slept_past(b: &Body, midnight: f64) -> f64 {
     }
 }
 
+/// The minute of its clock an awake body got up at: the end of its last sleep, or the start of its
+/// waking span when no sleep is on record.
+fn up_since(b: &Body) -> f64 {
+    let s = &b.needs.sleep;
+    if s.asleep { s.until } else { s.since }
+}
+
 /// An awake body goes to bed for `minutes`, going on with a night it has already slept `had` minutes
 /// of. The parts are kept as one sleep of `had + minutes`, without the waking time between them: its
 /// start is moved, and with it the pressure there, so that the pressure of this minute stays as it is.
-fn sleep_on(b: &mut Body, had: f64, minutes: f64, ctx: &StepCtx, sink: &mut Vec<we_body::types::BodyEvent>) {
+/// False when it did not go to bed: it sleeps already, or is unconscious.
+fn sleep_on(b: &mut Body, had: f64, minutes: f64, ctx: &StepCtx, sink: &mut Vec<we_body::types::BodyEvent>) -> bool {
     if b.asleep() {
-        return;
+        return false;
     }
     b.fall_asleep(Some(minutes), None, ctx, sink);
-    // An unconscious body does not go to bed.
-    if b.asleep() {
+    let abed = b.asleep();
+    if abed {
         let s = &mut b.needs.sleep;
         s.since -= had;
         s.s0 *= we_core::math::exp(had / we_body::needs::TAU_SLEEP_MIN);
     }
+    abed
 }
 
 /// \[NEW\] `catch_up_person` for who is asked at `at`, or is seen there by one who is. A person driven by
 /// a controller may still lie in the off-screen night he was given while nobody drove him: it is broken
 /// off here, also when his body already stands at `at`, and slept on when he only waits (DECISIONS.md 30).
-/// A sleep he chose himself (`Effect::Need` of sleep sets `ext.woke` to its end) runs on, and so does
-/// that of who is busy or in a scene: he is not asked now.
+/// Only that night is (`ext.night_until` is its end): a sleep he fell into from exhaustion, by himself or
+/// in a scene, runs on (s06 3.21). So does a sleep he chose himself (`Effect::Need` of sleep sets
+/// `ext.woke` to its end), and that of who is busy or in a scene: he is not asked now.
 pub fn bring_to_decision(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Vec<SimEvent> {
     let out = catch_up_person(st, or, pid, at);
     let ctx = st.step_ctx(pid, at);
@@ -420,7 +432,8 @@ pub fn bring_to_decision(st: &mut WorldState, or: &WorldOracles, pid: PersonId, 
     if !asked || p.ext.woke > now {
         return out;
     }
-    if let Some(b) = p.body.as_mut().filter(|b| b.asleep()) {
+    let given = p.ext.night_until;
+    if let Some(b) = p.body.as_mut().filter(|b| b.asleep() && given == Some(b.needs.sleep.until)) {
         let night = b.needs.sleep.clone();
         b.wake(we_body::types::Cause::Rested, &ctx, &or.body, &mut Vec::new());
         // The night stays on record up to this minute, as one that ended by itself does.
@@ -1471,7 +1484,7 @@ mod body_clock_tests {
         b.needs.sleep = we_body::needs::SleepAnchor { asleep: true, since: now - 130.0, s0: 0.6, until: now - 30.0, q: None };
         assert!((slept_past(b, now - 131.0) - 100.0).abs() < 1e-6);
         assert_eq!(slept_past(b, now - 30.0), 0.0, "a sleep of the day before");
-        sleep_on(b, 100.0, 50.0, &StepCtx { day_min: 1440.0, local_min: 0.0 }, &mut Vec::new());
+        assert!(sleep_on(b, 100.0, 50.0, &StepCtx { day_min: 1440.0, local_min: 0.0 }, &mut Vec::new()));
         let anchor = &b.needs.sleep;
         assert!(b.asleep() && (anchor.until - anchor.since - 150.0).abs() < 1e-6, "{anchor:?}");
         assert!((anchor.s_at(now) - s).abs() < 1e-9);
@@ -1493,6 +1506,38 @@ mod body_clock_tests {
         waits(&mut st, &or, me, &at, (1440 + 481, 1440 + 1081, 30));
         assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
         assert_eq!(sleep_level(&st, &or, me), 0);
+    }
+
+    /// A fresh body woke at 07:00 local (we-body `Needs::start`). Who is driven from noon on has missed no
+    /// night: he waits awake until midnight and sleeps then. Who is driven from three in the morning is up
+    /// since the day before, and sleeps between his waits at once.
+    #[test]
+    fn a_fresh_person_driven_by_day_stays_up_until_midnight() {
+        let or = oracles(true);
+        let fresh = |hour: i64| {
+            let (mut st, _) = world(52, &or);
+            let clock = st.sites.get(site_a()).expect("a site").clock(st.epoch);
+            let night = clock.day_start(LocalDay(clock.local(st.now).day.0 + 1));
+            st.now = night.saturating_add(Span::hours(hour));
+            let mut init = crate::state::PersonInit::new("fresh", site_a());
+            init.age = Some(30.0);
+            let (me, _) = st.add_person(&or, init).expect("a person");
+            st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
+            assert_eq!(st.people.get(me).expect("me").cursor, st.now);
+            (st, me, move |m: i64| night.saturating_add(Span::minutes(m)))
+        };
+        for step in [30, 60] {
+            let (mut st, me, at) = fresh(12);
+            waits(&mut st, &or, me, &at, (720, 1380, step));
+            let s = &body(&st, me).needs.sleep;
+            assert!(!s.asleep && (s.since - at(420).total_ms() as f64 / 60_000.0).abs() < 1e-3, "waiting {step}: {s:?}");
+            waits(&mut st, &or, me, &at, (1380, 1440 + 720, step));
+            assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "waiting {step}: {:?}", body(&st, me).needs.sleep);
+
+            let (mut st, me, at) = fresh(3);
+            waits(&mut st, &or, me, &at, (180, 780, step));
+            assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "waiting {step}: {:?}", body(&st, me).needs.sleep);
+        }
     }
 
     /// He was brought to the clock as a bystander nobody drove, asleep for the whole night, and is taken
@@ -1524,6 +1569,54 @@ mod body_clock_tests {
         assert!((slept_min(&st, me) - 180.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
         waits(&mut st, &or, me, &at, (180, 720, 30));
         assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
+    }
+
+    /// Who acts day and night gets no off-screen night, and falls asleep from exhaustion (s06 3.21). That
+    /// sleep is not the night that is broken off when he is asked: it runs its eight hours, whether his body
+    /// rolled it in the step that brings him to the instant or a scene left him in it.
+    #[test]
+    fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
+        let or = oracles(true);
+        // He has lived a night, and acts from the morning on.
+        let acting = || {
+            let (mut st, me, at) = after_three_days(53, &or);
+            st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
+            waits(&mut st, &or, me, &at, (0, 481, 481));
+            st.people.get_mut(me).expect("me").ext.onscreen = Some(at(481));
+            (st, me, at)
+        };
+
+        let (mut st, me, at) = acting();
+        let b = st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body");
+        // Lying, with a pressure that puts him to sleep in more than every second hour.
+        b.posture = we_contracts::scales::Posture::LieDown;
+        b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.99);
+        let mut m = 481;
+        while !body(&st, me).asleep() {
+            m += 60;
+            assert!(m <= 481 + 12 * 60, "he never falls asleep");
+            bring_to_decision(&mut st, &or, me, at(m));
+        }
+        let doze = body(&st, me).needs.sleep.clone();
+        assert!((doze.since - at(m).minute().0 as f64).abs() < 1e-3, "asleep since this minute: {doze:?}");
+        for later in [0, 60, 240] {
+            bring_to_decision(&mut st, &or, me, at(m + later));
+            assert!(body(&st, me).asleep(), "{later} minutes on");
+            assert_eq!(body(&st, me).needs.sleep, doze);
+        }
+        bring_to_decision(&mut st, &or, me, at(m + 481));
+        assert!(!body(&st, me).asleep());
+        assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
+
+        // Dozed off in a scene that let him go at this instant.
+        let (mut st, me, at) = acting();
+        let ctx = st.step_ctx(me, at(481));
+        let b = st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body");
+        b.fall_asleep(None, None, &ctx, &mut Vec::new());
+        for m in [481, 541] {
+            bring_to_decision(&mut st, &or, me, at(m));
+            assert!(body(&st, me).asleep(), "minute {m}");
+        }
     }
 
     /// A body already at the instant is not stepped, and keeps its logged effort.

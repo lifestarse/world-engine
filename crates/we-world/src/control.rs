@@ -830,7 +830,9 @@ impl<S: EventStore> Engine<S> {
                         (Some(site), Some(from), Some(r)) => r.road_minutes(person, site, from, to),
                         _ => None,
                     };
+                    let road = road.filter(|m| m.is_finite() && *m > 0.0);
                     // Unknown road: the length of the link at 1.4 m/s walking pace (Bohannon 1997).
+                    const LINK_M_S: f64 = 1.4;
                     let link_m = self.place_of(person).and_then(|(g, here)| {
                         g.graph
                             .links
@@ -839,11 +841,18 @@ impl<S: EventStore> Engine<S> {
                             .and_then(|l| l.length_m)
                     });
                     minutes = road
-                        .filter(|m| m.is_finite() && *m > 0.0)
-                        .or(link_m.map(|m| m / 1.4 / 60.0))
+                        .or(link_m.map(|m| m / LINK_M_S / 60.0))
                         .map_or(1, |m| m.ceil() as i64)
                         .max(1);
                     let done = crate::engine::put(&mut self.st, actor, to);
+                    if done {
+                        // The road oracle walks at its own pace (`GraphRoads`).
+                        let pace_m_s = match road {
+                            Some(_) => we_space::transport::WALK_KMH / 3.6,
+                            None => LINK_M_S,
+                        };
+                        self.walked(person, minutes, pace_m_s);
+                    }
                     self.emit(WorldEvent::Acted {
                         person,
                         verb: "go".into(),
@@ -871,6 +880,35 @@ impl<S: EventStore> Engine<S> {
             s.inbox.results.push(r);
         }
         self.busy(person, minutes);
+    }
+
+    /// A walk of `minutes` from now is an act like every other daily verb: its effort is logged and he
+    /// is on screen until its end, so the time on the road is no off-screen rest (DECISIONS.md 30).
+    fn walked(&mut self, person: PersonId, minutes: i64, pace_m_s: f64) {
+        use we_contracts::effect::Effect;
+        use we_contracts::scales::NeedKey;
+        // MET x 10 x minutes, as the world verbs report it (w1 3.10).
+        let effort = we_acts::walk_met(pace_m_s)
+            .and_then(|met| minutes.checked_mul((met * 10.0).round() as i64))
+            .and_then(|x| i32::try_from(x).ok());
+        let Some(delta) = effort else {
+            self.gap(
+                "world.control.walk",
+                format!("{person:?}: no effort for {minutes} min at {pace_m_s} m/s"),
+            );
+            return;
+        };
+        let spent = Span::minutes(minutes);
+        // One batch: the effort covers the minutes of the time effect beside it.
+        let fx = [
+            Effect::Need { who: person, need: NeedKey::Fatigue, delta },
+            Effect::Time { who: ActorId::Person(person), spent },
+        ];
+        let end = self.st.now.saturating_add(spent);
+        match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, end) {
+            Ok(ev) => self.log_sim(ev),
+            Err(e) => self.gap("world.control.walk", e.to_string()),
+        }
     }
 
     /// Speech outside a scene: everybody at the same place hears the words (rooms and yards are
@@ -1143,6 +1181,69 @@ mod tests {
         let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
         let again = Engine::open(e.into_store(), None).expect("the save opens");
         assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
+    }
+
+    /// A walk he chooses in the middle of his night is an act: he does not sleep over the road, nor over
+    /// the wait after it. The place graphs have no road of many minutes and are derived again on replay,
+    /// so the long road is walked live and the real one is replayed too.
+    #[test]
+    fn who_walks_in_his_night_does_not_sleep_on_the_road() {
+        struct Road(f64);
+        impl we_sim::oracles::RoadOracle for Road {
+            fn road_minutes(&self, _: PersonId, _: SiteId, _: PlaceId, _: PlaceId) -> Option<f64> {
+                Some(self.0)
+            }
+        }
+        for long in [true, false] {
+            let (mut e, head) = world();
+            // He has not acted for a day. No input does this: the snapshot of `close` keeps it.
+            e.st.people.get_mut(head).expect("the head").ext.onscreen = None;
+            e.close().expect("snapshot");
+            let c = e.attach(head, ControlMode::External).expect("attach");
+            assert_eq!(e.waiting(), vec![c]);
+            // He waits till ten in the evening, and from there till two in the morning.
+            let t = e.st.clock_of(head).local(e.now());
+            let day = i64::from(t.day_minutes);
+            let evening = (day - 120 - i64::from(t.minute)).rem_euclid(day).max(1);
+            for minutes in [evening, 240] {
+                e.wait(c, Span::minutes(minutes)).expect("wait");
+                e.run_until_decision(Span::std_days(2)).expect("run");
+                assert_eq!(e.waiting(), vec![c]);
+            }
+            assert_eq!(e.st.clock_of(head).local(e.now()).minute, 120);
+            let night = body(&e, head).needs.sleep.clone();
+            let slept = night.until - night.since;
+            assert!(night.asleep && slept > 60.0 && slept < 180.0, "part of a night: {night:?}");
+
+            if long {
+                e.or.roads = Some(std::sync::Arc::new(Road(30.0)));
+            }
+            let from = e.now();
+            let obs = e.observe(c).expect("observation");
+            let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+            e.submit(c, Intent::pick(go.expect("an exit").id)).expect("submit");
+            let p = e.st.people.get(head).expect("the head");
+            assert!(p.ext.onscreen.is_some_and(|t| t > from), "{:?}", p.ext.onscreen);
+            assert!(p.ext.met_min > 0 && p.ext.met_cover_min > 0, "the effort is logged");
+            let arrives = p.plan.busy_until;
+            assert!(!long || arrives == from.minute().0 + 30, "he left at {from:?}, busy till {arrives}");
+            e.run_until_decision(Span::std_days(1)).expect("run");
+            assert_eq!(e.waiting(), vec![c]);
+            assert_eq!(e.now().minute().0, arrives);
+            assert_eq!(e.st.people.get(head).expect("the head").cursor, e.now());
+            assert!(!body(&e, head).asleep());
+            assert_eq!(body(&e, head).needs.sleep, night, "he slept on the road");
+
+            e.wait(c, Span::hours(1)).expect("wait");
+            e.run_until_decision(Span::std_days(1)).expect("run");
+            assert!(!body(&e, head).asleep());
+            assert_eq!(body(&e, head).needs.sleep, night, "he lives by his acts now");
+            if !long {
+                let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+                let again = Engine::open(e.into_store(), None).expect("the save opens");
+                assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
+            }
+        }
     }
 
     /// Two scripted controllers due at one instant: the first leaves his scene to the place where

@@ -177,6 +177,10 @@ pub struct PlanExt {
     pub last_meal: i64,
     pub last_drink: i64,
     pub woke: i64,
+    /// End, in minutes of the body's clock, of the last sleep the off-screen day gave this person
+    /// (`daily::live_until`). Only that sleep is broken off when a controller is asked (DECISIONS.md 30).
+    #[serde(default)]
+    pub night_until: Option<f64>,
     pub last_wash: i64,
     pub last_talk: i64,
     /// End of the last action this person performed (w1 3.15 `onscreen_m`).
