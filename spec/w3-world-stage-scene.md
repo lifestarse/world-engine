@@ -103,6 +103,7 @@ pub struct Scene {
     pub fight_facts: Vec<FightFact>,     // raw numeric facts of this moment's packet
     pub fight_log: Vec<(u32 /*moment*/, FightFact)>,   // whole scene
     pub resolved_at: Option<u32>,        // moment of the last fight packet
+    pub attacks: AttackLedger,           // [NEW] attack records the world has not taken yet (§3.5)
     pub contacts: BTreeMap<ActorId, BTreeMap<ActorId, ContactKind>>,  // touch of moment resolved_at
     pub gone: BTreeSet<ActorId>,         // left by "go"
     pub departed: Vec<ActorId>,          // in order of leaving
@@ -332,6 +333,11 @@ non-empty, or the scene kind is Water. In a live fight a packet is resolved ever
 7. `body_faint(events)` (§3.15).
 8. Each event -> public form (plus strike item forms) into the moment outcomes; its raw numeric facts are
    appended to `fight_facts` and `fight_log` with `moment`.
+
+[NEW] **Attack ledger** (p6 8.1, DECISIONS 27): the packet puts one record per blow into `Scene.attacks`. The engine moves them
+into the world's ledger (`WorldState.attacks`) right after the links have resolved the moment, and again at the scene close
+before the queued effects are applied, so a moment that fails after its fight keeps the records of its blows. A record that
+differs from the one kept under its id is refused with the gap `world.scene.attack_ledger`.
 
 **Fight end** (`fight_end`): sync sheets from bodies first (§3.15), then
 `fight.outcome(state, hits = count(fight_log, code in {hit, free_strike}))`. `hits == 0` distinguishes `parted`

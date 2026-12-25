@@ -983,7 +983,8 @@ start_turn(sheet, round_s) -> {action, reaction, move_m}; spend(turn, what, amou
 (costs half the movement budget); add_condition(sheet, name, until_s, level=1); remove_condition(sheet, name);
 WEAPONS table ("fist" gives arm reach); strike_wound(attacker, defender, weapon, source, key, defense, anticipated,
 advantage, disadvantage, defense_disadvantage, armor, env, distance_m) -> {hit, part, wound, sheet, attack, defense,
-striker_wound (hand bruise), striker_sheet}; aid(helper, patient, bandage|tourniquet, source, key) -> {done, sheet, reason};
+striker_wound (hand bruise), striker_sheet}; aid(helper, patient, bandage|tourniquet, source, key) ->
+{done, sheet, reason?, degree?: the rolled degree of the helper's check, None without one; the sheet is taken after a failed aid too (DECISIONS 27)};
 fall_wound(sheet, height_m, surface, source, key); step_seconds(kind) (fight = physics round_s);
 duration_s(duration_key, sheet); drag_plan(carriers, load{mass_kg, buoyancy_n, medium}, env) -> {speed_m_s (0 = cannot), force_n, need_n};
 hold(sheet, what{kind, mass_kg}) -> {grip_n}; env_advance(sheet, place_env{body_env, statuses, posture, airway}, seconds, source, key, effort) -> {sheet, events};
@@ -992,7 +993,8 @@ has no answer: depth and flow of env's body environment hold, land if that has n
 head_under(sheet, water, posture); move_speed_m_s(sheet, walk|run|sprint) (0 if grabbed or incapable; step = m/s * step_s);
 rel_angle(arena, observer, other) -> RelRaw; distance(arena, a, b); push_chain(formation, actor) -> rank behind;
 morale(state, actor, events, source, key) -> {effect steady|shaken|panic, until_s?}; species_can(card, action, age) -> (bool, reason);
-natural_weapons(info, sheet) -> [weapon records with mass_kg, speed_m_s, reach_m, kind].
+natural_weapons(info, sheet) -> [weapon records with skill, mass_kg, speed_m_s, contact_cm2, reach_m (the maximum range of a
+missile weapon), range_m? (None = melee), kind]; empty when one of them has no record, which the caller reports as a gap.
 
 ### 3.14 Sides, groups, orders, captivity (social.py)
 

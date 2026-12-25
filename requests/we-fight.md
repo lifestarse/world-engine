@@ -192,8 +192,12 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
     the footing check only where the head stays out; being swept or shoved into water
     is feared; scene gaps are now in the world ledger and the log. The creature morale rule in KernelPorts is not a cause: both fighters are persons.
     From chunk r1-fight-records: a free strike rolls under its own key; the blows are kept in `WorldState.attacks`, which is in the
-    snapshot; a scene bandage or tourniquet follows the body's aid rule, and a failed bandage changes the sheet too. The ledger and the format number
-    cannot move `fight_scene_events`.
+    snapshot. The new dice can move `fight_scene_events` too; the ledger and the format number cannot. The new aid rule (a scene bandage or
+    tourniquet follows the body's rule, and a failed bandage changes the sheet) is no cause for `fight_seed5` as the test stands: each fighter
+    is alone on his side, the controller only strikes, closes in or waits, and the default moves aid only a downed ally. The beast fields and
+    the species card are no cause either: both fighters are persons, and the empty fields are not written.
+    A key of golden/matrix.json or `after_30h` moves by this chunk's fight changes only if a fight scene opened in its window or an earlier
+    one of the same world.
   - Before any bless, separate the causes, with uncommitted changes only:
     1. Put `SNAPSHOT_FORMAT` back at the number the goldens were taken with (4) and run the three golden tests. The `genesis` keys
        must match, and so must every matrix.json and genesis.json key of a world that opened no scene up to that point (no
@@ -201,8 +205,13 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
     2. Also make `Engine::scene_gaps` report nothing (one place; it is called at the scene start, after every moment and at the close). Now
        `controlled_seed9` must match. A key with automatic scenes should match unless one of them opened with bodies behind the clock, is
        still open, or was a fight: check these three for it.
-    A key that still differs without such a reason has another cause: find it, do not bless it as the format number or the gaps. Only then undo both
-    changes and re-derive the goldens in the reviewed bless step, with a reason per key.
+    3. For `fight_seed5` and `fight_scene_events`, separate this chunk from r1-fight-ports. Take a scratch tree of r1-fight-ports (2e2d721)
+       with main merged in, make changes 1 and 2 there too, and note its two values. Here, on top of 1 and 2, undo this chunk's causes one at a
+       time: let `Engine::keep_attacks` (crates/we-world/src/scene.rs) take the records and drop them (an empty ledger is not written), which
+       must leave `fight_scene_events` as it is; then use the tag `strike` for a free strike too (`we_fight::strike::strike`). With both undone,
+       the two values must be those of the scratch tree. What still differs comes from this chunk and is not explained yet.
+    A key that still differs without such a reason has another cause: find it, do not bless it as the format number or the gaps. Only then undo all
+    these changes and re-derive the goldens in the reviewed bless step, with a reason per key.
   - Main is merged in (f11c297), so `names_generator` (format 4) is in both sides of the comparison and is not a cause.
   - The asserts before the golden compare (`retreat`, wounds on both sides, end
     `side_stopped`) may also fail, because they depend on who gets frightened. They must not be weakened: if one fails, find the cause,
@@ -211,7 +220,8 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   water for his body and the sync clears his Under. It needs a water environment per position for the body step.
 - OPEN: `open_fight` gives a scene fight no fight places (`arena.places` is empty), so edge falls, exits, gaps and drags to a place do not occur
   in world scenes yet.
-- OPEN: the item 15 heat model (`heat_state` in we-checks). Items 2 and 8: see the r1-fight-records status below.
+- RESOLVED in chunk r1-fight-records: items 2 and 8 (status below).
+- OPEN: the item 15 heat model (`heat_state` in we-checks).
 - OPEN: no production caller sets `FightEnv.blow_db` / `ambient_db`, so the loud-blow branch runs only in tests and in fights built outside a scene.
 - OPEN: in world scenes the world body's ColdShock, HandsNumb and ReleasedGrip events reach only `WorldEvent::BodyEvent`, not the fight (no lost
   reaction, no released grip), and beasts have no heat or cold model there (DECISIONS.md 26).
@@ -250,6 +260,16 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   `a_failed_bandage_that_slowed_a_wound_changes_the_sheet_and_is_used_up`, we-links
   `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`, `a_used_bandage_or_tourniquet_treats_nothing_in_a_later_scene`,
   we-world `an_item_used_up_in_the_scene_does_not_come_back_with_its_owner`.
+- DEVIATION, OWNER TO CONFIRM: a fight aid takes one moment. The wound is not pressed first for the 60 s / 30 s of s06 3.13, and the
+  helper's hands are not busy for that time (DECISIONS.md 27; open rest in requests/we-body.md item 10).
+- FIXED: a moment that fails after its fight keeps the attack records of its blows (`Engine::keep_attacks` also runs at the scene close). Test
+  we-world `a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows`.
+- CHANGED: `SNAPSHOT_FORMAT` 6 (crates/we-world/src/engine.rs, DECISIONS.md 27). Saves of formats 3, 4 and 5 are refused as a version mismatch (test
+  `a_snapshot_from_before_the_body_state_is_a_version_mismatch`). Whoever merges second takes the next number.
+- GOLDENS, not blessed and not run here. By the format number every fingerprint key moves: `genesis` and `after_30h` of golden/genesis.json, all 14 keys of
+  golden/matrix.json, `controlled_seed9` and `fight_seed5` of golden/scenes.json. `fight_seed5` also moves by the ledger in the state and by the
+  `free_strike` key, `fight_scene_events` possibly by the new dice. The causes and the way to separate them are in the r1-fight-ports
+  status above (GOLDENS, steps 1-3).
 - OPEN (older than this chunk): `sync_gear` ignores the state of weapons and shields, so a broken one still fights.
 - FIXED: a catalogue weapon without a valid key was given the fist's key, and a beast's natural weapon without a record was
   skipped. Both are gaps now. Tests `a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist`,
