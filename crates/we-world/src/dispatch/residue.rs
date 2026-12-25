@@ -874,7 +874,7 @@ mod tests {
     /// A staged act its family engine cannot resolve is a gap with the reason, once.
     #[test]
     fn an_unresolved_staged_act_is_a_gap() {
-        use we_acts::{ActFamily, Facts, Plan};
+        use we_acts::{ActFamily, Plan};
         use we_acts_material::body_care::{BcFacts, BcFrame};
         use we_acts_material::{MaterialFamily, Typed};
         let (mut e, who) = bare(102);

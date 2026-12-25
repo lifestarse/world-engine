@@ -110,6 +110,21 @@ fn staged_lookup_without_myself_uses_the_only_staging_of_the_class() {
     assert!(fam.judge_extra(&plan("food.cut"), &gen_facts(), &ActRuling::refuse(RefuseReason::Unclear, None)).is_none());
 }
 
+/// Facts that name the actor are judged by his own staging only: with none he takes the generic path.
+#[test]
+fn a_named_actor_is_never_judged_by_the_staging_of_another() {
+    let fam = MaterialFamily::food().unwrap();
+    // staged without a knife: the family engine refuses this one
+    fam.stage(&cls("food.cut"), meat_and_knife(false)).unwrap();
+    let other = ActorId::Person(PersonId(2));
+    let facts = we_acts::human_facts().with_entity(
+        TargetRef::Actor(other),
+        EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: false, item_kind: None },
+    );
+    assert!(fam.judge_extra(&plan("food.cut"), &facts, &ActRuling::allow()).unwrap().ok);
+    assert!(!fam.judge_extra(&plan("food.cut"), &gen_facts(), &ActRuling::allow()).unwrap().ok, "the staging is still his");
+}
+
 /// The outcome hook is told the actor: it runs his staging and not the one another actor left in the class.
 #[test]
 fn an_outcome_never_runs_the_staging_of_another_actor() {

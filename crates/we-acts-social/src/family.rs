@@ -958,6 +958,42 @@ mod tests {
         assert_eq!(staged_traces("offering", Some("burn")), vec![trace("ash", TraceKind::Ash, TraceBase::Ash), trace("smoke_smell", TraceKind::Smell, TraceBase::Smell)]);
     }
 
+    /// ACTS-2: the outcome hook runs the staging of the actor it is told, also when the facts have no
+    /// Myself entity and the core outcome is empty, and leaves the staging of anybody else alone.
+    #[test]
+    fn a_staged_act_runs_for_the_actor_of_the_hook() {
+        let fam = SocialFamily::play_art_faith().unwrap();
+        let c = fam.stage(Staged::Paf { f: PafFrame::new("dance", p(1)), x: PafFacts::default(), roll: RollCtx::new(PAF, "dance", p(1), None, 1000, 7) }).unwrap();
+        let plan = Plan { frame: ActFrame { cls: c.clone(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
+        let bare = we_acts::human_facts();
+        assert_eq!(bare.myself(), None);
+        let traces_by = |actor: ActorId| -> Vec<ActorId> {
+            let mut out = Vec::new();
+            fam.outcome_extra(&plan, Degree::Success, &bare, actor, 7, &mut out);
+            out.into_iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(by) } else { None }).collect()
+        };
+        // Person 2 dances by the class table: the staged dance is not his.
+        assert_eq!(traces_by(p(2)), vec![p(2)]);
+        assert!(fam.take_outcome(p(2), &c).is_none());
+        assert!(fam.staged(p(1), &c).is_some());
+        assert_eq!(traces_by(p(1)), vec![p(1)]);
+        assert!(fam.staged(p(1), &c).is_none());
+        assert!(fam.take_outcome(p(1), &c).unwrap().outcome.is_some());
+    }
+
+    /// ACTS-2: the bought thing comes to the actor of the hook, also when the facts have no Myself entity.
+    #[test]
+    fn a_bought_thing_comes_to_the_actor_of_the_hook() {
+        let things = SocialFamily::things().unwrap();
+        let (plan, mut facts) = act_on_item(&things, "buy", Some(p(2)), &[(Role::Recipient, Ent::Actor(p(2)))]);
+        facts.entities.remove(&Ent::Actor(p(1)));
+        assert_eq!(facts.myself(), None);
+        let mut out = Vec::new();
+        things.outcome_extra(&plan, Degree::Success, &facts, p(1), 1, &mut out);
+        let thing = Ent::Item(ItemId(5));
+        assert_eq!(out, vec![ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(p(1)) }, ActEffect::OwnerChange { entity: thing, to: Ent::Actor(p(1)) }]);
+    }
+
     #[test]
     fn generic_traces_keep_the_life_and_sense_of_their_family() {
         // The class-table path lays what the typed engine would, not a flat day.

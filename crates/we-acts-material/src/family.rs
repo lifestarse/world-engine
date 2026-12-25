@@ -412,15 +412,14 @@ impl MaterialFamily {
         n
     }
 
-    /// The staging the judge, cost and MET hooks work with. These hooks are not told the actor: it is that
-    /// of the facts' Myself entity, else the only one of the class.
+    /// The staging the judge, cost and MET hooks work with. These hooks are not told the actor. When the
+    /// facts have a Myself entity it is his own staging or none (never another actor's, as in the
+    /// outcome hook); facts that do not name the actor give the only staging of the class.
     fn find_staged(&self, plan: &Plan, facts: &Facts) -> Option<Staged> {
         let st = lock(&self.stage);
         let cls = &plan.frame.cls;
         if let Some(me) = facts.myself() {
-            if let Some(s) = st.get(&(cls.clone(), me)) {
-                return Some(s.clone());
-            }
+            return st.get(&(cls.clone(), me)).cloned();
         }
         let mut it = st.iter().filter(|((c, _), _)| c == cls);
         match (it.next(), it.next()) {

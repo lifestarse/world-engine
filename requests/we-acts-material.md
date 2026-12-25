@@ -81,6 +81,6 @@ The element ports remain a contract to the fire, water and hazard subsystems. `e
   - Food state: `food_of` (typed.rs:153, the kept state or the food table), staged as `FoodThing.food` in `food_typed` (typed.rs:254).
   - Food tools: the tool row by spec, `None` for a broken item (typed.rs:298, test `a_broken_knife_is_no_food_tool`).
   - Craft material, form, props and caps by spec (`CraftThing::of`, craft/mod.rs), with the broken, wet, lit and in-hand flags of the item (`craft_typed`, typed.rs:398).
-  - An act that is not staged takes the props-only generic path. There a broken thing has lost its tool props too (`ActsCatalog::thing_props`, DECISIONS 30), so a broken knife does not cut on either path. The world records no bluntness short of broken.
+  - An act that is not staged takes the props-only generic path. There a broken thing has lost its tool props too (`ActsCatalog::thing_props`, DECISIONS 30), so a broken knife does not cut on either path (we-world tests `a_broken_knife_is_no_food_tool`, `a_broken_knife_does_not_cut_on_the_generic_path`). The world records no bluntness short of broken.
   - Not part of this item: elements and land are not staged (typed.rs:544-547, the world models neither; items 3 and 11), and body care and trades name things in a vocabulary the item records do not carry.
 - RESOLVED: items 8 and 10. `outcome_extra` is told the actor and the act number.
