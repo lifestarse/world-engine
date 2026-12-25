@@ -1521,8 +1521,8 @@ mod tests {
     /// seeds them.
     fn seeding_rows(who: ActorId, city: &str, address: &str, occupation: &str, at: Instant) -> Vec<we_contracts::world::MemoryRow> {
         use we_contracts::genesis::TechTier;
-        use we_contracts::keys::{BiomeKey, CurrencyKey, PropKey, TierKey};
-        use we_contracts::world::{PlanetRef, ScenePoint};
+        use we_contracts::keys::{BiomeKey, CurrencyKey, PropKey};
+        use we_contracts::world::{PlanetRef, ScenePoint, TierKey};
         use we_core::id::{CellId, PlanetId, ProvinceId};
         use we_core::units::Money;
         let home = HomeSetup {

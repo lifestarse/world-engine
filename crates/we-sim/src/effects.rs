@@ -995,7 +995,6 @@ mod tests {
 
 #[cfg(test)]
 mod on_screen_tests {
-    use super::*;
     use crate::action::{self, NoExecutor};
     use crate::tests::{oracles, req, with_args, world};
     use we_core::time::Span;

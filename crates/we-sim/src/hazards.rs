@@ -282,7 +282,7 @@ pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, sour
         }
         if x >= 100.0 * we_checks::saves::MIN_ROLLED_RISK {
             match crate::action::sheet_of(st, or, who, at) {
-                Some(sheet) => match or.judge.save_fear(&sheet, x.min(100.0), &dice, &RollKey::new(("hazard_fear", source, who, now))) {
+                Ok(Some(sheet)) => match or.judge.save_fear(&sheet, x.min(100.0), &dice, &RollKey::new(("hazard_fear", source, who, now))) {
                     Ok(r) if r.effect == SaveEffect::Panic => match panic_fear(or) {
                         Some(floor) => x = x.max(floor),
                         None => out.extend(st.gap("sim.hazards.fear_level", "panic")),
@@ -290,9 +290,9 @@ pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, sour
                     Ok(_) => {}
                     Err(e) => out.extend(st.gap("sim.hazards.fear", format!("{who:?}:{e}"))),
                 },
-                None if st.people.get(who).is_some_and(|p| p.body.is_some()) => out.extend(st.gap("sim.hazards.fear", format!("{who:?}:no character sheet"))),
                 // a person without a body has no composure to roll: the threat alone counts
-                None => {}
+                Ok(None) => {}
+                Err(e) => out.extend(st.gap("sim.hazards.fear", format!("{who:?}:{e}"))),
             }
         }
         let Some(p) = st.people.get_mut(who) else { continue };

@@ -360,7 +360,7 @@ impl<S: EventStore> Engine<S> {
         }
         // A body can die on the way to this minute. That death stands (it is logged, and replay
         // steps the same bodies), so the next open is planned without him; the dead are not cast.
-        if let Some(pid) = persons.iter().find(|p| !self.lives(**p)) {
+        if let Some(pid) = persons.iter().find(|p| !self.person_lives(**p)) {
             return Err(SceneError::Spec(format!("{pid:?} died before the scene")));
         }
         let id: SceneId = self.st.ids.alloc();
@@ -608,7 +608,7 @@ impl<S: EventStore> Engine<S> {
             .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
         let gaps = self.st.gaps.clone();
         let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
-        if self.lives(pid) {
+        if self.person_lives(pid) {
             self.log_sim(evs);
             return Ok(());
         }
@@ -617,7 +617,7 @@ impl<S: EventStore> Engine<S> {
         Err(SceneError::Spec(format!("{pid:?} does not live to this minute")))
     }
 
-    fn lives(&self, pid: PersonId) -> bool {
+    fn person_lives(&self, pid: PersonId) -> bool {
         self.st.people.get(pid).is_some_and(|p| p.core.alive)
     }
 
