@@ -1057,7 +1057,7 @@ fn spec5_05_the_address_decides_flat_or_house_not_the_urban_flag() {
             let want = format!("storm.test:{h:?}:4");
             ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, detail, .. } if kind == "place_damaged" && *detail == want))
         };
-        let down = flats.iter().chain(&houses).copied().filter(|h| fell(h)).collect();
+        let down = flats.iter().chain(&houses).copied().filter(fell).collect();
         (flats, houses, down)
     };
     let (mut flats, mut houses, mut flats_down, mut houses_down) = (0, 0, 0, 0);

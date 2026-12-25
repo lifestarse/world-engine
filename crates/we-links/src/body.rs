@@ -23,7 +23,8 @@ pub const FED_SHARE: f64 = 0.8;
 /// Body store of the scene.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BodyScene {
-    /// Wounds already seen per actor (new wounds raise fear once).
+    /// Wounds already seen per actor (new wounds raise fear once); the ones an actor comes in with
+    /// are noted by [`note_wounds`].
     #[serde(with = "we_contracts::validate::pairs")]
     pub seen: BTreeMap<ActorId, usize>,
     /// Body clock: world minute at scene start (w2 3.10 scene_start).
@@ -66,6 +67,15 @@ pub fn note_needs(s: &mut Scene) {
             Some(n) => x.pain = x.pain.max(needs_pain(&n)),
             None => s.gap(LinkId::Body, "body.no_needs", a),
         }
+    }
+}
+
+/// The wounds an actor brings into the scene are old: they are noted as seen, so only a wound taken
+/// in the scene is feared as a new one ([`fear_step`]). Scene start does it for the cast; a host that
+/// puts an actor into a running scene calls it right after the insertion.
+pub fn note_wounds(s: &mut Scene, a: ActorId) {
+    if let Some(n) = s.actor(a).map(|x| x.sheet.wounds.len()) {
+        s.body.seen.insert(a, n);
     }
 }
 
@@ -296,8 +306,10 @@ impl Link for BodyLink {
         let asleep_min = std::mem::take(&mut s.body.asleep_min);
         s.body = BodyScene { asleep_min, ..Default::default() };
         note_needs(s);
-        let seen: Vec<(ActorId, usize)> = s.actors.values().map(|a| (a.id, a.sheet.wounds.len())).collect();
-        s.body.seen.extend(seen);
+        let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+        for a in ids {
+            note_wounds(s, a);
+        }
         Ok(())
     }
     fn perceive(&self, s: &mut Scene, p: &mut Percepts) -> LinkResult<()> {
@@ -316,6 +328,43 @@ impl Link for BodyLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{add, begin, scene, start, world};
+    use we_contracts::body::Wound;
+    use we_contracts::keys::WoundId;
+    use we_contracts::scales::{FearState, WoundKind};
+    use we_core::scale::BodyPart;
+
+    /// Review pass 4: who comes into a running scene with old grave wounds is not frightened by them,
+    /// as the cast of the scene start is not; a wound taken after the arrival is feared.
+    #[test]
+    fn wounds_brought_into_a_running_scene_are_not_new() {
+        let hurt = |s: &mut Scene, a: ActorId, id: u64| {
+            let w = Wound::new(WoundId(id), Some(BodyPart::Chest), WoundKind::Crush, 4, start());
+            s.actor_mut(a).unwrap().sheet.wounds.push(w);
+        };
+        let (mut st, mut data) = world();
+        let mut s = scene("arrivals");
+        let cast = add(&mut s, 1, 1.0, 1.0);
+        hurt(&mut s, cast, 1);
+        begin(&mut s, &mut st, &mut data);
+        assert!(fear_step(&mut s).is_empty(), "the cast knows its wounds");
+
+        let came: Vec<ActorId> = (0..30u64).map(|i| add(&mut s, i + 2, 1.0 + (i % 10) as f64, 2.0 + (i / 10) as f64)).collect();
+        for a in &came {
+            hurt(&mut s, *a, 1);
+            note_wounds(&mut s, *a);
+        }
+        assert!(came.iter().all(|a| s.body.seen.get(a) == Some(&1)), "{:?}", s.body.seen);
+        assert!(fear_step(&mut s).is_empty(), "no new wound, no fear");
+        assert!(s.actors.values().all(|x| x.fear == FearState::Steady));
+
+        for a in &came {
+            hurt(&mut s, *a, 2);
+        }
+        let ev = fear_step(&mut s);
+        let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
+        assert!(afraid > 3, "a grave new wound frightens most: {afraid}/30");
+    }
 
     #[test]
     fn widmark() {

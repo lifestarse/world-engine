@@ -317,7 +317,9 @@ fn joined(mut r: HomeRec, pid: PersonId) -> HomeRec {
 
 /// Addresses nobody can move to: the last home each displaced person lost, and every address whose
 /// damage row (`wide.damage`) has it uninhabitable (`DISPLACE_LEVEL`). `ext.displaced` keeps only the
-/// latest loss of a person; the rows keep the ruins of the earlier ones.
+/// latest loss of a person; the rows keep the ruins of the earlier ones. The record names no site: it
+/// is always one of the person's present site, because who travels away leaves it behind
+/// (`Handler::Travel`), while the rows of the old site keep the ruin there.
 fn lost_addresses(st: &WorldState) -> BTreeSet<(SiteId, Address)> {
     let last = st.people.iter().filter_map(|(_, p)| p.ext.displaced.as_ref().map(|d| (p.core.site, d.from.clone())));
     let ruins = st.sites.iter().flat_map(|(site, s)| s.wide.damage.iter().filter(|(_, d)| d.level >= DISPLACE_LEVEL).filter_map(move |(a, _)| Address::parse(a).map(|a| (site, a))));
@@ -624,6 +626,38 @@ mod tests {
         assign(&mut st);
         assert_eq!(address(&st, both[0]), free);
         assert_eq!(address(&st, both[1]), free);
+    }
+
+    /// Review pass 4: the record of a home lost at site A travelled along with the person, so the same
+    /// street, house and flat at site B counted as lost and the people living there were moved out.
+    #[test]
+    fn a_home_lost_at_one_site_is_not_lost_at_the_site_the_person_travels_to() {
+        let (site_a, site_b) = (crate::tests::site_a(), crate::tests::site_b());
+        let or = crate::tests::oracles(false);
+        let (mut st, ids) = crate::tests::world(9, &or);
+        let me = ids[2];
+        let there: Vec<(PersonId, Address)> = st.people.iter().filter(|(_, p)| p.core.site == site_b).map(|(id, p)| (id, p.ext.address.clone().expect("address"))).collect();
+        let ruin = there.first().expect("a resident of site B").1.clone();
+        // the home lost at site A has the same address as a standing home at site B
+        let x = st.people.get_mut(me).expect("me");
+        x.ext.address = Some(ruin.clone());
+        x.ext.home = Some(we_core::id::PlaceId(900));
+        lose_home(&mut st, &[me], 3);
+        damage(&mut st, &ruin, DISPLACE_LEVEL);
+        st.set_control(me, crate::state::ControlKind::External(we_contracts::keys::ControllerId(7))).expect("control");
+        let trip = crate::tests::with_args(crate::tests::req(me, "travel"), serde_json::json!({"cell": 2, "nth": 0}));
+        let (out, _) = crate::action::run(&mut st, &or, &mut crate::action::NoExecutor, &trip, None);
+        assert!(out.done, "{:?}", out.verdict);
+        let p = st.people.get(me).expect("me");
+        assert_eq!((p.core.site, &p.ext.displaced, p.ext.home), (site_b, &None, None), "the lost home stays behind");
+        let lost = lost_addresses(&st);
+        assert!(lost.contains(&(site_a, ruin.clone())), "the ruin at site A is still one");
+        assert!(!lost.contains(&(site_b, ruin)), "nobody lost a home at site B");
+        assign(&mut st);
+        for (pid, a) in &there {
+            assert_eq!(&address(&st, *pid), a, "{pid:?} was moved out of a standing home");
+        }
+        assert!(there.iter().all(|(_, a)| *a != address(&st, me)), "the traveller gets an address of its own");
     }
 
     #[test]

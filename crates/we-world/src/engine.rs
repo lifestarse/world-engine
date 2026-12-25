@@ -495,6 +495,12 @@ impl<S: EventStore> Engine<S> {
         self.log_sim(ev.into_iter().collect());
     }
 
+    /// Logs a gap found by a reader of the state that cannot write the gap log itself.
+    pub(crate) fn report_gap(&mut self, gap: Option<we_core::gap::Gap>) {
+        let ev = gap.and_then(|g| self.st.report_gap(g));
+        self.log_sim(ev.into_iter().collect());
+    }
+
     /// Logs the gaps the links noted in a scene (`Scene.diag`) since the last call: `logged` counts
     /// the rows already taken over. It is only a scan cursor and is not saved: `WorldState.gaps`
     /// (through `report_gap`) keeps each gap to one row of the log. The subject leads with the link
@@ -972,7 +978,13 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.advance.short", format!("{:?}", self.st.now));
             self.ended = true;
         }
-        // Deferred family effects whose time has come (the passive phase of an act).
+        self.clock_moved(before);
+    }
+
+    /// The facade work owed whenever the world layer has moved the clock: the deferred family effects
+    /// whose time has come (the passive phase of an act) and the links daily of the local days begun
+    /// since `before`, the `links_day` of the moment before the move.
+    fn clock_moved(&mut self, before: Option<we_core::time::LocalDay>) {
         self.residue_due();
         if self.ended {
             return;
@@ -1025,10 +1037,14 @@ impl<S: EventStore> Engine<S> {
     ///
     /// The days that are not folded run the daily pipeline, which reads the homes of the place
     /// graphs (`ext.home`: who a hazard finds in which building). So the graphs are brought up to
-    /// date at every standard midnight, as in the master loop: who lost a home in the skip is judged
-    /// at the new one from then on (DECISIONS 24). The fold comes first and by itself, because its
-    /// end depends on the end of the skip and not on that of a slice. A far skip has no daily
-    /// pipeline (every site is Statistical) and runs in one piece.
+    /// date before the first of these days (at the start of the skip, or right after its fold: no
+    /// standard midnight in general), at every later standard midnight, as in the master loop, and
+    /// at the end of the skip: who lost a home before or in the skip is judged at the new one from
+    /// the next of these on (DECISIONS 24). The fold comes first and by itself, because its end depends on the end of the
+    /// skip and not on that of a slice. It moves the clock, with `max_catchup_days` 0 up to the target
+    /// itself, so the facade work it owes is done at its end (`clock_moved`) and does not wait for a
+    /// slice that may not come. A far skip has no daily pipeline (every site is Statistical), runs in
+    /// one piece and refreshes the graphs only at its end.
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
@@ -1063,8 +1079,12 @@ impl<S: EventStore> Engine<S> {
         if far {
             self.advance_world(target);
         } else {
+            let before = self.links_day();
             let folded = we_sim::daily::fold_timed(&mut self.st, &self.or, target);
             self.log_sim_at(folded);
+            if self.st.now > from {
+                self.clock_moved(before);
+            }
             while !self.ended && self.st.now < target {
                 self.refresh_places();
                 self.advance_world(target.min(next_on_grid(self.st.now, STD_DAY_MINUTES)));
@@ -1350,29 +1370,19 @@ mod tests {
         }
     }
 
-    /// Two quakes inside one long skip bring down every house. Who was rehomed after the first one
-    /// is judged at the new home by the second and loses that too, as in a world that runs day by
-    /// day (DECISIONS 24): the place graphs follow the homes inside the skip.
-    #[test]
-    fn who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it() {
+    /// Calm weather at the home site, and on each of the local days `after` days from today a quake
+    /// that brings down every house. Returns today.
+    fn quakes(e: &mut Engine<MemStore>, after: &[i64]) -> i64 {
         use we_contracts::genesis::TechTier;
         use we_hazards::local::{HazardEvent, HazardKind, Site};
-        let mut e = bare(74, 8);
-        let site = e.info.home_site;
-        let people: Vec<PersonId> = e.st.residents(site);
-        let first: BTreeSet<PlaceId> = people
-            .iter()
-            .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
-            .collect();
-        assert!(!first.is_empty(), "everybody starts in a home of the graph");
         e.or.weather = Some(Arc::new(CalmDays));
         let (now, epoch) = (e.st.now, e.st.epoch);
-        let s = e.st.sites.get_mut(site).expect("home site");
+        let s = e.st.sites.get_mut(e.info.home_site).expect("home site");
         s.hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
         // Timber houses: the collapse share of the event is that of each of them.
         s.tech = TechTier::Medieval;
         let today = s.clock(epoch).local(now).day.0;
-        for day in [today + 5, today + 25] {
+        for day in after.iter().map(|d| today + d) {
             s.hazards.events.push(HazardEvent {
                 id: format!("quake.d{day}.test"),
                 day,
@@ -1390,6 +1400,24 @@ mod tests {
                 },
             });
         }
+        today
+    }
+
+    /// Two quakes inside one long skip bring down every house. Who was rehomed after the first one
+    /// is judged at the new home by the second and loses that too, as in a world that runs day by
+    /// day (DECISIONS 24). `we_sim::hazards::home_on` finds that home also without rebuilt place
+    /// graphs; that the graphs follow the homes in the skip is what the next test shows.
+    #[test]
+    fn who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it() {
+        let mut e = bare(74, 8);
+        let site = e.info.home_site;
+        let people: Vec<PersonId> = e.st.residents(site);
+        let first: BTreeSet<PlaceId> = people
+            .iter()
+            .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
+            .collect();
+        assert!(!first.is_empty(), "everybody starts in a home of the graph");
+        quakes(&mut e, &[5, 25]);
         e.advance(Span::std_days(45)).expect("advance");
 
         let skips = e.god().events_of::<WorldEvent>().expect("events");
@@ -1414,6 +1442,90 @@ mod tests {
             assert!(!first.contains(&last), "{pid:?}: the second quake found the ruin");
         }
         assert!(survivors > 0, "somebody lives through both quakes");
+    }
+
+    /// The place graphs follow the homes at every midnight of a long skip, not only at its start and
+    /// end. Penniless brothers of a rich head live in houses of their own and go hungry, until a quake
+    /// inside the skip brings every house down and the head takes them in. A purse is shared under one
+    /// roof (`ext.home`, which only a rebuilt graph moves off the ruins), so they eat from the day
+    /// after the quake on.
+    #[test]
+    fn the_place_graphs_follow_the_homes_inside_a_long_skip() {
+        use we_core::units::Money;
+        use we_sim::Relation;
+        let mut fed = 0;
+        for seed in 74..78 {
+            let mut e = bare(seed, 6);
+            let people: Vec<PersonId> = e.st.residents(e.info.home_site);
+            // The lowest id is rehoused first (`homes::plan`), so the others find the head at home.
+            let (head, kin) = people.split_first().expect("residents");
+            for pid in &people {
+                let p = e.st.people.get_mut(*pid).expect("resident");
+                p.econ = we_mind::Econ::default();
+                p.core.relation = Some(Relation::Brother);
+                p.core.head = Some(*head);
+            }
+            let h = e.st.people.get_mut(*head).expect("head");
+            h.econ.wallet.cash = Money(1_000_000_000);
+            h.core.relation = Some(Relation::Head);
+            h.core.head = None;
+            let gaps = we_sim::homes::assign(&mut e.st);
+            e.log_sim(gaps);
+            e.refresh_places();
+            let homes: BTreeSet<PlaceId> = people
+                .iter()
+                .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
+                .collect();
+            assert_eq!(homes.len(), people.len(), "seed {seed}: a house for each of them");
+
+            let quake = quakes(&mut e, &[5]) + 5;
+            e.advance(Span::std_days(45)).expect("advance");
+            let alive = |pid: PersonId| e.st.people.get(pid).is_some_and(|p| p.core.alive);
+            if !alive(*head) {
+                continue;
+            }
+            let evs = e.god().events_of::<SimEvent>().expect("events");
+            for pid in kin.iter().copied().filter(|p| alive(*p)) {
+                let days: Vec<(i64, u32)> = evs
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        SimEvent::Background { who, day, meals, .. } if *who == pid => Some((day.0, *meals)),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(days.iter().any(|(d, _)| *d <= quake) && days.iter().any(|(d, _)| *d > quake), "{days:?}");
+                for (day, meals) in days {
+                    assert_eq!(meals > 0, day > quake, "seed {seed}: {pid:?} on day {day}, quake on day {quake}");
+                }
+                fed += 1;
+            }
+        }
+        assert!(fed > 0, "a head and a brother live through one of the quakes");
+    }
+
+    /// With `max_catchup_days` 0 the fold of a long skip ends on the target and leaves no daily slice.
+    /// The links daily of the days it covered and the family effects that fell due in it are still done
+    /// by the end of the skip.
+    #[test]
+    fn a_long_skip_folded_to_its_end_runs_the_links_daily_and_the_due_effects() {
+        let mut e = bare(74, 4);
+        e.or.cfg.max_catchup_days = 0;
+        let target = e.st.now.saturating_add(Span::std_days(45));
+        let clock = e.st.sites.get(e.info.home_site).expect("home site").clock(e.st.epoch);
+        let due = e.st.now.saturating_add(Span::std_days(10));
+        e.acts_ext.router.queue.push(we_acts_material::route::Deferred {
+            due_s: crate::dispatch::clock_s(due),
+            seq: 1,
+            k: 0,
+            actor: ActorId::Person(e.info.head.expect("head")),
+            attend: false,
+            effects: Vec::new(),
+        });
+        assert_eq!(e.link.last_daily, None);
+        e.advance(Span::std_days(45)).expect("advance");
+        assert_eq!(e.st.now, target);
+        assert_eq!(e.link.last_daily, Some(clock.local(target).day.0));
+        assert_eq!(e.acts_ext.router.pending(), 0, "the effect due in the skip has landed");
     }
 
     /// The daily slices of a long skip do not replace its fold: the days before the catch-up horizon

@@ -183,15 +183,19 @@ New requests:
       every other role (we-mind `agency::choose`). `action::way_home` leads back under a roof for the household
       verbs, from wherever the person stands.
     - Hazard harm, the place: OPEN. `hazards::local_day` puts every resident at home (`PersonInfo.place =
-      p.ext.home`) and `wide::house_fires` takes everyone with the address, whatever `st.whereabouts`
-      says, so harm and fear are judged at home also for who was elsewhere. Needs the place graph of item 35.
+      hazards::home_on(..)`: their home on the settled day, never a ruin they left before it, also when the
+      place graph is not rebuilt yet) and `wide::house_fires` takes everyone with the address, whatever
+      `st.whereabouts` says, so harm and fear are judged at home also for who was elsewhere. Needs the place
+      graph of item 35.
     - Hazards inside a scene: DONE in code, not built yet. we-links stores the fear when a person leaves
       (`hazards::leave`) or at scene end, burns in a place on fire by a hazard included; we-world logs it and breaks
       off the old action after the release (`Engine::act_on_fear`). It checks everybody the scene releases, so fear
       that the daily pass stored during the scene (household fires) breaks off the old action too.
     - The other way round: DONE in code, not built yet. A controlled person outside a scene is shown the state of
       the stored fear (`we_links::population::felt_fear`), and everybody enters a scene in that state
-      (`we_links::population::actor_of`).
+      (`we_links::population::actor_of`). Only the view is done. OPEN, owner: the fear of the daily pass does not
+      interrupt a controlled person who is busy, so they usually see it only after it has calmed (DECISIONS 24,
+      requests/we-world.md).
     - DONE in code, not built yet: a person who leaves a scene is written into the `applied` set of the site ledger at
       once (`hazards::leave`), so a daily pass before the end of the scene does not settle the same event for them again
       (we-world `who_left_the_scene_is_not_struck_again_at_midnight`).
@@ -320,7 +324,8 @@ Read from the code only; nothing was built, run or blessed. For the build step:
     links, and a bare world has no hazard site and no hourly hazard weather (`hazards.no_site`,
     `hazards.no_weather`), so the rows are in `WorldState.gaps` once a scene has opened. The wound ids and
     open-scene fields above apply here too, and so does the walk home for household verbs. `hold.no_flee`,
-    `beast.wants_fight` and `society.order_unheard` are no gaps any more, a fight now logs the gap events of its moments, and `LinkConfig` has lost a key that was always null. Hazards and
+    `beast.wants_fight` and `society.order_unheard` are no gaps any more (a holder's refused fight move `flee` is
+    now a private fight row `holds_ground`, which we-world logs as `MoveFailed` with the cause `holds_ground`), a fight now logs the gap events of its moments, and `LinkConfig` has lost a key that was always null. Hazards and
     household fires do not run without a planet, so they frighten nobody in a bare world. `fight_scene_events` counts `WorldEvent` rows with a scene, not gaps, and
     should stay.
 - `planet_s2_p8.y1` needs a `hazard:place_burning` event, and a bless cannot repair a missing one. The ember

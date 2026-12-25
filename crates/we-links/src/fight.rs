@@ -5,7 +5,7 @@ use crate::error::LinkResult;
 use crate::geom;
 use crate::ids::{LinkId, Target};
 use crate::registry::Link;
-use crate::scene::{Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
+use crate::scene::{DeathCause, Moves, RawFightFact, Scene, SceneEvent, SceneEventKind};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::TargetRef;
@@ -526,7 +526,8 @@ pub fn fight_moves(s: &Scene, moves: &Moves) -> BTreeMap<ActorId, Move> {
             continue;
         }
         let Some(k) = m.fight.as_ref().and_then(|k| MoveKey::new(k.clone()).ok()) else { continue };
-        // a holder on a hold order does not flee (w2 3.9): the move is dropped, he stands
+        // a holder on a hold order does not flee (w2 3.9): the move is dropped, he stands, and
+        // `run_moment` reports it (`society::refused_flights`)
         if k.as_str() == "flee" && crate::society::holds_ground(s, *a) {
             continue;
         }
@@ -648,6 +649,13 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             ev = ev.on(Target::Actor(t));
         }
         out.push(ev);
+        // A death the fight dealt itself (shock, a choke, cold) says of what. A `died` row without a
+        // cause only notices a death; the fight does not mark the actor dead for it.
+        if e.code.as_str() == we_fight::codes::Code::Died.key() {
+            if let Some(cause) = e.data.get().get("cause").and_then(|v| v.as_str()) {
+                out.push(SceneEvent::new(SceneEventKind::Death { cause: DeathCause::Other(cause.to_string()) }, e.actor, s.moment));
+            }
+        }
     }
     // positions out of the arena are clamped back onto it; a fighter the fight let flee is off it
     let side = s.side_m;
@@ -667,6 +675,9 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         }
     }
     crate::society::note_fight_deeds(s, &r.events);
+    // a holder's dropped flight is a failure row of his own; last, because the forced phase (w3 3.12.1)
+    // is read from the head of the rows
+    out.extend(crate::society::refused_flights(s, moves, &r.events));
     s.effects.extend(r.effects);
     mirror_gear(s, &r.state);
     let mut st = r.state;
@@ -943,6 +954,34 @@ mod tests {
         s.fight.as_mut().unwrap().status.entry(shaken).or_default().insert(FightStatus::Panic);
         let answer = ScenePorts::of(&s).morale(s.fight.as_ref().unwrap(), shaken, &[]);
         assert_eq!(answer.gap().map(|g| g.code.as_str()), Some("fight.morale.save"));
+    }
+
+    /// Review pass 4: a choke held longer than a body bears kills, and the scene is told of what.
+    #[test]
+    fn a_choke_that_kills_is_a_death_with_its_cause() {
+        use we_fight::{kernel::CHOKE_DEATH_S, ops::cond, MoveKind};
+        let mut s = scene("choke_death");
+        s.step_s = CHOKE_DEATH_S + 60.0;
+        let holder = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let held = add_side(&mut s, 2, 5.5, 5.0, 2);
+        for k in [cond::GRABBED, cond::PRONE, cond::FAINTED] {
+            s.actor_mut(held).unwrap().sheet.conditions.insert(ConditionKey::new(k).unwrap(), SheetCondition { level: 1, until_s: None });
+        }
+        assert!(open_fight(&mut s));
+        s.fight.as_mut().unwrap().grabbed.insert(holder, Grab { target: held, what: GrabWhat::Body, item: None });
+        let mut m = Moves::new();
+        let keep = MoveKind::Keep.move_key().as_str().to_string();
+        m.insert(holder, crate::scene::MoveRec { fight: Some(keep), target: Target::Actor(held), ..Default::default() });
+        let ev = run_moment(&mut s, &m);
+        let deaths: Vec<_> = ev
+            .iter()
+            .filter_map(|e| match &e.kind {
+                SceneEventKind::Death { cause } => Some((e.actor, cause.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deaths, vec![(Some(held), DeathCause::Other("asphyxia".to_string()))], "{ev:?}");
+        assert!(!s.actors[&held].alive);
     }
 
     /// Every gap event of a fight moment is noted: about what it names, else about its actor, else

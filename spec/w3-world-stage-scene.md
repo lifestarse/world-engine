@@ -664,7 +664,10 @@ Percepts for this are recomputed *after* resolution.
 `hash(sorted({self} + {src | percept.level != none}))`; actors with equal keys perceive the same set.
 
 #### 3.12.1 Move failure attribution (`stage_move_fail`)
-`MOVE_FAIL_OWN = {out_of_reach, miss, target_bad, gap, no_option}`; `MOVE_FAIL_HELD = {push_held}`.
+`MOVE_FAIL_OWN = {out_of_reach, miss, target_bad, gap, no_option, holds_ground}`; `MOVE_FAIL_HELD = {push_held}`.
+`holds_ground` [NEW] is the row of a fighter who chose to flee while he holds his ground on a hold order (w2 3.9). The
+fight link adds it after the fight's own rows; the dropped move has no `chosen` row, so the fallback branch of
+`move_fail` finds it. OWN_RESULT includes it through MOVE_FAIL_OWN.
 ~~~
 held(a, e) = e.code == push_held and e.target == a and e.actor != a     // the one who stood firm is the actor
 move_fail(a, events, move):

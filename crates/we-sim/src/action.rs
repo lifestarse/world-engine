@@ -805,7 +805,12 @@ pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, r
                 st.whereabouts.remove(ActorId::Person(pid));
                 if let Some(p) = st.people.get_mut(pid) {
                     p.core.site = t;
+                    // The dwelling stays behind, and the record of a lost one with it: both name places
+                    // of the old site (`homes::lost_addresses` reads the record at the present site). A
+                    // ruin there is kept by the `wide.damage` row of that site.
                     p.ext.address = None;
+                    p.ext.home = None;
+                    p.ext.displaced = None;
                 }
                 let lod = st.sites.get(t).map(|s| s.lod);
                 if let Some(l) = lod {

@@ -74,6 +74,11 @@ pub trait RoadOracle {
     fn nearest_outdoor(&self, _who: we_core::id::PersonId, _site: we_core::id::SiteId, _from: we_core::id::PlaceId) -> Option<we_core::id::PlaceId> {
         None
     }
+    /// \[NEW\] The address (`homes::Address` Display form) of a dwelling of the graph in use. None = no
+    /// such place, a place without an address, or this oracle has no addresses.
+    fn address_of(&self, _site: we_core::id::SiteId, _place: we_core::id::PlaceId) -> Option<&str> {
+        None
+    }
 }
 
 /// \[NEW\] Roads from the we-space place graphs of the sites, walked at `WALK_KMH` (s09 3.5).
@@ -108,6 +113,10 @@ impl RoadOracle for GraphRoads {
             return None;
         }
         we_space::graph::nearest_where(g, from, &self.opts, |p| p.light == Light::Outdoor && p.medium == PlaceMedium::Land)
+    }
+
+    fn address_of(&self, site: we_core::id::SiteId, place: we_core::id::PlaceId) -> Option<&str> {
+        self.graphs.get(&site)?.place(place).ok()?.address.as_deref()
     }
 }
 
@@ -207,6 +216,19 @@ mod tests {
     fn roads(places: Vec<Place>, links: Vec<Link>) -> GraphRoads {
         let g = PlaceGraph { seed: WorldSeed(1), settlement: SITE, places, links, doors: vec![], home: None, work: None };
         GraphRoads { graphs: [(SITE, g)].into(), opts: we_space::graph::PathOpts::default() }
+    }
+
+    /// The address of a dwelling comes from the graph of its own site; what has none gives None.
+    #[test]
+    fn a_dwelling_gives_its_address() {
+        let (home, street) = (PlaceId(3), PlaceId(1));
+        let mut dwelling = place(home, PlaceKind::Room, Light::Indoor);
+        dwelling.address = Some("the address".to_string());
+        let r = roads(vec![dwelling, place(street, PlaceKind::Street, Light::Outdoor)], vec![]);
+        assert_eq!(r.address_of(SITE, home), Some("the address"));
+        assert_eq!(r.address_of(SITE, street), None, "a place without an address");
+        assert_eq!(r.address_of(SITE, PlaceId(77)), None, "an unknown place");
+        assert_eq!(r.address_of(SiteId { cell: CellId(2), nth: 0 }, home), None, "an unknown site");
     }
 
     /// spec-mind-perc:F4: on the layout of we-world `site_graph` (street 10 m from the home, market 60 m

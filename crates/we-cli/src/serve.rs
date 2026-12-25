@@ -654,7 +654,7 @@ mod tests {
         Server::new(e, god)
     }
 
-    fn script(s: &mut Server<MemStore>, reqs: &[Value]) -> Vec<Value> {
+    fn script<S: EventStore>(s: &mut Server<S>, reqs: &[Value]) -> Vec<Value> {
         reqs.iter().flat_map(|r| s.handle(&r.to_string())).collect()
     }
 

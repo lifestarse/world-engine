@@ -191,21 +191,16 @@ pub(crate) fn kind_code<T: Serialize>(k: &T) -> String {
 }
 
 /// Cause of a death a link reports, as the event log names it. A hazard death has the text of the
-/// daily hazard pass (`we_sim::hazards`), so the log says the same whether a scene was open or not.
+/// daily hazard pass (`we_sim::hazards::death_code`), so the log says the same whether a scene was
+/// open or not.
 fn link_death_code(c: &we_links::scene::DeathCause) -> String {
-    use we_hazards::local::DeathCause as Hazard;
-    use we_links::scene::DeathCause as Link;
-    let hazard = match c {
-        Link::Rubble => Hazard::CrushedInCollapse,
-        Link::Drowned => Hazard::Drowned,
-        Link::CarriedAway => Hazard::SweptByWave,
-        Link::Pyroclastic => Hazard::PyroclasticFlow,
-        Link::Buried => Hazard::Buried,
-        Link::Lightning => Hazard::Lightning,
-        Link::Fire | Link::Wounds => return kind_code(c),
-        Link::Other(text) => return text.clone(),
-    };
-    format!("{hazard:?}").to_lowercase()
+    if let we_links::scene::DeathCause::Other(text) = c {
+        return text.clone();
+    }
+    match we_links::hazards::hazard_cause(c) {
+        Some(h) => we_sim::hazards::death_code(h),
+        None => kind_code(c),
+    }
 }
 
 impl<S: EventStore> Engine<S> {
@@ -370,7 +365,7 @@ impl<S: EventStore> Engine<S> {
                 },
                 0.0,
             ));
-            let mut a =
+            let (mut a, gap) =
                 we_links::population::actor_of(&self.st, &self.or, pid, pos, spec.start)
                     .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
             a.facing = c.face_deg.unwrap_or(we_core::units::Compass::new(face));
@@ -378,6 +373,7 @@ impl<S: EventStore> Engine<S> {
             a.group = c.group;
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
+            self.report_gap(gap);
         }
         self.load_ties(&mut s, now);
         we_links::society::load_kin(&mut s, &self.st);
@@ -505,7 +501,7 @@ impl<S: EventStore> Engine<S> {
         let pos = stage::wall_spot(door_at, &taken, side);
         let now = self.st.now;
         let first = run.next_time().max(now);
-        let mut a = we_links::population::actor_of(&self.st, &self.or, who, pos, first)
+        let (mut a, gap) = we_links::population::actor_of(&self.st, &self.or, who, pos, first)
             .ok_or_else(|| SceneError::Spec(format!("unknown person {who:?}")))?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
@@ -515,6 +511,8 @@ impl<S: EventStore> Engine<S> {
             },
         ));
         run.scene.actors.insert(actor, a);
+        // The wounds the newcomer brings are old, as those of the cast at scene start.
+        we_links::body::note_wounds(&mut run.scene, actor);
         let mut sc = std::mem::replace(
             &mut run.scene,
             Scene::new(self.seed, "", SceneKind::Daily, PlaceId(0), now, 1.0, 1.0),
@@ -534,6 +532,7 @@ impl<S: EventStore> Engine<S> {
             p.scene_held = Some(id);
         }
         crate::engine::put(&mut self.st, actor, place);
+        self.report_gap(gap);
         self.emit(WorldEvent::ActorAdmitted {
             scene: id,
             actor,
@@ -1344,6 +1343,14 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
+        // Who was killed in the moment he chose to leave did not get out: the body stays here.
+        leaving.retain(|(a, _)| {
+            let alive = run.scene.actors.get(a).is_some_and(|x| x.alive);
+            if let (false, Some(v)) = (alive, views.get_mut(a)) {
+                v.feel = Feel::Stopped;
+            }
+            alive
+        });
         // Leaving (w3 3.14): an exit can be held by somebody in reach.
         if !leaving.is_empty() {
             let who: Vec<ActorId> = leaving.iter().map(|l| l.0).collect();
@@ -2902,6 +2909,105 @@ mod tests {
         assert!(a.needs.is_some());
     }
 
+    /// Review pass 4: who is admitted with an old grave wound and no stored fear is not frightened by
+    /// it as by a new one.
+    #[test]
+    fn an_admitted_person_does_not_fear_old_wounds() {
+        use we_contracts::keys::WoundId;
+        use we_contracts::scales::WoundKind;
+        use we_core::scale::BodyPart;
+        let mut e = bare(73, 4);
+        let who = people(&e);
+        let (cast, admitted) = (who[0], who[1]);
+        let site = e.st.people.get(cast).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&cast];
+        let now = e.st.now;
+        let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
+        let id = e.open_scene(spec).unwrap();
+        let wound = we_body::types::Wound::new(WoundId(1), BodyPart::LeftLeg, WoundKind::Crush, 4, 0.0, now);
+        e.st.people.get_mut(admitted).unwrap().body.as_mut().unwrap().wounds = vec![wound];
+        e.admit(id, admitted).unwrap();
+        let a = ActorId::Person(admitted);
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        assert_eq!(s.actors[&a].sheet.wounds.len(), 1);
+        assert_eq!(s.body.seen.get(&a), Some(&1), "the old wound is known");
+        let ev = we_links::body::fear_step(s);
+        assert!(ev.iter().all(|x| x.actor != Some(a)), "{ev:?}");
+        assert_eq!(s.actors[&a].fear, FearState::Steady);
+    }
+
+    /// Review pass 4: a skill sheet the mind refuses is a gap in the event log, for the cast and for
+    /// who is admitted.
+    #[test]
+    fn a_refused_skill_sheet_is_logged_for_the_cast_and_the_admitted() {
+        use we_core::scale::SkillId;
+        let mut e = bare(64, 5);
+        let p = people(&e);
+        let (cast, admitted) = (p[0], p[1]);
+        let place = e.st.whereabouts.place_of(ActorId::Person(cast)).unwrap();
+        let odd = SkillId(40);
+        for who in [cast, admitted] {
+            e.st.people.get_mut(who).unwrap().mind.learned.insert(odd, 5);
+        }
+        let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
+        let id = e.open_scene(spec).unwrap();
+        e.admit(id, admitted).unwrap();
+        e.commit(false, false).unwrap();
+        let mut got: Vec<String> = e
+            .god()
+            .events_of::<GapReported>()
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.code == "links.actor.skill_sheet")
+            .map(|g| g.subject.unwrap())
+            .collect();
+        got.sort();
+        let why = we_mind::MindError::UnknownSkill(odd);
+        let mut want = [cast, admitted].map(|who| format!("{who:?}:{why}")).to_vec();
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    /// Review pass 4 (w3 3.12.1): a controlled holder who picks flee in a fight is told that he stood.
+    #[test]
+    fn a_holder_who_flees_is_told_that_the_move_failed() {
+        let mut told = 0;
+        for seed in 64..70 {
+            let mut e = bare(seed, 4);
+            e.cfg.scene.can_max = 64;
+            let p = people(&e);
+            let me = ActorId::Person(p[0]);
+            let place = e.st.whereabouts.place_of(me).unwrap();
+            let c = e.attach(p[0], ControlMode::External).unwrap();
+            let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+            let mut spec = daily(&mut e, place, &cast, 3);
+            spec.kind = SceneKind::Fight;
+            for (role, side) in spec.cast.iter_mut().zip([1, 2]) {
+                role.side = Some(we_contracts::keys::SideId(side));
+            }
+            let id = e.open_scene(spec).unwrap();
+            assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::NeedDecision);
+            e.scenes.get_mut(&id).unwrap().scene.society.holding.insert(me, true);
+            let menu = e.observe(c).unwrap().menu;
+            let flee = menu.iter().find(|x| x.verb.as_str() == "flee").expect("flee is offered").id;
+            assert!(e.submit(c, Intent::pick(flee)).unwrap().is_empty());
+            assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::NeedDecision);
+            let s = &e.scenes[&id].scene;
+            // The fight can frighten him into a panic, which breaks the hold.
+            if s.fight.as_ref().unwrap().has_status(me, we_contracts::scales::FightStatus::Panic) {
+                continue;
+            }
+            assert!(s.actors[&me].pos.is_some(), "seed {seed}: he stands");
+            let results = e.observe(c).unwrap().results;
+            assert!(results.iter().any(|r| r.verb.as_str() == "flee" && r.feel == Feel::Stopped), "seed {seed}: {results:?}");
+            let evs = e.god().events_of::<WorldEvent>().unwrap();
+            let failed = evs.iter().any(|w| matches!(w, WorldEvent::MoveFailed { actor, cause, .. } if *actor == me && cause == "holds_ground"));
+            assert!(failed, "seed {seed}: no MoveFailed");
+            told += 1;
+        }
+        assert!(told > 0, "somebody holds without a panic");
+    }
+
     /// A deadly hazard of the current moment threatened `who`, as `harm_step` notes it.
     fn threaten(e: &mut Engine<MemStore>, id: SceneId, who: PersonId) {
         let s = &mut e.scenes.get_mut(&id).unwrap().scene;
@@ -3315,20 +3421,9 @@ mod tests {
             .collect()
     }
 
-    /// w2 2.4: a wave that kills the cast of an open scene is the cause of their deaths in the event
-    /// log, by the name the daily hazard pass gives it.
-    #[test]
-    fn a_hazard_death_in_a_scene_keeps_its_cause() {
-        use we_hazards::local::{DeathCause, HazardEvent, HazardKind, Site};
-        let mut e = bare(62, 5);
-        let p = people(&e);
-        let site = e.st.people.get(p[0]).unwrap().core.site;
-        let place = e.graphs[&site].home_of[&p[0]];
-        e.st.sites.get_mut(site).unwrap().hazard_site =
-            Some(Site::flat(we_planet::Biome::Grassland));
-        let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
-        let spec = daily(&mut e, place, &cast, 60);
-        let id = e.open_scene(spec).unwrap();
+    /// A wave that kills everybody in the scene strikes in its next moment.
+    fn deadly_wave(e: &mut Engine<MemStore>, id: SceneId) {
+        use we_hazards::local::{HazardEvent, HazardKind};
         let s = &mut e.scenes.get_mut(&id).unwrap().scene;
         let start = we_links::hazards::window(s).0;
         s.hazards.ledger.as_mut().unwrap().events.push(HazardEvent {
@@ -3344,13 +3439,127 @@ mod tests {
                 mw: 8.5,
             },
         });
+    }
+
+    /// w2 2.4: a wave that kills the cast of an open scene is the cause of their deaths in the event
+    /// log, by the name the daily hazard pass gives it.
+    #[test]
+    fn a_hazard_death_in_a_scene_keeps_its_cause() {
+        use we_hazards::local::{DeathCause, Site};
+        let mut e = bare(62, 5);
+        let p = people(&e);
+        let site = e.st.people.get(p[0]).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&p[0]];
+        e.st.sites.get_mut(site).unwrap().hazard_site =
+            Some(Site::flat(we_planet::Biome::Grassland));
+        let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        deadly_wave(&mut e, id);
         e.settle().unwrap();
-        let by_day = format!("{:?}", DeathCause::SweptByWave).to_lowercase();
+        e.commit(false, false).unwrap();
+        let by_day = we_sim::hazards::death_code(DeathCause::SweptByWave);
         let mut want = vec![(p[0], by_day.clone()), (p[1], by_day)];
         want.sort();
         let mut got = deaths(&e);
         got.sort();
         assert_eq!(got, want);
+        assert_eq!(unexplained(&e), Vec::<String>::new());
+    }
+
+    /// w3 3.14: who is killed in the moment they chose to leave does not walk out: they left the
+    /// scene once, by dying, and the body is where they were killed.
+    #[test]
+    fn who_dies_in_the_moment_of_leaving_stays_there() {
+        use we_hazards::local::Site;
+        let mut e = bare(61, 4);
+        let p = people(&e);
+        let (other, chooses) = (p[0], p[1]);
+        let site = e.st.people.get(other).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&other];
+        e.st.sites.get_mut(site).unwrap().hazard_site =
+            Some(Site::flat(we_planet::Biome::Grassland));
+        let c = e.attach(chooses, ControlMode::External).unwrap();
+        let cast = [(other, CastTier::Lead), (chooses, CastTier::Second)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        let r = e.run_until_decision(Span::minutes(1)).unwrap();
+        assert_eq!(r.stopped, StopReason::NeedDecision);
+        deadly_wave(&mut e, id);
+        let leave = e
+            .observe(c)
+            .unwrap()
+            .menu
+            .iter()
+            .find(|x| x.class == MoveClass::Leave && x.target.is_some())
+            .expect("an exit")
+            .id;
+        let issues = e.submit(c, Intent::pick(leave)).unwrap();
+        assert!(issues.is_empty(), "the choice is taken: {issues:?}");
+        assert!(!e.st.people.get(chooses).unwrap().core.alive, "killed by the wave");
+        let me = ActorId::Person(chooses);
+        let left: Vec<(Option<PlaceId>, LeftReason)> = e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::ActorLeft { actor, to, reason, .. } if actor == me => {
+                    Some((to, reason))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left, vec![(None, LeftReason::Died)]);
+        assert_eq!(e.st.whereabouts.place_of(me), Some(place));
+    }
+
+    /// Who is choked to death in a fight died of that, though the body in the world had no such
+    /// injury: the fight link gives the cause.
+    #[test]
+    fn a_death_in_a_fight_keeps_the_cause_of_the_fight() {
+        use we_contracts::fight::{Grab, SheetCondition};
+        use we_contracts::keys::{ConditionKey, SideId};
+        use we_contracts::scales::GrabWhat;
+        use we_fight::{kernel::CHOKE_DEATH_S, ops::cond, MoveKind};
+        let mut e = bare(64, 4);
+        let p = people(&e);
+        let (holder, held) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
+        let place = e.st.whereabouts.place_of(holder).unwrap();
+        let c = e.attach(p[0], ControlMode::External).unwrap();
+        // One moment is longer than the choke needs to kill.
+        let step_s = CHOKE_DEATH_S as i64 + 60;
+        let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+        let mut spec = daily(&mut e, place, &cast, step_s);
+        spec.kind = SceneKind::Fight;
+        for (role, side) in spec.cast.iter_mut().zip([1, 2]) {
+            role.side = Some(SideId(side));
+        }
+        let id = e.open_scene(spec).unwrap();
+        // The held one lies fainted in the arms of the other, half a metre from him.
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let mid = s.side_m / 2.0;
+        for (a, x) in [(holder, mid), (held, mid + 0.5)] {
+            s.actors.get_mut(&a).unwrap().pos = Some(we_core::geo::Xy { x, y: mid });
+        }
+        let sheet = &mut s.actors.get_mut(&held).unwrap().sheet;
+        for k in [cond::GRABBED, cond::PRONE, cond::FAINTED] {
+            let on = SheetCondition { level: 1, until_s: None };
+            sheet.conditions.insert(ConditionKey::new(k).unwrap(), on);
+        }
+        let grab = Grab { target: held, what: GrabWhat::Body, item: None };
+        s.fight.as_mut().unwrap().grabbed.insert(holder, grab);
+        e.sessions.get_mut(&c).unwrap().pending = Some(crate::control::Pending {
+            kind: MenuKind::Fight {
+                key: MoveKind::Keep.move_key().as_str().to_string(),
+                target: Some(held),
+            },
+            say: None,
+            to: None,
+        });
+        e.settle().unwrap();
+        e.commit(false, false).unwrap();
+        assert_eq!(deaths(&e), vec![(p[1], "asphyxia".to_string())]);
         assert_eq!(unexplained(&e), Vec::<String>::new());
     }
 
@@ -3363,6 +3572,7 @@ mod tests {
         let s = &mut e.scenes.get_mut(&id).unwrap().scene;
         s.actors.get_mut(&ActorId::Person(who)).unwrap().alive = false;
         e.settle().unwrap();
+        e.commit(false, false).unwrap();
         assert_eq!(deaths(&e), vec![(who, DEATH_CAUSE_UNKNOWN.to_string())]);
         assert_eq!(unexplained(&e), vec![format!("{who:?}")]);
     }

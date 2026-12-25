@@ -14,13 +14,13 @@ use std::collections::BTreeMap;
 use we_contracts::keys::PropKey;
 use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
 use we_contracts::space::{Link, Place, PlaceGraph};
-use we_core::id::{derive_id, PersonId, PlaceId, SiteId, WorldSeed};
-use we_core::rng::Stream;
+use we_core::id::{PersonId, PlaceId, SiteId};
+use we_sim::hazards::{dwelling_key, home_place_id};
 use we_sim::WorldState;
 
-/// RNG domain of derived place ids. we-sim owns it, because its hazard pass derives the place of a
-/// dwelling that is not in the graph yet (`we_sim::hazards::home_place_id`).
-pub use we_sim::hazards::DOMAIN_PLACES;
+/// The stable id of a place of a site. we-sim owns it and its RNG domain, because its hazard pass
+/// derives the place of a dwelling that is not in the graph yet (`we_sim::hazards::home_place_id`).
+pub use we_sim::hazards::place_id;
 
 /// Floor area per resident of a dwelling, m2 \[unverified\]: historical one-room houses 4-8 m2 per head.
 pub const HOME_M2_PER_HEAD: f64 = 8.0;
@@ -43,14 +43,6 @@ pub struct SiteGraph {
     pub home_of: BTreeMap<PersonId, PlaceId>,
     pub work_of: BTreeMap<PersonId, PlaceId>,
     pub street: PlaceId,
-}
-
-/// Stable id of a place of a site.
-pub fn place_id(seed: WorldSeed, site: SiteId, key: &str) -> PlaceId {
-    derive_id(
-        Stream::root(seed).domain(DOMAIN_PLACES),
-        (u64::from(site.cell.0), u64::from(site.nth), key),
-    )
 }
 
 fn tag(s: &str) -> Vec<PropKey> {
@@ -163,13 +155,7 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         if p.core.site != site || !p.core.alive {
             continue;
         }
-        let addr = p
-            .ext
-            .address
-            .as_ref()
-            .map(|a| a.to_string())
-            .unwrap_or_else(|| format!("p{}", p.core.natural));
-        homes.entry(addr).or_default().push(pid);
+        homes.entry(dwelling_key(p)).or_default().push(pid);
         if let Some(job) = p.econ.job.as_ref() {
             works.entry(job.occupation.clone()).or_default().push(pid);
         }
@@ -178,8 +164,8 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
     let mut work_of = BTreeMap::new();
     for (addr, who) in &homes {
         let key = format!("home.{addr}");
-        // the one source of dwelling ids: the hazard pass and the graph name the same place
-        let id = we_sim::hazards::home_place_id(seed, site, addr);
+        // the one source of dwelling keys and ids: the hazard pass and the graph name the same place
+        let id = home_place_id(seed, site, addr);
         let area = (HOME_M2_PER_HEAD * who.len() as f64).max(HOME_MIN_M2);
         let mut p = place(
             id,
@@ -280,7 +266,9 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::genesis;
-    use we_core::time::Epoch;
+    use std::collections::BTreeSet;
+    use we_core::id::WorldSeed;
+    use we_core::time::{Epoch, LocalDay};
 
     fn state(persons: u32) -> WorldState {
         let cfg = EngineConfig::bare();
@@ -321,25 +309,54 @@ mod tests {
         }
     }
 
-    /// The hazard pass of we-sim names a dwelling by its address before the graph is rebuilt
-    /// (`we_sim::hazards::home_place_id`): it must be the place the graph then has for it.
+    /// The hazard pass of we-sim names the dwelling of whoever lost a home on an earlier day before the
+    /// graph is rebuilt (`we_sim::hazards::home_places`): it must be the place the graph then has for it.
     #[test]
     fn the_graph_and_the_hazard_pass_give_a_dwelling_one_id() {
         let mut st = state(12);
         // One of them has no address and is housed under their own key.
         let unaddressed = st.people.keys().next().unwrap();
-        st.people.get_mut(unaddressed).unwrap().ext.address = None;
+        let from = st
+            .people
+            .get_mut(unaddressed)
+            .unwrap()
+            .ext
+            .address
+            .take()
+            .unwrap();
         let site = genesis::BARE_SITE;
         let g = site_graph(&st, site, false);
         for (pid, p) in st.people.iter() {
-            let address = match &p.ext.address {
-                Some(a) => a.to_string(),
-                None => format!("p{}", p.core.natural),
-            };
-            let id = we_sim::hazards::home_place_id(st.seed, site, &address);
-            assert_eq!(g.home_of[&pid], id, "{pid:?}");
-            assert_eq!(g.keys[&format!("home.{address}")], id, "{pid:?}");
+            if pid == unaddressed {
+                assert_eq!(dwelling_key(p), format!("p{}", p.core.natural));
+            }
+            let key = format!("home.{}", dwelling_key(p));
+            assert_eq!(g.keys[&key], g.home_of[&pid], "{pid:?}");
         }
+        // Everybody lost another home the day before, and `ext.home` still names it.
+        let ss = st.sites.get(site).unwrap();
+        let (tech, today) = (ss.tech, ss.clock(st.epoch).local(st.now).day);
+        let ruin = PlaceId(900);
+        for pid in st.people.keys().collect::<Vec<_>>() {
+            let p = st.people.get_mut(pid).unwrap();
+            p.ext.home = Some(ruin);
+            p.ext.displaced = Some(we_sim::wide::Displaced {
+                day: LocalDay(today.0 - 1),
+                cause: "house_fire".into(),
+                from: from.clone(),
+                home: Some(ruin),
+            });
+        }
+        let hsite = we_hazards::local::Site::flat(we_planet::Biome::Grassland);
+        let met: BTreeSet<PlaceId> = we_sim::hazards::home_places(&st, site, tech, &hsite)
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        assert!(
+            met.contains(&g.home_of[&unaddressed]),
+            "the dwelling without an address"
+        );
+        assert_eq!(met, g.home_of.values().copied().collect::<BTreeSet<_>>());
     }
 
     #[test]

@@ -288,6 +288,20 @@ fn death_cause(c: hz::DeathCause) -> DeathCause {
     }
 }
 
+/// The hazard behind a death cause of a scene, the inverse of `death_cause`; None for a cause that no
+/// hazard event has.
+pub fn hazard_cause(c: &DeathCause) -> Option<hz::DeathCause> {
+    Some(match c {
+        DeathCause::Rubble => hz::DeathCause::CrushedInCollapse,
+        DeathCause::Drowned => hz::DeathCause::Drowned,
+        DeathCause::CarriedAway => hz::DeathCause::SweptByWave,
+        DeathCause::Pyroclastic => hz::DeathCause::PyroclasticFlow,
+        DeathCause::Buried => hz::DeathCause::Buried,
+        DeathCause::Lightning => hz::DeathCause::Lightning,
+        DeathCause::Fire | DeathCause::Wounds | DeathCause::Other(_) => return None,
+    })
+}
+
 /// \[NEW\] (spec-mind-perc:F4) Records the people burnt in a scene that opened in a hazard fire (the
 /// ledger has the place burning at scene start, so `fire::acts::hazard_fires` lit it). The fire link
 /// deals the burn and rolls its fear check from the second degree on; the same burns count here,
@@ -1204,6 +1218,88 @@ mod tests {
             failed += usize::from(evs.iter().any(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)));
         }
         assert!(alive > 30 && failed * 2 > alive, "{failed} of {alive} lose their head in deep water");
+    }
+
+    /// Every hazard death has a scene cause that leads back to it; the other scene causes have no hazard.
+    #[test]
+    fn a_hazard_death_cause_leads_back_to_its_hazard() {
+        use hz::DeathCause as Hazard;
+        for c in [Hazard::CrushedInCollapse, Hazard::Drowned, Hazard::SweptByWave, Hazard::PyroclasticFlow, Hazard::Buried, Hazard::Lightning] {
+            assert_eq!(hazard_cause(&death_cause(c)), Some(c));
+        }
+        for c in [DeathCause::Fire, DeathCause::Wounds, DeathCause::Other("x".into())] {
+            assert_eq!(hazard_cause(&c), None, "{c:?}");
+        }
+    }
+
+    /// What `harm_step` does to the head of one person in a scene these events strike: None if they
+    /// die of it, else the state of the failed fear save it reports (Steady without one). The actor
+    /// is left in that very state.
+    fn head_after(key: &str, indoors: bool, events: Vec<HazardEvent>) -> Option<FearState> {
+        let (mut st, mut link) = world_at_site(events);
+        let mut s = if indoors { room(key) } else { scene(key) };
+        s.site = Some(SITE);
+        let a = add(&mut s, 1, 3.0, 3.0);
+        begin(&mut s, &mut st, &mut link);
+        let evs = harm_step(&mut s);
+        let failed: Vec<FearState> = evs
+            .iter()
+            .filter_map(|e| match e.kind {
+                SceneEventKind::FearShaken => Some(FearState::Shaken),
+                SceneEventKind::FearPanic => Some(FearState::Panic),
+                _ => None,
+            })
+            .collect();
+        if !s.actors[&a].alive {
+            return None;
+        }
+        assert!(failed.len() <= 1, "{key}: one threat, one save: {failed:?}");
+        let state = failed.first().copied().unwrap_or(FearState::Steady);
+        assert_eq!(s.actors[&a].fear, state, "{key}: the reported state is that of the actor");
+        Some(state)
+    }
+
+    /// Review pass 4 (w2 3.6): a quake, a storm, a wave or a slide makes people lose their head by its
+    /// expected lethality: many do in a deadly one, more of them panic the deadlier it is, and the
+    /// same event without lethality calls for no save at all.
+    #[test]
+    fn a_strike_frightens_in_a_scene_by_its_expected_lethality() {
+        let quake = |mmi: f64, collapse: f64| HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi, collapse, main: true, level: 2 };
+        let storm = |trees: f64| HazardKind::Storm { gust_ms: 30.0, level: 2, trees, cover: 1.0 };
+        let wave = |death: f64| HazardKind::Tsunami { wave_m: 0.1, death, mw: 7.0 };
+        // (survivors, shaken or panicked, panicked) of 60 scenes
+        let run = |name: &str, indoors: bool, data: HazardKind| {
+            let heads: Vec<FearState> = (0..60).filter_map(|k| head_after(&format!("{name}_{k}"), indoors, vec![now_event(&format!("{name}.d0.{k}"), data.clone())])).collect();
+            let count = |least: FearState| heads.iter().filter(|x| **x >= least).count();
+            (heads.len(), count(FearState::Shaken), count(FearState::Panic))
+        };
+        // lethality 0.1 in a fallen house, 1 under the trees, 0.5 in the wave, burial_death in the slide
+        let (mild, grave) = (run("quake", true, quake(10.0, 1.0)), run("storm", false, storm(1.0)));
+        for (name, (alive, failed, _)) in [("quake", mild), ("storm", grave), ("tsunami", run("tsunami", false, wave(0.5))), ("landslide", run("landslide", false, HazardKind::Landslide { n: 1, roll: 0.0 }))] {
+            assert!(alive > 0 && failed * 4 > alive, "{name}: {failed} of {alive} lose their head");
+        }
+        assert!(grave.2 > mild.2, "panicked: {} in the deadly storm, {} in the quake", grave.2, mild.2);
+        for (name, indoors, data) in [("quake", true, quake(4.0, 0.0)), ("storm", false, storm(0.0)), ("tsunami", false, wave(0.0))] {
+            assert_eq!(run(name, indoors, data), (60, 0, 0), "{name} without lethality");
+        }
+    }
+
+    /// Review pass 4 (w2 3.6, DECISIONS 24): each event of a moment frightens by its own lethality. A
+    /// harmless storm before or after a deadly one in the ledger changes nothing in its fear save.
+    #[test]
+    fn a_harmless_event_of_the_moment_does_not_change_the_fear_of_a_deadly_one() {
+        let storm = |id: &str, trees: f64| now_event(id, HazardKind::Storm { gust_ms: 30.0, level: 2, trees, cover: 1.0 });
+        let mut failed = 0;
+        for k in 0..40 {
+            let run = |events: Vec<HazardEvent>| head_after(&format!("two_storms_{k}"), false, events).expect("a storm kills nobody at once");
+            // events of one minute stand in the order of their ids
+            let deadly = storm("storm.d0.b", 1.0);
+            let alone = run(vec![deadly.clone()]);
+            assert_eq!(run(vec![deadly.clone(), storm("storm.d0.c", 0.0)]), alone, "{k}: the harmless one comes last");
+            assert_eq!(run(vec![storm("storm.d0.a", 0.0), deadly]), alone, "{k}: the harmless one comes first");
+            failed += usize::from(alone > FearState::Steady);
+        }
+        assert!(failed * 2 > 40, "{failed} of 40 lose their head");
     }
 
     /// Review pass 3 (w2 3.6): an event that was already going on frightens nobody again because

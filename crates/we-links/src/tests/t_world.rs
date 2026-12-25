@@ -714,7 +714,8 @@ fn a_scene_actor_is_built_from_a_world_person() {
         b.pain = 50.0;
     }
     let pos = we_core::geo::Xy::new(4.0, 5.0);
-    let a = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
+    let (a, gap) = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
+    assert_eq!(gap, None);
     let p = st.people.get(who).unwrap();
     let b = p.body.as_ref().unwrap();
     assert_eq!((a.id, a.pos), (we_core::id::ActorId::Person(who), Some(pos)));

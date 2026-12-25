@@ -821,12 +821,21 @@ pub fn fold_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec
 }
 
 /// `advance` with the instant of every event \[NEW\] (requests/we-world.md item 2: events used to
-/// be stamped with the end of the call, a whole year in a long skip). Stamps never decrease.
+/// be stamped with the end of the call, a whole year in a long skip). After the fold, and before any
+/// NPC turn, it settles the local days a site missed up to the clock; their events keep the instants
+/// of their days.
 pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, until: Instant) -> SimResult<Vec<(Instant, SimEvent)>> {
     if until < st.now {
         return Err(bad("until", "the clock never moves back"));
     }
     let mut out = fold_timed(st, or, until);
+    // [NEW] Days a site missed up to the clock (it was Statistical and is simulated again) are settled
+    // before anybody acts on from it: their hazards can break off an action, which must never rewind a
+    // person over hours the NPC turns of this call have already run (w1 6.1).
+    if st.now < until {
+        let now = st.now;
+        out.extend(catch_up_timed(st, or, now));
+    }
     while st.now < until {
         // Fixed boundaries: local-day starts and natural-death instants (so nobody acts after dying,
         // however the interval is split).

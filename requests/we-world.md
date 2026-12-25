@@ -201,9 +201,13 @@ Read from the code only; nothing of this was built or run yet.
   `empty` (both exit 2, the texts in `snapshot_errors`). Tests
   `a_save_of_another_snapshot_format_exits_with_the_version_code`, `a_save_without_a_snapshot_fails_verification`.
 - RESOLVED: in a long skip the place graphs stayed those of its start, so who was rehomed inside it was still judged in
-  the ruin. `Engine::long_skip` now folds once (`we_sim::daily::fold_timed`) and refreshes the graphs at every standard
-  midnight of the rest. Tests `who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it`,
-  `a_long_skip_over_the_catch_up_horizon_still_folds`.
+  the ruin. The second loss itself is covered by `we_sim::hazards::home_on` (test
+  `who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it`). `Engine::long_skip` now folds once
+  (`we_sim::daily::fold_timed`, test `a_long_skip_over_the_catch_up_horizon_still_folds`) and refreshes the graphs at
+  every standard midnight of the rest (test `the_place_graphs_follow_the_homes_inside_a_long_skip`). The links daily and
+  the due act effects of the folded days are done at the end of the fold (`Engine::clock_moved`), also with
+  `sim.max_catchup_days` 0, where the fold ends on the target and no daily slice follows (test
+  `a_long_skip_folded_to_its_end_runs_the_links_daily_and_the_due_effects`).
 - MERGE RULE for `SNAPSHOT_FORMAT` 4: main already uses 4 for the names round (merge 8f1916c), and other branches claim
   4 or 5 for other layouts; git does not always report a conflict on the constant. Each later merge, this one included,
   takes the next number free on main and adds what changed to the doc comment of the constant (we-world engine.rs), to
@@ -218,6 +222,15 @@ Read from the code only; nothing of this was built or run yet.
   `an_older_save_point_is_refused_by_its_format_on_rollback_and_open` and the we-cli ones. `Snapshot.places` and
   `Engine::load_snapshot` without a refresh are ours and stay.
 - OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 24).
+- OPEN, owner (DECISIONS 24): the fear of the daily hazard pass does not interrupt a controlled person who is busy outside
+  a scene. `hazards::break_off` covers only `ControlKind::Npc`, and `needs_decision` waits for `plan.busy_until`, so the
+  fear has usually calmed by the next decision point. If the owner wants the interruption: `Engine::next_instant` must
+  also stop at the next local midnight of the site of each busy controlled person (a check after `advance_world` alone
+  comes too late, the slice runs on to the standard grid), and `break_off` must cover living `ControlKind::External`
+  people outside scenes, squads and custody without widening `agents::actors`. The player's half of we-sim
+  `fear_breaks_off_only_what_the_npc_loop_drives` and `f4_a_panic_wakes_a_sleeping_body` changes with it. Test wanted: an
+  attached sleeper and a household fire at local midnight; `run_until_decision` stops at that minute with Panic and a
+  `flee` row, also for a scripted controller.
 - OPEN (we-world / we-links): flight from fear in a scene without a fight. A person who enters in Panic (stored fear
   from 90), or panics there, flees only a fire or its heat: `we_links::attend::utility_policy` knows only `FireFlee` and
   `FireStepAway`, and `NpcPolicy::utility` adds its weight `flee` to Leave and Retreat rows only while the menu has an

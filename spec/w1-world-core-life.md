@@ -976,6 +976,11 @@ Inputs: genesis home record (address "ул. <street>, д. <house>[, кв. <flat>
   settlement whose home is not among the lost addresses, inheriting address/housing and becoming a key holder; else a
   rented dwelling on the same street with house/flat hashed from `(seed,"home",pid,"moved",day)` /
   `"moved_flat"`; record `moved = {day, cause, from}`.
+  [NEW] (DECISIONS 24) Nobody is hosted or rehoused at a lost address: the last home a displaced person lost, or any
+  address with damage level >= 3. When the hashed dwelling is lost, the search takes the next houses of the street, then
+  the following streets, then (for a flat) the next flat numbers, so a household can end up on another street. When
+  every address of the settlement is lost, the person has none (`ext.address` = None), and the gap
+  `sim.homes.no_address` is reported once per site.
 
 Derived helpers: `residence() = {pid: address}` (same address = one household), `household_of`, `address_of`,
 `is_urban` (multi-flat building by housing kind), `residents_of(address)`, `status_ctx = {laws, urban}`.
@@ -1065,11 +1070,13 @@ household stock (3.18.3); then **wild places** by the biome of the settlement ce
 new ids and links touching them are added).
 [NEW] (DECISIONS 24) Rust: one graph per site with living materialised people, and neither "dropped" nor "never
 serialised" holds. The graphs in use are rebuilt from the state only by `Engine::refresh_places`: at genesis, at every
-standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at each standard
-midnight that is not folded, and at its end). Nothing in between (a home lost, a birth, a death) changes them, and a
-load does not refresh them (it moves nobody). A snapshot therefore saves them in `Snapshot.places` when they differ from
-the graphs the state would give now; absent = they are equal, and the load derives them from the state. This is state, not a cache: who flees, and where to, is read
-from the graphs in use, so without it a reopened world would run on differently from one that was never closed.
+standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start or
+right after its fold, at each standard midnight that is not folded, and at its end; a far skip only at its end).
+Nothing in between (a home lost, a birth, a death) changes them, and a load does not refresh them (it moves nobody).
+A snapshot therefore saves them in `Snapshot.places` when they differ from the graphs the state would give now;
+absent = they are equal, and the load derives them from the state. This is state, not a cache: who flees, and where
+to, is read from the graphs in use, so without it a reopened world would run on differently from one that was never
+closed.
 
 #### 3.21.2 Labels and the registry
 `label_place(pid, label)`: Home -> the person's dwelling entry (head: `graph.home`); Work -> head: `graph.work`;
