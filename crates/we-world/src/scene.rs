@@ -2881,7 +2881,8 @@ impl<S: EventStore> Engine<S> {
     /// saved and reopened world holds them. Run after every resolved moment, and at the close before
     /// the queued effects are applied: a moment that failed after its fight was resolved still gives
     /// its wounds to the world. A record that clashes with a kept one under the same id is refused by
-    /// the ledger and recorded as a gap.
+    /// the ledger and recorded as a gap. The gap log keeps one row per subject, so the subject names the
+    /// scene key, the blow and the digest of the refused record: each refused record has its own row.
     ///
     /// The id comes from the dice key of the blow: world seed, scene key (w3 3.2), own or free strike,
     /// moment, attacker and defender. The keys of automatic fights differ by minute and first person,
@@ -2891,7 +2892,9 @@ impl<S: EventStore> Engine<S> {
         let moment = std::mem::take(&mut scene.attacks);
         for rec in moment.iter() {
             if let Err(e) = self.st.attacks.insert(rec.clone()) {
-                self.gap("world.scene.attack_ledger", e);
+                let (id, by, on) = (rec.id(), rec.attacker(), rec.defender());
+                let about = format!("{}: {id} {by} -> {on} {}: {e}", scene.key, rec.digest());
+                self.gap("world.scene.attack_ledger", about);
             }
         }
     }
@@ -5672,6 +5675,70 @@ mod fight_body_tests {
         assert_eq!(points, vec![we_links::Point::Resolve]);
         assert_eq!(e.st.attacks, copy.attacks);
         assert_eq!(gap_subjects(&e, "world.scene.attack_ledger"), Vec::<String>::new());
+    }
+
+    /// The records of two blows, `a` at `b` and `b` at `a`, struck from `distance_m`. The dice key is
+    /// the same for every distance, so the ids are too, and only the content differs.
+    fn exchange(a: PersonId, b: PersonId, distance_m: f64) -> we_checks::combat::AttackLedger {
+        use we_checks::{Actor, Body, DiceScope, DiceSource, Judge, RollKey};
+        let judge = Judge::standard();
+        let catalog = we_checks::combat::Catalog::standard();
+        let src = DiceSource::new(WorldSeed(7), DiceScope::Fight);
+        let actor = |p| Actor::new(ActorId::Person(p), Body::reference(30.0).unwrap());
+        let opts = we_checks::combat::AttackOpts {
+            distance_m: Some(distance_m),
+            ..Default::default()
+        };
+        let mut out = we_checks::combat::AttackLedger::new();
+        for (by, on) in [(actor(a), actor(b)), (actor(b), actor(a))] {
+            let key = RollKey::new(("strike", 1u32, by.id, on.id));
+            let fist = catalog.weapon("fist").unwrap();
+            judge.attack_logged(&mut out, &by, &on, fist, &src, &key, &opts).unwrap();
+        }
+        out
+    }
+
+    /// REQ-CHECKS-4-LEDGER: a record that differs from the kept one under its id is refused, and every
+    /// refused record leaves a gap that names its blow, also when the same ids are refused again.
+    #[test]
+    fn every_refused_attack_record_is_a_gap_that_names_its_blow() {
+        const CODE: &str = "world.scene.attack_ledger";
+        let (mut e, id, a, b) = pair(SceneKind::Fight);
+        let mut run = e.scenes.remove(&id).unwrap();
+        let kept = exchange(a, b, 0.5);
+        // The second time they are the same records: no clash.
+        for _ in 0..2 {
+            run.scene.attacks = kept.clone();
+            e.keep_attacks(&mut run.scene);
+        }
+        assert_eq!(e.st.attacks, kept);
+        assert_eq!(gap_subjects(&e, CODE), Vec::<String>::new());
+        let mut refused = 0;
+        for distance_m in [0.4, 0.3] {
+            let other = exchange(a, b, distance_m);
+            run.scene.attacks = other.clone();
+            e.keep_attacks(&mut run.scene);
+            assert_eq!(e.st.attacks, kept, "the kept records stay");
+            refused += other.len();
+            let rows = gap_subjects(&e, CODE);
+            assert_eq!(rows.len(), refused, "{rows:?}");
+            for rec in other.iter() {
+                assert!(kept.contains(rec.id()), "the same id");
+                let blow = format!("{} {} -> {}", rec.id(), rec.attacker(), rec.defender());
+                let named = |s: &&String| {
+                    s.starts_with(&run.scene.key)
+                        && s.contains(&blow)
+                        && s.contains(&rec.digest().hex())
+                };
+                assert_eq!(rows.iter().filter(named).count(), 1, "{blow}: {rows:?}");
+            }
+        }
+        assert_eq!(refused, 4);
+        // The log of the world has them too.
+        e.scenes.insert(id, run);
+        e.commit(false, false).unwrap();
+        let logged = e.god().events_of::<GapReported>().unwrap();
+        assert_eq!(logged.iter().filter(|g| g.code == CODE).count(), refused);
     }
 
     const BANDAGE: we_contracts::keys::ItemId = we_contracts::keys::ItemId(1_000_000);

@@ -733,13 +733,51 @@ fn fight_moments_log_their_attacks() {
     assert_eq!(back.attacks, s.attacks);
 }
 
+/// REQ-CHECKS-4-LEDGER: a record that differs from the one the scene's ledger holds under its id is refused,
+/// and every refused record leaves a gap that names its blow.
+#[test]
+fn every_attack_record_the_scene_refuses_is_a_gap_that_names_its_blow() {
+    use we_checks::combat::AttackLedger;
+    // One moment of two fighters who strike each other, over a ledger. The dice key is the same for every
+    // distance, so the ids are too, and only the content of the records differs.
+    let fight = |key: &str, x: f64, held: &AttackLedger| {
+        let mut s = scene(key);
+        let a = add_side(&mut s, 1, 10.0, 10.0, 1);
+        let b = add_side(&mut s, 2, x, 10.0, 2);
+        assert!(crate::fight::open_fight(&mut s));
+        s.attacks = held.clone();
+        let moves: Moves = [(a, b), (b, a)].into_iter().map(|(x, y)| (x, MoveRec { fight: Some("strike".into()), target: Target::Actor(y), ..MoveRec::default() })).collect();
+        crate::fight::run_moment(&mut s, &moves);
+        s
+    };
+    let mut most = 0;
+    for i in 0..8 {
+        let key = format!("ledger_clash{i}");
+        let kept = fight(&key, 10.5, &AttackLedger::new()).attacks;
+        let struck = fight(&key, 10.4, &AttackLedger::new()).attacks;
+        let refused: Vec<_> = struck.iter().filter(|r| kept.get(r.id()).is_some_and(|k| k != *r)).collect();
+        let s = fight(&key, 10.4, &kept);
+        for rec in kept.iter() {
+            assert_eq!(s.attacks.get(rec.id()), Some(rec), "the kept records stay");
+        }
+        let rows: Vec<&str> = s.diag.iter().filter(|d| d.code == "fight.attack_ledger").map(|d| d.subject.as_str()).collect();
+        assert_eq!(rows.len(), refused.len(), "{key}: {rows:?}");
+        for rec in &refused {
+            let blow = format!("{key}: {} {} -> {} {}", rec.id(), rec.attacker(), rec.defender(), rec.digest());
+            assert_eq!(rows.iter().filter(|r| r.starts_with(&blow)).count(), 1, "{blow}: {rows:?}");
+        }
+        most = most.max(refused.len());
+    }
+    assert!(most >= 2, "no moment had two refused records");
+}
+
 /// REQ-BODY-10: the scene's aid port follows the body's aid rule (`Body::aid_by`): one wound, the
 /// worst bleeder, the helper's surgery check and the body's bandage factor; a helper who cannot act
 /// does nothing; a tourniquet goes on the limb of the worst limb bleeder.
 #[test]
 fn scene_aid_follows_the_body_rule() {
     use we_contracts::body::Wound;
-    use we_contracts::fight::ActorSheet;
+    use we_contracts::fight::{ActorSheet, FightPorts};
     use we_contracts::scales::{AidKind, Treatment, WoundKind};
     use we_core::scale::BodyPart;
     let sheet = |n: u64| ActorSheet { actor: pid(n), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: we_contracts::fight::BodyState::default() };
@@ -748,7 +786,8 @@ fn scene_aid_follows_the_body_rule() {
         w.bleed_ml_min = bleed;
         w
     };
-    let judge = we_checks::Judge::standard();
+    let s = scene("aid_body_rule");
+    let ports = crate::fight::ScenePorts::of(&s);
     let helper = sheet(1);
     let mut patient = sheet(2);
     patient.wounds = vec![wound(1, BodyPart::Chest, 80.0), wound(2, BodyPart::LeftArm, 40.0), wound(3, BodyPart::LeftArm, 10.0)];
@@ -756,7 +795,7 @@ fn scene_aid_follows_the_body_rule() {
     // about one improvised bandage in ten holds in unskilled hands
     for i in 0..200u64 {
         let rng = we_core::rng::Stream::root(SEED).sub(("aid", i));
-        let r = crate::fight::aid_by_body_rule(&judge, &helper, &patient, AidKind::Bandage, rng).value().unwrap();
+        let r = ports.aid(&helper, &patient, AidKind::Bandage, rng).value().unwrap();
         // only the worst bleeder is touched, by a factor of the body's table
         assert_eq!(r.sheet.wounds[1], patient.wounds[1]);
         assert_eq!(r.sheet.wounds[2], patient.wounds[2]);
@@ -770,7 +809,7 @@ fn scene_aid_follows_the_body_rule() {
     }
     assert!(bandaged > 0 && bandaged < 200, "{bandaged} of 200 succeed");
     // a tourniquet: the worst limb wound's limb, both its wounds, the chest untouched
-    let r = crate::fight::aid_by_body_rule(&judge, &helper, &patient, AidKind::Tourniquet, we_core::rng::Stream::root(SEED)).value().unwrap();
+    let r = ports.aid(&helper, &patient, AidKind::Tourniquet, we_core::rng::Stream::root(SEED)).value().unwrap();
     assert!(r.done);
     assert_eq!(r.degree, None, "a tourniquet needs no check");
     assert_eq!(r.sheet.wounds[0], patient.wounds[0]);
@@ -778,7 +817,7 @@ fn scene_aid_follows_the_body_rule() {
     // an unconscious helper cannot aid
     let mut out = helper.clone();
     out.conditions.insert(we_contracts::keys::ConditionKey::new("unconscious").unwrap(), we_contracts::fight::SheetCondition { level: 1, until_s: None });
-    let r = crate::fight::aid_by_body_rule(&judge, &out, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED)).value().unwrap();
+    let r = ports.aid(&out, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED)).value().unwrap();
     assert!(!r.done);
     assert_eq!(r.sheet, patient);
 }

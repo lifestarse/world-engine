@@ -218,7 +218,12 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   Test `the_degree_of_an_aid_reaches_the_effect_and_the_sheet`. A dead patient gets no aid (`the_dead_get_no_aid`).
 - FIXED: `KernelPorts::aid` rolled surgery without a tool. Surgery needs one (we-checks skills table), so every aid of the bare
   kernel port was `Impossible`. It now has the improvised tool of the body's rule; its quality is one constant for
-  we-body, we-fight and we-links, `we_checks::resolve::IMPROVISED_QUALITY`. Test `the_kernel_aid_gives_the_degree_it_rolled`.
+  we-body and we-fight, `we_checks::resolve::IMPROVISED_QUALITY`. Test `the_kernel_aid_gives_the_degree_it_rolled`.
+- FIXED: `KernelPorts::aid` had a rule of its own (every wound times 0.3 on a success, nothing on a failure, a tourniquet on the chest too)
+  while it returned the rolled degree. It now has the body's rule on sheets, moved here from we-links `aid_by_body_rule` (deleted), with the
+  factor from `we_checks::combat::bandage_bleed_factor`; `ScenePorts::aid` delegates to it. Test `the_kernel_aid_is_the_aid_rule_of_the_body`.
+- FIXED: a wound whose id the sheet already holds (a scene key used twice repeats the wound ids) was dropped, and the striker's still told.
+  It is not added and is the gap `fight.wound_id` now (DECISIONS.md 42). Test `a_wound_under_an_id_the_sheet_already_holds_is_a_gap`.
 - CHANGED, OWNER TO CONFIRM: an aid that treated a wound uses a consumed item up, after a failed check too; an aid that
   treated none keeps it. Before, a failed bandage slowed the bleeding and stayed in the hand, so it could be tried again
   every moment. The rule came from the workflow task of this chunk, not from an owner decision (DECISIONS.md 42, s10 5.10).
@@ -232,6 +237,8 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   `a_thing_used_up_in_the_scene_does_not_come_back_with_its_record`.
 - DEVIATION, OWNER TO CONFIRM: a fight aid takes one moment. The wound is not pressed first for the 60 s / 30 s of s06 3.13, and the
   helper's hands are not busy for that time (DECISIONS.md 42; open rest in requests/we-body.md item 10).
+- OPEN: no gear row, stock or craft gives a person a `bandage` or `tourniquet` item, so in the running world `rescue::aid` answers `no_item`
+  unless the item is supplied from outside; the aid path of a fight runs only in tests until then (details and the test wanted: requests/we-body.md item 10).
 - FIXED: a moment that fails after its fight keeps the attack records of its blows (`Engine::keep_attacks` also runs at the scene close). Test
   we-world `a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows`.
 - CHANGED: `SNAPSHOT_FORMAT` 11 (crates/we-world/src/engine.rs, DECISIONS.md 42). Saves of format 10 and older are refused as a version mismatch (test

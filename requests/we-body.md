@@ -72,13 +72,14 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
 
-- RESOLVED: item 10 (REQ-BODY-10), except the pressing time of the aid ("Still open" below). The port signature is unchanged: the scene holds the fighters' sheets, not their
-  bodies, and we-fight (layer 2) cannot see we-body. Instead, we-links `ScenePorts::aid` now follows the
-  `Body::aid_by` rule (`fight::aid_by_body_rule`). The helper is the we-checks actor of his sheet and must be able to
+- RESOLVED: item 10 (REQ-BODY-10), except the pressing time of the aid and the source of the aid items ("Still open" and "OPEN"
+  below). The port signature is unchanged: the scene holds the fighters' sheets, not their bodies, and we-fight (layer 2) cannot
+  see we-body. Instead, we-fight `KernelPorts::aid` now follows the `Body::aid_by` rule, and we-links `ScenePorts::aid` delegates to it. The helper is the we-checks actor of his sheet and must be able to
   act. It takes the worst bleeder (`aid_target`). A bandage uses the helper's surgery check with an improvised tool and
   `bandage_bleed_factor` of the wound's severity and the degree, the one rule for sheet and body. A tourniquet covers the whole limb. Press uses `PRESS_FACTOR`.
+  Both are in `we_checks::combat` (we-body `bleeding` re-exports them).
   we-fight `rescue::aid` then sends `Effect::Aid` only for the treated wound, so the world's `Body::aid` treats the
-  same wound. Tests: we-links `scene_aid_follows_the_body_rule` and
+  same wound. Tests: we-fight `the_kernel_aid_is_the_aid_rule_of_the_body`, we-links `scene_aid_follows_the_body_rule` and
   `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`.
   The check follows the check rules of the scene's world, as the blows do (test
   `the_aid_of_a_scene_uses_the_check_rules_of_its_world`).
@@ -98,6 +99,14 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
   `a_new_wound_never_replaces_another`, we-world `a_fight_bandage_reaches_a_wound_struck_in_the_same_moment`.
   Still open: a hazard wound (we-links `hazards::put_wound`) has an id of its own on the scene's sheet, but its effect goes out without one,
   so an aid of it before the sheets follow the body again is refused (the gap `sim.effects.aid`).
+  OPEN: nothing in the running world gives a person a bandage or a tourniquet, so a fight aid needs an item supplied from outside; until
+  then the aid path of a fight runs only in tests. we-links `fight::sync_gear` takes an item as one only when its spec is exactly
+  `bandage` or `tourniquet`, and without one `rescue::aid` answers `no_item`. World items come from two places. we-sim
+  `gear::materialize_items` makes only rows of `gear::CATALOG`, which has neither (a `bandage` counted in a person's stock is the gap
+  `sim.gear.no_reference_mass` and becomes no item). `Effect::ItemMade` makes the products of acts, and no act has either as its product:
+  in the we-acts and we-acts-material data the two words are only verbs, wound states, names and tags of things an act can use, and
+  optional materials. Wanted: a catalogue row for each, with a sourced mass, and a source that gives them to people (stock, kit or a craft recipe). Test wanted: a we-world fight in which a helper
+  dresses a wound with an item he got that way, not one the test put into the scene.
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 

@@ -7,6 +7,7 @@
 
 use crate::ops::cond;
 use crate::predicates::{self, has_cond};
+use crate::rescue::aid_target;
 use std::collections::BTreeSet;
 use we_checks::actor::{self as ca, Actor, Condition as CCond};
 use we_checks::body_ref::{make_body, BodyAttr, BodyOverrides};
@@ -529,31 +530,50 @@ impl FightPorts for KernelPorts {
         }
         Known::Value(StrikeResult { hit: rec.hit(), part: rec.part(), wound, sheet, attack, defense: defense_r, striker_wound, striker_sheet })
     }
+    /// The aid rule of the world's body (s06 3.13, `we_body::Body::aid_by`) on the sheets the fight holds. The
+    /// helper must be able to act and the patient must live; the aid takes the wound of `rescue::aid_target`.
+    /// Bandage: a surgery check under the rules of `judge` with an improvised tool (a fight bandage is no surgery
+    /// tool), bleeding times `bandage_bleed_factor` of the severity and the degree, on a failed check too, treated
+    /// >= dressing. Tourniquet: every wound of that limb stops bleeding. Press: `PRESS_FACTOR`. Legs up: no wound.
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-        // \[NEW\] surgery check, Average; success stops (tourniquet) or cuts to 30 % (bandage) the bleeding. // [unverified]
-        // Surgery cannot be rolled without a tool: the dressing is an improvised one, as in the body's rule (s06 3.13).
-        let h = tryk!(actor_of(helper));
-        let (s, k) = src(rng);
-        let cctx = CheckCtx::default().with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
-        let r = tryk!(self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx));
-        let ok = we_checks::resolve::Rolled::success(&r);
+        let code = |why: &str| Some(we_contracts::actions::CodeKey::new(why).expect("valid"));
+        let refused = |why: &str| Known::Value(AidResult { done: false, sheet: patient.clone(), reason: code(why), degree: None });
+        let Ok(h) = actor_of(helper) else { return Known::Gap(Gap::new("fight.aid.helper_sheet")) };
+        // The sheet's own out-of-it marks (s10 5.1 'able') count as well as the vital status.
+        if !ca::can_act(&h) || has_cond(helper, cond::FAINTED) || has_cond(helper, cond::UNCONSCIOUS) {
+            return refused("aid.helper_cannot_act");
+        }
+        let Ok(p) = actor_of(patient) else { return Known::Gap(Gap::new("fight.aid.patient_sheet")) };
+        if ca::vital_status(&p) == ca::VitalStatus::Dead {
+            return refused("aid.patient_dead");
+        }
         let mut sheet = patient.clone();
-        if ok {
-            for w in &mut sheet.wounds {
-                w.bleed_ml_min = match kind {
-                    AidKind::Tourniquet => 0.0,
-                    AidKind::Bandage | AidKind::Press => w.bleed_ml_min * 0.3,
-                    AidKind::LegsUp => w.bleed_ml_min,
-                };
-                if kind != AidKind::LegsUp {
-                    w.treated = Treatment::Dressing;
-                }
-                if kind == AidKind::Tourniquet && matches!(w.part, Some(p) if LIMBS.contains(&p)) {
-                    w.tourniquet_s = Some(0.0);
+        if kind == AidKind::LegsUp {
+            return Known::Value(AidResult { done: true, sheet, reason: None, degree: None });
+        }
+        let Some(w) = aid_target(patient, kind).and_then(|id| sheet.wounds.iter_mut().find(|w| w.id == id)) else { return refused("aid.no_wound") };
+        let mut degree = None;
+        match kind {
+            AidKind::Bandage => {
+                let (s, k) = src(rng);
+                let cctx = CheckCtx::default().with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else { return Known::Gap(Gap::new("fight.aid.check")) };
+                w.bleed_ml_min *= cb::bandage_bleed_factor(w.severity, r.degree());
+                w.treated = w.treated.max(Treatment::Dressing);
+                degree = Some(r.degree());
+            }
+            AidKind::Tourniquet => {
+                let limb = w.part;
+                for w in sheet.wounds.iter_mut().filter(|w| w.part == limb) {
+                    w.tourniquet_s = w.tourniquet_s.or(Some(0.0));
+                    w.bleed_ml_min = 0.0;
                 }
             }
+            AidKind::Press | AidKind::LegsUp => w.bleed_ml_min *= cb::PRESS_FACTOR,
         }
-        Known::Value(AidResult { done: ok, sheet, reason: (!ok).then(|| we_contracts::actions::CodeKey::new("aid.failed").expect("valid")), degree: Some(r.degree()) })
+        // Only the bandage is a check.
+        let done = degree.is_none_or(Degree::is_success);
+        Known::Value(AidResult { done, sheet, reason: if done { None } else { code("aid.failed") }, degree })
     }
     fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         // \[NEW\] severity by drop height, one step softer on snow/mud/water. // [unverified]
@@ -996,6 +1016,47 @@ mod tests {
     }
     fn cause(events: &[FightEvent], code: Code, a: ActorId) -> Option<serde_json::Value> {
         events.iter().find(|e| e.code.as_str() == code.key() && e.actor == Some(a)).map(|e| e.data.get()["cause"].clone())
+    }
+
+    /// REQ-BODY-10: the bare kernel port has the body's aid rule, the only one there is: the factor of severity
+    /// and degree on the worst bleeder alone, after a failed check too, and a tourniquet on one limb only.
+    #[test]
+    fn the_kernel_aid_is_the_aid_rule_of_the_body() {
+        let k = KernelPorts::new();
+        let wound = |id: u64, part: BodyPart, severity: u8, bleed: f64| {
+            let mut w = Wound::new(WoundId(id), Some(part), WoundKind::Cut, severity, Instant::at_minute(0));
+            w.bleed_ml_min = bleed;
+            w
+        };
+        let mut helper = sheet(p(1));
+        helper.skills.insert(SkillId::SURGERY, 50);
+        let mut patient = sheet(p(2));
+        patient.wounds = vec![wound(1, BodyPart::Chest, 3, 80.0), wound(2, BodyPart::LeftArm, 3, 40.0), wound(3, BodyPart::LeftArm, 2, 10.0)];
+        let (mut held, mut failed) = (0, 0);
+        for i in 0..100 {
+            let r = k.aid(&helper, &patient, AidKind::Bandage, Stream::root(WorldSeed(i))).value().expect("a value");
+            let degree = r.degree.expect("a bandage is a check");
+            assert_eq!(r.done, degree.is_success());
+            assert_eq!(r.sheet.wounds[0].bleed_ml_min, 80.0 * cb::bandage_bleed_factor(3, degree), "{degree:?}");
+            assert_eq!(r.sheet.wounds[0].treated, Treatment::Dressing);
+            assert_eq!(r.sheet.wounds[1..], patient.wounds[1..], "only the worst bleeder");
+            if r.done { held += 1 } else { failed += 1 }
+        }
+        assert!(held > 0 && failed > 0, "{held} held, {failed} failed");
+        let r = k.aid(&helper, &patient, AidKind::Tourniquet, rng()).value().expect("a value");
+        assert_eq!((r.done, r.degree), (true, None), "a tourniquet needs no check");
+        assert_eq!(r.sheet.wounds[0], patient.wounds[0], "the chest takes no tourniquet");
+        assert!(r.sheet.wounds[1..].iter().all(|w| w.tourniquet_s == Some(0.0) && w.bleed_ml_min == 0.0));
+        let r = k.aid(&helper, &patient, AidKind::Press, rng()).value().expect("a value");
+        assert_eq!(r.sheet.wounds[0].bleed_ml_min, 80.0 * cb::PRESS_FACTOR);
+        assert_eq!(r.sheet.wounds[1..], patient.wounds[1..]);
+        // Nothing to treat, and a helper who is out: refused, the sheet as it was.
+        patient.wounds.truncate(1);
+        let r = k.aid(&helper, &patient, AidKind::Tourniquet, rng()).value().expect("a value");
+        assert_eq!((r.done, &r.sheet), (false, &patient));
+        helper.conditions.insert(ck(cond::UNCONSCIOUS), SheetCondition { level: 1, until_s: None });
+        let r = k.aid(&helper, &patient, AidKind::Bandage, rng()).value().expect("a value");
+        assert_eq!((r.done, r.degree, &r.sheet), (false, None, &patient));
     }
 
     #[test]

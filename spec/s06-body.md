@@ -794,7 +794,7 @@ aid(patient, wound, kind, helper, item, seconds): helper must be able to act. Wh
 'seconds' of bleeding. Then: Press -> ok. Bandage -> surgery check by helper (tool = item if it is a surgery tool, else improvised
 -15); bleed *= BANDAGE_FACTOR[degree] (severity 5: not below 0.5); treated = max(treated, 1); ok = check success. Tourniquet ->
 only limbs; all wounds on that limb get tourniquet_s = 0. LegsUp -> legs_up = true. Patient death during the aid -> "died".
-A bandage or tourniquet in a fight scene (s10 5.10, `we_links::fight::aid_by_body_rule`) follows the same rule on the fight's
+A bandage or tourniquet in a fight scene (s10 5.10, `we_fight::kernel::KernelPorts::aid`) follows the same rule on the fight's
 sheets: the worst bleeder, the improvised tool, the scene's check rules, the factor of the degree on a failed check too. The world's body then gets it as
 an Aid effect with that degree. It takes one moment, without the pressing for 'seconds' (deviation, DECISIONS 42).
 

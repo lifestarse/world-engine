@@ -302,9 +302,9 @@ impl FightPorts for ScenePorts {
     fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult> {
         self.kernel.strike_wound(attacker, defender, spec, rng, env)
     }
-    /// The body's aid rule (`we_body::Body::aid_by`, requests/we-body.md 10), see `aid_by_body_rule`.
+    /// The body's aid rule (requests/we-body.md 10), see `KernelPorts::aid`.
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-        aid_by_body_rule(&self.kernel.judge, helper, patient, kind, rng)
+        self.kernel.aid(helper, patient, kind, rng)
     }
     fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         self.kernel.fall_wound(sheet, height_m, surface, rng)
@@ -421,81 +421,6 @@ impl FightPorts for ScenePorts {
     fn natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord> {
         self.kernel.natural_weapons(info, sheet)
     }
-}
-
-/// \[NEW\] A fight aid by the rule of `we_body::Body::aid_by` (s06 3.13, requests/we-body.md 10) on the
-/// sheets the fight holds: the helper is the we-checks actor of his sheet and must be able to act, the
-/// patient must be alive; the aid takes the patient's worst bleeder (`we_fight::rescue::aid_target`, the
-/// rule of `Body::aid_target` on a sheet; the default fighters choose an aid by it too). Bandage: the
-/// helper's surgery check under the check rules of `judge` (the scene's, from `ScenePorts`) with an
-/// improvised tool (a fight bandage is no surgery tool), bleeding times
-/// `bandage_bleed_factor` of the wound's severity and the degree, treated >= dressing, done = success;
-/// the factor applies on a failed check too, as in the body. Tourniquet: every wound
-/// of that limb gets the tourniquet and stops bleeding. Press: bleeding times `PRESS_FACTOR`. Legs up:
-/// no wound. The scene holds the patient's sheet, not the body: the same aid reaches the world's
-/// body through the `Effect::Aid` of each treated wound, which carries the degree of the check, and the
-/// body's own bleeding over the aid seconds is the world's body tick. A patient whose death shows only in
-/// his fight status is refused before the port is asked (`we_fight::rescue::aid`).
-pub fn aid_by_body_rule(judge: &we_checks::Judge, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-    use we_body::bleeding::{bandage_bleed_factor, PRESS_FACTOR};
-    use we_checks::resolve::IMPROVISED_QUALITY;
-    let no = |sheet: &ActorSheet, why: &str| Known::Value(AidResult { done: false, sheet: sheet.clone(), reason: we_contracts::actions::CodeKey::new(why).ok(), degree: None });
-    let h = match we_fight::kernel::actor_of(helper) {
-        Ok(h) => h,
-        Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.helper_sheet")),
-    };
-    // the sheet's own out-of-it marks (s10 5.1 'able') count as the body's vit.loc_cause
-    let out = helper.conditions.keys().any(|k| [cond::FAINTED, cond::UNCONSCIOUS].contains(&k.as_str()));
-    if !we_checks::actor::can_act(&h) || out {
-        return no(patient, "aid.helper_cannot_act");
-    }
-    let dead = match we_fight::kernel::actor_of(patient) {
-        Ok(p) => we_checks::actor::vital_status(&p) == we_checks::actor::VitalStatus::Dead,
-        Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.patient_sheet")),
-    };
-    if dead {
-        return no(patient, "aid.patient_dead");
-    }
-    let mut sheet = patient.clone();
-    if kind == AidKind::LegsUp {
-        return Known::Value(AidResult { done: true, sheet, reason: None, degree: None });
-    }
-    let Some(id) = we_fight::rescue::aid_target(patient, kind) else { return no(patient, "aid.no_wound") };
-    let (done, degree) = match kind {
-        AidKind::Bandage => {
-            let tool = we_checks::Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]);
-            let cctx = we_checks::CheckCtx { tool: Some(tool), ..we_checks::CheckCtx::default() };
-            let src = we_checks::dice::DiceSource::from_root(rng, we_checks::dice::DiceScope::Fight);
-            let key = we_checks::dice::RollKey::from_raw(rng.key());
-            let degree = match judge.check(&h, SkillId::SURGERY, &src, &key, &cctx) {
-                Ok(r) => r.degree(),
-                Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.check")),
-            };
-            if let Some(w) = sheet.wounds.iter_mut().find(|w| w.id == id) {
-                w.bleed_ml_min *= bandage_bleed_factor(w.severity, degree);
-                w.treated = w.treated.max(Treatment::Dressing);
-            }
-            (degree.is_success(), Some(degree))
-        }
-        AidKind::Tourniquet => {
-            let part = sheet.wounds.iter().find(|w| w.id == id).and_then(|w| w.part);
-            for w in sheet.wounds.iter_mut().filter(|w| w.part == part) {
-                if w.tourniquet_s.is_none() {
-                    w.tourniquet_s = Some(0.0);
-                }
-                w.bleed_ml_min = 0.0;
-            }
-            (true, None)
-        }
-        AidKind::Press | AidKind::LegsUp => {
-            if let Some(w) = sheet.wounds.iter_mut().find(|w| w.id == id) {
-                w.bleed_ml_min *= PRESS_FACTOR;
-            }
-            (true, None)
-        }
-    };
-    let reason = (!done).then(|| we_contracts::actions::CodeKey::new("aid.failed").ok()).flatten();
-    Known::Value(AidResult { done, sheet, reason, degree })
 }
 
 /// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
@@ -868,7 +793,9 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     // the attacks of the moment go to the scene's ledger (p6 8.1), for the world to keep
     for rec in ports.kernel.take_attacks().iter() {
         if let Err(e) = s.attacks.insert(rec.clone()) {
-            s.gap(LinkId::Fight, "fight.attack_ledger", e.to_string());
+            // one row per refused record: the diagnostics keep each subject once
+            let about = format!("{}: {} {} -> {} {}: {e}", s.key, rec.id(), rec.attacker(), rec.defender(), rec.digest());
+            s.gap(LinkId::Fight, "fight.attack_ledger", about);
         }
     }
     for g in ports.gaps.take() {

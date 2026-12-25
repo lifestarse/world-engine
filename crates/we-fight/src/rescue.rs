@@ -148,7 +148,8 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
 /// \[NEW\] The wound an aid of this kind treats: the highest bleeding that is not under a tourniquet, on a limb for a
 /// tourniquet; ties by the lower id (the rule of `we_body::Body::aid_target` on a sheet). None = nothing to treat.
 /// A sheet keeps the rate of a wound under a tourniquet, so the rate alone does not tell that it bleeds.
-/// The one rule for the scene's aid port and for the default controller's choice.
+/// The one rule for the aid port (`KernelPorts::aid`, which the scene's port uses) and for the default
+/// controller's choice.
 pub fn aid_target(patient: &ActorSheet, kind: AidKind) -> Option<WoundId> {
     patient
         .wounds
@@ -294,7 +295,8 @@ mod tests {
     /// from the Wound effect, so that effect must come first and carry the id the Aid effect names.
     #[test]
     fn an_aid_of_a_wound_struck_in_the_same_moment_names_the_id_of_its_wound_effect() {
-        let mut st = patient_with(&[20.0]);
+        // the old wound only seeps, so a cut of this moment is the worst bleeder and takes the bandage
+        let mut st = patient_with(&[1.0]);
         let old = st.bodies[&p(2)].wounds[0].id;
         let foe = fight_state(&[(p(3), Xy::new(1.0, 0.0), SideId(2))]);
         st.bodies.extend(foe.bodies);

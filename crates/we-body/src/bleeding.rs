@@ -8,15 +8,13 @@ use std::collections::BTreeMap;
 use we_checks::combat::CLOT_TAU_S;
 use we_checks::ids::WoundId;
 use we_core::math;
-use we_core::scale::{BodyPart, Degree};
+use we_core::scale::BodyPart;
+
+pub use we_checks::combat::{bandage_bleed_factor, PRESS_FACTOR};
 
 /// Faint and death shares of blood volume (kernel vital_status thresholds).
 pub const FAINT_SHARE: f64 = 0.4;
 pub const DEATH_SHARE: f64 = 0.5;
-/// Pressing a wound multiplies its bleeding (owner).
-pub const PRESS_FACTOR: f64 = 0.2;
-/// Bandage floor for severity 5 (owner).
-const BANDAGE_FLOOR_SEV5: f64 = 0.5;
 /// Legs raised add this to the faint threshold, L (Monnet & Teboul 2008, Crit Care 12:108).
 pub const LEGS_UP_L: f64 = 0.3;
 /// Tourniquet safe and loss times, s (Kragh et al. 2008; Lakstein et al. 2003). // [unverified]
@@ -26,30 +24,6 @@ pub const TQ_LOSS_S: f64 = 6.0 * 3600.0;
 pub const PLASMA_H_DRY: f64 = 48.0;
 pub const PLASMA_H_WET: f64 = 24.0;
 pub const RBC_DAYS: f64 = 56.0;
-
-/// Bandage factor by surgery check degree (owner).
-fn bandage_factor(d: Degree) -> f64 {
-    match d.value() {
-        3 => 0.1,
-        2 => 0.2,
-        1 => 0.35,
-        -1 => 0.7,
-        -2 => 0.9,
-        _ => 1.0,
-    }
-}
-
-/// What a bandage multiplies the bleeding of a wound of `severity` by: `bandage_factor` of the surgery
-/// check degree, for severity 5 not below `BANDAGE_FLOOR_SEV5` (s06 3.13 aid). The one rule for every
-/// bandage, on a body and on a sheet.
-pub fn bandage_bleed_factor(severity: u8, degree: Degree) -> f64 {
-    let f = bandage_factor(degree);
-    if severity >= 5 {
-        f.max(BANDAGE_FLOOR_SEV5)
-    } else {
-        f
-    }
-}
 
 /// [NEW] A wound bleeds "actively" (keeps the body in acute sub-steps and blocks restoration) only above
 /// this rate, ml/min: the clotting closed form never reaches exactly 0. [unverified]
@@ -253,6 +227,7 @@ mod tests {
     use super::*;
     use crate::types::BodyEvent;
     use we_contracts::scales::WoundKind;
+    use we_core::scale::Degree;
     use we_core::time::Instant;
 
     fn leg_cut() -> Wound {
@@ -343,16 +318,6 @@ mod tests {
         assert!(out.iter().any(|e| matches!(e.kind, BodyEventKind::LimbThreat { .. })));
         assert!(out.iter().any(|e| matches!(e.kind, BodyEventKind::LimbLost { .. })));
         assert_eq!(b.lost_l, 0.0);
-        assert_eq!(bandage_factor(Degree::Critical), 0.1);
-    }
-
-    #[test]
-    fn bandage_bleed_factor_has_the_severity_five_floor() {
         assert_eq!(bandage_bleed_factor(4, Degree::Critical), 0.1);
-        assert_eq!(bandage_bleed_factor(5, Degree::Critical), 0.5);
-        assert_eq!(bandage_bleed_factor(5, Degree::Failure), 0.7);
-        for severity in [4, 5] {
-            assert_eq!(bandage_bleed_factor(severity, Degree::Impossible), 1.0);
-        }
     }
 }
