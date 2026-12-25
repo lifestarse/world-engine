@@ -561,10 +561,10 @@ mod tests {
             assert_eq!(refused("sit_down"), None, "{species:?} sits down");
             // The same through the whole act pipeline.
             let c = e.attach(who, ControlMode::External).unwrap();
-            let guard = Frame { class: ClassId::new("stand_guard").unwrap(), roles: Default::default(), amount: None };
+            let guard = Frame { class: ClassId::new("tr.stand_guard").unwrap(), roles: Default::default(), amount: None };
             e.dispatch_free_in(c, who, &guard, None);
             let row = e.st.acts.log.last().unwrap();
-            assert_eq!((row.class.as_str(), row.family.as_str()), ("stand_guard", "trades"));
+            assert_eq!((row.class.as_str(), row.family.as_str()), ("tr.stand_guard", "trades"));
             let want = (!can).then_some(RefuseReason::SpeciesCannot);
             assert_eq!(row.refusal.as_ref().map(|r| r.reason), want, "{species:?} stands guard: gaps {:?}", e.st.gaps);
         }
