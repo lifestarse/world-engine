@@ -1507,7 +1507,7 @@ fn f4_a_wound_alone_frightens_by_its_threat_level() {
         let (mut st, _) = world(45, &or);
         let (at, day) = (st.now, LocalDay(first_day(&st, site_a())));
         let ids = st.residents(site_a());
-        let old = WoundSpec { part: Some(BodyPart::RightLeg), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 300.0, dirty_water: false };
+        let old = WoundSpec { id: None, part: Some(BodyPart::RightLeg), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 300.0, dirty_water: false };
         for pid in &ids {
             assert!(crate::daily::wound_body(st.people.get_mut(*pid).expect("p").body.as_mut().expect("body"), &old));
         }
@@ -1517,7 +1517,7 @@ fn f4_a_wound_alone_frightens_by_its_threat_level() {
         (st, ids, ev)
     };
     let told = |ev: &[SimEvent], who: PersonId| ev.iter().filter(|e| matches!(e, SimEvent::Mind(MindEvent::FearChanged(f)) if f.pid == who)).count();
-    let crush = WoundSpec { part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min: 10.0, dirty_water: false };
+    let crush = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min: 10.0, dirty_water: false };
 
     let (st, ids, ev) = hurt(crush.clone());
     let mut by_threat = 0;
@@ -1557,7 +1557,7 @@ fn f4_a_wound_that_does_not_bleed_brings_no_fear() {
     let (mut st, _) = world(45, &or);
     let (at, day) = (st.now, LocalDay(first_day(&st, site_a())));
     let ids = st.residents(site_a());
-    let bruise = WoundSpec { part: Some(BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
+    let bruise = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
     let fx: Vec<WorldEffect> = ids.iter().map(|pid| WorldEffect::Wound { event: "quake.test".into(), person: *pid, wound: bruise.clone(), fresh: true }).collect();
     let ev = crate::hazards::apply_world_effects(&mut st, &or, site_a(), day, at, &fx);
     assert!(!ids.is_empty());

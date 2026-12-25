@@ -2,7 +2,7 @@
 //! holding another person's head above water, antidotes by name, and the melee defence roll with the
 //! defender's disadvantage.
 
-use crate::bleeding::{bandage_factor, BANDAGE_FLOOR_SEV5, IMPROVISED_QUALITY, PRESS_FACTOR};
+use crate::bleeding::{bandage_bleed_factor, PRESS_FACTOR};
 use crate::body::{Body, BodyAction, StepCtx};
 use crate::params::BodyParams;
 use crate::swim::{can_hold_other, float_share, gear_in_water_kg, hold_lift_n, Floater};
@@ -10,6 +10,7 @@ use crate::types::{BodyEvent, BodyEventKind, Cause, HeadPos, Sink, SwimMode, Wou
 use serde::{Deserialize, Serialize};
 use we_checks::actor::{can_act, Actor};
 use we_checks::ids::WoundId;
+use we_checks::resolve::IMPROVISED_QUALITY;
 use we_checks::SkillId;
 use we_checks::{CheckCtx, Judge, Tool};
 use we_contracts::body::BodyEnv;
@@ -242,11 +243,7 @@ impl Body {
     /// Bandage a wound with a check degree already rolled (severity-5 floor, treated >= dressing).
     pub(crate) fn apply_bandage(&mut self, id: WoundId, degree: Degree) -> bool {
         let Some(w) = self.wounds.iter_mut().find(|w| w.id == id) else { return false };
-        let mut f = bandage_factor(degree);
-        if w.severity >= 5 {
-            f = f.max(BANDAGE_FLOOR_SEV5);
-        }
-        w.bleed_ml_min *= f;
+        w.bleed_ml_min *= bandage_bleed_factor(w.severity, degree);
         w.treated = w.treated.max(Treatment::Dressing);
         w.cleaned = true;
         self.press.remove(&id);
@@ -416,7 +413,7 @@ mod tests {
         let d = r.degree.unwrap();
         assert_eq!(r.ok, d.is_success());
         let (bleed, treated) = w.unwrap();
-        assert!((bleed - 80.0 * bandage_factor(d)).abs() < 1e-9);
+        assert!((bleed - 80.0 * bandage_bleed_factor(3, d)).abs() < 1e-9);
         assert_eq!(treated, Treatment::Dressing);
     }
 

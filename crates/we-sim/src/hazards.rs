@@ -674,7 +674,7 @@ mod tests {
     }
 
     fn crush(bleed_ml_min: f64) -> WoundSpec {
-        WoundSpec { part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min, dirty_water: false }
+        WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min, dirty_water: false }
     }
 
     /// The s06 threat level of the newest wound of a person, as the fear store keeps it.

@@ -79,7 +79,8 @@ fn next_wound_id(body: &Body) -> we_checks::WoundId {
     }
 }
 
-/// Adds a wound from an effect to a body. Kinds without a mechanical wound row (burn, frost)
+/// Adds a wound from an effect to a body, under the id of its source (`WoundSpec.id`) if it has one, else under
+/// `next_wound_id`. Kinds without a mechanical wound row (burn, frost)
 /// are not converted here: the caller routes them to the scene layer.
 pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
     let kind = match w.kind {
@@ -93,7 +94,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
             if w.severity == 0 {
                 return true;
             }
-            let id = next_wound_id(body);
+            let id = w.id.unwrap_or_else(|| next_wound_id(body));
             let part = w.part.unwrap_or(we_core::scale::BodyPart::Chest);
             let mut bw = we_body::types::Wound::new(id, part, w.kind, w.severity.min(5), 0.0, body.now());
             bw.dirty_water = w.dirty_water;
@@ -105,7 +106,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
     if w.severity == 0 {
         return true;
     }
-    let id = next_wound_id(body);
+    let id = w.id.unwrap_or_else(|| next_wound_id(body));
     let cw = we_checks::Wound { id, part: w.part.unwrap_or(we_core::scale::BodyPart::Chest), kind, severity: w.severity.min(5), bleed_ml_min: w.bleed_ml_min.max(0.0), age_s: 0.0 };
     let mut sink = Vec::new();
     body.add_check_wound(&cw, &mut sink);
@@ -1345,7 +1346,7 @@ mod wound_id_tests {
         let prof = we_body::profile::make_profile(seed, pid, 30.0, sex, None, false, &we_body::profile::PopulationParams::default(), &[], &or.body).expect("profile");
         let fresh = Body::new(we_core::id::ActorId::Person(pid), seed, prof, Instant::at_minute(0), &ctx, &or.body).expect("body");
         for kind in [WoundKind::Burn, WoundKind::Frost, WoundKind::Crush, WoundKind::Cut] {
-            let spec = WoundSpec { part: Some(we_core::scale::BodyPart::LeftArm), kind, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
+            let spec = WoundSpec { id: None, part: Some(we_core::scale::BodyPart::LeftArm), kind, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
             for healed in [&[0usize][..], &[1], &[0, 1]] {
                 let mut b = fresh.clone();
                 // two wounds at one instant
@@ -2029,7 +2030,7 @@ mod body_clock_tests {
         let (mut st, ids) = world(43, &or);
         let b = st.people.get_mut(ids[3]).and_then(|p| p.body.as_mut()).expect("a body");
         b.wounds.clear();
-        let cut = WoundSpec { part: Some(we_core::scale::BodyPart::LeftArm), kind: WoundKind::Cut, severity: 1, bleed_ml_min: 0.0, dirty_water: false };
+        let cut = WoundSpec { id: None, part: Some(we_core::scale::BodyPart::LeftArm), kind: WoundKind::Cut, severity: 1, bleed_ml_min: 0.0, dirty_water: false };
         assert!(wound_body(b, &cut) && wound_body(b, &cut));
         let second = b.wounds[1].id;
         b.wounds.remove(0);

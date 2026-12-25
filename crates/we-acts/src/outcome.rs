@@ -390,7 +390,7 @@ pub fn body_wound(kind: ActWound, site: WoundSite, severity: Severity) -> Option
         Severity::Minor => 1,
         Severity::Moderate => 2,
     };
-    Some(WoundSpec { part: Some(part), kind: k, severity, bleed_ml_min: 0.0, dirty_water: false })
+    Some(WoundSpec { id: None, part: Some(part), kind: k, severity, bleed_ml_min: 0.0, dirty_water: false })
 }
 
 /// The closed item state of a state key: the keys of the contract scale and the rule keys that mean one

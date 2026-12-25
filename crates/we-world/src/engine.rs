@@ -63,6 +63,13 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// the scene hold the land law of their state, `WorldState` has lost its own `format`, and a load
 /// derives the society again from species profiles that carry their own grip and tech ceiling; the RNG
 /// domains `society.civ.body`, `society.address` and `society.civ.space` of we-society are gone.
+/// 11 (DECISIONS.md 42): the attack records of the fights are kept in `WorldState.attacks` and, until
+/// the world takes them, in the open scene (`Scene.attacks`); an open scene also stores what a beast
+/// hunts and can do (`CombatantInfo.hungry`, `eats`, `species_card`; `BeastInfo.prey`, `card`); a free
+/// strike rolls under its own `free_strike` key and a bandage in a fight follows the body's aid rule. A
+/// stored `Effect::Aid` has the degree of the check (`degree`) instead of `ok`, so an older one does not
+/// parse. Any other format-10 save can, but it would start with an empty ledger although fights came
+/// before it, and replay its fights with other dice.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -72,7 +79,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 10;
+pub const SNAPSHOT_FORMAT: u32 = 11;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1803,6 +1810,27 @@ mod tests {
             match err {
                 Some(LoadError::VersionMismatch { save, engine }) => {
                     assert_eq!(save, "snapshot format 9");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
+    /// A save of format 10 has no attack ledger, and its free strikes rolled other dice (DECISIONS.md 42).
+    /// It can parse, so only the number refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_attack_ledger_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(10);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(10)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 10");
                     assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
                 }
                 other => panic!("expected a version mismatch, got {other:?}"),

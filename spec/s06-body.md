@@ -794,6 +794,9 @@ aid(patient, wound, kind, helper, item, seconds): helper must be able to act. Wh
 'seconds' of bleeding. Then: Press -> ok. Bandage -> surgery check by helper (tool = item if it is a surgery tool, else improvised
 -15); bleed *= BANDAGE_FACTOR[degree] (severity 5: not below 0.5); treated = max(treated, 1); ok = check success. Tourniquet ->
 only limbs; all wounds on that limb get tourniquet_s = 0. LegsUp -> legs_up = true. Patient death during the aid -> "died".
+A bandage or tourniquet in a fight scene (s10 5.10, `we_fight::kernel::KernelPorts::aid`) follows the same rule on the fight's
+sheets: the worst bleeder, the improvised tool, the scene's check rules, the factor of the degree on a failed check too. The world's body then gets it as
+an Aid effect with that degree. It takes one moment, without the pressing for 'seconds' (deviation, DECISIONS 42).
 
 restore_blood(minutes, drank_ml): volume: hours = 48 - 24*min(1, drank_ml/(lost*1000)); blood_lost *= exp(-minutes/(hours*60/3)).
 RBC: rbc_lost *= exp(-minutes/(56*day_min/3)).
@@ -1106,7 +1109,7 @@ a bare fist hits a rigid armour layer (kernel striker_wound, part RightArm) is a
 in melee the defender's dodge/parry check is rolled by the wrapper with the given disadvantage (key subkey(key,"def")) and compared
 with the attack by the kernel's opposed() rule; against missiles each level of defence disadvantage becomes one level of attacker
 advantage (owner fight.defense_dis_ranged_as_advantage = 1). Aid in a fight targets the wound with the highest bleed_ml_min and
-takes action_seconds(bandage | tourniquet) of the helper's hands.
+takes one moment, not action_seconds(bandage | tourniquet) of the helper's hands (deviation, DECISIONS 42).
 
 ---------------------------------------------------------------------------------------------------------------------
 

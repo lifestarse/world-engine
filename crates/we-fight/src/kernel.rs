@@ -7,12 +7,13 @@
 
 use crate::ops::cond;
 use crate::predicates::{self, has_cond};
+use crate::rescue::aid_target;
 use std::collections::BTreeSet;
 use we_checks::actor::{self as ca, Actor, Condition as CCond};
 use we_checks::body_ref::{make_body, BodyAttr, BodyOverrides};
-use we_checks::combat::{self as cb, AttackOpts, Catalog};
+use we_checks::combat::{self as cb, AttackLedger, AttackOpts, Catalog};
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
-use we_checks::resolve::{CheckCtx, Env as CEnv, Footing as CFooting};
+use we_checks::resolve::{CheckCtx, Env as CEnv, Footing as CFooting, Tool, IMPROVISED_QUALITY};
 use we_checks::saves::SaveEffect;
 use we_checks::{DamageKind, Judge};
 use we_contracts::body::Wound;
@@ -198,6 +199,10 @@ pub struct KernelPorts {
     /// no answer: the water of `FightEnv.body` holds there, and it is land when that gives no depth. A disc of
     /// depth 0 is ignored, so this map cannot mark dry ground inside the water of `FightEnv.body`.
     pub water: Vec<WaterZone>,
+    /// The attacks these ports resolved (p6 8.1): every strike is `Judge::attack_logged` into it and its
+    /// damage is resolved by id from it. Ports answer through `&self`, so the ledger is a cell; the owner
+    /// takes the records out with `take_attacks` and keeps them in its own store.
+    pub attacks: std::cell::RefCell<AttackLedger>,
     /// \[NEW\] Fighters whose head and breath in water another body owns (w3 3.15: a person of the world has a
     /// body with its own buoyancy, breath and drowning clocks). In water `env_advance` neither sinks nor drowns
     /// them and runs no breath clock for them; their Under and Drowned come from that body. Under water their
@@ -210,7 +215,11 @@ pub struct KernelPorts {
 
 impl KernelPorts {
     pub fn new() -> KernelPorts {
-        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), round_s: ROUND_S, water: Vec::new(), water_breath_elsewhere: BTreeSet::new(), blood_elsewhere: BTreeSet::new() }
+        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), round_s: ROUND_S, water: Vec::new(), water_breath_elsewhere: BTreeSet::new(), blood_elsewhere: BTreeSet::new(), attacks: std::cell::RefCell::new(AttackLedger::new()) }
+    }
+    /// The attack records resolved since the last call (the ledger is left empty).
+    pub fn take_attacks(&self) -> AttackLedger {
+        self.attacks.take()
     }
     #[must_use]
     pub fn with_water(mut self, z: WaterZone) -> KernelPorts {
@@ -230,17 +239,6 @@ impl KernelPorts {
     pub(crate) fn with_blood_elsewhere(mut self, a: ActorId) -> KernelPorts {
         self.blood_elsewhere.insert(a);
         self
-    }
-    /// Missile weapons of the catalogue as FightCtx.ranged rows (record reach_m is their max range).
-    pub fn ranged_specs(&self) -> std::collections::BTreeMap<WeaponKey, crate::ctx::RangedSpec> {
-        self.catalog
-            .weapons
-            .values()
-            .filter_map(|w| {
-                let (r, mx) = (w.range_m?, w.max_range()?);
-                Some((WeaponKey::new(w.name.clone()).ok()?, crate::ctx::RangedSpec { range_m: r, max_range_m: mx }))
-            })
-            .collect()
     }
 }
 
@@ -338,14 +336,21 @@ fn contract_check(r: &we_checks::CheckResult) -> CheckResult {
     CheckResult { target: i32::from(r.plan.target), roll, degree: we_checks::resolve::Rolled::degree(r), key: r.key.raw() }
 }
 
-fn record_of(w: &cb::Weapon) -> WeaponRecord {
-    WeaponRecord {
-        key: WeaponKey::new(w.name.clone()).unwrap_or_else(|_| predicates::fist_key()),
+/// The contract record of a catalogue weapon: skill, contact area and the missile range come from the
+/// catalogue row (s10 2.8 WeaponRec); reach_m is the longest strike distance (the max range of a missile).
+/// A row whose name is no weapon key has no record.
+fn record_of(w: &cb::Weapon) -> Known<WeaponRecord> {
+    let Ok(key) = WeaponKey::new(w.name.clone()) else { return Known::Gap(Gap::new("fight.weapon_key").about(&w.name)) };
+    Known::Value(WeaponRecord {
+        key,
+        skill: w.skill,
         mass_kg: w.mass_kg,
         speed_m_s: w.speed_m_s,
+        contact_cm2: w.contact_cm2,
         reach_m: w.max_range().unwrap_or_else(|| w.reach()),
+        range_m: w.range_m,
         kind: wk(w.kind),
-    }
+    })
 }
 
 /// The value, or a return with the gap of the kernel's refusal; with a second argument the gap names whom it
@@ -472,7 +477,7 @@ impl FightPorts for KernelPorts {
         sheet.conditions.remove(name);
     }
     fn weapon(&self, key: &WeaponKey) -> Known<WeaponRecord> {
-        Known::Value(record_of(tryk!(self.catalog.weapon(key.as_str()))))
+        record_of(tryk!(self.catalog.weapon(key.as_str())))
     }
     fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult> {
         let (att, def) = (tryk!(actor_of(attacker)), tryk!(actor_of(defender)));
@@ -499,14 +504,17 @@ impl FightPorts for KernelPorts {
             defense_disadvantage: spec.defense_disadvantage,
         };
         let (s, k) = src(rng);
-        let rec = tryk!(self.judge.attack(&att, &def, &weapon, &s, &k, &opts));
+        // p6 8.1: the record goes into the engine's ledger and the damage is resolved by its id.
+        let id = tryk!(self.judge.attack_logged(&mut self.attacks.borrow_mut(), &att, &def, &weapon, &s, &k, &opts));
+        let ledger = self.attacks.borrow();
+        let Some(rec) = ledger.get(id) else { return Known::Gap(Gap::new("checks.attack_not_logged")) };
         let attack = rec.attack_check().map(contract_check).unwrap_or(CheckResult { target: 0, roll: 100, degree: Degree::Impossible, key: k.raw() });
         let defense_r = rec.defense_check().map(contract_check);
         let mut sheet = defender.clone();
         let mut striker_sheet = attacker.clone();
         let (mut wound, mut striker_wound) = (None, None);
         if rec.hit() {
-            let dmg = tryk!(self.judge.resolve_damage(&rec, &att, &def, &weapon, &s, Some(&armor)));
+            let dmg = tryk!(self.judge.resolve_damage_by_id(&ledger, id, &att, &def, &weapon, &s, Some(&armor)));
             if let Some(w) = dmg.wound() {
                 let cw = wound_of(w);
                 if !sheet.wounds.iter().any(|x| x.id == cw.id) {
@@ -522,29 +530,50 @@ impl FightPorts for KernelPorts {
         }
         Known::Value(StrikeResult { hit: rec.hit(), part: rec.part(), wound, sheet, attack, defense: defense_r, striker_wound, striker_sheet })
     }
+    /// The aid rule of the world's body (s06 3.13, `we_body::Body::aid_by`) on the sheets the fight holds. The
+    /// helper must be able to act and the patient must live; the aid takes the wound of `rescue::aid_target`.
+    /// Bandage: a surgery check under the rules of `judge` with an improvised tool (a fight bandage is no surgery
+    /// tool), bleeding times `bandage_bleed_factor` of the severity and the degree, on a failed check too, treated
+    /// >= dressing. Tourniquet: every wound of that limb stops bleeding. Press: `PRESS_FACTOR`. Legs up: no wound.
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-        // \[NEW\] surgery check, Average; success stops (tourniquet) or cuts to 30 % (bandage) the bleeding. // [unverified]
-        let h = tryk!(actor_of(helper));
-        let (s, k) = src(rng);
-        let r = tryk!(self.judge.check(&h, SkillId::SURGERY, &s, &k, &CheckCtx::default()));
-        let ok = we_checks::resolve::Rolled::success(&r);
+        let code = |why: &str| Some(we_contracts::actions::CodeKey::new(why).expect("valid"));
+        let refused = |why: &str| Known::Value(AidResult { done: false, sheet: patient.clone(), reason: code(why), degree: None });
+        let Ok(h) = actor_of(helper) else { return Known::Gap(Gap::new("fight.aid.helper_sheet")) };
+        // The sheet's own out-of-it marks (s10 5.1 'able') count as well as the vital status.
+        if !ca::can_act(&h) || has_cond(helper, cond::FAINTED) || has_cond(helper, cond::UNCONSCIOUS) {
+            return refused("aid.helper_cannot_act");
+        }
+        let Ok(p) = actor_of(patient) else { return Known::Gap(Gap::new("fight.aid.patient_sheet")) };
+        if ca::vital_status(&p) == ca::VitalStatus::Dead {
+            return refused("aid.patient_dead");
+        }
         let mut sheet = patient.clone();
-        if ok {
-            for w in &mut sheet.wounds {
-                w.bleed_ml_min = match kind {
-                    AidKind::Tourniquet => 0.0,
-                    AidKind::Bandage | AidKind::Press => w.bleed_ml_min * 0.3,
-                    AidKind::LegsUp => w.bleed_ml_min,
-                };
-                if kind != AidKind::LegsUp {
-                    w.treated = Treatment::Dressing;
-                }
-                if kind == AidKind::Tourniquet && matches!(w.part, Some(p) if LIMBS.contains(&p)) {
-                    w.tourniquet_s = Some(0.0);
+        if kind == AidKind::LegsUp {
+            return Known::Value(AidResult { done: true, sheet, reason: None, degree: None });
+        }
+        let Some(w) = aid_target(patient, kind).and_then(|id| sheet.wounds.iter_mut().find(|w| w.id == id)) else { return refused("aid.no_wound") };
+        let mut degree = None;
+        match kind {
+            AidKind::Bandage => {
+                let (s, k) = src(rng);
+                let cctx = CheckCtx::default().with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else { return Known::Gap(Gap::new("fight.aid.check")) };
+                w.bleed_ml_min *= cb::bandage_bleed_factor(w.severity, r.degree());
+                w.treated = w.treated.max(Treatment::Dressing);
+                degree = Some(r.degree());
+            }
+            AidKind::Tourniquet => {
+                let limb = w.part;
+                for w in sheet.wounds.iter_mut().filter(|w| w.part == limb) {
+                    w.tourniquet_s = w.tourniquet_s.or(Some(0.0));
+                    w.bleed_ml_min = 0.0;
                 }
             }
+            AidKind::Press | AidKind::LegsUp => w.bleed_ml_min *= cb::PRESS_FACTOR,
         }
-        Known::Value(AidResult { done: ok, sheet, reason: (!ok).then(|| we_contracts::actions::CodeKey::new("aid.failed").expect("valid")) })
+        // Only the bandage is a check.
+        let done = degree.is_none_or(Degree::is_success);
+        Known::Value(AidResult { done, sheet, reason: if done { None } else { code("aid.failed") }, degree })
     }
     fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         // \[NEW\] severity by drop height, one step softer on snow/mud/water. // [unverified]
@@ -899,11 +928,25 @@ impl FightPorts for KernelPorts {
         let until = (effect == FearState::Panic).then_some(state.time_s + 2.0 * self.round_s);
         Known::Value(MoraleResult { effect, until_s: until })
     }
-    fn species_can(&self, _info: &CombatantInfo, _action: &MoveKey, _age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>) {
-        (true, None)
+    /// The `species can run` and `can swim` needs of the move catalogue (s10 5.2) against the fighter's species
+    /// card. The card already answers for the body's age. Without a card, or for a key outside the catalogue
+    /// (the gate has its own reason for it), nothing is refused.
+    fn species_can(&self, info: &CombatantInfo, action: &MoveKey, _age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>) {
+        let (Some(card), Some(k)) = (info.species_card, crate::catalog::MoveKind::of(action)) else { return (true, None) };
+        let needs = k.entry().needs;
+        let why = if needs.run && !card.run {
+            "species.cannot_run"
+        } else if needs.can_swim && !card.swim {
+            "species.cannot_swim"
+        } else {
+            return (true, None);
+        };
+        (false, Some(we_contracts::actions::CodeKey::new(why).expect("valid")))
     }
+    /// All the natural weapons, or none: a list cannot say that one of them has no record. For an empty answer
+    /// the caller asks `weapon` for each key, and that gives the gap.
     fn natural_weapons(&self, info: &CombatantInfo, _sheet: &ActorSheet) -> Vec<WeaponRecord> {
-        info.natural_weapons.iter().filter_map(|k| self.catalog.weapon(k.as_str()).ok().map(record_of)).collect()
+        info.natural_weapons.iter().map(|k| self.weapon(k).value()).collect::<Option<Vec<_>>>().unwrap_or_default()
     }
 }
 
@@ -912,13 +955,13 @@ mod tests {
     use super::*;
     use crate::catalog::MoveKind;
     use crate::codes::Code;
-    use crate::ctx::FightCtx;
+    use crate::ctx::{Cx, FightCtx};
     use crate::ops::ck;
     use crate::resolve::{resolve_moment, MomentResult};
     use crate::stub::{fight_state, sheet};
     use we_contracts::actions::TargetRef;
     use we_contracts::body::BodyEnv;
-    use we_contracts::keys::SideId;
+    use we_contracts::keys::{SideId, SpeciesId, ZoneId};
     use we_core::id::{PersonId, WorldSeed};
 
     const HALF_M: f64 = 0.5;
@@ -973,6 +1016,47 @@ mod tests {
     }
     fn cause(events: &[FightEvent], code: Code, a: ActorId) -> Option<serde_json::Value> {
         events.iter().find(|e| e.code.as_str() == code.key() && e.actor == Some(a)).map(|e| e.data.get()["cause"].clone())
+    }
+
+    /// REQ-BODY-10: the bare kernel port has the body's aid rule, the only one there is: the factor of severity
+    /// and degree on the worst bleeder alone, after a failed check too, and a tourniquet on one limb only.
+    #[test]
+    fn the_kernel_aid_is_the_aid_rule_of_the_body() {
+        let k = KernelPorts::new();
+        let wound = |id: u64, part: BodyPart, severity: u8, bleed: f64| {
+            let mut w = Wound::new(WoundId(id), Some(part), WoundKind::Cut, severity, Instant::at_minute(0));
+            w.bleed_ml_min = bleed;
+            w
+        };
+        let mut helper = sheet(p(1));
+        helper.skills.insert(SkillId::SURGERY, 50);
+        let mut patient = sheet(p(2));
+        patient.wounds = vec![wound(1, BodyPart::Chest, 3, 80.0), wound(2, BodyPart::LeftArm, 3, 40.0), wound(3, BodyPart::LeftArm, 2, 10.0)];
+        let (mut held, mut failed) = (0, 0);
+        for i in 0..100 {
+            let r = k.aid(&helper, &patient, AidKind::Bandage, Stream::root(WorldSeed(i))).value().expect("a value");
+            let degree = r.degree.expect("a bandage is a check");
+            assert_eq!(r.done, degree.is_success());
+            assert_eq!(r.sheet.wounds[0].bleed_ml_min, 80.0 * cb::bandage_bleed_factor(3, degree), "{degree:?}");
+            assert_eq!(r.sheet.wounds[0].treated, Treatment::Dressing);
+            assert_eq!(r.sheet.wounds[1..], patient.wounds[1..], "only the worst bleeder");
+            if r.done { held += 1 } else { failed += 1 }
+        }
+        assert!(held > 0 && failed > 0, "{held} held, {failed} failed");
+        let r = k.aid(&helper, &patient, AidKind::Tourniquet, rng()).value().expect("a value");
+        assert_eq!((r.done, r.degree), (true, None), "a tourniquet needs no check");
+        assert_eq!(r.sheet.wounds[0], patient.wounds[0], "the chest takes no tourniquet");
+        assert!(r.sheet.wounds[1..].iter().all(|w| w.tourniquet_s == Some(0.0) && w.bleed_ml_min == 0.0));
+        let r = k.aid(&helper, &patient, AidKind::Press, rng()).value().expect("a value");
+        assert_eq!(r.sheet.wounds[0].bleed_ml_min, 80.0 * cb::PRESS_FACTOR);
+        assert_eq!(r.sheet.wounds[1..], patient.wounds[1..]);
+        // Nothing to treat, and a helper who is out: refused, the sheet as it was.
+        patient.wounds.truncate(1);
+        let r = k.aid(&helper, &patient, AidKind::Tourniquet, rng()).value().expect("a value");
+        assert_eq!((r.done, &r.sheet), (false, &patient));
+        helper.conditions.insert(ck(cond::UNCONSCIOUS), SheetCondition { level: 1, until_s: None });
+        let r = k.aid(&helper, &patient, AidKind::Bandage, rng()).value().expect("a value");
+        assert_eq!((r.done, r.degree, &r.sheet), (false, None, &patient));
     }
 
     #[test]
@@ -1093,16 +1177,83 @@ mod tests {
         }
     }
 
+    fn wkey(name: &str) -> WeaponKey {
+        WeaponKey::new(name).unwrap()
+    }
+    /// A blow of fighter 1 at fighter 2, always from the same stream.
+    fn blow(k: &KernelPorts, weapon: &str, armor: Vec<WeaponKey>) -> Known<StrikeResult> {
+        let spec = StrikeSpec { weapon: wkey(weapon), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor, distance_m: 1.0 };
+        let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
+        k.strike_wound(&sheet(p(1)), &sheet(p(2)), &spec, rng(), &env)
+    }
+
     #[test]
     fn an_unknown_armour_row_is_a_gap() {
         let k = KernelPorts::new();
-        let strike = |worn: &str| {
-            let spec = StrikeSpec { weapon: WeaponKey::new("sword").unwrap(), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor: vec![WeaponKey::new(worn).unwrap()], distance_m: 1.0 };
-            let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
-            k.strike_wound(&sheet(p(1)), &sheet(p(2)), &spec, rng(), &env)
-        };
-        assert!(matches!(strike("mail"), Known::Value(_)));
-        assert!(matches!(strike("no_such_armour"), Known::Gap(_)));
+        assert!(matches!(blow(&k, "sword", vec![wkey("mail")]), Known::Value(_)));
+        assert!(matches!(blow(&KernelPorts::new(), "sword", vec![wkey("no_such_armour")]), Known::Gap(_)));
+    }
+
+    #[test]
+    fn another_record_under_a_logged_attack_id_is_a_gap() {
+        assert!(blow(&KernelPorts::new(), "club", vec![]).is_known(), "alone the club strikes");
+        let k = KernelPorts::new();
+        let first = blow(&k, "sword", vec![]);
+        assert!(first.is_known());
+        // the same stream and the same two fighters give the same attack id, but another weapon
+        assert_eq!(blow(&k, "club", vec![]), Known::Gap(gap_of(we_checks::CheckError::Mismatch("attack id"))));
+        // the refusal leaves the first record in place and the ledger usable
+        assert_eq!(blow(&k, "sword", vec![]), first);
+        let ledger = k.take_attacks();
+        assert_eq!(ledger.iter().map(|r| r.weapon()).collect::<Vec<_>>(), ["sword"]);
+    }
+
+    #[test]
+    fn a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist() {
+        let mut k = KernelPorts::new();
+        let mut bad = k.catalog.weapon("club").unwrap().clone();
+        bad.name = "Bad Club!".to_string();
+        k.catalog.weapons.insert("bad_club".to_string(), bad);
+        assert_eq!(k.weapon(&wkey("bad_club")), Known::Gap(Gap::new("fight.weapon_key").about("Bad Club!")));
+        // a beast's weapons are given whole or not at all, never one short
+        let mut info = state(&[(1, 1)]).info[&p(1)].clone();
+        info.natural_weapons = vec![wkey("club"), wkey("knife")];
+        let keys = |info: &CombatantInfo| k.natural_weapons(info, &sheet(p(1))).into_iter().map(|w| w.key).collect::<Vec<_>>();
+        assert_eq!(keys(&info), info.natural_weapons);
+        for unusable in ["bad_club", "no_such_weapon"] {
+            info.natural_weapons = vec![wkey("club"), wkey(unusable)];
+            assert!(keys(&info).is_empty(), "{unusable}");
+        }
+    }
+
+    /// REQ-FIGHT-2: the species card takes the moves a body cannot do off its menu, and says why.
+    #[test]
+    fn the_species_card_shapes_the_option_menu() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let mut st = state(&[(1, 1), (2, 2)]);
+        st.env.body.depth_m = Some(1.5);
+        // a free place to swim to
+        st.arena.places.insert(ZoneId(1), FightPlace { pos: Xy::new(0.0, 30.0), r_m: 1.0, kind: FightPlaceKind::Ground, beyond: None, drop_m: None, line: None, line_side: None, surface: None });
+        let moves = [MoveKind::Flee, MoveKind::Swim, MoveKind::Float, MoveKind::Dive, MoveKind::Hold];
+        let (run, swim) = (Some("species.cannot_run"), Some("species.cannot_swim"));
+        for (card, refusals) in [
+            (None, [None; 5]),
+            (Some(SpeciesCard { run: true, swim: true }), [None; 5]),
+            (Some(SpeciesCard { run: false, swim: true }), [run, None, None, None, None]),
+            (Some(SpeciesCard { run: true, swim: false }), [None, swim, swim, swim, None]),
+        ] {
+            let info = st.info.get_mut(&p(1)).unwrap();
+            (info.kind, info.species, info.species_card) = (CombatantKind::Beast, Some(SpeciesId(9)), card);
+            let info = info.clone();
+            let menu: Vec<MoveKind> = crate::options::options(&cx, &st, p(1)).into_iter().map(|o| o.key).collect();
+            for (m, why) in moves.into_iter().zip(refusals) {
+                assert_eq!(menu.contains(&m), why.is_none(), "{card:?} {m:?}");
+                let (can, code) = k.species_can(&info, &m.move_key(), 5.0);
+                assert_eq!((can, code.as_ref().map(|c| c.as_str())), (why.is_none(), why), "{card:?} {m:?}");
+            }
+        }
     }
 
     #[test]

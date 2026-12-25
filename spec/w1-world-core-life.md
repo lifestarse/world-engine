@@ -120,6 +120,7 @@ pub struct World {
     pub knowledge: KnowledgeLedger,        // per-person facts (sim/knowledge), dumped inside the snapshot
     pub gifts: BTreeMap<PlanetKey, Vec<TechGift>>,   // knowledge injected into this planet's history (3.5, body.teach)
     pub ended: bool,
+    pub attacks: AttackLedger,             // [NEW] every blow of the scene fights (p6 8.1), never pruned (DECISIONS 42)
     // caches (never serialised, always re-derivable from seed + state):
     // day length, place graph + whereabouts registry [PY-BUG: registry events are state, see 7.14], homes plan,
     // buildings, slope, daylight, provinces/origin, polity model, sky system, weather history rows, map overlays
@@ -1384,8 +1385,8 @@ deaths, lived, hero_alive, ended, first_life, track, pass_t, visited, ref, point
 body_started, profile, profiles (species profiles of the roster, persons and focus), spot, route, contacts, journeys,
 erasures, gifts, links, ledger (knowledge dump), scene ({request, dump} or null)` and **sparse** keys present only
 when non-default: `changes` (digest of the edit ledger), `act` (after the first action), `people` (after `live()`),
-`world_data`, `society_link`, `names`, `home_culture`. Tests: the key set is frozen; `changes` is absent without
-edits; a world that never acted has no `act` key.
+`world_data`, `society_link`, `names`, `home_culture`, [NEW] `attacks` (after the first blow of a
+fight). Tests: the key set is frozen; `changes` is absent without edits; a world that never acted has no `act` key.
 `fingerprint() = blake2b-16(canonical JSON: sorted keys, separators (",",":"), UTF-8)` hex.
 
 `restore(state, record?)`: format must equal SAVE_FORMAT (old formats refused; [NEW] (DECISIONS.md 41) in Rust the number is

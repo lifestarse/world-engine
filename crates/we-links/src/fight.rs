@@ -20,7 +20,7 @@ use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::rng::Stream;
 use we_core::scale::{Difficulty, SkillId};
-use we_fight::ctx::{BeastDrive, FightCtx, Prey};
+use we_fight::ctx::FightCtx;
 use we_fight::kernel::{KernelPorts, WaterZone};
 use we_fight::ops::{apply_op, cond, Op};
 use we_fight::resolve::{FightError, MomentResult};
@@ -302,6 +302,7 @@ impl FightPorts for ScenePorts {
     fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult> {
         self.kernel.strike_wound(attacker, defender, spec, rng, env)
     }
+    /// The body's aid rule (requests/we-body.md 10), see `KernelPorts::aid`.
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
         self.kernel.aid(helper, patient, kind, rng)
     }
@@ -463,7 +464,10 @@ pub fn open_fight(s: &mut Scene) -> bool {
             Some(b) => (CombatantKind::Beast, b.species, natural_keys(a)),
             None => (CombatantKind::Person, None, vec![]),
         };
-        st.info.insert(a.id, CombatantInfo { kind, width_m: Some(geom::shoulder_m(a.height_m())), species, natural_weapons: natural, buoyancy_n: None });
+        let (hungry, eats) = beast_drive(a, s.minute);
+        // a person's body can do every move of the catalogue; a beast's record says what its body can do
+        let species_card = a.beast.as_ref().and_then(|b| b.card);
+        st.info.insert(a.id, CombatantInfo { kind, width_m: Some(geom::shoulder_m(a.height_m())), species, natural_weapons: natural, buoyancy_n: None, hungry, eats, species_card });
     }
     let live = st.active_sides().len() >= 2;
     s.fight = Some(st);
@@ -534,8 +538,9 @@ pub fn sync_gear(s: &mut Scene) {
         let kind = match (it.kind, it.spec.as_str()) {
             (ItemKind::Weapon, _) if weapon.is_some() => FightItemKind::Weapon,
             (ItemKind::Shield, _) => FightItemKind::Shield,
-            (_, "bandage") => FightItemKind::Bandage,
-            (_, "tourniquet") => FightItemKind::Tourniquet,
+            // a used one went back to the world broken (`ItemsLink::scene_end`): it dresses nothing more
+            (_, "bandage") if it.state != ItemState::Broken => FightItemKind::Bandage,
+            (_, "tourniquet") if it.state != ItemState::Broken => FightItemKind::Tourniquet,
             _ => FightItemKind::Thing,
         };
         f.items.insert(it.id, FightItem { kind, weapon, mass_kg: it.mass_kg.max(0.0), width_m: None, pos: if mine { None } else { it.at }, wet_mass_kg: None, consumed: true });
@@ -582,19 +587,16 @@ fn mirror_gear(s: &mut Scene, st: &FightState) {
     }
 }
 
-/// Beast drives of the fight (hungry = alive and fed time passed).
-pub fn beast_drives(s: &Scene) -> BTreeMap<ActorId, BeastDrive> {
-    let mut out = BTreeMap::new();
-    for a in s.actors.values() {
-        if let Some(b) = &a.beast {
-            let mut eats = BTreeSet::new();
-            if b.eats_humans {
-                eats.insert(Prey::Sapient);
-            }
-            out.insert(a.id, BeastDrive { hungry: a.alive && b.carnivore && b.full_min <= s.minute, eats });
-        }
+/// Hunger and diet of a scene actor at scene minute `minute` (s10 2.8 FighterInfo.hungry / eats): a
+/// beast is hungry while alive, a carnivore and past its digestion; it preys on the species of its diet,
+/// a man-eater on persons too. A person has neither.
+pub fn beast_drive(a: &crate::scene::SceneActor, minute: i64) -> (bool, BTreeSet<DietItem>) {
+    let Some(b) = &a.beast else { return (false, BTreeSet::new()) };
+    let mut eats: BTreeSet<DietItem> = b.prey.iter().copied().map(DietItem::Species).collect();
+    if b.eats_humans {
+        eats.insert(DietItem::Sapient);
     }
-    out
+    (a.alive && b.carnivore && b.full_min <= minute, eats)
 }
 
 /// Moves of the moment for the fight: actors in the fight with a fight key.
@@ -673,14 +675,12 @@ fn touching(s: &Scene, observer: ActorId, p: Xy, other: ActorId, q: Xy) -> bool 
     near || holds(other, observer) || holds(observer, other) || s.events.iter().rev().take_while(|e| e.moment + 1 >= s.moment).any(felt)
 }
 
-/// The fight context of the scene's current moment (dice stream, moment length, beast drives, missile
-/// ranges, who notices whom): the one builder for the resolver, the options and the outcome, so they
-/// read the same fight. `see` is `notices` over the scene; it counts once the scene has percepts. In a
-/// scene that never ran a perceive point the fight falls back to its passive attention.
-pub fn scene_ctx<'a>(s: &Scene, ports: &ScenePorts, see: we_fight::ctx::Percepts<'a>) -> FightCtx<'a> {
+/// The fight context of the scene's current moment (dice stream, moment length, who notices whom): the one
+/// builder for the resolver, the options and the outcome, so they read the same fight. `see` is `notices`
+/// over the scene; it counts once the scene has percepts. In a scene that never ran a perceive point the
+/// fight falls back to its passive attention.
+pub fn scene_ctx<'a>(s: &Scene, see: we_fight::ctx::Percepts<'a>) -> FightCtx<'a> {
     let mut ctx = FightCtx::new(s.key_stream("fight"), s.step_s);
-    ctx.beasts = beast_drives(s);
-    ctx.ranged = ports.kernel.ranged_specs();
     ctx.percepts = (!s.perception.last.is_empty()).then_some(see);
     ctx
 }
@@ -691,7 +691,7 @@ pub fn with_cx<R>(s: &Scene, f: impl FnOnce(&we_fight::ctx::Cx, &FightState) -> 
     let st = s.fight.as_ref()?;
     let ports = ScenePorts::of(s);
     let see = |a: ActorId, b: ActorId| notices(s, a, b);
-    let ctx = scene_ctx(s, &ports, &see);
+    let ctx = scene_ctx(s, &see);
     let cx = we_fight::ctx::Cx { p: &ports, ctx: &ctx, m: s.moment };
     Some(f(&cx, st))
 }
@@ -735,7 +735,7 @@ pub fn outcome_of(s: &Scene, hits: Option<u32>) -> Option<FightOutcome> {
 /// own rule: a Dead or Drowned status, or a sheet no body lives with.
 fn resolve_in(s: &Scene, state: &FightState, moves: &BTreeMap<ActorId, Move>, ports: &ScenePorts) -> Result<(MomentResult, BTreeSet<ActorId>), FightError> {
     let see = |a: ActorId, b: ActorId| notices(s, a, b);
-    let ctx = scene_ctx(s, ports, &see);
+    let ctx = scene_ctx(s, &see);
     let r = we_fight::resolve::resolve_moment(state, moves, &ctx, ports)?;
     let cx = we_fight::ctx::Cx { p: ports, ctx: &ctx, m: r.state.moment };
     let dead: BTreeSet<ActorId> = r.state.bodies.keys().copied().filter(|a| !we_fight::predicates::alive(&cx, &r.state, *a)).collect();
@@ -790,6 +790,14 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     let fm = fight_moves(s, moves);
     let ports = ScenePorts::of(s);
     let resolved = resolve_in(s, &state, &fm, &ports);
+    // the attacks of the moment go to the scene's ledger (p6 8.1), for the world to keep
+    for rec in ports.kernel.take_attacks().iter() {
+        if let Err(e) = s.attacks.insert(rec.clone()) {
+            // one row per refused record: the diagnostics keep each subject once
+            let about = format!("{}: {} {} -> {} {}: {e}", s.key, rec.id(), rec.attacker(), rec.defender(), rec.digest());
+            s.gap(LinkId::Fight, "fight.attack_ledger", about);
+        }
+    }
     for g in ports.gaps.take() {
         let subject = g.subject.unwrap_or_else(|| s.key.clone());
         s.gap(LinkId::Fight, g.code.as_str(), subject);
@@ -854,6 +862,10 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     out.extend(crate::society::refused_flights(s, moves, &r.events));
     s.effects.extend(r.effects);
     mirror_gear(s, &r.state);
+    // what the fight used up (a bandage on a wound) is gone from the scene too, else `sync_gear` brings it back
+    for i in state.items.keys().filter(|i| !r.state.items.contains_key(*i)) {
+        s.consume(*i);
+    }
     let mut st = r.state;
     st.bodies.extend(gone);
     // the dead stop counting for their side now, not from the next moment on
@@ -877,13 +889,19 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
 
 /// The fight's body copies follow the scene sheets before every fight moment: wounds and
 /// conditions laid on by other links since the last moment (fire burns, hazard harm, aid of the
-/// touch link) are seen by the resolver and never overwritten by the stale copy.
+/// touch link) are seen by the resolver and never overwritten by the stale copy. The fighters'
+/// hunger and diet follow the scene's beasts the same way (a beast fed or killed since is not hungry).
 pub fn refresh_bodies(s: &mut Scene) {
-    let sheets: Vec<(ActorId, ActorSheet)> = s.actors.values().map(|a| (a.id, a.sheet.clone())).collect();
+    let minute = s.minute;
+    let rows: Vec<(ActorId, ActorSheet, (bool, BTreeSet<DietItem>))> = s.actors.values().map(|a| (a.id, a.sheet.clone(), beast_drive(a, minute))).collect();
     if let Some(f) = s.fight.as_mut() {
-        for (a, sh) in sheets {
+        for (a, sh, (hungry, eats)) in rows {
             if let Some(b) = f.bodies.get_mut(&a) {
                 *b = sh;
+            }
+            if let Some(i) = f.info.get_mut(&a) {
+                i.hungry = hungry;
+                i.eats = eats;
             }
         }
     }
@@ -1009,8 +1027,8 @@ impl BeastLink {
             let Some((near, d)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else { continue };
             let Some(q) = s.pos(near) else { continue };
             let step = info.speed_m_min / 60.0 * s.step_s;
-            let hungry = info.carnivore && info.eats_humans && info.full_min <= s.minute;
-            if hungry {
+            let (hungry, eats) = beast_drive(&me, s.minute);
+            if hungry && eats.contains(&DietItem::Sapient) {
                 let np = geom::toward(p, q, step.min((d - geom::FIST_REACH_M).max(0.0)));
                 s.set_pos(b, np);
             } else if d < info.flee_m {
@@ -1819,6 +1837,41 @@ mod tests {
             assert!(facts.is_empty() && fear == 0, "still water sweeps nobody away");
         }
         assert!(afraid > 0);
+    }
+
+    /// What the default rules choose for a helper with a bandage and a tourniquet beside a fainted ally with
+    /// this one wound, no enemy near.
+    fn helper_choice(part: BodyPart, tourniquet_s: Option<f64>) -> MoveKey {
+        let mut s = scene("helper-choice");
+        let helper = add_side(&mut s, 1, 10.0, 10.0, 1);
+        let ally = add_side(&mut s, 2, 10.5, 10.0, 1);
+        add_side(&mut s, 3, 2.0, 2.0, 2);
+        let sheet = &mut s.actors.get_mut(&ally).unwrap().sheet;
+        sheet.conditions.insert(ConditionKey::new(cond::FAINTED).unwrap(), SheetCondition { level: 1, until_s: None });
+        let mut w = Wound::new(WoundId(1), Some(part), WoundKind::Cut, 2, start());
+        // the world's body keeps the rate of a wound under a tourniquet
+        w.bleed_ml_min = 30.0;
+        w.tourniquet_s = tourniquet_s;
+        sheet.wounds.push(w);
+        for (n, spec) in [(50, "bandage"), (51, "tourniquet")] {
+            let mut it = crate::scene::SceneItem::new(ItemId(n), spec, ItemKind::Misc, 0.1);
+            it.holder = Some(helper);
+            s.items.insert(ItemId(n), it);
+        }
+        assert!(open_fight(&mut s));
+        let offered = options_of(&s, helper);
+        for key in ["bandage", "tourniquet"] {
+            assert!(offered.iter().any(|o| o.key.key() == key && o.target == Some(TargetRef::Actor(ally))), "{key} is an option");
+        }
+        default_moves(&mut s).remove(&helper).expect("a move").key
+    }
+
+    #[test]
+    fn a_default_helper_chooses_only_an_aid_that_has_a_wound_to_treat() {
+        assert_eq!(helper_choice(BodyPart::LeftArm, None).as_str(), "tourniquet");
+        assert_eq!(helper_choice(BodyPart::Chest, None).as_str(), "bandage", "no tourniquet for a chest");
+        let tied = helper_choice(BodyPart::LeftArm, Some(120.0));
+        assert!(!["bandage", "tourniquet"].contains(&tied.as_str()), "nothing is left to treat: {tied:?}");
     }
 
     #[test]

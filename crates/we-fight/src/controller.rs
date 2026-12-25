@@ -1,18 +1,20 @@
 //! The default 'FightController' rules for fighters nobody controls (s10 10 \[NEW\] NPC autonomy,
 //! ARCHITECTURE.md 9.5): flee on panic or shock, surrender when alone and beaten, stand up, keep the head
 //! above water, aid or drag downed allies when no enemy is in reach, strike the nearest enemy in reach,
-//! approach otherwise, else hold. Every choice is taken from 'options', so it always passes the gate.
+//! approach otherwise, else hold. A beast does not approach: it closes in only on prey it wants (s10 5.11).
+//! Every choice is taken from 'options', so it always passes the gate.
 
 use crate::catalog::MoveKind;
 use crate::ctx::Cx;
 use crate::forced::fear_state;
 use crate::options::{options, MoveOption};
 use crate::predicates::*;
+use crate::rescue::aid_target;
 use crate::strike::choose_prey;
 use std::collections::BTreeMap;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
-use we_contracts::scales::{FightPlaceKind, TargetKind, VitalStatus};
+use we_contracts::scales::{AidKind, FightPlaceKind, TargetKind, VitalStatus};
 use we_core::id::ActorId;
 
 /// Chooses a move for a fighter. External controllers override per fighter.
@@ -40,8 +42,9 @@ fn nearest<'o>(cx: &Cx, st: &FightState, who: ActorId, opts: impl Iterator<Item 
     best.map(|b| b.1)
 }
 
-fn bleeding(st: &FightState, a: ActorId) -> bool {
-    st.bodies.get(&a).is_some_and(|s| s.wounds.iter().any(|w| w.bleed_ml_min > 0.0))
+/// The aid has a wound of this fighter to treat (`rescue::aid_target`).
+fn treatable(st: &FightState, a: ActorId, kind: AidKind) -> bool {
+    st.bodies.get(&a).is_some_and(|s| aid_target(s, kind).is_some())
 }
 
 impl FightController for DefaultController {
@@ -88,10 +91,10 @@ impl FightController for DefaultController {
         // aid downed allies when no enemy is in reach
         if in_reach.is_none() {
             let downed = |o: &&MoveOption| o.kind == TargetKind::AllyDown;
-            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Tourniquet && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| bleeding(st, a))) {
+            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Tourniquet && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| treatable(st, a, AidKind::Tourniquet))) {
                 return mv(o);
             }
-            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Bandage && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| bleeding(st, a))) {
+            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Bandage && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| treatable(st, a, AidKind::Bandage))) {
                 return mv(o);
             }
             if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Drag) {
@@ -101,8 +104,11 @@ impl FightController for DefaultController {
         if let Some(o) = in_reach {
             return mv(o);
         }
-        if let Some(o) = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Approach)) {
-            return mv(o);
+        // a beast closes in only on prey it wants (above, s10 5.11); it approaches no other enemy
+        if !is_beast(st, who) {
+            if let Some(o) = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Approach)) {
+                return mv(o);
+            }
         }
         pick(&opts, MoveKind::Hold).and_then(mv)
     }

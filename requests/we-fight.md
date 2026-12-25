@@ -177,7 +177,83 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   water for his body and the sync clears his Under. It needs a water environment per position for the body step.
 - OPEN: `open_fight` gives a scene fight no fight places (`arena.places` is empty), so edge falls, exits, gaps and drags to a place do not occur
   in world scenes yet.
-- OPEN: items 2, 8, and the item 15 heat model (`heat_state` in we-checks).
+- RESOLVED in chunk r1-fight-records: items 2 and 8 (status below).
+- OPEN: the item 15 heat model (`heat_state` in we-checks).
 - OPEN: no production caller sets `FightEnv.blow_db` / `ambient_db`, so the loud-blow branch runs only in tests and in fights built outside a scene.
 - OPEN: in world scenes the world body's ColdShock, HandsNumb and ReleasedGrip events reach only `WorldEvent::BodyEvent`, not the fight (no lost
   reaction, no released grip), and beasts have no heat or cold model there (DECISIONS.md 38).
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
+
+- RESOLVED: item 2 (REQ-FIGHT-2). `CombatantInfo.hungry` and `CombatantInfo.eats: BTreeSet<DietItem>` (we-contracts
+  fight.rs, `DietItem::{Sapient, Species}`). `strike::wants_to_attack` reads them, and the options
+  and the resolver's beast-attack dispatch ask it per target. `FightCtx.beasts`, `BeastDrive` and `Prey` are gone. we-links fills them in
+  `open_fight` and refreshes them in `refresh_bodies` (a beast fed since is sated). Behaviour change: a beast closes in
+  with `beast_attack` only on prey it wants (hungry, in the diet, noticed), and the default controller lets no beast
+  approach; before, every scene beast did (every scene beast had a drive entry). Tests
+  `beast_hunger_and_diet_come_from_the_fighter_info`, `options::tests::a_hungry_beast_strikes_beyond_reach_only_at_its_prey`,
+  we-links `fight_info_carries_the_beast_drive`.
+  `eats` also has the fauna species of the beast's ecology row (`BeastInfo.prey`), not only persons.
+  `CombatantInfo.species_card: Option<SpeciesCard{run, swim}>` is filled from the fauna species
+  (`we_links::creatures::species_card`, DECISIONS.md 42) and read by `KernelPorts::species_can`. Tests
+  `the_species_card_refuses_moves_the_body_cannot_do`, we-links `a_beast_brings_its_prey_and_species_card_into_the_fight`.
+  The contract, the resolver and the we-links filling are done; no fight of the running world has a beast yet, see the next entry.
+- OPEN, owner we-world (follows from item 2; entry in requests/we-world.md): the running world admits no beast to a scene, so
+  `hungry`, `eats` and `species_card` hold a value only in tests. w3 3.4 wants the living creatures of the site inside the arena
+  admitted in FIGHT_KINDS. `Engine::open_scene` casts persons only and `Engine::admit` takes a `PersonId`;
+  `we_links::creatures::individual` has no production caller; nothing in production puts a creature into `WorldState.creatures`,
+  and its `Creature` record has no position.
+- RESOLVED: item 8 (REQ-FIGHT-8). `WeaponRecord.skill`, `contact_cm2` and `range_m: Option<f64>` (`is_ranged()`).
+  `kernel::record_of` fills them from the we-checks catalogue row. `FightCtx.ranged`, `RangedSpec` and
+  `KernelPorts::ranged_specs` are gone; the strike event's `ranged.max_range_m` is the record's `reach_m`. Test
+  `kernel_weapon_record_carries_the_catalogue_row`.
+- RESOLVED (we-checks round 4 item 4, REQ-CHECKS-4-LEDGER): `KernelPorts::strike_wound` uses `Judge::attack_logged`
+  into `KernelPorts.attacks` (a RefCell: ports answer through `&self`) and `resolve_damage_by_id`. `take_attacks`
+  hands the records over. Test `kernel_strike_logs_every_attack`.
+- FIXED (found by the ledger): a free strike used the key `("strike", m, att, def)` of the attacker's own strike at the
+  same foe in the same moment, so both blows rolled the same dice (one exchange, two blows). A free strike is now
+  keyed `("free_strike", m, att, def)`. Test `free_strike_is_its_own_exchange`.
+- CHANGED (we-body item 10): `rescue::aid` sends `Effect::Aid` only for the wounds the port's sheet changed, not for
+  every bleeding wound, and with the degree the port rolled (`AidResult.degree`). A failed aid's sheet is taken too.
+  Test `the_degree_of_an_aid_reaches_the_effect_and_the_sheet`. A dead patient gets no aid (`the_dead_get_no_aid`).
+- FIXED: `KernelPorts::aid` rolled surgery without a tool. Surgery needs one (we-checks skills table), so every aid of the bare
+  kernel port was `Impossible`. It now has the improvised tool of the body's rule; its quality is one constant for
+  we-body and we-fight, `we_checks::resolve::IMPROVISED_QUALITY`. Test `the_kernel_aid_gives_the_degree_it_rolled`.
+- FIXED: `KernelPorts::aid` had a rule of its own (every wound times 0.3 on a success, nothing on a failure, a tourniquet on the chest too)
+  while it returned the rolled degree. It now has the body's rule on sheets, moved here from we-links `aid_by_body_rule` (deleted), with the
+  factor from `we_checks::combat::bandage_bleed_factor`; `ScenePorts::aid` delegates to it. Test `the_kernel_aid_is_the_aid_rule_of_the_body`.
+- FIXED: a wound whose id the sheet already holds (a scene key used twice repeats the wound ids) was dropped, and the striker's still told.
+  It is not added and is the gap `fight.wound_id` now (DECISIONS.md 42). Test `a_wound_under_an_id_the_sheet_already_holds_is_a_gap`.
+- CHANGED, OWNER TO CONFIRM: an aid that treated a wound uses a consumed item up, after a failed check too; an aid that
+  treated none keeps it. Before, a failed bandage slowed the bleeding and stayed in the hand, so it could be tried again
+  every moment. The rule came from the workflow task of this chunk, not from an owner decision (DECISIONS.md 42, s10 5.10).
+  In a scene, we-links `run_moment` now removes what the fight used up; before, `sync_gear` brought it back every moment,
+  after a done aid too. The world gets it back broken at the close: `sync_gear` takes a broken bandage or tourniquet as a
+  plain thing, and `Engine::load_gear` does not bring a used item back with an owner who re-enters the scene or enters another one while it is
+  open. An act that moves the record of a used thing meanwhile does not bring it back either (`Engine::refresh_gear`). Tests
+  `a_failed_bandage_that_slowed_a_wound_changes_the_sheet_and_is_used_up`, we-links
+  `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`, `a_used_bandage_or_tourniquet_treats_nothing_in_a_later_scene`,
+  we-world `an_item_used_up_in_the_scene_does_not_come_back_with_its_owner`,
+  `a_thing_used_up_in_the_scene_does_not_come_back_with_its_record`.
+- DEVIATION, OWNER TO CONFIRM: a fight aid takes one moment. The wound is not pressed first for the 60 s / 30 s of s06 3.13, and the
+  helper's hands are not busy for that time (DECISIONS.md 42; open rest in requests/we-body.md item 10).
+- OPEN: no gear row, stock or craft gives a person a `bandage` or `tourniquet` item, so in the running world `rescue::aid` answers `no_item`
+  unless the item is supplied from outside; the aid path of a fight runs only in tests until then (details and the test wanted: requests/we-body.md item 10).
+- FIXED: a moment that fails after its fight keeps the attack records of its blows (`Engine::keep_attacks` also runs at the scene close). Test
+  we-world `a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows`.
+- CHANGED: `SNAPSHOT_FORMAT` 11 (crates/we-world/src/engine.rs, DECISIONS.md 42). Saves of format 10 and older are refused as a version mismatch (test
+  `a_snapshot_from_before_the_attack_ledger_is_a_version_mismatch`).
+- RESOLVED: goldens re-derived, 23 keys, with a reason per key in BLESS_LOG.md. The causes were isolated by running d33b4b3 with temporary switches:
+  - `SNAPSHOT_FORMAT` 10 -> 11 is the only cause for all 18 keys of golden/matrix.json, `genesis` and `after_30h` of golden/genesis.json and
+    `controlled_seed9` of golden/scenes.json: with only the constant put back to 10 they have main's values.
+  - `fight_scene_events` (171 -> 170) moves only by the `free_strike` dice key.
+  - `fight_seed12` moves by the format number, the `free_strike` key, the records kept in `WorldState.attacks` and the wound ids of the fight
+    (`WoundSpec.id`). With all four undone it has main's value; with fewer undone it did not in any combination that was run. With the free strike
+    under the key `strike` again, the ports' ledger was emptied before every blow, because it refuses two different records under one id.
+- FIXED: the default helper chose a tourniquet for a chest wound, or an aid for a limb already under a tourniquet, and was refused every moment.
+  He now asks `rescue::aid_target`, the rule of the aid port. Tests `the_default_helper_chooses_no_aid_without_a_wound_to_treat`, we-links
+  `a_default_helper_chooses_only_an_aid_that_has_a_wound_to_treat`.
+- OPEN (older than this chunk): `sync_gear` ignores the state of weapons and shields, so a broken one still fights.
+- FIXED: a catalogue weapon without a valid key was given the fist's key, and a beast's natural weapon without a record was
+  skipped. Both are gaps now. Tests `a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist`,
+  `a_natural_weapon_without_a_record_is_a_gap_and_not_skipped`.

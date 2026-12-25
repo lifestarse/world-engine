@@ -17,7 +17,7 @@ use crate::options::{fill_target, in_water};
 use crate::predicates::*;
 use crate::rescue::{aid, drag, drag_dest};
 use crate::shove::shove;
-use crate::strike::{beast_attack, strike};
+use crate::strike::{beast_attack, strike, wants_to_attack};
 use crate::turns::{budget, Budgets};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,7 +146,7 @@ fn effects_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId
         Op::Pos(a, xy) => place.filter(|_| st.arena.pos.get(a) != Some(xy)).map(|pl| Effect::Move { who: *a, to: we_contracts::effect::Location { place: pl, pos: Some(*xy) } }),
         Op::Wound(a, w) => {
             let new = st.bodies.get(a).is_some_and(|s| !s.wounds.iter().any(|x| x.id == w.id));
-            new.then_some(Effect::Wound { who: *a, wound: WoundSpec { part: w.part, kind: w.kind, severity: w.severity, bleed_ml_min: w.bleed_ml_min, dirty_water: w.dirty_water } })
+            new.then_some(Effect::Wound { who: *a, wound: WoundSpec { id: Some(w.id), part: w.part, kind: w.kind, severity: w.severity, bleed_ml_min: w.bleed_ml_min, dirty_water: w.dirty_water } })
         }
         Op::Cond(a, c, on, _) if c.as_str() == cond::PRONE => {
             let was = st.bodies.get(a).is_some_and(|s| has_cond(s, cond::PRONE));
@@ -362,13 +362,15 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
             continue;
         }
         match (k, mv.target.clone()) {
-            (MoveKind::Strike, Some(TargetRef::Actor(d))) => {
-                if is_beast(&snap, a) && ctx.beasts.contains_key(&a) {
-                    hits.extend(beast_attack(&cx, &snap, a, d, &mut b));
-                } else {
+            (MoveKind::Strike, Some(TargetRef::Actor(d))) => match wants_to_attack(&cx, &snap, a, d) {
+                Known::Value(true) => hits.extend(beast_attack(&cx, &snap, a, d, &mut b)),
+                Known::Value(false) => hits.extend(strike(&cx, &snap, a, d, &mut b, false)),
+                Known::Gap(g) => {
+                    // whether it hunts is unknown: told as a gap, and the ordered blow is a plain strike
+                    hits.push(gap_ev(&cx, &g, Some(a)));
                     hits.extend(strike(&cx, &snap, a, d, &mut b, false));
                 }
-            }
+            },
             (MoveKind::Shove | MoveKind::Press, Some(TargetRef::Actor(d))) => shoves.entry((d, k == MoveKind::Press)).or_default().push(a),
             (MoveKind::Grab, Some(t)) => hits.extend(grab(&cx, &snap, a, &t, mv.target_kind)),
             (MoveKind::Wrest, Some(TargetRef::Item(i))) => hits.extend(wrest(&cx, &snap, a, i)),

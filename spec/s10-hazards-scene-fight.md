@@ -291,6 +291,8 @@ enum PlaceKind { Ground, Water, Edge, Door, Gap, Exit }
 struct FighterInfo { kind: FighterKind /*Person|Beast*/, width_m: Option<f64>, species: Option<SpeciesId>,
                      species_card: Option<SpeciesCard>, age: Option<f64>, natural: Vec<WeaponRec>,
                      buoyancy_n: Option<f64>, hungry: bool, eats: Vec<DietItem> }
+struct SpeciesCard { run: bool, swim: bool }   // the answers to the species needs of 5.2 for this body, by s03 3.34
+                                               // (DECISIONS 42); None = nothing refused
 struct Gear { hands: Vec<Option<ItemId>> /*len 2 for humans*/, worn: Vec<ArmorRec>, carried: Vec<ItemId> }
 struct Item { kind: ItemKind /*Weapon|Shield|Bandage|Tourniquet|Thing*/, weapon: Option<WeaponRec>,
               mass_kg: f64, wet_mass_kg: Option<f64>, width_m: Option<f64>, pos: Option<[f64; 2]>, consumed: bool }
@@ -809,7 +811,8 @@ Loading a snapshot whose format ≠ 1 or key ≠ place_key is an error. Ground p
 - `willing`: able and none of {Fled, Captive, Surrendered, Out, Drowned}. Panic alone is NOT an exit.
 - enemies/allies: by side, sorted by id, only ids with sheets.
 - `wielded`: first hand item with a weapon record; else beast → its natural weapon with max mass·speed² (ties by
-  name; none → gap); else the physics fist record (WEAPONS["fist"], p6; test fake: 2.5 kg, 8 m/s, 40 cm2, reach 0.7 m).
+  name; none → gap; one of them without a record → gap, the others are not used in its place); else the physics fist
+  record (WEAPONS["fist"], p6; test fake: 2.5 kg, 8 m/s, 40 cm2, reach 0.7 m).
 - `free_hands`: None slots in hands; no gear record → 2 (person) / 0 (beast). reach = wielded.reach_m; arm reach =
   fist reach (beast: natural weapon reach).
 - `reaction_ms` = base_reaction_ms · cap_reaction(healthy sheet)/max(cap_reaction(now), 1e-9).
@@ -860,7 +863,8 @@ grabbed, condition grabbed, or any other's grab targets you); press needs a form
 **Candidates** (sorted by id): enemy — alive, not Out/Fled (approach: in arena.pos and beyond reach); ally_up — able and
 not down; ally_down — alive and down (not able, prone, or Under) and not Out; place — breach only gap places,
 withdraw/flee only exit/ground/gap, free-slot moves require no alive non-Out body within r_m; item — wrest: held by
-someone else; others: lying (has pos) or keep own; door — door places. Distance filters: reach-moves d ≤ reach;
+someone else; others: lying (has pos) or keep own; door — door places. Distance filters: reach-moves d ≤ reach,
+except the strike of a beast at prey it wants to attack (5.11), which has no distance limit;
 adjacent-moves d ≤ arm reach (d to the holder for wrest; own held item with no pos skips the check); keep only the
 currently held target. `options(actor)` → [(key, target, kind, cost tags)] by key.
 
@@ -880,8 +884,8 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    frozen, dived); surrender → Surrendered; signal → event; stand → stand_up port (costs half the round's movement),
    remove prone if it worked. Any guard move except freeze clears Frozen.
 3. **strike** on a frozen snapshot with a shared per-moment reaction budget map: order over chosen ∪ forced; forced
-   Escape → escape(captive, holder, kept = holder chose keep on the captive); strike → beast_attack (beasts) or
-   strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
+   Escape → escape(captive, holder, kept = holder chose keep on the captive); strike → beast_attack (a beast
+   at prey it wants to attack, 5.11) or strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
 4. **wounds**: apply all hit ops at once (mutual strikes both land). A grab of a Surrendered body adds Captive.
 5. **shock** (order): newly dead by the sheet (a mortal wound, the blood share) → Dead + Out (event died). Wounded
    this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who): faint/collapse → Fainted + prone (events
@@ -967,8 +971,11 @@ held_fast, legs_ran, shoved_back, knocked_down.
    perceive point has run passes none and takes the second branch.
 5. Defense = parry (weapon or shield in hand, not rear) else dodge; only if aware, defender able, not Frozen, and one
    reaction can be spent from its budget (budget lazily = state turn or start_turn).
-6. `strike_wound(att, def, weapon, key("fight","strike",m,att,def), defense, anticipated = aware, advantage 0,
-   disadvantage 0, defense_disadvantage = (flank && defense) ? 1 : 0, armor = worn, env, distance)` — physics (p6).
+6. `strike_wound(att, def, weapon, key("fight", free ? "free_strike" : "strike", m,att,def), defense,
+   anticipated = aware, advantage 0, disadvantage 0, defense_disadvantage = (flank && defense) ? 1 : 0, armor = worn,
+   env, distance)` — physics (p6).
+   A free strike has its own key, because the same attacker may also strike the same foe in this moment, and two blows
+   must not share one roll. Every blow is one record of the attack ledger (p6 8.1), kept in the world state (DECISIONS 42).
 7. Events: hit / free_strike with ops = sheet diff (new wounds by id, conditions added/removed) + optional striker
    self-wound (bare fist on hard armour); one wound event per new wound (part, kind, severity); else miss, or
    parried/dodged if a defense was used and the attack roll itself succeeded. Data: weapon, item, side, aware,
@@ -1045,14 +1052,20 @@ Test: displacement(140 N, 70 kg, 1 s) = 1.0 m; 3 pushers' force equals the sum; 
   (ties dice); drag_plan speed for prefixes k = 1..n → drag_assist when the speed increases, else drag_redundant;
   full-team speed ≤ 0 → drag_failed{too_heavy}. Step = min(left, speed·step_s); carriers move by the same vector.
   Arrived and dry (or exit) → dragged (+Out at exit, clear Under, carried pairs); else drag_moved{moved_m}.
-- aid: needs the item (hands or carried) and arm reach (unless self); port aid → whole sheet replaced (bleeding of old
-  wounds changes); consumed item removed.
+- aid: needs the item (hands or carried), a living patient and arm reach (unless self); port aid → whole sheet replaced
+  (bleeding of old wounds changes), on a failed check too: a failed bandage still slows the bleeding by the factor of
+  its degree (s06 3.13). Every changed wound gives an Aid effect with the degree of the check. A consumed item is
+  removed when the aid treated a wound, on a failed check too; an aid that changed no wound keeps it.
+  A sheet changed by a failed aid without a degree → gap `fight.aid.degree`. The aid takes one moment, without the
+  pressing time of s06 3.13 (deviation, DECISIONS 42).
 
 ### 5.11 Beast attack
 
 wants_to_attack: info.hungry, both able, prey kind (Sapient for persons, else species) in diet, prey noticed
 (percepts or passive_attention). choose_prey: nearest wanting prey of another side (ties dice). Attack: event
-beast_attack; if beyond reach, move up to turn.move_m toward prey (to reach distance); strike if then in reach.
+beast_attack; if beyond reach, move up to turn.move_m toward prey (to reach distance); strike if then in reach. Only a
+beast that wants to attack this target attacks so; its strike at any other enemy (it is not hungry, the target is not in
+its diet or not noticed) is a plain strike (5.5) within reach, with no closing in (DECISIONS 42).
 
 ### 5.12 Outcome
 
@@ -1365,8 +1378,8 @@ Fight:
   scene simulation is "precise" for hazards as well, not only cue words.
 - **NPC autonomy** [NEW]: a default `FightController` (utility: threat, morale, wounds, distance to exit, allies down)
   chooses moves for non-controlled fighters: flee when morale panic or vital ≥ shock; drag/bandage downed allies when
-  no enemy within reach; strike the nearest enemy in reach; approach otherwise; surrender when alone, wounded and
-  enemies ≥ 2. External controllers override per fighter.
+  no enemy within reach; strike the nearest enemy in reach; approach otherwise (a beast does not approach; it closes in
+  only on prey it wants, 5.11); surrender when alone, wounded and enemies ≥ 2. External controllers override per fighter.
 - **Scene NPC behaviour** [NEW]: replace pure random walk for minds with schedule-driven goals from the society
   subsystem (home/work/market), keeping random walk for fauna; predators stalk prey within sight.
 - **Event time**: all hazard events carry `AbsMinute` start and duration; consumers query intervals.

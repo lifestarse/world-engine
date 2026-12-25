@@ -129,13 +129,15 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   (DONE since: see the r1-fight-ports status at the end.)
 - CombatantInfo hungry/eats (we-fight 2): we-links fight.rs:311, we-fight tests.
 - WeaponRecord range/contact/skill (we-fight 8): we-fight kernel.rs:333, stub.rs:61/65, tests.
+  (Both DONE since, with `CombatantInfo.species_card`: see the r1-fight-records status at the end.)
 - SpeciesProfile mass/sexes (we-cosmos 3), PlanetConditions.hydrothermal_vents (we-cosmos 4): literals in
   we-cosmos species.rs:265/326/536, service.rs:411, we-society engine.rs:1008/1033.
 - Place.key / Address, Percept.dist_m / place (we-space 2-5, 7, 8): many literals in we-links, we-space,
   we-perception, we-world, we-environ.
 - Port signatures (we-fight 4/6, we-body 10, we-cosmos 1/2/6, we-society 1/2/9/12): FightPorts, PlanetCosmos,
   Life and Society are implemented in we-fight, we-links, we-cosmos and we-society; changing a method is breaking.
-  (we-fight 4/6 DONE since: see the r1-fight-ports status at the end. The others stay open.)
+  (we-fight 4/6 and we-body 10 DONE since: see the status of r1-fight-ports and r1-fight-records at the end. The others
+  stay open.)
 
 ## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
 
@@ -164,9 +166,8 @@ requests/we-links.md.
 - RESOLVED: we-fight 15, contract part - `scales::Airway{Open, Water, Compressed}` in `PlaceEnv.airway`. `FightStatus::Dead`
   exists since round 2. The heat model of item 15 is a we-checks request and stays open in requests/we-fight.md.
 - DECIDED: we-fight 7 - no op list on `FightEvent` (DECISIONS.md 37), so no contract change.
-- OPEN, not touched by this chunk: the rest of the "Not done here" list, including `CombatantInfo` hungry/eats (we-fight 2),
-  `WeaponRecord` range/contact/skill (we-fight 8), and the port signatures of we-body 10, we-cosmos 1/2/6 and
-  we-society 1/2/9/12.
+- OPEN, not touched by this chunk: the rest of the "Not done here" list, including the port signatures of we-cosmos 1/2/6
+  and we-society 1/2/9/12. (we-fight 2, we-fight 8 and we-body 10: see the next status.)
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
@@ -190,3 +191,15 @@ Of the "Not done here" list in the v2 section:
   `SocietyEngine::try_*` methods until the port returns a `Result`);
   `FightPorts` (we-fight 4/6); we-body 10; and the other entries of that list.
 - Remaining limit: `BodyDraft.sex` is still the two-valued `Sex`, although the profile names the species' own sex system.
+
+## Integration v3 round 1 status (2026-12-25, chunk r1-fight-records)
+
+Decision: DECISIONS.md 42. The we-fight and we-links side is in requests/we-fight.md and requests/we-body.md.
+
+- RESOLVED: we-fight 2 - `CombatantInfo.{hungry, eats, species_card}`, `DietItem`, `SpeciesCard{run, swim}` (test
+  `combatant_info_carries_hunger_diet_and_species_card`). The contract part is done; the running world admits no beast to a
+  scene yet, so the three fields hold a value only in tests (OPEN in requests/we-world.md, chunk r1-fight-records, w3 3.4).
+- RESOLVED: we-fight 8 - `WeaponRecord.{skill, contact_cm2, range_m}` and `is_ranged()` (test `weapon_record_range_makes_it_ranged`).
+- RESOLVED: we-body 10, contract part - `AidResult.degree` and `Effect::Aid{degree}` instead of `ok` (tests
+  `aid_result_carries_the_degree_of_the_check`, `aid_carries_the_degree_of_the_check`). The signature of `FightPorts::aid` is unchanged. `WoundSpec.id: Option<WoundId>` keeps the id a wound
+  has at its source, so an `Effect::Aid` of the same batch finds it (test `a_wound_carries_the_id_its_source_gave`).

@@ -1562,6 +1562,8 @@ pub struct WorldState {
     pub agenda: Agenda<Wake>,
     pub gaps: GapLog,
     pub lod: Table<PersonId, Lod>,
+    pub attacks: AttackLedger,                     // we-checks: one record per blow of the scene fights, taken from the scenes
+                                                   //   by we-world, never pruned (DECISIONS.md 42); absent while empty
 }
 pub struct Person {                                // one aggregate across all tiers (s07 8.1, w1 8.5)
     pub core: PersonCore,                          // species, sex, born, origin, home site, lifespan draw key

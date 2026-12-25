@@ -269,6 +269,35 @@ pub struct CombatantInfo {
     pub natural_weapons: Vec<WeaponKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buoyancy_n: Option<f64>,
+    /// s10 2.8 FighterInfo.hungry: a beast that hunts now (s10 5.11 wants_to_attack). A hungry beast
+    /// closes on its prey before it strikes; any other enemy it strikes only in reach.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hungry: bool,
+    /// s10 2.8 FighterInfo.eats: what a beast preys on (s10 5.11 "prey kind in diet").
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub eats: BTreeSet<DietItem>,
+    /// s10 2.8 FighterInfo.species_card: what the species' body can do in a fight; None = every move is
+    /// allowed (s10 5.2 actor gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species_card: Option<SpeciesCard>,
+}
+
+/// What the body of a species can do in a fight (s10 2.8 FighterInfo.species_card): the `species can run`
+/// and `can swim` needs of the move catalog (s10 5.2), answered by the capability rules of s03 3.34.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeciesCard {
+    pub run: bool,
+    pub swim: bool,
+}
+
+/// One entry of a beast's diet (s10 2.8 DietItem).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DietItem {
+    /// Persons (the "Sapient" of the diet lists).
+    Sapient,
+    Species(SpeciesId),
 }
 
 /// Gear of a combatant.
@@ -655,6 +684,9 @@ pub struct AidResult {
     pub sheet: ActorSheet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::actions::CodeKey>,
+    /// The rolled degree of the helper's check; None = the aid needed no check or was not possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<Degree>,
 }
 
 /// Load to drag.
@@ -731,10 +763,26 @@ pub struct MoraleResult {
 #[serde(deny_unknown_fields)]
 pub struct WeaponRecord {
     pub key: WeaponKey,
+    /// The skill the weapon is used with (s10 2.8 WeaponRec.skill).
+    pub skill: SkillId,
     pub mass_kg: f64,
     pub speed_m_s: f64,
+    /// Striking surface, cm2 (s10 2.8 WeaponRec.contact_cm2).
+    pub contact_cm2: f64,
+    /// Longest strike distance, m: the melee reach, or the maximum range of a missile weapon.
     pub reach_m: f64,
+    /// Effective range of a missile weapon, m (s10 2.8 WeaponRec.range_m); None = melee (s10 5.5 step 1:
+    /// a weapon without range_m is out of reach beyond reach_m). A missile weapon does not engage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_m: Option<f64>,
     pub kind: WoundKind,
+}
+
+impl WeaponRecord {
+    /// A missile weapon (it has an effective range).
+    pub fn is_ranged(&self) -> bool {
+        self.range_m.is_some()
+    }
 }
 
 /// The ports of the fight resolver (s01 3.13 PORT_SIGNATURES). Every method is deterministic in its
@@ -789,6 +837,8 @@ pub trait FightPorts {
     /// of its saves (keyed by the fight).
     fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult>;
     fn species_can(&self, info: &CombatantInfo, action: &MoveKey, age_years: f64) -> (bool, Option<crate::actions::CodeKey>);
+    /// All the natural weapons of the fighter, or an empty list when one of them has no record; the caller
+    /// then asks `weapon` for each key, which gives the gap.
     fn natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord>;
 }
 
@@ -852,6 +902,52 @@ mod tests {
         let pe = PlaceEnv::default();
         assert_eq!((pe.posture, pe.airway), (Posture::Stand, Airway::Open));
         assert_eq!(BodyEnvEventKind::from_key("surfaced"), Some(BodyEnvEventKind::Surfaced));
+    }
+
+    #[test]
+    fn combatant_info_carries_hunger_diet_and_species_card() {
+        let eats: BTreeSet<DietItem> = [DietItem::Sapient, DietItem::Species(SpeciesId(7))].into_iter().collect();
+        let shark = CombatantInfo { kind: CombatantKind::Beast, width_m: None, species: Some(SpeciesId(9)), natural_weapons: vec![], buoyancy_n: None, hungry: true, eats, species_card: Some(SpeciesCard { run: false, swim: true }) };
+        let j = serde_json::to_string(&shark).unwrap();
+        assert!(j.contains(r#""species_card":{"run":false,"swim":true}"#), "{j}");
+        assert_eq!(serde_json::from_str::<CombatantInfo>(&j).unwrap(), shark);
+        // a record written before these fields reads as not hungry, no diet, no card, and is written back unchanged
+        let old = r#"{"kind":"beast"}"#;
+        let info: CombatantInfo = serde_json::from_str(old).unwrap();
+        assert!(!info.hungry && info.eats.is_empty());
+        assert_eq!(info.species_card, None);
+        assert_eq!(serde_json::to_string(&info).unwrap(), old);
+        // a card answers both needs and nothing else
+        assert!(serde_json::from_str::<SpeciesCard>(r#"{"run":true}"#).is_err());
+        assert!(serde_json::from_str::<SpeciesCard>(r#"{"run":true,"swim":true,"fly":true}"#).is_err());
+    }
+
+    #[test]
+    fn weapon_record_range_makes_it_ranged() {
+        let bow = WeaponRecord { key: WeaponKey::new("bow").unwrap(), skill: SkillId::ARCHERY, mass_kg: 0.06, speed_m_s: 55.0, contact_cm2: 0.3, reach_m: 220.0, range_m: Some(60.0), kind: WoundKind::Pierce };
+        let j = serde_json::to_string(&bow).unwrap();
+        let back: WeaponRecord = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, bow);
+        assert!(back.is_ranged());
+        let club = WeaponRecord { key: WeaponKey::new("club").unwrap(), skill: SkillId::MELEE, reach_m: 1.0, range_m: None, kind: WoundKind::Blunt, ..bow };
+        let j = serde_json::to_string(&club).unwrap();
+        assert!(!j.contains("range_m"), "{j}");
+        let back: WeaponRecord = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, club);
+        assert!(!back.is_ranged());
+    }
+
+    #[test]
+    fn aid_result_carries_the_degree_of_the_check() {
+        let sheet = ActorSheet { actor: p(1), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
+        let rolled = AidResult { done: true, sheet, reason: None, degree: Some(Degree::Great) };
+        let j = serde_json::to_string(&rolled).unwrap();
+        assert!(j.contains(r#""degree":"great""#), "{j}");
+        assert_eq!(serde_json::from_str::<AidResult>(&j).unwrap(), rolled);
+        let unrolled = AidResult { degree: None, ..rolled };
+        let j = serde_json::to_string(&unrolled).unwrap();
+        assert!(!j.contains("degree"), "{j}");
+        assert_eq!(serde_json::from_str::<AidResult>(&j).unwrap(), unrolled);
     }
 
     fn parse_fight_event(s: &str) -> FightEvent {

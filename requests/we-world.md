@@ -453,3 +453,14 @@ Read from the code only; nothing of this was built or run yet.
 - DONE: the builder half of item 4 - `Engine::load_actor` seats the cast and admits later arrivals through
   `we_links::population::actor_of`, and passes on the gap of a species the biosphere does not list. OPEN: folding the scene body state back into
   `we_body::Body` at close.
+
+## Integration v3 round 1 status (2026-12-25, chunk r1-fight-records)
+
+- OPEN (spec w3 3.4, found while closing REQ-FIGHT-2): beast admission is missing, so no beast can be in a scene or a fight of the running world.
+  w3 3.4 wants, in FIGHT_KINDS (Fight, Water, Chase), each living creature of the site inside the arena bounds admitted, sorted by id, with the
+  mass of its fauna species (missing mass: gap `body.beast: no species mass`, and the beast is skipped). Today `Engine::open_scene` refuses any
+  cast that is not a person ("only persons can be cast"), `Engine::admit` takes a `PersonId`, `we_links::creatures::individual` has no production
+  caller, and `WorldState.creatures` has no production source (only a we-sim test inserts into it). `we_sim::state::Creature` also has no position,
+  which the arena-bounds test needs. Until this is done the beast fields of `CombatantInfo` (`hungry`, `eats`, `species_card`; DECISIONS.md 42,
+  requests/we-fight.md item 2) hold a value only in tests. Test wanted: a world with a living hungry predator of the site inside the arena; a Fight
+  scene opened there has it among its actors, with `hungry`, `eats` and `species_card` filled in the fight info.

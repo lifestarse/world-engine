@@ -6,11 +6,11 @@
 use crate::config::LinkConfig;
 use crate::ids::{ActionId, FireId, LinkId, PortFail, Target};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::body::{Clothing, Wound};
 use we_contracts::effect::Effect;
 use we_contracts::env::EnvPoint;
-use we_contracts::fight::{ActorSheet, FightState};
+use we_contracts::fight::{ActorSheet, FightState, SpeciesCard};
 use we_contracts::keys::{GroupId, ItemId, LangId, PlaceId, SideId, SpeciesId, WeaponKey, ZoneId};
 use we_contracts::perception::Percept;
 use we_contracts::scales::{Breath, FearState, Feel, ItemKind, ItemState, LangLevel, Light, PersonSlot, PlaceKind, Posture, SceneKind, Volume};
@@ -59,7 +59,13 @@ pub struct NeedsSnap {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BeastInfo {
     pub species: Option<SpeciesId>,
+    /// What its body can do in a fight (s10 2.8 species_card); None = its species is unknown.
+    #[serde(default)]
+    pub card: Option<SpeciesCard>,
     pub carnivore: bool,
+    /// The species of its diet (s10 2.8 eats); plants are no species of the fauna.
+    #[serde(default)]
+    pub prey: BTreeSet<SpeciesId>,
     pub eats_humans: bool,
     /// Minute until which the beast is fed (hungry = alive and full_min <= minute).
     pub full_min: i64,
@@ -596,6 +602,11 @@ pub struct Scene {
     /// Battle background noise sources (perception link).
     pub bg_sources: Vec<we_contracts::perception::BgSound>,
     pub fight_facts: Vec<RawFightFact>,
+    /// Attack records of the fight moments not yet taken by the world (p6 8.1: the engine's attack
+    /// ledger; the world layer moves them into `WorldState.attacks` after every resolved moment and
+    /// when the scene closes).
+    #[serde(default, skip_serializing_if = "we_checks::combat::AttackLedger::is_empty")]
+    pub attacks: we_checks::combat::AttackLedger,
     /// Every event of the scene (end rule "event").
     pub events: Vec<SceneEvent>,
     /// Effects for the world, applied by the world layer at moment or scene end.
@@ -654,6 +665,7 @@ impl Scene {
             processes: Default::default(),
             bg_sources: vec![],
             fight_facts: vec![],
+            attacks: Default::default(),
             events: vec![],
             effects: vec![],
             diag: vec![],

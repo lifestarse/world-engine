@@ -81,7 +81,8 @@ pub enum SimEvent {
     RolledUp { site: SiteId, days: u32, population: (u64, u64), net_cash: i64 },
     /// An effect of a store outside we-mind was applied by the router (items, posture, aid, place states, traces, transit).
     Applied { owner: String, effect: Box<Effect> },
-    /// An effect whose owning store lives above this crate's reach was routed to the scene layer unchanged.
+    /// An effect this crate did not apply: its owning store lives above this crate's reach, or the store here
+    /// did not take it (no body, no such wound, a tourniquet off a limb). Passed on unchanged.
     Routed { owner: String, effect: Box<Effect> },
     /// An offence was recorded as a raw case.
     Offence { case: u32, actor: PersonId },

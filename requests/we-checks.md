@@ -96,3 +96,26 @@ the type or implement `Ord` by `value()` before other crates start sorting by de
   `combat::advance_bleeding` loses no blood from a limb wound under a tourniquet. `validate` refuses an entry with no
   matching wound, or `healed` outside 0..=1. we-body can now fill `wound_care` in `actor_sheet` and stop baking healing and
   tourniquets into the body. `caps::bake` is still needed for state, old wounds and shock.
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
+
+- RESOLVED: item 4, provenance (REQ-CHECKS-4-LEDGER). we-fight `KernelPorts::strike_wound` now calls `attack_logged`
+  and `resolve_damage_by_id`. The records go from the ports to `Scene.attacks` (we-links `run_moment`), and then into
+  `WorldState.attacks` after every resolved scene moment and when the scene closes (we-world `Engine::keep_attacks`), so a
+  moment that fails after its fight keeps the records of its blows. A clash under one id is a gap
+  (`fight.attack_ledger` / `world.scene.attack_ledger`), never dropped silently. Its subject names the scene key, the blow (attack id,
+  attacker, defender) and the digest of the refused record, so each refused record has its own row. The world ledger is saved with the
+  state (skipped while empty, so worlds without a fight keep their bytes). Tests: we-fight
+  `kernel_strike_logs_every_attack`, we-links `fight_moments_log_their_attacks` and
+  `every_attack_record_the_scene_refuses_is_a_gap_that_names_its_blow`, we-world `every_refused_attack_record_is_a_gap_that_names_its_blow`,
+  `the_attack_ledger_is_kept_and_reopens` (replay and snapshot reopen give the same records and fingerprint) and
+  `a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows` (crates/we-world/src/scene.rs).
+  `Engine::close_scene` takes the records before it applies the scene's queued effects, so the wounds and the records of a
+  failed moment reach the world together. The ledger is one of the reasons for we-world `SNAPSHOT_FORMAT` 11 (DECISIONS.md 42):
+  a format-10 save would open with an empty ledger although fights came before it, so it is refused as a version mismatch.
+  Open: a repeated `SceneSpec.key` repeats the dice and the `AttackId`s, because `open_scene` does not refuse it. A second
+  fight of the same people under it then ends in the gap `world.scene.attack_ledger` where its records differ
+  (DECISIONS.md 42). A wound whose id the sheet still holds from the first fight is not added and is told as the gap `fight.wound_id`
+  (we-fight `strike`, test `a_wound_under_an_id_the_sheet_already_holds_is_a_gap`). Refusing a used key would be an owner decision.
+  Open: the ledger grows by one record per blow and is never pruned. A retention rule (for example dropping records
+  of closed scenes once their damage is in the log) would be an owner decision.

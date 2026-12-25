@@ -768,8 +768,8 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
   body takes no part in the fight's moments (DECISIONS 38).
 * **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach, by the fight's
   release rule: the last body hold also ends the captive's Grabbed status and condition, and the world hears it.
-* **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, eats, hungry = alive ∧
-  full_min ≤ minute, mass_kg, weapons}` and hide armour into `gear.worn`; beasts missing from arena are placed from creature metres
+* **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, species_card, eats, hungry = alive ∧
+  full_min ≤ minute, mass_kg, weapons}` (eats = the fauna species of the diet, plus sapient for a man-eater; card: DECISIONS 42) and hide armour into `gear.worn`; beasts missing from arena are placed from creature metres
   (`from_scene`, clamped).
 * **link_creatures:** creature body = `anatomy.individual(fauna_of(seed, ANIMALS, g, t_mean, flyers)[sp], seed, id, age, human_mass)`;
   place temperature: open scene ground t_c else point t_mean. Human population params (heredity by country, nutrition by food_months,

@@ -74,10 +74,15 @@ pub struct ThingSpec {
     pub state: ItemState,
 }
 
-/// A wound to inflict (the body crate allocates the wound id).
+/// A wound to inflict.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WoundSpec {
+    /// The id the wound already has at its source (a fight: the id on the fighter's sheet), so that a later
+    /// effect of the same batch, such as `Effect::Aid`, names the same wound. None = the world's body gives
+    /// it a free one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<WoundId>,
     pub part: Option<BodyPart>,
     pub kind: WoundKind,
     pub severity: u8,
@@ -151,7 +156,9 @@ pub enum Effect {
     Thing { from: Party, to: Party, good: GoodId, count: i32 },
     Tie { a: PersonId, b: PersonId, scale: TieScale, delta: i8 },
     Wound { who: ActorId, wound: WoundSpec },
-    Aid { who: ActorId, wound: WoundId, kind: AidKind, ok: bool },
+    /// First aid to a wound. `degree` = the degree of the helper's check (`Success` for an aid without a
+    /// check), so that the world body applies the same factor as the fight sheet.
+    Aid { who: ActorId, wound: WoundId, kind: AidKind, degree: Degree },
     Learn { who: PersonId, fact: FactRef, source: KnowSource },
     /// Acquaintance.
     Known { who: PersonId, whom: PersonId },
@@ -422,6 +429,35 @@ mod tests {
         let learn = Effect::Learn { who: PersonId(1), fact: FactRef { fact: FactId::new("x.y").unwrap(), value: SimpleValue::int(1), topic: None }, source: KnowSource { kind: MemorySource::Heard, from: None } };
         assert!(learn.check().is_err());
         assert_eq!(learn.owner(), StoreOwner::Perception);
+    }
+
+    #[test]
+    fn a_wound_carries_the_id_its_source_gave() {
+        let cut = |id: Option<WoundId>| Effect::Wound { who: ActorId::Person(PersonId(2)), wound: WoundSpec { id, part: Some(BodyPart::Chest), kind: WoundKind::Cut, severity: 2, bleed_ml_min: 5.0, dirty_water: false } };
+        // without an id the row is the old one, both ways
+        let old = r#"{"wound":{"who":{"person":2},"wound":{"part":"chest","kind":"cut","severity":2,"bleed_ml_min":5.0}}}"#;
+        assert_eq!(serde_json::to_string(&cut(None)).unwrap(), old);
+        assert_eq!(serde_json::from_str::<Effect>(old).unwrap(), cut(None));
+        let j = serde_json::to_string(&cut(Some(WoundId(7)))).unwrap();
+        assert!(j.contains(r#""wound":{"id":7,"part""#), "{j}");
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), cut(Some(WoundId(7))));
+    }
+
+    #[test]
+    fn aid_carries_the_degree_of_the_check() {
+        let aid = Effect::Aid { who: ActorId::Person(PersonId(2)), wound: WoundId(7), kind: AidKind::Bandage, degree: Degree::Great };
+        assert_eq!((aid.owner(), aid.kind()), (StoreOwner::Body, "aid"));
+        assert!(aid.check().is_ok());
+        let j = serde_json::to_string(&aid).unwrap();
+        assert_eq!(j, r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great"}}"#);
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), aid);
+        // The old form has no degree: it is refused, never read as a guessed degree.
+        let old = r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","ok":true}}"#;
+        let err = serde_json::from_str::<Effect>(old).unwrap_err().to_string();
+        assert!(err.contains("missing field `degree`"), "{err}");
+        // `Effect` does not deny unknown fields: next to a degree a stray `ok` is ignored, it decides nothing.
+        let both = r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great","ok":false}}"#;
+        assert_eq!(serde_json::from_str::<Effect>(both).unwrap(), aid);
     }
 
     #[test]
