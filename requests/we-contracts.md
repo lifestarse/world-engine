@@ -116,7 +116,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
-- RESOLVED (integration v3 round 1, branch fix/r1-act-facts-fields): BodyCaps / ActFacts / EntityFacts / ActFrame
+- RESOLVED (merge fb45ab9, integration v3 round 1, branch fix/r1-act-facts-fields): BodyCaps / ActFacts / EntityFacts / ActFrame
   fields (we-acts 1). `BodyCaps` has `manual`, `mouth_free`, `slots` and `speed_m_s`, `ActFacts`
   has `consent`, `EntityFacts` has `item_kind`, and `ActFrame.unbound` is `Vec<Unbound>` (a name with its role).
   we-world `act_facts_without` (through `own_facts`) fills them, except `consent`, for which the world has no record. See the chunk section of

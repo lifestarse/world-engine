@@ -78,6 +78,8 @@ The element ports remain a contract to the fire, water and hazard subsystems. `e
 
 ## Integration v3 round 1 (chunk r1-act-facts-fields)
 
+Merged into main in fb45ab9 (2026-12-25): items 8 and 10 (spec-acts:ACTS-2) are RESOLVED, item 5 (REQ-ACTS-MAT-5) is only PARTLY RESOLVED, its open parts are listed below; `wecargo test --workspace --no-fail-fast` on the merged tree: 3324 passed, 0 failed, 3 ignored.
+
 - PARTLY RESOLVED: item 5 (REQ-ACTS-MAT-5), without attachments on `EntityFacts`. Edge quality, the item's own example, is covered only in part (next bullet). The world item record (`we_contracts::items::Item`) has no field for food state, material, form or tool quality; what it holds that these engines read is spec, kind, state, mass, grips, owner and where the thing is. The food and craft engines get these from the typed staging (merge 7c12c6e), derived from the record and the family tables. Evidence (functions of we-world `dispatch/typed.rs` unless named otherwise):
   - Food state: `food_of` (the state the world keeps in `ActsExt.food`, else the fresh state of the spec in the food table; a record that says broken is at least spoiled), staged as `FoodThing.food` by `food_typed`.
   - Food tools: the tool row by spec, `None` for a broken item (`food_typed`). `FoodThing.grips` is the hands that hold the thing, so a two-handed tool in both hands is usable for the act.
