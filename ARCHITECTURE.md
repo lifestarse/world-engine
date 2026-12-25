@@ -1950,8 +1950,12 @@ Workspace level (`we-world/tests`, `we-cli/tests`):
 
 6. **Determinism goldens.** `tests/golden/*.json`: for a small matrix of (seed, genesis, script) the world
    fingerprint after genesis, +1 day, +30 days, +1 year, +1000 years, and after a scripted scene. Regenerate
-   with `WE_BLESS=1`; a diff must be explained in the commit. Same matrix must match on x86_64 and aarch64
-   and in debug and release.
+   one golden per run with `WE_BLESS=1 WE_BLESS_ONLY=<test name> WE_BLESS_REASON="<why>"`: the harness logs
+   each changed key with the reason in `BLESS_LOG.md`, and `golden_log.rs` fails on a value that is not the
+   latest one logged for its key. The harness refuses a bless without a test name or a reason, and any
+   `WE_BLESS` under CI; `scripts/check.sh` refuses `WE_BLESS` too. Same matrix must match on x86_64 and
+   aarch64 and in debug and release: the `default` and `release-goldens` stages of `scripts/check.sh` compare
+   the two profiles with the same json files; nothing checks aarch64 yet.
 7. **Step-size independence.** `advance(10 y)` equals `4 x advance(2.5 y)`; a day equals 1440 one-minute steps
    (outside scenes).
 8. **Replay.** Run with a scripted controller, save, reload, compare fingerprints; replay the log from a kept
@@ -1966,10 +1970,21 @@ Workspace level (`we-world/tests`, `we-cli/tests`):
     places, every death emitted once, no gap code of class "must not happen".
 
 Lints for every crate (`[workspace.lints]`): `unsafe_code = forbid`, clippy `disallowed-types` (HashMap,
-HashSet), `disallowed-methods` (std float transcendentals, `f64::mul_add`, `std::time::SystemTime::now`,
-`std::env::var`), `unwrap_used = warn`. CI: `cargo fmt --check`, `cargo clippy --workspace -D warnings`,
-`cargo test --workspace`. Performance checks are `#[ignore]` tests with budgets (planet generation,
-one simulated day of a 500-person settlement, a 20-fighter moment), not part of the default run.
+HashSet) and `disallowed-methods` (std float transcendentals, `f64::mul_add`), `unwrap_used = warn`. The two
+`disallowed` lists are in `clippy.toml`. Bans on `std::time::SystemTime::now` and `std::env::var` are planned but
+not yet in `clippy.toml` (open in `requests/we-world.md`), so clippy does not catch either call.
+
+There is no CI service. `scripts/check.sh` is the full test run: the default suite (`cargo test --workspace`),
+the `nbody` feature of `we-astro`, every `#[ignore]` test, and the goldens of item 6 in the release profile.
+It does not lint: run `cargo fmt --check` and `cargo clippy --workspace --features we-astro/nbody -- -D warnings`
+by hand. The feature is named because only test builds turn `nbody` on by themselves; without it clippy skips
+`crates/we-astro/src/orbits/nbody.rs`. The tree does not pass `cargo fmt --check` yet (open in
+`requests/we-world.md`).
+
+Performance budgets are `#[ignore]` tests, not part of the default run. The only one so far is
+`performance_targets` in `we-sky` (24 weather hours at a fresh site, `planet_month`), run by the `ignored`
+stage of `scripts/check.sh`. Budgets for planet generation, one simulated day of a 500-person settlement and
+a 20-fighter moment are planned but not written, so no check covers them.
 
 ---
 
