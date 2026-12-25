@@ -3,13 +3,16 @@
 mod common;
 use common::*;
 use we_contracts::control::Intent;
+use we_contracts::effect::TraceKind;
 use we_contracts::scales::MoveClass;
-use we_contracts::keys::{ControllerId, SceneKey};
-use we_contracts::scales::{CastTier, SceneKind};
+use we_contracts::keys::{ControllerId, SceneKey, TraceKey};
+use we_contracts::scales::{CastTier, Channel, SceneKind};
 use we_contracts::scene::{CastRole, SceneSpec};
+use we_contracts::simple::SimpleValue;
+use we_core::canon;
 use we_core::event::{Audience, Event, Scope};
 use we_core::id::{ActorId, EventSeq};
-use we_core::record::{MemStore, Record};
+use we_core::record::{MemStore, Record, SnapshotWrite};
 use we_core::time::Span;
 use we_world::{ControlMode, Engine, EngineConfig, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
 
@@ -149,6 +152,68 @@ fn append(store: MemStore, events: Vec<Event>) -> MemStore {
     r.add_events(events);
     r.commit(None).unwrap();
     r.into_store()
+}
+
+/// Replaces the current snapshot of a closed save by an edited copy; the record stays valid.
+fn rewrite_snapshot(store: MemStore, change: impl FnOnce(&mut serde_json::Value)) -> MemStore {
+    let mut r = Record::open(store).unwrap();
+    let bytes = r.load_snapshot().unwrap().expect("a closed save has a snapshot");
+    let mut v: serde_json::Value = canon::from_json_bytes(&bytes).unwrap();
+    change(&mut v);
+    let bytes = canon::to_canon_bytes(&v).unwrap();
+    r.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    r.into_store()
+}
+
+#[test]
+fn a_format_3_save_is_refused_by_its_format() {
+    let mut e = bare(85, 4);
+    e.run_until_decision(Span::hours(2)).unwrap();
+    e.close().unwrap();
+    let by = ActorId::Person(e.info().head.unwrap());
+    let place = e.god().state().whereabouts.place_of(by).unwrap();
+    let mut traces = we_acts::TraceStore::default();
+    traces.add(
+        place,
+        TraceKind::Stain,
+        TraceKey::from(TraceKind::Stain),
+        Channel::Sight,
+        by,
+        e.now(),
+        we_acts::FamilyId::core(),
+        None,
+        SimpleValue::default(),
+    );
+    let traces = canon::to_value(&traces).unwrap();
+    let base = e.into_store();
+    // A save of this build's format with a trace opens after the same rewrite.
+    let now = rewrite_snapshot(base.clone(), |v| v["state"]["acts"]["traces"] = traces.clone());
+    let again = Engine::open(now, None).unwrap();
+    assert_eq!(again.god().state().acts.traces.len(), 1);
+
+    let refused = |store: MemStore| match Engine::open(store, None) {
+        Err(LoadError::VersionMismatch { save, engine }) => {
+            assert_eq!(save, "snapshot format 3");
+            assert_eq!(engine, format!("snapshot format {}", we_world::engine::SNAPSHOT_FORMAT));
+        }
+        other => panic!("expected the format refusal, got {:?}", other.map(|_| ())),
+    };
+    // Every field still decodes: only the number refuses it.
+    refused(rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(3)));
+    // A damaged snapshot of this build's format is no version mismatch.
+    let damaged = Engine::open(rewrite_snapshot(base.clone(), |v| v["state"] = serde_json::json!("damaged")), None).map(|_| ());
+    assert!(matches!(damaged, Err(LoadError::Snapshot(_))), "{damaged:?}");
+    // As format 3 wrote a trace, without its key and sense: the format is named, not the missing field.
+    refused(rewrite_snapshot(base, |v| {
+        v["format"] = serde_json::json!(3);
+        let mut old = traces.clone();
+        for list in old["by_place"].as_object_mut().unwrap().values_mut() {
+            for field in ["key", "channel"] {
+                list[0].as_object_mut().unwrap().remove(field).expect("a trace has its key and sense");
+            }
+        }
+        v["state"]["acts"]["traces"] = old;
+    }));
 }
 
 fn replay_error(r: Result<Engine<MemStore>, LoadError>) -> String {

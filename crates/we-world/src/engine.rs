@@ -16,11 +16,12 @@ use crate::places::{site_graph, SiteGraph};
 use crate::scene::SceneRun;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use we_contracts::control::Controller;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::keys::ControllerId;
 use we_core::canon::{self, Hash128, Versions};
+use we_core::data::Embedded;
 use we_core::event::{Event, Scope};
 use we_core::id::{ActorId, EventSeq, PersonId, PlaceId, SceneId, SiteId, WorldSeed};
 use we_core::record::{EventStore, Record, SnapshotWrite, StoreError};
@@ -31,10 +32,17 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10).
-// 4 is taken by `names_generator` (r1-names). A branch that changes the saved
-// layout takes the next free number when it merges, even if it also says 4.
-pub const SNAPSHOT_FORMAT: u32 = 4; // names_generator
+/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10). 5: a
+/// stored trace carries its exact key and the sense that finds it (`TraceRec.key`,
+/// `TraceRec.channel`), the state holds `WorldState::entity_states` and `WorldState::attached`, and a
+/// deferred residue effect keeps the class of its act (`ActsExt::router`). An older save with traces
+/// cannot be read, and one without traces would replay its log under other effect rules. 6: the
+/// deferred effects of a going act name the doer of a wound next to the wounded body
+/// (`ActEffect::Wound.by`), and the frame of the act keeps its unresolved names per role
+/// (`ActFrame.unbound`).
+// Each number belongs to one saved layout. A branch that changes the layout takes the next free
+// number when it merges, even if it also says 6.
+pub const SNAPSHOT_FORMAT: u32 = 6;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +106,8 @@ pub(crate) enum SnapshotError {
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Snapshot {
+    /// `SNAPSHOT_FORMAT` of the build that wrote it; `Snapshot::decode` refuses any other
+    /// number, also when the other fields no longer decode.
     pub format: u32,
     pub seed: WorldSeed,
     /// `NameService::generator_hash` of the run that wrote the snapshot (s05 8.10). The state keeps
@@ -211,11 +221,72 @@ pub struct Engine<S: EventStore> {
     pub(crate) acts_ext: crate::dispatch::ActsExt,
 }
 
-/// The embedded-data stamp of this build (`Versions::data`): bumped by hand, not a hash of the tables.
-/// Bump the literal in the same commit as any change to an embedded data table (ARCHITECTURE.md 10.1,
-/// OPEN in requests/we-world.md).
+/// The named files of `crates/` as embedded tables.
+macro_rules! embedded_tables {
+    ($($path:literal),* $(,)?) => {
+        &[$(Embedded { name: $path, text: include_str!(concat!("../../", $path)) }),*]
+    };
+}
+
+/// Every data file the crates embed (ARCHITECTURE.md 10.1, "structured small tables"). Not here: the
+/// O*NET pack of we-acts-material (`data/onet`), which the engine does not load (DECISIONS.md 12),
+/// and test fixtures. The test `the_data_stamp_covers_every_data_file` finds a missing file.
+const EMBEDDED_DATA: &[Embedded] = embedded_tables![
+    "we-acts-material/data/body_care_beast.json",
+    "we-acts-material/data/body_care_care.json",
+    "we-acts-material/data/body_care_home.json",
+    "we-acts-material/data/body_care_self.json",
+    "we-acts-material/data/body_care_traces.json",
+    "we-acts-material/data/body_care_treat.json",
+    "we-acts-material/data/craft_actions.json",
+    "we-acts-material/data/craft_materials.json",
+    "we-acts-material/data/craft_recipes.json",
+    "we-acts-material/data/craft_things.json",
+    "we-acts-material/data/elements_classes.json",
+    "we-acts-material/data/elements_world.json",
+    "we-acts-material/data/food_classes.json",
+    "we-acts-material/data/food_foods.json",
+    "we-acts-material/data/food_spoil.json",
+    "we-acts-material/data/food_tools.json",
+    "we-acts-material/data/land_beasts.json",
+    "we-acts-material/data/land_classes.json",
+    "we-acts-material/data/land_crops.json",
+    "we-acts-material/data/land_forage.json",
+    "we-acts-material/data/land_tools.json",
+    "we-acts-material/data/land_traces.json",
+    "we-acts-material/data/trades_atus05.tsv",
+    "we-acts-material/data/trades_classes.json",
+    "we-acts-material/data/trades_gwa.tsv",
+    "we-acts-material/data/trades_traces.json",
+    "we-acts-material/data/trades_world.json",
+    "we-acts-social/data/paf_classes.json",
+    "we-acts-social/data/paf_customs.json",
+    "we-acts-social/data/paf_society.json",
+    "we-acts-social/data/paf_traces.json",
+    "we-acts/data/classes.tsv",
+    "we-acts/data/primitives.tsv",
+    "we-acts/data/props.tsv",
+    "we-acts/data/rules.tsv",
+    "we-environ/data/materials.json",
+    "we-environ/data/service_life.json",
+    "we-environ/data/trees.json",
+    "we-names/data/meanings.tsv",
+    "we-planet/data/biomes.json",
+    "we-planet/data/resources.json",
+    "we-society/data/households/modern.json",
+    "we-society/data/households/premodern.json",
+];
+
+/// The embedded-data stamp of this build (`Versions::data`, ARCHITECTURE.md 10.1): the hash of the
+/// text of every embedded data file, so any edit of one makes older saves another build's. Tables
+/// written as Rust constants are code, not data files: this hash does not see them.
 fn data_hash() -> Hash128 {
-    canon::hash128(b"we-world.data.v1")
+    static HASH: OnceLock<Hash128> = OnceLock::new();
+    *HASH.get_or_init(|| hash_tables(EMBEDDED_DATA))
+}
+
+fn hash_tables(tables: &[Embedded]) -> Hash128 {
+    we_core::data::data_hash(&tables.iter().collect::<Vec<_>>())
 }
 
 impl<S: EventStore> Engine<S> {
@@ -1012,9 +1083,9 @@ impl<S: EventStore> Engine<S> {
         self.record.save_points()
     }
 
-    /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
-    pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let snap = Snapshot::decode(bytes).map_err(|e| e.to_string())?;
+    /// Loads a decoded snapshot (`Snapshot::decode` checks its format) into this engine
+    /// (state, sessions, scenes); in-process controllers are lost.
+    pub(crate) fn load_snapshot(&mut self, snap: Snapshot) -> Result<(), String> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
@@ -1239,5 +1310,110 @@ mod tests {
         assert_eq!(e.head(), head, "a refused rollback writes no row");
         let after = e.record().load_snapshot().expect("current snapshot").expect("written");
         assert!(after == current, "a refused rollback keeps the current snapshot");
+    }
+
+    /// Format 4 was another layout (it stored the names generator hash, not the trace keys). A
+    /// format-4 save without traces decodes here field by field, so only the number can refuse it.
+    #[test]
+    fn a_save_of_the_other_format_4_layout_is_refused() {
+        let mut e = bare(12, 2);
+        e.close().expect("close writes a snapshot");
+        let bytes = e.record.load_snapshot().expect("read").expect("a snapshot");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v["format"] = 4.into();
+        v["names_generator"] = canon::to_value(&Hash128::ZERO).expect("a hash");
+        if let Some(state) = v["state"].as_object_mut() {
+            state.remove("entity_states");
+        }
+        let bytes = canon::to_canon_bytes(&v).expect("bytes");
+        canon::from_json_bytes::<Snapshot>(&bytes).expect("every field of this build decodes");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("the record takes any snapshot bytes");
+        match Engine::open(e.into_store(), None) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 4");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    /// A save written under other tables is of another build: one with the hand-written stamp of
+    /// older builds, and one whose prop table differs from this build's by a single row.
+    #[test]
+    fn a_save_of_other_data_tables_is_refused() {
+        let mut tables = EMBEDDED_DATA.to_vec();
+        let props = tables
+            .iter_mut()
+            .find(|t| t.name == "we-acts/data/props.tsv")
+            .expect("the prop table is embedded");
+        let without: String = props
+            .text
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("state:attached\t"))
+            .collect();
+        assert!(without.len() < props.text.len(), "the row is in the table");
+        props.text = Box::leak(without.into_boxed_str());
+        for data in [canon::hash128(b"we-world.data.v1"), hash_tables(&tables)] {
+            let mut record = Record::open(MemStore::new()).expect("empty record");
+            record
+                .stamp(Versions::current(data))
+                .expect("an empty log takes the stamp");
+            let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+            spec.persons = 2;
+            // Genesis keeps the stamp a store already has.
+            let mut e = Engine::genesis(WorldSeed(13), &spec, EngineConfig::bare(), record.into_store())
+                .expect("bare genesis");
+            e.close().expect("close writes a snapshot");
+            let opened = Engine::open(e.into_store(), None).map(|_| ());
+            assert!(
+                matches!(opened, Err(crate::error::LoadError::VersionMismatch { .. })),
+                "{opened:?}"
+            );
+        }
+    }
+
+    /// ARCHITECTURE.md 10.1: `Versions.data` is the hash of all embedded data. The files are read
+    /// from the source tree here, so a data file that is not in `EMBEDDED_DATA` fails the test.
+    #[test]
+    fn the_data_stamp_covers_every_data_file() {
+        fn walk(dir: &std::path::Path, name: &str, out: &mut BTreeMap<String, String>) {
+            for entry in std::fs::read_dir(dir).expect("a readable directory") {
+                let entry = entry.expect("a directory entry");
+                let file = entry.file_name().into_string().expect("a UTF-8 name");
+                let path = format!("{name}/{file}");
+                if !entry.file_type().expect("a file type").is_dir() {
+                    let text = std::fs::read_to_string(entry.path()).expect("a text table");
+                    out.insert(path, text);
+                } else if path != "we-acts-material/data/onet" && file != "fixtures" {
+                    walk(&entry.path(), &path, out);
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the crates directory");
+        let mut on_disk = BTreeMap::new();
+        for entry in std::fs::read_dir(crates).expect("the crates directory is readable") {
+            let entry = entry.expect("a directory entry");
+            let data = entry.path().join("data");
+            if data.is_dir() {
+                let krate = entry.file_name().into_string().expect("a UTF-8 name");
+                walk(&data, &format!("{krate}/data"), &mut on_disk);
+            }
+        }
+        let names: Vec<&str> = EMBEDDED_DATA.iter().map(|t| t.name).collect();
+        let files: Vec<&str> = on_disk.keys().map(String::as_str).collect();
+        assert_eq!(names, files, "EMBEDDED_DATA lists every data file, in name order");
+        for t in EMBEDDED_DATA {
+            assert_eq!(on_disk[t.name], t.text, "{}", t.name);
+        }
+        assert_eq!(versions().data, hash_tables(EMBEDDED_DATA));
+        for i in 0..EMBEDDED_DATA.len() {
+            let mut edited = EMBEDDED_DATA.to_vec();
+            edited[i].text = "";
+            assert_ne!(versions().data, hash_tables(&edited), "{}", edited[i].name);
+        }
     }
 }

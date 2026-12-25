@@ -5,7 +5,7 @@ use crate::outcome::{ActWound, MadeKey, Severity, WoundSite};
 use serde::{Deserialize, Serialize};
 use we_contracts::actions::EntityId;
 use we_contracts::effect::{OffenceKind, TraceKind};
-use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey, StateKey};
+use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey, StateKey, TraceKey};
 use we_contracts::scales::{BearingKey, Channel, PerceptLevel, RefuseReason, Role};
 use we_core::canon::CanonError;
 use we_core::event::{Audience, Event, Scope};
@@ -20,7 +20,7 @@ pub enum ActEvent {
     Refused { actor: ActorId, class: ClassId, reason: RefuseReason, role: Option<Role>, attempt: bool },
     EntityStateChanged { entity: EntityId, from: Option<StateKey>, to: StateKey, by: ActorId },
     ThingMade { key: MadeKey, kind: SpecKey, from: Vec<EntityId>, by: ActorId, at: Option<PlaceId> },
-    TraceLeft { place: PlaceId, kind: TraceKind, by: ActorId, life: Option<Span> },
+    TraceLeft { place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, life: Option<Span> },
     /// 'actor' acted, 'victim' is the wounded body (the actor itself for a mishap to oneself).
     WoundInflicted { actor: ActorId, victim: ActorId, kind: ActWound, site: WoundSite, severity: Severity },
     OffenceCommitted { kind: OffenceKind, actor: ActorId, victim: ActorId, witnesses: Vec<ActorId> },

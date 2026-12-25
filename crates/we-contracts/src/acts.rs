@@ -275,6 +275,13 @@ impl ActFacts {
     pub fn entity(&self, id: &EntityId) -> Option<&EntityFacts> {
         self.entities.get(id)
     }
+    /// \[NEW\] The actor of the facts' `Myself` entity (the world adds one when a role names the actor).
+    pub fn myself(&self) -> Option<ActorId> {
+        self.entities.iter().find_map(|(id, e)| match id {
+            EntityId::Actor(a) if e.kind == EntityKind::Myself => Some(*a),
+            _ => None,
+        })
+    }
     /// Add or replace an entity (builder for tests and adapters).
     #[must_use]
     pub fn with_entity(mut self, id: EntityId, e: EntityFacts) -> ActFacts {

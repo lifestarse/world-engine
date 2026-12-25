@@ -395,7 +395,8 @@ pub fn class(cls: TCls) -> TClass {
             c.check = TalkCheck::Consent;
             c.ties = &[(O::Ok, &[(TR, 3)])];
             c.record = Some(RecordKind::Deal);
-            c.plan = &[Prim::Say, Prim::Exchange, Prim::Bind];
+            // They agree; nothing changes hands yet, so there is no 'exchange' step (s13 7).
+            c.plan = &[Prim::Say, Prim::Bind];
             c.speech_act = Some(SpeechAct::Request);
         }
         C::Challenge => {
@@ -437,6 +438,15 @@ pub fn class(cls: TCls) -> TClass {
         }
     }
     c
+}
+
+/// Fade minutes of a talk trace: a scent carried over lasts until washing, the others dry [unverified].
+pub(crate) fn trace_fade_min(kind: &str) -> f64 {
+    if kind == "scent_transfer" {
+        720.0
+    } else {
+        60.0
+    }
 }
 
 /// Whether the class is wordy (needs a language).
@@ -1176,7 +1186,7 @@ pub fn outcome(f: &TFrame, x: &TFacts, v: &TVerdict, raw: &TRaw) -> Outcome {
     let mut traces = Vec::new();
     if let Some((kind, both)) = c.trace {
         if matches!(res, TResult::Ok | TResult::Unwanted | TResult::Fail | TResult::Fumble) {
-            let fade = if kind == "scent_transfer" { 720.0 } else { 60.0 }; // wash / dry [unverified]
+            let fade = trace_fade_min(kind);
             traces.push(Trace { place: x.place, kind: kind.into(), on: Some(Ent::Actor(me)), by: me, fade_min: fade, strength: 0.5, meaning: None });
             if both {
                 if let Some(r) = f.recipient {

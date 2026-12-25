@@ -47,3 +47,18 @@
   we-world) and an optional glance estimate on `Percept` with a type owned by we-contracts (it cannot name the
   we-checks type, both are layer 1). Details and the done-when test: the OPEN item for s05 8.12 in
   requests/we-names.md.
+
+## Integration v3 round 1 status (branch fix/r1-effects-contract)
+
+- NEW (REQ-TRACEKEY, DECISIONS.md 25): `we_perception::senses::traces::perceive_traces(&Senses, lux, &[TraceAt]) -> Vec<TraceView>`
+  (also exported from `senses`) decides which traces a person perceives at the place he is in. A sight trace needs known
+  light and `SightLevel::Figure` or better, with its freshness as contrast; a smell trace needs a smell above threshold and
+  no light; a touch trace (the "draft" of an aired room) is felt by whoever is awake with a sense of touch, in any light. The
+  freshness bands are those of s13 5.3.5 (0.25 and 0.75), shared with we-acts-social through `we_contracts::scales`. The result has the exact `TraceKey`, the channel and a freshness band, one entry per channel and key (the freshest).
+  The size, distance and smell strength constants are [NEW] [unverified]. Tests are in `senses/traces.rs`.
+- WIRED: we-world `observe.rs` (`traces_seen`) passes the rows of the acts trace store with the person's own senses and puts the
+  result in `WhereView.traces`; a person who is asleep, unconscious, dead or without a body gets none. Tests in `observe::trace_tests`:
+  `a_trace_left_at_the_place_is_perceived_by_its_exact_key` (a sleeper, no body) and
+  `the_unconscious_and_the_dead_perceive_no_trace` (an unconscious and a dead body; an unconscious, sleeping and dead actor of a
+  running scene). `person_senses` does not tell `senses_of` about consciousness, so for the unconscious the `awake` gate of
+  `traces_seen` is the only guard. Nothing is open here.

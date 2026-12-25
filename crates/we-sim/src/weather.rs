@@ -43,7 +43,7 @@ pub fn sample_of(h: &HourWeather) -> Option<WeatherSample> {
     if !ok {
         return None;
     }
-    Some(WeatherSample { air_c: h.temp_c, rh: (h.rh_pct / 100.0).clamp(0.0, 1.0), wind_m_s: h.wind_ms.max(0.0), cloud: h.cloud.clamp(0.0, 1.0), precip_mm_h: h.precip_mm.max(0.0), snow_mm_h: h.snow_mm.clamp(0.0, h.precip_mm.max(0.0)) })
+    Some(WeatherSample { air_c: h.temp_c, rh: (h.rh_pct / 100.0).clamp(0.0, 1.0), wind_m_s: h.wind_ms.max(0.0), cloud: h.cloud.clamp(0.0, 1.0), precip_mm_h: h.precip_mm.max(0.0), snow_mm_h: h.snow_mm.clamp(0.0, h.precip_mm.max(0.0)), fog: h.fog })
 }
 
 impl WeatherOracle for EngineWeather {
@@ -85,6 +85,10 @@ mod tests {
         assert_eq!(a.air_c, h.temp_c);
         assert!((0.0..=1.0).contains(&a.rh) && (0.0..=1.0).contains(&a.cloud));
         assert_eq!(w.at(45.0, 10.0, at), Some(a));
+        // The fog of the hour comes with it: it darkens the light like a full cover of cloud.
+        for fog in [false, true] {
+            assert_eq!(sample_of(&HourWeather { fog, ..h }).expect("sample").fog, fog);
+        }
         let rows = w.hazard_hours(45.0, 10.0, at, 24).expect("rows");
         assert_eq!(rows.len(), 24);
         assert_eq!(rows[0].temp_c, h.temp_c);

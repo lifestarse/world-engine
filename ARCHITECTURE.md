@@ -1596,7 +1596,8 @@ pub enum Effect {
     Wound { who: ActorId, wound: WoundSpec },                   Learn { who: PersonId, fact: FactRef, source: Source },
     ItemState { item: ItemId, from: StateKey, to: StateKey },   ItemMade { spec: ThingSpec, by: ActorId, at: PlaceId },
     Move { who: ActorId, to: Location },                        Posture { who: ActorId, to: Posture },
-    Trace { place: PlaceId, kind: TraceKind, by: ActorId },     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
+    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Span },
+    Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },                                  Signal { from: ActorId, signature: Signature },
     // ... closed enum, one variant per store operation
 }
@@ -1641,7 +1642,8 @@ pub struct Observation {
     pub tick: ObsTick,                 // opaque counter + mode: Daily | Scene { step_s }
     pub time: PerceivedTime,           // day part, season and calendar as far as the person can tell
     pub me: SelfView,                  // own signs: needs levels, pain bands, wound tiers, posture, breath, held items, coins
-    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split)
+    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split),
+                                       // traces seen, smelled or felt (exact key, channel, freshness band; never who left them)
     pub seen: Vec<SeenEntity>,         // who and what, at their perception level; handle, bearing, distance band, visible signs
     pub heard: Vec<HeardItem>,         // utterances at the level heard (noise, voice, words, foreign, gist) and other sounds
     pub felt: Vec<FeltItem>,           // touch, smell, vibration, contacts in a fight
@@ -1767,11 +1769,11 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
 Rules: no file I/O below `we-world` except `DirStore` and `DataPack` in core; a crate works with its
-embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. Today that stamp
-is a constant bumped by hand (`data_hash` in `crates/we-world/src/engine.rs`), not a hash of the tables: a
-change of any embedded table must bump it in the same commit, and a forgotten bump is not detected. The
-target is `we_core::data::data_hash` over the embedded tables of all crates, plus the hashes of loaded packs
-once packs are used (version 1 loads none, DECISIONS.md 12); this is OPEN in requests/we-world.md. Data tables are imported
+embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. That stamp
+is `we_core::data::data_hash` over the text of every embedded data file (`EMBEDDED_DATA` in
+`crates/we-world/src/engine.rs`; a test fails for a data file missing from it). Tables written as Rust
+constants are code and are not covered; the hashes of loaded packs join the stamp once packs are used (version
+1 loads none, DECISIONS.md 12). Data tables are imported
 once from the tables printed in the specs (and, for the large packs, from the original data files); the
 Python sources are not a runtime dependency.
 
@@ -1842,9 +1844,8 @@ myworld/
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
   `format` bumps on any change of the record layout or of the RNG domain names, next to the engine, RNG and
-  data stamps of `Versions`. The data stamp is bumped by hand (10.1), so it refuses an old save after a table
-  change only if the bump was made; the names generator hash covers the meaning list by content, no
-  other embedded table. Version 1 offers no migration, only a clear refusal:
+  data stamps of `Versions`. The data stamp is the hash of the embedded data files (10.1), so any
+  change of one refuses an old save. Version 1 offers no migration, only a clear refusal:
   `LoadError::VersionMismatch` naming both sides for the manifest or for another snapshot format,
   `LoadError::NamesGenerator` naming both hashes for another names generator.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
