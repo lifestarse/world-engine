@@ -166,8 +166,8 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
     bytes, and these contain `SNAPSHOT_FORMAT` (crates/we-world/src/engine.rs, 7 on main -> 8 here).
     The bump stays, because an older save must be refused (DECISIONS.md 38). Expected to fail for this reason alone, as long as the run opened no
     scene of its own (`auto_scenes` is on in the bare and the planet configuration; see the next cause):
-    - `golden_matrix` (tests/golden_matrix.rs): all 14 keys of golden/matrix.json, `bare_s3_p40.{genesis,d1,d30,y1}`,
-      `planet_s1_p8.{genesis,d1,d30,y1,y1000}` and `planet_s2_p8.{genesis,d1,d30,y1,y1000}`;
+    - `golden_matrix` (tests/golden_matrix.rs): all 18 keys of golden/matrix.json, `bare_s3_p40.{genesis,d1,d30,y1}`,
+      `planet_s1_p8.{genesis,d1,d30,y1,y1000}`, `planet_s2_p8.{genesis,d1,d30,y1,y1000}` and `planet_s4_p8.{genesis,d1,d30,y1}`;
     - `full_genesis_builds_a_home_in_a_country_and_is_deterministic` (tests/genesis_full.rs): `genesis` and `after_30h` of
       golden/genesis.json (`year`, `persons`, `seed` and `subdiv` must not move).
     The `genesis` keys cannot have a scene, so for them it is the only reason.
@@ -175,8 +175,8 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
     gaps of the links in the world ledger (`Engine::log_link_gaps`) and the bodies brought up at the open (`Engine::catch_up`) are in main's
     goldens already, so they are no cause here. `controlled_seed9` of golden/scenes.json (`scene_goldens`, tests/stage_env.rs; a daily scene in a
     bare world, no fight) is expected to move by the format number only.
-  - The fight changes move `fight_seed5` further, and possibly `fight_scene_events` (an event count, which the format number cannot move).
-    Causes: a person's fear save now rolls on the fight's stream (`cx.key(("fear", moment, actor))`)
+  - The fight changes move `fight_seed12` further, and possibly `fight_scene_events` (an event count, which the format number cannot move).
+    The scenario of that test changed too (last point of this list), which moves both by itself. Causes: a person's fear save now rolls on the fight's stream (`cx.key(("fear", moment, actor))`)
     instead of the scene's `("fight", "fear", moment, actor)` key, so its rolls differ; and we-world's sync now also sets
     `FightStatus::Fainted` for a body out from shock. Further causes: scene fighters now notice by the percept rule, and strike awareness reaches the
     scene fear step; `self_wounded` uses the body physics; drownings and mortal wounds kill the scene actor in their own moment; fight rows carry
@@ -190,9 +190,10 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
        `controlled_seed9` must match, and so must every matrix.json and genesis.json key of a world that has no open scene and had no fight.
     A key that still differs without such a reason has another cause: find it, do not bless it as the format number. Only then undo the
     change and re-derive the goldens in the reviewed bless step, with a reason per key.
-  - The asserts before the golden compare (`retreat`, wounds on both sides, end
-    `side_stopped`) may also fail, because they depend on who gets frightened. They must not be weakened: if one fails, find the cause,
-    and change the seed or scenario only as a reviewed change.
+  - The scenario of `scene_goldens` changed, to be reviewed with the goldens. Its `retreat` came from panic over fist bruises. A closed bruise has
+    lethality 0 and frightens nobody now (DECISIONS.md 38), so the controller steps back once, after his first wound, and the scene's limit is 120
+    moments instead of 40. The seed (12) and every assert before the golden compare are the same (`retreat`, wounds on both sides, an approach and a strike the NPC
+    chose, end `side_stopped`). They must not be weakened: if one fails, find the cause.
 - OPEN: a water zone on the arena of a land place is not in the environment `body_tick` gives the world body, so a person shoved into it is not in
   water for his body and the sync clears his Under. It needs a water environment per position for the body step.
 - OPEN: `open_fight` gives a scene fight no fight places (`arena.places` is empty), so edge falls, exits, gaps and drags to a place do not occur

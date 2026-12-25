@@ -1056,7 +1056,8 @@ impl Body {
         self.vit.die(cause, &mut Sink { epoch: self.epoch, out }, at);
         true
     }
-    /// Someone holds this body up in water for the next step.
+    /// Someone holds this body up in water for the next step. Only for a body that is in water already (s06 3.10,
+    /// checked by `care::hold_in_water`): entering water starts a new immersion, which nobody holds yet.
     pub fn hold_in_water(&mut self, by: Option<ActorId>) {
         self.water.held_by = by;
     }

@@ -102,7 +102,7 @@ pub fn hold_in_water(holder: &mut Body, other: &mut Body, floats_n: f64, rho_wat
         return fail(HoldFail::TooHeavy);
     };
     holder.hold_other = Some(HoldState { other: other.id, mode });
-    other.water.held_by = Some(holder.id);
+    other.hold_in_water(Some(holder.id));
     HoldResult { held: true, mode: Some(mode), fail: None, need_n: need }
 }
 

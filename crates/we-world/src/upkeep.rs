@@ -2154,8 +2154,11 @@ mod tests {
             ..Default::default()
         };
         run.scene.fight.as_mut().unwrap().env.body = water.clone();
-        // Out for a cause that does not pass by itself here (no oxygen debt to repay).
+        // He is in the water, awake, before anyone holds him: only a body in water can be held.
+        step_body(&mut e, &run, c, &water, 1.0, None);
         let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
+        assert!(b.water.in_water && b.vit.conscious() && !b.water.aspirated);
+        // Out for a cause that does not pass by itself here (no oxygen debt to repay).
         b.vit.loc_cause = Some(LocCause::Asphyxia);
         let at = run.next_time();
         e.sync_fight_sheets(&mut run, at);
