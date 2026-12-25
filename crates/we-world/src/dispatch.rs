@@ -138,7 +138,7 @@ impl ActsSetup {
     }
 
     /// What the adapters keep that the snapshot does not hold: staged facts, undrained
-    /// residues and typed runs, a land store with anything in it. One line per family that
+    /// residues, errors and typed runs, a land store with anything in it. One line per family that
     /// keeps something, in registry order; empty while the cache is sound.
     pub fn held_state(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -149,6 +149,9 @@ impl ActsSetup {
             }
             if m.residue_len() > 0 {
                 parts.push(format!("{} residues", m.residue_len()));
+            }
+            if m.errors_len() > 0 {
+                parts.push(format!("{} errors", m.errors_len()));
             }
             if !m.land_is_empty() {
                 parts.push("land store".to_string());
@@ -814,8 +817,6 @@ impl<S: EventStore> Engine<S> {
         }
         if n > 0 {
             self.st.acts.sweep_processes();
-            // The attended work of a staged family act is left with it: its held residue goes.
-            self.acts_ext.router.cancel(actor);
         }
         n
     }
@@ -823,7 +824,9 @@ impl<S: EventStore> Engine<S> {
     /// Applies the report of a long act to the world: its contract (`apply_late_contract`, a
     /// refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
     /// `typed::food_contract`), then the typed effects the contract has no variant for
-    /// (`route_late`), then its end as an event. Called before the processes are swept.
+    /// (`route_late`), then its end as an event. An act that stopped unfinished leaves its attended
+    /// work with it, whoever stopped it: the residue held for its end (products, food states, needs,
+    /// moods) is dropped. Called before the processes are swept.
     /// `facts`: those of the re-check; None = an actor who is not a person.
     fn settle_long_act(
         &mut self,
@@ -832,6 +835,9 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
         code: &'static str,
     ) {
+        if rep.state == ProcState::Stopped {
+            self.acts_ext.router.cancel(rep.actor);
+        }
         let staged = self.staged_end(rep);
         let contract = match self.st.acts.processes.get(&rep.id) {
             Some(p) => typed::food_contract(&p.plan.frame.cls, staged, &rep.contract),
@@ -896,9 +902,13 @@ impl<S: EventStore> Engine<S> {
 
     /// The day boundary of the acts store (s11 3.11, 8.9): traces past their life are dropped,
     /// the log of the day that ended is closed (only the rows of long acts still going stay)
-    /// and its time use is logged as one world event when anything was done.
+    /// and its time use is logged as one world event when anything was done. The food states of
+    /// things that are gone go too: the sync of a person's gear with the item registry removes
+    /// items without an act.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64) {
         self.st.acts.decay_traces(at);
+        let items = &self.st.items;
+        self.acts_ext.food.retain(|id, _| items.get(*id).is_some());
         let acts = Arc::clone(&self.acts);
         let d = self.st.acts.close_day(&acts.catalog, day.saturating_sub(1));
         if !d.rows.is_empty() {
@@ -1485,6 +1495,55 @@ mod tests {
         let undress = frame("undress", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
         assert!(e.dispatch_free(c, who, &undress).0, "undress: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
+    }
+
+    /// Wearing is having the thing on oneself: a cloak within reach, on the ground or on somebody else,
+    /// is taken first, so dressing in it works and takes its time.
+    #[test]
+    fn dressing_in_a_cloak_in_reach_takes_it_first() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, PlaceSlot, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(78);
+        let me = ActorId::Person(who);
+        let held: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in held {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let other = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
+        let here = e.st.whereabouts.place_of(me).unwrap();
+        for from in [
+            ItemAt::Place { slot: PlaceSlot::Place, holder: here, pos: None },
+            ItemAt::Person { slot: PersonSlot::Hand, holder: other },
+            ItemAt::Person { slot: PersonSlot::Worn, holder: other },
+        ] {
+            let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, from.clone(), Some(me));
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
+            let dress = frame("dress", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
+            e.st.people.get_mut(who).unwrap().ext.onscreen = None;
+            let before = e.st.now;
+            assert!(e.dispatch_free(c, who, &dress).0, "{from:?}: gaps {:?}", e.st.gaps);
+            assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Worn, holder: me }, "{from:?}");
+            assert!(e.st.people.get(who).unwrap().ext.onscreen.is_some_and(|t| t > before), "{from:?}: no time charged");
+            assert!(!e.st.gaps.seen().any(|(code, _)| code.as_str() == "world.dispatch.effects"), "{from:?}: {:?}", e.st.gaps);
+        }
+    }
+
+    /// An item the gear sync drops leaves the registry without an act; its food state goes at the next
+    /// day boundary, and the state of food that is still there stays.
+    #[test]
+    fn food_states_of_things_that_are_gone_end_with_the_day() {
+        use we_acts_material::food::new_state;
+        let (mut e, _, who, bread, _, _) = bread_and_knife(79);
+        let hand = e.st.items.get(bread).unwrap().at.clone();
+        let gone = put(&mut e, we_contracts::scales::ItemKind::Food, "meat", 0.5, hand, Some(ActorId::Person(who)));
+        for (id, food) in [(bread, "bread"), (gone, "meat")] {
+            e.acts_ext.food.insert(id, new_state(food, &[], 0.3));
+        }
+        e.st.items.remove(gone);
+        let at = e.st.now;
+        e.acts_day(at, 1);
+        assert_eq!(e.acts_ext.food.keys().copied().collect::<Vec<_>>(), [bread]);
     }
 
     /// What `attach` left can be detached, also when the thing was cut since, and a loose thing cannot
@@ -2188,6 +2247,79 @@ mod long_act_tests {
             assert_eq!(state_of(&e, id), Some(if finish { "cooked" } else { "half" }));
             assert_eq!(gaps(&e, "world.acts.late"), 0, "{:?}", e.st.gaps);
         }
+    }
+
+    /// The core `heat` step leaves the state `cooked` also at the end of a long act that only thaws,
+    /// or whose food engine has the word (staged): there the meat stays raw. Boiled on the core path
+    /// it is cooked.
+    #[test]
+    fn only_a_long_act_that_cooks_leaves_food_cooked() {
+        use we_acts_material::food::FoodLabel;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PlaceSlot};
+        for (cls, staged, cooked) in [("food.thaw", false, false), ("food.boil", true, false), ("food.boil", false, true)] {
+            let (mut e, c, p, _) = scene(63);
+            start(&mut e, c, p);
+            let me = ActorId::Person(p[1]);
+            let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: e.st.whereabouts.place_of(me).unwrap(), pos: None };
+            let meat = e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("meat").unwrap(), 0.5, ItemSize::Small, floor, None);
+            let id = TargetRef::Item(meat);
+            let pid = e.going_acts(me)[0];
+            let run = e.st.acts.processes.get_mut(&pid).unwrap();
+            run.plan.frame.cls = ClassId::new(cls).unwrap();
+            run.effects.push(we_acts::ActEffect::StateChange { entity: id.clone(), from: None, to: StateKey::new("cooked").unwrap() });
+            if staged {
+                e.acts_ext.staged_procs.insert(pid);
+            }
+            end_act(&mut e, c, p, pid, true);
+            assert_eq!(ends(&e, p[1]), ["done"], "{cls}, staged {staged}");
+            assert_eq!(state_of(&e, id), cooked.then_some("cooked"), "{cls}, staged {staged}");
+            let food = e.food_of(e.st.items.get(meat).unwrap()).unwrap();
+            assert_eq!((food.has(FoodLabel::Raw), food.has(FoodLabel::Cooked)), (!cooked, cooked), "{cls}, staged {staged}: {food:?}");
+        }
+    }
+
+    /// A staged long meal whose loaf is gone is stopped by the re-check of the next moment. What the
+    /// food engine held for its end goes with it: nobody is fed by a loaf he did not eat.
+    #[test]
+    fn a_staged_long_act_stopped_by_the_re_check_leaves_no_residue() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        let (mut e, c, p, _) = scene(63);
+        let me = ActorId::Person(p[1]);
+        // Free hands: whatever genesis put in them goes to the bag.
+        let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        let loaf = e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("bread").unwrap(), 0.8, ItemSize::Small, hand, Some(me));
+        // No role: the food engine takes what is in his hand.
+        let eat = Intent {
+            choice: Choice::Free(Frame { class: ClassId::new("food.eat").unwrap(), roles: BTreeMap::new(), amount: None }),
+            ..Intent::wait()
+        };
+        start_with(&mut e, c, p, eat);
+        let pid = e.going_acts(me)[0];
+        assert!(e.acts_ext.staged_procs.contains(&pid), "staged: {:?}", e.st.gaps);
+        assert_eq!(e.acts_ext.router.pending(), 1, "the meal waits for its end");
+        let due = e.acts_ext.router.next_due().unwrap();
+        assert!(due > clock_s(e.st.now));
+        // Another took the loaf away.
+        e.st.remove_item(loaf);
+        go_on(&mut e, c);
+        assert_eq!(ends(&e, p[1]), ["stopped"]);
+        assert_eq!(e.acts_ext.router.pending(), 0, "the held residue is dropped");
+        // Nothing lands when the meal would have been over: no row is applied, and none is left out
+        // as late (a held row on the loaf that is gone would be such a gap).
+        let fed = |e: &Engine<MemStore>| {
+            let x = e.st.people.get(p[1]).unwrap();
+            (x.ext.ate_kcal, x.mind.events.len(), e.st.items.iter().count(), gaps(e, "world.acts.late"))
+        };
+        let before = fed(&e);
+        e.st.now = due_instant(due);
+        e.residue_due();
+        assert_eq!(fed(&e), before);
     }
 
     /// The details of the distinct `world.acts.effect` gaps.

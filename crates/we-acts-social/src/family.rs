@@ -47,16 +47,20 @@ pub struct ClassMeta {
     pub traces: Vec<(TraceKey, Option<Span>)>,
     pub fine: bool,
     /// The thing handed over changes hands only, never its owner (s13 6.3.7 'keep_owner': hand over, loan,
-    /// return). Someone else's thing keeps its owner in every class: the core outcome sees to that.
+    /// return). In any class a plain hand-over of someone else's thing keeps its owner (the core outcome
+    /// sees to that); a trade ('exchange': sell, barter, buy) always passes it (s13 6.3.3).
     pub keep_owner: bool,
-    /// The actor is the buyer, so the thing comes to him and is his (s13 6.3.3). The core 'exchange' step
-    /// knows only the giving side of a trade.
+    /// The actor is the buyer, so the thing comes to him and is his (s13 6.3.3), when it is the named
+    /// seller's (see 'purchase'). The core 'exchange' step knows only the giving side of a trade.
     pub to_actor: bool,
+    /// The actor sells the thing: when it is somebody else's, the sale is a theft from the owner (s13 6.3.4;
+    /// see 'theft_by_sale'). The core qualification has no rule for 'exchange'.
+    pub sells: bool,
 }
 
 impl ClassMeta {
     fn new(skill: Option<SkillId>, difficulty: Difficulty, seconds: f64, met: Met) -> ClassMeta {
-        ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false, keep_owner: false, to_actor: false }
+        ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false, keep_owner: false, to_actor: false, sells: false }
     }
 }
 
@@ -112,15 +116,16 @@ pub fn trace_kind(k: &str) -> TraceKind {
 /// The sense that finds a social trace: the one its row of the family trace table declares (s13 8,
 /// 'paf_traces.json'); the other social families declare none, so theirs follows the coarse kind.
 fn trace_channel(k: &str) -> Channel {
-    channel_for(crate::paf::traces_table().get(k).map(|d| d.sense.as_str()), k)
+    channel_for(crate::paf::traces_table().get(k).map(|d| d.sense), k)
 }
 
 /// The sense a trace declares; with none declared, the one of its coarse kind.
-fn channel_for(sense: Option<&str>, k: &str) -> Channel {
+fn channel_for(sense: Option<crate::paf::TraceSense>, k: &str) -> Channel {
+    use crate::paf::TraceSense;
     match sense {
-        Some("see") => Channel::Sight,
-        Some("smell") => Channel::Smell,
-        _ => we_acts::trace::channel_of(trace_kind(k)),
+        Some(TraceSense::See) => Channel::Sight,
+        Some(TraceSense::Smell) => Channel::Smell,
+        None => we_acts::trace::channel_of(trace_kind(k)),
     }
 }
 
@@ -141,20 +146,37 @@ pub(crate) fn keeps_owner(c: crate::things::XCls) -> bool {
     matches!(c, C::Give | C::Lend | C::Return)
 }
 
-/// The thing a plan is about: its patient, when that is an item.
-fn patient_item(plan: &Plan) -> Option<Ent> {
-    match plan.frame.roles.get(&Role::Patient) {
-        Some(RoleFill::Entity(e @ Ent::Item(_))) => Some(e.clone()),
+/// The entity a frame names in a role.
+fn role_entity(plan: &Plan, r: Role) -> Option<&Ent> {
+    match plan.frame.roles.get(&r) {
+        Some(RoleFill::Entity(e)) => Some(e),
         _ => None,
     }
 }
 
-/// Whether the frame names somebody other than 'me' to take the thing from (the seller of a purchase).
-fn names_seller(plan: &Plan, me: we_core::id::ActorId) -> bool {
-    [Role::Recipient, Role::Source].iter().any(|r| match plan.frame.roles.get(r) {
-        Some(RoleFill::Entity(e)) => e.actor().is_some_and(|a| a != me),
-        _ => false,
-    })
+/// The thing the buyer 'me' gets by a class-table purchase (s13 6.3.1 'source_here', 'seller_has').
+/// Err: the role that has nothing to give, so there is no purchase: 'Recipient' when the frame names no
+/// person as the seller (the goods of a shop are not in the generic facts), 'Patient' when the thing is
+/// not a named seller's. The generic facts tell the owner of a thing and not who holds it, so "the seller
+/// has it" is read as "it is his".
+fn purchase<'p>(plan: &'p Plan, facts: &Facts, me: Option<we_core::id::ActorId>) -> Result<&'p Ent, Role> {
+    let sellers: Vec<_> = [Role::Recipient, Role::Source].into_iter().filter_map(|r| role_entity(plan, r)?.actor()).filter(|a| Some(*a) != me).collect();
+    if sellers.is_empty() {
+        return Err(Role::Recipient);
+    }
+    let thing = role_entity(plan, Role::Patient).ok_or(Role::Patient)?;
+    let owner = facts.entity(thing).and_then(|e| e.owner);
+    if owner.is_some_and(|o| sellers.contains(&o)) { Ok(thing) } else { Err(Role::Patient) }
+}
+
+/// The theft in a class-table sale (s13 6.3.4, 'things::offences_of'): the actor sells a thing that is
+/// somebody else's. The owner who gets his own thing back, or who agreed to the sale, is no victim.
+fn theft_by_sale(plan: &Plan, facts: &Facts) -> Option<we_acts::Offence> {
+    let thing = facts.entity(role_entity(plan, Role::Patient)?)?;
+    let owner = thing.owner.filter(|_| !thing.mine)?;
+    let buyer = role_entity(plan, Role::Recipient).and_then(Ent::actor);
+    let fair = facts.myself() == Some(owner) || buyer == Some(owner) || facts.consent.contains(&owner);
+    (!fair).then_some(we_acts::Offence { kind: OffenceKind::Stole, victim: owner })
 }
 
 /// Things-and-exchange class primitives.
@@ -271,6 +293,7 @@ impl SocialFamily {
                 m.beast_form = !k.pre.contains(&XPre::Trade);
                 m.keep_owner = keeps_owner(*c);
                 m.to_actor = matches!(c, XCls::Buy);
+                m.sells = matches!(c, XCls::Sell);
                 let offence = matches!(c, XCls::Steal).then_some(OffenceKind::Stole);
                 (c.key().to_string(), things_prims(*c).to_vec(), m, false, Vec::new(), offence)
             })
@@ -307,8 +330,9 @@ impl SocialFamily {
         Self::paf_of(crate::paf::catalogue())
     }
 
-    /// The play, art and faith adapter of a catalogue. The typed engine lays the traces of the act's
-    /// variant when it has its own list ('paf::resolve'), so those keys are checked here too.
+    /// The play, art and faith adapter of a catalogue. Every trace key of a class needs a row in the family
+    /// trace table. The typed engine lays the traces of the act's variant when it has its own list
+    /// ('paf::resolve'), so those keys are checked here too.
     fn paf_of(cat: &[crate::paf::PafClass]) -> Result<SocialFamily, String> {
         use crate::paf::{trace_life_min, Caps};
         let rows = cat
@@ -321,10 +345,10 @@ impl SocialFamily {
                 };
                 m.speech = matches!(c.species, Caps::Speech);
                 m.beast_form = matches!(c.species, Caps::Any);
-                m.traces = c.traces.iter().map(|t| class_trace(t, trace_life_min(t))).collect::<Result<Vec<_>, _>>().map_err(|e| format!("{}: {e}", c.name))?;
+                m.traces = c.traces.iter().map(|t| trace_life_min(t).and_then(|life| class_trace(t, life))).collect::<Result<Vec<_>, _>>().map_err(|e| format!("{}: {e}", c.name))?;
                 for (vn, v) in &c.variants {
                     for t in v.traces.iter().flatten() {
-                        TraceKey::new(t).map_err(|e| format!("{}/{vn}: {e}", c.name))?;
+                        trace_life_min(t).and_then(|life| class_trace(t, life)).map_err(|e| format!("{}/{vn}: {e}", c.name))?;
                     }
                 }
                 let prims: Vec<Prim> = c.plan.iter().map(|s| s.prim).collect();
@@ -412,12 +436,11 @@ impl ActFamily for SocialFamily {
         if !core.ok {
             return None;
         }
-        if let Some(s) = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls)) {
-            if let Some(r) = s.refusal() {
-                let mut out = ActRuling::refuse(r.coarse, r.role);
-                out.attempt = r.attempt;
-                return Some(out);
-            }
+        let staged = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls));
+        if let Some(r) = staged.as_ref().and_then(|s| s.refusal()) {
+            let mut out = ActRuling::refuse(r.coarse, r.role);
+            out.attempt = r.attempt;
+            return Some(out);
         }
         let sp = &facts.act.species;
         if m.speech && !sp.speech && !m.beast_form {
@@ -429,10 +452,20 @@ impl ActFamily for SocialFamily {
         if m.fine && !sp.fine {
             return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
         }
+        // The typed engine judges the seller of a staged purchase itself.
+        if m.to_actor && staged.is_none() {
+            if let Err(role) = purchase(plan, facts, facts.myself()) {
+                return Some(ActRuling::refuse(RefuseReason::ThingNone, Some(role)));
+            }
+        }
         let mut r = core.clone();
         if let Some(s) = m.skill {
             r.skill = Some(s);
             r.difficulty = m.difficulty;
+        }
+        // A staged sale carries the offences of the typed engine.
+        if m.sells && staged.is_none() {
+            r.quals.extend(theft_by_sale(plan, facts).filter(|o| !core.quals.contains(o)));
         }
         Some(r)
     }
@@ -483,8 +516,7 @@ impl ActFamily for SocialFamily {
             // 'transfer_possession' passes the ownership of the actor's own thing; this class does not.
             out.retain(|e| !matches!(e, ActEffect::OwnerChange { .. }));
         }
-        let bought = if m.to_actor { patient_item(plan) } else { None };
-        if let Some(thing) = &bought {
+        if let Some(thing) = role_entity(plan, Role::Patient).filter(|_| m.to_actor) {
             // The core 'exchange' handed the thing to the seller: the wrong way round for a purchase.
             out.retain(|e| !matches!(e, ActEffect::MoveEntity { entity, .. } | ActEffect::OwnerChange { entity, .. } if entity == thing));
         }
@@ -511,23 +543,17 @@ impl ActFamily for SocialFamily {
             return;
         }
         if degree.value() >= 1 {
-            if let Some(thing) = bought.filter(|_| names_seller(plan, me)) {
-                out.push(ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(me) });
-                out.push(ActEffect::OwnerChange { entity: thing, to: Ent::Actor(me) });
+            // 'judge_extra' refuses a purchase that is none; without that ruling it still moves nothing.
+            if m.to_actor {
+                if let Ok(thing) = purchase(plan, facts, Some(me)) {
+                    out.push(ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(me) });
+                    out.push(ActEffect::OwnerChange { entity: thing.clone(), to: Ent::Actor(me) });
+                }
             }
             for (t, life) in &m.traces {
                 out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t.as_str()), key: t.clone(), channel: trace_channel(t.as_str()), by: me, life: *life });
             }
         }
-    }
-}
-
-/// Lower a family effect to the act pipeline's effect where one exists (time, traces); the rest
-/// (ties, records, money, estimates, symbolic deltas) are routed by the world to their owners.
-pub fn lower(e: &SocEffect) -> Option<ActEffect> {
-    match e {
-        SocEffect::Time { who, seconds } => Some(ActEffect::Time { who: *who, seconds: *seconds }),
-        _ => None,
     }
 }
 
@@ -540,8 +566,10 @@ pub fn lower_trace(t: &Trace) -> Option<ActEffect> {
 /// [NEW] Lower a typed journal row to the act pipeline's effect where one exists, for the staged
 /// outcome hook. Time is left out (the pipeline charges its own); rows with no 'ActEffect' variant
 /// stay in the typed outcome the world takes with 'SocialFamily::take_outcome'. An item handed to a person's
-/// hand (a stake, a purchase) goes with the pipeline's effects, in order with its owner change. So do the rows an
-/// 'ActEffect' would cut short or put in the wrong store (the rules of 'contract::lower_one_in'):
+/// hand (a stake, a purchase) goes with the pipeline's effects, in order with its owner change.
+///
+/// These rows also stay in the typed outcome (None), because an 'ActEffect' would cut them short or put
+/// them in the wrong store (the rules of 'contract::lower_one_in'):
 /// - a state that carries values (who stole it, which rope ties it): 'StateChange' holds only the key;
 /// - a flag of an actor (in_water, swept): he has several at once, and the open-state store that
 ///   'StateChange' ends in keeps one key per entity;
@@ -569,7 +597,7 @@ pub fn lower_act(e: &SocEffect) -> Option<ActEffect> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paf::{base_life_min, PafFacts, PafFrame};
+    use crate::paf::{PafFacts, PafFrame, TraceBase, TraceSense};
     use crate::staging::Staged;
     use we_contracts::acts::{ActFrame, EntityFacts};
     use we_contracts::effect::Effect;
@@ -581,23 +609,40 @@ mod tests {
         ActorId::Person(PersonId(n))
     }
 
-    /// The contract of an act of person 1 on item 5 of 'owner' with person 2 in 'role': the class's own
-    /// plan through the core outcome and the family hook.
-    fn contract_of(fam: &SocialFamily, cls: &str, owner: ActorId, role: Role) -> Vec<Effect> {
-        let cat = we_acts::ActsCatalog::standard();
-        let (thing, to) = (Ent::Item(ItemId(5)), Ent::Actor(p(2)));
+    /// An act of person 1 on item 5 of 'owner' with the class's own plan; 'others' fill the other roles.
+    fn act_on_item(fam: &SocialFamily, cls: &str, owner: Option<ActorId>, others: &[(Role, Ent)]) -> (Plan, Facts) {
+        let thing = Ent::Item(ItemId(5));
         let mut e = we_acts::entity(EntityKind::Thing, &["grabbable"]);
-        (e.held, e.mine, e.owner) = (true, owner == p(1), Some(owner));
-        let facts = facts_of_me().with_entity(thing.clone(), e).with_entity(to.clone(), we_acts::entity(EntityKind::Person, &["alive"]));
+        (e.held, e.mine, e.owner) = (true, owner == Some(p(1)), owner);
+        let mut facts = facts_of_me().with_entity(thing.clone(), e);
+        let mut roles: BTreeMap<Role, RoleFill> = [(Role::Patient, RoleFill::Entity(thing))].into_iter().collect();
+        for (role, who) in others {
+            // Person 1 is in the facts already, as Myself.
+            if *who != Ent::Actor(p(1)) {
+                let kind = if matches!(who, Ent::Actor(_)) { EntityKind::Person } else { EntityKind::Place };
+                facts = facts.with_entity(who.clone(), we_acts::entity(kind, &["alive"]));
+            }
+            roles.insert(*role, RoleFill::Entity(who.clone()));
+        }
         let id = ClassId::new(format!("{}.{cls}", fam.id.as_str())).unwrap();
         let def = fam.classes().iter().find(|c| c.id == id).unwrap();
-        let roles: BTreeMap<Role, RoleFill> = [(Role::Patient, RoleFill::Entity(thing)), (role, RoleFill::Entity(to))].into_iter().collect();
         let steps = def.plan.iter().map(|s| we_acts::Step { prim: s.prim, roles: roles.clone(), work: 1.0 }).collect();
-        let plan = Plan { frame: ActFrame { cls: id, lemma: None, roles, unbound: vec![], source: FrameSource::Menu }, steps };
-        let ctx = we_acts::OutcomeCtx { cat: &cat, actor: p(1), facts: &facts, ruling: None, place: None, n: 1 };
-        let mut fx = we_acts::outcome(&ctx, &plan, None, 1.0).effects;
-        fam.outcome_extra(&plan, Degree::Critical, &facts, &mut fx);
-        we_acts::lower(&fx, &facts)
+        (Plan { frame: ActFrame { cls: id, lemma: None, roles, unbound: vec![], source: FrameSource::Menu }, steps }, facts)
+    }
+
+    /// The contract of an act of person 1: its plan through the core outcome and the family hook.
+    fn contract_of_plan(fam: &SocialFamily, plan: &Plan, facts: &Facts) -> Vec<Effect> {
+        let cat = we_acts::ActsCatalog::standard();
+        let ctx = we_acts::OutcomeCtx { cat: &cat, actor: p(1), facts, ruling: None, place: None, n: 1 };
+        let mut fx = we_acts::outcome(&ctx, plan, None, 1.0).effects;
+        fam.outcome_extra(plan, Degree::Critical, facts, &mut fx);
+        we_acts::lower(&fx, facts)
+    }
+
+    /// The contract of an act of person 1 on item 5 of 'owner' with person 2 in 'role'.
+    fn contract_of(fam: &SocialFamily, cls: &str, owner: ActorId, role: Role) -> Vec<Effect> {
+        let (plan, facts) = act_on_item(fam, cls, Some(owner), &[(role, Ent::Actor(p(2)))]);
+        contract_of_plan(fam, &plan, &facts)
     }
 
     /// Person 1 handing item 5 (his own, or person 3's) to person 2 as a class of the things family.
@@ -631,6 +676,69 @@ mod tests {
         assert_eq!(moves_and_owners(&fx), (vec![], vec![]), "{fx:?}");
         let fx = contract_of(&things, "sell", p(1), Role::Recipient);
         assert_eq!(moves_and_owners(&fx), (vec![p(2)], vec![Some(p(2))]), "{fx:?}");
+    }
+
+    /// s13 6.3.1 'source_here', 'seller_has': a purchase that names no person as the seller, or a thing that
+    /// is not the named seller's, is refused with the reason, and moves nothing.
+    #[test]
+    fn a_purchase_needs_a_seller_whose_thing_it_is() {
+        let things = SocialFamily::things().unwrap();
+        let cat = we_acts::ActsCatalog::standard();
+        let (me, seller, third) = (Ent::Actor(p(1)), Ent::Actor(p(2)), Ent::Actor(p(3)));
+        let shop = Ent::Place(PlaceId(5));
+        let cases: Vec<(Option<ActorId>, Vec<(Role, Ent)>, Option<Role>)> = vec![
+            (Some(p(2)), vec![(Role::Recipient, seller.clone())], None),
+            (Some(p(2)), vec![(Role::Source, seller.clone())], None),
+            // Bought from its owner for somebody else.
+            (Some(p(3)), vec![(Role::Recipient, seller.clone()), (Role::Source, third)], None),
+            // Nobody sells it: no role, a shop, the buyer himself.
+            (Some(p(2)), vec![], Some(Role::Recipient)),
+            (Some(p(2)), vec![(Role::Source, shop.clone())], Some(Role::Recipient)),
+            (Some(p(2)), vec![(Role::Recipient, shop)], Some(Role::Recipient)),
+            (Some(p(1)), vec![(Role::Recipient, me)], Some(Role::Recipient)),
+            // Not the seller's: a third person's, nobody's, the buyer's own.
+            (Some(p(3)), vec![(Role::Recipient, seller.clone())], Some(Role::Patient)),
+            (None, vec![(Role::Recipient, seller.clone())], Some(Role::Patient)),
+            (Some(p(1)), vec![(Role::Recipient, seller)], Some(Role::Patient)),
+        ];
+        for (owner, others, lacks) in cases {
+            let (plan, facts) = act_on_item(&things, "buy", owner, &others);
+            let core = we_acts::judge(&cat, &plan, &facts);
+            assert!(core.ok, "the core does not know the seller: {core:?}");
+            let r = things.judge_extra(&plan, &facts, &core).unwrap();
+            let want = lacks.map(|role| (RefuseReason::ThingNone, Some(role)));
+            assert_eq!((!r.ok).then_some((r.reason.unwrap_or(RefuseReason::Unclear), r.role)), want, "{owner:?} {others:?}");
+            let got = moves_and_owners(&contract_of_plan(&things, &plan, &facts));
+            let bought = if lacks.is_none() { (vec![p(1)], vec![Some(p(1))]) } else { (vec![], vec![]) };
+            assert_eq!(got, bought, "{owner:?} {others:?}");
+        }
+        // Only a purchase asks for a seller: the actor sells his own thing.
+        let (plan, facts) = act_on_item(&things, "sell", Some(p(1)), &[(Role::Recipient, Ent::Actor(p(2)))]);
+        assert!(things.judge_extra(&plan, &facts, &we_acts::judge(&cat, &plan, &facts)).unwrap().ok);
+    }
+
+    /// s13 6.3.4 'sell': the owner of a thing somebody else sells is robbed; society never forbids it.
+    #[test]
+    fn selling_a_thing_of_somebody_else_is_a_theft_from_the_owner() {
+        let things = SocialFamily::things().unwrap();
+        let cat = we_acts::ActsCatalog::standard();
+        let buyer = [(Role::Recipient, Ent::Actor(p(2)))];
+        let quals = |cls: &str, owner: Option<ActorId>, agreed: bool| {
+            let (plan, mut facts) = act_on_item(&things, cls, owner, &buyer);
+            if agreed {
+                facts.consent.extend(owner);
+            }
+            let r = things.judge_extra(&plan, &facts, &we_acts::judge(&cat, &plan, &facts)).unwrap();
+            assert!(r.ok, "{cls} {owner:?}: {r:?}");
+            r.quals
+        };
+        assert_eq!(quals("sell", Some(p(3)), false), vec![we_acts::Offence { kind: OffenceKind::Stole, victim: p(3) }]);
+        // His own thing, nobody's, the buyer's, and one its owner agreed to sell.
+        for (owner, agreed) in [(Some(p(1)), false), (None, false), (Some(p(2)), false), (Some(p(3)), true)] {
+            assert_eq!(quals("sell", owner, agreed), vec![], "{owner:?} {agreed}");
+        }
+        // The buyer of the seller's thing steals nothing.
+        assert_eq!(quals("buy", Some(p(2)), false), vec![]);
     }
 
     /// An agreement about a thing hands nothing over and passes no owner (s13 7).
@@ -805,6 +913,22 @@ mod tests {
         assert!(e.contains("Not A Key"), "{e}");
     }
 
+    /// A key that is a valid 'TraceKey' and has no row in the trace table (a misspelling) is refused at the
+    /// build; it would be laid with a guessed sense and life.
+    #[test]
+    fn a_trace_without_a_table_row_fails_the_build() {
+        let good = crate::paf::class("offering").unwrap();
+        assert!(TraceKey::new("smoke_smel").is_ok());
+        let mut c = good.clone();
+        c.variants.get_mut("burn").unwrap().traces = Some(vec!["ash".into(), "smoke_smel".into()]);
+        let e = SocialFamily::paf_of(&[c]).unwrap_err();
+        assert!(e.contains("offering/burn") && e.contains("smoke_smel"), "{e}");
+        let mut c = good.clone();
+        c.traces = vec!["smoke_smel".into()];
+        let e = SocialFamily::paf_of(&[c]).unwrap_err();
+        assert!(e.contains("offering") && e.contains("smoke_smel"), "{e}");
+    }
+
     /// Generic facts of an act of person 1 at place 5.
     fn facts_of_me() -> Facts {
         let me = EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true };
@@ -830,17 +954,17 @@ mod tests {
     #[test]
     fn a_staged_act_lays_its_exact_trace_keys() {
         // REQ-TRACEKEY on the path the world runs: the exact key, not the key of the coarse kind.
-        let trace = |key: &str, kind: TraceKind, base: &str| ActEffect::Trace {
+        let trace = |key: &str, kind: TraceKind, base: TraceBase| ActEffect::Trace {
             place: Some(PlaceId(5)),
             kind,
             key: TraceKey::new(key).unwrap(),
             channel: we_acts::trace::channel_of(kind),
             by: p(1),
-            life: Some(Span((base_life_min(base) * 60_000.0) as i64)),
+            life: Some(Span((base.life_min() * 60_000.0) as i64)),
         };
-        assert_eq!(staged_traces("dance", None), vec![trace("trampled", TraceKind::Footprint, "footprint")]);
+        assert_eq!(staged_traces("dance", None), vec![trace("trampled", TraceKind::Footprint, TraceBase::Footprint)]);
         // The variant's own list, not the class's (which is empty).
-        assert_eq!(staged_traces("offering", Some("burn")), vec![trace("ash", TraceKind::Ash, "ash"), trace("smoke_smell", TraceKind::Smell, "smell")]);
+        assert_eq!(staged_traces("offering", Some("burn")), vec![trace("ash", TraceKind::Ash, TraceBase::Ash), trace("smoke_smell", TraceKind::Smell, TraceBase::Smell)]);
     }
 
     #[test]
@@ -858,10 +982,9 @@ mod tests {
         assert_eq!(laid(&SocialFamily::knowledge().unwrap(), "knowledge.draw_sign"), [("mark".to_string(), Channel::Sight, half_day)]);
         // Every row of the family trace table names a sense, and the trace keeps it.
         for (k, d) in crate::paf::traces_table() {
-            let want = match d.sense.as_str() {
-                "see" => Channel::Sight,
-                "smell" => Channel::Smell,
-                other => panic!("{k}: unknown sense {other}"),
+            let want = match d.sense {
+                TraceSense::See => Channel::Sight,
+                TraceSense::Smell => Channel::Smell,
             };
             assert_eq!(trace_channel(k), want, "{k}");
         }
@@ -870,8 +993,8 @@ mod tests {
     #[test]
     fn the_declared_sense_of_a_trace_wins_over_its_coarse_kind() {
         // No row of today's table differs from its coarse kind, so the rule is tested on senses that do.
-        assert_eq!(channel_for(Some("smell"), "blood_stain"), Channel::Smell);
-        assert_eq!(channel_for(Some("see"), "smoke_smell"), Channel::Sight);
+        assert_eq!(channel_for(Some(TraceSense::Smell), "blood_stain"), Channel::Smell);
+        assert_eq!(channel_for(Some(TraceSense::See), "smoke_smell"), Channel::Sight);
         assert_eq!(channel_for(None, "smoke_smell"), Channel::Smell);
         assert_eq!(channel_for(None, "blood_stain"), Channel::Sight);
     }

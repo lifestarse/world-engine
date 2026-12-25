@@ -201,8 +201,8 @@ fn entity_state_owner_and_trace_key_are_applied() {
 
 #[test]
 fn an_interrupt_from_outside_leaves_each_trace_once() {
-    // The acts store lays the traces of a process it stops (s11 3.10); the follow-up effects of the
-    // same interrupt must not lay them a second time.
+    // The acts store lays the traces of a process it stops (s11 3.10); the report of that stop must not
+    // lay them a second time.
     use we_contracts::effect::{ProcessOp, TraceKind};
     use we_contracts::keys::{ClassId, TraceKey};
     let or = WorldOracles::bare();
@@ -220,10 +220,17 @@ fn an_interrupt_from_outside_leaves_each_trace_once() {
     run.done_s = 1.0;
     run.degree = Some(we_core::scale::Degree::Fumble);
     let why = we_contracts::actions::CodeKey::new("t.stop").expect("key");
-    crate::effects::apply_effects(&mut st, &or, &[Effect::Process { op: ProcessOp::Interrupt { id, why } }], None, at).expect("interrupt");
+    let op = Effect::Process { op: ProcessOp::Interrupt { id, why } };
+    let keys = |st: &WorldState| -> Vec<TraceKey> { st.acts.traces.by_place.values().flatten().map(|t| t.key.clone()).collect() };
+    // An effect does not stop a going act: the batch is refused and nothing is laid.
+    assert!(crate::effects::apply_effects(&mut st, &or, std::slice::from_ref(&op), None, at).is_err());
+    assert_eq!(st.acts.processes.get(&id).map(|p| p.state), Some(we_acts::ProcState::Going));
+    assert_eq!(keys(&st), vec![]);
+    // The acts store stops it and lays the trace; the op is then only its report.
+    st.acts.interrupt(id, at, None).expect("going");
+    crate::effects::apply_effects(&mut st, &or, &[op], None, at).expect("report");
     assert_eq!(st.acts.processes.get(&id).map(|p| p.state), Some(we_acts::ProcState::Stopped));
-    let keys: Vec<&TraceKey> = st.acts.traces.by_place.values().flatten().map(|t| &t.key).collect();
-    assert_eq!(keys, vec![&key]);
+    assert_eq!(keys(&st), vec![key]);
 }
 
 #[test]

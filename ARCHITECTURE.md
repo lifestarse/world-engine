@@ -1637,7 +1637,7 @@ pub struct Observation {
     pub time: PerceivedTime,           // day part, season and calendar as far as the person can tell
     pub me: SelfView,                  // own signs: needs levels, pain bands, wound tiers, posture, breath, held items, coins
     pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split),
-                                       // traces seen or smelled (exact key, channel, freshness band; never who left them)
+                                       // traces seen, smelled or felt (exact key, channel, freshness band; never who left them)
     pub seen: Vec<SeenEntity>,         // who and what, at their perception level; handle, bearing, distance band, visible signs
     pub heard: Vec<HeardItem>,         // utterances at the level heard (noise, voice, words, foreign, gist) and other sounds
     pub felt: Vec<FeltItem>,           // touch, smell, vibration, contacts in a fight

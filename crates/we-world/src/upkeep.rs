@@ -548,9 +548,9 @@ impl<S: EventStore> Engine<S> {
             .filter(|x| x.is_finite() && *x >= 0.0)
     }
 
-    /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue, sleep, the
-    /// head under water and the wounded eyes and ears (s06 3.12) of the body; None without a body
-    /// or when the senses refuse the view.
+    /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue, sleep,
+    /// blood-loss shock, the head under water and the wounded eyes and ears (s06 3.12) of the body;
+    /// None without a body or when the senses refuse the view.
     pub(crate) fn person_senses(&self, pid: PersonId) -> Option<we_contracts::perception::Senses> {
         let p = self.st.people.get(pid)?;
         let b = p.body.as_ref()?;
@@ -573,6 +573,11 @@ impl<S: EventStore> Engine<S> {
             }),
             submerged: Some(
                 b.water.in_water && b.water.head == we_body::types::HeadPos::Under,
+            ),
+            // w3 3.6.3: the shock of the blood-loss share alone (class 2 begins at the 0.15 of
+            // the kernel's vital_status), not the cold shock.
+            shock: Some(
+                we_body::bleeding::shock_class_of(b.blood.lost_l, b.blood_volume_l()) >= 2,
             ),
             ..Default::default()
         };
@@ -1286,6 +1291,42 @@ mod tests {
         let blind = wounded(BodyPart::Head, 5);
         assert_eq!((blind.sight, blind.hearing), (0.0, 0.0));
         assert!(!sees_mark(&blind));
+    }
+
+    /// w3 3.6.3: a person in blood-loss shock sees half as sharply and hears 10 dB worse, for the
+    /// seating and for the traces alike; a loss below the shock share takes neither.
+    #[test]
+    fn blood_loss_shock_halves_the_sight_and_dulls_the_hearing_of_the_persons_senses() {
+        use we_perception::senses::observer::{SHOCK_LOSS_DB, SHOCK_SIGHT};
+        let mut e = bare(61, 2, |_| {});
+        let p = people(&e)[0];
+        let whole = e.person_senses(p).unwrap();
+        let whole_loss = whole.hearing_loss_db.unwrap();
+        assert!(whole.sight > 0.0);
+
+        let mut bled = |share: f64| {
+            let b = e.st.people.get_mut(p).unwrap().body.as_mut().unwrap();
+            b.blood.lost_l = share * b.blood_volume_l();
+            let s = e.person_senses(p).unwrap();
+            assert_eq!(e.seat_sight(p), Some(s.sight));
+            s
+        };
+        assert_eq!(bled(0.1), whole);
+        // Shock (0.2) and the unconscious share (0.4) alike.
+        for share in [0.2, 0.42] {
+            let s = bled(share);
+            assert!(
+                (s.sight - whole.sight * SHOCK_SIGHT).abs() < 1e-12,
+                "{share}: {} of {}",
+                s.sight,
+                whole.sight
+            );
+            let loss = s.hearing_loss_db.unwrap();
+            assert!(
+                (loss - whole_loss - SHOCK_LOSS_DB).abs() < 1e-9,
+                "{share}: {loss} dB of {whole_loss} dB"
+            );
+        }
     }
 
     /// s08 3.9: with the head under water nothing is smelled and the acuity is a tenth. The mouth in

@@ -131,6 +131,9 @@ pub enum TraceLife {
     Season,
 }
 
+/// Sense words of the body-care trace table (s12 3.2.1: See | Smell | Touch); any other is refused at load.
+pub const TRACE_SENSES: &[&str] = &["see", "smell", "touch"];
+
 /// One body-care trace kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BcTrace {
@@ -181,6 +184,11 @@ impl BcData {
     /// Data invariants (s12 6.1, 6.2).
     pub fn validate(&self) -> Vec<String> {
         let mut e = Vec::new();
+        for (t, d) in &self.traces {
+            if !TRACE_SENSES.contains(&d.sense.as_str()) {
+                e.push(format!("trace {t}: unknown sense {:?}", d.sense));
+            }
+        }
         for (id, c) in &self.classes {
             let WorkMin(t, lo, hi) = c.work_min;
             if !(lo > 0.0 && lo <= t && t <= hi) {
@@ -766,6 +774,20 @@ mod tests {
         traces["wallow_pit"]["life"] = "day".into();
         let err = BcData::parse(&FILES, &traces.to_string()).unwrap_err();
         assert!(err.contains("body care traces") && err.contains("`day`"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_trace_sense_is_refused() {
+        for s in TRACE_SENSES {
+            assert!(Sense::of(s).is_some(), "{s}");
+        }
+        // No sense at all, and a sense a body-care trace cannot have (s12 3.2.1).
+        for bad in ["sihgt", "", "hear"] {
+            let mut traces: serde_json::Value = serde_json::from_str(TRACES_JSON).unwrap();
+            traces["wallow_pit"]["sense"] = bad.into();
+            let err = BcData::parse(&FILES, &traces.to_string()).unwrap_err();
+            assert_eq!(err, format!("trace wallow_pit: unknown sense {bad:?}"));
+        }
     }
 
     #[test]

@@ -125,7 +125,7 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
         SocEffect::Known { who, key, vals } => {
             let fact = FactId::new(key.clone()).ok()?;
             let kind = known_source(key, vals);
-            let from = (kind == MemorySource::Heard).then(|| known_teller(key)).flatten();
+            let from = (kind == MemorySource::Heard).then(|| known_teller(key, vals)).flatten();
             vec![Effect::Learn { who: person(*who)?, fact: FactRef { fact, value: known_value(vals), topic: None }, source: KnowSource { kind, from } }]
         }
         _ => return None,
@@ -222,23 +222,38 @@ fn val_json(v: &Val) -> serde_json::Value {
     }
 }
 
-/// Knowledge value of a 'Known' row: true when it carries no fields, else the field map.
+/// Field of a 'Known' row whose key does not say that the fact was heard ("text:t5", known alike to the
+/// one who read it and to those he read it to): the actor who told it, a 'Val::Ent'. It is the source of
+/// the fact, not a part of its value.
+pub const TOLD_BY: &str = "told_by";
+
+/// Knowledge value of a 'Known' row: true when it carries no fields ('TOLD_BY' aside), else the field map.
 pub fn known_value(vs: &Vals) -> SimpleValue {
-    if vs.is_empty() {
+    let m: serde_json::Map<String, serde_json::Value> = vs.iter().filter(|(k, _)| k.as_str() != TOLD_BY).map(|(k, v)| (k.clone(), val_json(v))).collect();
+    if m.is_empty() {
         return SimpleValue::flag(true);
     }
-    let m: serde_json::Map<String, serde_json::Value> = vs.iter().map(|(k, v)| (k.clone(), val_json(v))).collect();
     SimpleValue::new(serde_json::Value::Object(m)).unwrap_or_else(|_| SimpleValue::flag(true))
 }
 
-/// Memory source of a 'Known' key: "said.*" heard, "saw.*" seen, "reckon:*" or source=inferred inferred.
+/// What follows the prefix of a heard key: "said.<actor>.<what>", "said:<actor>" (a translation, s13 5.3.6)
+/// or "gift.<actor>". None: the key is not one of a heard fact.
+fn heard_key(key: &str) -> Option<&str> {
+    ["said.", "said:", "gift."].into_iter().find_map(|p| key.strip_prefix(p))
+}
+
+/// Memory source of a 'Known' row: with 'TOLD_BY' or a heard key ("said.*", "said:*", "gift.*") heard,
+/// "reckon:*" or source=inferred inferred, source=guess a guess, any other seen.
 pub fn known_source(key: &str, vs: &Vals) -> MemorySource {
+    if vs.contains_key(TOLD_BY) {
+        return MemorySource::Heard;
+    }
     match vs.get("source") {
         Some(Val::Text(s)) if s == "inferred" => return MemorySource::Inferred,
         Some(Val::Text(s)) if s == "guess" => return MemorySource::Guess,
         _ => {}
     }
-    if key.starts_with("said.") || key.starts_with("gift.") {
+    if heard_key(key).is_some() {
         MemorySource::Heard
     } else if key.starts_with("reckon:") {
         MemorySource::Inferred
@@ -247,10 +262,13 @@ pub fn known_source(key: &str, vs: &Vals) -> MemorySource {
     }
 }
 
-/// Who told the fact of a heard key, "said.p2.oath" or "gift.p2": the actor its second part names
-/// ('actor_key'). None: the key names nobody.
-pub fn known_teller(key: &str) -> Option<ActorId> {
-    let who = key.split('.').nth(1)?;
+/// Who told a heard fact: the actor in 'TOLD_BY', else the one its key names ('actor_key') in
+/// "said.p2.oath", "said:p2" or "gift.p2". None: the row names nobody.
+pub fn known_teller(key: &str, vs: &Vals) -> Option<ActorId> {
+    if let Some(v) = vs.get(TOLD_BY) {
+        return if let Val::Ent(e) = v { e.actor() } else { None };
+    }
+    let who = heard_key(key)?.split('.').next()?;
     let id = |tag: char| -> Option<u64> { who.strip_prefix(tag)?.parse().ok() };
     id('p').map(|n| ActorId::Person(PersonId(n))).or_else(|| id('c').map(|n| ActorId::Creature(CreatureId(n))))
 }
@@ -415,9 +433,45 @@ mod tests {
         assert_eq!(told(&format!("said.{}.oath", actor_key(p(2)))), (MemorySource::Heard, Some(p(2))));
         assert_eq!(told(&format!("gift.{}", actor_key(p(3)))), (MemorySource::Heard, Some(p(3))));
         let beast = ActorId::Creature(CreatureId(4));
-        assert_eq!(known_teller(&format!("said.{}.howl", actor_key(beast))), Some(beast));
+        assert_eq!(known_teller(&format!("said.{}.howl", actor_key(beast)), &Vals::new()), Some(beast));
         assert_eq!(told("said.nobody"), (MemorySource::Heard, None));
         assert_eq!(told("saw.steal.p2"), (MemorySource::Seen, None));
+    }
+
+    /// What the knowledge engine writes for the hearer of a spoken translation ("said:p1").
+    #[test]
+    fn a_translation_is_heard_from_the_translator() {
+        use crate::knowledge::{run, KCls, KFacts, KFrame, KHearer, FAMILY};
+        use we_contracts::scales::LangLevel;
+        let mut x = KFacts::human(p(1));
+        x.mind.langs = Some(vec![("l1".into(), LangLevel::Fluent)]);
+        x.recipient = Some(KHearer { id: p(2), present: true, seen: true, hears: None, native: "l1".into(), langs: Vec::new(), skills: Default::default() });
+        let f = KFrame::new(KCls::Translate, p(1)).topic("greeting");
+        let (_, o) = run(&f, &x, &FixedPhysics::degree(Degree::Success), &RollCtx::new(FAMILY, "translate", p(1), None, 1000, 7), 1.0).unwrap();
+        let learned: Vec<Effect> = lower_outcome(&o).effects.into_iter().filter(|e| matches!(e, Effect::Learn { .. })).collect();
+        let fact = FactRef { fact: FactId::new("said:p1").unwrap(), value: known_value(&vals(vec![("distorted", Val::Bool(false))])), topic: None };
+        assert_eq!(learned, vec![Effect::Learn { who: PersonId(2), fact, source: KnowSource { kind: MemorySource::Heard, from: Some(p(1)) } }]);
+    }
+
+    /// The key of a text is the same for its reader and his hearers: the row says who told it, and the
+    /// teller is no part of the value.
+    #[test]
+    fn a_row_told_by_somebody_is_heard_from_him() {
+        let learn = |vs: Vals| match &lower_one(&SocEffect::Known { who: p(2), key: "text:t5".into(), vals: vs }).unwrap()[..] {
+            [Effect::Learn { fact, source, .. }] => (fact.value.clone(), source.kind, source.from),
+            other => panic!("{other:?}"),
+        };
+        let grade = || vals(vec![("grade", Val::Text("ok".into()))]);
+        let with_teller = |mut vs: Vals, v: Val| {
+            vs.insert(TOLD_BY.into(), v);
+            vs
+        };
+        let me = || Val::Ent(Ent::Actor(p(1)));
+        assert_eq!(learn(grade()), (known_value(&grade()), MemorySource::Seen, None));
+        assert_eq!(learn(with_teller(grade(), me())), (known_value(&grade()), MemorySource::Heard, Some(p(1))));
+        assert_eq!(learn(with_teller(Vals::new(), me())), (SimpleValue::flag(true), MemorySource::Heard, Some(p(1))));
+        // A teller that is no actor stays unknown, for the knowledge store to refuse; the fact is not "seen".
+        assert_eq!(learn(with_teller(grade(), Val::Ent(Ent::Item(ItemId(3))))), (known_value(&grade()), MemorySource::Heard, None));
     }
 
     #[test]

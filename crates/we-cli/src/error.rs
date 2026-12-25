@@ -118,7 +118,10 @@ impl From<RollbackError> for CliError {
         match e {
             RollbackError::NotKept(_) => CliError::usage("not_kept", d),
             RollbackError::Store(s) => CliError::from(s),
-            RollbackError::VersionMismatch { .. } => CliError::new(EXIT_VERSION, "version_mismatch", d),
+            // A save point of another build is a build mismatch, exactly as on open (10.2).
+            RollbackError::VersionMismatch { .. } => {
+                CliError::new(EXIT_VERSION, "version_mismatch", d)
+            }
             RollbackError::Snapshot(_) => CliError::verify("snapshot", d),
             RollbackError::Commit(_) => CliError::runtime("commit_failed", d),
         }
@@ -251,16 +254,22 @@ mod tests {
         );
     }
 
-    /// A save point of another snapshot format is a version mismatch that names both sides; a
-    /// damaged one fails verification.
+    /// Rollback makes the same snapshot format check as open (ARCHITECTURE.md 10.2), so a save point
+    /// of another build gets the same exit and code; only a damaged one fails verification.
     #[test]
     fn rollback_errors_keep_version_and_verification_apart() {
-        let (save, engine) = ("snapshot format 4".to_string(), "snapshot format 5".to_string());
-        let e = CliError::from(RollbackError::VersionMismatch { save, engine });
-        assert_eq!((e.exit, e.code), (EXIT_VERSION, "version_mismatch"));
-        assert!(e.to_string().contains("format 4") && e.to_string().contains("format 5"), "{e}");
-        let e = CliError::from(RollbackError::Snapshot("bad".into()));
-        assert_eq!((e.exit, e.code), (EXIT_VERIFY, "snapshot"));
+        let vm = CliError::from(RollbackError::VersionMismatch {
+            save: "snapshot format 1".into(),
+            engine: "snapshot format 2".into(),
+        });
+        assert_eq!((vm.exit, vm.code), (EXIT_VERSION, "version_mismatch"));
+        assert!(
+            vm.detail.contains("snapshot format 1") && vm.detail.contains("snapshot format 2"),
+            "both sides are named: {}",
+            vm.detail
+        );
+        let damaged = CliError::from(RollbackError::Snapshot("x".into()));
+        assert_eq!((damaged.exit, damaged.code), (EXIT_VERIFY, "snapshot"));
     }
 
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with

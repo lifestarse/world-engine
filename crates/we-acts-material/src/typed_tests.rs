@@ -177,7 +177,7 @@ fn staged_elements_kindle_and_body_care_and_trades_judge() {
     let t = Typed::Elements { frame: elements::ElFrame::new("kindle"), facts: f };
     let v = judge_typed(&t, None).unwrap();
     assert_eq!(v.seconds, Some(120.0));
-    let e = outcome_typed(&t, Some(Degree::Success), &NoDice, None);
+    let e = outcome_typed(&t, Some(Degree::Success), &NoDice, None).unwrap();
     assert!(!e.is_empty());
 
     let bc = Typed::BodyCare { frame: body_care::BcFrame::new("wash_hands"), facts: body_care::BcFacts::new(me()) };
@@ -196,6 +196,36 @@ fn staged_elements_kindle_and_body_care_and_trades_judge() {
         Ok(v) => assert!(v.seconds.unwrap_or(0.0) >= 0.0),
         Err(e) => assert_eq!(e.family, TRADES),
     }
+}
+
+/// An act the family engine cannot resolve is kept as an error with its reason. It lays nothing, and it is
+/// not an act that simply had no effects.
+#[test]
+fn a_staged_act_the_engine_cannot_resolve_is_an_error() {
+    use crate::family::StageError;
+    let fam = MaterialFamily::elements().unwrap();
+    let mut f = elements::ElFacts::human(me());
+    f.materials = elements::ElFacts::place_materials("yard", Some("dry"), false);
+    f.held.push(elements::ElItem::of(item(1), "firewood", None, 1.0));
+    f.held.push(elements::ElItem::of(item(2), "flint_steel", None, 1.0));
+    let run = |degree: Degree| {
+        let t = Typed::Elements { frame: elements::ElFrame::new("kindle"), facts: f.clone() };
+        fam.stage(&cls("el.kindle"), t, 4).unwrap();
+        let mut out = Vec::new();
+        fam.outcome_extra(&plan("el.kindle"), degree, &gen_facts(), &mut out);
+        assert_eq!(fam.staged_len(), 0, "consumed");
+        out
+    };
+    assert!(!run(Degree::Success).is_empty());
+    assert_eq!(fam.errors_len(), 0);
+    fam.drain_residue();
+    // Degree -4 is a refusal, not an outcome.
+    assert_eq!(run(Degree::Impossible), vec![]);
+    assert_eq!((fam.errors_len(), fam.residue_len()), (1, 0));
+    assert_eq!(fam.clone().errors_len(), 1);
+    let errors = fam.drain_errors();
+    assert!(matches!(errors.as_slice(), [StageError { seq: 4, actor, class, why }] if *actor == me() && class.as_str() == "el.kindle" && why.contains("degree -4")), "{errors:?}");
+    assert!(fam.drain_errors().is_empty());
 }
 
 #[test]

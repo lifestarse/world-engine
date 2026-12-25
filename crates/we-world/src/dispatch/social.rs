@@ -284,6 +284,15 @@ impl<S: EventStore> Engine<S> {
             v
         });
         x.partners = self.partners_of(class, &f, x.audience.as_deref());
+        // The engine counts the recipient of the frame as a partner whatever the list says, so a dead
+        // one leaves the frame too. The list is made first: an act that names a dead man names
+        // somebody, and is not done with whoever is around instead.
+        f.recipient = f.recipient.filter(|a| self.lives(*a));
+        // So does a dead patient of an act that needs a partner and is done to nobody: there the
+        // patient is only another name of the partner. Any other act keeps him (a burial).
+        if class.patient == paf::PatientKind::None && class.needs.iter().any(|n| n == "partner") {
+            f.patient = f.patient.filter(|e| !matches!(e, Ent::Actor(a) if !self.lives(*a)));
+        }
         Ok((f, x))
     }
 
@@ -375,7 +384,10 @@ impl<S: EventStore> Engine<S> {
 
     fn apply_soc_effects(&mut self, cls: &ClassId, fx: &[Effect], src: Option<&EffectSource>, at: Instant) {
         match we_sim::apply_effects(&mut self.st, &self.or, fx, src, at) {
-            Ok(ev) => self.log_sim(ev),
+            Ok(ev) => {
+                self.log_sim(ev);
+                self.keep_cooked(fx);
+            }
             Err(err) => self.gap("world.acts.social.apply", format!("{}:{err}", cls.as_str())),
         }
     }
@@ -500,6 +512,26 @@ mod tests {
         let item = we_core::id::ItemId(7);
         let given_up = SocEffect::Owner { item: Ent::Item(item), to: None };
         assert_eq!(lower_soc(&given_up), Some(vec![Effect::ItemOwner { item, to: None }]));
+    }
+
+    /// Food that a social act uses up takes its food state with it, as on the paths of the other acts.
+    #[test]
+    fn food_used_up_by_a_social_act_leaves_no_food_state() {
+        use we_contracts::effect::ThingSpec;
+        use we_contracts::items::ItemAt;
+        use we_contracts::keys::SpecKey;
+        use we_contracts::scales::{ItemKind, ItemSize, ItemState, PersonSlot};
+        let mut e = bare(103);
+        let (a, _) = two(&e);
+        let by = ActorId::Person(a);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: by };
+        let bread = e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("bread").unwrap(), 0.5, ItemSize::Small, hand, Some(by));
+        e.acts_ext.food.insert(bread, we_acts_material::food::new_state("bread", &[], 0.3));
+        let spec = ThingSpec { spec: SpecKey::new("mixture").unwrap(), kind: ItemKind::Food, mass_kg: 0.5, from: vec![bread], state: ItemState::Whole };
+        let (at, now) = (e.st.whereabouts.place_of(by).unwrap(), e.st.now);
+        e.apply_soc_effects(&cls("play_art_faith.offering"), &[Effect::ItemMade { spec, by, at }], None, now);
+        assert!(e.st.items.get(bread).is_none(), "used up: {:?}", e.st.gaps);
+        assert!(e.acts_ext.food.is_empty(), "{:?}", e.acts_ext.food);
     }
 
     /// Hiding is a flag of the item record, set and cleared, and no open state of the thing; how well
@@ -713,8 +745,19 @@ mod tests {
         assert_eq!(partners_and_audience(&s), (None, only_b.clone()));
         assert_eq!(other_party(&s, &af), None);
         let (s, af) = paf_staged(&mut e, who, "contest", &[]);
-        assert_eq!(partners_and_audience(&s), (only_b.clone(), only_b));
+        assert_eq!(partners_and_audience(&s), (only_b.clone(), only_b.clone()));
         assert_eq!(other_party(&s, &af), Some(b));
+
+        // A dead man who is named is no opponent, and nobody around takes his place.
+        for class in ["contest", "dice", "archery_contest"] {
+            let (s, af) = paf_staged(&mut e, who, class, &[(Role::Recipient, dead)]);
+            assert_eq!(partners_and_audience(&s), (Some(vec![]), only_b.clone()), "{class}");
+            assert_eq!(other_party(&s, &af), None, "{class}");
+            if class != "archery_contest" {
+                // Shooting at a mark can be done alone; these two cannot.
+                assert!(s.refusal().is_some_and(|r| r.key == paf::PReason::Partner.key()), "{class}: {:?}", s.refusal());
+            }
+        }
 
         put_to_sleep(&mut e, b);
         let (s, af) = paf_staged(&mut e, who, "contest", &[]);
@@ -755,6 +798,38 @@ mod tests {
         // Nobody named: somebody who is awake, though the sleeper comes first.
         let (s, af) = paf_staged(&mut e, who, "contest", &[]);
         assert_eq!(other_party(&s, &af), Some(named));
+    }
+
+    /// The dead are no partners (DECISIONS.md 27): an act that needs one is refused when the frame
+    /// names a dead person, as recipient or as patient, though somebody awake is around. Nobody is
+    /// its opponent, no stake changes hands and no tie moves.
+    #[test]
+    fn a_dead_person_is_no_partner() {
+        let mut e = bare(95);
+        let [who, dead, _awake] = three_together(&mut e);
+        e.st.people.get_mut(dead).unwrap().core.alive = false;
+        for class in ["contest", "dice", "race", "board"] {
+            for role in [Role::Recipient, Role::Patient] {
+                let (s, af) = paf_staged(&mut e, who, class, &[(role, dead)]);
+                assert_eq!(partners_and_audience(&s).0, Some(vec![]), "{class} {role:?}");
+                assert_eq!(s.refusal().map(|r| r.key).as_deref(), Some(paf::PReason::Partner.key()), "{class} {role:?}");
+                assert_eq!(other_party(&s, &af), None, "{class} {role:?}");
+                let run = s.run_at(Degree::Great);
+                let rows = run.outcome.map(|o| o.effects).unwrap_or_default();
+                assert!(rows.iter().all(|r| matches!(r, SocEffect::Time { .. })), "{class} {role:?}: {rows:?}");
+            }
+        }
+        // A living person named beside the dead one is the partner, whichever role he has.
+        let mut e = bare(95);
+        let [who, dead, living] = three_together(&mut e);
+        e.st.people.get_mut(dead).unwrap().core.alive = false;
+        for roles in [[(Role::Recipient, dead), (Role::Patient, living)], [(Role::Recipient, living), (Role::Patient, dead)]] {
+            let (s, af) = paf_staged(&mut e, who, "contest", &roles);
+            assert_eq!(s.refusal(), None, "{roles:?}");
+            assert_eq!(other_party(&s, &af), Some(living), "{roles:?}");
+            let o = s.run_at(Degree::Great).outcome.unwrap();
+            assert!(!o.effects.iter().any(|x| matches!(x, SocEffect::Fx { who, .. } if *who == ent(dead))), "{roles:?}: {:?}", o.effects);
+        }
     }
 
     /// The audience rows of a full rite reach who watches it, one memory each, and no sleeper.

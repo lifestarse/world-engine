@@ -398,7 +398,7 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
 fn offence_of(prim: Prim) -> Option<OffenceKind> {
     use Prim::*;
     Some(match prim {
-        Grasp | Carry | Ingest | TransferPossession | Harvest | Break | Cut | Dismantle | Deform => OffenceKind::Stole,
+        Grasp | Carry | Ingest | TransferPossession | Harvest | Break | Cut | Dismantle | Deform | Wear => OffenceKind::Stole,
         Ignite => OffenceKind::Arson,
         Strike | ExertForce | Throw => OffenceKind::Struck,
         Expel | Express | BodyContact => OffenceKind::Insulted,
@@ -434,7 +434,8 @@ pub fn quals(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) 
             }
             who
         } else {
-            if e.mine {
+            // Wearing takes a thing that is not in the hands (outcome.rs); one that is was taken before.
+            if e.mine || (step.prim == Prim::Wear && e.held) {
                 continue;
             }
             let Some(owner) = e.owner else { continue };

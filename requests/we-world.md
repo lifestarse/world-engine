@@ -129,8 +129,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 ## Integration v3: act registry cache (spec-acts ACTS-10)
 
 - RESOLVED: the act families, their merged catalogue and the free classes are built once per engine (`dispatch::ActsSetup`, held as an `Arc` on the `Engine`, built at genesis and on open; a failed build is `GenesisError::Acts`). Tests `a_free_act_reads_the_family_state_of_the_engine_registry`, `free_acts_leave_no_state_in_the_cached_adapters`.
-- OPEN (tracked here, owner: whoever wires family staging or the land store): the second half of ACTS-10. The cache is never serialized, so it is sound only while the adapters keep nothing past one act. Today nothing in the world stages typed facts, drains residues, takes social typed runs, or calls `MaterialFamily::daily_to`, so the adapters stay empty. When that is wired, the `LandStore` (and any staging that outlives one act) must move into `WorldState` and the snapshot, with the adapter loaded from it (`set_land_store`) before an act and read back after it. Until then the dispatcher checks `ActsSetup::held_state` after every free act and records the gap `world.dispatch.held_state` if an adapter keeps anything.
-- OPEN: C1 props (`props: Vec::new()` in `act_facts` / `dispatch_free_in`) and we-acts `advance_processes` in the world loop are assigned to the acts-thing-props and acts-processes chunks.
+- OPEN (tracked here, owner: whoever wires family staging or the land store): the second half of ACTS-10. The cache is never serialized, so it is sound only while the adapters keep nothing past one act. Typed staging, residues and social outcomes are wired (dispatch/typed.rs, dispatch/residue.rs `drain_residue` and `drain_errors`, dispatch/social.rs `settle_social` with `take_outcome`): facts are staged right before an attempt and taken out right after it. Still open is only the land store: land acts are not staged (dispatch/typed.rs returns an error for the LAND family) and nothing calls `MaterialFamily::daily_to`. When that is wired, the `LandStore` must live in `WorldState` and the snapshot, with the adapter loaded from it (`set_land_store`) before an act and read back after it (requests/we-acts.md, Integration v2, requests 1 and 2). The dispatcher checks `ActsSetup::held_state` after every free act and after the long acts advance, and records the gap `world.dispatch.held_state` if an adapter keeps anything.
+- RESOLVED (requests/_external-review.md C1): `thing_facts` builds the props of things from the item record, and `Engine::advance_acts` advances the long acts through `ActsStore::advance_processes_of` (tests in tests/long_acts.rs). Persons and places named by roles get only the props of the state an act left on them (`role_entity`), none of their own.
 
 ## Integration v3 status (2026-12-21)
 
@@ -185,7 +185,21 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## Integration v3 round 1 (branch fix/r1-effects-contract)
 
-- OPEN, needs a decision: every generated home and workplace is `Light::Indoor` (`places.rs`), so it has the 0.2 % daylight of an
-  inner room. An act now has the same light as the observation and the scene (before, it had the 2 % of a windowed room), so
-  hand work indoors gets dark earlier. Decide whether these places are `Light::Window` (2 %) or take the factor of the building (w1, w3).
-- OPEN: a long act that `advance_acts` stops does not cancel its attended work in the residue router (`router.cancel`).
+- DONE, decided by the spec: s09 LIGHT_OF gives a room `Light::Window` and a workplace `Light::Indoor`, so `places.rs` takes the class
+  from `we_space::graph::light_of`. Homes have `DF_WINDOW` (2 %) and workplaces `DF_INNER` (0.2 %), and acts, observation and scene
+  share this through `lux_at`. Still OPEN: the factor of the actual building (w1 3.18.4 `daylight.of_build`, else `typical()` 0.01369)
+  instead of the [unverified] constant `DF_WINDOW`.
+- DONE: a long act that stops unfinished, by the re-check of `advance_acts` or by `interrupt_acts_of`, drops its attended work from
+  the residue router (`Engine::settle_long_act`; test `a_staged_long_act_stopped_by_the_re_check_leaves_no_residue`).
+- OPEN, needs a decision: a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check
+  only that a used-up thing still exists, not that enough of it is left. When another person took part of it meanwhile, the act takes
+  the rest and still gives its full food or product. Decide whether the food and product are scaled by the share left or left out with
+  a `world.acts.late` gap.
+- OPEN: the acts menu is not connected to the world. `we_acts::offer` / `offer_default` (s11 3.13, 8.8) have no caller outside the
+  we-acts tests; the daily menu of an observation (`observe.rs`) is built from `we_sim::action::menu` and the `go` rows. So
+  `undress`, `detach`, `extinguish`, `dry` and the other offers of props.tsv never appear as menu rows, and a controller can do them
+  only by naming the class in a free frame. Wanted: in the daily branch of the observation builder, call `we_acts::offer` with
+  `Engine::act_facts` and the catalogue of `Engine.acts`, and turn each `OfferRow::frame()` into a draft that runs through the family
+  dispatcher (`MenuKind::Free` carries a frame, but today only for a scene moment). `act_facts` lists only the things on the person, so
+  things within reach and other people must be added for their rows. This changes menus and NPC choices, so goldens will move. Needs a
+  we-world test: a person wearing a wet cloak sees `undress` and `dry` in the menu, and choosing a row does the act.

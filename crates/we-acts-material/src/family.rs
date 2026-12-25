@@ -15,7 +15,8 @@
 //! contract reason and its attempt flag), 'cost_extra' / 'met_extra' take its seconds and MET,
 //! 'difficulty_shift' is 0 (the family check already holds the conditions), and 'outcome_extra'
 //! runs 'typed::outcome_typed', appends the lowerable effects and keeps the rest as a 'Residue'
-//! the world drains ('drain_residue'). The land adapter owns the 'land::LandStore' and its daily
+//! the world drains ('drain_residue'); an engine that cannot resolve the act leaves a 'StageError'
+//! ('drain_errors'). The land adapter owns the 'land::LandStore' and its daily
 //! tick ('daily_to'). An act without staged facts takes the generic path as before.
 
 use crate::common::*;
@@ -93,7 +94,7 @@ fn channel_of(s: Sense) -> Channel {
 
 /// Trace lifetime of a table's hours; infinite hours = permanent (None).
 fn life_of_hours(h: f64) -> Option<Span> {
-    h.is_finite().then(|| Span((h * 3_600_000.0) as i64))
+    h.is_finite().then_some(Span((h * 3_600_000.0) as i64))
 }
 
 /// [NEW] Typed facts staged for one act: the payload and the act sequence number (keys the dice,
@@ -115,6 +116,16 @@ pub struct Residue {
     pub effects: Vec<MatEffect>,
 }
 
+/// [NEW] A staged act the family engine could not resolve ('typed::outcome_typed'): it laid no effects,
+/// and the world must record why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageError {
+    pub seq: u64,
+    pub actor: ActorId,
+    pub class: ClassId,
+    pub why: String,
+}
+
 /// [NEW] Most world days 'daily_to' replays in one call after a gap (a year); older days are
 /// skipped (the store jumps to the window start).
 pub const MAX_CATCHUP_DAYS: i64 = 366;
@@ -132,6 +143,7 @@ pub struct MaterialFamily {
     root: Stream,
     stage: Mutex<BTreeMap<(ClassId, ActorId), Staged>>,
     residue: Mutex<Vec<Residue>>,
+    errors: Mutex<Vec<StageError>>,
     land: Mutex<crate::land::LandStore>,
 }
 
@@ -144,6 +156,7 @@ impl Clone for MaterialFamily {
             root: self.root,
             stage: Mutex::new(lock(&self.stage).clone()),
             residue: Mutex::new(lock(&self.residue).clone()),
+            errors: Mutex::new(lock(&self.errors).clone()),
             land: Mutex::new(lock(&self.land).clone()),
         }
     }
@@ -265,6 +278,7 @@ impl MaterialFamily {
             root: Stream::root(we_core::id::WorldSeed(0)),
             stage: Mutex::new(BTreeMap::new()),
             residue: Mutex::new(Vec::new()),
+            errors: Mutex::new(Vec::new()),
             land: Mutex::new(crate::land::LandStore::default()),
         })
     }
@@ -347,6 +361,16 @@ impl MaterialFamily {
         std::mem::take(&mut *lock(&self.residue))
     }
 
+    /// The errors of the staged outcomes so far, in outcome order; the list is emptied.
+    pub fn drain_errors(&self) -> Vec<StageError> {
+        std::mem::take(&mut *lock(&self.errors))
+    }
+
+    /// [NEW] How many errors wait for 'drain_errors'.
+    pub fn errors_len(&self) -> usize {
+        lock(&self.errors).len()
+    }
+
     /// [NEW] How many staged facts wait for an act (none once every staged act has run).
     pub fn staged_len(&self) -> usize {
         lock(&self.stage).len()
@@ -417,7 +441,8 @@ impl MaterialFamily {
     }
 
     /// Resolve a staged act: family outcome, lowered effects to 'out' (time is already charged by
-    /// the pipeline), the rest kept as a residue. The staging is consumed.
+    /// the pipeline), the rest kept as a residue. An act the family engine cannot resolve has no effects
+    /// and is kept as a 'StageError'. The staging is consumed.
     fn staged_outcome(&self, plan: &Plan, degree: Degree, s: Staged, out: &mut Vec<ActEffect>) {
         let me = s.typed.actor();
         let rolled = match self.typed_verdict(&s) {
@@ -425,11 +450,18 @@ impl MaterialFamily {
             Err(_) => true,
         };
         let dice = KeyedDice::new(self.root, me, s.seq);
-        let effects = {
+        let resolved = {
             let mut land = lock(&self.land);
             outcome_typed(&s.typed, rolled.then_some(degree), &dice, Some(&mut land))
         };
         lock(&self.stage).remove(&(plan.frame.cls.clone(), me));
+        let effects = match resolved {
+            Ok(v) => v,
+            Err(why) => {
+                lock(&self.errors).push(StageError { seq: s.seq, actor: me, class: plan.frame.cls.clone(), why });
+                return;
+            }
+        };
         let l = lower_all(&effects, s.seq, me);
         out.extend(l.act.into_iter().filter(|e| !matches!(e, ActEffect::Time { .. })));
         if !l.rest.is_empty() {
@@ -522,7 +554,12 @@ impl MaterialFamily {
 
     /// ELEMENTS.
     pub fn elements() -> Result<MaterialFamily, String> {
-        let d = crate::elements::data();
+        Self::elements_of(crate::elements::data())
+    }
+
+    /// The elements adapter of a set of tables. The generic path lays the traces of the full grade; the
+    /// typed engine lays those of every grade, so the keys and senses of all of them are checked here.
+    fn elements_of(d: &crate::elements::data::ElData) -> Result<MaterialFamily, String> {
         let rows = d
             .classes
             .iter()
@@ -538,7 +575,11 @@ impl MaterialFamily {
                 let w = &d.world.work[&c.work];
                 let secs = w.base.or_else(|| w.default.as_ref().and_then(|x| w.by.get(x)).and_then(|b| if let crate::elements::data::ByVal::Secs(s) = b { Some(*s) } else { None })).unwrap_or(60.0);
                 let mut m = meta(c.skill.as_deref(), Some(&c.difficulty), secs, met_of(&c.met.0), c.species.hands);
-                m.traces = class_traces(c.traces.get("full").into_iter().flatten(), &d.world.traces, |t| (t.sense.as_str(), t.fade_h))?;
+                let laid = |keys: Option<&Vec<String>>| class_traces(keys.into_iter().flatten(), &d.world.traces, |t| (t.sense.as_str(), t.fade_h)).map_err(|e| format!("{k}: {e}"));
+                for keys in c.traces.values() {
+                    laid(Some(keys))?;
+                }
+                m.traces = laid(c.traces.get("full"))?;
                 m.injury = c.injury.as_deref().and_then(wound_of);
                 m.beast = c.species.beast_ok;
                 Ok((k.clone(), steps, m, c.process, Vec::new()))
@@ -916,6 +957,21 @@ mod tests {
         let unknown = "peelings".to_string();
         assert_eq!(class_traces([&known], &table, |h| ("sight", *h)).unwrap(), [ClassTrace::new("offcuts", "sight", 2.0).unwrap()]);
         assert!(class_traces([&known, &unknown], &table, |h| ("sight", *h)).is_err());
+    }
+
+    #[test]
+    fn a_bad_trace_of_a_lesser_grade_fails_the_elements_build() {
+        // burnt_smell is left by no full grade, so the generic path never lays it.
+        let good = crate::elements::data();
+        assert!(good.classes.values().all(|c| !c.traces.get("full").is_some_and(|ts| ts.iter().any(|t| t == "burnt_smell"))));
+        assert!(MaterialFamily::elements_of(good).is_ok());
+        let mut d = good.clone();
+        d.world.traces.get_mut("burnt_smell").unwrap().sense = "smel".into();
+        let e = MaterialFamily::elements_of(&d).unwrap_err();
+        assert!(e.contains("trace burnt_smell: unknown sense \"smel\""), "{e}");
+        d.world.traces.remove("burnt_smell");
+        let e = MaterialFamily::elements_of(&d).unwrap_err();
+        assert!(e.contains("trace burnt_smell: not in the family's trace table"), "{e}");
     }
 
     #[test]

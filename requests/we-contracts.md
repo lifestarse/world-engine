@@ -88,7 +88,8 @@ unchanged against them):
   widening, goods obligations, Need by duration/source, Learn without a FactRef, estimates, stress mood,
   records, fx.
   RESOLVED since (integration v3 round 1, branch fix/r1-effects-contract): we-sim `effects.rs` applies both effects
-  (EntityState to `WorldState.entity_states`, ItemOwner to the item record's `owner`; test
+  (EntityState to `WorldState.entity_states`, except the item keys worn/off, which move the item into and out of
+  `PersonSlot::Worn`, and attached/detached, which set and clear `WorldState::attached`; ItemOwner to the item record's `owner`; test
   `entity_state_owner_and_trace_key_are_applied`), we-acts-social re-exports the contract `IdSource` / `SeqIds`,
   and stress mood is `MoodAxis::Stress`. The rest of the OPEN list stands.
 - s01 3.9 / 3.19 `env.mud_rain_mm`: default is now None (owner decision "no value"), so it is pending and
@@ -107,9 +108,11 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   the acts `TraceRec` / `TraceSeen` / `ActEvent::TraceLeft`, we-acts-social and we-acts-material lowering, we-links
   water earthworks and we-sim. The observation renders it: `WhereView.traces` (`TraceView`: exact key, channel,
   freshness band): we-world `observe.rs` reads the acts trace store and calls we-perception
-  `senses::perceive_traces` (`senses/traces.rs`), which decides what the person sees and smells.
+  `senses::perceive_traces` (`senses/traces.rs`), which decides what the person sees, smells and feels (a trace of
+  touch, such as the draft of an aired room).
 - RESOLVED (same round): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
-  Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, `Item.owner`);
+  Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, or the worn slot and
+  `WorldState::attached` for the joined item keys worn/off/attached/detached; `Item.owner`);
   we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.

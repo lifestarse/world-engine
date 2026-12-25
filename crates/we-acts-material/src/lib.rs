@@ -25,7 +25,7 @@ pub mod rx;
 pub mod typed;
 pub mod route;
 
-pub use family::{catalog, lower, lower_all, Lowered, MaterialFamily, Residue, Staged};
+pub use family::{catalog, lower, lower_all, Lowered, MaterialFamily, Residue, StageError, Staged};
 pub use typed::{bound_roles, judge_typed, outcome_typed, Typed, TypedVerdict};
 pub use route::{next_act_n, owner_of, Owner, ResidueRouter, ResidueSink};
 pub use elements::ports::LocalPorts;

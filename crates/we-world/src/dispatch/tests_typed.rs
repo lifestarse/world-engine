@@ -347,7 +347,7 @@ fn empty_hands(e: &mut Engine<MemStore>, who: PersonId) {
 }
 
 /// s13 8.3.5: the stake of a game goes into the winner's hand and is his; the stake of a third
-/// person changes hands and keeps its owner (s13 6.3.7).
+/// person, who does not play, changes hands and keeps its owner (DECISIONS.md 27).
 #[test]
 fn the_stake_of_a_game_goes_to_the_winner() {
     use we_contracts::control::{EntityRef, Handle};
@@ -423,6 +423,88 @@ fn buying_brings_the_thing_and_negotiating_does_not() {
     };
     assert_eq!(run(&mut e, "talk_society.negotiate"), (stall.clone(), Some(seller)));
     assert_eq!(run(&mut e, "things_exchange.buy"), (ItemAt::Person { slot: PersonSlot::Hand, holder: me }, Some(me)));
+}
+
+/// s13 6.3.1 (`source_here`, `seller_has`): without a person who sells his own thing there is no
+/// purchase. It is refused with the reason, and the thing stays where and whose it was.
+#[test]
+fn a_purchase_from_nobody_is_refused() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::{PlaceSlot, RefuseReason, Role};
+    let mut e = bare(88, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    empty_hands(&mut e, who);
+    let me = ActorId::Person(who);
+    let others: Vec<ActorId> = e.st.people.keys().filter(|p| *p != who).map(ActorId::Person).collect();
+    let (seller, third) = (others[0], others[1]);
+    let place = e.st.whereabouts.place_of(me).unwrap();
+    let stall = ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None };
+    let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+    let s = e.sessions.get_mut(&c).unwrap();
+    let by_seller = (Role::Recipient, EntityRef::Stranger(Handle(s.handle(HKey::Actor(seller)))));
+    let at_shop = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(place)))));
+    for (owner, from, lacks) in [
+        // The seller offers what is a third person's.
+        (third, Some(by_seller), Role::Patient),
+        // Nobody sells it: no seller is named, or only the place.
+        (seller, None, Role::Recipient),
+        (seller, Some(at_shop), Role::Recipient),
+    ] {
+        let it = e.st.items.get_mut(bread).unwrap();
+        (it.at, it.owner) = (stall.clone(), Some(owner));
+        let mut f = frame_on(&mut e, c, "things_exchange.buy", &[(Role::Patient, bread)]);
+        f.roles.extend(from);
+        let r = e.dispatch_free_in(c, who, &f, None);
+        assert!(!r.done, "{lacks:?}: {r:?}");
+        let it = e.st.items.get(bread).unwrap();
+        assert_eq!((&it.at, it.owner), (&stall, Some(owner)), "{lacks:?}");
+        let log = e.st.acts.log.last().unwrap();
+        assert!(!log.ok, "{log:?}");
+        assert_eq!(log.refusal.as_ref().map(|x| (x.reason, x.role)), Some((RefuseReason::ThingNone, Some(lacks))));
+    }
+}
+
+/// s13 6.3.4: who sells a thing of a third person hands it over all the same (society never forbids),
+/// and the theft from its owner reaches the law. The sale of an own thing is no offence.
+#[test]
+fn selling_a_thing_of_a_third_person_is_a_theft_from_him() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::effect::OffenceKind;
+    use we_contracts::scales::Role;
+    let mut e = bare(89, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let me = ActorId::Person(who);
+    let others: Vec<PersonId> = e.st.people.keys().filter(|p| *p != who).collect();
+    let (buyer, third) = (ActorId::Person(others[0]), others[1]);
+    let thefts = |e: &Engine<MemStore>| -> Vec<Option<PersonId>> {
+        e.st.society.raw.iter().filter(|r| r.kind == OffenceKind::Stole && r.actor == who).map(|r| r.victim).collect()
+    };
+    // The skill roll may fail; each try is on a new thing. His own first: it leaves no case.
+    for owner in [me, ActorId::Person(third)] {
+        let mut sold = false;
+        for _ in 0..40 {
+            empty_hands(&mut e, who);
+            let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+            e.st.items.get_mut(bread).unwrap().owner = Some(owner);
+            let mut f = frame_on(&mut e, c, "things_exchange.sell", &[(Role::Patient, bread)]);
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(buyer));
+            f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+            if e.dispatch_free_in(c, who, &f, None).done {
+                let it = e.st.items.get(bread).unwrap();
+                assert_eq!((&it.at, it.owner), (&ItemAt::Person { slot: PersonSlot::Hand, holder: buyer }, Some(buyer)));
+                sold = true;
+                break;
+            }
+        }
+        assert!(sold, "no sale succeeded: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        if owner == me {
+            assert_eq!(thefts(&e), vec![]);
+        }
+    }
+    let cases = thefts(&e);
+    assert!(!cases.is_empty() && cases.iter().all(|v| *v == Some(third)), "{cases:?}");
 }
 
 /// A broken rope mended by the craft engine is whole. The core steps of the act say "attached" and

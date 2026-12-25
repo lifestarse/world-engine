@@ -26,8 +26,19 @@ grows them (we-sim's `apply_effects` would route them):
   lit). The transformation rules produce open `StateKey`s (cut, cooked, hot, shaped, coated, worn, treated, half,
   spoiled...). Wanted: `Effect::EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey }`. Today
   only broken / wet / lit / whole are lowered for items; place and door states are lowered fully.
-  RESOLVED (integration v3 round 1): `lower` sends every open key of a non-place entity to `Effect::EntityState`, and we-sim keeps
-  it in `WorldState.entity_states`. The keys of a closed scale go to the record of their own entity: item keys to `ItemState`,
+  RESOLVED (integration v3 round 1): `lower` sends every open key of a non-place entity to `Effect::EntityState`. we-sim keeps
+  it in `WorldState.entity_states`, except the four keys of an item that say how it is joined, not what condition it is in
+  (`join_of` in we-sim effects.rs): `worn` and `off` move the item into and out of `PersonSlot::Worn`, `attached` and `detached`
+  set and clear `WorldState::attached` (saved; also cleared when a broken thing is mended). Those four are never in
+  `entity_states`: read them from the slot and from `attached`, and write them only through the effect. They hold next to the
+  condition (a worn cloak can be wet). The prop row `state:attached` (props.tsv, not in the s11 3.8 table; DECISIONS.md 28) makes `detach` possible.
+  Tests: we-sim `worn_is_the_slot_of_the_item`, `an_attached_thing_stays_attached_until_it_is_detached`; we-acts
+  `an_attached_thing_can_be_detached`; we-world `worn_is_the_slot_the_thing_is_in`, `an_attached_rope_can_be_detached`.
+  The menu (`we_acts::offer`) takes every state that holds, not only `EntityFacts.state`: the record's own state behind an open one
+  and the joins are known by their props (test: we-acts `offer::tests::an_open_state_keeps_the_offers_of_the_records_own_state`).
+  OPEN: no crate calls `we_acts::offer` outside the we-acts tests, so these rows do not reach a running world yet; see
+  requests/we-world.md, 'Integration v3 round 1'.
+  The keys of a closed scale go to the record of their own entity: item keys to `ItemState`,
   door keys (open, closed, locked) to `Door`; place keys stay `PlaceState`. Tests in we-acts: `state_changes_lower_in_batch_order`
   (items only: the order of several changes), `closed_states_never_reach_the_open_state_store` (every closed key of items and
   doors), `states_of_doors_and_places_lower_to_their_stores`. The state of an actor ("groomed"): we-world
@@ -120,6 +131,8 @@ we-acts now provides (additive API only; no existing signature changed, the save
 Requests (REQ-ACTS-MAT-3, REQ-ACTS-WIRE-3):
 
 1. we-acts-material: implement `state` / `load_state` / `daily` on `MaterialFamily` for LAND_ANIMALS. `state` serializes the `LandStore` and returns `SimpleValue::NULL` when it equals `LandStore::default()`, so no golden changes until land is used. `load_state(NULL)` resets to the default. `daily` calls `daily_to(ctx.day, weather adapter over ctx.world, now_h from ctx.now)`. Callers of `set_land_store` / `land_store` must then go through `ActsStore.family_state`.
-2. we-world: in the day branch of `grid_hooks` (crates/we-world/src/engine.rs, next to the we-links daily), call `self.st.acts.daily(&families, &DailyCtx { day, now: at, world: <adapter over the weather oracle> })`. Also call `let day_acts = self.st.acts.close_day(&cat, day);` and keep only the bounded `day_acts.time_use` (a per-day rollup or a WorldEvent), optionally with `compare_bls`. Add a we-world test: plow, save and restore, advance 2 days, check that the plot state and `last_day` moved and that `st.acts.log` holds only going-process rows after a boundary.
-3. we-world / items owner: `ActsStore.made` (MadeRec) is still never drained (`drain_made` has no caller outside we-acts), so it grows with every made thing. Its consumer, the items crate allocating real ids, must call `drain_made`.
-4. Longer term (optional): keep one `FamilyRegistry` on the Engine instead of rebuilding it per act (crates/we-world/src/dispatch.rs:252). With the state in the store this affects cost only, not correctness.
+2. we-world, two parts:
+   - OPEN: nothing in we-world calls `ActsStore::daily`. In the day branch of `grid_hooks` (crates/we-world/src/engine.rs, where `acts_day` is called), call `self.st.acts.daily(&families, &DailyCtx { day, now: at, world: <adapter over the weather oracle> })`. It has an effect only once item 1 is done. Add a we-world test: plow, save and restore, advance 2 days, check that the plot state and `last_day` moved.
+   - RESOLVED: the `close_day` part. `Engine::acts_day` (crates/we-world/src/dispatch.rs), called from `grid_hooks` at each day boundary, closes the day that ended and logs its time use as `WorldEvent::ActsDay`; only the rows of long acts still going stay in the log (we-acts test `close_day_bounds_the_log_and_keeps_going_processes`; the event is asserted in we-world tests/long_acts.rs).
+3. RESOLVED: `ActsStore.made` (MadeRec) is drained by `Engine::settle_made` (crates/we-world/src/dispatch.rs) after every act contract, done at once or late. The item and its id come from the `Effect::ItemMade` of the contract (or from the residue of a staged material family); a record without its `ItemMade` is the gap `world.acts.made_lost`. Test: we-world `a_made_record_without_its_item_is_a_gap_and_leaves_the_store`.
+4. RESOLVED: one `FamilyRegistry` with its merged catalogue is built per engine (`dispatch::ActsSetup`, held as `Engine.acts`, built at genesis and on open), not per act. Test: we-world `a_free_act_reads_the_family_state_of_the_engine_registry`. The land store is still not in the world state (items 1 and 2).

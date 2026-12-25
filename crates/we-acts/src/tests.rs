@@ -513,6 +513,30 @@ fn social_qualification() {
 }
 
 #[test]
+fn putting_on_what_another_owns_takes_it() {
+    // s11 3.5: a cloak that is not in the hand is taken before it is put on, so it is a theft like 'grasp'.
+    let c = cat();
+    let dress = plan_of(&c, &frame("dress", &[(Role::Patient, item(10))]));
+    let ruled = |change: fn(&mut EntityFacts), consent: bool| {
+        let mut cloak = entity(EntityKind::Thing, &["grabbable", "wearable"]);
+        cloak.owner = Some(person(2));
+        change(&mut cloak);
+        let mut f = kitchen().with_entity(item(10), cloak);
+        if consent {
+            f.consent.insert(person(2));
+        }
+        let r = judge(&c, &dress, &f);
+        assert!(r.ok, "society never forbids: {r:?}");
+        r.quals
+    };
+    assert_eq!(ruled(|_| {}, false), vec![Offence { kind: OffenceKind::Stole, victim: person(2) }]);
+    assert_eq!(ruled(|e| e.held = true, false), vec![], "held: whoever took it took it before");
+    assert_eq!(ruled(|e| e.mine = true, false), vec![]);
+    assert_eq!(ruled(|e| e.owner = None, false), vec![]);
+    assert_eq!(ruled(|_| {}, true), vec![]);
+}
+
+#[test]
 fn frame_validation() {
     let c = cat();
     let f = kitchen();

@@ -1152,7 +1152,7 @@ mod trace_tests {
         e.st.people.get_mut(who).unwrap().core.born = e.st.now - Span::years(20).unwrap();
         let site = e.st.people.get(who).unwrap().core.site;
         let (home, street) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
-        assert_eq!(e.graphs[&site].place(home).unwrap().light, Light::Indoor);
+        assert_eq!(e.graphs[&site].place(home).unwrap().light, Light::Window);
         assert_eq!(e.graphs[&site].place(street).unwrap().light, Light::Outdoor);
         let now = e.st.now;
         leave(&mut e, home, TraceKind::Debris, Channel::Sight, "lock_scratches", other, now);
@@ -1163,6 +1163,8 @@ mod trace_tests {
             p.light = light;
             p.sky_light = sky;
         };
+        // A home has windows; for this test it starts as an inner room.
+        place_mut(&mut e, home, Light::Indoor, None);
         let me = ActorId::Person(who);
 
         // 0.2 lx outside: enough in the open, not under a canopy that leaves 0.0004 lx.
@@ -1200,6 +1202,55 @@ mod trace_tests {
         assert!((e.lux_at(site, Some(home)).unwrap() - 1_000.0 * DF_INNER).abs() < 1e-9);
         assert_eq!(e.act_lux(who), e.lux_at(site, Some(home)));
         assert!(!e.act_facts(who, &acts.catalog).act.place.lux_ok, "too dark for hand work");
+    }
+
+    /// DECISIONS 25 in a world with a planet: on a moonlit night the observation, the acts and the
+    /// scene have one light, that of the sun, the moons and the stars under the cloud and fog of
+    /// the hour (w1 3.27), not the light of the sun alone.
+    #[test]
+    fn a_moonlit_night_is_as_light_for_the_observation_as_for_the_scene() {
+        use we_contracts::scales::Light;
+        // The Earth preset has a Moon.
+        let spec = we_contracts::genesis::GenesisSpec {
+            planet_preset: we_contracts::genesis::PlanetPreset::Earth,
+            ..Default::default()
+        };
+        let cfg = crate::config::EngineConfig {
+            cosmos_subdiv: 2,
+            ..Default::default()
+        };
+        let mut e = Engine::genesis(WorldSeed(1), &spec, cfg, MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (lat, lon) = e.st.sites.get(site).map(|s| (s.lat, s.lon)).unwrap();
+        let (home, street) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+
+        // The first hour of full night whose moon gives over 0.01 lx even under a full cover of
+        // cloud, so the weather of the hour does not matter. The sun and the stars alone give
+        // 0.001 lx at most.
+        let model = e.or.model.clone().unwrap();
+        let start = e.st.now;
+        let at = (0..24 * 400)
+            .map(|h| start + Span::hours(h))
+            .find(|at| {
+                let t = e.st.epoch.seconds(*at);
+                let view = we_sky::light::sky_view(&model.sky, lat, lon, t).unwrap();
+                view.sun_elev_deg < -18.0
+                    && we_sky::light::lux_outdoor(&view, 1.0, true).unwrap() > 0.01
+            })
+            .expect("a moonlit night within 400 days");
+        e.st.now = at;
+
+        for (place, light) in [(street, Light::Outdoor), (home, Light::Window)] {
+            assert_eq!(e.graphs[&site].place(place).unwrap().light, light);
+            let mut sc = we_links::scene::Scene::new(e.seed, "t.moon", SceneKind::Daily, place, at, 6.0, 10.0);
+            sc.light = light;
+            e.refresh_env(&mut sc, site, false, &mut crate::upkeep::EnvCache::default(), at);
+            let scene = sc.lux().unwrap();
+            let seen = e.lux_at(site, Some(place)).unwrap();
+            assert!((seen - scene).abs() < 1e-12, "{light:?}: {seen} lx, the scene has {scene} lx");
+        }
+        assert!(e.lux_of(site, at).unwrap() > 0.01, "the moon lights the night");
     }
 
     /// DECISIONS 25: an unconscious or dead person perceives no trace. The senses know only sleep,

@@ -196,6 +196,11 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEf
         let living = matches!(e.kind, EntityKind::Person | EntityKind::Beast | EntityKind::Myself);
         let to = rule.as_ref().and_then(|r| r.to.clone()).or_else(|| default_to.filter(|_| !living).cloned());
         if let Some(to) = to {
+            // The judge lets a thing within reach stand for a held one. Worn is on whoever has the thing, so
+            // what is not in the actor's hand is taken first: off the ground, or from the other who has it.
+            if step.prim == Prim::Wear && !e.held {
+                out.push(ActEffect::Hold { who, entity: id.clone() });
+            }
             out.push(ActEffect::StateChange { entity: id.clone(), from: e.state.clone(), to });
         }
         if let Some(kind) = rule.and_then(|r| r.made) {
@@ -286,8 +291,10 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEf
                     // passes it only when it was the actor's to give, his own or nobody's (s13 6.3.7: giving
                     // someone else's thing keeps the owner). The core does not know the class: one where the
                     // actor is the buyer (buy) has to turn both effects round in its family hook, and one that
-                    // never passes ownership (hand over, lend, return) drops the 'OwnerChange' there. A class
-                    // that only agrees on something (negotiate) must have no 'exchange' step at all.
+                    // never passes ownership (hand over, lend, return) drops the 'OwnerChange' there. For the
+                    // same reason the family that has the class tags the sale of someone else's thing as the
+                    // theft it is (s13 6.2 sell), not the judge of the core. A class that only agrees on
+                    // something (negotiate) must have no 'exchange' step at all.
                     out.push(ActEffect::MoveEntity { entity: id.clone(), to: MoveTo::At(to.clone()) });
                     let own = ctx.facts.entity(id).is_some_and(|e| e.mine || e.owner.is_none());
                     if own || step.prim == Prim::Exchange {
@@ -575,6 +582,27 @@ mod tests {
         for owner in [Some(1), None, Some(3)] {
             assert_eq!(given("exchange", owner), passed, "{owner:?}");
         }
+    }
+
+    #[test]
+    fn a_thing_not_in_the_hand_is_taken_before_it_is_put_on() {
+        let cat = ActsCatalog::standard();
+        let dressed = |held: bool| {
+            let mut cloak = entity(EntityKind::Thing, &["grabbable", "wearable"]);
+            (cloak.reach, cloak.held) = (true, held);
+            let facts = Facts::human().with_entity(item(1), cloak);
+            let roles = [(Role::Patient, RoleFill::Entity(item(1)))].into_iter().collect();
+            let plan = decompose(&cat, &ActFrame { cls: ClassId::new("dress").unwrap(), lemma: None, roles, unbound: vec![], source: FrameSource::Free }).unwrap();
+            // The judge allows both: within reach is as good as held.
+            assert!(crate::judge::judge(&cat, &plan, &facts).ok, "held {held}");
+            let ctx = OutcomeCtx { cat: &cat, actor: person(1), facts: &facts, ruling: None, place: None, n: 1 };
+            lower(&outcome(&ctx, &plan, None, 1.0).effects, &facts)
+        };
+        let worn = Effect::EntityState { entity: item(1), from: None, to: key("worn") };
+        assert_eq!(dressed(true), vec![worn.clone()]);
+        // Worn is on whoever has it: the actor takes it into the hand first.
+        let taken = Effect::ItemMoved { item: ItemId(1), to: ItemAt::Person { slot: PersonSlot::Hand, holder: person(1) } };
+        assert_eq!(dressed(false), vec![taken, worn]);
     }
 
     #[test]

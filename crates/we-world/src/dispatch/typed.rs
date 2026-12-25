@@ -146,29 +146,43 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The food state of a world item: the one the world keeps for it (`ActsExt.food`, written by
-    /// the food engine and by `keep_cooked`), else the fresh state of its spec in the food table (a
-    /// spoiled item starts at the spoiled level). None when the spec is not a food of the table.
+    /// the food engine and by `keep_cooked`), else the fresh state of its spec in the food table.
+    /// Food whose item record says spoiled (`ItemState::Broken`) is at least at the spoiled level:
+    /// contracts and scenes spoil the record without knowing the kept state. None when the spec is
+    /// not a food of the table.
     pub(crate) fn food_of(&self, it: &Item) -> Option<FoodState> {
-        if let Some(s) = self.acts_ext.food.get(&it.id) {
-            return Some(s.clone());
+        let mut s = match self.acts_ext.food.get(&it.id) {
+            Some(s) => s.clone(),
+            None => {
+                let key = it.spec.as_str();
+                food::data().foods.get(key)?;
+                food::new_state(key, &[], 0.0)
+            }
+        };
+        if it.state == ItemState::Broken {
+            s.spoil = s.spoil.max(spoiled_from());
         }
-        let key = it.spec.as_str();
-        food::data().foods.get(key)?;
-        let spoil = if it.state == ItemState::Broken { spoiled_from() } else { 0.0 };
-        Some(food::new_state(key, &[], spoil))
+        Some(s)
     }
 
-    /// Writes the cooking of applied contract effects into the food states of the world. A thing
-    /// has one open state key and the next act replaces it ("cooked", then "cut"), but cooked food
-    /// stays cooked. A thing the food table does not know has no food state to keep.
+    /// Brings the food states of the world in step with applied contract effects. Cooking is
+    /// written into them: a thing has one open state key and the next act replaces it ("cooked",
+    /// then "cut"), but cooked food stays cooked. A thing the food table does not know has no food
+    /// state to keep. The things an `ItemMade` used up are gone, and their food states with them.
     pub(super) fn keep_cooked(&mut self, applied: &[Effect]) {
         for e in applied {
-            let Effect::EntityState { entity: TargetRef::Item(id), to, .. } = e else { continue };
-            if to.as_str() != COOKED {
-                continue;
-            }
-            if let Some(s) = self.st.items.get(*id).and_then(|it| self.food_of(it)) {
-                self.acts_ext.food.insert(*id, cooked_through(s));
+            match e {
+                Effect::EntityState { entity: TargetRef::Item(id), to, .. } if to.as_str() == COOKED => {
+                    if let Some(s) = self.st.items.get(*id).and_then(|it| self.food_of(it)) {
+                        self.acts_ext.food.insert(*id, cooked_through(s));
+                    }
+                }
+                Effect::ItemMade { spec, .. } => {
+                    for used in &spec.from {
+                        self.acts_ext.food.remove(used);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -607,6 +621,55 @@ mod tests {
         }
     }
 
+    /// Cooked food that a later act or scene spoils is spoiled for the food engine too, and still
+    /// cooked. The kept state must not hide what the item record says.
+    #[test]
+    fn cooked_food_spoiled_later_is_spoiled_for_the_food_engine() {
+        let (mut e, who) = world(74, EngineConfig::bare());
+        let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+        let now = e.st.now;
+        e.apply_act_contract(&[state_change(item, COOKED)], false, now, "t.contract");
+        let cooked = food_now(&e, item);
+        assert_eq!((food::food_level(&cooked), food::food_risk_permille(&cooked, 1.0)), (food::SpoilLevel::Fresh, 0));
+
+        let spoil = Effect::ItemState { item, from: None, to: ItemState::Broken };
+        e.apply_act_contract(&[spoil], false, now, "t.contract");
+        let bad = food_now(&e, item);
+        assert!(food::food_level(&bad) >= food::SpoilLevel::Spoiled, "{bad:?}");
+        assert!(food::food_risk_permille(&bad, 1.0) > 0, "{bad:?}");
+        assert_eq!(FoodState { spoil: cooked.spoil, ..bad }, cooked, "only the spoilage changed");
+
+        // Food that has gone further than the record can say keeps its own spoilage.
+        let rotten = food::new_state("meat", &[], spoiled_from() + 1.0);
+        e.acts_ext.food.insert(item, rotten.clone());
+        assert_eq!(food_now(&e, item), rotten);
+    }
+
+    /// Food used up on the core path takes its food state with it; the state of other food stays.
+    #[test]
+    fn food_used_up_by_a_contract_leaves_no_food_state() {
+        use we_contracts::effect::ThingSpec;
+        let (mut e, who) = world(75, EngineConfig::bare());
+        let by = ActorId::Person(who);
+        let used = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+        let other = in_hand(&mut e, who, ItemKind::Food, "fish", 0.5);
+        let now = e.st.now;
+        e.apply_act_contract(&[state_change(used, COOKED), state_change(other, COOKED)], false, now, "t.contract");
+        assert!(e.acts_ext.food.contains_key(&used) && e.acts_ext.food.contains_key(&other));
+
+        let spec = ThingSpec {
+            spec: SpecKey::new("mixture").unwrap(),
+            kind: ItemKind::Food,
+            mass_kg: 0.5,
+            from: vec![used],
+            state: ItemState::Whole,
+        };
+        let at = e.st.whereabouts.place_of(by).unwrap();
+        e.apply_act_contract(&[state_change(used, COOKED), Effect::ItemMade { spec, by, at }], false, now, "t.contract");
+        assert!(e.st.items.get(used).is_none(), "used up: {:?}", e.st.gaps);
+        assert_eq!(e.acts_ext.food.keys().copied().collect::<Vec<_>>(), [other]);
+    }
+
     /// A `heat` step is cooking only in a class that cooks, and a staged food act leaves the word to
     /// the food engine. The other effects of the contract stay.
     #[test]
@@ -666,32 +729,31 @@ mod tests {
     }
 
     /// Acts have the light the observation and the scene have: the daylight factor of the light
-    /// class of the room, the sky share under a canopy, the open sky else.
+    /// class of the room, the sky share under a canopy, the open sky else. A home is a room with a
+    /// window (s09 `LIGHT_OF`), light enough for hand work on a dull day (3 000 lx outside).
     #[test]
     fn acts_have_the_light_of_their_place() {
-        use crate::surround::DF_INNER;
+        use crate::surround::{DF_INNER, DF_WINDOW};
         use we_contracts::scales::Light;
         let mut cfg = EngineConfig::bare();
-        cfg.bare_lux = Some(1_000.0);
+        cfg.bare_lux = Some(3_000.0);
         let (mut e, who) = world(73, cfg);
         let site = e.st.people.get(who).unwrap().core.site;
-        let place = |e: &Engine<MemStore>, light: Light| {
-            let g = e.graphs.get(&site).unwrap();
-            g.graph.places.iter().find(|p| p.light == light).expect("a place of this light").id
-        };
-        let (room, open) = (place(&e, Light::Indoor), place(&e, Light::Outdoor));
+        let (home, open) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
         let acts = std::sync::Arc::clone(&e.acts);
         let seen = |e: &mut Engine<MemStore>, at: PlaceId| {
             assert!(crate::engine::put(&mut e.st, ActorId::Person(who), at));
             (e.act_lux(who).unwrap(), e.act_facts(who, &acts.catalog).act.place.lux_ok)
         };
-        let (lux, ok) = seen(&mut e, room);
-        assert!((lux - 1_000.0 * DF_INNER).abs() < 1e-9, "{lux}");
-        assert!(!ok, "2 lx is too dark for hand work");
-        assert_eq!(seen(&mut e, open), (1_000.0, true));
+        let (lux, ok) = seen(&mut e, home);
+        assert!((lux - 3_000.0 * DF_WINDOW).abs() < 1e-9 && ok, "a home is a windowed room: {lux}");
+        assert_eq!(seen(&mut e, open), (3_000.0, true));
         let g = e.graphs.get_mut(&site).unwrap();
-        g.graph.places.iter_mut().find(|p| p.id == open).unwrap().sky_light = Some(0.005);
+        g.graph.places.iter_mut().find(|p| p.id == home).unwrap().light = Light::Indoor;
+        g.graph.places.iter_mut().find(|p| p.id == open).unwrap().sky_light = Some(0.002);
+        let (lux, ok) = seen(&mut e, home);
+        assert!((lux - 3_000.0 * DF_INNER).abs() < 1e-9 && !ok, "an inner room: {lux}");
         let (lux, ok) = seen(&mut e, open);
-        assert!((lux - 5.0).abs() < 1e-9 && !ok, "{lux}");
+        assert!((lux - 6.0).abs() < 1e-9 && !ok, "{lux}");
     }
 }

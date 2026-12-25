@@ -15,20 +15,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::{CodeKey, Cost, Outcome, Verdict};
 use we_contracts::control::{FeltItem, HeardItem, OutcomeView};
+use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{SceneKey, VerbKey};
 use we_contracts::perception::{Percept, SpeechText};
 use we_contracts::scales::{
-    CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, Light, PlaceMedium,
-    SceneKind, SoundKind, SpeechAct, Volume,
+    CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, ItemKind,
+    ItemState, Light, PersonSlot, PlaceMedium, SceneKind, SoundKind, SpeechAct, Volume,
 };
 use we_contracts::scene::{CastRole, Moment, MomentIntent, SceneEnd, SceneLog, SceneSpec};
 use we_contracts::simple::SimpleValue;
 use we_core::canon::{self, Hash128};
-use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
-use we_links::scene::{MoveRec, Moves, Scene, SceneActor};
+use we_links::scene::{MoveRec, Moves, Scene, SceneActor, SceneItem};
 use we_links::Target;
 use we_sim::state::SceneSlot;
 
@@ -169,6 +170,22 @@ impl SceneRun {
             .filter_map(|a| a.person())
             .collect()
     }
+}
+
+/// The scene item of a thing `actor` has on him in `slot`, from its world record.
+fn scene_item(it: &Item, actor: ActorId, slot: PersonSlot) -> SceneItem {
+    let spec = it.spec.as_str();
+    let mut x = SceneItem::new(it.id, spec, it.kind, it.mass_kg);
+    x.holder = Some(actor);
+    x.slot = Some(slot);
+    x.state = it.state;
+    x.worn = slot == PersonSlot::Worn;
+    x.wet = it.state == ItemState::Wet;
+    if it.kind == ItemKind::Weapon {
+        x.weapon = we_contracts::keys::WeaponKey::new(spec).ok();
+    }
+    x.torch = spec == "torch";
+    x
 }
 
 /// Code of a scene event kind (its serde tag).
@@ -572,27 +589,14 @@ impl<S: EventStore> Engine<S> {
     /// wears or carries becomes a scene item with its holder and slot, and what is in his hands
     /// fills his hands in order. Items already in the scene keep their scene state.
     pub(crate) fn load_gear(&self, s: &mut Scene, actor: ActorId) {
-        let items: Vec<we_contracts::items::Item> =
-            self.st.items.on(actor).into_iter().cloned().collect();
-        for it in items {
-            let we_contracts::items::ItemAt::Person { slot, .. } = it.at else {
+        for it in self.st.items.on(actor) {
+            let ItemAt::Person { slot, .. } = it.at else {
                 continue;
             };
-            if let std::collections::btree_map::Entry::Vacant(slot_in) = s.items.entry(it.id) {
-                let spec = it.spec.as_str();
-                let mut x = we_links::scene::SceneItem::new(it.id, spec, it.kind, it.mass_kg);
-                x.holder = Some(actor);
-                x.slot = Some(slot);
-                x.state = it.state;
-                x.worn = slot == we_contracts::scales::PersonSlot::Worn;
-                x.wet = it.state == we_contracts::scales::ItemState::Wet;
-                if it.kind == we_contracts::scales::ItemKind::Weapon {
-                    x.weapon = we_contracts::keys::WeaponKey::new(spec).ok();
-                }
-                x.torch = spec == "torch";
-                slot_in.insert(x);
-            }
-            if slot == we_contracts::scales::PersonSlot::Hand {
+            s.items
+                .entry(it.id)
+                .or_insert_with(|| scene_item(it, actor, slot));
+            if slot == PersonSlot::Hand {
                 if let Some(a) = s.actors.get_mut(&actor) {
                     if a.hands.contains(&Some(it.id)) {
                         continue;
@@ -600,6 +604,116 @@ impl<S: EventStore> Engine<S> {
                     if let Some(h) = a.hands.iter_mut().find(|h| h.is_none()) {
                         *h = Some(it.id);
                     }
+                }
+            }
+        }
+    }
+
+    /// Runs something that acts on the world records from inside a scene (a free act, a step or the
+    /// break-off of a long act) and brings the scene's own copy of the things it changed in step.
+    /// The links read that copy (`Scene.items`, `SceneActor.hands`), not the records.
+    fn with_gear<R>(
+        &mut self,
+        run: &mut SceneRun,
+        act: impl FnOnce(&mut Self, &SceneRun) -> R,
+    ) -> R {
+        let before = self.gear_records(&run.scene);
+        let r = act(self, run);
+        self.refresh_gear(&mut run.scene, &before);
+        r
+    }
+
+    /// `interrupt_acts_of` for an actor of an open scene.
+    fn interrupt_in_scene(&mut self, a: ActorId, run: &mut SceneRun, at: Instant) {
+        if self.going_acts(a).is_empty() {
+            return;
+        }
+        self.with_gear(run, |e, run| e.interrupt_acts_of(a, Some(run), at));
+    }
+
+    /// The world records of the things of a scene: those it has a copy of and those its cast has
+    /// on them.
+    fn gear_records(&self, s: &Scene) -> BTreeMap<ItemId, Item> {
+        self.st
+            .items
+            .iter()
+            .filter(|it| {
+                s.items.contains_key(&it.id)
+                    || it.at.holder_actor().is_some_and(|a| s.actors.contains_key(&a))
+            })
+            .map(|it| (it.id, it.clone()))
+            .collect()
+    }
+
+    /// Carries what changed in the records since `before` into the scene: where a thing is (holder,
+    /// slot, worn, hands), its state and its mass. Only a changed field is written: the links keep
+    /// changes of their own in the scene copy (a thing drawn, lit or stowed there) that the record
+    /// does not know. A thing whose record is gone, or that went to somebody or somewhere outside
+    /// the scene, leaves it; one that came to the cast enters it.
+    fn refresh_gear(&self, s: &mut Scene, before: &BTreeMap<ItemId, Item>) {
+        let after = self.gear_records(s);
+        let ids: BTreeSet<ItemId> = before.keys().chain(after.keys()).copied().collect();
+        let mut to_hand: Vec<(ActorId, ItemId)> = Vec::new();
+        for i in ids {
+            let was = before.get(&i);
+            let now = after.get(&i);
+            if was.map(|it| &it.at) != now.map(|it| &it.at) {
+                // Out of whatever hand had it; a draw or stow under way is void.
+                for a in s.actors.values_mut() {
+                    for h in a.hands.iter_mut().filter(|h| **h == Some(i)) {
+                        *h = None;
+                    }
+                }
+                s.touch.hand.remove(&i);
+                s.touch.origin.remove(&i);
+                match now.map(|it| (it, &it.at)) {
+                    Some((it, ItemAt::Person { slot, holder })) if s.actors.contains_key(holder) => {
+                        let x = s
+                            .items
+                            .entry(i)
+                            .or_insert_with(|| scene_item(it, *holder, *slot));
+                        x.holder = Some(*holder);
+                        x.slot = Some(*slot);
+                        x.worn = *slot == PersonSlot::Worn;
+                        x.at = None;
+                        if *slot == PersonSlot::Hand {
+                            to_hand.push((*holder, i));
+                        }
+                    }
+                    Some((_, ItemAt::Place { holder, pos, .. })) if *holder == s.place => {
+                        // An act names the place, not the point: the thing lies where the one who
+                        // had it stands.
+                        let feet = s.items.get(&i).and_then(|x| x.holder).and_then(|h| s.pos(h));
+                        if let Some(x) = s.items.get_mut(&i) {
+                            x.holder = None;
+                            x.slot = None;
+                            x.worn = false;
+                            x.at = pos.or(feet).or(x.at);
+                        }
+                    }
+                    _ => {
+                        s.items.remove(&i);
+                    }
+                }
+            }
+            let (Some(was), Some(now), Some(x)) = (was, now, s.items.get_mut(&i)) else {
+                continue;
+            };
+            if was.state != now.state {
+                x.state = now.state;
+                x.wet = now.state == ItemState::Wet;
+                x.soak_kg = if x.wet { now.soak } else { None };
+            }
+            if was.mass_kg != now.mass_kg {
+                x.mass_kg = now.mass_kg;
+            }
+        }
+        // After every hand is emptied of what left it: a swap finds the hands free.
+        for (a, i) in to_hand {
+            let grips = s.items.get(&i).map_or(1, |x| usize::from(x.grips.max(1)));
+            if let Some(x) = s.actors.get_mut(&a) {
+                for h in x.hands.iter_mut().filter(|h| h.is_none()).take(grips) {
+                    *h = Some(i);
                 }
             }
         }
@@ -782,7 +896,7 @@ impl<S: EventStore> Engine<S> {
             if !able {
                 // An actor who can no longer act breaks off his long act.
                 run.busy.remove(&a);
-                self.interrupt_acts_of(a, Some(&run), at);
+                self.interrupt_in_scene(a, &mut run, at);
                 continue;
             }
             // A long act is a process of the acts store; one that ended elsewhere is no longer
@@ -833,7 +947,7 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
                 run.busy.remove(&a);
-                self.interrupt_acts_of(a, Some(&run), at);
+                self.interrupt_in_scene(a, &mut run, at);
             }
             match (ctrl, pending) {
                 (Some(_), Some(p)) => {
@@ -922,7 +1036,9 @@ impl<S: EventStore> Engine<S> {
                             // A free act (w3 3.12 step 4): the acts pipeline through the family
                             // dispatcher, bounded by the step; a longer act keeps running.
                             if let (Some(c), Some(pid)) = (ctrl, a.person()) {
-                                let r = self.dispatch_free_in(c, pid, frame, Some(&run));
+                                let r = self.with_gear(&mut run, |e, run| {
+                                    e.dispatch_free_in(c, pid, frame, Some(run))
+                                });
                                 // An act longer than the step (or durative) runs on as a
                                 // process of the acts store (s11 3.10).
                                 let going = r.going;
@@ -1112,7 +1228,7 @@ impl<S: EventStore> Engine<S> {
         }
         // Long acts (s11 3.10, 8.6): the processes of the present cast advance by the step;
         // the view of each actor shows whether his act is done, going on or broken off.
-        for rep in self.advance_acts(&run, at) {
+        for rep in self.with_gear(&mut run, |e, run| e.advance_acts(run, at)) {
             let feel = match rep.state {
                 we_acts::ProcState::Going => {
                     let left = self.st.acts.processes.get(&rep.id).map(|p| p.left_s());
@@ -1343,7 +1459,7 @@ impl<S: EventStore> Engine<S> {
         if !dead.is_empty() {
             for (p, _) in &dead {
                 run.busy.remove(&ActorId::Person(*p));
-                self.interrupt_acts_of(ActorId::Person(*p), Some(&run), at);
+                self.interrupt_in_scene(ActorId::Person(*p), &mut run, at);
             }
             let ev = we_sim::life::apply_deaths(&mut self.st, &dead, at);
             self.log_sim(ev);
@@ -1388,7 +1504,7 @@ impl<S: EventStore> Engine<S> {
         // Leave by schedule (w3 3.14): the outcome event is schedule:leave.
         for (a, to) in self.schedule_leavers(&run, at) {
             run.busy.remove(&a);
-            self.interrupt_acts_of(a, Some(&run), at);
+            self.interrupt_in_scene(a, &mut run, at);
             run.scene.actors.remove(&a);
             self.release(a, Some(to), at);
             if !run.codes.iter().any(|c| c == "schedule:leave") {
@@ -2754,5 +2870,226 @@ fn fight_row_target(t: &Target) -> Option<ActorId> {
     match t {
         Target::Actor(a) => Some(*a),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{ControlMode, HKey, Pending};
+    use we_contracts::control::{EntityRef, Frame, Handle};
+    use we_contracts::effect::Effect;
+    use we_contracts::keys::{ClassId, ControllerId, SpecKey};
+    use we_contracts::scales::{ItemSize, PlaceSlot, Role};
+    use we_core::geo::Xy;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    struct Stage {
+        e: Engine<MemStore>,
+        c: [ControllerId; 2],
+        a: [ActorId; 2],
+        id: SceneId,
+        cloak: ItemId,
+        loaf: ItemId,
+    }
+
+    impl Stage {
+        /// A daily scene of two controlled persons within arm's reach, with a step of `step_s`
+        /// seconds; the first has a cloak and a loaf in his hands, the second has empty hands.
+        fn new(step_s: i64) -> Stage {
+            let mut g: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+            g.persons = 4;
+            let mut e = Engine::genesis(
+                WorldSeed(63),
+                &g,
+                crate::config::EngineConfig::bare(),
+                MemStore::new(),
+            )
+            .unwrap();
+            let p: Vec<PersonId> = e
+                .st
+                .people
+                .iter()
+                .filter(|(_, x)| x.core.alive && x.body.is_some())
+                .map(|(p, _)| p)
+                .take(2)
+                .collect();
+            let a = [ActorId::Person(p[0]), ActorId::Person(p[1])];
+            let place = e.st.whereabouts.place_of(a[0]).unwrap();
+            crate::engine::put(&mut e.st, a[1], place);
+            // Free hands: whatever genesis put in them goes to the bag.
+            for holder in a {
+                let ids: Vec<ItemId> = e.st.items.on(holder).iter().map(|it| it.id).collect();
+                for i in ids {
+                    let it = e.st.items.get_mut(i).unwrap();
+                    if it.at.in_hand_of(holder) {
+                        it.at = ItemAt::Person { slot: PersonSlot::Bag, holder };
+                    }
+                }
+            }
+            let mut give = |kind, spec: &str, mass_kg| {
+                e.st.items.create(
+                    &mut e.st.ids,
+                    kind,
+                    SpecKey::new(spec).unwrap(),
+                    mass_kg,
+                    ItemSize::Small,
+                    ItemAt::Person { slot: PersonSlot::Hand, holder: a[0] },
+                    Some(a[0]),
+                )
+            };
+            let cloak = give(ItemKind::Clothing, "cloak", 1.5);
+            let loaf = give(ItemKind::Food, "bread", 0.5);
+            let c = [
+                e.attach(p[0], ControlMode::External).unwrap(),
+                e.attach(p[1], ControlMode::External).unwrap(),
+            ];
+            let role = |actor, x| CastRole {
+                actor,
+                tier: CastTier::Lead,
+                side: None,
+                group: None,
+                at_m: Some(Xy::new(x, 1.0)),
+                face_deg: None,
+            };
+            let spec = SceneSpec {
+                key: SceneKey::new("t.gear").unwrap(),
+                kind: SceneKind::Daily,
+                place,
+                start: e.st.now,
+                step: Span::seconds(step_s),
+                cast: vec![role(a[0], 1.0), role(a[1], 1.5)],
+                ends: vec![],
+                max_moments: 40,
+                beats: vec![],
+            };
+            let id = e.open_scene(spec).unwrap();
+            assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting.len(), 2);
+            let s = Stage { e, c, a, id, cloak, loaf };
+            assert!(s.holds(0, cloak) && s.holds(0, loaf));
+            s
+        }
+
+        fn scene(&self) -> &Scene {
+            &self.e.scenes[&self.id].scene
+        }
+
+        fn holds(&self, who: usize, i: ItemId) -> bool {
+            self.scene().actors[&self.a[who]].holds(i)
+        }
+
+        fn going(&self) -> bool {
+            !self.e.going_acts(self.a[0]).is_empty()
+        }
+
+        /// One moment: the first does `kind`, the second waits.
+        fn moment(&mut self, kind: MenuKind) {
+            for (c, kind) in [(self.c[0], kind), (self.c[1], MenuKind::Wait)] {
+                self.e.sessions.get_mut(&c).unwrap().pending =
+                    Some(Pending { kind, say: None, to: None });
+            }
+            self.e.settle().unwrap();
+            let waiting = self.e.run_until_decision(Span::minutes(5)).unwrap().waiting;
+            assert_eq!(waiting.len(), 2, "gaps {:?}", self.e.st.gaps);
+        }
+
+        fn handle(&mut self, k: HKey) -> Handle {
+            Handle(self.e.sessions.get_mut(&self.c[0]).unwrap().handle(k))
+        }
+
+        /// The free act `class` of the first on a thing.
+        fn act(&mut self, class: &str, on: ItemId, to: Option<ActorId>) -> MenuKind {
+            let mut roles = BTreeMap::new();
+            roles.insert(Role::Patient, EntityRef::Thing(self.handle(HKey::Item(on))));
+            if let Some(to) = to {
+                roles.insert(Role::Recipient, EntityRef::Stranger(self.handle(HKey::Actor(to))));
+            }
+            MenuKind::Free {
+                frame: Frame { class: ClassId::new(class).unwrap(), roles, amount: None },
+            }
+        }
+    }
+
+    /// The links read the scene's copy of a thing: what a free act does to the record is there in
+    /// the same moment, also when the act ends as a long act of a later one.
+    #[test]
+    fn a_cloak_put_on_in_a_scene_is_worn_there() {
+        for (step_s, long) in [(120, false), (5, true)] {
+            let mut s = Stage::new(step_s);
+            let (me, cloak) = (s.a[0], s.cloak);
+            let wear = s.act("wear", cloak, None);
+            s.moment(wear);
+            assert_eq!(s.going(), long, "step {step_s} s, gaps {:?}", s.e.st.gaps);
+            if long {
+                assert!(s.holds(0, cloak), "not on yet");
+            }
+            for _ in 0..30 {
+                if s.going() {
+                    s.moment(MenuKind::Continue);
+                }
+            }
+            let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, worn, "gaps {:?}", s.e.st.gaps);
+            let x = &s.scene().items[&cloak];
+            assert_eq!((x.holder, x.slot, x.worn), (Some(me), Some(PersonSlot::Worn), true));
+            assert!(!s.holds(0, cloak), "step {step_s} s");
+            assert!(s.holds(0, s.loaf), "the other hand keeps its thing");
+            assert_eq!(s.scene().actors[&me].free_hands(), 1);
+        }
+    }
+
+    #[test]
+    fn a_thing_handed_over_in_a_scene_is_in_the_others_hand_there() {
+        let mut s = Stage::new(120);
+        let (other, loaf) = (s.a[1], s.loaf);
+        let give = s.act("transfer_possession", loaf, Some(other));
+        s.moment(give);
+        assert!(s.e.st.items.get(loaf).unwrap().at.in_hand_of(other), "gaps {:?}", s.e.st.gaps);
+        let x = &s.scene().items[&loaf];
+        assert_eq!((x.holder, x.slot), (Some(other), Some(PersonSlot::Hand)));
+        assert!(!s.holds(0, loaf) && s.holds(1, loaf));
+    }
+
+    /// Only what the act changed is carried over: a thing the links moved in the scene alone stays
+    /// as they left it, a thing used up leaves the scene, one laid down lies where its holder stood.
+    #[test]
+    fn the_scene_takes_over_only_what_the_records_changed() {
+        let mut s = Stage::new(20);
+        let ([me, other], cloak, loaf) = (s.a, s.cloak, s.loaf);
+        let mut run = s.e.scenes.remove(&s.id).unwrap();
+        let (now, place) = (s.e.st.now, run.spec.place);
+        // Stowed by the hand link: the record still says in the hand.
+        run.scene.items.get_mut(&loaf).unwrap().slot = Some(PersonSlot::Bag);
+        for h in run.scene.actors.get_mut(&me).unwrap().hands.iter_mut() {
+            if *h == Some(loaf) {
+                *h = None;
+            }
+        }
+        let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None };
+        let fx = [
+            Effect::ItemState { item: cloak, from: None, to: ItemState::Wet },
+            Effect::ItemMoved { item: cloak, to: floor },
+        ];
+        s.e.with_gear(&mut run, |e, _| e.apply_act_contract(&fx, false, now, "t.contract"));
+        let x = &run.scene.items[&cloak];
+        assert_eq!((x.holder, x.slot, x.state, x.wet), (None, None, ItemState::Wet, true));
+        assert!(x.at.is_some() && x.at == run.scene.pos(me));
+        assert_eq!(run.scene.items[&loaf].slot, Some(PersonSlot::Bag));
+        assert_eq!(run.scene.actors[&me].free_hands(), 2);
+
+        let take = [Effect::ItemMoved {
+            item: cloak,
+            to: ItemAt::Person { slot: PersonSlot::Hand, holder: other },
+        }];
+        s.e.with_gear(&mut run, |e, _| {
+            e.apply_act_contract(&take, false, now, "t.contract");
+            e.st.remove_item(loaf);
+        });
+        let x = &run.scene.items[&cloak];
+        assert_eq!((x.holder, x.slot, x.at), (Some(other), Some(PersonSlot::Hand), None));
+        assert!(run.scene.actors[&other].holds(cloak));
+        assert!(!run.scene.items.contains_key(&loaf));
+        assert!(run.scene.consumed.is_empty(), "nothing left to break at the end of the scene");
     }
 }

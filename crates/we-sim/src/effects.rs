@@ -212,6 +212,9 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
             Effect::Process { op } if !matches!(op, we_contracts::effect::ProcessOp::Start { .. }) && !st.acts.processes.contains_key(&op.id()) && !st.marks.processes.contains_key(&op.id()) => {
                 return fail(format!("no process {:?}", op.id()))
             }
+            Effect::Process { op: we_contracts::effect::ProcessOp::Interrupt { id, .. } } if st.acts.processes.get(id).is_some_and(|p| p.state == we_acts::ProcState::Going) => {
+                return fail(format!("the long act {id:?} is still going: the acts store stops it, not an effect"))
+            }
             Effect::Move { who, to } => match where_now(&whereis, *who) {
                 Some(None) => return fail(format!("{who:?} is travelling")),
                 _ => {
@@ -292,8 +295,11 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
 /// Applies a batch of effects at `at`. `src` names the action that produced them (memories and
 /// tie causes). On `Err` nothing was applied: every fallible condition (items, place states,
 /// whereabouts, unknown persons, knowledge values) is checked over the whole batch first, and the
-/// mind-owned part is atomic in we-mind. Follow-up effects of an interrupted process are applied
-/// as their own batch; their failure is a gap, not an error of this batch.
+/// mind-owned part is atomic in we-mind.
+///
+/// A process op on a long act of the acts store only reports what that store has already done. An
+/// `Interrupt` of one still going is refused: stopping it yields effects that need its family, its
+/// staging and the facts of its actor, which only the world that runs the act has.
 pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect], src: Option<&EffectSource>, at: Instant) -> SimResult<Vec<SimEvent>> {
     for e in effects {
         if let Some(err) = e.errors().into_iter().next() {
@@ -616,29 +622,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Process { op } => {
-                use we_contracts::effect::ProcessOp;
-                let id = op.id();
-                if st.acts.processes.contains_key(&id) {
-                    // The acts store owns it: an interrupt from outside stops it there and its
-                    // contract effects are applied in turn, other than process reports and the
-                    // traces, which the acts store has already laid itself.
-                    if let ProcessOp::Interrupt { .. } = op {
-                        if let Some(rep) = st.acts.interrupt(id, at, None) {
-                            let follow: Vec<Effect> = rep.contract.into_iter().filter(|x| !matches!(x, Effect::Process { .. } | Effect::Trace { .. })).collect();
-                            let (follow, left_out) = settle_late(st, &follow);
-                            for x in left_out {
-                                out.extend(st.gap("sim.effects.interrupt_late", format!("{x:?}")));
-                            }
-                            if !follow.is_empty() {
-                                match apply_effects(st, or, &follow, src, at) {
-                                    Ok(ev) => out.extend(ev),
-                                    Err(x) => out.extend(st.gap("sim.effects.interrupt_follow", x.to_string())),
-                                }
-                            }
-                        }
-                    }
-                    out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
-                } else if st.marks.process(op, at) {
+                // Of a process of the acts store this is the report: the store has done it already.
+                if st.acts.processes.contains_key(&op.id()) || st.marks.process(op, at) {
                     out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
                 } else {
                     out.push(SimEvent::Routed { owner: "acts".to_string(), effect: Box::new(e.clone()) });
@@ -717,18 +702,37 @@ mod tests {
         id
     }
 
-    fn stop(st: &mut WorldState, or: &WorldOracles, id: ProcessId) -> Vec<SimEvent> {
-        let why = we_contracts::actions::CodeKey::new("t.stop").expect("key");
+    /// Stops a going long act the way the world does: the acts store stops it, and its contract is
+    /// resolved against the world of now and applied. Returns the effects left out.
+    fn stop(st: &mut WorldState, or: &WorldOracles, id: ProcessId) -> Vec<Effect> {
         let at = st.now;
-        apply_effects(st, or, &[Effect::Process { op: ProcessOp::Interrupt { id, why } }], None, at).expect("interrupt")
+        let rep = st.acts.interrupt(id, at, None).expect("going");
+        let (kept, left_out) = settle_late(st, &rep.contract);
+        apply_effects(st, or, &kept, None, at).expect("applicable");
+        left_out
     }
 
     fn marked(st: &WorldState, who: PersonId) -> bool {
         st.people.get(who).is_some_and(|p| p.mind.marks.contains(&SkillId::CRAFT))
     }
 
-    fn gaps(ev: &[SimEvent]) -> usize {
-        ev.iter().filter(|e| matches!(e, SimEvent::Gap { .. })).count()
+    #[test]
+    fn a_going_long_act_is_not_stopped_by_an_effect() {
+        let or = WorldOracles::bare();
+        let (mut st, who, loaf) = world(&or);
+        let at = st.now;
+        apply_effects(&mut st, &or, &[open(loaf, None, "cut")], None, at).expect("cut");
+        let id = cooking(&mut st, who, loaf);
+        let why = we_contracts::actions::CodeKey::new("t.stop").expect("key");
+        let op = Effect::Process { op: ProcessOp::Interrupt { id, why } };
+        assert!(apply_effects(&mut st, &or, std::slice::from_ref(&op), None, at).is_err());
+        assert_eq!(st.acts.processes.get(&id).map(|p| p.state), Some(we_acts::ProcState::Going));
+        assert_eq!((state_of(&st, loaf), marked(&st, who)), (Some("cut"), false), "a refused batch writes nothing");
+        // Once the acts store has stopped it, the op is its report and changes nothing by itself.
+        st.acts.interrupt(id, at, None).expect("going");
+        let ev = apply_effects(&mut st, &or, std::slice::from_ref(&op), None, at).expect("report");
+        assert_eq!(ev, vec![SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(op) }]);
+        assert_eq!((state_of(&st, loaf), marked(&st, who)), (Some("cut"), false));
     }
 
     #[test]
@@ -755,8 +759,7 @@ mod tests {
         apply_effects(&mut st, &or, &[Effect::ItemState { item: loaf, from: None, to: ItemState::Wet }], None, at).expect("wet");
         assert_eq!(state_of(&st, loaf), None);
         assert!(!marked(&st, who));
-        let ev = stop(&mut st, &or, id);
-        assert_eq!(gaps(&ev), 0, "{ev:?}");
+        assert_eq!(stop(&mut st, &or, id), vec![]);
         assert_eq!(state_of(&st, loaf), Some("half"));
         assert_eq!(st.items.get(loaf).map(|i| i.state), Some(ItemState::Wet), "an open state does not dry the thing");
         assert!(marked(&st, who));
@@ -768,8 +771,7 @@ mod tests {
         let (mut st, who, loaf) = world(&or);
         let id = cooking(&mut st, who, loaf);
         st.remove_item(loaf);
-        let ev = stop(&mut st, &or, id);
-        assert_eq!(gaps(&ev), 1, "the lost change is reported: {ev:?}");
+        assert_eq!(stop(&mut st, &or, id), vec![open(loaf, Some("cut"), "half")], "the lost change is reported");
         assert_eq!(state_of(&st, loaf), None);
         assert!(marked(&st, who));
     }
@@ -814,11 +816,12 @@ mod tests {
         // The second still changes the rag it did not use up; only the product is left out.
         let coat = open(rag, None, "coated");
         let (kept, left_out) = settle_late(&st, &[second.clone(), coat.clone()]);
-        assert_eq!((&kept, left_out), (&vec![coat], vec![second.clone()]));
+        assert_eq!((&kept, left_out), (&vec![coat], vec![second]));
         apply_effects(&mut st, &or, &kept, None, at).expect("second");
         assert_eq!(kg(&st), 1.0, "nothing is made of nothing");
-        // The same inside one batch.
-        assert_eq!(settle_late(&st, &[thing("rag", vec![rag]), second.clone()]).1, vec![second]);
+        // The same inside one batch: the rag is still in the store, only the first product uses it up.
+        let one = thing("rag", vec![rag]);
+        assert_eq!(settle_late(&st, &[one.clone(), one.clone()]), (vec![one.clone()], vec![one]));
     }
 
     #[test]

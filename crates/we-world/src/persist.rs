@@ -22,9 +22,8 @@ use we_cosmos::assembly::PlanetMaterialized;
 
 /// Refuses a snapshot whose `format` is not this build's (ARCHITECTURE.md 10.2: no migration,
 /// only a clear `VersionMismatch`). Only that field is read, so a snapshot whose other fields no
-/// longer decode is still refused by its number. The manifest versions do not carry this number:
-/// a check of a save that does not open it (`we verify`) must ask here too.
-pub fn check_snapshot_format(bytes: &[u8]) -> Result<(), LoadError> {
+/// longer decode is still refused by its number.
+fn check_snapshot_format(bytes: &[u8]) -> Result<(), LoadError> {
     #[derive(Deserialize)]
     struct FormatOnly {
         format: u32,

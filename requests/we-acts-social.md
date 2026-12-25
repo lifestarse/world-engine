@@ -132,10 +132,15 @@ Pass 5 (review fixes):
 - NOTE: things_exchange give, lend and return keep the owner (`ClassMeta.keep_owner`, s13 6.3.7; we-world test
   `only_a_gift_of_an_own_thing_changes_its_owner`). A lend on the class-table path still records no debt.
   `talk_society.negotiate` has no `exchange` step, so it moves nothing. A class-table `buy` brings the thing to the actor and makes
-  it his (`ClassMeta.to_actor`; test `buying_brings_the_thing_and_negotiating_does_not`). The stake of a game goes into the
-  winner's hand with its ownership, unless it is a third person's (test `the_stake_of_a_game_goes_to_the_winner`).
+  it his (`ClassMeta.to_actor`; test `buying_brings_the_thing_and_negotiating_does_not`). It is refused with `thing.none` when the frame names no person as the
+  seller (role recipient; a shop included) or when the thing is not owned by a named seller (role patient; tests
+  `a_purchase_needs_a_seller_whose_thing_it_is`, we-world `a_purchase_from_nobody_is_refused`). A class-table `sell` of a thing of a
+  third person is a `Stole` with him as the victim (s13 6.3.4; `ClassMeta.sells`, tests
+  `selling_a_thing_of_somebody_else_is_a_theft_from_the_owner`, we-world `selling_a_thing_of_a_third_person_is_a_theft_from_him`). The stake of a game goes into the
+  winner's hand with its ownership, unless it belongs to somebody who does not play (DECISIONS.md 27; test `the_stake_of_a_game_goes_to_the_winner`).
 - OPEN: until the things family is staged, a class-table `buy` or `sell` moves no money, and `barter` does not hand over the
-  `material`.
+  `material`. A purchase from a shop is refused instead of delegated to the shop `buy` (s13 6), and the seller must own the thing,
+  because the generic facts do not tell who holds it (s13 6.3.1 `seller_has`).
 - NEW, item 13 - **we-contracts: clearing an entity state.** `Effect::EntityState` only sets a key, so a State row with `on: false` has no
   contract form and stays kept.
 - NOTE: the state a core act leaves on a person or a place ("groomed", "clean") is stored in the world and is in the facts of the
