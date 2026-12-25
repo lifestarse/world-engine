@@ -37,7 +37,7 @@ pub mod tech;
 pub mod world;
 
 pub use civ::{Civ, CivMode, CivWorld};
-pub use engine::{polity_seed, MapLore, SocietyEngine, SocietyError, StateLore};
+pub use engine::{polity_seed, CountryCount, GenesisCounts, MapLore, SocietyEngine, SocietyError, StateLore};
 pub use geo::PolityGeo;
 pub use hist::{Hist, HistInput};
 pub use polity::{PolitySim, SimConfig};

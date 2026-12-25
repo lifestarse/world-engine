@@ -957,17 +957,11 @@ fn household(st: &mut WorldState, or: &WorldOracles, pid: PersonId, req: &Action
 
 /// Applies the post-batch state changes of an action at `at` and reports them.
 fn apply_posts(st: &mut WorldState, or: &WorldOracles, pid: PersonId, posts: &[Post], at: Instant) -> Vec<SimEvent> {
-    use we_mind::events::{MindEvent, SkillGained, TieChanged};
+    use we_mind::events::{MindEvent, SkillGained};
     let mut out = Vec::new();
     for p in posts {
         match p {
-            Post::Talk(t) => {
-                // Kin start from their kin base, not from 0 (s07 ties, w1 3.18; integration v2, F12).
-                let bases = crate::kin::pair_bases(st, pid, *t);
-                for change in st.ties.talk(pid, *t, at.minute().0, &bases, &or.mind.ties) {
-                    out.push(SimEvent::Mind(MindEvent::TieChanged(TieChanged { change, cause: verbs::verb::TALK.to_string() })));
-                }
-            }
+            Post::Talk(t) => out.extend(crate::contacts::talk(st, or, pid, *t, at.minute().0)),
             Post::RentPaid(day) => {
                 if let Some(h) = st.people.get_mut(pid).and_then(|p| p.econ.home.as_mut()) {
                     h.paid_to = we_core::time::LocalDay(h.paid_to.0.max(day.0 - we_mind::person::money::MONTH_DAYS) + we_mind::person::money::MONTH_DAYS);

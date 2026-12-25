@@ -175,12 +175,16 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## Integration v3: goldens v3 (golden matrix, ARCHITECTURE 11.6)
 
-- OPEN (spec deviation, found by tests/golden_matrix.rs): a far long skip (over `far_threshold_years`)
-  demotes every site to Statistical, and then nothing of ARCHITECTURE 7.2 runs for them: `we_sim::daily::rollup`
-  and `rollup_with` skip Statistical sites (no `Rollup` / `RolledUp` row, no `grow_population`), no polity or
-  planetary tier runs (the 999-year window of seeds 1 and 2 has no weather, hazard or polity rows), and only
-  `settle_deaths` acts, so all 8 persons die. The +1000 y matrix keys pin this thin end state. Fix belongs to
-  we-sim (Statistical tier) / we-world (`Engine::long_skip`); the matrix window then needs Rollup and tier events.
+- PARTLY FIXED (chunk r1-far-skip-rollup, written without a build, nothing run yet): a far long skip (over
+  `far_threshold_years`) used to run nothing of ARCHITECTURE 7.2 for its Statistical sites. They now settle one timeline
+  year after the other (`we_sim::daily`, DECISIONS 26): polity and planetary tier, population, `Rollup` and
+  `RolledUp` rows, which the +1000 y window of tests/golden_matrix.rs asks for.
+  - OPEN: all persons still die in the 999 years and nobody follows them: the roster (`genesis::Roster`) knows only the
+    households of the genesis year, so the return from the skip has no one to materialise. Needed: residents of the
+    present year derived from the seed on return (ARCHITECTURE 7.3 "Materialisation"). Then the +1000 y window asserts
+    that somebody is alive.
+  - The +1 y and +1000 y keys of matrix.json move (off-screen talks, yearly steps); not blessed.
+  - To time at the build: `MapPolity` reads one `try_genesis_counts` per year, 999 in that window.
 - OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.
   Debug == release is covered by the `default` and `release-goldens` stages of `scripts/check.sh`, which compare
   against the same json (checked by hand before; release-goldens passed through

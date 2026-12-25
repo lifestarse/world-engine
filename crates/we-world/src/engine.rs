@@ -1028,8 +1028,10 @@ impl<S: EventStore> Engine<S> {
     /// the next of these on (DECISIONS 25). The fold comes first and by itself, because its end depends on the end of the
     /// skip and not on that of a slice. It moves the clock, with `max_catchup_days` 0 up to the target
     /// itself, so the facade work it owes is done at its end (`clock_moved`) and does not wait for a
-    /// slice that may not come. A far skip has no daily pipeline (every site is Statistical), runs in
-    /// one piece and refreshes the graphs only at its end.
+    /// slice that may not come. A far skip has no daily pipeline: every site is Statistical and settles
+    /// its timeline years (`we_sim::daily`: polity, cataclysms, population). It runs in one piece and
+    /// refreshes the graphs only at its end; what is left of its last year is settled as missed days by
+    /// the next advance.
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()

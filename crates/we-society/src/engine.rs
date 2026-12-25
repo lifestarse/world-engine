@@ -138,6 +138,85 @@ pub struct StateLore {
     pub army_share: f64,
 }
 
+/// \[NEW\] One country of a map without its name (try_genesis_counts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryCount {
+    pub country_id: PolityId,
+    /// The cell of the capital settlement.
+    pub capital: CellId,
+    pub population: u64,
+}
+
+/// \[NEW\] The people and the borders of a genesis map without a single name: its countries (in the
+/// map's order) and the country of every settlement (empty when nobody lives on the map).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct GenesisCounts {
+    pub countries: Vec<CountryCount>,
+    pub owners: BTreeMap<SiteId, PolityId>,
+}
+
+/// What a map of one year is read from: the lead species, its grid and its history at that year.
+struct Reading {
+    lead: usize,
+    geo: Arc<PolityGeo>,
+    hist: Hist,
+    /// The total the civilisation or the genesis anchor dictates (None: the history's own people).
+    scripted_total: Option<u64>,
+    origin: HistoryOrigin,
+}
+
+/// The whole-number people of one reading: the one source of the map's records and of GenesisCounts.
+struct Count {
+    total: u64,
+    /// Per site of the grid.
+    people: Vec<u64>,
+    /// Per province.
+    provinces: Vec<u64>,
+    /// Living states with their people; none when nobody lives here.
+    states: Vec<(u32, u64)>,
+}
+
+impl Reading {
+    fn count(&self) -> Count {
+        let (geo, hist) = (&self.geo, &self.hist);
+        let mut raw = hist.settlement_people();
+        let total = self.scripted_total.unwrap_or_else(|| math::round_half_even(math::sum_neumaier(raw.iter().copied())).max(0.0) as u64);
+        if !raw.iter().any(|x| *x > 0.0) {
+            raw = geo.sites.iter().map(|x| math::round_half_even(x.ks)).collect();
+        }
+        let people = largest_remainder(total, &to_weights(&raw));
+        let provinces: Vec<u64> = geo.provs.iter().map(|p| p.sites.iter().map(|i| people[*i as usize]).sum::<u64>()).collect();
+        let states: Vec<(u32, u64)> = if total > 0 {
+            hist.alive().map(|sid| (sid, hist.states[sid as usize].mem.iter().map(|p| provinces[*p as usize]).sum::<u64>())).collect()
+        } else {
+            Vec::new()
+        };
+        Count { total, people, provinces, states }
+    }
+
+    fn site_id(&self, i: usize) -> SiteId {
+        SiteId { cell: CellId(self.geo.sites[i].cell), nth: self.geo.sites[i].slot }
+    }
+
+    /// The main settlement of the capital province of a state.
+    fn capital(&self, sid: u32) -> SiteId {
+        self.site_id(self.geo.provs[self.hist.states[sid as usize].cap as usize].main as usize)
+    }
+
+    /// The country of a province (None on a map without people).
+    fn owner(&self, total: u64, p: usize) -> Option<PolityId> {
+        (total > 0).then(|| PolityId(self.hist.prov[p].owner))
+    }
+
+    fn genesis_counts(&self) -> GenesisCounts {
+        let n = self.count();
+        GenesisCounts {
+            countries: n.states.iter().map(|&(sid, population)| CountryCount { country_id: PolityId(sid), capital: self.capital(sid).cell, population }).collect(),
+            owners: self.geo.sites.iter().enumerate().filter_map(|(i, st)| Some((self.site_id(i), self.owner(n.total, st.prov as usize)?))).collect(),
+        }
+    }
+}
+
 struct World {
     surface: Arc<Surface>,
     civ: Arc<Civ>,
@@ -156,6 +235,9 @@ pub struct SocietyEngine {
     civs: Mutex<BTreeMap<String, Arc<Civ>>>,
     geos: Mutex<BTreeMap<String, Arc<PolityGeo>>>,
     hists: Mutex<BTreeMap<String, Hist>>,
+    /// The people of a genesis history at its home year (the divisor of genesis_total). A run keeps only
+    /// its last few snapshots, so without this every later year would replay the run up to the home year.
+    home_people: Mutex<BTreeMap<String, f64>>,
     /// s04b C.3.4: the colonisation target provider (used when ChronicleConfig.space is on).
     targets: Arc<dyn TargetProvider>,
 }
@@ -202,7 +284,7 @@ impl SocietyEngine {
     /// its hash (s05 8.10), and the stored site and kin names come from this engine. There is no default,
     /// so a caller cannot end up with a second, unstamped generator.
     pub fn new(tech: TechConfig, names: Arc<NameService>) -> SocietyEngine {
-        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: Arc::new(SyntheticTargets) }
+        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), home_people: Mutex::default(), targets: Arc::new(SyntheticTargets) }
     }
 
     /// The names generator behind every name this engine gives.
@@ -216,6 +298,7 @@ impl SocietyEngine {
         self.targets = provider;
         lock(&self.civs).clear();
         lock(&self.hists).clear();
+        lock(&self.home_people).clear();
         self
     }
 
@@ -421,16 +504,11 @@ impl SocietyEngine {
     }
 
     /// F.2 assemble.
-    #[allow(clippy::too_many_arguments)]
-    fn assemble(&self, w: &World, year: CosmicYear, lead: usize, geo: &PolityGeo, hist: &Hist, scripted_total: Option<u64>) -> (PoliticalMap, MapLore) {
+    fn assemble(&self, w: &World, year: CosmicYear, r: &Reading) -> (PoliticalMap, MapLore) {
+        let (lead, geo, hist) = (r.lead, &r.geo, &r.hist);
         let t = tech(geo.tier);
         let s = &w.surface;
-        let mut raw = hist.settlement_people();
-        let total = scripted_total.unwrap_or_else(|| math::round_half_even(math::sum_neumaier(raw.iter().copied())).max(0.0) as u64);
-        if !raw.iter().any(|x| *x > 0.0) {
-            raw = geo.sites.iter().map(|x| math::round_half_even(x.ks)).collect();
-        }
-        let people = largest_remainder(total, &to_weights(&raw));
+        let Count { total, people, provinces: province_people, states } = r.count();
         // Capitals.
         let mut capital_of: BTreeMap<u32, u32> = BTreeMap::new();
         for sid in hist.alive() {
@@ -461,12 +539,10 @@ impl SocietyEngine {
         let rows = split_species(&people, &targets, &affinity, lead);
         // Records.
         let seed = w.planet.seed.0 ^ w.seed;
-        let site_id = |i: usize| SiteId { cell: CellId(geo.sites[i].cell), nth: geo.sites[i].slot };
-        let owner = |p: usize| PolityId(hist.prov[p].owner);
-        let mut lore = MapLore { history: hist.print.hex(), ..Default::default() };
+        let mut lore = MapLore { history: hist.print.hex(), origin: Some(r.origin), ..Default::default() };
         let mut settlements = Vec::with_capacity(geo.sites.len());
         for (i, st) in geo.sites.iter().enumerate() {
-            let id = site_id(i);
+            let id = r.site_id(i);
             let lang = geo.provs[st.prov as usize].lang;
             let tier = if total == 0 { "empty" } else if capital_of.contains_key(&(i as u32)) { "capital" } else { tier_of(urban[i]).key() };
             lore.site_reasons.insert(id, st.reasons.clone());
@@ -482,7 +558,7 @@ impl SocietyEngine {
                 rural: people[i] - urban[i],
                 species: w.species.iter().enumerate().map(|(j, sp)| SpeciesCount { species_id: sp.id, people: rows[i][j] }).collect(),
                 province_id: ProvinceId(st.prov),
-                country_id: (total > 0).then(|| owner(st.prov as usize)),
+                country_id: r.owner(total, st.prov as usize),
                 is_port: st.reasons.iter().any(|r| matches!(r, Reason::Harbor | Reason::Coast)),
             });
         }
@@ -493,29 +569,27 @@ impl SocietyEngine {
             provinces.push(Province {
                 province_id: ProvinceId(p as u32),
                 name: self.name(seed, pr.lang, NameKind::Province, NameKey::province(ProvinceId(p as u32)), || format!("P{p}")),
-                country_id: (total > 0).then(|| owner(p)),
-                population: ids.iter().map(|i| people[*i as usize]).sum(),
-                settlement_ids: ids.iter().map(|i| site_id(*i as usize)).collect(),
+                country_id: r.owner(total, p),
+                population: province_people[p],
+                settlement_ids: ids.iter().map(|i| r.site_id(*i as usize)).collect(),
             });
             lore.prov_lang.push(pr.lang);
             lore.prov_faith.push(hist.prov[p].fa);
             lore.prov_kin.push(hist.prov[p].kin);
         }
-        let mut countries = Vec::new();
-        if total > 0 {
-            for sid in hist.alive() {
-                let st = &hist.states[sid as usize];
-                let id = PolityId(sid);
-                let lang = geo.provs[st.cap as usize].lang;
-                countries.push(Country {
-                    country_id: id,
-                    name: self.name(seed, lang, NameKind::State, NameKey::state(id), || format!("C{sid}")),
-                    capital_id: site_id(geo.provs[st.cap as usize].main as usize),
-                    population: st.mem.iter().map(|p| provinces[*p as usize].population).sum(),
-                    province_ids: st.mem.iter().map(|p| ProvinceId(*p)).collect(),
-                });
-                lore.states.insert(id, StateLore { level: st.level, law: st.law, house: st.house, faith: st.faith, founded: st.founded, capital_province: ProvinceId(st.cap), at_war_with: (st.war_t >= 0).then_some(PolityId(st.war_t as u32)), army_share: t.army });
-            }
+        let mut countries = Vec::with_capacity(states.len());
+        for (sid, population) in states {
+            let st = &hist.states[sid as usize];
+            let id = PolityId(sid);
+            let lang = geo.provs[st.cap as usize].lang;
+            countries.push(Country {
+                country_id: id,
+                name: self.name(seed, lang, NameKind::State, NameKey::state(id), || format!("C{sid}")),
+                capital_id: r.capital(sid),
+                population,
+                province_ids: st.mem.iter().map(|p| ProvinceId(*p)).collect(),
+            });
+            lore.states.insert(id, StateLore { level: st.level, law: st.law, house: st.house, faith: st.faith, founded: st.founded, capital_province: ProvinceId(st.cap), at_war_with: (st.war_t >= 0).then_some(PolityId(st.war_t as u32)), army_share: t.army });
         }
         let by_species = w.species.iter().enumerate().map(|(j, sp)| SpeciesCount { species_id: sp.id, people: rows.iter().map(|r| r[j]).sum() }).collect();
         // s04b F.2: people in provinces no living country holds (none in a part A history unless its owner
@@ -539,12 +613,28 @@ impl SocietyEngine {
         let land_km2 = math::sum_neumaier((0..s.n).filter(|i| !s.sea[*i]).map(|i| s.area_km2 * s.frac[i]));
         let total = math::round_half_even(MODERN_PEOPLE * land_km2 / MODERN_LAND_KM2);
         let anchor = self.origin(w, lead, home).start;
-        let p_home = self.history(w, gk, geo, lead, anchor, home.max(anchor)).people();
+        let p_home = self.people_at_home(w, gk, geo, lead, anchor, home.max(anchor));
         let p_now = self.history(w, gk, geo, lead, anchor, year.max(anchor)).people();
         if p_home > 0.0 { math::round_half_even(total * p_now / p_home).max(0.0) as u64 } else { total as u64 }
     }
 
+    /// The people of the history started at 'anchor' at the home year, remembered per run.
+    fn people_at_home(&self, w: &World, gk: &str, geo: &PolityGeo, lead: SpeciesId, anchor: Year, home: Year) -> f64 {
+        let k = format!("{gk}|{anchor}|{:?}|{home}", w.civ.mode);
+        if let Some(p) = lock(&self.home_people).get(&k) {
+            return *p;
+        }
+        let p = self.history(w, gk, geo, lead, anchor, home).people();
+        lock(&self.home_people).insert(k, p);
+        p
+    }
+
     fn map_with(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: bool) -> Result<(PoliticalMap, MapLore), SocietyError> {
+        Ok(self.assemble(w, year, &self.reading(w, year, anchor_from, genesis)?))
+    }
+
+    /// The history, the grid and the total behind the map of 'year'.
+    fn reading(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: bool) -> Result<Reading, SocietyError> {
         if !year.0.is_finite() || year.0 < 0.0 {
             return Err(SocietyError::BadYear);
         }
@@ -560,10 +650,8 @@ impl SocietyEngine {
         let origin = self.origin(w, sp.id, anchor_from);
         let anchor = origin.start;
         let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
-        let scripted = w.civ.civ_fill(year.0).map(|f| civ_people(f, geo.sum_ks, tier)).or_else(|| (genesis && tier == TechTier::Modern).then(|| self.genesis_total(w, &geo, &gk, sp.id, anchor_from, y)));
-        let (map, mut lore) = self.assemble(w, year, lead, &geo, &hist, scripted);
-        lore.origin = Some(origin);
-        Ok((map, lore))
+        let scripted_total = w.civ.civ_fill(year.0).map(|f| civ_people(f, geo.sum_ks, tier)).or_else(|| (genesis && tier == TechTier::Modern).then(|| self.genesis_total(w, &geo, &gk, sp.id, anchor_from, y)));
+        Ok(Reading { lead, geo, hist, scripted_total, origin })
     }
 
     /// s04 A.3.10 HistoryUnavailable cases (Chronicle mode only; Fixed and Schedule are Emergent and need
@@ -730,8 +818,21 @@ impl SocietyEngine {
 
     /// genesis_map: the same history as the home map, read at another year.
     pub fn try_genesis_map(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyError> {
+        let (w, r) = self.genesis_reading(h, c, b, spec, home_year, year)?;
+        Ok(self.assemble(&w, year, &r))
+    }
+
+    /// \[NEW\] The countries, their people and the owner of every settlement of try_genesis_map at the same
+    /// arguments, without making a name: a yearly walk over centuries reads one per year.
+    pub fn try_genesis_counts(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyError> {
+        Ok(self.genesis_reading(h, c, b, spec, home_year, year)?.1.genesis_counts())
+    }
+
+    /// The genesis world and its history, started for the home year and read at 'year'.
+    fn genesis_reading(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(World, Reading), SocietyError> {
         let (w, _) = self.genesis_world(h, c, b, spec, home_year)?;
-        self.map_with(&w, year, home_year.0.max(0.0).floor() as Year, true)
+        let r = self.reading(&w, year, home_year.0.max(0.0).floor() as Year, true)?;
+        Ok((w, r))
     }
 
     /// \[NEW\] (stubs:S16) The tech timeline of the genesis world: the tier of the genesis species at
@@ -1348,6 +1449,57 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(fits.len(), 1, "{fits:?}");
+    }
+
+    /// The counts a map holds, read back from its records.
+    fn counts_of(m: &PoliticalMap) -> GenesisCounts {
+        GenesisCounts {
+            countries: m.countries.iter().map(|k| CountryCount { country_id: k.country_id, capital: m.settlement(k.capital_id).unwrap().cell, population: k.population }).collect(),
+            owners: m.settlements.iter().filter_map(|s| s.country_id.map(|k| (s.settlement_id, k))).collect(),
+        }
+    }
+
+    #[test]
+    fn genesis_counts_are_those_of_the_genesis_map() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = Biosphere { genesis: true, ..biosphere(&c, true) };
+        let home = CosmicYear(Y);
+        let schedule = TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![(Y as i64 + 10, TechTier::Iron)] };
+        for (cfg, tier) in [(TechConfig::default(), TechTier::Medieval), (TechConfig::default(), TechTier::Modern), (schedule, TechTier::Bronze)] {
+            let spec = GenesisSpec { tech: tier, ..Default::default() };
+            // One engine answers only counts, the other only maps: neither leans on the other's caches.
+            let (counting, mapping) = (engine(cfg.clone()), engine(cfg));
+            let mut seen = Vec::new();
+            for later in [0.0, 1.0, 25.0, 150.0] {
+                let year = CosmicYear(Y + later);
+                let n = counting.try_genesis_counts(&h, &c, &b, &spec, home, year).unwrap();
+                let (m, lore) = mapping.try_genesis_map(&h, &c, &b, &spec, home, year).unwrap();
+                assert_eq!(population_errors(&m), vec![], "{tier:?} +{later}");
+                assert_eq!(n, counts_of(&m), "{tier:?} +{later}");
+                assert!(!n.countries.is_empty() && n.owners.len() == m.settlements.len(), "{tier:?} +{later}");
+                assert_eq!(n.countries.iter().map(|k| k.population).sum::<u64>() + m.unclaimed_population, m.population);
+                // The map is the same after a query for counts.
+                assert_eq!(counting.try_genesis_map(&h, &c, &b, &spec, home, year).unwrap(), (m, lore), "{tier:?} +{later}");
+                seen.push(n);
+            }
+            assert_ne!(seen[0], seen[3], "{tier:?}: 150 years change the people or the borders");
+            // Read backwards the years answer the same.
+            assert_eq!(counting.try_genesis_counts(&h, &c, &b, &spec, home, home).unwrap(), seen[0]);
+            // The Modern anchor reads the home year once, not once per year asked.
+            assert_eq!(lock(&counting.home_people).len(), usize::from(tier == TechTier::Modern));
+        }
+        let e = engine(TechConfig::default());
+        let spec = GenesisSpec::default();
+        assert_eq!(e.try_genesis_counts(&h, &c, &b, &spec, home, CosmicYear(-1.0)).unwrap_err(), SocietyError::BadYear);
+        let missing = GenesisSpec { species: Some(SpeciesId(99)), ..Default::default() };
+        assert_eq!(e.try_genesis_counts(&h, &c, &b, &missing, home, home).unwrap_err(), SocietyError::SpeciesMissing);
+        // A map without people has no countries and no owners; the counts say the same.
+        let (w, mut r) = e.genesis_reading(&h, &c, &b, &spec, home, home).unwrap();
+        r.scripted_total = Some(0);
+        let (empty, _) = e.assemble(&w, home, &r);
+        assert_eq!((empty.population, r.genesis_counts()), (0, GenesisCounts::default()));
+        assert_eq!(counts_of(&empty), GenesisCounts::default());
     }
 
     #[test]

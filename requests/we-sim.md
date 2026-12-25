@@ -153,7 +153,8 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   rolled back on a refused batch), F2 (sleep growth on the household path and the background
   day's gains reported), F3 (traits, partner_close), F4 (decayed fear; `flee` verb + Role::Flee),
   F12 (kin bases where a tie is created: talk and the router's mind batch), WSPEC-02
-  (`contest_after` through we-checks contests), WSPEC-06 (`agents::role_road_minutes`),
+  (`contest_after` through we-checks contests), WSPEC-06 (`agents::role_road_minutes`; that the queue runs the
+  request at pm + road is checked by `agents::tests::wspec06_*`),
   WSPEC-08 (`polity::muster_gear`), WSPEC-10 (no place events -> not judged; the NPC fake arrival is removed).
 
 Behaviour changes other crates will see (goldens may move): fed only off screen, eat-to-satiety,

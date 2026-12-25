@@ -2,7 +2,7 @@
 use crate::det::{stream, D_LIFE};
 use crate::events::SimEvent;
 use crate::state::{Relation, WorldState};
-use we_core::id::{PersonId, WorldSeed};
+use we_core::id::{PersonId, SiteId, WorldSeed};
 use we_core::time::{Instant, MINUTES_PER_YEAR};
 
 /// Span of a household head (w1 3.4 `span_of_first`): max(45 + u*45, age + 1 + u*20) years.
@@ -64,7 +64,18 @@ pub fn born_dies(now: Instant, age_y: f64, span_y: f64) -> (Instant, Instant) {
 /// Natural deaths up to `at` (w1 3.4 `settle_deaths`): persons die at their scheduled time wherever
 /// they are. Invariant afterwards: `alive == (dies > at)` for everyone who did not die violently.
 pub fn settle_deaths(st: &mut WorldState, at: Instant) -> Vec<SimEvent> {
-    let due: Vec<PersonId> = st.people.iter().filter(|(_, p)| p.core.alive && p.core.dies <= at).map(|(id, _)| id).collect();
+    settle_due(st, at, |_| true)
+}
+
+/// \[NEW\] (goldens:G6) `settle_deaths` for the persons of one site only: the yearly step of a long skip
+/// goes site by site, and the others are not at `at` yet.
+pub(crate) fn settle_deaths_at(st: &mut WorldState, site: SiteId, at: Instant) -> Vec<SimEvent> {
+    settle_due(st, at, |s| s == site)
+}
+
+/// The deaths due by `at` of the persons whose site `here` accepts, in id order.
+fn settle_due(st: &mut WorldState, at: Instant, here: impl Fn(SiteId) -> bool) -> Vec<SimEvent> {
+    let due: Vec<PersonId> = st.people.iter().filter(|(_, p)| p.core.alive && p.core.dies <= at && here(p.core.site)).map(|(id, _)| id).collect();
     let mut out = Vec::new();
     for id in due {
         if let Some(p) = st.people.get_mut(id) {
@@ -106,6 +117,29 @@ mod tests {
             assert!((45.0..=90.0).contains(&s));
             assert!(span_of_first(WorldSeed(7), pid, 95.0) >= 96.0);
         }
+    }
+
+    /// The site step settles exactly what the world step settles there, and nothing elsewhere.
+    #[test]
+    fn settle_deaths_at_leaves_other_sites_alone() {
+        use crate::tests::{oracles, site_a, site_b, world};
+        let or = oracles(false);
+        let (mut st, ids) = world(44, &or);
+        // ids 0..5 live at site a, 5..8 at site b
+        let (here, later, there) = (ids[2], ids[0], ids[5]);
+        let at = st.now.saturating_add(we_core::time::Span::minutes(1000));
+        let died = st.now.saturating_add(we_core::time::Span::minutes(400));
+        for (pid, dies) in [(here, died), (there, died), (later, at.saturating_add(we_core::time::Span::minutes(1)))] {
+            st.people.get_mut(pid).expect("p").core.dies = dies;
+        }
+        let row = |who: PersonId| SimEvent::PersonDied { who, at: died, cause: "lifespan".to_string() };
+        let alive = |st: &WorldState, pid: PersonId| st.people.get(pid).expect("p").core.alive;
+
+        assert_eq!(settle_deaths_at(&mut st, site_a(), at), [row(here)]);
+        assert!(!alive(&st, here) && alive(&st, later) && alive(&st, there));
+        assert!(settle_deaths_at(&mut st, site_a(), at).is_empty(), "nobody dies twice");
+        assert_eq!(settle_deaths_at(&mut st, site_b(), at), [row(there)]);
+        assert!(settle_deaths(&mut st, at).is_empty(), "both sites are settled");
     }
 
     #[test]

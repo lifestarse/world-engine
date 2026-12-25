@@ -28,7 +28,7 @@ use we_perception::knowledge::{Learn, Value};
 use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
 use we_sim::{SimEvent, WeatherSample, WorldOracles, WorldState};
-use we_society::engine::SocietyEngine;
+use we_society::engine::{CountryCount, GenesisCounts, SocietyEngine};
 
 /// The site of a `Bare` world: cell 1, 45 N 10 E (\[NEW\], arbitrary but fixed).
 pub const BARE_SITE: SiteId = SiteId {
@@ -201,8 +201,9 @@ impl WeatherOracle for ConstWeather {
 }
 
 /// The polity oracle of a genesis world (w1 3.5.1, 3.22.1). Two we-society models together:
-/// * the political map by calendar year (the same genesis history read at another year): which
-///   countries exist, their ids (the ids sites and persons carry) and their population;
+/// * the political map by calendar year (the same genesis history read at another year, without its
+///   names: `SocietyEngine::try_genesis_counts`): which countries exist, their ids (the ids sites and
+///   persons carry), their population and which of them owns each settlement;
 /// * the polity simulator of the genesis world (`SocietyEngine::try_genesis_polity`), started at
 ///   the home year with the genesis map's people and run only forward (asking for an earlier year
 ///   rebuilds it, w1 3.22.1): army, wars, allies, conscription, guard, law code and food stock.
@@ -212,13 +213,14 @@ impl WeatherOracle for ConstWeather {
 /// whose capital lies in the other state; a state that holds no map capital has no map id and so
 /// cannot appear in `wars` / `allies`. Years before the home year are unavailable (None: the
 /// simulator does not run backwards and the caller records a gap), as is a country whose capital
-/// no living state owns in that year.
+/// no living state owns in that year. The owner of a settlement (`site_polity`) is a country of the same
+/// year's map, so `facts` knows it unless its capital is such a one.
 pub struct MapPolity {
     pub society: Arc<SocietyEngine>,
     pub model: Arc<PlanetModel>,
     pub spec: GenesisSpec,
     pub home_year: f64,
-    cache: Mutex<BTreeMap<i64, Option<Arc<PoliticalMap>>>>,
+    cache: Mutex<BTreeMap<i64, Option<Arc<GenesisCounts>>>>,
     /// The running polity simulator; `Err` = it cannot be built for this world (not retried, the
     /// build is a pure function of the derived inputs).
     run: Mutex<Option<Result<we_society::PolityWorld, we_society::SocietyError>>>,
@@ -226,7 +228,19 @@ pub struct MapPolity {
     facts: Mutex<Option<(i64, BTreeMap<PolityId, Option<PolityFacts>>)>>,
 }
 
-/// Maps kept by `MapPolity`.
+/// The people and borders of a map, as `try_genesis_counts` gives them for its year.
+fn counts_of(map: &PoliticalMap) -> GenesisCounts {
+    let count = |c: &we_contracts::world::Country| {
+        let capital = map.settlement(c.capital_id)?.cell;
+        Some(CountryCount { country_id: c.country_id, capital, population: c.population })
+    };
+    GenesisCounts {
+        countries: map.countries.iter().filter_map(count).collect(),
+        owners: map.settlements.iter().filter_map(|s| Some((s.settlement_id, s.country_id?))).collect(),
+    }
+}
+
+/// Years kept by `MapPolity`.
 pub const MAP_CACHE: usize = 8;
 
 impl MapPolity {
@@ -235,11 +249,11 @@ impl MapPolity {
         model: Arc<PlanetModel>,
         spec: GenesisSpec,
         home_year: f64,
-        first: Option<Arc<PoliticalMap>>,
+        first: Option<&PoliticalMap>,
     ) -> MapPolity {
         let mut cache = BTreeMap::new();
         if let Some(m) = first {
-            cache.insert(home_year.floor() as i64, Some(m));
+            cache.insert(home_year.floor() as i64, Some(Arc::new(counts_of(m))));
         }
         MapPolity {
             society,
@@ -252,8 +266,8 @@ impl MapPolity {
         }
     }
 
-    /// The map of a timeline year; None when the history cannot be read there.
-    pub fn map_at(&self, year: i64) -> Option<Arc<PoliticalMap>> {
+    /// The countries and borders of a timeline year; None when the history cannot be read there.
+    pub fn counts_at(&self, year: i64) -> Option<Arc<GenesisCounts>> {
         let mut cache = lock(&self.cache);
         if let Some(hit) = cache.get(&year) {
             return hit.clone();
@@ -261,7 +275,7 @@ impl MapPolity {
         let bio = self.model.biosphere.as_ref()?;
         let got = self
             .society
-            .try_genesis_map(
+            .try_genesis_counts(
                 &*self.model.surface,
                 &self.model.conditions,
                 bio,
@@ -270,7 +284,7 @@ impl MapPolity {
                 CosmicYear(year as f64),
             )
             .ok()
-            .map(|(m, _)| Arc::new(m));
+            .map(Arc::new);
         while cache.len() >= MAP_CACHE {
             let Some(k) = cache.keys().next().copied() else {
                 break;
@@ -284,8 +298,8 @@ impl MapPolity {
 
 impl MapPolity {
     /// The facts of map country `polity` in `year`, from the polity simulator run to that year.
-    fn facts_from_sim(&self, map: &PoliticalMap, polity: PolityId, year: i64) -> Option<PolityFacts> {
-        let c = map.country(polity)?;
+    fn facts_from_sim(&self, map: &GenesisCounts, polity: PolityId, year: i64) -> Option<PolityFacts> {
+        let c = map.countries.iter().find(|c| c.country_id == polity)?;
         let mut run = lock(&self.run);
         let stale = match run.as_ref() {
             None => true,
@@ -311,10 +325,7 @@ impl MapPolity {
             w.advance((year - w.year()) as f64).ok()?;
         }
         let w = &*w;
-        let state_of = |k: &we_contracts::world::Country| {
-            map.settlement(k.capital_id)
-                .and_then(|s| w.state_of(s.cell.0))
-        };
+        let state_of = |k: &CountryCount| w.state_of(k.capital.0);
         let state = state_of(c)?;
         let card = w.state_card(state).ok()?;
         let others = |states: &[u32]| {
@@ -355,7 +366,7 @@ impl PolityOracle for MapPolity {
                 }
             }
         }
-        let map = self.map_at(year)?;
+        let map = self.counts_at(year)?;
         let got = self.facts_from_sim(&map, polity, year);
         let mut facts = lock(&self.facts);
         if facts.as_ref().is_none_or(|(y, _)| *y != year) {
@@ -365,6 +376,12 @@ impl PolityOracle for MapPolity {
             row.insert(polity, got.clone());
         }
         got
+    }
+    fn site_polity(&self, site: SiteId, year: i64) -> Option<PolityId> {
+        if year < self.home_year.floor() as i64 {
+            return None;
+        }
+        self.counts_at(year)?.owners.get(&site).copied()
     }
 }
 
@@ -570,7 +587,7 @@ pub fn oracles(
                     model.clone(),
                     spec.clone(),
                     d.year,
-                    d.map.clone(),
+                    d.map.as_deref(),
                 )));
             }
         }
@@ -1299,6 +1316,36 @@ mod tests {
         assert_eq!(first_year(4.5e9, 2000, 1400), 4.5e9 + 1400.0);
         assert_eq!(first_year(4_500_001_999.0, 2000, 1400), 4_500_003_400.0);
         assert_eq!(first_year(-100.0, 2000, 1400), 1400.0);
+    }
+
+    /// goldens:G6: the owner of a settlement in a year is a country of that year, also when the country
+    /// that held it at the start of the world has died by then.
+    #[test]
+    fn a_settlement_follows_its_owner_when_its_country_dies() {
+        let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        let d = derive(WorldSeed(1), &spec, &cfg).unwrap();
+        let (map, home) = (d.map.clone().unwrap(), d.home.clone().unwrap().city_id);
+        let polity = MapPolity::new(d.society.clone().unwrap(), d.model.clone().unwrap(), spec, d.year, d.map.as_deref());
+        let y0 = d.year.floor() as i64;
+        let at_start = polity.site_polity(home, y0);
+        assert!(at_start.is_some() && at_start == map.settlement(home).unwrap().country_id);
+        assert_eq!(polity.site_polity(home, y0 - 1), None, "nothing is known before the home year");
+
+        let fallen = (1..=20).find_map(|k| {
+            let year = y0 + 25 * k;
+            let now = polity.counts_at(year)?;
+            let lives = |id: PolityId| now.countries.iter().any(|c| c.country_id == id);
+            for (site, owner) in &now.owners {
+                assert!(lives(*owner), "{site:?} belongs to the dead {owner:?} in {year}");
+                assert_eq!(polity.site_polity(*site, year), Some(*owner));
+            }
+            let lost = |s: &&we_contracts::world::Settlement| s.country_id.is_some_and(|id| !lives(id)) && now.owners.contains_key(&s.settlement_id);
+            map.settlements.iter().find(lost).map(|s| (s.settlement_id, s.country_id, year))
+        });
+        let (site, old, year) = fallen.expect("a country dies within 500 years (seed 1)");
+        assert_ne!(polity.site_polity(site, year), old);
+        assert_eq!(old.and_then(|id| polity.facts(id, year)), None, "a dead country has no facts");
     }
 
     #[test]

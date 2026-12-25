@@ -1492,7 +1492,8 @@ Rules:
   demotes every site to Background, and over more than `far_threshold` (default 5 years) to Statistical:
   only the polity and planetary tiers run; persons that matter are kept through ledger identities and
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
-  `Rollup` rows written for what was not simulated in detail).
+  `Rollup` rows written for what was not simulated in detail). A Statistical site takes one step per
+  timeline year, at its last local midnight of the year (DECISIONS.md 26).
 
 ### 7.3 Level of detail
 

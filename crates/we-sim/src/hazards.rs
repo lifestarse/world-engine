@@ -17,9 +17,10 @@ use we_contracts::effect::Effect;
 use we_contracts::scales::FearState;
 use we_core::id::{derive_id, ActorId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::rng::{Domain, Stream};
-use we_core::time::{DayClock, Instant, LocalDay};
+use we_core::time::{DayClock, Epoch, Instant, LocalDay, Span, JULIAN_YEAR_SECONDS, MINUTES_PER_YEAR};
 use we_contracts::genesis::TechTier;
 use we_environ::dwelling::{roof_material, wall_material, DwellingClimate, HousingClass};
+use we_hazards::cataclysm::{field_at, years_of, ActiveNode, CataclysmWorld, Detail, EventId, Exposure, HazardChannel, NodeKind, QueryError, QuerySite, Shelter};
 use we_hazards::local::{self as hz, BuildingClass, HazardHour, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect};
 use we_hazards::physics::volcano::RoofClass;
 
@@ -460,6 +461,82 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
 /// (p5 8.6 shelter: a common house shelters less than `Shelter::reinforced`).
 pub const HOME_SHELTER: f64 = 0.7;
 
+/// What the cataclysm schedule does at a site over one window, from one scan
+/// (`CataclysmWorld::day_at`): the exposure over the window and every node acting at the site at any
+/// time of it, including those that need not kill (ash fall, crop failure, light shaking) and those
+/// shorter than the window (requests/we-sim.md 21, 25).
+struct CataclysmScan {
+    exposure: Vec<Exposure>,
+    acting: BTreeMap<String, ActiveNode>,
+}
+
+impl CataclysmScan {
+    /// The window `[from, to]` in open air at a point. Cataclysm time is Julian years since the world
+    /// epoch (C4, `cataclysm::years_of`); nothing is asked about the time before it.
+    fn over(cw: &CataclysmWorld, epoch: &Epoch, (lat, lon): (f64, f64), from: Instant, to: Instant) -> Result<CataclysmScan, QueryError> {
+        let (t0, t1) = (years_of(epoch, from).max(0.0), years_of(epoch, to));
+        let x = cw.day_at(lat, lon, t0, t1, Detail::Near, &Shelter::default())?;
+        Ok(CataclysmScan { exposure: x.exposure, acting: x.acting.into_iter().map(|a| (a.node.clone(), a)).collect() })
+    }
+    /// The nodes that act without killing.
+    fn quiet(&self) -> impl Iterator<Item = &ActiveNode> {
+        self.acting.values().filter(move |a| !self.exposure.iter().any(|x| x.node == a.node))
+    }
+    /// The nodes that can kill, with a usable hazard.
+    fn lethal(&self) -> impl Iterator<Item = &Exposure> {
+        self.exposure.iter().filter(|x| x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0)
+    }
+    /// The integrated hazard of all nodes and the death cause it stands for, the node kind with the
+    /// largest share of it. None = nothing can kill.
+    fn toll(&self) -> Option<(f64, String)> {
+        let mut total = 0.0;
+        let mut by_kind: BTreeMap<String, f64> = BTreeMap::new();
+        for x in self.lethal() {
+            total += x.integrated_hazard;
+            *by_kind.entry(format!("cataclysm:{:?}", x.kind).to_lowercase()).or_insert(0.0) += x.integrated_hazard;
+        }
+        let (cause, _) = by_kind.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))?;
+        (total > 0.0).then_some((total, cause))
+    }
+}
+
+/// The row of a cataclysm node that is new at a site.
+fn onset_row(site: SiteId, node: &str, kind: NodeKind, channel: HazardChannel) -> SimEvent {
+    SimEvent::Hazard { site, kind: "cataclysm".to_string(), detail: format!("{node}:{kind:?}:{channel:?}").to_lowercase() }
+}
+
+/// Food shock: the strongest food-channel node of `acting` sets the grain price factor of the site.
+/// The row of a change of the factor, if there is one.
+fn set_cataclysm_price<'a>(st: &mut WorldState, site: SiteId, acting: impl Iterator<Item = &'a ActiveNode>) -> Option<SimEvent> {
+    let food = acting.filter(|a| is_food_channel(a.channel)).map(|a| a.level).filter(|l| l.is_finite() && *l > 0.0).fold(0.0f64, f64::max);
+    let factor = cataclysm_grain_factor(food);
+    let s = st.sites.get_mut(site)?;
+    if (factor - s.cataclysm_price).abs() <= 1e-9 {
+        return None;
+    }
+    s.cataclysm_price = factor;
+    let (kind, detail) = if factor > 1.0 { ("cataclysm_price", format!("grain:{factor:.3}")) } else { ("cataclysm_price_ended", "grain".to_string()) };
+    Some(SimEvent::Hazard { site, kind: kind.to_string(), detail })
+}
+
+/// Chance to die of an integrated open-air hazard behind a shelter that lets `shelter` of it through.
+fn p_death(hazard: f64, shelter: f64) -> f64 {
+    1.0 - we_core::math::exp(-(hazard * shelter))
+}
+
+/// One roll of `roll`, keyed by the person, for each living resident no scene holds, against the
+/// integrated hazard `total` (times `HOME_SHELTER` when the person has a home): the person, the shelter
+/// and whether they die.
+fn roll_cataclysm(st: &WorldState, site: SiteId, total: f64, roll: Stream) -> Vec<(PersonId, f64, bool)> {
+    let at_risk = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site && p.scene_held.is_none());
+    at_risk
+        .map(|(pid, p)| {
+            let shelter = if p.ext.home.is_some() { HOME_SHELTER } else { 1.0 };
+            (pid, shelter, roll.unit(pid) < p_death(total, shelter))
+        })
+        .collect()
+}
+
 /// Steps the cataclysm consequences of one local day at a site (p5 8.6, s10 6.1) \[NEW\]: the
 /// integrated hazard of every acting node over the day (`CataclysmWorld::exposure` on `[t0, t1]`,
 /// open-air shelter) gives the onsets of nodes reaching the site (reported once each, as
@@ -476,84 +553,44 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
     let mut out = Vec::new();
     let Some(cw) = or.cataclysm.as_ref() else { return out };
     let Some(s) = st.sites.get(site) else { return out };
-    let (lat, lon, day_min) = (s.lat, s.lon, s.day_min);
-    // Cataclysm time is Julian years since the world epoch (C4, `cataclysm::years_of`).
-    let t1 = we_hazards::cataclysm::years_of(&st.epoch, at);
-    let t0 = we_hazards::cataclysm::years_of(&st.epoch, at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)))).max(0.0);
-    let open_air = we_hazards::cataclysm::Shelter { factor: Default::default() };
-    // One scan of the schedule for the day (`CataclysmWorld::day_at`): the exposure over the day
-    // and every node acting at the site at any time of the day, including those that need not
-    // kill (ash fall, crop failure, light shaking) and those shorter than a day
-    // (requests/we-sim.md 21, 25).
-    let day_at = match cw.day_at(lat, lon, t0, t1, we_hazards::cataclysm::Detail::Near, &open_air) {
+    let (point, day_min) = ((s.lat, s.lon), i64::from(s.day_min));
+    let mut seen = s.cataclysm_seen.clone();
+    let scan = match CataclysmScan::over(cw, &st.epoch, point, at.saturating_add(Span::minutes(-day_min)), at) {
         Ok(x) => x,
         Err(e) => {
             out.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}")));
             return out;
         }
     };
-    let ex = day_at.exposure;
-    let quiet: BTreeMap<String, we_hazards::cataclysm::ActiveNode> = day_at.acting.into_iter().map(|a| (a.node.clone(), a)).collect();
-    let mut seen = st.sites.get(site).map(|s| s.cataclysm_seen.clone()).unwrap_or_default();
-    for a in quiet.values() {
-        if !ex.iter().any(|x| x.node == a.node) && seen.insert(a.node.clone()) {
-            out.push(SimEvent::Hazard { site, kind: "cataclysm".to_string(), detail: format!("{}:{:?}:{:?}", a.node, a.kind, a.channel).to_lowercase() });
+    for a in scan.quiet() {
+        if seen.insert(a.node.clone()) {
+            out.push(onset_row(site, &a.node, a.kind, a.channel));
         }
     }
-    // Food shock: the strongest food-channel node sets the grain price factor while it acts.
-    let food = quiet.values().filter(|a| is_food_channel(a.channel)).map(|a| a.level).filter(|l| l.is_finite() && *l > 0.0).fold(0.0f64, f64::max);
-    let factor = cataclysm_grain_factor(food);
-    let old = st.sites.get(site).map(|s| s.cataclysm_price).unwrap_or(1.0);
-    if (factor - old).abs() > 1e-9 {
-        if factor > 1.0 {
-            out.push(SimEvent::Hazard { site, kind: "cataclysm_price".to_string(), detail: format!("grain:{factor:.3}") });
-        } else {
-            out.push(SimEvent::Hazard { site, kind: "cataclysm_price_ended".to_string(), detail: "grain".to_string() });
-        }
-        if let Some(s) = st.sites.get_mut(site) {
-            s.cataclysm_price = factor;
-        }
-    }
-    let mut total = 0.0;
-    let mut by_kind: BTreeMap<String, f64> = BTreeMap::new();
-    for x in &ex {
-        if !(x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0) {
-            continue;
-        }
+    out.extend(set_cataclysm_price(st, site, scan.acting.values()));
+    for x in scan.lethal() {
         if seen.insert(x.node.clone()) {
-            out.push(SimEvent::Hazard { site, kind: "cataclysm".to_string(), detail: format!("{}:{:?}:{:?}", x.node, x.kind, x.channel).to_lowercase() });
+            out.push(onset_row(site, &x.node, x.kind, x.channel));
         }
-        total += x.integrated_hazard;
-        *by_kind.entry(format!("cataclysm:{:?}", x.kind).to_lowercase()).or_insert(0.0) += x.integrated_hazard;
     }
     // Keep only nodes still acting so the set does not grow without bound.
-    let acting: BTreeSet<String> = ex.iter().map(|x| x.node.clone()).chain(quiet.keys().cloned()).collect();
-    seen.retain(|n| acting.contains(n));
+    seen.retain(|n| scan.acting.contains_key(n) || scan.exposure.iter().any(|x| x.node == *n));
     if let Some(s) = st.sites.get_mut(site) {
         s.cataclysm_seen = seen;
     }
-    if !(total > 0.0) {
-        return out;
-    }
+    let Some((total, cause)) = scan.toll() else { return out };
     // The part of `total` from new nodes: those that did not act yet at the noon before this day
     // began. The world has no time before its epoch: what acts there arrives with it.
-    let noon = we_hazards::cataclysm::years_of(&st.epoch, at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min) - i64::from(day_min) / 2)));
-    let onset: f64 = ex.iter().filter(|x| x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0 && (noon < 0.0 || x.start > noon)).map(|x| x.integrated_hazard).sum();
-    let cause = by_kind.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| k.clone()).unwrap_or_else(|| "cataclysm".to_string());
+    let noon = years_of(&st.epoch, at.saturating_add(Span::minutes(-day_min - day_min / 2)));
+    let onset: f64 = scan.lethal().filter(|x| noon < 0.0 || x.start > noon).map(|x| x.integrated_hazard).sum();
     let roll = crate::det::stream(st.seed, crate::det::D_WIDE).sub("cataclysm").sub(site).sub(day);
     let mut deaths = Vec::new();
     let mut fear = Vec::new();
-    for pid in st.residents(site) {
-        let Some(p) = st.people.get(pid) else { continue };
-        if !p.core.alive || p.scene_held.is_some() {
-            continue;
-        }
-        let shelter = if p.ext.home.is_some() { HOME_SHELTER } else { 1.0 };
-        let p_death = |hazard: f64| 1.0 - we_core::math::exp(-(hazard * shelter));
-        if roll.unit(pid) < p_death(total) {
+    for (pid, shelter, dies) in roll_cataclysm(st, site, total, roll) {
+        if dies {
             deaths.push((pid, cause.clone()));
         } else if onset > 0.0 {
-            fear.push((pid, 100.0 * p_death(onset)));
+            fear.push((pid, 100.0 * p_death(onset, shelter)));
         }
     }
     out.extend(apply_deaths(st, &deaths, at));
@@ -561,13 +598,103 @@ pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: 
     out
 }
 
+/// \[NEW\] (ARCHITECTURE.md 7.2, goldens:G6) The planetary tier of a site nobody simulates day by day: the
+/// cataclysm consequences of `(from, to]`, by the rules of `cataclysm_day` over a whole window instead of
+/// a day. Meant for one standard year per call; a longer window is settled year by year of the timeline,
+/// so cutting it at a year boundary changes nothing. The windows of a site must follow each other without
+/// overlap, those of `cataclysm_day` included: each brings the hazard of all its time.
+///
+/// Per year (or part of one) there is one scan of the schedule. A node new at the site is reported once,
+/// at the instant it arrives there (`from` when it acted before the window). The food shock sets the
+/// grain price factor to its value at the end of the window, and only the nodes still acting then stay in
+/// `cataclysm_seen`: the next window neither reports them again nor loses them. Each living resident no
+/// scene holds dies at the end of the window with one roll against `1 - exp(-H)`, keyed by the site, the
+/// window (its first minute, so two parts of one year never share a draw) and the person. Who dies of
+/// age by then is left to `life::settle_deaths`. Nobody is frightened: the events are long past when
+/// anybody can act again. The rows come in ascending time order.
+pub(crate) fn cataclysm_span(st: &mut WorldState, or: &WorldOracles, site: SiteId, from: Instant, to: Instant) -> Vec<(Instant, SimEvent)> {
+    let mut out = Vec::new();
+    let Some(cw) = or.cataclysm.as_ref() else { return out };
+    let mut start = from;
+    while start < to {
+        let year_end = Instant::at_minute((start.year() + 1).saturating_mul(MINUTES_PER_YEAR));
+        let end = year_end.min(to);
+        out.extend(cataclysm_window(st, cw, site, start, end));
+        start = end;
+    }
+    out
+}
+
+/// One window of `cataclysm_span`.
+fn cataclysm_window(st: &mut WorldState, cw: &CataclysmWorld, site: SiteId, from: Instant, to: Instant) -> Vec<(Instant, SimEvent)> {
+    let mut out: Vec<(Instant, SimEvent)> = Vec::new();
+    let Some(s) = st.sites.get(site) else { return out };
+    let (lat, lon) = (s.lat, s.lon);
+    let mut seen = s.cataclysm_seen.clone();
+    let t1 = years_of(&st.epoch, to);
+    // The scan gives the highest level of a node in the window; what acts at its end, and how
+    // strongly, is a question about that one instant.
+    let asked = CataclysmScan::over(cw, &st.epoch, (lat, lon), from, to).and_then(|scan| Ok((scan, cw.acting(lat, lon, t1, t1, Detail::Near, None)?)));
+    let (scan, last) = match asked {
+        Ok(x) => x,
+        Err(e) => {
+            out.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}")).map(|e| (to, e)));
+            return out;
+        }
+    };
+    let epoch = st.epoch;
+    // An arrival too far back for the timeline lies before the window like any other.
+    let stamp = |start: f64| epoch.instant_at_seconds(start * JULIAN_YEAR_SECONDS).unwrap_or(from).clamp(from, to);
+    for a in scan.quiet() {
+        if seen.insert(a.node.clone()) {
+            let arrival = arrival_of(cw, &a.node, lat, lon);
+            if arrival.is_none() {
+                out.extend(st.gap("sim.hazards.cataclysm", format!("{}:no arrival", a.node)).map(|e| (from, e)));
+            }
+            out.push((arrival.map_or(from, stamp), onset_row(site, &a.node, a.kind, a.channel)));
+        }
+    }
+    for x in scan.lethal() {
+        if seen.insert(x.node.clone()) {
+            out.push((stamp(x.start), onset_row(site, &x.node, x.kind, x.channel)));
+        }
+    }
+    out.sort_by_key(|(t, _)| *t);
+    out.extend(set_cataclysm_price(st, site, last.iter()).map(|e| (to, e)));
+    seen.retain(|n| last.iter().any(|a| a.node == *n));
+    if let Some(s) = st.sites.get_mut(site) {
+        s.cataclysm_seen = seen;
+    }
+    let Some((total, cause)) = scan.toll() else { return out };
+    let roll = crate::det::stream(st.seed, crate::det::D_WIDE).sub("cataclysm_span").sub(site).sub(from.minute().0);
+    let deaths: Vec<(PersonId, String)> = roll_cataclysm(st, site, total, roll)
+        .into_iter()
+        .filter(|(pid, _, dies)| *dies && st.people.get(*pid).is_some_and(|p| p.core.dies > to))
+        .map(|(pid, _, _)| (pid, cause.clone()))
+        .collect();
+    out.extend(apply_deaths(st, &deaths, to).into_iter().map(|e| (to, e)));
+    out
+}
+
+/// Arrival of a node at a point, Julian years since the world epoch, as `Exposure.start` has it for the
+/// nodes that can kill: its start plus the travel delay, which does not depend on the coast or the height
+/// of the point. None = the schedule has no such node.
+fn arrival_of(cw: &CataclysmWorld, node: &str, lat: f64, lon: f64) -> Option<f64> {
+    let (event, _) = node.rsplit_once('/')?;
+    let chain = cw.chain(&event.parse::<EventId>().ok()?)?;
+    let n = chain.nodes.iter().chain(chain.aftershocks.iter()).find(|n| n.id == node)?;
+    let anywhere = QuerySite { coast_km: 0.0, elev_m: 0.0 };
+    let (_, _, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, anywhere, cw.planet().radius_km, cw.planet().g);
+    Some(n.t_start + delay)
+}
+
 /// Largest extra grain price share a cataclysm food shock adds \[NEW\] \[unverified\]: x3 at most
 /// (historic famine years, e.g. 1816, saw grain prices two to three times normal).
 pub const CATACLYSM_GRAIN_MAX: f64 = 2.0;
 
 /// Channels that hit the harvest \[NEW\].
-pub fn is_food_channel(c: we_hazards::cataclysm::HazardChannel) -> bool {
-    use we_hazards::cataclysm::HazardChannel as C;
+pub fn is_food_channel(c: HazardChannel) -> bool {
+    use HazardChannel as C;
     matches!(c, C::CropFailure | C::Drought | C::Hunger | C::Ash | C::Cooling)
 }
 
@@ -599,6 +726,7 @@ mod tests {
     use we_contracts::effect::WoundSpec;
     use we_contracts::scales::WoundKind;
     use we_core::scale::BodyPart;
+    use we_hazards::cataclysm::{ForcedEventSpec, Kind, PlanetInput, PowerLaw, RateInjection, Region, WorldOptions};
     use we_planet::Biome;
 
     #[test]
@@ -1450,5 +1578,214 @@ mod tests {
         };
         assert_eq!(run(true), ((0, 0), (600, 600)));
         assert_eq!(run(false), ((600, 600), (600, 600)));
+    }
+
+    /// Minutes of the timeline years the windows of `cataclysm_span` are cut at.
+    const YEAR: i64 = MINUTES_PER_YEAR;
+
+    fn minute(m: i64) -> Instant {
+        Instant::at_minute(m)
+    }
+
+    /// A planet with next to no cataclysms but `forced`: all sea and no plates or volcanoes, the region
+    /// "home" around site a and "away" two degrees to the north.
+    fn schedule(st: &WorldState, forced: Vec<ForcedEventSpec>) -> Arc<CataclysmWorld> {
+        let (lat, lon) = st.sites.get(site_a()).map(|s| (s.lat, s.lon)).expect("site");
+        let mut planet = PlanetInput::earthlike(vec![Region::new("home", lat, lon, 1e6), Region::new("away", lat + 2.0, lon, 1e6)]);
+        planet.ocean_fraction = 1.0;
+        let impact = Some(PowerLaw { coeff: 1e-12, slope: 1.0 });
+        let rates = RateInjection { impact, flare_factor: Some(0.0), volcano_factor: Some(0.0), pandemic_factor: Some(0.0), stellar: Some(Vec::new()) };
+        let options = WorldOptions { rates, ..WorldOptions::default() };
+        Arc::new(CataclysmWorld::with_options(3, planet, vec![], forced, options).expect("cataclysm world"))
+    }
+
+    /// A drought too mild to kill, from minute `start` for half a year; the harvest fails from a tenth of a
+    /// year (52 596 min) after its start for one year.
+    fn mild_drought(st: &WorldState, start: i64) -> ForcedEventSpec {
+        ForcedEventSpec::new(Kind::Drought, years_of(&st.epoch, minute(start))).num("deficit", 0.1).num("duration_years", 0.5).num("radius_km", 500.0).text("region", "home")
+    }
+
+    fn plague(st: &WorldState, start: i64, region: &str, mortality: f64) -> ForcedEventSpec {
+        ForcedEventSpec::new(Kind::Pandemic, years_of(&st.epoch, minute(start))).num("mortality", mortality).num("r0", 2.5).num("duration_years", 2.0).text("region", region)
+    }
+
+    /// The instants and details of the hazard rows of one kind.
+    fn hazard_rows(ev: &[(Instant, SimEvent)], want: &str) -> Vec<(Instant, String)> {
+        ev.iter().filter_map(|(t, e)| if let SimEvent::Hazard { kind, detail, .. } = e { (kind == want).then(|| (*t, detail.clone())) } else { None }).collect()
+    }
+
+    /// The price factor of the highest food level that acts in `[m0, m1]`.
+    fn price_at(st: &WorldState, cw: &CataclysmWorld, m0: i64, m1: i64) -> f64 {
+        let (lat, lon) = st.sites.get(site_a()).map(|s| (s.lat, s.lon)).expect("site");
+        let acting = cw.acting(lat, lon, years_of(&st.epoch, minute(m0)), years_of(&st.epoch, minute(m1)), Detail::Near, None).expect("acting");
+        cataclysm_grain_factor(acting.iter().filter(|a| is_food_channel(a.channel)).map(|a| a.level).fold(0.0, f64::max))
+    }
+
+    /// goldens:G6: a node inside the window is reported once, at its own instant, over adjacent windows
+    /// and the days after them; the price factor is that of the end of each window and ends with the node.
+    #[test]
+    fn a_node_of_a_year_is_reported_once_and_its_price_ends() {
+        let mut or = oracles(false);
+        let (mut st, _) = world(80, &or);
+        let start = YEAR + 432_000;
+        let cw = schedule(&st, vec![mild_drought(&st, start)]);
+        or.cataclysm = Some(cw.clone());
+        let price = |st: &WorldState| st.sites.get(site_a()).expect("site").cataclysm_price;
+        let seen = |st: &WorldState| st.sites.get(site_a()).expect("site").cataclysm_seen.len();
+
+        let ev = cataclysm_span(&mut st, &or, site_a(), minute(YEAR), minute(2 * YEAR));
+        let want = [(minute(start), "f0:drought/drought:drought:drought".to_string()), (minute(start + 52_596), "f0:drought/crop_failure:cropfailure:cropfailure".to_string())];
+        assert_eq!(hazard_rows(&ev, "cataclysm"), want);
+        assert_eq!(hazard_rows(&ev, "cataclysm_price").iter().map(|(t, _)| *t).collect::<Vec<_>>(), [minute(2 * YEAR)]);
+        assert_eq!((price(&st), seen(&st)), (price_at(&st, &cw, 2 * YEAR, 2 * YEAR), 2));
+        assert!(price(&st) > 1.0);
+
+        // the drought is over and the harvest recovers: the end of the window, not its worst day
+        let late = 1_400_000;
+        let ev = cataclysm_span(&mut st, &or, site_a(), minute(2 * YEAR), minute(late));
+        assert!(hazard_rows(&ev, "cataclysm").is_empty(), "both nodes were reported in the year before: {ev:?}");
+        assert_eq!((price(&st), seen(&st)), (price_at(&st, &cw, late, late), 1));
+        assert!(price(&st) > 1.0 && price(&st) < price_at(&st, &cw, 2 * YEAR, late));
+
+        // back in detail: a day in which the crop failure goes on does not report it either
+        let next = minute(late + 1440);
+        let day = today(&st);
+        let ev = cataclysm_day(&mut st, &or, site_a(), day, next);
+        assert!(!ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")), "{ev:?}");
+
+        let ev = cataclysm_span(&mut st, &or, site_a(), next, minute(3 * YEAR));
+        assert!(hazard_rows(&ev, "cataclysm").is_empty(), "{ev:?}");
+        assert_eq!(hazard_rows(&ev, "cataclysm_price_ended"), [(minute(3 * YEAR), "grain".to_string())]);
+        assert_eq!((price(&st), seen(&st)), (1.0, 0));
+        assert!(cataclysm_span(&mut st, &or, site_a(), minute(3 * YEAR), minute(4 * YEAR)).is_empty());
+    }
+
+    /// A node that acted before the window is stamped with the start of it, one from elsewhere with its
+    /// arrival at the site, not with its start at the source.
+    #[test]
+    fn a_node_of_a_year_is_stamped_with_its_arrival() {
+        let mut or = oracles(false);
+        let (mut st, _) = world(81, &or);
+        let start = YEAR + 1000;
+        or.cataclysm = Some(schedule(&st, vec![mild_drought(&st, start)]));
+        let from = minute(start + 10_000);
+        let ev = cataclysm_span(&mut st, &or, site_a(), from, minute(2 * YEAR));
+        assert_eq!(hazard_rows(&ev, "cataclysm").iter().map(|(t, _)| *t).collect::<Vec<_>>(), [from, minute(start + 52_596)]);
+
+        // a harmless and a deadly epidemic, each spreading from the region in the north
+        for mortality in [0.0, 0.3] {
+            let (mut st, _) = world(81, &or);
+            let cw = schedule(&st, vec![plague(&st, start, "away", mortality)]);
+            or.cataclysm = Some(cw.clone());
+            let (lat, lon) = st.sites.get(site_a()).map(|s| (s.lat, s.lon)).expect("site");
+            let ev = cataclysm_span(&mut st, &or, site_a(), minute(YEAR), minute(3 * YEAR));
+            let rows = hazard_rows(&ev, "cataclysm");
+            let (t, _) = rows.iter().find(|(_, d)| d.starts_with("f0:pandemic/pandemic:")).expect("the epidemic arrives");
+            let here = |t: Instant| {
+                let y = years_of(&st.epoch, t);
+                cw.acting(lat, lon, y, y, Detail::Near, None).expect("acting").iter().any(|a| a.node == "F0:pandemic/pandemic")
+            };
+            assert!(*t > minute(start + 1440), "mortality {mortality}: it takes time to come: {t:?}");
+            assert!(!here(t.saturating_add(Span::minutes(-1))) && here(t.saturating_add(Span::minutes(1))), "mortality {mortality}: {t:?}");
+        }
+    }
+
+    /// goldens:G6: a window over a year boundary is the two windows cut there: same rows in ascending
+    /// order, same dead, same state.
+    #[test]
+    fn a_span_cut_at_a_year_boundary_is_the_same() {
+        let mut died = 0;
+        for seed in 80..90 {
+            let run = |cuts: &[i64]| {
+                let mut or = oracles(false);
+                let (mut st, _) = world(seed, &or);
+                or.cataclysm = Some(schedule(&st, vec![mild_drought(&st, 2 * YEAR - 60_000), plague(&st, YEAR + 300_000, "home", 0.5)]));
+                let ev: Vec<(Instant, SimEvent)> = cuts.windows(2).flat_map(|w| cataclysm_span(&mut st, &or, site_a(), minute(w[0]), minute(w[1]))).collect();
+                (ev, st.fingerprint().expect("fp"))
+            };
+            let whole = run(&[YEAR + 5000, 3 * YEAR + 70]);
+            assert_eq!(whole, run(&[YEAR + 5000, 2 * YEAR, 3 * YEAR, 3 * YEAR + 70]), "seed {seed}");
+            assert!(whole.0.windows(2).all(|w| w[0].0 <= w[1].0), "seed {seed}: {:?}", whole.0);
+            died += whole.0.iter().filter(|(_, e)| matches!(e, SimEvent::PersonDied { .. })).count();
+        }
+        assert!(died > 0, "the epidemic kills somebody");
+    }
+
+    /// goldens:G6: the deaths of a window are keyed draws against 1 - exp(-H): the same state has the same
+    /// dead, whoever else lives there; the share is that of the hazard; nobody is frightened, and who
+    /// dies of age in the window is left to `settle_deaths`.
+    #[test]
+    fn the_dead_of_a_year_are_keyed() {
+        let (from, to) = (minute(YEAR), minute(2 * YEAR));
+        // the residents of site a and whether each lives, without `gone` from the start, and the p of the year
+        let run = |seed: u64, gone: Option<usize>| -> (Vec<bool>, f64) {
+            let mut or = oracles(false);
+            let (mut st, ids) = world(seed, &or);
+            let here: Vec<PersonId> = ids.into_iter().filter(|p| st.people.get(*p).is_some_and(|p| p.core.site == site_a())).collect();
+            for pid in &here {
+                let p = st.people.get_mut(*pid).expect("p");
+                (p.ext.home, p.core.dies) = (None, minute(100 * YEAR));
+            }
+            // the last one dies of age in the window
+            st.people.get_mut(*here.last().expect("resident")).expect("p").core.dies = minute(YEAR + 1000);
+            if let Some(i) = gone {
+                apply_deaths(&mut st, &[(here[i], "test".to_string())], from);
+            }
+            let cw = schedule(&st, vec![plague(&st, YEAR - 1000, "home", 0.5)]);
+            or.cataclysm = Some(cw.clone());
+            let ev = cataclysm_span(&mut st, &or, site_a(), from, to);
+            assert!(!ev.iter().any(|(_, e)| matches!(e, SimEvent::Mind(_))), "seed {seed}: fear of a past event: {ev:?}");
+            for (t, e) in &ev {
+                if let SimEvent::PersonDied { at, cause, .. } = e {
+                    assert!(*t == to && *at == to && cause.starts_with("cataclysm:"), "seed {seed}: {e:?}");
+                }
+            }
+            let (lat, lon) = st.sites.get(site_a()).map(|s| (s.lat, s.lon)).expect("site");
+            let h: f64 = cw.exposure(lat, lon, years_of(&st.epoch, from), years_of(&st.epoch, to), None, &Shelter::default()).expect("exposure").iter().map(|x| x.integrated_hazard).sum();
+            (here.iter().map(|p| st.people.get(*p).expect("p").core.alive).collect(), p_death(h, 1.0))
+        };
+        let (mut dead, mut all, mut p) = (0usize, 0usize, 0.0);
+        for seed in 80..110 {
+            let (alive, p_year) = run(seed, None);
+            p = p_year;
+            assert_eq!(alive, run(seed, None).0, "seed {seed}: the same state has the same dead");
+            assert!(alive.last().is_some_and(|a| *a), "seed {seed}: the lifespan settles this one");
+            assert_eq!(alive[1..], run(seed, Some(0)).0[1..], "seed {seed}: the draw of one does not hang on another");
+            let drawn = &alive[..alive.len() - 1];
+            dead += drawn.iter().filter(|a| !**a).count();
+            all += drawn.len();
+        }
+        let share = dead as f64 / all as f64;
+        assert!(p > 0.1 && p < 0.9 && (share - p).abs() < 0.2, "{dead} of {all} dead, p {p}");
+    }
+
+    /// life:WB-12: the folded days of an off-screen site run in order like the days on screen. A day that is
+    /// settled again, or one the ledger is already past, steps nothing twice and harms nobody; the next
+    /// day goes on from the ledger.
+    #[test]
+    fn a_day_settled_again_changes_nothing() {
+        let (mut st, mut or, _) = calm_village(6);
+        or.weather = Some(Arc::new(Stormy));
+        let d0 = today(&st).0;
+        let settle = |st: &mut WorldState, k: i64| {
+            let day = LocalDay(d0 + k);
+            let at = end_of(st, day);
+            local_day(st, &or, site_a(), day, at)
+        };
+        let cursor = |st: &WorldState| st.sites.get(site_a()).expect("site").hazards.state.day;
+        for k in 0..5 {
+            assert!(!settle(&mut st, k).is_empty(), "day {k} is stormy");
+            assert_eq!(cursor(&st), Some(d0 + k));
+        }
+        let before = st.fingerprint().expect("fp");
+        for k in [4, 1, 3] {
+            let ev = settle(&mut st, k);
+            assert!(ev.is_empty(), "day {k} again: {ev:?}");
+        }
+        assert_eq!(st.fingerprint().expect("fp"), before);
+        settle(&mut st, 5);
+        let days: Vec<i64> = st.sites.get(site_a()).expect("site").hazards.events.iter().map(|e| e.day).collect();
+        assert_eq!(cursor(&st), Some(d0 + 5));
+        assert!(days.contains(&(d0 + 5)) && days.windows(2).all(|w| w[0] <= w[1]), "each day is stepped once, in order: {days:?}");
     }
 }

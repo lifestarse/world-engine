@@ -55,6 +55,13 @@ pub fn urgency(min: Option<u32>, limit: u32) -> i32 {
     }
 }
 
+/// [NEW] 8.3 The social limit of a person in minutes since its last talk: `LIMIT_SOCIAL` over
+/// (0.5 + share of the talk trait); without traits the average person's.
+pub fn social_limit(traits: Option<Traits>) -> u32 {
+    let talk_share = traits.map_or(0.5, |t| t.share(Trait::Talk));
+    (f64::from(LIMIT_SOCIAL) / (0.5 + talk_share)).round() as u32
+}
+
 /// What the world shows the brain at one decision (Py "view" dict).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentView {
@@ -157,10 +164,8 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
     raise(&mut out, Role::Drink, urgency(view.drink_min, LIMIT_DRINK));
     if ag.extra_needs {
         raise(&mut out, Role::Wash, urgency(view.wash_min, LIMIT_HYGIENE));
-        let talk_share = view.traits.map_or(0.5, |t| t.share(Trait::Talk));
-        let social_limit = (f64::from(LIMIT_SOCIAL) / (0.5 + talk_share)).round() as u32;
         if !view.partners.is_empty() {
-            raise(&mut out, Role::Talk, urgency(view.talk_min, social_limit));
+            raise(&mut out, Role::Talk, urgency(view.talk_min, social_limit(view.traits)));
         }
         let rent = view.rent_overdue_min.map(|m| m.max(1));
         raise(&mut out, Role::Housing, urgency(rent, RENT_RAMP_DAYS * view.day_minutes.max(1)).max(if rent.is_some() { 1 } else { 0 }));
@@ -398,6 +403,21 @@ mod tests {
         let mut close = dv();
         close.partner_close.insert(PersonId(3), 90);
         assert_eq!(talk_target(&close, &c), Some(PersonId(3)));
+    }
+
+    /// s07 8.3: the social limit shrinks with the talk trait, and the talk score is full at it.
+    #[test]
+    fn the_social_limit_follows_the_talk_trait() {
+        let of = |talk: u8| social_limit(Some(Traits::default().with(Trait::Talk, talk)));
+        assert_eq!((social_limit(None), of(50)), (LIMIT_SOCIAL, LIMIT_SOCIAL));
+        // shares 0.99865 and 0.00135 (z of +3 and -3)
+        assert_eq!((of(80), of(20)), (480, 1436));
+        let c = MindConfig { agency: crate::config::AgencyConfig { personality: false, ..Default::default() }, ..MindConfig::default() };
+        for talk in [20, 50, 80] {
+            let talked = |ago: u32| AgentView { traits: Some(Traits::default().with(Trait::Talk, talk)), talk_min: Some(ago), ..dv() };
+            assert_eq!(scores(&talked(of(talk)), 600, &c)[&Rl::Talk], 1000, "{talk}");
+            assert!(scores(&talked(of(talk) - 1), 600, &c)[&Rl::Talk] < 1000, "{talk}");
+        }
     }
 
     /// spec-mind-perc:F4 (s07 8.5): fear at the threshold wins over every need at its cap, the sad

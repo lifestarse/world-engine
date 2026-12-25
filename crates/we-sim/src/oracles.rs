@@ -29,6 +29,12 @@ pub struct PolityFacts {
 pub trait PolityOracle {
     /// State of a country in a timeline year; None = unavailable (a gap is recorded by the caller).
     fn facts(&self, polity: PolityId, year: i64) -> Option<PolityFacts>;
+    /// \[NEW\] (goldens:G6) The country that owns a site in a timeline year, for the yearly step of a long
+    /// skip (`polity::refresh_year`). None = this oracle does not know the owners by year; the site then
+    /// keeps the polity it has.
+    fn site_polity(&self, _site: we_core::id::SiteId, _year: i64) -> Option<PolityId> {
+        None
+    }
 }
 
 /// One weather sample at a point (w1 3.27).
