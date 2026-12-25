@@ -2,15 +2,17 @@
 //! and shelter.
 //!
 //! What the world knows: the body of the actor and the things he holds or has at hand (with the water in his
-//! vessels, `ElementStore.water`), the fire an act lit at his place (`ElementStore.fires`), the weather, the
-//! light, the kind of the place and, with a planet model, the depth and flow of the water at a water place.
+//! vessels, `ElementStore.water`), the fire an act lit at his place (`ElementStore.fires`), the shelters built
+//! at a place (`LinkWorldData.features`), the weather, the light, the kind of the place and, with a planet
+//! model, the depth and flow of the water at a water place.
 //!
 //! What it does not know: whether the ground is frozen, what ice, snow, mud or puddles lie on it from before,
 //! the temperature of open water (the ports read it from the weather history, the facts do not), cover at a
-//! place that states none, the water supply of a building, and the fires a scene derives for a room
-//! (`NO_HEARTH`). Such a fact is never replaced by a default. The act is judged with the unknown facts at
-//! their best (`unknown`): if it could be done then, its outcome hangs on what nobody knows, and it is not
-//! staged; if it is refused even so, the refusal is certain and the act is staged to be refused.
+//! place that states none and has no finished shelter, the water supply of a building, and the fires a scene
+//! derives for a room (`NO_HEARTH`). Such a fact is never replaced by a default. The act is judged with the
+//! unknown facts at their best (`unknown`): if it could be done then, its outcome hangs on what nobody knows,
+//! and it is not staged; if it is refused even so, the refusal is certain and the act is staged to be refused.
+use super::elements::shelter_share;
 use super::typed::{fires_unknown, soil_of, usable_hands, NotStaged, Seen, NO_HEARTH};
 use crate::engine::Engine;
 use crate::places::site_graph;
@@ -249,6 +251,8 @@ impl<S: EventStore> Engine<S> {
         let graph = self.graphs.get(&site).ok_or_else(|| err("the site has no place graph"))?;
         let pl = graph.place(here).ok_or_else(|| err("the place is not in the place graph"))?;
         let at = TargetRef::Place(here);
+        // Only a finished shelter is cover.
+        let built = |p: PlaceId| shelter_share(&self.link.features, p) >= 1.0;
         if let Some(role) = elsewhere(key, &frame, &at) {
             return Err(err(&format!("the place named as {role} is not where the actor is")));
         }
@@ -313,7 +317,8 @@ impl<S: EventStore> Engine<S> {
             f.env.snow_mm = out.snow_mm;
             f.env.snow_we_mm = out.ground.snow_we_mm;
             f.env.footing = Some(out.ground.footing.key().to_string());
-            f.env.cover = pl.cover.filter(|share| *share > 0.0).map(|_| "cover".to_string()).into_iter().collect();
+            let covered = built(here) || pl.cover.is_some_and(|share| share > 0.0);
+            f.env.cover = covered.then(|| "cover".to_string()).into_iter().collect();
             match out.ground.surface {
                 Surface::Snow => Some("snow"),
                 // Rain makes no mud of a pavement.
@@ -362,7 +367,7 @@ impl<S: EventStore> Engine<S> {
                     let roof = graph.indoors(*to);
                     // What lies on the ground adds no branches and no stones, so it is not asked.
                     let materials = ElFacts::place_materials(dest.kind.key(), None, roof);
-                    let covered = elements::gives_cover(roof, dest.cover.is_some_and(|share| share > 0.0), &materials);
+                    let covered = elements::gives_cover(roof, built(*to) || dest.cover.is_some_and(|share| share > 0.0), &materials);
                     f.dest_cover = (covered || dest.cover.is_some()).then_some(covered);
                 }
             }
@@ -390,7 +395,7 @@ impl<S: EventStore> Engine<S> {
         f.fuel_wet = fuel_wet;
         f.load_ok = load_ok;
 
-        let gaps = Gaps { fires: fires_unknown(facts), flow, in_water, cover: !indoors && pl.cover.is_none() };
+        let gaps = Gaps { fires: fires_unknown(facts), flow, in_water, cover: !indoors && pl.cover.is_none() && !built(here) };
         let (missing, best) = unknown(c, &bound, &f, &at, &gaps);
         if missing.is_empty() {
             return Ok(Typed::Elements { frame, facts: f });

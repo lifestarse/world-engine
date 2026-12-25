@@ -2,15 +2,16 @@
 //! acts done outside a scene.
 //!
 //! A scene has its own fires and water (we-links `fire::acts`, `water`). An act that runs on the world
-//! clock leaves its fire, its water and its works in the `ElementStore`, which is saved with the world. The
-//! physics is the one the scenes use: a fire is a campfire of `we_environ::fire::sources` and burns down by
+//! clock leaves its fire and its water in the `ElementStore`, which is saved with the world. Its earthworks
+//! and shelters are the `Feature`s of the place in `LinkWorldData`, the same that the scenes read and leave.
+//! The physics is the one the scenes use: a fire is a campfire of `we_environ::fire::sources` and burns down by
 //! its own law, a pot takes the contact flux of the flame, water puts a fire out when it drowns the bed or
 //! holds it below pyrolysis.
 //!
 //! `WorldPorts` serves the port calls of the elements family over that store. The engine burns the store to
 //! the minute of the act (`ElementStore::burn_to`), builds a `PortView` of what each actor has around at each
-//! place he worked at, routes
-//! the calls, takes the store back and applies the `ElementChange`s to the things the world owns.
+//! place he worked at, routes the calls, takes the store and the features back and applies the
+//! `ElementChange`s to the things the world owns.
 //!
 //! What a call does follows from its grade; nothing is rolled here. A full grade does the whole work, a
 //! partial one half of it (a fire only smoulders), and a spoiled one or one that ends in an injury does no
@@ -32,7 +33,6 @@ use we_contracts::body::Clothing;
 use we_contracts::effect::Effect;
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::scales::{ItemState, PersonSlot};
-use we_contracts::validate::is_zero_f64;
 use we_core::geo::Xy;
 use we_core::id::{ActorId, ItemId, PlaceId, SiteId};
 use we_core::math;
@@ -45,6 +45,7 @@ use we_environ::fire::sources::{FireSource, SourceKind};
 use we_links::fire::acts::{new_source, source_area_m2, water_cooling_at_w, wood_moisture_pct, DROWN_KG_M2, POT_AREA_M2, QUENCH_HOLD_S, REHEAT_C};
 use we_links::fire::{point_flux_kw_m2, FireBody, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2, FLAME_CONTACT_KW_M2, RAIN_OUT_MM_H};
 use we_links::geom;
+use we_links::registry::Feature;
 use we_links::water::{dry_kg, pot_area, rain_kg, DRY_KG, SHELTER_COVER, TAKE_COVER};
 use we_links::LinkConfig;
 use we_space::graph::PathOpts;
@@ -69,6 +70,9 @@ const WATER_EPS_KG: f64 = 1e-9;
 const BARE_PRESSURE_BAR: f64 = 1.01325;
 /// Share by which a sum of energies may miss its goal through rounding alone.
 const ROUNDING: f64 = 1e-9;
+
+/// The `Feature.kind` of a built shelter, as the scenes name it.
+const SHELTER: &str = "shelter";
 
 const NO_FIRE: &str = "no_fire";
 const NO_FUEL: &str = "no_fuel";
@@ -179,29 +183,12 @@ pub struct HeldWater {
     pub boiled: bool,
 }
 
-/// The works of acts at a place: the share done of each job, 0 to 1.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PlaceWorks {
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub ditch: f64,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub pit: f64,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub dam: f64,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub drain: f64,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub ice_hole: f64,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    pub shelter: f64,
-    /// The kind of the shelter (`elements_world.json` shelter_kinds).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shelter_kind: Option<String>,
-    /// World minute of the last work here.
-    pub minute: i64,
+/// The share done of the best shelter at a place, 0 to 1; only a finished one is cover for the judge.
+pub(super) fn shelter_share(features: &BTreeMap<PlaceId, Vec<Feature>>, place: PlaceId) -> f64 {
+    features.get(&place).into_iter().flatten().filter(|f| f.kind == SHELTER).fold(0.0, |best, f| best.max(f.frac))
 }
 
-/// Fires, water and works that acts left in the world. Part of the snapshot; empty maps are left out.
+/// Fires and water that acts left in the world. Part of the snapshot; empty maps are left out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ElementStore {
     /// The act-made fire of a place, which a frame names by the place.
@@ -210,8 +197,6 @@ pub struct ElementStore {
     /// Water by the vessel that holds it.
     #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
     pub water: BTreeMap<ItemId, HeldWater>,
-    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
-    pub works: BTreeMap<PlaceId, PlaceWorks>,
     /// The minute the fires have burned to; None while none burns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burnt_to: Option<i64>,
@@ -219,7 +204,7 @@ pub struct ElementStore {
 
 impl ElementStore {
     pub fn is_empty(&self) -> bool {
-        self.fires.is_empty() && self.water.is_empty() && self.works.is_empty() && self.burnt_to.is_none()
+        self.fires.is_empty() && self.water.is_empty() && self.burnt_to.is_none()
     }
 
     fn any_burning(&self) -> bool {
@@ -369,6 +354,8 @@ pub enum ElementChange {
 pub struct WorldPorts {
     /// Burnt to `minute` by the engine.
     pub store: ElementStore,
+    /// The works at the places of the world (`LinkWorldData.features`), which the scenes read and leave too.
+    pub features: BTreeMap<PlaceId, Vec<Feature>>,
     /// One view per actor that may call and place of his calls (`view_key`); any other call fails with
     /// `no_env`. The ports keep the views in step with their own changes, so the calls of one pass cannot
     /// use a thing twice.
@@ -1149,46 +1136,62 @@ impl WorldPorts {
         Ok(done("raised", vec![eff(&TargetRef::Item(id), "light", "raised", "true")]))
     }
 
+    /// Adds the share an act of `who` did to a work of `kind` at a place; returns the share done now. It goes
+    /// on with an unfinished one, his own before that of another; else his finished one stays as it is; else
+    /// he begins a new one. Whoever worked on it last is its maker: a scene lets only the maker of an ice hole
+    /// draw from it (`we_links::water::open_water`).
+    fn work_on(&mut self, place: PlaceId, kind: &str, who: ActorId, add: f64) -> f64 {
+        let all = self.features.entry(place).or_default();
+        let open = |f: &Feature| f.kind == kind && f.frac < 1.0;
+        let found = all
+            .iter()
+            .position(|f| open(f) && f.by == who)
+            .or_else(|| all.iter().position(open))
+            .or_else(|| all.iter().position(|f| f.kind == kind && f.by == who));
+        let i = found.unwrap_or(all.len());
+        if i == all.len() {
+            all.push(Feature { kind: kind.into(), by: who, frac: 0.0, minute: self.minute });
+        }
+        let f = &mut all[i];
+        f.frac = (f.frac + add).min(1.0);
+        f.by = who;
+        f.minute = self.minute;
+        f.frac
+    }
+
     /// Dam, ditch, pit, drain and ice hole: the share of the job this act did is added.
     fn work(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let place = place_of(c, v, &["patient", "place", "destination"])?;
         if share(g) <= 0.0 {
             return Ok(spoiled());
         }
-        let w = self.store.works.entry(place).or_default();
-        let (key, job) = match (c.port.as_str(), c.cls.as_str()) {
-            ("water.dam", _) => ("dam", &mut w.dam),
-            ("water.drain", _) => ("drain", &mut w.drain),
-            ("water.break_ice", _) => ("ice_hole", &mut w.ice_hole),
-            (_, "el.dig_pit") => ("pit", &mut w.pit),
-            _ => ("ditch", &mut w.ditch),
+        // The kinds of the scenes (we-links `water`).
+        let kind = match (c.port.as_str(), c.cls.as_str()) {
+            ("water.dam", _) => "dam",
+            ("water.drain", _) => "drained",
+            ("water.break_ice", _) => "ice_hole",
+            (_, "el.dig_pit") => "pit",
+            _ => "ditch",
         };
-        *job = (*job + share(g)).min(1.0);
-        let now = *job;
-        w.minute = self.minute;
+        let now = self.work_on(place, kind, c.actor, share(g));
         let state = if now >= 1.0 { "finished" } else { "partial" };
-        Ok(PortReply { seconds: c.seconds, made: Some(key.into()), ..done(state, vec![eff(&TargetRef::Place(place), "earth", key, format!("{now:.2}"))]) })
+        Ok(PortReply { seconds: c.seconds, made: Some(kind.into()), ..done(state, vec![eff(&TargetRef::Place(place), "earth", kind, format!("{now:.2}"))]) })
     }
 
-    /// hazard.shelter: builds one (another kind starts anew), or takes the cover there is.
+    /// hazard.shelter: builds one, or takes the cover there is. The record of a scene names no kind of shelter
+    /// and all give the same cover, so a half-built one is finished in whatever way the act builds.
     fn shelter(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let place = place_of(c, v, &["destination", "place"])?;
         if share(g) <= 0.0 {
             return Ok(spoiled());
         }
         if c.cls != "el.build_shelter" {
-            let built = self.store.works.get(&place).map_or(0.0, |w| w.shelter * SHELTER_COVER);
+            let built = shelter_share(&self.features, place) * SHELTER_COVER;
             return Ok(done("sheltered", vec![eff(&TargetRef::Actor(c.actor), "hazard", "sheltered", format!("{:.2}", built.max(TAKE_COVER * share(g))))]));
         }
-        let w = self.store.works.entry(place).or_default();
-        if w.shelter_kind != c.method {
-            w.shelter = 0.0;
-            w.shelter_kind.clone_from(&c.method);
-        }
-        w.shelter = (w.shelter + share(g)).min(1.0);
-        w.minute = self.minute;
-        let state = if w.shelter >= 1.0 { "finished" } else { "partial" };
-        let effects = vec![eff(&TargetRef::Place(place), "shelter", "share", format!("{:.2}", w.shelter))];
+        let now = self.work_on(place, SHELTER, c.actor, share(g));
+        let state = if now >= 1.0 { "finished" } else { "partial" };
+        let effects = vec![eff(&TargetRef::Place(place), "shelter", "share", format!("{now:.2}"))];
         Ok(PortReply { seconds: c.seconds, made: c.method.clone(), ..done(state, effects) })
     }
 
@@ -1301,7 +1304,6 @@ fn unkept(r: &PortReply) -> BTreeSet<String> {
 const GONE: &str = "the thing is gone";
 const NO_BODY: &str = "no body with clothes";
 const OTHER_STATE: &str = "the one state of the thing says something else";
-const HALF_DRY: &str = "the record holds no partial wetness";
 const NO_SOAK: &str = "how much water is in it is not known";
 
 impl<S: EventStore> Engine<S> {
@@ -1338,9 +1340,9 @@ impl<S: EventStore> Engine<S> {
         Some(crate::surround::sample_hour(&w, 0.0).rain_mm)
     }
 
-    /// The ports for the calls of one routing pass, over the store burnt down to `at`; the store goes back
-    /// with `settle_elements`. None: nothing is called. An actor whose surroundings at a place are unknown
-    /// has no view there: the reason is a gap and his calls from there fail with `no_env`.
+    /// The ports for the calls of one routing pass, over the store burnt down to `at` and the works of the
+    /// world; both go back with `settle_elements`. None: nothing is called. An actor whose surroundings at a
+    /// place are unknown has no view there: the reason is a gap and his calls from there fail with `no_env`.
     pub(super) fn element_ports(&mut self, calls: &[PortCall], at: Instant) -> Option<WorldPorts> {
         if calls.is_empty() {
             return None;
@@ -1356,7 +1358,13 @@ impl<S: EventStore> Engine<S> {
                 Err(why) => self.gap("world.acts.port", why),
             }
         }
-        Some(WorldPorts { store: std::mem::take(&mut self.acts_ext.elements), views, minute: at.minute().0, changes: Vec::new() })
+        Some(WorldPorts {
+            store: std::mem::take(&mut self.acts_ext.elements),
+            features: std::mem::take(&mut self.link.features),
+            views,
+            minute: at.minute().0,
+            changes: Vec::new(),
+        })
     }
 
     /// Seconds an act that heats takes (s12 3.5.2: its port decides): what the port answers for the whole work
@@ -1369,7 +1377,8 @@ impl<S: EventStore> Engine<S> {
         let key = view_key(calls.first()?);
         let view = self.port_view(key, &calls.iter().collect::<Vec<_>>(), at).ok()?;
         let store = self.acts_ext.elements.clone();
-        let mut trial = WorldPorts { store, views: BTreeMap::from([(key, view)]), minute: at.minute().0, changes: Vec::new() };
+        // Heating reads no works.
+        let mut trial = WorldPorts { store, features: BTreeMap::new(), views: BTreeMap::from([(key, view)]), minute: at.minute().0, changes: Vec::new() };
         calls.iter().filter_map(|c| trial.call(c).seconds).find(|s| *s > 0.0)
     }
 
@@ -1432,11 +1441,12 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    /// Takes the store back from the ports, applies what the calls did to the things and bodies of the
-    /// world, and records as gaps the calls that failed (`class:port:reason`) and what no store holds. A
+    /// Takes the store and the works back from the ports, applies what the calls did to the things and bodies
+    /// of the world, and records as gaps the calls that failed (`class:port:reason`) and what no store holds. A
     /// change of a thing that is gone by now is the gap `world.acts.late`, as for every other row.
     pub(super) fn settle_elements(&mut self, ports: WorldPorts, replies: &[(PortCall, PortReply)], at: Instant) {
         self.acts_ext.elements = ports.store;
+        self.link.features = ports.features;
         for c in &ports.changes {
             if let Err((what, why)) = self.apply_element(c, at) {
                 let code = if why == GONE { "world.acts.late" } else { "world.acts.element" };
@@ -1489,14 +1499,15 @@ impl<S: EventStore> Engine<S> {
                 if it.state != ItemState::Wet {
                     return Err(("dried", OTHER_STATE));
                 }
-                if it.soak.ok_or(("dried", NO_SOAK))? - kg > DRY_KG {
-                    return Err(("dried", HALF_DRY));
+                let left = it.soak.ok_or(("dried", NO_SOAK))? - kg;
+                if left > DRY_KG {
+                    if let Some(it) = self.st.items.get_mut(*item) {
+                        it.soak = Some(left);
+                    }
+                    return Ok(());
                 }
-                self.element_state(*item, &[ItemState::Wet], ItemState::Whole, at).map_err(|e| ("dried", e))?;
-                if let Some(it) = self.st.items.get_mut(*item).filter(|it| it.state != ItemState::Wet) {
-                    it.soak = None;
-                }
-                Ok(())
+                // The effect ends the known amount of water with the state.
+                self.element_state(*item, &[ItemState::Wet], ItemState::Whole, at).map_err(|e| ("dried", e))
             }
             ElementChange::WetBody { who, kg } => {
                 let c = self.clothes_of(*who).ok_or(("wet_body", NO_BODY))?;
@@ -1536,14 +1547,17 @@ impl<S: EventStore> Engine<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests_typed::{frame, gaps, give, put_fire, with_nothing_at};
+    use super::super::tests_typed::{elements_facts, frame, frame_on, gaps, give, put_fire, with_nothing_at};
     use super::*;
     use crate::control::HKey;
     use we_acts_material::elements::ElFire;
     use we_contracts::control::{EntityRef, Handle};
-    use we_contracts::scales::{ItemKind, Role};
-    use we_core::id::PersonId;
+    use we_contracts::keys::SceneKey;
+    use we_contracts::scales::{CastTier, ItemKind, Role, SceneKind};
+    use we_contracts::scene::{CastRole, SceneSpec};
+    use we_core::id::{PersonId, SceneId};
     use we_core::record::MemStore;
+    use we_core::time::Span;
 
     const HOME: PlaceId = PlaceId(7);
     const WOOD: ItemId = ItemId(1);
@@ -1584,7 +1598,13 @@ mod tests {
     }
 
     fn ports() -> WorldPorts {
-        WorldPorts { store: ElementStore::default(), views: [(at_home(), view())].into_iter().collect(), minute: 100, changes: Vec::new() }
+        WorldPorts {
+            store: ElementStore::default(),
+            features: BTreeMap::new(),
+            views: [(at_home(), view())].into_iter().collect(),
+            minute: 100,
+            changes: Vec::new(),
+        }
     }
 
     /// The call of the key step of a class.
@@ -1850,7 +1870,13 @@ mod tests {
 
     /// Lands changes of the ports on the things of the world.
     fn land(e: &mut Engine<MemStore>, changes: Vec<ElementChange>) {
-        let ports = WorldPorts { store: std::mem::take(&mut e.acts_ext.elements), views: BTreeMap::new(), minute: 0, changes };
+        let ports = WorldPorts {
+            store: std::mem::take(&mut e.acts_ext.elements),
+            features: std::mem::take(&mut e.link.features),
+            views: BTreeMap::new(),
+            minute: 0,
+            changes,
+        };
         let now = e.st.now;
         e.settle_elements(ports, &[], now);
     }
@@ -2220,6 +2246,10 @@ mod tests {
         assert_eq!(p.store.burnt_to, Some(100));
     }
 
+    fn feature(kind: &str, by: ActorId, frac: f64, minute: i64) -> Feature {
+        Feature { kind: kind.into(), by, frac, minute }
+    }
+
     #[test]
     fn works_add_up_to_the_whole_job() {
         let mut p = ports();
@@ -2229,11 +2259,145 @@ mod tests {
         assert!(p.call(&dig).ok);
         // a drain without a vessel digs a channel
         assert!(p.call(&PortCall { primitive: "dig".into(), ..call("water.drain", "el.drain", &[]) }).ok);
-        let build = |kind: &str| PortCall { method: Some(kind.into()), ..call("hazard.shelter", "el.build_shelter", &[]) };
-        assert!(p.call(&build("lean_to")).ok);
-        assert!(p.call(&PortCall { grade: Some(ElGrade::Partial), ..build("windbreak") }).ok);
-        let want = PlaceWorks { ditch: 1.0, drain: 1.0, shelter: 0.5, shelter_kind: Some("windbreak".into()), minute: 100, ..PlaceWorks::default() };
-        assert_eq!(p.store.works[&HOME], want);
+        let build = PortCall { grade: Some(ElGrade::Partial), ..call("hazard.shelter", "el.build_shelter", &[]) };
+        assert_eq!(p.call(&build).state.as_deref(), Some("partial"));
+        assert_eq!(shelter_share(&p.features, HOME), 0.5);
+        let want = [feature("ditch", me(), 1.0, 100), feature("drained", me(), 1.0, 100), feature(SHELTER, me(), 0.5, 100)];
+        assert_eq!(p.features[&HOME], want);
+        // Work that came to nothing leaves nothing.
+        assert!(p.call(&PortCall { grade: Some(ElGrade::Spoil), ..call("water.dig", "el.dig_pit", &[]) }).ok);
+        assert_eq!(p.features[&HOME].len(), 3);
+    }
+
+    /// An act goes on with a work its doer began, then with what another left unfinished. What another has
+    /// finished stays the other's, and the doer makes his own.
+    #[test]
+    fn an_unfinished_work_is_gone_on_with() {
+        let other = ActorId::Person(PersonId(2));
+        let hole = PortCall { grade: Some(ElGrade::Partial), ..call("water.break_ice", "el.break_ice", &[]) };
+        let mut p = ports();
+        p.features.insert(HOME, vec![feature("ice_hole", other, 0.5, 1), feature("ice_hole", me(), 0.25, 1), feature("ice_hole", other, 1.0, 1)]);
+        assert!(p.call(&hole).ok);
+        assert_eq!(p.features[&HOME][1], feature("ice_hole", me(), 0.75, 100));
+        assert!(p.call(&hole).ok);
+        assert!(p.call(&hole).ok);
+        let done = feature("ice_hole", me(), 1.0, 100);
+        assert_eq!(p.features[&HOME], [done.clone(), done.clone(), feature("ice_hole", other, 1.0, 1)]);
+
+        p.features.insert(HOME, vec![feature("ice_hole", other, 1.0, 1)]);
+        assert!(p.call(&PortCall { grade: Some(ElGrade::Full), ..hole }).ok);
+        assert_eq!(p.features[&HOME], [feature("ice_hole", other, 1.0, 1), done]);
+    }
+
+    /// Opens a scene of `who` and one other at `place` with steps of 20 s.
+    fn open_scene(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId, key: &str) -> SceneId {
+        let other = e.st.people.iter().find(|(p, x)| *p != who && x.core.alive && x.body.is_some()).unwrap().0;
+        for p in [who, other] {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(p), place));
+        }
+        let role = |p: PersonId| CastRole { actor: ActorId::Person(p), tier: CastTier::Lead, side: None, group: None, at_m: None, face_deg: None };
+        let spec = SceneSpec {
+            key: SceneKey::new(key).unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(20),
+            cast: vec![role(who), role(other)],
+            ends: vec![],
+            max_moments: 20,
+            beats: vec![],
+        };
+        e.open_scene(spec).unwrap()
+    }
+
+    /// The key step of a work of `who` at `place`, served and taken into the world.
+    fn work_at(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId, port: &str, cls: &str, g: ElGrade) -> Option<String> {
+        let c = PortCall { actor: ActorId::Person(who), place: Some(TargetRef::Place(place)), grade: Some(g), ..call(port, cls, &[]) };
+        let now = e.st.now;
+        let mut ports = e.element_ports(std::slice::from_ref(&c), now).unwrap();
+        let r = ports.call(&c);
+        assert!(r.ok, "{r:?}");
+        let state = r.state.clone();
+        e.settle_elements(ports, &[(c, r)], now);
+        state
+    }
+
+    /// Scenes and acts work on the same features: a shelter begun in a scene is finished by an act, and the
+    /// next scene has it, with the ice hole its maker can draw from.
+    #[test]
+    fn a_work_begun_in_a_scene_is_finished_by_an_act_and_seen_by_the_next_scene() {
+        let (mut e, _, who, field) = with_nothing_at(136, "field");
+        let me = ActorId::Person(who);
+        let first = open_scene(&mut e, who, field, "t.work_first");
+        let scene = &mut e.scenes.get_mut(&first).unwrap().scene;
+        assert!(!we_links::water::open_water(scene, me));
+        let job = we_links::PortCall { method: Some("build".into()), seconds: Some(40.0), ..Default::default() };
+        let r = we_links::registry::standard().call_port(scene, me, we_links::PortId::HazardShelter, &job);
+        assert!(r.ok && !r.finished, "one step of two: {r:?}");
+        e.close_scene(first, "test", None).unwrap();
+        let works = |e: &Engine<MemStore>| -> Vec<(String, ActorId, f64)> { e.link.features[&field].iter().map(|f| (f.kind.clone(), f.by, f.frac)).collect() };
+        assert_eq!(works(&e), [(SHELTER.to_string(), me, 0.5)]);
+
+        assert_eq!(work_at(&mut e, who, field, "hazard.shelter", "el.build_shelter", ElGrade::Partial).as_deref(), Some("finished"));
+        assert_eq!(work_at(&mut e, who, field, "water.break_ice", "el.break_ice", ElGrade::Full).as_deref(), Some("finished"));
+        assert_eq!(works(&e), [(SHELTER.to_string(), me, 1.0), ("ice_hole".to_string(), me, 1.0)]);
+
+        let next = open_scene(&mut e, who, field, "t.work_next");
+        let scene = &e.scenes[&next].scene;
+        assert_eq!(scene.water.features, e.link.features[&field]);
+        assert!(we_links::water::open_water(scene, me), "his own ice hole");
+    }
+
+    /// A finished shelter is cover: `el.shelter` in the field, taken there or gone to from home, is staged and
+    /// has no cap. Without one, or with half of one, the cover of the field is not known.
+    #[test]
+    fn a_built_shelter_is_cover_for_the_judge() {
+        let (mut e, _, who, field) = with_nothing_at(137, "field");
+        let home = e.graphs[&e.st.people.get(who).unwrap().core.site].home_of[&who];
+        let cap = |e: &mut Engine<MemStore>, from: PlaceId| {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), from));
+            let (frame, facts) = elements_facts(e, who, "el.shelter", &[(Role::Destination, TargetRef::Place(field))])?;
+            Ok::<_, String>(judge(&frame, &facts).unwrap().cap)
+        };
+        for state in [None, Some("partial")] {
+            if let Some(want) = state {
+                assert_eq!(work_at(&mut e, who, field, "hazard.shelter", "el.build_shelter", ElGrade::Partial).as_deref(), Some(want));
+            }
+            assert!(cap(&mut e, home).is_err() && cap(&mut e, field).is_err(), "{state:?}");
+        }
+        assert_eq!(work_at(&mut e, who, field, "hazard.shelter", "el.build_shelter", ElGrade::Partial).as_deref(), Some("finished"));
+        assert_eq!(cap(&mut e, home), Ok(None));
+        assert_eq!(cap(&mut e, field), Ok(None));
+    }
+
+    /// One minute by the fire takes only a part of the water out of a soaked shirt. The rest is on the record,
+    /// so the shirt is dry after enough of them.
+    #[test]
+    fn a_soaked_shirt_dries_by_the_fire_act_by_act() {
+        let (mut e, c, who, street) = with_nothing_at(138, "street");
+        let shirt = give(&mut e, who, ItemKind::Clothing, "shirt", 0.3, PersonSlot::Hand);
+        land(&mut e, vec![ElementChange::Wet { item: shirt, soak_kg: 8.0 }]);
+        put_fire(&mut e, who, street, true);
+        let dry = frame_on(&mut e, c, "el.dry", &[(Role::Patient, shirt)]);
+        let mut soak = 0.3;
+        for acts in 1..=40 {
+            e.dispatch_free_in(c, who, &dry, None);
+            for code in ["world.acts.typed", "world.acts.port", "world.acts.element"] {
+                assert!(gaps(&e, code).is_empty(), "{:?}", e.st.gaps);
+            }
+            let log = e.st.acts.log.last().unwrap();
+            assert!(log.refusal.is_none(), "{log:?}");
+            let it = e.st.items.get(shirt).unwrap();
+            if it.state != ItemState::Wet {
+                assert_eq!((it.state, it.soak), (ItemState::Whole, None));
+                assert!(acts > 1, "a soaked shirt is not dry in a minute");
+                return;
+            }
+            let left = it.soak.expect("the water left in it is known");
+            assert!(left > DRY_KG && left < soak, "act {acts}: {left} of {soak} kg");
+            soak = left;
+        }
+        panic!("never dry: {soak} kg left");
     }
 
     #[test]
@@ -2264,7 +2428,7 @@ mod tests {
         p.views.get_mut(&at_home()).unwrap().water_c = None;
         assert_eq!(reason(&p.call(&call("water.draw", "el.draw_water", &[]))), Some(NO_ENV));
         assert_eq!(reason(&p.call(&PortCall { actor: ActorId::Person(PersonId(2)), ..kindle(1.0) })), Some(NO_ENV));
-        assert!(p.store.is_empty() && p.changes.is_empty());
+        assert!(p.store.is_empty() && p.features.is_empty() && p.changes.is_empty());
 
         assert!(p.serves("fire.kindle") && p.serves("water.drain") && p.serves("hazard.shelter"));
         assert!(!p.serves("fire.nothing") && !p.serves("body.wash"));
@@ -2276,7 +2440,6 @@ mod tests {
         let mut p = lit(5.0);
         give_water(&mut p, POT, 0.7);
         give_water(&mut p, MUG, 0.2);
-        assert!(p.call(&call("water.dam", "el.dam", &[])).ok);
         p.store.burn_to(117, &mut dry_sky);
         let s = p.store;
         let j = serde_json::to_string(&s).unwrap();

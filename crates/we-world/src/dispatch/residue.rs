@@ -8,9 +8,10 @@
 //! every row to the store that owns it: contract effects through `we_sim::apply_effects`,
 //! item masses and removals on the item registry, food states in `ActsExt.food`, the craft mark
 //! `sharp` in the open state of the thing (`SHARPENED`). The element port calls (fire, water,
-//! earthworks, shelter) are served by `super::elements::WorldPorts` over `ActsExt.elements`; a call
-//! that fails is the gap `world.acts.port`. A row whose owner has no store in the world yet (food
-//! poisoning, creature records, symbolic body states, the other craft marks, a port nobody serves) is
+//! earthworks, shelter) are served by `super::elements::WorldPorts` over `ActsExt.elements` and the
+//! features of the places (`LinkWorldData.features`); a call that fails is the gap
+//! `world.acts.port`. A row whose owner has no store in the world yet (food poisoning,
+//! creature records, symbolic body states, the other craft marks, a port nobody serves) is
 //! not dropped silently: it is recorded as the gap `world.acts.residue`. So is the work a family engine
 //! left undone (a chained trades step, a delegated act); that gap names the class and what is missing.
 //! A row on a thing that is no longer there (others may have used it up since the act was staged) is
@@ -78,7 +79,7 @@ pub struct ActsExt {
     /// the contract of their end must not make them again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub staged_procs: BTreeSet<ProcessId>,
-    /// Fires, water in vessels, earthworks and shelters that acts left.
+    /// Fires and water in vessels that acts left.
     #[serde(default, skip_serializing_if = "ElementStore::is_empty")]
     pub elements: ElementStore,
 }
@@ -1104,7 +1105,13 @@ mod tests {
         let torch = put(&mut e, who, ItemKind::Light, "torch", 0.8);
         let pot = put(&mut e, who, ItemKind::Container, "pot", 0.8);
         let change = |e: &mut Engine<MemStore>, changes: Vec<ElementChange>| {
-            let ports = WorldPorts { store: std::mem::take(&mut e.acts_ext.elements), views: BTreeMap::new(), minute: 0, changes };
+            let ports = WorldPorts {
+                store: std::mem::take(&mut e.acts_ext.elements),
+                features: std::mem::take(&mut e.link.features),
+                views: BTreeMap::new(),
+                minute: 0,
+                changes,
+            };
             let now = e.st.now;
             e.settle_elements(ports, &[], now);
         };
@@ -1116,12 +1123,14 @@ mod tests {
         change(&mut e, vec![ElementChange::Wet { item: torch, soak_kg: 0.1 }, ElementChange::Lit { item: torch, on: false }]);
         assert_eq!(state(&e, torch), ItemState::Wet);
         assert!(details(&e, "world.acts.element").is_empty(), "{:?}", e.st.gaps);
-        // Half dry has no record; dry has.
+        // Half dry: the rest of the water is on the record.
         change(&mut e, vec![ElementChange::Dried { item: shirt, kg: 0.05 }]);
         assert_eq!(state(&e, shirt), ItemState::Wet);
-        assert_eq!(details(&e, "world.acts.element").len(), 1);
+        assert!((e.st.items.get(shirt).unwrap().soak.unwrap() - 0.15).abs() < 1e-12);
+        assert!(details(&e, "world.acts.element").is_empty(), "{:?}", e.st.gaps);
         change(&mut e, vec![ElementChange::Dried { item: shirt, kg: 0.2 }]);
         assert_eq!(state(&e, shirt), ItemState::Whole);
+        assert_eq!(e.st.items.get(shirt).unwrap().soak, None);
 
         let clothes = |e: &Engine<MemStore>| {
             let c = &e.st.people.get(who).unwrap().body.as_ref().unwrap().clothing;

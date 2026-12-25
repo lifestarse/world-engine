@@ -71,9 +71,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// parse. Any other format-10 save can, but it would start with an empty ledger although fights came
 /// before it, and replay its fights with other dice.
 /// 12 (DECISIONS.md 43 to 51): the state holds the land store (`ActsStore.family_state`), the snapshot
-/// holds the fires, water and works that acts left (`ActsExt::elements`), a deferred element port call
-/// names its doer and its place (`PortCall.actor`, `PortCall.place`), and a going act keeps whether its
-/// family judged it alone (`Process.alone`). An older save with a deferred port call cannot be read, and
+/// holds the fires and water that acts left (`ActsExt::elements`), and their earthworks and shelters are
+/// in `LinkWorldData.features` with those of the scenes, a deferred element port call names its doer and
+/// its place (`PortCall.actor`, `PortCall.place`), and a going act keeps whether its family judged it
+/// alone (`Process.alone`). An older save with a deferred port call cannot be read, and
 /// one without would replay its land and element acts under other effect rules.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot

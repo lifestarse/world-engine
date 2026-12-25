@@ -10,7 +10,7 @@ mod tests_elements;
 #[cfg(test)]
 mod tests_typed;
 
-pub use elements::{ActFire, ElementStore, HeldWater, PlaceWorks};
+pub use elements::{ActFire, ElementStore, HeldWater};
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
 pub use typed::{spoiled_from, SUN_LUX};
 

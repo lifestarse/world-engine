@@ -237,6 +237,28 @@ fn an_act_without_its_facts_is_reported() {
     assert_eq!(gaps(&e, "world.acts.typed"), [format!("elements.warm_self: {}", super::typed::NO_HEARTH)]);
 }
 
+/// ACTS-1: the families and the land classes whose facts the world does not hold are not staged, and
+/// each act of theirs records one gap that names its family, its class and the facts that are lacking.
+#[test]
+fn an_unstaged_family_or_land_class_is_reported() {
+    for (class, subject, lacks) in [
+        ("violence.ambush", "violence.ambush", "body sheets, armour and weapons"),
+        ("motion.approach", "motion.approach", "geometry, footing and obstacles"),
+        ("knowledge.copy_text", "knowledge.copy_text", "beliefs and literacy"),
+        ("things_exchange.appropriate", "things_exchange.appropriate", "doors, keys, containers and goods"),
+        ("talk_society.accept", "talk_society.accept", "ties, language and pending offers"),
+        ("land.fell", "land_animals.fell", "trees, forage, grass"),
+    ] {
+        let mut e = bare(74, 3);
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        e.dispatch_free_in(c, who, &frame(class), None);
+        let seen = gaps(&e, "world.acts.typed");
+        assert_eq!(seen.len(), 1, "{class}: {seen:?}");
+        assert!(seen[0].starts_with(&format!("{subject}: ")) && seen[0].contains(lacks), "{class}: {seen:?}");
+    }
+}
+
 /// A frame of `class` with roles bound to items through the controller's handles.
 pub(super) fn frame_on(e: &mut Engine<MemStore>, c: ControllerId, class: &str, roles: &[(we_contracts::scales::Role, ItemId)]) -> Frame {
     let mut f = frame(class);

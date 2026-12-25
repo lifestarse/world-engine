@@ -191,6 +191,7 @@ fn a_change_of_a_thing_that_is_gone_is_late() {
     e.st.remove_item(wood).unwrap();
     let ports = WorldPorts {
         store: ElementStore::default(),
+        features: BTreeMap::new(),
         views: BTreeMap::new(),
         minute: e.st.now.minute().0,
         changes: vec![ElementChange::FuelUsed { item: wood, kg: 1.0 }],
