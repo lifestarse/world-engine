@@ -473,14 +473,14 @@ Read from the code only; nothing of this was built or run yet.
   polity simulator (requests/_external-review.md C2), now through the port, `Society::genesis_polity` (DECISIONS.md 52).
   The older status lines above that list item 3 as open are out of date. Test: tests/genesis_full.rs
   `polity_facts_come_from_the_polity_simulator`.
-- OPEN, needs a run: the society now reads the real planet columns, so the homes of the planet worlds move. Besides the
+- RESOLVED: the society now reads the real planet columns, so the homes of the planet worlds move. Besides the
   fingerprints (list in DECISIONS.md 52), the event kinds that tests/golden_matrix.rs requires in the windows of
   `planet_s1_p8`, `planet_s2_p8` and `planet_s12_p8` (for example `hazard:place_damaged`) depend on where the home lies.
   If one is missing, find out why before the list is changed. The first run (2026-12-26) found one missing:
   `hazard:place_burning` in `planet_s4_p8.y1`. The home of seed 4 had moved from 43.93/12.89 to -25.71/-16.77, where a flood
   drowns all 8 residents on day 29.5, and a wildfire lights only a lived-in home. The need stays and the scenario is
-  now seed 12 (`planet_s12_p8`). To check in the next run: seed 12 met every need before the relatives were kept out of
-  unlivable settlements (next item), which can move its world. Seeds 15 and 19 met them too.
+  now seed 12 (`planet_s12_p8`). With the relatives rule of the next item every window of seeds 1, 2 and 12 meets its
+  needs, and the goldens are re-blessed with `SNAPSHOT_FORMAT` 13 (reasons in BLESS_LOG.md).
 - RESOLVED in code, needs a run: a relative who lives away from the genesis home was placed without the livability test
   the home itself has to pass, and died of heatstroke on day 3 (seed 42, tests/determinism.rs
   `the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes`). The test now holds for his settlement too
