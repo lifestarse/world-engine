@@ -124,6 +124,8 @@ Checked against the tree (integration v2). Contract lines are crates/we-contract
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
 
+Merged into main in aa372aa (2026-12-25): items 4, 5, 6, 12, 13, 15 (markers and death; its heat model stays OPEN below) and finding SPEC5-03 are RESOLVED, item 7 is decided (DECISIONS.md 37); `wecargo test --workspace --no-fail-fast` on the merged tree: 3276 passed, 0 failed, 3 ignored.
+
 One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, resolver) and we-links in the same commit. See DECISIONS.md 37-38.
 
 - RESOLVED: item 4 and the port and resolver half of SPEC5-03. `passive_attention(observer, &FightSignal{distance_m, size_m, occluded, source_db, ambient_db}, env)`;

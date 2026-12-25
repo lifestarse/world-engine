@@ -54,6 +54,8 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
 
+Merged into main in aa372aa (2026-12-25): item 3 (REQ-LINKS-3) is RESOLVED; `wecargo test --workspace --no-fail-fast` on the merged tree: 3276 passed, 0 failed, 3 ignored.
+
 - RESOLVED: item 3. The hook is `FightPorts::morale(state, actor, events, rng)` (we-contracts); `ScenePorts::morale` keeps the w2 3.11 person
   rule (fear_intensity, MoraleEventKind, Traits from we-mind, which we-fight may not depend on) and now draws its save on the stream the fight
   passes (`ScenePorts.stream` is gone). Creatures fall back to the kernel rule, which now also reads the moment's events.
