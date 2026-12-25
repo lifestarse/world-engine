@@ -161,39 +161,16 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   the `dead` condition is gone (FightStatus::Dead only). we-links `run_moment` marks the scene actor dead (`alive = false`)
   for any fight death (`predicates::alive`: Dead, Drowned or a dead sheet); we-world applies the death from that flag, and kills the world body
   of a fighter with FightStatus::Dead by the cause of his `died` row (test `a_choke_death_is_recorded_with_its_cause`).
-- GOLDENS, not blessed and not run here. Separate causes; keep them apart when reading a failure.
-  - The snapshot format number moves every fingerprint golden, even when the world is identical: `Engine::fingerprint` hashes the snapshot
-    bytes, and these contain `SNAPSHOT_FORMAT` (crates/we-world/src/engine.rs, 7 on main -> 8 here).
-    The bump stays, because an older save must be refused (DECISIONS.md 38). Expected to fail for this reason alone, as long as the run opened no
-    scene of its own (`auto_scenes` is on in the bare and the planet configuration; see the next cause):
-    - `golden_matrix` (tests/golden_matrix.rs): all 18 keys of golden/matrix.json, `bare_s3_p40.{genesis,d1,d30,y1}`,
-      `planet_s1_p8.{genesis,d1,d30,y1,y1000}`, `planet_s2_p8.{genesis,d1,d30,y1,y1000}` and `planet_s4_p8.{genesis,d1,d30,y1}`;
-    - `full_genesis_builds_a_home_in_a_country_and_is_deterministic` (tests/genesis_full.rs): `genesis` and `after_30h` of
-      golden/genesis.json (`year`, `persons`, `seed` and `subdiv` must not move).
-    The `genesis` keys cannot have a scene, so for them it is the only reason.
-  - The state of an open scene moved: its snapshot also has `world_body: true` and `ActorSheet.body`, and a fight in it ran on the new rules. The
-    gaps of the links in the world ledger (`Engine::log_link_gaps`) and the bodies brought up at the open (`Engine::catch_up`) are in main's
-    goldens already, so they are no cause here. `controlled_seed9` of golden/scenes.json (`scene_goldens`, tests/stage_env.rs; a daily scene in a
-    bare world, no fight) is expected to move by the format number only.
-  - The fight changes move `fight_seed12` further, and possibly `fight_scene_events` (an event count, which the format number cannot move).
-    The scenario of that test changed too (last point of this list), which moves both by itself. Causes: a person's fear save now rolls on the fight's stream (`cx.key(("fear", moment, actor))`)
-    instead of the scene's `("fight", "fear", moment, actor)` key, so its rolls differ; and we-world's sync now also sets
-    `FightStatus::Fainted` for a body out from shock. Further causes: scene fighters now notice by the percept rule, and strike awareness reaches the
-    scene fear step; `self_wounded` uses the body physics; drownings and mortal wounds kill the scene actor in their own moment; fight rows carry
-    their cause. Also: allies who fall outside the fight or after its fear phase count in morale; `Scene.morale.down` and `fell_late` are in the
-    snapshot of an open fight; a hold out of reach releases the captive in the world; a current follows `flow_to`, and one of unknown direction (every river
-    of a planet sample today) sweeps nobody and gives the gap `fight.water.flow_to`; a won shove in scene water gives into_water / under rows, and
-    the footing check only where the head stays out; being swept or shoved into water
-    is feared. The creature morale rule in KernelPorts is not a cause: both fighters are persons.
-  - Before any bless, separate the causes, with uncommitted changes only:
-    1. Put `SNAPSHOT_FORMAT` back at 7, the number main's goldens were taken with, and run the three golden tests. The `genesis` keys and
-       `controlled_seed9` must match, and so must every matrix.json and genesis.json key of a world that has no open scene and had no fight.
-    A key that still differs without such a reason has another cause: find it, do not bless it as the format number. Only then undo the
-    change and re-derive the goldens in the reviewed bless step, with a reason per key.
-  - The scenario of `scene_goldens` changed, to be reviewed with the goldens. Its `retreat` came from panic over fist bruises. A closed bruise has
-    lethality 0 and frightens nobody now (DECISIONS.md 38), so the controller steps back once, after his first wound, and the scene's limit is 120
-    moments instead of 40. The seed (12) and every assert before the golden compare are the same (`retreat`, wounds on both sides, an approach and a strike the NPC
-    chose, end `side_stopped`). They must not be weakened: if one fails, find the cause.
+- RESOLVED: goldens re-derived, with a reason per key in BLESS_LOG.md. The causes were isolated by running, not only read:
+  - `SNAPSHOT_FORMAT` 7 -> 8 is the only cause for all 18 keys of golden/matrix.json, `genesis` and `after_30h` of golden/genesis.json and
+    `controlled_seed9` of golden/scenes.json: with only the constant put back to 7 they have main's values. The fingerprint hashes the snapshot
+    bytes, which contain the number; the bump stays, because an older save must be refused (DECISIONS.md 38).
+  - `fight_seed12` and `fight_scene_events` (106 -> 171) also move by the bruise rule (a closed bruise of lethality 0 frightens nobody,
+    DECISIONS.md 38) and by the new scenario of `scene_goldens` (the controller steps back once after his first wound, limit 120 moments, not 40).
+    Main with only these three changes gives this branch's snapshot field by field, so the morale stream, the notice rule, the body state and
+    the other changes of this chunk do not move this fight: it does not exercise them.
+  - The seed (12) and every assert of `scene_goldens` before the golden compare are the same as on main. They must not be weakened: if one fails,
+    find the cause.
 - OPEN: a water zone on the arena of a land place is not in the environment `body_tick` gives the world body, so a person shoved into it is not in
   water for his body and the sync clears his Under. It needs a water environment per position for the body step.
 - OPEN: `open_fight` gives a scene fight no fight places (`arena.places` is empty), so edge falls, exits, gaps and drags to a place do not occur
