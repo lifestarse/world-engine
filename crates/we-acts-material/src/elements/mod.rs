@@ -211,6 +211,10 @@ pub struct ElFacts {
     pub at: Option<EntityId>,
     /// Whose the place is: the actor when he has a right to it, else one of those who do; None = nobody's.
     pub place_owner: Option<ActorId>,
+    /// Whose the place is that the act goes to, by the same rule; None = nobody's, or it goes nowhere else.
+    pub dest_owner: Option<ActorId>,
+    /// Whether the place the act goes to gives cover ('gives_cover'); None = it goes nowhere else, or nobody has said.
+    pub dest_cover: Option<bool>,
     pub pinned: bool,
     /// Seconds the port needs to heat what the act heats (work of the kind "energy"); None = the port has
     /// not said, and the act has no length of its own.
@@ -246,6 +250,8 @@ impl ElFacts {
             step_s: 60.0,
             at: None,
             place_owner: None,
+            dest_owner: None,
+            dest_cover: None,
             pinned: false,
             heat_s: None,
             move_s: None,
@@ -271,6 +277,26 @@ impl ElFacts {
             _ => None,
         }
     }
+    /// Whether the act takes the actor to another place than the one it starts at.
+    fn goes_elsewhere(&self, fr: &ElFrame) -> bool {
+        fr.roles.get("destination").is_some_and(|to| matches!(to, EntityId::Place(_)) && self.at.as_ref() != Some(to))
+    }
+    /// Whose the place is where the actor ends up: the destination when it is another place, else the place of the act.
+    fn entered_owner(&self, fr: &ElFrame) -> Option<ActorId> {
+        if self.goes_elsewhere(fr) {
+            self.dest_owner
+        } else {
+            self.place_owner
+        }
+    }
+    /// Whether the place where the actor ends up is known to give cover.
+    fn entered_cover(&self, fr: &ElFrame) -> bool {
+        if self.goes_elsewhere(fr) {
+            self.dest_cover == Some(true)
+        } else {
+            gives_cover(self.env.indoors, !self.env.cover.is_empty(), &self.materials)
+        }
+    }
     fn held_tag(&self, t: &str) -> bool {
         self.held.iter().any(|i| i.has(t))
     }
@@ -292,6 +318,12 @@ impl ElFacts {
     fn lit_light_held(&self) -> bool {
         self.held.iter().any(|i| i.lit && i.has("light"))
     }
+}
+
+/// Whether a place gives cover from the weather (s12 3.5.2, the cap of el.shelter): a roof, cover stated for the
+/// place, or branches or stones to get behind.
+pub fn gives_cover(indoors: bool, cover: bool, materials: &BTreeSet<String>) -> bool {
+    indoors || cover || materials.contains("branches") || materials.contains("stones")
 }
 
 /// Active conditions (s12 3.5.2).
@@ -612,14 +644,14 @@ pub fn judge(fr: &ElFrame, f: &ElFacts) -> Result<ElRuling, FamRefusal> {
     let cond = conditions(f);
     let shift: i32 = c.shifts.iter().filter(|(k, _)| cond.contains(k.as_str())).map(|(_, s)| *s).sum();
     let check = c.skill.as_deref().and_then(skill_of).map(|s| CheckSpec::new(s, shift_difficulty(difficulty_of(&c.difficulty).unwrap_or(Difficulty::Easy), shift)));
-    let cap = if c.key == "el.shelter" && !(f.env.indoors || !f.env.cover.is_empty() || f.materials.contains("branches") || f.materials.contains("stones")) { Some(ElGrade::Partial) } else { None };
+    let cap = (c.key == "el.shelter" && !f.entered_cover(fr)).then_some(ElGrade::Partial);
     let port = if !f.lit_within(data().world.thresholds.warm_reach_m) { c.port_alt.get("no_fire").cloned().or_else(|| c.port.clone()) } else { c.port.clone() };
     let society = c
         .society
         .iter()
         .filter_map(|s| match s.as_str() {
             "insult_if_person" => fr.destination_person.then(|| "insult".to_string()),
-            "trespass_if_owned" => f.place_owner.is_some_and(|o| o != f.actor).then(|| "trespass".to_string()),
+            "trespass_if_owned" => wronged("trespass", fr, f).map(|_| "trespass".to_string()),
             o => Some(o.to_string()),
         })
         .collect();
@@ -920,8 +952,8 @@ fn traces_left(table: &BTreeMap<String, data::TraceDef>, c: &ElClass, grade: ElG
         .collect()
 }
 
-/// Whom an act with a society label wrongs: the owner of the thing burnt, of the water or of the place, the
-/// person poured on. None: the thing or place is the actor's own or nobody's, as rain is.
+/// Whom an act with a society label wrongs: the owner of the thing burnt, of the water, of the place or of the
+/// place entered, the person poured on. None: the thing or place is the actor's own or nobody's, as rain is.
 fn wronged(label: &str, fr: &ElFrame, f: &ElFacts) -> Option<ActorId> {
     let owner = |role: &str| fr.roles.get(role).and_then(|id| f.owner_of(id));
     let who = match label {
@@ -932,7 +964,8 @@ fn wronged(label: &str, fr: &ElFrame, f: &ElFacts) -> Option<ActorId> {
             _ if f.env.water.depth_m > 0.0 || f.water_near.is_some() => f.place_owner,
             _ => None,
         },
-        "trespass" | "land_use" | "water_rights" | "wood_take" => f.place_owner,
+        "trespass" => f.entered_owner(fr),
+        "land_use" | "water_rights" | "wood_take" => f.place_owner,
         _ => None,
     };
     who.filter(|o| *o != f.actor)
@@ -1234,6 +1267,46 @@ mod society_tests {
         f.materials.insert("stones".into());
         f.water_near = Some("stream".into());
         assert_eq!(offences(&ElFrame::new("dam"), &f), [against(OffenceKind::Trespassed, OTHER)]);
+    }
+
+    /// The trespass is against the owner of the place he shelters in, not of the one he leaves.
+    #[test]
+    fn shelter_elsewhere_trespasses_on_the_place_it_goes_to() {
+        let go = |to: u64, from: Option<ActorId>, dest: Option<ActorId>| {
+            let mut f = at_place(from, Vec::new());
+            f.dest_owner = dest;
+            let fr = named("shelter", "destination", EntityId::Place(PlaceId(to)));
+            (judge(&fr, &f).unwrap().society, offences(&fr, &f))
+        };
+        let trespass = |who: ActorId| (vec!["trespass".to_string()], vec![against(OffenceKind::Trespassed, who)]);
+        // Out of another's home to his own, or to the street.
+        assert_eq!(go(5, Some(OTHER), Some(ME)), (vec![], vec![]));
+        assert_eq!(go(5, Some(OTHER), None), (vec![], vec![]));
+        // From the street, or from his own home, into another's.
+        assert_eq!(go(5, None, Some(OTHER)), trespass(OTHER));
+        assert_eq!(go(5, Some(ME), Some(OTHER)), trespass(OTHER));
+        // From the home of one into that of another.
+        assert_eq!(go(5, Some(OTHER), Some(THIRD)), trespass(THIRD));
+        // The place where he already is, named as the destination.
+        assert_eq!(go(4, Some(OTHER), None), trespass(OTHER));
+        assert_eq!(go(4, Some(ME), None), (vec![], vec![]));
+    }
+
+    /// The cap is that of the place he shelters in: a roof he leaves does not help, and one he goes to does.
+    #[test]
+    fn shelter_elsewhere_is_capped_by_the_cover_of_the_place_it_goes_to() {
+        let cap = |to: u64, indoors: bool, dest_cover: Option<bool>| {
+            let mut f = at_place(None, Vec::new());
+            f.env.indoors = indoors;
+            f.dest_cover = dest_cover;
+            judge(&named("shelter", "destination", EntityId::Place(PlaceId(to))), &f).unwrap().cap
+        };
+        assert_eq!(cap(5, false, Some(true)), None);
+        assert_eq!(cap(5, true, Some(false)), Some(ElGrade::Partial));
+        assert_eq!(cap(5, true, None), Some(ElGrade::Partial), "cover nobody has stated is not granted");
+        // The place where he already is, named as the destination.
+        assert_eq!(cap(4, true, None), None);
+        assert_eq!(cap(4, false, None), Some(ElGrade::Partial));
     }
 
     #[test]

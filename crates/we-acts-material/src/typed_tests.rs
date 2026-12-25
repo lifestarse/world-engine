@@ -679,3 +679,39 @@ fn a_staged_elements_act_passes_the_core_judge_and_leaves_the_states_to_the_port
         }
     }
 }
+
+/// s12 3.5.1 gives `el.dry` and `el.extinguish` hands 0: hurt or lost hands do not refuse them, though their
+/// plans list steps of the hands. `el.kindle` needs a hand and is refused.
+#[test]
+fn hurt_hands_refuse_only_the_elements_acts_that_need_hands() {
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    let fam = MaterialFamily::elements().unwrap().with_root(Stream::root(WorldSeed(5)));
+    let cat = crate::family::catalog(std::slice::from_ref(&fam)).unwrap();
+    let mut reg = Families::new();
+    reg.register(&fam).unwrap();
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+    let here = TargetRef::Place(PlaceId(3));
+    let mut at_fire = elements::ElFacts::human(me());
+    at_fire.at = Some(here.clone());
+    at_fire.fires.push(elements::ElFire { id: here.clone(), lit: true, smoulder: false, dist_m: Some(0.0) });
+    let mut wood = elements::ElFacts::human(me());
+    wood.at = Some(here);
+    wood.held = vec![elements::ElItem::of(item(2), "firewood", None, 1.0), elements::ElItem::of(item(3), "flint_steel", None, 0.1)];
+
+    let mut hurt = gen_facts();
+    hurt.body.hurt_hands = true;
+    let mut handless = gen_facts();
+    handless.body.slots = Some(vec![GraspSlot::new(SlotKind::RightHand, SlotUse::Lost), GraspSlot::new(SlotKind::LeftHand, SlotUse::Lost)]);
+    let mut store = ActsStore::new();
+    let mut ids = we_core::id::IdAlloc::default();
+    for (body, no) in [(&hurt, RefuseReason::BodyHurt), (&handless, RefuseReason::BodyNoHands)] {
+        for (class, typed, want) in [("el.dry", &at_fire, None), ("el.extinguish", &at_fire, None), ("el.kindle", &wood, Some(no))] {
+            let frame = ActFrame { cls: cls(class), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free };
+            fam.stage(&cls(class), Typed::Elements { frame: elements::ElFrame::new(class), facts: typed.clone() }).unwrap();
+            let rep = store.attempt(&ctx, &mut ids, me(), body, &frame);
+            assert_eq!(rep.ledger.refusal.map(|r| r.reason), want, "{class}");
+            fam.clear_stage();
+        }
+    }
+}

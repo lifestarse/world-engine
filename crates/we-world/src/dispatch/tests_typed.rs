@@ -734,7 +734,7 @@ pub(super) fn with_nothing_at(seed: u64, key: &str) -> (Engine<MemStore>, Contro
 }
 
 /// The typed facts the world gives an elements act with these roles.
-fn elements_facts(
+pub(super) fn elements_facts(
     e: &mut Engine<MemStore>,
     who: PersonId,
     class: &str,

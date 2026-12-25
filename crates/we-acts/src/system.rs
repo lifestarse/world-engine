@@ -48,10 +48,18 @@ pub trait ActFamily: Send + Sync {
     }
     /// \[NEW\] Whether the family judges this plan itself: 'judge_extra' holds the typed facts of the
     /// tools, the materials and the ground, which the needs of the core primitives cannot read. The core
-    /// then only checks who can act at all, the hands that work, that the named things are there and, for a
-    /// step that heats, the fire of the place ('judge_family_plan', DECISIONS 31). A family that answers true must refuse in 'judge_extra' what cannot be done.
+    /// then only checks who can act at all, the hands that work (for a plan that 'uses_hands'), that the
+    /// named things are there and, for a step that heats, the fire of the place ('judge_family_plan',
+    /// DECISIONS 31). A family that answers true must refuse in 'judge_extra' what cannot be done.
     fn judges_alone(&self, _plan: &Plan, _facts: &Facts) -> bool {
         false
+    }
+    /// \[NEW\] Whether the class of this plan needs hands at all, for a plan the family judges itself
+    /// ('judges_alone'). When false, 'judge_family_plan' asks no step for hands: the plan of the class may
+    /// list steps the family does only under a condition. It is asked again in every re-check of a long act,
+    /// when the typed facts are used up, so it must depend on the plan only.
+    fn uses_hands(&self, _plan: &Plan) -> bool {
+        true
     }
     /// Seconds of the plan given the core price.
     fn cost_extra(&self, _plan: &Plan, _facts: &Facts, base_s: f64) -> f64 {
@@ -407,7 +415,7 @@ fn span_of(seconds: f64) -> Span {
 /// The ruling on a plan: the core judge, or only its gate for a plan the family judges 'alone', then
 /// the family's own judge.
 fn ruling_of(cat: &ActsCatalog, rules: &JudgeRules, fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, alone: bool) -> ActRuling {
-    let core = if alone { judge_family_plan(cat, plan, facts, rules) } else { judge_with(cat, plan, facts, rules) };
+    let core = if alone { judge_family_plan(cat, plan, facts, rules, fam.is_none_or(|f| f.uses_hands(plan))) } else { judge_with(cat, plan, facts, rules) };
     if !core.ok {
         return core;
     }

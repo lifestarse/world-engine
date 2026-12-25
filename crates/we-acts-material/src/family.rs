@@ -754,9 +754,14 @@ impl ActFamily for MaterialFamily {
     /// ask for. The land engine has judged tools, light, ground and crop on typed facts. ELEMENTS does too: the
     /// water drawn and poured and the fire fanned or put out are no things of the facts either. Of the hands the
     /// engines know only how many the species has and, for work with bare hands, that one is free; hurt and
-    /// lost hands are checked by the core ('judge_family_plan').
+    /// lost hands are checked by the core ('judge_family_plan') for the classes that use hands ('uses_hands').
     fn judges_alone(&self, plan: &Plan, facts: &Facts) -> bool {
         matches!(self.id.as_str(), LAND | ELEMENTS) && self.find_staged(plan, facts).is_some()
+    }
+    /// The hands count of the class in its table (s12 3.5.1: `el.dry` and `el.extinguish` have 0). Their plans
+    /// still list steps of the hands, which 'plan_bound' keeps only when they apply.
+    fn uses_hands(&self, plan: &Plan) -> bool {
+        self.meta.get(&plan.frame.cls).is_none_or(|m| m.hands > 0)
     }
     /// LAND_ANIMALS: a staged act that goes on with the actor's work has the degree of that work, so what is
     /// reported is what the land engine does.

@@ -13,6 +13,7 @@
 //! staged; if it is refused even so, the refusal is certain and the act is staged to be refused.
 use super::typed::{fires_unknown, soil_of, usable_hands, NotStaged, Seen, NO_HEARTH};
 use crate::engine::Engine;
+use crate::places::site_graph;
 use crate::surround;
 use we_acts::Facts;
 use we_acts_material::craft::CraftActor;
@@ -23,7 +24,7 @@ use we_contracts::acts::{ActFrame, RoleFill, SlotUse};
 use we_contracts::items::ItemAt;
 use we_contracts::scales::{ItemState, PersonSlot, Role, Surface};
 use we_contracts::space::Place;
-use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_links::fire::acts::FIRE_MIN_O2_BAR;
 
@@ -163,8 +164,17 @@ fn unknown(c: &ElClass, frame: &ElFrame, f: &ElFacts, here: &TargetRef, g: &Gaps
         best.water_near = Some("well".into());
     }
 
-    // The ground outdoors as it was left by the weather before now.
+    // The place he goes to for shelter, when it is not the one where he is.
+    let goes_to = frame.roles.get("destination").filter(|d| matches!(d, TargetRef::Place(_)) && *d != here);
     match key {
+        // Only the cover of that place counts, whatever roof he leaves.
+        "shelter" if goes_to.is_some() => {
+            if f.dest_cover.is_none() {
+                miss.push(NO_COVER);
+                best.dest_cover = Some(true);
+            }
+        }
+        // The ground outdoors as it was left by the weather before now.
         _ if indoors => {}
         "dig_ditch" | "dig_pit" => miss.push(NO_FROST),
         "drain" => {
@@ -326,10 +336,19 @@ impl<S: EventStore> Engine<S> {
         // In a world without a planet model the air is that of the scenes.
         f.o2_ok = self.or.model.as_ref().map_or(BARE_O2_BAR, |m| m.conditions.o2_bar) >= FIRE_MIN_O2_BAR;
         // The home of the people who live there: his own when he is one of them, else the first of them by id.
-        f.place_owner = if graph.home_of.get(&person) == Some(&here) {
-            Some(me)
-        } else {
-            graph.home_of.iter().find(|(_, p)| **p == here).map(|(who, _)| ActorId::Person(*who))
+        // An offence and its victim are stored, so the residents come from the saved state: `Engine.graphs`
+        // still has those who died since it was built, and a reopened world has not. Water houses nobody.
+        let homes = site_graph(&self.st, site, false).home_of;
+        let owner_at = |place: PlaceId| {
+            if homes.get(&person) == Some(&place) {
+                return Some(me);
+            }
+            homes.iter().find(|(_, p)| **p == place).map(|(who, _)| ActorId::Person(*who))
+        };
+        f.place_owner = owner_at(here);
+        f.dest_owner = match frame.roles.get("destination") {
+            Some(TargetRef::Place(to)) if *to != here => owner_at(*to),
+            _ => None,
         };
         // The stack an act laid here and that does not burn.
         let laid = self.acts_ext.elements.fires.get(&here).filter(|x| x.can_be_lit());
@@ -338,6 +357,14 @@ impl<S: EventStore> Engine<S> {
         if matches!(key, "carry_fire" | "carry_water" | "shelter") {
             if let Some(TargetRef::Place(to)) = frame.roles.get("destination").filter(|d| **d != at) {
                 f.move_s = Some(self.walk_s(site, here, *to, facts.speed()).map_err(err)?);
+                if key == "shelter" {
+                    let dest = graph.place(*to).ok_or_else(|| err("the destination is not in the place graph"))?;
+                    let roof = graph.indoors(*to);
+                    // What lies on the ground adds no branches and no stones, so it is not asked.
+                    let materials = ElFacts::place_materials(dest.kind.key(), None, roof);
+                    let covered = elements::gives_cover(roof, dest.cover.is_some_and(|share| share > 0.0), &materials);
+                    f.dest_cover = (covered || dest.cover.is_some()).then_some(covered);
+                }
             }
         }
 
@@ -374,5 +401,134 @@ impl<S: EventStore> Engine<S> {
             // reason given is one that is certain.
             Err(_) => Ok(Typed::Elements { frame, facts: best }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests_typed::{elements_facts, frame, gaps, with_nothing_at};
+    use super::*;
+    use crate::control::HKey;
+    use we_acts_material::elements::ElGrade;
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::effect::OffenceKind;
+    use we_contracts::keys::ControllerId;
+    use we_core::record::MemStore;
+    use we_sim::homes::Address;
+
+    /// `who` lives in this house from now on.
+    fn lives_in(e: &mut Engine<MemStore>, who: PersonId, house: u16) {
+        e.st.people.get_mut(who).unwrap().ext.address = Some(Address { street: 900, house, flat: None });
+    }
+
+    /// The living people of the site of `who` but himself, by id.
+    fn neighbours(e: &Engine<MemStore>, who: PersonId) -> Vec<PersonId> {
+        let site = e.st.people.get(who).unwrap().core.site;
+        let mut all: Vec<PersonId> = e.st.people.iter().filter(|(p, x)| *p != who && x.core.alive && x.core.site == site).map(|(p, _)| p).collect();
+        all.sort();
+        all
+    }
+
+    /// The offences, with their victims, of a shelter `who` takes where he is, or at `to`.
+    fn shelter(e: &mut Engine<MemStore>, c: ControllerId, who: PersonId, to: Option<PlaceId>) -> Vec<(OffenceKind, Option<PersonId>)> {
+        let mut act = frame("el.shelter");
+        if let Some(to) = to {
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(to));
+            act.roles.insert(Role::Destination, EntityRef::Place(Handle(h)));
+        }
+        e.st.society.raw.clear();
+        let r = e.dispatch_free_in(c, who, &act, None);
+        assert!(gaps(e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
+        assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
+        e.st.society.raw.iter().map(|x| (x.kind, x.victim)).collect()
+    }
+
+    /// DECISIONS 39: the trespass is against who lives where he takes shelter, not where he comes from.
+    #[test]
+    fn shelter_elsewhere_is_judged_by_the_place_it_is_taken_at() {
+        let (mut e, c, who, street) = with_nothing_at(133, "street");
+        let other = neighbours(&e, who)[0];
+        lives_in(&mut e, who, 1);
+        for p in neighbours(&e, who) {
+            lives_in(&mut e, p, 2);
+        }
+        e.refresh_places();
+        let homes = &e.graphs[&e.st.people.get(who).unwrap().core.site].home_of;
+        let (own, others) = (homes[&who], homes[&other]);
+        assert_ne!(own, others);
+        let trespass = vec![(OffenceKind::Trespassed, Some(other))];
+        for (from, to, want) in [
+            (street, others, &trespass),
+            (own, others, &trespass),
+            (others, others, &trespass),
+            (others, own, &vec![]),
+            (others, street, &vec![]),
+            (street, own, &vec![]),
+        ] {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), from));
+            assert_eq!(shelter(&mut e, c, who, Some(to)), *want, "{from:?} to {to:?}");
+        }
+    }
+
+    /// s12 3.5.2: a shelter taken elsewhere has the cap of the cover there. When nobody has stated that cover the
+    /// act is not staged and the gap says so, whatever roof he leaves.
+    #[test]
+    fn shelter_elsewhere_needs_the_cover_of_that_place() {
+        let (mut e, c, who, home) = with_nothing_at(135, "home");
+        let site = e.st.people.get(who).unwrap().core.site;
+        let field = e.graphs[&site].keys["field"];
+        let mut act = frame("el.shelter");
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(field));
+        act.roles.insert(Role::Destination, EntityRef::Place(Handle(h)));
+        e.dispatch_free_in(c, who, &act, None);
+        assert_eq!(gaps(&e, "world.acts.typed"), [format!("elements.shelter: {NO_COVER}")]);
+
+        let cap = |e: &mut Engine<MemStore>, to: PlaceId| {
+            let (frame, facts) = elements_facts(e, who, "el.shelter", &[(Role::Destination, TargetRef::Place(to))]).unwrap();
+            elements::judge(&frame, &facts).unwrap().cap
+        };
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
+        for (share, want) in [(0.5, None), (0.0, Some(ElGrade::Partial))] {
+            let places = &mut e.graphs.get_mut(&site).unwrap().graph.places;
+            places.iter_mut().find(|p| p.id == field).unwrap().cover = Some(share);
+            assert_eq!(cap(&mut e, field), want, "cover {share}");
+        }
+        // Back from the bare field to his roof.
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), field));
+        assert_eq!(cap(&mut e, home), None);
+    }
+
+    /// Two people share a home and the one with the lower id dies. Until midnight the running world still has
+    /// the dead one in its place graph and a reopened one has not: the victim is the living one in both. `who`
+    /// stays attached all the time, as `attach` builds the place graphs anew.
+    #[test]
+    fn the_victim_of_a_trespass_is_the_same_after_a_reopen() {
+        let left = || {
+            let (mut e, c, who, _) = with_nothing_at(134, "street");
+            let hosts = neighbours(&e, who);
+            assert!(hosts.len() >= 2, "{hosts:?}");
+            lives_in(&mut e, who, 1);
+            for p in &hosts {
+                lives_in(&mut e, *p, 2);
+            }
+            e.refresh_places();
+            let home = e.graphs[&e.st.people.get(who).unwrap().core.site].home_of[&hosts[0]];
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
+            let now = e.st.now;
+            we_sim::life::apply_deaths(&mut e.st, &[(hosts[0], "t".to_string())], now);
+            (e, c, who, hosts)
+        };
+        let ((mut kept, c, who, hosts), (mut other, ..)) = (left(), left());
+        other.close().unwrap();
+        let mut reopened = Engine::open(other.into_store(), None).unwrap();
+        let site = kept.st.people.get(who).unwrap().core.site;
+        let knows_the_dead = |e: &Engine<MemStore>| e.graphs[&site].home_of.contains_key(&hosts[0]);
+        assert!(knows_the_dead(&kept) && !knows_the_dead(&reopened), "only the running world has him in the graph");
+        for e in [&mut kept, &mut reopened] {
+            assert_eq!(shelter(e, c, who, None), [(OffenceKind::Trespassed, Some(hosts[1]))]);
+            assert!(e.st.society.raw[0].victim_alive);
+        }
+        assert_eq!(reopened.st.society.raw, kept.st.society.raw);
+        assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
     }
 }

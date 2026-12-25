@@ -327,15 +327,15 @@ impl NeedCtx<'_> {
     }
 
     /// The part of a step the core judges for a plan its family judges itself (DECISIONS 31): the species and
-    /// body gate, hands that work, and the fire that heats.
-    fn family_step(&self, step: &Step) -> Result<(), StepNo> {
+    /// body gate, hands that work when the act needs 'hands' at all, and the fire that heats.
+    fn family_step(&self, step: &Step, hands: bool) -> Result<(), StepNo> {
         self.gate(step)?;
         let slots = self.facts.grasp_slots();
         let working = |hand: bool| slots.iter().filter(|s| s.kind.is_hand() == hand && s.state != SlotUse::Lost).count() as u32;
         for need in &self.cat.prim(step.prim).needs {
             match need {
                 // What the hands hold is the family's affair: its tools are not in the roles of every step.
-                Need::Hands(n) => self.hands(*n, Some(step.prim), working(true), working(false) > 0)?,
+                Need::Hands(n) if hands => self.hands(*n, Some(step.prim), working(true), working(false) > 0)?,
                 // s11 8.6: the fire can go out while the act runs, and the typed facts of the family are used
                 // up by then. Only the fire of the place heats: 'place_has' would take a flint in the pocket.
                 // (The fire `ignite` asks for is the igniter, which the family has judged.)
@@ -446,10 +446,13 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
 /// and body gate of every step, the hands it needs (not lost, not hurt), the fire of the place for a step that
 /// heats, and every thing the frame names is perceived and in reach. The other needs of the primitives are
 /// left to the family. Offences are tagged as in 'judge_with'.
-pub fn judge_family_plan(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) -> ActRuling {
+/// 'hands' is the answer of 'ActFamily::uses_hands'. When it is false no step asks for hands: the plan of the
+/// class also lists steps the family does only under a condition (`el.dry` takes off what is worn), and an act
+/// that can be done without hands is not refused for them.
+pub fn judge_family_plan(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules, hands: bool) -> ActRuling {
     let ctx = NeedCtx { cat, facts, plan, rules };
     for (i, step) in plan.steps.iter().enumerate() {
-        if let Err(n) = ctx.family_step(step) {
+        if let Err(n) = ctx.family_step(step, hands) {
             return ActRuling { attempt: n.attempt, failed_step: Some(i), ..ActRuling::refuse(n.reason, n.role) };
         }
     }
@@ -613,13 +616,14 @@ mod tests {
         assert_eq!(ruling(&cat, &facts, "food.cut", &[], &[Role::Patient]), step(RefuseReason::ThingNone));
     }
 
-    /// A family that judges its long acts itself: field work with a tool, and heating at a fire.
+    /// A family that judges its long acts itself: field work with a tool, heating at a fire, and drying, which
+    /// needs no hands although its plan has steps for what is worn.
     struct Alone(Vec<ClassDef>);
     impl Alone {
         fn new() -> Alone {
             let fam = FamilyId::new("alone").unwrap();
             let class = |id: &str, plan: &str| ClassDef::new(id, &fam, plan, 5.0).unwrap().durative();
-            Alone(vec![class("till", "grasp(patient=instrument) > deform(patient)"), class("simmer", "grasp(patient=instrument) > heat(patient)")])
+            Alone(vec![class("till", "grasp(patient=instrument) > deform(patient)"), class("simmer", "grasp(patient=instrument) > heat(patient)"), class("bask", "doff(patient) > dry(patient) > wear(patient)")])
         }
     }
     impl ActFamily for Alone {
@@ -631,6 +635,9 @@ mod tests {
         }
         fn judges_alone(&self, _: &Plan, _: &Facts) -> bool {
             true
+        }
+        fn uses_hands(&self, plan: &Plan) -> bool {
+            plan.frame.cls.as_str() != "bask"
         }
     }
 
@@ -675,7 +682,7 @@ mod tests {
                 (reps[0].refused.as_ref().map(|r| r.reason), now)
             }
         };
-        let r = judge_family_plan(&cat, &plan, seen, &rules);
+        let r = judge_family_plan(&cat, &plan, seen, &rules, fam.uses_hands(&plan));
         assert_eq!(r.reason, reason);
         reason.map(|x| (x, r.attempt))
     }
@@ -707,6 +714,25 @@ mod tests {
         // One hand is enough for a step that asks for one.
         one_arm.place.props = vec![PropKey::new("fire").unwrap()];
         assert_eq!(alone("simmer", &one_arm, None), None);
+    }
+
+    /// An act its family does without hands (s12 3.5.1: `el.dry` has hands 0) is not refused for the hands of the
+    /// steps it leaves out, neither at its start nor while it runs. The body gate still holds.
+    #[test]
+    fn an_act_that_needs_no_hands_is_not_refused_for_them() {
+        let whole = human_facts().with_entity(EntityId::Item(ItemId(1)), entity(EntityKind::Thing, &["grabbable"]));
+        let mut hurt = whole.clone();
+        hurt.body.hurt_hands = true;
+        let mut handless = whole.clone();
+        handless.body.slots = slots(SlotUse::Lost, SlotUse::Lost);
+        for now in [&hurt, &handless] {
+            assert_eq!(alone("bask", now, None), None);
+            assert_eq!(alone("bask", &whole, Some(now)), None);
+            assert!(alone("till", now, None).is_some(), "work of the hands is still refused");
+        }
+        let mut asleep = whole.clone();
+        asleep.body.asleep = true;
+        assert_eq!(alone("bask", &asleep, None), Some((RefuseReason::BodyDown, false)));
     }
 
     /// s11 8.6: heating is broken off when the fire of the place goes out. A flint at hand is no fire.

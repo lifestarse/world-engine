@@ -473,7 +473,9 @@ fn put_cold_stack(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId, moist
     fire.source.moisture_pct = moisture_pct;
 }
 
-/// DECISIONS 33: a torch named is lit itself, and the firewood at hand stays as it is.
+/// DECISIONS 33: a torch named is lit itself, and the firewood at hand stays as it is. The act is done on a
+/// success alone. A plain failure is a partial grade, which may light the torch in an act that is not done: the
+/// torch is put out again for the next try.
 #[test]
 fn a_named_torch_is_lit_and_the_wood_is_kept() {
     let (mut e, c, who, _) = with_nothing_at(126, "street");
@@ -489,10 +491,15 @@ fn a_named_torch_is_lit_and_the_wood_is_kept() {
         assert!(log.refusal.is_none(), "{log:?}");
         assert!(e.acts_ext.elements.is_empty(), "{:?}", e.acts_ext.elements);
         assert_eq!(e.st.items.get(wood).map(|it| it.mass_kg), Some(2.0));
-        if e.st.items.get(torch).unwrap().state == ItemState::Lit {
-            assert!(r.done, "{r:?}");
+        assert_eq!(r.done, log.degree.is_none_or(Degree::is_success), "{r:?} {log:?}");
+        let state = e.st.items.get(torch).unwrap().state;
+        if r.done {
+            assert_eq!(state, ItemState::Lit, "{log:?}");
             break;
         }
+        let may_burn = log.degree == Some(Degree::Failure);
+        assert!(state == ItemState::Whole || (may_burn && state == ItemState::Lit), "{state:?} {log:?}");
+        e.st.items.get_mut(torch).unwrap().state = ItemState::Whole;
         heal(&mut e, who);
     }
 }
@@ -667,7 +674,7 @@ fn only_what_is_anothers_makes_a_case() {
 /// DECISIONS 39: shelter in the home of another is a trespass against who lives there, in the own home none.
 #[test]
 fn shelter_in_anothers_home_is_a_trespass() {
-    let (mut e, c, who, home) = with_nothing_at(132, "home");
+    let (mut e, c, who, _) = with_nothing_at(132, "home");
     let shelter = |e: &mut Engine<MemStore>| {
         let r = e.dispatch_free_in(c, who, &frame("el.shelter"), None);
         assert_served(e);
@@ -677,9 +684,12 @@ fn shelter_in_anothers_home_is_a_trespass() {
     assert_eq!(shelter(&mut e), vec![]);
     // The house changes hands.
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
-    let site = e.st.people.get(who).unwrap().core.site;
-    let homes = &mut e.graphs.get_mut(&site).unwrap().home_of;
-    homes.retain(|_, place| *place != home);
-    homes.insert(other, home);
+    let house = e.st.people.get(who).unwrap().ext.address.clone();
+    assert!(house.is_some());
+    let elsewhere = Some(we_sim::homes::Address { street: 900, house: 1, flat: None });
+    let all: Vec<PersonId> = e.st.people.keys().collect();
+    for p in all {
+        e.st.people.get_mut(p).unwrap().ext.address = if p == other { house.clone() } else { elsewhere.clone() };
+    }
     assert_eq!(shelter(&mut e), [(OffenceKind::Trespassed, Some(other))]);
 }
