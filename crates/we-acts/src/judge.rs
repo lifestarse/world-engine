@@ -395,10 +395,11 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
     out
 }
 
+/// The offence a primitive can be: `OFFENCE_OF` of s11 3.5, plus `wear`, which s11 does not list (DECISIONS.md 28).
 fn offence_of(prim: Prim) -> Option<OffenceKind> {
     use Prim::*;
     Some(match prim {
-        Grasp | Carry | Ingest | TransferPossession | Harvest | Break | Cut | Dismantle | Deform => OffenceKind::Stole,
+        Grasp | Carry | Ingest | TransferPossession | Harvest | Break | Cut | Dismantle | Deform | Wear => OffenceKind::Stole,
         Ignite => OffenceKind::Arson,
         Strike | ExertForce | Throw => OffenceKind::Struck,
         Expel | Express | BodyContact => OffenceKind::Insulted,
@@ -434,7 +435,9 @@ pub fn quals(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) 
             }
             who
         } else {
-            if e.mine {
+            // DECISIONS.md 28, not in s11 3.5: wearing takes a thing that is not in the hand (outcome.rs), and
+            // that is a theft like 'grasp'. A held one was taken before.
+            if e.mine || (step.prim == Prim::Wear && e.held) {
                 continue;
             }
             let Some(owner) = e.owner else { continue };

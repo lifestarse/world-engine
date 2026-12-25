@@ -717,7 +717,7 @@ struct HotHours {
 impl crate::oracles::WeatherOracle for HotHours {
     fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<crate::oracles::WeatherSample> {
         let air_c = if at >= self.from && at < self.to { self.hot } else { self.base };
-        Some(crate::oracles::WeatherSample { air_c, rh: 0.5, wind_m_s: 1.0, cloud: 0.3, precip_mm_h: 0.0, snow_mm_h: 0.0 })
+        Some(crate::oracles::WeatherSample { air_c, rh: 0.5, wind_m_s: 1.0, cloud: 0.3, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })
     }
 }
 

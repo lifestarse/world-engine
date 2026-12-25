@@ -4,7 +4,7 @@ use crate::catalog::FamilyId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::TraceKind;
-use we_contracts::keys::{ActorId, PlaceId};
+use we_contracts::keys::{ActorId, PlaceId, TraceKey};
 use we_contracts::scales::Channel;
 use we_contracts::simple::SimpleValue;
 use we_core::time::{Instant, Span};
@@ -43,7 +43,8 @@ pub fn base_life(kind: TraceKind) -> Span {
     }
 }
 
-/// Channel a trace is perceived by.
+/// The sense that finds a trace whose maker gives none (s11 3.11): a smell is smelled, everything else is
+/// seen. A family trace carries the sense of its own trace table instead ('TraceRec.channel').
 pub fn channel_of(kind: TraceKind) -> Channel {
     if kind == TraceKind::Smell {
         Channel::Smell
@@ -79,6 +80,10 @@ pub fn life_of(kind: TraceKind, env: TraceEnv) -> Span {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceRec {
     pub kind: TraceKind,
+    /// The exact trace key (a family key, or the kind's own key for a core trace).
+    pub key: TraceKey,
+    /// The sense that finds it; the coarse kind does not tell it (vomit is 'Other' and is smelled).
+    pub channel: Channel,
     pub by: ActorId,
     pub at: Instant,
     /// None = permanent (family traces).
@@ -105,9 +110,11 @@ impl TraceRec {
 }
 
 /// A trace as an observer may find it.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceSeen {
     pub kind: TraceKind,
+    /// What exactly lies there ("lock_scratches"), for perception to render.
+    pub key: TraceKey,
     pub channel: Channel,
     pub fresh: f64,
 }
@@ -119,14 +126,12 @@ pub struct TraceStore {
 }
 
 impl TraceStore {
-    /// Leave a trace. 'life' None = the lifetime of the kind in this environment; Some(None) = permanent.
+    /// Leave a trace. 'life' None = permanent. The weather does not change the life given here: for the
+    /// lifetime of a kind in an environment pass 'Some(life_of(kind, env))'. A negative life counts as zero.
     #[allow(clippy::too_many_arguments)]
-    pub fn add(&mut self, place: PlaceId, kind: TraceKind, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
-        let life = match life {
-            Some(l) => l.map(|s| if s.is_negative() { Span::ZERO } else { s }),
-            None => Some(life_of(kind, env)),
-        };
-        self.by_place.entry(place).or_default().push(TraceRec { kind, by, at, life, family, extra });
+    pub fn add(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, family: FamilyId, life: Option<Span>, extra: SimpleValue) {
+        let life = life.map(|s| if s.is_negative() { Span::ZERO } else { s });
+        self.by_place.entry(place).or_default().push(TraceRec { kind, key, channel, by, at, life, family, extra });
     }
     /// Drop expired traces and empty places. Traces dated in the future are kept (they are not yet
     /// present, PY-BUG-13 made explicit).
@@ -143,11 +148,11 @@ impl TraceStore {
             .map(|l| l.iter().filter(|t| family.is_none_or(|f| &t.family == f)).filter_map(|t| t.fresh(now).map(|f| (t.clone(), f))).collect())
             .unwrap_or_default()
     }
-    /// (kind, channel, freshness) of the traces present at a place.
+    /// (kind, exact key, channel, freshness) of the traces present at a place.
     pub fn present(&self, place: PlaceId, now: Instant) -> Vec<TraceSeen> {
         self.by_place
             .get(&place)
-            .map(|l| l.iter().filter_map(|t| t.fresh(now).map(|fresh| TraceSeen { kind: t.kind, channel: channel_of(t.kind), fresh })).collect())
+            .map(|l| l.iter().filter_map(|t| t.fresh(now).map(|fresh| TraceSeen { kind: t.kind, key: t.key.clone(), channel: t.channel, fresh })).collect())
             .unwrap_or_default()
     }
     pub fn len(&self) -> usize {

@@ -255,6 +255,7 @@ impl EngineConfig {
                 cloud: 0.4,
                 precip_mm_h: 0.0,
                 snow_mm_h: 0.0,
+                fog: false,
             }),
             bare_lux: Some(BARE_LUX),
             ..EngineConfig::default()

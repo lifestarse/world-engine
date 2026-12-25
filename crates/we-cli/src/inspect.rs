@@ -237,8 +237,8 @@ fn planet<S: EventStore>(e: &Engine<S>) -> Value {
 
 /// The sky at a point now: season and calendar (`we_world::stage::calendar_view` with a kept
 /// calendar) and the facade's sky query `GodView::sky_at` (the sun from the planet's ephemeris,
-/// moons and eclipses, the weather oracle's cloud, the engine's outdoor light `lux` and the full
-/// sky model's `lux_sky`). A bare world has no sun; it reports its constant light.
+/// moons and eclipses, the weather oracle's cloud, and the engine's outdoor light `lux` from sun,
+/// moons and stars under cloud and fog). A bare world has no sun; it reports its constant light.
 fn sky<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64)) -> Value {
     let now = e.now();
     let (season, doy, year) = we_world::stage::calendar_view(now, Some(lat), true);
@@ -262,7 +262,6 @@ fn sky<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64)) -> Value {
         "moons": s.view.as_ref().map(|v| val(&v.moons)),
         "sun_obscured": s.view.as_ref().map(|v| v.sun_obscured),
         "lux": s.lux,
-        "lux_sky": s.lux_sky,
         "light": s.lux.map(|l| val(&we_world::stage::light_view(l))),
         "is_day": s.lux.map(|l| l >= DAY_LUX),
     });

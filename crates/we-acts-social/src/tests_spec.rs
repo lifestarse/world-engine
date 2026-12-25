@@ -815,6 +815,7 @@ mod contract_spec {
                 SocEffect::Move { who: p(1), cls: "walk".into(), metres: 3.0, target: Some(Ent::Place(we_core::id::PlaceId(9))), up_m: 0.0, finished: false },
                 SocEffect::State { who: Ent::Item(ItemId(3)), key: "broken".into(), on: true, vals: Vals::new() },
                 SocEffect::State { who: Ent::Item(ItemId(3)), key: "spoiled".into(), on: true, vals: Vals::new() },
+                SocEffect::State { who: Ent::Item(ItemId(3)), key: "marked".into(), on: true, vals: Vals::new() },
                 SocEffect::State { who: Ent::Place(we_core::id::PlaceId(9)), key: "festive".into(), on: true, vals: Vals::new() },
                 SocEffect::Made { by: p(1), spec: "text".into(), on: Some(Ent::Item(ItemId(3))), vals: Vals::new() },
                 SocEffect::Made { by: p(1), spec: "figurine".into(), on: None, vals: Vals::new() },
@@ -824,7 +825,7 @@ mod contract_spec {
         let mut ids = SeqIds::default();
         let low = ctx_lower(&o, &mut ids, Some(we_core::id::PlaceId(9)));
         let e = &low.effects;
-        assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Heard)), "{e:?}");
+        assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Heard && source.from == Some(p(2)))), "{e:?}");
         assert!(e.iter().any(|x| matches!(x, Effect::Learn { source, .. } if source.kind == MemorySource::Inferred)));
         assert!(e.iter().any(|x| matches!(x, Effect::Need { need: NeedKey::Hunger, delta: 12, .. })));
         assert_eq!(e.iter().filter(|x| matches!(x, Effect::Move { .. })).count(), 1);
@@ -832,13 +833,17 @@ mod contract_spec {
         assert!(e.iter().any(|x| matches!(x, Effect::PlaceState { .. })));
         assert!(e.iter().any(|x| matches!(x, Effect::Text { op: TextOp::Write, .. })));
         assert!(e.iter().any(|x| matches!(x, Effect::ItemMade { at, spec, .. } if at.0 == 9 && (spec.mass_kg - MADE_MASS_KG).abs() < 1e-12)));
-        // Kept: unknown need, the unfinished move, the item state with no contract scale.
-        assert_eq!(low.kept.len(), 3, "{:?}", low.kept);
+        // "spoiled" is the closed scale's Broken, as in we_acts::lower.
+        assert_eq!(e.iter().filter(|x| matches!(x, Effect::ItemState { to: ItemState::Broken, .. })).count(), 2, "{e:?}");
+        // REQ-ACTS-2: an open key goes to the entity-state store.
+        assert!(e.iter().any(|x| matches!(x, Effect::EntityState { entity: Ent::Item(ItemId(3)), to, .. } if to.as_str() == "marked")), "{e:?}");
+        // Kept: unknown need, the unfinished move.
+        assert_eq!(low.kept.len(), 2, "{:?}", low.kept);
         // Lossless: total rows accounted for.
         assert_eq!(low.effects.len() + low.kept.len(), o.effects.len());
         // Without a place the figurine is kept.
         let low2 = ctx_lower(&o, &mut SeqIds::default(), None);
-        assert_eq!(low2.kept.len(), 4);
+        assert_eq!(low2.kept.len(), 3);
     }
 
     #[test]
@@ -872,8 +877,64 @@ mod contract_spec {
         assert_eq!(low2.kept.len(), 1);
         // Determinism: same ids in, same lowering out.
         assert_eq!(ctx_lower(&o, &mut SeqIds::starting_at(40, 7), None), low);
-        // Context-free lowering still keeps all of them and starts nothing.
+        // Context-free lowering keeps all of them and starts nothing.
         assert!(lower_outcome(&o).started.is_none());
+    }
+
+    #[test]
+    fn stress_mood_lowers_and_moves_stress() {
+        // spec-mind-perc:F1: a family stress row reaches mood.stress_add (it used to be kept).
+        let o = Outcome { effects: vec![SocEffect::Mood { who: Ent::Actor(p(1)), axis: MoodAxis::Stress, delta: 250 }], ..Outcome::default() };
+        let low = lower_outcome(&o);
+        assert!(low.kept.is_empty(), "{:?}", low.kept);
+        assert_eq!(low.effects, vec![Effect::Mood { who: PersonId(1), axis: we_contracts::scales::MoodAxis::Stress, delta: 250 }]);
+        let mut minds: BTreeMap<PersonId, we_mind::MindState> = [(PersonId(1), we_mind::MindState::fresh(we_core::id::WorldSeed(1), PersonId(1), 0))].into_iter().collect();
+        let mut econs: BTreeMap<PersonId, we_mind::Econ> = BTreeMap::new();
+        let mut accounts = we_mind::person::money::Accounts::default();
+        let mut ties = we_mind::TieBook::default();
+        let mut obl = we_mind::ObligationStore::default();
+        let mut st = we_mind::MindStores { minds: &mut minds, econs: &mut econs, accounts: &mut accounts, ties: &mut ties, obligations: &mut obl };
+        let cfg = we_mind::MindConfig::default();
+        apply_mind(&low, None, &mut st, 0, we_core::id::WorldSeed(1), &we_mind::person::ties::NoBases, 1440, &cfg).unwrap();
+        assert!(minds[&PersonId(1)].stress_at(0, &cfg.mood) > 0);
+    }
+
+    #[test]
+    fn owner_rows_lower_to_item_owner() {
+        // REQ-ACTS-2: an owner change becomes the Space-owned ItemOwner effect (it used to be kept).
+        let o = Outcome { effects: vec![SocEffect::Owner { item: Ent::Item(ItemId(4)), to: Some(p(2)) }, SocEffect::Owner { item: Ent::Item(ItemId(5)), to: None }], ..Outcome::default() };
+        let low = lower_outcome(&o);
+        assert!(low.kept.is_empty(), "{:?}", low.kept);
+        assert_eq!(low.effects, vec![Effect::ItemOwner { item: ItemId(4), to: Some(p(2)) }, Effect::ItemOwner { item: ItemId(5), to: None }]);
+        assert!(low.effects.iter().all(|e| e.owner() == StoreOwner::Space));
+    }
+
+    #[test]
+    fn traces_keep_their_exact_key() {
+        // REQ-TRACEKEY: the family key survives next to the coarse kind; a key that is no TraceKey is kept.
+        let pl = Some(we_core::id::PlaceId(4));
+        let tr = |kind: &str| Trace { place: pl, kind: kind.into(), on: None, by: p(1), fade_min: 60.0, strength: 1.0, meaning: None };
+        let o = Outcome { traces: vec![tr("lock_scratches"), tr("smoke_smell"), tr("Not A Key")], ..Outcome::default() };
+        let low = lower_outcome(&o);
+        use we_contracts::effect::TraceKind;
+        use we_contracts::scales::Channel;
+        let laid: Vec<_> = low.effects.iter().map(|e| match e {
+            Effect::Trace { kind, key, channel, .. } => (*kind, key.as_str(), *channel),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(laid, [(TraceKind::Debris, "lock_scratches", Channel::Sight), (TraceKind::Smell, "smoke_smell", Channel::Smell)]);
+        assert_eq!(low.kept_traces.len(), 1);
+        assert_eq!(low.kept_traces[0].kind, "Not A Key");
+    }
+
+    #[test]
+    fn lowering_takes_the_contract_id_allocator() {
+        // REQ-ACTS-2: one allocator type for the world, we_acts::lower and the families.
+        let o = Outcome { process: Some(ProcessState { cls: "violence.guard".into(), actor: p(1), target: None, seconds: 90.0, done_m: 0.0, total_m: 0.0, finished: false, passive: false }), ..Outcome::default() };
+        let mut ids: we_contracts::effect::SeqIds = we_contracts::effect::SeqIds::starting_at(1, 5);
+        let low = ctx_lower(&o, &mut ids, None);
+        assert_eq!(low.started.map(|p| p.0), Some(5));
+        assert_eq!(we_contracts::effect::IdSource::process(&mut ids).0, 6);
     }
 
     #[test]
@@ -983,9 +1044,51 @@ mod staging_spec {
     }
 
     #[test]
+    fn generic_traces_name_the_actor_or_nobody() {
+        // C5: with no Myself entity and no core effect naming the actor, no trace is laid (it used to
+        // name person 0). REQ-TRACEKEY: the class's exact key survives.
+        use we_acts::ActEffect;
+        let fam = SocialFamily::talk().unwrap();
+        let pl = plan("talk_society.hug");
+        let keys: Vec<&str> = fam.meta(&pl.frame.cls).unwrap().traces.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["scent_transfer"]);
+        let bare = Facts::human();
+        let mut out = Vec::new();
+        fam.outcome_extra(&pl, Degree::Success, &bare, &mut out);
+        assert!(out.is_empty(), "{out:?}");
+        let mut out = vec![ActEffect::Wait { who: p(7), seconds: 1.0 }];
+        fam.outcome_extra(&pl, Degree::Success, &bare, &mut out);
+        assert!(out.iter().any(|e| matches!(e, ActEffect::Trace { by, key, .. } if *by == p(7) && key.as_str() == "scent_transfer")), "{out:?}");
+        let mut out = Vec::new();
+        fam.outcome_extra(&pl, Degree::Success, &facts(p(3)), &mut out);
+        assert!(out.iter().any(|e| matches!(e, ActEffect::Trace { by, .. } if *by == p(3))), "{out:?}");
+        assert!(!out.iter().any(|e| matches!(e, ActEffect::Trace { by, .. } if *by == p(0))), "{out:?}");
+    }
+
+    #[test]
+    fn hooks_without_an_actor_find_no_staging() {
+        // C5: a frame that names no actor used to read person 0's staged act.
+        use crate::motion::*;
+        let fam = SocialFamily::motion().unwrap();
+        let mut zone = PEnt::new(EntKind::Zone, Ent::Item(ItemId(1))).at(10.0);
+        zone.depth_m = Some(2.0);
+        zone.flow_ms = Some(0.2);
+        zone.crossing_m = Some(20.0);
+        let x = MFacts::new(MActor::human(p(0))).with(zone);
+        let s = Staged::Motion { f: MFrame::new(MCls::Ford, p(0)).dest(Ent::Item(ItemId(1))), x, roll: rc("motion", "ford") };
+        assert!(s.refusal().is_some());
+        let c = fam.stage(s).unwrap();
+        let r = fam.judge_extra(&plan(c.as_str()), &Facts::human(), &ActRuling::allow()).unwrap();
+        assert!(r.ok, "{r:?}");
+        assert!(fam.staged(p(0), &c).is_some());
+    }
+
+    #[test]
     fn lower_act_maps_expressible_rows() {
         use we_acts::ActEffect;
-        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
+        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "item:t2".into(), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
+        // A heard fact has a teller, which 'Learn' cannot name: it stays in the typed outcome.
+        assert!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() }).is_none());
         assert!(matches!(crate::family::lower_act(&SocEffect::State { who: Ent::Item(ItemId(2)), key: "broken".into(), on: true, vals: Vals::new() }), Some(ActEffect::StateChange { .. })));
         assert!(crate::family::lower_act(&SocEffect::Time { who: p(1), seconds: 3.0 }).is_none());
     }
