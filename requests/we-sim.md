@@ -257,6 +257,12 @@ Still open (new):
     with a test that a purchase costs more in a drought and follows the configured elasticity. Owner decision first: the
     share of the grain factor that reaches the price of a meal (at the default elasticity -0.3 a loss of half the
     harvest gives a factor of 10.08, while food is about 13 % of income). Moves goldens.
+40. OPEN - we-sim (follows from DECISIONS 24, off-screen clocks; found by reading, not run): a prisoner on an Active
+    site is no actor of the NPC loop (`agents::actors`), so `plan.busy_until` stands still for the whole custody.
+    `law::free` does not move it, so after the release the NPC loop acts out the days in prison one by one, with their
+    hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
+    midnight of `law::step`, with a test like `polity` `a_discharged_soldier_brings_no_hunger_home`. Moves goldens
+    of windows with a release.
 
 
 ## Integration v3, chunk r1-hazards-places: goldens (2026-12-24)
@@ -338,5 +344,5 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts
   from the `.y1` state and can move with them. The people of a site out of focus also carry other clocks now:
   `plan.busy_until`, the anchors of their needs and the agenda go along with every advance, not only with a fold
-  (`daily::pass_off_screen`), so any key whose window has a Background or Statistical site with people moves, and
-  after a skip the NPCs of the home site act from its end on instead of acting the skipped hours out again.
+  (`daily::pass_off_screen`), so any key whose window has a Background or Statistical site with people moves, and so
+  does one in which a war ends and soldiers are discharged. After a skip the NPCs of the home site act from its end on instead of acting the skipped hours out again.

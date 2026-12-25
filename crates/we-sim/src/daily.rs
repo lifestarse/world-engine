@@ -753,27 +753,28 @@ pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
             s.daily_done = t;
         }
     }
+    // The clocks go first, for who dies in the fold up to the death: like in the slices of an advance.
+    let last: Vec<(PersonId, Instant)> = st.people.iter().map(|(id, p)| (id, p.core.dies.min(to))).collect();
+    for (pid, t) in last {
+        pass_off_screen(st, pid, t);
+    }
     out.extend(settle_deaths(st, to));
-    let pids: Vec<PersonId> = st.people.keys().collect();
-    for pid in pids {
-        let Some(p) = st.people.get_mut(pid) else { continue };
-        if !p.core.alive {
-            continue;
-        }
+    for (_, p) in st.people.iter_mut().filter(|(_, p)| p.core.alive) {
         p.cursor = p.cursor.max(to);
-        pass_off_screen(st, pid, to);
     }
     out
 }
 
-/// \[NEW\] The hours up to `to` went by for a person without a decision of the NPC loop: a fold, or a
-/// slice in which the site was not Active. The personal clock (`plan.busy_until`) moves up to `to`, so
-/// these hours are never acted out again when the site returns to focus: their days are settled, and a
-/// panic of their last night would be read in every one of them. An action that ends later goes on. The
+/// \[NEW\] The hours up to `to` went by for a person without a decision of the NPC loop: a fold, a
+/// slice in which the site was not Active, or the service of a soldier up to the discharge
+/// (`polity::refresh`), on a site of any level of detail. The personal clock (`plan.busy_until`) moves
+/// up to `to`, so these hours are never acted out again when the site returns to focus: their days are
+/// settled, and a panic of their last night would be read in every one of them. An action that ends later goes on. The
 /// anchors of the needs move by the same minutes: off screen the person was fed, watered and slept
 /// (w1 3.15 e), so nobody comes back with the hunger of the whole skip. Whom a scene holds lives these
-/// hours in it: the scene gives the clock back at the release.
-fn pass_off_screen(st: &mut WorldState, pid: PersonId, to: Instant) {
+/// hours in it: the scene gives the clock back at the release. A child born in a missed day
+/// (`advance_timed`) passes the hours since its birth the same way.
+pub(crate) fn pass_off_screen(st: &mut WorldState, pid: PersonId, to: Instant) {
     let to = to.minute().0;
     let Some(p) = st.people.get_mut(pid) else { return };
     let old = p.plan.busy_until;
@@ -788,13 +789,13 @@ fn pass_off_screen(st: &mut WorldState, pid: PersonId, to: Instant) {
     st.schedule_wake(pid, Some(old));
 }
 
-/// `pass_off_screen` for everybody whose site the NPC loop does not run (Background, Statistical), at
-/// the world clock. It depends only on the clock, so not on how an advance is split.
-fn pass_unwatched(st: &mut WorldState) {
-    let now = st.now;
+/// `pass_off_screen` up to `to`, the end of a slice, for everybody whose site the NPC loop does not run
+/// (Background, Statistical). It runs before the deaths of the slice are settled. Every death falls on the
+/// end of a slice, however the advance is split, so the clock of the dead stops there too (w1 6.1).
+fn pass_unwatched(st: &mut WorldState, to: Instant) {
     let ids: Vec<PersonId> = st.people.iter().filter(|(_, p)| st.sites.get(p.core.site).is_some_and(|s| s.lod < Lod::Active)).map(|(id, _)| id).collect();
     for pid in ids {
-        pass_off_screen(st, pid, now);
+        pass_off_screen(st, pid, to);
     }
 }
 
@@ -852,7 +853,8 @@ pub fn fold_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec
 /// be stamped with the end of the call, a whole year in a long skip). After the fold, and before any
 /// NPC turn, it settles the local days a site missed up to the clock; their events keep the instants
 /// of their days. The personal clocks of the people nobody simulates in detail go along with the world
-/// clock (`pass_unwatched`), so whoever returns to focus acts from the present on.
+/// clock (`pass_unwatched`), so whoever returns to focus acts from the present on; so does a child born in
+/// a missed day.
 pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, until: Instant) -> SimResult<Vec<(Instant, SimEvent)>> {
     if until < st.now {
         return Err(bad("until", "the clock never moves back"));
@@ -863,7 +865,15 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
     // person over hours the NPC turns of this call have already run (w1 6.1).
     if st.now < until {
         let now = st.now;
-        out.extend(catch_up_timed(st, or, now));
+        let missed = catch_up_timed(st, or, now);
+        // A child born in a missed day starts its personal clock at that day's midnight, on a site the
+        // NPC loop runs again: it passed the days since then off screen, like everybody else.
+        for (_, e) in &missed {
+            if let SimEvent::PersonBorn { who, .. } = e {
+                pass_off_screen(st, *who, now);
+            }
+        }
+        out.extend(missed);
     }
     while st.now < until {
         // Fixed boundaries: local-day starts and natural-death instants (so nobody acts after dying,
@@ -877,11 +887,11 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
             carry = stamp(&e, now, t, carry);
             out.push((carry, e));
         }
+        pass_unwatched(st, t);
         out.extend(catch_up_timed(st, or, t));
         out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
         out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
         st.now = t;
-        pass_unwatched(st);
     }
     Ok(out)
 }
@@ -1092,11 +1102,16 @@ mod off_screen_clock_tests {
         st.people.iter().filter(|(_, p)| p.core.alive).map(|(id, p)| (id, age(p))).collect()
     }
 
-    /// A day in focus, then a skip in the given steps with every site at `lod`.
-    fn skipped(or: &WorldOracles, lod: Lod, steps: &[i64]) -> (WorldState, BTreeMap<PersonId, [i64; 5]>) {
+    /// A day in focus, then a skip in the given steps with every site at `lod`. With `dies` the lifespan
+    /// of that person ends so many minutes into the skip.
+    fn skipped(or: &WorldOracles, lod: Lod, steps: &[i64], dies: Option<(PersonId, i64)>) -> (WorldState, BTreeMap<PersonId, [i64; 5]>) {
         let (mut st, _) = world(44, or);
         advance_minutes(&mut st, or, &mut NoExecutor, 1440).expect("a day in focus");
         let before = needs(&st);
+        if let Some((pid, m)) = dies {
+            let at = st.now.saturating_add(Span::minutes(m));
+            st.people.get_mut(pid).expect("p").core.dies = at;
+        }
         for site in [site_a(), site_b()] {
             st.set_site_lod(site, lod).expect("lod");
         }
@@ -1115,7 +1130,7 @@ mod off_screen_clock_tests {
                 let case = format!("{lod:?}, fold beyond {max_catchup_days} days");
                 let mut or = oracles(true);
                 or.cfg.max_catchup_days = max_catchup_days;
-                let (mut st, before) = skipped(&or, lod, &[1440 * 40]);
+                let (mut st, before) = skipped(&or, lod, &[1440 * 40], None);
                 let back = st.now;
                 let after = needs(&st);
                 assert!(after.keys().any(|pid| before.contains_key(pid)), "{case}: somebody lives through the skip");
@@ -1170,18 +1185,114 @@ mod off_screen_clock_tests {
         assert_eq!(clock(&st, free).0, st.now.minute().0);
     }
 
+    /// A child born in a missed day of a Statistical site, which the next advance settles, does not act
+    /// out the days between its birth and the clock.
+    #[test]
+    fn a_child_born_in_a_missed_day_acts_from_the_present_on() {
+        use crate::det::{stream, D_VITAL};
+        use crate::state::Relation;
+        use we_contracts::scales::Sex;
+        let or = oracles(true);
+        // the same world without NPC turns shows the clock a child starts from
+        let mut still = oracles(true);
+        still.cfg.step_limit = 0;
+        let mut tried = 0;
+        for seed in 1..400 {
+            let (mut st, ids) = world(seed, &or);
+            let (father, mother) = (ids[0], ids[1]);
+            for (pid, sex, relation, head) in [(father, Sex::Male, Relation::Head, None), (mother, Sex::Female, Relation::Wife, Some(father))] {
+                let core = &mut st.people.get_mut(pid).expect("parent").core;
+                (core.sex, core.relation, core.head) = (Some(sex), Some(relation), head);
+            }
+            // a birth on one of the next 60 days, by the dice of `vital::births`
+            let s = st.sites.get(site_a()).expect("a");
+            let clock = s.clock(st.epoch);
+            let p_day = crate::vital::BIRTHS_PER_WOMAN_YEAR * f64::from(s.day_min) / we_core::time::MINUTES_PER_YEAR as f64;
+            let today = clock.local(st.now).day.0;
+            let dice = stream(st.seed, D_VITAL).sub(mother);
+            let Some(day) = (today..today + 60).find(|d| dice.sub(*d).unit("birth") < p_day) else { continue };
+            tried += 1;
+
+            for site in [site_a(), site_b()] {
+                st.set_site_lod(site, Lod::Statistical).expect("lod");
+            }
+            // the skip ends in the middle of the fourth day after the birth
+            let back = clock.day_start(LocalDay(day + 4)).saturating_add(Span::minutes(600));
+            advance(&mut st, &or, &mut NoExecutor, back).expect("skip");
+            st.set_site_lod(site_a(), Lod::Active).expect("lod");
+            let born = |ev: &[SimEvent]| ev.iter().find_map(|e| match e { SimEvent::PersonBorn { who, mother: m, .. } if *m == mother => Some(*who), _ => None }).expect("a birth in the missed days");
+
+            let mut quiet = st.clone();
+            let ev = advance_minutes(&mut quiet, &still, &mut NoExecutor, 60).expect("advance");
+            let child = born(&ev);
+            let p = quiet.people.get(child).expect("child");
+            assert!(p.core.alive && p.core.born < back, "seed {seed}");
+            assert_eq!(p.plan.busy_until, back.minute().0, "seed {seed}: the clock of the child");
+            assert_eq!(needs(&quiet)[&child], [0; 5], "seed {seed}: fed and slept off screen since the birth");
+            assert!(quiet.agenda.iter().any(|w| (w.0, w.1, w.2) == (back, crate::state::PHASE_WAKE, child.0)), "seed {seed}: it wakes at the clock");
+
+            let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 600).expect("advance");
+            assert_eq!(born(&ev), child, "seed {seed}");
+            for e in &ev {
+                let SimEvent::Action { actor, verb, start, .. } = e else { continue };
+                assert!(*start >= back, "seed {seed}: {actor:?} starts {verb:?} at {start:?}, before the return at {back:?}");
+            }
+            if tried == 3 {
+                break;
+            }
+        }
+        assert!(tried > 0, "a birth in the missed days");
+    }
+
     /// The clocks of the people off screen do not depend on how the skip is split (w1 6.1).
     #[test]
     fn a_split_skip_brings_the_same_people_back() {
         let or = oracles(true);
         for lod in [Lod::Background, Lod::Statistical] {
             let run = |steps: &[i64]| {
-                let (mut st, _) = skipped(&or, lod, steps);
+                let (mut st, _) = skipped(&or, lod, steps, None);
                 st.set_site_lod(site_a(), Lod::Active).expect("lod");
                 advance_minutes(&mut st, &or, &mut NoExecutor, 600).expect("advance");
                 st.fingerprint().expect("fp")
             };
             assert_eq!(run(&[1440 * 20]), run(&[1440 * 5 + 77, 1440 * 15 - 77]), "{lod:?}");
+        }
+    }
+
+    /// Nor do those of a person who dies in the skip, here ten minutes after the split point: the
+    /// clock, the needs and the wake-up stop at the death, in a slice as in a fold.
+    #[test]
+    fn a_split_skip_leaves_the_same_dead_behind() {
+        let who = world(44, &oracles(true)).1[2];
+        let (split, dies) = (1440 * 5 + 77, 1440 * 5 + 87);
+        for lod in [Lod::Background, Lod::Statistical] {
+            for max_catchup_days in [5, 400] {
+                let case = format!("{lod:?}, fold beyond {max_catchup_days} days");
+                let mut or = oracles(true);
+                or.cfg.max_catchup_days = max_catchup_days;
+                let run = |steps: &[i64]| {
+                    let (st, _) = skipped(&or, lod, steps, Some((who, dies)));
+                    let p = st.people.get(who).expect("p");
+                    let death = p.core.dies;
+                    assert!(!p.core.alive, "{case}");
+                    assert_eq!(st.now.since(death).as_minutes_floor(), 1440 * 20 - dies, "{case}: dead of the lifespan");
+                    // no daily boundary moves the clock between the split point and the death
+                    let cut = death.saturating_add(Span::minutes(split - dies));
+                    assert!(st.sites.values().all(|s| s.clock(st.epoch).days_between(cut, death).next().is_none()), "{case}");
+                    assert_eq!(p.plan.busy_until, death.minute().0, "{case}");
+                    let x = &p.ext;
+                    let wakes: Vec<Instant> = st.agenda.iter().filter(|w| (w.1, w.2) == (crate::state::PHASE_WAKE, who.0)).map(|w| w.0).collect();
+                    assert_eq!(wakes, [death], "{case}");
+                    ([x.last_meal, x.last_drink, x.woke, x.last_wash, x.last_talk], st.fingerprint().expect("fp"))
+                };
+                let (whole, parts) = (run(&[1440 * 20]), run(&[split, 1440 * 20 - split]));
+                assert_eq!(whole.0, parts.0, "{case}");
+                // How many days are folded depends on the split (a fold steps no bodies), so the whole
+                // state is compared without one.
+                if max_catchup_days == 400 {
+                    assert_eq!(whole.1, parts.1, "{case}");
+                }
+            }
         }
     }
 }
