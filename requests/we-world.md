@@ -131,8 +131,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 ## Integration v3: act registry cache (spec-acts ACTS-10)
 
 - RESOLVED: the act families, their merged catalogue and the free classes are built once per engine (`dispatch::ActsSetup`, held as an `Arc` on the `Engine`, built at genesis and on open; a failed build is `GenesisError::Acts`). Tests `a_free_act_reads_the_family_state_of_the_engine_registry`, `free_acts_leave_no_state_in_the_cached_adapters`.
-- OPEN (tracked here, owner: whoever wires family staging or the land store): the second half of ACTS-10. The cache is never serialized, so it is sound only while the adapters keep nothing past one act. Today nothing in the world stages typed facts, drains residues, takes social typed runs, or calls `MaterialFamily::daily_to`, so the adapters stay empty. When that is wired, the `LandStore` (and any staging that outlives one act) must move into `WorldState` and the snapshot, with the adapter loaded from it (`set_land_store`) before an act and read back after it. Until then the dispatcher checks `ActsSetup::held_state` after every free act and records the gap `world.dispatch.held_state` if an adapter keeps anything.
-- OPEN: C1 props (`props: Vec::new()` in `act_facts` / `dispatch_free_in`) and we-acts `advance_processes` in the world loop are assigned to the acts-thing-props and acts-processes chunks.
+- OPEN (tracked here, owner: whoever wires family staging or the land store): the second half of ACTS-10. The cache is never serialized, so it is sound only while the adapters keep nothing past one act. Typed staging, residues and social outcomes are wired (dispatch/typed.rs, dispatch/residue.rs `drain_residue` and `drain_errors`, dispatch/social.rs `settle_social` with `take_outcome`): facts are staged right before an attempt and taken out right after it. Still open is only the land store: land acts are not staged (dispatch/typed.rs returns an error for the LAND family) and nothing calls `MaterialFamily::daily_to`. When that is wired, the `LandStore` must live in `WorldState` and the snapshot, with the adapter loaded from it (`set_land_store`) before an act and read back after it (requests/we-acts.md, Integration v2, requests 1 and 2). The dispatcher checks `ActsSetup::held_state` after every free act and after the long acts advance, and records the gap `world.dispatch.held_state` if an adapter keeps anything.
+- RESOLVED (requests/_external-review.md C1): `thing_facts` builds the props of things from the item record, and `Engine::advance_acts` advances the long acts through `ActsStore::advance_processes_of` (tests in tests/long_acts.rs). Persons and places named by roles get only the props of the state an act left on them (`role_entity`), none of their own.
 
 ## Integration v3 status (2026-12-21)
 
@@ -181,10 +181,111 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   planetary tier runs (the 999-year window of seeds 1 and 2 has no weather, hazard or polity rows), and only
   `settle_deaths` acts, so all 8 persons die. The +1000 y matrix keys pin this thin end state. Fix belongs to
   we-sim (Statistical tier) / we-world (`Engine::long_skip`); the matrix window then needs Rollup and tier events.
-- OPEN: ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release. Debug and
-  release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
-  it, and no aarch64 machine was available.
+- OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.
+  Debug == release is covered by the `default` and `release-goldens` stages of `scripts/check.sh`, which compare
+  against the same json (checked by hand before; release-goldens passed through
+  the script on 99de8ab, 2026-12-25, in 194 s, compilation included).
+  There is no CI service, so the script has to be started. No aarch64 machine was available for the other match.
 
+## Full test run: gaps outside scripts/check.sh
+
+- OPEN: ARCHITECTURE.md 11 plans `#[ignore]` wall-clock budget tests for planet generation, one simulated day of
+  a 500-person settlement and a 20-fighter moment. None exists and no budget numbers are set. The only budget
+  test is `performance_targets` in we-sky, so a passing `ignored` stage says nothing about these three. The
+  DECISIONS.md item 10 target (2,000 people, 1 year, under 60 s) has no benchmark test either (item 10 above).
+- OPEN, needs a clippy run: ARCHITECTURE.md 11 plans clippy bans on `std::time::SystemTime::now` and
+  `std::env::var`, but clippy.toml has neither. Add both to `disallowed-methods`, with a justified allow in the
+  test code that uses them (`tests/common/mod.rs`, `tests/check_script.rs`), and then drop the "planned but not
+  yet" wording from ARCHITECTURE.md 11.
+- OPEN, needs a decision by the owner: ARCHITECTURE.md 11 and crates/README.md (the section on `scripts/check.sh`)
+  say to run `cargo fmt --check` by hand, but the tree fails it before any new change: 549 of the 612 `.rs` files,
+  in all 23 crates, differ from the default style (counted with `rustfmt --check -l`,
+  rustfmt 1.11.0, edition 2021; the repo has no rustfmt.toml). Until this is settled, a failing `cargo fmt --check`
+  says nothing about the change under test. Options:
+  - one format-only commit for the whole workspace, made when no other branch is open (it touches almost every file
+    and would conflict with parallel branches); after it the check can become a stage of `scripts/check.sh`;
+  - a rustfmt.toml close to the style in use. It does not replace the format commit: `max_width` 100, 110 or 120,
+    each with and without `use_small_heuristics = "Max"`, still left 522 to 565 files different (tried when 545 of 610 differed);
+  - drop the `cargo fmt --check` step from ARCHITECTURE.md 11, crates/README.md and the header of
+    `scripts/check.sh`.
+
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- CHANGED: opening a save with a changed configuration commits a snapshot with the `Resumed` row, and a rollback to
+  a save point of another configuration commits one with the `RolledBack` row. Before, the current snapshot kept
+  the old configuration, so an unclosed save replayed the later rows under it. Tests in tests/persist.rs:
+  `a_changed_config_is_stored_when_the_save_is_opened_with_it`,
+  `a_rollback_to_a_save_point_of_another_config_stores_the_config_of_the_engine`. If the commit of the
+  `RolledBack` row fails (`RollbackError::Commit`), the snapshot stays due and the retry before the next input
+  writes it. Tests in src/persist.rs:
+  `the_retry_of_a_failed_rollback_commit_stores_the_config_of_the_engine`,
+  `a_due_snapshot_with_the_largest_row_limit_does_not_overflow_the_row_count`.
+- CHANGED: `Engine::open` compares the derived home site and genesis year with those of the save. A `sim` override
+  that moves them is refused with `LoadError::WorldKeys`; the same difference under the saved `sim` is
+  `LoadError::Drift`. Test: `a_save_whose_home_or_year_is_derived_differently_is_refused` (src/persist.rs).
+- CHANGED: an engine from `Engine::open_read_only` refuses a rollback (`StoreError::ReadOnly`) before the rewind.
+  Test: `a_read_only_engine_refuses_a_rollback_before_the_rewind` (src/persist.rs).
+- RESOLVED (branch fix/r1-effects-contract): `Versions.data` is `we_core::data::data_hash` over every embedded data file
+  (`EMBEDDED_DATA` in crates/we-world/src/engine.rs), no longer a constant bumped by hand (ARCHITECTURE.md 10.1). Tests in
+  src/engine.rs: `the_data_stamp_covers_every_data_file` (a changed text changes the stamp, and a data file outside the list
+  fails the test) and `a_save_of_other_data_tables_is_refused` (`VersionMismatch`).
+
+## Integration v3 round 1 (branch fix/r1-effects-contract)
+
+- DONE, decided by the spec: s09 LIGHT_OF gives a room `Light::Window` and a workplace `Light::Indoor`, so `places.rs` takes the class
+  from `we_space::graph::light_of`. Homes have `DF_WINDOW` (2 %) and workplaces `DF_INNER` (0.2 %), and acts, observation and scene
+  share this through `lux_at`. Still OPEN: the factor of the actual building (w1 3.18.4 `daylight.of_build`, else `typical()` 0.01369)
+  instead of the [unverified] constant `DF_WINDOW`.
+- DONE: a long act that stops unfinished, by the re-check of `advance_acts` or by `interrupt_acts_of`, drops its attended work from
+  the residue router (`Engine::settle_long_act`; test `a_staged_long_act_stopped_by_the_re_check_leaves_no_residue`).
+- DONE: one outdoor light. The scene environment, the observation, the acts, `GodView::sky_at` and the wild patches all read the full
+  sky model of `we_sky::light` (w1 3.27: sun, moons and stars under cloud and fog; `Engine::outdoor_lux`, `we_sim::sky::lux_at`). The
+  sun-only formula of we-sim and `SkySample.lux_sky` are gone; `WeatherSample` carries `fog`.
+- DONE: the held residue of a long act that lands between two moments reaches the open scenes (`Engine::with_open_gear`; test
+  `a_loaf_eaten_by_a_staged_long_act_leaves_the_scene`).
+- DONE: a held food state lands as the change the act was planned to make, on the food as it is by then (`Engine::land_food`,
+  `ActsExt.planned_from`), so food spoiled, cooked or cut in between stays so. Tests in dispatch/residue.rs:
+  `food_spoiled_while_it_chills_stays_spoiled`, `food_cooked_while_it_chills_stays_cooked`,
+  `a_later_food_state_of_an_act_follows_its_first`, `a_food_change_is_rebased_on_the_food_of_now`.
+- DONE: a thing a role names is in reach only where it is (`Engine::item_reach`; DECISIONS 28), at the start of an act and in its
+  re-checks. In a scene the scene's copy of the thing decides who has it. Tests: `a_thing_is_in_reach_only_at_the_actors_place`,
+  `a_cloak_carried_out_while_dressing_stays_with_the_taker`, `a_thing_is_in_reach_where_the_scene_has_it`.
+- DONE: a free act outside the scenes, and the acts, link effects and end of one scene, bring the things of every other open scene
+  in step (`Engine::with_open_gear`; DECISIONS 28). Tests: `a_thing_an_outsider_carried_off_is_out_of_reach_of_the_scene`,
+  `a_thing_laid_down_elsewhere_does_not_come_back_with_its_bearer`,
+  `a_thing_laid_down_in_another_scene_does_not_come_back_with_its_bearer`,
+  `a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_scenes`.
+- DONE: `fetch` (move_self > grasp) takes a thing at another place: its reach is taken from the place an earlier `move_self` of the
+  same plan leads to (`Engine::reach_along`), at the start of the act and in its re-checks. Tests:
+  `fetch_takes_the_thing_at_the_place_it_goes_to`, `a_long_fetch_is_re_checked_at_the_place_it_goes_to`.
+- DONE: while a scene is open, acts and the gear of a cast member follow the scene's copy of a thing its links moved
+  (`Engine::moved_copy`, `Engine::own_facts`, `Engine::load_gear`; DECISIONS 28): the one the record still names cannot use it or lay
+  it down, and does not bring it into a second scene or back into the first. Tests:
+  `one_who_lost_a_thing_in_a_scene_cannot_lay_it_down`, `one_who_lost_a_thing_in_a_scene_does_not_bring_it_along`.
+- DONE: a thing dropped or wrested in a scene and taken back by the one its record still names is his again in the scene
+  (`Engine::moves_of`, `Engine::note_moves`, `Engine::refresh_gear`; DECISIONS 28). Tests:
+  `a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there`,
+  `a_thing_dropped_in_a_scene_and_picked_up_from_outside_leaves_the_scene`.
+- OPEN: the record itself is not updated. we-links `apply_drop` (touch.rs) and `mirror_gear` (fight.rs) move things only in the scene
+  copy and give no `Effect::ItemMoved`, so `settle_late`, the held list of the observation (observe.rs) and everything after the scene
+  closes still place a dropped or wrested thing with its old holder. The same gap exists in `port_act` pick_up and give (items.rs) and
+  in `CaptiveDisarm` (society.rs). Note for the fix: link effects are applied only after the moment resolves, so a queued `ItemMoved`
+  can overwrite a free act of the same moment on that thing. The record should be written from the scene's final holder.
+- OPEN: a named tool (`Need::Tool`) is not checked for reach by the judge, so a knife lying elsewhere still serves when it is named.
+- OPEN: a held mass (`MatEffect::Num` "mass_kg": drying, baking, frying) is still the mass planned at the start of the act, so what
+  others took of the thing meanwhile comes back when it lands.
+- OPEN, needs a decision: a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check
+  only that a used-up thing still exists, not that enough of it is left. When another person took part of it meanwhile, the act takes
+  the rest and still gives its full food or product. Decide whether the food and product are scaled by the share left or left out with
+  a `world.acts.late` gap.
+- OPEN: the acts menu is not connected to the world. `we_acts::offer` / `offer_default` (s11 3.13, 8.8) have no caller outside the
+  we-acts tests; the daily menu of an observation (`observe.rs`) is built from `we_sim::action::menu` and the `go` rows. So
+  `undress`, `detach`, `extinguish`, `dry` and the other offers of props.tsv never appear as menu rows, and a controller can do them
+  only by naming the class in a free frame. Wanted: in the daily branch of the observation builder, call `we_acts::offer` with
+  `Engine::act_facts` and the catalogue of `Engine.acts`, and turn each `OfferRow::frame()` into a draft that runs through the family
+  dispatcher (`MenuKind::Free` carries a frame, but today only for a scene moment). `act_facts` lists only the things on the person, so
+  things within reach and other people must be added for their rows. This changes menus and NPC choices, so goldens will move. Needs a
+  we-world test: a person wearing a wet cloak sees `undress` and `dry` in the menu, and choosing a row does the act.
 
 ## Integration v3, chunk r1-hazards-places (2026-12-25)
 
@@ -208,21 +309,15 @@ Read from the code only; nothing of this was built or run yet.
   the due act effects of the folded days are done at the end of the fold (`Engine::clock_moved`), also with
   `sim.max_catchup_days` 0, where the fold ends on the target and no daily slice follows (test
   `a_long_skip_folded_to_its_end_runs_the_links_daily_and_the_due_effects`).
-- MERGE RULE for `SNAPSHOT_FORMAT` 4: main already uses 4 for the names round (merge 8f1916c), and other branches claim
-  4 or 5 for other layouts; git does not always report a conflict on the constant. Each later merge, this one included,
-  takes the next number free on main and adds what changed to the doc comment of the constant (we-world engine.rs), to
-  DECISIONS and to requests/we-sim.md, "goldens", which also has the command that lists who claims which number.
-  Main also has the code of the refusal, not only the number: `SnapshotError` and `Snapshot::decode`
-  (we-world engine.rs), `RollbackError::VersionMismatch` (error.rs), `SnapshotRefusal` and `decode_for` (persist.rs),
-  `snapshot_format(&Value)` (we-cli store.rs) and the `version_mismatch` problem of `we verify`. Keep main's
-  implementation. Drop ours: `SnapshotReadError` with its two `From` impls, `read_snapshot`, the public
-  `engine::snapshot_format`, and our second `RollbackError::VersionMismatch` (keeping both does not compile). Move our
-  tests onto main's API: `a_snapshot_of_another_format_is_refused_by_its_format`,
-  `a_rollback_refusal_keeps_the_format_mismatch_apart`, `a_save_of_another_snapshot_format_is_a_version_mismatch`,
-  `an_older_save_point_is_refused_by_its_format_on_rollback_and_open` and the we-cli ones. `Snapshot.places` and
-  `Engine::load_snapshot` without a refresh are ours and stay.
-- OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 24).
-- OPEN, owner (DECISIONS 24): the fear of the daily hazard pass does not interrupt a controlled person who is busy outside
+- DONE (merge of main, 2026-12-25, not built yet): this branch had `SNAPSHOT_FORMAT` 4 and DECISIONS entry 29, both
+  taken on main. Its layout is now format 6 (main: 4 names, 5 trace keys) and its entry is DECISIONS 29. The refusal of
+  another format existed twice; main's code stays (`SnapshotError`, `Snapshot::decode`, `SnapshotRefusal`,
+  `decode_for`, `snapshot_format` in we-cli store.rs), ours is gone and its tests run on main's API. `Snapshot.places` and
+  `Engine::load_snapshot` without a refresh are ours. we-sim `SAVE_FORMAT` went 2 -> 3 (`Site.t_cold_c`,
+  `Displaced.home`). For later merges: git does not always report a conflict when two branches take one number; the
+  command that lists who claims which is in requests/we-sim.md, "Integration v3, chunk r1-hazards-places: goldens".
+- OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 29).
+- OPEN, owner (DECISIONS 29): the fear of the daily hazard pass does not interrupt a controlled person who is busy outside
   a scene. `hazards::break_off` covers only `ControlKind::Npc`, and `needs_decision` waits for `plan.busy_until`, so the
   fear has usually calmed by the next decision point. If the owner wants the interruption: `Engine::next_instant` must
   also stop at the next local midnight of the site of each busy controlled person (a check after `advance_world` alone

@@ -1,5 +1,6 @@
 //! Errors of the facade: one `thiserror` enum per concern (ARCHITECTURE.md 5.6).
 use we_contracts::keys::ControllerId;
+use we_core::canon::Hash128;
 use we_core::id::{EventSeq, PersonId};
 use we_core::record::StoreError;
 
@@ -45,19 +46,28 @@ pub enum LoadError {
     Replay(String),
     #[error("the configuration would change genesis-defining keys of the saved world: {0}")]
     WorldKeys(String),
+    /// The names generator of this build differs from the one that wrote the save (s05 8.10):
+    /// the names it would give to people born or materialised later would not fit the generated
+    /// names stored in the save.
+    #[error("names generator mismatch: save {save}, engine {engine}")]
+    NamesGenerator { save: Hash128, engine: Hash128 },
 }
 
-/// Rollback failed; the in-memory world is unchanged (w1 3.32.3).
+/// Rollback failed; the in-memory world is unchanged (w1 3.32.3), except when the `RolledBack` row
+/// could not be committed after the rewind (`Commit`): the world is then on the restored line.
 #[derive(Debug, thiserror::Error)]
 pub enum RollbackError {
     #[error("store: {0}")]
     Store(#[from] StoreError),
     #[error("{0} is not a save point")]
     NotKept(EventSeq),
-    /// The save point is healthy but of another snapshot format than this build's
-    /// (ARCHITECTURE.md 10.3: exit 3, not 2).
-    #[error("version mismatch: save {save}, engine {engine}")]
+    /// The save point was written under another snapshot format, as `LoadError::VersionMismatch`.
+    #[error("version mismatch: save point {save}, engine {engine}")]
     VersionMismatch { save: String, engine: String },
+    /// The save point was written by another names generator, as `LoadError::NamesGenerator`
+    /// (s05 8.10).
+    #[error("names generator mismatch: save point {save}, engine {engine}")]
+    NamesGenerator { save: Hash128, engine: Hash128 },
     #[error("snapshot: {0}")]
     Snapshot(String),
     /// The journal could not be committed (before the rollback: an earlier failed commit that

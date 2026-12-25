@@ -174,7 +174,7 @@ New requests:
 32. we-links / we-world (F4): raise fear (`we_mind::effects::raise_fear`) from fight morale, scene
     threats and hazard harm; we-sim now reads the decayed fear and has a `flee` verb.
     - Hazard harm, the fear: DONE in we-sim (`hazards::frighten`, called for local hazards, household
-      fires and cataclysms; DECISIONS 24, owner to confirm; `f4_*` tests in `src/tests_v2.rs`,
+      fires and cataclysms; DECISIONS 29, owner to confirm; `f4_*` tests in `src/tests_v2.rs`,
       `cataclysm_survivors_are_frightened` in `src/tests_pass3.rs`).
     - Hazard harm, the flight and the way back: DONE in code, not built yet. `action::flee_target` leads out of a
       lost home (to the hosts, else to the nearest outdoor place, `RoadOracle::nearest_outdoor`), and
@@ -194,7 +194,7 @@ New requests:
     - The other way round: DONE in code, not built yet. A controlled person outside a scene is shown the state of
       the stored fear (`we_links::population::felt_fear`), and everybody enters a scene in that state
       (`we_links::population::actor_of`). Only the view is done. OPEN, owner: the fear of the daily pass does not
-      interrupt a controlled person who is busy, so they usually see it only after it has calmed (DECISIONS 24,
+      interrupt a controlled person who is busy, so they usually see it only after it has calmed (DECISIONS 29,
       requests/we-world.md).
     - DONE in code, not built yet: a person who leaves a scene is written into the `applied` set of the site ledger at
       once (`hazards::leave`), so a daily pass before the end of the scene does not settle the same event for them again
@@ -257,7 +257,7 @@ Still open (new):
     with a test that a purchase costs more in a drought and follows the configured elasticity. Owner decision first: the
     share of the grain factor that reaches the price of a meal (at the default elasticity -0.3 a loss of half the
     harvest gives a factor of 10.08, while food is about 13 % of income). Moves goldens.
-40. OPEN - we-sim (follows from DECISIONS 24, off-screen clocks; found by reading, not run): a prisoner on an Active
+40. OPEN - we-sim (follows from DECISIONS 29, off-screen clocks; found by reading, not run): a prisoner on an Active
     site is no actor of the NPC loop (`agents::actors`), so `plan.busy_until` stands still for the whole custody.
     `law::free` does not move it, so after the release the NPC loop acts out the days in prison one by one, with their
     hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
@@ -268,18 +268,17 @@ Still open (new):
 ## Integration v3, chunk r1-hazards-places: goldens (2026-12-24)
 
 Read from the code only; nothing was built, run or blessed. For the build step:
-- Every fingerprint moves: `SNAPSHOT_FORMAT` went 3 -> 4 (an open scene's hazard state carries its ledger
-  offset) and the format is part of the hashed snapshot. That is `genesis` and `after_30h` of `genesis.json`,
-  every key of `crates/we-world/tests/golden/matrix.json`, and `fight_seed5` and `controlled_seed9` of
+- Every fingerprint moves: `SNAPSHOT_FORMAT` went 5 -> 6 (an open scene's hazard state carries its ledger
+  offset) and we-sim `SAVE_FORMAT` 2 -> 3 (`Site.t_cold_c`, `Displaced.home`), and both numbers are part of the hashed
+  snapshot. That is `genesis` and `after_30h` of `genesis.json`,
+  every key of `crates/we-world/tests/golden/matrix.json`, and `fight_seed12` and `controlled_seed9` of
   `scenes.json`. The other keys are not fingerprints: `seed`, `persons`, `subdiv` and `year` of `genesis.json`
   must not move, and `fight_scene_events` should not (below).
-- Format number 4 and DECISIONS entry 24 are provisional, and main already uses both for the names round (merge
-  8f1916c: `NameService::generator_hash`, "the world state keeps the display names"). So the merge of this branch
-  must renumber: it takes the next format and the next entry free on main at that moment. The same holds for every
-  other branch that changes the saved layout. Two layouts under one number are not always a git conflict (none when
-  both sides changed the line to the same text), and a save of one would pass the format check of the other.
-  No list of the branches is kept here, because it goes out of date. Before a merge, list who claims which number;
-  this reads the worktrees, so it also shows numbers that are not committed yet (run it in any worktree):
+- The format number and the DECISIONS entry of this chunk were renumbered when main was merged in (4 -> 6, 24 -> 29).
+  Every other branch that changes the saved layout must do the same. Two layouts under one number are not always a git
+  conflict (none when both sides changed the line to the same text), and a save of one would pass the format check of
+  the other. No list of the branches is kept here, because it goes out of date. Before a merge, list who claims which
+  number; this reads the worktrees, so it also shows numbers that are not committed yet (run it in any worktree):
 
   ```sh
   git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r d; do
@@ -288,12 +287,6 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   done
   ```
 
-  What this branch must update with its new numbers: the constant and its doc comment (we-world engine.rs, which
-  keeps main's text for 4 and gives ours the new number), DECISIONS 24 and the note above it, every place that cites
-  `DECISIONS 24` for this chunk, requests/we-world.md (MERGE RULE), and this section. The test
-  `a_snapshot_of_another_format_is_refused_by_its_format` compares format 3 with the constant, so it needs no new
-  number, but it does not catch a number used twice either. The refusal code itself also exists twice; see the MERGE
-  RULE in requests/we-world.md.
 - Every planet fingerprint after the first local midnight also moves for certain, whatever happened in the world:
   `after_30h`, and `.d1`, `.d30`, `.y1` and `.y1000` of `planet_s1_p8` and `planet_s2_p8`. The first daily pass of a
   site stores `SiteState.hazard_site` (`we_sim::hazards::local_day`), and `we_hazards::local::site_of` now always
@@ -301,7 +294,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   that pass reports. `after_30h` is the world of `planet_s1_p8` (same `genesis` hash) six hours after `.d1`.
 - To tell the wanted changes from others, compare in a scratch copy (never commit it, never bless from it) that
   takes out the changes of the stored form. Run only the golden tests there:
-  - `SNAPSHOT_FORMAT` back to the number the goldens were blessed with (3 on this branch, 4 after main is merged in);
+  - `SNAPSHOT_FORMAT` back to 5 and `SAVE_FORMAT` (we-sim state.rs) back to 2, the numbers the goldens were blessed with;
   - `#[serde(default, skip_serializing)]` on `Site.t_cold_c` (we-hazards local/site.rs). The value stays in memory,
     so the building classes are still those of the real climate; do not set it to another value instead (only for golden
     runs that do not reload a snapshot: a reload would read 0.0 C);

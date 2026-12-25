@@ -73,7 +73,7 @@ pub struct Site {
     pub g_m_s2: f64,
     pub precip_mm: f64,
     pub t_mean_c: f64,
-    /// \[NEW\] (DECISIONS 24) Cold-season temperature at the point, C: the colder of the two solstices,
+    /// \[NEW\] (DECISIONS 29) Cold-season temperature at the point, C: the colder of the two solstices,
     /// `min(t_jan, t_jul)` of w1 3.18.2 (s09 3.2: turf walls and roofs below -10 C). Required on read:
     /// a site without it would get the walls of its annual mean.
     pub t_cold_c: f64,

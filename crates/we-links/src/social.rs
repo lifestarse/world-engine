@@ -184,7 +184,7 @@ fn offer_order(s: &Scene, a: ActorId) -> Vec<Target> {
 
 /// Order (w2 3.9): needs speech; the addressee by id or all under command; heard as words and
 /// understood in full -> reached. An order nobody hears is refused (`PortFail::NoAir`): an outcome of
-/// distance and noise, not a missing input, so it is no gap (DECISIONS 24). 'amount' is how long the
+/// distance and noise, not a missing input, so it is no gap (DECISIONS 29). 'amount' is how long the
 /// order stands, s (None = until the recipient's next move).
 fn apply_order(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let recipients: Vec<ActorId> = match &i.target {
@@ -455,7 +455,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{add_side, scene};
 
-    /// Review pass 2 (DECISIONS 24): an order drowned by the noise of a battle is refused and stands
+    /// Review pass 2 (DECISIONS 29): an order drowned by the noise of a battle is refused and stands
     /// for nobody; it is an outcome of the scene, so `Scene.diag` gets no row.
     #[test]
     fn an_unheard_order_is_refused_without_a_gap() {

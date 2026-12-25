@@ -171,7 +171,7 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             id,
             PlaceKind::Room,
             &key,
-            Light::Indoor,
+            we_space::graph::light_of(PlaceKind::Room),
             PlaceMedium::Land,
             area,
             tag("home"),
@@ -199,7 +199,7 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
                 id,
                 PlaceKind::Work,
                 occ,
-                Light::Indoor,
+                we_space::graph::light_of(PlaceKind::Work),
                 PlaceMedium::Land,
                 WORK_M2,
                 tag("work"),
@@ -292,6 +292,14 @@ mod tests {
             assert!(g.neighbours(*home).contains(&(g.street, LinkKind::Door)));
         }
         assert!(!g.indoors(g.street));
+        // s09 LIGHT_OF: a dwelling is lit by its windows, a workplace is an inner room.
+        for home in g.home_of.values() {
+            assert_eq!(g.place(*home).unwrap().light, Light::Window);
+        }
+        assert!(!g.work_of.is_empty());
+        for work in g.work_of.values() {
+            assert_eq!(g.place(*work).unwrap().light, Light::Indoor);
+        }
         assert!(g.keys.contains_key("market") && !g.keys.contains_key("water"));
         // Ids are unique and stable.
         let mut ids: Vec<PlaceId> = g.graph.places.iter().map(|p| p.id).collect();

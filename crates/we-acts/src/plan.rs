@@ -105,6 +105,13 @@ fn yes() -> bool {
 }
 
 impl Facts {
+    /// \[NEW\] The actor of the frame's Myself entity (the world adds one when a role names the actor).
+    pub fn myself(&self) -> Option<ActorId> {
+        self.act.entities.iter().find_map(|(id, e)| match id {
+            we_contracts::actions::TargetRef::Actor(a) if e.kind == we_contracts::scales::EntityKind::Myself => Some(*a),
+            _ => None,
+        })
+    }
     pub fn new(act: ActFacts) -> Facts {
         Facts { act, manual: 1.0, consent: BTreeSet::new(), mouth_free: true, item_kinds: BTreeMap::new(), slots: None, speed_m_s: None }
     }

@@ -717,7 +717,7 @@ struct HotHours {
 impl crate::oracles::WeatherOracle for HotHours {
     fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<crate::oracles::WeatherSample> {
         let air_c = if at >= self.from && at < self.to { self.hot } else { self.base };
-        Some(crate::oracles::WeatherSample { air_c, rh: 0.5, wind_m_s: 1.0, cloud: 0.3, precip_mm_h: 0.0, snow_mm_h: 0.0 })
+        Some(crate::oracles::WeatherSample { air_c, rh: 0.5, wind_m_s: 1.0, cloud: 0.3, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })
     }
 }
 
@@ -1011,7 +1011,7 @@ fn spec5_05_homes_get_their_building_class() {
     assert!(old >= 3 && modern == 0, "70 m/s gust: {old} stone-age houses down, {modern} modern flats down");
 }
 
-/// spec-body-env:SPEC5-05 (DECISIONS 24): flat or house comes from the address of the living
+/// spec-body-env:SPEC5-05 (DECISIONS 29): flat or house comes from the address of the living
 /// residents, not from the `urban` flag of the site, which only decides for a place nobody lives in.
 /// A modern town and a modern village hold the same flats and houses here: the class of a home
 /// (`home_places`) follows the address in both, and the daily pass ruins exactly the same homes in both,

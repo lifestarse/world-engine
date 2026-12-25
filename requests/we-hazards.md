@@ -17,17 +17,17 @@
    cap, and while a strike in one hour is unlikely, a modelled house burns at about `flash * ROOF_COLLECT_KM2 * LCC_SHARE`
    whatever disc is passed, as long as the roll and the thinning get the same one: never change only one of them. The
    footprint decides how many strikes are rolled, and also the wildfire reach and nearest ignition distance. Recorded in
-   DECISIONS 24.
+   DECISIONS 29.
    Test: we-sim `wb05_roof_strikes_are_rolled_for_the_simulated_footprint`.
 3. RESOLVED (spec-body-env:SPEC5-05, s10 9.8) - `PlaceInfo` has `class: BuildingClass` and `roof: RoofClass` (both required:
    a graph without them is rejected). The class sets the quake intensity shift, the wind curve and the ember factor, the roof the ash
    collapse. The curves are methods of `BuildingClass`, not a table in `HazardParams` as first proposed. we-sim
    (`hazards::building_class`) fills both from the s09 3.2 materials, and the we-links scene uses the same function.
-   Numbers and tests in DECISIONS 24 (owner to confirm).
+   Numbers and tests in DECISIONS 29 (owner to confirm).
 4. we-sky (life:WB-06): the storm that collapsed 18 of 79 homes in k200 was a 30.9 m/s sustained wind with a rain gust
    factor of 1.8 (`weather/engine.rs:1008`, speed*(1.45+0.35)), i.e. a 55.6 m/s gust 11 days into the run. Please
    check the frequency of such winds and the gust factor against reanalysis return periods. By design the we-hazards
-   wind fragility depends on the building class (`BuildingClass::wind_curve`, DECISIONS 24): at that gust (about 124 mph)
+   wind fragility depends on the building class (`BuildingClass::wind_curve`, DECISIONS 29): at that gust (about 124 mph)
    a timber house (median 132 mph = EF FR12 "exterior walls collapsed") collapses with chance ~0.2, an earthen one
    (median 110 mph) ~0.89, a masonry one (median 152 mph = "most walls collapsed") ~0.02, a concrete one ~0. The 18 of
    79 (~0.23) was rolled with the timber curve for every home. Pre-industrial houses in dry non-forest climates are
@@ -35,12 +35,12 @@
    wind frequency against that loss, not against ~20 %.
 5. Spec owner (s10 3.10 / 9.4), to record as [NEW]:
    (a) RESOLVED: the roof-strike thinning with `ROOF_COLLECT_KM2 = 4.65e-4 km2` (IEC 62305-2 Annex A collection area of a
-   10x7x4 m house, location factor 0.5, [unverified]) is in DECISIONS 24 (owner to confirm).
+   10x7x4 m house, location factor 0.5, [unverified]) is in DECISIONS 29 (owner to confirm).
    (b) OPEN: `burning` lists only places on fire: a fire that is out by the end of its day is dropped and the place may
    catch fire again (the old no-relight behaviour had no spec rule). s10 6.1 now has `burning_at` and `place_fires(ledger,
    at)`, but the relight rule itself is not recorded.
    (c) RESOLVED: the expected lethality of outdoor slides reads `HazardParams.burial_death`, like the harm roll; it is in
-   DECISIONS 24, "Hazard fear outside scenes" (owner to confirm). Test: we-hazards `burial_death_param_drives_harm_and_threat`.
+   DECISIONS 29, "Hazard fear outside scenes" (owner to confirm). Test: we-hazards `burial_death_param_drives_harm_and_threat`.
 6. PARTLY RESOLVED in code, not built yet: `hazards.grain_demand_elasticity`. `HazardParams::from_config` had no caller, so every
    world computed the drought price factor with the default. The key is now `SimConfig.hazards` (we-sim), read by `hazards::local_day`; a
    value that is not finite, not negative, or closer to zero than -0.01 is refused by the engine configuration
@@ -54,5 +54,5 @@
    (requests/we-sim.md 39).
    OPEN, owner: s10 3.10 gives a default of -0.3, but w2 originally gave the key none (missing = feature off with a gap).
    The engine follows s10, and w2 3.6 and w2 "Config parameters" now record -0.3 without a gap as a provisional exception
-   (DECISIONS 24). Please confirm -0.3, or ask for the original w2 behaviour. While unset, the key is listed by
+   (DECISIONS 29). Please confirm -0.3, or ask for the original w2 behaviour. While unset, the key is listed by
    `we config --pending` as `sim.hazards.grain_demand_elasticity` (we-world `EngineConfig::pending`).

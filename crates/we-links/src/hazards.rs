@@ -1284,7 +1284,7 @@ mod tests {
         }
     }
 
-    /// Review pass 4 (w2 3.6, DECISIONS 24): each event of a moment frightens by its own lethality. A
+    /// Review pass 4 (w2 3.6, DECISIONS 29): each event of a moment frightens by its own lethality. A
     /// harmless storm before or after a deadly one in the ledger changes nothing in its fear save.
     #[test]
     fn a_harmless_event_of_the_moment_does_not_change_the_fear_of_a_deadly_one() {

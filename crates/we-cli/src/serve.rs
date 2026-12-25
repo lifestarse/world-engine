@@ -2,10 +2,15 @@
 //!
 //! One request per line on stdin, one response per line on stdout, strictly in order; `id` is
 //! echoed (any JSON value, `null` when absent). A response is `{"id":..,"ok":true,...}` or
-//! `{"id":..,"ok":false,"error":{"code":..,"detail":..}}`. The only unsolicited lines are
-//! `{"event":{...,"seq":n}}`, written after the response of the request that committed them,
-//! once a `subscribe` is active. The wire types are the serde forms of the `we-contracts` and
-//! `we-world` types; this module adds only the envelope.
+//! `{"id":..,"ok":false,"error":{"code":..,"detail":..}}`. The only unsolicited lines come once a
+//! `subscribe` is active: `{"event":{...,"seq":n}}`, written after the response of the request that
+//! committed them, and `{"event_error":{"code":"store","detail":..,"from":n,"to":m}}` in their place
+//! when the log cannot be read. The rows `from..=to` are then still undelivered: every later request
+//! tries them again, and their events (those still on the live line) follow the first one that can
+//! read them. A `subscribe` during an active subscription only replaces its `kinds`: undelivered rows
+//! stay due, under the new kinds, and `from` in its response is the first of them. `unsubscribe`
+//! gives them up. The wire types are the serde forms of the `we-contracts` and `we-world` types; this
+//! module adds only the envelope.
 //!
 //! Operations (`[god]` = needs `--god`):
 //! `hello`, `info`, `candidates {filter}`, `attach {person, autopilot?}`, `detach {controller}`,
@@ -16,9 +21,7 @@
 //! `[god]` `inspect {select, ...}`, `events {since?, kind?, limit?}`, `subscribe {kinds?}`,
 //! `unsubscribe`, `watch {site, on?}`, `open_scene {spec}`, `admit {scene, person}`, and
 //! `day_plan` / `open_planned` by `person`.
-use crate::error::{
-    attach_code, control_code, engine_code, rollback_code, scene_code, CliError,
-};
+use crate::error::{attach_code, control_code, engine_code, rollback_code, scene_code, CliError};
 use crate::inspect::{event_json, inspect, Selector};
 use crate::json::{de_opt_site, de_person, de_site, parse_instant, person_text, render, val};
 use serde::de::DeserializeOwned;
@@ -32,7 +35,7 @@ use we_contracts::scene::SceneSpec;
 use we_core::id::{EventSeq, PersonId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
-use we_world::{BodyFilter, ControlMode, Engine, StepReport};
+use we_world::{BodyFilter, ControlMode, Engine, RollbackError, StepReport};
 
 /// Protocol version of the envelope (`hello.protocol`).
 pub const PROTOCOL: u32 = 1;
@@ -196,17 +199,27 @@ fn fingerprint<S: EventStore>(e: &Engine<S>) -> Result<we_core::canon::Hash128, 
     e.fingerprint().map_err(engine_error)
 }
 
+/// The seqs of the save points, or the store error that hides them.
+fn save_points<S: EventStore>(e: &Engine<S>) -> Result<Vec<u64>, ProtoError> {
+    let v = e
+        .save_points()
+        .map_err(|x| ProtoError::new("store", x.to_string()))?;
+    Ok(v.iter().map(|s| s.0).collect())
+}
+
 /// One protocol session over an engine.
 pub struct Server<S: EventStore> {
     engine: Engine<S>,
     god: bool,
     /// Kind prefixes of an active subscription (empty = every kind).
     subs: Option<Vec<String>>,
-    /// Last seq whose events were delivered.
+    /// Last seq whose events were delivered; a failed read of the log leaves it where it was.
     seen: EventSeq,
     done: bool,
     /// Controllers the last `step` / `advance` reported as waiting: a `step` that follows
     /// without a decision from them defers them (ARCHITECTURE.md 9.3/9.4: the engine never waits).
+    /// Belongs to the line it was reported on: a rollback restores the controller counter too, so
+    /// an id of the abandoned line can name another controller afterwards.
     pending: Vec<ControllerId>,
 }
 
@@ -290,6 +303,8 @@ impl<S: EventStore> Server<S> {
         out
     }
 
+    /// The events of an active subscription committed since the last delivery, or one
+    /// `event_error` line naming the rows that could not be read; those stay due.
     fn drain_events(&mut self) -> Vec<Value> {
         let Some(kinds) = self.subs.as_ref() else {
             return Vec::new();
@@ -299,10 +314,18 @@ impl<S: EventStore> Server<S> {
             return Vec::new();
         }
         let from = self.seen.next();
-        self.seen = head;
-        let Ok(rows) = self.engine.god().events(from, head) else {
-            return Vec::new();
+        let rows = match self.engine.god().events(from, head) {
+            Ok(rows) => rows,
+            Err(x) => {
+                return vec![json!({"event_error": {
+                    "code": "store",
+                    "detail": x.to_string(),
+                    "from": from.0,
+                    "to": head.0,
+                }})]
+            }
         };
+        self.seen = head;
         rows.into_iter()
             .filter(|(_, e)| {
                 kinds.is_empty() || kinds.iter().any(|k| e.kind.starts_with(k.as_str()))
@@ -371,7 +394,7 @@ impl<S: EventStore> Server<S> {
                 "head": e.head().0,
                 "info": val(e.info()),
                 "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
-                "save_points": e.save_points().map(|v| v.iter().map(|s| s.0).collect::<Vec<_>>()).unwrap_or_default(),
+                "save_points": save_points(e)?,
             }))),
             "candidates" => {
                 let f: FilterIn = opt(&req, "filter")?.unwrap_or_default();
@@ -499,18 +522,22 @@ impl<S: EventStore> Server<S> {
                 let seq = e.save_point().map_err(engine_error)?;
                 Ok(reply(json!({"seq": seq.0})))
             }
-            "save_points" => {
-                let v = e
-                    .save_points()
-                    .map_err(|x| ProtoError::new("store", x.to_string()))?;
-                Ok(reply(
-                    json!({"save_points": v.iter().map(|s| s.0).collect::<Vec<_>>()}),
-                ))
-            }
+            "save_points" => Ok(reply(json!({"save_points": save_points(e)?}))),
             "rollback" => {
                 let to: u64 = take(&req, "to")?;
-                e.rollback(EventSeq(to))
-                    .map_err(|x| ProtoError::new(rollback_code(&x), x.to_string()))?;
+                let before = e.head();
+                let done = e.rollback(EventSeq(to));
+                // A failed commit after the rewind (its branch row moved the head) leaves the
+                // world on the restored line as well; every other refusal leaves it as it was.
+                let restored = match &done {
+                    Ok(()) => true,
+                    Err(RollbackError::Commit(_)) => e.head() > before,
+                    Err(_) => false,
+                };
+                if restored {
+                    self.pending.clear();
+                }
+                done.map_err(|x| ProtoError::new(rollback_code(&x), x.to_string()))?;
                 Ok(reply(json!({
                     "now": val(&e.now()),
                     "head": e.head().0,
@@ -523,9 +550,7 @@ impl<S: EventStore> Server<S> {
                 "head": e.head().0,
             }))),
             "close" | "quit" => {
-                let head = e
-                    .close()
-                    .map_err(|x| ProtoError::new("store", x.to_string()))?;
+                let head = e.close().map_err(engine_error)?;
                 let body = json!({"head": head.0, "fingerprint": val(&fingerprint(e)?)});
                 if op == "quit" {
                     self.done = true;
@@ -559,7 +584,11 @@ impl<S: EventStore> Server<S> {
             }
             "subscribe" => {
                 let kinds: Vec<String> = opt(&req, "kinds")?.unwrap_or_default();
-                self.seen = EventSeq(self.engine.head().0);
+                // Only a new subscription starts at the head: an active one can still owe rows that
+                // an `event_error` named.
+                if self.subs.is_none() {
+                    self.seen = EventSeq(self.engine.head().0);
+                }
                 self.subs = Some(kinds.clone());
                 Ok(reply(json!({"kinds": kinds, "from": self.seen.0 + 1})))
             }
@@ -626,20 +655,74 @@ pub fn run<S: EventStore>(
             return Ok(());
         }
     }
-    server
-        .engine_mut()
-        .close()
-        .map_err(|e| CliError::runtime("store", e.to_string()))?;
+    server.engine_mut().close().map_err(CliError::from)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use we_core::record::MemStore;
-    use we_world::EngineConfig;
+    use crate::unreadable::Unreadable;
+    use std::cell::Cell;
+    use we_core::canon::{self, Versions};
+    use we_core::record::{Head, MemStore, Record, Row, SnapshotWrite, StoreError};
+    use we_world::engine::SNAPSHOT_FORMAT;
+    use we_world::{EngineConfig, WorldEvent};
+
+    /// A store that fails one append, after `fail_after` more successful ones.
+    #[derive(Default)]
+    struct FailsLater {
+        inner: MemStore,
+        fail_after: Cell<Option<u32>>,
+    }
+
+    impl EventStore for FailsLater {
+        fn head(&self) -> Head {
+            self.inner.head()
+        }
+        fn append(
+            &mut self,
+            rows: &[Row],
+            snapshot: Option<&SnapshotWrite>,
+        ) -> Result<Head, StoreError> {
+            let left = self.fail_after.get();
+            self.fail_after.set(left.and_then(|n| n.checked_sub(1)));
+            if left == Some(0) {
+                return Err(StoreError::Io("injected append failure".into()));
+            }
+            self.inner.append(rows, snapshot)
+        }
+        fn rows(&self, from: EventSeq, to: EventSeq) -> Result<Vec<Row>, StoreError> {
+            self.inner.rows(from, to)
+        }
+        fn current_snapshot(&self) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.current_snapshot()
+        }
+        fn kept_snapshot(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.kept_snapshot(seq)
+        }
+        fn kept_seqs(&self) -> Result<Vec<EventSeq>, StoreError> {
+            self.inner.kept_seqs()
+        }
+        fn put_checkpoint(&mut self, seq: EventSeq, bytes: &[u8]) -> Result<(), StoreError> {
+            self.inner.put_checkpoint(seq, bytes)
+        }
+        fn checkpoint(&self, seq: EventSeq) -> Result<Option<Vec<u8>>, StoreError> {
+            self.inner.checkpoint(seq)
+        }
+        fn anchor(&self) -> Result<Option<Head>, StoreError> {
+            self.inner.anchor()
+        }
+        fn manifest(&self) -> Result<Option<Versions>, StoreError> {
+            self.inner.manifest()
+        }
+    }
 
     fn server(seed: u64, god: bool) -> Server<MemStore> {
+        server_on(seed, god, MemStore::new())
+    }
+
+    fn server_on<S: EventStore>(seed: u64, god: bool, store: S) -> Server<S> {
         let spec = we_contracts::genesis::GenesisSpec {
             persons: 3,
             ..Default::default()
@@ -648,13 +731,17 @@ mod tests {
             we_core::id::WorldSeed(seed),
             &spec,
             EngineConfig::bare(),
-            MemStore::new(),
+            store,
         )
         .unwrap();
         Server::new(e, god)
     }
 
-    fn script<S: EventStore>(s: &mut Server<S>, reqs: &[Value]) -> Vec<Value> {
+    fn set_broken(s: &Server<Unreadable>, on: bool) {
+        s.engine().record().store().broken.set(on);
+    }
+
+    fn script(s: &mut Server<MemStore>, reqs: &[Value]) -> Vec<Value> {
         reqs.iter().flat_map(|r| s.handle(&r.to_string())).collect()
     }
 
@@ -674,6 +761,113 @@ mod tests {
         assert!(a.iter().any(|v| v.get("event").is_some()));
         let c = script(&mut server(4, true), &reqs);
         assert_ne!(a.last(), c.last());
+    }
+
+    #[test]
+    fn events_of_an_unreadable_log_are_reported_and_delivered_later() {
+        let subscribe = json!({"id": 1, "op": "subscribe"}).to_string();
+        let advance = json!({"id": 2, "op": "advance", "span_ms": 5_400_000}).to_string();
+        let waiting = json!({"id": 3, "op": "waiting"}).to_string();
+        // The same session on a sound store.
+        let mut sound = server(3, true);
+        sound.handle(&subscribe);
+        let want = sound.handle(&advance);
+        assert!(want.len() > 1, "the advance commits events: {want:?}");
+
+        let mut s = server_on(3, true, Unreadable::default());
+        s.handle(&subscribe);
+        let before = s.engine().head().0;
+        set_broken(&s, true);
+        let out = s.handle(&advance);
+        let gap = json!({"event_error": {
+            "code": "store",
+            "detail": StoreError::Io("injected read failure".into()).to_string(),
+            "from": before + 1,
+            "to": s.engine().head().0,
+        }});
+        assert_eq!(out, [want[0].clone(), gap.clone()]);
+        // Still due, and still reported, while the log stays unreadable.
+        let out = s.handle(&waiting);
+        assert_eq!(out[0]["ok"], true, "{out:?}");
+        assert_eq!(out[1..], [gap]);
+        // Readable again: every event of the range, once.
+        set_broken(&s, false);
+        assert_eq!(s.handle(&waiting)[1..], want[1..]);
+        assert_eq!(s.handle(&waiting).len(), 1);
+    }
+
+    #[test]
+    fn a_subscribe_during_a_subscription_keeps_the_undelivered_rows_due() {
+        let subscribe = json!({"id": 1, "op": "subscribe"}).to_string();
+        let advance = json!({"id": 2, "op": "advance", "span_ms": 5_400_000}).to_string();
+        let waiting = json!({"id": 3, "op": "waiting"}).to_string();
+        // The same session on a sound store.
+        let mut sound = server(3, true);
+        sound.handle(&subscribe);
+        let all = sound.handle(&advance);
+        assert!(all.len() > 1, "the advance commits events: {all:?}");
+        let kind = all[1]["event"]["kind"].as_str().unwrap();
+        let want: Vec<Value> = all[1..]
+            .iter()
+            .filter(|v| v["event"]["kind"].as_str().unwrap().starts_with(kind))
+            .cloned()
+            .collect();
+
+        let mut s = server_on(3, true, Unreadable::default());
+        s.handle(&subscribe);
+        let before = s.engine().head().0;
+        set_broken(&s, true);
+        let gap = s.handle(&advance)[1].clone();
+        assert_eq!(gap["event_error"]["from"], before + 1, "{gap}");
+        // New kinds: the rows are still due, and the response says from where.
+        let narrow = json!({"id": 4, "op": "subscribe", "kinds": [kind]}).to_string();
+        let out = s.handle(&narrow);
+        assert_eq!(out[0]["from"], before + 1, "{out:?}");
+        assert_eq!(out[1..], [gap]);
+        // Readable again: the events of the range under the new kinds, once.
+        set_broken(&s, false);
+        assert_eq!(s.handle(&waiting)[1..], want[..]);
+        assert_eq!(s.handle(&waiting).len(), 1);
+
+        // An `unsubscribe` gives the undelivered rows up: the next subscription starts at the head.
+        set_broken(&s, true);
+        let out = s.handle(&advance);
+        assert!(out[1].get("event_error").is_some(), "{out:?}");
+        s.handle(&json!({"id": 5, "op": "unsubscribe"}).to_string());
+        set_broken(&s, false);
+        let out = s.handle(&subscribe);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0]["from"], s.engine().head().0 + 1);
+    }
+
+    #[test]
+    fn unreadable_save_points_are_a_store_error_not_an_empty_list() {
+        let mut s = server_on(6, false, Unreadable::default());
+        let made = s.handle(&json!({"op": "save_point"}).to_string());
+        let seq = made[0]["seq"].as_u64().unwrap();
+        for op in ["info", "save_points"] {
+            let req = json!({"id": op, "op": op}).to_string();
+            set_broken(&s, true);
+            let out = s.handle(&req);
+            assert_eq!(out[0]["ok"], false, "{op}: {out:?}");
+            assert_eq!(out[0]["error"]["code"], "store", "{op}: {out:?}");
+            set_broken(&s, false);
+            let out = s.handle(&req);
+            assert_eq!(out[0]["save_points"], json!([seq]), "{op}: {out:?}");
+        }
+    }
+
+    /// The close at the end of the input reports the engine's own error, not a general `store`.
+    #[test]
+    fn a_failed_close_at_the_end_of_the_input_keeps_the_engine_error() {
+        let mut s = server(8, false);
+        s.engine_mut().close().unwrap();
+        let e = Engine::open_read_only(s.engine.into_store(), None).unwrap();
+        let mut s = Server::new(e, false);
+        let mut out: Vec<u8> = Vec::new();
+        let err = run(&mut s, &mut std::io::empty(), &mut out).unwrap_err();
+        assert_eq!(err.code, "read_only", "{err}");
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -718,58 +912,130 @@ mod tests {
         assert_eq!(back[0]["fingerprint"], out[1]["fingerprint"]);
     }
 
-    /// A save point of another snapshot format answers with the code `open` has for such a save,
-    /// not with the generic "rollback", and the refused request leaves the world as it was.
+    /// A save point of another build is named by its own code, not the general `rollback`, and the
+    /// refused request leaves the world and the record as they were (ARCHITECTURE.md 10.2, s05 8.10).
     #[test]
-    fn rollback_to_a_save_point_of_another_format_is_a_version_mismatch() {
-        use we_core::record::{Record, Shared, SnapshotWrite};
-        use we_world::engine::SNAPSHOT_FORMAT;
-        let store = Shared::new(MemStore::new());
-        let spec = we_contracts::genesis::GenesisSpec {
-            persons: 3,
-            ..Default::default()
-        };
-        drop(
-            Engine::genesis(
-                we_core::id::WorldSeed(8),
-                &spec,
-                EngineConfig::bare(),
-                store.clone(),
-            )
-            .unwrap(),
+    fn rollback_over_the_protocol_names_a_save_point_of_another_build() {
+        let other_names = "5a".repeat(16);
+        let older = SNAPSHOT_FORMAT - 1;
+        let cases = [
+            ("names_generator", json!(other_names), "names_generator", other_names.clone()),
+            ("format", json!(older), "version_mismatch", format!("snapshot format {older}")),
+        ];
+        for (key, value, code, named) in cases {
+            // The save point is the genesis snapshot with one stamp changed; the current snapshot
+            // stays one of this build, so the world itself opens.
+            let mut record = Record::open(server(6, false).into_engine().into_store()).unwrap();
+            let current = record.load_snapshot().unwrap().expect("genesis writes a snapshot");
+            let mut snap: Value = serde_json::from_slice(&current).unwrap();
+            assert_ne!(snap[key], value, "{key}: the stamp is changed");
+            snap[key] = value;
+            let bytes = canon::to_canon_bytes(&snap).unwrap();
+            let seq = record.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap().seq;
+            record.commit(Some(SnapshotWrite { bytes: current, keep: false })).unwrap();
+            let e = Engine::open(record.into_store(), None).unwrap();
+            let mut s = Server::new(e, false);
+
+            let out = script(
+                &mut s,
+                &[
+                    json!({"op": "save_points"}),
+                    json!({"op": "fingerprint"}),
+                    json!({"op": "rollback", "to": seq.0}),
+                    json!({"op": "fingerprint"}),
+                ],
+            );
+            assert_eq!(out[0]["save_points"], json!([seq.0]), "{key}: {out:?}");
+            assert_eq!(out[2]["ok"], false, "{key}: {out:?}");
+            assert_eq!(out[2]["error"]["code"], code, "{key}: {out:?}");
+            let detail = out[2]["error"]["detail"].as_str().expect("a detail");
+            assert!(detail.contains(&named), "{key}: {detail}");
+            // Head, clock and fingerprint.
+            assert_eq!(out[1]["ok"], true, "{key}: {out:?}");
+            assert_eq!(out[3], out[1], "{key}: a refused rollback changes nothing");
+        }
+    }
+
+    /// Sends one request that must succeed; its response.
+    fn ask<S: EventStore>(s: &mut Server<S>, req: Value) -> Value {
+        let out = s.handle(&req.to_string()).swap_remove(0);
+        assert_eq!(out["ok"], true, "{req} -> {out}");
+        out
+    }
+
+    /// The first two people that can be embodied.
+    fn two_people<S: EventStore>(s: &mut Server<S>) -> [Value; 2] {
+        let out = ask(s, json!({"op": "candidates", "filter": {"limit": 2}}));
+        [0, 1].map(|i: usize| out["people"][i]["person"].clone())
+    }
+
+    /// Attaches `who` as controller 1 and steps up to its first decision; the step response.
+    fn attach_and_step<S: EventStore>(s: &mut Server<S>, who: &Value) -> Value {
+        let c = ask(s, json!({"op": "attach", "person": who}));
+        assert_eq!(c["controller"], 1, "{c}");
+        let r = ask(s, json!({"op": "step", "budget_ms": 3_600_000}));
+        assert_eq!(r["stopped"], "need_decision", "{r}");
+        assert_eq!(r["waiting"], json!([1]), "{r}");
+        r
+    }
+
+    /// `Deferred` rows on the live line.
+    fn deferrals<S: EventStore>(s: &Server<S>) -> usize {
+        let evs = s.engine().god().events_of::<WorldEvent>().unwrap();
+        evs.iter()
+            .filter(|w| matches!(w, WorldEvent::Deferred { .. }))
+            .count()
+    }
+
+    /// The controller counter goes back with the world, so controller 1 of the abandoned line and
+    /// controller 1 of the restored one are different sessions: the new one is asked first.
+    #[test]
+    fn a_rollback_forgets_who_was_waiting_on_the_abandoned_line() {
+        let mut s = server(6, false);
+        let [a, b] = two_people(&mut s);
+        let seq = ask(&mut s, json!({"op": "save_point"}))["seq"].clone();
+        attach_and_step(&mut s, &a);
+        ask(&mut s, json!({"op": "rollback", "to": seq}));
+        let step = attach_and_step(&mut s, &b);
+        assert_eq!(deferrals(&s), 0);
+
+        // The same requests without the abandoned line give the same world.
+        let mut straight = server(6, false);
+        ask(&mut straight, json!({"op": "save_point"}));
+        assert_eq!(attach_and_step(&mut straight, &b), step);
+        assert_eq!(
+            s.engine().fingerprint().expect("fingerprint"),
+            straight.engine().fingerprint().expect("fingerprint")
         );
-        // The older snapshot is a sound save point; the current snapshot stays this build's, so
-        // the save opens.
-        let seq = {
-            let mut rec = Record::open(store.clone()).unwrap();
-            let current = rec.load_snapshot().unwrap().unwrap();
-            let mut older: Value = serde_json::from_slice(&current).unwrap();
-            older["format"] = json!(SNAPSHOT_FORMAT - 1);
-            let bytes = serde_json::to_vec(&older).unwrap();
-            let kept = rec.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap();
-            rec.commit(Some(SnapshotWrite {
-                bytes: current,
-                keep: false,
-            }))
-            .unwrap();
-            kept.seq.0
-        };
-        let mut s = Server::new(Engine::open(store, None).unwrap(), false);
-        let out = script(
-            &mut s,
-            &[
-                json!({"id": 1, "op": "save_points"}),
-                json!({"id": 2, "op": "fingerprint"}),
-                json!({"id": 3, "op": "rollback", "to": seq}),
-                json!({"id": 2, "op": "fingerprint"}),
-            ],
-        );
-        assert_eq!(out[0]["save_points"], json!([seq]), "{out:?}");
-        assert_eq!(out[2]["ok"], false, "{out:?}");
-        assert_eq!(out[2]["error"]["code"], "version_mismatch", "{out:?}");
-        // The two fingerprint requests share an id, so the whole lines (with clock and head) agree.
-        assert_eq!(out[1]["ok"], true, "{out:?}");
-        assert_eq!(out[1], out[3]);
+    }
+
+    /// The world is on the restored line even when the commit of the `RolledBack` row fails.
+    #[test]
+    fn a_rollback_whose_last_commit_fails_forgets_the_abandoned_line_too() {
+        let mut s = server_on(6, false, FailsLater::default());
+        let [a, b] = two_people(&mut s);
+        let seq = ask(&mut s, json!({"op": "save_point"}))["seq"].clone();
+        attach_and_step(&mut s, &a);
+        // The rewind is appended, the `RolledBack` row after it is not.
+        s.engine().record().store().fail_after.set(Some(1));
+        let out = s.handle(&json!({"op": "rollback", "to": seq}).to_string());
+        assert_eq!(out[0]["error"]["code"], "commit_failed", "{out:?}");
+        assert!(s.engine().waiting().is_empty(), "the world went back");
+        attach_and_step(&mut s, &b);
+        assert_eq!(deferrals(&s), 0);
+    }
+
+    /// A refused rollback stays on the line: the controller that was asked and did not answer is
+    /// still deferred by the next step.
+    #[test]
+    fn a_refused_rollback_keeps_who_was_waiting() {
+        let mut s = server(6, false);
+        let [a, _] = two_people(&mut s);
+        attach_and_step(&mut s, &a);
+        let out = s.handle(&json!({"op": "rollback", "to": 999}).to_string());
+        assert_eq!(out[0]["error"]["code"], "not_kept", "{out:?}");
+        ask(&mut s, json!({"op": "step"}));
+        assert_eq!(deferrals(&s), 1);
     }
 
     #[test]

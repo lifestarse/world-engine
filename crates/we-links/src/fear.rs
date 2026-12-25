@@ -109,7 +109,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{add, scene};
 
-    /// Review pass 1 (DECISIONS 24): a fear save that cannot be made is a gap, never a silent Steady,
+    /// Review pass 1 (DECISIONS 29): a fear save that cannot be made is a gap, never a silent Steady,
     /// and the fear the actor already has stays.
     #[test]
     fn a_save_that_cannot_be_made_is_a_gap() {

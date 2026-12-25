@@ -166,7 +166,7 @@ impl ScenePorts {
         ScenePorts { kernel, fear, shift, cohesion, extras, wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, stream: s.key_stream("fight"), traits, stress, morale, gaps: RefCell::default() }
     }
 
-    /// The answer of a fear check that could not be made (DECISIONS 24: a gap, never a silent pass).
+    /// The answer of a fear check that could not be made (DECISIONS 29: a gap, never a silent pass).
     /// Fear the scene holds stays in force and the gap is kept in `gaps`. Without held fear, or
     /// when the fight itself has the actor in a panic worse than the held fear, the answer is the
     /// gap, and the resolver leaves the fight's own state of the actor as it is.
@@ -851,7 +851,7 @@ mod tests {
         (s, ids)
     }
 
-    /// Review pass 2 (DECISIONS 24): a fear save of a fight that cannot be made is a row of
+    /// Review pass 2 (DECISIONS 29): a fear save of a fight that cannot be made is a row of
     /// `Scene.diag` for each actor, and the fear the actor holds stays in force.
     #[test]
     fn an_unmade_fight_fear_save_is_noted_and_keeps_the_held_fear() {

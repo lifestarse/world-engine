@@ -313,6 +313,9 @@ fn build_catalogue() -> (Vec<PafClass>, Vec<DataError>) {
         Ok(r) => r,
         Err(e) => return (Vec::new(), vec![DataError { class: "*".into(), what: e.to_string() }]),
     };
+    if let Err(what) = traces() {
+        errs.push(DataError { class: "*".into(), what });
+    }
     let mut out = Vec::new();
     for (name, r) in raw {
         let wm = r.work_min.unwrap_or([1.0, 1.0, 1.0]);
@@ -427,11 +430,36 @@ pub fn class(name: &str) -> Option<&'static PafClass> {
 // Traces and society tables
 // ---------------------------------------------------------------------------------------------
 
-/// A trace kind: base life class and the sense that notices it.
+keyed_enum!(
+    /// Base life class of a trace.
+    TraceBase { Footprint => "footprint", Debris => "debris", Shavings => "shavings", Stain => "stain", Ash => "ash", Smell => "smell",
+        Dug => "dug", Hole => "hole" });
+
+impl TraceBase {
+    /// Base life, minutes (outdoors, no weather) [unverified].
+    pub const fn life_min(self) -> f64 {
+        match self {
+            TraceBase::Footprint => 720.0,
+            TraceBase::Debris => 10080.0,
+            TraceBase::Shavings | TraceBase::Ash => 4320.0,
+            TraceBase::Stain => 2880.0,
+            TraceBase::Smell => 360.0,
+            TraceBase::Dug => 20160.0,
+            TraceBase::Hole => 43200.0,
+        }
+    }
+}
+
+keyed_enum!(
+    /// The sense that notices a trace.
+    TraceSense { See => "see", Smell => "smell" });
+
+/// A trace kind: base life class and the sense that notices it. A row with an unknown base or sense does
+/// not parse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceDef {
-    pub base: String,
-    pub sense: String,
+    pub base: TraceBase,
+    pub sense: TraceSense,
 }
 
 /// Society table row: offence (None = only a rumour) and when it applies.
@@ -441,30 +469,29 @@ pub struct SocietyRow {
     pub when: String,
 }
 
-static TRACES: OnceLock<BTreeMap<String, TraceDef>> = OnceLock::new();
+static TRACES: OnceLock<Result<BTreeMap<String, TraceDef>, String>> = OnceLock::new();
 static SOCIETY: OnceLock<BTreeMap<String, SocietyRow>> = OnceLock::new();
 
+/// The embedded trace table, or why it does not parse.
+fn traces() -> Result<&'static BTreeMap<String, TraceDef>, String> {
+    TRACES.get_or_init(|| serde_json::from_str(TRACES_JSON).map_err(|e| format!("trace table: {e}"))).as_ref().map_err(Clone::clone)
+}
+
+/// The rows of the trace table. A table that does not parse has none: it is then a data error, and
+/// 'trace_life_min' fails for every key.
 pub fn traces_table() -> &'static BTreeMap<String, TraceDef> {
-    TRACES.get_or_init(|| serde_json::from_str(TRACES_JSON).unwrap_or_default())
+    static NO_ROWS: BTreeMap<String, TraceDef> = BTreeMap::new();
+    traces().unwrap_or(&NO_ROWS)
 }
 
 pub fn society_table() -> &'static BTreeMap<String, SocietyRow> {
     SOCIETY.get_or_init(|| serde_json::from_str(SOCIETY_JSON).unwrap_or_default())
 }
 
-/// Base life of a trace class, minutes (outdoors, no weather) [unverified].
-pub fn base_life_min(base: &str) -> f64 {
-    match base {
-        "footprint" => 720.0,
-        "debris" => 10080.0,
-        "shavings" => 4320.0,
-        "stain" => 2880.0,
-        "ash" => 4320.0,
-        "smell" => 360.0,
-        "dug" => 20160.0,
-        "hole" => 43200.0,
-        _ => 1440.0,
-    }
+/// Life of a trace by its row of the trace table, minutes. A key without a row has no life: that is an
+/// error of the data.
+pub(crate) fn trace_life_min(key: &str) -> Result<f64, String> {
+    traces()?.get(key).map(|d| d.base.life_min()).ok_or_else(|| format!("trace {key}: no row in the trace table"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1309,8 +1336,9 @@ pub enum PCheck {
     Opposed(CheckSpec),
 }
 
-/// Opponent: first of partners, recipient, patient (kind other) other than the actor.
-pub fn opponent(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
+/// Whom the act is done with or against: first of partners, recipient, patient (kind other) other than the
+/// actor.
+fn partner_of(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
     let mut cand: Vec<ActorId> = x.partners.clone().unwrap_or_default();
     cand.extend(f.recipient);
     if c.patient == PatientKind::Other {
@@ -1319,6 +1347,15 @@ pub fn opponent(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
         }
     }
     cand.into_iter().find(|a| *a != f.actor)
+}
+
+/// Opponent: the first partner ('partner_of'). An act shown to an audience (tricks) that has none is up
+/// against the first who watches it; he only watches, so he stays in the audience.
+pub fn opponent(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
+    partner_of(c, f, x).or_else(|| {
+        let shown = c.needs.iter().any(|n| n == "audience");
+        x.audience.iter().filter(|_| shown).flatten().copied().find(|a| *a != f.actor)
+    })
 }
 
 pub fn check_of(c: &PafClass, f: &PafFrame, x: &PafFacts, conds: &BTreeSet<String>) -> PCheck {
@@ -1578,7 +1615,7 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     let me = Ent::Actor(f.actor);
     let mut partners: Vec<ActorId> = x.partners.clone().unwrap_or_default();
     partners.extend(f.recipient);
-    partners.extend(opp);
+    partners.extend(partner_of(c, f, x));
     partners.retain(|a| *a != f.actor);
     partners.sort();
     partners.dedup();
@@ -1626,9 +1663,13 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
         };
         for w in whos {
             if row.what == FxWhat::Owner {
-                match (&winner, &w) {
-                    (Some(Ent::Actor(a)), item) => eff.push(SocEffect::Owner { item: item.clone(), to: Some(*a) }),
-                    _ => continue,
+                // The stake goes into the winner's hand. It becomes his only when it was a contestant's (the
+                // actor's or any partner's) or nobody's to lose: a third person's thing changes hands but
+                // keeps its owner (DECISIONS.md 27).
+                let Some(Ent::Actor(a)) = &winner else { continue };
+                eff.push(SocEffect::Item { item: w.clone(), from: None, to: Ent::Actor(*a), slot: Some("hand".into()) });
+                if x.owners.get(&w).is_none_or(|o| *o == f.actor || partners.contains(o)) {
+                    eff.push(SocEffect::Owner { item: w, to: Some(*a) });
                 }
                 continue;
             }
@@ -1656,8 +1697,9 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     if grade != Grade::Fail {
         let tlist = variant.as_ref().and_then(|n| c.variants.get(n)).and_then(|v| v.traces.clone()).unwrap_or_else(|| c.traces.clone());
         for t in tlist {
-            let base = traces_table().get(&t).map_or("debris", |d| d.base.as_str());
-            traces.push(Trace { place: x.place_id, kind: t.clone(), on: None, by: f.actor, fade_min: base_life_min(base), strength: 0.5, meaning: None });
+            // s13 invariant 7: a trace the table does not know is a Gap, never a guessed life.
+            let Ok(fade_min) = trace_life_min(&t) else { return PResult::gap(Gap::new("trace_table", &[t.as_str()])) };
+            traces.push(Trace { place: x.place_id, kind: t, on: None, by: f.actor, fade_min, strength: 0.5, meaning: None });
         }
     }
     let quals = society_of(c, f, x, state);
@@ -1696,4 +1738,79 @@ pub fn offer_rows(cues: &BTreeSet<String>, x: &PafFacts) -> Vec<OfferRow> {
         .collect();
     sort_offers(&mut rows);
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::{ItemId, PersonId};
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    /// The hand-over and owner rows of a dice game of person 1 with 'partners', person 2 the opponent, for a
+    /// stake of 'owner'.
+    fn stake_rows(partners: &[ActorId], owner: Option<ActorId>, won: bool) -> Vec<SocEffect> {
+        let stake = Ent::Item(ItemId(4));
+        let mut f = PafFrame::new("dice", p(1));
+        f.recipient = Some(p(2));
+        f.material = Some(stake.clone());
+        let mut x = PafFacts { partners: Some(partners.to_vec()), ..PafFacts::default() };
+        x.owners.extend(owner.map(|o| (stake, o)));
+        let phys = FixedPhysics { versus_won: Some(won), ..FixedPhysics::degree(Degree::Success) };
+        let r = resolve(&f, &x, &phys, &RollCtx::new(FAMILY, "dice", p(1), None, 1000, 7));
+        assert_eq!(r.grade, Some(if won { Grade::Win } else { Grade::Lose }), "{r:?}");
+        r.effects.into_iter().filter(|e| matches!(e, SocEffect::Item { .. } | SocEffect::Owner { .. })).collect()
+    }
+
+    fn handed(to: ActorId) -> SocEffect {
+        SocEffect::Item { item: Ent::Item(ItemId(4)), from: None, to: Ent::Actor(to), slot: Some("hand".into()) }
+    }
+
+    #[test]
+    fn a_stake_is_handed_to_the_winner_with_its_ownership() {
+        for (won, winner) in [(true, p(1)), (false, p(2))] {
+            let owned = SocEffect::Owner { item: Ent::Item(ItemId(4)), to: Some(winner) };
+            for owner in [None, Some(p(1)), Some(p(2))] {
+                assert_eq!(stake_rows(&[p(2)], owner, won), [handed(winner), owned.clone()], "won={won} owner={owner:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stake_of_any_partner_becomes_the_winners() {
+        // Person 3 plays too, though the roll is against person 2: what he staked is his to lose.
+        for (won, winner) in [(true, p(1)), (false, p(2))] {
+            let owned = SocEffect::Owner { item: Ent::Item(ItemId(4)), to: Some(winner) };
+            assert_eq!(stake_rows(&[p(2), p(3)], Some(p(3)), won), [handed(winner), owned], "won={won}");
+        }
+    }
+
+    #[test]
+    fn a_stake_of_a_third_person_keeps_its_owner() {
+        for (won, winner) in [(true, p(1)), (false, p(2))] {
+            assert_eq!(stake_rows(&[p(2)], Some(p(3)), won), [handed(winner)], "won={won}");
+        }
+    }
+
+    #[test]
+    fn every_trace_of_the_catalogue_has_a_row_and_an_unknown_one_has_no_life() {
+        for c in catalogue() {
+            for t in c.traces.iter().chain(c.variants.values().filter_map(|v| v.traces.as_ref()).flatten()) {
+                assert!(trace_life_min(t).is_ok(), "{}: {t}", c.name);
+            }
+        }
+        assert_eq!(trace_life_min("smoke_smell"), Ok(360.0));
+        let e = trace_life_min("smoke_smel").unwrap_err();
+        assert!(e.contains("smoke_smel"), "{e}");
+    }
+
+    #[test]
+    fn a_trace_row_with_an_unknown_base_or_sense_does_not_parse() {
+        let row = |base: &str, sense: &str| serde_json::from_str::<TraceDef>(&format!(r#"{{"base":"{base}","sense":"{sense}"}}"#));
+        assert_eq!(row("debris", "see").unwrap(), TraceDef { base: TraceBase::Debris, sense: TraceSense::See });
+        assert!(row("debris", "hear").is_err());
+        assert!(row("rubble", "see").is_err());
+    }
 }

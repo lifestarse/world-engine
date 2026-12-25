@@ -45,6 +45,10 @@ pub struct WeatherSample {
     /// The snow part of `precip_mm_h`, water equivalent mm/h (0 = all rain).
     #[serde(default)]
     pub snow_mm_h: f64,
+    /// Fog in this hour: counts as full cloud cover for the light (p6 3.17). Written only when true, so
+    /// a saved configuration without fog keeps its bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fog: bool,
 }
 
 /// Bridge to the weather engine (the adapter lives in we-cosmos / we-world).

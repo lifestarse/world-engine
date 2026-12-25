@@ -176,7 +176,7 @@ impl BuildingClass {
     /// fail two degrees earlier, unreinforced masonry one, reinforced concrete one degree later. An
     /// engine proposal, not derived from EMS-98: read with one vulnerability class per degree, that
     /// scale would set earth and masonry walls further from timber, and concrete without
-    /// earthquake-resistant design no safer than timber (DECISIONS 24, owner to confirm).
+    /// earthquake-resistant design no safer than timber (DECISIONS 29, owner to confirm).
     pub fn mmi_shift(self) -> f64 {
         match self {
             BuildingClass::Timber => 0.0,
@@ -1041,7 +1041,7 @@ mod threat_tests {
         assert!(fled.values().any(|h| h.is_none()) && fled.values().any(|h| h.is_some()));
     }
 
-    /// Review fix (spec-body-env:SPEC5-05): the class numbers of DECISIONS 24.
+    /// Review fix (spec-body-env:SPEC5-05): the class numbers of DECISIONS 29.
     #[test]
     fn building_class_numbers() {
         let rows = [

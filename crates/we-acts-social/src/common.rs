@@ -7,13 +7,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
-use we_contracts::effect::{OffenceKind, TraceKind as CTraceKind};
+use we_contracts::effect::OffenceKind;
 use we_contracts::scales::{DoorState, Posture, RefuseReason, Role, TargetKind, Volume, WoundKind};
 use we_core::id::{ActorId, PlaceId, WorldSeed};
 use we_core::rng::Stream;
 use we_core::scale::{BodyPart, Degree, Difficulty, SkillId};
 
 pub use we_contracts::actions::TargetRef as Ent;
+pub use we_contracts::scales::MoodAxis;
 
 /// RNG domain of this crate (keyed family rolls).
 pub const DOMAIN: we_core::rng::Domain = we_core::rng::Domain("acts_social");
@@ -278,35 +279,6 @@ pub struct Trace {
     pub meaning: Option<String>,
 }
 
-impl Trace {
-    /// The coarse contract trace kind (requests/we-acts-social.md 3 asks for exact keys).
-    pub fn contract_kind(&self) -> CTraceKind {
-        let k = self.kind.as_str();
-        let has = |xs: &[&str]| xs.iter().any(|x| k.contains(x));
-        if has(&["print", "hoof", "rut", "track", "furrow", "marks_crawl", "crawl", "landing", "trampled"]) {
-            CTraceKind::Footprint
-        } else if has(&["blood"]) {
-            CTraceKind::Blood
-        } else if has(&["ash", "pyre"]) {
-            CTraceKind::Ash
-        } else if has(&["smell", "scent", "smoke"]) {
-            CTraceKind::Smell
-        } else if has(&["shaving", "splinter", "crumb", "thread", "stems"]) {
-            CTraceKind::Shavings
-        } else if has(&["stain", "drip", "wet", "tear"]) {
-            CTraceKind::Stain
-        } else if has(&["dug", "grave"]) {
-            CTraceKind::Dug
-        } else if has(&["hole"]) {
-            CTraceKind::Hole
-        } else if has(&["debris", "disorder", "litter", "leftovers", "rope_bits", "scratches", "cairn"]) {
-            CTraceKind::Debris
-        } else {
-            CTraceKind::Other
-        }
-    }
-}
-
 /// Five tie scales of the social-ties spec (recipient's / witness's tie toward the actor).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -329,15 +301,6 @@ impl TieAxis {
             TieAxis::Fear => "fear",
         }
     }
-}
-
-/// Mood axes (mind spec: pleasure, arousal, stress).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MoodAxis {
-    Pleasure,
-    Arousal,
-    Stress,
 }
 
 /// A typed value in a state or knowledge effect.

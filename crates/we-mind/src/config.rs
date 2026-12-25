@@ -54,7 +54,7 @@ pub struct MoraleConfig {
     pub cohesion_damp: f64,
     pub fear_half_min: f64,
     pub rally_max: f64,
-    /// [NEW] s07 8.5 (DECISIONS 24): fear at or above this makes Flee a role that scores the highest
+    /// [NEW] s07 8.5 (DECISIONS 29): fear at or above this makes Flee a role that scores the highest
     /// score of the other roles + 10 * fear, so it comes before all of them.
     pub flee_threshold: f64,
 }

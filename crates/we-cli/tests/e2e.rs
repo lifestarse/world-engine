@@ -835,7 +835,7 @@ fn a_full_world_on_a_coarse_planet_answers_planet_weather_and_polity() {
     // The facade's sky query (GodView::sky_at) has the moons: no "moons" gap any more.
     assert!(sky["result"]["gap"].is_null(), "{sky}");
     assert!(sky["result"]["moons"].is_array(), "{sky}");
-    assert!(sky["result"]["lux_sky"].is_f64(), "{sky}");
+    assert!(sky["result"]["lux"].is_f64(), "{sky}");
     assert!(sky["result"]["cloud"].is_f64());
     let sun = &sky["result"]["sun"];
     let alt = sun["altitude_deg"].as_f64().expect("a planet has a sun");
@@ -886,6 +886,13 @@ fn verify_separates_manifest_data_and_version_problems() {
     let (code, v) = we1(&["verify", &s(&dir)]);
     assert_eq!(code, 3, "{v}");
     assert_eq!(v["ok"], false);
+    let has = |v: &Value, p: &str| v["problems"].as_array().unwrap().contains(&json!(p));
+    assert!(has(&v, "data") && !has(&v, "version"), "{v}");
+    // The replay is refused for the same reason: the mismatch is not reported a second time.
+    let (code, r) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{r}");
+    assert_eq!(r["replay"]["error"]["code"], "version_mismatch", "{r}");
+    assert_eq!(r["problems"], v["problems"], "{r}");
     // A garbage manifest and a missing one are verification failures, not version mismatches.
     std::fs::write(&man, "not json").unwrap();
     let (code, v) = we1(&["verify", &s(&dir)]);
@@ -899,46 +906,100 @@ fn verify_separates_manifest_data_and_version_problems() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A save whose snapshot has another format is one of another build: exit 3, as for the versions of
-/// the manifest, with and without the replay, and for opening the world.
+/// Commits the current snapshot of the save again, changed by `change` (a valid record commit).
+fn recommit_snapshot(dir: &Path, change: impl FnOnce(&mut Value)) {
+    use we_core::record::{DirStore, Record, SnapshotWrite};
+    let mut record = Record::open(DirStore::open(dir).unwrap()).unwrap();
+    let bytes = record.load_snapshot().unwrap().expect("a snapshot");
+    let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
+    change(&mut snap);
+    let bytes = we_core::canon::to_canon_bytes(&snap).unwrap();
+    record.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    // Dropping the record releases the writer lock.
+}
+
+/// A save of an older snapshot format is a version mismatch (exit 3), not a corrupt save, although
+/// its manifest names this build.
 #[test]
 fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
-    use we_core::record::{DirStore, Record, SnapshotWrite};
-    use we_world::engine::SNAPSHOT_FORMAT;
     let dir = tmp("snapshot-format");
-    new_bare(&dir, 74, 2);
+    new_bare(&dir, 77, 2);
+    recommit_snapshot(&dir, |snap| {
+        let format = snap["format"].as_u64().expect("the format is stored");
+        snap["format"] = json!(format - 1);
+        snap.as_object_mut().unwrap().remove("names_generator").expect("the hash is stored");
+    });
     let (code, v) = we1(&["verify", &s(&dir)]);
-    assert_eq!(code, 0, "{v}");
-    assert_eq!(
-        v["versions"]["snapshot_format"],
-        json!({"save": SNAPSHOT_FORMAT, "engine": SNAPSHOT_FORMAT, "match": true}),
-        "{v}"
-    );
-    {
-        let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
-        let bytes = rec.load_snapshot().unwrap().unwrap();
-        let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
-        snap["format"] = json!(SNAPSHOT_FORMAT - 1);
-        let bytes = serde_json::to_vec(&snap).unwrap();
-        rec.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
-    }
-    for args in [vec!["verify"], vec!["verify", "--replay"]] {
-        let dir = s(&dir);
-        let mut all = vec![args[0], dir.as_str()];
-        all.extend(&args[1..]);
-        let (code, v) = we1(&all);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+    let (code, v) = we1(&["inspect", &s(&dir), "fingerprint"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["error"]["code"], "version_mismatch", "{v}");
+    assert!(v["error"]["detail"].as_str().unwrap().contains("snapshot format"), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The commands that read the saved configuration before they open the world refuse a save of
+/// another snapshot format with exit 3 too, also when its configuration has a key this build does
+/// not know.
+#[test]
+fn the_saved_config_of_another_snapshot_format_exits_with_the_version_code() {
+    let dir = tmp("snapshot-format-config");
+    new_bare(&dir, 79, 2);
+    recommit_snapshot(&dir, |snap| {
+        let format = snap["format"].as_u64().expect("the format is stored");
+        snap["format"] = json!(format - 1);
+        snap["cfg"]["gone_key"] = json!(1);
+    });
+    let d = s(&dir);
+    let run = ["run", d.as_str(), "--minutes", "30", "--quiet"];
+    let run_over = ["run", d.as_str(), "--minutes", "30", "--quiet", "--save-every", "100"];
+    let config = ["config", "--dir", d.as_str()];
+    for args in [&run[..], &run_over[..], &config[..]] {
+        let (code, v) = we1(args);
         assert_eq!(code, 3, "{args:?}: {v}");
-        assert_eq!(v["ok"], false);
-        assert_eq!(v["record"]["ok"], true, "the record itself is sound: {v}");
-        assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
-        assert_eq!(
-            v["versions"]["snapshot_format"],
-            json!({"save": SNAPSHOT_FORMAT - 1, "engine": SNAPSHOT_FORMAT, "match": false}),
-            "{v}"
-        );
+        assert_eq!(v["error"]["code"], "version_mismatch", "{args:?}: {v}");
     }
-    let (code, v) = we1(&["inspect", &s(&dir)]);
-    assert_eq!((code, v["error"]["code"].as_str()), (3, Some("version_mismatch")), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// s05 8.10: a save of another names generator is a version mismatch (exit 3) for `verify`, with and
+/// without `--replay`, and for every command that opens the world.
+#[test]
+fn a_save_of_another_names_generator_exits_with_the_version_code() {
+    let dir = tmp("names-generator");
+    new_bare(&dir, 76, 2);
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 0, "{v}");
+
+    // A valid commit of the same snapshot with another generator hash.
+    let save = "5a".repeat(16);
+    let mut engine = String::new();
+    recommit_snapshot(&dir, |snap| {
+        engine = snap["names_generator"].as_str().expect("the hash is stored").to_string();
+        snap["names_generator"] = json!(save);
+    });
+    assert_ne!(save, engine);
+
+    // The record itself is sound; the snapshot names another generator.
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["names_generator"]), "{v}");
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["problems"], json!(["names_generator"]), "{v}");
+    assert_eq!(v["replay"]["ok"], false, "{v}");
+    assert_eq!(v["replay"]["error"]["code"], "names_generator", "{v}");
+
+    let (code, v) = we1(&["inspect", &s(&dir), "fingerprint"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["error"]["code"], "names_generator", "{v}");
+    let detail = v["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains(&save) && detail.contains(&engine), "{detail}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

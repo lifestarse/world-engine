@@ -1,7 +1,10 @@
 //! we-names: procedural languages and names (spec s05; ARCHITECTURE.md sections 3, 12, 13, decision 7).
 //!
-//! Every name is a pure function of `(world seed, language, kind, natural key, sex)`. Nothing is stored in a
-//! snapshot except explicit overrides (`NameRegistry`) and history-made language splits (`LanguageTree`).
+//! Every name is a pure function of `(world seed, language, kind, natural key, sex)`. This crate itself stores
+//! nothing in a snapshot except explicit overrides (`NameRegistry`) and history-made language splits
+//! (`LanguageTree`). The world state also keeps the display names already given to persons and sites as text, so
+//! the snapshot carries `NameService::generator_hash` and a save of another generator is refused (DECISIONS 24,
+//! s05 8.10).
 //!
 //! * `proto` / `language`: proto-languages per family (4 daughters each), daughter drift by regular sound
 //!   changes, \[NEW\] history splits, language distance and mutual intelligibility.
@@ -12,13 +15,13 @@
 //! * `ortho` / `inflect`: orthography and inflection plugin traits; default Latin, no inflection. The
 //!   Russian plugin is not built (decision 7).
 //! * `service`: `NameService` (config + immutable caches), `registry`: `NameRegistry` world component with
-//!   events, `approx`: approximate-quantity bands.
+//!   events. Approximate-quantity bands (s05 3.12) live in `we_checks::approx`, where perception can
+//!   reach them (no production caller yet, requests/we-names.md).
 //!
 //! Layer 1: takes plain numbers and core ids only (no `we-contracts`). All randomness goes through
 //! `we_core::rng` streams under the domains listed in `DOMAINS`. No Python bit-parity (decision 3).
 #![forbid(unsafe_code)]
 
-pub mod approx;
 pub mod bank;
 pub mod change;
 pub mod convention;
@@ -37,7 +40,6 @@ pub mod rule;
 pub mod service;
 pub mod word;
 
-pub use approx::{approx_band, handful_count, round_sig, units_count, ApproxBand};
 pub use bank::{BankIssue, CultureCode, NamingConvention, RealNameBank};
 pub use change::{SoundChange, SoundChangeKind};
 pub use convention::{Convention, MarriageRule, ParentName, PersonNameRequest, SurnameRule};
@@ -63,7 +65,10 @@ pub use word::WordTrace;
 
 /// Version of the generator algorithms; enters `NameService::generator_hash`. Bump on any change of output.
 /// 3: bank feminine surnames also change the native `src` (B2), invalid plugin forms are frozen.
-pub const GENERATOR_VERSION: u32 = 3;
+/// 4: a patronymic or an epithet that cannot be composed is an error; the name used to come back without it.
+///    A married person who takes the spouse's surname (`MarriageRule::Take`) no longer needs the word of the own
+///    line, so a birth surname that cannot be composed no longer makes that name an error.
+pub const GENERATOR_VERSION: u32 = 4;
 
 /// RNG domains of this crate (ARCHITECTURE.md 5.3).
 pub mod domains {

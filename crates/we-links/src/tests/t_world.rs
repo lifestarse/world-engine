@@ -96,7 +96,7 @@ fn a_certain_death_needs_no_roll_and_is_recorded_as_applied() {
     reg.scene_end(&mut s, &mut w, None).unwrap();
     let ss = w.state.sites.get(site()).unwrap();
     assert_eq!(ss.hazards.applied["tsunami.d0.0"].len(), 2);
-    // The site ledger is the only record of the settled (DECISIONS 24), so its daily trim must drop
+    // The site ledger is the only record of the settled (DECISIONS 29), so its daily trim must drop
     // the scene's record together with the event: kept while the event is in the window, gone with it.
     use we_hazards::local as hz;
     let who = we_core::id::PersonId(1);
@@ -345,6 +345,8 @@ fn earthworks_take_their_time_and_partial_work_persists() {
     assert!(!r2.finished);
     let r3 = reg.call_port(&mut s, a, PortId::WaterDig, &keep);
     assert!(r3.finished && r3.ok);
+    // REQ-TRACEKEY: the finished ditch leaves a Dug trace keyed by what it is.
+    assert!(s.effects.iter().any(|e| matches!(e, we_contracts::effect::Effect::Trace { kind: we_contracts::effect::TraceKind::Dug, key, .. } if key.as_str() == "ditch")), "{:?}", s.effects);
     // a second job stopped half way leaves a partial feature
     reg.call_port(&mut s, a, PortId::WaterDam, &PortCall { seconds: Some(12.0), ..Default::default() });
     let stop = reg.call_port(&mut s, a, PortId::WaterDam, &PortCall { primitive: Primitive::Stop, ..Default::default() });
