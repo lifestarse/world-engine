@@ -313,9 +313,9 @@ impl<S: EventStore> Engine<S> {
         // The rewind makes the bytes decoded above the current snapshot.
         self.record.rewind(to, at)?;
         self.load_snapshot(probe).map_err(RollbackError::Snapshot)?;
-        // The rewind made the save point's bytes, with their configuration, the current snapshot. If
-        // the engine has another one, a snapshot is due now, as if the row limit were reached: the
-        // count is reset only by a committed snapshot, so the retry of a failed commit writes it too.
+        // The save point has its own configuration. If the engine has another one, a snapshot is due
+        // now, as if the row limit were reached: the count is reset only by a committed snapshot, so
+        // the retry of a failed commit writes it too.
         self.rows_since_snapshot = if reconfigured { self.cfg.snapshot_every_rows } else { 0 };
         let fingerprint = self
             .fingerprint()

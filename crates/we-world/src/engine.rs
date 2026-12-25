@@ -1191,6 +1191,32 @@ mod tests {
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
     }
 
+    /// Format 4 has no trace keys and no `entity_states` or `attached`. A format-4 save without
+    /// traces decodes here field by field, so only the number can refuse it.
+    #[test]
+    fn a_format_4_save_that_decodes_is_refused_by_its_number() {
+        let mut e = bare(12, 2);
+        e.close().expect("close writes a snapshot");
+        let bytes = e.record.load_snapshot().expect("read").expect("a snapshot");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v["format"] = 4.into();
+        let state = v["state"].as_object_mut().expect("the state is an object");
+        state.remove("entity_states");
+        state.remove("attached");
+        let bytes = canon::to_canon_bytes(&v).expect("bytes");
+        canon::from_json_bytes::<Snapshot>(&bytes).expect("every field of this build decodes");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("the record takes any snapshot bytes");
+        match Engine::open(e.into_store(), None) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 4");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+    }
+
     /// A names generator that differs from the standard one (another reserved substring).
     fn other_names() -> Arc<we_names::NameService> {
         let settings = we_names::NamesSettings {
@@ -1256,83 +1282,6 @@ mod tests {
         match Engine::open(e.into_store(), None) {
             Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
                 assert_eq!(save, format!("snapshot format {}", SNAPSHOT_FORMAT - 1));
-                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
-            }
-            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
-        }
-    }
-
-    /// A bump of meaning only leaves every field decodable: the format number alone refuses such a
-    /// snapshot, older or newer.
-    #[test]
-    fn a_snapshot_of_another_format_is_refused_although_every_field_decodes() {
-        let e = bare(11, 4);
-        let mut v: serde_json::Value =
-            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
-        let same = serde_json::to_vec(&v).expect("bytes");
-        assert_eq!(Snapshot::decode(&same).err(), None, "every field decodes");
-        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
-            v["format"] = format.into();
-            let other = serde_json::to_vec(&v).expect("bytes");
-            assert_eq!(Snapshot::decode(&other).err(), Some(SnapshotError::Format(format)));
-        }
-    }
-
-    /// The same check guards rollback: a save point written under another generator is refused
-    /// before the world and the record are touched. The world moves on after the save point, so
-    /// a rollback that loaded it (or wrote its branch row) before refusing would show.
-    #[test]
-    fn a_save_point_of_another_names_generator_is_not_restored() {
-        let mut e = bare(9, 4);
-        let save = e.or.names.generator_hash().expect("names generator hash");
-        let sp = e.save_point().expect("save point");
-        let kept = e.fingerprint().expect("fingerprint");
-        e.advance(Span::hours(2)).expect("advance");
-        // Compared under one generator: the fingerprint covers the generator hash too.
-        assert_ne!(e.fingerprint().expect("fingerprint"), kept, "the world left the save point");
-        e.or.names = other_names();
-        let engine = e.or.names.generator_hash().expect("names generator hash");
-        assert_ne!(save, engine);
-        // The current snapshot is now one of the running generator, not that of the save point.
-        e.close().expect("close writes a snapshot");
-        let fp = e.fingerprint().expect("fingerprint");
-        let head = e.head();
-        assert!(head > sp, "the record went on after the save point");
-        let current = e.record().load_snapshot().expect("current snapshot").expect("written");
-        assert!(current != e.record().kept_snapshot(sp).expect("kept snapshot"));
-        match e.rollback(sp) {
-            Err(crate::error::RollbackError::NamesGenerator { save: s, engine: g }) => {
-                assert_eq!((s, g), (save, engine));
-            }
-            other => panic!("expected a refused rollback, got {other:?}"),
-        }
-        assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback changes nothing");
-        assert_eq!(e.head(), head, "a refused rollback writes no row");
-        let after = e.record().load_snapshot().expect("current snapshot").expect("written");
-        assert!(after == current, "a refused rollback keeps the current snapshot");
-    }
-
-    /// Format 4 was another layout (it stored the names generator hash, not the trace keys). A
-    /// format-4 save without traces decodes here field by field, so only the number can refuse it.
-    #[test]
-    fn a_save_of_the_other_format_4_layout_is_refused() {
-        let mut e = bare(12, 2);
-        e.close().expect("close writes a snapshot");
-        let bytes = e.record.load_snapshot().expect("read").expect("a snapshot");
-        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
-        v["format"] = 4.into();
-        v["names_generator"] = canon::to_value(&Hash128::ZERO).expect("a hash");
-        if let Some(state) = v["state"].as_object_mut() {
-            state.remove("entity_states");
-        }
-        let bytes = canon::to_canon_bytes(&v).expect("bytes");
-        canon::from_json_bytes::<Snapshot>(&bytes).expect("every field of this build decodes");
-        e.record
-            .commit(Some(SnapshotWrite { bytes, keep: false }))
-            .expect("the record takes any snapshot bytes");
-        match Engine::open(e.into_store(), None) {
-            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
-                assert_eq!(save, "snapshot format 4");
                 assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
             }
             other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
@@ -1415,5 +1364,55 @@ mod tests {
             edited[i].text = "";
             assert_ne!(versions().data, hash_tables(&edited), "{}", edited[i].name);
         }
+    }
+
+    /// A bump of meaning only leaves every field decodable: the format number alone refuses such a
+    /// snapshot, older or newer.
+    #[test]
+    fn a_snapshot_of_another_format_is_refused_although_every_field_decodes() {
+        let e = bare(11, 4);
+        let mut v: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        let same = serde_json::to_vec(&v).expect("bytes");
+        assert_eq!(Snapshot::decode(&same).err(), None, "every field decodes");
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            v["format"] = format.into();
+            let other = serde_json::to_vec(&v).expect("bytes");
+            assert_eq!(Snapshot::decode(&other).err(), Some(SnapshotError::Format(format)));
+        }
+    }
+
+    /// The same check guards rollback: a save point written under another generator is refused
+    /// before the world and the record are touched. The world moves on after the save point, so
+    /// a rollback that loaded it (or wrote its branch row) before refusing would show.
+    #[test]
+    fn a_save_point_of_another_names_generator_is_not_restored() {
+        let mut e = bare(9, 4);
+        let save = e.or.names.generator_hash().expect("names generator hash");
+        let sp = e.save_point().expect("save point");
+        let kept = e.fingerprint().expect("fingerprint");
+        e.advance(Span::hours(2)).expect("advance");
+        // Compared under one generator: the fingerprint covers the generator hash too.
+        assert_ne!(e.fingerprint().expect("fingerprint"), kept, "the world left the save point");
+        e.or.names = other_names();
+        let engine = e.or.names.generator_hash().expect("names generator hash");
+        assert_ne!(save, engine);
+        // The current snapshot is now one of the running generator, not that of the save point.
+        e.close().expect("close writes a snapshot");
+        let fp = e.fingerprint().expect("fingerprint");
+        let head = e.head();
+        assert!(head > sp, "the record went on after the save point");
+        let current = e.record().load_snapshot().expect("current snapshot").expect("written");
+        assert!(current != e.record().kept_snapshot(sp).expect("kept snapshot"));
+        match e.rollback(sp) {
+            Err(crate::error::RollbackError::NamesGenerator { save: s, engine: g }) => {
+                assert_eq!((s, g), (save, engine));
+            }
+            other => panic!("expected a refused rollback, got {other:?}"),
+        }
+        assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback changes nothing");
+        assert_eq!(e.head(), head, "a refused rollback writes no row");
+        let after = e.record().load_snapshot().expect("current snapshot").expect("written");
+        assert!(after == current, "a refused rollback keeps the current snapshot");
     }
 }

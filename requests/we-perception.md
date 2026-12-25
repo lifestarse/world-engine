@@ -39,15 +39,6 @@
 - NEW API for we-sim request 7: `we_perception::senses::plain::{perceive, perceive_in, Segment, Walls}`. You pass an observer, sources and wall segments in plain metres, plus the ambient lux (None means 0 lx; lamps among the sources still give light). It calls `perceive_one` through a segment geometry. Sight and smell are blocked by any crossed segment, and the sound losses of all crossed segments add up. Tests are in `senses/plain.rs`. The patch side is still OPEN in we-sim: `PatchRun::sense` has to be replaced by this call.
 - s08 8.2 bridge: `learn_percepts` now also skips percepts carrying `PerceptFlag::Stale`, not only `Noticed.stale`. New `bridge::learn_noticed(&[Percept])` and `bridge::SceneNoticed` gather the best non-stale percept per (observer, source, channel) over a scene and run one bridge pass with `learn_into`. The wiring is still OPEN in we-links. `PerceptionLink::perceive` should call `SceneNoticed::note` after `attend`, and a scene-end hook with `LinkWorld` should call `learn_into(&mut w.state.knowledge, ..)`.
 
-## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
-
-- OPEN: s05 8.12, the glance estimate of counted things. `we_checks::approx` (`approx_band`, `round_sig`) is
-  reachable over the `checks` edge, but no perception code calls it, and `Source` / `Percept` in we-contracts
-  carry no count, so no agent gets an approximate quantity. Needed: an optional count on `Source` (filled by
-  we-world) and an optional glance estimate on `Percept` with a type owned by we-contracts (it cannot name the
-  we-checks type, both are layer 1). Details and the done-when test: the OPEN item for s05 8.12 in
-  requests/we-names.md.
-
 ## Integration v3 round 1 status (branch fix/r1-effects-contract)
 
 - NEW (REQ-TRACEKEY, DECISIONS.md 25): `we_perception::senses::traces::perceive_traces(&Senses, lux, &[TraceAt]) -> Vec<TraceView>`
@@ -62,3 +53,12 @@
   `the_unconscious_and_the_dead_perceive_no_trace` (an unconscious and a dead body; an unconscious, sleeping and dead actor of a
   running scene). `person_senses` does not tell `senses_of` about consciousness, so for the unconscious the `awake` gate of
   `traces_seen` is the only guard. Nothing is open here.
+
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- OPEN: s05 8.12, the glance estimate of counted things. `we_checks::approx` (`approx_band`, `round_sig`) is
+  reachable over the `checks` edge, but no perception code calls it, and `Source` / `Percept` in we-contracts
+  carry no count, so no agent gets an approximate quantity. Needed: an optional count on `Source` (filled by
+  we-world) and an optional glance estimate on `Percept` with a type owned by we-contracts (it cannot name the
+  we-checks type, both are layer 1). Details and the done-when test: the OPEN item for s05 8.12 in
+  requests/we-names.md.

@@ -787,6 +787,11 @@ mod tests {
         let dir = new_save("format");
         let (exit, v) = verify(&dir, false);
         assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
+        assert_eq!(
+            v["versions"]["snapshot_format"],
+            json!({"save": SNAPSHOT_FORMAT, "engine": SNAPSHOT_FORMAT, "match": true}),
+            "{v}"
+        );
         recommit(&dir, |snap| snap["format"] = json!(SNAPSHOT_FORMAT - 1));
         for replay in [false, true] {
             let (exit, v) = verify(&dir, replay);

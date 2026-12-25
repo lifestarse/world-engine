@@ -1265,7 +1265,7 @@ pub mod data {
     pub fn parse_json<T: serde::de::DeserializeOwned>(e: &Embedded) -> Result<T, DataError>;
     /// Tab-separated text with a header row; '#' starts a comment line. Rows as string slices.
     pub fn parse_tsv<'a>(e: &'a Embedded, columns: &[&str]) -> Result<Vec<Vec<&'a str>>, DataError>;
-    /// Hash of a set of data texts in name order; meant for canon::Versions.data (not used there yet, 10.1).
+    /// Hash of a set of data texts in name order; we-world makes canon::Versions.data with it (10.1).
     pub fn data_hash(parts: &[&Embedded]) -> crate::canon::Hash128;
     /// Optional runtime pack: a directory with an index.json listing files and their hashes.
     pub struct DataPack { /* ... */ }
@@ -1769,11 +1769,11 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
 Rules: no file I/O below `we-world` except `DirStore` and `DataPack` in core; a crate works with its
-embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. That stamp
-is `we_core::data::data_hash` over the text of every embedded data file (`EMBEDDED_DATA` in
-`crates/we-world/src/engine.rs`; a test fails for a data file missing from it). Tables written as Rust
-constants are code and are not covered; the hashes of loaded packs join the stamp once packs are used (version
-1 loads none, DECISIONS.md 12). Data tables are imported
+embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. The stamp
+is `we_core::data::data_hash` over the data files of all crates (`EMBEDDED_DATA` in
+`crates/we-world/src/engine.rs`), so any edit of a table makes older saves another build's; a unit test finds a
+data file that is missing from the list. Tables written as Rust constants are code and are not in it. Once packs
+are used, the hashes of the loaded ones must join it (version 1 loads none, DECISIONS.md 12). Data tables are imported
 once from the tables printed in the specs (and, for the large packs, from the original data files); the
 Python sources are not a runtime dependency.
 
@@ -1844,8 +1844,8 @@ myworld/
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
   `format` bumps on any change of the record layout or of the RNG domain names, next to the engine, RNG and
-  data stamps of `Versions`. The data stamp is the hash of the embedded data files (10.1), so any
-  change of one refuses an old save. Version 1 offers no migration, only a clear refusal:
+  data stamps of `Versions`. The data stamp is the hash of every embedded data file (10.1), so it refuses an old
+  save after any table change; the names generator hash also covers the version and the settings of the names generator. Version 1 offers no migration, only a clear refusal:
   `LoadError::VersionMismatch` naming both sides for the manifest or for another snapshot format,
   `LoadError::NamesGenerator` naming both hashes for another names generator.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later

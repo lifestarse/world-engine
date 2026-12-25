@@ -69,8 +69,8 @@ pub fn parse_tsv<'a>(e: &'a Embedded, columns: &[&str]) -> Result<Vec<Vec<&'a st
     Ok(rows)
 }
 
-/// Hash of a set of data texts in name order; meant for `canon::Versions::data` (not used there yet,
-/// ARCHITECTURE.md 10.1).
+/// Hash of a set of data texts in name order; we-world makes `canon::Versions::data` with it
+/// (ARCHITECTURE.md 10.1).
 /// Each part contributes `u32 LE len(name) | name | u64 LE len(text) | text`.
 pub fn data_hash(parts: &[&Embedded]) -> Hash128 {
     let mut sorted: Vec<&Embedded> = parts.to_vec();

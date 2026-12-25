@@ -223,9 +223,10 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `LoadError::Drift`. Test: `a_save_whose_home_or_year_is_derived_differently_is_refused` (src/persist.rs).
 - CHANGED: an engine from `Engine::open_read_only` refuses a rollback (`StoreError::ReadOnly`) before the rewind.
   Test: `a_read_only_engine_refuses_a_rollback_before_the_rewind` (src/persist.rs).
-- RESOLVED (fix/r1-effects-contract): `Versions.data` is the hash of the text of every embedded data file (`EMBEDDED_DATA` and
-  `data_hash` in crates/we-world/src/engine.rs). Tests: `the_data_stamp_covers_every_data_file`,
-  `a_save_of_other_data_tables_is_refused`.
+- RESOLVED (branch fix/r1-effects-contract): `Versions.data` is `we_core::data::data_hash` over every embedded data file
+  (`EMBEDDED_DATA` in crates/we-world/src/engine.rs), no longer a constant bumped by hand (ARCHITECTURE.md 10.1). Tests in
+  src/engine.rs: `the_data_stamp_covers_every_data_file` (a changed text changes the stamp, and a data file outside the list
+  fails the test) and `a_save_of_other_data_tables_is_refused` (`VersionMismatch`).
 
 ## Integration v3 round 1 (branch fix/r1-effects-contract)
 
