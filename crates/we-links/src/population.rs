@@ -19,8 +19,11 @@
 use crate::registry::LinkWorldData;
 use crate::scene::SceneActor;
 use we_body::profile::{make_profile, population_params, BodyProfile, Occupation, PopulationParams};
+use we_contracts::scales::FearState;
+use we_core::gap::Gap;
 use we_core::id::PersonId;
-use we_sim::{Relation, WorldState};
+use we_core::time::Instant;
+use we_sim::{Person, Relation, WorldOracles, WorldState};
 
 /// Heredity key of a person's population (w2 3.11): the country, else the settlement, else the
 /// world.
@@ -136,19 +139,34 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
     }
 }
 
+/// \[NEW\] (spec-mind-perc:F4) The fear state a person is in at `at` from its stored fear
+/// (`mind.fear`, 0..100, halving every 10 minutes): the heaviest state whose arousal bound
+/// (`arousal_fear_level`, 0.7 / 0.9 = 70 / 90) the fear reaches. The hazard writers store at least
+/// the bound of panic for who panics, so that minute reads back as Panic.
+pub fn felt_fear(p: &Person, or: &WorldOracles, at: Instant) -> FearState {
+    let fear = p.mind.fear.at(at.minute().0, &or.mind.morale);
+    let level = &or.body.cfg.arousal_fear_level;
+    FearState::ALL.iter().rev().copied().find(|f| level.get(f).is_some_and(|x| fear >= 100.0 * x)).unwrap_or(FearState::Steady)
+}
 
 /// A scene actor of a world person (we-world request 4, w3 3.2): standing at 'pos', with the
 /// stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain, needs,
-/// life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the
-/// languages. Scene placement (facing, side, group), gear and ties are the host's (they come
-/// from the scene spec and the item and tie books). None for an unknown person.
-pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: we_core::geo::Xy, now: we_core::time::Instant) -> Option<SceneActor> {
+/// life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet, the
+/// languages and the fear state of the stored fear ([`felt_fear`]). The body is read at the world's
+/// now, the fear at `first`, the actor's first moment: a scene never lowers a fear state, so a fear
+/// that calms before a scene that starts later is not brought in. Scene placement (facing, side,
+/// group), gear and ties are the host's (they come from the scene spec and the item and tie books).
+/// None for an unknown person. A refused skill sheet (a job tenure that is no number of years, a
+/// learned skill outside the built-in sheet) seats the actor without skills and comes back as the
+/// gap `links.actor.skill_sheet` (the person and the error), which the host logs: this reader
+/// cannot write the world's gap log.
+pub fn actor_of(st: &WorldState, or: &WorldOracles, pid: PersonId, pos: we_core::geo::Xy, first: Instant) -> Option<(SceneActor, Option<Gap>)> {
     let p = st.people.get(pid)?;
     let id = we_core::id::ActorId::Person(pid);
     let mut a = SceneActor::person(id, pos);
     if let Some(b) = p.body.as_ref() {
         apply_profile(&mut a, &b.profile);
-        let ctx = st.step_ctx(pid, now);
+        let ctx = st.step_ctx(pid, st.now);
         a.posture = b.posture;
         a.asleep = b.asleep();
         a.pain = if b.pain.is_finite() { (b.pain / 100.0).clamp(0.0, 1.0) } else { 0.0 };
@@ -165,11 +183,64 @@ pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: 
     }
     a.job = p.core.occupation.clone();
     let years = p.econ.job.as_ref().and_then(|j| j.years);
-    if let Ok(sk) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned) {
-        a.sheet.skills = we_mind::mind::skills::all_skills().filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l))).collect();
-    }
+    let gap = match we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned) {
+        Ok(sk) => {
+            a.sheet.skills = sk.pairs().into_iter().collect();
+            None
+        }
+        Err(e) => Some(Gap::new("links.actor.skill_sheet").about(format!("{pid:?}:{e}"))),
+    };
     a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
     a.native = p.langs.first().map(|l| l.lang);
     a.home_lang = a.native;
-    Some(a)
+    a.fear = felt_fear(p, or, first);
+    Some((a, gap))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{start, world};
+    use we_core::geo::Xy;
+    use we_core::id::{CellId, SiteId};
+    use we_core::scale::SkillId;
+    use we_core::time::Span;
+
+    /// spec-mind-perc:F4: an actor built from a world person has the state of its stored fear at its
+    /// first moment, while the body is that of the world's now.
+    #[test]
+    fn an_actor_brings_the_stored_fear_of_its_first_moment() {
+        let or = WorldOracles::bare();
+        let (mut st, _) = world();
+        let site = SiteId { cell: CellId(0), nth: 0 };
+        st.sites.insert(site, we_sim::SiteState::new(site, 45.0, 0.0, start()));
+        let [scared, calm] = ["scared", "calm"].map(|k| st.add_person(&or, we_sim::PersonInit::new(k, site)).unwrap().0);
+        let mind = &mut st.people.get_mut(scared).unwrap().mind;
+        we_mind::effects::raise_fear(mind, scared, st.now.minute().0, 90.0, &or.mind);
+        let actor = |p: PersonId, min: i64| actor_of(&st, &or, p, Xy::new(1.0, 2.0), st.now.saturating_add(Span::minutes(min))).unwrap().0;
+        assert_eq!((actor(scared, 0).fear, actor(calm, 0).fear), (FearState::Panic, FearState::Steady));
+        // 90 halves every 10 min: 73 after 3 min, 1.4 after an hour
+        assert_eq!((actor(scared, 3).fear, actor(scared, 60).fear), (FearState::Shaken, FearState::Steady));
+        assert_eq!(actor(scared, 60).needs, actor(scared, 0).needs, "the body is read at the world's now");
+    }
+
+    /// A skill sheet the mind refuses is a gap that names the person and the error, not a silent
+    /// actor without skills.
+    #[test]
+    fn a_refused_skill_sheet_is_a_gap() {
+        let or = WorldOracles::bare();
+        let (mut st, _) = world();
+        let site = SiteId { cell: CellId(0), nth: 0 };
+        st.sites.insert(site, we_sim::SiteState::new(site, 45.0, 0.0, start()));
+        let who = st.add_person(&or, we_sim::PersonInit::new("odd", site)).unwrap().0;
+        let (a, gap) = actor_of(&st, &or, who, Xy::new(1.0, 2.0), st.now).unwrap();
+        assert!(!a.sheet.skills.is_empty() && gap.is_none(), "{gap:?}");
+
+        let odd = SkillId(40);
+        st.people.get_mut(who).unwrap().mind.learned.insert(odd, 5);
+        let (a, gap) = actor_of(&st, &or, who, Xy::new(1.0, 2.0), st.now).unwrap();
+        assert!(a.sheet.skills.is_empty());
+        let why = we_mind::MindError::UnknownSkill(odd);
+        assert_eq!(gap, Some(Gap::new("links.actor.skill_sheet").about(format!("{who:?}:{why}"))));
+    }
 }

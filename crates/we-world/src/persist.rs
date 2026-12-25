@@ -703,6 +703,53 @@ mod tests {
         }
     }
 
+    /// A healthy store whose save point is of an older snapshot format (its scene lacks fields this
+    /// format requires): the rollback names the format and changes nothing, the open is a version
+    /// mismatch. Neither reports the first missing field.
+    #[test]
+    fn an_older_save_point_is_refused_by_its_format_on_rollback_and_open() {
+        let mut e = bare(7);
+        let mut old: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        old["format"] = serde_json::json!(3);
+        old["scenes"] = serde_json::json!([{ "id": 1 }]);
+        let bytes = serde_json::to_vec(&old).expect("bytes");
+        let seq = e
+            .record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the record takes any snapshot bytes")
+            .seq;
+        match refused_rollback(&mut e, seq) {
+            RollbackError::VersionMismatch { save, .. } => assert_eq!(save, "snapshot format 3"),
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
+        match Engine::open(e.into_store(), None).map(|_| ()) {
+            Err(LoadError::VersionMismatch { save, .. }) => assert_eq!(save, "snapshot format 3"),
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
+    }
+
+    /// A rollback keeps a healthy save point of another format apart from a damaged one, as a load
+    /// does (ARCHITECTURE.md 10.3: exit 3, not 2).
+    #[test]
+    fn a_rollback_refusal_keeps_the_format_mismatch_apart() {
+        let other = SnapshotRefusal::Version {
+            save: "snapshot format 3".into(),
+            engine: format!("snapshot format {SNAPSHOT_FORMAT}"),
+        };
+        match RollbackError::from(other) {
+            RollbackError::VersionMismatch { save, engine } => {
+                assert_eq!(save, "snapshot format 3");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            e => panic!("expected a version mismatch, got {e:?}"),
+        }
+        match RollbackError::from(SnapshotRefusal::Unreadable("missing field".into())) {
+            RollbackError::Snapshot(d) => assert_eq!(d, "missing field"),
+            e => panic!("expected a snapshot error, got {e:?}"),
+        }
+    }
+
     /// A save point of another snapshot format is a version mismatch, as on open, and it is
     /// refused before the record is rewound (ARCHITECTURE.md 10.2).
     #[test]

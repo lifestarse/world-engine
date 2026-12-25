@@ -73,6 +73,30 @@ fn rollup_split_across_the_horizon_keeps_population_and_cash() {
     assert_eq!(pop(&many), pop(&one));
 }
 
+/// A long skip cut into days after one `fold_timed` for its end is the skip in one call: same fold, same
+/// population and cash. Without that call no slice would fold at all.
+#[test]
+fn a_skip_folded_once_and_then_sliced_equals_one_advance() {
+    let mut or = WorldOracles::bare();
+    or.cfg.max_catchup_days = 20;
+    let (mut one, ids) = world_at(51, &or, 3, 1_000_000, Lod::Background);
+    let target = one.now.saturating_add(Span::std_days(90));
+    let ev1 = advance_minutes(&mut one, &or, &mut NoExecutor, 1440 * 90).expect("advance");
+    let (mut two, _) = world_at(51, &or, 3, 1_000_000, Lod::Background);
+    let mut ev2: Vec<SimEvent> = crate::daily::fold_timed(&mut two, &or, target).into_iter().map(|(_, e)| e).collect();
+    assert!(two.now < target, "the last days are not folded");
+    while two.now < target {
+        let next = target.min(two.now.saturating_add(Span::std_days(1)));
+        ev2.extend(crate::daily::advance(&mut two, &or, &mut NoExecutor, next).expect("advance"));
+    }
+    let folds = |ev: &[SimEvent]| ev.iter().filter(|e| matches!(e, SimEvent::RolledUp { .. })).cloned().collect::<Vec<_>>();
+    assert_eq!(folds(&ev1).len(), 1);
+    assert_eq!(folds(&ev1), folds(&ev2));
+    let pop = |st: &WorldState| st.sites.get(site()).map(|s| s.population);
+    assert_eq!(pop(&one), pop(&two));
+    assert_eq!(cash(&one, &ids), cash(&two, &ids));
+}
+
 #[test]
 fn population_grows_in_closed_form_under_repeated_short_rollups() {
     let mut or = WorldOracles::bare();
@@ -200,19 +224,19 @@ fn an_npc_commutes_to_work_and_home_again() {
     let (home, work) = (PlaceId(71), PlaceId(70));
     st.people.get_mut(me).expect("me").ext.home = Some(home);
     st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job").place = Some(work);
-    assert_eq!(commute_target(&st, me, "work"), None, "not placed: not moved");
+    assert_eq!(commute_target(&st, me, "work", now), None, "not placed: not moved");
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: home, pos: None } }], None, now).expect("move");
-    assert_eq!(commute_target(&st, me, "work"), Some(work));
-    assert_eq!(commute_target(&st, me, "sleep"), None, "already home");
+    assert_eq!(commute_target(&st, me, "work", now), Some(work));
+    assert_eq!(commute_target(&st, me, "sleep", now), None, "already home");
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: work, pos: None } }], None, now).expect("move");
     let day = st.clock_of(me).local(now).day;
     assert_eq!(st.people.get(me).and_then(|p| p.ext.arrived_work).map(|(d, _)| d), Some(day), "arriving at the workplace is the attendance");
-    assert_eq!(commute_target(&st, me, "work"), None, "already at work");
-    assert_eq!(commute_target(&st, me, "talk"), None, "colleagues talk at work");
-    assert_eq!(commute_target(&st, me, "drink"), None);
-    assert_eq!(commute_target(&st, me, "sleep"), Some(home));
+    assert_eq!(commute_target(&st, me, "work", now), None, "already at work");
+    assert_eq!(commute_target(&st, me, "talk", now), None, "colleagues talk at work");
+    assert_eq!(commute_target(&st, me, "drink", now), None);
+    assert_eq!(commute_target(&st, me, "sleep", now), Some(home));
     st.people.get_mut(me).expect("me").control = crate::state::ControlKind::External(we_contracts::keys::ControllerId(1));
-    assert_eq!(commute_target(&st, me, "sleep"), None, "a controlled person goes where the controller says");
+    assert_eq!(commute_target(&st, me, "sleep", now), None, "a controlled person goes where the controller says");
 }
 
 #[test]

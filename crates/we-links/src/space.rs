@@ -610,13 +610,14 @@ impl Link for SpaceLink {
             return Err("space.resolve needs step_s > 0".to_string());
         }
         // the planned leavers first, then the fight's fleers near the door (late leavers: they use
-        // what capacity is left of the moment's plan, w2 3.7.4)
-        let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.pos(**a).is_some()).map(|(a, _)| *a).collect();
+        // what capacity is left of the moment's plan, w2 3.7.4); who a link before this one killed in
+        // this moment does neither
+        let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some())).map(|(a, _)| *a).collect();
         let door_reach = |s: &Scene, a: ActorId| match (s.pos(a), s.door_xy) {
             (Some(p), Some(d)) => p.dist(d) <= geom::FIST_REACH_M + s.actor(a).map_or(0.2, |x| x.r_body()) + s.actor(a).and_then(|x| x.run_ms).unwrap_or(0.0) * s.step_s,
             _ => false,
         };
-        let late: Vec<ActorId> = moves.iter().filter(|(a, m)| m.fight.as_deref() == Some("flee") && !leavers.contains(a) && !crate::society::holds_ground(s, **a) && door_reach(s, **a)).map(|(a, _)| *a).collect();
+        let late: Vec<ActorId> = moves.iter().filter(|(a, m)| m.fight.as_deref() == Some("flee") && s.actor(**a).is_some_and(|x| x.alive) && !leavers.contains(a) && !crate::society::holds_ground(s, **a) && door_reach(s, **a)).map(|(a, _)| *a).collect();
         if !leavers.is_empty() {
             let _ = exit_held(s, &leavers);
         }

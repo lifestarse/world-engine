@@ -31,8 +31,10 @@ use we_mind::{Econ, MindState, ObligationStore, TieBook};
 /// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1"). 2: a stored trace carries its
 /// exact key and its sense (`TraceRec.key`, `TraceRec.channel`) and the state has `WorldState::entity_states` and
 /// `WorldState::attached`, so a format-1 state with traces cannot be read and a format-1 reader would lose the open
-/// entity states and what is attached.
-pub const SAVE_FORMAT: u32 = 2;
+/// entity states and what is attached. 3: `SiteState.hazard_site` carries the required `Site.t_cold_c` and a displaced
+/// person the home place it lost (`Displaced.home`), so a format-2 state with a hazard site cannot be read
+/// (DECISIONS 29).
+pub const SAVE_FORMAT: u32 = 3;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
 
@@ -359,6 +361,14 @@ impl SiteState {
     pub fn clock(&self, epoch: Epoch) -> DayClock {
         crate::time::site_clock(epoch.origin, self.day_min, self.lon)
     }
+    /// \[NEW\] (DECISIONS 29) The instant on the minute scale of the site's hazard ledger
+    /// (`HazardEvent.start`, `BurningPlace.until`): local day times the day length plus the minute of
+    /// that day, on the site's own clock, as the daily step stamps its events. Never the world
+    /// minute: the two differ by the epoch and by the longitude of the site.
+    pub fn ledger_minute(&self, epoch: Epoch, at: Instant) -> i64 {
+        let l = self.clock(epoch).local(at);
+        l.day.0 * i64::from(l.day_minutes) + i64::from(l.minute)
+    }
 }
 
 /// Action counter and idempotency keys (w1 3.7.1).
@@ -511,8 +521,18 @@ impl WorldState {
 
     /// Records a gap once; returns the event the first time.
     pub fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) -> Option<SimEvent> {
-        let text = format!("{code}:{about}");
-        if self.gaps.report(Gap::new(code).about(about)) { Some(SimEvent::Gap { code: text }) } else { None }
+        self.report_gap(Gap::new(code).about(about))
+    }
+
+    /// \[NEW\] Records a gap whose code is only known at run time (a missing input noted by a scene
+    /// link) once; returns the event the first time. Only for missing inputs (`we_core::gap`): the
+    /// log is saved with the world and drops repeats, so it is no record of what people did.
+    pub fn report_gap(&mut self, gap: Gap) -> Option<SimEvent> {
+        let code = match &gap.subject {
+            Some(about) => format!("{}:{about}", gap.code),
+            None => gap.code.to_string(),
+        };
+        self.gaps.report(gap).then_some(SimEvent::Gap { code })
     }
 
     /// Adds a site (idempotent by id: an existing site is kept).

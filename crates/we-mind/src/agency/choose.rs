@@ -191,8 +191,11 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
         mul(&mut out, Role::Rest, 1.0 + f64::from(view.stress.clamp(0, 1000)) / 1000.0);
         mul(&mut out, Role::Work, 0.75 + 0.5 * tr.share(Trait::Obedience));
     }
+    // [NEW] 8.5: fear at the threshold comes before every need, window and mood. It halves in 10
+    // minutes, so a flight put off is a flight lost.
     if ag.fear_role && view.fear >= cfg.morale.flee_threshold {
-        out.insert(Role::Flee, (10.0 * view.fear).round() as i32);
+        let top = out.values().copied().max().unwrap_or(0);
+        out.insert(Role::Flee, top + (10.0 * view.fear).round() as i32);
     }
     out
 }
@@ -395,5 +398,32 @@ mod tests {
         let mut close = dv();
         close.partner_close.insert(PersonId(3), 90);
         assert_eq!(talk_target(&close, &c), Some(PersonId(3)));
+    }
+
+    /// spec-mind-perc:F4 (s07 8.5): fear at the threshold wins over every need at its cap, the sad
+    /// and stressed mood, the shift and the night's sleep; just under it there is no flight.
+    #[test]
+    fn fear_at_the_threshold_beats_every_other_role() {
+        let c = MindConfig::default();
+        let limit = c.morale.flee_threshold;
+        let worst = AgentView {
+            awake_min: Some(9999),
+            food_min: Some(9999),
+            drink_min: Some(9999),
+            wash_min: Some(9999),
+            talk_min: Some(9999),
+            rent_overdue_min: Some(99_999),
+            mood_p: -301,
+            stress: 1000,
+            traits: Some(Traits::default().with(Trait::Talk, 100)),
+            fear: limit,
+            ..dv()
+        };
+        for minute in [100, 600, 783, 1200] {
+            let best = best_roles(&worst, minute, &c);
+            assert_eq!(best[0].0, Rl::Flee, "minute {minute}: {best:?}");
+            assert!(best[1].1 > (10.0 * limit) as i32, "minute {minute}: ten times the fear alone would lose: {best:?}");
+            assert!(!scores(&AgentView { fear: limit - 1.0, ..worst.clone() }, minute, &c).contains_key(&Rl::Flee), "minute {minute}");
+        }
     }
 }

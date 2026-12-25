@@ -53,6 +53,25 @@ pub fn holds_ground(s: &Scene, a: ActorId) -> bool {
     s.society.holding.get(&a) == Some(&true) && s.actor(a).is_some_and(|x| x.fear != FearState::Panic)
 }
 
+/// \[NEW\] Code of the fight row of a holder whose chosen flight was refused (w2 3.9): a failure of
+/// his own move (w3 3.12.1 MOVE_FAIL_OWN).
+pub const HOLDS_GROUND: &str = "holds_ground";
+
+/// The flights a fight moment refused because the fighter holds his ground: one failure row per
+/// fighter who chose to flee, private to him, so that the world tells him that he stood and why. The
+/// rows are for the end of the moment's fight rows: the forced phase (w3 3.12.1) is read from their
+/// head. A holder the fight itself made flee this moment (its own panic) did run and has no row.
+/// Called by the fight link, on the state in which `fight::fight_moves` dropped the move.
+pub fn refused_flights(s: &Scene, moves: &Moves, events: &[we_contracts::fight::FightEvent]) -> Vec<SceneEvent> {
+    let Some(f) = s.fight.as_ref() else { return vec![] };
+    let driven = |a: ActorId| events.iter().any(|e| e.code.as_str() == "forced" && e.actor == Some(a) && e.data.get().get("verb").and_then(|v| v.as_str()) == Some("flee"));
+    moves
+        .iter()
+        .filter(|(a, m)| m.fight.as_deref() == Some("flee") && f.sides.contains_key(*a) && holds_ground(s, **a) && !driven(**a))
+        .map(|(a, _)| SceneEvent::new(SceneEventKind::Fight { code: HOLDS_GROUND.into(), forced: false, weapon: None, part: None }, Some(*a), s.moment).private())
+        .collect()
+}
+
 /// The tie event "spared" of a captive towards the captor (w2 3.9: accept and release): a debt of
 /// gratitude, +1 on the debt scale \[NEW\] scale and size. Persons only.
 fn spared(s: &mut Scene, captive: ActorId, captor: ActorId) {
@@ -485,15 +504,14 @@ impl Link for SocietyLink {
         }
         Ok(())
     }
-    /// Holding actors do not flee.
+    /// Fades the orders and announces who surrenders. That a holder does not flee is the rule of the
+    /// space and fight links (`holds_ground`): an outcome of the scene, not a gap. The fight link
+    /// reports it with the rows of its moment (`refused_flights`), where the move is dropped: the
+    /// links between it and this one can still change the fear the rule reads.
     fn resolve(&self, s: &mut Scene, moves: &Moves) -> LinkResult<Vec<SceneEvent>> {
         let mut out = Vec::new();
         crate::social::fade_orders(s, moves);
         for (a, m) in moves {
-            // the space and fight links keep a holder in place; the diag records the refused flight
-            if (m.verb.as_deref() == Some("flee") || m.fight.as_deref() == Some("flee")) && holds_ground(s, *a) {
-                s.diag.push(crate::scene::Diag { link: LinkId::Society, code: "hold.no_flee".into(), subject: a.to_string() });
-            }
             if m.verb.as_deref() == Some("surrender") {
                 out.push(SceneEvent::new(SceneEventKind::Captive { state: "surrendered".into() }, Some(*a), s.moment));
             }
@@ -535,5 +553,61 @@ impl Link for SocietyLink {
             ActionDecl { id: ActionId::CaptiveRelease, offer: Some(offer_mine), apply: apply_release, hidden: false },
         ]);
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{add_side, scene};
+    use crate::scene::MoveRec;
+    use we_contracts::fight::FightEvent;
+    use we_contracts::simple::SimpleValue;
+
+    fn forced(who: ActorId, verb: &str) -> FightEvent {
+        FightEvent {
+            code: we_contracts::actions::CodeKey::new("forced").unwrap(),
+            actor: Some(who),
+            target: None,
+            forced: true,
+            part: None,
+            sound: None,
+            moment: 0,
+            data: SimpleValue::new(serde_json::json!({ "verb": verb })).unwrap(),
+        }
+    }
+
+    /// Review pass 4: a holder whose flight the fight refuses gets a failure row of his own, not a
+    /// gap; nobody gets one for a flight that was not refused.
+    #[test]
+    fn a_refused_flight_of_a_holder_is_a_failure_row() {
+        let mut s = scene("refused_flight");
+        let holder = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let free = add_side(&mut s, 2, 5.0, 7.0, 1);
+        let striker = add_side(&mut s, 3, 7.0, 5.0, 2);
+        s.society.holding.insert(holder, true);
+        s.society.holding.insert(striker, true);
+        let mut m = Moves::new();
+        for (a, key) in [(holder, "flee"), (free, "flee"), (striker, "strike")] {
+            m.insert(a, MoveRec { fight: Some(key.into()), ..Default::default() });
+        }
+        assert!(refused_flights(&s, &m, &[]).is_empty(), "no fight, no fight move to refuse");
+        assert!(crate::fight::open_fight(&mut s));
+
+        let rows = refused_flights(&s, &m, &[]);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].actor, Some(holder));
+        assert!(matches!(&rows[0].kind, SceneEventKind::Fight { code, forced: false, .. } if code == HOLDS_GROUND), "{rows:?}");
+        assert!(!rows[0].public, "the others see only that he stands");
+        assert!(!crate::fight::fight_moves(&s, &m).contains_key(&holder), "the row is for the move the fight drops");
+        assert!(s.diag.is_empty(), "{:?}", s.diag);
+
+        // the fight's own panic made him run: his flight was not refused; a push refuses it still
+        assert!(refused_flights(&s, &m, &[forced(holder, "flee")]).is_empty());
+        assert_eq!(refused_flights(&s, &m, &[forced(free, "flee"), forced(holder, "pushed")]).len(), 1);
+        // a holder in panic flees by his own move
+        s.actor_mut(holder).unwrap().fear = FearState::Panic;
+        assert!(refused_flights(&s, &m, &[]).is_empty());
+        assert!(crate::fight::fight_moves(&s, &m).contains_key(&holder));
     }
 }

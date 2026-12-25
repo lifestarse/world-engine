@@ -145,7 +145,13 @@ impl<S: EventStore> Engine<S> {
                 pain = pain.max(pain_band(a.pain));
                 (a.breath, a.fear)
             }
-            None => (Breath::Even, FearState::Steady),
+            None => {
+                // Outside a scene the person has the state of the stored fear (spec-mind-perc:F4).
+                let fear = self.st.people.get(pid).map_or(FearState::Steady, |p| {
+                    we_links::population::felt_fear(p, &self.or, self.st.now)
+                });
+                (Breath::Even, fear)
+            }
         };
         let coins = self.st.people.get(pid).map_or(0, |p| p.econ.wallet.cash.0);
         // Wounds as the bearer feels them (w3 3.6.8, 8.9): tier by severity, bleeding while the
@@ -1292,5 +1298,47 @@ mod trace_tests {
         assert!(keys(&mut e, c).is_empty(), "dead in the scene");
         set(&mut e, |a| a.alive = true);
         assert_eq!(keys(&mut e, c), both);
+    }
+}
+
+#[cfg(test)]
+mod fear_view_tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::ControlMode;
+    use we_contracts::genesis::GenesisSpec;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    /// spec-mind-perc:F4: a controlled person outside a scene is told the fear a hazard left in its
+    /// mind, and is calm again as that fear halves.
+    #[test]
+    fn a_controlled_person_feels_its_stored_fear_outside_scenes() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 4;
+        let mut e = Engine::genesis(WorldSeed(61), &spec, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis");
+        let who = e.info.head.expect("head");
+        let c = e.attach(who, ControlMode::External).expect("attach");
+        let now = e.st.now.minute().0;
+        // (stored fear, minutes since it was raised) -> the state shown.
+        let rows = [
+            (0.0, 0, FearState::Steady),
+            (10.0, 0, FearState::Steady),
+            (70.0, 0, FearState::Shaken),
+            (90.0, 0, FearState::Panic),
+            (100.0, 0, FearState::Panic),
+            // 90 -> 73.1 after 3 minutes, 68.2 after 4.
+            (90.0, 3, FearState::Shaken),
+            (90.0, 4, FearState::Steady),
+        ];
+        for (fear, ago, want) in rows {
+            let mind = &mut e.st.people.get_mut(who).expect("head").mind;
+            mind.fear = Default::default();
+            we_mind::effects::raise_fear(mind, who, now - ago, fear, &e.or.mind);
+            let obs = e.observe(c).expect("observation");
+            assert_eq!(obs.tick.mode, TickMode::Daily);
+            assert_eq!(obs.me.fear, want, "{fear} raised {ago} min ago");
+        }
     }
 }

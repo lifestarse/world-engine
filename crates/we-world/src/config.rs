@@ -286,10 +286,15 @@ impl EngineConfig {
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
         }
+        if let Err(x) = we_hazards::local::HazardParams::from_config(&self.sim.hazards) {
+            e.push(format!("sim.hazards: {x}"));
+        }
         e
     }
 
-    /// Keys an owner has not decided (`we config --pending`): they produce gaps, never guesses.
+    /// Keys an owner has not decided (`we config --pending`). They produce gaps, never guesses, but for
+    /// `sim.hazards.grain_demand_elasticity`: unset, it takes the default of s10 3.10 and reports no gap,
+    /// so this list is where the owner sees that the choice is still open (DECISIONS 29).
     pub fn pending(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.sim.fine_permille.is_none() {
@@ -297,6 +302,9 @@ impl EngineConfig {
         }
         if self.sim.death_penalty.is_none() {
             out.push("sim.death_penalty");
+        }
+        if self.sim.hazards.grain_demand_elasticity.is_none() {
+            out.push("sim.hazards.grain_demand_elasticity");
         }
         if self.genesis == GenesisMode::Bare && self.bare_weather.is_none() {
             out.push("bare_weather");
@@ -356,23 +364,40 @@ mod tests {
     fn bad_values_are_reported() {
         let mut c = EngineConfig::bare();
         assert!(c.errors().is_empty());
-        // The owner decisions still open in a bare world: the two law knobs; its weather is set.
-        assert_eq!(c.pending(), vec!["sim.fine_permille", "sim.death_penalty"]);
+        // The owner decisions still open in a bare world: the two law knobs and the grain price
+        // response; its weather is set.
+        let elasticity = "sim.hazards.grain_demand_elasticity";
+        assert_eq!(
+            c.pending(),
+            vec!["sim.fine_permille", "sim.death_penalty", elasticity]
+        );
         c.bare_weather = None;
         assert_eq!(
             c.pending(),
-            vec!["sim.fine_permille", "sim.death_penalty", "bare_weather"]
+            vec![
+                "sim.fine_permille",
+                "sim.death_penalty",
+                elasticity,
+                "bare_weather"
+            ]
         );
         c.sim.fine_permille = Some(100);
         c.sim.death_penalty = Some(false);
+        assert_eq!(c.pending(), vec![elasticity, "bare_weather"]);
+        c.sim.hazards.grain_demand_elasticity = Some(-0.3);
         assert_eq!(c.pending(), vec!["bare_weather"]);
+        // so close to zero that the price of a drought would overflow
+        c.sim.hazards.grain_demand_elasticity = Some(-0.001);
+        let errs = c.errors();
+        assert!(errs.len() == 1 && errs[0].starts_with("sim.hazards:"), "{errs:?}");
         c.cosmos_subdiv = 1;
         c.human_share = 1.5;
         c.skip_threshold_days = 0;
         c.first_tries = 0;
         c.scene.can_max = 2;
         c.scene.idle_moments = 0;
-        assert_eq!(c.errors().len(), 6, "{:?}", c.errors());
+        c.sim.hazards.grain_demand_elasticity = Some(0.3);
+        assert_eq!(c.errors().len(), 7, "{:?}", c.errors());
     }
 
     #[test]

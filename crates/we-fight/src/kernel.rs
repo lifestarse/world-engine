@@ -679,7 +679,7 @@ impl FightPorts for KernelPorts {
                     let d_c = hb.storage * bsa * dt / (mass * we_checks::cold::BODY_HEAT_J_KG_K);
                     let core = (core_in + d_c).max(we_checks::cold::NORMAL_CORE_C);
                     let at = |line: f64| if d_c > 0.0 { ((line - core_in) / d_c * dt).clamp(0.0, dt) } else { dt };
-                    let heat = |kind, line| BodyEnvEvent { kind, cause: cause_key("heat"), at_s: at(line) };
+                    let heat = |kind, line| BodyEnvEvent { kind, cause: cause_key("heatstroke"), at_s: at(line) };
                     if core_in < HEATSTROKE_C && core >= HEATSTROKE_C {
                         events.push(heat(BodyEnvEventKind::Heatstroke, HEATSTROKE_C));
                     }
@@ -715,14 +715,15 @@ impl FightPorts for KernelPorts {
             e.wet = !wet && (was_wet || immersed_s > 0.0);
             if let Ok(cs) = we_checks::cold::cold_state(&a.body, &e, true) {
                 let core = cs.core_c;
+                let cold = |kind| BodyEnvEvent { kind, cause: cause_key("hypothermia"), at_s: dt };
                 if core0 >= HYPOTHERMIA_C && core < HYPOTHERMIA_C {
-                    events.push(ev(BodyEnvEventKind::Hypothermia, dt));
+                    events.push(cold(BodyEnvEventKind::Hypothermia));
                 }
                 if core0 >= FAINT_CORE_C && core < FAINT_CORE_C && !unconscious {
-                    events.push(ev(BodyEnvEventKind::Faint, dt));
+                    events.push(cold(BodyEnvEventKind::Faint));
                 }
                 if core0 >= DEATH_CORE_C && core < DEATH_CORE_C {
-                    events.push(ev(BodyEnvEventKind::Death, dt));
+                    events.push(cold(BodyEnvEventKind::Death));
                 }
                 if core < we_checks::cold::NORMAL_CORE_C - 1e-6 || cs.reserve < 1.0 - 1e-6 {
                     set_memo(&mut out, CORE_C, core);

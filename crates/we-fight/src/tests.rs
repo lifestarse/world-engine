@@ -1035,7 +1035,7 @@ fn kernel_heat_balance_and_heatstroke() {
         seen.extend(r.events.iter().map(|e| (i, e.kind)));
         for e in &r.events {
             assert!(e.at_s >= 0.0 && e.at_s <= 60.0);
-            assert_eq!(e.cause.as_ref().map(|c| c.as_str()), Some("heat"));
+            assert_eq!(e.cause.as_ref().map(|c| c.as_str()), Some("heatstroke"));
         }
         s = r.sheet;
         cores.push(crate::kernel::memo(&s, CORE_C).unwrap_or(37.0));
@@ -1066,6 +1066,30 @@ fn kernel_heat_balance_and_heatstroke() {
     let dry_unknown = BodyEnv { air_c: Some(45.0), depth_m: Some(0.0), ..BodyEnv::default() };
     let r = k.env_advance(&sheet(p(1)), &dry_unknown, 3600.0, rng, 8.0).value().unwrap();
     assert!(!r.events.iter().any(|e| e.kind == BodyEnvEventKind::Heatstroke));
+}
+
+/// The strain, the faint and the death of a body cooling in icy water are all named as in
+/// `we_body::DeathCause`.
+#[test]
+fn kernel_cold_events_name_hypothermia() {
+    let k = KernelPorts::new(Stream::root(WorldSeed(2)));
+    let rng = Stream::root(WorldSeed(1));
+    let ice = BodyEnv { water_c: Some(0.0), depth_m: Some(1.0), ..BodyEnv::default() };
+    let of_cold = [BodyEnvEventKind::Hypothermia, BodyEnvEventKind::Faint, BodyEnvEventKind::Death];
+    let mut s = sheet(p(1));
+    let mut seen = Vec::new();
+    for _ in 0..100u32 {
+        let r = k.env_advance(&s, &ice, 600.0, rng, 1.0).value().unwrap();
+        for e in r.events.iter().filter(|e| of_cold.contains(&e.kind)) {
+            assert_eq!(e.cause.as_ref().map(|c| c.as_str()), Some("hypothermia"), "{e:?}");
+            seen.push(e.kind);
+        }
+        s = r.sheet;
+        if seen.contains(&BodyEnvEventKind::Death) {
+            break;
+        }
+    }
+    assert_eq!(seen, of_cold, "each once, in the order of a falling core");
 }
 
 #[test]
@@ -1179,6 +1203,9 @@ fn body_env_death_sticks_over_later_moments() {
     for _ in 0..6 {
         let r = run(&st, vec![], &ports, &c);
         died += has(&r, Code::Died, Some(p(2)));
+        for e in r.events.iter().filter(|e| e.code.as_str() == "died" && e.actor == Some(p(2))) {
+            assert!(e.data.get().get("cause").is_none(), "the port gave no cause: {e:?}");
+        }
         st = r.state;
         ports.env_events.clear();
     }

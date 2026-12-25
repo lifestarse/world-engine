@@ -73,6 +73,10 @@ pub struct Site {
     pub g_m_s2: f64,
     pub precip_mm: f64,
     pub t_mean_c: f64,
+    /// \[NEW\] (DECISIONS 29) Cold-season temperature at the point, C: the colder of the two solstices,
+    /// `min(t_jan, t_jul)` of w1 3.18.2 (s09 3.2: turf walls and roofs below -10 C). Required on read:
+    /// a site without it would get the walls of its annual mean.
+    pub t_cold_c: f64,
     pub flux_ratio: Option<f64>,
 }
 
@@ -106,6 +110,7 @@ impl Site {
             g_m_s2: G0,
             precip_mm: 800.0,
             t_mean_c: 12.0,
+            t_cold_c: 12.0,
             flux_ratio: Some(1.0),
         }
     }
@@ -278,6 +283,10 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
     } else {
         None
     };
+    // w1 3.18.2: t_cold = min(t_jan, t_jul), the two solstice columns of the cell (s03 7.5), moved to
+    // the elevation of the point by the difference of the means.
+    let cold = cv.t_north_summer_c.min(cv.t_south_summer_c);
+    let t_cold_c = we_core::math::round_to(cold + (s.t_mean_c - cv.t_mean_c), 2);
     Ok(Site {
         lat,
         lon,
@@ -304,6 +313,7 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         g_m_s2: planet.body.gravity_g * G0,
         precip_mm: s.precip_mm,
         t_mean_c: s.t_mean_c,
+        t_cold_c,
         flux_ratio: Some(planet.body.flux_earth),
     })
 }
@@ -320,5 +330,37 @@ mod tests {
         let (slope, up, _) = slope_grid(&z, s);
         assert!((we_core::math::round_to(slope, 2) - 20.0).abs() < 1e-9, "{slope}");
         assert!((up - 20.0).abs() < 1e-6);
+    }
+
+    /// Review pass 1 (spec-body-env:SPEC5-05): the cold of a site is the colder solstice of its cell
+    /// (w1 3.18.2), not the coldest of the twelve mid-month samples, which never reach the solstice.
+    #[test]
+    fn the_cold_of_a_site_is_the_colder_solstice() {
+        let p = we_planet::generate(1, 0, &we_planet::PlanetOverrides::earth_at(4)).unwrap();
+        let solstice = |c: &we_planet::CellView| c.t_north_summer_c.min(c.t_south_summer_c);
+        // the land cell where the two readings differ most
+        let (gap, i) = (0..p.grid().n as u32)
+            .map(|i| (p.cell(i).unwrap(), i))
+            .filter(|(c, _)| !c.sea)
+            .map(|(c, i)| (c.t_month_c.iter().copied().fold(f64::INFINITY, f64::min) - solstice(&c), i))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert!(gap > 0.2, "no cell tells the solstice from the months: {gap}");
+        let s = site_of(&p, p.grid().lat[i as usize], p.grid().lon[i as usize]).unwrap();
+        assert_eq!(s.cell, i);
+        let c = p.cell(i).unwrap();
+        assert!(((s.t_mean_c - s.t_cold_c) - (c.t_mean_c - solstice(&c))).abs() < 0.011, "{} at mean {}, cell {} at {}", s.t_cold_c, s.t_mean_c, solstice(&c), c.t_mean_c);
+    }
+
+    /// Review pass 1 (spec-body-env:SPEC5-05): a saved site that lost its cold-season temperature is
+    /// refused, not reopened with the building materials of its annual mean.
+    #[test]
+    fn a_site_without_its_cold_season_is_refused() {
+        let site = Site { t_mean_c: 3.0, t_cold_c: -15.0, precip_mm: 400.0, ..Site::flat(Biome::Grassland) };
+        let mut json = serde_json::to_value(&site).unwrap();
+        assert_eq!(serde_json::from_value::<Site>(json.clone()).unwrap(), site);
+        assert!(json.as_object_mut().unwrap().remove("t_cold_c").is_some());
+        let e = serde_json::from_value::<Site>(json).unwrap_err().to_string();
+        assert!(e.contains("t_cold_c"), "{e}");
     }
 }

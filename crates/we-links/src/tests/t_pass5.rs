@@ -376,10 +376,52 @@ fn a_holder_does_not_flee() {
     crate::space::flee_step(&mut s, &m);
     assert_eq!(s.pos(a), Some(Xy::new(5.0, 5.0)));
     assert!(!crate::space::fleeing(&s, &m).contains(&a));
+    // the refused flight is an outcome of the scene, not a missing input
+    crate::society::SocietyLink.resolve(&mut s, &m).unwrap();
+    let mut fight = Moves::new();
+    fight.insert(a, MoveRec { fight: Some("flee".into()), ..Default::default() });
+    crate::society::SocietyLink.resolve(&mut s, &fight).unwrap();
+    assert!(s.diag.is_empty(), "{:?}", s.diag);
     // panic breaks the hold
     s.actors.get_mut(&a).unwrap().fear = we_contracts::scales::FearState::Panic;
     crate::space::flee_step(&mut s, &m);
     assert_ne!(s.pos(a), Some(Xy::new(5.0, 5.0)));
+}
+
+/// Review pass 4: the fight link reports the dropped flight of a holder after its own rows (the forced
+/// phase is read from their head); a holder in panic runs and has no such row.
+#[test]
+fn a_holder_who_chose_to_flee_a_fight_is_told_that_he_stood() {
+    use we_contracts::scales::FearState;
+    for panic in [false, true] {
+        let mut s = scene("hold_fight");
+        let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+        add_side(&mut s, 2, 7.0, 5.0, 2);
+        assert!(crate::fight::open_fight(&mut s));
+        s.society.holding.insert(a, true);
+        if panic {
+            s.actor_mut(a).unwrap().fear = FearState::Panic;
+        }
+        let mut m = Moves::new();
+        m.insert(a, MoveRec { fight: Some("flee".into()), ..Default::default() });
+        let ev = moment(&mut s, &m);
+        let rows: Vec<(&str, Option<ActorId>)> = ev
+            .iter()
+            .filter_map(|e| match &e.kind {
+                SceneEventKind::Fight { code, .. } => Some((code.as_str(), e.actor)),
+                _ => None,
+            })
+            .collect();
+        let stood = rows.iter().filter(|r| r.0 == crate::society::HOLDS_GROUND).count();
+        if panic {
+            assert_eq!(stood, 0, "{rows:?}");
+            continue;
+        }
+        assert_eq!(stood, 1, "{rows:?}");
+        assert_eq!(rows.last(), Some(&(crate::society::HOLDS_GROUND, Some(a))), "{rows:?}");
+        assert!(!rows.contains(&("chosen", Some(a))), "{rows:?}");
+        assert!(s.diag.iter().all(|d| d.link != LinkId::Society), "{:?}", s.diag);
+    }
 }
 
 // ---------------------------------------------------------------- touch and hands

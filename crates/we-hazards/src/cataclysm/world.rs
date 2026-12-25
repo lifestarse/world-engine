@@ -106,6 +106,9 @@ pub struct Exposure {
     pub node: String,
     pub kind: NodeKind,
     pub channel: HazardChannel,
+    /// Arrival of the node at the point, Julian years since the world epoch: its start plus the travel
+    /// delay. It may lie before the window.
+    pub start: f64,
     pub integrated_hazard: f64,
 }
 
@@ -669,7 +672,7 @@ impl CataclysmWorld {
                 }
                 let share = death.clamp(0.0, 1.0 - 1e-12);
                 let rate = -ln(1.0 - share) / (end - start).max(HOUR_YEARS) * shelter.of(n.channel);
-                out.push(Exposure { node: n.id.clone(), kind: n.kind, channel: n.channel, integrated_hazard: rate * ov.max(0.0) });
+                out.push(Exposure { node: n.id.clone(), kind: n.kind, channel: n.channel, start, integrated_hazard: rate * ov.max(0.0) });
             }
         }
         out.sort_by(|a, b| a.node.cmp(&b.node));

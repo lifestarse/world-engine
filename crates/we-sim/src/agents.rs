@@ -63,26 +63,18 @@ pub(crate) fn road_between(st: &WorldState, or: &WorldOracles, pid: PersonId, fr
 }
 
 /// Road minutes a role costs before its request runs (w1 3.14, line 813: "run the chosen request
-/// at pm + road"): the commute to the workplace for work, the way home from the workplace for the
-/// roles done at home (the places `action::commute_target` moves the person to). Drinking and
-/// talking happen where the person stands; fleeing pays its own road (`flee`).
-pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role: Role) -> u32 {
+/// at pm + road"), chosen at `at`: the commute to the workplace for work, the way home from wherever
+/// the person stands for the roles done at home (`action::way_home`, the place
+/// `action::commute_target` moves the person to). Drinking and talking happen where the person
+/// stands; fleeing pays its own road (`flee`).
+pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role: Role, at: Instant) -> u32 {
     match role {
         Role::Work => road_lead(st, or, pid),
         Role::Drink | Role::Talk | Role::Flee => 0,
-        _ => {
-            let Some(p) = st.people.get(pid) else { return 0 };
-            if p.control != ControlKind::Npc || p.scene_held.is_some() || p.ext.squad.is_some() {
-                return 0;
-            }
-            let (Some(here), Some(home)) = (st.whereabouts.place_of(we_core::id::ActorId::Person(pid)), p.ext.home) else { return 0 };
-            let work = p.econ.job.as_ref().and_then(|j| j.place);
-            if work == Some(here) && home != here {
-                road_between(st, or, pid, here, home)
-            } else {
-                0
-            }
-        }
+        _ => match (st.whereabouts.place_of(we_core::id::ActorId::Person(pid)), action::way_home(st, pid, at)) {
+            (Some(here), Some(home)) => road_between(st, or, pid, here, home),
+            _ => 0,
+        },
     }
 }
 
@@ -170,8 +162,8 @@ impl DailyWorld for Daily<'_> {
     fn view(&self, pid: PersonId, pm: i64) -> AgentView {
         agent_view(self.st, self.or, &self.actors, pid, pm)
     }
-    fn road_minutes(&self, pid: PersonId, role: Role) -> u32 {
-        role_road_minutes(self.st, self.or, pid, role)
+    fn road_minutes(&self, pid: PersonId, role: Role, pm: i64) -> u32 {
+        role_road_minutes(self.st, self.or, pid, role, Instant::at_minute(pm))
     }
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32 {
         self.st.clock_of(pid).local(Instant::at_minute(pm)).minute
