@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use we_contracts::keys::{LangId, WoundId};
 use we_contracts::scales::{Breath, FearState, Feel, HearLevel, ItemKind, LangLevel, PerceptFlag, PersonSlot, Understand, Volume, WoundKind};
 use we_core::id::ActorId;
-use we_core::scale::BodyPart;
+use we_core::scale::{BodyPart, SkillId};
 
 fn reg() -> &'static crate::registry::LinkRegistry {
     crate::registry::standard()
@@ -316,6 +316,17 @@ fn orders_reach_stand_and_fade() {
 }
 
 #[test]
+fn an_order_nobody_hears_fails_and_is_no_gap() {
+    let (mut s, boss, man, foe) = squad("order_unheard");
+    for a in [man, foe] {
+        s.actors.get_mut(&a).unwrap().unconscious = true;
+    }
+    let r = reg().apply(&mut s, boss, &Intent::new(ActionId::Order, Target::Actor(man))).unwrap();
+    assert!(!r.done);
+    assert!(s.diag.is_empty(), "{:?}", s.diag);
+}
+
+#[test]
 fn an_order_in_a_foreign_tongue_does_not_reach() {
     let (mut s, boss, man, _) = squad("order_lang");
     speak(&mut s, boss, &[(1, LangLevel::Native)], 1);
@@ -457,16 +468,25 @@ fn new_wounds_and_near_misses_are_feared_once() {
     let mut s = scene("fear");
     let mut ids = vec![];
     for i in 0..30u64 {
-        ids.push(add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64));
+        let a = add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64);
+        // trained nerves: the save of an untrained man is at its floor from intensity 50 up, so it
+        // could not tell a mortal wound from a grave one
+        s.actors.get_mut(&a).unwrap().sheet.skills.insert(SkillId::COMPOSURE, 50);
+        ids.push(a);
     }
     begin(&mut s, &mut st, &mut data);
     assert!(crate::body::fear_step(&mut s).is_empty(), "no new wound, no fear");
     for a in &ids {
-        wound(&mut s, *a, 100, 4, 0.0);
+        wound(&mut s, *a, 100, 4, 800.0);
     }
     let ev = crate::body::fear_step(&mut s);
     let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
-    assert!(afraid > 3, "a grave wound (intensity 60) frightens most: {afraid}/30");
+    assert!(afraid > 25, "a mortal wound frightens nearly all: {afraid}/30");
+    // the strength of the fear: everybody made the save of intensity 100, keyed by actor and moment
+    let saves = |s: &Scene, x: f64| -> Vec<FearState> { ids.iter().map(|a| crate::fear::save(s, &s.actors[a].sheet, x, ("fear", *a, u64::from(s.moment))).expect("a sound sheet")).collect() };
+    let felt: Vec<FearState> = ids.iter().map(|a| s.actors[a].fear).collect();
+    assert_eq!(felt, saves(&s, 100.0));
+    assert_ne!(felt, saves(&s, 60.0), "these people tell a mortal wound from a grave one");
     assert_eq!(afraid, s.actors.values().filter(|a| a.fear != FearState::Steady).count());
     // the same wounds are not feared again
     assert!(crate::body::fear_step(&mut s).is_empty());
@@ -561,7 +581,7 @@ fn creature_reactions_follow_the_rule_order() {
 }
 
 fn waist_water(s: &mut Scene, depth_m: f64) {
-    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m, flow_ms: 0.0, flow_to: we_core::units::Compass::new(0.0), temp_c: Some(15.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("sand").unwrap(), kind: we_contracts::keys::PropKey::new("lake").unwrap(), wade: we_contracts::scales::WadeLevel::Waist, lake_depth_m: None, temp_window_full: true });
+    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m, flow_ms: 0.0, flow_to: None, temp_c: Some(15.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("sand").unwrap(), kind: we_contracts::keys::PropKey::new("lake").unwrap(), wade: we_contracts::scales::WadeLevel::Waist, lake_depth_m: None, temp_window_full: true });
 }
 
 #[test]
@@ -605,7 +625,7 @@ fn a_head_under_water_is_heard_across_the_surface_loss() {
 fn head_medium_follows_the_fight_kernel_head_under_rule() {
     use we_contracts::fight::{FightPorts, FightWater};
     use we_contracts::scales::{Medium, Posture};
-    let k = we_fight::kernel::KernelPorts::new(we_core::rng::Stream::root(SEED));
+    let k = we_fight::kernel::KernelPorts::new();
     for posture in [Posture::Stand, Posture::Kneel, Posture::Sit, Posture::LieDown, Posture::LieUp, Posture::Swim] {
         for depth in [0.1, 0.29, 0.31, 0.8, 1.2, 1.6, 2.5] {
             for h in [1.1, 1.75] {
@@ -615,10 +635,26 @@ fn head_medium_follows_the_fight_kernel_head_under_rule() {
                 s.actors.get_mut(&a).unwrap().sheet.height_m = h;
                 waist_water(&mut s, depth);
                 let x = &s.actors[&a];
-                let under = k.head_under(&x.sheet, &FightWater { depth_m: depth, flow_m_s: we_core::geo::Xy::new(0.0, 0.0) }, posture);
+                let under = k.head_under(&x.sheet, &FightWater { depth_m: depth, flow_m_s: we_core::geo::Xy::new(0.0, 0.0), undirected_ms: None }, posture);
                 let want = if matches!(under, we_core::gap::Known::Value(true)) { Medium::Water } else { Medium::Air };
                 assert_eq!(attend::head_medium(&s, a), want, "{posture:?} {depth} m, {h} m tall");
             }
         }
     }
+}
+
+#[test]
+fn a_fighter_held_under_hears_through_water() {
+    // the fight's Under status puts the head in water even where the depth alone would not
+    use we_contracts::scales::{FightStatus, Medium};
+    let mut s = scene("held_under");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    s.actors.get_mut(&a).unwrap().side = Some(we_contracts::keys::SideId(1));
+    s.actors.get_mut(&b).unwrap().side = Some(we_contracts::keys::SideId(2));
+    waist_water(&mut s, 0.6);
+    assert!(crate::fight::open_fight(&mut s));
+    assert_eq!(attend::head_medium(&s, a), Medium::Air, "standing in waist-deep water");
+    s.fight.as_mut().unwrap().status.entry(a).or_default().insert(FightStatus::Under);
+    assert_eq!(attend::head_medium(&s, a), Medium::Water, "held under by the fight");
 }

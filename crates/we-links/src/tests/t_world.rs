@@ -39,6 +39,13 @@ fn what(p: &Percepts, a: we_core::id::ActorId, code: &str) -> bool {
     p.get(&a).is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == code)))
 }
 
+/// A hand-made stream for direct calls of the morale port, one per person 'i'. It stands in for the
+/// resolver's: that the resolver keys its stream per moment and actor is checked where the key is made
+/// (we-fight, `resolver_gives_morale_the_moments_events_and_a_stream_per_actor_and_moment`).
+fn fear_rng(i: u64) -> we_core::rng::Stream {
+    we_core::rng::Stream::root(SEED).sub(("fear", 0u32, pid(i)))
+}
+
 #[test]
 fn a_quake_is_felt_only_in_its_moment() {
     let (mut st, mut data) = world_with(vec![quake()]);
@@ -322,7 +329,7 @@ fn water_is_drawn_from_open_water_or_rain() {
     assert_eq!(reg.call_port(&mut s, a, PortId::WaterDraw, &rain).reason, Some(PortFail::NoRain));
     assert!((crate::water::rain_kg(10.0, 1.0, 3600.0) - 10.0).abs() < 1e-9);
     // open water fills the pot at once: round(cap) units of 1 kg
-    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: we_core::units::Compass::new(90.0), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
+    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: Some(we_core::units::Compass::new(90.0)), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
     let r = reg.call_port(&mut s, a, PortId::WaterDraw, &PortCall::default());
     assert!(r.ok && r.finished);
     assert_eq!(s.items[&p].water_units, 3);
@@ -439,7 +446,7 @@ fn morale_uses_the_world_stress_and_morale_config() {
     let mut worse = 0;
     for i in [1u64, 2, 3, 4, 11, 12, 13, 14] {
         tense.stress.insert(pid(i), 1000);
-        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[]).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[]).value().map(|r| r.effect)));
+        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)));
         assert!(r1 >= r0, "fighter {i}");
         worse += usize::from(r1 > r0);
     }
@@ -630,29 +637,29 @@ fn the_rumor_talk_share_is_the_talkativeness_trait() {
 }
 
 #[test]
-fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
+fn fight_ports_use_the_scene_step_and_morale_repeats_on_one_stream() {
     let (s, _, _) = scenario("ports");
     use we_contracts::fight::FightPorts;
     let ports = crate::fight::ScenePorts::of(&s);
     assert_eq!(ports.step_seconds(we_contracts::scales::SceneKind::Fight), 6.0);
     let st = s.fight.as_ref().unwrap();
     // no events for anybody: steady, no roll
-    let m = ports.morale(st, pid(1), &[]);
+    let m = ports.morale(st, pid(1), &[], fear_rng(1));
     assert_eq!(m.value().map(|r| r.effect), Some(we_contracts::scales::FearState::Steady));
-    // darkness alone is an event; the same key gives the same answer
+    // darkness alone is an event; the same stream gives the same answer
     let mut dark = crate::fight::ScenePorts::of(&s);
     dark.lux = Some(0.0);
-    let a = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
-    let b = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let a = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
+    let b = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert_eq!(a, b);
     // a fear shift from an intimidation can only make it worse
     let rank = |f: Option<we_contracts::scales::FearState>| f.map_or(0, |f| f as u8);
     dark.shift.insert(pid(1), 100.0);
-    let c = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let c = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert!(rank(c) >= rank(a));
     // fear held in the scene is a floor
     dark.fear.insert(pid(1), we_contracts::scales::FearState::Panic);
-    assert_eq!(dark.morale(st, pid(1), &[]).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
+    assert_eq!(dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
 }
 
 
@@ -734,6 +741,7 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!((a.sheet.sex, a.posture, a.alive), (b.profile.sex, b.posture, b.vit.alive));
     assert_eq!((a.sheet.blood_lost_l, a.pain), (0.4, 0.5));
     assert!(a.needs.is_some());
+    assert!(a.world_body, "the world body owns his breath in water");
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
     // a wounded and unconscious person does not enter the scene as a healthy one

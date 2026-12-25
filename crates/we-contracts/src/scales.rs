@@ -71,11 +71,20 @@ scale!(
     SwimMode { Tread => "tread", Swim => "swim", HoldOther => "hold_other" });
 scale!(
     /// Events of one body-environment step; each carries {kind, cause, at_s}.
-    BodyEnvEventKind { Faint => "faint", Death => "death", Drowned => "drowned", Hypothermia => "hypothermia", ReleasedGrip => "released_grip", Gasp => "gasp", Woke => "woke", Aspirate => "aspirate", Heatstroke => "heatstroke", ColdShock => "cold_shock", HandsNumb => "hands_numb", OutOfWater => "out_of_water" });
+    BodyEnvEventKind { Faint => "faint", Death => "death", Drowned => "drowned", Hypothermia => "hypothermia", ReleasedGrip => "released_grip", Gasp => "gasp", Woke => "woke", Aspirate => "aspirate", Heatstroke => "heatstroke", ColdShock => "cold_shock", HandsNumb => "hands_numb", OutOfWater => "out_of_water", Under => "under", Surfaced => "surfaced" });
+scale!(
+    /// State of the airway of a fighter for one body-environment step (requests/we-fight.md item 15):
+    /// open, under water (the head is Under), or compressed by a hold (a choke).
+    Airway { Open => "open", Water => "water", Compressed => "compressed" });
 
 impl Default for SceneKind {
     fn default() -> SceneKind {
         SceneKind::Daily
+    }
+}
+impl Default for Airway {
+    fn default() -> Airway {
+        Airway::Open
     }
 }
 impl Default for Posture {

@@ -51,11 +51,16 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// 7: `SceneRun.busy` holds the verb only, and the checks and contests of acts roll under
 /// `we_checks::resolve::act_key`, so the rows after an older snapshot would be replayed with other
 /// dice. The embedded save format is 4 (`we_sim::state::SAVE_FORMAT`).
+/// 8 (DECISIONS.md 38): the body-environment state of a fighter in an open scene is `ActorSheet.body`,
+/// no longer sheet conditions (`core_c`, `breath_held`, ...), `SceneActor.world_body` names the
+/// fighters whose world body owns their breath in water, and the fight's morale save is keyed by its own
+/// `("fear", moment, actor)` stream. An older save would parse, but lose that state and replay its fights
+/// with other dice.
 ///
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 7;
+pub const SNAPSHOT_FORMAT: u32 = 8;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1731,6 +1736,55 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// A closed save whose snapshot carries the format number given and is otherwise this build's.
+    fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
+        let mut e = bare(8, 4);
+        e.close().expect("closes");
+        let bytes = e.snapshot_bytes().expect("serializes");
+        let mut snap: Snapshot = canon::from_json_bytes(&bytes).expect("reads back");
+        snap.format = format;
+        let bytes = canon::to_canon_bytes(&snap).expect("serializes");
+        let mut r = Record::open(e.into_store()).expect("the record opens");
+        r.commit(Some(SnapshotWrite { bytes: bytes.clone(), keep: false })).expect("commits");
+        (r.into_store(), bytes)
+    }
+
+    /// A save of format 7 keeps the body state of its fighters in sheet conditions this build no
+    /// longer reads, and its fights rolled other morale dice (DECISIONS.md 38): it can parse, so
+    /// only the format number refuses it. The save is intact, so the error is a version mismatch.
+    #[test]
+    fn a_snapshot_from_before_the_body_state_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(7);
+        match Engine::open(store, None) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 7");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(7)));
+        // the same save under this build's number opens: the number alone was refused
+        let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
+        assert!(Engine::open(store, None).is_ok());
+        assert_eq!(Snapshot::decode(&bytes).err(), None);
+    }
+
+    /// A snapshot of another format may lack fields of this one: the format number is the reason
+    /// told, not the first missing field. In this build's own format a missing field is damage.
+    #[test]
+    fn a_snapshot_of_another_format_that_does_not_decode_is_refused_by_its_format() {
+        let bytes = bare(10, 4).snapshot_bytes().expect("serializes");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v.as_object_mut().expect("object").remove("info").expect("a required field");
+        let same = serde_json::to_vec(&v).expect("bytes");
+        assert!(matches!(Snapshot::decode(&same).err(), Some(SnapshotError::Decode(_))));
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            v["format"] = format.into();
+            let other = serde_json::to_vec(&v).expect("bytes");
+            assert_eq!(Snapshot::decode(&other).err(), Some(SnapshotError::Format(format)));
+        }
     }
 
     /// A save of format 3 or 6 (`busy` with the seconds left, act dice under other keys) is refused by

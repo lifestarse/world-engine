@@ -234,7 +234,7 @@ impl Link for CreaturesLink {
             // grows with the scene, and only a beast about to attack needs the answer
             let told = s.events.iter().any(|e| e.actor == Some(b) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks"));
             if !told {
-                out.push(SceneEvent::new(SceneEventKind::Fight { code: "beast_attacks".to_string(), forced: false, weapon: None, part: None }, Some(b), s.moment).on(crate::ids::Target::Actor(p)));
+                out.push(SceneEvent::new(SceneEventKind::Fight { code: "beast_attacks".to_string(), forced: false, weapon: None, part: None, cause: None }, Some(b), s.moment).on(crate::ids::Target::Actor(p)));
             }
         }
         Ok(out)

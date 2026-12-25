@@ -31,7 +31,9 @@ pub struct LinkConfig {
     pub substances: BTreeMap<String, Substance>,
     /// Meets credited to a known relation (w2 3.8: 10; familiarity 1 - exp(-10/3) ~ 0.96).
     pub meets_by_relation: f64,
-    /// Lethality by severity 0..5 of an own wound for the morale port (w2 3.11).
+    /// Lethality by severity 0..5: the fallback for an own wound the body physics cannot judge and the floor
+    /// for a burn or a frostbite, which does not bleed (`body::worst_new_lethality`, w2 3.10 c and 3.11), and the weights of the expected lethality of an aimed
+    /// weapon (`body::aimed_lethality`, w2 3.10 d).
     pub self_wound_lethality: [f64; 6],
     /// Forest sight path of the place, m (w2 3.7: beyond it only motion, beyond twice it nothing);
     /// None = open ground.

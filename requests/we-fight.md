@@ -121,3 +121,61 @@ Checked against the tree (integration v2). Contract lines are crates/we-contract
     (layer 2, while we-mind is layer 3). So the rule cannot move into KernelPorts::morale. In the intended design
     (ARCHITECTURE.md:214), FightPorts::morale is the hook and we-links implements it. A contract-level
     `MoraleMods`, or passing the fight's events with a stream (item 6), would be a we-contracts change.
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
+
+One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, resolver) and we-links in the same commit. See DECISIONS.md 37-38.
+
+- RESOLVED: item 4 and the port and resolver half of SPEC5-03. `passive_attention(observer, &FightSignal{distance_m, size_m, occluded, source_db, ambient_db}, env)`;
+  `FightEnv.blow_db` / `FightEnv.ambient_db`. strike.rs no longer returns early for a rear attacker: the rear is an occluded signal
+  with the blow's sound, and the size is the attacker's height (SIGNAL_SIZE_M is gone). Test `a_loud_rear_blow_is_noticed_and_a_silent_one_is_not`.
+  Its end checks that the resolver passes the other fighter's height as the size. A body hold between the two counts as touch when there are no
+  percepts (test `a_hold_gives_a_silent_rear_attacker_away`).
+- RESOLVED: SPEC5-03, scene half. we-links gives the resolver the w3 3.6.6 notice rule as `FightCtx.percepts` (`fight::notices` through
+  `scene_ctx`). `perception::pass` sees all round, so `notices` applies the visual field itself. Tests `a_scene_fighter_notices_by_sight_or_touch_only`,
+  `a_hold_and_the_last_blow_are_felt_from_behind` and `a_hold_is_felt_from_behind_before_the_scene_has_percepts` (we-links fight.rs).
+- RESOLVED: item 5. `env_advance(sheet, &PlaceEnv{body_env, statuses, posture, airway}, ..)`, `Airway{Open, Water, Compressed}`, and
+  `BodyEnvEventKind::{Under, Surfaced}`: the port sinks an unconscious body lying in water and surfaces an Under body out of the water.
+  Test `fainted_body_in_water_sinks_under_and_surfaces_out_of_it` (0.8 m, so it depends on the posture). The resolver
+  passes lying for a prone, fainted, unconscious or bled-out body and the kernel port reads `place.posture` (tests
+  `an_unconscious_body_lies_for_the_body_port`, `the_posture_of_the_place_decides_whether_the_water_covers_the_face`).
+- RESOLVED: breath in water has one owner. `KernelPorts.water_breath_elsewhere` is filled from `SceneActor.world_body` (tests
+  `the_fight_neither_sinks_nor_drowns_a_fighter_with_a_world_body` in we-links, `a_body_held_up_in_deep_water_is_neither_sunk_nor_drowned_by_the_fight` in we-world).
+- RESOLVED: a dive or a shove under reaches the world body (`BodyAction.head_under` through `upkeep::put_under`). It ends by the diver's own move up or when
+  his breath runs out (tests `a_dive_takes_the_world_body_under_until_he_floats_up` and `a_swimmer_shoved_under_comes_up_when_his_breath_runs_out` in
+  we-world upkeep.rs, `the_body_tick_takes_a_fighter_under_water_and_up_again` in scene.rs). A shove lands in the water of the scene without a
+  fight place (tests `water_without_a_water_place_takes_a_shoved_body_in` in we-fight shove.rs, `a_shove_in_the_water_of_the_scene_takes_the_head_under`
+  in we-links fight.rs).
+- RESOLVED: a current of unknown direction keeps its speed (`FightWater.undirected_ms`): it sweeps nobody and gives the gap
+  `fight.water.flow_to` (test `a_river_of_unknown_direction_is_a_gap_and_carries_nobody` in we-links fight.rs).
+- RESOLVED: blood has one owner. `KernelPorts.blood_elsewhere` is filled from `SceneActor.world_body` too (tests
+  `a_fighter_with_a_world_body_does_not_bleed_to_death_in_the_fight` in we-links, `a_tended_wound_does_not_bleed_a_fighter_to_death` and
+  `a_death_of_blood_loss_in_the_fight_is_the_world_bodys_own` in we-world scene.rs).
+- RESOLVED: item 6 (and we-links request 3). `morale(state, actor, events, rng)`; KernelPorts has no stream of its own, and its creature rule
+  counts the moment's fallen allies (test `kernel_morale_reads_the_moments_events_and_its_stream`); the w2 3.11 person rule lives in
+  we-links `ScenePorts::morale` and draws on the given stream (test `scene_morale_draws_on_the_stream_the_fight_gives`). That the resolver passes
+  the moment's events and a stream per actor and moment: `resolver_gives_morale_the_moments_events_and_a_stream_per_actor_and_moment`.
+- DECIDED: item 7. No op list on FightEvent; `MomentResult.ops` stays (DECISIONS.md 37).
+- RESOLVED: items 12, 13 and 15 (markers and death). `ActorSheet.body: BodyState{core_c, shiver_reserve, immersed_s, breath_held_s,
+  hands_numb_at_s, aspirated, choke_out_s, sank_unconscious}` replaces the memo conditions; `PlaceEnv.airway` replaces the `head_under` / `airway_shut` markers;
+  the `dead` condition is gone (FightStatus::Dead only). we-links `run_moment` marks the scene actor dead (`alive = false`)
+  for any fight death (`predicates::alive`: Dead, Drowned or a dead sheet); we-world applies the death from that flag, and kills the world body
+  of a fighter with FightStatus::Dead by the cause of his `died` row (test `a_choke_death_is_recorded_with_its_cause`).
+- RESOLVED: goldens re-derived, with a reason per key in BLESS_LOG.md. The causes were isolated by running, not only read:
+  - `SNAPSHOT_FORMAT` 7 -> 8 is the only cause for all 18 keys of golden/matrix.json, `genesis` and `after_30h` of golden/genesis.json and
+    `controlled_seed9` of golden/scenes.json: with only the constant put back to 7 they have main's values. The fingerprint hashes the snapshot
+    bytes, which contain the number; the bump stays, because an older save must be refused (DECISIONS.md 38).
+  - `fight_seed12` and `fight_scene_events` (106 -> 171) also move by the bruise rule (a closed bruise of lethality 0 frightens nobody,
+    DECISIONS.md 38) and by the new scenario of `scene_goldens` (the controller steps back once after his first wound, limit 120 moments, not 40).
+    Main with only these three changes gives this branch's snapshot field by field, so the morale stream, the notice rule, the body state and
+    the other changes of this chunk do not move this fight: it does not exercise them.
+  - The seed (12) and every assert of `scene_goldens` before the golden compare are the same as on main. They must not be weakened: if one fails,
+    find the cause.
+- OPEN: a water zone on the arena of a land place is not in the environment `body_tick` gives the world body, so a person shoved into it is not in
+  water for his body and the sync clears his Under. It needs a water environment per position for the body step.
+- OPEN: `open_fight` gives a scene fight no fight places (`arena.places` is empty), so edge falls, exits, gaps and drags to a place do not occur
+  in world scenes yet.
+- OPEN: items 2, 8, and the item 15 heat model (`heat_state` in we-checks).
+- OPEN: no production caller sets `FightEnv.blow_db` / `ambient_db`, so the loud-blow branch runs only in tests and in fights built outside a scene.
+- OPEN: in world scenes the world body's ColdShock, HandsNumb and ReleasedGrip events reach only `WorldEvent::BodyEvent`, not the fight (no lost
+  reaction, no released grip), and beasts have no heat or cold model there (DECISIONS.md 38).

@@ -159,6 +159,7 @@ pub struct BodyAction {
     met: f64 /*>=1*/, hold_frac: f64, posture: Option<Posture>, swim_mode: Option<SwimMode>, out_of_water: bool,
     heat_w: Option<f64> /*internal heat supply, W*/, load_frac: Option<f64>, press: BTreeMap<WoundId, f64>,
     threat: f64 /*0..100*/, fear: Option<Fear>,
+    head_under: bool /*a dive or a shove under: the head is put under for this step*/,
 }
 pub enum Posture { Stand, Kneel, Sit, LieDown /*prone*/, LieUp /*supine*/, Swim }
 pub enum HeadPos { Above, MouthIn, Under }
@@ -174,7 +175,8 @@ pub struct BodyAcute {
     pub in_water: bool, pub head: HeadPos, pub under_s: f64, pub immersed_s: f64,
     pub unconscious_s: f64 /*>0 = unconscious*/, pub loc_cause: Option<LocCause>, pub breathing_s: f64,
     pub aspirated: bool, pub arrest: bool,
-    pub immersion: ImmersionCounters { since_break_s, break_at: Option<f64>, struggle_s, hypoxic_s, shock_told: bool, water_c: Option<f64> },
+    pub immersion: ImmersionCounters { since_break_s, break_at: Option<f64>, struggle_s, hypoxic_s, shock_told: bool, water_c: Option<f64>,
+        diving: bool /*the head is under because the action put it there*/ },
     pub crush: Option<Crush { vent: f64, left_s: f64 }>, pub hypoxia_s: f64,
     pub wounds: Vec<Wound>, pub blood_lost_l: f64, pub rbc_lost_l: f64, pub legs_up: bool,
     pub drinks: Vec<Drink { g: f64, t_min: f64, fed: bool }>, pub bac: f64 /*g/L ~ per-mille*/,
@@ -677,6 +679,8 @@ head = head_position(...) (if depth unknown and posture != Swim: keep previous h
 conscious && head == MouthIn && skill < 10 && !buoyant: struggle_s += 1; struggle_s > 40 -> head = Under
 conscious && head == Above && posture == Swim && (hand_exposure >= 1 or W' frac <= 0) && !buoyant: head = MouthIn      // swim failure
 cs = cold_shock(state); level = intensity*phase
+diving (action.head_under, set at the step start) && conscious && !aspirated && not held by another
+   && held_s + 1 <= apnea_s(met, level, trained): head = Under; else diving = false       // he comes up and stays up for the rest of the step
 wet_breath = head == Under, or (head == MouthIn && roll("water|id|t|mouth") <= 50)
 wet_breath:
     under_s += 1; held_s += 1; airway = Held
@@ -719,8 +723,10 @@ a HoldOther holder whose W' hit 0 / lost consciousness / left water emits Releas
 ### 3.11 Chest-compression asphyxia (asphyxia.py)
 CRUSH_LOC_S = 30, CRUSH_DEATH_S = 360 (owner; Fruin 1993, "The causes and prevention of crowd disasters" [unverified]).
 compress_chest(vent 0..1, seconds): keeps the worst vent and the longest duration. Per step: on = min(dt, crush.left_s);
-rate = 1 - vent; debt hypoxia_s grows by rate*on; crossing 30 while conscious -> Faint(asphyxia); crossing 360 -> Death(asphyxia).
-Free breathing for off = dt - on: debt -= off * 30/60; debt reaching 0 wakes a body unconscious by Asphyxia. Airway: Choking
+rate = 1 - vent; debt hypoxia_s grows by rate*on; debt at or above 30 while compressed and conscious -> Faint(asphyxia); crossing 360 -> Death(asphyxia).
+Free breathing for off = dt - on: debt -= off * 30/60; debt reaching 0 wakes a body unconscious by Asphyxia (not one its blood loss keeps
+down: its faint goes on as BloodLoss). A fight wakes a choked-out body after 20 s of breathing air (s10 5.3 step 7); that wake sets the
+debt to 0 and, on land with no compression left, the airway to Normal, so the next choke counts from 0. Airway: Choking
 while compressed, Gasping while debt > 0, then Normal (not in water).
 
 ### 3.12 Injury sources (injury.py)
@@ -1008,7 +1014,9 @@ advance(state, dt, env, action, dice) -> (state, events). Pure: input not mutate
 6. On land, alive, unconscious: unconscious_s += dt (Drowning without arrest: breathing_s += dt). Wake rules by loc_cause:
       Drowning: !arrest && breathing_s >= 60;  BloodLoss: status not Unconscious/Dead;  Hypothermia: core >= 28;
       Heatstroke: core < 39;  Alcohol: bac < 3.5;  Shock (fight faint from the kernel's save_shock): unconscious_s >= 20 (SHOCK_WAKE_S
-      [unverified]) and status not Unconscious/Dead;  Asphyxia: only by step_asphyxia.     -> Woke(cause)
+      [unverified]) and status not Unconscious/Dead;  Asphyxia: by step_asphyxia (debt 0), or by the fight's `woke` row through
+      wake_from_fight, which settles the debt to 0 (w3 3.15, DECISIONS 38).     -> Woke(cause)
+      No rule wakes a body its blood loss keeps down: a faint whose own cause is over goes on as BloodLoss.
 7. A body that lost consciousness this step while Stand/Kneel/Sit on land -> LieDown.
 8. asleep: asleep_min += dt/60.  met_s += met*dt;  t_s += dt;  end-of-step hold release;  expire mods with until_s <= t_s;  sort events by at_s.
 ~~~

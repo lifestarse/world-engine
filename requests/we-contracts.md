@@ -120,6 +120,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   plan.rs:113-115, plan.rs:214, offer.rs:38, tests; we-world dispatch.rs:215/315/330; we-acts-material and
   we-acts-social tests.
 - ActorSheet.body_state (we-fight 5/12/13/15): literals in we-links scene.rs:161, we-fight stub.rs:118.
+  (DONE since: see the r1-fight-ports status at the end.)
 - CombatantInfo hungry/eats (we-fight 2): we-links fight.rs:311, we-fight tests.
 - WeaponRecord range/contact/skill (we-fight 8): we-fight kernel.rs:333, stub.rs:61/65, tests.
 - SpeciesProfile mass/sexes (we-cosmos 3), PlanetConditions.hydrothermal_vents (we-cosmos 4): literals in
@@ -128,6 +129,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   we-perception, we-world, we-environ.
 - Port signatures (we-fight 4/6, we-body 10, we-cosmos 1/2/6, we-society 1/2/9/12): FightPorts, PlanetCosmos,
   Life and Society are implemented in we-fight, we-links, we-cosmos and we-society; changing a method is breaking.
+  (we-fight 4/6 DONE since: see the r1-fight-ports status at the end. The others stay open.)
 
 ## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
 
@@ -137,3 +139,25 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   the s09 [NEW] defaults stay (no code change: the defaults already matched s09); unsetting a key makes it pending.
   The s01 3.19 sketch is corrected. Test `config::tests::space_defaults_follow_s09` pins every s09 value and
   the pending/round-trip behaviour of an unset key.
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
+
+The FightPorts change of the "Not done here" list above, contract part (crates/we-contracts/src/fight.rs, scales.rs).
+Decisions: DECISIONS.md 37-38. The we-fight and we-links side, with its own open points, is in requests/we-fight.md and
+requests/we-links.md.
+
+- RESOLVED: we-fight 4 - `FightPorts::passive_attention(observer, &FightSignal, env)` with
+  `FightSignal{distance_m, size_m, occluded, source_db, ambient_db}`; new `FightEnv.blow_db` and `FightEnv.ambient_db`
+  (checked finite in test `state_queries`).
+- RESOLVED: we-fight 5 - `FightPorts::env_advance(sheet, &PlaceEnv, ..)` with `PlaceEnv{body_env, statuses, posture, airway}`,
+  and `BodyEnvEventKind::{Under, Surfaced}`.
+- RESOLVED: we-fight 6 - `FightPorts::morale(state, actor, events, rng)`: the port now gets a stream.
+- RESOLVED: we-fight 12, 13 - `ActorSheet.body: BodyState` (the `ActorSheet.body_state` of the list above) carries the core
+  temperature, shivering reserve, immersion, breath, numb-hands and choke clocks. Serde default, not written when at rest
+  (test `body_state_rides_on_the_sheet`).
+- RESOLVED: we-fight 15, contract part - `scales::Airway{Open, Water, Compressed}` in `PlaceEnv.airway`. `FightStatus::Dead`
+  exists since round 2. The heat model of item 15 is a we-checks request and stays open in requests/we-fight.md.
+- DECIDED: we-fight 7 - no op list on `FightEvent` (DECISIONS.md 37), so no contract change.
+- OPEN, not touched by this chunk: the rest of the "Not done here" list, including `CombatantInfo` hungry/eats (we-fight 2),
+  `WeaponRecord` range/contact/skill (we-fight 8), and the port signatures of we-body 10, we-cosmos 1/2/6 and
+  we-society 1/2/9/12.

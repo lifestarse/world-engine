@@ -471,15 +471,24 @@ pub fn bring_to_decision(st: &mut WorldState, or: &WorldOracles, pid: PersonId, 
 /// whoever reads or changes it at a moment of the day (a scene that opens, an act that puts it to sleep
 /// or gives it drink) first brings it there. A body already at `at` or past it is left alone.
 pub fn catch_up_person(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Vec<SimEvent> {
-    let mut out = Vec::new();
-    let Some(site) = st.people.get(pid).filter(|p| p.core.alive && p.body.is_some() && at > p.cursor).map(|p| p.core.site) else { return out };
-    let Some(d) = dwelling(st, or, site, at, &mut out) else { return out };
-    let Some(p) = st.people.get_mut(pid) else { return out };
-    let (fed, bed) = (d.feeds(p, &or.cfg), p.cursor <= d.midnight);
-    if let Some(cause) = live_until(p, or, &d, at, fed, bed) {
+    let (mut out, died) = live_to(st, or, pid, at);
+    if let Some(cause) = died {
         out.extend(apply_deaths(st, &[(pid, cause)], at));
     }
     out
+}
+
+/// \[NEW\] The body step of `catch_up_person` alone, with the cause when the body died of it. The death is
+/// in the body only: whoever calls this records it. An open scene does so for a member whose body it
+/// brings up to a moment, with the other deaths of that moment.
+pub fn live_to(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> (Vec<SimEvent>, Option<String>) {
+    let mut out = Vec::new();
+    let Some(site) = st.people.get(pid).filter(|p| p.core.alive && p.body.is_some() && at > p.cursor).map(|p| p.core.site) else { return (out, None) };
+    let Some(d) = dwelling(st, or, site, at, &mut out) else { return (out, None) };
+    let Some(p) = st.people.get_mut(pid) else { return (out, None) };
+    let (fed, bed) = (d.feeds(p, &or.cfg), p.cursor <= d.midnight);
+    let died = live_until(p, or, &d, at, fed, bed);
+    (out, died)
 }
 
 fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {

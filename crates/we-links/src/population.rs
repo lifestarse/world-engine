@@ -205,6 +205,7 @@ pub fn actor_of(st: &WorldState, or: &WorldOracles, pid: PersonId, pos: we_core:
     let years = p.econ.job.as_ref().and_then(|j| j.years);
     let skills = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned).map_err(|e| ActorError::Skills(pid, e))?;
     let mut a = SceneActor::person(ActorId::Person(pid), pos);
+    a.world_body = true;
     apply_profile(&mut a, &b.profile);
     a.posture = b.posture;
     a.asleep = b.asleep();

@@ -10,6 +10,7 @@ use serde_json::json;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::scales::{FightPlaceKind, FightStatus, TargetKind};
+use we_core::geo::Xy;
 use we_core::id::ActorId;
 
 /// Why an actor cannot make a move.
@@ -60,10 +61,26 @@ impl MoveOption {
     }
 }
 
-/// Water depth at the actor (no port answer = land).
+/// Water at a point, the one definition of it in the fight: the port's water map, and where that says nothing
+/// the water of the fight's body environment, which covers the whole ground (still when no `flow_ms` is given,
+/// as in `BodyEnv`). None = land. A current with a speed but no direction has no vector: `flow_m_s` is zero
+/// there and `undirected_ms` has its speed. The direction has no default: who needs it reports the gap
+/// `fight.water.flow_to`.
+pub fn water_here(cx: &Cx, st: &FightState, at: Xy) -> Option<FightWater> {
+    let around = || {
+        let env = &st.env.body;
+        let (flow_m_s, undirected_ms) = match (env.flow_ms, env.flow_to) {
+            (Some(ms), Some(to)) => (Xy::new(0.0, 0.0).step(to, ms), None),
+            (ms, _) => (Xy::new(0.0, 0.0), ms.filter(|ms| *ms > 0.0)),
+        };
+        env.depth_m.map(|depth_m| FightWater { depth_m, flow_m_s, undirected_ms })
+    };
+    cx.p.water_at(&st.env, at).or_else(around).filter(|w| w.depth_m > 0.0)
+}
+
+/// Water at the actor (None = land, or nowhere).
 pub fn in_water(cx: &Cx, st: &FightState, a: ActorId) -> Option<FightWater> {
-    let p = pos(st, a)?;
-    cx.p.water_at(&st.env, p).filter(|w| w.depth_m > 0.0)
+    water_here(cx, st, pos(st, a)?)
 }
 
 /// The actor gate (s10 5.2).
@@ -270,6 +287,48 @@ pub fn fill_target(cx: &Cx, st: &FightState, mv: Move) -> (Move, Option<Ev>) {
                 return (Move { target_kind: other[0], ..mv }, None);
             }
             (mv.clone(), Some(bad(cx, &mv, "not_available", serde_json::Value::Null)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctx::FightCtx;
+    use crate::kernel::{KernelPorts, WaterZone};
+    use crate::stub::{fight_state, StubPorts};
+    use we_contracts::body::BodyEnv;
+    use we_core::id::WorldSeed;
+    use we_core::rng::Stream;
+    use we_core::units::Compass;
+
+    #[test]
+    fn a_current_without_a_direction_is_not_still_water() {
+        let mut st = fight_state(&[]);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let at = Xy::new(0.0, 0.0);
+        // no answer from the port, so the body environment is the water
+        let no_map = StubPorts::default();
+        let cx = Cx { p: &no_map, ctx: &ctx, m: 0 };
+        let mut undirected = |depth_m, flow_ms, flow_to: Option<f64>, cx: &Cx| {
+            st.env.body = BodyEnv { depth_m, flow_ms, flow_to: flow_to.map(Compass::new), ..BodyEnv::default() };
+            water_here(cx, &st, at).and_then(|w| w.undirected_ms)
+        };
+        assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), Some(2.0), "the speed is known, the direction is not");
+        assert_eq!(undirected(Some(1.5), Some(2.0), Some(90.0), &cx), None, "a full current");
+        assert_eq!(undirected(Some(1.5), None, None, &cx), None, "no speed = still water");
+        assert_eq!(undirected(Some(1.5), Some(0.0), None, &cx), None, "still water needs no direction");
+        assert_eq!(undirected(None, Some(2.0), None, &cx), None, "no water");
+        assert_eq!(undirected(Some(0.0), Some(2.0), None, &cx), None, "land");
+        // the water map answers with a whole vector and overrides the body environment
+        let map = StubPorts { water_x_min: Some(-1.0), ..StubPorts::default() };
+        let cx = Cx { p: &map, ctx: &ctx, m: 0 };
+        assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), None);
+        // a water map can know the speed alone too
+        let zone = |undirected_ms| KernelPorts::new().with_water(WaterZone { center: at, r_m: 5.0, depth_m: 1.5, flow_m_s: Xy::new(0.0, 0.0), undirected_ms });
+        let maps = [Some(3.0), None].map(|speed| (speed, zone(speed)));
+        for (speed, map) in &maps {
+            assert_eq!(undirected(Some(1.5), Some(2.0), None, &Cx { p: map, ctx: &ctx, m: 0 }), *speed);
         }
     }
 }

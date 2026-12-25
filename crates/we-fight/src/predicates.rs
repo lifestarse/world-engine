@@ -6,7 +6,7 @@ use crate::ops::cond;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::keys::{ItemId, SideId, WeaponKey};
-use we_contracts::scales::{CombatantKind, FightItemKind, FightStatus, RelSide, VitalStatus};
+use we_contracts::scales::{CombatantKind, FightItemKind, FightStatus, Posture, RelSide, VitalStatus};
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -36,21 +36,27 @@ pub fn status(st: &FightState, a: ActorId, s: FightStatus) -> bool {
 }
 
 /// Vital status through the port; a gap reads as Ok (the body is not declared dead on missing data).
-/// A sheet carrying the fight's `dead` condition (a body-port or shock death) is Dead whatever the port says.
+/// A fighter with `FightStatus::Dead` is Dead whatever the port says: every death in the fight but a drowning
+/// sets it, and a body-port or shock death shows nowhere else.
 pub fn vital(cx: &Cx, st: &FightState, a: ActorId) -> Option<VitalStatus> {
     let s = st.bodies.get(&a)?;
-    if st.has_status(a, FightStatus::Dead) || has_cond(s, cond::DEAD) {
+    if st.has_status(a, FightStatus::Dead) {
         return Some(VitalStatus::Dead);
     }
     Some(cx.p.vital_status(s).value().unwrap_or(VitalStatus::Ok))
+}
+
+/// The posture the body port sees: lying when prone or unconscious, also when only the status or the vital
+/// state tells of it (a faint synced from the world body sets no `prone`); else standing.
+pub fn posture_of(cx: &Cx, st: &FightState, a: ActorId) -> Posture {
+    let unconscious = fainted(st, a) || st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::UNCONSCIOUS)) || vital(cx, st, a) == Some(VitalStatus::Unconscious);
+    if prone(st, a) || unconscious { Posture::LieDown } else { Posture::Stand }
 }
 
 /// Sheet exists, not dead, not drowned.
 pub fn alive(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     matches!(vital(cx, st, a), Some(v) if v != VitalStatus::Dead)
         && !status(st, a, FightStatus::Drowned)
-        && !status(st, a, FightStatus::Dead)
-        && !st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::DEAD))
 }
 
 /// Sheet exists, not dead or unconscious, no unconscious flag, not Out/Drowned/fainted.
@@ -61,10 +67,8 @@ pub fn able(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     }
     let s = &st.bodies[&a];
     !has_cond(s, cond::UNCONSCIOUS)
-        && !has_cond(s, cond::DEAD)
         && !has_cond(s, cond::FAINTED)
         && !status(st, a, FightStatus::Fainted)
-        && !status(st, a, FightStatus::Dead)
         && !status(st, a, FightStatus::Out)
         && !status(st, a, FightStatus::Drowned)
 }

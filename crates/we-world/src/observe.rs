@@ -1513,7 +1513,7 @@ mod trace_tests {
         let awake = e.st.people.get(who).unwrap().body.clone().unwrap();
 
         let mut out = awake.clone();
-        assert!(out.faint_from_fight(&mut Vec::new()));
+        assert!(out.faint_from_fight(we_body::types::LocCause::Shock, &mut Vec::new()));
         assert!(!out.asleep());
         e.st.people.get_mut(who).unwrap().body = Some(out);
         assert!(keys(&mut e, c).is_empty(), "unconscious");
