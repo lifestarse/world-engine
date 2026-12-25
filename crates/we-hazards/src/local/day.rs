@@ -27,6 +27,10 @@ pub const DEFAULT_DEEP_M: f64 = 4000.0;
 /// Keep a main shock while it expects one felt aftershock per this many days.
 pub const MAIN_KEEP_N: f64 = 0.01;
 
+/// [NEW] [unverified] Months of normal precipitation that bound the snow lying before the first stepped
+/// day (DECISIONS.md 28).
+pub const UNSEEN_SNOW_MONTHS: f64 = 12.0;
+
 /// A uniform in [0, 1) for a hazard roll.
 pub fn u01(dice: &DiceSource, parts: impl KeyPart) -> f64 {
     dice.unit(&RollKey::new(("hz", parts)))
@@ -110,6 +114,21 @@ fn pos(x: f64) -> f64 {
     }
 }
 
+/// [NEW] One weather hour over the snow of a site (s09 3.16); returns the melt, mm. `unseen_mm` is the most
+/// older snow that may still lie (`HazardState::snow_unseen_mm`): it shrinks by the melt the stepped pack
+/// had no snow for, reckoned at the albedo of fresh snow (the least melt). An hour that cannot be stepped
+/// may have brought snow: no bound any more.
+pub fn step_snow(snow: &mut we_environ::snow::SnowState, unseen_mm: &mut Option<f64>, row: &HazardHour, flux: f64) -> f64 {
+    let w = row.to_environ();
+    let Ok(melt) = snow.step_hour(&w, flux) else {
+        *unseen_mm = None;
+        return 0.0;
+    };
+    let spare = we_environ::snow::melt_potential_mm(&w, we_environ::snow::ALBEDO_FRESH, flux, 1.0).map_or(0.0, |p| (p - melt).max(0.0));
+    *unseen_mm = unseen_mm.map(|mm| (mm - spare).max(0.0));
+    melt
+}
+
 /// Step one world day. Empty `hours` -> no events and no state change.
 #[allow(clippy::too_many_arguments)]
 pub fn step_day(
@@ -127,6 +146,9 @@ pub fn step_day(
     if hours.is_empty() {
         return Vec::new();
     }
+    if state.snow_unseen_mm.is_none() && month.norm_precip_mm.is_finite() {
+        state.snow_unseen_mm = Some(UNSEEN_SNOW_MONTHS * month.norm_precip_mm.max(0.0));
+    }
     let day_min = day_min.max(1);
     let n_h = hours.len();
     let mut out = Out { day, day_min, events: Vec::new() };
@@ -141,7 +163,9 @@ pub fn step_day(
     let mut raw_inputs = Vec::with_capacity(n_h);
     let mut rains = Vec::with_capacity(n_h);
     for (h, row) in hours.iter().enumerate() {
-        let (temp, rh, rain, wind) = (finite(row.temp_c), if row.rh_pct.is_finite() { row.rh_pct } else { 50.0 }, pos(row.rain_mm), pos(row.wind_ms));
+        // The trace of snow in a rain is water here, as it is for the pack below.
+        let w = row.to_environ();
+        let (temp, rh, rain, wind) = (finite(row.temp_c), if row.rh_pct.is_finite() { row.rh_pct } else { 50.0 }, w.rain_mm, pos(row.wind_ms));
         rains.push(rain);
         // 1. fuels
         for f in Fuel::ALL {
@@ -154,7 +178,7 @@ pub fn step_day(
         }
         // 3. snow
         let mut snow = we_environ::snow::SnowState { swe_mm: state.swe_mm, melted: state.snow_melted };
-        let melt = snow.step_hour(&row.to_environ(), flux).unwrap_or(0.0);
+        let melt = step_snow(&mut snow, &mut state.snow_unseen_mm, row, flux);
         state.swe_mm = snow.swe_mm;
         state.snow_melted = snow.melted;
         raw_inputs.push(rain + melt);
@@ -162,7 +186,7 @@ pub fn step_day(
         while state.rain72.len() > 72 {
             state.rain72.pop_front();
         }
-        snow_day += pos(row.snow_mm);
+        snow_day += w.snow_mm;
         // 4. gust
         let gust = pos(row.gust_ms);
         if gust > gust_max {

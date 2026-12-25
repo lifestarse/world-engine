@@ -636,7 +636,7 @@ Input: accepted intents (at most one per present actor; actors in `gone` ignored
    | OpenDoor and a visitor waits | done; `opened = true` |
    | Go and `a in held` | `done = false` (stuck in the doorway) |
    | Go to an offered exit | §3.14 |
-   | free act | continuation if busy with the same text; else run the acts pipeline; its delegate may become a fight move (matching offered row), a world act, a Go, or an unlisted retreat step |
+   | free act | continuation if busy with the same text; else run the acts pipeline; its delegate may become a fight move (matching offered row), a world act, a Go, or an unlisted retreat step. [Rust, DECISIONS.md 26: a free act that leads to another place does not become a Go in a running scene: it is refused (`MoveFailed` with the cause `exit.by_leave`), and the actor leaves by the Leave move] |
    | link verb row | `links.apply_verb`; outcome done/target; private "own feel"; public aside |
    | fight row | `moves[a] = {key, target, target_kind}`; joins the packet |
    | no executor | Wait/Look/Listen/BeSilent, Speak, or any intent with speech: done. Otherwise `done = false` and a private fumble: `rng.roll("fumble:<a>:<moment>", 3)` -> slip / reach / trip |

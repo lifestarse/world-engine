@@ -73,6 +73,10 @@ pub enum MoveTarget {
 }
 
 /// The world action context (w2 10): read-only answers for world-scale actions.
+///
+/// No crate builds one outside tests yet. The moves of the running world take their minutes from
+/// `WorldOracles::road_minutes`, which shares the road rule `we_sim::oracles::walk_minutes` with
+/// [`WorldActionContext::travel_minutes`].
 pub struct WorldActionContext<'a> {
     pub st: &'a WorldState,
     pub or: &'a WorldOracles,
@@ -275,6 +279,34 @@ mod tests {
             home: None,
             work: None,
         }
+    }
+
+    /// A way of 0 m is still a move: the least minute for who can walk, no path for who cannot.
+    #[test]
+    fn a_way_of_no_length_takes_the_least_minute_and_a_walker() {
+        let (mut st, _) = crate::fixtures::world();
+        let site = SiteId { cell: CellId(1), nth: 0 };
+        st.add_site(SiteState::new(site, 50.0, 10.0, st.now));
+        let mut or = WorldOracles::bare();
+        or.weather = Some(Arc::new(Still { air_c: 10.0, snow_mm_h: 0.0 }));
+        let mut init = PersonInit::new("hook.door", site);
+        init.age = Some(30.0);
+        let (me, _) = st.add_person(&or, init).expect("person");
+        st.whereabouts.place(ActorId::Person(me), STREET, None, None).expect("placed");
+        let mut g = town(site);
+        g.links.iter_mut().filter(|l| (l.a, l.b) == (STREET, SHOP)).for_each(|l| l.length_m = Some(0.0));
+        let now = st.now;
+        let ask = |st: &WorldState| {
+            let cx = WorldActionContext::new(st, &or, Some(&g));
+            let arrive = cx.start_move(me, &MoveTarget::Place(SHOP), None, now).map(|e| match e {
+                Effect::Transit { transit, .. } => transit.arrive,
+                e => panic!("not a transit: {e:?}"),
+            });
+            (cx.travel_minutes(me, STREET, SHOP, now), arrive)
+        };
+        assert_eq!(ask(&st), (Some(1.0), Ok(now.saturating_add(Span::minutes(1)))));
+        st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("body").vit.loc_cause = Some(LocCause::Shock);
+        assert_eq!(ask(&st), (None, Err(HookRefusal::NoPath)));
     }
 
     /// The hook and the settlement roads of we-sim give one answer for one road: in dry weather, in

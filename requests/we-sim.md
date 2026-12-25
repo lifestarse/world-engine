@@ -215,7 +215,11 @@ Still open (new):
   `req_sim_29_an_unfit_wound_is_one_gap_of_the_world`, `req_sim_29_an_unfit_wound_of_a_creature_is_one_gap`
   (`src/tests_body_wiring.rs`) and we-world `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`.
 - life:WB-07 DONE, not yet built: `daily::age_body` ages each living person's body after its daily step and at the end
-  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 25). Goldens will move, see the list below; none was blessed.
+  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 25).
+  `daily::statistical_bodies` ages the people of Statistical sites at each local-day change inside `advance_timed` (tests
+  `a_far_skip_ages_the_statistical_sites_to_its_last_day`,
+  `the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusal`,
+  `a_day_caught_up_later_makes_nobody_younger`, not yet run). Goldens will move, see the list below; none was blessed.
 - DONE, not yet built (REQ-BODY-2): roads are walked at the pace of the person (`oracles::WalkPace`,
   `WorldOracles::road_minutes`), no longer at `WALK_KMH`. `road_lead`, `role_road_minutes` and we-mind
   `DailyWorld::road_minutes` take the minute the person sets out: the road depends on the weather, and the world clock
@@ -231,7 +235,10 @@ Still open (new):
   `a_walk_records_the_undecided_mud_and_snow`). A road that never leaves a building records none (`agents::road_outside`,
   test `only_a_commute_over_open_ground_tells_its_undecided_state`).
   Whoever cannot walk the road neither flees nor commutes (`action::cannot_walk`, DECISIONS.md 26, test
-  `who_cannot_walk_neither_flees_nor_commutes`).
+  `who_cannot_walk_neither_flees_nor_commutes`). A flight, a "go to place" or a commute over an unknown road takes 0
+  minutes and records the gap `sim.action.road` once (test `a_walk_over_an_unknown_road_is_told_once`); `travel` is refused
+  with `body.impossible` for who cannot walk and takes the walker's own pace (test
+  `whoever_cannot_walk_does_not_travel`).
 - DONE, not yet built: `oracles::walk_minutes` climbs stairs links at `STAIR_RISE_PER_PACE` (0.2) of the level pace and
   gives no walking speed to a link that crosses water; the dry way to the shore is walked (tests
   `stairs_are_climbed_slower_than_a_floor_is_walked`, `the_way_to_the_shore_is_walked_and_water_is_not`; DECISIONS.md 27).
@@ -240,19 +247,23 @@ Still open (new):
   the road is `RoadTime::Unknown`.
 - DONE, not yet built: `WorldOracles::bare_lux` carries the constant light of a bare world (`EngineConfig::bare_lux`), so
   scenes and roads lie in the same light (`sky::lux_at`; we-world test
-  `the_light_of_a_bare_world_is_the_light_of_its_roads`).
+  `the_light_of_a_bare_world_is_the_light_of_its_roads`). On a planet `sky::lux_under` is the full sky of w1 3.27 (sun,
+  moons, stars, eclipses, flux, under cloud and fog) for scenes (`Engine::refresh_env`), roads, wild patches and
+  `GodView::sky_at` (tests `the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour`, we-world
+  `the_light_of_a_planet_scene_is_the_light_of_its_roads`). `SkySample.lux_sky` is gone: `lux` is that light.
 - DONE, not yet built: `SimConfig.mud_rain_mm` (owner value, None by default; pending key `sim.mud_rain_mm`).
   OPEN: `WorldConfig.env.mud_rain_mm` of we-contracts is a second home of the value; nothing maps a `WorldConfig` to
   `EngineConfig` yet.
 - DONE, not yet built (cost): the commute lead is computed once per person and minute, and only when there is a shift
   (`Daily::lead`, test `a_decision_reads_its_commute_once`). Within one `run_npcs` call the slope of a site is read once
-  and its outside environment and its undecided ground once a minute for everybody (`Daily::outside_at`, test
-  `the_outside_of_a_site_is_read_once_a_minute`); a gap already told is not routed again. `action::cannot_walk` reads no
-  weather for whose legs carry him (test `the_weather_is_not_read_for_who_can_walk`). `Engine::schedule_leavers` walks in
+  and its outside environment once a minute for everybody, with the undecided ground from the same reading
+  (`Daily::outside_at`, gaps by `oracles::road_gaps`, test `the_outside_of_a_site_is_read_once_a_minute`); a gap already
+  told is not routed again. A single walk reads both once too (`agents::road_and_ground`, test
+  `a_walk_reads_the_outside_once`). `action::cannot_walk` reads neither the weather nor the terrain slope for whose legs
+  carry him: it decides from the body on level ground first (`action::level_ms`, test `the_weather_is_not_read_for_who_can_walk`). `Engine::schedule_leavers` walks in
   the outside point of the scene (`agents::road_lead_in`, we-world test
   `a_moment_reads_the_outside_once_for_all_who_may_leave`).
-  OPEN, cost: the ground is computed twice per site and minute (the pace and the gaps), and the way home is routed again
-  on a retry. Measure on a planet.
+  OPEN, cost: the way home is routed again on a retry. Measure on a planet.
 - Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN. Branch
   fix/r1-hazards-places changes the hazards code.
 
@@ -276,18 +287,25 @@ Causes:
 2. `d1`, `d30`, `y1`, `y1000` and `after_30h`: life:WB-07. `daily::age_body` runs at every local-day boundary and
    rewrites the age, height, body water, effort and `phys` of every living resident no scene holds; a child also gains
    mass. The bodies are in the snapshot. No seed escapes it. In `y1000` everybody dies in the skip; `rollup` ages each
-   body to the scheduled death before it settles the deaths, so the dead keep the body of their age at death (tests
+   body to the scheduled death before it settles the deaths, so the dead keep the body of their age at death; someone who
+   dies in the tail after the fold keeps the body of the last local day before the death (tests
    `nobody_ages_past_the_death_inside_skipped_days`,
    `a_child_who_dies_inside_a_rollup_leaves_the_body_of_its_death_whatever_the_split` in `src/daily.rs`, not yet run).
    The commute minutes of NPCs change too (`WalkPace`), and a world where an NPC walks a road in the rain or in frost holds
-   the extra gap `env.mud_rain_mm` or `env.snow_cover` in its snapshot. Planet worlds see the snowpack of the site: the
+   the extra gap `env.mud_rain_mm` or `env.snow_cover` in its snapshot; walks over unknown roads add one gap
+   `sim.action.road`. Planet worlds see the snowpack of the site: the
    surface, the footing and the minutes of a road follow it, and a snow gap it decides disappears. The roads of a bare world
-   read `bare_lux` (no change at its 10 000 lx).
+   read `bare_lux` (no change at its 10 000 lx). Planet worlds may also move because daily and road light follows the full
+   sky with fog and moons, and because the trace of snow in a rain no longer lies (DECISIONS.md 29). `HazardState` has the
+   new saved field `snow_unseen_mm` (DECISIONS.md 28), so snapshots of worlds with stepped hazards change, and a planet
+   world founded in frost keeps the gap `env.snow_cover` until a thaw has taken what may have lain there.
 3. scenes.json: the air of a scene body has its real humidity (it was read as saturated), and the speeds of the cast
    and of the fight follow the ground, the light and the load (requests/we-world.md, `load_speeds`, `fight_ground`).
    Any lying snow is Poor footing, a newcomer brings his sleep, pain and needs, and an outdoor scene in frost records the gap
    `env.snow_cover` where the snowpack of the site is unknown. The classes of `SimEvent::Weather` and the snow and rain facts
-   of free acts may move with the one rule for wetting rain.
+   of free acts may move with the one rule for wetting rain. The fight speeds follow the body (`SceneActor.mover`), a
+   current sweeps only who has lost his footing (DECISIONS.md 30) and carries the way it flows, and a refused free act has
+   its reason in the view.
 
 What must hold; anything else is a regression, not a golden to bless:
 - Cause 1 is the only one that reaches the `genesis` keys: nobody is aged or stepped before the first advance. Check it

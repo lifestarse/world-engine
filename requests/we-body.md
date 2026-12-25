@@ -98,7 +98,9 @@ Code and tests are written; the branch had not been compiled or run when this wa
   `start_move` through it) walks a route at `WalkPace` by the rule of the settlement roads, `we_sim::oracles::walk_minutes`:
   the ground and light outside at the site for open links, a level floor for indoor ones. A person without a known speed, or who
   cannot walk there, gets no minutes instead of a default speed (test
-  `a_world_move_takes_the_road_minutes_of_the_settlement`).
+  `a_world_move_takes_the_road_minutes_of_the_settlement`). `WorldActionContext`, which holds these two hooks, has no
+  production caller yet: only tests build it. Live moves go through `WorldOracles::road_minutes` (`GraphRoads`, set in
+  we-world `engine.rs`), which uses the same `walk_minutes`.
 - DONE: item 5 - `types` has the total `From<&BodyEvent> for we_contracts::body::BodyEvent` and
   `From<&BodyEventKind> for we_contracts::scales::BodyEventKind`, without a catch-all arm (tests
   `every_body_event_becomes_a_valid_contract_event`, `mapped_and_contract_only_kinds_cover_the_scale`). we-world's
@@ -118,9 +120,15 @@ Code and tests are written; the branch had not been compiled or run when this wa
 - DONE, not yet built: snow older than the `MOIST_H` window. `sky::outside_ground` starts from the snowpack of the site
   (`SiteState.hazards.state.swe_mm`) and carries it over today's hours (we-sim tests
   `the_snowpack_of_the_site_decides_what_the_window_leaves_open`,
-  `old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside`). The gap `env.snow_cover` (`sky::SNOW_GAP`)
+  `old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside`,
+  `the_snowpack_is_carried_over_exactly_the_hours_since_the_last_stepped_day`,
+  `the_snowpack_of_the_last_hour_is_the_one_the_stepper_leaves`, `the_trace_of_snow_in_a_cool_rain_never_lies`). A turn at
+  local midnight, before the daily tick, steps yesterday itself (test
+  `a_road_at_local_midnight_reads_the_snowpack_before_the_tick`). The gap `env.snow_cover` (`sky::SNOW_GAP`)
   remains where that state was never stepped or is stale, or where there is no hourly weather, and the window shows no
-  surface but a sign of snow (frost, snow that a thaw reached, an hour without a temperature). Scenes on open ground report
+  surface but a sign of snow (frost, snow that a thaw reached, an hour without a temperature). It also remains while snow
+  from before the first stepped day may lie (`HazardState::snow_unseen_mm` is not 0) and after a day without rows (test
+  `snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw`; DECISIONS.md 28). Scenes on open ground report
   it (we-world tests `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
   `a_body_tick_in_frost_leaves_the_snow_outside_undecided`) and so do roads (`WorldOracles::road_ground_gaps`).
 - DONE, not yet built: in deep water a fighter swims at `SceneActor.swim_ms` (unknown = the gap `fight.swim_speed`), also
@@ -133,4 +141,13 @@ Code and tests are written; the branch had not been compiled or run when this wa
 - OPEN, fight: it uses `BodyParams::default()`, because `Scene` does not carry the world's body constants; beasts move by
   the human locomotion model, not by `BeastInfo.speed_m_min`; the metres budget of `start_turn`, which shove and rescue
   read directly, ignores the ground.
+- OPEN: `Body::mover_view` may count spent effort twice. `caps().speed` already carries `effort_mods` (`state_mult_x`), and
+  `speed_ms` multiplies by `MoverView::effort_speed` once more, as s06 3.6 writes it (`v *= .. * effort_mods.speed`). s06
+  has to say whether `caps.speed` in 3.6 is meant with or without the effort; until then roads, scenes and fights share one
+  rule.
+- DONE, not yet built: a wound outside the schema does not bleed (`bleeding::rate_now`, w1 3.15 c), so it no longer hides or
+  makes the bleeding signs of the others (tests `a_wound_outside_the_schema_does_not_bleed`,
+  `an_unfit_wound_does_not_hide_the_bleeding`, we-world `an_unfit_wound_opens_no_death_risk_scene`).
+- DONE, not yet built: the fight kernel reads the healing and the tourniquet of a wound (`actor_of` fills
+  `Actor::wound_care`; test `a_tied_leg_carries_nobody_and_a_healed_one_runs`).
 - OPEN: items 4, 7, 9 (ron/toml is an owner decision), 10.

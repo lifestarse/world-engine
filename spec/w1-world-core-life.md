@@ -457,6 +457,8 @@ Only with a route. Speed and share of the day spent walking:
   day_minutes)[0]`;
 * golden (reference): `speed = 70 m/min` (scene `SPEED.land`) x 0.5 if the body is an infant in its first year after
   capture (`phase == 0 and age < start_age + 1`) [CANON]; `share = 1/3` ("eight hours a day").
+[Rust: the verb `travel` takes the walking speed of the person's own body on level ground (`action::level_ms`) and share 1/3;
+who cannot walk is refused with `body.impossible` (DECISIONS.md 26).]
 
 `distance = min(route.left, speed * minutes * share)`; `parts = clamp(ceil(distance / 500), 1, 64)`
 (`SKIP_WALK_STEPS = 64`); march `parts` equal sub-steps of `(cos a, sin a) * distance / parts` via `step_place`; stop at
@@ -1113,7 +1115,7 @@ H2O 0.018015, CH4 0.016043; if gases without a molar mass exceed 1 % of the tota
 `whereabouts.start_move` port: unknown label -> "no such place"; already there -> "already here"; starts the transit
 and returns effect `{what: "transit", key: to, delta: transit}` and `minutes = road`. Price = `Cost(road)`.
 [Rust: `go_to_place` takes its minutes from `WorldOracles::road_minutes` at the person's own pace, never from the caller; an
-unknown road costs 0 minutes; who cannot walk is refused with `body.impossible` (DECISIONS.md 26); no commute home comes
+unknown road costs 0 minutes and is recorded once as the gap `sim.action.road`; who cannot walk is refused with `body.impossible` (DECISIONS.md 26); no commute home comes
 first. The person is moved at once, no transit is started yet.]
 
 #### 3.21.6 Opening hours, weekday, ecology

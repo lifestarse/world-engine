@@ -21,7 +21,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, RoleFill};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, StateKey};
-use we_contracts::scales::EntityKind;
+use we_contracts::scales::{EntityKind, RefuseReason};
 use we_core::id::{ActorId, PersonId, PlaceId};
 use we_core::time::{Instant, Span};
 use we_core::record::EventStore;
@@ -204,15 +204,13 @@ pub fn priority(family: &str) -> usize {
 impl<S: EventStore> Engine<S> {
     /// Runs a free act of a controlled person through the act pipeline (w2 3.14): the frame is
     /// bound to what the person perceives, routed to the family of its class and attempted.
-    /// Returns (done, minutes, verb).
     pub(crate) fn dispatch_free(
         &mut self,
         c: ControllerId,
         person: PersonId,
         frame: &Frame,
-    ) -> (bool, i64, String) {
-        let r = self.dispatch_free_in(c, person, frame, None);
-        (r.done, r.minutes, r.verb)
+    ) -> FreeRun {
+        self.dispatch_free_in(c, person, frame, None)
     }
 
     /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the reference
@@ -346,6 +344,8 @@ impl<S: EventStore> Engine<S> {
             minutes: 1,
             seconds: 0.0,
             verb,
+            refusal: None,
+            by_leave: false,
         };
         // The registry of the engine (built once, ACTS-10); the Arc keeps it borrowable while
         // the engine itself is changed below.
@@ -439,7 +439,7 @@ impl<S: EventStore> Engine<S> {
         self.acts_ext.router.cancel(actor);
         // An act that carries the actor to another place takes at least the minutes of his own way
         // there, as the Go move does. Nobody gets there without a walking speed or on a road nobody
-        // knows, nor out of a scene: a scene is left by its Leave move.
+        // knows, nor out of a scene: a scene is left by its Leave move (DECISIONS.md 26).
         let mut walk = None;
         if let Some(to) = way_of(cat, &af, facts.act.place.id) {
             let road = scene.is_none().then(|| self.go_road(person, to, now));
@@ -454,7 +454,12 @@ impl<S: EventStore> Engine<S> {
                     done: false,
                     seconds: 0.0,
                 });
-                return fail(verb);
+                return FreeRun {
+                    refusal: (road == Some(RoadTime::CannotWalk))
+                        .then_some(RefuseReason::BodyPosture),
+                    by_leave: scene.is_some(),
+                    ..fail(verb)
+                };
             };
             let way = Span::minutes((minutes.ceil() as i64).max(1));
             walk = Some((way, self.go_ground_gaps(person, to, now)));
@@ -496,6 +501,7 @@ impl<S: EventStore> Engine<S> {
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
         let going = report.observation.going;
+        let refusal = report.observation.refused.as_ref().map(|r| r.reason);
         let mut seconds = report.ledger.seconds;
         // The way is charged when the act did move him: a failed one leaves him where he is.
         let mut undecided = Vec::new();
@@ -550,6 +556,8 @@ impl<S: EventStore> Engine<S> {
                 0.0
             },
             verb,
+            refusal,
+            by_leave: false,
         }
     }
 }
@@ -937,6 +945,12 @@ pub(crate) struct FreeRun {
     /// Seconds the act takes (0 when unknown).
     pub seconds: f64,
     pub verb: String,
+    /// Why the act was refused: the reason of the act pipeline, or `BodyPosture` for a way his body
+    /// cannot walk. None = not refused, a failed roll, or no reason of the body, the thing or the
+    /// place (a road nobody knows, `by_leave`).
+    pub refusal: Option<RefuseReason>,
+    /// Refused because it leads out of the running scene, which only the Leave move does.
+    pub by_leave: bool,
 }
 
 /// \[NEW\] [unverified] Light enough for hand work, lx.
@@ -1198,7 +1212,7 @@ mod tests {
                     panic!("{class}: he can walk a known road");
                 };
                 let way = (road.ceil() as i64).max(1);
-                let (_, minutes, _) = e.dispatch_free(c, who, &act);
+                let minutes = e.dispatch_free(c, who, &act).minutes;
                 if e.st.whereabouts.place_of(me) == Some(to) {
                     break (way, minutes);
                 }
@@ -1214,6 +1228,77 @@ mod tests {
         }
     }
 
+    /// s01 3.9, s09 3.16: a free act that carried the person over open ground records what is undecided
+    /// of it, as the Go move does; a try that left him where he was records nothing.
+    #[test]
+    fn a_free_act_to_another_place_records_the_undecided_mud_and_snow() {
+        use we_sim::oracles::{WeatherSample, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
+        use we_sim::sky::{MUD_GAP, SNOW_GAP};
+        // (mud, snow) recorded.
+        let told = |e: &Engine<we_core::record::MemStore>| {
+            let gap = |code: &str, subject: &str| {
+                e.st.gaps.seen().any(|(k, about)| k.as_str() == code && about == Some(subject))
+            };
+            (gap(MUD_GAP, ROAD_MUD_ABOUT), gap(SNOW_GAP, ROAD_SNOW_ABOUT))
+        };
+        for class in ["climb", "crawl"] {
+            for (air_c, precip_mm_h, want) in
+                [(16.0, 3.0, (true, false)), (-10.0, 0.0, (false, true)), (16.0, 0.0, (false, false))]
+            {
+                let what = format!("{class} at {air_c} C, {precip_mm_h} mm/h");
+                let (mut e, c, who, to, act) = way_out(class, 0);
+                e.or.cfg.mud_rain_mm = None;
+                e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(WeatherSample {
+                    air_c,
+                    rh: 0.6,
+                    wind_m_s: 2.0,
+                    cloud: 0.4,
+                    precip_mm_h,
+                    snow_mm_h: 0.0,
+                })));
+                let me = ActorId::Person(who);
+                let here = e.st.whereabouts.place_of(me);
+                assert_eq!(told(&e), (false, false), "{what}: the set-up");
+                // A sleeper has the legs for the way, but his attempt is refused.
+                let body = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+                let awake = body.needs.sleep.clone();
+                body.needs.sleep = awake.apply_sleep(body.now_min(), 60.0, None);
+                assert!(matches!(e.go_road(who, to, e.st.now), RoadTime::Minutes(_)), "{what}");
+                let r = e.dispatch_free(c, who, &act);
+                assert_eq!((r.done, r.refusal), (false, Some(RefuseReason::BodyDown)), "{what}");
+                assert_eq!(e.st.whereabouts.place_of(me), here, "{what}");
+                assert_eq!(told(&e), (false, false), "{what}: nobody went");
+                e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().needs.sleep = awake;
+                // The roll of an attempt may fail; the dice of each one differ.
+                let mut tries = 0;
+                loop {
+                    e.dispatch_free(c, who, &act);
+                    if e.st.whereabouts.place_of(me) == Some(to) {
+                        break;
+                    }
+                    assert_eq!(told(&e), (false, false), "{what}: a failed try");
+                    tries += 1;
+                    assert!(tries < 20, "{what}: log {:?}", e.st.acts.log.last());
+                }
+                assert_eq!(told(&e), want, "{what}");
+            }
+        }
+    }
+
+    /// A free act refused because of the way there: nothing done, the minute of the attempt.
+    fn refused(class: &str, refusal: Option<RefuseReason>) -> FreeRun {
+        FreeRun {
+            done: false,
+            going: false,
+            minutes: 1,
+            seconds: 0.0,
+            verb: class.to_string(),
+            refusal,
+            by_leave: false,
+        }
+    }
+
+    /// DECISIONS.md 26: he is told that it is his body, as by the Go move.
     #[test]
     fn who_cannot_walk_gets_nowhere_by_a_free_act() {
         for class in ["climb", "crawl"] {
@@ -1222,20 +1307,21 @@ mod tests {
             let here = e.st.whereabouts.place_of(me).unwrap();
             assert_eq!(e.go_road(who, to, e.st.now), RoadTime::CannotWalk, "the set-up");
             for _ in 0..10 {
-                assert_eq!(e.dispatch_free(c, who, &act), (false, 1, class.to_string()));
+                let want = refused(class, Some(RefuseReason::BodyPosture));
+                assert_eq!(e.dispatch_free(c, who, &act), want);
                 assert_eq!(e.st.whereabouts.place_of(me), Some(here), "{class}");
             }
         }
     }
 
-    /// Without a known road the act is refused and the gap told, as for the Go move.
+    /// Without a known road the act is refused and the gap told, as for the Go move; his body is sound.
     #[test]
     fn a_free_act_on_a_road_nobody_knows_is_refused_and_told() {
         let (mut e, c, who, _, act) = way_out("climb", 0);
         e.or.roads = None;
         let me = ActorId::Person(who);
         let here = e.st.whereabouts.place_of(me).unwrap();
-        assert_eq!(e.dispatch_free(c, who, &act), (false, 1, "climb".to_string()));
+        assert_eq!(e.dispatch_free(c, who, &act), refused("climb", None));
         assert_eq!(e.st.whereabouts.place_of(me), Some(here));
         assert!(e.st.gaps.seen().any(|(k, _)| k.as_str() == GO_ROAD_GAP), "{:?}", e.st.gaps);
     }
@@ -1291,12 +1377,12 @@ mod tests {
         use we_contracts::scales::Role;
         let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
         let cut = frame("cut", &[(Role::Patient, bread.clone()), (Role::Instrument, knife)]);
-        let (done, _, verb) = e.dispatch_free(c, who, &cut);
-        assert_eq!(verb, "cut");
-        assert!(done, "cut bread with knife: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &cut);
+        assert_eq!((r.verb.as_str(), r.refusal), ("cut", None));
+        assert!(r.done, "cut bread with knife: gaps {:?}", e.st.gaps);
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
-        let (done, _, _) = e.dispatch_free(c, who, &eat);
-        assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &eat);
+        assert!(r.done, "eat the bread: gaps {:?}", e.st.gaps);
     }
 
     /// A new item of `spec` at `at`, owned by `owner`.
@@ -1338,8 +1424,8 @@ mod tests {
                 (Role::Instrument, knife),
             ],
         );
-        let (done, _, _) = e.dispatch_free(c, who, &cut);
-        assert!(done, "cut the bread on the ground: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &cut);
+        assert!(r.done, "cut the bread on the ground: gaps {:?}", e.st.gaps);
     }
 
     #[test]
@@ -1374,8 +1460,8 @@ mod tests {
                 (Role::Destination, EntityRef::Thing(we_contracts::control::Handle(hp))),
             ],
         );
-        let (done, _, _) = e.dispatch_free(c, who, &mix);
-        assert!(done, "mix flour in the pot: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &mix);
+        assert!(r.done, "mix flour in the pot: gaps {:?}", e.st.gaps);
         let made: Vec<f64> = e
             .st
             .items
@@ -1711,6 +1797,8 @@ mod long_act_tests {
             for _ in 0..10 {
                 let r = e.dispatch_free_in(c[1], p[1], &act, Some(&run));
                 assert!(!r.done && !r.going, "step {step_s} s: {r:?}");
+                assert!(r.by_leave, "step {step_s} s: he is told to leave by the Leave move");
+                assert_eq!(r.refusal, None, "step {step_s} s: his body is sound");
                 assert_eq!(e.st.whereabouts.place_of(me), Some(here), "step {step_s} s");
                 assert_eq!(going(&e, p[1]), 0, "step {step_s} s");
             }

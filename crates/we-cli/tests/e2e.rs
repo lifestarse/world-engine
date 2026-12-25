@@ -795,7 +795,7 @@ fn a_full_world_on_a_coarse_planet_answers_planet_weather_and_polity() {
     // The facade's sky query (GodView::sky_at) has the moons: no "moons" gap any more.
     assert!(sky["result"]["gap"].is_null(), "{sky}");
     assert!(sky["result"]["moons"].is_array(), "{sky}");
-    assert!(sky["result"]["lux_sky"].is_f64(), "{sky}");
+    assert!(sky["result"]["lux"].is_f64(), "{sky}");
     assert!(sky["result"]["cloud"].is_f64());
     let sun = &sky["result"]["sun"];
     let alt = sun["altitude_deg"].as_f64().expect("a planet has a sun");

@@ -195,16 +195,9 @@ fn clear_memo(s: &mut ActorSheet, k: &str) {
     }
 }
 
-/// \[NEW\] A disc of water in the arena (KernelPorts.water; the contract's FightEnv carries no water map).
-#[derive(Clone, Debug, PartialEq)]
-pub struct WaterZone {
-    pub center: Xy,
-    pub r_m: f64,
-    pub depth_m: f64,
-    pub flow_m_s: Xy,
-}
-
-/// Ports on the we-checks kernel.
+/// Ports on the we-checks kernel. They know no terrain, so alone they fight on dry land: whoever has a map
+/// of the arena wraps them and answers `water_at` and `swim_speed_m_s` itself (a scene:
+/// `we_links::fight::ScenePorts`).
 #[derive(Clone, Debug)]
 pub struct KernelPorts {
     pub judge: Judge,
@@ -212,18 +205,11 @@ pub struct KernelPorts {
     /// Stream for the port draws that get no stream of their own (morale).
     pub stream: Stream,
     pub round_s: f64,
-    /// \[NEW\] Water discs; the deepest disc holding a point is the water there. Empty = all land.
-    pub water: Vec<WaterZone>,
 }
 
 impl KernelPorts {
     pub fn new(stream: Stream) -> KernelPorts {
-        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), stream, round_s: ROUND_S, water: Vec::new() }
-    }
-    #[must_use]
-    pub fn with_water(mut self, z: WaterZone) -> KernelPorts {
-        self.water.push(z);
-        self
+        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), stream, round_s: ROUND_S }
     }
     /// Missile weapons of the catalogue as FightCtx.ranged rows (record reach_m is their max range).
     pub fn ranged_specs(&self) -> std::collections::BTreeMap<WeaponKey, crate::ctx::RangedSpec> {
@@ -298,6 +284,12 @@ pub fn actor_of(s: &ActorSheet) -> Result<Actor, we_checks::CheckError> {
             bleed_ml_min: w.bleed_ml_min,
             age_s: w.age_s,
         });
+        // A tied limb carries nothing and loses no blood; a healed wound no longer hinders.
+        let healed = if w.healed.is_finite() { w.healed.clamp(0.0, 1.0) } else { 0.0 };
+        let care = ca::WoundCare { healed, tourniquet: w.tourniquet_s.is_some() };
+        if care != ca::WoundCare::default() {
+            a.wound_care.insert(w.id, care);
+        }
     }
     a.blood_lost_l = s.blood_lost_l.max(0.0);
     Ok(a)
@@ -736,16 +728,13 @@ impl FightPorts for KernelPorts {
         events.sort_by(|x, y| x.at_s.total_cmp(&y.at_s));
         Known::Value(EnvStepResult { sheet: out, events })
     }
-    fn water_at(&self, _env: &FightEnv, pos: Xy) -> Option<FightWater> {
-        self.water
-            .iter()
-            .filter(|z| z.center.dist(pos) <= z.r_m + 1e-9 && z.depth_m > 0.0)
-            .max_by(|x, y| x.depth_m.total_cmp(&y.depth_m))
-            .map(|z| FightWater { depth_m: z.depth_m, flow_m_s: z.flow_m_s })
+    /// All land: the kernel has no map of the arena (see `KernelPorts`).
+    fn water_at(&self, _env: &FightEnv, _pos: Xy) -> Option<FightWater> {
+        None
     }
-    fn swim_speed_m_s(&self, sheet: &ActorSheet, _w: &FightWater) -> Known<f64> {
-        let lvl = f64::from(sheet.skills.get(&SkillId::ATHLETICS).copied().unwrap_or(0));
-        Known::Value(0.4 + lvl / 100.0) // [unverified]
+    /// A gap: the kernel has no swim model. Whoever brings the water brings the swim speed of the body.
+    fn swim_speed_m_s(&self, _sheet: &ActorSheet, _w: &FightWater) -> Known<f64> {
+        Known::Gap(Gap::new("fight.swim_speed"))
     }
     fn head_under(&self, sheet: &ActorSheet, w: &FightWater, posture: Posture) -> Known<bool> {
         let lying = matches!(posture, Posture::LieDown | Posture::LieUp);

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_contracts::body::BodyEnv;
 use we_contracts::keys::PolityId;
-use we_contracts::scales::{Light, LinkKind, PlaceMedium};
+use we_contracts::scales::{LinkKind, PlaceMedium};
 use we_contracts::space::{Place, PlaceGraph};
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{PersonId, PlaceId, SiteId};
@@ -68,6 +68,11 @@ pub trait WeatherOracle {
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<we_hazards::local::MonthClimate> {
         None
     }
+    /// Whether the hour of `at` is foggy (w1 3.27: light under cloud and fog). An oracle of plain samples
+    /// has no fog; None = unknown.
+    fn fog(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<bool> {
+        Some(false)
+    }
 }
 
 /// \[NEW\] How fast one person walks at one moment, m/s (w1 3.21.4 `speed_fn`): under the open sky and on
@@ -95,14 +100,6 @@ impl WalkPace {
         Some(WalkPace::on(mover, outside, &or.body))
     }
 
-    /// \[NEW\] `of` on the slope of his site alone, the weather and the light unread: the surface and the
-    /// darkness only slow a walker, so who gets on here gets on in any weather (except a configured
-    /// walking speed of 0 on ice, `BodyParams`). None as in `of`.
-    pub(crate) fn on_slope(st: &WorldState, or: &WorldOracles, who: PersonId, at: Instant) -> Option<WalkPace> {
-        let site = st.people.get(who)?.core.site;
-        WalkPace::in_env(st, or, who, at, &BodyEnv { slope_deg: crate::sky::site_slope(st, or, site), ..BodyEnv::default() })
-    }
-
     /// The pace of a mover on the ground and in the light of `outside`. He sets out on his feet, also
     /// when he lies now. The light inside is unknown and slows nobody.
     fn on(mover: MoverView, outside: &BodyEnv, p: &we_body::params::BodyParams) -> WalkPace {
@@ -122,11 +119,6 @@ pub trait RoadOracle {
     fn road_minutes(&self, site: SiteId, from: PlaceId, to: PlaceId, pace: &WalkPace) -> Option<f64>;
 }
 
-/// Is a place inside a building (w3 3.2): light class not outdoor and not a water medium.
-fn inside(p: &Place) -> bool {
-    p.light != Light::Outdoor && p.medium != PlaceMedium::Water
-}
-
 /// \[NEW\] Metres climbed on stairs, up or down, while the same person walks one metre of level floor
 /// \[unverified\]: 1.43 m/s on a floor is 0.29 m/s of height, a 3 m storey in about 10 s.
 pub const STAIR_RISE_PER_PACE: f64 = 0.2;
@@ -137,7 +129,8 @@ pub const STAIR_RISE_PER_PACE: f64 = 0.2;
 /// street to a door lies outside in both directions. The metres of a stairs link are vertical and take
 /// `STAIR_RISE_PER_PACE` of that pace. A water link between land and a water place is as long as the dry
 /// way to the shore (we-space `cell_path` over land) and is walked; one that crosses water, between two
-/// places of land or two of water, has no walking speed (w1 3.21.4 "only on land"). 0 to where he is;
+/// places of land or two of water, has no walking speed (w1 3.21.4 "only on land"). A link of 0 m (a shop and
+/// the street before it) takes no time, but only who can walk gets over it. 0 to where he is;
 /// None = no route, a crossing of water, or a pace that does not get there.
 pub fn walk_minutes(g: &PlaceGraph, from: PlaceId, to: PlaceId, pace: &WalkPace, opts: &we_space::graph::PathOpts) -> Option<f64> {
     if from == to {
@@ -152,14 +145,18 @@ pub fn walk_minutes(g: &PlaceGraph, from: PlaceId, to: PlaceId, pace: &WalkPace,
         let k = r.places.iter().position(|x| *x == p.id)?.checked_sub(1)?;
         g.places.iter().find(|x| x.id == r.places[k])
     };
-    let walk = |k: LinkKind, m: PlaceMedium, p: &Place| {
+    let walk = |k: LinkKind, _: PlaceMedium, p: &Place| {
         let start = before(p)?;
-        let ends_in_water = [start, p].iter().filter(|x| x.medium == PlaceMedium::Water).count();
-        if m == PlaceMedium::Water && ends_in_water != 1 {
+        let crosses_water = match [start, p].iter().filter(|x| x.medium == PlaceMedium::Water).count() {
+            0 => k == LinkKind::Water,
+            1 => false,
+            _ => true,
+        };
+        if crosses_water {
             return None;
         }
         let open_way = matches!(k, LinkKind::Street | LinkKind::Road | LinkKind::Water);
-        let level = if !open_way && inside(p) && inside(start) { pace.indoors_ms } else { pace.outdoors_ms };
+        let level = if !open_way && p.is_indoors() && start.is_indoors() { pace.indoors_ms } else { pace.outdoors_ms };
         Some(if k == LinkKind::Stairs { level * STAIR_RISE_PER_PACE } else { level })
     };
     let t = we_space::route::route_minutes(g, &r, &walk, None, None, opts).ok()?;
@@ -220,6 +217,16 @@ impl Default for SimConfig {
 pub const ROAD_MUD_ABOUT: &str = "rain on the ground of a road";
 /// Subject of the gap `sky::SNOW_GAP` of the roads: one for the world, so it is reported once.
 pub const ROAD_SNOW_ABOUT: &str = "older snow on the ground of a road";
+
+/// \[NEW\] The gaps (code, subject) of the open ground `ground` of a road: mud while `env.mud_rain_mm` has no
+/// value (s01 3.9) and older snow where the snowpack of the site is unknown (s09 3.16). Both can be.
+/// Empty without weather: no ground was read at all.
+pub(crate) fn road_gaps(ground: Option<&crate::sky::OutsideGround>) -> Vec<(&'static str, &'static str)> {
+    let Some(g) = ground else { return Vec::new() };
+    let mud = g.mud_unknown.then_some((crate::sky::MUD_GAP, ROAD_MUD_ABOUT));
+    let snow = g.snow_unknown.then_some((crate::sky::SNOW_GAP, ROAD_SNOW_ABOUT));
+    mud.into_iter().chain(snow).collect()
+}
 
 /// \[NEW\] What is known of one person's road at one moment (`WorldOracles::road_time`).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -298,16 +305,12 @@ impl WorldOracles {
         }
     }
 
-    /// \[NEW\] The gaps (code, subject) of the open ground of a road that `who` sets out on at `at`: mud
-    /// while `env.mud_rain_mm` has no value (s01 3.9) and older snow where the snowpack of the site is
-    /// unknown (s09 3.16).
-    /// Both can be. `road_minutes` then takes the pace of an unknown surface, and whoever makes the
-    /// person walk records them (`WorldState::gap`). Empty without weather: no ground was read at all.
+    /// \[NEW\] The gaps (`road_gaps`) of the open ground of a road that `who` sets out on at `at`.
+    /// `road_minutes` then takes the pace of an unknown surface, and whoever makes the person walk records
+    /// them (`WorldState::gap`).
     pub fn road_ground_gaps(&self, st: &WorldState, who: PersonId, at: Instant) -> Vec<(&'static str, &'static str)> {
-        let Some(g) = st.people.get(who).and_then(|p| crate::sky::outside_ground(st, self, p.core.site, at)) else { return Vec::new() };
-        let mud = g.mud_unknown.then_some((crate::sky::MUD_GAP, ROAD_MUD_ABOUT));
-        let snow = g.snow_unknown.then_some((crate::sky::SNOW_GAP, ROAD_SNOW_ABOUT));
-        mud.into_iter().chain(snow).collect()
+        let ground = st.people.get(who).and_then(|p| crate::sky::outside_ground(st, self, p.core.site, at));
+        road_gaps(ground.as_ref())
     }
 }
 
@@ -316,7 +319,7 @@ mod tests {
     use super::*;
     use crate::tests::{oracles, site_a, world};
     use we_contracts::effect::{Effect, Location};
-    use we_contracts::scales::{PlaceKind, Posture, Surface};
+    use we_contracts::scales::{Light, PlaceKind, Posture, Surface};
     use we_contracts::space::Link;
     use we_core::id::{ActorId, WorldSeed};
     use we_mind::agency::schedule::Role;
@@ -589,6 +592,35 @@ mod tests {
         assert_eq!(or.road_time(&st, me, STREET, FAR, now), RoadTime::Unknown, "no route for anybody");
         st.people.get_mut(me).expect("me").body = None;
         assert_eq!(or.road_time(&st, me, STREET, MARKET, now), RoadTime::Unknown, "no body, no known speed");
+    }
+
+    /// The generated towns link a shop, and the stairs of a house, to the street before it by 0 m
+    /// (we-space `build_places`): a step takes a minute, and who cannot walk does not make it.
+    #[test]
+    fn a_step_over_a_threshold_of_no_length_needs_a_walker_too() {
+        const SHOP: PlaceId = PlaceId(6);
+        let mut r = roads();
+        let g = r.graphs.get_mut(&site_a()).expect("graph");
+        g.places.push(spot(SHOP, PlaceKind::Shop, Light::Indoor));
+        g.links.push(Link { a: STREET, b: SHOP, kind: LinkKind::Door, length_m: Some(0.0), door_id: None });
+        let go = |a: PlaceId, b: PlaceId, outdoors_ms: f64, indoors_ms: f64| r.road_minutes(site_a(), a, b, &WalkPace { outdoors_ms, indoors_ms });
+        for (a, b) in [(STREET, SHOP), (SHOP, STREET)] {
+            assert_eq!(go(a, b, 1.0, 1.0), Some(1.0));
+            assert_eq!(go(a, b, 0.0, 0.0), None, "{a:?} -> {b:?}");
+            assert_eq!(go(a, b, 0.0, 1.0), None, "{a:?} -> {b:?}: the threshold lies outside");
+        }
+
+        let mut or = oracles(false);
+        let (mut st, ids) = world(78, &or);
+        let (me, now) = (ids[2], st.now);
+        or.roads = Some(Arc::new(r));
+        assert_eq!(or.road_time(&st, me, STREET, SHOP, now), RoadTime::Minutes(1.0));
+        assert!(crate::agents::road_outside(&st, &or, me, STREET, SHOP), "the street is open ground");
+        let leg = we_body::types::Wound::new(we_core::id::WoundId(1), we_core::scale::BodyPart::LeftLeg, we_contracts::scales::WoundKind::Cut, 5, 0.0, now);
+        st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("body").wounds.push(leg);
+        for (a, b) in [(STREET, SHOP), (SHOP, STREET)] {
+            assert_eq!(or.road_time(&st, me, a, b, now), RoadTime::CannotWalk, "{a:?} -> {b:?}");
+        }
     }
 
     /// The commute is walked in the weather of the minute the person sets out, not in that of the world

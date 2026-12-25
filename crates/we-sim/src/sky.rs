@@ -1,5 +1,5 @@
 //! Sky, light and weather glue (w1 3.27): sun elevation and day phase per site from the planet
-//! model, outdoor light under cloud, and the outdoor body environment for the daily tick.
+//! model, outdoor light under cloud and fog, and the outdoor body environment for the daily tick.
 //! Time convention: the sky system is queried with seconds since the world epoch
 //! (`Epoch::seconds`, exact differences, w1 3.1).
 use crate::oracles::{WeatherSample, WorldOracles};
@@ -9,12 +9,12 @@ use we_contracts::body::BodyEnv;
 use we_contracts::env::SWIM_DEPTH_FRAC;
 use we_contracts::scales::{Footing, Surface};
 use we_core::id::SiteId;
-use we_core::math;
-use we_core::time::Instant;
+use we_core::time::{Instant, LocalDay};
 use we_environ::cell::CellClimate;
 use we_environ::ground::{ground_at, FootingReason, GroundCell, GroundCtx};
 use we_environ::snow::SnowState;
 use we_environ::weather::MOIST_H;
+use we_hazards::local::step_snow;
 use we_sky::weather::extras::SNOW_KIND_SHARE;
 
 /// Sun above this elevation = day (USNO: disc radius 16' + refraction 34'), degrees (s10 4.7).
@@ -54,43 +54,27 @@ pub fn day_phase(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) 
     sun_elevation(st, or, s.lat, s.lon, at).map(phase_of)
 }
 
-/// Outdoor horizontal illuminance in lux from the sun's elevation and cloud cover \[NEW\] \[unverified\]:
-/// clear-sky daylight 105 000 lx x sin(h)^1.2, the Kasten & Czeplak (1980) cloud factor
-/// 1 - 0.75 N^3.4, and a log-linear twilight from 400 lx at 0 deg through 3.4 lx at -6 deg
-/// (civil twilight, s10 4.7) down to 0.001 lx at -18 deg (starlight).
-pub fn lux_outdoor(elev_deg: f64, cloud: f64) -> f64 {
-    let n = cloud.clamp(0.0, 1.0);
-    let k = 1.0 - 0.75 * math::powf(n, 3.4);
-    let base = if elev_deg > 0.0 {
-        let day = 105_000.0 * math::powf(math::sin(elev_deg.to_radians()), 1.2);
-        day.max(400.0)
-    } else if elev_deg >= -6.0 {
-        let f = -elev_deg / 6.0;
-        math::powf(10.0, math::log10(400.0) + f * (math::log10(3.4) - math::log10(400.0)))
-    } else if elev_deg >= -18.0 {
-        let f = (-elev_deg - 6.0) / 12.0;
-        math::powf(10.0, math::log10(3.4) + f * (math::log10(0.001) - math::log10(3.4)))
-    } else {
-        0.001
-    };
-    base * k
-}
-
-/// Outdoor lux at a site: sun under cloud; without a planet model the decided constant light of the
-/// world (`WorldOracles::bare_lux`). None if the sky, the weather or that value is unknown (w1 3.27).
+/// Outdoor lux at a site (`lux_under` in the weather of `at`).
 pub fn lux_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<f64> {
     let s = st.sites.get(site)?;
     let cloud = or.weather.as_ref().and_then(|wx| wx.at(s.lat, s.lon, at)).map(|w| w.cloud);
-    lux_under(st, or, s, at, cloud)
+    lux_under(st, or, s.lat, s.lon, at, cloud)
 }
 
-/// `lux_at` under the known cloud cover (None = unknown weather): the one rule for every reader of the
-/// outdoor light, so a scene and a road of the same minute lie in the same light.
-fn lux_under(st: &WorldState, or: &WorldOracles, s: &SiteState, at: Instant, cloud: Option<f64>) -> Option<f64> {
-    if or.model.is_none() {
+/// Outdoor horizontal light at a point under the known cloud cover (None = unknown weather), lux: the sky
+/// of the planet, that is sun, moons and stars with eclipses and the star's own flux, under the cloud and
+/// the fog of the hour (w1 3.27 `lux_fn_of`); without a planet model the decided constant light of the
+/// world (`WorldOracles::bare_lux`). None if the sky, the weather or that value is unknown. The one rule
+/// for every reader (scenes, roads, wild patches, `GodView::sky_at`), so a scene and a road of the same
+/// minute lie in the same light.
+pub fn lux_under(st: &WorldState, or: &WorldOracles, lat: f64, lon: f64, at: Instant, cloud: Option<f64>) -> Option<f64> {
+    let Some(m) = or.model.as_ref() else {
         return or.bare_lux.filter(|l| l.is_finite() && *l >= 0.0);
-    }
-    Some(lux_outdoor(sun_elevation(st, or, s.lat, s.lon, at)?, cloud?))
+    };
+    let cloud = cloud?;
+    let fog = or.weather.as_ref()?.fog(lat, lon, at)?;
+    let view = we_sky::light::sky_view(&m.sky, lat, lon, st.epoch.seconds(at)).ok()?;
+    we_sky::light::lux_outdoor(&view, cloud, fog).ok()
 }
 
 /// \[NEW\] Terrain slope at a point, degrees 0..=90: the planet's own gradient over 1 km, the source and
@@ -120,7 +104,9 @@ pub fn rain_and_snow(w: &WeatherSample) -> (f64, f64) {
 
 /// \[NEW\] Rain of a sample that wets the ground, mm/h. The planet's split of rain and snow is a logistic of
 /// the wet bulb that reaches neither 0 nor 1, so every snowfall has a trace of rain: from the snow share
-/// at which the weather engine calls the hour snow (`precip_kind`) on, the rain in it wets nothing.
+/// at which the weather engine calls the hour snow (`precip_kind`) on, the rain in it wets nothing. s09 3.16
+/// counts any rain as wet (deviation: DECISIONS.md 29); the trace of snow in a rain is the other end of the
+/// same rule (`HazardHour::to_environ`).
 pub fn wetting_rain(w: &WeatherSample) -> f64 {
     let (rain, snow) = rain_and_snow(w);
     if snow >= SNOW_KIND_SHARE * (rain + snow) {
@@ -139,13 +125,13 @@ pub struct OutsideGround {
     /// Footing of that ground on the level (s09 3.16 `ground_at`); an unknown surface counts as dry
     /// earth here. The slope is the reader's to add (`we_environ::ground::slope_slips`).
     pub footing: Footing,
-    /// Snow that lies, mm water equivalent. Where the snowpack is unknown (`snowpack_mm`) it is the
-    /// snow of the window alone, the least there is.
+    /// Snow that lies, mm water equivalent. Where the snowpack is not wholly known (`snowpack_mm`) it is
+    /// the least there is: the snow of the window or of the days the site was stepped.
     pub snow_we_mm: f64,
     /// Rain fell on the earth and `env.mud_rain_mm` has no value, so whether it is mud is undecided
     /// (s01 3.9: never mud then, and a gap). The user of the ground records `MUD_GAP`.
     pub mud_unknown: bool,
-    /// The snowpack of the site is unknown, the surface is None and the window holds a sign that snow
+    /// The snowpack of the site is not wholly known, the surface is None and the window holds a sign that snow
     /// may lie: frost (older snow would not have melted), snow that a thaw reached, or an hour without a
     /// temperature. The trace of snow the weather engine's split leaves in every rain is no sign. The
     /// user of the ground records `SNOW_GAP`.
@@ -154,8 +140,8 @@ pub struct OutsideGround {
 
 /// Gap code of `OutsideGround::mud_unknown`: the unset owner value (s01 3.9).
 pub const MUD_GAP: &str = "env.mud_rain_mm";
-/// Gap code of `OutsideGround::snow_unknown`: the snowpack of the site (s09 3.16) is not known up to
-/// the last local day (`snowpack_mm`), and the weather window does not decide it.
+/// Gap code of `OutsideGround::snow_unknown`: the snowpack of the site (s09 3.16) is not known
+/// (`snowpack_mm`: not stepped up to now, or older snow may lie), and the weather window does not decide it.
 pub const SNOW_GAP: &str = "env.snow_cover";
 
 /// \[NEW\] The open ground of a site (s09 3.16 `ground_at` on earth): its snowpack and the `MOIST_H` hours
@@ -167,31 +153,38 @@ pub fn outside_ground(st: &WorldState, or: &WorldOracles, site: SiteId, at: Inst
     Some(ground_over(st, s, wx, at, &now, or.cfg.mud_rain_mm))
 }
 
-/// Snow on the ground of a site at `at`, mm water equivalent: the snowpack its hazard stepper left at the
-/// end of the last local day (`HazardState::swe_mm`), carried by the same energy balance over the hourly
-/// rows of today, as the stepper itself will do at midnight. The rows start with the weather hour of
-/// midnight, so the hour of `at` may be missing. None = unknown: the stepper has not done yesterday (a
-/// young or bare world, a site not simulated), or the hours of today cannot be read.
-fn snowpack_mm(st: &WorldState, s: &SiteState, wx: &dyn crate::oracles::WeatherOracle, at: Instant) -> Option<f64> {
+/// Snow on the ground of a site at `at`: mm water equivalent, and whether that is all of it. It is the
+/// snowpack the hazard stepper of the site left (`HazardState::swe_mm`), carried by the stepper's own
+/// balance (`step_snow`) over the hourly rows since. The stepper has done yesterday or, for a turn that
+/// comes before the daily tick of its midnight (`daily::advance_timed`), the day before: yesterday is then
+/// stepped here as the tick is about to do it. The rows start with the weather hour of midnight, so the
+/// hour of `at` may be missing. While snow older than the first stepped day may still lie
+/// (`HazardState::snow_unseen_mm` is not 0), the value is the least there is. None = unknown: the
+/// stepper is further behind (a young or bare world, a site not simulated), or the hours cannot be read.
+fn snowpack_mm(st: &WorldState, s: &SiteState, wx: &dyn crate::oracles::WeatherOracle, at: Instant) -> Option<(f64, bool)> {
     let clock = s.clock(st.epoch);
     let today = clock.local(at).day;
     let state = &s.hazards.state;
-    if state.day?.checked_add(1)? != today.0 {
-        return None;
-    }
-    let start = clock.day_start(today);
-    let hours = u32::try_from(at.since(start).as_minutes_floor() / 60 + 1).ok()?;
-    let rows = wx.hazard_hours(s.lat, s.lon, start, hours)?;
-    if rows.len() != hours as usize {
-        return None;
-    }
+    let last = state.day?;
     // The stepper's own flux of a site that does not know it (`we_hazards::local::step_day`).
     let flux = s.hazard_site.as_ref().and_then(|x| x.flux_ratio).unwrap_or(1.0);
     let mut snow = SnowState { swe_mm: state.swe_mm, melted: state.snow_melted };
-    for row in &rows {
-        snow.step_hour(&row.to_environ(), flux).ok()?;
+    let mut unseen_mm = state.snow_unseen_mm;
+    let mut carry = |day: LocalDay, hours: u32| -> Option<()> {
+        let rows = wx.hazard_hours(s.lat, s.lon, clock.day_start(day), hours).filter(|r| r.len() == hours as usize)?;
+        for row in &rows {
+            step_snow(&mut snow, &mut unseen_mm, row, flux);
+        }
+        Some(())
+    };
+    match today.0.checked_sub(last)? {
+        1 => {}
+        // As many rows as `hazards::local_day` reads for a whole day.
+        2 => carry(LocalDay(last + 1), s.day_min.div_ceil(60).max(1))?,
+        _ => return None,
     }
-    Some(snow.swe_mm)
+    carry(today, u32::try_from(at.since(clock.day_start(today)).as_minutes_floor() / 60 + 1).ok()?)?;
+    Some((snow.swe_mm, unseen_mm.is_some_and(|mm| mm <= 0.0)))
 }
 
 /// `outside_ground` with the sample `now` of `at` already read. The snow of the window counts as lying
@@ -218,11 +211,12 @@ fn ground_over(st: &WorldState, s: &SiteState, wx: &dyn crate::oracles::WeatherO
         // At the rain end of the split the trace of snow is no snowfall (`wetting_rain` for the other end).
         snow_sign |= !warm || snow > (1.0 - SNOW_KIND_SHARE) * (rain + snow);
     }
-    // A known snowpack decides what the window leaves open. New snow of the current hour may not be in
-    // it yet, so the snow the window shows stays.
-    if let Some(swe_mm) = snowpack_mm(st, s, wx, at) {
+    // A wholly known snowpack decides what the window leaves open; one that may lie on older snow only
+    // shows the least there is. New snow of the current hour may not be in it yet, so the snow the
+    // window shows stays.
+    if let Some((swe_mm, whole)) = snowpack_mm(st, s, wx, at) {
         cell.snow.swe_mm = cell.snow.swe_mm.max(swe_mm);
-        snow_sign = false;
+        snow_sign &= !whole;
     }
     // Dry land: the body height only grades the depth of water.
     let ctx = GroundCtx { water_depth_m: 0.0, height_m: 0.0, swim_frac: SWIM_DEPTH_FRAC, air_c: Some(now.air_c).filter(|t| t.is_finite()), indoors: false, mud_rain_mm };
@@ -259,7 +253,7 @@ fn outside_env_on(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant,
     let s = st.sites.get(site)?;
     let wx = or.weather.as_ref()?.as_ref();
     let w = wx.at(s.lat, s.lon, at)?;
-    let lux = lux_under(st, or, s, at, Some(w.cloud));
+    let lux = lux_under(st, or, s.lat, s.lon, at, Some(w.cloud));
     let ground = ground_over(st, s, wx, at, &w, or.cfg.mud_rain_mm);
     Some((body_env(&w, lux, slope_deg, ground.surface), ground))
 }
@@ -280,16 +274,11 @@ pub fn outside_body_env(st: &WorldState, or: &WorldOracles, site: SiteId, at: In
 /// \[NEW\] `outside_body_env` with the open ground it was read from (`outside_ground`), in one reading of
 /// the weather; None without weather.
 pub fn outside_body_env_ground(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> (BodyEnv, Option<OutsideGround>) {
-    env_or_bare(st, or, site, at, site_slope(st, or, site))
+    outside_body_env_on(st, or, site, at, site_slope(st, or, site))
 }
 
-/// `outside_body_env` on the known terrain slope of the site.
-pub(crate) fn outside_body_env_on(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant, slope_deg: Option<f64>) -> BodyEnv {
-    env_or_bare(st, or, site, at, slope_deg).0
-}
-
-/// `outside_env_on`, or what is known of the outside without weather.
-fn env_or_bare(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant, slope_deg: Option<f64>) -> (BodyEnv, Option<OutsideGround>) {
+/// `outside_body_env_ground` on the known terrain slope of the site.
+pub(crate) fn outside_body_env_on(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant, slope_deg: Option<f64>) -> (BodyEnv, Option<OutsideGround>) {
     match outside_env_on(st, or, site, at, slope_deg) {
         Some((env, ground)) => (env, Some(ground)),
         None => (BodyEnv { lux: lux_at(st, or, site, at), slope_deg, ..BodyEnv::default() }, None),
@@ -446,29 +435,6 @@ mod tests {
         assert_eq!(phase_of(-0.9), DayPhase::Twilight);
         assert_eq!(phase_of(-6.1), DayPhase::Night);
     }
-
-    #[test]
-    fn light_is_monotone_and_dimmed_by_cloud() {
-        let mut last = 0.0;
-        for e in [-30.0, -18.0, -12.0, -6.0, -3.0, 0.0, 1.0, 10.0, 45.0, 90.0] {
-            let l = lux_outdoor(e, 0.0);
-            assert!(l >= last, "{e}: {l} < {last}");
-            last = l;
-        }
-        assert!((lux_outdoor(-6.0, 0.0) - 3.4).abs() < 1e-6);
-        assert!(lux_outdoor(45.0, 1.0) < 0.3 * lux_outdoor(45.0, 0.0));
-    }
-
-    /// The w1 3.27 reference points: 400 lx at the horizon, 0.001 lx (starlight) at -18 deg and
-    /// below, 105 000 lx at the clear zenith and k = 1 - 0.75 = 0.25 of it under full overcast.
-    #[test]
-    fn light_reference_values() {
-        let close = |got: f64, want: f64| (got - want).abs() <= 1e-6 * want;
-        for (e, c, want) in [(0.0, 0.0, 400.0), (-18.0, 0.0, 0.001), (-30.0, 0.0, 0.001), (90.0, 0.0, 105_000.0), (90.0, 1.0, 26_250.0)] {
-            let got = lux_outdoor(e, c);
-            assert!(close(got, want), "lux_outdoor({e}, {c}) = {got}, want {want}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -539,7 +505,7 @@ mod ground_tests {
     use crate::oracles::WalkPace;
     use std::sync::Arc;
     use we_core::id::{CellId, WorldSeed};
-    use we_hazards::local::HazardHour;
+    use we_hazards::local::{HazardHour, MonthClimate};
 
     fn sample(air_c: f64, precip_mm_h: f64, snow_mm_h: f64) -> WeatherSample {
         WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h }
@@ -604,14 +570,75 @@ mod ground_tests {
         fn hazard_hours(&self, _lat: f64, _lon: f64, _start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
             self.row.clone().map(|r| vec![r; hours as usize])
         }
+        /// A dry climate: 10 mm a month.
+        fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
+            Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 })
+        }
     }
 
-    /// Leaves `swe_mm` on the ground of a site at the end of the local day `days_ago` before that of `st.now`.
+    /// `Rows` without the hourly rows of the day that starts at `missing`.
+    struct Skips {
+        rows: Rows,
+        missing: Instant,
+    }
+    impl crate::oracles::WeatherOracle for Skips {
+        fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+            self.rows.at(lat, lon, at)
+        }
+        fn hazard_hours(&self, lat: f64, lon: f64, start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
+            if start == self.missing {
+                return None;
+            }
+            self.rows.hazard_hours(lat, lon, start, hours)
+        }
+        fn month_climate(&self, lat: f64, lon: f64, at: Instant) -> Option<MonthClimate> {
+            self.rows.month_climate(lat, lon, at)
+        }
+    }
+
+    /// Hourly rows made by a rule from the start of each hour; keeps the (start, hours) asked for.
+    struct ByHour<F> {
+        sample: WeatherSample,
+        row: F,
+        asked: std::sync::Mutex<Vec<(Instant, u32)>>,
+    }
+    impl<F: Fn(Instant) -> HazardHour> crate::oracles::WeatherOracle for ByHour<F> {
+        fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
+            Some(self.sample)
+        }
+        fn hazard_hours(&self, _lat: f64, _lon: f64, start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
+            self.asked.lock().expect("asked").push((start, hours));
+            Some((0..hours).map(|h| (self.row)(start.saturating_add(we_core::time::Span::hours(i64::from(h))))).collect())
+        }
+        /// A dry climate: 10 mm a month.
+        fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
+            Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 })
+        }
+    }
+
+    fn dry_frost() -> Rows {
+        Rows { sample: sample(-10.0, 0.0, 0.0), row: Some(HazardHour::calm(-10.0, 60.0)) }
+    }
+
+    /// Ends the local day of `st.now`: the hazard stepper of the site does it at the next local midnight.
+    fn end_day(st: &mut WorldState, or: &WorldOracles, site: SiteId) {
+        let s = st.sites.get_mut(site).expect("site");
+        s.hazard_site.get_or_insert_with(|| we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+        let clock = st.sites.get(site).expect("site").clock(st.epoch);
+        let day = clock.local(st.now).day;
+        st.now = clock.day_start(LocalDay(day.0 + 1));
+        let at = st.now;
+        crate::hazards::local_day(st, or, site, day, at);
+    }
+
+    /// Leaves `swe_mm`, and no older snow, on the ground of a site at the end of the local day `days_ago`
+    /// before that of `st.now`.
     fn lay_snow(st: &mut WorldState, site: SiteId, swe_mm: f64, days_ago: i64) {
         let (epoch, now) = (st.epoch, st.now);
         let s = st.sites.get_mut(site).expect("site");
         s.hazards.state.day = Some(s.clock(epoch).local(now).day.0 - days_ago);
         s.hazards.state.swe_mm = swe_mm;
+        s.hazards.state.snow_unseen_mm = Some(0.0);
     }
 
     #[test]
@@ -764,12 +791,15 @@ mod ground_tests {
         let cold = HazardHour::calm(-10.0, 60.0);
         or.weather = frost(Some(cold.clone()));
         assert_eq!(ground(&st, &or), unknown, "never stepped");
-        lay_snow(&mut st, site, 30.0, 2);
-        assert_eq!(ground(&st, &or), unknown, "the state of the day before yesterday");
-        lay_snow(&mut st, site, 30.0, 1);
-        assert_eq!(ground(&st, &or), (Some(Surface::Snow), Footing::Poor, 30.0, false), "old snow, a dry window");
-        or.weather = frost(None);
-        assert_eq!(ground(&st, &or), unknown, "today cannot be read");
+        lay_snow(&mut st, site, 30.0, 3);
+        assert_eq!(ground(&st, &or), unknown, "two days behind");
+        for days_ago in [2, 1] {
+            or.weather = frost(Some(cold.clone()));
+            lay_snow(&mut st, site, 30.0, days_ago);
+            assert_eq!(ground(&st, &or), (Some(Surface::Snow), Footing::Poor, 30.0, false), "old snow, a dry window");
+            or.weather = frost(None);
+            assert_eq!(ground(&st, &or), unknown, "the hours since cannot be read");
+        }
         // Bare ground at midnight stays bare in a dry frost, and is known to be.
         or.weather = frost(Some(cold.clone()));
         lay_snow(&mut st, site, 0.0, 1);
@@ -786,6 +816,179 @@ mod ground_tests {
         lay_snow(&mut st, site, 500.0, 1);
         let (surface, _, swe_mm, _) = ground(&st, &or);
         assert!(surface == Some(Surface::Snow) && swe_mm > 0.0 && swe_mm < 500.0, "{surface:?}, {swe_mm} mm");
+    }
+
+    /// The pack is carried over every hour since the last stepped day, each once, and over no earlier one.
+    #[test]
+    fn the_snowpack_is_carried_over_exactly_the_hours_since_the_last_stepped_day() {
+        let (mut st, site) = world_at(45.0, 10.0);
+        let clock = st.sites.get(site).expect("site").clock(st.epoch);
+        // 05:20 local.
+        let midnight = clock.day_start(clock.local(st.now).day);
+        st.now = midnight.saturating_add(we_core::time::Span::minutes(5 * 60 + 20));
+        let eve = clock.day_start(LocalDay(clock.local(st.now).day.0 - 1));
+        // 1 mm at 02:00 today, 4 mm at 22:00 yesterday, 50 mm an hour on the days before; no melt.
+        let row = move |t: Instant| {
+            let hour = t.since(midnight).as_minutes_floor().div_euclid(60);
+            let snow_mm = match hour {
+                2 => 1.0,
+                -2 => 4.0,
+                h if h < -24 => 50.0,
+                _ => 0.0,
+            };
+            HazardHour { snow_mm, precip_mm: snow_mm, ..HazardHour::calm(-10.0, 60.0) }
+        };
+        let wx = Arc::new(ByHour { sample: sample(-10.0, 0.0, 0.0), row, asked: Default::default() });
+        let mut or = WorldOracles::bare();
+        or.weather = Some(wx.clone());
+        for (days_ago, want_mm, want_asked) in [(1, 31.0, vec![(midnight, 6)]), (2, 35.0, vec![(eve, 24), (midnight, 6)])] {
+            lay_snow(&mut st, site, 30.0, days_ago);
+            let g = outside_ground(&st, &or, site, st.now).expect("weather");
+            assert_eq!((g.surface, g.snow_we_mm, g.snow_unknown), (Some(Surface::Snow), want_mm, false), "{days_ago}");
+            assert_eq!(std::mem::take(&mut *wx.asked.lock().expect("asked")), want_asked, "{days_ago}");
+        }
+    }
+
+    /// The ground of the last hour of a day is what the stepper leaves at its midnight: the same hours, sun,
+    /// stellar flux and albedo.
+    #[test]
+    fn the_snowpack_of_the_last_hour_is_the_one_the_stepper_leaves() {
+        // The snow left of 2000 mm after a sunny day with fresh snow at 20:00.
+        let left = |melted: bool, flux: f64, days_ago: i64| {
+            let (mut st, site) = world_at(45.0, 10.0);
+            let clock = st.sites.get(site).expect("site").clock(st.epoch);
+            let today = clock.local(st.now).day;
+            let (midnight, next) = (clock.day_start(today), clock.day_start(LocalDay(today.0 + 1)));
+            let row = move |t: Instant| {
+                let hour = t.since(midnight).as_minutes_floor().div_euclid(60).rem_euclid(24);
+                let sun_elevation_deg = if (6..18).contains(&hour) { 60.0 } else { -20.0 };
+                let snow_mm = if hour == 20 { 5.0 } else { 0.0 };
+                HazardHour { sun_elevation_deg, snow_mm, precip_mm: snow_mm, vapor_hpa: 4.0, ..HazardHour::calm(-5.0, 90.0) }
+            };
+            let mut or = WorldOracles::bare();
+            or.weather = Some(Arc::new(ByHour { sample: sample(-5.0, 0.0, 0.0), row, asked: Default::default() }));
+            lay_snow(&mut st, site, 2000.0, days_ago);
+            let s = st.sites.get_mut(site).expect("site");
+            s.hazards.state.snow_melted = melted;
+            s.hazard_site = Some(we_hazards::local::Site { flux_ratio: Some(flux), ..we_hazards::local::Site::flat(we_planet::Biome::Grassland) });
+            let last_hour = next.saturating_add(we_core::time::Span::minutes(-1));
+            let seen = outside_ground(&st, &or, site, last_hour).expect("weather").snow_we_mm;
+            crate::hazards::local_day(&mut st, &or, site, today, next);
+            let state = &st.sites.get(site).expect("site").hazards.state;
+            assert_eq!((state.day, state.swe_mm), (Some(today.0), seen), "melted {melted}, flux {flux}, {days_ago} days");
+            seen
+        };
+        for days_ago in [1, 2] {
+            let (old, fresh, bright) = (left(true, 1.0, days_ago), left(false, 1.0, days_ago), left(true, 2.0, days_ago));
+            assert!(0.0 < bright && bright < old && old < fresh && fresh < 2000.0, "{bright} < {old} < {fresh}");
+        }
+    }
+
+    /// The weather engine leaves a trace of snow in every rain, and a cool calm night melts none of it: that
+    /// is rain for the snowpack too, today and in the days the stepper has done.
+    #[test]
+    fn the_trace_of_snow_in_a_cool_rain_never_lies() {
+        use we_sky::weather::physics::{snow_fraction, wet_bulb_c};
+        let mm = 0.5;
+        let trace = mm * snow_fraction(wet_bulb_c(4.0, 95.0));
+        let rain = HazardHour { vapor_hpa: 7.7, wind_ms: 1.0, cloud: 0.8, rain_mm: mm - trace, snow_mm: trace, precip_mm: mm, sun_elevation_deg: -20.0, ..HazardHour::calm(4.0, 95.0) };
+        let melt = we_environ::snow::melt_potential_mm(&rain.to_environ(), we_environ::snow::ALBEDO_FRESH, 1.0, 1.0).expect("melt");
+        assert!(trace > 0.0 && melt == 0.0, "the hour would leave its {trace} mm: melt {melt}");
+
+        let (mut st, site) = world_at(45.0, 10.0);
+        let mut or = WorldOracles::bare();
+        or.weather = Some(Arc::new(Rows { sample: sample(4.0, mm, trace), row: Some(rain) }));
+        let bare = |st: &WorldState| {
+            let g = outside_ground(st, &or, site, st.now).expect("weather");
+            assert_eq!((g.surface, g.footing, g.snow_we_mm), (None, Footing::Good, 0.0));
+            assert!(g.mud_unknown && !g.snow_unknown, "{g:?}");
+        };
+        lay_snow(&mut st, site, 0.0, 1);
+        bare(&st);
+        end_day(&mut st, &or, site);
+        assert_eq!(st.sites.get(site).expect("site").hazards.state.swe_mm, 0.0, "the stepper");
+        bare(&st);
+    }
+
+    /// An NPC turn at local midnight comes before the daily tick of that midnight (`daily::advance_timed`):
+    /// he walks on the same snow as a minute earlier and as after the tick.
+    #[test]
+    fn a_road_at_local_midnight_reads_the_snowpack_before_the_tick() {
+        let mut or = WorldOracles::bare();
+        let (mut st, ids) = crate::tests::world(76, &or);
+        let (site, me) = (crate::tests::site_a(), ids[2]);
+        or.weather = Some(Arc::new(dry_frost()));
+        // The evening of a day whose eve is stepped.
+        let clock = st.sites.get(site).expect("site").clock(st.epoch);
+        let midnight = clock.day_start(LocalDay(clock.local(st.now).day.0 + 1));
+        st.now = midnight.saturating_add(we_core::time::Span::minutes(-1));
+        lay_snow(&mut st, site, 0.0, 1);
+        let bare = WalkPace::of(&st, &or, me, midnight).expect("a body");
+        lay_snow(&mut st, site, 30.0, 1);
+        let read = |st: &WorldState, at: Instant| {
+            assert!(or.road_ground_gaps(st, me, at).is_empty(), "the snowpack is known");
+            (outside_ground(st, &or, site, at).expect("weather"), WalkPace::of(st, &or, me, at).expect("a body"))
+        };
+        let (evening, turn) = (read(&st, st.now), read(&st, midnight));
+        assert_eq!((turn.0.surface, turn.0.snow_we_mm), (Some(Surface::Snow), 30.0));
+        assert!(turn.1.outdoors_ms > 0.0 && turn.1.outdoors_ms < bare.outdoors_ms, "{turn:?} vs {bare:?}");
+        assert_eq!(evening.0, turn.0);
+        end_day(&mut st, &or, site);
+        assert_eq!(st.now, midnight);
+        assert_eq!(st.sites.get(site).expect("site").hazards.state.day, Some(clock.local(midnight).day.0 - 1), "the tick ran");
+        assert_eq!(read(&st, midnight), turn, "after the tick");
+    }
+
+    /// The stepper starts from 0 mm without having seen the snow before its first day: bare ground is only
+    /// known once a thaw had the strength to take what may have lain there, and no day was missed since.
+    #[test]
+    fn snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw() {
+        let (mut st, site) = world_at(45.0, 10.0);
+        let mut or = WorldOracles::bare();
+        let frost = || Some(Arc::new(dry_frost()) as Arc<dyn crate::oracles::WeatherOracle>);
+        let thaw = || {
+            let row = HazardHour { wind_ms: 5.0, vapor_hpa: 12.0, ..HazardHour::calm(12.0, 85.0) };
+            Some(Arc::new(Rows { sample: sample(12.0, 0.0, 0.0), row: Some(row) }) as Arc<dyn crate::oracles::WeatherOracle>)
+        };
+        let ground = |st: &WorldState, or: &WorldOracles| {
+            let g = outside_ground(st, or, site, st.now).expect("weather");
+            (g.surface, g.snow_we_mm, g.snow_unknown)
+        };
+        let stepped = |st: &WorldState| st.sites.get(site).expect("site").hazards.state.day;
+        let day0 = st.sites.get(site).expect("site").clock(st.epoch).local(st.now).day.0;
+
+        or.weather = frost();
+        for day in day0..day0 + 2 {
+            end_day(&mut st, &or, site);
+            assert_eq!(stepped(&st), Some(day));
+            assert_eq!(ground(&st, &or), (None, 0.0, true), "nobody saw the ground before day {day0}");
+        }
+        // About 48 mm of melt a day against the 120 mm a year of this climate brings.
+        or.weather = thaw();
+        end_day(&mut st, &or, site);
+        or.weather = frost();
+        assert_eq!(ground(&st, &or), (None, 0.0, true), "one mild day");
+        or.weather = thaw();
+        for _ in 0..3 {
+            end_day(&mut st, &or, site);
+        }
+        or.weather = frost();
+        assert_eq!(ground(&st, &or), (None, 0.0, false), "all older snow is gone");
+
+        // A day without rows may have brought snow: it is caught up without them.
+        let missing = st.sites.get(site).expect("site").clock(st.epoch).day_start(LocalDay(day0 + 6));
+        or.weather = Some(Arc::new(Skips { rows: dry_frost(), missing }));
+        assert_eq!(st.now, missing);
+        end_day(&mut st, &or, site);
+        assert_eq!((stepped(&st), ground(&st, &or)), (Some(day0 + 5), (None, 0.0, true)), "the day cannot be read");
+        end_day(&mut st, &or, site);
+        assert_eq!((stepped(&st), ground(&st, &or)), (Some(day0 + 7), (None, 0.0, true)), "the day was skipped");
+
+        // Snow the stepper did see lies there whatever is under it.
+        let state = &mut st.sites.get_mut(site).expect("site").hazards.state;
+        state.swe_mm = 30.0;
+        assert!(state.snow_unseen_mm.is_some_and(|mm| mm > 0.0), "{:?}", state.snow_unseen_mm);
+        assert_eq!(ground(&st, &or), (Some(Surface::Snow), 30.0, false));
     }
 
     #[test]
@@ -864,8 +1067,49 @@ mod ground_tests {
         or.weather = Some(Arc::new(Const(w)));
         let e = outside_body_env(&st, &or, site, st.now);
         assert_eq!((e.air_c, e.rh), (Some(w.air_c), Some(w.rh)));
-        let elev = sun_elevation(&st, &or, lat, lon, st.now).expect("sun");
-        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(lux_outdoor(elev, w.cloud)), Some(want), None));
+        assert!(e.lux.is_some(), "a planet has a sky");
+        assert_eq!((e.lux, e.slope_deg, e.surface), (lux_at(&st, &or, site, st.now), Some(want), None));
+    }
+
+    /// w1 3.27: sun, moons and stars under the cloud and the fog of the hour, as in a scene.
+    #[test]
+    fn the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour() {
+        struct Foggy(Option<bool>);
+        impl crate::oracles::WeatherOracle for Foggy {
+            fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
+                Some(sample(10.0, 0.0, 0.0))
+            }
+            fn fog(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<bool> {
+                self.0
+            }
+        }
+        let model = small_model();
+        let (lat, lon) = sloping_land(&model.planet);
+        let (st, site) = world_at(lat, lon);
+        let mut or = WorldOracles::bare();
+        or.model = Some(model.clone());
+        let sky = |at: Instant| we_sky::light::sky_view(&model.sky, lat, lon, st.epoch.seconds(at)).expect("sky");
+        let hours = || (0..24).map(|h| st.now.saturating_add(we_core::time::Span::hours(h)));
+
+        let wx = crate::EngineWeather::from_model(&model, st.epoch);
+        or.weather = Some(Arc::new(wx.clone()));
+        for at in hours() {
+            let h = wx.hour(lat, lon, at).expect("weather");
+            let want = we_sky::light::lux_outdoor(&sky(at), h.cloud, h.fog).expect("light");
+            assert_eq!(outside_body_env(&st, &or, site, at).lux, Some(want), "{at:?}");
+            assert_eq!(lux_at(&st, &or, site, at), Some(want), "{at:?}");
+        }
+
+        let cloud = sample(10.0, 0.0, 0.0).cloud;
+        for at in hours() {
+            let lux = [Some(false), Some(true), None].map(|fog| {
+                or.weather = Some(Arc::new(Foggy(fog)));
+                outside_body_env(&st, &or, site, at).lux
+            });
+            let want = [false, true].map(|fog| we_sky::light::lux_outdoor(&sky(at), cloud, fog).expect("light"));
+            assert_eq!(lux, [Some(want[0]), Some(want[1]), None], "an unknown fog is an unknown light");
+            assert!(want[1] < want[0], "fog dims day and night: {want:?}");
+        }
     }
 
     #[test]

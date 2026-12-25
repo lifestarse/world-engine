@@ -338,13 +338,13 @@ impl<S: EventStore> Engine<S> {
         }
         let site = site.ok_or_else(|| SceneError::Spec("empty cast".into()))?;
         let spec = self.with_world_sides(spec);
-        let (place_kind, light, medium, area, tags) = {
+        let (place_kind, light, medium, indoors, area, tags) = {
             let g = self
                 .graphs
                 .get(&site)
                 .ok_or(SceneError::NoPlace(spec.place))?;
             let p = g.place(spec.place).ok_or(SceneError::NoPlace(spec.place))?;
-            (p.kind, p.light, p.medium, p.area_m2, p.tags.clone())
+            (p.kind, p.light, p.medium, p.is_indoors(), p.area_m2, p.tags.clone())
         };
         let side_m = match stage::arena_side(area) {
             Some(s) => s,
@@ -370,7 +370,7 @@ impl<S: EventStore> Engine<S> {
         );
         s.place_kind = Some(place_kind);
         s.light = light;
-        s.indoors = light != Light::Outdoor && medium != PlaceMedium::Water;
+        s.indoors = indoors;
         s.site = Some(site);
         s.tech = self
             .st
@@ -628,8 +628,8 @@ impl<S: EventStore> Engine<S> {
     /// Walk, run and swim speeds of the persons of a scene (w2 3.12 `walk_speed(view)`): the body's own
     /// (age, wounds, effort, carried gear) on the ground and in the light of the scene, in the
     /// posture he has in the scene; swimming is by his own skill in still water. Read when he enters
-    /// and before the inputs of every moment, after the body tick of the last one. A person without
-    /// a body has no known speed.
+    /// and before the inputs of every moment, after the body tick of the last one. The fight moves
+    /// him by the same mover (`SceneActor.mover`). A person without a body has no known speed.
     fn load_speeds(&self, s: &mut Scene, site: SiteId, at: Instant) {
         use we_body::locomotion::{speed_ms, swim_speed, Gait};
         let pb = &self.or.body;
@@ -638,13 +638,14 @@ impl<S: EventStore> Engine<S> {
         let outside = LazyCell::new(|| {
             we_sim::sky::outside_body_env(&self.st, &self.or, site, at)
         });
-        let rows: Vec<(ActorId, [Option<f64>; 3])> = scene
+        type Row = (ActorId, [Option<f64>; 3], Option<we_body::locomotion::MoverView>);
+        let rows: Vec<Row> = scene
             .actors
             .iter()
             .filter_map(|(a, x)| {
                 let pid = a.person()?;
                 let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
-                    return Some((*a, [None; 3]));
+                    return Some((*a, [None; 3], None));
                 };
                 let ground = ground_in(scene, b, || (*outside).clone());
                 let load_kg = we_sim::gear::gear_kg(&self.st, pid);
@@ -655,14 +656,16 @@ impl<S: EventStore> Engine<S> {
                     speed_ms(&mover, Gait::Run, &ground, pb),
                     swim_speed(&mover, pb),
                 ];
-                Some((*a, speeds.map(|v| Some(v).filter(|v| v.is_finite()))))
+                let speeds = speeds.map(|v| Some(v).filter(|v| v.is_finite()));
+                Some((*a, speeds, Some(mover)))
             })
             .collect();
-        for (a, [walk, run, swim]) in rows {
+        for (a, [walk, run, swim], mover) in rows {
             if let Some(x) = s.actors.get_mut(&a) {
                 x.walk_ms = walk;
                 x.run_ms = run;
                 x.swim_ms = swim;
+                x.mover = mover;
             }
         }
     }
@@ -811,25 +814,15 @@ impl<S: EventStore> Engine<S> {
         }
         // Order (w3 3.12 step 1): reaction time of the body (240 ms / reaction capacity), then
         // the seconds of the chosen act (0 if unknown), then id; actors without a body go last.
-        let order: Vec<ActorId> = {
-            let rows: Vec<(ActorId, f64, f64)> = run
-                .scene
-                .present()
-                .into_iter()
-                .map(|a| {
-                    let secs = decided
-                        .get(&a)
-                        .map_or(0.0, |p| self.pending_seconds(&run, a, p, at));
-                    (a, self.reaction_of(a, at), secs)
-                })
-                .collect();
-            stage::resolve_order(&rows)
-        };
+        let order = self.moment_order(&run, &decided, at);
         let mut moves: Moves = BTreeMap::new();
         let mut inbox: BTreeMap<ActorId, Inbox> = BTreeMap::new();
         let mut views: BTreeMap<ActorId, OutcomeView> = BTreeMap::new();
         let mut fight_moves: BTreeMap<ActorId, moment::MoveSpec> = BTreeMap::new();
         let mut verb_of: BTreeMap<ActorId, String> = BTreeMap::new();
+        // Whose act was refused before anything of it was tried: the verb stays what he meant to do,
+        // but his body does no work for it.
+        let mut refused: BTreeSet<ActorId> = BTreeSet::new();
         let mut intents: Vec<MomentIntent> = Vec::new();
         let mut leaving: Vec<(ActorId, Option<PlaceId>)> = Vec::new();
         let mut spoke: Vec<ActorId> = Vec::new();
@@ -913,6 +906,9 @@ impl<S: EventStore> Engine<S> {
                                 &we_links::scene::Intent::new(*action, target.clone()),
                             ) {
                                 Ok(res) => {
+                                    if !res.done && res.feel == Some(Feel::Refused) {
+                                        refused.insert(a);
+                                    }
                                     if !res.done {
                                         let cause = res
                                             .reason
@@ -979,6 +975,7 @@ impl<S: EventStore> Engine<S> {
                                     cause: "exit.cannot_walk".into(),
                                 });
                                 view = leave_view(Feel::Refused, Some(RefuseReason::BodyPosture));
+                                refused.insert(a);
                             } else {
                                 rec.verb = Some("leave".into());
                                 rec.target = Target::Place(*to);
@@ -1005,16 +1002,21 @@ impl<S: EventStore> Engine<S> {
                                     run.busy.insert(a, (r.verb.clone(), r.seconds));
                                 }
                                 if !r.done && !going {
+                                    // Out of the scene only the Leave move takes him.
+                                    let cause = if r.by_leave { "exit.by_leave" } else { "act.refused" };
                                     self.emit(WorldEvent::MoveFailed {
                                         scene: id,
                                         actor: a,
-                                        cause: "act.refused".into(),
+                                        cause: cause.into(),
                                     });
                                 }
                                 // The links read the verb as a deed: a refused flight takes him
                                 // nowhere, a refused surrender makes no captive.
                                 if r.done || going {
                                     rec.verb = Some(r.verb.clone());
+                                } else if r.seconds <= 0.0 {
+                                    // An attempt that failed took its seconds and its effort.
+                                    refused.insert(a);
                                 }
                                 view = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                                     verb: v,
@@ -1026,7 +1028,7 @@ impl<S: EventStore> Engine<S> {
                                         Feel::Done
                                     },
                                     degree: None,
-                                    refusal: None,
+                                    refusal: r.refusal,
                                     issues: Vec::new(),
                                 });
                                 verb_of.insert(a, r.verb);
@@ -1119,6 +1121,9 @@ impl<S: EventStore> Engine<S> {
                         let verb = kind_code(&intent.action);
                         match reg.apply(&mut run.scene, a, &intent) {
                             Ok(res) => {
+                                if !res.done && res.feel == Some(Feel::Refused) {
+                                    refused.insert(a);
+                                }
                                 if !res.done {
                                     let cause = res
                                         .reason
@@ -1388,7 +1393,11 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        // Body tick (w3 3.12.3 - 3.12.4), the body events as perceived (3.12.6).
+        // Body tick (w3 3.12.3 - 3.12.4), the body events as perceived (3.12.6). The body reads the
+        // verb as a deed too: who was refused spent the moment waiting.
+        for a in refused {
+            verb_of.insert(a, "wait".into());
+        }
         self.body_tick(
             &mut run,
             id,
@@ -1680,16 +1689,44 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
+    /// The order in which the present actors of a moment act (w3 3.12 step 1) on the decisions
+    /// taken for them. One reading of the outside serves all their acts, and there is none when no
+    /// act is timed or the scene has a point of its own.
+    fn moment_order(
+        &self,
+        run: &SceneRun,
+        decided: &BTreeMap<ActorId, crate::control::Pending>,
+        at: Instant,
+    ) -> Vec<ActorId> {
+        let outside = LazyCell::new(|| {
+            we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at)
+        });
+        let rows: Vec<(ActorId, f64, f64)> = run
+            .scene
+            .present()
+            .into_iter()
+            .map(|a| {
+                let secs = decided.get(&a).map_or(0.0, |p| {
+                    self.pending_seconds(run, a, p, at, || (*outside).clone())
+                });
+                (a, self.reaction_of(a, at), secs)
+            })
+            .collect();
+        stage::resolve_order(&rows)
+    }
+
     /// Seconds of a decided act for the resolve order (w3 3.12 step 1 `action_seconds(verb)`,
     /// s06 3.23): the timed body action of the verb, walked with the carried gear on the ground and
     /// in the light of the scene, plus the syllables of the speech; 0 when the verb is not a timed
-    /// action or the body is unknown.
+    /// action and nothing is said, or the body is unknown. `outside` is the body environment
+    /// outside at `at`, read only for a timed act in a scene without a point of its own.
     pub(crate) fn pending_seconds(
         &self,
         run: &SceneRun,
         a: ActorId,
         p: &crate::control::Pending,
         at: Instant,
+        outside: impl FnOnce() -> we_contracts::body::BodyEnv,
     ) -> f64 {
         let verb = match &p.kind {
             MenuKind::Link { action, .. } => kind_code(action),
@@ -1699,19 +1736,20 @@ impl<S: EventStore> Engine<S> {
             MenuKind::Free { frame } => frame.class.as_str().to_string(),
             MenuKind::Wait | MenuKind::Continue => String::new(),
         };
+        let timed = stage::action_kind(&verb);
+        if timed.is_none() && p.say.is_none() {
+            return 0.0;
+        }
         let Some(pid) = a.person() else { return 0.0 };
         let Some(b) = self.st.people.get(pid).and_then(|x| x.body.as_ref()) else {
             return 0.0;
         };
         let pb = &self.or.body;
         let ctx = self.st.step_ctx(pid, at);
-        let ground = ground_in(&run.scene, b, || {
-            we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at)
-        });
+        let ground = ground_in(&run.scene, b, outside);
         let load_kg = we_sim::gear::gear_kg(&self.st, pid);
         let view = b.timing_view(load_kg, &ground, self.reaction_of(a, at), &ctx, pb);
-        let mut s = stage::action_kind(&verb)
-            .map_or(0.0, |k| we_body::timing::action_seconds(&k, &view, pb));
+        let mut s = timed.map_or(0.0, |k| we_body::timing::action_seconds(&k, &view, pb));
         if let Some((text, _, _)) = &p.say {
             let n = stage::syllables(&text.0);
             s += we_body::timing::action_seconds(
@@ -2132,8 +2170,9 @@ impl<S: EventStore> Engine<S> {
     /// Ambient events generated by the world (w3 8.8 (a), \[NEW\]): rain starting or stopping
     /// and dusk or dawn (a change of the reading since the last moment), and the noise of awake
     /// neighbours in the places next door (a Poisson process of stage::NOISE_MEAN_S per person,
-    /// drawn from the scene stream). Every present person hears the sounds. Only the rain part of
-    /// the precipitation is heard: snow falls without a sound.
+    /// drawn from the scene stream). Every present person hears the sounds. Only rain is
+    /// heard: snow falls without a sound, and so does the trace of rain in a snowfall
+    /// (`we_sim::sky::wetting_rain`).
     pub(crate) fn ambient(
         &mut self,
         run: &mut SceneRun,
@@ -2143,7 +2182,7 @@ impl<S: EventStore> Engine<S> {
     ) {
         let site = run.site;
         let rain = we_sim::sky::outside_weather(&self.st, &self.or, site, at)
-            .map(|w| we_sim::sky::rain_and_snow(&w).0 >= stage::RAIN_HEARD_MM_H);
+            .map(|w| we_sim::sky::wetting_rain(&w) >= stage::RAIN_HEARD_MM_H);
         let day = match run.scene.env.as_ref() {
             Some(e) => Some(e.is_day),
             None => self.st.sites.get(site).and_then(|s| {
@@ -2960,6 +2999,19 @@ mod tests {
         }
     }
 
+    /// `Engine::pending_seconds` with the outside read for this act alone.
+    fn act_seconds(
+        e: &Engine<MemStore>,
+        run: &SceneRun,
+        a: ActorId,
+        p: &Pending,
+        at: Instant,
+    ) -> f64 {
+        e.pending_seconds(run, a, p, at, || {
+            we_sim::sky::outside_body_env(&e.st, &e.or, run.site, at)
+        })
+    }
+
     /// Level dry ground in daylight at the scene's own point.
     fn dry_day(run: &mut SceneRun) {
         let point = run.scene.env.as_mut().expect("a bare scene has an env");
@@ -2990,19 +3042,19 @@ mod tests {
         let at = run.next_time();
         let step = act("step");
         dry_day(&mut run);
-        let dry = e.pending_seconds(&run, me, &step, at);
+        let dry = act_seconds(&e, &run, me, &step, at);
         assert!(dry > 0.0 && dry < 60.0, "{dry}");
         // Without a point of its own the scene lies on the ground outside: mud in this rain.
         run.scene.env = None;
-        let mud = e.pending_seconds(&run, me, &step, at);
+        let mud = act_seconds(&e, &run, me, &step, at);
         assert!(mud > dry && mud < 60.0, "{mud} vs {dry}");
         // Without the owner's threshold the same rain makes no mud (s01 3.9).
         e.or.cfg.mud_rain_mm = None;
-        let undecided = e.pending_seconds(&run, me, &step, at);
+        let undecided = act_seconds(&e, &run, me, &step, at);
         assert!(undecided < mud, "{undecided} vs {mud}");
         // Without weather nothing is known of the ground: no mud is made up.
         e.or.weather = None;
-        assert_eq!(e.pending_seconds(&run, me, &step, at), undecided);
+        assert_eq!(act_seconds(&e, &run, me, &step, at), undecided);
     }
 
     #[test]
@@ -3337,6 +3389,188 @@ mod tests {
         assert_eq!(stands, after(MenuKind::Wait).1);
     }
 
+    /// Who is refused a free act is told why: a way out of the scene is left to the Leave move, and
+    /// his body has no say in it; an act his body refuses names the body.
+    #[test]
+    fn a_refused_free_act_tells_its_cause_and_its_reason() {
+        use we_contracts::control::{EntityRef, Frame, Handle};
+        use we_contracts::keys::ClassId;
+        for (class, cause, refusal) in [
+            ("climb", "exit.by_leave", None),
+            ("sweep", "act.refused", Some(RefuseReason::BodyDown)),
+        ] {
+            let (mut e, id, [me, _]) = driven_scene();
+            let who = me.0.person().unwrap();
+            let here = e.st.whereabouts.place_of(me.0).unwrap();
+            let mut roles = BTreeMap::new();
+            if class == "climb" {
+                let to = e.graphs[&e.scenes[&id].site].neighbours(here)[0].0;
+                let s = e.sessions.get_mut(&me.1).unwrap();
+                let exit = EntityRef::Place(Handle(s.handle(crate::control::HKey::Place(to))));
+                roles.insert(we_contracts::scales::Role::Destination, exit);
+            } else {
+                roles.insert(we_contracts::scales::Role::Patient, EntityRef::Me);
+                // Asleep, though the scene has not seen it yet.
+                let body = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+                body.needs.sleep = body.needs.sleep.apply_sleep(body.now_min(), 60.0, None);
+            }
+            let frame = Frame {
+                class: ClassId::new(class).unwrap(),
+                roles,
+                amount: None,
+            };
+            e.sessions.get_mut(&me.1).unwrap().pending = Some(Pending {
+                kind: MenuKind::Free { frame },
+                say: None,
+                to: None,
+            });
+            e.resolve_moment(id).unwrap();
+            e.commit_input().unwrap();
+            let events = e.god().events_of::<WorldEvent>().unwrap();
+            let causes: Vec<String> = events
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::MoveFailed { actor, cause, .. } if actor == me.0 => Some(cause),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(causes, [cause], "{class}");
+            assert_eq!(e.st.whereabouts.place_of(me.0), Some(here), "{class}");
+            let view = e.sessions[&me.1].inbox.results.last().unwrap();
+            assert_eq!((view.feel, view.refusal), (Feel::Refused, refusal), "{class}");
+        }
+    }
+
+    /// The fight moves a person by his body: what the scene walks and runs at, spent effort and a tied
+    /// leg included.
+    #[test]
+    fn the_fight_moves_at_the_speeds_of_the_body() {
+        use we_contracts::fight::FightPorts;
+        use we_contracts::scales::MoveMode;
+        let (mut e, mut run, me) = rainy_scene(true);
+        let (pid, at) = (me.person().unwrap(), run.next_time());
+        dry_day(&mut run);
+        // Walk, run and sprint of the fight, after checking them against the scene.
+        let speeds = |e: &Engine<MemStore>, run: &mut SceneRun| {
+            e.load_speeds(&mut run.scene, run.site, at);
+            let x = &run.scene.actors[&me];
+            let ports = we_links::fight::ScenePorts::of(&run.scene);
+            let v = [MoveMode::Walk, MoveMode::Run, MoveMode::Sprint]
+                .map(|m| ports.move_speed_m_s(&x.sheet, m).value().expect("a known speed"));
+            for (fought, walked) in [(v[0], x.walk_ms), (v[1], x.run_ms)] {
+                let walked = walked.unwrap();
+                assert!((fought - walked).abs() < 1e-9, "fight {fought}, scene {walked}");
+            }
+            v
+        };
+        let rested = speeds(&e, &mut run);
+        fn body(e: &mut Engine<MemStore>, who: PersonId) -> &mut we_body::body::Body {
+            e.st.people.get_mut(who).unwrap().body.as_mut().unwrap()
+        }
+        let effort = body(&mut e, pid).effort.clone();
+        body(&mut e, pid).effort.w_bal_j = 0.0;
+        let spent = speeds(&e, &mut run);
+        for i in 0..3 {
+            assert!(spent[i] > 0.0 && spent[i] < rested[i], "{spent:?} vs {rested:?}");
+        }
+        body(&mut e, pid).effort = effort;
+        let mut tied = we_body::types::Wound::new(
+            we_core::id::WoundId(1),
+            we_core::scale::BodyPart::LeftLeg,
+            we_contracts::scales::WoundKind::Cut,
+            2,
+            0.0,
+            at,
+        );
+        tied.tourniquet_s = Some(0.0);
+        body(&mut e, pid).wounds.push(tied);
+        assert_eq!(speeds(&e, &mut run), [0.0; 3]);
+    }
+
+    /// requests:REQ-SIM-29: a wound outside the schema does not bleed, so it is no death risk and
+    /// opens no scene; a valid one that bleeds does.
+    #[test]
+    fn an_unfit_wound_opens_no_death_risk_scene() {
+        for (severity, opens) in [(9, false), (3, true)] {
+            let mut e = bare(65, 2, |_| {});
+            let p = people(&e);
+            let here = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(p[1]), here));
+            let now = e.st.now;
+            let mut w = we_body::types::Wound::new(
+                we_core::id::WoundId(1),
+                we_core::scale::BodyPart::LeftArm,
+                we_contracts::scales::WoundKind::Cut,
+                3,
+                50.0,
+                now,
+            );
+            (w.severity, w.age_s) = (severity, 10.0);
+            e.st.people.get_mut(p[0]).unwrap().body.as_mut().unwrap().wounds.push(w);
+            assert!(e.scenes.is_empty());
+            e.auto_scenes();
+            assert_eq!(!e.scenes.is_empty(), opens, "severity {severity}");
+        }
+    }
+
+    /// An act refused before it began costs the body what waiting costs: nobody walked, ran or went
+    /// up to anyone.
+    #[test]
+    fn a_refused_act_costs_the_body_what_waiting_costs() {
+        use we_links::ids::ActionId;
+        // The moment of a lame person who picks this: the causes of his failed moves, then the
+        // effort and the food store of his body.
+        let after = |pick: &dyn Fn(PlaceId) -> MenuKind| {
+            let (mut e, id, [me, _]) = driven_scene();
+            let who = me.0.person().unwrap();
+            lame_leg(&mut e, who);
+            let kind = pick(e.graphs[&e.scenes[&id].site].street);
+            e.sessions.get_mut(&me.1).unwrap().pending = Some(Pending {
+                kind,
+                say: None,
+                to: None,
+            });
+            e.resolve_moment(id).unwrap();
+            e.commit_input().unwrap();
+            let events = e.god().events_of::<WorldEvent>().unwrap();
+            let failed: Vec<String> = events
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::MoveFailed { actor, cause, .. } if actor == me.0 => Some(cause),
+                    _ => None,
+                })
+                .collect();
+            let body = e.st.people.get(who).unwrap().body.as_ref().unwrap();
+            (failed, (body.effort.met, body.needs.reserves.store_kcal))
+        };
+        let (failed, waited) = after(&|_| MenuKind::Wait);
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(Some(waited.0), moment::met_of_verb("wait"));
+        let flee = |_: PlaceId| MenuKind::Free {
+            frame: we_contracts::control::Frame {
+                class: we_contracts::keys::ClassId::new("flee").unwrap(),
+                roles: BTreeMap::new(),
+                amount: None,
+            },
+        };
+        // Up to nobody: the link refuses it.
+        let approach = |_: PlaceId| MenuKind::Link {
+            action: ActionId::Approach,
+            target: Target::None,
+        };
+        let picks: [(&str, &dyn Fn(PlaceId) -> MenuKind); 3] = [
+            ("leave", &|to| MenuKind::Leave { to }),
+            ("flee", &flee),
+            ("approach", &approach),
+        ];
+        for (verb, pick) in picks {
+            assert!(moment::met_of_verb(verb) > Some(waited.0), "{verb} is work");
+            let (failed, spent) = after(pick);
+            assert_eq!(failed.len(), 1, "{verb}: {failed:?}");
+            assert_eq!(spent, waited, "{verb}");
+        }
+    }
+
     /// A scene without a point of its own reads the weather outside once for its whole cast, and
     /// one with a point not at all.
     #[test]
@@ -3369,6 +3603,23 @@ mod tests {
             assert_eq!(read(), once, "the speeds of the cast");
             idle_tick(&mut e, &mut run);
             assert_eq!(read(), once, "the body tick");
+            // The order of the moment: every present person has decided.
+            let present = run.scene.present();
+            assert!(present.len() > 1);
+            let order = |act: Pending| {
+                let decided: BTreeMap<ActorId, Pending> =
+                    present.iter().map(|a| (*a, act.clone())).collect();
+                assert_eq!(e.moment_order(&run, &decided, at).len(), present.len());
+                read()
+            };
+            assert_eq!(order(act("step")), once, "the timed acts of the cast");
+            let wait = Pending {
+                kind: MenuKind::Wait,
+                say: None,
+                to: None,
+            };
+            assert_eq!(order(wait), 0, "nobody does anything timed");
+            assert_eq!(order(act("no_such_verb")), 0, "a verb without a timed action");
         }
     }
 
@@ -3377,10 +3628,10 @@ mod tests {
         let (e, mut run, me) = rainy_scene(false);
         let at = run.next_time();
         dry_day(&mut run);
-        let dry = e.pending_seconds(&run, me, &act("step"), at);
+        let dry = act_seconds(&e, &run, me, &act("step"), at);
         run.scene.env = None;
         // It rains on mud outside: not on this floor.
-        assert_eq!(e.pending_seconds(&run, me, &act("step"), at), dry);
+        assert_eq!(act_seconds(&e, &run, me, &act("step"), at), dry);
         // Neither the hillside nor the night outside is in the room; the air still is.
         let b = e.st.people.get(me.person().unwrap()).unwrap().body.as_ref().unwrap();
         let hill = we_contracts::body::BodyEnv {
@@ -3404,7 +3655,7 @@ mod tests {
         let (mut e, mut run, me) = rainy_scene(true);
         let at = run.next_time();
         dry_day(&mut run);
-        let secs = |e: &Engine<MemStore>, verb: &str| e.pending_seconds(&run, me, &act(verb), at);
+        let secs = |e: &Engine<MemStore>, verb: &str| act_seconds(e, &run, me, &act(verb), at);
         let (step, door) = (secs(&e, "step"), secs(&e, "open_door"));
         let pid = me.person().unwrap();
         e.st.people.get_mut(pid).unwrap().ext.gear.insert("mail".into(), 3);
@@ -3543,23 +3794,23 @@ mod tests {
         let step = act("step");
         e.load_speeds(&mut run.scene, run.site, at);
         assert_eq!(run.scene.actors[&me].walk_ms, on(Ground::Floor));
-        let room_s = e.pending_seconds(&run, me, &step, at);
+        let room_s = act_seconds(&e, &run, me, &step, at);
         // The same dry, level, lit point in the open is earth.
         run.scene.indoors = false;
         run.scene.light = Light::Outdoor;
         e.load_speeds(&mut run.scene, run.site, at);
         assert_eq!(run.scene.actors[&me].walk_ms, on(Ground::Dirt));
         assert!(on(Ground::Dirt) < on(Ground::Floor));
-        assert!(e.pending_seconds(&run, me, &step, at) > room_s);
+        assert!(act_seconds(&e, &run, me, &step, at) > room_s);
     }
 
     #[test]
     fn rain_starts_with_a_sound_and_snow_does_not() {
-        // Whether the scene hears rain start when 2 mm/h begin to fall at this air temperature.
-        let heard = |air_c: f64, snow_mm_h: f64| {
+        // Whether the scene hears rain start when this precipitation begins at this air temperature.
+        let heard = |air_c: f64, precip_mm_h: f64, snow_mm_h: f64| {
             let mut e = bare(65, 3, |c| {
                 let w = c.bare_weather.as_mut().unwrap();
-                (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, 2.0, snow_mm_h);
+                (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, precip_mm_h, snow_mm_h);
             });
             let p = people(&e);
             let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
@@ -3571,14 +3822,16 @@ mod tests {
             let rain = |h: &HeardRaw| h.item.sound == Some(SoundKind::Rain);
             let sound = inbox.values().any(|i| i.heard.iter().any(rain));
             let code = run.codes.iter().any(|k| k == "weather.rain_start");
-            assert_eq!(sound, code, "{air_c} C");
+            assert_eq!(sound, code, "{air_c} C, {precip_mm_h} mm/h");
             code
         };
-        assert!(heard(10.0, 0.0));
-        assert!(!heard(-10.0, 0.0), "a sample without a split");
-        assert!(!heard(-10.0, 1.95), "a sample with its own split");
+        assert!(heard(10.0, 2.0, 0.0));
+        assert!(!heard(-10.0, 2.0, 0.0), "a sample without a split");
+        assert!(!heard(-10.0, 2.0, 1.95), "a sample with its own split");
+        // The trace of rain in a heavy snowfall is above the threshold, but the hour is snow.
+        assert!(!heard(-1.0, 4.0, 3.8), "a heavy snowfall");
         // Sleet: the rain part is loud enough.
-        assert!(heard(1.0, 1.0));
+        assert!(heard(1.0, 2.0, 1.0));
     }
 
     #[test]

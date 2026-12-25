@@ -270,9 +270,14 @@ pub fn push_fight_positions(s: &mut Scene, who: &[ActorId]) {
     }
 }
 
-/// The deepest water zone holding a point (None = dry ground).
+/// The deepest water zone of the scene holding a point (None = dry ground).
 pub fn water_at(s: &Scene, p: Xy) -> Option<&we_contracts::arena::Zone> {
-    s.space.water.iter().filter(|z| z.depth_m > 0.0 && we_space::zones::in_zone(z, p)).max_by(|a, b| a.depth_m.total_cmp(&b.depth_m).then(b.id.cmp(&a.id)))
+    deepest_zone(&s.space.water, p)
+}
+
+/// The deepest water zone of `zones` holding a point (None = dry ground); of equal depths the lowest id.
+pub fn deepest_zone(zones: &[we_contracts::arena::Zone], p: Xy) -> Option<&we_contracts::arena::Zone> {
+    zones.iter().filter(|z| z.depth_m > 0.0 && we_space::zones::in_zone(z, p)).max_by(|a, b| a.depth_m.total_cmp(&b.depth_m).then(b.id.cmp(&a.id)))
 }
 
 /// Chase speed of an actor, m/s (w2 3.7): the run speed on dry ground; in a water zone
@@ -292,6 +297,14 @@ pub fn chase_speed(s: &Scene, a: ActorId) -> Option<f64> {
 /// arena or in the doorway too, his flight takes him nowhere.
 fn run_speed(s: &Scene, a: ActorId) -> Option<f64> {
     s.actor(a)?.run_ms.filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// The gap of who has to run now while nobody knows how fast: he stays, and the missing figure is
+/// told. A known 0 is an answer, not a gap.
+fn tell_unknown_run(s: &mut Scene, a: ActorId) {
+    if !s.actor(a).and_then(|x| x.run_ms).is_some_and(|v| v.is_finite() && v >= 0.0) {
+        s.gap(LinkId::Space, "space.no_run_speed", a);
+    }
 }
 
 /// The quarry "stays" this moment (w2 3.7 chase): lying, held by the body, or fleeing by a fight
@@ -367,6 +380,10 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             }
         }
         let runs = !quarry_stays(s, q, moves) && !crate::society::holds_ground(s, q) && moves.get(&q).is_some_and(|m| matches!(m.verb.as_deref(), Some("flee") | Some("run") | Some("run_away")));
+        tell_unknown_run(s, p);
+        if runs {
+            tell_unknown_run(s, q);
+        }
         let mut arena = crate::formations::arena_of(s);
         let h = crate::formations::heights(s);
         let speeds: BTreeMap<ActorId, f64> = [p, q].iter().map(|a| (*a, chase_speed(s, *a).unwrap_or(0.0))).collect();
@@ -452,14 +469,16 @@ pub fn escaped(s: &mut Scene, pursuer: ActorId, quarry: ActorId) -> bool {
 }
 
 /// Fleeing actors run away from the nearest enemy; off the arena they are gone. Who cannot run stays
-/// where he is, at the edge of the arena too.
+/// where he is, at the edge of the arena too; an unknown run speed is a gap.
 pub fn flee_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     for (a, m) in moves {
         if m.verb.as_deref() != Some("flee") || s.space.chase_moved.contains(a) || crate::society::holds_ground(s, *a) {
             continue;
         }
-        let (Some(p), Some(v)) = (s.pos(*a), run_speed(s, *a)) else { continue };
+        let Some(p) = s.pos(*a) else { continue };
+        tell_unknown_run(s, *a);
+        let Some(v) = run_speed(s, *a) else { continue };
         let side = s.actor(*a).and_then(|x| x.side);
         let threat = s.nearest_where(*a, |o| o.able() && (o.side != side || o.beast.is_some()));
         let src = threat.and_then(|(o, _)| s.pos(o)).unwrap_or(Xy::new(s.side_m / 2.0, s.side_m / 2.0));
@@ -622,11 +641,18 @@ impl Link for SpaceLink {
         // the planned leavers first, then the fight's fleers near the door (late leavers: they use
         // what capacity is left of the moment's plan, w2 3.7.4)
         let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.pos(**a).is_some()).map(|(a, _)| *a).collect();
-        let door_reach = |s: &Scene, a: ActorId| match (s.pos(a), s.door_xy, run_speed(s, a)) {
-            (Some(p), Some(d), Some(v)) => p.dist(d) <= geom::FIST_REACH_M + s.actor(a).map_or(0.2, |x| x.r_body()) + v * s.step_s,
-            _ => false,
-        };
-        let late: Vec<ActorId> = moves.iter().filter(|(a, m)| m.fight.as_deref() == Some("flee") && !leavers.contains(a) && !crate::society::holds_ground(s, **a) && door_reach(s, **a)).map(|(a, _)| *a).collect();
+        let mut late: Vec<ActorId> = Vec::new();
+        for (a, m) in moves {
+            if m.fight.as_deref() != Some("flee") || leavers.contains(a) || crate::society::holds_ground(s, *a) {
+                continue;
+            }
+            let (Some(p), Some(d)) = (s.pos(*a), s.door_xy) else { continue };
+            tell_unknown_run(s, *a);
+            let Some(v) = run_speed(s, *a) else { continue };
+            if p.dist(d) <= geom::FIST_REACH_M + s.actor(*a).map_or(0.2, |x| x.r_body()) + v * s.step_s {
+                late.push(*a);
+            }
+        }
         if !leavers.is_empty() {
             let _ = exit_held(s, &leavers);
         }
@@ -686,6 +712,7 @@ mod tests {
             let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
             assert_eq!(got_away(&ev, me), gone, "run {run_ms:?}: {ev:?}");
             assert_eq!(s.pos(me), (!gone).then_some(wall), "run {run_ms:?}");
+            assert_eq!(s.has_gap_for("space.no_run_speed", me), run_ms.is_none(), "run {run_ms:?}: {:?}", s.diag);
         }
     }
 
@@ -698,7 +725,40 @@ mod tests {
             SpaceLink.resolve(&mut s, &moves).unwrap();
             assert_eq!(s.space.exited.contains(&me), gone, "run {run_ms:?}");
             assert_eq!(s.pos(me), (!gone).then_some(beside), "run {run_ms:?}");
+            assert_eq!(s.has_gap_for("space.no_run_speed", me), run_ms.is_none(), "run {run_ms:?}: {:?}", s.diag);
         }
+    }
+
+    /// In a chase the pursuer runs, and the quarry only when he flees: whose speed is unknown then is
+    /// told, and a quarry who stands needs none.
+    #[test]
+    fn an_unknown_run_speed_in_a_chase_is_a_gap() {
+        for (flees, foe_ms, me_ms) in [(true, Some(4.0), None), (false, Some(4.0), None), (false, None, Some(4.0)), (true, Some(0.0), Some(0.0))] {
+            let (mut s, foe, me) = at_the_wall(Xy::new(15.0, 10.0), me_ms);
+            s.actors.get_mut(&foe).unwrap().run_ms = foe_ms;
+            s.space.chases.insert(foe, me);
+            let moves = Moves::from([(me, MoveRec { verb: flees.then(|| "flee".into()), ..Default::default() })]);
+            chase_step(&mut s, &moves);
+            let told = (s.has_gap_for("space.no_run_speed", foe), s.has_gap_for("space.no_run_speed", me));
+            assert_eq!(told, (foe_ms.is_none(), flees && me_ms.is_none()), "flees {flees}, {foe_ms:?} after {me_ms:?}: {:?}", s.diag);
+        }
+    }
+
+    /// A good runner in water over his shoulders gets on only by swimming: without that he is offered
+    /// no chase.
+    #[test]
+    fn who_is_stuck_in_deep_water_is_offered_no_chase() {
+        use we_contracts::arena::{Rect, Zone};
+        use we_contracts::scales::ZoneKind;
+        let (mut s, foe, me) = at_the_wall(Xy::new(2.0, 10.0), Some(4.0));
+        s.kind = SceneKind::Chase;
+        s.space.water.push(Zone { id: ZoneId(1), kind: ZoneKind::Ford, rect: Some(Rect { x0: 0.0, y0: 0.0, x1: 4.0, y1: 20.0 }), polygon: vec![], crossing_m: 4.0, depth_m: 1.6, beyond: None });
+        let reg = crate::registry::standard();
+        for (swim_ms, offered) in [(Some(0.8), true), (Some(0.0), false), (None, false)] {
+            s.actors.get_mut(&me).unwrap().swim_ms = swim_ms;
+            assert_eq!(reg.offers(&s, me).iter().any(|r| r.action == ActionId::Chase), offered, "swim {swim_ms:?}");
+        }
+        assert!(reg.offers(&s, foe).iter().any(|r| r.action == ActionId::Chase), "the bank is dry");
     }
 
     #[test]

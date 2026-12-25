@@ -507,14 +507,10 @@ impl<S: EventStore> Server<S> {
             }
             "rollback" => {
                 let to: u64 = take(&req, "to")?;
+                // The codes of `we rollback`: a wrong request and a damaged save stay apart.
                 e.rollback(EventSeq(to)).map_err(|x| {
-                    let code = match x {
-                        we_world::RollbackError::NotKept(_) => "not_kept",
-                        we_world::RollbackError::VersionMismatch { .. } => "version_mismatch",
-                        we_world::RollbackError::Commit(_) => "commit_failed",
-                        _ => "rollback",
-                    };
-                    ProtoError::new(code, x.to_string())
+                    let x = CliError::from(x);
+                    ProtoError::new(x.code, x.detail)
                 })?;
                 Ok(reply(json!({
                     "now": val(&e.now()),
@@ -721,6 +717,59 @@ mod tests {
         // The save point's own mark row is the fingerprint after the commit; the clock is back.
         assert_eq!(back[0]["now"], out[1]["now"]);
         assert_eq!(back[0]["fingerprint"], out[1]["fingerprint"]);
+    }
+
+    /// A refused rollback answers with the code `we rollback` prints for the same save point, not
+    /// with one code for a wrong request, a save of another build and a damaged save.
+    #[test]
+    fn rollback_errors_keep_their_codes_over_the_protocol() {
+        use we_core::canon;
+        use we_core::record::{Record, RowBody, SnapshotWrite};
+        use we_world::engine::SNAPSHOT_FORMAT;
+
+        let mut s = server(8, false);
+        let saved = s.handle(&json!({"op": "save_point"}).to_string());
+        let sealed_off = saved[0]["seq"].as_u64().expect("the seq of the save point");
+        let mut record = Record::open(s.into_engine().into_store()).expect("the log opens");
+        let good = record
+            .kept_snapshot(EventSeq(sealed_off))
+            .expect("the save point is kept");
+        let mut other: Value = canon::from_json_bytes(&good).expect("snapshot json");
+        other["format"] = json!(SNAPSHOT_FORMAT + 1);
+        let other = canon::to_canon_bytes(&other).expect("canonical");
+
+        let at = record.last_at();
+        record.add(at, RowBody::Seal { at });
+        let mut keep = |bytes: &[u8]| {
+            let snapshot = SnapshotWrite {
+                bytes: bytes.to_vec(),
+                keep: true,
+            };
+            let head = record.commit(Some(snapshot));
+            head.expect("the store takes any bytes").seq
+        };
+        let other_format = keep(&other);
+        let undecodable = keep(b"{}");
+        let damaged = keep(&good);
+        // The current snapshot is the good one, so the save opens.
+        keep(&good);
+        let mut store = record.into_store();
+        store.tamper_kept(damaged, Some(b"{}".to_vec()));
+
+        let engine = Engine::open(store, None).expect("the save opens");
+        let mut s = Server::new(engine, false);
+        let before = s.engine().fingerprint().expect("fingerprint");
+        for (to, code) in [
+            (sealed_off, "before_seal"),
+            (other_format.0, "version_mismatch"),
+            (undecodable.0, "snapshot"),
+            (damaged.0, "corrupt"),
+        ] {
+            let out = s.handle(&json!({"op": "rollback", "to": to}).to_string());
+            assert_eq!(out[0]["ok"], false, "{code}: {out:?}");
+            assert_eq!(out[0]["error"]["code"], code, "{out:?}");
+        }
+        assert_eq!(s.engine().fingerprint().expect("fingerprint"), before);
     }
 
     #[test]

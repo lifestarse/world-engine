@@ -256,7 +256,7 @@ impl Body {
     pub fn is_acute(&self, env: &we_contracts::body::BodyEnv) -> bool {
         env.in_water()
             || self.water.in_water
-            || self.wounds.iter().filter(|w| w.fits_schema()).any(crate::bleeding::bleeding_active)
+            || self.wounds.iter().any(crate::bleeding::bleeding_active)
             || self.asph.crush.is_some()
             || self.asph.hypoxia_s > 0.0
             || self.holding
@@ -687,7 +687,7 @@ impl Body {
             }
         }
         // blood restoration while nothing bleeds
-        if !self.wounds.iter().filter(|w| w.fits_schema()).any(crate::bleeding::bleeding_active) {
+        if !self.wounds.iter().any(crate::bleeding::bleeding_active) {
             let v = self.blood_volume_l();
             self.blood.restore(minutes, ctx.day_min, v);
         }

@@ -101,20 +101,10 @@ impl<S: EventStore> Engine<S> {
             return;
         };
         let wh = we_environ::weather::WeatherHour::from(&h);
-        let t = self.st.epoch.seconds(at);
-        let view = match we_sky::light::sky_view(&model.sky, lat, lon, t) {
-            Ok(v) => v,
-            Err(e) => {
-                self.gap("world.scene.env", e.to_string());
-                return;
-            }
-        };
-        let lux = match we_sky::light::lux_outdoor(&view, wh.cloud, wh.fog) {
-            Ok(l) => l,
-            Err(e) => {
-                self.gap("world.scene.env", e.to_string());
-                return;
-            }
+        // The light the roads of this minute are walked in: one rule for both (w1 3.27).
+        let Some(lux) = self.lux_of(site, at) else {
+            self.gap("world.scene.env", "no light");
+            return;
         };
         let Some(slope) = we_sim::sky::slope_deg(&self.or, lat, lon) else {
             self.gap("world.scene.env", "no ground slope");
@@ -131,7 +121,13 @@ impl<S: EventStore> Engine<S> {
             .find(|h| h.is_finite() && *h > 0.0)
             .unwrap_or(DEFAULT_HEIGHT_M);
         let w = if water {
-            self.water_of(&model, &wx, (lat, lon), at, view.flux_ratio, height, c)
+            match we_sky::light::sky_view(&model.sky, lat, lon, self.st.epoch.seconds(at)) {
+                Ok(v) => self.water_of(&model, &wx, (lat, lon), at, v.flux_ratio, height, c),
+                Err(e) => {
+                    self.gap("water.temp", e.to_string());
+                    None
+                }
+            }
         } else {
             None
         };
@@ -620,8 +616,8 @@ impl<S: EventStore> Engine<S> {
         (s.sight.is_finite() && s.sight >= 0.0).then_some(s.sight)
     }
 
-    /// Outdoor light at a site (w1 3.27 lux_at); in a bare world its constant light
-    /// (`WorldOracles::bare_lux`).
+    /// Outdoor light at a site (w1 3.27 lux_at), the same for its scenes and its roads; in a bare
+    /// world its constant light (`WorldOracles::bare_lux`).
     pub(crate) fn lux_of(&self, site: SiteId, at: Instant) -> Option<f64> {
         we_sim::sky::lux_at(&self.st, &self.or, site, at)
     }
@@ -696,8 +692,7 @@ impl<S: EventStore> Engine<S> {
             let Some(x) = run.scene.actors.get(&a) else {
                 continue;
             };
-            // Who cannot walk goes nowhere, as in the daily commute (DECISIONS.md 26).
-            if !x.able() || x.asleep || self.cannot_walk(a, at) {
+            if !x.able() || x.asleep {
                 continue;
             }
             let Some(pid) = a.person() else { continue };
@@ -721,15 +716,17 @@ impl<S: EventStore> Engine<S> {
                 stage::schedule_due(lt.minute, shift.start, shift.end, road, lt.day_minutes)
             };
             // Inside the shift he is due whatever the road, so it is not asked for.
-            if due(0)
+            let is_due = due(0)
                 || due(we_sim::agents::road_lead_in(
                     &self.st,
                     &self.or,
                     pid,
                     at,
                     read_outside,
-                ))
-            {
+                ));
+            // Who cannot walk goes nowhere, as in the daily commute (DECISIONS.md 26). Asked last:
+            // it reads the whole body, and in most moments nobody is due.
+            if is_due && !self.cannot_walk(a, at) {
                 out.push((a, street));
             }
         }
@@ -1204,6 +1201,65 @@ mod tests {
         assert_eq!(both, ((false, false), row(&["no light", "no weather sample"])));
     }
 
+    /// On a planet a scene and a road of the same minute lie in the same light: the full sky (sun,
+    /// moons, stars) under the cloud and the fog of the hour (w1 3.27).
+    #[test]
+    fn the_light_of_a_planet_scene_is_the_light_of_its_roads() {
+        let mut e = bare(69, 3, |_| {});
+        let id = open_at(&mut e, true);
+        let mut run = e.scenes.remove(&id).unwrap();
+        let cosmos = we_cosmos::PlanetCosmosService::new(we_cosmos::CosmosConfig {
+            subdiv: 2,
+            planet_cache: 2,
+            card_cache: 256,
+            ..we_cosmos::CosmosConfig::default()
+        })
+        .expect("cosmos");
+        let genesis = cosmos
+            .try_genesis_world(
+                we_core::id::WorldSeed(1),
+                &we_contracts::genesis::GenesisSpec::default(),
+            )
+            .expect("a genesis planet");
+        let model = std::sync::Arc::new(we_cosmos::assemble(&cosmos, &genesis).expect("model"));
+        let wx = we_sim::EngineWeather::from_model(&model, e.st.epoch);
+        // A foggy hour under an open sky, so that the fog and not the cloud makes the light.
+        let first = wx.base.weather_hour_index(e.st.now);
+        let planet = &model.planet;
+        let (lat, lon, hour) = (0..planet.n_cells() as u32)
+            .filter_map(|i| planet.cell(i).ok())
+            .filter(|c| c.land && planet.gradient(c.lat, c.lon, 1.0).is_ok())
+            .find_map(|c| {
+                let p = we_sky::weather::engine::WeatherPoint::new(c.lat, c.lon);
+                let rows = wx.engine.hours(p, first, 120 * 24).ok()?;
+                let i = rows.iter().position(|h| h.fog && h.cloud < 0.9)?;
+                Some((c.lat, c.lon, first + i as i64))
+            })
+            .expect("a foggy hour on land");
+        let place = e.st.sites.get_mut(run.site).unwrap();
+        (place.lat, place.lon) = (lat, lon);
+        e.or.weather = Some(std::sync::Arc::new(wx.clone()));
+        e.or.model = Some(model.clone());
+        // The foggy hour and the day after it: fog and clear air, sun and night.
+        for i in 0..24 {
+            let start = wx.base.instant_of_weather_h((hour + i) as f64).unwrap();
+            let at = start.saturating_add(Span::minutes(30));
+            run.scene.outside = None;
+            e.refresh_env(&mut run.scene, run.site, false, &mut EnvCache::default(), at);
+            let scene = run.scene.outside.as_ref().expect("an outside point").lux;
+            let road = we_sim::sky::outside_body_env(&e.st, &e.or, run.site, at).lux;
+            assert_eq!(Some(scene), road, "hour {i}");
+            let h = wx.hour(lat, lon, at).unwrap();
+            let sky =
+                we_sky::light::sky_view(&model.sky, lat, lon, e.st.epoch.seconds(at)).unwrap();
+            let lux = |fog: bool| we_sky::light::lux_outdoor(&sky, h.cloud, fog).unwrap();
+            assert_eq!(scene, lux(h.fog), "hour {i}");
+            if i == 0 {
+                assert!(h.fog && scene < lux(false), "the fog dims the light");
+            }
+        }
+    }
+
     /// Opens a daily scene of two people on the street or in the home of the first.
     fn open_at(e: &mut Engine<we_core::record::MemStore>, on_street: bool) -> SceneId {
         let p = people(e);
@@ -1290,7 +1346,7 @@ mod tests {
             env.ground.slope_deg = slope_deg;
             env.ground.surface = surface;
             env.lux = lux;
-            e.pending_seconds(&run, ActorId::Person(p[0]), &pending(verb), at)
+            e.pending_seconds(&run, ActorId::Person(p[0]), &pending(verb), at, || unreachable!("the scene has its own point"))
         };
         let flat = secs("walk", 0.0, Surface::Dry, 1000.0);
         assert!(flat > 0.0 && flat < 60.0, "{flat}");

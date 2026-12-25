@@ -692,13 +692,13 @@ impl<S: EventStore> Engine<S> {
         let mut minutes: i64 = 1;
         let mut result: Option<OutcomeView> = None;
         if let Choice::Free(frame) = &intent.choice {
-            let (done, m, verb) = self.dispatch_free(c, person, frame);
-            minutes = m.max(1);
-            result = VerbKey::new(&verb).ok().map(|v| OutcomeView {
+            let r = self.dispatch_free(c, person, frame);
+            minutes = r.minutes.max(1);
+            result = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                 verb: v,
-                feel: if done { Feel::Done } else { Feel::Refused },
+                feel: if r.done { Feel::Done } else { Feel::Refused },
                 degree: None,
-                refusal: None,
+                refusal: r.refusal,
                 issues: issues.to_vec(),
             });
         } else {
@@ -1111,6 +1111,51 @@ mod tests {
         assert_eq!((w.minutes, w.busy), (1, 1), "the attempt costs the minute");
         assert_eq!((w.view.feel, w.view.refusal), (Feel::Refused, None), "his body is sound");
         assert!(!go_out(true, |_, _| {}).road_gap);
+    }
+
+    /// A refused free act tells its reason in the result, as the Go move does: the body that cannot walk,
+    /// or none (and the gap) where the road is unknown.
+    #[test]
+    fn who_cannot_walk_is_told_so_by_a_free_act() {
+        use we_contracts::control::{EntityRef, Handle};
+        // The result of a `climb` to a neighbouring place 600 m away, and whether the road gap was told.
+        let climb = |lame: bool, road_known: bool| {
+            let mut e = bare(43, 4, |_| {});
+            let who = e.info().head.unwrap();
+            let c = e.attach(who, ControlMode::External).unwrap();
+            for g in e.graphs.values_mut() {
+                for l in &mut g.graph.links {
+                    l.length_m = Some(600.0);
+                }
+            }
+            let graphs = e.graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect();
+            let roads = GraphRoads { graphs, opts: Default::default() };
+            e.or.roads = None;
+            if road_known {
+                e.or.roads = Some(Arc::new(roads));
+            }
+            if lame {
+                crate::scene::fixture::lame_leg(&mut e, who);
+            }
+            e.observe(c).unwrap();
+            let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+            let site = e.st.people.get(who).unwrap().core.site;
+            let to = e.graphs[&site].neighbours(here)[0].0;
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(to));
+            let exit = EntityRef::Place(Handle(h));
+            let frame = we_contracts::control::Frame {
+                class: we_contracts::keys::ClassId::new("climb").unwrap(),
+                roles: [(we_contracts::scales::Role::Destination, exit)].into_iter().collect(),
+                amount: None,
+            };
+            e.submit(c, Intent { choice: Choice::Free(frame), ..Intent::wait() }).unwrap();
+            assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(here));
+            let view = e.sessions[&c].inbox.results.last().unwrap();
+            let told = e.st.gaps.seen().any(|(k, _)| k.as_str() == GO_ROAD_GAP);
+            (view.feel, view.refusal, told)
+        };
+        assert_eq!(climb(true, true), (Feel::Refused, Some(RefuseReason::BodyPosture), false));
+        assert_eq!(climb(false, false), (Feel::Refused, None, true));
     }
 
     /// Somebody whose place is not in the graph of his site is offered the exits of the street, and

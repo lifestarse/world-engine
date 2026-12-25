@@ -295,18 +295,50 @@ pub fn wound_row_gap(who: ActorId, b: &Body) -> Option<String> {
 /// Ages the body of a person to the identity age at `at` \[NEW\] (life:WB-07, `Body::grow_to`): a child
 /// grows, an adult's age-bound norms follow. The age is absolute, so a person whom a scene holds
 /// (the scene owns the body, it is left alone here) catches up at the next daily tick, and nobody
-/// ages past the scheduled death. Err is the subject of a `BODY_AGE_GAP`: the person and the refused
-/// field, without its value, which would make a new subject every day.
+/// ages past the scheduled death. Nobody grows younger either: when a site leaves the Statistical tier
+/// its catch-up lives days that lie before the age the bodies already have (`statistical_bodies`), and
+/// growth is not reversible around `GROWTH_END_Y`. Err is the subject of a `BODY_AGE_GAP`: the person
+/// and the refused field, without its value, which would make a new subject every day.
 fn age_body(p: &mut Person, at: Instant) -> Result<(), String> {
     if p.scene_held.is_some() {
         return Ok(());
     }
     let (id, age) = (p.core.id, p.core.age_years(at.min(p.core.dies)));
     let Some(b) = p.body.as_mut().filter(|b| b.vit.alive) else { return Ok(()) };
+    if age < b.profile.age {
+        return Ok(());
+    }
     b.grow_to(age).map_err(|e| match e {
         we_checks::CheckError::Invalid(i) => format!("{id:?}:{}", i.field),
         other => format!("{id:?}:{other}"),
     })
+}
+
+/// Ages the living persons of the Statistical sites to the last local day of their site that starts in
+/// `(from, to]` \[NEW\] (life:WB-07). No daily pipeline runs there, so this is their only ageing after a
+/// rollup; the age is the one the daily tick gives everybody else, so a site that enters the focus has
+/// bodies as old as their persons. The body cursors stay: the days themselves are not lived here.
+fn statistical_bodies(st: &mut WorldState, from: Instant, to: Instant) -> Vec<SimEvent> {
+    let starts: std::collections::BTreeMap<SiteId, Instant> = st
+        .sites
+        .iter()
+        .filter(|(_, s)| s.lod == Lod::Statistical)
+        .filter_map(|(id, s)| {
+            let clock = s.clock(st.epoch);
+            let day = clock.local(to).day;
+            (clock.local(from).day < day).then(|| (id, clock.day_start(day)))
+        })
+        .collect();
+    if starts.is_empty() {
+        return Vec::new();
+    }
+    let mut unaged: Vec<String> = Vec::new();
+    for (_, p) in st.people.iter_mut().filter(|(_, p)| p.core.alive) {
+        if let Some(&at) = starts.get(&p.core.site) {
+            unaged.extend(age_body(p, at).err());
+        }
+    }
+    unaged.into_iter().filter_map(|about| st.gap(BODY_AGE_GAP, about)).collect()
 }
 
 fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
@@ -882,6 +914,8 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
             carry = stamp(&e, now, t, carry);
             out.push((carry, e));
         }
+        // Before the deaths of `t` are settled, as in the folds: the dead leave the body of their last day.
+        out.extend(statistical_bodies(st, now, t).into_iter().map(|e| (t, e)));
         out.extend(catch_up_timed(st, or, t));
         out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
         out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
@@ -1077,7 +1111,8 @@ mod livable_tests {
     }
 }
 
-/// The ageing of bodies in folded time (life:WB-07): the skipped days of `catch_up` and `rollup`.
+/// The ageing of bodies in time nobody lives day by day (life:WB-07): the skipped days of `catch_up` and
+/// `rollup`, and the sites of the Statistical tier.
 #[cfg(test)]
 mod body_age_tests {
     use super::*;
@@ -1195,6 +1230,83 @@ mod body_age_tests {
         assert_eq!((one.0, two.0), (70.0, 70.0));
         assert!((one.1 - two.1).abs() < 1e-9, "cm: {} in one fold, {} in two", one.1, two.1);
         assert!((one.2 - two.2).abs() < 1e-9, "kg: {} in one fold, {} in two", one.2, two.2);
+    }
+
+    /// The shared world with every site in the Statistical tier, as in a far skip.
+    fn statistical_world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
+        let (mut st, ids) = world(seed, or);
+        let sites: Vec<SiteId> = st.sites.keys().collect();
+        for s in sites {
+            st.set_site_lod(s, Lod::Statistical).expect("lod");
+        }
+        (st, ids)
+    }
+
+    fn day_start_of(st: &WorldState, pid: PersonId, at: Instant) -> Instant {
+        let clock = st.clock_of(pid);
+        clock.day_start(clock.local(at).day)
+    }
+
+    #[test]
+    fn a_far_skip_ages_the_statistical_sites_to_its_last_day() {
+        let or = oracles(false);
+        // Six years and a part of a day: a fold to the grid, then a tail of one to two blocks of
+        // `max_catchup_days` in which no daily pipeline runs.
+        let total = 6 * MINUTES_PER_YEAR + 300;
+        let skip = |parts: &[i64]| {
+            let (mut st, ids) = statistical_world(76, &or);
+            let child = ids[4];
+            let core = &mut st.people.get_mut(child).expect("child").core;
+            core.dies = core.born.saturating_add(Span::minutes(90 * MINUTES_PER_YEAR));
+            let cm0 = body(&st, child).profile.cm;
+            for &m in parts {
+                advance_minutes(&mut st, &or, &mut crate::action::NoExecutor, m).expect("advance");
+            }
+            let want = st.people.get(child).expect("child").core.age_years(day_start_of(&st, child, st.now));
+            let b = body(&st, child).clone();
+            assert!(want > 13.9, "the child is about 14: {want}");
+            assert!((b.profile.age - want).abs() < 1e-9, "profile age {} vs identity age {want}", b.profile.age);
+            assert!((b.needs.reserves.age - want).abs() < 1e-9, "reserves age {} vs identity age {want}", b.needs.reserves.age);
+            assert!(b.profile.cm > cm0 + 10.0, "grew up: {cm0} -> {}", b.profile.cm);
+            b
+        };
+        let (one, two) = (skip(&[total]), skip(&[1000 * 1440 + 77, total - 1000 * 1440 - 77]));
+        assert!((one.profile.cm - two.profile.cm).abs() < 1e-9, "cm: {} in one skip, {} in two", one.profile.cm, two.profile.cm);
+        assert!((one.needs.reserves.kg - two.needs.reserves.kg).abs() < 1e-9, "kg: {} in one skip, {} in two", one.needs.reserves.kg, two.needs.reserves.kg);
+    }
+
+    #[test]
+    fn the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusal() {
+        // Shorter than a block: no fold runs, so only the Statistical tier ages anybody.
+        let or = oracles(false);
+        let (mut st, ids) = statistical_world(77, &or);
+        let (who, unfit) = (ids[2], ids[0]);
+        let dies = st.now.saturating_add(Span::minutes(3 * 1440 + 100));
+        st.people.get_mut(who).expect("person").core.dies = dies;
+        st.people.get_mut(unfit).and_then(|p| p.body.as_mut()).expect("body").profile.fitness = 2.0;
+        let age0 = body(&st, who).profile.age;
+        let ev = advance_minutes(&mut st, &or, &mut crate::action::NoExecutor, 30 * 1440).expect("advance");
+        assert_eq!(age_gaps(&ev), vec![format!("{BODY_AGE_GAP}:{unfit:?}:fitness")]);
+        let core = &st.people.get(who).expect("person").core;
+        assert!(!core.alive);
+        let (age, want) = (body(&st, who).profile.age, core.age_years(day_start_of(&st, who, dies)));
+        assert!(age > age0, "aged up to the death: {age0} -> {age}");
+        assert!((age - want).abs() < 1e-9, "{age} vs {want} on the last day");
+    }
+
+    #[test]
+    fn a_day_caught_up_later_makes_nobody_younger() {
+        let or = oracles(false);
+        let (mut st, ids) = world(78, &or);
+        let p = st.people.get_mut(ids[4]).expect("child");
+        p.core.dies = p.core.born.saturating_add(Span::minutes(90 * MINUTES_PER_YEAR));
+        let at = |half_years: i64| p.core.born.saturating_add(Span::minutes(half_years * MINUTES_PER_YEAR / 2));
+        let (late, early) = (at(41), at(39));
+        age_body(p, late).expect("20.5 years");
+        let grown = p.body.clone();
+        assert_eq!(grown.as_ref().map(|b| b.profile.age), Some(20.5));
+        age_body(p, early).expect("19.5 years");
+        assert_eq!(p.body, grown);
     }
 }
 

@@ -124,9 +124,6 @@ pub fn route_minutes(g: &PlaceGraph, r: &Route, speed: &dyn SpeedFn, actor: Opti
             Some(x) => (x, true),
             None => (opts.weight(l), false),
         };
-        if m <= 0.0 {
-            continue;
-        }
         let medium = if l.kind == LinkKind::Water { PlaceMedium::Water } else { to.medium };
         let mut v = speed.speed_ms(l.kind, medium, to).unwrap_or(0.0);
         if let Some(occ) = occupants {
@@ -134,6 +131,10 @@ pub fn route_minutes(g: &PlaceGraph, r: &Route, speed: &dyn SpeedFn, actor: Opti
         }
         if !(v > 0.0) || !v.is_finite() {
             return Err(SpaceError::CannotMove(v));
+        }
+        // A threshold of 0 m takes no time, but only who can move gets over it (asked above).
+        if m <= 0.0 {
+            continue;
         }
         let t = m / v / 60.0;
         if known {
@@ -471,6 +472,22 @@ mod tests {
         let at_cap = route_minutes(&g, &route(&g, a, c, &o), &walk, Some(&DoorActor::adult()), Some(&occ), &o).unwrap();
         let free = route_minutes(&g, &route(&g, a, c, &o), &walk, Some(&DoorActor::adult()), None, &o).unwrap();
         assert!((at_cap.minutes - free.minutes).abs() < 1e-12, "no slowdown at capacity");
+    }
+
+    #[test]
+    fn a_link_of_no_length_needs_a_speed_too() {
+        let (mut g, a, c, _) = two_link_graph();
+        for l in &mut g.links {
+            l.length_m = Some(0.0);
+        }
+        let o = PathOpts::default();
+        let r = route(&g, a, c, &o);
+        assert!(r.ok && r.links.len() == 2, "{r:?}");
+        assert_eq!(route_minutes(&g, &r, &walk, Some(&DoorActor::adult()), None, &o).unwrap().minutes, 1.0);
+        for speed in [Some(0.0), None] {
+            let lame = move |_: LinkKind, _: PlaceMedium, _: &Place| speed;
+            assert!(matches!(route_minutes(&g, &r, &lame, Some(&DoorActor::adult()), None, &o), Err(SpaceError::CannotMove(_))), "{speed:?}");
+        }
     }
 
     #[test]

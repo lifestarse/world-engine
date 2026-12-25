@@ -147,6 +147,11 @@ pub struct SceneActor {
     /// that knows the body sets it from the body (we-body `locomotion::swim_speed`).
     #[serde(default)]
     pub swim_ms: Option<f64>,
+    /// The body as its locomotion sees it (we-body `Body::mover_view`: speed capacity now and healthy,
+    /// effort factor), read by the host together with `walk_ms`; the fight moves on it. None = no body behind
+    /// the sheet (a creature): the fight reads the sheet alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mover: Option<we_body::locomotion::MoverView>,
     /// Kin terms of others to this actor (what the other is to me), from the world (w2 3.9 address).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub kin: BTreeMap<ActorId, we_society::kin::KinTerm>,
@@ -200,6 +205,7 @@ impl SceneActor {
             shelter: None,
             hearing_loss_db: 0.0,
             swim_ms: Some(0.8), // [unverified] leisure breaststroke of an untrained adult
+            mover: None,
             kin: BTreeMap::new(),
             income: None,
         }

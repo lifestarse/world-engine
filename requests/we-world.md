@@ -231,13 +231,35 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   place whose exits the menu offers (test `somebody_off_the_graph_walks_from_the_street`). A walk over open ground records
   undecided mud and snow (`Engine::go_ground_gaps`, test `a_walk_records_the_undecided_mud_and_snow`). A free act that
   carries him to another place follows the same road (test `a_free_act_to_another_place_takes_the_minutes_of_the_way`).
+  A refused free act tells why (`FreeRun.refusal`, passed into `OutcomeView.refusal`): `body.posture` for a way his body
+  cannot walk, otherwise the reason of the act pipeline (test `who_cannot_walk_is_told_so_by_a_free_act`). In a running
+  scene a free act that leads out is refused with the cause `exit.by_leave` (tests
+  `a_free_act_does_not_carry_an_actor_out_of_his_scene`, `a_refused_free_act_tells_its_cause_and_its_reason`). A free act
+  that moved him records undecided mud and snow (test `a_free_act_to_another_place_records_the_undecided_mud_and_snow`).
+  Goldens with a refused free act may move; none was blessed.
   In a scene he stays too, with the failed move `exit.cannot_walk`: `Engine::cannot_walk` reads the body and not
   `walk_ms`, and before the links resolve, so he keeps his position and does not count at the door (tests
   `who_cannot_walk_does_not_leave_the_scene`, `who_cannot_swim_leaves_deep_water_and_who_cannot_walk_does_not`,
   `who_cannot_walk_does_not_hold_the_door_against_a_healthy_leaver`). Who is held at the exit is told so (test
   `who_is_held_at_the_exit_stays_and_is_told`). DECISIONS.md 26.
-- DONE, not yet built: a scene reads the ground outside once a moment for its whole cast (test
+- DONE, not yet built: a scene without an env point reads the ground outside once per step of a moment for its whole
+  cast: once for the speeds (`load_speeds`), once for the resolve order (`moment_order`, only when a decided act is timed or
+  something is said) and once for the body tick; a scene with its own point does not read it in these steps (test
   `a_moment_reads_the_ground_outside_once_for_the_cast`).
+- FIXED, not yet built: the trace of rain in a snowfall is not heard as rain (`ambient` uses `wetting_rain`; test
+  `rain_starts_with_a_sound_and_snow_does_not`).
+- DONE, not yet built: `load_speeds` also stores the mover of the body (`SceneActor.mover`), and the fight moves by it, so
+  spent effort, old wounds and a tourniquet count there too (test `the_fight_moves_at_the_speeds_of_the_body`).
+- OPEN: `Scene.diag` has no reader in we-world, so link gaps such as `space.no_walk_speed`, `fight.no_ground` and
+  `hazards.wound_invalid` are lost when the scene closes (spec/w2-world-links.md 5, "Ledger / diagnostics"). Handing them to
+  `Engine::gap` needs `WorldState::gap` and `Engine::gap` to take a `Cow<'static, str>` code. Two traps: we-links
+  creatures.rs reads `beast.wants_fight` back from `Scene.diag` to tell an attack once, so the list must be copied and not
+  drained; and several gaps have the scene key as subject, so `WorldState.gaps` would grow with every scene.
+- OPEN: a done free act reaches the links under its full class id (`violence.flee`, `motion.run`,
+  `violence.surrender`), but we-links space.rs and society.rs read the bare verbs `flee` / `run` / `surrender`. So a
+  valid free flight moves nobody and a valid free surrender makes no Captive event. Wanted: translate the class where
+  scene.rs records the free act (violence.flee -> flee, not the delegate verb run), with a test in a Chase scene. Check
+  first that the attempt comes back done in a scene.
 - FIXED, not yet built: a refused free act no longer reaches the links as a verb, so a refused `flee` moves nobody (test
   `a_refused_free_flight_moves_nobody`). Scene goldens with a refused free act may move.
 - DONE, not yet built: a rollback to a save point of another snapshot format is `RollbackError::VersionMismatch`, in the CLI

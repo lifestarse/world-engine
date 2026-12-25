@@ -62,6 +62,9 @@ impl WeatherOracle for EngineWeather {
         }
         Some(MonthClimate { precip_mm: m.precip_mm, norm_precip_mm: m.norm_precip_mm, spi3: m.spi3 })
     }
+    fn fog(&self, lat: f64, lon: f64, at: Instant) -> Option<bool> {
+        Some(self.hour(lat, lon, at)?.fog)
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +88,7 @@ mod tests {
         assert_eq!(a.air_c, h.temp_c);
         assert!((0.0..=1.0).contains(&a.rh) && (0.0..=1.0).contains(&a.cloud));
         assert_eq!(w.at(45.0, 10.0, at), Some(a));
+        assert_eq!(w.fog(45.0, 10.0, at), Some(h.fog));
         let rows = w.hazard_hours(45.0, 10.0, at, 24).expect("rows");
         assert_eq!(rows.len(), 24);
         assert_eq!(rows[0].temp_c, h.temp_c);
