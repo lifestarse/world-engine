@@ -124,7 +124,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - PARTLY: we-cli life stage - `Embodiable.life_stage`, `we_world::life_stage(age)`, `GodView::life_stage(pid)`; test `candidates_and_the_god_view_give_the_same_life_stage`. Corrected in integration v3 (DECISIONS.md 25): on the human timing (12 / 18 / 55) for every species, because the person model gives everybody human ages; OPEN: the species' own timing comes with requests/we-sim.md item 39.
 - RESOLVED (finding from the demo): a scene opened in a house struck by lightning up to 30 days before lit a fresh room fire (`hazard_fires` read `HazardLedger.burning`, kept for `ledger_days`), and the household died of heatstroke at 6-13 C air (extra heat 9 kW). `BurningPlace.until` (end of the fire event) and `BurningPlace::burning_at`; `we_links::fire::acts::hazard_fires` skips a burnt-out place.
 - NOT MET: item 10 (speed; was marked PARTLY here, corrected in integration v3, finding E1: the target misses by 2-3 orders of magnitude, numbers in the v3 section below). Done in this round: cataclysm queries: `candidate_chains` filters events by reference (no clone of every event of the 200-year lookback) and tests the latitude gap before the full distance; `CataclysmWorld::day_at` answers the daily step in one scan instead of four. Same results (fingerprints unchanged, test `a_day_query_finds_every_node_the_samples_find`). Release: 30 days of seed 42 (9 people) take about 6.8 s, of which about 2.9 s is the first cataclysm query of a process (building the chains of 200 years); a 40-person year with `run --live` takes about 65 s.
-- OPEN: items 3-7 (polity facts for genesis worlds, SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions.
+- OPEN: items 4-7 (SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions. Item 3 (polity facts for genesis worlds), listed here before, is resolved: see chunk r1-society-port-planet below.
 
 ## Integration v3: act registry cache (spec-acts ACTS-10)
 
@@ -243,3 +243,14 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - DONE: the builder half of item 4 - `Engine::actor_at` seats the cast and admits later arrivals through
   `we_links::population::actor_of`; the local `load_actor` is gone. OPEN: folding the scene body state back into
   `we_body::Body` at close.
+
+## Integration v3 round 1 status (2026-12-25, chunk r1-society-port-planet)
+
+- RESOLVED: item 3 - `genesis::MapPolity` reads army, guard, law, land law, conscription, food, wars and allies from the
+  polity simulator (requests/_external-review.md C2), now through the port, `Society::genesis_polity` (DECISIONS.md 26).
+  The older status lines above that list item 3 as open are out of date. Test: tests/genesis_full.rs
+  `polity_facts_come_from_the_polity_simulator`.
+- OPEN, needs a run: nothing of this chunk was compiled or tested when this was written. The society now reads the real
+  planet columns, so the homes of the planet worlds can move. Besides the fingerprints (list in DECISIONS.md 26), the
+  event kinds that tests/golden_matrix.rs requires in the windows of `planet_s1_p8` and `planet_s2_p8` (for example
+  `hazard:place_damaged`) depend on where the home lies. If one is missing, find out why before the list is changed.

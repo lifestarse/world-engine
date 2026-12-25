@@ -121,6 +121,15 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`),
   truth:T3 (`KnownPerson.occupation`, serde default, skipped when None). Implemented in we-society, we-cosmos
   and the port stubs; used by we-world genesis. Decision and deviations: DECISIONS.md 26.
+  The port also has `genesis_tech` (the tech timeline), `MapLore.species` (the genesis species of a home),
+  `SocietyFault::{Targets, NoTargetProvider}` (the space branch) and `PolityCard.land` (`LandLaw`).
+  Tests: `port_stubs::{society_contracts, planet_columns_catch_bad_rows}`,
+  `polity::tests::{laws_keep_their_snake_case_form, a_polity_card_round_trips_through_json}` and
+  `world::tests::known_person_occupation_is_optional_and_round_trips`; the tests of the implementations are listed in
+  requests/we-society.md, same chunk.
+- With this the `Society` part of "Port signatures" in the v2 list above is done; `FightPorts` and we-body 10 stay.
+- Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
+  blessed.
 
 ## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
 
