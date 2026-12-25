@@ -260,6 +260,66 @@ fn land_state_lives_in_the_acts_store_and_ticks_daily() {
     assert!(fam.take_state_fault().is_none());
 }
 
+/// While the stored land store does not decode, a land act staged on the empty store in its place
+/// would lose its result (`state` gives the stored value back): the staging is an error, the day
+/// upkeep ticks nothing, and the stored value stays as it was until a good state is loaded.
+#[test]
+fn a_land_store_that_does_not_decode_takes_no_act_and_no_day() {
+    use we_acts::Families;
+    use we_contracts::simple::SimpleValue;
+    let fam = MaterialFamily::land().unwrap().with_root(Stream::root(WorldSeed(4)));
+    let place = TargetRef::Place(PlaceId(7));
+    let plow = || {
+        let mut f = land::LaFacts::new(land::LaActor::human(me()), land::LaPlace::field(place.clone()));
+        f.held.push(land::LaItem::new(item(1), "spade", 2.0));
+        Typed::Land { frame: land::LaFrame::new("plow"), facts: f, seconds: Some(3600.0) }
+    };
+    fam.with_land(|s| s.plot(&place).tilled = 0.5);
+    let saved = fam.state().unwrap();
+    let bad = SimpleValue::text("not a land store");
+
+    fam.load_state(&bad);
+    let why = fam.stage(&cls("land.plow"), plow()).unwrap_err();
+    assert!(why.contains("the stored land store does not decode"), "{why}");
+    assert_eq!(fam.staged_len(), 0);
+    assert_eq!(fam.state(), Some(bad.clone()));
+    assert!(fam.take_state_fault().is_some());
+    assert!(fam.take_state_fault().is_none(), "a fault is taken once");
+    assert!(fam.stage(&cls("land.plow"), plow()).is_err(), "taking the fault does not repair the store");
+
+    // The day upkeep leaves the stored value alone, called directly (also with something in the
+    // stand-in store, so that it is not only the empty store that stops it) and by the acts store.
+    let ctx = we_acts::DailyCtx { day: 3, now: we_core::time::Instant::at_minute(3 * 1440), world: &Wet };
+    fam.with_land(|s| s.plot(&place).tilled = 0.5);
+    fam.daily(&ctx);
+    assert_eq!(fam.land_store().last_day, None, "no tick in place of the stored store");
+    assert_eq!(fam.state(), Some(bad.clone()));
+    let mut store = we_acts::ActsStore::new();
+    store.family_state.insert(fam.id(), bad.clone());
+    let mut reg = Families::new();
+    reg.register(&fam).unwrap();
+    store.daily(&reg, &ctx);
+    assert_eq!(store.family_state.get(&fam.id()), Some(&bad));
+
+    // A good state clears the condition: a stored store, and the empty one.
+    for good in [saved, SimpleValue::NULL] {
+        fam.load_state(&bad);
+        assert!(fam.stage(&cls("land.plow"), plow()).is_err());
+        fam.load_state(&good);
+        assert_eq!(fam.state(), Some(good));
+        fam.stage(&cls("land.plow"), plow()).unwrap();
+        assert_eq!(fam.staged_len(), 1);
+        fam.clear_stage();
+    }
+    // The act staged on the good (empty) store runs and its result is the family state.
+    fam.stage(&cls("land.plow"), plow()).unwrap();
+    let mut out = Vec::new();
+    fam.outcome_extra(&plan("land.plow"), Degree::Success, &gen_facts(), me(), 2, &mut out);
+    assert_eq!(fam.staged_len(), 0, "consumed");
+    let back: land::LandStore = serde_json::from_value(fam.state().unwrap().get().clone()).unwrap();
+    assert!(back.plots[&place].tilled > 0.0);
+}
+
 #[test]
 fn staged_elements_kindle_and_body_care_and_trades_judge() {
     let mut f = elements::ElFacts::human(me());
@@ -434,4 +494,58 @@ fn prebind_fills_the_knife_and_the_residue_has_the_act_number() {
     food.stage(&cls("food.cut"), meat_and_knife(true)).unwrap();
     assert!(!food.prebind(&cat, &frame, me(), &blind).roles.contains_key(&Role::Instrument));
     food.clear_stage();
+}
+
+/// A staged field act is judged by the land engine and not by the needs of the core primitives
+/// (DECISIONS 31): the steps of land.plow guide and force the spade, and the core knows no plot.
+#[test]
+fn a_staged_plow_passes_the_core_judge_and_an_unstaged_one_does_not() {
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_contracts::acts::RoleFill;
+    use we_contracts::scales::Role;
+    let fam = MaterialFamily::land().unwrap().with_root(Stream::root(WorldSeed(4)));
+    let cat = crate::family::catalog(std::slice::from_ref(&fam)).unwrap();
+    let mut reg = Families::new();
+    reg.register(&fam).unwrap();
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+    let spade = EntityFacts {
+        kind: EntityKind::Thing,
+        words: vec![],
+        props: ["grabbable", "digging_tool"].iter().map(|p| we_contracts::keys::PropKey::new(*p).unwrap()).collect(),
+        reach: true,
+        held: true,
+        mass_kg: Some(2.0),
+        owner: None,
+        state: None,
+        mine: true,
+        item_kind: None,
+    };
+    let facts = gen_facts().with_entity(item(1), spade);
+    let frame = ActFrame { cls: cls("land.plow"), lemma: None, roles: [(Role::Instrument, RoleFill::Entity(item(1)))].into_iter().collect(), unbound: vec![], source: FrameSource::Free };
+    let place = TargetRef::Place(PlaceId(7));
+    let staging = || {
+        let mut f = land::LaFacts::new(land::LaActor::human(me()), land::LaPlace::field(place.clone()));
+        f.held.push(land::LaItem::new(item(1), "spade", 2.0));
+        Typed::Land { frame: land::LaFrame::new("plow"), facts: f, seconds: Some(3600.0) }
+    };
+    let mut store = ActsStore::new();
+    let mut ids = we_core::id::IdAlloc::default();
+    let rep = store.attempt(&ctx, &mut ids, me(), &facts, &frame);
+    assert!(!rep.ledger.ok, "without typed facts the core judge decides: {:?}", rep.ledger);
+    assert!(store.family_state.is_empty());
+    fam.stage(&cls("land.plow"), staging()).unwrap();
+    let rep = store.attempt(&ctx, &mut ids, me(), &facts, &frame);
+    assert!(rep.ledger.ok, "{:?}", rep.ledger);
+    let kept: land::LandStore = serde_json::from_value(store.family_state[&fam.id()].get().clone()).unwrap();
+    assert!(kept.plots[&place].tilled > 0.0);
+    // the spade is not led like a beast, and nothing else of the primitives is done to it.
+    assert!(!rep.effects.iter().any(|e| matches!(e, ActEffect::StateChange { .. } | ActEffect::Made { .. } | ActEffect::MoveEntity { .. })), "{:?}", rep.effects);
+    // the body gate and the presence of the named things stay with the core.
+    fam.stage(&cls("land.plow"), staging()).unwrap();
+    let mut asleep = facts.clone();
+    asleep.body.asleep = true;
+    let rep = store.attempt(&ctx, &mut ids, me(), &asleep, &frame);
+    assert_eq!(rep.ledger.refusal.map(|r| r.reason), Some(RefuseReason::BodyDown));
+    fam.clear_stage();
 }

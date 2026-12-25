@@ -6,7 +6,7 @@ use crate::catalog::{ActsCatalog, ClassDef, FamilyData, FamilyId, PropRow, RuleR
 use crate::cost::{attempt_met, attempt_seconds, duration_class, plan_met, plan_seconds, step_seconds, MET_HOLD_MIN_S, SLOW_FACTOR};
 use crate::error::CatalogError;
 use crate::events::ActEvent;
-use crate::judge::{judge_with, ActRuling, JudgeRules, Offence};
+use crate::judge::{judge_family_plan, judge_with, ActRuling, JudgeRules, Offence};
 use crate::notice::{notices, signature, step_signature, NoticeRec, ObserverView};
 use crate::outcome::{lower, outcome, ActEffect, MadeKey, OutcomeCtx};
 use crate::plan::{decompose, frame_faults, Facts, Plan};
@@ -45,6 +45,13 @@ pub trait ActFamily: Send + Sync {
     /// (a refusal, or the same ruling with another skill, difficulty or more offences).
     fn judge_extra(&self, _plan: &Plan, _facts: &Facts, _core: &ActRuling) -> Option<ActRuling> {
         None
+    }
+    /// \[NEW\] Whether the family judges this plan itself: 'judge_extra' holds the typed facts of the
+    /// tools, the materials and the ground, which the needs of the core primitives cannot read. The core
+    /// then only checks who can act at all and that the named things are there ('judge_family_plan',
+    /// DECISIONS 31). A family that answers true must refuse in 'judge_extra' what cannot be done.
+    fn judges_alone(&self, _plan: &Plan, _facts: &Facts) -> bool {
+        false
     }
     /// Seconds of the plan given the core price.
     fn cost_extra(&self, _plan: &Plan, _facts: &Facts, base_s: f64) -> f64 {
@@ -391,6 +398,16 @@ fn span_of(seconds: f64) -> Span {
     Span::from_seconds_f64(if seconds.is_finite() { seconds.max(0.0) } else { 0.0 }).unwrap_or(Span::MAX)
 }
 
+/// The ruling on a plan: the core judge, or only its gate for a plan the family judges 'alone', then
+/// the family's own judge.
+fn ruling_of(cat: &ActsCatalog, rules: &JudgeRules, fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, alone: bool) -> ActRuling {
+    let core = if alone { judge_family_plan(cat, plan, facts, rules) } else { judge_with(cat, plan, facts, rules) };
+    if !core.ok {
+        return core;
+    }
+    fam.and_then(|f| f.judge_extra(plan, facts, &core)).unwrap_or(core)
+}
+
 impl ActsStore {
     pub fn new() -> ActsStore {
         ActsStore::default()
@@ -404,13 +421,8 @@ impl ActsStore {
         }
         let plan = decompose(ctx.cat, frame).ok()?;
         let fam = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family));
-        let mut ruling = judge_with(ctx.cat, &plan, facts, &ctx.rules);
-        if ruling.ok {
-            if let Some(r) = fam.and_then(|f| f.judge_extra(&plan, facts, &ruling)) {
-                ruling = r;
-            }
-        }
-        if !ruling.ok {
+        let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
+        if !ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone).ok {
             return None;
         }
         let base = plan_seconds(ctx.cat, &plan, facts);
@@ -531,12 +543,8 @@ impl ActsStore {
             Err(r) => return self.refuse(ctx, actor, frame, family, r, false, 0.0, None),
         };
         // 3. Judge: physics forbids, society only qualifies.
-        let mut ruling = judge_with(ctx.cat, &plan, facts, &ctx.rules);
-        if ruling.ok {
-            if let Some(r) = fam.and_then(|f| f.judge_extra(&plan, facts, &ruling)) {
-                ruling = r;
-            }
-        }
+        let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
+        let ruling = ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone);
         if !ruling.ok {
             let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };
             let (secs, met) = if ruling.attempt {
@@ -607,6 +615,7 @@ impl ActsStore {
             p.n = n;
             p.met = met;
             p.quals = ruling.quals.clone();
+            p.alone = alone;
             self.processes.insert(pid, p);
             if let Some(m) = met {
                 self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
@@ -660,16 +669,13 @@ impl ActsStore {
             let Some(p) = self.processes.get(&id).cloned() else { continue };
             let facts = world.facts(p.actor);
             if let Some(f) = &facts {
-                let mut ruling = judge_with(cat, &p.plan, f, rules);
-                if ruling.ok {
-                    if let Some(fam) = families.and_then(|fs| fs.get(&p.family)) {
-                        self.load_family(fam);
-                        let extra = fam.judge_extra(&p.plan, f, &ruling);
-                        self.keep_family(fam);
-                        if let Some(r) = extra {
-                            ruling = r;
-                        }
-                    }
+                let fam = families.and_then(|fs| fs.get(&p.family));
+                if let Some(fam) = fam {
+                    self.load_family(fam);
+                }
+                let ruling = ruling_of(cat, rules, fam, &p.plan, f, p.alone);
+                if let Some(fam) = fam {
+                    self.keep_family(fam);
                 }
                 if !ruling.ok {
                     let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };

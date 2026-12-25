@@ -95,6 +95,9 @@ pub(super) fn food_contract(cls: &ClassId, staged: bool, contract: &[Effect]) ->
 /// place and threshing its lots.
 pub const LAND_STAGED: [&str; 6] = ["plow", "sow", "plant", "weed", "reap", "thresh"];
 
+/// The namespace of the class ids of the land family ("land.plow"); it is not the family id.
+const LAND_NS: &str = "land";
+
 /// Whether the ground of a place kind is soil a field can be worked in: a field is, a built,
 /// paved or water place is not; None for a yard or a forest, whose ground the world does not
 /// describe.
@@ -593,12 +596,15 @@ impl<S: EventStore> Engine<S> {
     /// Typed facts of a land act (s12 3.6.1). The plots, lots and traps live in the land store,
     /// which is the family state of `WorldState.acts` (saved with the world, ticked by the day
     /// upkeep). The world stages the field work it holds every fact for: plow, sow, plant,
-    /// weed, reap and thresh. The actor from the body facts and capacities, the things held
-    /// and in reach from the item records, the place from the place graph (a field has soil,
-    /// a room, a street or open water has none), the weather and the light. Trees, forage,
+    /// weed, reap and thresh. The actor from the body facts and capacities, his hands as the act can
+    /// use them (`usable_hands`: a hand that holds the seed he names can sow it), the things held
+    /// and in reach from the item records (a broken one is no working tool, DECISIONS 30), the place
+    /// from the place graph (a field has soil, a room, a street or open water has none), the air
+    /// (`act_air`), the rain and snow that fall on him there and the light. Trees, forage,
     /// grass, water nearby, creatures, herds and carcasses are not in the world: those classes,
     /// the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
-    /// (a plough needs a draft animal) take the generic path with a gap.
+    /// (a plough needs a draft animal) take the generic path with a gap. So does a plot class on a
+    /// patient that is not the ground he stands on: the plot is never put in its place.
     pub(crate) fn land_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
         use we_acts_material::land::{self, LaActor, LaFacts, LaFrame, LaItem, LaPlace, LaRef};
         let d = land::data();
@@ -609,8 +615,8 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("land_animals.{cls}: trees, forage, grass, water nearby, creatures and herds of a place are not modelled"));
         }
         let me = ActorId::Person(person);
-        let b = &facts.act.body;
-        let sp = &facts.act.species;
+        let b = &facts.body;
+        let sp = &facts.species;
         let Some(caps) = self.body_caps(person) else {
             return Err(format!("land_animals.{cls}: the actor has no body"));
         };
@@ -619,7 +625,7 @@ impl<S: EventStore> Engine<S> {
         a.conscious = b.conscious;
         a.asleep = b.asleep;
         a.hands = sp.hands;
-        a.free_hands = b.free_hands;
+        a.free_hands = usable_hands(af, facts);
         // The grip of the reference adult (1.0, 40 kg) scaled by the body's strength.
         a.grip = caps.strength.clamp(0.0, 1.0);
         a.grip_kg *= caps.strength.max(0.0);
@@ -627,12 +633,11 @@ impl<S: EventStore> Engine<S> {
         a.pain = b.pain.clamp(0.0, 1.0);
         a.speed_mult = facts.tempo();
         a.skills = facts
-            .act
             .skills
             .iter()
             .filter_map(|(id, v)| id.builtin_name().map(|n| (n.to_string(), *v)))
             .collect();
-        let Some(here) = facts.act.place.id else {
+        let Some(here) = facts.place.id else {
             return Err(format!("land_animals.{cls}: the actor is at no place"));
         };
         let site = self.st.people.get(person).ok_or("the actor is not a person of the world")?.core.site;
@@ -645,8 +650,11 @@ impl<S: EventStore> Engine<S> {
         }
         let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, self.st.now)
             .ok_or_else(|| format!("land_animals.{cls}: the weather is unknown"))?;
-        let indoors = facts.act.place.indoors;
-        let lux = self.act_lux(person, indoors).ok_or_else(|| format!("land_animals.{cls}: the light is unknown"))?;
+        let indoors = facts.place.indoors;
+        let (t_c, _) = self.act_air(person, indoors).map_err(|why| format!("land_animals.{cls}: {why}"))?;
+        // No rain or snow falls on a floor under a roof.
+        let falls = |mm_h: f64| if indoors { 0.0 } else { mm_h.max(0.0) };
+        let lux = self.act_lux(person).ok_or_else(|| format!("land_animals.{cls}: the light is unknown"))?;
         let place = LaPlace {
             id: TargetRef::Place(here),
             owner: None,
@@ -657,9 +665,9 @@ impl<S: EventStore> Engine<S> {
             water: self.place_is_water(person, Some(here)),
             water_near: false,
             biome: pl.biome.as_ref().map(|k| k.as_str().to_string()),
-            t_c: w.air_c,
-            rain_mm: w.precip_mm_h.max(0.0),
-            snow_mm: w.snow_mm_h.max(0.0),
+            t_c,
+            rain_mm: falls(w.precip_mm_h),
+            snow_mm: falls(w.snow_mm_h),
             // The ground cover (snow lying, ice, mud) is not in the world: no cover forbids.
             surface: None,
             lux,
@@ -678,18 +686,23 @@ impl<S: EventStore> Engine<S> {
             let mut li = LaItem::new(TargetRef::Item(it.id), it.spec.as_str(), it.mass_kg);
             li.kind = Some(it.kind.key().to_string());
             li.in_hand = s.facts.held;
+            li.broken = it.state == ItemState::Broken;
             if s.facts.held {
                 f.held.push(li);
             } else {
                 f.near.push(li);
             }
         }
-        if let Some(alt) = c.tools.iter().find(|t| t.with_.as_deref() == Some("draft") && f.held.iter().any(|i| i.tags().contains(&t.tag))) {
+        if let Some(alt) = c.tools.iter().find(|t| t.with_.as_deref() == Some("draft") && f.held.iter().any(|i| i.tool_tags().contains(&t.tag))) {
             return Err(format!("land_animals.{cls}: a {} needs a draft animal; animals are not modelled", alt.tag));
         }
         let mut frame = LaFrame::new(cls);
         if c.patient.iter().any(|k| k == "plot") {
-            frame.patient = Some(LaRef::Plot(TargetRef::Place(here)));
+            let plot = TargetRef::Place(here);
+            if role_entity(af, Role::Patient).is_some_and(|p| p != plot) {
+                return Err(format!("land_animals.{cls}: the patient named is not the plot the actor stands on"));
+            }
+            frame.patient = Some(LaRef::Plot(plot));
         }
         frame.instrument = role_entity(af, Role::Instrument);
         frame.material = role_entity(af, Role::Material);
@@ -716,7 +729,7 @@ impl<S: EventStore> Engine<S> {
             // The element engine reads the water, ice, snow and ground of a place, its fires and
             // its air supply, none of which the world models.
             k::ELEMENTS => Err(format!("elements.{cls}: water, ice, ground, fires and air of a place are not modelled")),
-            k::LAND => self.land_typed(person, cls, af, facts, step_s),
+            k::LAND => self.land_typed(person, class_key(&af.cls, LAND_NS), af, facts, step_s),
             other => Err(format!("{other}: typed facts of this family are not built")),
         }
     }
@@ -1032,6 +1045,126 @@ mod tests {
         assert!(!e.dispatch_free_in(c, who, &cut, None).done);
         assert_eq!(refused(&e), Some(RefuseReason::ThingNotSeen), "{:?}", e.st.acts.log.last());
         assert_eq!(e.st.items.get(bread), Some(&before));
+    }
+
+    /// A bare-handed person on a field of his site (the street of the derived graph, made a field)
+    /// with his controller, and the plot of the field.
+    fn on_field(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId, TargetRef) {
+        let (mut e, who, c) = bare_handed(seed);
+        let site = e.st.people.get(who).unwrap().core.site;
+        let g = e.graphs.get_mut(&site).unwrap();
+        let field = g.street;
+        g.graph.places.iter_mut().find(|p| p.id == field).unwrap().kind = PlaceKind::Field;
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), field));
+        (e, who, c, TargetRef::Place(field))
+    }
+
+    /// The land frame and facts the world builds for an act, staged by its full class id.
+    fn land_facts(e: &mut Engine<MemStore>, who: PersonId, af: &ActFrame) -> Result<(we_acts_material::land::LaFrame, we_acts_material::land::LaFacts), NotStaged> {
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        match e.material_typed(we_acts_material::common::LAND, who, af, &facts, None)? {
+            Typed::Land { frame, facts, .. } => Ok((frame, facts)),
+            other => panic!("not a land act: {other:?}"),
+        }
+    }
+
+    /// DECISIONS 30 for the land family: a broken spade named as the tool does not plow, and the whole
+    /// stick in the other hand does not take its place. Not named, it is passed over for the stick.
+    #[test]
+    fn a_named_broken_spade_does_not_plow() {
+        use we_acts_material::land::{self, LandStore};
+        let (mut e, who, c, _) = on_field(83);
+        let spade = in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let stick = in_hand(&mut e, who, ItemKind::Misc, "stick", 0.8);
+        let judged = |e: &mut Engine<MemStore>, roles: &[(Role, ItemId)]| {
+            let (frame, facts) = land_facts(e, who, &act("land.plow", roles)).unwrap();
+            land::judge(&frame, &facts, &LandStore::default()).map(|r| r.tool.and_then(|t| t.item)).map_err(|r| r.code)
+        };
+        let named = [(Role::Instrument, spade)];
+        assert_eq!(judged(&mut e, &named), Ok(Some(TargetRef::Item(spade))));
+        e.st.items.get_mut(spade).unwrap().state = ItemState::Broken;
+        assert_eq!(judged(&mut e, &named), Err("no_tool".to_string()));
+        assert_eq!(judged(&mut e, &[]), Ok(Some(TargetRef::Item(stick))));
+
+        // In the world the act is not done and leaves no plot behind.
+        let plow = told(&mut e, c, "land.plow", &named);
+        let r = e.dispatch_free_in(c, who, &plow, None);
+        assert!(!r.done, "{r:?}");
+        assert!(!e.st.acts.log.last().unwrap().ok, "{:?}", e.st.acts.log.last());
+        let land = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        assert_eq!(e.st.acts.family_state.get(&land), None, "the plot is unchanged");
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.typed"), "staged: {:?}", e.st.gaps);
+
+        // In reach but not in the hand it is known as broken too.
+        to_bag(&mut e, who, spade);
+        let (_, facts) = land_facts(&mut e, who, &act("land.plow", &[])).unwrap();
+        let broken = |items: &[land::LaItem]| items.iter().map(|i| (i.id.clone(), i.broken)).collect::<Vec<_>>();
+        assert_eq!(broken(&facts.near), [(TargetRef::Item(spade), true)]);
+        assert_eq!(broken(&facts.held), [(TargetRef::Item(stick), false)]);
+    }
+
+    /// s11 8.4 for the land family: the hand that holds a thing of the act is usable, the hand that
+    /// holds another thing is not. With a spade in one hand and a rope in the other he plows with the
+    /// spade; with seed and a rope he sows the seed he names, and has no hand to sow with otherwise.
+    #[test]
+    fn land_acts_have_the_hands_that_hold_their_things() {
+        use we_acts_material::land::{self, LandStore};
+        let (mut e, who, _, plot) = on_field(84);
+        let rope = in_hand(&mut e, who, ItemKind::Rope, "rope", 1.0);
+        let spade = in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let seed = in_hand(&mut e, who, ItemKind::Misc, "wheat", 1.0);
+        for id in [rope, spade, seed] {
+            e.st.items.get_mut(id).unwrap().grips = 1;
+        }
+        let judged = |e: &mut Engine<MemStore>, cls: &str, roles: &[(Role, ItemId)], store: &LandStore| {
+            let (frame, facts) = land_facts(e, who, &act(cls, roles)).unwrap();
+            (facts.actor.free_hands, land::judge(&frame, &facts, store).map(|_| ()).map_err(|r| r.code))
+        };
+
+        to_bag(&mut e, who, seed);
+        let wild = LandStore::default();
+        assert_eq!(judged(&mut e, "land.plow", &[(Role::Instrument, spade)], &wild), (1, Ok(())));
+        assert_eq!(judged(&mut e, "land.plow", &[], &wild).0, 0);
+
+        to_bag(&mut e, who, spade);
+        e.st.items.get_mut(seed).unwrap().at = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(who) };
+        let mut tilled = LandStore::default();
+        tilled.plot(&plot).tilled = 1.0;
+        assert_eq!(judged(&mut e, "land.sow", &[(Role::Material, seed)], &tilled), (1, Ok(())));
+        assert_eq!(judged(&mut e, "land.sow", &[], &tilled), (0, Err("no_tool".to_string())));
+    }
+
+    /// A plot class works the ground the actor stands on. Another thing named as its patient is not
+    /// replaced by the plot: the act is not staged.
+    #[test]
+    fn a_named_patient_is_not_replaced_by_the_plot() {
+        let (mut e, who, _, plot) = on_field(85);
+        let spade = in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let bread = in_hand(&mut e, who, ItemKind::Food, "bread", 0.5);
+        let mut af = act("land.plow", &[(Role::Instrument, spade), (Role::Patient, bread)]);
+        let why = land_facts(&mut e, who, &af).unwrap_err();
+        assert!(why.contains("not the plot"), "{why}");
+        af.roles.insert(Role::Patient, RoleFill::Entity(plot.clone()));
+        let (frame, _) = land_facts(&mut e, who, &af).unwrap();
+        assert_eq!(frame.patient, Some(we_acts_material::land::LaRef::Plot(plot)));
+    }
+
+    /// The land family has the air and the rain of the place of the actor: rain falls on the field,
+    /// not on a threshing floor under a roof, where the air is that of the dwelling.
+    #[test]
+    fn rain_does_not_fall_on_a_threshing_floor_indoors() {
+        let mut cfg = EngineConfig::bare();
+        cfg.bare_weather.as_mut().unwrap().precip_mm_h = 2.0;
+        let (mut e, who) = world(86, cfg);
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, open) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+        for (at, indoors, rain) in [(open, false, 2.0), (home, true, 0.0)] {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), at));
+            let (_, facts) = land_facts(&mut e, who, &act("land.thresh", &[])).unwrap();
+            assert_eq!((facts.place.rain_mm, facts.place.snow_mm), (rain, 0.0), "indoors {indoors}");
+            assert_eq!(facts.place.t_c, e.act_air(who, indoors).unwrap().0, "indoors {indoors}");
+        }
     }
 
     /// Raw meat thawed over a lit torch is still raw, with the risk of raw meat.

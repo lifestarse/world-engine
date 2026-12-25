@@ -13,6 +13,8 @@ fn call(port: &str, cls: &str, prim: &str, roles: &[(&str, TargetRef)]) -> PortC
         family: crate::common::ELEMENTS.into(),
         port: port.into(),
         cls: cls.into(),
+        actor: ActorId::Person(PersonId(1)),
+        place: None,
         n: 0,
         primitive: prim.into(),
         roles: roles.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
@@ -149,4 +151,64 @@ fn real_kindle_outcome_runs_through_dispatch_and_is_deterministic() {
     // the state survives JSON
     let j = serde_json::to_string(&p).unwrap();
     assert_eq!(serde_json::from_str::<LocalPorts>(&j).unwrap(), p);
+}
+
+#[test]
+fn calls_of_two_actors_do_not_share_a_state() {
+    let place = |n: u64| Some(TargetRef::Place(we_core::id::PlaceId(n)));
+    let by = |mut c: PortCall, who: u64, at: u64| {
+        c.actor = ActorId::Person(PersonId(who));
+        c.place = place(at);
+        c
+    };
+    let mut p = LocalPorts::default();
+    // Branches of the place: no thing is named, each fire belongs to its place.
+    let kindle = call("fire.kindle", "el.kindle", "ignite", &[]);
+    p.call(&by(kindle.clone(), 1, 4));
+    p.call(&by(kindle, 2, 5));
+    assert!(p.fires["a4"].lit && p.fires["a5"].lit);
+    // Each puts out the fire of the place he is at.
+    assert!(p.call(&by(call("fire.quench", "el.extinguish", "extinguish", &[]), 2, 5)).ok);
+    assert!(p.fires["a4"].lit && !p.fires["a5"].burning());
+    // Each dries himself.
+    p.wet.extend(["p1".to_string(), "p2".to_string()]);
+    let r = p.call(&by(call("water.dry", "el.dry", "dry", &[]), 2, 5));
+    assert_eq!(r.effects[0].0, "p2");
+    assert!(p.wet.contains("p1") && !p.wet.contains("p2"));
+    p.call(&by(call("water.break_ice", "el.break_ice", "break", &[]), 1, 6));
+    assert!(p.ice_holes.contains("a6"));
+}
+
+#[test]
+fn a_kettle_named_by_nobody_boils_on_the_fire_of_the_facts() {
+    let mut f = ElFacts::human(ActorId::Person(PersonId(1)));
+    let mut kettle = ElItem::of(item(2), "kettle", Some("container"), 1.0);
+    kettle.fill_water_kg = Some(1.0);
+    f.held.push(kettle);
+    f.fires.push(crate::elements::ElFire { id: item(5), lit: true, smoulder: false, dist_m: Some(1.0) });
+    let fr = ElFrame::new("boil");
+    let r = judge(&fr, &f).unwrap();
+    let o = outcome(&fr, &r, Some(Degree::Success), &f).unwrap();
+    let mut p = LocalPorts::new(20.0);
+    // Two fires burn: only the bound roles tell which one heats the kettle.
+    for n in [5, 6] {
+        p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(n))]));
+    }
+    p.water_l.insert("t2".into(), 1.0);
+    let replies = crate::elements::dispatch(&mut [&mut p], &o.port_calls);
+    assert!(replies.iter().all(|r| r.ok), "{replies:?}");
+    assert!(p.boiled.contains("t2"), "{p:?}");
+}
+
+#[test]
+fn a_drain_without_a_vessel_digs_its_channel() {
+    // el.drain bails with `pour`; without a vessel its plan has one `dig` step and no `pour`.
+    let mut p = LocalPorts::default();
+    assert!(p.call(&call("water.drain", "el.drain", "grasp", &[])).effects.is_empty());
+    assert!(p.works.is_empty());
+    for prim in ["dig", "pour"] {
+        let before = p.works.values().map(|w| w.drained_l).sum::<f64>();
+        assert!(p.call(&call("water.drain", "el.drain", prim, &[])).ok);
+        assert!(p.works.values().map(|w| w.drained_l).sum::<f64>() > before, "{prim}");
+    }
 }

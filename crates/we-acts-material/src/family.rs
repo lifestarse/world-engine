@@ -301,7 +301,9 @@ impl MaterialFamily {
     }
 
     /// [NEW] Stage typed facts for the next act of 'typed.actor()' in class 'cls'. Refused when the
-    /// class is not this family's or the payload belongs to another family. A second stage for the
+    /// class is not this family's or the payload belongs to another family, and while the stored
+    /// family state is one that did not decode: 'ActFamily::state' then gives that stored value
+    /// back, so what the act wrote to the empty store would be lost. A second stage for the
     /// same actor and class replaces the first. The act number comes with the outcome hook, so the
     /// dice, 'MadeKey.n' and the wound n of the staged act are those of 'ActLogEntry.n'.
     pub fn stage(&self, cls: &ClassId, typed: Typed) -> Result<(), String> {
@@ -310,6 +312,9 @@ impl MaterialFamily {
         }
         if typed.family() != self.id.as_str() {
             return Err(format!("{} facts staged on {}", typed.family(), self.id));
+        }
+        if lock(&self.undecoded).is_some() {
+            return Err(format!("{}: the stored land store does not decode", self.id));
         }
         lock(&self.stage).insert((cls.clone(), typed.actor()), Staged { typed });
         Ok(())
@@ -392,8 +397,9 @@ impl MaterialFamily {
         lock(&self.land).clone()
     }
 
-    /// Replace the land store (a loaded save).
+    /// Replace the land store (a loaded save). A stored state that did not decode is given up for it.
     pub fn set_land_store(&self, store: crate::land::LandStore) {
+        *lock(&self.undecoded) = None;
         *lock(&self.land) = store;
     }
 
@@ -454,7 +460,8 @@ impl MaterialFamily {
     }
 
     /// Resolve a staged act, act number 'n': family outcome, lowered effects to 'out' (time is already
-    /// charged by the pipeline), the rest kept as a residue. An act the family engine cannot resolve has no effects
+    /// charged by the pipeline), the rest kept as a residue. For LAND_ANIMALS the state, thing, move and owner
+    /// effects of the core outcome give way to those of the land engine. An act the family engine cannot resolve has no effects
     /// and is kept as a 'StageError'. The staging is consumed.
     fn staged_outcome(&self, plan: &Plan, degree: Degree, s: Staged, n: u64, out: &mut Vec<ActEffect>) {
         let me = s.typed.actor();
@@ -475,6 +482,16 @@ impl MaterialFamily {
                 return;
             }
         };
+        if self.id.as_str() == LAND {
+            // What the primitives alone would do to the things is not what field work does to them: a
+            // guided spade is not led, thrown seed is sown and not dropped, cut corn is made below.
+            out.retain(|e| {
+                !matches!(
+                    e,
+                    ActEffect::StateChange { .. } | ActEffect::Made { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } | ActEffect::Obligation { .. }
+                )
+            });
+        }
         let l = lower_all(&effects, n, me);
         out.extend(l.act.into_iter().filter(|e| !matches!(e, ActEffect::Time { .. })));
         if !l.rest.is_empty() {
@@ -689,6 +706,12 @@ impl ActFamily for MaterialFamily {
         }
         Some(r)
     }
+    /// LAND_ANIMALS judges a staged act itself: its steps are written for a plot ("control the plough", "deform
+    /// the ground"), and neither the plot nor a guided plough is a thing whose props the core primitives could
+    /// ask for. The land engine has judged tools, hands, light, ground and crop on typed facts.
+    fn judges_alone(&self, plan: &Plan, facts: &Facts) -> bool {
+        self.id.as_str() == LAND && self.find_staged(plan, facts).is_some()
+    }
     fn cost_extra(&self, plan: &Plan, facts: &Facts, base_s: f64) -> f64 {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return base_s };
         if let Some(s) = self.find_staged(plan, facts) {
@@ -765,7 +788,8 @@ impl ActFamily for MaterialFamily {
         }
     }
     /// LAND_ANIMALS: the stored land store (NULL = empty). A stored state that does not decode
-    /// is a fault: the adapter runs on an empty store and gives the stored value back unchanged.
+    /// is a fault: the adapter gives the stored value back unchanged, and until a state that decodes
+    /// is loaded it stages no act ('stage') and ticks no day ('daily').
     fn load_state(&self, state: &we_contracts::simple::SimpleValue) {
         if self.id.as_str() != LAND {
             return;
@@ -787,7 +811,8 @@ impl ActFamily for MaterialFamily {
     /// LAND_ANIMALS: the land tick up to the day ('daily_to'), with the day weather of the world
     /// and the hour of 'ctx.now'. An empty store has nothing to tick and stays empty (its
     /// state NULL), so a world that never used the land saves as before; its first tick after
-    /// use starts at that day.
+    /// use starts at that day. A stored state that did not decode is not ticked either: the store
+    /// here is not the world's.
     fn daily(&self, ctx: &we_acts::DailyCtx<'_>) {
         if self.id.as_str() != LAND || lock(&self.undecoded).is_some() || self.land_is_empty() {
             return;

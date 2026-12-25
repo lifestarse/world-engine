@@ -406,3 +406,211 @@ fn port_call_shape() {
     assert_eq!(c.tool.as_deref(), Some("dig_shovel"));
     assert!(c.seconds.unwrap() > 0.0);
 }
+
+// ---- open roles are bound to the things the judge found (REQ-ACTS-MAT-ELEM) ----
+
+fn thing(n: u64) -> TargetRef {
+    TargetRef::Item(ItemId(n))
+}
+fn a_fire(n: u64, lit: bool, dist_m: Option<f64>) -> ElFire {
+    ElFire { id: thing(n), lit, smoulder: !lit, dist_m }
+}
+fn named(class: &str, roles: &[(&str, u64)]) -> ElFrame {
+    let mut fr = ElFrame::new(class);
+    fr.roles.extend(roles.iter().map(|(r, n)| (r.to_string(), thing(*n))));
+    fr
+}
+fn role_of(class: &str, f: &ElFacts, role: &str) -> Option<TargetRef> {
+    bind(&ElFrame::new(class), f).roles.get(role).cloned()
+}
+/// The calls of an unnamed or partly named act that succeeds.
+fn calls(fr: &ElFrame, f: &ElFacts) -> Vec<PortCall> {
+    let r = judge(fr, f).unwrap();
+    outcome(fr, &r, Some(Degree::Success), f).unwrap().port_calls
+}
+fn step(cs: &[PortCall], prim: &str) -> PortCall {
+    cs.iter().find(|c| c.primitive == prim).cloned().unwrap()
+}
+
+#[test]
+fn kindle_calls_name_the_fuel_the_flint_the_actor_and_the_place() {
+    let mut f = at("yard");
+    f.at = Some(TargetRef::Place(we_core::id::PlaceId(4)));
+    f.held = vec![item(1, "firewood"), item(2, "flint_steel")];
+    let cs = calls(&ElFrame::new("kindle"), &f);
+    assert!(cs.iter().all(|c| c.actor == me() && c.place == f.at), "{cs:?}");
+    let ignite = step(&cs, "ignite");
+    assert_eq!(ignite.roles, BTreeMap::from([("patient".to_string(), thing(1)), ("instrument".to_string(), thing(2))]));
+    assert_eq!(ignite.method.as_deref(), Some("igniter"));
+}
+
+#[test]
+fn a_named_role_is_kept_and_its_thing_is_not_used_twice() {
+    let mut f = at("yard");
+    f.held = vec![item(1, "firewood"), item(2, "flint_steel"), item(3, "billet")];
+    let ignite = step(&calls(&named("kindle", &[("material", 3)]), &f), "ignite");
+    assert_eq!((&ignite.roles["patient"], &ignite.roles["instrument"]), (&thing(3), &thing(2)));
+    // Pouring into the first pot takes the water from the second.
+    let mut g = ElFacts::human(me());
+    for n in [1, 2] {
+        let mut pot = kit(n, "small_pot", "container");
+        pot.fill_water_kg = Some(1.0);
+        g.held.push(pot);
+    }
+    let pour = step(&calls(&named("pour", &[("destination", 1)]), &g), "pour");
+    assert_eq!((&pour.roles["source"], &pour.roles["destination"]), (&thing(2), &thing(1)));
+}
+
+#[test]
+fn the_fire_is_the_nearest_lit_one_and_smouldering_only_where_the_class_allows() {
+    let mut f = ElFacts::human(me());
+    f.held.push(item(1, "firewood"));
+    f.fires = vec![a_fire(10, true, Some(3.0)), a_fire(11, true, Some(1.0)), a_fire(12, false, Some(0.5)), a_fire(13, true, None)];
+    assert_eq!(step(&calls(&ElFrame::new("extinguish"), &f), "extinguish").roles["patient"], thing(11));
+    assert_eq!(role_of("feed", &f, "destination"), Some(thing(11)));
+    // Without the lit ones the coals can be fanned and put out, but nothing can be fed or boiled.
+    f.fires.retain(|x| !x.lit);
+    assert_eq!(role_of("extinguish", &f, "patient"), Some(thing(12)));
+    assert_eq!(role_of("fan", &f, "patient"), Some(thing(12)));
+    assert_eq!(role_of("feed", &f, "destination"), None);
+    // Coals at hand come before a fire across the yard.
+    f.fires.push(a_fire(10, true, Some(30.0)));
+    assert_eq!(role_of("fan", &f, "patient"), Some(thing(12)));
+    // A pinned actor has no fire out of his reach, just as the judge says.
+    assert_eq!(role_of("feed", &f, "destination"), Some(thing(10)));
+    f.pinned = true;
+    assert_eq!(role_of("feed", &f, "destination"), None);
+    assert_eq!(judge(&ElFrame::new("feed"), &f).unwrap_err().code, "no_fire_lit");
+}
+
+#[test]
+fn a_role_with_nothing_to_bind_stays_open() {
+    // Friction with the branches of the forest: no entity for the fuel nor for the flame.
+    let f = at("forest");
+    let ignite = step(&calls(&ElFrame::new("kindle"), &f), "ignite");
+    assert!(ignite.roles.is_empty(), "{ignite:?}");
+    assert_eq!((ignite.method.as_deref(), ignite.place), (Some("friction"), None));
+    // Bare hands dig, and what to set on fire is not guessed.
+    assert_eq!(bind(&ElFrame::new("dig_pit"), &f).roles, BTreeMap::new());
+    let mut g = at("yard");
+    g.held = vec![item(1, "firewood"), item(2, "matches")];
+    assert_eq!(bind(&ElFrame::new("set_fire"), &g), named("set_fire", &[("instrument", 2)]));
+    // A burning log is not the fuel for its own fire.
+    let mut h = at("yard");
+    h.near.push(item(5, "firewood"));
+    h.fires.push(a_fire(5, true, Some(1.0)));
+    assert_eq!(bind(&ElFrame::new("feed"), &h), named("feed", &[("destination", 5)]));
+}
+
+#[test]
+fn a_flame_at_hand_comes_before_the_flint_as_in_the_cost() {
+    let mut f = at("yard");
+    f.held = vec![item(1, "paper"), item(2, "flint_steel"), item(3, "firewood")];
+    f.fires.push(a_fire(9, true, Some(1.0)));
+    assert_eq!(cost(&ElFrame::new("kindle"), &f).method.as_deref(), Some("flame_at_hand"));
+    assert_eq!(role_of("kindle", &f, "instrument"), Some(thing(9)));
+    let mut torch = item(4, "torch");
+    torch.lit = true;
+    f.held.push(torch);
+    assert_eq!(role_of("kindle", &f, "instrument"), Some(thing(4)));
+    // Firewood is burned before paper, paper when there is nothing else.
+    assert_eq!(role_of("kindle", &f, "material"), Some(thing(3)));
+    f.held.remove(2);
+    assert_eq!(role_of("kindle", &f, "material"), Some(thing(1)));
+}
+
+#[test]
+fn vessels_are_bound_by_what_they_do() {
+    // Boil: the kettle with the water, not the empty mug before it.
+    let mut f = ElFacts::human(me());
+    f.held = vec![kit(1, "mug", "container"), kit(2, "kettle", "container")];
+    f.held[1].fill_water_kg = Some(1.0);
+    f.fires.push(a_fire(9, true, Some(1.0)));
+    let heat = step(&calls(&ElFrame::new("boil"), &f), "heat");
+    assert_eq!((&heat.roles["patient"], &heat.roles["instrument"]), (&thing(2), &thing(9)));
+    assert_eq!(role_of("boil", &f, "instrument"), Some(thing(2)));
+    // "Boil the mug": the thing named is the vessel.
+    assert_eq!(bind(&named("boil", &[("patient", 1)]), &f).roles["instrument"], thing(1));
+    // The empty kettle gets its water by the scoop step.
+    f.held = vec![kit(2, "kettle", "container")];
+    f.water_near = Some("stream".into());
+    let cs = calls(&ElFrame::new("boil"), &f);
+    assert_eq!((cs[0].manner.as_deref(), &cs[0].roles["destination"]), (Some("scoop"), &thing(2)));
+    assert_eq!(step(&cs, "heat").roles["patient"], thing(2));
+    // Draw water: into the flask.
+    f.held = vec![item(3, "blanket"), kit(4, "flask", "container")];
+    let scoop = step(&calls(&ElFrame::new("draw_water"), &f), "place");
+    assert_eq!(scoop.roles, BTreeMap::from([("destination".to_string(), thing(4))]));
+    // Drain: with the largest vessel, the one the time is counted for.
+    f.standing_water = true;
+    f.held = vec![kit(5, "small_pot", "container"), kit(6, "bucket", "container")];
+    f.held[0].cap_kg = Some(1.0);
+    f.held[1].cap_kg = Some(10.0);
+    assert_eq!(cost(&ElFrame::new("drain"), &f).seconds, Some(30.0));
+    assert_eq!(step(&calls(&ElFrame::new("drain"), &f), "pour").roles["source"], thing(6));
+}
+
+#[test]
+fn the_tool_bound_is_the_tool_the_cost_counts() {
+    let mut f = at("field");
+    f.at = Some(TargetRef::Place(we_core::id::PlaceId(4)));
+    f.ice = true;
+    f.held = vec![item(1, "stick"), item(2, "axe"), item(3, "spade")];
+    let dig = step(&calls(&ElFrame::new("dig_ditch"), &f), "dig");
+    assert_eq!(dig.tool.as_deref(), Some("dig_shovel"));
+    assert_eq!((&dig.roles["instrument"], Some(&dig.roles["patient"])), (&thing(3), f.at.as_ref()));
+    let ice = step(&calls(&ElFrame::new("break_ice"), &f), "break");
+    assert_eq!((ice.tool.as_deref(), &ice.roles), (Some("ice_tool"), &BTreeMap::from([("instrument".to_string(), thing(2))])));
+    // A tarp shelter is built of the sheet, cut with the blade.
+    let mut g = at("yard");
+    g.held = vec![item(1, "blanket"), item(2, "knife")];
+    assert_eq!(cost(&ElFrame::new("build_shelter"), &g).method.as_deref(), Some("sheet_tarp"));
+    assert_eq!(bind(&ElFrame::new("build_shelter"), &g), named("build_shelter", &[("material", 1), ("instrument", 2)]));
+}
+
+#[test]
+fn only_the_wet_thing_that_is_worn_is_taken_off_to_dry() {
+    let mut f = ElFacts::human(me());
+    let mut cloak = item(1, "cloak");
+    cloak.worn = true;
+    let mut sack = item(2, "sack");
+    sack.wet = true;
+    f.held = vec![cloak, sack];
+    let prims = |f: &ElFacts| plan_of(&ElFrame::new("dry"), f, None).into_iter().map(|s| s.prim).collect::<Vec<_>>();
+    assert_eq!(role_of("dry", &f, "patient"), Some(thing(2)));
+    assert!(!prims(&f).contains(&"doff".to_string()), "{:?}", prims(&f));
+    f.held[0].wet = true;
+    assert_eq!(role_of("dry", &f, "patient"), Some(thing(1)));
+    assert!(prims(&f).contains(&"doff".to_string()), "{:?}", prims(&f));
+    // The cloak on the shoulders is not used to smother a fire; a blanket is.
+    f.fires.push(a_fire(9, true, Some(1.0)));
+    assert_eq!(role_of("extinguish", &f, "instrument"), None);
+    f.near.push(item(3, "blanket"));
+    assert_eq!(role_of("extinguish", &f, "instrument"), Some(thing(3)));
+}
+
+/// For every class: only roles its plan takes are filled, only with things of the facts, and a bound
+/// frame binds to itself.
+#[test]
+fn binding_is_closed_for_every_class() {
+    let mut f = at("forest");
+    f.at = Some(TargetRef::Place(we_core::id::PlaceId(4)));
+    f.ice = true;
+    f.standing_water = true;
+    f.held = ["firewood", "flint_steel", "water", "axe", "torch", "snow", "blanket"].iter().zip(1..).map(|(s, n)| item(n, s)).collect();
+    f.held[4].lit = true;
+    f.held[6].wet = true;
+    f.near = ["spade", "clay_pot", "flask", "portion"].iter().zip(20..).map(|(s, n)| item(n, s)).collect();
+    f.fires = vec![a_fire(40, true, Some(1.0)), a_fire(41, false, Some(2.0))];
+    let known: Vec<TargetRef> = f.held.iter().chain(&f.near).map(|i| i.id.clone()).chain(f.fires.iter().map(|x| x.id.clone())).chain(f.at.clone()).chain([TargetRef::Actor(me())]).collect();
+    for (k, c) in &data().classes {
+        let b = bind(&ElFrame::new(k), &f);
+        for (r, id) in &b.roles {
+            assert!(c.plan.iter().any(|s| s.roles.values().any(|x| x == r)), "{k}: {r} is no role of the plan");
+            assert!(known.contains(id), "{k}: {r} = {id:?}");
+        }
+        assert_eq!(bind(&b, &f), b, "{k}");
+    }
+    assert_eq!(role_of("wallow", &f, "actor"), Some(TargetRef::Actor(me())));
+    assert_eq!(bind(&ElFrame::new("no_such_class"), &f), ElFrame::new("no_such_class"));
+}

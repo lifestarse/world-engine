@@ -49,7 +49,7 @@ pub use catalog::{beast_caps, human_caps, ActsCatalog, ClassDef, CoreData, Famil
 pub use cost::{duration_class, plan_met, plan_seconds, step_seconds};
 pub use error::CatalogError;
 pub use events::ActEvent;
-pub use judge::{judge, judge_step, judge_with, quals, ActRuling, JudgeRules, Offence};
+pub use judge::{judge, judge_family_plan, judge_step, judge_with, quals, ActRuling, JudgeRules, Offence};
 pub use notice::{noticed, notices, signature, ActSignature, NoticeRec, ObserverView};
 pub use offer::{offer, offer_default, OfferRow, OfferUtility, PlainUtility};
 pub use outcome::{body_wound, lower, outcome, ActEffect, ActResult, ActWound, MadeKey, OutcomeCtx, Severity, WoundSite};

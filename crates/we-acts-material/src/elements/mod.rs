@@ -5,11 +5,13 @@
 //! 'PortCall' and return a 'PortReply'. Duration of energy-type work is decided by the port via
 //! physics (heat needed / fire power).
 
+pub mod bind;
 pub mod data;
 pub mod ports;
 #[cfg(test)]
 mod tests;
 
+pub use bind::bind;
 pub use data::{data, ElClass, Physics};
 
 use crate::common::*;
@@ -101,6 +103,10 @@ impl ElItem {
     }
     fn water(&self) -> bool {
         self.tags.contains("water") || self.fill_water_kg.is_some_and(|k| k > 0.0)
+    }
+    /// kg of water one dip of the vessel takes.
+    fn dip_kg(&self) -> f64 {
+        self.cap_kg.unwrap_or(if self.kg > 0.0 { self.kg } else { 1.0 })
     }
 }
 
@@ -374,6 +380,17 @@ pub fn shelter_kinds(f: &ElFacts) -> Vec<&'static str> {
         .collect()
 }
 
+/// The shelter an act builds: the kind its manner names when it is feasible here, else the first feasible.
+fn shelter_method(fr: &ElFrame, f: &ElFacts) -> Option<String> {
+    let kinds = shelter_kinds(f);
+    fr.manner.clone().filter(|m| kinds.contains(&m.as_str())).or_else(|| kinds.first().map(|s| s.to_string()))
+}
+
+/// Whether a drain bails (a vessel is at hand) or digs a channel.
+fn has_bail(f: &ElFacts) -> bool {
+    f.any_tag("bail") || f.any_tag("container")
+}
+
 /// A typed intent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ElFrame {
@@ -496,8 +513,10 @@ pub fn need(n: &str, c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Result<(), &'sta
     }
 }
 
-/// judge(frame, facts) (s12 3.5.2): needs by stage Body -> Things -> Place; first failure wins.
+/// judge(frame, facts) (s12 3.5.2): needs by stage Body -> Things -> Place; first failure wins. The
+/// open roles are bound first ('bind').
 pub fn judge(fr: &ElFrame, f: &ElFacts) -> Result<ElRuling, FamRefusal> {
+    let fr = &bind(fr, f);
     let c = data().classes.get(&fr.class).ok_or_else(|| refuse("unclear"))?;
     for stage in [Stage::Body, Stage::Things, Stage::Place] {
         for n in c.needs.iter().filter(|n| stage_of(n) == stage) {
@@ -531,8 +550,12 @@ pub struct ElStep {
     pub port: Option<String>,
 }
 
-/// plan_of(frame, facts): manner filters, release and scoop steps.
+/// plan_of(frame, facts): manner filters, release and scoop steps. The open roles are bound first.
 pub fn plan_of(fr: &ElFrame, f: &ElFacts, port: Option<&str>) -> Vec<ElStep> {
+    plan_bound(&bind(fr, f), f, port)
+}
+
+fn plan_bound(fr: &ElFrame, f: &ElFacts, port: Option<&str>) -> Vec<ElStep> {
     let Some(c) = data().classes.get(&fr.class) else { return Vec::new() };
     let mut steps: Vec<(String, BTreeMap<String, String>, Option<String>)> = Vec::new();
     if c.species.hands > 0 && f.hands_free < c.species.hands && !f.held.is_empty() {
@@ -541,8 +564,8 @@ pub fn plan_of(fr: &ElFrame, f: &ElFacts, port: Option<&str>) -> Vec<ElStep> {
     if c.key == "el.boil" && !f.water_held() {
         steps.push(("place".into(), [("patient".to_string(), "water".to_string()), ("destination".to_string(), "instrument".to_string())].into_iter().collect(), Some("scoop".into())));
     }
-    let has_bail = f.any_tag("bail") || f.any_tag("container");
-    let worn = fr.roles.contains_key("patient") && f.held.iter().chain(&f.near).any(|i| i.worn);
+    let has_bail = has_bail(f);
+    let worn = fr.roles.get("patient").is_some_and(|p| f.all().any(|i| i.worn && i.id == *p));
     for s in &c.plan {
         let keep = match s.manner.as_deref() {
             Some("if_worn_and_hands") | Some("if_doffed") => worn && f.abilities.hands >= 1,
@@ -578,8 +601,12 @@ fn mult(w: &data::WorkDef, cond: &BTreeSet<&str>) -> f64 {
     w.mult.iter().filter(|(k, _)| cond.contains(k.as_str())).map(|(_, m)| *m).product()
 }
 
-/// cost(frame, facts) (s12 3.5.2).
+/// cost(frame, facts) (s12 3.5.2). The open roles are bound first.
 pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
+    cost_bound(&bind(fr, f), f)
+}
+
+fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
     let d = data();
     let Some(c) = d.classes.get(&fr.class) else { return ElCost { seconds: None, open: false, port_decides: false, method: None, tool: None, met: "stand".into(), met_detail: None, process: false } };
     let w = &d.world.work[&c.work];
@@ -605,10 +632,7 @@ pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
                     }
                     .to_string(),
                 ),
-                "build_shelter" => {
-                    let kinds = shelter_kinds(f);
-                    fr.manner.clone().filter(|m| kinds.contains(&m.as_str())).or_else(|| kinds.first().map(|s| s.to_string()))
-                }
+                "build_shelter" => shelter_method(fr, f),
                 _ => None,
             };
             let m = m.or_else(|| w.default.clone());
@@ -649,7 +673,7 @@ pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
             tool = Some(t.to_string());
         }
         "bail" => {
-            let cap = f.held.iter().filter(|i| i.has("bail") || i.has("container") || i.has("water_holder")).map(|i| i.cap_kg.unwrap_or(if i.kg > 0.0 { i.kg } else { 1.0 })).fold(0.0, f64::max);
+            let cap = f.held.iter().filter(|i| i.has("bail") || i.has("container") || i.has("water_holder")).map(ElItem::dip_kg).fold(0.0, f64::max);
             if cap > 0.0 {
                 let kg = fr.amount.or(w.default_kg).unwrap_or(50.0);
                 seconds = Some(r1(kg / cap * w.dip_s.unwrap_or(6.0) / hand));
@@ -717,6 +741,10 @@ pub struct PortCall {
     pub family: String,
     pub port: String,
     pub cls: String,
+    /// Who acts: one pass over deferred effects runs the calls of several actors.
+    pub actor: we_core::id::ActorId,
+    /// Where the act was done; a long act lands there even when the actor has left (None = unknown).
+    pub place: Option<EntityId>,
     pub n: usize,
     pub primitive: String,
     pub roles: BTreeMap<String, EntityId>,
@@ -797,15 +825,17 @@ fn traces_left(table: &BTreeMap<String, data::TraceDef>, c: &ElClass, grade: ElG
         .collect()
 }
 
-/// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls.
+/// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls. The open roles
+/// are bound first, so the calls name the things the act was judged with.
 pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) -> Result<ElOutcome, String> {
     let d = data();
+    let fr = &bind(fr, f);
     let c = d.classes.get(&fr.class).ok_or("unknown class")?;
     let grade = match degree {
         None => r.cap.unwrap_or(ElGrade::Full),
         Some(dg) => grade_of(dg, r.cap)?,
     };
-    let cst = cost(fr, f);
+    let cst = cost_bound(fr, f);
     let mut effects = Vec::new();
     if let Some(s) = cst.seconds {
         effects.push(MatEffect::Time { who: f.actor, seconds: s });
@@ -821,12 +851,14 @@ pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) 
     }
     let mut port_calls = Vec::new();
     if let Some(port) = &r.port {
-        for st in plan_of(fr, f, Some(port)) {
+        for st in plan_bound(fr, f, Some(port)) {
             let roles = st.roles.iter().filter_map(|(pr, frole)| fr.roles.get(frole).map(|id| (pr.clone(), id.clone()))).collect();
             port_calls.push(PortCall {
                 family: ELEMENTS.into(),
                 port: port.clone(),
                 cls: c.key.clone(),
+                actor: f.actor,
+                place: f.at.clone(),
                 n: st.n,
                 primitive: st.prim,
                 roles,

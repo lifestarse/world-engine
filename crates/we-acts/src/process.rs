@@ -58,6 +58,10 @@ pub struct Process {
     /// Offences tagged when it started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quals: Vec<Offence>,
+    /// \[NEW\] The family judged the plan itself when it started ('ActFamily::judges_alone'); the
+    /// re-check while it runs asks the core judge no more than the start did (DECISIONS 31).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 impl Process {
@@ -65,7 +69,7 @@ impl Process {
     #[allow(clippy::too_many_arguments)]
     pub fn start(id: ProcessId, actor: ActorId, plan: Plan, need_s: f64, place: Option<PlaceId>, effects: Vec<ActEffect>, family: FamilyId, data: SimpleValue, now: Instant) -> Process {
         let need_s = if need_s.is_finite() { need_s.max(0.0) } else { 0.0 };
-        Process { id, actor, plan, need_s, done_s: 0.0, place, effects, state: ProcState::Going, family, data, started_at: now, wall_s: 0.0, degree: None, feel: Feel::Done, n: 0, met: None, quals: Vec::new() }
+        Process { id, actor, plan, need_s, done_s: 0.0, place, effects, state: ProcState::Going, family, data, started_at: now, wall_s: 0.0, degree: None, feel: Feel::Done, n: 0, met: None, quals: Vec::new(), alone: false }
     }
     /// Advance by 'seconds' at a tempo (floored at 0.05). Returns true when the process has just finished.
     pub fn advance(&mut self, seconds: f64, tempo: f64) -> bool {

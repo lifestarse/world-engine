@@ -1,11 +1,13 @@
 //! The family dispatcher and registry (w2 3.14): one catalogue over the twelve act families,
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
+mod elements;
 mod residue;
 mod social;
 mod typed;
 #[cfg(test)]
 mod tests_typed;
 
+pub use elements::{ActFire, ElementStore, HeldWater, PlaceWorks};
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
 pub use typed::{spoiled_from, SUN_LUX};
 
@@ -985,12 +987,14 @@ impl<S: EventStore> Engine<S> {
     /// runs for the day that starts (the land store grows its plots and springs its traps,
     /// `ActFamily::daily`, with the day weather of the world), traces past their life are
     /// dropped, the log of the day that ended is closed (only the rows of long acts still going
-    /// stay) and its time use is logged as one world event when anything was done. The food
-    /// states of things that are gone go too: the sync of a person's gear with the item registry
-    /// removes items without an act.
+    /// stay) and its time use is logged as one world event when anything was done. The fires that
+    /// acts lit burn down to the new day. The food states and the water of things that are gone
+    /// go too: the sync of a person's gear with the item registry removes items without an act.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64) {
+        self.burn_elements(at);
         let items = &self.st.items;
         self.acts_ext.food.retain(|id, _| items.get(*id).is_some());
+        self.acts_ext.elements.retain_items(|id| items.get(id).is_some());
         let acts = Arc::clone(&self.acts);
         match acts.registry.families() {
             Ok(fams) => {

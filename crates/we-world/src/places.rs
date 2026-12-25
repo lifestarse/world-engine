@@ -6,8 +6,8 @@
 //! is identical after a reload and grows deterministically when residents materialise.
 //!
 //! Layout: one street; one dwelling per address behind a door; one workplace per occupation; a
-//! market; a water place when the site record says there is open water. Areas are per-capita
-//! floor norms marked \[unverified\].
+//! market; a water place when the site record says there is open water; the field of the settlement,
+//! where land is worked (DECISIONS 32). Areas are per-capita floor norms marked \[unverified\].
 use std::collections::BTreeMap;
 use we_contracts::keys::PropKey;
 use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
@@ -31,6 +31,10 @@ pub const STREET_M2: f64 = 900.0;
 pub const MARKET_M2: f64 = 400.0;
 /// Water place (bank and shallows), m2 \[unverified\].
 pub const WATER_M2: f64 = 400.0;
+/// The field of a settlement, m2 (one hectare) \[unverified\].
+pub const FIELD_M2: f64 = 10_000.0;
+/// Road from the street to the field, m \[unverified\].
+pub const FIELD_ROAD_M: f64 = 300.0;
 
 /// The derived graph of one site with its key index.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -226,6 +230,28 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             work_of.insert(*pid, id);
         }
     }
+    // Last, so that the order of the other places and links is the one they had without it.
+    let field = place_id(seed, site, "field");
+    add(
+        &mut places,
+        "field".into(),
+        place(
+            field,
+            PlaceKind::Field,
+            "field",
+            we_space::graph::light_of(PlaceKind::Field),
+            PlaceMedium::Land,
+            FIELD_M2,
+            tag("field"),
+        ),
+    );
+    links.push(Link {
+        a: street,
+        b: field,
+        kind: LinkKind::Road,
+        length_m: Some(FIELD_ROAD_M),
+        door_id: None,
+    });
     let graph = PlaceGraph {
         seed,
         settlement: site,
@@ -341,7 +367,23 @@ mod tests {
             nth: 0,
         };
         let empty = site_graph(&st, other, false);
-        assert_eq!(empty.graph.places.len(), 2);
+        assert_eq!(empty.keys.keys().collect::<Vec<_>>(), ["field", "market", "street"]);
+        assert_eq!(empty.graph.places.len(), 3);
         assert!(empty.home_of.is_empty());
+    }
+
+    #[test]
+    fn every_site_has_a_field_on_a_road() {
+        let st = state(3);
+        for water in [false, true] {
+            let g = site_graph(&st, genesis::BARE_SITE, water);
+            let f = g.keys["field"];
+            let p = g.place(f).unwrap();
+            assert_eq!((p.kind, p.medium), (PlaceKind::Field, PlaceMedium::Land));
+            assert!(!g.indoors(f));
+            assert_eq!(g.neighbours(f), [(g.street, LinkKind::Road)]);
+            // It comes last: the other places keep their order.
+            assert_eq!(g.graph.places.last().unwrap().id, f);
+        }
     }
 }

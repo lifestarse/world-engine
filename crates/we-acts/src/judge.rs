@@ -316,10 +316,8 @@ impl NeedCtx<'_> {
         }
     }
 
-    /// Judge the step at 'index' of the plan (the steps of a plan follow the template of its class).
-    fn step(&self, index: usize, step: &Step) -> Result<StepOk, StepNo> {
-        let def = self.cat.prim(step.prim);
-        let from = self.cat.class(&self.plan.frame.cls).and_then(|c| c.plan.get(index)).map(|t| &t.bind);
+    /// Species and body gate of a step: who can do the primitive at all.
+    fn gate(&self, step: &Step) -> Result<(), StepNo> {
         let b = &self.facts.body;
         if !self.cat.species_allowed(step.prim, &self.facts.species) {
             return Err(no(RefuseReason::SpeciesCannot, None));
@@ -327,9 +325,17 @@ impl NeedCtx<'_> {
         if step.prim != Prim::Sleep && (!b.conscious || b.asleep) {
             return Err(no(RefuseReason::BodyDown, None));
         }
-        if b.tired >= 4 && matches!(def.group, PrimGroup::Body | PrimGroup::Matter) {
+        if b.tired >= 4 && matches!(self.cat.prim(step.prim).group, PrimGroup::Body | PrimGroup::Matter) {
             return Err(no(RefuseReason::BodyTired, None));
         }
+        Ok(())
+    }
+
+    /// Judge the step at 'index' of the plan (the steps of a plan follow the template of its class).
+    fn step(&self, index: usize, step: &Step) -> Result<StepOk, StepNo> {
+        self.gate(step)?;
+        let def = self.cat.prim(step.prim);
+        let from = self.cat.class(&self.plan.frame.cls).and_then(|c| c.plan.get(index)).map(|t| &t.bind);
         let mut bind = BTreeMap::new();
         let mut shift = 0;
         for need in &def.needs {
@@ -403,6 +409,28 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
     out.difficulty = if hardest.0.is_some() { hardest.1 } else { Difficulty::Average };
     out.quals = quals(cat, plan, facts, rules);
     out
+}
+
+/// \[NEW\] The core part of the judgement of a plan that its family judges itself
+/// ('ActFamily::judges_alone', DECISIONS 31): the species and body gate of every step, and every thing the
+/// frame names is perceived and in reach. The needs of the primitives are left to the family. Offences are
+/// tagged as in 'judge_with'.
+pub fn judge_family_plan(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) -> ActRuling {
+    let ctx = NeedCtx { cat, facts, plan, rules };
+    for (i, step) in plan.steps.iter().enumerate() {
+        if let Err(n) = ctx.gate(step) {
+            return ActRuling { attempt: n.attempt, failed_step: Some(i), ..ActRuling::refuse(n.reason, n.role) };
+        }
+    }
+    for (role, fill) in &plan.frame.roles {
+        let RoleFill::Entity(id) = fill else { continue };
+        match facts.entity(id) {
+            None => return ActRuling::refuse(RefuseReason::ThingNotSeen, Some(*role)),
+            Some(e) if !(e.reach || e.held) => return ActRuling::refuse(RefuseReason::ThingNoReach, Some(*role)),
+            Some(_) => {}
+        }
+    }
+    ActRuling { quals: quals(cat, plan, facts, rules), ..ActRuling::allow() }
 }
 
 /// The offence a primitive can be: `OFFENCE_OF` of s11 3.5, plus `wear`, which s11 does not list (DECISIONS.md 28).
