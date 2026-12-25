@@ -1386,9 +1386,6 @@ mod tests {
                 let home = st.people.get(pid).and_then(|p| p.ext.home).expect("home");
                 let to = we_contracts::effect::Location { place: home, pos: None };
                 apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(pid), to }], None, back).expect("move");
-                // the plans jump over a skip (`daily::rollup`)
-                let old = core::mem::replace(&mut st.people.get_mut(pid).expect("p").plan.busy_until, back.minute().0);
-                st.schedule_wake(pid, Some(old));
             }
             let mut ev = Vec::new();
             for m in steps {
@@ -1401,6 +1398,9 @@ mod tests {
             let (long, ev, back) = run(seed, &[600]);
             let mut free: BTreeMap<ActorId, Instant> = BTreeMap::new();
             for e in &ev {
+                if let SimEvent::Action { actor, verb, start, .. } = e {
+                    assert!(*start >= back, "seed {seed}: {actor:?} starts {verb:?} at {start:?}, before the return at {back:?}");
+                }
                 let SimEvent::Action { actor, verb, done: true, start, end, .. } = e else { continue };
                 assert!(free.get(actor).is_none_or(|t| start >= t), "seed {seed}: {actor:?} starts {verb:?} at {start:?}, busy until {:?}", free.get(actor));
                 free.insert(*actor, *end);

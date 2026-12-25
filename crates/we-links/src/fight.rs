@@ -649,8 +649,8 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             ev = ev.on(Target::Actor(t));
         }
         out.push(ev);
-        // A death the fight dealt itself (shock, a choke, cold) says of what. A `died` row without a
-        // cause only notices a death; the fight does not mark the actor dead for it.
+        // A death the fight can explain (shock, a choke, cold, heat) says of what. A `died` row without
+        // a cause makes no `Death` event: the world then asks the body, and notes a gap if it is silent.
         if e.code.as_str() == we_fight::codes::Code::Died.key() {
             if let Some(cause) = e.data.get().get("cause").and_then(|v| v.as_str()) {
                 out.push(SceneEvent::new(SceneEventKind::Death { cause: DeathCause::Other(cause.to_string()) }, e.actor, s.moment));
@@ -956,6 +956,17 @@ mod tests {
         assert_eq!(answer.gap().map(|g| g.code.as_str()), Some("fight.morale.save"));
     }
 
+    /// Who died in the events of a moment, and of what.
+    fn deaths(events: &[SceneEvent]) -> Vec<(Option<ActorId>, DeathCause)> {
+        events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                SceneEventKind::Death { cause } => Some((e.actor, cause.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Review pass 4: a choke held longer than a body bears kills, and the scene is told of what.
     #[test]
     fn a_choke_that_kills_is_a_death_with_its_cause() {
@@ -973,15 +984,26 @@ mod tests {
         let keep = MoveKind::Keep.move_key().as_str().to_string();
         m.insert(holder, crate::scene::MoveRec { fight: Some(keep), target: Target::Actor(held), ..Default::default() });
         let ev = run_moment(&mut s, &m);
-        let deaths: Vec<_> = ev
-            .iter()
-            .filter_map(|e| match &e.kind {
-                SceneEventKind::Death { cause } => Some((e.actor, cause.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(deaths, vec![(Some(held), DeathCause::Other("asphyxia".to_string()))], "{ev:?}");
+        assert_eq!(deaths(&ev), vec![(Some(held), DeathCause::Other("asphyxia".to_string()))], "{ev:?}");
         assert!(!s.actors[&held].alive);
+    }
+
+    /// A fighter whose core falls below the line of death by cold dies of what the body model calls
+    /// it (`we_body::DeathCause::Hypothermia`), not of the name of the fight phase that noticed it.
+    #[test]
+    fn a_death_by_cold_in_a_fight_is_hypothermia() {
+        use we_fight::kernel::{CORE_C, DEATH_CORE_C};
+        let mut s = scene("cold_death");
+        s.step_s = 3600.0;
+        add_side(&mut s, 1, 5.0, 5.0, 1);
+        let cold = add_side(&mut s, 2, 15.0, 5.0, 2);
+        s.actor_mut(cold).unwrap().sheet.conditions.insert(ConditionKey::new(CORE_C).unwrap(), SheetCondition { level: 1, until_s: Some(DEATH_CORE_C + 0.5) });
+        assert!(open_fight(&mut s));
+        // `open_fight` leaves the air of the fight's body env unset, so the test sets it
+        s.fight.as_mut().unwrap().env.body.air_c = Some(-30.0);
+        let ev = run_moment(&mut s, &Moves::new());
+        assert_eq!(deaths(&ev), vec![(Some(cold), DeathCause::Other("hypothermia".to_string()))], "{ev:?}");
+        assert!(!s.actors[&cold].alive);
     }
 
     /// Every gap event of a fight moment is noted: about what it names, else about its actor, else

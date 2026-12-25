@@ -1444,6 +1444,56 @@ mod tests {
         assert!(survivors > 0, "somebody lives through both quakes");
     }
 
+    /// A panic of the last night of a long skip is no reason to flee in the hours before it: the
+    /// personal clocks go along with the skip (`we_sim::daily::advance_timed`), so nobody acts them
+    /// out again. A near skip settles that night itself, a far one leaves it to the next advance.
+    #[test]
+    fn a_panic_inside_a_long_skip_is_not_fled_from_in_the_hours_before_it() {
+        for (days, far) in [(45, false), (2200, true)] {
+            let mut afraid = 0;
+            for seed in 74..80 {
+                let case = format!("seed {seed}, {days} days");
+                let mut e = bare(seed, 8);
+                let site = e.info.home_site;
+                let clock = e.st.sites.get(site).expect("home site").clock(e.st.epoch);
+                let end = e.st.now.saturating_add(Span::std_days(days));
+                // the last local day that ends inside the skip
+                let night = clock.local(end).day.0 - clock.local(e.st.now).day.0 - 1;
+                quakes(&mut e, &[night]);
+                e.advance(Span::std_days(days)).expect("skip");
+                let back = e.st.now;
+                assert_eq!(back, end, "{case}");
+                let skips = e.god().events_of::<WorldEvent>().expect("events");
+                assert!(skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: f, .. } if *f == far)), "{case}");
+                assert_eq!(e.st.sites.get(site).expect("home site").lod, Lod::Active, "{case}");
+                for pid in e.st.residents(site) {
+                    let busy = e.st.people.get(pid).expect("resident").plan.busy_until;
+                    assert!(busy >= back.minute().0, "{case}: {pid:?} would act again from {busy} on");
+                }
+
+                e.advance(Span::minutes(600)).expect("advance");
+                let mut acted = 0;
+                for ev in e.god().events_of::<SimEvent>().expect("events") {
+                    let SimEvent::Action { actor, verb, start, .. } = ev else {
+                        continue;
+                    };
+                    assert!(start >= back, "{case}: {actor:?} starts {verb:?} at {start:?}, before the return at {back:?}");
+                    acted += 1;
+                }
+                assert!(acted > 0, "{case}: life goes on");
+                // The stored anchor, read after the advance that settles the night of a far skip.
+                afraid += e
+                    .st
+                    .residents(site)
+                    .into_iter()
+                    .filter_map(|p| e.st.people.get(p))
+                    .filter(|p| p.mind.fear.v >= e.or.mind.morale.flee_threshold)
+                    .count();
+            }
+            assert!(afraid > 0, "{days} days: nobody panicked, the test shows nothing");
+        }
+    }
+
     /// The place graphs follow the homes at every midnight of a long skip, not only at its start and
     /// end. Penniless brothers of a rich head live in houses of their own and go hungry, until a quake
     /// inside the skip brings every house down and the head takes them in. A purse is shared under one

@@ -336,4 +336,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
 - The `.y1` windows of matrix.json contain a long skip of up to 400 days. It now runs in slices of a standard day
   with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
   run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts
-  from the `.y1` state and can move with them.
+  from the `.y1` state and can move with them. The people of a site out of focus also carry other clocks now:
+  `plan.busy_until`, the anchors of their needs and the agenda go along with every advance, not only with a fold
+  (`daily::pass_off_screen`), so any key whose window has a Background or Statistical site with people moves, and
+  after a skip the NPCs of the home site act from its end on instead of acting the skipped hours out again.

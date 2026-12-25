@@ -70,7 +70,7 @@ Upstream API changes we-fight would like. Each has a local workaround already in
 - The fight passes two transient sheet markers to `env_advance`: `head_under` (the actor is Under in water) and `airway_shut` (a holder keeps a body hold on a captive who is prone or held from behind, which is a [NEW] choke). The port removes both from the sheet it returns. A real contract field, such as `env_advance(.., airway: Airway{Open, Water, Compressed})`, would replace them.
 - A body-port `Death` (cold, heat, asphyxia) has no FightStatus. The fight records it as the sheet condition `dead` and sets `Out`. Asking for `FightStatus::Dead` (or for `vital_status` to read the port's own death) would remove this workaround.
 - The heat balance in KernelPorts is local to we-fight, a one-node Gagge-style model in `kernel::heat_balance`. we-checks has a cold model but no heat model. Asking we-checks for `heat_state(body, HeatExposure{air_c, rh, wind, radiant_w_m2, clo, met, hours, start_c})` to mirror `cold_state`.
-- New fight code `choked` (70 codes now). Body events now carry a `cause` (`heat` or `asphyxia`), which the `fainted` and `died` events pass on in `data.cause`.
+- New fight code `choked` (70 codes now). Body events now carry a `cause` (`asphyxia`, `heatstroke` or `hypothermia`, named as in `we_body::DeathCause`), which the `fainted` and `died` events pass on in `data.cause`. A `died` event whose body event has no cause carries none.
 
 ## Pass 5 (review fixes)
 

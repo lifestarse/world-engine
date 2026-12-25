@@ -761,13 +761,41 @@ pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
             continue;
         }
         p.cursor = p.cursor.max(to);
-        let old = p.plan.busy_until;
-        if old < to.minute().0 {
-            p.plan.busy_until = to.minute().0;
-            st.schedule_wake(pid, Some(old));
-        }
+        pass_off_screen(st, pid, to);
     }
     out
+}
+
+/// \[NEW\] The hours up to `to` went by for a person without a decision of the NPC loop: a fold, or a
+/// slice in which the site was not Active. The personal clock (`plan.busy_until`) moves up to `to`, so
+/// these hours are never acted out again when the site returns to focus: their days are settled, and a
+/// panic of their last night would be read in every one of them. An action that ends later goes on. The
+/// anchors of the needs move by the same minutes: off screen the person was fed, watered and slept
+/// (w1 3.15 e), so nobody comes back with the hunger of the whole skip. Whom a scene holds lives these
+/// hours in it: the scene gives the clock back at the release.
+fn pass_off_screen(st: &mut WorldState, pid: PersonId, to: Instant) {
+    let to = to.minute().0;
+    let Some(p) = st.people.get_mut(pid) else { return };
+    let old = p.plan.busy_until;
+    if !p.core.alive || p.scene_held.is_some() || old >= to {
+        return;
+    }
+    p.plan.busy_until = to;
+    let x = &mut p.ext;
+    for anchor in [&mut x.last_meal, &mut x.last_drink, &mut x.woke, &mut x.last_wash, &mut x.last_talk] {
+        *anchor += to - old;
+    }
+    st.schedule_wake(pid, Some(old));
+}
+
+/// `pass_off_screen` for everybody whose site the NPC loop does not run (Background, Statistical), at
+/// the world clock. It depends only on the clock, so not on how an advance is split.
+fn pass_unwatched(st: &mut WorldState) {
+    let now = st.now;
+    let ids: Vec<PersonId> = st.people.iter().filter(|(_, p)| st.sites.get(p.core.site).is_some_and(|s| s.lod < Lod::Active)).map(|(id, _)| id).collect();
+    for pid in ids {
+        pass_off_screen(st, pid, now);
+    }
 }
 
 /// Advances the world clock to `until` without scenes (ARCHITECTURE.md 7.2 steps 1-2): NPC turns
@@ -823,7 +851,8 @@ pub fn fold_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec
 /// `advance` with the instant of every event \[NEW\] (requests/we-world.md item 2: events used to
 /// be stamped with the end of the call, a whole year in a long skip). After the fold, and before any
 /// NPC turn, it settles the local days a site missed up to the clock; their events keep the instants
-/// of their days.
+/// of their days. The personal clocks of the people nobody simulates in detail go along with the world
+/// clock (`pass_unwatched`), so whoever returns to focus acts from the present on.
 pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, until: Instant) -> SimResult<Vec<(Instant, SimEvent)>> {
     if until < st.now {
         return Err(bad("until", "the clock never moves back"));
@@ -852,6 +881,7 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
         out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
         out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
         st.now = t;
+        pass_unwatched(st);
     }
     Ok(out)
 }
@@ -1044,6 +1074,114 @@ mod wound_id_tests {
                 assert_eq!(now[..open.len()], open[..], "{kind:?}, healed {healed:?}");
                 assert!(!old.contains(&now[open.len()]), "{kind:?}, healed {healed:?}: {now:?} repeats one of {old:?}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod off_screen_clock_tests {
+    use super::*;
+    use crate::action::{NoExecutor, FLEE};
+    use crate::tests::{oracles, site_a, site_b, world};
+    use std::collections::BTreeMap;
+    use we_core::time::Span;
+
+    /// Minutes from the last meal, drink, sleep, wash and talk of the living to their personal clock.
+    fn needs(st: &WorldState) -> BTreeMap<PersonId, [i64; 5]> {
+        let age = |p: &crate::state::Person| [p.ext.last_meal, p.ext.last_drink, p.ext.woke, p.ext.last_wash, p.ext.last_talk].map(|m| p.plan.busy_until - m);
+        st.people.iter().filter(|(_, p)| p.core.alive).map(|(id, p)| (id, age(p))).collect()
+    }
+
+    /// A day in focus, then a skip in the given steps with every site at `lod`.
+    fn skipped(or: &WorldOracles, lod: Lod, steps: &[i64]) -> (WorldState, BTreeMap<PersonId, [i64; 5]>) {
+        let (mut st, _) = world(44, or);
+        advance_minutes(&mut st, or, &mut NoExecutor, 1440).expect("a day in focus");
+        let before = needs(&st);
+        for site in [site_a(), site_b()] {
+            st.set_site_lod(site, lod).expect("lod");
+        }
+        for m in steps {
+            advance_minutes(&mut st, or, &mut NoExecutor, *m).expect("skip");
+        }
+        (st, before)
+    }
+
+    /// The personal clocks go along with a skip, with and without a fold in it. A panic of
+    /// its last night is then no reason to flee in the hours before it, none of which is lived again.
+    #[test]
+    fn who_returns_to_focus_acts_from_the_present_on() {
+        for lod in [Lod::Background, Lod::Statistical] {
+            for max_catchup_days in [5, 400] {
+                let case = format!("{lod:?}, fold beyond {max_catchup_days} days");
+                let mut or = oracles(true);
+                or.cfg.max_catchup_days = max_catchup_days;
+                let (mut st, before) = skipped(&or, lod, &[1440 * 40]);
+                let back = st.now;
+                let after = needs(&st);
+                assert!(after.keys().any(|pid| before.contains_key(pid)), "{case}: somebody lives through the skip");
+                for (pid, ages) in &after {
+                    let p = st.people.get(*pid).expect("p");
+                    assert_eq!(p.plan.busy_until, back.minute().0, "{case}: {pid:?}");
+                    // a child born in the skip has no needs from before it
+                    if let Some(old) = before.get(pid) {
+                        assert_eq!(ages, old, "{case}: {pid:?} was fed and slept off screen");
+                    }
+                    assert!(st.agenda.iter().any(|w| (w.0, w.1, w.2) == (back, crate::state::PHASE_WAKE, pid.0)), "{case}: {pid:?} wakes at the clock");
+                }
+
+                st.set_site_lod(site_a(), Lod::Active).expect("lod");
+                let residents = st.residents(site_a());
+                // a day ago: long gone by now, at its full strength on any older personal clock
+                let night = back.saturating_add(Span::minutes(-1440));
+                crate::hazards::frighten(&mut st, &or, night, "test", residents.iter().map(|p| (*p, 100.0)));
+                for pid in &residents {
+                    let fear = st.people.get(*pid).expect("p").mind.fear.at(night.minute().0, &or.mind.morale);
+                    assert!(fear >= or.mind.morale.flee_threshold, "{case}: {pid:?} {fear}");
+                }
+                let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 1440).expect("advance");
+                let mut acted = 0;
+                for e in &ev {
+                    let SimEvent::Action { actor, verb, start, .. } = e else { continue };
+                    assert!(*start >= back, "{case}: {actor:?} starts {verb:?} at {start:?}, before the return at {back:?}");
+                    assert_ne!(verb.as_str(), FLEE, "{case}: {actor:?} flees from a danger of yesterday");
+                    acted += 1;
+                }
+                assert!(acted > 0, "{case}: life goes on");
+            }
+        }
+    }
+
+    /// Who is held by a scene of a site out of focus is not fed off screen meanwhile (`bodies`), so
+    /// neither the clock nor the needs move.
+    #[test]
+    fn a_person_held_by_a_scene_does_not_pass_the_hours_off_screen() {
+        let or = oracles(true);
+        let (mut st, ids) = world(44, &or);
+        let (held, free) = (ids[0], ids[1]);
+        st.set_site_lod(site_a(), Lod::Background).expect("lod");
+        st.people.get_mut(held).expect("p").scene_held = Some(we_core::id::SceneId(1));
+        let clock = |st: &WorldState, pid: PersonId| {
+            let p = st.people.get(pid).expect("p");
+            (p.plan.busy_until, p.ext.last_meal, p.ext.woke)
+        };
+        let before = clock(&st, held);
+        advance_minutes(&mut st, &or, &mut NoExecutor, 120).expect("advance");
+        assert_eq!(clock(&st, held), before);
+        assert_eq!(clock(&st, free).0, st.now.minute().0);
+    }
+
+    /// The clocks of the people off screen do not depend on how the skip is split (w1 6.1).
+    #[test]
+    fn a_split_skip_brings_the_same_people_back() {
+        let or = oracles(true);
+        for lod in [Lod::Background, Lod::Statistical] {
+            let run = |steps: &[i64]| {
+                let (mut st, _) = skipped(&or, lod, steps);
+                st.set_site_lod(site_a(), Lod::Active).expect("lod");
+                advance_minutes(&mut st, &or, &mut NoExecutor, 600).expect("advance");
+                st.fingerprint().expect("fp")
+            };
+            assert_eq!(run(&[1440 * 20]), run(&[1440 * 5 + 77, 1440 * 15 - 77]), "{lod:?}");
         }
     }
 }
