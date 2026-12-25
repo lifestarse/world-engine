@@ -373,6 +373,45 @@ fn kin_terms_come_from_the_households_and_silence_titles() {
 }
 
 #[test]
+fn the_world_hooks_count_the_hands_of_the_species() {
+    use we_contracts::keys::SpeciesId;
+    let (mut st, _) = world();
+    let sid = site(&mut st, 1, None);
+    let a = person(&mut st, "hook.native", sid);
+    let mut or = WorldOracles::bare();
+    or.model = Some(native_model(&[(78, 0.4), (79, 0.12)]));
+    let no_hands = (Some(0), Err(HookRefusal::NoHands));
+    let hands = (Some(2), Ok(()));
+    // A species the biosphere does not list (99) has human hands.
+    for (species, want) in [(Some(78), hands), (Some(79), no_hands), (Some(99), hands), (None, hands)] {
+        st.people.get_mut(a).unwrap().core.species = species.map(SpeciesId);
+        let cx = WorldActionContext::new(&st, &or, None);
+        assert_eq!((cx.species_hands(a), cx.needs_check(a, None, 1)), want, "{species:?}");
+    }
+}
+
+#[test]
+fn a_scene_has_the_land_law_of_the_state_of_its_settlement() {
+    use we_society::culture::LandLaw;
+    let (mut st, mut data) = world();
+    let sites = [site(&mut st, 1, Some(7)), site(&mut st, 2, Some(8)), site(&mut st, 3, None)];
+    st.sites.get_mut(sites[0]).unwrap().land_law = Some(LandLaw::Feudal);
+    st.sites.get_mut(sites[0]).unwrap().urban = true;
+    // The law of the state; not known yet; no state at all is the communal law.
+    for (i, (sid, law)) in sites.into_iter().zip([Some(LandLaw::Feudal), None, Some(LandLaw::Communal)]).enumerate() {
+        let mut s = scene(&format!("land.{i}"));
+        s.site = Some(sid);
+        begin(&mut s, &mut st, &mut data);
+        assert_eq!(s.society.land_law, law, "{sid:?}");
+        assert_eq!(s.society.urban, sid == sites[0], "{sid:?}");
+    }
+    let mut nowhere = scene("land.nowhere");
+    begin(&mut nowhere, &mut st, &mut data);
+    assert_eq!(nowhere.society.land_law, None);
+    assert!(!nowhere.society.urban);
+}
+
+#[test]
 fn item_ports_move_things_and_report_law_cases() {
     let mut s = scene("items");
     let a = add(&mut s, 1, 5.0, 5.0);

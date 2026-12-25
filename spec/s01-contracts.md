@@ -219,6 +219,8 @@ pub struct PlanetConditions {            // summary of the ONE real planet model
     pub gravity_g: f64, pub pressure_bar: f64, pub o2_bar: f64,
     pub t_surface_k: f64,
     pub sea_fraction: f64, pub land_fraction: f64, pub ice_fraction: f64,   // 0..1
+    pub hydrothermal_vents: bool,        // [NEW] (DECISIONS.md 25) vents under a sea: (plate tectonics or volcanism >= High)
+                                         // and the planet has a sea; caps the tech of aquatic species (s03 3.30, 8.10)
     pub solar_day_h: f64, pub year_days: f64,                               // year_days in Earth days
     pub has_life: bool, pub land_plants: bool,
     pub biosphere_from: Option<CosmicYear>,   // None if no life
@@ -242,8 +244,17 @@ pub struct SpeciesProfile {
     pub communication: Communication,    // speech | song | sign | chemical | radio
     pub lifespan_y: f64, pub maturity_y: f64,
     pub o2_min_bar: f64, pub t_min_c: f64, pub t_max_c: f64, pub p_min_bar: f64, pub p_max_bar: f64,
+    // [NEW] (DECISIONS.md 25) the body facts life and society need, copied from the species record (s03 3.30):
+    pub mass_kg: f64,                    // typical adult body mass, finite and > 0
+    pub sex_system: SexSystem,           // which body sexes the species has
+    pub manipulator: f64,                // manipulator grade (grip, dexterity), 0..1   (s04b C.3.1 step 2)
+    pub tech_cap: u8,                    // highest tech tier the body allows, 0..=16 (TECH_CAP_MAX)   (s04b C.3.1 step 2)
 }
-// fields name..p_max_bar must equal society's SPECIES_KEYS (test)
+// every field is required and unknown keys are rejected (3.1 rule 3); society copies the fields it needs by name, there is no second key list
+
+// [NEW] (DECISIONS.md 25) scale, wire keys = snake_case of the variant ("two", "hermaphrodite", ...). Sexes per system: s03 3.29.
+// BodyDraft.sex stays the two-valued Sex; the species' own sexes fold onto it by index parity (even = female, odd = male).
+pub enum SexSystem { Two, Hermaphrodite, Unisex, Three, Four, Sequential, Swarm, Colony }
 
 pub struct Biosphere {
     pub r#ref: PlanetRef, pub epoch: i64, pub year: CosmicYear,
@@ -1425,26 +1436,39 @@ pub trait PlanetHandle {                         // the real planet surface mode
     fn refine(&self, lat: f64, lon: f64, level: RefineLevel /*City*/, n: u32 /*33*/) -> RefinedPatch;
     fn fingerprint(&self) -> String;
 }
-pub trait PlanetCosmos {
-    fn genesis_world(&self, seed: u64, spec: &GenesisSpec) -> PlanetRef;       // Python first_world (planet_preset)
-    fn planet_ref(&self, seed: u64, path: [i64; 5]) -> PlanetRef;
-    fn planets_of(&self, seed: u64, system: [i64; 4]) -> Vec<PlanetRef>;
-    fn may_host(&self, r: &PlanetRef) -> bool;                                  // cheap; false GUARANTEES no life
-    fn conditions(&self, r: &PlanetRef) -> PlanetConditions;                    // from the one real planet model
-    fn planet(&self, r: &PlanetRef) -> Arc<dyn PlanetHandle>;                   // lazy + cached; same ref => same fingerprint
-    fn tube(&self, q: &TubeQuery) -> Box<dyn Iterator<Item = TubeStar>>;       // see invariants 6.3
+// [NEW] (DECISIONS.md 25) PlanetCosmos and Life are fallible. A port never folds bad input into another value and
+// never panics on it: the caller gets the cause and passes it on.
+pub enum PortError {
+    BadAddress(String),                              // a path outside the address tree
+    ForgedRef,                                       // the planet ref's id does not match its path
+    BadArg(String),                                  // an argument outside its domain (non-finite year, negative age, ...)
+    Unavailable { what: &'static str, reason: String },   // the model behind the port could not build what was asked
+}
+pub type PortResult<T> = Result<T, PortError>;
+pub trait PlanetCosmos {                          // [NEW] PortResult returns (DECISIONS.md 25)
+    // Python first_world (planet_preset). Call it once per service and seed, before any query of the genesis star system, and
+    // again after loading a save: a PlanetRef does not carry the preset.
+    fn genesis_world(&self, seed: u64, spec: &GenesisSpec) -> PortResult<PlanetRef>;
+    fn planet_ref(&self, seed: u64, path: [i64; 5]) -> PortResult<PlanetRef>;          // a path outside the tree is an error
+    fn planets_of(&self, seed: u64, system: [i64; 4]) -> PortResult<Vec<PlanetRef>>;
+    fn may_host(&self, r: &PlanetRef) -> PortResult<bool>;                      // cheap; Ok(false) GUARANTEES no life
+    fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions>;        // from the one real planet model
+    fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>>;       // lazy + cached; same ref => same fingerprint
+    fn tube(&self, q: &TubeQuery) -> Box<dyn Iterator<Item = TubeStar>>;       // see invariants 6.3; Python only, not in the Rust trait (DECISIONS.md 2)
     fn cache_info(&self) -> CacheInfo { planets, limit };
-    fn snapshot_year(&self, r: &PlanetRef) -> CosmicYear;
-    fn window(&self, r: &PlanetRef) -> LifeWindow { minds_from, life_until };   // without surface generation
+    fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear>;
+    fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow { minds_from, life_until }>;   // without surface generation
 }
 pub trait Life {                                  // constructed as Life::new(LifeConfig, placement: Option<PlacementFn>)
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> bool;         // false GUARANTEES no is_human species
-    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> Option<Biosphere>;   // None = no minds
-    fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> Biosphere;
-    fn body_facts(&self, p: &SpeciesProfile, seed: u64, age_years: f64) -> BodyFacts;
-    fn young_body(&self, p: &SpeciesProfile, seed: u64, key: &str) -> BodyDraft;    // deterministic by key
-    fn genesis_body(&self, spec: &GenesisSpec) -> BodyDraft;                    // sex and age strictly from spec
-    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> f64;           // does not affect memory
+    // [NEW] PortResult returns (DECISIONS.md 25); every answer depends only on the config and the arguments, never on earlier calls
+    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;     // Ok(false) GUARANTEES no is_human species
+    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;   // Ok(None) = no minds
+    fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;
+    fn body_facts(&self, p: &SpeciesProfile, seed: u64, age_years: f64) -> PortResult<BodyFacts>;
+    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> PortResult<BodyDraft>;     // deterministic by the stream key
+    // [NEW] p = a species of the genesis biosphere; sex and age strictly from spec when given, else drawn from the stream
+    fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft>;
+    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64>;       // uses p.mass_kg; does not affect memory
 }
 // PlacementFn(seed, ref, epoch, slot, share) -> bool; default uniform.
 pub trait Society {

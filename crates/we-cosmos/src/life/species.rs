@@ -4,6 +4,7 @@
 use super::tables::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use we_contracts::keys::{PropKey, SpeciesId};
 use we_contracts::scales::{Communication, Habitat as ProfileHabitat};
 use we_contracts::world::{PlanetConditions, PlanetRef, SpeciesProfile};
@@ -39,7 +40,7 @@ pub const MIND_WORLDS: f64 = 0.62;
 pub const MIND_EPOCH: f64 = 0.68;
 
 /// Id of the template (human) species. Generated ids never collide with it.
-pub const HUMAN_ID: SpeciesId = SpeciesId(1);
+pub const HUMAN_ID: SpeciesId = we_contracts::keys::HUMAN_SPECIES;
 
 /// Epoch of a year.
 pub fn epoch_of(year: f64) -> i64 {
@@ -198,8 +199,8 @@ pub struct Species {
     pub old_y: f64,
     pub stages: [StageName; 4],
     pub repro: (ReproMode, u32),
+    /// The species' sexes follow from it: [`sexes_of`].
     pub sex_system: SexSystem,
-    pub sexes: Vec<SexName>,
     pub diet: Diet,
     pub social: Social,
     pub fire: bool,
@@ -243,7 +244,6 @@ pub fn human() -> Species {
         stages: [StageName::Child, StageName::Teen, StageName::Adult, StageName::Elder],
         repro: (ReproMode::LiveBirth, 1),
         sex_system: SexSystem::Two,
-        sexes: vec![SexName::Female, SexName::Male],
         diet: Diet::Omnivore,
         social: Social::Communes,
         fire: true,
@@ -259,33 +259,22 @@ pub fn human() -> Species {
     }
 }
 
-/// The template profile: Land, Omnivore, Speech, density 1, lifespan 70, maturity 18,
-/// O2 >= 0.10 bar, -12..38 C, 0.3..3.0 bar.
+/// The shared record of [`human`], built once: read it where no owned copy is needed (a body fact or
+/// a life stage is asked per person).
+pub static HUMAN: LazyLock<Species> = LazyLock::new(human);
+
+/// The shared template profile: the view of [`HUMAN`], the only record of the template's body.
+static HUMAN_PROFILE: LazyLock<SpeciesProfile> = LazyLock::new(|| HUMAN.profile());
+
+/// An owned copy of the template profile.
 pub fn human_profile() -> SpeciesProfile {
-    SpeciesProfile {
-        species_id: HUMAN_ID,
-        is_human: true,
-        solo_mind: true,
-        name: "human".to_string(),
-        habitat: ProfileHabitat::Land,
-        diet: prop("omnivore"),
-        fire: true,
-        density: 1.0,
-        communication: Communication::Speech,
-        lifespan_y: 70.0,
-        maturity_y: 18.0,
-        o2_min_bar: 0.10,
-        t_min_c: -12.0,
-        t_max_c: 38.0,
-        p_min_bar: 0.3,
-        p_max_bar: 3.0,
-    }
+    HUMAN_PROFILE.clone()
 }
 
 /// Is this profile the template? Whole-record equality: a profile that merely claims the flag or
 /// the id (another lifespan, a flipped flag) is not the template (s03 6.5).
 pub fn is_template(p: &SpeciesProfile) -> bool {
-    p.is_human && p.species_id == HUMAN_ID && *p == human_profile()
+    p.is_human && p.species_id == HUMAN_ID && *p == *HUMAN_PROFILE
 }
 
 fn prop(s: &str) -> PropKey {
@@ -315,17 +304,16 @@ pub fn profile_comm(s: Signal) -> Communication {
 }
 
 impl Species {
-    /// The compact profile handed to society (s03 3.31).
+    /// The compact profile handed to society (s03 3.31): a view of this record. Only the climate
+    /// limits are not in the record: a generated species has those of its plan and habitat, the
+    /// template its own (O2 >= 0.10 bar, 0.3..3.0 bar, -12..38 C; s03 3.30).
     pub fn profile(&self) -> SpeciesProfile {
-        if self.template {
-            return human_profile();
-        }
         let row = plan_row(self.plan);
         let habitat = profile_habitat(self.habitat);
-        let (o2, p_min, p_max) = breathing(habitat);
+        let ((o2, p_min, p_max), (t_min, t_max)) = if self.template { ((0.10, 0.3, 3.0), (-12.0, 38.0)) } else { (breathing(habitat), row.temp_c) };
         SpeciesProfile {
             species_id: self.id,
-            is_human: false,
+            is_human: self.template,
             solo_mind: !row.is_collective(),
             name: self.name.clone(),
             habitat,
@@ -336,10 +324,14 @@ impl Species {
             lifespan_y: self.life_y,
             maturity_y: self.adult_y,
             o2_min_bar: o2,
-            t_min_c: row.temp_c.0,
-            t_max_c: row.temp_c.1,
+            t_min_c: t_min,
+            t_max_c: t_max,
             p_min_bar: p_min,
             p_max_bar: p_max,
+            mass_kg: self.mass_kg,
+            sex_system: self.sex_system,
+            manipulator: self.grip,
+            tech_cap: self.tech_cap,
         }
     }
     pub fn has(&self, s: Sense) -> bool {
@@ -389,7 +381,9 @@ pub fn species_id(seed: WorldSeed, world: u64, epoch: i64, slot: u32) -> Species
 }
 
 /// Generate one species (Python species._make). `vents`: the planet has hydrothermal vents an
-/// aquatic species with good grip can use as a heat source (s03 8.10).
+/// aquatic species with good grip can use as a heat source (s03 8.10). They raise its `tech_cap` from 0 to 2,
+/// but are not fire: `fire` stays false, and in the society a species without fire stays Neolithic whatever its
+/// cap (s04b C.5 rule 1, DECISIONS.md 25).
 pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &PlanRow, card: &BioCard, vents: bool) -> Species {
     let k = Stream::root(seed).domain(KIND_DOMAIN).sub((world, epoch, slot));
     let unit = |f: &str| k.unit(f);
@@ -507,7 +501,6 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
         stages: row.stages,
         repro: (mode, litter),
         sex_system,
-        sexes: sex_system.sexes().to_vec(),
         diet,
         social,
         fire,
@@ -527,7 +520,7 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
 pub(crate) mod tests {
     use super::*;
     use we_contracts::validate::Record;
-    use we_contracts::world::CosmicYear;
+    use we_contracts::world::{CosmicYear, TECH_CAP_MAX};
     use we_core::canon::Hash128;
     use we_core::id::PlanetId;
 
@@ -546,6 +539,7 @@ pub(crate) mod tests {
             sea_fraction: 0.7,
             land_fraction: 0.3,
             ice_fraction: 0.05,
+            hydrothermal_vents: false,
             solar_day_h: 24.0,
             year_days: 365.25,
             has_life: true,
@@ -625,9 +619,36 @@ pub(crate) mod tests {
 
     #[test]
     fn template_records() {
-        let h = human();
-        let p = h.profile();
-        assert_eq!(p, human_profile());
+        let p = human_profile();
+        // The published values of the template (s03 3.30).
+        let want = SpeciesProfile {
+            species_id: HUMAN_ID,
+            is_human: true,
+            solo_mind: true,
+            name: "human".to_string(),
+            habitat: ProfileHabitat::Land,
+            diet: prop("omnivore"),
+            fire: true,
+            density: 1.0,
+            communication: Communication::Speech,
+            lifespan_y: 70.0,
+            maturity_y: 18.0,
+            o2_min_bar: 0.10,
+            t_min_c: -12.0,
+            t_max_c: 38.0,
+            p_min_bar: 0.3,
+            p_max_bar: 3.0,
+            mass_kg: 70.0,
+            sex_system: SexSystem::Two,
+            manipulator: 1.0,
+            tech_cap: 16,
+        };
+        assert_eq!(p, want);
+        // The profile is a view of the record, for the template too: changed body data shows in it.
+        let other = Species { mass_kg: 65.0, grip: 0.9, tech_cap: 12, sex_system: SexSystem::Three, life_y: 80.0, adult_y: 20.0, ..human() }.profile();
+        assert_eq!((other.mass_kg, other.manipulator, other.tech_cap, other.sex_system), (65.0, 0.9, 12, SexSystem::Three));
+        assert_eq!((other.lifespan_y, other.maturity_y), (80.0, 20.0));
+        assert!(other.is_human && !is_template(&other));
         assert!(p.check().is_ok());
         assert!(is_template(&p));
         assert!(!is_template(&SpeciesProfile { lifespan_y: 71.0, ..p.clone() }));
@@ -648,9 +669,9 @@ pub(crate) mod tests {
                 assert!(sp.mass_kg > 0.0 && (6.0..=1200.0).contains(&sp.life_y));
                 assert!(sp.teen_y < sp.adult_y && sp.adult_y <= 0.34 * sp.life_y + 0.01 && sp.adult_y < sp.old_y && sp.old_y < sp.life_y);
                 assert!(!sp.comm.is_empty() && sp.comm.iter().all(|s| sp.has(s.sense())));
-                assert!(sp.scene_group >= 2 && sp.tech_cap <= MAX_TECH && sp.speed > 0.0);
+                assert!(sp.scene_group >= 2 && sp.tech_cap <= TECH_CAP_MAX && sp.speed > 0.0);
                 assert!((0.4..=1.8).contains(&sp.growth) && sp.abundance > 0.0);
-                assert!(!sp.sexes.is_empty() && sp.name.len() >= 4);
+                assert!(row.sexes.contains(&sp.sex_system) && !sexes_of(sp.sex_system).is_empty() && sp.name.len() >= 4);
                 if sp.habitat == Habitat::Water {
                     assert!(!sp.fire && sp.tech_cap == 0 && sp.limited(Limit::NoFireUnderwater));
                 }
@@ -663,9 +684,9 @@ pub(crate) mod tests {
                 assert_eq!(p.solo_mind, !row.is_collective());
             }
         }
-        // Vents give aquatic species with grip a cap of 2 (s03 8.10).
+        // Vents give aquatic species with grip a cap of 2 (s03 8.10), but no fire (s04b C.5 rule 1).
         let ceph = make_species(seed, 77, 0, 0, plan_row(BodyPlan::Cephalopod), &card, true);
-        assert!(ceph.tech_cap == 2 && ceph.limited(Limit::VentsOnly));
+        assert!(ceph.tech_cap == 2 && ceph.limited(Limit::VentsOnly) && !ceph.fire);
         let whale = make_species(seed, 77, 0, 0, plan_row(BodyPlan::Cetacean), &card, true);
         assert!(whale.tech_cap == 0 && whale.limited(Limit::NoFineWork));
         // Thin air: no fire on land.

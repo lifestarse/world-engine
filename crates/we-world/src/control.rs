@@ -154,9 +154,8 @@ pub struct Embodiable {
     pub species: Option<SpeciesId>,
     pub site: SiteId,
     pub occupation: Option<String>,
-    /// Life stage by the person's own species (`child`, `teen`, `adult`, `elder`): the
-    /// species' timing from the biosphere, the template human (12 / 18 / 55 years) otherwise
-    /// (requests/we-cli.md: life stage per species).
+    /// Life stage (`child`, `teen`, `adult`, `elder`) on the timing of the person model that gave
+    /// the age, see [`life_stage`].
     #[serde(default)]
     pub life_stage: String,
 }
@@ -164,15 +163,14 @@ pub struct Embodiable {
 /// Names of the four life stages, by `we_cosmos::life::biology::Timing::stage_index`.
 pub const LIFE_STAGES: [&str; 4] = ["child", "teen", "adult", "elder"];
 
-/// Life stage of a person of `species` at `age_y` standard years. The species profile comes
-/// from the world's biosphere; a person without a species, or a species the biosphere does not
-/// list (a bare world), is read as the template human.
-pub fn life_stage(or: &we_sim::oracles::WorldOracles, species: Option<SpeciesId>, age_y: f64) -> &'static str {
-    let profile = species.and_then(|s| or.model.as_ref()?.biosphere.as_ref()?.species(s).cloned());
-    let timing = match profile {
-        Some(p) => we_cosmos::life::service::timing_of(&p),
-        None => we_cosmos::life::biology::Timing::of(&we_cosmos::life::species::human()),
-    };
+/// Life stage of a person at `age_y` standard years, on the timing of the template human
+/// (12 / 18 / 55 years) whatever the person's species: every person of a running world gets its
+/// age, life span, household and fertile years from the human person model (the gap
+/// `world.genesis.species_body`). Read on the timing of a long-lived species, a working parent of
+/// 40 would be a child. The species' own timing belongs here once the person model follows the
+/// species too (requests/we-sim.md item 39).
+pub fn life_stage(age_y: f64) -> &'static str {
+    let timing = we_cosmos::life::biology::Timing::of(&we_cosmos::life::species::HUMAN);
     LIFE_STAGES[timing.stage_index(age_y).min(3)]
 }
 
@@ -206,7 +204,7 @@ impl<S: EventStore> Engine<S> {
                 species: p.core.species,
                 site: p.core.site,
                 occupation: p.core.occupation.clone(),
-                life_stage: life_stage(&self.or, p.core.species, age).to_string(),
+                life_stage: life_stage(age).to_string(),
             });
             if f.limit > 0 && out.len() >= f.limit {
                 break;
@@ -834,5 +832,79 @@ impl<S: EventStore> Engine<S> {
             listeners: there.len() as u32,
             cut,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use we_contracts::genesis::{GenesisSpec, TechTier};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_cosmos::life::service::timing_of;
+
+    /// The stages change exactly at 12, 18 and 55 standard years.
+    #[test]
+    fn life_stages_cover_the_line() {
+        for (age, want) in [
+            (0.0, "child"),
+            (11.9, "child"),
+            (12.0, "teen"),
+            (15.0, "teen"),
+            (17.9, "teen"),
+            (18.0, "adult"),
+            (30.0, "adult"),
+            (54.9, "adult"),
+            (55.0, "elder"),
+            (75.0, "elder"),
+        ] {
+            assert_eq!(life_stage(age), want, "age {age}");
+        }
+    }
+
+    /// Persons of a native species get human ages, so their life stage is read on the human timing:
+    /// in a world led by a species that is not adult at 40, a person of 40 is still an adult.
+    #[test]
+    fn people_of_a_native_species_have_the_life_stage_of_the_model_that_gave_their_age() {
+        // The Neolithic needs no fire: a spec every species can meet.
+        let spec = GenesisSpec { persons: 40, tech: TechTier::Neolithic, ..GenesisSpec::default() };
+        let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
+        let found = (1..=80).map(WorldSeed).find_map(|seed| {
+            let d = crate::genesis::derive(seed, &spec, &cfg).ok()?;
+            let id = d.species?;
+            let timing = timing_of(d.model.as_ref()?.biosphere.as_ref()?.species(id)?);
+            (LIFE_STAGES[timing.stage_index(40.0)] != "adult").then_some((seed, id, timing))
+        });
+        let Some((seed, id, timing)) = found else { panic!("no seed led by a species that is not adult at 40") };
+        let e = Engine::genesis(seed, &spec, cfg, MemStore::new()).unwrap();
+        let people = e.candidates(&BodyFilter::default());
+        let mut moved = 0;
+        for x in &people {
+            assert_eq!(x.species, Some(id));
+            let want = match x.age_years {
+                a if a < 12.0 => "child",
+                a if a < 18.0 => "teen",
+                a if a < 55.0 => "adult",
+                _ => "elder",
+            };
+            assert_eq!(x.life_stage, want, "{x:?}");
+            moved += usize::from(LIFE_STAGES[timing.stage_index(x.age_years)] != want);
+        }
+        // Not vacuous: the timing of the species would give some of these people another stage.
+        assert!(moved > 0, "{timing:?} agrees with the human timing on all of {people:?}");
+        // The head of a household with children at home, aged 30 to 50, is an adult.
+        let heads: Vec<&Embodiable> = people
+            .iter()
+            .filter(|x| {
+                let natural = &e.st.people.get(x.person).unwrap().core.natural;
+                natural.strip_suffix(".head").is_some_and(|hh| {
+                    let kid = format!("{hh}.child.");
+                    e.st.people.iter().any(|(_, p)| p.core.natural.starts_with(&kid))
+                }) && (30.0..=50.0).contains(&x.age_years)
+            })
+            .collect();
+        assert!(!heads.is_empty(), "no parent of 30 to 50 among {people:?}");
+        assert!(heads.iter().all(|x| x.life_stage == "adult"), "{heads:?}");
     }
 }

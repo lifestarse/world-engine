@@ -65,6 +65,11 @@ pub struct LinkConfig {
     /// read by the knowledge link.
     #[serde(skip_serializing_if = "is_default")]
     pub rumor: we_perception::RumorConfig,
+    /// Check rules of the world (we-checks): the improved ones or the Python-parity ones
+    /// (`EngineConfig.python_parity`). The host sets them when it opens a scene; read by the fear
+    /// saves, the fight and the persuasion of a group address.
+    #[serde(skip_serializing_if = "is_default")]
+    pub rules: we_checks::Rules,
 }
 
 /// A default value is left out of the written config (older scene snapshots stay byte-identical).
@@ -100,6 +105,7 @@ impl Default for LinkConfig {
             door_loss_db: crate::perception::DOOR_LOSS_DB,
             perception: we_perception::PerceptionConfig::default(),
             rumor: we_perception::RumorConfig::default(),
+            rules: we_checks::Rules::default(),
         }
     }
 }

@@ -558,6 +558,9 @@ MOUTH_OK  = {Grasp, Release, Carry, Ingest, Groom, BodyContact, Strike, ExertFor
 ANIMAL_OK = {MoveSelf, Posture, Rest, Sleep, Expel, BreatheHold, Perceive, Search, EmitSound, Express, Gesture,
              Wait, KeepDoing, Stop, Recall}
 ```
+[NEW] (DECISIONS.md 25) Rust: for a person of a native species `grip = SpeciesProfile.manipulator`,
+`fine = manipulator >= 0.6` (s03 3.34), `hands = 2` when `manipulator >= 0.25`, else 0 (the profile has no hand count). The other
+abilities are the human default.
 Reference results: abilities {hands 0, grip 0, mouth true} -> available = [move_self, posture, grasp, release, carry,
 exert_force, strike, ingest, expel, breathe_hold, rest, sleep, groom, body_contact, perceive, search, recall, gesture,
 emit_sound, express, wait, keep_doing, stop]. {hands 0, grip 0, mouth false, dig true} -> [move_self, posture, dig, expel,

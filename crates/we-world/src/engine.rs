@@ -22,6 +22,7 @@ use we_contracts::genesis::GenesisSpec;
 use we_contracts::keys::ControllerId;
 use we_core::canon::{self, Hash128, Versions};
 use we_core::event::{Event, Scope};
+use we_core::gap::Gap;
 use we_core::id::{ActorId, EventSeq, PersonId, PlaceId, SceneId, SiteId, WorldSeed};
 use we_core::record::{EventStore, Record, SnapshotWrite, StoreError};
 use we_core::sched::Lod;
@@ -31,10 +32,18 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10).
-// 4 is taken by `names_generator` (r1-names). A branch that changes the saved
-// layout takes the next free number when it merges, even if it also says 4.
-pub const SNAPSHOT_FORMAT: u32 = 4; // names_generator
+/// daily again and is refused. 4 is the `names_generator` layout of the main line: the snapshot
+/// stores `NameService::generator_hash` (s05 8.10). 5 (DECISIONS.md 25): `SocietyScene::refusals`
+/// is keyed by (speaker, hearer, kind), the site and the scene hold the land law of their state,
+/// `WorldState` has lost its own `format`, and a load derives the society again from species profiles
+/// that carry their own grip and tech ceiling, so a format-4 save is refused; the RNG domains
+/// `society.civ.body`, `society.address` and `society.civ.space` of we-society are gone.
+/// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
+/// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
+/// we-core (ARCHITECTURE.md 10.2). This is the only number of the snapshot: it also covers the embedded `WorldState` and
+/// `LinkWorldData` with the tables of the lower crates in them. A branch that changes any of them
+/// takes the next free number when it merges.
+pub const SNAPSHOT_FORMAT: u32 = 5;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,7 +241,7 @@ impl<S: EventStore> Engine<S> {
             return Err(GenesisError::NotEmpty);
         }
         if record.versions()?.is_none() {
-            record.stamp(Versions::current(data_hash()))?;
+            record.stamp(versions())?;
         }
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
@@ -455,6 +464,17 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) {
         let ev = self.st.gap(code, about);
         self.log_sim(ev.into_iter().collect());
+    }
+
+    /// Copies inputs the links missed in a scene (new entries of `Scene.diag`) into the world gaps,
+    /// each once. The scene keeps its own list: the links read it back.
+    pub(crate) fn scene_gaps(&mut self, diag: &[we_links::scene::Diag]) {
+        let evs: Vec<SimEvent> = diag
+            .iter()
+            .filter(|d| d.is_gap())
+            .filter_map(|d| self.st.report_gap(Gap::owned(d.code.clone()).about(&d.subject)))
+            .collect();
+        self.log_sim(evs);
     }
 
     /// Commits pending rows; with `snapshot` also the state (kept = a save point). A failure
@@ -1092,6 +1112,7 @@ impl WorldEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::LoadError;
     use we_core::record::MemStore;
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -1239,5 +1260,59 @@ mod tests {
         assert_eq!(e.head(), head, "a refused rollback writes no row");
         let after = e.record().load_snapshot().expect("current snapshot").expect("written");
         assert!(after == current, "a refused rollback keeps the current snapshot");
+    }
+
+    /// Format 3 is the layout before `names_generator`, format 4 the main line's with it; both have
+    /// other refusal keys and other species ceilings behind their society (DECISIONS.md 25). The
+    /// manifest stamp of such a save is this build's, so the number inside the snapshot refuses it:
+    /// a version mismatch and not damage, whether or not its fields still decode as today's types.
+    #[test]
+    fn snapshots_of_formats_3_and_4_are_refused_by_their_number() {
+        for (format, decodes) in [(3, true), (3, false), (4, true), (4, false)] {
+            let mut e = bare(7, 4);
+            let own = e.snapshot_bytes().expect("snapshot");
+            e.load_snapshot(&own).expect("the engine's own format loads");
+            let mut v: serde_json::Value = canon::from_json_bytes(&own).expect("json");
+            let o = v.as_object_mut().expect("object");
+            o.insert("format".into(), format.into());
+            if format == 3 {
+                o.remove("names_generator").expect("the hash is stored");
+            }
+            if !decodes {
+                o.insert("scenes".into(), "a layout this build cannot read".into());
+            }
+            let old = serde_json::to_vec(&v).expect("bytes");
+            assert_eq!(Snapshot::decode(&old).err(), Some(SnapshotError::Format(format)));
+            let err = e.load_snapshot(&old).expect_err("an old format");
+            assert_eq!(err, format!("snapshot format {format} (engine {SNAPSHOT_FORMAT})"));
+            e.record
+                .commit(Some(SnapshotWrite { bytes: old, keep: false }))
+                .expect("the record takes any snapshot bytes");
+            let store = e.into_store();
+            let refused = [
+                Engine::open(store.clone(), None).err(),
+                Engine::open_read_only(store, None).err(),
+            ];
+            for err in refused {
+                match err {
+                    Some(LoadError::VersionMismatch { save, engine }) => {
+                        assert_eq!(save, format!("snapshot format {format}"));
+                        assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                    }
+                    other => panic!("expected a version mismatch, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// A snapshot of this format that does not decode is damage, never a version mismatch.
+    #[test]
+    fn a_damaged_snapshot_of_this_format_is_no_format_mismatch() {
+        let e = bare(7, 4);
+        let mut v: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        v["scenes"] = "damaged".into();
+        let bytes = serde_json::to_vec(&v).expect("bytes");
+        assert!(matches!(Snapshot::decode(&bytes), Err(SnapshotError::Decode(_))));
     }
 }

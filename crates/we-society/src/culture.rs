@@ -32,18 +32,8 @@ pub enum Rank {
     Prince = 5,
 }
 
-/// Land law of a polity (laws.land).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum LandLaw {
-    #[default]
-    Communal,
-    Feudal,
-    Private,
-}
-
-/// Law code of a polity (laws.code; the contract type of the polity port).
-pub use we_contracts::polity::LawCode;
+/// Land law and law code of a polity (laws.land, laws.code; the contract types of the polity port).
+pub use we_contracts::polity::{LandLaw, LawCode};
 
 /// Conscription law of a polity (laws.conscription).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]

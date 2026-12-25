@@ -141,7 +141,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
 | 12 | `we-fight` | 2 | Resolve one combat moment for all fighters at once (11 phases, 24 moves), behind `FightPorts` | s10 (2.8, 5, 6.3) | core, contracts, checks | 3 000 |
 | 13 | `we-acts` | 2 | Universal action pipeline: 65 primitives, decompose, judge, cost, outcome, processes, traces, notice, offer; `ActFamily` trait | s11 | core, contracts, checks | 3 200 |
-| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, planet, cosmos, names | 7 500 |
+| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, planet, names | 7 500 |
 | 15 | `we-mind` | 3 | Traits, skills, mood, stress, memory of events, morale; wallet, work, household, obligations, exchange, ties, languages, literacy; schedule windows and utility choice | s07 | core, contracts, checks, body, perception | 6 500 |
 | 16 | `we-space` | 3 | Place graph, doors, routing, trips, whereabouts, public places, transport, residents, arena geometry, formations, pursuit, crowds, zones, place view, item registry | s09 (2.1-2.6, 3.0, 3.1, 3.4-3.15, 3.18) | core, contracts, checks, body, environ | 8 000 |
 | 17 | `we-hazards` | 3 | `cataclysm`: lazy tiered schedule of rare disasters, causal chains, point hazard, signs, glacial baseline. `local`: daily settlement hazards, consequence engine, cues. Shared `physics` module | p5, s10 (2.1-2.6, 3, 6.1) | core, contracts, checks, planet, sky, environ | 6 300 |
@@ -206,7 +206,7 @@ we-perception    -> contracts, checks
 we-environ       -> contracts, checks, sky, planet
 we-fight         -> contracts, checks
 we-acts          -> contracts, checks
-we-society       -> contracts, planet, cosmos, names
+we-society       -> contracts, planet, names
 we-mind          -> contracts, checks, body, perception
 we-space         -> contracts, checks, body, environ
 we-hazards       -> contracts, checks, planet, sky, environ
@@ -317,7 +317,7 @@ Mersenne Twister streams, the 3-multiply mixer, SplitMix64).
   PTRS above), gamma, beta, weighted pick, Fisher-Yates shuffle, `die(sides)`.
 * **Domains** are `&'static str` constants named `"<crate>.<purpose>"`; every crate exports
   `pub const DOMAINS: &[Domain]`; a workspace test in `we-world` asserts global uniqueness. Domain names
-  and the key layout of each draw are part of the save format.
+  and the key layout of each draw are part of the save format; 10.2 says which format number a change bumps.
 * `RNG_VERSION` is stored in every save. Changing the encoding, the mixer or a distribution algorithm bumps it.
 * Dice of p6 (`d100`, advantage, initiative) are built on this scheme in `we-checks`; the SHA-256 dice,
   HMAC seals and their golden vectors are not ported.
@@ -1840,13 +1840,23 @@ myworld/
   `LoadError::Drift`. Only the tail logged before the override may diverge. A read-only open writes nothing.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
-* Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
-  `format` bumps on any change of the record layout or of the RNG domain names, next to the engine, RNG and
-  data stamps of `Versions`. The data stamp is bumped by hand (10.1), so it refuses an old save after a table
-  change only if the bump was made; the names generator hash covers the meaning list by content, no
-  other embedded table. Version 1 offers no migration, only a clear refusal:
-  `LoadError::VersionMismatch` naming both sides for the manifest or for another snapshot format,
-  `LoadError::NamesGenerator` naming both hashes for another names generator.
+* Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`
+  (`we_world::engine`), the number stored in the snapshot itself; the manifest `format` (we-core
+  `FORMAT_VERSION`) bumps on any change of the record layout, next to the engine, RNG and data stamps of
+  `Versions`. A change of the RNG domains (a name added to or removed from the draws, or another key layout)
+  bumps one of the two, by the crate that owns the domain: `FORMAT_VERSION` for the domains of we-core (the
+  ids of ledger entities and the root of all streams), `SNAPSHOT_FORMAT` for those of every other crate. Their
+  draws only reach what a load derives again from the seed or replays after the snapshot, and no load, replay or
+  rollback gets there before the number in the snapshot is checked. So the three domains of we-society that
+  DECISIONS.md 25 removes (`society.civ.body`, `society.address`, `society.civ.space`) are covered by
+  `SNAPSHOT_FORMAT` 5, and `FORMAT_VERSION` stays 1. `SNAPSHOT_FORMAT` covers everything the snapshot
+  embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
+  a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
+  it, so a change there bumps both.) The data stamp is bumped by hand (10.1), so it refuses an old save after
+  a table change only if the bump was made; the names generator hash covers the meaning list by content, no
+  other embedded table. Version 1 offers no migration, only a clear refusal: `LoadError::VersionMismatch`
+  naming both sides for the manifest or for another snapshot format, `LoadError::NamesGenerator` naming both
+  hashes for another names generator.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
   without touching hashes, which are always over uncompressed bytes.
 

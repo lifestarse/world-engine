@@ -56,6 +56,9 @@ pub struct RoomFire {
     pub building: BuildingFire,
     pub here: RoomId,
     pub rooms: BTreeMap<PlaceId, RoomId>,
+    /// The ignition of `here` was already reported by the action that lit it (`apply_set`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lit_told: bool,
 }
 
 impl RoomFire {
@@ -243,7 +246,7 @@ pub fn build_room_fire(s: &mut Scene) {
             rooms.insert(pid, rid);
         }
     }
-    s.fire.room = Some(RoomFire { building: b, here, rooms });
+    s.fire.room = Some(RoomFire { building: b, here, rooms, lit_told: false });
 }
 
 /// Ignites the room of the scene place; true if it caught.
@@ -421,12 +424,21 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
             let was_lit = s.fire.fires.get(&FireId::Room).is_some_and(|f| f.lit());
             s.fire.fires.insert(FireId::Room, PlaceFire { body: FireBody::Source(src), at, label: FireLabel::RoomFire, radius_m: radius });
             if !was_lit && q > 0.0 {
-                out.push(SceneEvent::new(SceneEventKind::FireLit { fire: FireId::Room }, None, s.moment).on(Target::House));
+                let told = s.fire.room.as_mut().is_some_and(|rf| std::mem::take(&mut rf.lit_told));
+                if !told {
+                    out.push(SceneEvent::new(SceneEventKind::FireLit { fire: FireId::Room }, None, s.moment).on(Target::House));
+                }
             }
-        } else if let Some(PlaceFire { body: FireBody::Source(src), .. }) = s.fire.fires.get_mut(&FireId::Room) {
-            if src.lit {
-                src.lit = false;
-                out.push(SceneEvent::new(SceneEventKind::FireOut { fire: FireId::Room, cause: FireOutCause::BurntOut }, None, s.moment).on(Target::House));
+        } else {
+            // A fire that went out before it gave heat: the next ignition is a new one.
+            if let Some(rf) = s.fire.room.as_mut() {
+                rf.lit_told = false;
+            }
+            if let Some(PlaceFire { body: FireBody::Source(src), .. }) = s.fire.fires.get_mut(&FireId::Room) {
+                if src.lit {
+                    src.lit = false;
+                    out.push(SceneEvent::new(SceneEventKind::FireOut { fire: FireId::Room, cause: FireOutCause::BurntOut }, None, s.moment).on(Target::House));
+                }
             }
         }
     }
@@ -737,6 +749,9 @@ fn apply_set(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
         Target::House => {
             let at = s.pos(a);
             if ignite_room(s, at) {
+                if let Some(rf) = s.fire.room.as_mut() {
+                    rf.lit_told = true;
+                }
                 ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::FireLit { fire: FireId::Room }), target: Target::House, ..Default::default() }
             } else {
                 ActionResult::refused(PortFail::NoFire)

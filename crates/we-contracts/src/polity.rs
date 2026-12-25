@@ -63,6 +63,12 @@ pub enum SocietyFault {
     /// The planet columns behind the handle are inconsistent (PlanetColumns::errors).
     #[error("planet columns: {0}")]
     Planet(String),
+    /// The targets of the chronicle's space branch could not be listed (s04b C.3.4).
+    #[error("space targets: {0}")]
+    Targets(String),
+    /// The space branch is on but the society was built without a target provider.
+    #[error("the chronicle's space branch needs a target provider")]
+    NoTargetProvider,
     /// A polity query failed (time ran backwards, unknown state or settlement).
     #[error("polity: {0}")]
     Polity(String),
@@ -131,6 +137,8 @@ pub struct MapLore {
     pub history: String,
     /// Where (and why) the history behind this map starts.
     pub origin: Option<HistoryOrigin>,
+    /// The genesis species the home was placed for; None for a map without a home.
+    pub species: Option<SpeciesId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +163,16 @@ pub enum LawCode {
     Custom,
     Written,
     Codified,
+}
+
+/// Land law of a polity (laws.land).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LandLaw {
+    #[default]
+    Communal,
+    Feudal,
+    Private,
 }
 
 /// A place for 'events_for' and 'observe'.
@@ -280,6 +298,8 @@ pub struct PolityCard {
     pub food: f64,
     pub conscription: LevyWay,
     pub law: LawCode,
+    /// Land law (estates exist only under a feudal one, s04b D.1).
+    pub land: LandLaw,
     /// Capital settlement number.
     pub capital: u32,
     pub founded: Year,

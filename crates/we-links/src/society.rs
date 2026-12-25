@@ -1,6 +1,7 @@
 //! Society in the scene (w2 3.10, link_society): orders and morale words (order, hearten, hold, charge,
-//! incite, intimidate), how people are addressed, captives, and at the end the engagement tally and
-//! the law cases.
+//! incite, intimidate), the kin terms of the cast (read only by the query `social::address_form`, which
+//! no part of the running world asks yet: OPEN in requests/we-links.md), captives, and at the end the
+//! engagement tally and the law cases.
 
 use crate::error::LinkResult;
 use crate::geom;
@@ -85,9 +86,11 @@ pub struct SocietyScene {
     /// Fear shift points per person from addresses (0..100 scale, negative = heartened).
     #[serde(with = "we_contracts::validate::pairs")]
     pub fear: BTreeMap<ActorId, f64>,
-    /// Refused exhortations per hearer (repeated addresses wear out).
+    /// Refused addresses: (speaker, hearer, kind) -> how often this hearer refused this kind of
+    /// address from this speaker (repeated addresses wear out). A refusal belongs to one topic and
+    /// one speaker (p6 3.16), so other kinds and other speakers start from 0. No entry = no refusal.
     #[serde(with = "we_contracts::validate::pairs")]
-    pub refusals: BTreeMap<ActorId, u32>,
+    pub refusals: BTreeMap<(ActorId, ActorId, we_society::address::AddressKind), u32>,
     /// Who held position on an order (hold): until the order changes.
     #[serde(with = "we_contracts::validate::pairs")]
     pub holding: BTreeMap<ActorId, bool>,
@@ -100,6 +103,15 @@ pub struct SocietyScene {
     /// Median (reference) monthly income of the scene's settlement for the status rule.
     #[serde(default)]
     pub median_income: Option<f64>,
+    /// Land law of the state the scene's settlement belongs to, for the status rule (s04b D.1:
+    /// estates exist only under feudal law). A settlement of no state has the communal law; None =
+    /// unknown (a gap when a status is asked).
+    #[serde(default)]
+    pub land_law: Option<we_society::culture::LandLaw>,
+    /// The scene's settlement is a town (`SiteState.urban`): under feudal law an occupation without
+    /// an estate of its own is then a townsman's, else a peasant's.
+    #[serde(default)]
+    pub urban: bool,
     /// Wound ids of every actor at scene start (the tally counts only wounds gained since).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub start_wounds: BTreeMap<ActorId, std::collections::BTreeSet<we_contracts::keys::WoundId>>,
@@ -156,8 +168,10 @@ pub fn kin_term(st: &we_sim::WorldState, a: we_core::id::PersonId, b: we_core::i
     None
 }
 
-/// Loads the kin terms between the scene's persons and the settlement's median income from the
-/// world (society scene start).
+/// Loads the kin terms between the scene's persons, the settlement's median income, whether it is a
+/// town (`urban`) and the land law of its state from the world. The society link does it at scene start, after it reset its scene
+/// state, so a call before that is wasted. A host calls it only after it let a person into a running
+/// scene.
 pub fn load_kin(s: &mut Scene, st: &we_sim::WorldState) {
     let ids: Vec<ActorId> = s.actors.keys().copied().collect();
     for a in &ids {
@@ -174,7 +188,10 @@ pub fn load_kin(s: &mut Scene, st: &we_sim::WorldState) {
             }
         }
     }
-    s.society.median_income = s.site.and_then(|site| st.sites.get(site)).map(|x| x.ref_income.0 as f64);
+    let site = s.site.and_then(|site| st.sites.get(site));
+    s.society.median_income = site.map(|x| x.ref_income.0 as f64);
+    s.society.land_law = site.and_then(|x| if x.polity.is_none() { Some(we_society::culture::LandLaw::Communal) } else { x.land_law });
+    s.society.urban = site.is_some_and(|x| x.urban);
 }
 
 /// One deed of the fight that the law may judge (w2 3.9 `LAW_OF_CODE`: hit -> struck, wound ->
@@ -297,20 +314,6 @@ pub fn record_case(s: &Scene, st: &mut we_sim::WorldState, c: &LawCase) -> Optio
     let at = s.start + we_core::time::Span::minutes((c.minute - s.start.minute().0).max(0));
     let raw = we_sim::law::RawCase { at, kind, actor, victim, witnesses: c.witnesses.iter().filter_map(|w| w.person()).collect(), victim_alive, actor_left, self_defence: c.self_defence, at_war_with_victim: at_war };
     we_sim::law::record_offence(st, raw)
-}
-
-/// How a speaker addresses a listener (w2 3.10): by name when known, by rank when above, else plain.
-pub fn address(s: &Scene, speaker: ActorId, listener: ActorId) -> &'static str {
-    let (Some(a), Some(b)) = (s.actor(speaker), s.actor(listener)) else { return "plain" };
-    if b.rank > a.rank {
-        "honorific"
-    } else if a.known.contains_key(&listener) {
-        "name"
-    } else if b.rank + 1 < a.rank {
-        "familiar"
-    } else {
-        "plain"
-    }
 }
 
 fn surrendered(s: &Scene, b: ActorId) -> bool {
@@ -492,7 +495,7 @@ impl Link for SocietyLink {
         for (a, m) in moves {
             // the space and fight links keep a holder in place; the diag records the refused flight
             if (m.verb.as_deref() == Some("flee") || m.fight.as_deref() == Some("flee")) && holds_ground(s, *a) {
-                s.diag.push(crate::scene::Diag { link: LinkId::Society, code: "hold.no_flee".into(), subject: a.to_string() });
+                s.gap(LinkId::Society, "hold.no_flee", a);
             }
             if m.verb.as_deref() == Some("surrender") {
                 out.push(SceneEvent::new(SceneEventKind::Captive { state: "surrendered".into() }, Some(*a), s.moment));
@@ -535,5 +538,29 @@ impl Link for SocietyLink {
             ActionDecl { id: ActionId::CaptiveRelease, offer: Some(offer_mine), apply: apply_release, hidden: false },
         ]);
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{add, scene};
+    use crate::scene::MoveRec;
+
+    #[test]
+    fn a_flight_refused_again_and_again_is_noted_once_per_holder() {
+        let mut s = scene("hold_note");
+        let holders = [add(&mut s, 1, 5.0, 5.0), add(&mut s, 2, 6.0, 5.0)];
+        let free = add(&mut s, 3, 7.0, 5.0);
+        s.society.holding.extend(holders.map(|a| (a, true)));
+        let by_verb = MoveRec { verb: Some("flee".into()), ..Default::default() };
+        let by_fight = MoveRec { fight: Some("flee".into()), ..Default::default() };
+        let moves = Moves::from([(holders[0], by_verb.clone()), (holders[1], by_fight), (free, by_verb)]);
+        for moment in 0..3 {
+            s.moment = moment;
+            SocietyLink.resolve(&mut s, &moves).unwrap();
+        }
+        let noted: Vec<&str> = s.diag.iter().filter(|d| d.code == "hold.no_flee").map(|d| d.subject.as_str()).collect();
+        assert_eq!(noted, holders.map(|a| a.to_string()));
     }
 }

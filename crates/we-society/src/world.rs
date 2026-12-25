@@ -131,6 +131,7 @@ impl From<&StateCard> for we_contracts::polity::PolityCard {
             food: c.food,
             conscription: c.laws.conscription.into(),
             law: c.laws.code,
+            land: c.laws.land,
             capital: c.capital,
             founded: c.founded,
             died: c.died,

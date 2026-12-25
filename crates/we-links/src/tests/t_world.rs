@@ -661,12 +661,15 @@ fn a_scene_actor_is_built_from_a_world_person() {
     let (mut st, _data) = world_with(vec![]);
     let who = st.add_person(&or, we_sim::PersonInit::new("actor.of", site())).unwrap().0;
     {
-        let b = st.people.get_mut(who).unwrap().body.as_mut().expect("a body");
+        let p = st.people.get_mut(who).unwrap();
+        p.econ.income = we_core::units::Money(4_200);
+        let b = p.body.as_mut().expect("a body");
         b.blood.lost_l = 0.4;
         b.pain = 50.0;
     }
     let pos = we_core::geo::Xy::new(4.0, 5.0);
-    let a = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
+    let (a, gap) = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
+    assert_eq!(gap, None);
     let p = st.people.get(who).unwrap();
     let b = p.body.as_ref().unwrap();
     assert_eq!((a.id, a.pos), (we_core::id::ActorId::Person(who), Some(pos)));
@@ -678,7 +681,28 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
     assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
-    assert!(crate::population::actor_of(&st, &or, we_core::id::PersonId(u64::MAX), pos, st.now).is_none());
+    let nobody = we_core::id::PersonId(u64::MAX);
+    assert_eq!(crate::population::actor_of(&st, &or, nobody, pos, st.now), Err(crate::population::ActorError::Unknown(nobody)));
+    // The standing: the monthly income, and the rank in the squad (1 = Ten, 2 = Hundred).
+    assert_eq!((a.income, a.rank), (Some(4_200.0), 0));
+    use we_sim::polity::{Rank, SquadMembership};
+    for (rank, post) in [(Rank::Private, 0), (Rank::Sergeant, 1), (Rank::Captain, 2)] {
+        st.people.get_mut(who).unwrap().ext.squad = Some(SquadMembership { unit: "u.alpha".into(), rank, leader: who, enemy: we_core::id::PolityId(9), kit: false });
+        assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).unwrap().0.rank, post, "{rank:?}");
+    }
+}
+
+#[test]
+fn only_a_missing_input_of_a_scene_is_a_gap_of_the_world() {
+    use crate::ids::LinkId;
+    let mut s = scene("diag_kinds");
+    s.gap(LinkId::Creatures, "beast.wants_fight", "c_1");
+    s.gap(LinkId::Society, "hold.no_flee", "p_1");
+    s.gap(LinkId::Society, "society.order_unheard", "p_1");
+    s.gap(LinkId::Acts, "process.stop_refused", "dig");
+    s.gap(LinkId::Society, "society.address.sheet", "p_1");
+    let gaps: Vec<&str> = s.diag.iter().filter(|d| d.is_gap()).map(|d| d.code.as_str()).collect();
+    assert_eq!(gaps, ["society.address.sheet"]);
 }
 
 #[test]

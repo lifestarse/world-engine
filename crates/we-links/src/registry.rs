@@ -360,7 +360,7 @@ impl LinkRegistry {
     }
 
     /// Scene start in order; on failure at link k, scene_end(None) runs on the links started before k
-    /// (their errors go to the diagnostics), then the original error is returned.
+    /// (their errors go to the diagnostics with the link in the subject), then the original error is returned.
     pub fn scene_start(&self, s: &mut Scene, w: &mut LinkWorld<'_>) -> Result<(), LinkError> {
         let mut started: Vec<LinkId> = Vec::new();
         for l in self.each(Phase::SceneStart) {
@@ -369,7 +369,7 @@ impl LinkRegistry {
                 for id in &started {
                     if let Some(prev) = self.links.get(id) {
                         if let Err(e) = prev.scene_end(s, w, None) {
-                            s.gap(*id, "scene_end", e);
+                            s.gap(*id, "scene_end", format!("{id:?}: {e}"));
                         }
                     }
                 }
@@ -425,7 +425,7 @@ impl LinkRegistry {
         let mut first: Option<LinkError> = None;
         for l in self.each(Phase::End) {
             if let Err(c) = l.scene_end(s, w, log) {
-                s.gap(l.id(), "scene_end", &c);
+                s.gap(l.id(), "scene_end", format!("{:?}: {c}", l.id()));
                 if first.is_none() {
                     first = Some(LinkError::new(l.id(), Point::SceneEnd, c));
                 }

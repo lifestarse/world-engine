@@ -32,6 +32,7 @@ pub fn facts_of(card: &PolityCard) -> PolityFacts {
         conscription: card.conscription,
         guard: guard_of(card.army, card.provinces.len()),
         law: Some(card.law),
+        land: Some(card.land),
         food_months: card.food.is_finite().then_some(card.food),
     }
 }
@@ -96,9 +97,59 @@ mod tests {
     }
 
     #[test]
+    fn the_facts_carry_the_laws_of_the_card() {
+        use we_society::culture::{LandLaw, LawCode};
+        use we_society::culture::Conscription;
+        use we_society::polity::{Gov, Laws};
+        use we_society::world::StateCard;
+        let card = |land| StateCard {
+            id: 3,
+            name: "s".into(),
+            alive: true,
+            gov: Gov::Monarchy,
+            laws: Laws { succession: Gov::Monarchy.succession(), conscription: Conscription::Feudal, code: LawCode::Written, land },
+            tax: 0.1,
+            treasury: 0.0,
+            army: 400.0,
+            stability: 0.5,
+            legitimacy: 0.5,
+            food: 2.5,
+            language: 0,
+            faith: 0,
+            faith_kind: "",
+            factions: vec![],
+            house: 0,
+            currency_name: "c".into(),
+            house_name: "h".into(),
+            capital: 0,
+            capital_name: "k".into(),
+            founded: 0,
+            died: None,
+            cause: None,
+            parent: None,
+            overlord: None,
+            population: 10_000,
+            urban: 0,
+            guard: 0,
+            provinces: vec![0],
+            cells: 1,
+            area_km2: 1.0,
+            vassals: vec![],
+            wars: vec![4],
+            allies: vec![],
+            treaties: vec![],
+            neighbours: vec![4],
+        };
+        for land in [LandLaw::Communal, LandLaw::Feudal, LandLaw::Private] {
+            let f = facts_of(&PolityCard::from(&card(land)));
+            assert_eq!((f.land, f.law, f.conscription), (Some(land), Some(LawCode::Written), LevyWay::Feudal));
+        }
+    }
+
+    #[test]
     fn only_recorded_years_are_answered() {
         let mut t = PolityTimeline::new();
-        let f = PolityFacts { polity: PolityId(3), population: 10_000, army: 400, wars: [PolityId(4)].into(), allies: Default::default(), conscription: LevyWay::Levy, guard: 20, law: None, food_months: None };
+        let f = PolityFacts { polity: PolityId(3), population: 10_000, army: 400, wars: [PolityId(4)].into(), allies: Default::default(), conscription: LevyWay::Levy, guard: 20, law: None, land: None, food_months: None };
         t.insert(120, f.clone());
         assert_eq!(t.facts(PolityId(3), 120), Some(f));
         assert_eq!(t.facts(PolityId(3), 121), None);

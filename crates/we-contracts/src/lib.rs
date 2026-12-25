@@ -39,7 +39,7 @@ mod proptests;
 #[cfg(test)]
 mod port_stubs;
 
-pub use error::{ContractError, ContractResult};
+pub use error::{ContractError, ContractResult, PortError, PortResult};
 pub use validate::{from_value, parse, to_json, Record};
 
 /// RNG domains owned by this crate (none: contracts draw nothing).

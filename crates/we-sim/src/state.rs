@@ -28,8 +28,6 @@ use we_mind::person::money::{Accounts, Stock};
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, MindState, ObligationStore, TieBook};
 
-/// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1").
-pub const SAVE_FORMAT: u32 = 1;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
 
@@ -290,6 +288,9 @@ pub struct SiteState {
     /// Law code of the settlement (we-society culture); None = the customary default.
     #[serde(default)]
     pub law_code: Option<we_society::culture::LawCode>,
+    /// Land law of the settlement's state (we-society culture); None = not known yet.
+    #[serde(default)]
+    pub land_law: Option<we_society::culture::LandLaw>,
     /// Cataclysm nodes acting on this site at the last daily step (p5 8.6), to report each onset once.
     #[serde(default)]
     pub cataclysm_seen: std::collections::BTreeSet<String>,
@@ -350,7 +351,7 @@ impl SiteState {
     }
     /// A site with defaults: Background tier, medieval tech, 24 h day.
     pub fn new(id: SiteId, lat: f64, lon: f64, now: Instant) -> SiteState {
-        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min: 1440, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, patch: None, hazard_site: None, tech_k: None, law_code: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
+        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min: 1440, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
     }
     /// Local clock of the site.
     pub fn clock(&self, epoch: Epoch) -> DayClock {
@@ -366,9 +367,12 @@ pub struct ActState {
 }
 
 /// The world state: plain serde tables, one writer per store (ARCHITECTURE.md 8.2, 8.3).
+///
+/// It has no format number of its own: any change of the layout or meaning of a table here, also of
+/// one that belongs to a lower crate, bumps `we_world::engine::SNAPSHOT_FORMAT`, the number of the
+/// snapshot that holds this state (ARCHITECTURE.md 10.2, DECISIONS.md 25).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WorldState {
-    pub format: u32,
     pub seed: WorldSeed,
     pub now: Instant,
     pub epoch: Epoch,
@@ -434,7 +438,6 @@ impl WorldState {
     /// An empty world at `now`; the epoch is the creation instant (w1 3.1).
     pub fn new(seed: WorldSeed, now: Instant) -> WorldState {
         WorldState {
-            format: SAVE_FORMAT,
             seed,
             now,
             epoch: Epoch::new(now),
@@ -468,15 +471,6 @@ impl WorldState {
         canon::to_canon_bytes(self).map_err(|e| SimError::Snapshot(e.to_string()))
     }
 
-    /// Restores a snapshot; another save format is refused (w1 3.32.1).
-    pub fn restore(bytes: &[u8]) -> SimResult<WorldState> {
-        let st: WorldState = canon::from_json_bytes(bytes).map_err(|e| SimError::Snapshot(e.to_string()))?;
-        if st.format != SAVE_FORMAT {
-            return Err(SimError::Snapshot(format!("format {} is not {}", st.format, SAVE_FORMAT)));
-        }
-        Ok(st)
-    }
-
     /// BLAKE2b-128 of the canonical snapshot (w1 3.32.1).
     pub fn fingerprint(&self) -> SimResult<Hash128> {
         Ok(canon::hash128(&self.snapshot()?))
@@ -484,8 +478,20 @@ impl WorldState {
 
     /// Records a gap once; returns the event the first time.
     pub fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) -> Option<SimEvent> {
-        let text = format!("{code}:{about}");
-        if self.gaps.report(Gap::new(code).about(about)) { Some(SimEvent::Gap { code: text }) } else { None }
+        self.report_gap(Gap::new(code).about(about))
+    }
+
+    /// Records a gap whose code was built at run time (the scene links) once; returns the event the
+    /// first time.
+    pub fn report_gap(&mut self, gap: Gap) -> Option<SimEvent> {
+        if !self.gaps.report(gap.clone()) {
+            return None;
+        }
+        let code = match &gap.subject {
+            Some(about) => format!("{}:{about}", gap.code),
+            None => gap.code.to_string(),
+        };
+        Some(SimEvent::Gap { code })
     }
 
     /// Adds a site (idempotent by id: an existing site is kept).

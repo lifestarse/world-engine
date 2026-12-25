@@ -8,8 +8,8 @@
 //! (world, year) and never on the order of queries.
 
 use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
-use crate::civ::chronicle::{CivEventKind, BIO_EPOCH};
-use crate::civ::space::{SyntheticTargets, TargetProvider};
+use crate::civ::chronicle::{CivEventKind, SpaceTarget, BIO_EPOCH};
+use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
 use crate::geo::{PolityGeo, Reason};
 use crate::hist::{Fill, Hist, HistInput, ShockKind, Year, WINDOW};
@@ -87,6 +87,12 @@ pub enum SocietyError {
     /// The planet behind the handle gave inconsistent columns (PlanetColumns::errors).
     #[error("planet columns: {0}")]
     Planet(String),
+    /// The space-branch target provider could not list the targets (s04b C.3.4).
+    #[error(transparent)]
+    Targets(#[from] crate::civ::space::TargetError),
+    /// The space branch is on but the engine was built without a target provider.
+    #[error("the chronicle's space branch needs a target provider (SocietyEngine::with_targets)")]
+    NoTargetProvider,
 }
 
 impl From<SocietyError> for SocietyFault {
@@ -105,6 +111,8 @@ impl From<SocietyError> for SocietyFault {
             SocietyError::HistoryUnavailable(w) => SocietyFault::HistoryUnavailable(w.to_string()),
             SocietyError::Household(p) => SocietyFault::Household(p.to_string()),
             SocietyError::Planet(p) => SocietyFault::Planet(p),
+            SocietyError::Targets(t) => SocietyFault::Targets(t.to_string()),
+            SocietyError::NoTargetProvider => SocietyFault::NoTargetProvider,
         }
     }
 }
@@ -112,7 +120,6 @@ impl From<SocietyError> for SocietyFault {
 /// Earth 2026 people and land area (s04b F.4 step 2): 55.0 people per km2 of land.
 pub const MODERN_PEOPLE: f64 = 8.2e9;
 pub const MODERN_LAND_KM2: f64 = 1.49e8;
-
 
 struct World {
     surface: Arc<Surface>,
@@ -133,7 +140,9 @@ pub struct SocietyEngine {
     geos: Mutex<BTreeMap<String, Arc<PolityGeo>>>,
     hists: Mutex<BTreeMap<String, Hist>>,
     /// s04b C.3.4: the colonisation target provider (used when ChronicleConfig.space is on).
-    targets: Arc<dyn TargetProvider>,
+    targets: Option<Arc<dyn TargetProvider>>,
+    /// The targets of each world, fetched once (C.3.4).
+    skies: Mutex<BTreeMap<String, Arc<Vec<SpaceTarget>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -178,7 +187,7 @@ impl SocietyEngine {
     /// its hash (s05 8.10), and the stored site and kin names come from this engine. There is no default,
     /// so a caller cannot end up with a second, unstamped generator.
     pub fn new(tech: TechConfig, names: Arc<NameService>) -> SocietyEngine {
-        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: Arc::new(SyntheticTargets) }
+        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), targets: None, skies: Mutex::default() }
     }
 
     /// The names generator behind every name this engine gives.
@@ -186,10 +195,16 @@ impl SocietyEngine {
         &self.names
     }
 
-    /// Replace the space-branch target provider (default: the \[NEW\] SyntheticTargets). Clears the
-    /// civilisation caches so no chronicle simulated with the old targets is reused.
+    /// Set the space-branch target provider (none by default). With 'ChronicleConfig.space' on, every
+    /// query that builds the world (the port's and the 'try_*' ones) fails with 'NoTargetProvider'
+    /// without a provider and with 'Targets' when the provider cannot list its targets.
+    /// Clears the caches so nothing simulated with old targets is reused.
+    ///
+    /// The colonies, contacts and empires of the branch stay in the 'Chronicle': no map, history or tier
+    /// query reads them yet (requests/we-society.md item 11).
     pub fn with_targets(mut self, provider: Arc<dyn TargetProvider>) -> SocietyEngine {
-        self.targets = provider;
+        self.targets = Some(provider);
+        lock(&self.skies).clear();
         lock(&self.civs).clear();
         lock(&self.hists).clear();
         self
@@ -212,14 +227,29 @@ impl SocietyEngine {
         }
         let surface = self.surface(h, c)?;
         let cw = CivWorld::new(c, b, surface.stores());
-        if let (CivMode::Chronicle { targets, .. }, TechConfig::Chronicle(cfg)) = (&mut mode, tech) {
+        if let (CivMode::Chronicle { space, .. }, TechConfig::Chronicle(cfg)) = (&mut mode, tech) {
             if cfg.space {
-                *targets = self.targets.targets(&cw);
+                *space = Some(self.space_branch(&cw)?);
             }
         }
         let ck = format!("{}|{:?}|{:?}", surface.fingerprint.hex(), mode, cw);
         let civ = lock(&self.civs).entry(ck).or_insert_with(|| Arc::new(Civ::new(mode, cw))).clone();
         Ok(World { surface, seed: polity_seed(c, b), species: civ.world.species.clone(), shares: civ.world.shares.clone(), civ, planet: c.planet.clone() })
+    }
+
+    fn space_branch(&self, cw: &CivWorld) -> Result<SpaceBranch, SocietyError> {
+        let provider = self.targets.clone().ok_or(SocietyError::NoTargetProvider)?;
+        let k = format!("{cw:?}");
+        let hit = lock(&self.skies).get(&k).cloned();
+        let targets = match hit {
+            Some(t) => t,
+            None => {
+                let t = Arc::new(provider.targets(cw)?);
+                lock(&self.skies).insert(k, t.clone());
+                t
+            }
+        };
+        Ok(SpaceBranch { targets, provider })
     }
 
     fn mode(tech: &TechConfig, gifts: &[GiftKey]) -> Result<CivMode, SocietyError> {
@@ -493,7 +523,7 @@ impl SocietyEngine {
     }
 
     fn map_of(&self, w: &World, year: CosmicYear, anchor_from: Year) -> Result<(PoliticalMap, MapLore), SocietyError> {
-        self.map_with(w, year, anchor_from, false)
+        self.map_with(w, year, anchor_from, None)
     }
 
     /// s04b F.4 step 2 population anchor for a Modern genesis world: total = round(8.2e9 x land_km2 /
@@ -510,13 +540,16 @@ impl SocietyEngine {
         if p_home > 0.0 { math::round_half_even(total * p_now / p_home).max(0.0) as u64 } else { total as u64 }
     }
 
-    fn map_with(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: bool) -> Result<(PoliticalMap, MapLore), SocietyError> {
+    /// The map of 'w' at 'year'. 'genesis' is the genesis species (index in the world's species) when 'w'
+    /// is a genesis world: that species leads the map in every year, so its tier, grid and history are
+    /// the ones 'genesis_world' checked. None: the lead species of the year.
+    fn map_with(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: Option<usize>) -> Result<(PoliticalMap, MapLore), SocietyError> {
         if !year.0.is_finite() || year.0 < 0.0 {
             return Err(SocietyError::BadYear);
         }
         let y = year.0.floor() as Year;
         self.check_history(w, y)?;
-        let lead = self.lead(w, y);
+        let lead = genesis.unwrap_or_else(|| self.lead(w, y));
         let sp = &w.species[lead];
         let tier = w.civ.tech_tier(sp.id, y);
         let (gk, geo) = self.geo(w, sp, tier);
@@ -526,7 +559,7 @@ impl SocietyEngine {
         let origin = self.origin(w, sp.id, anchor_from);
         let anchor = origin.start;
         let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
-        let scripted = w.civ.civ_fill(year.0).map(|f| civ_people(f, geo.sum_ks, tier)).or_else(|| (genesis && tier == TechTier::Modern).then(|| self.genesis_total(w, &geo, &gk, sp.id, anchor_from, y)));
+        let scripted = w.civ.civ_fill(year.0).map(|f| civ_people(f, geo.sum_ks, tier)).or_else(|| (genesis.is_some() && tier == TechTier::Modern).then(|| self.genesis_total(w, &geo, &gk, sp.id, anchor_from, y)));
         let (map, mut lore) = self.assemble(w, year, lead, &geo, &hist, scripted);
         lore.origin = Some(origin);
         Ok((map, lore))
@@ -633,14 +666,14 @@ impl SocietyEngine {
         let w = self.world(tech, h, c, b, Self::mode(tech, gifts)?)?;
         let y = year.0.floor() as Year;
         self.check_history(&w, y)?;
-        self.polity_of(&w, y, None)
+        self.polity_of(&w, y, self.lead(&w, y), None)
     }
 
-    /// The polity simulator grafted onto the history of 'w' at year 'y' (see try_polity_world). 'people'
+    /// The polity simulator grafted onto the history of 'w' at year 'y' (see try_polity_world) for the
+    /// species 'lead' (index in the world's species), the one the map of that year is built on. 'people'
     /// replaces the history's settlement people (same order as the geo sites), e.g. a genesis map's
     /// anchored populations.
-    fn polity_of(&self, w: &World, y: Year, people: Option<Vec<f64>>) -> Result<crate::world::PolityWorld, SocietyError> {
-        let lead = self.lead(w, y);
+    fn polity_of(&self, w: &World, y: Year, lead: usize, people: Option<Vec<f64>>) -> Result<crate::world::PolityWorld, SocietyError> {
         let sp = &w.species[lead];
         let tier = w.civ.tech_tier(sp.id, y);
         let (gk, geo) = self.geo(w, sp, tier);
@@ -667,11 +700,11 @@ impl SocietyEngine {
     }
 
     fn genesis_polity_in(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<crate::world::PolityWorld, SocietyError> {
-        let (w, _) = self.genesis_world(tech, h, c, b, spec, home_year)?;
+        let (w, sp) = self.genesis_world(tech, h, c, b, spec, home_year)?;
         let y = home_year.0.floor() as Year;
-        let (map, _) = self.map_with(&w, home_year, y, true)?;
+        let (map, _) = self.map_with(&w, home_year, y, Some(sp))?;
         let people: Vec<f64> = map.settlements.iter().map(|s| s.population as f64).collect();
-        self.polity_of(&w, y, Some(people))
+        self.polity_of(&w, y, sp, Some(people))
     }
 
     /// The civilisation mode of the genesis world (s04b C.5). Schedule and Chronicle: the configured
@@ -685,28 +718,27 @@ impl SocietyEngine {
         }
     }
 
-    /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tech in every
-    /// mode (the fire cap included); in Chronicle mode the genesis search walks years upstream (w1) until
-    /// it does.
-    fn check_genesis_tier(&self, w: &World, species: SpeciesId, spec: &GenesisSpec, year: CosmicYear) -> Result<(), SocietyError> {
-        if !year.0.is_finite() || year.0 < 0.0 {
+    /// The genesis world and the index of its genesis species (`GenesisSpec::wanted_species`, else the
+    /// lead species of the maps). That one species leads the home map, the map at another year, the polity
+    /// world and the tech timeline (s04b F.4 step 1), also where another species outweighs it.
+    ///
+    /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tech in every mode
+    /// (the fire cap included); in Chronicle mode the genesis search walks years upstream (w1) until it
+    /// does.
+    fn genesis_world(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<(World, usize), SocietyError> {
+        if !home_year.0.is_finite() || home_year.0 < 0.0 {
             return Err(SocietyError::BadYear);
         }
-        let have = w.civ.tech_tier(species, year.0.floor() as Year);
+        let y = home_year.0.floor() as Year;
+        let w = self.world(tech, h, c, b, Self::genesis_mode(tech, spec)?)?;
+        let sp = match spec.wanted_species() {
+            Some(id) => w.species.iter().position(|s| s.id == id).ok_or(SocietyError::SpeciesMissing)?,
+            None => self.lead(&w, y),
+        };
+        let have = w.civ.tech_tier(w.species[sp].id, y);
         if have != spec.tech {
             return Err(SocietyError::TechMismatch { want: spec.tech, have });
         }
-        Ok(())
-    }
-
-    /// The genesis world and species, with the genesis tier checked at 'home_year'.
-    fn genesis_world(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<(World, SpeciesId), SocietyError> {
-        let w = self.world(tech, h, c, b, Self::genesis_mode(tech, spec)?)?;
-        let sp = match spec.species {
-            Some(id) => w.species.iter().find(|s| s.id == id).ok_or(SocietyError::SpeciesMissing)?.id,
-            None => w.species[w.civ.world.lead_order().first().copied().unwrap_or(0)].id,
-        };
-        self.check_genesis_tier(&w, sp, spec, home_year)?;
         Ok((w, sp))
     }
 
@@ -717,8 +749,8 @@ impl SocietyEngine {
 
     #[allow(clippy::too_many_arguments)]
     fn genesis_map_in(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyError> {
-        let (w, _) = self.genesis_world(tech, h, c, b, spec, home_year)?;
-        self.map_with(&w, year, home_year.0.max(0.0).floor() as Year, true)
+        let (w, sp) = self.genesis_world(tech, h, c, b, spec, home_year)?;
+        self.map_with(&w, year, home_year.0.floor() as Year, Some(sp))
     }
 
     /// \[NEW\] (stubs:S16) The tech timeline of the genesis world: the tier of the genesis species at
@@ -734,6 +766,7 @@ impl SocietyEngine {
         to: Year,
     ) -> Result<(TechTier, Vec<(Year, TechTier)>), SocietyError> {
         let (w, sp) = self.genesis_world(&self.tech, h, c, b, spec, home_year)?;
+        let sp = w.species[sp].id;
         let from = home_year.0.floor() as Year;
         Ok((w.civ.tech_tier(sp, from), w.civ.tech_changes(sp, from, to)))
     }
@@ -887,8 +920,10 @@ impl SocietyEngine {
 
     #[allow(clippy::too_many_arguments)]
     fn genesis_home_in(&self, cfg: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
-        let (w, species) = self.genesis_world(cfg, h, c, b, spec, year)?;
-        let (map, lore) = self.map_with(&w, year, year.0.max(0.0).floor() as Year, true)?;
+        let (w, sp) = self.genesis_world(cfg, h, c, b, spec, year)?;
+        let species = w.species[sp].id;
+        let (map, mut lore) = self.map_with(&w, year, year.0.floor() as Year, Some(sp))?;
+        lore.species = Some(species);
         let seed = w.seed;
         let st = stream(seed, DOM_HOME);
         let in_town = st.unit("in-town") < tech(map.tech).urban;
@@ -1108,6 +1143,7 @@ pub(crate) mod tests {
             sea_fraction: card.sea_fraction,
             land_fraction: card.land_fraction,
             ice_fraction: card.ice_fraction,
+            hydrothermal_vents: false,
             solar_day_h: card.solar_day_h,
             year_days: card.year_days,
             has_life: true,
@@ -1123,6 +1159,7 @@ pub(crate) mod tests {
         SpeciesProfile {
             species_id: SpeciesId(id), is_human: human, solo_mind: false, name: format!("sp{id}"), habitat, diet: prop(if human { "omnivore" } else { "filter" }), fire: human,
             density: 1.0, communication: we_contracts::scales::Communication::ALL[0], lifespan_y: 70.0, maturity_y: 16.0, o2_min_bar: 0.1, t_min_c: -15.0, t_max_c: 40.0, p_min_bar: 0.3, p_max_bar: 3.0,
+            mass_kg: 70.0, sex_system: we_contracts::scales::SexSystem::Two, manipulator: if human { 0.9 } else { 0.5 }, tech_cap: if human { 16 } else { 9 },
         }
     }
 
@@ -1196,6 +1233,54 @@ pub(crate) mod tests {
         if let Some(far) = far {
             assert!(a.trip(&h, &m, &at, far.settlement_id).is_err());
         }
+    }
+
+    #[test]
+    fn the_space_branch_needs_a_provider_and_asks_it_once() {
+        use crate::civ::space::{tests::SyntheticTargets, TargetError};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        #[derive(Debug, Default)]
+        struct Counted(AtomicU32);
+        impl TargetProvider for Counted {
+            fn targets(&self, w: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                SyntheticTargets.targets(w)
+            }
+            fn minds(&self, w: &CivWorld, t: &SpaceTarget, y: f64) -> bool {
+                SyntheticTargets.minds(w, t, y)
+            }
+        }
+        #[derive(Debug)]
+        struct Broken;
+        impl TargetProvider for Broken {
+            fn targets(&self, _: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
+                Err(TargetError("no sky".into()))
+            }
+            fn minds(&self, _: &CivWorld, _: &SpaceTarget, _: f64) -> bool {
+                false
+            }
+        }
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let cfg = |space| TechConfig::Chronicle(we_contracts::genesis::ChronicleConfig { space, ..Default::default() });
+        let world = |e: &SocietyEngine| e.world(&e.tech, &h, &c, &b, SocietyEngine::mode(&e.tech, &[]).unwrap());
+        // No invented neighbourhood: without a provider the query fails, and a provider's error is passed on.
+        assert!(matches!(world(&engine(cfg(true))), Err(SocietyError::NoTargetProvider)));
+        assert!(matches!(engine(cfg(true)).try_political_map(&h, &c, &b, CosmicYear(Y), &[]), Err(SocietyError::NoTargetProvider)));
+        assert!(matches!(world(&engine(cfg(true)).with_targets(Arc::new(Broken))), Err(SocietyError::Targets(e)) if e.0 == "no sky"));
+        // The branch is off by default: no provider is asked.
+        let counted = Arc::new(Counted::default());
+        assert!(world(&engine(cfg(false)).with_targets(counted.clone())).is_ok());
+        assert_eq!(counted.0.load(Ordering::Relaxed), 0);
+        // With a provider its targets reach the civilisation, and they are fetched once.
+        let e = engine(cfg(true)).with_targets(counted.clone());
+        let w = world(&e).unwrap_or_else(|x| panic!("{x}"));
+        let CivMode::Chronicle { space: Some(s), .. } = &w.civ.mode else { panic!("space branch") };
+        assert_eq!(*s.targets, SyntheticTargets.targets(&w.civ.world).unwrap());
+        assert_eq!(w.civ.world.path, c.planet.path);
+        assert!(world(&e).is_ok());
+        assert_eq!(counted.0.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -1306,7 +1391,9 @@ pub(crate) mod tests {
         let c = conditions(&h);
         let b = biosphere(&c, false);
         let spec = GenesisSpec::default();
-        let (m, home) = engine(TechConfig::default()).genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        let tech = TechConfig::default();
+        let w = port(&h, &c, &b, &tech);
+        let (m, home, _) = engine(tech.clone()).genesis_home(&w, &spec, CosmicYear(Y), None).unwrap();
         let kin = &home.people[0];
         // Another generator: it may not give the names the default one gave to these two.
         let taken = [m.settlements[0].name.to_lowercase(), kin.name.to_lowercase()];
@@ -1314,13 +1401,91 @@ pub(crate) mod tests {
         assert_ne!(svc.generator_hash().unwrap(), NameService::default_service().generator_hash().unwrap());
         let e = SocietyEngine::new(TechConfig::default(), svc.clone());
         assert!(Arc::ptr_eq(e.names(), &svc));
-        let (m2, home2) = e.genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        let (m2, home2, _) = e.genesis_home(&w, &spec, CosmicYear(Y), None).unwrap();
         assert_eq!((m2.population, m2.settlements.len(), home2.city_id), (m.population, m.settlements.len(), home.city_id), "only the names differ");
         let names: Vec<&String> = m2.settlements.iter().map(|s| &s.name).chain(m2.provinces.iter().map(|p| &p.name)).chain(m2.countries.iter().map(|k| &k.name)).chain(home2.people.iter().map(|p| &p.name)).collect();
         for n in names {
             assert!(!taken.iter().any(|t| n.to_lowercase().contains(t.as_str())), "{n} is reserved in the given service ({taken:?})");
         }
         assert_eq!(home2.people[0].person_id, kin.person_id);
+    }
+
+    /// The home belongs to the wanted species: the human on the Earth preset also where a native
+    /// outweighs them, the lead species elsewhere, and the named one wherever a species is named.
+    #[test]
+    fn the_genesis_home_is_placed_for_the_wanted_species() {
+        use we_contracts::genesis::PlanetPreset;
+        let h = handle();
+        let c = conditions(&h);
+        let native = SpeciesProfile { fire: true, tech_cap: 16, ..profile(2, false, Habitat::Land) };
+        let b = Biosphere { species: vec![profile(1, true, Habitat::Land), native], shares: vec![0.3, 0.7], ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        for (planet_preset, species, want) in [
+            (PlanetPreset::Earth, None, SpeciesId(1)),
+            (PlanetPreset::Earth, Some(SpeciesId(2)), SpeciesId(2)),
+            (PlanetPreset::default(), None, SpeciesId(2)),
+            (PlanetPreset::default(), Some(SpeciesId(1)), SpeciesId(1)),
+        ] {
+            let spec = GenesisSpec { planet_preset, species, ..Default::default() };
+            let (m, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+            assert_eq!(lore.species, Some(want), "{spec:?}");
+            let city = m.settlements.iter().find(|s| s.settlement_id == home.city_id).unwrap();
+            assert!(city.species.iter().any(|x| x.species_id == want && x.people > 0), "{spec:?}: {:?}", city.species);
+            // A map alone has no home, so it names no species.
+            assert_eq!(e.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y)).unwrap().1.species, None);
+        }
+    }
+
+    /// The tier that was checked is the tier of the whole genesis world: a fire-less native with the
+    /// larger share does not pull the map, the home or the polity of a human genesis to the Neolithic.
+    #[test]
+    fn a_genesis_world_is_built_at_the_tier_of_its_own_species() {
+        use we_contracts::genesis::PlanetPreset;
+        let h = handle();
+        let c = conditions(&h);
+        let native = SpeciesProfile { fire: false, ..profile(2, false, Habitat::Land) };
+        let b = Biosphere { species: vec![profile(1, true, Habitat::Land), native], shares: vec![0.3, 0.7], ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        let year = CosmicYear(Y);
+        for (planet_preset, species) in [(PlanetPreset::Earth, None), (PlanetPreset::default(), Some(SpeciesId(1)))] {
+            let spec = GenesisSpec { planet_preset, species, tech: TechTier::Medieval, ..Default::default() };
+            let (m, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, year).unwrap();
+            assert_eq!((m.tech, lore.species), (TechTier::Medieval, Some(SpeciesId(1))), "{spec:?}");
+            assert_eq!(home_setup_errors(&HomeSpec { species_id: SpeciesId(1), tech: TechTier::Medieval }, &home, &m), vec![], "{spec:?}");
+            assert_eq!(population_errors(&m), vec![]);
+            // The tech timeline and the map of a later year agree with the home map.
+            assert_eq!(e.try_genesis_tech(&h, &c, &b, &spec, year, Y as i64 + 100).unwrap(), (m.tech, vec![]));
+            let (later, _) = e.try_genesis_map(&h, &c, &b, &spec, year, CosmicYear(Y + 25.0)).unwrap();
+            assert_eq!(later.tech, m.tech);
+            assert!(later.settlements.iter().any(|s| s.settlement_id == home.city_id && s.name == home.point.settlement_name));
+            // So does the polity world: the same settlements with the same people.
+            let w = e.try_genesis_polity(&h, &c, &b, &spec, year).unwrap();
+            assert_eq!(w.sim.geo.tier, m.tech);
+            let diff = (w.sim.world_population() as f64 - m.population as f64).abs();
+            assert!(diff <= m.settlements.len() as f64 + 0.001 * m.population as f64, "{} vs {}", w.sim.world_population(), m.population);
+        }
+        // With no species asked for the native leads, and it has no Medieval tier.
+        let native_led = GenesisSpec { tech: TechTier::Medieval, ..Default::default() };
+        assert_eq!(e.try_genesis_home(&h, &c, &b, &native_led, year).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Medieval, have: TechTier::Neolithic });
+    }
+
+    /// With no species asked for, the genesis species is the lead species of the maps: the first by share
+    /// that can settle the planet, not one that has no settlement on it.
+    #[test]
+    fn the_genesis_lead_species_can_settle_the_planet() {
+        let h = handle();
+        let c = conditions(&h);
+        let nowhere = SpeciesProfile { t_min_c: 90.0, t_max_c: 100.0, ..profile(2, false, Habitat::Land) };
+        let b = Biosphere { species: vec![profile(1, true, Habitat::Land), nowhere], shares: vec![0.3, 0.7], ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        let spec = GenesisSpec::default();
+        let (m, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+        assert_eq!(lore.species, Some(SpeciesId(1)));
+        assert_eq!(home_setup_errors(&HomeSpec { species_id: SpeciesId(1), tech: spec.tech }, &home, &m), vec![]);
+        // Asked for by name, it is refused instead of being replaced.
+        let named = GenesisSpec { species: Some(SpeciesId(2)), tech: TechTier::Neolithic, ..Default::default() };
+        assert_eq!(e.try_genesis_home(&h, &c, &b, &named, CosmicYear(Y)).unwrap_err(), SocietyError::NoSites);
+        assert_eq!(e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(f64::NAN)).unwrap_err(), SocietyError::BadYear);
     }
 
     #[test]
