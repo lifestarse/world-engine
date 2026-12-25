@@ -5,7 +5,7 @@ Current runs (started 2026-12-24 23:49, v7, same session; owner agreed: read all
 - read-species (wf_2569071b-4b2): r1-species-profile -> r1-society-port-planet
 - read-space (wf_607f575e-25b): r1-body-wiring -> r1-space-place-graph
 - read-hazards (wf_9f938a07-41c): r1-hazards-places -> r1-far-skip-rollup; r1-check-script
-- build (wf_17ecc0b8-54e): waits for /mnt/D/we-wt/.locks/read-<branch>.json, then builds, tests, proves and merges one branch at a time; builds nothing until /mnt/D/we-wt/.locks/v5-names-done exists (gate.py writes it when r1-names is finished).
+- build (wf_be07327c-233): waits for /mnt/D/we-wt/.locks/read-<branch>.json, then builds, tests, proves and merges one branch at a time; builds nothing until /mnt/D/we-wt/.locks/v5-names-done exists (gate.py writes it when r1-names is finished).
 "A -> B": B builds on branch A because both edit the same files; B is merged only after A.
 Scripts: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/workflows/scripts/world-engine-{read,build}-v7*.js
 Journals: /root/.claude/projects/-root/f79e0268-5c56-49e9-9b0c-13ccbfa5c113/subagents/workflows/<runId>/journal.jsonl

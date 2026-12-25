@@ -136,6 +136,10 @@ fn the_cataclysm_input_carries_the_map_population_and_the_tech_timeline() {
         &d,
         we_core::time::Epoch::new(d.start()),
     );
+    // s05 8.10: the names of the map and those of the simulation come from one service, the one
+    // whose hash the snapshot stores.
+    let society = d.society.as_ref().expect("a society engine");
+    assert!(std::sync::Arc::ptr_eq(&or.names, society.names()));
     assert!(
         !gaps.iter().any(
             |g| g.starts_with("world.cataclysm.input") || g.starts_with("world.cataclysm.tech")

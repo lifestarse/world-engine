@@ -107,6 +107,48 @@ fn torn_tail_and_orphans_are_repaired() {
     assert!(r.verify().ok);
 }
 
+/// A crash between the durable rows and the rename of the snapshot: a read-only open reads the committed
+/// snapshot, as a writable open would after its repair, and changes no file.
+#[test]
+fn a_read_only_open_reads_a_committed_snapshot_that_was_not_renamed() {
+    let d = dir("pending-read-only");
+    let (path, pending) = (d.join("snapshot.json"), d.join("snapshot.json.pending"));
+    let (first, second) = (b"{\"s\":1}".to_vec(), b"{\"s\":2}".to_vec());
+    {
+        let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
+        r.commit(Some(SnapshotWrite { bytes: first.clone(), keep: false })).unwrap();
+        r.add_events([tick(1)]);
+        r.commit(Some(SnapshotWrite { bytes: second.clone(), keep: false })).unwrap();
+    }
+    std::fs::rename(&path, &pending).unwrap();
+    std::fs::write(&path, &first).unwrap();
+    let ro = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
+    assert_eq!(ro.load_snapshot().unwrap(), Some(second.clone()));
+    assert!(ro.verify().ok, "{:?}", ro.verify());
+    assert_eq!(std::fs::read(&path).unwrap(), first, "nothing is repaired");
+    assert_eq!(std::fs::read(&pending).unwrap(), second);
+    drop(ro);
+    // A pending file that is not what the last snapshot mark names belongs to no commit.
+    std::fs::write(&path, &second).unwrap();
+    std::fs::write(&pending, b"{\"s\":3}").unwrap();
+    let ro = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
+    assert_eq!(ro.load_snapshot().unwrap(), Some(second));
+    assert_eq!(std::fs::read(&pending).unwrap(), b"{\"s\":3}".to_vec());
+}
+
+/// A `kept` directory that cannot be listed is an error, not a store without save points.
+#[test]
+fn an_unreadable_kept_directory_is_an_error() {
+    let d = dir("kept-unreadable");
+    drop(DirStore::create(&d, &versions()).unwrap());
+    let kept = d.join("kept");
+    std::fs::remove_dir(&kept).unwrap();
+    let ro = DirStore::open_read_only(&d).unwrap();
+    assert_eq!(ro.kept_seqs().unwrap(), Vec::new(), "no directory: no save points");
+    std::fs::write(&kept, b"").unwrap();
+    assert!(matches!(ro.kept_seqs(), Err(StoreError::Io(_))));
+}
+
 #[test]
 fn tampering_is_detected() {
     let d = dir("tamper");
