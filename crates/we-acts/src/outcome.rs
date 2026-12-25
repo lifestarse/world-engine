@@ -349,7 +349,7 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
     ActResult { done: d >= 1, feel, degree, effects, seconds }
 }
 
-/// \[NEW\] spec-acts ACTS-2 (DECISIONS 21): the body a mishap of the last step wounds when it is
+/// \[NEW\] spec-acts ACTS-2 (DECISIONS 29): the body a mishap of the last step wounds when it is
 /// not the actor's own. A cut or a burn of a matter primitive (cut, heat, ignite, extinguish,
 /// assemble, dismantle) is done by the tool or the heat to the thing worked on, so when that
 /// patient is a living body other than the actor (a person or a beast) the slip wounds the
