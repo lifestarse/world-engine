@@ -1240,6 +1240,8 @@ mod tests {
         let site = e.info.home_site;
         let target = e.st.now.saturating_add(Span::minutes(days * STD_DAY_MINUTES));
         e.long_skip(target).expect("skip");
+        // `events_of` reads committed rows only.
+        e.commit(false, false).expect("commit");
         let skipped = e.god().events_of::<WorldEvent>().expect("events");
         assert!(skipped.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })));
         assert_eq!(e.st.sites.get(site).expect("home site").lod, Lod::Active);
