@@ -129,11 +129,11 @@ pub struct MoverView {
     pub age: f64,
     pub height_m: f64,
     pub mass_kg: f64,
-    /// Current caps.speed.
+    /// caps.speed now, without the effort factor (`effort_speed` holds it).
     pub speed_cap: f64,
     /// caps.speed of the same body healthy.
     pub healthy_speed_cap: f64,
-    /// Effort multiplier on speed (W').
+    /// Effort multiplier on speed (W'), applied once by `speed_ms`, `swim_speed` and the drag power.
     pub effort_speed: f64,
     pub lying: bool,
     pub agility: f64,
@@ -262,7 +262,7 @@ pub fn walk_base(age: f64) -> f64 {
     interp(&WALK_MS, age)
 }
 
-/// Sprint speed of a mover (lying: crawl).
+/// Sprint speed of a mover (lying: crawl), without the effort: `speed_ms` applies `effort_speed`.
 pub fn sprint_ms(v: &MoverView) -> f64 {
     let s = v.speed_cap * we_checks::body_ref::REF_SPRINT_M_S;
     if v.lying {
@@ -282,7 +282,7 @@ pub fn swim_speed(v: &MoverView, p: &BodyParams) -> f64 {
 pub fn speed_ms(v: &MoverView, mode: Gait, env: &MoveEnv, p: &BodyParams) -> f64 {
     let sprint = sprint_ms(v);
     if v.lying {
-        return sprint;
+        return sprint * v.effort_speed;
     }
     if env.depth_m >= p.cfg.swim_depth_frac * v.height_m {
         return swim_speed(v, p);
@@ -557,6 +557,8 @@ mod tests {
         let mut lying = v.clone();
         lying.lying = true;
         assert!((speed_ms(&lying, Gait::Walk, &MoveEnv::default(), &p) - 0.97 * 7.5 * 0.15).abs() < 1e-12);
+        lying.effort_speed = 0.6;
+        assert!((speed_ms(&lying, Gait::Walk, &MoveEnv::default(), &p) - 0.6 * 0.97 * 7.5 * 0.15).abs() < 1e-12, "a spent body crawls slower");
         assert!((tobler_factor(-0.05) - math::exp(0.175)).abs() < 1e-12);
         assert!((tobler_factor(0.0) - 1.0).abs() < 1e-12);
     }

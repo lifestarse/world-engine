@@ -141,10 +141,12 @@ Code and tests are written; the branch had not been compiled or run when this wa
 - OPEN, fight: it uses `BodyParams::default()`, because `Scene` does not carry the world's body constants; beasts move by
   the human locomotion model, not by `BeastInfo.speed_m_min`; the metres budget of `start_turn`, which shove and rescue
   read directly, ignores the ground.
-- OPEN: `Body::mover_view` may count spent effort twice. `caps().speed` already carries `effort_mods` (`state_mult_x`), and
-  `speed_ms` multiplies by `MoverView::effort_speed` once more, as s06 3.6 writes it (`v *= .. * effort_mods.speed`). s06
-  has to say whether `caps.speed` in 3.6 is meant with or without the effort; until then roads, scenes and fights share one
-  rule.
+- DONE, not yet built: spent effort slows a mover once. `Body::mover_view` gives `speed_cap` without `effort_mods`, and s06
+  3.6/3.7 apply `effort_speed` once (walk, run, sprint, swim, wade, crawl, drag power); `caps().speed` =
+  `speed_cap * effort_speed` (test `spent_effort_slows_a_mover_once`; DECISIONS.md 31).
+- OPEN: `Body::aid` ignores the degree for a tourniquet. The fight rolls a surgery check, and a failed try sends
+  `Effect::Aid { ok: false }`, which we-sim `effects.rs` hands to `Body::aid` as `Degree::Failure`: the limb is tied in the
+  world although it was not in the fight. Decide whether a failed tourniquet ties nothing (s06 3.13 has no check).
 - DONE, not yet built: a wound outside the schema does not bleed (`bleeding::rate_now`, w1 3.15 c), so it no longer hides or
   makes the bleeding signs of the others (tests `a_wound_outside_the_schema_does_not_bleed`,
   `an_unfit_wound_does_not_hide_the_bleeding`, we-world `an_unfit_wound_opens_no_death_risk_scene`).

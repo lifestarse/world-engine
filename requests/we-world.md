@@ -267,3 +267,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `rollback_errors_keep_version_and_verification_apart`).
 - OPEN: `surround::under_water` keeps its own copy of the deeper-than-the-ankle rule of `ground_at`; sharing it needs the
   body height in `inside_point`.
+- FIXED, not yet built: the gap `world.observe.lux` (a decision in a light nobody knows) belongs to the applied decision
+  (`Engine::note_unknown_light` from `apply_intent`, `wait_inner` and `defer_inner`), no longer to the look, which is not in
+  the log. A wait or a deferral after a look replays to the same gaps (tests in `observe::view_tests`:
+  `an_intent_in_unknown_light_records_the_gap_and_replays_it`, `a_wait_in_unknown_light_records_the_gap_and_replays_it`,
+  `a_deferral_in_unknown_light_records_the_gap_and_replays_it`, `a_look_before_a_decision_leaves_nothing_in_the_world`).

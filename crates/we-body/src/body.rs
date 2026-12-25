@@ -268,15 +268,18 @@ impl Body {
 
     /// State multipliers of the capacities (everything but wounds and blood-loss shock).
     pub fn state_mult(&self, ctx: &StepCtx, p: &BodyParams) -> Capacities {
-        self.state_mult_x(ctx, p, true)
+        self.state_mult_x(ctx, p, true, &exertion::effort_mods(self.effort.frac(), p))
     }
 
     /// state_mult; with_needs = false leaves out the needs-ledger factors (hunger/thirst mods and the
     /// Exhausted(level) factor). Used for the shivering capacity: the ledger is settled only at the step
     /// end and the core would feed back into its own controller, so the calm closed form stays
     /// step-length independent. [NEW]
-    fn state_mult_x(&self, ctx: &StepCtx, p: &BodyParams, with_needs: bool) -> Capacities {
-        let mut m = caps_mul(&exertion::effort_mods(self.effort.frac(), p), &mods_product(&self.mods));
+    ///
+    /// `effort` is the W' factor to count (`exertion::effort_mods`), or a part of it where the caller
+    /// applies the rest itself (`mover_view`).
+    fn state_mult_x(&self, ctx: &StepCtx, p: &BodyParams, with_needs: bool, effort: &Capacities) -> Capacities {
+        let mut m = caps_mul(effort, &mods_product(&self.mods));
         let hf = thermal::hand_function(self.thermal.hand_exposure, self.thermal.shiver);
         m.fine *= hf;
         m.strength *= 0.5 + 0.5 * hf; // [NEW] grip keeps half its force with numb hands [unverified]
@@ -503,7 +506,7 @@ impl Body {
             extra_heat_w: act.extra_heat_w,
             t_set: 37.0 + fever,
             heat_loss: bm.heat_loss,
-            endurance: full_caps(&self.phys, &self.wounds, &self.profile.old_wounds, self.blood.lost_l, &self.state_mult_x(ctx, p, false)).endurance,
+            endurance: full_caps(&self.phys, &self.wounds, &self.profile.old_wounds, self.blood.lost_l, &self.state_mult_x(ctx, p, false, &exertion::effort_mods(self.effort.frac(), p))).endurance,
         };
         let th = step_thermal(&mut self.thermal, &mut self.clothing, &self.phys, h, &inp, p);
         if th.gap_air {
@@ -1082,8 +1085,15 @@ impl Body {
         true
     }
     /// Mover view for locomotion (s06 3.7) from the current capacities.
+    ///
+    /// Spent effort counts once: `speed_cap` is the speed capacity without `effort_mods`, because the
+    /// formulas of s06 3.6 and 3.7 multiply by `effort_speed` themselves (also the speeds that water
+    /// limits and the power of a drag). `caps().speed` is `speed_cap * effort_speed`. `strength` holds
+    /// the effort already, so `max_force_n` gets the factor 1.
     pub fn mover_view(&self, load_kg: f64, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::MoverView {
-        let c = self.caps(ctx, p);
+        let mut effort = exertion::effort_mods(self.effort.frac(), p);
+        let effort_speed = std::mem::replace(&mut effort.speed, 1.0);
+        let c = full_caps(&self.phys, &self.wounds, &self.profile.old_wounds, self.blood.lost_l, &self.state_mult_x(ctx, p, true, &effort));
         let healthy = Capacities::of_body(&self.phys);
         crate::locomotion::MoverView {
             age: self.profile.age,
@@ -1091,7 +1101,7 @@ impl Body {
             mass_kg: self.profile.kg,
             speed_cap: c.speed,
             healthy_speed_cap: healthy.speed,
-            effort_speed: exertion::effort_mods(self.effort.frac(), p).speed,
+            effort_speed,
             lying: self.posture.is_lying(),
             agility: c.agility,
             strength: c.strength,
@@ -1223,13 +1233,13 @@ impl Body {
     ///
     /// `load_kg` is the whole load the body carries (it becomes `MoverView::load_frac`);
     /// `env.load_kg` is extra and `speed_ms` adds it on top, so a load belongs in one of the two,
-    /// never in both. Only `walk_ms` reads `env`: `sprint_ms` is the bare sprint speed (the vmax of
-    /// a dash in s06 3.23) and `rise_s` knows only `load_kg`.
+    /// never in both. Only `walk_ms` reads `env`: `sprint_ms` is the sprint speed with the effort left
+    /// and nothing of the ground (the vmax of a dash in s06 3.23) and `rise_s` knows only `load_kg`.
     pub fn timing_view(&self, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
         let mover = self.mover_view(load_kg, ctx, p);
         crate::timing::TimingView {
             walk_ms: crate::locomotion::speed_ms(&mover, crate::locomotion::Gait::Walk, env, p),
-            sprint_ms: crate::locomotion::sprint_ms(&mover),
+            sprint_ms: crate::locomotion::sprint_ms(&mover) * mover.effort_speed,
             rise_s: crate::locomotion::rise_seconds(mover.speed_cap, mover.load_frac, p),
             fine_hands: self.arousal.fine_motor(p),
             max_force_n: exertion::max_force_n(mover.strength, mover.mass_kg, 1.0, None),
@@ -1667,6 +1677,45 @@ mod tests {
         let mv = b.mover_view(0.0, &ctx, &p);
         let v = crate::locomotion::speed_ms(&mv, crate::locomotion::Gait::Walk, &crate::locomotion::MoveEnv::default(), &p);
         assert!(v > 0.8 && v < 2.0, "{v}");
+    }
+
+    #[test]
+    fn spent_effort_slows_a_mover_once() {
+        use crate::locomotion::{speed_ms, sprint_ms, swim_speed, Gait, MoveEnv, MoverView};
+        let p = BodyParams::default();
+        let ctx = StepCtx::default();
+        let mut rested = body(11);
+        rested.profile.swim = 45.0;
+        let mut spent = rested.clone();
+        spent.effort.w_bal_j = 0.0;
+        // an empty W' also adds one Exhausted level (s06 3.27)
+        let level = rested.exhausted_level(&ctx, &p);
+        assert_eq!(spent.exhausted_level(&ctx, &p), level + 1);
+        let exhausted = (1.0 - 0.15 * f64::from(level + 1)) / (1.0 - 0.15 * f64::from(level));
+        let effort = exertion::effort_mods(0.0, &p).speed;
+        assert!(effort < 1.0);
+        let (a, b) = (rested.mover_view(0.0, &ctx, &p), spent.mover_view(0.0, &ctx, &p));
+        let check = |what: &str, share: f64, f: &dyn Fn(&MoverView) -> f64| {
+            let (r, s) = (f(&a), f(&b));
+            assert!(r > 0.0 && (s / r - share).abs() < 1e-9, "{what}: {s} of {r}, not {share}");
+        };
+        let flat = MoveEnv::default();
+        for gait in [Gait::Walk, Gait::Run, Gait::Sprint] {
+            check(&format!("{gait:?}"), effort * exhausted, &|v| speed_ms(v, gait, &flat, &p));
+        }
+        check("swim", effort * exhausted, &|v| swim_speed(v, &p));
+        check("crawl", effort * exhausted, &|v| speed_ms(&MoverView { lying: true, ..v.clone() }, Gait::Walk, &flat, &p));
+        // where the water sets the pace, the legs do not matter and the effort still does (s06 3.6)
+        let wade = MoveEnv { depth_m: 1.0, ..MoveEnv::default() };
+        check("wade", effort, &|v| speed_ms(v, Gait::Walk, &wade, &p));
+        // the split keeps the capacity whole, and a dash runs at it
+        for (body, view) in [(&rested, &a), (&spent, &b)] {
+            let caps = body.caps(&ctx, &p);
+            assert!((view.speed_cap * view.effort_speed - caps.speed).abs() < 1e-12);
+            assert_eq!(view.strength, caps.strength);
+            let dash = body.timing_view(0.0, &flat, 240.0, &ctx, &p).sprint_ms;
+            assert!((dash - sprint_ms(&MoverView { speed_cap: caps.speed, ..view.clone() })).abs() < 1e-9, "{dash}");
+        }
     }
 
     #[test]

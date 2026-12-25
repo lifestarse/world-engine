@@ -216,7 +216,9 @@ Still open (new):
   (`src/tests_body_wiring.rs`) and we-world `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`.
 - life:WB-07 DONE, not yet built: `daily::age_body` ages each living person's body after its daily step and at the end
   of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 25).
-  `daily::statistical_bodies` ages the people of Statistical sites at each local-day change inside `advance_timed` (tests
+  `daily::statistical_bodies` ages the people of Statistical sites at every local-day start inside `advance_timed` (a fixed
+  boundary of `next_boundary`), one step per day whatever the cut of the advance (tests
+  `the_statistical_tier_does_not_depend_on_how_an_advance_is_cut`,
   `a_far_skip_ages_the_statistical_sites_to_its_last_day`,
   `the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusal`,
   `a_day_caught_up_later_makes_nobody_younger`, not yet run). Goldens will move, see the list below; none was blessed.
@@ -299,8 +301,11 @@ Causes:
    sky with fog and moons, and because the trace of snow in a rain no longer lies (DECISIONS.md 29). `HazardState` has the
    new saved field `snow_unseen_mm` (DECISIONS.md 28), so snapshots of worlds with stepped hazards change, and a planet
    world founded in frost keeps the gap `env.snow_cover` until a thaw has taken what may have lain there.
-3. scenes.json: the air of a scene body has its real humidity (it was read as saturated), and the speeds of the cast
-   and of the fight follow the ground, the light and the load (requests/we-world.md, `load_speeds`, `fight_ground`).
+   Bodies of Statistical sites grow in daily steps (they differ in the last bits), and slices of an advance now also end at
+   the day starts of Statistical sites, which may move the stamps of events without a time of their own.
+3. scenes.json: spent effort slows a mover once (DECISIONS.md 31), and a tourniquet of the fight ties one limb and no
+   longer dresses or stops the other wounds; both may move the fights. The air of a scene body has its real humidity (it
+   was read as saturated), and the speeds of the cast and of the fight follow the ground, the light and the load (requests/we-world.md, `load_speeds`, `fight_ground`).
    Any lying snow is Poor footing, a newcomer brings his sleep, pain and needs, and an outdoor scene in frost records the gap
    `env.snow_cover` where the snowpack of the site is unknown. The classes of `SimEvent::Weather` and the snow and rain facts
    of free acts may move with the one rule for wetting rain. The fight speeds follow the body (`SceneActor.mover`), a

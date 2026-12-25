@@ -1406,6 +1406,57 @@ fn reusable_aid_item_stays() {
     assert!(!r.state.items.contains_key(&ItemId(1)));
 }
 
+/// A helper (1) beside a downed ally (3) with the given bleeding wounds; the items are in the helper's gear.
+fn beside_a_downed_ally(items: &[FightItemKind], wounds: &[(u64, BodyPart, WoundKind, f64)]) -> FightState {
+    use we_contracts::body::Wound;
+    let mut st = state(&[(1, 0.0, 0.5, 1), (3, 0.0, 0.0, 1), (9, 40.0, 0.0, 2)]);
+    for (n, kind) in (1u64..).zip(items) {
+        st.items.insert(ItemId(n), FightItem { kind: *kind, weapon: None, mass_kg: 0.1, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
+        st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(n));
+    }
+    let patient = st.bodies.get_mut(&p(3)).unwrap();
+    patient.conditions.insert(ck(cond::PRONE), SheetCondition { level: 1, until_s: None });
+    patient.wounds = wounds
+        .iter()
+        .map(|(id, part, kind, bleed_ml_min)| Wound { bleed_ml_min: *bleed_ml_min, ..Wound::new(we_contracts::keys::WoundId(*id), Some(*part), *kind, 2, we_core::time::Instant::at_minute(0)) })
+        .collect();
+    st
+}
+
+/// The effects of a tourniquet name the wounds of the tied limb, so the world ties no other limb.
+#[test]
+fn a_tourniquet_reports_only_the_wounds_of_the_tied_limb() {
+    let ports = StubPorts::default();
+    let c = ctx();
+    let aided = |wounds: &[(u64, BodyPart, WoundKind, f64)]| {
+        let st = beside_a_downed_ally(&[FightItemKind::Tourniquet], wounds);
+        let r = run(&st, vec![mv(p(1), MoveKind::Tourniquet, at(p(3)), TargetKind::AllyDown)], &ports, &c);
+        r.effects.iter().filter_map(|e| if let Effect::Aid { who, wound, kind, .. } = e { Some((*who, wound.0, *kind)) } else { None }).collect::<Vec<_>>()
+    };
+    let chest = (3, BodyPart::Chest, WoundKind::Cut, 5.0);
+    let bruise = (4, BodyPart::RightLeg, WoundKind::Blunt, 0.0);
+    let got = aided(&[(1, BodyPart::RightArm, WoundKind::Cut, 8.0), (2, BodyPart::LeftArm, WoundKind::Cut, 20.0), chest, bruise]);
+    assert_eq!(got, [(p(3), 2, AidKind::Tourniquet)]);
+    assert!(aided(&[chest, bruise]).is_empty(), "no limb to tie");
+}
+
+/// With both items at hand a chest gets the bandage and a bleeding arm the tourniquet.
+#[test]
+fn a_helper_ties_only_a_limb_that_bleeds() {
+    let ports = StubPorts::default();
+    let c = ctx();
+    let cxx = cx(&ports, &c, 0);
+    let chosen = |wounds: &[(u64, BodyPart, WoundKind, f64)]| {
+        let st = beside_a_downed_ally(&[FightItemKind::Tourniquet, FightItemKind::Bandage], wounds);
+        let m = DefaultController.choose(&cxx, &st, p(1)).expect("a move");
+        assert_eq!(m.target, at(p(3)));
+        m.key.as_str().to_string()
+    };
+    let chest = (1, BodyPart::Chest, WoundKind::Cut, 30.0);
+    assert_eq!(chosen(&[chest]), "bandage");
+    assert_eq!(chosen(&[chest, (2, BodyPart::LeftArm, WoundKind::Cut, 8.0)]), "tourniquet");
+}
+
 #[test]
 fn reaction_order_uses_the_healthy_baseline() {
     let ports = KernelPorts::new(Stream::root(WorldSeed(2)));

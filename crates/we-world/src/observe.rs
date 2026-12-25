@@ -13,7 +13,7 @@ use we_contracts::control::{
     NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem, PerceivedTime, SeenEntity,
     SelfView, TickMode, WhereView, WoundView,
 };
-use we_contracts::keys::{TopicKey, VerbKey};
+use we_contracts::keys::{ControllerId, TopicKey, VerbKey};
 use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{
     Band3, Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView,
@@ -229,7 +229,7 @@ impl<S: EventStore> Engine<S> {
         let indoors = g.indoors(here);
         let now = self.st.now;
         // The light an act of this person is judged in. Unknown light is taken as dark, as in the
-        // dispatch of an act; `build_observation` records the gap.
+        // dispatch of an act; `note_unknown_light` records the gap when the decision is applied.
         let light = match self.act_lux(pid, indoors).map(stage::light_view) {
             None => LightView::Dark,
             Some(room) if indoors => room,
@@ -475,12 +475,20 @@ impl<S: EventStore> Engine<S> {
         menu
     }
 
-    /// Builds the observation of a session and stores its menu in the session. At a decision point
-    /// a light nobody knows is recorded as a gap, once per site; outside one looking changes nothing.
-    pub(crate) fn build_observation(
-        &mut self,
-        s: &mut Session,
-    ) -> Result<Observation, ControlError> {
+    /// Records that the person of a session decides in a light nobody knows (a gap, once per
+    /// site). It belongs to the applied decision (`apply_intent`, `wait_inner`, `defer_inner`),
+    /// which the live run and the replay both execute; looking is not an input of the log, so
+    /// `build_observation` must not change the world.
+    pub(crate) fn note_unknown_light(&mut self, c: ControllerId) {
+        let person = self.sessions.get(&c).map(|s| s.person);
+        let site = person.and_then(|p| self.st.people.get(p)).map(|p| p.core.site);
+        if let Some(site) = site.filter(|x| self.lux_of(*x, self.st.now).is_none()) {
+            self.gap(LUX_GAP, format!("{site:?}: light unknown, shown as dark"));
+        }
+    }
+
+    /// Builds the observation of a session and stores its menu in the session.
+    pub(crate) fn build_observation(&self, s: &mut Session) -> Result<Observation, ControlError> {
         let pid = s.person;
         let me = ActorId::Person(pid);
         let p = self
@@ -873,7 +881,7 @@ impl<S: EventStore> Engine<S> {
         let knowledge = self.knowledge_view(s, pid, names);
         let numeric = (self.cfg.detail == ObservationDetail::Numeric)
             .then_some(NumericDetail { values: numeric });
-        let obs = Observation {
+        Ok(Observation {
             tick: ObsTick {
                 n: s.tick,
                 mode: tick_mode,
@@ -896,15 +904,7 @@ impl<S: EventStore> Engine<S> {
                 self.acts.classes.clone()
             },
             numeric,
-        };
-        // Last, so that an observation that fails leaves no gap behind.
-        if self.needs_decision(s) {
-            let site = self.st.people.get(pid).map(|p| p.core.site);
-            if let Some(site) = site.filter(|x| self.lux_of(*x, self.st.now).is_none()) {
-                self.gap(LUX_GAP, format!("{site:?}: light unknown, shown as dark"));
-            }
-        }
-        Ok(obs)
+        })
     }
 }
 
@@ -956,38 +956,102 @@ mod view_tests {
             .collect()
     }
 
-    #[test]
-    fn unknown_light_is_shown_as_dark_and_recorded_once() {
+    /// Every gap of the world, in order.
+    fn all_gaps(e: &Engine<MemStore>) -> Vec<(String, Option<String>)> {
+        e.st.gaps
+            .seen()
+            .map(|(c, about)| (c.as_str().to_string(), about.map(|a| a.to_string())))
+            .collect()
+    }
+
+    /// Looks twice in an unknown light, decides, and reopens the log without a new snapshot:
+    /// looking leaves no gap, the decision leaves one, and the replayed world has the same gaps.
+    /// Returns the live fingerprint and the reopened world.
+    fn decide_in_unknown_light(
+        decide: impl FnOnce(&mut Engine<MemStore>, ControllerId),
+    ) -> (Engine<MemStore>, String) {
         let mut e = bare(43, 4, |c| c.bare_lux = None);
         let who = e.info().head.unwrap();
         let site = e.st.people.get(who).unwrap().core.site;
         let c = e.attach(who, ControlMode::External).unwrap();
         assert_eq!(e.waiting(), vec![c], "a decision point");
-        assert!(light_gaps(&e).is_empty());
+        let before = all_gaps(&e);
         for _ in 0..2 {
             assert_eq!(e.observe(c).unwrap().place.light, LightView::Dark);
-            let want = format!("{site:?}: light unknown, shown as dark");
-            assert_eq!(light_gaps(&e), vec![want]);
+            assert_eq!(all_gaps(&e), before, "looking is not an input of the log");
         }
-        // The replayed decision looks again and leaves the same gap.
-        e.submit(c, Intent::wait()).unwrap();
-        let (fp, gaps) = (e.fingerprint().unwrap(), light_gaps(&e));
+        decide(&mut e, c);
+        let want = format!("{site:?}: light unknown, shown as dark");
+        assert_eq!(light_gaps(&e), vec![want]);
+        e.commit_input().unwrap();
+        let (fp, gaps) = (format!("{:?}", e.fingerprint().unwrap()), all_gaps(&e));
         let again = Engine::open(e.into_store(), None).unwrap();
-        assert_eq!(light_gaps(&again), gaps);
-        assert_eq!(again.fingerprint().unwrap(), fp);
+        assert_eq!(all_gaps(&again), gaps);
+        (again, fp)
     }
 
     #[test]
-    fn looking_outside_a_decision_point_records_no_gap() {
+    fn an_intent_in_unknown_light_records_the_gap_and_replays_it() {
+        let (again, fp) = decide_in_unknown_light(|e, c| {
+            e.submit(c, Intent::wait()).unwrap();
+        });
+        assert_eq!(format!("{:?}", again.fingerprint().unwrap()), fp);
+    }
+
+    #[test]
+    fn a_wait_in_unknown_light_records_the_gap_and_replays_it() {
+        decide_in_unknown_light(|e, c| e.wait(c, Span::hours(1)).unwrap());
+    }
+
+    #[test]
+    fn a_deferral_in_unknown_light_records_the_gap_and_replays_it() {
+        decide_in_unknown_light(|e, c| e.defer(c).unwrap());
+    }
+
+    /// The menu and the handles of a look go with the session, so after a detach the world is the
+    /// replayed one, and the one in which nobody looked.
+    #[test]
+    fn a_look_before_a_decision_leaves_nothing_in_the_world() {
+        let decisions: [fn(&mut Engine<MemStore>, ControllerId); 3] = [
+            |e, c| {
+                e.submit(c, Intent::wait()).unwrap();
+            },
+            |e, c| e.wait(c, Span::hours(1)).unwrap(),
+            |e, c| e.defer(c).unwrap(),
+        ];
+        for (i, decide) in decisions.into_iter().enumerate() {
+            let world = |look: bool| {
+                let mut e = bare(43, 4, |c| c.bare_lux = None);
+                let who = e.info().head.unwrap();
+                let c = e.attach(who, ControlMode::External).unwrap();
+                if look {
+                    e.observe(c).unwrap();
+                }
+                decide(&mut e, c);
+                e.run_until_decision(Span::minutes(30)).unwrap();
+                e.detach(c).unwrap();
+                e.commit_input().unwrap();
+                let live = (all_gaps(&e), e.fingerprint().unwrap());
+                let again = Engine::open(e.into_store(), None).unwrap();
+                assert_eq!(all_gaps(&again), live.0, "decision {i}, look {look}");
+                assert_eq!(again.fingerprint().unwrap(), live.1, "decision {i}, look {look}");
+                live
+            };
+            assert_eq!(world(true), world(false), "decision {i}");
+        }
+    }
+
+    #[test]
+    fn looking_outside_a_decision_point_changes_nothing() {
         let mut e = bare(43, 4, |c| c.bare_lux = None);
         let who = e.info().head.unwrap();
         let c = e.attach(who, ControlMode::External).unwrap();
         e.wait(c, Span::hours(1)).unwrap();
         assert!(e.waiting().is_empty());
-        let fp = e.fingerprint().unwrap();
+        let (fp, gaps) = (e.fingerprint().unwrap(), all_gaps(&e));
         assert_eq!(e.observe(c).unwrap().place.light, LightView::Dark);
         assert_eq!(e.fingerprint().unwrap(), fp);
-        assert!(light_gaps(&e).is_empty());
+        assert_eq!(all_gaps(&e), gaps);
     }
 
     #[test]
@@ -996,6 +1060,7 @@ mod view_tests {
         let who = e.info().head.unwrap();
         let c = e.attach(who, ControlMode::External).unwrap();
         assert_ne!(e.observe(c).unwrap().place.light, LightView::Dark);
+        e.wait(c, Span::hours(1)).unwrap();
         assert!(light_gaps(&e).is_empty());
     }
 

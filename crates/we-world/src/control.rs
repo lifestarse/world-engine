@@ -531,6 +531,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     pub(crate) fn defer_inner(&mut self, c: ControllerId) {
+        self.note_unknown_light(c);
         let now = self.st.now;
         let Some(s) = self.sessions.get_mut(&c) else {
             return;
@@ -564,6 +565,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     pub(crate) fn wait_inner(&mut self, c: ControllerId, span: Span) {
+        self.note_unknown_light(c);
         let Some(s) = self.sessions.get_mut(&c) else {
             return;
         };
@@ -632,6 +634,7 @@ impl<S: EventStore> Engine<S> {
         intent: &Intent,
         issues: &[IntentIssue],
     ) {
+        self.note_unknown_light(c);
         let Some(s) = self.sessions.get_mut(&c) else {
             return;
         };

@@ -314,29 +314,30 @@ fn age_body(p: &mut Person, at: Instant) -> Result<(), String> {
     })
 }
 
-/// Ages the living persons of the Statistical sites to the last local day of their site that starts in
-/// `(from, to]` \[NEW\] (life:WB-07). No daily pipeline runs there, so this is their only ageing after a
-/// rollup; the age is the one the daily tick gives everybody else, so a site that enters the focus has
-/// bodies as old as their persons. The body cursors stay: the days themselves are not lived here.
-fn statistical_bodies(st: &mut WorldState, from: Instant, to: Instant) -> Vec<SimEvent> {
-    let starts: std::collections::BTreeMap<SiteId, Instant> = st
+/// Ages the living persons of the Statistical sites whose local day starts at `at` \[NEW\] (life:WB-07).
+/// No daily pipeline runs there, so this is their only ageing after a rollup; the age is the one the
+/// daily tick gives everybody else, so a site that enters the focus has bodies as old as their persons.
+/// The body cursors stay: the days themselves are not lived here.
+/// `Body::grow_to` works from the body it finds, so one long step and several short ones differ in the
+/// last bits. The steps are therefore the days of the site (`next_boundary` stops at each of them) and
+/// never the span the caller asked for (ARCHITECTURE.md 7.2, step-size independence).
+fn statistical_bodies(st: &mut WorldState, at: Instant) -> Vec<SimEvent> {
+    let starting: std::collections::BTreeSet<SiteId> = st
         .sites
         .iter()
         .filter(|(_, s)| s.lod == Lod::Statistical)
-        .filter_map(|(id, s)| {
+        .filter(|(_, s)| {
             let clock = s.clock(st.epoch);
-            let day = clock.local(to).day;
-            (clock.local(from).day < day).then(|| (id, clock.day_start(day)))
+            clock.day_start(clock.local(at).day) == at
         })
+        .map(|(id, _)| id)
         .collect();
-    if starts.is_empty() {
+    if starting.is_empty() {
         return Vec::new();
     }
     let mut unaged: Vec<String> = Vec::new();
-    for (_, p) in st.people.iter_mut().filter(|(_, p)| p.core.alive) {
-        if let Some(&at) = starts.get(&p.core.site) {
-            unaged.extend(age_body(p, at).err());
-        }
+    for (_, p) in st.people.iter_mut().filter(|(_, p)| p.core.alive && starting.contains(&p.core.site)) {
+        unaged.extend(age_body(p, at).err());
     }
     unaged.into_iter().filter_map(|about| st.gap(BODY_AGE_GAP, about)).collect()
 }
@@ -591,9 +592,10 @@ impl DailySystem {
     }
 }
 
-/// Earliest local-day boundary of any simulated site in `(after, until]`.
+/// Earliest local-day boundary of any site in `(after, until]`. The Statistical sites count too: no
+/// daily pipeline runs there, but their people age at these instants (`statistical_bodies`).
 pub fn next_boundary(st: &WorldState, after: Instant, until: Instant) -> Option<Instant> {
-    st.sites.values().filter(|s| s.lod != Lod::Statistical).filter_map(|s| s.clock(st.epoch).days_between(after, until).next().map(|(_, t)| t)).min()
+    st.sites.values().filter_map(|s| s.clock(st.epoch).days_between(after, until).next().map(|(_, t)| t)).min()
 }
 
 /// Runs the daily pipeline of every simulated site for every local-day boundary in
@@ -915,7 +917,7 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
             out.push((carry, e));
         }
         // Before the deaths of `t` are settled, as in the folds: the dead leave the body of their last day.
-        out.extend(statistical_bodies(st, now, t).into_iter().map(|e| (t, e)));
+        out.extend(statistical_bodies(st, t).into_iter().map(|e| (t, e)));
         out.extend(catch_up_timed(st, or, t));
         out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
         out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
@@ -1273,6 +1275,53 @@ mod body_age_tests {
         let (one, two) = (skip(&[total]), skip(&[1000 * 1440 + 77, total - 1000 * 1440 - 77]));
         assert!((one.profile.cm - two.profile.cm).abs() < 1e-9, "cm: {} in one skip, {} in two", one.profile.cm, two.profile.cm);
         assert!((one.needs.reserves.kg - two.needs.reserves.kg).abs() < 1e-9, "kg: {} in one skip, {} in two", one.needs.reserves.kg, two.needs.reserves.kg);
+    }
+
+    #[test]
+    fn the_statistical_tier_does_not_depend_on_how_an_advance_is_cut() {
+        // Shorter than a block: no fold runs. Exact fingerprints, not a tolerance (ARCHITECTURE.md 7.2).
+        let or = oracles(false);
+        let total = 60 * 1440;
+        // Every site Statistical, or the first one Active beside a Statistical one of another longitude.
+        let run = |active: bool, parts: &[i64]| {
+            let (mut st, ids) = statistical_world(79, &or);
+            if active {
+                st.set_site_lod(crate::tests::site_a(), Lod::Active).expect("lod");
+            }
+            let start = st.now;
+            let unfit = ids[5];
+            let child = &mut st.people.get_mut(ids[4]).expect("child").core;
+            child.dies = child.born.saturating_add(Span::minutes(90 * MINUTES_PER_YEAR));
+            // A death inside the span cuts the advance too, and a body that refuses its age is a gap.
+            st.people.get_mut(ids[2]).expect("person").core.dies = start.saturating_add(Span::minutes(3 * 1440 + 100));
+            st.people.get_mut(unfit).and_then(|p| p.body.as_mut()).expect("body").profile.fitness = 2.0;
+            let (age0, mut gaps) = (body(&st, ids[4]).profile.age, Vec::new());
+            for &m in parts {
+                let until = st.now.saturating_add(Span::minutes(m));
+                let ev = advance_timed(&mut st, &or, &mut crate::action::NoExecutor, until).expect("advance");
+                assert!(ev.windows(2).all(|w| w[0].0 <= w[1].0), "stamps never decrease");
+                gaps.extend(ev.into_iter().filter(|(_, e)| !age_gaps(core::slice::from_ref(e)).is_empty()));
+            }
+            // Told once, at the first day start of the site.
+            let clock = st.clock_of(unfit);
+            let first_day = clock.day_start(LocalDay(clock.local(start).day.0 + 1));
+            assert_eq!(gaps, vec![(first_day, SimEvent::Gap { code: format!("{BODY_AGE_GAP}:{unfit:?}:fitness") })]);
+            assert_eq!(st.now, start.saturating_add(Span::minutes(total)));
+            assert!(body(&st, ids[4]).profile.age > age0, "the child aged");
+            assert!(!st.people.get(ids[2]).expect("person").core.alive);
+            let bodies: Vec<Option<Body>> = ids.iter().map(|id| st.people.get(*id).and_then(|p| p.body.clone())).collect();
+            (bodies, st.fingerprint().expect("fp"))
+        };
+        let mut small = vec![977; (total / 977) as usize];
+        small.push(total % 977);
+        for active in [false, true] {
+            let one = run(active, &[total]);
+            for parts in [vec![30 * 1440, 30 * 1440], vec![1000, 7777, total - 8777], small.clone()] {
+                let cut = run(active, &parts);
+                assert_eq!(one.0, cut.0, "bodies, {} calls, active={active}", parts.len());
+                assert_eq!(one.1, cut.1, "fingerprint, {} calls, active={active}", parts.len());
+            }
+        }
     }
 
     #[test]
