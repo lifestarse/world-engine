@@ -827,13 +827,11 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Applies the contract effects of an act done at once to the world state, then settles what
-    /// the act made: every made record of the acts store must have become an item
-    /// (`Effect::ItemMade` of the same contract); one that did not is a recorded gap, never
-    /// silently kept or dropped. The made records are taken out, so the store stays bounded.
+    /// the act made (`settle_made`).
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
-    /// with their mass and food state; its `ItemMade` effects are not applied a second time, and
-    /// they still account for the made records. `at` is the end of the act or of the reported tick
-    /// (`act_end`), as `we_sim::apply_effects` expects of a batch with a Time effect.
+    /// with their mass and food state; its `ItemMade` effects are not applied a second time.
+    /// `at` is the end of the act or of the reported tick (`act_end`), as
+    /// `we_sim::apply_effects` expects of a batch with a Time effect.
     ///
     /// `Effect::Trace` is left out for every caller: the acts store that lowered the contract has
     /// already committed the same traces (`ActsStore`: an act done at once, a finished and an
@@ -848,7 +846,7 @@ impl<S: EventStore> Engine<S> {
         code: &'static str,
     ) {
         self.apply_contract_batch(&contract_batch(contract, residue_makes), at, code);
-        self.settle_made(contract);
+        self.settle_made(contract, residue_makes, None);
     }
 
     /// As `apply_act_contract`, for a long act that finished or was broken off: its effects were
@@ -856,7 +854,7 @@ impl<S: EventStore> Engine<S> {
     /// first resolved against the world as it is now (`we_sim::effects::settle_late`), so one
     /// vanished thing does not lose the time, the skill use and the products of the act. Each
     /// effect with nothing left to act on, or on a thing that is not where the act could take it, is
-    /// the gap `world.acts.late`.
+    /// the gap `world.acts.late`. The made records of the act are the caller's to settle (`settle_made`).
     fn apply_late_contract(
         &mut self,
         contract: &[we_contracts::effect::Effect],
@@ -870,7 +868,6 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.acts.late", format!("{e:?}"));
         }
         self.apply_contract_batch(&kept, at, code);
-        self.settle_made(contract);
     }
 
     fn apply_contract_batch(&mut self, batch: &[we_contracts::effect::Effect], at: Instant, code: &'static str) {
@@ -886,9 +883,25 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Takes the made records out of the acts store; one without its `ItemMade` in the contract is
-    /// the gap `world.acts.made_lost`.
-    fn settle_made(&mut self, contract: &[we_contracts::effect::Effect]) {
+    /// Takes the made records of an act out of the acts store, so it stays bounded. Each must have
+    /// become an item (`Effect::ItemMade` of the contract); one that did not is the gap
+    /// `world.acts.made_lost`. `residue_makes`: nothing is asked of the contract. It has an
+    /// `ItemMade` only for what is made of things of a known mass, not for the sheaves of a reaped
+    /// field, and the residue that makes the things reports those it cannot make (`world.acts.residue`,
+    /// `world.acts.late`). `act`: the number of the act; the store commits all long acts that end in one
+    /// moment before the first of them is settled, and the records of the others wait for their own
+    /// report. None = the store has only the records of this act.
+    fn settle_made(&mut self, contract: &[we_contracts::effect::Effect], residue_makes: bool, act: Option<u64>) {
+        let (made, others): (Vec<_>, Vec<_>) = self
+            .st
+            .acts
+            .drain_made()
+            .into_iter()
+            .partition(|rec| act.is_none_or(|n| rec.key.n == n));
+        self.st.acts.made = others;
+        if residue_makes {
+            return;
+        }
         let mut items: Vec<(ActorId, &str, PlaceId)> = contract
             .iter()
             .filter_map(|e| match e {
@@ -898,7 +911,7 @@ impl<S: EventStore> Engine<S> {
                 _ => None,
             })
             .collect();
-        for rec in self.st.acts.drain_made() {
+        for rec in made {
             let hit = items.iter().position(|(by, kind, at)| {
                 *by == rec.by && *kind == rec.kind.as_str() && rec.at.is_none_or(|p| p == *at)
             });
@@ -1081,8 +1094,8 @@ impl<S: EventStore> Engine<S> {
         n
     }
 
-    /// Applies the report of a long act to the world: its contract (`apply_late_contract`, a
-    /// refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
+    /// Applies the report of a long act to the world: its contract (`apply_late_contract`, then
+    /// `settle_made`; a refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
     /// `typed::food_contract`), then the typed effects the contract has no variant for
     /// (`route_late`), then its end as an event. An act that stopped unfinished leaves its attended
     /// work with it, whoever stopped it: the residue held for its end (products, food states, needs,
@@ -1118,6 +1131,7 @@ impl<S: EventStore> Engine<S> {
         // The contract lands at the end of the reported tick (`act_end`), as that of an act at once.
         let end = act_end(&contract, rep.actor, at);
         self.apply_late_contract(&contract, staged, end, code);
+        self.settle_made(&contract, staged, n);
         self.route_late(rep, staged, facts, at);
         self.emit_long_act(rep);
     }
@@ -4183,17 +4197,68 @@ mod long_act_tests {
         assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
         assert!(e.st.acts.made.is_empty());
         assert_eq!(breads(&e), 1, "the contract made the bread");
-        // Staged on a material family: the residue makes the thing, the contract does not make
-        // it again, and its ItemMade still accounts for the record (no made_lost gap).
-        e.st.acts.made.push(rec(3));
-        e.apply_act_contract(&[item], true, now, "t.contract");
-        assert_eq!(breads(&e), 1, "no second bread from the contract");
-        assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
-        assert!(e.st.acts.made.is_empty());
+        // Staged on a material family: the residue makes the thing and the contract does not make
+        // it again. No thing is lost, also when the contract has no ItemMade (reaped sheaves are
+        // made of no thing with a mass).
+        for contract in [&[item][..], &[]] {
+            e.st.acts.made.push(rec(3));
+            e.apply_act_contract(contract, true, now, "t.contract");
+            assert_eq!(breads(&e), 1, "no second bread from the contract");
+            assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
+            assert!(e.st.acts.made.is_empty());
+        }
         // Made with no item (no mass known): a recorded gap, and the record does not pile up.
         e.st.acts.made.push(rec(2));
         e.apply_act_contract(&[], false, now, "t.contract");
         assert_eq!(gaps(&e, "world.acts.made_lost"), 1);
         assert!(e.st.acts.made.is_empty());
+    }
+
+    /// Two long acts end in one moment: the acts store has the made records of both before the first
+    /// is settled. The one whose residue makes its thing hides no loss of the other, whichever is first.
+    #[test]
+    fn long_acts_that_end_together_settle_their_own_made_records() {
+        use we_contracts::scales::FrameSource;
+        for staged_first in [true, false] {
+            let (mut e, _, p, _) = scene(63);
+            let now = e.st.now;
+            let mut reports = Vec::new();
+            for (k, who) in p.into_iter().enumerate() {
+                let by = ActorId::Person(who);
+                let n = 900 + k as u64;
+                let staged = (k == 0) == staged_first;
+                let frame = ActFrame { cls: ClassId::new("sweep").unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free };
+                let plan = we_acts::Plan { frame, steps: vec![] };
+                let pid = e.st.acts.start_process(&mut e.st.ids, by, plan, 90.0, None, Vec::new(), FamilyId::core(), we_contracts::simple::SimpleValue::NULL, now);
+                let run = e.st.acts.processes.get_mut(&pid).unwrap();
+                (run.n, run.state) = (n, ProcState::Done);
+                if staged {
+                    e.acts_ext.staged_procs.insert(pid);
+                }
+                e.st.acts.made.push(we_acts::system::MadeRec {
+                    by,
+                    key: we_acts::outcome::MadeKey { n, k: 0 },
+                    kind: SpecKey::new(if staged { "sheaves" } else { "mixture" }).unwrap(),
+                    at: None,
+                });
+                reports.push(ProcessReport {
+                    id: pid,
+                    actor: by,
+                    state: ProcState::Done,
+                    refused: None,
+                    feel: we_contracts::scales::Feel::Done,
+                    effects: Vec::new(),
+                    contract: Vec::new(),
+                    events: Vec::new(),
+                    noticed: Vec::new(),
+                });
+            }
+            for rep in &reports {
+                e.settle_long_act(rep, None, now, "t.contract");
+            }
+            let lost: Vec<&str> = e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.made_lost").filter_map(|(_, s)| s).collect();
+            assert!(matches!(lost[..], [one] if one.contains("made mixture")), "staged first {staged_first}: {lost:?}");
+            assert!(e.st.acts.made.is_empty());
+        }
     }
 }

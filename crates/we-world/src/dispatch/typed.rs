@@ -1410,6 +1410,7 @@ mod tests {
             e.dispatch_free_in(c, who, &reap, None);
             let made: Vec<ItemId> = e.st.items.iter().filter(|it| it.spec.as_str() == SHEAVES).map(|it| it.id).collect();
             if let [sheaves] = made[..] {
+                assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.made_lost"), "the sheaves are made: {:?}", e.st.gaps);
                 to_bag(&mut e, who, sickle);
                 return (e, who, c, sheaves);
             }
@@ -1443,6 +1444,7 @@ mod tests {
         assert!(lost > 0.0 && (lost - wheat - straw).abs() < 1e-6, "lost {lost}, wheat {wheat}, straw {straw}");
         assert!((lot - grain(&e) - wheat).abs() < 1e-6, "the lot has the grain left in the sheaves");
         assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.typed"), "staged: {:?}", e.st.gaps);
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.made_lost"), "grain and straw are made: {:?}", e.st.gaps);
     }
 
     /// Threshing takes the sheaves named and nothing else: a loaf is not replaced by the lot of the place,

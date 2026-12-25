@@ -32,7 +32,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::body::Clothing;
 use we_contracts::effect::Effect;
 use we_contracts::items::{Item, ItemAt};
-use we_contracts::scales::{ItemState, PersonSlot};
+use we_contracts::scales::{ItemState, PersonSlot, PlaceSlot};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, ItemId, PlaceId, SiteId};
 use we_core::math;
@@ -347,6 +347,8 @@ pub enum ElementChange {
     Dried { item: ItemId, kg: f64 },
     /// Water a fire can dry out of the clothes of a body; the owner stops at dry.
     DriedBody { who: ActorId, kg: f64 },
+    /// A thing that is part of a work now (the sheet of a shelter): it stays at the place of the work.
+    BuiltIn { item: ItemId, place: PlaceId },
 }
 
 /// The element ports over the store.
@@ -875,7 +877,9 @@ impl WorldPorts {
                 self.store.add_water(id, HeldWater { kg, ..w });
             }
             None if self.store.water_kg(id) <= 0.0 => {
-                self.fill(c, v, id, it, 1.0)?;
+                // Not the seconds of the call: they are the heating of this water, and `Engine::heating_time`
+                // reckoned them for the rain of one step.
+                self.fill(c, v, id, it, 1.0, STEP_S)?;
             }
             None => {}
         }
@@ -974,8 +978,8 @@ impl WorldPorts {
         (vessel_kg(it).unwrap_or(0.0) - self.store.water_kg(id)).max(0.0)
     }
 
-    /// Fills a vessel from the source of the place, else with the rain of one open step.
-    fn fill(&mut self, c: &PortCall, v: &PortView, id: ItemId, it: &PortItem, part: f64) -> Result<f64, &'static str> {
+    /// Fills a vessel from the source of the place, else with the rain that falls into it in `rain_s` seconds.
+    fn fill(&mut self, c: &PortCall, v: &PortView, id: ItemId, it: &PortItem, part: f64, rain_s: f64) -> Result<f64, &'static str> {
         let room = self.room_kg(id, it);
         if !(room > 0.0) {
             return Err(NO_CONTAINER);
@@ -985,7 +989,7 @@ impl WorldPorts {
         } else if !v.indoors && v.rain_mm_h > 0.0 {
             // 1 kg of water is 1 L; rain has the temperature of the air it falls through.
             let mouth = pot_area(vessel_kg(it).unwrap_or(0.0) / 1000.0);
-            (rain_kg(v.rain_mm_h, mouth, c.seconds.unwrap_or(STEP_S)), v.air_c.max(0.0))
+            (rain_kg(v.rain_mm_h, mouth, rain_s), v.air_c.max(0.0))
         } else {
             return Err(NO_WATER);
         };
@@ -1000,7 +1004,7 @@ impl WorldPorts {
         if share(g) <= 0.0 {
             return Ok(spoiled());
         }
-        let kg = self.fill(c, v, id, it, share(g))?;
+        let kg = self.fill(c, v, id, it, share(g), c.seconds.unwrap_or(STEP_S))?;
         Ok(done("drawn", vec![eff(&TargetRef::Item(id), "water", "kg", format!("+{kg:.3}"))]))
     }
 
@@ -1179,7 +1183,8 @@ impl WorldPorts {
     }
 
     /// hazard.shelter: builds one, or takes the cover there is. The record of a scene names no kind of shelter
-    /// and all give the same cover, so a half-built one is finished in whatever way the act builds.
+    /// and all give the same cover, so a half-built one is finished in whatever way the act builds. The thing
+    /// the act builds with (`material`: a blanket or a cloak as the sheet) stays at the place.
     fn shelter(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let place = place_of(c, v, &["destination", "place"])?;
         if share(g) <= 0.0 {
@@ -1189,10 +1194,22 @@ impl WorldPorts {
             let built = shelter_share(&self.features, place) * SHELTER_COVER;
             return Ok(done("sheltered", vec![eff(&TargetRef::Actor(c.actor), "hazard", "sheltered", format!("{:.2}", built.max(TAKE_COVER * share(g))))]));
         }
+        let material = named(c, v, &["material"])?;
         let now = self.work_on(place, SHELTER, c.actor, share(g));
+        if let Some((id, _)) = material {
+            self.build_in(id, place);
+        }
         let state = if now >= 1.0 { "finished" } else { "partial" };
         let effects = vec![eff(&TargetRef::Place(place), "shelter", "share", format!("{now:.2}"))];
         Ok(PortReply { seconds: c.seconds, made: c.method.clone(), ..done(state, effects) })
+    }
+
+    /// A thing goes into a work at a place: from any other place it is out of reach.
+    fn build_in(&mut self, id: ItemId, place: PlaceId) {
+        for v in self.views.values_mut().filter(|v| v.place != Some(place)) {
+            v.items.remove(&id);
+        }
+        self.changes.push(ElementChange::BuiltIn { item: id, place });
     }
 
     fn wallow(&mut self, c: &PortCall, g: ElGrade) -> PortReply {
@@ -1521,6 +1538,15 @@ impl<S: EventStore> Engine<S> {
             ElementChange::DriedBody { who, kg } => {
                 let c = self.clothes_of(*who).ok_or(("dried_body", NO_BODY))?;
                 c.water_kg = (c.water_kg - kg).max(0.0);
+                Ok(())
+            }
+            ElementChange::BuiltIn { item, place } => {
+                let it = self.st.items.get(*item).ok_or(("built_in", GONE))?;
+                // The sheet of a half-built shelter lies there already.
+                if !matches!(&it.at, ItemAt::Place { holder, .. } if holder == place) {
+                    let to = ItemAt::Place { slot: PlaceSlot::Place, holder: *place, pos: None };
+                    self.apply_one(Effect::ItemMoved { item: *item, to }, at);
+                }
                 Ok(())
             }
         }
@@ -2018,6 +2044,30 @@ mod tests {
         assert!((p.store.water[&POT].kg - 1.5).abs() < 1e-9);
     }
 
+    /// An empty pot in the rain: the seconds of the trial (`Engine::heating_time`) are those of the rain of one
+    /// step, and the call that lands with them boils that same water and not the drops of its own seconds.
+    #[test]
+    fn rain_boils_in_the_time_reckoned_for_it() {
+        let mut p = lit(5.0);
+        let v = p.views.get_mut(&at_home()).unwrap();
+        (v.water_source, v.water_c, v.rain_mm_h) = (false, None, 2.0);
+        let boil = call("fire.heat", "el.boil", &[("patient", TargetRef::Item(POT))]);
+        let secs = p.clone().call(&boil).seconds.unwrap();
+        assert!(secs > 0.0 && secs < STEP_S, "{secs} s");
+
+        let r = p.call(&PortCall { seconds: Some(secs), ..boil });
+        assert_eq!((r.ok, r.state.as_deref()), (true, Some("boiling")), "{r:?}");
+        let w = p.store.water.get(&POT).expect("the pot is not dry");
+        let rain = rain_kg(2.0, pot_area(1.5 / 1000.0), STEP_S);
+        assert!((w.kg - rain).abs() < 1e-9 && w.temp_c == 100.0 && w.boiled, "{w:?} of {rain} kg");
+
+        // Water drawn from the rain is what falls in the time of the draw.
+        p.store.water.clear();
+        let draw = PortCall { seconds: Some(600.0), ..call("water.draw", "el.draw_water", &[("destination", TargetRef::Item(POT))]) };
+        assert!(p.call(&draw).ok);
+        assert!((p.store.water[&POT].kg - 10.0 * rain).abs() < 1e-9, "{:?}", p.store.water);
+    }
+
     #[test]
     fn snow_melts_into_the_pot() {
         let mut p = lit(5.0);
@@ -2346,6 +2396,58 @@ mod tests {
         let scene = &e.scenes[&next].scene;
         assert_eq!(scene.water.features, e.link.features[&field]);
         assert!(we_links::water::open_water(scene, me), "his own ice hole");
+    }
+
+    /// The blanket a shelter is built of is part of it: it leaves the hands of the builder with the first work
+    /// done, lies at the place when the work goes on, and without it the work does not go on.
+    #[test]
+    fn the_sheet_of_a_shelter_stays_at_the_place() {
+        let (mut e, _, who, field) = with_nothing_at(139, "field");
+        let me = ActorId::Person(who);
+        let home = e.graphs[&e.st.people.get(who).unwrap().core.site].home_of[&who];
+        let blanket = give(&mut e, who, ItemKind::Misc, "blanket", 1.5, PersonSlot::Hand);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        let lying = |holder: PlaceId| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+        let build = |e: &mut Engine<MemStore>, g: ElGrade| {
+            let roles = [("material", TargetRef::Item(blanket)), ("destination", TargetRef::Place(field))];
+            let c = PortCall { actor: me, place: Some(TargetRef::Place(field)), grade: Some(g), method: Some("sheet_tarp".into()), ..call("hazard.shelter", "el.build_shelter", &roles) };
+            let now = e.st.now;
+            let mut ports = e.element_ports(std::slice::from_ref(&c), now).unwrap();
+            let r = ports.call(&c);
+            e.settle_elements(ports, &[(c, r.clone())], now);
+            (r, e.st.items.get(blanket).unwrap().at.clone(), shelter_share(&e.link.features, field))
+        };
+        let (r, at, built) = build(&mut e, ElGrade::Spoil);
+        assert_eq!((r.state.as_deref(), at, built), (Some("spoiled"), hand, 0.0));
+        let (r, at, built) = build(&mut e, ElGrade::Partial);
+        assert_eq!((r.state.as_deref(), at, built), (Some("partial"), lying(field), 0.5));
+        assert!(e.st.items.on(me).is_empty(), "he has it no more");
+
+        // Somebody took it away.
+        e.st.items.get_mut(blanket).unwrap().at = lying(home);
+        let (r, at, built) = build(&mut e, ElGrade::Partial);
+        assert_eq!((reason(&r), at, built), (Some(NO_ITEM), lying(home), 0.5));
+        e.st.items.get_mut(blanket).unwrap().at = lying(field);
+        let (r, at, built) = build(&mut e, ElGrade::Partial);
+        assert_eq!((r.state.as_deref(), at, built), (Some("finished"), lying(field), 1.0));
+        for code in ["world.acts.element", "world.acts.late", "world.acts.residue.apply"] {
+            assert!(gaps(&e, code).is_empty(), "{:?}", e.st.gaps);
+        }
+    }
+
+    /// Calls of one pass cannot use the sheet twice: once it is built in here, it is not at hand elsewhere.
+    #[test]
+    fn a_sheet_built_in_at_one_place_is_not_at_hand_at_another() {
+        let yard = PlaceId(8);
+        let mut p = ports();
+        p.views.get_mut(&at_home()).unwrap().items.insert(COVER, thing("blanket", 1.5));
+        let there = PortView { place: Some(yard), ..p.views[&at_home()].clone() };
+        p.views.insert((me(), Some(yard)), there);
+        let build = call("hazard.shelter", "el.build_shelter", &[("material", TargetRef::Item(COVER))]);
+        assert!(p.call(&build).ok);
+        assert_eq!(p.changes, [ElementChange::BuiltIn { item: COVER, place: HOME }]);
+        assert_eq!(reason(&p.call(&PortCall { place: Some(TargetRef::Place(yard)), ..build })), Some(NO_ITEM));
+        assert!(!p.features.contains_key(&yard));
     }
 
     /// A finished shelter is cover: `el.shelter` in the field, taken there or gone to from home, is staged and

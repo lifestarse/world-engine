@@ -367,3 +367,15 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   `SNAPSHOT_FORMAT` of we-world (10 since this chunk; DECISIONS.md 41). Entries of other chunks that give a `SAVE_FORMAT`
   tell the state before this.
 
+## Integration v3 round 1 status (2026-12-25, chunk r1-family-state-world)
+
+43. OPEN - we-sim / we-society / we-world (follows from spec-acts:ACTS-1, found by reading, not run): nothing in a generated world gives a person
+    a digging tool or seed, so the staged field work (`land.plow`, `sow`, `plant`, and all that follows from them) runs only with items supplied
+    from outside. `gear::CATALOG` has no plough, spade, hoe, stick, sickle, scythe or flail and no seed, `gear::MASS_KG` has none either, and
+    `gear::materialize_items` makes only rows of the catalogue. The job items of the household pack (`sickle`, `hoe` in we-society
+    `premodern.json`) are names in `belongings`, which no code turns into `econ.stock`. No craft recipe or trade makes a digging tool.
+    Wanted: (a) catalogue rows with sourced masses for a digging tool first (plowing has no row for bare hands), then for the reaping tools
+    and the flail, which only make the work faster; (b) seed as an item named as a crop of we-acts-material `land_crops.json` (`wheat`, `rye`, ...),
+    with a mass; (c) a source that gives them to people (stock, kit or recipe), for example the job item of a farmer or ploughman.
+    Test wanted: a we-world test in which a person plows and sows with a tool and seed the world gave him. It may move goldens. See the OPEN
+    line under spec-acts:ACTS-1 in requests/we-world.md.

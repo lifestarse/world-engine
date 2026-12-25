@@ -1,17 +1,20 @@
 //! Elements acts of a world outside its scenes: what they do reaches the store of act-made fires and water
 //! and the things of the world (REQ-ACTS-MAT-ELEM, DECISIONS 43, DECISIONS 46).
 use super::elements::{ElementChange, WorldPorts};
-use super::tests_typed::{elements_refusal, empty_hands, frame, frame_on, gaps, give, put_fire, with_nothing_at};
+use super::tests_typed::{elements_facts, elements_refusal, empty_hands, frame, frame_on, gaps, give, put_fire, with_nothing_at};
 use super::*;
 use crate::config::EngineConfig;
+use crate::control::ControlMode;
 use crate::scene::SceneRun;
 use we_acts_material::elements::{judge, outcome, ElFacts, ElFrame, ElItem, ElementPort, PortCall};
 use we_contracts::control::Handle;
 use we_contracts::effect::OffenceKind;
+use we_contracts::genesis::{GenesisSpec, PlanetPreset};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::SceneKey;
 use we_contracts::scales::{CastTier, ItemKind, ItemState, PersonSlot, PlaceKind, PlaceMedium, Role, SceneKind};
 use we_contracts::scene::{CastRole, SceneSpec};
+use we_core::id::WorldSeed;
 use we_core::record::MemStore;
 use we_core::scale::Degree;
 use we_core::time::Span;
@@ -459,6 +462,65 @@ fn a_place_tagged_with_water_is_a_source_for_the_ports() {
         let reasons: Vec<String> = calls.iter().filter_map(|c| ports.call(c).reason).collect();
         assert_eq!(reasons, [why], "{tag}");
     }
+}
+
+/// Water drawn from a river of the planet: the facts have the depth and flow a scene there would have at this
+/// hour, and the pot is filled with water of the temperature the water model gives.
+#[test]
+fn a_pot_is_filled_from_a_river_with_water_of_its_temperature() {
+    use we_environ::water::{Hydro, WaterKind};
+    let spec = GenesisSpec { planet_preset: PlanetPreset::Earth, ..GenesisSpec::default() };
+    let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
+    let mut e = Engine::genesis(WorldSeed(1), &spec, cfg, MemStore::new()).unwrap();
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let me = ActorId::Person(who);
+    let site = e.st.people.get(who).unwrap().core.site;
+
+    // The temperature of the sea is not modelled, so the site is moved to the middle of a river.
+    let model = e.or.model.clone().unwrap();
+    let planet = &model.planet;
+    let (lat, lon) = planet
+        .rivers()
+        .iter()
+        .flat_map(|r| &r.course)
+        .map(|cell| {
+            let line = planet.river_polyline(*cell);
+            let [x, y, z, _] = line[line.len() / 2];
+            we_planet::xyz_to_latlon([x, y, z])
+        })
+        .find(|(lat, lon)| Hydro::from_sample(&planet.sample(*lat, *lon)).kind == Some(WaterKind::River))
+        .expect("a river on the Earth");
+    let s = e.st.sites.get_mut(site).unwrap();
+    (s.lat, s.lon) = (lat, lon);
+    let graph = crate::places::site_graph(&e.st, site, true);
+    let bank = graph.keys["water"];
+    e.graphs.insert(site, graph);
+    assert!(crate::engine::put(&mut e.st, me, bank));
+
+    let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+    for id in carried {
+        e.st.remove_item(id).unwrap();
+    }
+    let pot = give(&mut e, who, ItemKind::Container, "pot", 0.8, PersonSlot::Hand);
+
+    let now = e.st.now;
+    let mut scene = we_links::scene::Scene::new(e.seed, "t.river", SceneKind::Water, bank, now, 6.0, 10.0);
+    e.refresh_env(&mut scene, site, true, &mut crate::upkeep::EnvCache::default(), now);
+    let river = scene.env.unwrap().water.unwrap_or_else(|| panic!("no water: {:?}", e.st.gaps));
+    let temp_c = river.temp_c.unwrap_or_else(|| panic!("{river:?}: {:?}", e.st.gaps));
+
+    let (_, facts) = elements_facts(&mut e, who, "el.draw_water", &[]).unwrap();
+    let seen = &facts.env.water;
+    assert!(river.depth_m > 0.0 && river.flow_ms > 0.0, "{river:?}");
+    assert_eq!((seen.depth_m, seen.flow_ms, seen.kind.as_deref()), (river.depth_m, river.flow_ms, Some("river")));
+
+    let r = e.dispatch_free_in(c, who, &frame("el.draw_water"), None);
+    assert_served(&e);
+    let log = e.st.acts.log.last().unwrap();
+    assert!(r.done && log.refusal.is_none(), "{r:?} {log:?}");
+    let kg = we_space::items::capacity_l("pot").unwrap();
+    assert_eq!(e.acts_ext.elements.water, BTreeMap::from([(pot, HeldWater { kg, temp_c, boiled: false })]));
 }
 
 /// A bad roll may burn the hand, and a hurt hand does not work: the next try is made with whole hands.
