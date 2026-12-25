@@ -250,6 +250,13 @@ pub enum WorldEvent {
     PlannedRequested {
         person: PersonId,
     },
+    /// An admission to an open scene was requested from outside (`Engine::admit`, input). Logged
+    /// before the attempt: a refused one may have changed the world too (the person lives up to
+    /// now first and may die on the way).
+    AdmitRequested {
+        scene: SceneId,
+        person: PersonId,
+    },
     /// End of an `advance` / `step` / `run_until_decision` call that moved the clock or changed
     /// the world (input: replay runs one run up to here).
     Advanced {

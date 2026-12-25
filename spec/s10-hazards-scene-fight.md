@@ -848,10 +848,12 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
 4. **wounds**: apply all hit ops at once (mutual strikes both land). A grab of a Surrendered body adds Captive.
 5. **shock** (order): newly dead by the sheet (a mortal wound, the blood share) → Dead + Out (event died). Wounded
    this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who): faint/collapse → Fainted + prone (events
-   fainted/collapsed); dead → Dead + Out (event died, cause shock). A failed save of a body already Fainted changes nothing and
-   gives no second fainted/collapsed row. Else if Fainted and nothing in the body's own state
-   keeps it out → clear (event shock). Kept out: choked out (choke_out_s on the sheet; that faint ends only by the
-   port's woke), without air for 30 s or more, or a core at or above 41 C or below 30 C. Newly prone and not fainted →
+   fainted/collapsed); dead → Dead + Out (event died, cause shock). A failed save of a body already out
+   before this moment's wounds (Fainted, the unconscious condition, or the vital status Unconscious) changes nothing and
+   gives no fainted/collapsed row. Else if Fainted and nothing in the body's own state
+   keeps it out → clear (event shock). Kept out: unconscious by the vital status (blood loss, 40 % or more),
+   choked out (choke_out_s on the sheet; that faint ends only by the port's woke), without air for 30 s or more, or a
+   core at or above 41 C or below 30 C. Newly prone and not fainted →
    fell. A sheet the port refuses is a gap that names its fighter; a missing port is one actor-less gap (so in 7, 8).
 6. **drag**: collect drags per body; bandage/tourniquet via aid when able. Destination: body in water → nearest place
    not of kind water/edge and with no water at its pos; on land → nearest exit; ties dice; none → drag_failed{nowhere}.
@@ -867,7 +869,8 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    Faints and deaths of cold carry the cause hypothermia, those of a choke asphyxia. A captive who had fainted before
    the choke counts as choked out from 15 s of it, with no second faint; he comes to after 20 s of breathing air, a wait
    that stands at 0 while the neck is shut or the head is under water. If his core is then at or above 41 C or below
-   30 C, the wait ends without woke and he stays fainted under the core rule of step 5. A body state that is no number →
+   30 C, or his blood loss keeps him unconscious, the wait ends without woke and he stays fainted under the core or the
+   blood-loss rule of step 5. A body state that is no number →
    gap `fight.body_state`; a body environment outside its contract → gap `fight.body_env`. A fighter in a water place
    without a depth from the water map or the body environment → gap `fight.water.depth_m`: the depth stays unknown, not
    0, and what hangs on it (immersion, a head under and its breath) stays as it was. The port reports surfaced for an Under body when it is out of the water, when

@@ -1014,6 +1014,8 @@ log = scene.close(world)
 `Utterance{speaker, volume, to, cut}`, `Heard{listener, level}`, `Introduced{listener, who}`, `FightEvent(..)`,
 `MoveFailed{actor, cause}`, `Felt{target, event}`, `BodyEvent{kind, cause}` (vomit, seizure, faint, woke, fell_asleep,
 hold_failed, death), `GearSideMove{actor, item, slot}`, `Witnessed{act, by}`, `TieDeed{kind, actor, perceivers}`, `Gap{name}`.
+An admission asked for from outside (`Engine::admit`) is logged first as the input `AdmitRequested{person}`, also when it is
+refused; `ActorAdmitted` is its outcome, as it is of a visitor's admission, and is not replayed.
 
 ---
 

@@ -1195,6 +1195,29 @@ mod tests {
     }
 
     #[test]
+    fn a_fighter_out_from_blood_loss_at_the_opening_never_falls() {
+        for n in 0..20 {
+            let mut s = scene(&format!("bled-before-{n}"));
+            add_side(&mut s, 1, 2.0, 2.0, 1);
+            let ally = add_side(&mut s, 2, 3.5, 2.0, 1);
+            add_side(&mut s, 3, 18.0, 18.0, 2);
+            // unconscious by the blood alone: no status and no condition tells it
+            bleed(&mut s, ally, 0.45, 0.0);
+            assert!(open_fight(&mut s));
+            for i in 0..10 {
+                FightLink.before_inputs(&mut s).unwrap();
+                let ports = ScenePorts::of(&s);
+                assert!(!ports.fell.contains(&ally) && !ports.fell_late.contains(&ally), "scene {n}, moment {i}: he was down at the opening");
+                let ev = run_moment(&mut s, &Moves::new());
+                let told = |code: &str| code == "shock" || we_fight::kernel::FELL_CODES.contains(&code);
+                assert!(!ev.iter().any(|e| e.actor == Some(ally) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if told(code.as_str()))), "scene {n}, moment {i}: {ev:?}");
+                s.advance_clock();
+            }
+            assert!(senseless(&s, ally), "scene {n}");
+        }
+    }
+
+    #[test]
     fn a_shove_in_the_water_of_the_scene_takes_the_head_under() {
         let mut won = 0;
         for n in 0..60 {

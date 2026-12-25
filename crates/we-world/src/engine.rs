@@ -35,8 +35,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// chunk r1-names on main). 5 (DECISIONS.md 26): the body-environment state of a fighter in an
 /// open scene is `ActorSheet.body`, no longer sheet conditions (`core_c`, `breath_held`, ...),
 /// `SceneActor.world_body` names the fighters whose world body owns their breath in water,
-/// and the fight's morale save is keyed by its own `("fear", moment, actor)` stream. An older
-/// save would parse, but lose that state and replay its fights with other dice, so it is refused.
+/// and the fight's morale save is keyed by its own `("fear", moment, actor)` stream; the input of
+/// an outside admission is `WorldEvent::AdmitRequested`, no longer `ActorAdmitted`. An older save
+/// would parse, but lose that state and those admissions and replay its fights with other dice, so
+/// it is refused.
 ///
 /// The number is part of the snapshot bytes, so a bump changes the fingerprint of every world.
 pub const SNAPSHOT_FORMAT: u32 = 5;
@@ -1046,6 +1048,7 @@ impl WorldEvent {
         match self {
             WorldEvent::SceneOpened { scene, .. }
             | WorldEvent::ActorSeated { scene, .. }
+            | WorldEvent::AdmitRequested { scene, .. }
             | WorldEvent::ActorAdmitted { scene, .. }
             | WorldEvent::ActorLeft { scene, .. }
             | WorldEvent::MomentResolved { scene, .. }

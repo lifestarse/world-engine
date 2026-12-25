@@ -332,10 +332,14 @@ fn an_admission_by_the_visitor_upkeep_is_not_replayed_as_an_input() {
     };
     let store = append(base.clone(), vec![row(&admitted), row(&visitor)]);
     assert!(Engine::open(store, None).is_ok());
-    // Alone it is an `Engine::admit` call, re-applied: the scene does not exist.
-    let store = append(base, vec![row(&admitted)]);
+    // After an `AdmitRequested` it is the outcome of an `Engine::admit` call, re-applied: the scene
+    // does not exist.
+    let asked = WorldEvent::AdmitRequested { scene, person: who };
+    let store = append(base.clone(), vec![row(&asked), row(&admitted)]);
     let m = replay_error(Engine::open(store, None));
-    assert!(m.starts_with(&format!("row {seq}: admit:")), "{m}");
+    assert!(m.starts_with(&format!("row {seq}: admit: failed on replay")), "{m}");
+    // A request that was refused when logged replays as a refusal.
+    assert!(Engine::open(append(base, vec![row(&asked)]), None).is_ok());
 }
 
 /// The head of a world at 08:30 of the first day, driven by a controller who has to decide,

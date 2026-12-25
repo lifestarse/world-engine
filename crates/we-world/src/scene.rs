@@ -473,8 +473,21 @@ impl<S: EventStore> Engine<S> {
 
     /// Admits a person to an open scene (w3 8.8): through the door when the place has one, else
     /// at the arena edge. The newcomer acts from the next moment.
+    ///
+    /// This is an input: it is logged as [`WorldEvent::AdmitRequested`] before the attempt, since a
+    /// refused one may have changed the world too (he lives up to now first, and may die on the way).
     pub fn admit(&mut self, id: SceneId, who: PersonId) -> Result<(), SceneError> {
         self.refuse_if_degraded().map_err(SceneError::Commit)?;
+        self.emit(WorldEvent::AdmitRequested {
+            scene: id,
+            person: who,
+        });
+        self.admit_inner(id, who)
+    }
+
+    /// [`Engine::admit`] without the input row (the visitor upkeep and replay). `ActorAdmitted` is
+    /// the only world row it logs, and only when it succeeds.
+    pub(crate) fn admit_inner(&mut self, id: SceneId, who: PersonId) -> Result<(), SceneError> {
         let actor = ActorId::Person(who);
         let p = self
             .st
@@ -3343,6 +3356,37 @@ mod tests {
         let again = sc.actors[&wa].sheet.wounds[0].clone();
         sc.actors.get_mut(&wa).unwrap().sheet.wounds.push(again);
         assert!(new(&sc).is_some_and(|l| l > 0.0), "a wound taken in the scene is new");
+    }
+
+    /// A refused admission is replayed too: who died in the hours he had to live first is dead in the
+    /// reopened world as well.
+    #[test]
+    fn a_refused_admission_that_ended_in_a_death_replays_from_the_log() {
+        let (mut e, id, a, b) = pair(SceneKind::Daily);
+        let now = e.st.now;
+        let who =
+            e.st.people
+                .iter()
+                .find(|(p, x)| ![a, b].contains(p) && x.core.alive && x.body.is_some())
+                .map(|(p, _)| p)
+                .unwrap();
+        let p = e.st.people.get_mut(who).unwrap();
+        p.cursor = now.saturating_add(Span::minutes(-720));
+        p.body.as_mut().unwrap().wounds.push(leg_cut(600.0, now));
+        // The snapshot the replay starts from: he is alive and hours behind.
+        e.close().unwrap();
+        let mark = e.record.last_snapshot_seq();
+        assert!(alive(&e, who));
+        assert!(matches!(e.admit(id, who), Err(SceneError::Spec(_))));
+        assert!(!alive(&e, who), "he did not live to the scene");
+        // Refused before anything is touched: replays as a refusal as well.
+        assert_eq!(e.admit(id, a), Err(SceneError::Held(ActorId::Person(a))));
+        assert_eq!(causes(&mut e, who), vec!["blood_loss".to_string()]);
+        assert_eq!(e.record.last_snapshot_seq(), mark, "the death is in the log only");
+        let print = e.fingerprint().unwrap();
+        let again = Engine::open(e.into_store(), None).unwrap();
+        assert!(!alive(&again, who), "the replay lost the death");
+        assert_eq!(again.fingerprint().unwrap(), print);
     }
 
     /// The world steps a body at the day boundary only: a scene that opens hours later brings it up to

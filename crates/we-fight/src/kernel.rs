@@ -802,10 +802,11 @@ impl FightPorts for KernelPorts {
             out.body.shiver_reserve = (cs.reserve < 1.0 - 1e-6).then_some(cs.reserve.clamp(0.0, 1.0));
         }
 
-        // ---- \[NEW\] the wait after a choke is over: the body comes to, unless its core at the end of the step
-        // keeps it out. Then the faint goes on under the core rule, with no choke clock.
+        // ---- \[NEW\] the wait after a choke is over: the body comes to, unless its core or its blood loss at the
+        // end of the step keeps it out (or the loss killed it). Then the faint goes on under the core or the
+        // blood-loss rule, with no choke clock.
         if let Some(at_s) = choke_over_s {
-            if !core_keeps_out(&out.body) {
+            if !core_keeps_out(&out.body) && ca::can_act(&tryk!(actor_of(&out), sheet.actor)) {
                 events.push(ev(BodyEnvEventKind::Woke, at_s));
             }
         }
@@ -1265,6 +1266,32 @@ mod tests {
             }
             assert_eq!((woke, st.has_status(p(1), FightStatus::Fainted)), (wakes, !wakes), "core {core}");
             assert!(st.bodies[&p(1)].body.choke_out_s.is_none(), "core {core}: the wait is over");
+        }
+    }
+
+    #[test]
+    fn a_released_choke_does_not_wake_a_body_whose_blood_loss_keeps_it_out() {
+        let k = KernelPorts::new();
+        for (share, wakes) in [(0.42, false), (0.02, true)] {
+            let mut st = state(&[(1, 1), (2, 2)]);
+            st.env.body.air_c = Some(20.0);
+            st.arena.pos.insert(p(2), Xy::new(0.5, 0.0));
+            faint(&mut st, p(1));
+            st.grabbed.insert(p(2), Grab { target: p(1), what: GrabWhat::Body, item: None });
+            let s = st.bodies.get_mut(&p(1)).unwrap();
+            s.blood_lost_l = share * we_checks::body_ref::blood_volume_l(&actor_of(s).unwrap().body);
+            s.body.breath_held_s = Some(12.0);
+            let mut st = resolved(&st, Some((p(2), p(1))), &k).state;
+            assert_eq!(st.bodies[&p(1)].body.choke_out_s, Some(0.0), "share {share}: choked for 15 s");
+            st.grabbed.clear();
+            let mut woke = false;
+            for _ in 0..8 {
+                let r = resolved(&st, None, &k);
+                woke |= has(&r.events, Code::Woke, p(1));
+                st = r.state;
+            }
+            assert_eq!((woke, st.has_status(p(1), FightStatus::Fainted)), (wakes, !wakes), "share {share}");
+            assert!(st.bodies[&p(1)].body.choke_out_s.is_none(), "share {share}: the wait is over");
         }
     }
 

@@ -574,7 +574,7 @@ impl<S: EventStore> Engine<S> {
         }
         for (a, w) in admit {
             let Some(pid) = a.person() else { continue };
-            match self.admit(id, pid) {
+            match self.admit_inner(id, pid) {
                 Ok(()) => {
                     if let Some(run) = self.scenes.get_mut(&id) {
                         run.visitors.insert(a);

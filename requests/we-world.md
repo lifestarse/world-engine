@@ -196,3 +196,6 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   wounds and faints of a moment run for that moment only. Tests `what_a_moment_does_to_a_body_hours_behind_runs_for_that_moment_only`,
   `the_time_before_a_water_scene_is_not_spent_in_its_water`, `the_cast_of_a_scene_that_starts_later_is_brought_up_to_its_first_moment`,
   `a_body_that_dies_before_the_scene_is_a_recorded_death`. Fingerprints of worlds with scenes opened after the day boundary move.
+- RESOLVED: a refused admission is replayed too. `Engine::admit` logs the input `AdmitRequested` before the attempt, because the person lives up to
+  now first and may die on the way; `ActorAdmitted` is an outcome row only, and replay checks it against the replayed outcome. Tests
+  `a_refused_admission_that_ended_in_a_death_replays_from_the_log`, `an_admission_by_the_visitor_upkeep_is_not_replayed_as_an_input`.

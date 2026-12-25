@@ -159,12 +159,13 @@ fn effects_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId
     one.into_iter().collect()
 }
 
-/// Whether the body's own state keeps a fainted fighter out, whatever a shock save says: choked out (that faint
-/// ends by the body port's `woke`), without air for HYPOXIC_FAINT_S (an unconscious body holds no breath, so
-/// that is the port's hypoxic line for it), or a core past the heat or cold faint line.
-fn body_keeps_out(s: &ActorSheet) -> bool {
+/// Whether the body's own state keeps a fainted fighter out, whatever a shock save says: unconscious by its
+/// vital status (blood loss), choked out (that faint ends by the body port's `woke`), without air for
+/// HYPOXIC_FAINT_S (an unconscious body holds no breath, so that is the port's hypoxic line for it), or a core
+/// past the heat or cold faint line.
+fn body_keeps_out(s: &ActorSheet, vital: Option<VitalStatus>) -> bool {
     let b = &s.body;
-    b.choke_out_s.is_some() || b.breath_held_s.is_some_and(|h| h >= HYPOXIC_FAINT_S) || core_keeps_out(b)
+    vital == Some(VitalStatus::Unconscious) || b.choke_out_s.is_some() || b.breath_held_s.is_some_and(|h| h >= HYPOXIC_FAINT_S) || core_keeps_out(b)
 }
 
 /// Chasers of a leaver: chosen chase moves targeting it, by able actors still in the fight.
@@ -382,6 +383,8 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
 
     // ---- 4. wounds: every hit and hold at once
     let before: BTreeMap<ActorId, VitalStatus> = r.w.bodies.keys().map(|a| (*a, vital(&cx, &r.w, *a).unwrap_or(VitalStatus::Ok))).collect();
+    // who is out already, by whatever sign: a faint, a body out from cold or drink, blood loss alone
+    let out0: BTreeSet<ActorId> = r.w.bodies.iter().filter(|(a, s)| fainted(&r.w, **a) || has_cond(s, cond::UNCONSCIOUS) || before.get(a) == Some(&VitalStatus::Unconscious)).map(|(a, _)| *a).collect();
     let prone0: BTreeSet<ActorId> = r.w.bodies.iter().filter(|(_, s)| has_cond(s, cond::PRONE)).map(|(a, _)| *a).collect();
     let wounded: BTreeSet<ActorId> = hits.iter().filter(|e| matches!(e.code(), Some(Code::Hit | Code::FreeStrike))).filter_map(Ev::target_actor).collect();
     let grabbed_now: Vec<(ActorId, ActorId)> = hits.iter().filter(|e| e.code() == Some(Code::Grabbed)).filter_map(|e| Some((e.event.actor?, e.target_actor()?))).collect();
@@ -407,7 +410,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
             match p.save_shock(&s, cx.key(("shock", m, a))) {
                 Known::Value(eff @ (ShockEffect::Faint | ShockEffect::Collapse)) => {
                     // who is out already stays out: one fall is told, and feared by his side, once
-                    if !fainted(&r.w, a) {
+                    if !out0.contains(&a) {
                         let code = if eff == ShockEffect::Faint { Code::Fainted } else { Code::Collapsed };
                         let e = Ev::new(code, m).actor(a).forced().op(Op::Cond(a, ck(cond::FAINTED), true, None)).op(Op::Status(a, FightStatus::Fainted, true)).op(Op::Cond(a, ck(cond::PRONE), true, None));
                         r.add(vec![e], true);
@@ -420,8 +423,9 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                     continue;
                 }
                 Known::Value(eff) => {
-                    // the save ends a faint from shock, not one the body is still in for another reason
-                    if fainted(&r.w, a) && !body_keeps_out(&s) {
+                    // the save ends a faint from shock, not one the body is still in for another reason; the
+                    // `unconscious` condition is no such reason: a world body has it in a faint from shock too
+                    if fainted(&r.w, a) && !body_keeps_out(&s, vital(&cx, &r.w, a)) {
                         let e = Ev::new(Code::Shock, m).actor(a).data(json!({"effect": eff.key()})).op(Op::Cond(a, ck(cond::FAINTED), false, None)).op(Op::Status(a, FightStatus::Fainted, false));
                         r.add(vec![e], true);
                     }
@@ -1043,6 +1047,83 @@ mod tests {
             assert_eq!(r.state.has_status(p(1), FightStatus::Fainted), !wakes, "{body:?}");
             assert_eq!(count(&r, Code::Shock, p(1)), usize::from(wakes), "{body:?}: {:?}", r.events);
         }
+    }
+
+    #[test]
+    fn a_held_shock_save_does_not_wake_a_body_its_blood_loss_keeps_out() {
+        let ports = KernelPorts::new();
+        let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+        // fainted while still awake, then 42 % of the blood and no open wound: unconscious, while about one shock
+        // save in ten still holds
+        st.status.entry(p(1)).or_default().insert(FightStatus::Fainted);
+        let s = st.bodies.get_mut(&p(1)).unwrap();
+        s.blood_lost_l = 0.42 * we_checks::body_ref::blood_volume_l(&kernel_actor(s).unwrap().body);
+        assert_eq!(ports.vital_status(&st.bodies[&p(1)]).value(), Some(VitalStatus::Unconscious));
+        let mut held_while_out = 0;
+        for seed in 0..4 {
+            let ctx = FightCtx::new(Stream::root(WorldSeed(seed)), 3.0);
+            let (mut now, mut collapsed) = (st.clone(), 0);
+            for i in 0..100 {
+                let was_out = now.has_status(p(1), FightStatus::Fainted);
+                // the save this moment makes, by its own key
+                let cx = Cx { p: &ports, ctx: &ctx, m: now.moment };
+                let save = ports.save_shock(&now.bodies[&p(1)], cx.key(("shock", now.moment, p(1)))).value();
+                held_while_out += usize::from(was_out && save == Some(ShockEffect::Holds));
+                let r = go_seed(&now, &[], &ports, seed);
+                collapsed += count(&r, Code::Collapsed, p(1));
+                assert_eq!(count(&r, Code::Shock, p(1)), 0, "seed {seed}, moment {i}: {:?}", r.events);
+                assert!(!was_out || r.state.has_status(p(1), FightStatus::Fainted), "seed {seed}, moment {i}");
+                now = r.state;
+            }
+            assert_eq!(collapsed, 0, "seed {seed}: his fall was told when he fainted");
+        }
+        assert!(held_while_out > 0, "no save held: the test shows nothing");
+    }
+
+    #[test]
+    fn a_body_out_without_a_faint_tells_no_fall_by_a_failed_shock_save() {
+        let ports = KernelPorts::new();
+        // blood share, `unconscious` condition, out before the first moment
+        let cases = [(0.45, false, true), (0.10, true, true), (0.35, true, true), (0.35, false, false)];
+        for (share, cond_out, out) in cases {
+            let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+            let s = st.bodies.get_mut(&p(1)).unwrap();
+            s.blood_lost_l = share * we_checks::body_ref::blood_volume_l(&kernel_actor(s).unwrap().body);
+            if cond_out {
+                s.conditions.insert(ck(cond::UNCONSCIOUS), SheetCondition { level: 1, until_s: None });
+            }
+            let (mut failed, mut falls) = (0, 0);
+            for seed in 0..10 {
+                let ctx = FightCtx::new(Stream::root(WorldSeed(seed)), 3.0);
+                let mut now = st.clone();
+                for i in 0..30 {
+                    let cx = Cx { p: &ports, ctx: &ctx, m: now.moment };
+                    let save = ports.save_shock(&now.bodies[&p(1)], cx.key(("shock", now.moment, p(1)))).value();
+                    failed += usize::from(matches!(save, Some(ShockEffect::Faint | ShockEffect::Collapse)));
+                    let r = go_seed(&now, &[], &ports, seed);
+                    falls += fallen(&r.events).len();
+                    assert!(!out || count(&r, Code::Shock, p(1)) == 0, "share {share}, seed {seed}, moment {i}: {:?}", r.events);
+                    now = r.state;
+                }
+            }
+            assert!(failed > 0, "share {share}: no save failed, the test shows nothing");
+            assert_eq!(falls == 0, out, "share {share}, unconscious {cond_out}: {falls} falls");
+        }
+    }
+
+    #[test]
+    fn a_held_shock_save_ends_the_shock_faint_of_a_world_body() {
+        // the sync gives an unconscious world body the `unconscious` condition, in a faint from shock too
+        let mut st = state(&[(0.0, 0.0), (20.0, 0.0)]);
+        st.status.entry(p(1)).or_default().insert(FightStatus::Fainted);
+        let s = st.bodies.get_mut(&p(1)).unwrap();
+        s.blood_lost_l = 0.01;
+        for c in [cond::FAINTED, cond::UNCONSCIOUS] {
+            s.conditions.insert(ck(c), SheetCondition { level: 1, until_s: None });
+        }
+        let r = go(&st, &[], &StubPorts::default());
+        assert_eq!(count(&r, Code::Shock, p(1)), 1, "{:?}", r.events);
+        assert!(!fainted(&r.state, p(1)));
     }
 
     #[test]
