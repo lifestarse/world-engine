@@ -87,7 +87,7 @@ unchanged against them):
   instead of its own. Still OPEN (each needs a coordinated breaking change, see below): Signature kind
   widening, goods obligations, Need by duration/source, Learn without a FactRef, estimates, stress mood,
   records, fx.
-  RESOLVED since (integration v3 round 1, branch fix/r1-effects-contract): we-sim `effects.rs` applies both effects
+  RESOLVED since (merge 3261b2d, integration v3 round 1, branch fix/r1-effects-contract): we-sim `effects.rs` applies both effects
   (EntityState to `WorldState.entity_states`, except the item keys worn/off, which move the item into and out of
   `PersonSlot::Worn`, and attached/detached, which set and clear `WorldState::attached`; ItemOwner to the item record's `owner`; test
   `entity_state_owner_and_trace_key_are_applied`), we-acts-social re-exports the contract `IdSource` / `SeqIds`,
@@ -103,14 +103,14 @@ unchanged against them):
 Not done here because they are breaking for downstream crates that build the record with a full struct
 literal or match the enum exhaustively (needs a coordinated change with those crates, in one commit):
 
-- RESOLVED (integration v3 round 1, branch fix/r1-effects-contract): Effect::Trace has `key: keys::TraceKey`
+- RESOLVED (merge 3261b2d, integration v3 round 1, branch fix/r1-effects-contract): Effect::Trace has `key: keys::TraceKey`
   (the exact family key; `TraceKey::from(TraceKind)` for a core trace), carried through `we_acts::ActEffect::Trace`,
   the acts `TraceRec` / `TraceSeen` / `ActEvent::TraceLeft`, we-acts-social and we-acts-material lowering, we-links
   water earthworks and we-sim. The observation renders it: `WhereView.traces` (`TraceView`: exact key, channel,
   freshness band): we-world `observe.rs` reads the acts trace store and calls we-perception
   `senses::perceive_traces` (`senses/traces.rs`), which decides what the person sees, smells and feels (a trace of
   touch, such as the draft of an aired room).
-- RESOLVED (same round): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
+- RESOLVED (same merge): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
   Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, or the worn slot and
   `WorldState::attached` for the joined item keys worn/off/attached/detached; `Item.owner`);
   we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.

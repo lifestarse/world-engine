@@ -5,7 +5,7 @@ Workarounds are local; nothing upstream was edited.
 1. **we-contracts: exact trace keys.** `effect::TraceKind` has 11 coarse kinds. The families produce exact keys
    ("lock_scratches", "rope_bits", "pyre_ash", "scent_transfer" ...). Workaround: `common::Trace.kind` keeps the exact key,
    and `family::trace_kind` maps it to the coarse kind. Request: a `TraceKey` (slug) next to `TraceKind`.
-   RESOLVED (integration v3 round 1): `Effect::Trace.key: TraceKey`, kept by both lowerings and shown in `WhereView.traces`.
+   RESOLVED (merge 3261b2d, integration v3 round 1): `Effect::Trace.key: TraceKey`, kept by both lowerings and shown in `WhereView.traces`.
 2. **we-acts: typed family facts on the ActFamily hooks.** The hooks see only the generic `we_acts::Facts`, so the adapters in
    `family.rs` give skill, difficulty, seconds, MET and traces only. The full engines (`violence::run`, `motion::run`,
    `knowledge::run`, `things::run`, `talk::run`, `paf::resolve`) need typed facts. Request: an opaque typed payload on
@@ -29,7 +29,7 @@ Workarounds are local; nothing upstream was edited.
    obligation IdSource knows (Close), and an unfinished process (ProcessOp::Start). `SeqIds` is a deterministic local
    allocator. Still kept: Close/Trust ties, Stress mood, Estimate, Perceive, Rehearse, Record, Fx, Request, Owner, goods
    obligations, unknown settlements, non-ItemState item states, and unfinished moves.
-   PARTLY RESOLVED (integration v3 round 1): Stress mood (`MoodAxis::Stress`), Owner of an item (`Effect::ItemOwner`) and open item
+   PARTLY RESOLVED (merge 3261b2d, integration v3 round 1): Stress mood (`MoodAxis::Stress`), Owner of an item (`Effect::ItemOwner`) and open item
    states (`Effect::EntityState`) are lowered; `SeqIds` / `IdSource` are the we-contracts ones, re-exported. The state flags of an
    actor and the other rows named in the v3 round 1 status below are still kept.
 4. **we-contracts: TieScale has only Fear, Respect, Grudge and Debt.** The talk tables also need Close and Trust.
@@ -145,7 +145,7 @@ Pass 5 (review fixes):
   contract form and stays kept.
 - NOTE: the state a core act leaves on a person or a place ("groomed", "clean") is stored in the world and is in the facts of the
   next act that names him or it (we-world test `the_state_of_a_person_and_of_a_place_is_read_by_the_next_act`).
-- FIXED (C5): `family::actor_of` no longer falls back to `PersonId(0)`. It returns the Myself entity, else the doer of the core
+- RESOLVED (merge 3261b2d; C5): `family::actor_of` no longer falls back to `PersonId(0)`. It returns the Myself entity, else the doer of the core
   outcome's own effects, else None. With None the hooks find no staged act and lay no trace (tests
   `generic_traces_name_the_actor_or_nobody`, `hooks_without_an_actor_find_no_staging`). Telling the hook its actor and the
   roll number n is still requested (requests/we-acts-material.md 10).

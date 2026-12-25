@@ -21,7 +21,7 @@ These are upstream needs found while implementing crate we-acts-material (s12, f
 
 4. **TraceKind is coarse (11 kinds).** The families have about 120 trace keys, which `family::trace_kind` maps onto TraceKind.
    - Request: a `TraceKind::Family(String)` or a dotted trace key, so the exact kind survives for perception.
-   - RESOLVED (integration v3 round 1): `Effect::Trace.key: TraceKey`, kept by the lowering and shown in `WhereView.traces`.
+   - RESOLVED (merge 3261b2d, integration v3 round 1): `Effect::Trace.key: TraceKey`, kept by the lowering and shown in `WhereView.traces`.
 5. **EntityFacts has no food state, craft material, form or tool capability fields.**
    - Workaround: the props-based adapters cannot tell a sharp knife from a blunt one.
    - Request: optional typed attachments.
