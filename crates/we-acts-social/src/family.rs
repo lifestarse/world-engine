@@ -430,6 +430,11 @@ impl ActFamily for SocialFamily {
         if !core.ok {
             return None;
         }
+        // The steps do not read every role (play_art_faith.contest: the recipient). A name that resolved to
+        // nothing is not seen and never replaced (s11 PY-BUG-4), whichever role it was given for.
+        if let Some(u) = plan.frame.unbound.iter().find(|u| u.role.is_none_or(Role::takes_entity)) {
+            return Some(ActRuling::refuse(RefuseReason::ThingNotSeen, u.role));
+        }
         let staged = facts.myself().and_then(|me| self.stage.get(me, &plan.frame.cls));
         if let Some(r) = staged.as_ref().and_then(|s| s.refusal()) {
             let mut out = ActRuling::refuse(r.coarse, r.role);
@@ -706,6 +711,28 @@ mod tests {
         // Only a purchase asks for a seller: the actor sells his own thing.
         let (plan, facts) = act_on_item(&things, "sell", Some(p(1)), &[(Role::Recipient, Ent::Actor(p(2)))]);
         assert!(things.judge_extra(&plan, &facts, &we_acts::judge(&cat, &plan, &facts)).unwrap().ok);
+    }
+
+    /// s11 3.3, PY-BUG-4 and PY-BUG-10: a name that resolved to nothing is refused as not seen, though no
+    /// step reads its role; a text role names nobody.
+    #[test]
+    fn an_unresolved_name_is_not_seen() {
+        use we_contracts::acts::Unbound;
+        let cat = we_acts::ActsCatalog::standard();
+        let judged = |fam: &SocialFamily, cls: &str, unbound: Vec<Unbound>| {
+            let (mut plan, facts) = act_on_item(fam, cls, Some(p(1)), &[]);
+            plan.frame.unbound = unbound;
+            let core = we_acts::judge(&cat, &plan, &facts);
+            assert!(core.ok, "{cls}: {core:?}");
+            let r = fam.judge_extra(&plan, &facts, &core).unwrap();
+            (r.ok, r.reason, r.role)
+        };
+        let paf = SocialFamily::play_art_faith().unwrap();
+        let unseen = |role| (false, Some(RefuseReason::ThingNotSeen), role);
+        assert_eq!(judged(&paf, "contest", vec![Unbound::role(Role::Recipient, "ghost")]), unseen(Some(Role::Recipient)));
+        assert_eq!(judged(&paf, "contest", vec![Unbound::any("ghost")]), unseen(None));
+        assert_eq!(judged(&paf, "contest", vec![Unbound::role(Role::Topic, "ghost")]), (true, None, None));
+        assert_eq!(judged(&paf, "contest", vec![]), (true, None, None));
     }
 
     /// s13 6.3.4 'sell': the owner of a thing somebody else sells is robbed; society never forbids it.

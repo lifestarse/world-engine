@@ -773,12 +773,13 @@ mod tests {
         assert_eq!(other_party(&muse, &frame_of(&c, &[])), None);
     }
 
-    /// s11 3.3: who names an opponent who is not there does not compete with somebody else. The act is
-    /// not staged, and the reason is reported.
+    /// s11 3.3: who names an opponent who is not there does not compete with somebody else, nor alone.
+    /// The act is not staged, the reason is reported, and the act is refused because the opponent is not
+    /// seen, whether anybody else attends or not.
     #[test]
     fn a_vanished_opponent_is_not_replaced_by_who_is_around() {
         let mut e = bare(95);
-        let [who, b, _] = three_together(&mut e);
+        let [who, b, third] = three_together(&mut e);
         let acts = std::sync::Arc::clone(&e.acts);
         let mut af = frame_of(&cls("play_art_faith.contest"), &[]);
         let mut facts = e.act_facts(who, &acts.catalog);
@@ -793,6 +794,26 @@ mod tests {
         assert!(why.len() == 1 && why[0].contains("recipient"), "{why:?}");
         // The class-table path still knows who acts.
         assert_eq!(facts.myself(), Some(ActorId::Person(who)));
+
+        // No step of a contest reads the recipient: the refusal is the family's.
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let gone = we_contracts::control::Handle(u32::MAX);
+        assert_eq!(e.sessions.get(&c).unwrap().resolve(gone.0), None);
+        let roles = [(Role::Recipient, we_contracts::control::EntityRef::Stranger(gone))].into_iter().collect();
+        let frame = Frame { class: af.cls.clone(), roles, amount: None };
+        for alone in [false, true] {
+            if alone {
+                for p in [b, third] {
+                    put_to_sleep(&mut e, p);
+                }
+            }
+            let r = e.dispatch_free_in(c, who, &frame, None);
+            let last = e.st.acts.log.last().unwrap();
+            let refused = last.refusal.as_ref().map(|r| (r.reason, r.role));
+            let want = Some((we_contracts::scales::RefuseReason::ThingNotSeen, Some(Role::Recipient)));
+            assert_eq!(refused, want, "alone {alone}: {last:?}");
+            assert!(!r.done && !r.going, "alone {alone}: {r:?}");
+        }
     }
 
     /// s11 8.4: the hands that hold the thing of the act are usable for it. A drum that fills both hands
