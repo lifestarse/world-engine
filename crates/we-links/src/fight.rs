@@ -407,34 +407,35 @@ impl FightPorts for ScenePorts {
 /// patient must be alive; the aid takes the patient's worst bleeder (`Body::aid_target`: highest
 /// bleeding, not under a tourniquet, a limb for a tourniquet; ties by the lower id). Bandage: the
 /// helper's surgery check with an improvised tool (a fight bandage is no surgery tool), bleeding times
-/// `bandage_factor` of the degree (severity 5: not below `BANDAGE_FLOOR_SEV5`), treated >= dressing,
-/// done = success; the factor applies on a failed check too, as in the body. Tourniquet: every wound
+/// `bandage_bleed_factor` of the wound's severity and the degree, treated >= dressing, done = success;
+/// the factor applies on a failed check too, as in the body. Tourniquet: every wound
 /// of that limb gets the tourniquet and stops bleeding. Press: bleeding times `PRESS_FACTOR`. Legs up:
 /// no wound. The scene holds the patient's sheet, not the body: the same aid reaches the world's
-/// body through the `Effect::Aid` of each treated wound, and the body's own bleeding over the aid
-/// seconds is the world's body tick.
+/// body through the `Effect::Aid` of each treated wound, which carries the degree of the check, and the
+/// body's own bleeding over the aid seconds is the world's body tick. A patient whose death shows only in
+/// his fight status is refused before the port is asked (`we_fight::rescue::aid`).
 pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-    use we_body::bleeding::{bandage_factor, BANDAGE_FLOOR_SEV5, IMPROVISED_QUALITY, PRESS_FACTOR};
-    let no = |sheet: &ActorSheet, why: &str| Known::Value(AidResult { done: false, sheet: sheet.clone(), reason: we_contracts::actions::CodeKey::new(why).ok() });
+    use we_body::bleeding::{bandage_bleed_factor, IMPROVISED_QUALITY, PRESS_FACTOR};
+    let no = |sheet: &ActorSheet, why: &str| Known::Value(AidResult { done: false, sheet: sheet.clone(), reason: we_contracts::actions::CodeKey::new(why).ok(), degree: None });
     let h = match we_fight::kernel::actor_of(helper) {
         Ok(h) => h,
         Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.helper_sheet")),
     };
     // the sheet's own out-of-it marks (s10 5.1 'able') count as the body's vit.loc_cause
-    let out = |sh: &ActorSheet| sh.conditions.keys().any(|k| [we_fight::ops::cond::FAINTED, we_fight::ops::cond::UNCONSCIOUS, we_fight::ops::cond::DEAD].contains(&k.as_str()));
-    if !we_checks::actor::can_act(&h) || out(helper) {
+    let out = helper.conditions.keys().any(|k| [cond::FAINTED, cond::UNCONSCIOUS].contains(&k.as_str()));
+    if !we_checks::actor::can_act(&h) || out {
         return no(patient, "aid.helper_cannot_act");
     }
     let dead = match we_fight::kernel::actor_of(patient) {
         Ok(p) => we_checks::actor::vital_status(&p) == we_checks::actor::VitalStatus::Dead,
         Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.patient_sheet")),
     };
-    if dead || patient.conditions.keys().any(|k| k.as_str() == we_fight::ops::cond::DEAD) {
+    if dead {
         return no(patient, "aid.patient_dead");
     }
     let mut sheet = patient.clone();
     if kind == AidKind::LegsUp {
-        return Known::Value(AidResult { done: true, sheet, reason: None });
+        return Known::Value(AidResult { done: true, sheet, reason: None, degree: None });
     }
     let on_limb = |w: &Wound| w.part.is_some_and(|p| LIMBS.contains(&p));
     let target = sheet
@@ -445,7 +446,7 @@ pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind
         .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(b.id.cmp(&a.id)))
         .map(|w| w.id);
     let Some(id) = target else { return no(patient, "aid.no_wound") };
-    let done = match kind {
+    let (done, degree) = match kind {
         AidKind::Bandage => {
             let tool = we_checks::Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]);
             let cctx = we_checks::CheckCtx { tool: Some(tool), ..we_checks::CheckCtx::default() };
@@ -456,14 +457,10 @@ pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind
                 Err(_) => return Known::Gap(we_core::gap::Gap::new("fight.aid.check")),
             };
             if let Some(w) = sheet.wounds.iter_mut().find(|w| w.id == id) {
-                let mut f = bandage_factor(degree);
-                if w.severity >= 5 {
-                    f = f.max(BANDAGE_FLOOR_SEV5);
-                }
-                w.bleed_ml_min *= f;
+                w.bleed_ml_min *= bandage_bleed_factor(w.severity, degree);
                 w.treated = w.treated.max(Treatment::Dressing);
             }
-            degree.is_success()
+            (degree.is_success(), Some(degree))
         }
         AidKind::Tourniquet => {
             let part = sheet.wounds.iter().find(|w| w.id == id).and_then(|w| w.part);
@@ -473,17 +470,17 @@ pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind
                 }
                 w.bleed_ml_min = 0.0;
             }
-            true
+            (true, None)
         }
         AidKind::Press | AidKind::LegsUp => {
             if let Some(w) = sheet.wounds.iter_mut().find(|w| w.id == id) {
                 w.bleed_ml_min *= PRESS_FACTOR;
             }
-            true
+            (true, None)
         }
     };
     let reason = (!done).then(|| we_contracts::actions::CodeKey::new("aid.failed").ok()).flatten();
-    Known::Value(AidResult { done, sheet, reason })
+    Known::Value(AidResult { done, sheet, reason, degree })
 }
 
 /// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
@@ -528,7 +525,9 @@ pub fn open_fight(s: &mut Scene) -> bool {
             None => (CombatantKind::Person, None, vec![]),
         };
         let (hungry, eats) = beast_drive(a, s.minute);
-        st.info.insert(a.id, CombatantInfo { kind, width_m: Some(geom::shoulder_m(a.height_m())), species, natural_weapons: natural, buoyancy_n: None, hungry, eats });
+        // a person's body can do every move of the catalogue; a beast's record says what its body can do
+        let species_card = a.beast.as_ref().and_then(|b| b.card);
+        st.info.insert(a.id, CombatantInfo { kind, width_m: Some(geom::shoulder_m(a.height_m())), species, natural_weapons: natural, buoyancy_n: None, hungry, eats, species_card });
     }
     let live = st.active_sides().len() >= 2;
     s.fight = Some(st);
@@ -648,11 +647,11 @@ fn mirror_gear(s: &mut Scene, st: &FightState) {
 }
 
 /// Hunger and diet of a scene actor at scene minute `minute` (s10 2.8 FighterInfo.hungry / eats): a
-/// beast is hungry while alive, a carnivore and past its digestion; a man-eater preys on persons.
-/// A person has neither.
+/// beast is hungry while alive, a carnivore and past its digestion; it preys on the species of its diet,
+/// a man-eater on persons too. A person has neither.
 pub fn beast_drive(a: &crate::scene::SceneActor, minute: i64) -> (bool, BTreeSet<DietItem>) {
     let Some(b) = &a.beast else { return (false, BTreeSet::new()) };
-    let mut eats = BTreeSet::new();
+    let mut eats: BTreeSet<DietItem> = b.prey.iter().copied().map(DietItem::Species).collect();
     if b.eats_humans {
         eats.insert(DietItem::Sapient);
     }
@@ -734,9 +733,10 @@ fn touching(s: &Scene, observer: ActorId, p: Xy, other: ActorId, q: Xy) -> bool 
     near || holds(other, observer) || holds(observer, other) || s.events.iter().rev().take_while(|e| e.moment + 1 >= s.moment).any(felt)
 }
 
-/// The fight context of the scene's current moment (dice stream, moment length, who notices whom): the one builder for the resolver, the options and the outcome, so they
-/// read the same fight. `see` is `notices` over the scene; it counts once the scene has percepts. In a
-/// scene that never ran a perceive point the fight falls back to its passive attention.
+/// The fight context of the scene's current moment (dice stream, moment length, who notices whom): the one
+/// builder for the resolver, the options and the outcome, so they read the same fight. `see` is `notices`
+/// over the scene; it counts once the scene has percepts. In a scene that never ran a perceive point the
+/// fight falls back to its passive attention.
 pub fn scene_ctx<'a>(s: &Scene, see: we_fight::ctx::Percepts<'a>) -> FightCtx<'a> {
     let mut ctx = FightCtx::new(s.key_stream("fight"), s.step_s);
     ctx.percepts = (!s.perception.last.is_empty()).then_some(see);

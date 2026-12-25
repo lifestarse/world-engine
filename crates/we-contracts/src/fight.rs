@@ -276,6 +276,19 @@ pub struct CombatantInfo {
     /// s10 2.8 FighterInfo.eats: what a beast preys on (s10 5.11 "prey kind in diet").
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub eats: BTreeSet<DietItem>,
+    /// s10 2.8 FighterInfo.species_card: what the species' body can do in a fight; None = every move is
+    /// allowed (s10 5.2 actor gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species_card: Option<SpeciesCard>,
+}
+
+/// What the body of a species can do in a fight (s10 2.8 FighterInfo.species_card): the `species can run`
+/// and `can swim` needs of the move catalog (s10 5.2), answered by the capability rules of s03 3.34.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeciesCard {
+    pub run: bool,
+    pub swim: bool,
 }
 
 /// One entry of a beast's diet (s10 2.8 DietItem).
@@ -671,6 +684,9 @@ pub struct AidResult {
     pub sheet: ActorSheet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::actions::CodeKey>,
+    /// The rolled degree of the helper's check; None = the aid needed no check or was not possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<Degree>,
 }
 
 /// Load to drag.
@@ -884,6 +900,52 @@ mod tests {
         let pe = PlaceEnv::default();
         assert_eq!((pe.posture, pe.airway), (Posture::Stand, Airway::Open));
         assert_eq!(BodyEnvEventKind::from_key("surfaced"), Some(BodyEnvEventKind::Surfaced));
+    }
+
+    #[test]
+    fn combatant_info_carries_hunger_diet_and_species_card() {
+        let eats: BTreeSet<DietItem> = [DietItem::Sapient, DietItem::Species(SpeciesId(7))].into_iter().collect();
+        let shark = CombatantInfo { kind: CombatantKind::Beast, width_m: None, species: Some(SpeciesId(9)), natural_weapons: vec![], buoyancy_n: None, hungry: true, eats, species_card: Some(SpeciesCard { run: false, swim: true }) };
+        let j = serde_json::to_string(&shark).unwrap();
+        assert!(j.contains(r#""species_card":{"run":false,"swim":true}"#), "{j}");
+        assert_eq!(serde_json::from_str::<CombatantInfo>(&j).unwrap(), shark);
+        // a record written before these fields reads as not hungry, no diet, no card, and is written back unchanged
+        let old = r#"{"kind":"beast"}"#;
+        let info: CombatantInfo = serde_json::from_str(old).unwrap();
+        assert!(!info.hungry && info.eats.is_empty());
+        assert_eq!(info.species_card, None);
+        assert_eq!(serde_json::to_string(&info).unwrap(), old);
+        // a card answers both needs and nothing else
+        assert!(serde_json::from_str::<SpeciesCard>(r#"{"run":true}"#).is_err());
+        assert!(serde_json::from_str::<SpeciesCard>(r#"{"run":true,"swim":true,"fly":true}"#).is_err());
+    }
+
+    #[test]
+    fn weapon_record_range_makes_it_ranged() {
+        let bow = WeaponRecord { key: WeaponKey::new("bow").unwrap(), skill: SkillId::ARCHERY, mass_kg: 0.06, speed_m_s: 55.0, contact_cm2: 0.3, reach_m: 220.0, range_m: Some(60.0), kind: WoundKind::Pierce };
+        let j = serde_json::to_string(&bow).unwrap();
+        let back: WeaponRecord = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, bow);
+        assert!(back.is_ranged());
+        let club = WeaponRecord { key: WeaponKey::new("club").unwrap(), skill: SkillId::MELEE, reach_m: 1.0, range_m: None, kind: WoundKind::Blunt, ..bow };
+        let j = serde_json::to_string(&club).unwrap();
+        assert!(!j.contains("range_m"), "{j}");
+        let back: WeaponRecord = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, club);
+        assert!(!back.is_ranged());
+    }
+
+    #[test]
+    fn aid_result_carries_the_degree_of_the_check() {
+        let sheet = ActorSheet { actor: p(1), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
+        let rolled = AidResult { done: true, sheet, reason: None, degree: Some(Degree::Great) };
+        let j = serde_json::to_string(&rolled).unwrap();
+        assert!(j.contains(r#""degree":"great""#), "{j}");
+        assert_eq!(serde_json::from_str::<AidResult>(&j).unwrap(), rolled);
+        let unrolled = AidResult { degree: None, ..rolled };
+        let j = serde_json::to_string(&unrolled).unwrap();
+        assert!(!j.contains("degree"), "{j}");
+        assert_eq!(serde_json::from_str::<AidResult>(&j).unwrap(), unrolled);
     }
 
     fn parse_fight_event(s: &str) -> FightEvent {

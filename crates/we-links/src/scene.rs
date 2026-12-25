@@ -6,11 +6,11 @@
 use crate::config::LinkConfig;
 use crate::ids::{ActionId, FireId, LinkId, PortFail, Target};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::body::{Clothing, Wound};
 use we_contracts::effect::Effect;
 use we_contracts::env::EnvPoint;
-use we_contracts::fight::{ActorSheet, FightState};
+use we_contracts::fight::{ActorSheet, FightState, SpeciesCard};
 use we_contracts::keys::{GroupId, ItemId, LangId, PlaceId, SideId, SpeciesId, WeaponKey, ZoneId};
 use we_contracts::perception::Percept;
 use we_contracts::scales::{Breath, FearState, Feel, ItemKind, ItemState, LangLevel, Light, PersonSlot, PlaceKind, Posture, SceneKind, Volume};
@@ -58,7 +58,11 @@ pub struct NeedsSnap {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BeastInfo {
     pub species: Option<SpeciesId>,
+    /// What its body can do in a fight (s10 2.8 species_card); None = its species is unknown.
+    pub card: Option<SpeciesCard>,
     pub carnivore: bool,
+    /// The species of its diet (s10 2.8 eats); plants are no species of the fauna.
+    pub prey: BTreeSet<SpeciesId>,
     pub eats_humans: bool,
     /// Minute until which the beast is fed (hungry = alive and full_min <= minute).
     pub full_min: i64,

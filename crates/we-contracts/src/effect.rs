@@ -151,7 +151,9 @@ pub enum Effect {
     Thing { from: Party, to: Party, good: GoodId, count: i32 },
     Tie { a: PersonId, b: PersonId, scale: TieScale, delta: i8 },
     Wound { who: ActorId, wound: WoundSpec },
-    Aid { who: ActorId, wound: WoundId, kind: AidKind, ok: bool },
+    /// First aid to a wound. `degree` = the degree of the helper's check (`Success` for an aid without a
+    /// check), so that the world body applies the same factor as the fight sheet.
+    Aid { who: ActorId, wound: WoundId, kind: AidKind, degree: Degree },
     Learn { who: PersonId, fact: FactRef, source: KnowSource },
     /// Acquaintance.
     Known { who: PersonId, whom: PersonId },
@@ -415,6 +417,23 @@ mod tests {
         let learn = Effect::Learn { who: PersonId(1), fact: FactRef { fact: FactId::new("x.y").unwrap(), value: SimpleValue::int(1), topic: None }, source: KnowSource { kind: MemorySource::Heard, from: None } };
         assert!(learn.check().is_err());
         assert_eq!(learn.owner(), StoreOwner::Perception);
+    }
+
+    #[test]
+    fn aid_carries_the_degree_of_the_check() {
+        let aid = Effect::Aid { who: ActorId::Person(PersonId(2)), wound: WoundId(7), kind: AidKind::Bandage, degree: Degree::Great };
+        assert_eq!((aid.owner(), aid.kind()), (StoreOwner::Body, "aid"));
+        assert!(aid.check().is_ok());
+        let j = serde_json::to_string(&aid).unwrap();
+        assert_eq!(j, r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great"}}"#);
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), aid);
+        // The old form has no degree: it is refused, never read as a guessed degree.
+        let old = r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","ok":true}}"#;
+        let err = serde_json::from_str::<Effect>(old).unwrap_err().to_string();
+        assert!(err.contains("missing field `degree`"), "{err}");
+        // `Effect` does not deny unknown fields: next to a degree a stray `ok` is ignored, it decides nothing.
+        let both = r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great","ok":false}}"#;
+        assert_eq!(serde_json::from_str::<Effect>(both).unwrap(), aid);
     }
 
     #[test]

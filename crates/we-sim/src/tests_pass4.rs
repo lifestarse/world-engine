@@ -134,6 +134,39 @@ fn burn_and_frost_wounds_reach_the_body() {
     assert!(b.wounds.iter().any(|w| w.kind == WoundKind::Frost));
 }
 
+/// REQ-BODY-10: the aid port passes on the degree that was rolled, and the world's body applies its factor.
+#[test]
+fn a_bandage_slows_the_body_by_the_degree_rolled() {
+    use we_core::scale::{BodyPart, Degree};
+    let or = WorldOracles::bare();
+    let (mut st, ids) = small_world(13, &or, 2);
+    let patient = ActorId::Person(ids[1]);
+    let at = st.now;
+    let mut r = req(ids[0], "bandage");
+    r.target = Some(TargetRef::Actor(patient));
+    let entry = action::entry("bandage").expect("a verb of the catalogue");
+    for (rolled, degree) in [(Some(Degree::Great), Degree::Great), (Some(Degree::BadFailure), Degree::BadFailure), (None, Degree::Success)] {
+        // one bleeding wound at a time, so the port's choice of the worst bleeder is this one
+        st.people.get_mut(ids[1]).and_then(|p| p.body.as_mut()).expect("body").wounds.clear();
+        let cut = WoundSpec { part: Some(BodyPart::LeftArm), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 60.0, dirty_water: false };
+        crate::effects::apply_effects(&mut st, &or, &[Effect::Wound { who: patient, wound: cut }], None, at).expect("wound");
+        let bleeding = |st: &WorldState| {
+            let b = st.people.get(ids[1]).and_then(|p| p.body.as_ref()).expect("body");
+            assert_eq!(b.wounds.len(), 1);
+            (b.wounds[0].id, b.wounds[0].severity, b.wounds[0].bleed_ml_min)
+        };
+        let (id, severity, before) = bleeding(&st);
+        assert!(before > 0.0);
+        let call = action::PortCall { req: &r, entry, port: "aid", fixed: "bandage", degree: rolled, start: at };
+        let done = crate::ports::local_port(&mut st, &or, &call).expect("a local port");
+        assert!(done.ok);
+        assert!(matches!(done.effects[..], [Effect::Aid { who, wound, degree: d, .. }] if who == patient && wound == id && d == degree), "{:?}", done.effects);
+        crate::effects::apply_effects(&mut st, &or, &done.effects, None, at).expect("aid");
+        let after = bleeding(&st).2;
+        assert!((after - before * we_body::bleeding::bandage_bleed_factor(severity, degree)).abs() < 1e-9, "{degree:?}: {before} -> {after}");
+    }
+}
+
 #[test]
 fn muster_roster_comes_from_the_generator_and_materialises_once() {
     let or = WorldOracles::bare();

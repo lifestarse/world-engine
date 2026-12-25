@@ -938,7 +938,7 @@ pub struct StrikeGear { pub weapon: String /*"fist" for bare hand*/, pub item: O
 pub struct FightState {          // typed version of the Python "Any" fields
     pub arena: FightArena,       // pos {id: [x,y]}, facing_deg {id: angle}, places {place: {pos, r_m, kind: ground|water|edge|door|gap|exit, beyond?, drop_m?, line?}}
     pub bodies: BTreeMap<ActorId, ActorSheet>,     // physics check sheet: id, body, conditions, wounds, blood_lost_l, skills, body-environment state (DECISIONS 26)
-    pub info: BTreeMap<ActorId, CombatantInfo>,   // kind person|beast, width_m?, species?, natural weapons?, buoyancy_n?
+    pub info: BTreeMap<ActorId, CombatantInfo>,   // kind person|beast, width_m?, species?, natural weapons?, buoyancy_n?, hungry, eats [sapient | species..], species_card? {run, swim} (DECISIONS 27)
     pub sides: BTreeMap<ActorId, SideId>,
     pub gear: BTreeMap<ActorId, Gear>,            // hands [item|None..], worn [physics armour], carried [item..]
     pub items: BTreeMap<ItemId, FightItem>,       // kind weapon|shield|bandage|tourniquet|thing, weapon record?, mass_kg, width_m?, pos? (on ground)
@@ -1166,7 +1166,7 @@ pub enum EffectWhat {
     Door,        // key door id; delta {state}
     Item,        // key item id; delta {at} or state
     Wound,       // key wound id; delta wound dict
-    Aid,         // key wound id; delta {kind, ok}
+    Aid,         // key wound id; delta {kind, degree}: the degree of the helper's check, success without one (DECISIONS 27)
     Grab,        // key target id; delta bool
     Hidden,      // key observer id or "*"; delta bool
     Lie,         // key listener id; delta believed bool

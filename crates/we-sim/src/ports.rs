@@ -127,7 +127,9 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
                 b.wounds.iter().filter(|w| w.healed < 1.0).max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(a.severity.cmp(&b.severity)).then(b.id.0.cmp(&a.id.0))).map(|w| w.id.0)
             });
             let Some(w) = wound else { return Some(fail("aid.no_wound")) };
-            ok(vec![Effect::Aid { who, wound: we_contracts::keys::WoundId(w), kind, ok: !rolled_fail(call) }])
+            // No roll = a plain success, as in `rolled_fail`.
+            let degree = call.degree.unwrap_or(we_core::scale::Degree::Success);
+            ok(vec![Effect::Aid { who, wound: we_contracts::keys::WoundId(w), kind, degree }])
         }
         "intox.drink" => {
             let g = arg(call, "ethanol_g").and_then(|v| v.as_f64()).unwrap_or(DRINK_ETHANOL_G);

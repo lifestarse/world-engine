@@ -55,6 +55,9 @@ pub struct StubPorts {
     pub wound_severity: u8,
     /// Body-env events env_advance reports per actor every moment (default none).
     pub env_events: BTreeMap<ActorId, Vec<BodyEnvEventKind>>,
+    /// aid: (done, rolled degree) of an aid that halves the bleeding of every wound; None = an aid done
+    /// without a check that stops the bleeding.
+    pub aid_check: Option<(bool, Option<Degree>)>,
 }
 
 impl Default for StubPorts {
@@ -88,6 +91,7 @@ impl Default for StubPorts {
             fixed_roll: None,
             wound_severity: 2,
             env_events: BTreeMap::new(),
+            aid_check: None,
         }
     }
 }
@@ -144,7 +148,7 @@ pub fn fight_state(rows: &[(ActorId, Xy, SideId)]) -> FightState {
     };
     for (a, at, side) in rows {
         st.bodies.insert(*a, sheet(*a));
-        st.info.insert(*a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None, hungry: false, eats: BTreeSet::new() });
+        st.info.insert(*a, CombatantInfo { kind: CombatantKind::Person, width_m: Some(0.5), species: None, natural_weapons: vec![], buoyancy_n: None, hungry: false, eats: BTreeSet::new(), species_card: None });
         st.sides.insert(*a, *side);
         st.gear.insert(*a, Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
         st.arena.pos.insert(*a, *at);
@@ -250,10 +254,11 @@ impl FightPorts for StubPorts {
     }
     fn aid(&self, _helper: &ActorSheet, patient: &ActorSheet, _kind: AidKind, _rng: Stream) -> Known<AidResult> {
         let mut s = patient.clone();
+        let (done, degree, left) = self.aid_check.map_or((true, None, 0.0), |(done, degree)| (done, degree, 0.5));
         for w in &mut s.wounds {
-            w.bleed_ml_min = 0.0;
+            w.bleed_ml_min *= left;
         }
-        Known::Value(AidResult { done: true, sheet: s, reason: None })
+        Known::Value(AidResult { done, sheet: s, reason: None, degree })
     }
     fn fall_wound(&self, _sheet: &ActorSheet, height_m: f64, _surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         if height_m <= 0.5 {

@@ -72,14 +72,15 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
 
-- PARTLY: item 10 (REQ-BODY-10). The port signature is unchanged: the scene holds the fighters' sheets, not their
+- RESOLVED: item 10 (REQ-BODY-10), but for the seconds of the aid (see the end of this item). The port signature is unchanged: the scene holds the fighters' sheets, not their
   bodies, and we-fight (layer 2) cannot see we-body. Instead, we-links `ScenePorts::aid` now follows the
   `Body::aid_by` rule (`fight::aid_by_body_rule`). The helper is the we-checks actor of his sheet and must be able to
   act. It takes the worst bleeder (`aid_target`). A bandage uses the helper's surgery check with an improvised tool and
-  `bandage_factor` of the degree (severity-5 floor). A tourniquet covers the whole limb. Press uses `PRESS_FACTOR`.
+  `bandage_bleed_factor` of the wound's severity and the degree, the one rule for sheet and body. A tourniquet covers the whole limb. Press uses `PRESS_FACTOR`.
   we-fight `rescue::aid` then sends `Effect::Aid` only for the treated wound, so the world's `Body::aid` treats the
   same wound. Tests: we-links `scene_aid_follows_the_body_rule` and
   `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`.
   Still open: the bleeding while the helper works (aid_by's press for `seconds`) is left to the world's body tick.
-  `Effect::Aid` carries `ok`, not the check degree, so the world applies the Success/Failure factor, not the rolled
-  degree. Removing that gap needs `Effect::Aid { degree }` (we-contracts) or the fight holding the patient bodies.
+  The rolled degree goes with the aid (`AidResult.degree`, `Effect::Aid { degree }`), so the world's body applies the
+  factor the fight's sheet has. Tests: we-fight `the_degree_of_an_aid_reaches_the_effect_and_the_sheet`, we-sim
+  `a_bandage_slows_the_body_by_the_degree_rolled`.

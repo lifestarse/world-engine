@@ -39,9 +39,16 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// an outside admission is `WorldEvent::AdmitRequested`, no longer `ActorAdmitted`. An older save
 /// would parse, but lose that state and those admissions and replay its fights with other dice, so
 /// it is refused.
+/// 6 (DECISIONS.md 27): the attack records of the fights are kept in `WorldState.attacks` and, until
+/// the world takes them, in the open scene (`Scene.attacks`); an open scene also stores what a beast
+/// hunts and can do (`CombatantInfo.hungry`, `eats`, `species_card`; `BeastInfo.prey`, `card`); a
+/// free strike rolls under its own `free_strike` key and a bandage in a fight follows the body's aid rule. A stored
+/// `Effect::Aid` has the degree of the check (`degree`) instead of `ok`, so one of format 5 does not
+/// parse. Any other format-5 save can, but it would start with an empty ledger although fights came
+/// before it, and replay its fights with other dice, so it is refused.
 ///
 /// The number is part of the snapshot bytes, so a bump changes the fingerprint of every world.
-pub const SNAPSHOT_FORMAT: u32 = 5;
+pub const SNAPSHOT_FORMAT: u32 = 6;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1142,12 +1149,13 @@ mod tests {
     }
 
     /// A save of format 3 or 4 keeps the body state of its fighters in sheet conditions this build
-    /// no longer reads, and its fights rolled other morale dice (DECISIONS.md 26): it can parse, so
-    /// only the format number refuses it. The save is intact, so the error is a version mismatch.
+    /// no longer reads, and its fights rolled other morale dice (DECISIONS.md 26). A save of format 5
+    /// has no attack ledger, and its free strikes rolled other dice (DECISIONS.md 27). These saves parse,
+    /// so only the format number refuses them. The save is intact, so the error is a version mismatch.
     #[test]
     fn a_snapshot_from_before_the_body_state_is_a_version_mismatch() {
         let mut e = bare(8, 4);
-        for format in [3, 4] {
+        for format in [3, 4, 5] {
             let (store, bytes) = save_of_format(format);
             match Engine::open(store, None) {
                 Err(crate::error::LoadError::VersionMismatch { save, engine }) => {

@@ -14,7 +14,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::body::BodyEnv;
 use we_contracts::effect::Effect;
 use we_contracts::fight::*;
-use we_contracts::keys::{ItemId, SideId, SpeciesId, WeaponKey, ZoneId};
+use we_contracts::keys::{ItemId, SideId, SpeciesId, WeaponKey, WoundId, ZoneId};
 use we_contracts::scales::*;
 use we_core::geo::Xy;
 use we_core::id::{ActorId, CreatureId, PersonId, WorldSeed};
@@ -584,7 +584,7 @@ fn beast_hunts_with_natural_weapon() {
     st.sides.insert(wolf, SideId(5));
     st.arena.pos.insert(wolf, Xy::new(6.0, 0.0));
     let eats: BTreeSet<DietItem> = [DietItem::Sapient].into_iter().collect();
-    st.info.insert(wolf, CombatantInfo { kind: CombatantKind::Beast, width_m: Some(0.4), species: None, natural_weapons: vec![WeaponKey::new("teeth").unwrap()], buoyancy_n: None, hungry: true, eats });
+    st.info.insert(wolf, CombatantInfo { kind: CombatantKind::Beast, width_m: Some(0.4), species: None, natural_weapons: vec![WeaponKey::new("teeth").unwrap()], buoyancy_n: None, hungry: true, eats, species_card: None });
     let mut ports = StubPorts::default();
     ports.sectors.insert((p(1), wolf), RelRaw::Rear);
     let c = ctx();
@@ -605,7 +605,7 @@ fn beast_hunger_and_diet_come_from_the_fighter_info() {
     st.sides.insert(wolf, SideId(5));
     st.arena.pos.insert(wolf, Xy::new(6.0, 0.0));
     let eats: BTreeSet<DietItem> = [DietItem::Sapient].into_iter().collect();
-    st.info.insert(wolf, CombatantInfo { kind: CombatantKind::Beast, width_m: Some(0.4), species: None, natural_weapons: vec![WeaponKey::new("teeth").unwrap()], buoyancy_n: None, hungry: true, eats });
+    st.info.insert(wolf, CombatantInfo { kind: CombatantKind::Beast, width_m: Some(0.4), species: None, natural_weapons: vec![WeaponKey::new("teeth").unwrap()], buoyancy_n: None, hungry: true, eats, species_card: None });
     let mut ports = StubPorts::default();
     ports.sectors.insert((p(1), wolf), RelRaw::Rear);
     let c = ctx();
@@ -1425,7 +1425,7 @@ fn free_strike_is_its_own_exchange() {
     let c = ctx();
     let moves = vec![mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy), mv(p(1), MoveKind::Retreat, at(p(2)), TargetKind::Enemy)];
     let r = resolve_moment(&st, &moves.into_iter().collect(), &c, &ports).expect("resolves");
-    let blows = r.events.iter().filter(|e| e.actor == Some(p(2)) && matches!(e.code.as_str(), "hit" | "miss" | "dodged" | "parried")).count();
+    let blows = r.events.iter().filter(|e| e.actor == Some(p(2)) && matches!(e.code.as_str(), "hit" | "free_strike" | "miss" | "dodged" | "parried")).count();
     assert_eq!(blows, 2, "{:?}", r.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>());
     let ledger = ports.take_attacks();
     assert_eq!(ledger.len(), 2, "two blows, two exchanges");
@@ -1498,6 +1498,106 @@ fn reusable_aid_item_stays() {
     st.items.get_mut(&ItemId(1)).unwrap().consumed = true;
     let r = run(&st, vec![mv(p(1), MoveKind::Tourniquet, at(p(3)), TargetKind::AllyDown)], &ports, &c2);
     assert!(!r.state.items.contains_key(&ItemId(1)));
+}
+
+/// Person 1 holds a bandage beside person 3, who bleeds 40 ml/min from one wound; person 9 is a far enemy.
+fn aid_state() -> FightState {
+    let mut st = state(&[(1, 2.0, 0.5, 1), (3, 2.0, 0.0, 1), (9, 40.0, 0.0, 2)]);
+    st.items.insert(ItemId(1), FightItem { kind: FightItemKind::Bandage, weapon: None, mass_kg: 0.1, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
+    st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(1));
+    let mut w = we_contracts::body::Wound::new(WoundId(1), Some(BodyPart::LeftArm), WoundKind::Cut, 2, we_core::time::Instant::at_minute(0));
+    w.bleed_ml_min = 40.0;
+    st.bodies.get_mut(&p(3)).unwrap().wounds.push(w);
+    st
+}
+
+/// The Aid effects of a moment: who, which wound, the degree.
+fn aids(effects: &[Effect]) -> Vec<(ActorId, WoundId, Degree)> {
+    effects.iter().filter_map(|e| match e { Effect::Aid { who, wound, degree, .. } => Some((*who, *wound, *degree)), _ => None }).collect()
+}
+
+/// REQ-BODY-10: the world's body gets the degree the port rolled, and the fight's sheet follows the port on
+/// a failed aid too, so that both have the same bleeding.
+#[test]
+fn the_degree_of_an_aid_reaches_the_effect_and_the_sheet() {
+    let st = aid_state();
+    let c = ctx();
+    let bandage = |ports: &StubPorts| run(&st, vec![mv(p(1), MoveKind::Bandage, at(p(3)), TargetKind::AllyUp)], ports, &c);
+    let bleed = |r: &MomentResult| r.state.bodies[&p(3)].wounds[0].bleed_ml_min;
+    for (done, degree, code) in [(true, Degree::Great, Code::Aided), (false, Degree::Failure, Code::AidFailed)] {
+        let r = bandage(&StubPorts { aid_check: Some((done, Some(degree))), ..StubPorts::default() });
+        assert_eq!(has(&r, code, Some(p(1))), 1, "{degree:?}");
+        assert_eq!(aids(&r.effects), vec![(p(3), WoundId(1), degree)]);
+        assert_eq!(bleed(&r), 20.0, "{degree:?}");
+        assert_eq!(r.state.items.contains_key(&ItemId(1)), !done, "only a done aid uses the bandage up");
+    }
+    // an aid done without a check is a success
+    let r = bandage(&StubPorts::default());
+    assert_eq!(aids(&r.effects), vec![(p(3), WoundId(1), Degree::Success)]);
+    assert_eq!(bleed(&r), 0.0);
+    // a failed aid that changed a wound and gives no degree is a gap, not a guess
+    let r = bandage(&StubPorts { aid_check: Some((false, None)), ..StubPorts::default() });
+    assert_eq!(has(&r, Code::Gap, Some(p(1))), 1);
+    assert!(aids(&r.effects).is_empty());
+    assert_eq!(bleed(&r), 40.0);
+}
+
+/// A death by the body port or a shock shows only in the status, which the aid port does not get.
+#[test]
+fn the_dead_get_no_aid() {
+    let mut st = aid_state();
+    let ports = StubPorts::default();
+    let c = ctx();
+    let cxx = cx(&ports, &c, 0);
+    let (ev, eff) = crate::rescue::aid(&cxx, &st, p(1), p(3), AidKind::Bandage);
+    assert_eq!((ev[0].code(), eff.len()), (Some(Code::Aided), 1));
+    st.status.entry(p(3)).or_default().insert(FightStatus::Dead);
+    let (ev, eff) = crate::rescue::aid(&cxx, &st, p(1), p(3), AidKind::Bandage);
+    assert_eq!(ev[0].code(), Some(Code::AidFailed));
+    assert!(eff.is_empty());
+}
+
+#[test]
+fn the_kernel_aid_gives_the_degree_it_rolled() {
+    let k = KernelPorts::new();
+    let st = aid_state();
+    let mut seen = BTreeSet::new();
+    for i in 0..40u64 {
+        let r = k.aid(&st.bodies[&p(1)], &st.bodies[&p(3)], AidKind::Bandage, Stream::root(WorldSeed(i))).value().unwrap();
+        let degree = r.degree.expect("the kernel rolls a check");
+        assert_eq!(degree.is_success(), r.done);
+        seen.insert(degree);
+    }
+    assert!(seen.len() > 1, "{seen:?}");
+}
+
+/// REQ-FIGHT-2: the species card answers the `species can run` and `can swim` needs of the catalogue (s10 5.2).
+#[test]
+fn the_species_card_refuses_moves_the_body_cannot_do() {
+    use crate::options::{gate, GateReason};
+    let k = KernelPorts::new();
+    let mut st = state(&[(1, 0.0, 0.0, 1), (2, 5.0, 0.0, 2)]);
+    st.env.body.depth_m = Some(1.5);
+    let c = ctx();
+    let cxx = Cx { p: &k, ctx: &c, m: 0 };
+    let moves = [MoveKind::Flee, MoveKind::Float, MoveKind::Dive, MoveKind::Hold];
+    for (card, allowed) in [
+        (None, [true, true, true, true]),
+        (Some(SpeciesCard { run: true, swim: true }), [true, true, true, true]),
+        (Some(SpeciesCard { run: false, swim: true }), [false, true, true, true]),
+        (Some(SpeciesCard { run: true, swim: false }), [true, false, false, true]),
+    ] {
+        let info = st.info.get_mut(&p(1)).unwrap();
+        info.species = Some(SpeciesId(9));
+        info.species_card = card;
+        for (m, ok) in moves.iter().zip(allowed) {
+            assert_eq!(gate(&cxx, &st, p(1), *m), if ok { Ok(()) } else { Err(GateReason::Species) }, "{card:?} {m:?}");
+        }
+    }
+    let info = &st.info[&p(1)];
+    let (can, why) = k.species_can(info, &MoveKind::Float.move_key(), 30.0);
+    assert!(!can);
+    assert_eq!(why.map(|w| w.as_str().to_string()).as_deref(), Some("species_cannot"));
 }
 
 #[test]

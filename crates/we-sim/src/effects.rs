@@ -311,9 +311,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                     p.ext.onscreen = Some(at.saturating_add(*spent));
                 }
             }
-            Effect::Aid { who: ActorId::Person(pid), wound, kind, ok } => {
-                let degree = if *ok { we_core::scale::Degree::Success } else { we_core::scale::Degree::Failure };
-                let done = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()).map(|b| b.aid(*kind, Some(*wound), degree));
+            Effect::Aid { who: ActorId::Person(pid), wound, kind, degree } => {
+                let done = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()).map(|b| b.aid(*kind, Some(*wound), *degree));
                 match done {
                     Some(_) => out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) }),
                     None => out.push(SimEvent::Routed { owner: "body".to_string(), effect: Box::new(e.clone()) }),

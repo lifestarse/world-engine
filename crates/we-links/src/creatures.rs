@@ -6,6 +6,7 @@ use crate::geom;
 use crate::ids::{LinkId, PortFail, PortId};
 use crate::registry::{Link, PortCall, PortFn, PortReply, Primitive};
 use crate::scene::{BeastInfo, Moves, Scene, SceneEvent, SceneEventKind};
+use we_contracts::fight::SpeciesCard;
 use we_core::id::ActorId;
 
 /// Primitives that feed a creature (w2 3.11).
@@ -136,6 +137,32 @@ pub fn flee_distance_m(kg: f64) -> f64 {
 /// pack hunter of 35 kg on a 70 kg man: 0.5) // [unverified]
 pub const MAN_EATER_MASS_SHARE: f64 = 0.5;
 
+/// \[NEW\] Growth share (of the adult mass) from which a young animal runs and swims: the maturity shares
+/// 0.15 and 0.25 of s03 3.34. The fauna has no age of adulthood, so the growth curve stands in for
+/// `maturity`. // [unverified]
+pub const RUN_MIN_GROWTH: f64 = 0.15;
+pub const SWIM_MIN_GROWTH: f64 = 0.25;
+/// Sprint from which a body runs, m/s (s03 3.34 Run).
+pub const RUN_MIN_M_S: f64 = 1.0;
+
+/// \[NEW\] What the body of an animal can do in a fight (s10 2.8 species_card) by the Run and Swim rules of
+/// s03 3.34. The fauna knows the medium of a species, not a habitat and a body plan: a water species has
+/// the Water habitat, and a land species counts as the Furred plan (every land species of we-body has a
+/// hide). A water species swims at any age and never runs; a species of the air does not swim.
+/// // [unverified] a land species without fur swims too
+pub fn species_card(sp: &we_body::animals::AnimalSpecies, body: &we_body::animals::AnimalBody) -> SpeciesCard {
+    use we_body::animals::{growth_frac, Medium};
+    let grown = growth_frac(sp.kg, sp.lifespan_y, body.age_y);
+    SpeciesCard {
+        run: sp.medium != Medium::Water && grown >= RUN_MIN_GROWTH && body.sprint_m_s >= RUN_MIN_M_S,
+        swim: match sp.medium {
+            Medium::Water => true,
+            Medium::Land => grown >= SWIM_MIN_GROWTH,
+            Medium::Air => false,
+        },
+    }
+}
+
 /// Temperature that sizes the fauna of the scene (w2 3.11): the open scene's air, else the
 /// point's yearly mean.
 pub fn place_t_c(s: &Scene, t_mean_c: f64) -> f64 {
@@ -150,8 +177,8 @@ pub fn place_t_c(s: &Scene, t_mean_c: f64) -> f64 {
 /// we-body fauna of the ecology rows at the planet's gravity and the place temperature; the
 /// individual gets its sex, mass by age (von Bertalanffy) and scatter, its natural weapons and
 /// hide; the scene actor carries a size-scaled check sheet (height by the cube root of the mass
-/// ratio) and the beast record (carnivore = predator, man-eater by mass, flight distance by mass,
-/// speed = sprint). None when the species is not in the fauna or the individual cannot be built.
+/// ratio) and the beast record (carnivore = predator, prey = the fauna species of its ecology row's
+/// diet, man-eater by mass, species card, flight distance by mass, speed = sprint). None when the species is not in the fauna or the individual cannot be built.
 pub fn individual(s: &Scene, rows: &[we_body::animals::EcologyRow], t_mean_c: f64, species: &str, cid: ActorId, num: u64, age_y: f64, pos: we_core::geo::Xy) -> Option<crate::scene::SceneActor> {
     use we_body::animals::{animal_individual, fauna, HUMAN_ANCHOR_KG};
     let g = (s.gravity / we_core::units::G0).max(0.1);
@@ -171,9 +198,12 @@ pub fn individual(s: &Scene, rows: &[we_body::animals::EcologyRow], t_mean_c: f6
     a.langs = vec![];
     let keys: Vec<we_contracts::keys::WeaponKey> = sp.build.iter().filter_map(|w| we_contracts::keys::WeaponKey::new(w.key()).ok()).collect();
     let hide = if body.hide.is_some() { we_contracts::keys::WeaponKey::new("hide").ok().into_iter().collect() } else { vec![] };
+    let diet = rows.iter().filter(|r| r.name == species).flat_map(|r| &r.diet);
     a.beast = Some(BeastInfo {
         species: Some(fauna_species_id(s.seed, species)),
+        card: Some(species_card(sp, &body)),
         carnivore: sp.predator,
+        prey: diet.filter(|d| table.contains_key(*d)).map(|d| fauna_species_id(s.seed, d)).collect(),
         eats_humans: sp.predator && r >= MAN_EATER_MASS_SHARE,
         full_min: s.minute,
         tame: false,

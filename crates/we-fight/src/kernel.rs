@@ -549,7 +549,7 @@ impl FightPorts for KernelPorts {
                 }
             }
         }
-        Known::Value(AidResult { done: ok, sheet, reason: (!ok).then(|| we_contracts::actions::CodeKey::new("aid.failed").expect("valid")) })
+        Known::Value(AidResult { done: ok, sheet, reason: (!ok).then(|| we_contracts::actions::CodeKey::new("aid.failed").expect("valid")), degree: Some(r.degree()) })
     }
     fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         // \[NEW\] severity by drop height, one step softer on snow/mud/water. // [unverified]
@@ -904,7 +904,15 @@ impl FightPorts for KernelPorts {
         let until = (effect == FearState::Panic).then_some(state.time_s + 2.0 * self.round_s);
         Known::Value(MoraleResult { effect, until_s: until })
     }
-    fn species_can(&self, _info: &CombatantInfo, _action: &MoveKey, _age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>) {
+    /// The `species can run` and `can swim` needs of the move catalogue (s10 5.2) against the fighter's species
+    /// card. The card already answers for the body's age. Without a card, or for a key outside the catalogue
+    /// (the gate has its own reason for it), nothing is refused.
+    fn species_can(&self, info: &CombatantInfo, action: &MoveKey, _age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>) {
+        let (Some(card), Some(k)) = (info.species_card, crate::catalog::MoveKind::of(action)) else { return (true, None) };
+        let needs = k.entry().needs;
+        if (needs.run && !card.run) || (needs.can_swim && !card.swim) {
+            return (false, Some(we_contracts::actions::CodeKey::new("species_cannot").expect("valid")));
+        }
         (true, None)
     }
     fn natural_weapons(&self, info: &CombatantInfo, _sheet: &ActorSheet) -> Vec<WeaponRecord> {

@@ -11,8 +11,8 @@ use serde_json::json;
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::Effect;
 use we_contracts::fight::*;
-use we_contracts::keys::ZoneId;
-use we_contracts::scales::{AidKind, FightItemKind, FightPlaceKind, FightStatus, Medium};
+use we_contracts::keys::{WoundId, ZoneId};
+use we_contracts::scales::{AidKind, Degree, FightItemKind, FightPlaceKind, FightStatus, Medium};
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -145,8 +145,9 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
     out
 }
 
-/// Bandage or tourniquet: the item (hands or carried) and arm reach (unless self) are needed; the port
-/// replaces the patient's sheet; a consumed item disappears. Returns events and Aid effects.
+/// Bandage or tourniquet: the item (hands or carried), a living patient and arm reach (unless self) are
+/// needed; the port replaces the patient's sheet, also when the aid failed but changed a wound; a consumed
+/// item disappears after a done aid. Returns events and Aid effects.
 pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: AidKind) -> (Vec<Ev>, Vec<Effect>) {
     let m = cx.m;
     let pt = Some(TargetRef::Actor(patient));
@@ -154,6 +155,11 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
     let Some(item) = item_of_kind(st, helper, item_kind) else {
         return (vec![Ev::new(Code::AidFailed, m).actor(helper).target(pt).data(json!({"why": "no_item"}))], vec![]);
     };
+    // The patient may have died since the move was chosen. A death can show in the status alone, which the
+    // port does not see.
+    if !alive(cx, st, patient) {
+        return (vec![Ev::new(Code::AidFailed, m).actor(helper).target(pt).data(json!({"why": "patient_dead"}))], vec![]);
+    }
     if helper != patient {
         let near = matches!((dist(cx, st, helper, patient).value(), arm_reach(cx, st, helper).value()), (Some(d), Some(r)) if d <= r + 1e-9);
         if !near {
@@ -167,14 +173,22 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
     };
     // Only a consumed item disappears (s10 5.10, FightItem.consumed).
     let consumed: Vec<Op> = if st.items.get(&item).is_some_and(|x| !x.consumed) { vec![] } else { vec![Op::ItemGone(item)] };
-    // The world's body gets the aid of exactly the wounds the port treated (a failed bandage may still
-    // have slowed one: the body rule applies the factor of the check degree either way).
+    // The world's body gets the aid of exactly the wounds the port treated, with the degree of the check (a
+    // failed bandage may still have slowed one: the body rule applies the factor of the degree either way).
+    // An aid done without a check is a plain success.
     let treated = |w: &we_contracts::body::Wound| r.sheet.wounds.iter().find(|x| x.id == w.id).is_some_and(|x| x.bleed_ml_min != w.bleed_ml_min || x.treated != w.treated || x.tourniquet_s != w.tourniquet_s);
-    let effects: Vec<Effect> = sp.wounds.iter().filter(|w| treated(w)).map(|w| Effect::Aid { who: patient, wound: w.id, kind, ok: r.done }).collect();
+    let wounds: Vec<WoundId> = sp.wounds.iter().filter(|w| treated(w)).map(|w| w.id).collect();
+    let effects: Vec<Effect> = match r.degree.or(r.done.then_some(Degree::Success)) {
+        Some(degree) => wounds.into_iter().map(|wound| Effect::Aid { who: patient, wound, kind, degree }).collect(),
+        None if wounds.is_empty() => vec![],
+        // A failed aid that changed a wound without a degree: the world's body could not follow the sheet.
+        None => return (vec![gap_ev(cx, &Gap::new("fight.aid.degree").about(patient), Some(helper))], vec![]),
+    };
     if r.done {
         (vec![Ev::new(Code::Aided, m).actor(helper).target(pt).data(json!({"kind": kind.key(), "item": item.0})).op(Op::Sheet(patient, r.sheet)).ops(consumed)], effects)
     } else {
         let why = r.reason.map(|c| c.as_str().to_string()).unwrap_or_else(|| "failed".into());
-        (vec![Ev::new(Code::AidFailed, m).actor(helper).target(pt).data(json!({"why": why}))], effects)
+        let ev = Ev::new(Code::AidFailed, m).actor(helper).target(pt).data(json!({"why": why}));
+        (vec![if r.sheet == *sp { ev } else { ev.op(Op::Sheet(patient, r.sheet)) }], effects)
     }
 }

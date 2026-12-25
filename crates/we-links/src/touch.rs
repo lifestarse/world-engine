@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use we_contracts::effect::Effect;
 use we_contracts::keys::ItemId;
 use we_contracts::perception::{Percept, PerceptSource, WhatKey};
-use we_contracts::scales::{AidKind, BearingKey, Feel, PerceptFlag, PerceptLevel, PersonSlot, TouchLevel};
+use we_contracts::scales::{AidKind, BearingKey, Degree, Feel, PerceptFlag, PerceptLevel, PersonSlot, TouchLevel};
 use we_core::id::ActorId;
 
 /// An approach has arrived inside Hall's social distance, m (Hall 1966: 3.66 m; w2 3.12).
@@ -191,7 +191,7 @@ fn apply_press(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     }
     let Some(w) = bleeding(s, b) else { return ActionResult::refused(PortFail::NoBody) };
     s.touch.press.entry(b).or_default().insert(w, PRESS_FACTOR);
-    s.effects.push(Effect::Aid { who: b, wound: w, kind: AidKind::Press, ok: true });
+    s.effects.push(Effect::Aid { who: b, wound: w, kind: AidKind::Press, degree: Degree::Success });
     ActionResult::done(Feel::Done).on(Target::Actor(b))
 }
 

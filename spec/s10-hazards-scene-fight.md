@@ -1008,8 +1008,10 @@ Test: displacement(140 N, 70 kg, 1 s) = 1.0 m; 3 pushers' force equals the sum; 
   (ties dice); drag_plan speed for prefixes k = 1..n → drag_assist when the speed increases, else drag_redundant;
   full-team speed ≤ 0 → drag_failed{too_heavy}. Step = min(left, speed·step_s); carriers move by the same vector.
   Arrived and dry (or exit) → dragged (+Out at exit, clear Under, carried pairs); else drag_moved{moved_m}.
-- aid: needs the item (hands or carried) and arm reach (unless self); port aid → whole sheet replaced (bleeding of old
-  wounds changes); consumed item removed.
+- aid: needs the item (hands or carried), a living patient and arm reach (unless self); port aid → whole sheet replaced
+  (bleeding of old wounds changes), on a failed check too: a failed bandage still slows the bleeding by the factor of
+  its degree (s06 3.13). Every changed wound gives an Aid effect with the degree of the check. Consumed item removed after
+  a done aid.
 
 ### 5.11 Beast attack
 
