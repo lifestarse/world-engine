@@ -7,7 +7,7 @@ use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::life::{apply_deaths, settle_deaths};
 use crate::oracles::WorldOracles;
-use crate::state::WorldState;
+use crate::state::{ControlKind, WorldState};
 use crate::error::{bad, SimResult};
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_checks::{DiceScope, DiceSource};
@@ -299,18 +299,36 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
     Some(true)
 }
 
-/// The air a site's people live in over the local day that ends at an instant.
+/// The air a site's people live in over the day (`day_min` minutes) that ends at an instant.
 struct Dwelling {
     /// The day's mean room.
     env: BodyEnv,
     slices: Vec<crate::sky::RoomSlice>,
     ctx: StepCtx,
+    /// The site is simulated act by act (Active or Scene).
+    active: bool,
+    /// One day before the instant.
+    since: Instant,
+    /// Midnight before the instant: the start of its local day. For a midnight it is that of the day
+    /// that ends there (`since`).
+    midnight: Instant,
+}
+
+impl Dwelling {
+    /// w1 3.15 e: a day without a single action counts as lived off screen, fed, watered and slept.
+    fn feeds(&self, p: &crate::state::Person, cfg: &crate::oracles::SimConfig) -> bool {
+        cfg.offscreen_fed && !(self.active && p.ext.onscreen.is_some_and(|t| t >= self.since))
+    }
 }
 
 /// The dwelling of `site` over the day that ends at `at`. None for an unknown site.
 fn dwelling(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) -> Option<Dwelling> {
     let s = st.sites.get(site)?;
     let (lat, lon, day_min) = (s.lat, s.lon, s.day_min);
+    let active = s.lod == Lod::Active || s.lod == Lod::Scene;
+    let clock = s.clock(st.epoch);
+    let midnight = clock.day_start(clock.local(at.saturating_add(we_core::time::Span::ms(-1))).day);
+    let since = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
     // One sample for everybody (w1 3.15 step 2); no weather -> gap and no thermal load.
     // [NEW] The day is lived in and around a dwelling, dressed for its air: the sheltered
     // environment, not a night in the open (which killed a whole settlement in its first winter).
@@ -324,12 +342,15 @@ fn dwelling(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, o
         }
     };
     let slices = or.weather.as_ref().and_then(|wx| crate::sky::shelter_slices(wx.as_ref(), lat, lon, day_min, at)).unwrap_or_default();
-    Some(Dwelling { env, slices, ctx: StepCtx { day_min: f64::from(day_min), local_min: 0.0 } })
+    Some(Dwelling { env, slices, ctx: StepCtx { day_min: f64::from(day_min), local_min: 0.0 }, active, since, midnight })
 }
 
 /// The body of a person lives from its cursor to `at` in the dwelling, at the effort logged since its
-/// last step; `fed`: it lives an off-screen day, fed, watered and slept. The cause when it dies of it.
-fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at: Instant, fed: bool) -> Option<String> {
+/// last step; `fed`: it lives an off-screen day, fed and watered, and with `bed` it goes to bed at the
+/// cursor, unless it has already had a sleep that reached into this local day (one night a day). Who is
+/// driven by a controller is asked at `at`, so his night is over by then (DECISIONS.md 30). The cause
+/// when it dies of it.
+fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at: Instant, fed: bool, bed: bool) -> Option<String> {
     let cursor = p.cursor;
     let dt = at.since(cursor).as_seconds_f64();
     let b = p.body.as_mut()?;
@@ -340,7 +361,17 @@ fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at:
     let mut sink = Vec::new();
     if fed {
         ration(b, &or.cfg, &or.body, dt / 60.0, met);
-        b.fall_asleep(None, None, &d.ctx, &mut sink);
+        let slept = b.needs.sleep.asleep && b.needs.sleep.until > d.midnight.total_ms() as f64 / 60_000.0;
+        if bed && !slept {
+            let night = 8.0 * d.ctx.day_min / 24.0;
+            let minutes = match p.control {
+                ControlKind::Npc => night,
+                ControlKind::External(_) => night.min(dt / 60.0 - 1.0),
+            };
+            if minutes > 0.0 {
+                b.fall_asleep(Some(minutes), None, &d.ctx, &mut sink);
+            }
+        }
     }
     step_sheltered(b, &d.slices, &d.env, cursor, at, met, &d.ctx, &or.body, &mut sink);
     p.cursor = at;
@@ -348,26 +379,25 @@ fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at:
 }
 
 /// \[NEW\] Brings the body of one person up to `at` between two daily ticks, as the daily tick would
-/// have done (same room, same logged effort) but without the ration of an off-screen day. A body is
-/// stepped once a day, so whoever reads or changes it at a moment of the day (a scene that opens, an
-/// act that puts it to sleep or gives it drink) first brings it there. A body already at `at` or past
-/// it is left alone.
+/// have done: same room, same logged effort, and food, water and sleep for who has not acted within the
+/// day before `at` (w1 3.15 e). The night belongs to the start of the local day, so only a step from
+/// midnight or before puts him to bed: a later one lives waking hours. A body is stepped once a day, so
+/// whoever reads or changes it at a moment of the day (a scene that opens, an act that puts it to sleep
+/// or gives it drink) first brings it there. A body already at `at` or past it is left alone.
 pub fn catch_up_person(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(site) = st.people.get(pid).filter(|p| p.core.alive && p.body.is_some() && at > p.cursor).map(|p| p.core.site) else { return out };
     let Some(d) = dwelling(st, or, site, at, &mut out) else { return out };
-    if let Some(cause) = st.people.get_mut(pid).and_then(|p| live_until(p, or, &d, at, false)) {
+    let Some(p) = st.people.get_mut(pid) else { return out };
+    let (fed, bed) = (d.feeds(p, &or.cfg), p.cursor <= d.midnight);
+    if let Some(cause) = live_until(p, or, &d, at, fed, bed) {
         out.extend(apply_deaths(st, &[(pid, cause)], at));
     }
     out
 }
 
 fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
-    let Some(s) = st.sites.get(site) else { return };
-    let day_min = s.day_min;
-    let active = s.lod == Lod::Active || s.lod == Lod::Scene;
     let Some(d) = dwelling(st, or, site, at, out) else { return };
-    let day_start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
     // Daily illness exposure (w1 3.15 d): the illnesses carried by the other living persons who
     // stand in the same place, one disease save per illness with the number of carriers as contacts.
@@ -384,14 +414,14 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
                 }
             }
         }
-        let onscreen = active && p.ext.onscreen.is_some_and(|t| t >= day_start);
         // A day without a single action counts as lived off screen: fed, watered, slept (w1
         // 3.15 e, 887-895). Whoever acted on screen that day (NPC or driven) lives by its
         // actions: it eats and drinks what it bought, cooked and drank, through the household
         // purse when it has one (`household`), and goes hungry when nobody can pay
         // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
         // Meals and drinks of the day are in the gut and count against the ration.
-        if let Some(cause) = live_until(p, or, &d, at, or.cfg.offscreen_fed && !onscreen) {
+        let fed = d.feeds(p, &or.cfg);
+        if let Some(cause) = live_until(p, or, &d, at, fed, true) {
             deaths.push((pid, cause));
         }
     }
@@ -1240,6 +1270,88 @@ mod body_clock_tests {
         assert!(body(&st, me).intox.bac_g_l > 0.0);
     }
 
+    /// Who has not acted for more than a day has eaten, drunk and slept by the evening he enters a
+    /// scene (w1 3.15 e), with one night a day however often he is brought up; who acted that day has
+    /// lived by his acts and is given nothing.
+    #[test]
+    fn an_idle_person_is_brought_up_fed_and_slept_once_a_day() {
+        let or = oracles(true);
+        // He lives to a midnight by the daily ticks and is then brought up to the hours of `stops`.
+        let lived = |acted: bool, stops: &[i64]| {
+            let (mut st, ids) = world(46, &or);
+            let me = ids[3];
+            let clock = st.sites.get(site_a()).expect("a site").clock(st.epoch);
+            let today = clock.local(st.now).day.0;
+            for n in 1..=3 {
+                bodies(&mut st, &or, site_a(), clock.day_start(LocalDay(today + n)), &mut Vec::new());
+            }
+            let night = clock.day_start(LocalDay(today + 3));
+            if acted {
+                st.people.get_mut(me).expect("me").ext.onscreen = Some(night.saturating_add(Span::hours(10)));
+            }
+            for h in stops {
+                catch_up_person(&mut st, &or, me, night.saturating_add(Span::hours(*h)));
+            }
+            (st, me, night)
+        };
+        let view = |st: &WorldState, me: PersonId| {
+            let b = body(st, me);
+            b.needs_view(&st.step_ctx(me, b.now()), &or.body)
+        };
+        // One night, from midnight.
+        let one_night = |st: &WorldState, me: PersonId, night: Instant| {
+            let s = &body(st, me).needs.sleep;
+            assert!(s.asleep && (s.since - night.total_ms() as f64 / 60_000.0).abs() < 1e-3, "{s:?}");
+        };
+        for stops in [&[21][..], &[12, 21][..]] {
+            let (mut st, me, night) = lived(false, stops);
+            let v = view(&st, me);
+            assert!(!v.asleep && v.sleep_level == 0 && v.water_level == 0, "{stops:?}: {v:?}");
+            one_night(&st, me, night);
+            // Nor does the tick that ends the day give a second one.
+            bodies(&mut st, &or, site_a(), night.saturating_add(Span::hours(24)), &mut Vec::new());
+            one_night(&st, me, night);
+        }
+        let (st, me, night) = lived(true, &[21]);
+        assert!(view(&st, me).water_level > 0, "nobody gave him to drink");
+        assert!((body(&st, me).needs.sleep.since - night.total_ms() as f64 / 60_000.0).abs() > 1.0, "nor put him to bed");
+    }
+
+    /// Who is driven by a controller is asked at the instant he is brought up to, and at midnight after a
+    /// daily tick: he has slept, but his night is over by then. Whom nobody asks sleeps it out.
+    #[test]
+    fn a_driven_person_is_awake_when_he_is_asked() {
+        let or = oracles(true);
+        for driven in [true, false] {
+            let (mut st, ids) = world(47, &or);
+            let me = ids[3];
+            let clock = st.sites.get(site_a()).expect("a site").clock(st.epoch);
+            let today = clock.local(st.now).day.0;
+            let midnight = |n: i64| clock.day_start(LocalDay(today + n));
+            for n in 1..=3 {
+                bodies(&mut st, &or, site_a(), midnight(n), &mut Vec::new());
+            }
+            if driven {
+                st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
+            }
+            catch_up_person(&mut st, &or, me, midnight(3).saturating_add(Span::hours(6)));
+            assert_eq!(body(&st, me).asleep(), !driven);
+            let s = &body(&st, me).needs.sleep;
+            assert!(s.asleep && (s.since - midnight(3).total_ms() as f64 / 60_000.0).abs() < 1e-3, "he slept that night: {s:?}");
+            // A tick that finds him in the evening, not slept that day, puts a driven person to bed only
+            // until its end.
+            if driven {
+                let p = st.people.get_mut(me).expect("me");
+                let b = p.body.as_mut().expect("a body");
+                b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.2);
+                catch_up_person(&mut st, &or, me, midnight(3).saturating_add(Span::hours(20)));
+                bodies(&mut st, &or, site_a(), midnight(4), &mut Vec::new());
+                let b = body(&st, me);
+                assert!(b.needs.sleep.asleep && !b.asleep(), "{:?}", b.needs.sleep);
+            }
+        }
+    }
+
     /// A body already at the instant is not stepped, and keeps its logged effort.
     #[test]
     fn a_body_at_the_instant_loses_no_logged_effort() {
@@ -1319,6 +1431,14 @@ mod body_clock_tests {
         st.people.get_mut(me).expect("me").core.occupation = Some("miller".into());
         own_life(&mut st, site_a(), day(last + 1));
         assert!(same(&st, "work.occupation", "miller", last + 1));
+        // The former one, rehearsed for twenty years, does not come back the day after.
+        assert!(same(&st, "work.occupation", "miller", last + 2) && same(&st, "work.occupation", "miller", last + 20));
+        for n in 2..=61 {
+            own_life(&mut st, site_a(), day(last + n));
+        }
+        let trade = we_contracts::keys::FactId::new("work.occupation").expect("key");
+        let learnt = st.knowledge.memory(who).expect("a mind").records[&trade].iter().filter(|r| r.value.same(&Value::text("miller"))).count();
+        assert_eq!(learnt, 1, "learnt once, then only kept up");
         // After twenty years nobody simulated, one day brings the present value back.
         let late = last + 20 * 365;
         own_life(&mut st, site_a(), day(late));

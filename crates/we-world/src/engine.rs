@@ -690,6 +690,8 @@ impl<S: EventStore> Engine<S> {
             self.emit(WorldEvent::Watch { site, on });
             self.reassign_lod();
             self.refresh_places();
+            // The residents it brought in may stand beside a controller who is asked next.
+            self.bodies_to_clock();
         }
         Ok(())
     }
@@ -1057,6 +1059,7 @@ impl WorldEvent {
             | WorldEvent::ActorSeated { scene, .. }
             | WorldEvent::ActorAdmitted { scene, .. }
             | WorldEvent::ActorLeft { scene, .. }
+            | WorldEvent::MomentReady { scene, .. }
             | WorldEvent::MomentResolved { scene, .. }
             | WorldEvent::Utterance { scene, .. }
             | WorldEvent::Introduced { scene, .. }

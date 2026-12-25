@@ -73,6 +73,13 @@ pub enum WorldEvent {
         to: Option<PlaceId>,
         reason: LeftReason,
     },
+    /// \[NEW\] A due moment was made ready (environment, arrivals, percepts) and waits for a controller
+    /// of the cast. Not an input: it tells replay that the run had settled before the inputs that
+    /// follow. A moment that resolves in the same pass has only its `MomentResolved` row.
+    MomentReady {
+        scene: SceneId,
+        i: u32,
+    },
     MomentResolved {
         scene: SceneId,
         i: u32,

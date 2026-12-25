@@ -155,13 +155,16 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let regenerated = visitor_admissions(&log);
-        // The live world settled after the last input: only `settle` resolves scene moments.
+        // The live world settled after the last input: only `settle` makes scene moments ready and
+        // resolves them.
         let mut settled = false;
         for (i, (row, w)) in log.iter().enumerate() {
             if !w.is_input() || regenerated.contains(&i) {
                 settled |= matches!(
                     w,
-                    WorldEvent::MomentResolved { .. } | WorldEvent::SceneFailed { .. }
+                    WorldEvent::MomentReady { .. }
+                        | WorldEvent::MomentResolved { .. }
+                        | WorldEvent::SceneFailed { .. }
                 );
                 continue;
             }
@@ -175,13 +178,17 @@ impl<S: EventStore> Engine<S> {
                     format!("at {:?}, world at {:?}", row.at, self.st.now),
                 ));
             }
-            // An input logged inside a run follows the moments that run resolved first, and the
-            // `Advanced` row that would replay them comes only at its end.
+            // An input logged inside a run follows the moments that run made ready or resolved
+            // first, and the `Advanced` row that would replay them comes only at its end. Without
+            // such a row the world must not settle here: `observe` and `submit` do not settle
+            // before they look, so a moment that is due only now runs after them.
             if std::mem::take(&mut settled) && !matches!(w, WorldEvent::Advanced { .. }) {
                 self.settle().map_err(|e| replay_error(row, e))?;
             }
             self.apply_input(w, row.at, &log[i + 1..])
                 .map_err(|e| replay_error(row, e))?;
+            // The run that skipped settles right after the skip.
+            settled = matches!(w, WorldEvent::LongSkip { .. });
         }
         Ok(())
     }
@@ -213,9 +220,8 @@ impl<S: EventStore> Engine<S> {
             }
             WorldEvent::Observed { controller } => {
                 self.attached(*controller, "observe")?;
-                self.settle_to_decision(*controller)?;
                 // Logged only at a decision point; elsewhere looking changes nothing.
-                if !self.stands_at_decision(*controller) {
+                if !self.sessions.get(controller).is_some_and(|s| self.needs_decision(s)) {
                     return Err(format!(
                         "observe: controller {controller:?} has no decision to make"
                     ));
@@ -230,7 +236,6 @@ impl<S: EventStore> Engine<S> {
                 ..
             } => {
                 self.attached(*controller, "intent")?;
-                self.settle_to_decision(*controller)?;
                 self.observe(*controller)
                     .map_err(|e| format!("intent: {e}"))?;
                 self.apply_intent(*controller, normalized, issues);
@@ -304,22 +309,6 @@ impl<S: EventStore> Engine<S> {
         } else {
             Err(format!("{what}: controller {c:?} is not attached"))
         }
-    }
-
-    fn stands_at_decision(&self, c: we_contracts::keys::ControllerId) -> bool {
-        self.sessions.get(&c).is_some_and(|s| self.needs_decision(s))
-    }
-
-    /// Replay of a decision of an in-process controller whose scene was opened at this instant: the
-    /// run that asked him made its moment ready first, which has no row of its own. A controller
-    /// who already stands at his decision point is left alone: `observe` and `submit` do not settle
-    /// before they look, so a due moment of another scene must not run before them (one that did
-    /// run is in the log, see `replay_rows`).
-    fn settle_to_decision(&mut self, c: we_contracts::keys::ControllerId) -> Result<(), String> {
-        if !self.stands_at_decision(c) {
-            self.settle().map_err(|e| format!("settle: {e}"))?;
-        }
-        Ok(())
     }
 
     /// Returns the world to a save point (w1 3.32). The record keeps the abandoned line; the
@@ -464,13 +453,13 @@ fn same_outcome(
 #[cfg(test)]
 mod decision_replay_tests {
     use super::*;
-    use crate::control::{BodyFilter, ControlMode};
-    use we_contracts::control::{Controller, Decision, Intent, Observation};
+    use crate::control::{BodyFilter, ControlMode, MenuKind};
+    use we_contracts::control::{Controller, Decision, Intent, MoveId, Observation};
     use we_contracts::keys::{ControllerId, SceneKey};
     use we_contracts::scales::{CastTier, SceneKind};
     use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::event::{Event, Scope};
-    use we_core::id::{ActorId, PersonId, WorldSeed};
+    use we_core::id::{ActorId, PersonId, PlaceId, SceneId, WorldSeed};
     use we_core::record::MemStore;
     use we_core::time::Span;
 
@@ -486,6 +475,11 @@ mod decision_replay_tests {
     /// Opens a scene of `cast` at the clock, at the place of its first member.
     fn open_now(e: &mut Engine<MemStore>, cast: &[PersonId]) {
         let place = e.st.whereabouts.place_of(ActorId::Person(cast[0])).unwrap();
+        open_at(e, place, cast);
+    }
+
+    /// Opens a scene of `cast` at `place`, whose first moment is due now.
+    fn open_at(e: &mut Engine<MemStore>, place: PlaceId, cast: &[PersonId]) -> SceneId {
         e.open_scene(SceneSpec {
             key: SceneKey::new("t.now").unwrap(),
             kind: SceneKind::Daily,
@@ -507,7 +501,40 @@ mod decision_replay_tests {
             max_moments: 20,
             beats: vec![],
         })
-        .unwrap();
+        .unwrap()
+    }
+
+    /// Uncontrolled persons who are awake: in a scene a controller of theirs owes a decision.
+    fn awake(e: &Engine<MemStore>) -> Vec<PersonId> {
+        e.candidates(&BodyFilter::default())
+            .into_iter()
+            .map(|c| c.person)
+            .filter(|p| e.st.people.get(*p).unwrap().body.as_ref().is_some_and(|b| !b.asleep()))
+            .collect()
+    }
+
+    /// The first exit on the menu of `c`, at his decision point, and where it leads.
+    fn first_exit(e: &mut Engine<MemStore>, c: ControllerId) -> (MoveId, PlaceId) {
+        e.observe(c).unwrap();
+        e.sessions[&c]
+            .menu
+            .iter()
+            .find_map(|m| match &m.kind {
+                MenuKind::Go { to } | MenuKind::Leave { to } => Some((m.id, *to)),
+                _ => None,
+            })
+            .expect("an exit")
+    }
+
+    /// Who came to the scene after its open: at its door, and let in.
+    fn arrived(e: &Engine<MemStore>, id: SceneId) -> (Vec<ActorId>, Vec<ActorId>) {
+        let run = &e.scenes[&id];
+        (run.at_door.keys().copied().collect(), run.visitors.iter().copied().collect())
+    }
+
+    /// Where the first row that `want` accepts stands in the log.
+    fn row_of(e: &Engine<MemStore>, want: impl Fn(&WorldEvent) -> bool) -> usize {
+        e.god().events_of::<WorldEvent>().unwrap().iter().position(want).expect("the row")
     }
 
     /// The head of a world in the daily mode, attached and at a decision point.
@@ -668,6 +695,87 @@ mod decision_replay_tests {
         store.set_anchor(Some(head));
         let again = Engine::open(store, None).unwrap();
         assert_eq!(moments(&again), live);
+    }
+
+    /// Takes the first exit when `go` is set, then waits.
+    struct Walk {
+        go: bool,
+    }
+
+    impl Controller for Walk {
+        fn decide(&mut self, obs: &Observation) -> Decision {
+            if std::mem::take(&mut self.go) {
+                let exit = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+                return Decision::Act(Intent::pick(exit.expect("an exit").id));
+            }
+            Decision::Wait(Span::minutes(1))
+        }
+    }
+
+    /// The due moment of a scene that waits for its outside controller is made ready before an
+    /// in-process controller is asked: who walks to its place then is not there in that moment,
+    /// live and on replay.
+    #[test]
+    fn a_moment_made_ready_before_a_scripted_walk_is_replayed_before_it() {
+        let (mut e, who, c) = head_to_decide(85);
+        let (_, to) = first_exit(&mut e, c);
+        let host = awake(&e)[0];
+        let c2 = e.attach(host, ControlMode::External).unwrap();
+        let id = open_at(&mut e, to, &[host]);
+        e.reattach(c, Box::new(Walk { go: true })).unwrap();
+        e.run_until_decision(Span::ZERO).unwrap();
+
+        assert_eq!(e.waiting(), vec![c2]);
+        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(to));
+        let ready = row_of(&e, |w| matches!(w, WorldEvent::MomentReady { scene, i: 0 } if *scene == id));
+        let walk = row_of(
+            &e,
+            |w| matches!(w, WorldEvent::IntentSubmitted { controller, .. } if *controller == c),
+        );
+        assert!(ready < walk, "ready {ready}, walk {walk}");
+        assert_eq!(arrived(&e, id), (vec![], vec![]));
+
+        let fp = e.fingerprint().unwrap();
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!(arrived(&again, id), (vec![], vec![]));
+        // A reopened session has lost its in-process controller; that mark is state.
+        again.reattach(c, Box::new(Walk { go: false })).unwrap();
+        assert_eq!(again.fingerprint().unwrap(), fp);
+    }
+
+    /// `advance` makes the due moments of two scenes ready before it defers the first of their
+    /// controllers: who leaves the one scene for the place of the other is not there in its first
+    /// moment, live and on replay.
+    #[test]
+    fn moments_made_ready_before_a_deferral_are_replayed_before_it() {
+        let (mut e, who, c) = head_to_decide(85);
+        let others = awake(&e);
+        let (keeper, host) = (others[0], others[1]);
+        let c1 = e.attach(keeper, ControlMode::External).unwrap();
+        let c2 = e.attach(host, ControlMode::External).unwrap();
+        // The first scene waits for the keeper alone: the head has chosen to leave it.
+        open_now(&mut e, &[who, keeper]);
+        e.run_until_decision(Span::ZERO).unwrap();
+        let (go, to) = first_exit(&mut e, c);
+        e.submit(c, Intent::pick(go)).unwrap();
+        assert!(e.sessions[&c].pending.is_some(), "the moment waits for the keeper");
+        let id = open_at(&mut e, to, &[host]);
+        e.advance(Span::ZERO).unwrap();
+
+        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(to));
+        let deferred = |c: ControllerId| {
+            row_of(&e, |w| matches!(w, WorldEvent::Deferred { controller, .. } if *controller == c))
+        };
+        let ready = row_of(&e, |w| matches!(w, WorldEvent::MomentReady { scene, i: 0 } if *scene == id));
+        let (first, second) = (deferred(c1), deferred(c2));
+        assert!(ready < first && first < second, "{ready} {first} {second}");
+        assert_eq!(e.scenes[&id].scene.moment, 1);
+        assert_eq!(arrived(&e, id), (vec![], vec![]));
+
+        let fp = e.fingerprint().unwrap();
+        let again = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!(arrived(&again, id), (vec![], vec![]));
+        assert_eq!(again.fingerprint().unwrap(), fp);
     }
 
     /// Opens the save of `e` with a forged `Observed` row of `c` at its end; the replay error

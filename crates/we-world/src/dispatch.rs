@@ -204,6 +204,9 @@ impl<S: EventStore> Engine<S> {
     /// Runs a free act of a controlled person through the act pipeline (w2 3.14): the frame is
     /// bound to what the person perceives, routed to the family of its class and attempted.
     /// Returns (done, minutes, verb).
+    ///
+    /// The act is judged by the body of this minute: at a decision point of the daily mode it has been
+    /// brought to the clock (`bodies_to_clock`).
     pub(crate) fn dispatch_free(
         &mut self,
         c: ControllerId,
@@ -1135,6 +1138,41 @@ mod tests {
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
         let (done, _, _) = e.dispatch_free(c, who, &eat);
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
+
+    /// Who went to bed at ten in the evening acts at six in the morning. The daily step at midnight
+    /// left his body inside the sleep, and nothing steps it again before the next midnight: judged
+    /// by that body, every free act of the day was refused as one of a sleeper (BodyDown).
+    #[test]
+    fn a_free_act_after_a_night_of_sleep_is_not_refused_as_asleep() {
+        use we_contracts::actions::ActionRequest;
+        use we_contracts::keys::VerbKey;
+        use we_core::time::Span;
+        let (mut e, c, who, _, _, _) = bread_and_knife(78);
+        let clock = e.st.clock_of(who);
+        // He idles until two hours before his local midnight and goes to bed as the menu row does.
+        let t = clock.local(e.st.now);
+        let idle = (i64::from(t.day_minutes) - 120 - i64::from(t.minute)).rem_euclid(i64::from(t.day_minutes));
+        e.wait(c, Span::minutes(idle.max(1))).unwrap();
+        assert_eq!(e.run_until_decision(Span::std_days(2)).unwrap().waiting, vec![c]);
+        let bed = e.st.now;
+        let sleep = ActionRequest::new(ActorId::Person(who), VerbKey::new("sleep").unwrap());
+        let mut exec = we_sim::ports::LocalExecutor;
+        let (out, _) = we_sim::action::run(&mut e.st, &e.or, &mut exec, &sleep, Some(bed));
+        assert!(out.done, "{:?}", out.verdict);
+        e.busy(who, i64::from(out.cost.minutes));
+        assert_eq!(e.run_until_decision(Span::std_days(1)).unwrap().waiting, vec![c]);
+        let now = e.st.now;
+        assert_eq!(now, bed.saturating_add(Span::minutes(i64::from(out.cost.minutes))));
+        assert!(clock.local(now).day > clock.local(bed).day, "the night crossed midnight");
+
+        e.dispatch_free(c, who, &frame("play_art_faith.relax_muse", &[]));
+        let row = e.st.acts.log.last().expect("the act is logged");
+        assert_eq!(row.class.as_str(), "play_art_faith.relax_muse");
+        assert!(row.refusal.is_none(), "{row:?}");
+        let p = e.st.people.get(who).unwrap();
+        assert_eq!(p.cursor, now, "the body lived up to the act");
+        assert!(!p.body.as_ref().unwrap().asleep());
     }
 
     /// A new item of `spec` at `at`, owned by `owner`.

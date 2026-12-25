@@ -357,6 +357,33 @@ fn refuted_theory_stays_down() {
     }
 }
 
+/// What was rehearsed for twenty years has a higher R than what replaced it a day ago, yet it does not
+/// come back while the new value is remembered (DECISIONS.md 29).
+#[test]
+fn a_replaced_value_does_not_come_back_while_its_successor_lives() {
+    let day = |n: i64| y(0.0).saturating_add(we_core::time::Span::std_days(n));
+    let (fact, old, new) = (f("home.address"), Value::text("s1.h1"), Value::text("s2.h2"));
+    let mut held = 0;
+    for seed in 0..30u64 {
+        let mut l = Ledger::new(WorldSeed(seed));
+        l.learn(a(1), Learn::new(fact.clone(), old.clone(), day(0)).with_imp(0.85)).unwrap();
+        let mut last = 0;
+        while last < 20 * 365 {
+            last += 30;
+            l.rehearse(a(1), &fact, day(last)).unwrap();
+        }
+        // Some forget the address, or remember it wrong, in spite of all.
+        let Some(b) = l.belief(a(1), &fact, day(last)).filter(|b| b.value == old) else { continue };
+        held += 1;
+        l.learn(a(1), Learn::new(fact.clone(), new.clone(), day(last + 1)).with_imp(0.85).with_supersedes(b.record.id)).unwrap();
+        for n in [1, 2, 20] {
+            let now = l.belief(a(1), &fact, day(last + 1 + n)).map(|b| b.value);
+            assert_eq!(now, Some(new.clone()), "seed {seed}, {n} days after the change");
+        }
+    }
+    assert!(held > 0, "no seed kept the former address");
+}
+
 #[test]
 fn evidence() {
     let mut l = led();

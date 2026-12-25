@@ -9,7 +9,7 @@ use crate::error::{AttachError, ControlError, EngineError};
 use crate::events::WorldEvent;
 use crate::scene::Inbox;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::control::{
     check_intent, normalize_intent, Choice, Controller, Decision, Intent, IntentIssue, MoveId,
@@ -275,6 +275,8 @@ impl<S: EventStore> Engine<S> {
         });
         self.reassign_lod();
         self.refresh_places();
+        // He may stand at a decision point already, and nothing settles before he looks.
+        self.bodies_to_clock();
         Ok(c)
     }
 
@@ -389,12 +391,50 @@ impl<S: EventStore> Engine<S> {
         Ok(any)
     }
 
-    /// The part of `settle` that asks nobody: due scene moments and expired deferrals.
+    /// Outside scenes a body stands at its last daily step. Before a controller is asked in the daily
+    /// mode, his body and those of the people at his place are brought to the clock, so that what he
+    /// feels, sees and may do is of this minute. An observation itself never steps a body. True when
+    /// a body moved.
+    pub(crate) fn bodies_to_clock(&mut self) -> bool {
+        let now = self.st.now;
+        let mut behind: BTreeSet<PersonId> = BTreeSet::new();
+        for s in self.sessions.values() {
+            let free = self.st.people.get(s.person).is_some_and(|p| p.scene_held.is_none());
+            if !free || !self.needs_decision(s) {
+                continue;
+            }
+            behind.insert(s.person);
+            if let Some(here) = self.st.whereabouts.place_of(ActorId::Person(s.person)) {
+                let there = self.st.whereabouts.who_at(here);
+                behind.extend(there.into_iter().filter_map(|a| a.person()));
+            }
+        }
+        let mut moved = false;
+        for pid in behind {
+            let Some(cursor) = self
+                .st
+                .people
+                .get(pid)
+                .filter(|p| p.scene_held.is_none())
+                .map(|p| p.cursor)
+            else {
+                continue;
+            };
+            self.catch_up(pid, now);
+            // A body that cannot be stepped (dead, without a site) stays where it was.
+            moved |= self.st.people.get(pid).is_some_and(|p| p.cursor != cursor);
+        }
+        moved
+    }
+
+    /// The part of `settle` that asks nobody: due scene moments, expired deferrals and the bodies of
+    /// those who are asked next.
     fn settle_world(&mut self) -> Result<bool, EngineError> {
         let mut any = false;
         for _ in 0..SETTLE_PASSES {
             let mut progress = self.run_scenes()?;
             progress |= self.restore_deferred();
+            progress |= self.bodies_to_clock();
             if !progress {
                 break;
             }
@@ -651,6 +691,10 @@ impl<S: EventStore> Engine<S> {
             },
         );
         self.emit(WorldEvent::Autopilot { controller: c, on });
+        if !on {
+            // As in `attach`: he may be asked at once.
+            self.bodies_to_clock();
+        }
         Ok(())
     }
 
@@ -954,6 +998,99 @@ mod tests {
             beats: vec![],
         })
         .expect("scene");
+    }
+
+    fn body(e: &Engine<MemStore>, who: PersonId) -> &we_body::body::Body {
+        e.st.people.get(who).and_then(|p| p.body.as_ref()).expect("a body")
+    }
+
+    /// `who` sleeps from now for `minutes` and does nothing for `busy` minutes.
+    fn to_bed(e: &mut Engine<MemStore>, who: PersonId, minutes: i32, busy: i64) {
+        use we_contracts::effect::Effect;
+        use we_contracts::scales::NeedKey;
+        let now = e.now();
+        let fx = [Effect::Need { who, need: NeedKey::Sleep, delta: minutes }];
+        we_sim::apply_effects(&mut e.st, &e.or, &fx, None, now).expect("to bed");
+        assert!(body(e, who).asleep(), "{who:?}");
+        e.busy(who, busy);
+    }
+
+    /// Outside scenes the bodies stand at their last daily step, inside the sleep. Who is asked after
+    /// the night feels, sees and speaks by the bodies of this minute, his own and those around him.
+    #[test]
+    fn who_is_asked_after_a_night_finds_the_bodies_at_the_clock() {
+        use we_contracts::body::VisibleSign;
+        let (mut e, head) = world();
+        let other = e
+            .candidates(&BodyFilter::default())
+            .into_iter()
+            .map(|x| x.person)
+            .find(|p| *p != head)
+            .expect("a second person");
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        let place = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
+        to_bed(&mut e, head, 480, 490);
+        to_bed(&mut e, other, 420, 5_000);
+        // He acted this day, so no off-screen night is added to the one he had (w1 3.15 e).
+        e.st.people.get_mut(other).expect("the other").ext.onscreen = Some(e.st.now);
+        e.run_until_decision(Span::std_days(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        // Whoever comes to stand there is brought to the clock by the next run at the latest.
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(other), place));
+        e.run_until_decision(Span::ZERO).expect("run");
+
+        let now = e.now();
+        for who in [head, other] {
+            assert_eq!(e.st.people.get(who).expect("a person").cursor, now, "{who:?}");
+            assert!(!body(&e, who).asleep(), "{who:?}");
+        }
+        assert!(e.speech_budget(head, 60.0, Volume::Normal) > 0);
+        let obs = e.observe(c).expect("observation");
+        assert!(obs.me.speech_syllables.is_some_and(|n| n > 0), "{:?}", obs.me);
+        assert!(!obs.seen.is_empty());
+        for x in &obs.seen {
+            assert!(!x.signs.contains(&VisibleSign::Asleep), "{x:?}");
+        }
+        // Nothing is left to bring up: a second run changes nothing.
+        let fp = e.fingerprint().expect("fingerprint");
+        e.run_until_decision(Span::ZERO).expect("run");
+        assert_eq!(e.fingerprint().expect("fingerprint"), fp);
+    }
+
+    /// A body taken after its sleep was over is awake at the first look, without a run between, and
+    /// who only waits is awake whenever he is asked, through the nights too; both live and on replay.
+    #[test]
+    fn a_taken_body_is_awake_whenever_it_is_asked() {
+        let (mut e, head) = world();
+        to_bed(&mut e, head, 60, 600);
+        e.run_until_decision(Span::hours(2)).expect("run");
+        let now = e.now().minute().0;
+        let p = e.st.people.get_mut(head).expect("the head");
+        let old = std::mem::replace(&mut p.plan.busy_until, now);
+        e.st.schedule_wake(head, Some(old));
+        // No input frees him: the snapshot of `close` keeps it.
+        e.close().expect("snapshot");
+        assert!(e.st.people.get(head).expect("the head").cursor < e.now());
+
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        assert_eq!(e.st.people.get(head).expect("the head").cursor, e.now());
+        assert!(!body(&e, head).asleep());
+        let obs = e.observe(c).expect("observation");
+        assert!(obs.me.speech_syllables.is_some_and(|n| n > 0), "{:?}", obs.me);
+
+        // He waits till ten in the evening and then for eight hours, on two days.
+        let t = e.st.clock_of(head).local(e.now());
+        let day = i64::from(t.day_minutes);
+        let evening = (day - 120 - i64::from(t.minute)).rem_euclid(day).max(1);
+        for minutes in [evening, 480, day - 480, 480] {
+            e.wait(c, Span::minutes(minutes)).expect("wait");
+            e.run_until_decision(Span::std_days(2)).expect("run");
+            assert_eq!(e.waiting(), vec![c]);
+            assert!(!body(&e, head).asleep(), "asked asleep at {:?}", e.now());
+        }
+        let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+        let again = Engine::open(e.into_store(), None).expect("the save opens");
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
     }
 
     /// Two scripted controllers due at one instant: the first leaves his scene to the place where

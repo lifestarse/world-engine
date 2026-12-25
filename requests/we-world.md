@@ -215,6 +215,16 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `starting_facts_are_rows_of_the_seeding_table`), and the daily pass keeps them alive (`we_sim::daily` own_life).
 - RESOLVED (not built): `Engine::defer_waiting` settles after each deferral, as the replay of each `Deferred` row does
   (test `deferrals_in_two_scenes_due_at_one_instant_are_replayed`).
+- RESOLVED (not built): a scene moment made ready before another controller's decision or deferral has its own row,
+  `WorldEvent::MomentReady`, and replay settles before the inputs that follow it (persist.rs tests
+  `a_moment_made_ready_before_a_scripted_walk_is_replayed_before_it`,
+  `moments_made_ready_before_a_deferral_are_replayed_before_it`). The golden `fight_scene_events` counts these rows
+  and needs a reviewed bless.
+- RESOLVED (not built): at a decision point of the daily mode the bodies of the person and of those at his place stand
+  at the clock (`Engine::bodies_to_clock`; control.rs tests `who_is_asked_after_a_night_finds_the_bodies_at_the_clock`,
+  `a_taken_body_is_awake_whenever_it_is_asked`).
+- OPEN: an observation away from a decision point still reads bodies at their last daily step (own needs and signs,
+  and who is seen asleep): looking steps nothing.
 - RESOLVED (not built): who leaves a scene takes his captivity with him at once (`we_links::society::leave`, test
   `a_leaver_takes_his_captivity_as_it_stands_with_him`), and the body tick leaves a bound captive sitting.
 - RESOLVED (not built): `SNAPSHOT_FORMAT` is 5 (4 is `names_generator` on main). Older saves are refused by their

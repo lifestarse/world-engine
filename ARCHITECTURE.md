@@ -1724,7 +1724,8 @@ loop:
 * **Blind and simultaneous in scenes.** All observations of a moment are built before any intent is applied;
   all intents of the moment are resolved together in reaction-time order (w3 3.12).
 * **Daily mode.** Outside scenes a decision point occurs when `busy_until <= now`; the menu is the judged
-  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`).
+  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`). A body outside scenes stands at its
+  last daily step; before a decision point the person's body and those at his place are brought to the clock.
 * **Validation.** `submit` checks menu membership, target handles, speech budget and volume (w3 3.11), and
   for free frames that every role refers to a perceived or held entity (s11 frame validation).
 * **Replay.** A run with controllers replays from the record without them. Intents and their normalized form
@@ -1732,6 +1733,9 @@ loop:
   session (new handles, a new menu); such a change is logged as an `Observed` input row, so that replay gives
   later handles the same numbers. The observation the engine makes itself for an `IntentSubmitted` has no row
   of its own: replay repeats it with the intent. Away from a decision point `observe` changes and logs nothing.
+  A due scene moment that was made ready and waits for a controller is logged as `MomentReady` (not an input):
+  replay settles the world before an input that follows a `MomentReady`, `MomentResolved` or `SceneFailed` row,
+  as the run that logged them did.
 * **Stopped scenes.** A link error stops its scene (w2 3.1): the scene closes and a `SceneFailed` row is
   logged. `step` and `advance` return such scenes in `StepReport.failed`. `submit`, `defer` and `wait` can stop
   a scene too but return no report, and a run that ends in an `Err` has none either: the client then calls

@@ -183,7 +183,8 @@ pub(crate) fn kind_code<T: Serialize>(k: &T) -> String {
 }
 
 impl<S: EventStore> Engine<S> {
-    /// Opens a scene on request (w3 3.2). The cast must be alive, embodied, free and at one site.
+    /// Opens a scene on request (w3 3.2). The cast must be alive, embodied, free and at one site;
+    /// one whose body does not live to this minute dies, and the open is refused.
     pub fn open_scene(&mut self, spec: SceneSpec) -> Result<SceneId, SceneError> {
         self.refuse_if_degraded().map_err(SceneError::Commit)?;
         self.emit(WorldEvent::SceneRequested {
@@ -300,13 +301,18 @@ impl<S: EventStore> Engine<S> {
                 stage::frame_side(spec.cast.len())
             }
         };
-        // Whoever cannot be read is refused before anything changes: a refused open is not logged.
+        // Whoever cannot be read is refused before any body is stepped.
         let persons: Vec<PersonId> = spec.cast.iter().filter_map(|c| c.actor.person()).collect();
         for pid in &persons {
             self.load_actor(*pid, we_core::geo::Xy { x: 0.0, y: 0.0 }, now)?;
         }
         for pid in &persons {
             self.catch_up(*pid, now);
+        }
+        // A body can die on the way to this minute. That death stands (it is logged, and replay
+        // steps the same bodies), so the next open is planned without him; the dead are not cast.
+        if let Some(pid) = persons.iter().find(|p| !self.lives(**p)) {
+            return Err(SceneError::Spec(format!("{pid:?} died before the scene")));
         }
         let id: SceneId = self.st.ids.alloc();
         let mut s = Scene::new(
@@ -453,7 +459,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Admits a person to an open scene (w3 8.8): through the door when the place has one, else
-    /// at the arena edge. The newcomer acts from the next moment.
+    /// at the arena edge. The newcomer acts from the next moment. A refused admission changes
+    /// nothing: only an admission is logged, so replay could not repeat anything else.
     pub fn admit(&mut self, id: SceneId, who: PersonId) -> Result<(), SceneError> {
         self.refuse_if_degraded().map_err(SceneError::Commit)?;
         let actor = ActorId::Person(who);
@@ -485,7 +492,7 @@ impl<S: EventStore> Engine<S> {
         let now = self.st.now;
         // Refused before his body is stepped: a refused call is not logged.
         self.load_actor(who, pos, now)?;
-        self.catch_up(who, now);
+        self.catch_up_newcomer(who, now)?;
         let mut a = self.load_actor(who, pos, now)?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
@@ -530,11 +537,37 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
-    /// Steps the body of a person who enters a scene to `now`: outside scenes it stands at its last
-    /// daily step, and its sleep, needs and drink are those of that minute.
-    fn catch_up(&mut self, pid: PersonId, now: Instant) {
+    /// Steps the body of a person outside scenes to `now`, where it otherwise stands at its last daily
+    /// step, with the sleep, needs and drink of that minute: of one who enters a scene, and of one who
+    /// is asked in the daily mode and those he sees there (`bodies_to_clock`).
+    pub(crate) fn catch_up(&mut self, pid: PersonId, now: Instant) {
         let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
         self.log_sim(evs);
+    }
+
+    /// `catch_up` for a person to be admitted. One whose body does not live to `now` is refused and
+    /// left as he was, at his last daily step, with nothing logged (see `admit`): the world layer
+    /// goes on with him as with anybody outside a scene.
+    fn catch_up_newcomer(&mut self, pid: PersonId, now: Instant) -> Result<(), SceneError> {
+        let before = self
+            .st
+            .people
+            .get(pid)
+            .cloned()
+            .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
+        let gaps = self.st.gaps.clone();
+        let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
+        if self.lives(pid) {
+            self.log_sim(evs);
+            return Ok(());
+        }
+        self.st.people.insert(pid, before);
+        self.st.gaps = gaps;
+        Err(SceneError::Spec(format!("{pid:?} does not live to this minute")))
+    }
+
+    fn lives(&self, pid: PersonId) -> bool {
+        self.st.people.get(pid).is_some_and(|p| p.core.alive)
     }
 
     /// A scene actor at `pos` read from the world person at `now` (w3 3.2, `population::actor_of`),
@@ -657,6 +690,7 @@ impl<S: EventStore> Engine<S> {
                 if run.next_time() > now {
                     break;
                 }
+                let mut made_ready = None;
                 if !run.ready {
                     let reg = self.links;
                     let at = run.next_time();
@@ -668,6 +702,7 @@ impl<S: EventStore> Engine<S> {
                         .and_then(|()| reg.perceive(&mut run.scene, &mut percepts));
                     run.percepts = percepts;
                     run.ready = true;
+                    made_ready = Some(run.scene.moment);
                     progress = true;
                     let new_events = run.scene.events.get(logged..).unwrap_or_default();
                     let woken = woken(new_events, |a| waking_cause(run.percepts.get(&a)));
@@ -680,6 +715,11 @@ impl<S: EventStore> Engine<S> {
                     self.wake_before_inputs(id, &woken, at);
                 }
                 if !self.scene_decided(id) {
+                    // The moment waits: its ready pass has no other row, and replay must run it
+                    // before the inputs that follow.
+                    if let Some(i) = made_ready {
+                        self.emit(WorldEvent::MomentReady { scene: id, i });
+                    }
                     break;
                 }
                 self.resolve_moment(id)?;
@@ -2105,6 +2145,34 @@ impl<S: EventStore> Engine<S> {
         self.emit(WorldEvent::Beat { scene: id, key });
     }
 
+    /// People awake at `at` in the places linked to the scene place, not in the scene. Their bodies
+    /// stand at their last daily step, so their sleep is asked of the instant, not of the body's clock.
+    fn awake_next_door(&self, run: &SceneRun, at: Instant) -> u32 {
+        let at_min = at.total_ms() as f64 / 60_000.0;
+        self.graphs.get(&run.site).map_or(0, |g| {
+            g.neighbours(run.spec.place)
+                .into_iter()
+                .map(|(to, _)| {
+                    self.st
+                        .whereabouts
+                        .who_at(to)
+                        .into_iter()
+                        .filter(|w| !run.scene.actors.contains_key(w))
+                        .filter_map(|w| w.person())
+                        .filter(|p| {
+                            self.st.people.get(*p).is_some_and(|x| {
+                                x.core.alive
+                                    && x.body
+                                        .as_ref()
+                                        .is_some_and(|b| !b.needs.sleep.asleep_at(at_min))
+                            })
+                        })
+                        .count() as u32
+                })
+                .sum::<u32>()
+        })
+    }
+
     /// Ambient events generated by the world (w3 8.8 (a), \[NEW\]): rain starting or stopping
     /// and dusk or dawn (a change of the reading since the last moment), and the noise of awake
     /// neighbours in the places next door (a Poisson process of stage::NOISE_MEAN_S per person,
@@ -2132,28 +2200,7 @@ impl<S: EventStore> Engine<S> {
                 .collect();
         run.amb.rain = rain.or(run.amb.rain);
         run.amb.day = day.or(run.amb.day);
-        // Neighbours: awake people at the places linked to the scene place, not in the scene.
-        let place = run.spec.place;
-        let awake = self.graphs.get(&site).map_or(0, |g| {
-            g.neighbours(place)
-                .into_iter()
-                .map(|(to, _)| {
-                    self.st
-                        .whereabouts
-                        .who_at(to)
-                        .into_iter()
-                        .filter(|w| !run.scene.actors.contains_key(w))
-                        .filter_map(|w| w.person())
-                        .filter(|p| {
-                            self.st.people.get(*p).is_some_and(|x| {
-                                x.core.alive && x.body.as_ref().is_some_and(|b| !b.asleep())
-                            })
-                        })
-                        .count() as u32
-                })
-                .sum::<u32>()
-        });
-        let p = stage::neighbour_noise_p(awake, run.spec.step_seconds());
+        let p = stage::neighbour_noise_p(self.awake_next_door(run, at), run.spec.step_seconds());
         if p > 0.0
             && run
                 .scene
@@ -3228,6 +3275,148 @@ mod tests {
             let (x, _) = entered(60, admitted, &drink);
             assert!(x.bac_g_l > 0.0, "admitted {admitted}");
         }
+    }
+
+    /// `who` was last stepped ten hours ago, awake and with a fresh wound that kills within them:
+    /// alive in the books, he does not live to this minute.
+    fn dying(e: &mut Engine<MemStore>, who: PersonId) {
+        let from = e.st.now - Span::hours(10);
+        let p = e.st.people.get_mut(who).unwrap();
+        p.cursor = from;
+        // He acted that day, so he is not fed as an off-screen person (w1 3.15 e).
+        p.ext.onscreen = Some(from);
+        let b = p.body.as_mut().unwrap();
+        (b.epoch, b.t_s) = (from, 0.0);
+        b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.1);
+        // Severity 5 does not clot: 30 l in ten hours.
+        b.wounds = vec![we_body::types::Wound::new(
+            we_core::id::WoundId(7),
+            we_core::scale::BodyPart::LeftLeg,
+            we_contracts::scales::WoundKind::Cut,
+            5,
+            50.0,
+            from,
+        )];
+        assert!(p.core.alive && b.vit.alive);
+    }
+
+    /// The body of a neighbour stands at its last daily step, inside his sleep: whether he is up is
+    /// asked of the instant of the moment.
+    #[test]
+    fn a_neighbour_is_awake_by_the_clock_of_the_moment() {
+        let (mut e, p) = world();
+        let id = open(&mut e, &p[..2]).unwrap();
+        let (site, place) = (e.scenes[&id].site, e.scenes[&id].spec.place);
+        assert_eq!(e.awake_next_door(&e.scenes[&id], e.st.now), 0, "all are at the scene place");
+        let next = e.graphs[&site].neighbours(place)[0].0;
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(p[2]), next));
+        let at = e.st.now;
+        let from = at - Span::hours(6);
+        for (left_min, up) in [(-30.0, true), (30.0, false)] {
+            let x = e.st.people.get_mut(p[2]).unwrap();
+            x.cursor = from;
+            let b = x.body.as_mut().unwrap();
+            (b.epoch, b.t_s) = (from, 0.0);
+            b.needs.sleep = we_body::needs::SleepAnchor {
+                asleep: true,
+                since: b.now_min() - 60.0,
+                s0: 0.5,
+                until: b.now_min() + 360.0 + left_min,
+                q: None,
+            };
+            assert!(b.asleep());
+            assert_eq!(e.awake_next_door(&e.scenes[&id], at) > 0, up, "{left_min} min of sleep left");
+        }
+    }
+
+    #[test]
+    fn one_who_dies_on_the_way_to_the_open_is_not_cast() {
+        use we_core::id::EventSeq;
+        let (mut e, p) = world();
+        let at = e.st.now;
+        dying(&mut e, p[2]);
+        // The dying body is in the snapshot; the request is replayed from the log.
+        e.close().unwrap();
+        let got = open(&mut e, &p[..3]);
+        assert!(matches!(got, Err(SceneError::Spec(_))), "{got:?}");
+        assert!(e.scenes.is_empty());
+        assert!(p.iter().all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
+        let core = &e.st.people.get(p[2]).unwrap().core;
+        assert!(!core.alive, "his death stands");
+        assert_eq!(core.dies, at);
+        e.commit(false, false).unwrap();
+        let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
+        assert_eq!(deaths, vec![p[2]]);
+        let print = e.fingerprint().unwrap();
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        assert!(!again.st.people.get(p[2]).unwrap().core.alive);
+        assert_eq!(again.fingerprint().unwrap(), print);
+        // The living get their scene.
+        open(&mut again, &p[..2]).unwrap();
+    }
+
+    /// The automatic opener finds a wounded man at risk by his body of the last daily step. One who
+    /// has bled to death since then leads no scene, and is not found again an hour later.
+    #[test]
+    fn no_scene_opens_for_one_who_has_bled_to_death() {
+        use we_core::id::EventSeq;
+        let (mut e, p) = world();
+        dying(&mut e, p[2]);
+        let site = e.st.people.get(p[2]).unwrap().core.site;
+        e.st.sites.get_mut(site).unwrap().lod = Lod::Active;
+        for _ in 0..2 {
+            e.auto_scenes();
+            assert!(e.scenes.is_empty());
+            assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
+            e.commit(false, false).unwrap();
+            let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
+            assert_eq!(deaths, vec![p[2]], "he dies once");
+        }
+        let refused = e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.scene.auto").count();
+        assert_eq!(refused, 1);
+    }
+
+    #[test]
+    fn one_who_dies_on_the_way_in_is_not_admitted_and_nothing_changes() {
+        // Without weather the step of his body also meets a gap, which must not stay either.
+        for weather in [true, false] {
+            let (mut e, p) = world();
+            let id = open(&mut e, &p[..2]).unwrap();
+            dying(&mut e, p[2]);
+            if !weather {
+                e.or.weather = None;
+            }
+            let (print, rows) = (e.fingerprint().unwrap(), e.events);
+            let got = e.admit(id, p[2]);
+            assert!(matches!(got, Err(SceneError::Spec(_))), "{got:?}");
+            assert_eq!(e.fingerprint().unwrap(), print, "weather {weather}");
+            assert_eq!(e.events, rows, "weather {weather}: nothing is logged");
+        }
+    }
+
+    #[test]
+    fn a_visitor_who_dies_on_the_way_in_does_not_enter() {
+        let (mut e, p) = world();
+        let id = open(&mut e, &p[..2]).unwrap();
+        dying(&mut e, p[2]);
+        let a = ActorId::Person(p[2]);
+        let run = e.scenes.get_mut(&id).unwrap();
+        run.scene.door_open = true;
+        // He comes to the place only now; the others there are known to the scene.
+        assert!(run.world_seen.remove(&a));
+        e.arrivals(id);
+        let run = &e.scenes[&id];
+        assert!(run.world_seen.contains(&a), "he was tried");
+        assert!(!run.scene.actors.contains_key(&a));
+        assert!(!run.visitors.contains(&a) && !run.greet.contains(&a));
+        assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
+        assert!(e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.scene.visitor"));
+        e.commit(false, false).unwrap();
+        let log = e.god().events_of::<WorldEvent>().unwrap();
+        assert!(!log.iter().any(|w| matches!(
+            w,
+            WorldEvent::ActorAdmitted { actor, .. } | WorldEvent::Visitor { actor, .. } if *actor == a
+        )));
     }
 
     /// Who wakes at the perceive point owes the decision of this very moment: his body is awake
