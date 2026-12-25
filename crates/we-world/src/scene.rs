@@ -6188,17 +6188,24 @@ mod link_tests {
         let cast = [(p[0], Some(1)), (p[1], Some(1)), (p[2], Some(2))];
         let sp = spec(&e, SceneKind::Fight, &cast);
         let id = e.open_scene(sp).unwrap();
-        // The comrades stand together and the enemy in the corner: no clash drowns the words.
-        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
-        let mid = sc.side_m / 2.0;
-        for (who, x, y) in [(p[0], mid, mid), (p[1], mid + 1.0, mid), (p[2], 0.0, 0.0)] {
-            sc.set_pos(ActorId::Person(who), we_core::geo::Xy { x, y });
-        }
         // The listeners are awake and share the language of the speaker.
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
         let langs = sc.actors[&ActorId::Person(p[0])].langs.clone();
         for a in sc.actors.values_mut() {
             a.langs = langs.clone();
             a.asleep = false;
+        }
+        // The sides form up before the inputs of the first moment, which moves the comrades to
+        // their slots. So the places are given after that, while the moment waits for decisions.
+        e.run_scenes().unwrap();
+        let run = e.scenes.get_mut(&id).unwrap();
+        assert!(run.ready && run.scene.moment == 0, "moment 0 waits for its decisions");
+        let sc = &mut run.scene;
+        assert!(sc.space.form.built, "the sides have formed up");
+        // The comrades stand together and the enemy in the corner: no clash drowns the words.
+        let mid = sc.side_m / 2.0;
+        for (who, x, y) in [(p[0], mid, mid), (p[1], mid + 1.0, mid), (p[2], 0.0, 0.0)] {
+            sc.set_pos(ActorId::Person(who), we_core::geo::Xy { x, y });
         }
         change(&mut e, p);
         decide(&mut e, c[0], kind, say);

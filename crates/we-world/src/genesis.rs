@@ -210,17 +210,30 @@ fn derive_with(
     first_home(model, &life, society, spec, cfg)
 }
 
-/// The first candidate year that gives a home with a country (w1 3.2 step 2). A year the society
-/// cannot use is followed by the next one; an error no other year can mend ends the search. The
-/// species of a planet change with its life epoch, so a requested species that one year lacks may
-/// live there in the next, and so may a lead species with the requested sex when the spec names no
-/// species. A spec that every candidate year refuses for one of the two is a wrong spec.
+/// `first_home_with` under the biospheres the life service gives the planet.
 fn first_home(
+    model: PlanetModel,
+    life: &LifeService,
+    society: SocietyEngine,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+) -> Result<Derived, GenesisError> {
+    first_home_with(model, life, society, spec, cfg, |m, year| m.with_life(life, spec, year))
+}
+
+/// The first candidate year that gives a home with a country (w1 3.2 step 2). `populate_year` sets
+/// the biosphere of the planet in a candidate year. A year the society cannot use is followed by
+/// the next one; an error no other year can mend ends the search. The species of a planet
+/// change with its life epoch, so a requested species that one year lacks may live there in the
+/// next, and so may a lead species with the requested sex when the spec names no species. A spec
+/// that every candidate year refuses for one of the two is a wrong spec.
+fn first_home_with(
     mut model: PlanetModel,
     life: &LifeService,
     society: SocietyEngine,
     spec: &GenesisSpec,
     cfg: &EngineConfig,
+    populate_year: impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
 ) -> Result<Derived, GenesisError> {
     let snapshot = model.window.snapshot;
     let base = first_year(snapshot, cfg.block_years, cfg.first_block_year);
@@ -231,7 +244,7 @@ fn first_home(
     let mut sexless: Option<Biosphere> = None;
     for attempt in 0..cfg.first_tries {
         let year = base + f64::from(attempt) * cfg.block_years as f64;
-        match model.with_life(life, spec, year) {
+        match populate_year(&mut model, year) {
             Ok(()) => {}
             Err(e @ CosmosError::MissingSpecies(_)) => {
                 absent += 1;
@@ -2028,48 +2041,44 @@ mod tests {
         }
     }
 
+    /// Epochs with a one-sex lead before a lead with two sexes, on a planet with a home in both, are
+    /// too rare to search for. So this is the default world of seed 1 (its home is pinned by
+    /// tests/genesis_full.rs), and each candidate year has the natural species with the sex system
+    /// the test gives that year, as if the years lay in different life epochs.
     #[test]
     fn a_sex_the_lead_of_a_later_life_epoch_has_is_not_refused_at_the_first_year() {
-        use we_cosmos::life::service::profile_sexes;
-        use we_cosmos::life::species::BIO_EPOCH_YEARS;
-        // One candidate year per life epoch, and no species in the spec: each year has its own lead.
-        let cfg = EngineConfig { first_tries: 2, block_years: BIO_EPOCH_YEARS as i64, ..small_cfg() };
-        let male = GenesisSpec { sex: Some(Sex::Male), ..neolithic() };
-        let search = |seed, spec: &GenesisSpec, cfg: &EngineConfig| {
-            let (life, model) = planet_of(seed, &neolithic(), cfg).unwrap();
-            first_home(model, &life, SocietyEngine::new(cfg.tech.clone(), world_names()), spec, cfg)
-        };
-        let found = (1..=400).map(WorldSeed).find_map(|seed| {
-            let (life, mut model) = planet_of(seed, &neolithic(), &cfg).ok()?;
-            let snapshot = model.window.snapshot;
-            let first = first_year(snapshot, cfg.block_years, cfg.first_block_year);
-            let mut one_sex_lead = |year: f64| {
-                model.with_life(&life, &neolithic(), year).ok()?;
-                let bio = model.biosphere.as_ref()?;
-                let lead = (0..bio.species.len()).max_by(|a, b| bio.shares[*a].total_cmp(&bio.shares[*b]))?;
-                Some(profile_sexes(&bio.species[lead]).len() == 1)
+        use we_contracts::scales::SexSystem;
+        let any_sex = GenesisSpec::default();
+        let male = GenesisSpec { sex: Some(Sex::Male), ..GenesisSpec::default() };
+        // The home search with one-sex species up to and including the year `last_one_sex`, and with
+        // two sexes after it.
+        let search = |spec: &GenesisSpec, cfg: &EngineConfig, last_one_sex: f64| {
+            let (life, model) = planet_of(WorldSeed(1), spec, cfg).unwrap();
+            let natives = |m: &mut PlanetModel, year: f64| -> Result<(), CosmosError> {
+                m.with_life(&life, spec, year)?;
+                let sex_system = if year <= last_one_sex { SexSystem::Unisex } else { SexSystem::Two };
+                for p in m.biosphere.iter_mut().flat_map(|b| b.species.iter_mut()) {
+                    p.sex_system = sex_system;
+                }
+                Ok(())
             };
-            if !one_sex_lead(first)? || one_sex_lead(first + cfg.block_years as f64)? {
-                return None;
-            }
-            // The first year has a home, so its lead species is the one that lacks the sex.
-            let any = search(seed, &neolithic(), &cfg).ok().filter(|d| d.attempts == 1)?;
-            match search(seed, &male, &cfg) {
-                Ok(d) => Some((seed, snapshot, first, any, d)),
-                // The second year has the sex, but it may have no home.
-                Err(GenesisError::NoSuitablePlace { .. }) => None,
-                Err(e) => panic!("{seed:?}: the search stopped early: {e}"),
-            }
-        });
-        let Some((seed, snapshot, first, any, d)) = found else { panic!("no seed with a one-sex lead before a lead with two sexes") };
+            first_home_with(model, &life, SocietyEngine::new(cfg.tech.clone(), world_names()), spec, cfg, natives)
+        };
+        let any = search(&any_sex, &small_cfg(), f64::INFINITY).unwrap();
         assert_eq!(any.head_sex, Some(Sex::Female));
-        assert_eq!((d.attempts, d.head_sex), (2, Some(Sex::Male)));
-        assert_ne!(d.species, any.species);
-        // The same first year, but every candidate year in its life epoch: the sex is nowhere.
-        let block_years = 2000;
-        let into = first - (snapshot / block_years as f64).floor() * block_years as f64;
-        let one_epoch = EngineConfig { first_tries: 3, block_years, first_block_year: into as i64, ..small_cfg() };
-        match search(seed, &male, &one_epoch) {
+        // From here on the search starts at the year of that home, so its first year fails only for
+        // the sex.
+        let snapshot = any.model.as_ref().unwrap().window.snapshot;
+        let block = small_cfg().block_years;
+        let into = any.year - (snapshot / block as f64).floor() * block as f64;
+        let cfg = EngineConfig { first_block_year: into as i64, ..small_cfg() };
+        assert_eq!(first_year(snapshot, cfg.block_years, cfg.first_block_year), any.year);
+        let d = search(&male, &cfg, any.year).unwrap();
+        assert_eq!(d.head_sex, Some(Sex::Male));
+        assert!(d.attempts > 1 && d.year > any.year, "attempt {}, year {}", d.attempts, d.year);
+        // No candidate year has the sex: the spec is wrong.
+        let cfg = EngineConfig { first_tries: 3, ..cfg };
+        match search(&male, &cfg, f64::INFINITY) {
             Err(GenesisError::Spec(e)) => assert!(e.contains("none of 3 candidate years") && e.contains("no body of the requested sex"), "{e}"),
             Err(e) => panic!("not a spec error: {e}"),
             Ok(d) => panic!("a male head: {:?}", d.head_sex),
@@ -2148,12 +2157,10 @@ mod tests {
 
     #[test]
     fn genesis_persons_are_of_the_lead_species_when_the_spec_names_none() {
-        let (cfg, spec) = (small_cfg(), neolithic());
-        let found = (1..=40).map(WorldSeed).find_map(|seed| {
-            let d = derive(seed, &spec, &cfg).ok()?;
-            (d.species != Some(HUMAN_ID)).then_some((seed, d))
-        });
-        let Some((seed, d)) = found else { panic!("no seed with a home for a native lead species") };
+        // More persons than a genesis household holds, so that the roster has households too.
+        let (seed, cfg, spec) = (WorldSeed(35), small_cfg(), GenesisSpec { persons: 40, ..neolithic() });
+        let d = derive(seed, &spec, &cfg).unwrap();
+        assert_ne!(d.species, Some(HUMAN_ID), "seed 35 no longer has a native lead: pin another seed");
         let bio = d.model.as_ref().unwrap().biosphere.clone().unwrap();
         let id = d.species.unwrap();
         let share = bio.shares[bio.species.iter().position(|s| s.species_id == id).unwrap()];
