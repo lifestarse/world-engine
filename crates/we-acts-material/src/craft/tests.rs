@@ -270,7 +270,7 @@ fn a_broken_tool_gives_no_cap() {
 #[test]
 fn teeth_do_not_take_the_place_of_a_broken_knife_that_was_named() {
     let cut = |broken: bool, named: bool| {
-        let mut knife = CraftThing::of(id(1), "knife", 0.15).held();
+        let mut knife = CraftThing::of(id(1), "knife", 0.15);
         knife.broken = broken;
         let f = facts(vec![knife, CraftThing::of(id(2), "rope", 1.0)]);
         let frame = CraftFrame::class("cut").on(id(2));
@@ -278,6 +278,9 @@ fn teeth_do_not_take_the_place_of_a_broken_knife_that_was_named() {
     };
     assert_eq!(cut(false, true), Ok(Some(id(1))));
     assert_eq!(cut(true, true), Err("things.no_tool".to_string()));
+    // Nobody named the knife: whole it is found, broken it is passed over and the teeth do the work.
+    assert_eq!(cut(false, false), Ok(Some(id(1))));
+    assert_eq!(cut(true, false), Ok(None));
 }
 
 #[test]
