@@ -308,12 +308,18 @@ impl Household {
 }
 
 /// \[NEW\] \[unverified\] (truth:T3) Whether a known person of a genesis home has an occupation of their
-/// own, drawn by [`person_job`]: the parents, siblings, partner, cousin, friend, neighbour and landlord do.
-/// Children and grandparents do not (the home record knows no ages, and these are the relations most likely
-/// too young or too old to work). A colleague and a boss have none yet: they work where the head does, so
-/// they need a rule from the head's job row, not an independent draw.
+/// own: the parents, siblings, partner, cousin, friend, neighbour and landlord, drawn by [`person_job`], and
+/// the people who work with the head ([`works_with_head`]), drawn by [`coworker_job`]. Children and
+/// grandparents do not (the home record knows no ages, and these are the relations most likely too young or
+/// too old to work).
 pub fn known_person_works(relation: &str) -> bool {
-    matches!(relation, "mother" | "father" | "brother" | "sister" | "husband" | "wife" | "partner" | "cousin" | "friend" | "neighbour" | "landlord")
+    works_with_head(relation) || matches!(relation, "mother" | "father" | "brother" | "sister" | "husband" | "wife" | "partner" | "cousin" | "friend" | "neighbour" | "landlord")
+}
+
+/// \[NEW\] (truth:T3) Whether a known person of a genesis home works where the head does, so that the job
+/// is [`coworker_job`] and not an independent [`person_job`].
+pub fn works_with_head(relation: &str) -> bool {
+    matches!(relation, "colleague" | "boss")
 }
 
 /// \[NEW\] (truth:T3) The occupation of a known person of a genesis home: the F.5 weighted job draw
@@ -321,10 +327,23 @@ pub fn known_person_works(relation: &str) -> bool {
 /// (`draw[home]("job", pid)`), so it never moves the household's own draws: those are children of the
 /// "life" stream, and no other key of the domain starts with "job".
 pub fn person_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rank: usize, in_town: bool, reasons: &[Reason]) -> Result<String, PackError> {
-    let pack = HouseholdPack::builtin();
-    let rows = pack.job_rows(tier, rank, in_town, reasons);
+    pick_job(seed, pid, tier, &HouseholdPack::builtin().job_rows(tier, rank, in_town, reasons))
+}
+
+/// \[NEW\] \[unverified\] (truth:T3) The occupation of a colleague or the boss of the head: the draw of
+/// [`person_job`] (same key) over the rows open at the home settlement whose workplace is the head's.
+/// The head's own row is one of them, so a home always has an answer; a workplace with no open row is
+/// refused with [`PackError::NoJob`].
+pub fn coworker_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rank: usize, in_town: bool, reasons: &[Reason], workplace: &str) -> Result<String, PackError> {
+    let mut rows = HouseholdPack::builtin().job_rows(tier, rank, in_town, reasons);
+    rows.retain(|(j, _)| j.workplace == workplace);
+    pick_job(seed, pid, tier, &rows)
+}
+
+/// The weighted pick of one person over rows of the built-in pack: `draw[home]("job", pid)`.
+fn pick_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rows: &[(&JobSpec, f64)]) -> Result<String, PackError> {
     let u = crate::stream(seed, crate::DOM_HOME).unit(("job", pid));
-    weighted(&rows, u).map(|j| j.occupation.clone()).ok_or_else(|| PackError::NoJob { pack: pack.name.clone(), tier })
+    weighted(rows, u).map(|j| j.occupation.clone()).ok_or_else(|| PackError::NoJob { pack: HouseholdPack::builtin().name.clone(), tier })
 }
 
 /// s04b F.5 person_sex: fixed for gendered relation terms, else draw\[home.sex\](pid) < 0.5 -> female.
@@ -418,13 +437,33 @@ mod tests {
         assert_eq!(men, open);
     }
 
+    /// truth:T3: a colleague and a boss get a row of the head's workplace, and every such row is drawn.
+    #[test]
+    fn coworker_job_draws_every_row_of_the_workplace_and_no_other() {
+        use std::collections::BTreeSet;
+        use we_core::id::PersonId;
+        for (tier, rank) in [(TechTier::Medieval, 2usize), (TechTier::Modern, 3)] {
+            let t = tier.index() as u8;
+            let rows = HouseholdPack::builtin().job_rows(t, rank, true, &[Reason::Harbor]);
+            let places: BTreeSet<&str> = rows.iter().map(|(j, _)| j.workplace.as_str()).collect();
+            assert!(places.len() > 1 && places.len() < rows.len(), "{tier:?}: a workplace with several rows is needed");
+            for w in places {
+                let want: BTreeSet<String> = rows.iter().filter(|(j, _)| j.workplace == w).map(|(j, _)| j.occupation.clone()).collect();
+                let got: BTreeSet<String> = (0..300u64).map(|pid| coworker_job(7, PersonId(pid), t, rank, true, &[Reason::Harbor], w).unwrap()).collect();
+                assert_eq!(got, want, "{tier:?} {w}");
+            }
+            // A workplace with no open row is refused, not answered with another job.
+            assert_eq!(coworker_job(7, PersonId(1), t, rank, true, &[Reason::Harbor], "nowhere"), Err(PackError::NoJob { pack: "builtin".into(), tier: t }));
+        }
+    }
+
     /// truth:T3: every relation word the household draw produces, and whether that person works. A new
     /// word in the draw fails here until it is put on one side.
     #[test]
     fn known_person_works_covers_every_drawn_relation() {
         use std::collections::BTreeSet;
-        const WORKING: [&str; 10] = ["mother", "father", "brother", "sister", "husband", "partner", "cousin", "friend", "neighbour", "landlord"];
-        const OTHERS: [&str; 6] = ["son", "daughter", "grandmother", "grandfather", "colleague", "boss"];
+        const WORKING: [&str; 12] = ["mother", "father", "brother", "sister", "husband", "partner", "cousin", "friend", "neighbour", "landlord", "colleague", "boss"];
+        const OTHERS: [&str; 4] = ["son", "daughter", "grandmother", "grandfather"];
         // A cousin is drawn only for a person with no other family (about 2 homes in 1000).
         let mut drawn: BTreeSet<&str> = BTreeSet::new();
         for seed in 0..1000u64 {

@@ -983,7 +983,13 @@ impl SocietyEngine {
                     // a neighbour settlement: town when urban outnumbers rural).
                     let reasons = lore.site_reasons.get(&at.settlement_id).ok_or(SocietyError::UnknownSettlement)?;
                     let town = if p.away.is_some() { at.urban > at.rural } else { in_town };
-                    let job = crate::household::person_job(seed, id, tier, tier_of(at.urban).rank(), town, reasons)?;
+                    let rank = tier_of(at.urban).rank();
+                    let job = if crate::household::works_with_head(p.relation) {
+                        // Always at home, so these are the rows the head's own job was drawn from.
+                        crate::household::coworker_job(seed, id, tier, rank, town, reasons, &details.workplace)?
+                    } else {
+                        crate::household::person_job(seed, id, tier, rank, town, reasons)?
+                    };
                     Some(pack_key(&job)?)
                 } else {
                     None
@@ -1831,10 +1837,11 @@ pub(crate) mod tests {
 
     /// truth:T3: the working known people of a genesis home (relatives, friend, neighbour, landlord) carry
     /// the job drawn for them from the rows open where they live (the reasons of the lore, the rank of the
-    /// urban population, the town flag); children, grandparents, the colleague and the boss carry none.
+    /// urban population, the town flag), and the colleague and the boss a job of the head's workplace;
+    /// children and grandparents carry none.
     #[test]
     fn known_people_of_a_home_have_occupations() {
-        use crate::household::{known_person_works, person_job, HouseholdPack};
+        use crate::household::{coworker_job, known_person_works, person_job, works_with_head, HouseholdPack};
         let h = handle();
         let base = conditions(&h);
         let e = engine(TechConfig::default());
@@ -1842,7 +1849,7 @@ pub(crate) mod tests {
         // More homes, soon after the minds arrive (the shortest history), until each wrong argument below
         // would have been noticed.
         let more = (1..=24).map(|seed| (seed, 4.0e9 + 50.0, TechTier::Medieval));
-        let mut noticed = [0usize; 4];
+        let mut noticed = [0usize; 5];
         for (n, (seed, year, tier)) in tiers.into_iter().chain(more).enumerate() {
             if n >= tiers.len() && noticed.iter().all(|k| *k > 0) {
                 break;
@@ -1857,20 +1864,29 @@ pub(crate) mod tests {
             };
             let (_, home_rank, home_reasons) = place(home.city_id);
             let job = |k: &KnownPerson, rank: usize, town: bool, reasons: &[Reason]| person_job(polity_seed(&c, &b), k.person_id, tier.index() as u8, rank, town, reasons).unwrap();
-            for r in ["friend", "neighbour"] {
+            for r in ["friend", "neighbour", "colleague", "boss"] {
                 assert!(home.people.iter().any(|k| k.relation.as_str() == r), "every home knows a {r}");
             }
             for k in &home.people {
                 let relation = k.relation.as_str();
                 assert_eq!(k.occupation.is_some(), known_person_works(relation), "{tier:?} {relation}: {:?}", k.occupation);
-                assert!(k.occupation.is_some() || !matches!(relation, "friend" | "neighbour" | "landlord"), "{tier:?} {relation} has no job");
+                assert!(k.occupation.is_some() || !matches!(relation, "friend" | "neighbour" | "landlord" | "colleague" | "boss"), "{tier:?} {relation} has no job");
                 let Some(o) = &k.occupation else { continue };
                 let (at, rank, reasons) = place(k.settlement_id);
                 // At home the household's own flag, which the kind of the home place tells; elsewhere the
                 // larger part of the people.
                 let town = if k.settlement_id == home.city_id { !matches!(home.city_kind.as_str(), "suburb" | "countryside") } else { at.urban > at.rural };
-                let open: Vec<&str> = HouseholdPack::builtin().job_rows(tier.index() as u8, rank, town, reasons).into_iter().map(|(j, _)| j.occupation.as_str()).collect();
-                assert!(open.contains(&o.as_str()), "{tier:?} {relation}: {o:?} is not a job open in {} ({open:?})", at.name);
+                let open: Vec<(&str, &str)> = HouseholdPack::builtin().job_rows(tier.index() as u8, rank, town, reasons).into_iter().map(|(j, _)| (j.occupation.as_str(), j.workplace.as_str())).collect();
+                assert!(open.iter().any(|(j, _)| *j == o.as_str()), "{tier:?} {relation}: {o:?} is not a job open in {} ({open:?})", at.name);
+                if works_with_head(relation) {
+                    let work = home.workplace.as_str();
+                    assert_eq!(k.settlement_id, home.city_id, "{tier:?} {relation} works with the head");
+                    assert!(open.contains(&(o.as_str(), work)), "{tier:?} {relation}: {o:?} is not a job at the {work} of the head ({open:?})");
+                    let want = coworker_job(polity_seed(&c, &b), k.person_id, tier.index() as u8, rank, town, reasons, work).unwrap();
+                    assert_eq!(o.as_str(), want, "seed {seed} {tier:?} {relation}");
+                    noticed[4] += usize::from(job(k, rank, town, reasons).as_str() != o.as_str());
+                    continue;
+                }
                 assert_eq!(o.as_str(), job(k, rank, town, reasons), "seed {seed} {tier:?} {relation} in {}", at.name);
                 let wrong = [job(k, 0, town, reasons), job(k, rank, town, &[]), job(k, rank, !town, reasons), job(k, home_rank, town, home_reasons)];
                 for (seen, w) in noticed.iter_mut().zip(&wrong) {
@@ -1881,6 +1897,6 @@ pub(crate) mod tests {
                 assert_eq!(e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(year)).unwrap().1, home, "deterministic");
             }
         }
-        assert!(noticed.iter().all(|k| *k > 0), "people whose job tells a wrong rank, reasons, town flag, place: {noticed:?}");
+        assert!(noticed.iter().all(|k| *k > 0), "people whose job tells a wrong rank, reasons, town flag, place, a job apart from the head's workplace: {noticed:?}");
     }
 }

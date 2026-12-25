@@ -138,7 +138,7 @@ fn polity_facts_come_from_the_polity_simulator() {
 
 /// truth:T3: the known people of the genesis home carry the society's occupation into the world
 /// (the head has the home's occupation; working relatives, friend, neighbour and landlord their own;
-/// children, grandparents, colleague and boss none).
+/// colleague and boss one of the head's workplace; children and grandparents none).
 #[test]
 fn known_people_of_the_home_keep_their_occupations() {
     use we_society::household::known_person_works;
@@ -156,6 +156,10 @@ fn known_people_of_the_home_keep_their_occupations() {
     }
     assert!(working > 0, "no known person of the home has an occupation");
     assert_eq!(working, home.people.iter().filter(|k| known_person_works(k.relation.as_str())).count());
+    for r in ["colleague", "boss"] {
+        let k = home.people.iter().find(|k| k.relation.as_str() == r).expect("every home has a colleague and a boss");
+        assert!(k.occupation.is_some(), "the {r} works with the head");
+    }
     let head = st.people.iter().find(|(_, p)| p.core.natural == "genesis.head").expect("head").1;
     assert_eq!(head.core.occupation.as_deref(), Some(home.occupation.as_str()));
 }

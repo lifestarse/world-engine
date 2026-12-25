@@ -912,11 +912,12 @@ All draws `u(k) = draw[home.life](seed, k...)`. Settlement rank = index of `tier
 * People: relatives + colleague, boss, friend, neighbour (+ landlord if rented); sex of each from the relation (`person_sex`:
   fixed for gendered terms, else `draw[home.sex](pid) < 0.5 -> F`).
   [NEW, unverified] (DECISIONS.md 26) `KnownPerson.occupation`: parents, siblings, partner (husband, wife), cousin, friend,
-  neighbour and landlord have one; children and grandparents have none (the record knows no ages); colleague and boss have none
-  yet, because they work where the head does and need a rule from the head's workplace. It is the weighted pick of the Job bullet, with
+  neighbour, landlord, colleague and boss have one; children and grandparents have none (the record knows no ages). It is the
+  weighted pick of the Job bullet, with
   `u = draw[home]("job", pid)`, over the built-in pack's rows open where the person lives: tier of the map, rank and site reasons
-  of that settlement, in town = the household's own flag at home, `urban > rural` in a neighbour settlement. Keyed by the person,
-  so it moves no draw of the household.
+  of that settlement, in town = the household's own flag at home, `urban > rural` in a neighbour settlement. The colleague and
+  the boss work with the head: the same draw over only those rows open at the home settlement whose workplace kind is the head's
+  (never empty: the head's own row is one of them). Keyed by the person, so it moves no draw of the household.
 * Belongings: phone, keys, documents, the work item, a transit pass (town) or torch (countryside), a coat (t_mean < 8 C) / fan
   (> 22 C) / raincoat, plus `2 + floor(3 u("things"))` of 14 personal things ordered by `u("thing", x)`. Address: street name
   (names subsystem), house `1 + floor(120 u)`, flat `1 + floor(80 u)` in town only.

@@ -121,8 +121,8 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`).
   Implemented in we-society, we-cosmos and the port stubs; used by we-world genesis. Decision and deviations:
   DECISIONS.md 26. `PolityQuery::events_for` is fallible: an unknown place is an error.
-- PARTLY: truth:T3 - the contract field is done (`KnownPerson.occupation`, serde default, skipped when None), but the
-  colleague and boss of a genesis home still have no occupation: the OPEN item on T3 in requests/we-society.md, same chunk.
+- RESOLVED: truth:T3 - `KnownPerson.occupation` (serde default, skipped when None), filled by we-society for everybody
+  of a genesis home except children and grandparents: requests/we-society.md, same chunk.
 - DONE, also on the port: `genesis_tech` (the tech timeline), `MapLore.species` (the genesis species of a home),
   `SocietyFault::{Targets, NoTargetProvider}` (the space branch) and `PolityCard.land` (`LandLaw`).
   Tests: `port_stubs::{society_contracts, planet_columns_catch_bad_rows}`,

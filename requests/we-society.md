@@ -99,8 +99,8 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 - Each fix above was checked by mutation: reverting the implementation (old muster loop, old substring court, Fixed
   genesis mode, zero state guard) makes its new test fail.
 - OPEN (upstream, not fixable here): `PolityWorld::state_card_at` (needs recorded yearly state snapshots; we-sim's
-  PolityTimeline records them meanwhile). Item 3 / `Stores::UNKNOWN`, listed here before, is resolved in chunk
-  r1-society-port-planet below; the missing occupation of known people, also listed here before, only partly.
+  PolityTimeline records them meanwhile). Item 3 / `Stores::UNKNOWN` and the missing occupation of known people,
+  both listed here before, are resolved in chunk r1-society-port-planet below.
 - OPEN: items 1-4, 6, 9-12.
 
 ## Integration v3 round 1 (chunk r1-society-port-planet, 2026-12-21, updated 2026-12-25)
@@ -142,24 +142,20 @@ blessed. RESOLVED below means done in the code of the branch. Decision and devia
   `tests/genesis_full.rs` `polity_facts_come_from_the_polity_simulator`.
 - OPEN: `polity`, `coexistence`, `events_for` and `ledger` of the port have no caller outside tests yet; the running world
   reads only `genesis_polity` and its state cards.
-- PARTLY: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
+- RESOLVED: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
   partner, cousin, friend, neighbour and landlord from the F.5 job rows open where they live (`household::person_job`,
-  keyed `("job", pid)`), none for children and grandparents ([NEW] [unverified], DECISIONS.md 26). we-world genesis
-  copies it to the known people of the home. The colleague and boss of every home still have none: the OPEN line on T3
-  below.
+  keyed `("job", pid)`), and for the colleague and boss, who work with the head, from the rows open at the home whose
+  workplace is the head's (`household::coworker_job`, same key; never empty, the head's own row is one of them); none for
+  children and grandparents ([NEW] [unverified], s04b F.5, DECISIONS.md 26). we-world genesis copies it to the known
+  people of the home.
   Tests: `household::tests::{person_job_draws_only_open_rows, person_job_is_deterministic_and_keyed_by_the_person,
-  known_person_works_covers_every_drawn_relation}`, `engine::tests::known_people_of_a_home_have_occupations`, we-contracts
+  coworker_job_draws_every_row_of_the_workplace_and_no_other, known_person_works_covers_every_drawn_relation}`,
+  `engine::tests::known_people_of_a_home_have_occupations`, we-contracts
   `world::tests::known_person_occupation_is_optional_and_round_trips`, we-world
   `genesis::tests::known_people_bring_their_occupation_into_the_world` and `tests/genesis_full.rs`
   `known_people_of_the_home_keep_their_occupations`.
 - OPEN: the other inherent `try_*` queries and the tech of `SocietyEngine::new` have no caller outside the tests of
   src/engine.rs. Request: move those tests to the port, then delete both.
-- OPEN (truth:T3): the colleague and boss of a genesis home have no occupation. They enter the world without a job and
-  with zero income (we-mind `start_econ`), and None does not tell them from a child who does not work. They work where
-  the head does, so an independent `person_job` draw would be wrong for them; they need a [NEW] rule from the job
-  row of the head (its workplace), which no spec gives yet (DECISIONS.md 26).
-  - Done when: the rule is in s04b F.5 and a test shows that both have an occupation of the head's workplace.
-  - Owner: we-society.
 - OPEN: item 11, the consumer only. Items 4 and 6 and the provider of item 11 are resolved and item 10 is met (chunk
   r1-species-profile below). The older "OPEN: items ..." lines above are out of date.
 

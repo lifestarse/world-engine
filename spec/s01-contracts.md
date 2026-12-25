@@ -298,7 +298,7 @@ pub struct KnownPerson {
     pub person_id: String, pub name: String, pub relation: String, pub settlement_id: i64, pub city: String,
     // [NEW] (DECISIONS.md 26) both optional, default None, omitted when None
     pub sex: Option<Sex>,                // None = not given by the source
-    pub occupation: Option<String>,      // s04b F.5; None = no occupation (a child, a grandparent) or not given by the source (also a colleague or boss)
+    pub occupation: Option<String>,      // s04b F.5; None = no occupation (a child, a grandparent) or not given by the source
 }
 /// Python: FirstHome (the heroine's starting household). Rust: generic starting household of ANY person.
 pub struct HomeSetup {
