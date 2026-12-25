@@ -276,6 +276,62 @@ mod tests {
         assert_ne!(st.people.get(old).expect("old").ext.address.as_ref(), Some(&planned));
     }
 
+    /// The addresses of seed 11, computed outside this crate from the key encoding and the draws frozen in
+    /// we-core `tests/vectors.rs`: a saved world and a new one of the same seed have the same homes.
+    #[test]
+    fn the_addresses_drawn_for_a_seed_are_frozen() {
+        let or = crate::tests::oracles(false);
+        let (mut st, ids) = crate::tests::world(11, &or);
+        // A neighbour in a town draws a flat in the house of the head.
+        let mut init = crate::state::PersonInit::new("b.near", crate::tests::site_b());
+        init.relation = Some(Relation::Neighbor);
+        init.head = Some(ids[5]);
+        init.age = Some(35.0);
+        let (near, _) = st.add_person(&or, init).expect("near");
+        let lost = Address { street: 34, house: 34, flat: Some(25) };
+        let want = [
+            (ids[0], Address { street: 4, house: 8, flat: None }),
+            // The parents of the head, then his neighbours in the next house.
+            (ids[1], Address { street: 3, house: 39, flat: None }),
+            (ids[2], Address { street: 4, house: 9, flat: None }),
+            (ids[3], Address { street: 4, house: 9, flat: None }),
+            (ids[4], Address { street: 4, house: 9, flat: None }),
+            (ids[5], Address { street: 11, house: 69, flat: Some(76) }),
+            (ids[6], lost),
+            (ids[7], Address { street: 1, house: 86, flat: Some(48) }),
+            (near, Address { street: 11, house: 69, flat: Some(33) }),
+        ];
+        let homes = plan(&st);
+        assert_eq!(homes.len(), want.len());
+        for (pid, a) in want {
+            assert_eq!(homes.get(&pid).expect("planned").address, a, "{pid:?}");
+        }
+        // Who lost a home and has no kin rents another one in the same street.
+        st.people.get_mut(ids[6]).expect("b1").ext.displaced = Some(crate::wide::Displaced { day: LocalDay(7), cause: "house_fire".to_string(), from: lost });
+        assert_eq!(plan(&st).get(&ids[6]).expect("moved").address, Address { street: 34, house: 76, flat: Some(51) });
+    }
+
+    /// The address and the lost home of a person as worlds saved them before the address type moved to
+    /// we-contracts: plain JSON has the fields in this order, a snapshot (canonical JSON) sorts them.
+    #[test]
+    fn a_saved_address_reads_and_writes_back_byte_for_byte() {
+        use crate::state::PlanExt;
+        let flat = Address { street: 3, house: 17, flat: Some(80) };
+        let plain = |e: &PlanExt| serde_json::to_string(e).expect("json");
+        let canon = |e: &PlanExt| we_core::canon::to_canon_string(e).expect("canonical json");
+        let check = |write: &dyn Fn(&PlanExt) -> String, saved: &str, lost: &str, want: Address| {
+            let text = write(&PlanExt::default()).replace(r#""address":null"#, &format!(r#""address":{saved}"#)).replace(r#""displaced":null"#, &format!(r#""displaced":{lost}"#));
+            let read: PlanExt = serde_json::from_str(&text).expect("a saved person");
+            assert_eq!(read.address, Some(want), "{text}");
+            assert_eq!(read.displaced.as_ref().map(|d| d.from), Some(want), "{text}");
+            assert_eq!(write(&read), text);
+        };
+        check(&plain, r#"{"street":3,"house":17,"flat":80}"#, r#"{"day":7,"cause":"house_fire","from":{"street":3,"house":17,"flat":80}}"#, flat);
+        check(&plain, r#"{"street":3,"house":17,"flat":null}"#, r#"{"day":7,"cause":"house_fire","from":{"street":3,"house":17,"flat":null}}"#, flat.building());
+        check(&canon, r#"{"flat":80,"house":17,"street":3}"#, r#"{"cause":"house_fire","day":7,"from":{"flat":80,"house":17,"street":3}}"#, flat);
+        check(&canon, r#"{"flat":null,"house":17,"street":3}"#, r#"{"cause":"house_fire","day":7,"from":{"flat":null,"house":17,"street":3}}"#, flat.building());
+    }
+
     #[test]
     fn who_lives_with_head() {
         assert!(lives_with_head(Relation::Son, 40.0));

@@ -225,6 +225,43 @@ fn hearing_falls_with_distance_and_maskers() {
 }
 
 #[test]
+fn a_percept_has_the_true_distance_when_seen_and_none_when_only_heard() {
+    // REQ-SPACE-4: the metres of the arena, not the 0.1 m floor of the optics; a voice in the dark
+    // tells neither metres nor place; a witnessed signature knows what the percept under it knew
+    use we_contracts::perception::{Percept, PerceptSource, WhatKey};
+    use we_contracts::scales::{Channel, PerceptLevel, SightLevel};
+    let mut s = scene("percept_distance");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 5.0, 5.05);
+    let c = add(&mut s, 3, 5.0, 9.0);
+    s.perception.spoke.insert(b, Volume::Normal);
+    s.perception.gestures.push((c, "open_palm".into(), 0));
+    let here = Some(s.place);
+    let of = |p: &Percepts, who: ActorId, ch: Channel| -> Vec<Percept> { p[&a].iter().filter(|x| x.src == PerceptSource::Actor(who) && x.channel() == ch).cloned().collect() };
+    let mut p = crate::perception::pass(&mut s);
+    let close = s.dist(a, b);
+    assert!(close.is_some_and(|d| d < 0.1), "{close:?}");
+    let seen: Vec<_> = of(&p, b, Channel::Sight).iter().map(|x| (x.dist_m, x.place)).collect();
+    assert_eq!(seen, vec![(close, here)]);
+    // the far one is seen, and seen making the gesture
+    let far: Vec<_> = of(&p, c, Channel::Sight).iter().map(|x| (x.what.len(), x.dist_m, x.place)).collect();
+    assert_eq!(far, vec![(0, Some(4.0), here), (1, Some(4.0), here)]);
+    // signatures on both channels of the same actor
+    s.processes.signatures.push((b, PerceptLevel::Sight(SightLevel::Figure), WhatKey::new("dig").unwrap()));
+    s.processes.signatures.push((b, PerceptLevel::Hearing(HearLevel::Noise), WhatKey::new("dig_noise").unwrap()));
+    crate::process::witness(&mut s, &mut p);
+    let signed = |ch: Channel| -> Vec<_> { of(&p, b, ch).iter().filter(|x| !x.what.is_empty()).map(|x| (x.dist_m, x.place)).collect() };
+    assert_eq!(signed(Channel::Sight), vec![(close, here)]);
+    assert_eq!(signed(Channel::Hearing), vec![(None, None)]);
+    // in full darkness the same speaker is only heard
+    s.env.as_mut().unwrap().lux = 0.0;
+    let dark = crate::perception::pass(&mut s);
+    assert!(of(&dark, b, Channel::Sight).is_empty());
+    let heard: Vec<_> = of(&dark, b, Channel::Hearing).iter().map(|x| (x.dist_m, x.place)).collect();
+    assert_eq!(heard, vec![(None, None)]);
+}
+
+#[test]
 fn door_width_from_config_or_shoulders() {
     let mut s = room("door");
     add(&mut s, 1, 1.0, 1.0);

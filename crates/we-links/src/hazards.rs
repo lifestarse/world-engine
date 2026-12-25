@@ -326,6 +326,8 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
                     s.effects.push(Effect::Wound { who, wound });
                 }
             }
+            // A flight costs nothing here. Whether a home is lost is decided by the daily step from the
+            // damage of the home itself, so running from a burning field never costs the home.
             HarmOutcome::Fled | HarmOutcome::None => {}
         }
     }

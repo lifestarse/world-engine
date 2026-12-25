@@ -94,7 +94,7 @@ impl GestureBoard {
                     traits: Vec::new(),
                     flags: vec![PerceptFlag::Moving],
                     strength: math::round_to(crate::senses::light::sight_strength(d, g.size.metres(), lux, contrast, o.senses.sight), 3),
-                    dist_m: Some(d),
+                    dist_m: Some(math::round_to(d, 3)),
                     place: None,
                 });
             }

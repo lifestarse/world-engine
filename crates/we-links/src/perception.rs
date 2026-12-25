@@ -169,6 +169,10 @@ fn bearing(me: &crate::scene::SceneActor, other: we_core::geo::Xy) -> BearingKey
 }
 
 /// The base pass: sight and speech of every other actor on the arena, for every awake observer.
+///
+/// A seen actor is at his true distance (the 0.1 m floor of the optics is not a distance) and in the
+/// scene place. A voice alone gives neither: an ear does not measure metres, and a speaker behind the
+/// wall of the room (see [`barrier`]) is heard like one inside it, so 'place' would be a guess.
 pub fn pass(s: &mut Scene) -> Percepts {
     let lux = s.lux().unwrap_or(0.0);
     let mut out: Percepts = BTreeMap::new();

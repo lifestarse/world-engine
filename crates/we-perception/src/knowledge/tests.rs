@@ -650,6 +650,19 @@ mod bridge {
         Percept { src: PerceptSource::Actor(a(n)), level: PerceptLevel::Sight(lvl), bearing: b, what: vec![], traits: vec![], flags: vec![], strength: 1.0, dist_m: None, place: None }
     }
 
+    /// REQ-SPACE-4: the metres and the place id of a percept are internal; no memory holds them.
+    #[test]
+    fn the_distance_of_a_percept_never_reaches_the_memory() {
+        let learned = |dist_m: Option<f64>, place: Option<PlaceId>| {
+            let mut l = led();
+            let p = Percept { dist_m, place, ..figure(5, SightLevel::Figure, BearingKey::Ahead) };
+            let keys = learn_noticed(&mut l, a(1), &[p], &mut |_| Some("n1".to_string()), y(0.0)).unwrap();
+            assert!(keys.contains(&f("about.n1.seen")), "{keys:?}");
+            l
+        };
+        assert_eq!(learned(Some(3.217), Some(PlaceId(7))), learned(None, None));
+    }
+
     #[test]
     fn a_percept_flagged_stale_is_not_a_current_sighting() {
         // attention returns plain percepts; a carried one carries PerceptFlag::Stale (s08 3.14, B12)

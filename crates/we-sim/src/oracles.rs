@@ -277,7 +277,8 @@ impl WorldOracles {
     }
 
     /// \[NEW\] The place graph of a site (requests/we-world.md 5): the graph is owned by we-world, which
-    /// derives it and hands it over with the roads. None = nobody gave one for that site.
+    /// derives it and hands it over with the roads. It is the graph of the last hand-over: a dwelling
+    /// assigned since may be missing in it. None = nobody gave one for that site.
     pub fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
         self.roads.as_ref()?.place_graph(site)
     }
@@ -333,7 +334,7 @@ impl WorldOracles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{oracles, site_a, spot, world};
+    use crate::tests::{oracles, site_a, site_b, spot, world};
     use we_contracts::effect::{Effect, Location};
     use we_contracts::scales::{Light, PlaceKind, Posture, Surface};
     use we_contracts::space::Link;
@@ -381,9 +382,16 @@ mod tests {
     fn the_place_graph_of_a_site_comes_with_its_roads() {
         let mut or = WorldOracles::bare();
         assert!(or.place_graph(site_a()).is_none());
-        or.roads = Some(Arc::new(roads()));
-        assert_eq!(or.place_graph(site_a()).map(|g| g.places.len()), Some(5));
-        assert!(or.place_graph(crate::tests::site_b()).is_none(), "another site has none");
+        let mut r = roads();
+        let a = r.graphs[&site_a()].clone();
+        or.roads = Some(Arc::new(r.clone()));
+        assert_eq!(or.place_graph(site_a()), Some(&a));
+        assert!(or.place_graph(site_b()).is_none(), "another site has none");
+        let b = PlaceGraph { settlement: site_b(), places: vec![spot(FAR, PlaceKind::Room, Light::Indoor)], links: Vec::new(), ..a.clone() };
+        r.graphs.insert(site_b(), b.clone());
+        or.roads = Some(Arc::new(r));
+        assert_eq!(or.place_graph(site_a()), Some(&a));
+        assert_eq!(or.place_graph(site_b()), Some(&b), "each site has its own");
     }
 
     #[test]

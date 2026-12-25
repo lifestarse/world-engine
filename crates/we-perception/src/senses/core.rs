@@ -138,7 +138,7 @@ pub fn perceive_one(obs: &Observer, srcs: &[Source], ctx: &SenseCtx<'_>, near_m:
                 };
                 what.extend(head);
                 what.extend(seen_state(&s.signs, s.posture, &s.gear, s.moving, lvl).iter().filter_map(feature_key));
-                out.push(Percept { src: s.id, level: PerceptLevel::Sight(lvl), bearing: b, what, traits, flags: flags.clone(), strength: math::round_to(sight_strength(d, s.size_m, lux, contrast, obs.senses.sight), 3), dist_m: Some(d), place: None });
+                out.push(Percept { src: s.id, level: PerceptLevel::Sight(lvl), bearing: b, what, traits, flags: flags.clone(), strength: math::round_to(sight_strength(d, s.size_m, lux, contrast, obs.senses.sight), 3), dist_m: Some(math::round_to(d, 3)), place: None });
             }
         }
         // hearing
@@ -193,7 +193,7 @@ pub fn perceive_one(obs: &Observer, srcs: &[Source], ctx: &SenseCtx<'_>, near_m:
         // touch
         if touch_level(s.kind, &obs.senses, d, barrier.as_ref(), ctx.cfg.touch_needs_open_path) == TouchLevel::Touch {
             let what = if touched_unseen(hm, seen) { "touch.unseen" } else { "touch" };
-            out.push(Percept { src: s.id, level: PerceptLevel::Touch(TouchLevel::Touch), bearing: b, what: wk(what).into_iter().collect(), traits: Vec::new(), flags: flags.clone(), strength: 0.0, dist_m: Some(d), place: None });
+            out.push(Percept { src: s.id, level: PerceptLevel::Touch(TouchLevel::Touch), bearing: b, what: wk(what).into_iter().collect(), traits: Vec::new(), flags: flags.clone(), strength: 0.0, dist_m: Some(math::round_to(d, 3)), place: None });
         }
         // vibration
         if vibration_level(s.vibration_m, d, hm) == VibrationLevel::Felt {

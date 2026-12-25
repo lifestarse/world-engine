@@ -315,10 +315,8 @@ impl ItemRegistry {
                 if !(in_hand || mine_slot.is_some() || here) {
                     return ItemOutcome::fail(ItemFail::NotHere, "wear");
                 }
-                if mine_slot.is_none() {
-                    if let Some(f) = cx.limits.load_ok(self.carried_kg(actor) + kg).then_some(()).map_or(Some(ItemFail::TooHeavy), |_| None) {
-                        return ItemOutcome::fail(f, "wear");
-                    }
+                if mine_slot.is_none() && !cx.limits.load_ok(self.carried_kg(actor) + kg) {
+                    return ItemOutcome::fail(ItemFail::TooHeavy, "wear");
                 }
                 self.move_to(item, ItemAt::Person { slot: PersonSlot::Worn, holder: actor }, actor, &mut out);
             }
@@ -471,7 +469,6 @@ pub fn snow_melt_on_clothing_kg(skin_c: f64, clo: f64, area_m2: f64, seconds: f6
     (skin_c / (0.155 * clo.max(0.1)) * area_m2 * seconds / L_FUSION).max(0.0)
 }
 
-
 // ---------------------------------------------------------------- timing and the search contest
 
 impl ItemOutcome {
@@ -532,9 +529,47 @@ impl ItemRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use we_core::id::PersonId;
+    use std::collections::BTreeSet;
+    use we_body::body::{Body, StepCtx};
+    use we_body::locomotion::MoveEnv;
+    use we_body::profile::{make_profile, Occupation, PopulationParams};
+    use we_body::types::Wound;
+    use we_checks::ids::WoundId;
+    use we_contracts::scales::WoundKind;
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::scale::BodyPart;
+    use we_core::time::Instant;
 
     const LIMITS: HoldLimits = HoldLimits { carry_kg: 30.0, one_hand_kg: 20.0, hands: 2 };
+
+    /// A rested body of this age without wounds, old or new.
+    fn body(age: f64) -> Body {
+        let p = BodyParams::default();
+        let mut prof = make_profile(WorldSeed(13), PersonId(1), age, None, Some(Occupation::Peasant), true, &PopulationParams::default(), &[], &p).unwrap();
+        prof.old_wounds.clear();
+        Body::new(ActorId::Person(PersonId(1)), WorldSeed(13), prof, Instant::at_minute(10_000), &StepCtx::default(), &p).unwrap()
+    }
+
+    /// The same body with a cut of this severity on each of the parts.
+    fn cut(b: &Body, parts: &[BodyPart], severity: u8) -> Body {
+        let mut hurt = b.clone();
+        hurt.wounds = parts.iter().zip(1u64..).map(|(part, id)| Wound::new(WoundId(id), *part, WoundKind::Cut, severity, 0.0, b.now())).collect();
+        hurt
+    }
+
+    /// What the body can hold and carry now, at place 1.
+    fn hold(b: &Body) -> HoldCtx {
+        HoldCtx { place: PlaceId(1), limits: b.hold_limits(&StepCtx::default(), &BodyParams::default()) }
+    }
+
+    fn timing(b: &Body) -> TimingView {
+        b.timing_view(0.0, &MoveEnv::default(), 240.0, &StepCtx::default(), &BodyParams::default())
+    }
+
+    /// Put a thing of this mass on the floor of place 1.
+    fn drop_thing(r: &mut ItemRegistry, ids: &mut IdAlloc, kind: ItemKind, kg: f64) -> ItemId {
+        r.create(ids, kind, SpecKey::new("thing").unwrap(), kg, ItemSize::Medium, ItemAt::Place { slot: PlaceSlot::Place, holder: PlaceId(1), pos: None }, None)
+    }
 
     fn reg() -> (ItemRegistry, IdAlloc, ItemId, ItemId) {
         let mut r = ItemRegistry::new();
@@ -549,7 +584,7 @@ mod tests {
         let (mut r, _, knife, coat) = reg();
         let a = ActorId::Person(PersonId(1));
         let b = ActorId::Person(PersonId(2));
-        let cx = HoldCtx { place: PlaceId(1), limits: LIMITS };
+        let cx = hold(&body(30.0));
         let o = r.act(a, knife, &ItemVerb::Take { claim: true }, &cx);
         assert!(o.ok && o.owner.len() == 1 && o.moved.len() == 1);
         assert_eq!(r.hands_used(a), 1);
@@ -609,6 +644,134 @@ mod tests {
         };
         assert_eq!(wear(HoldLimits { one_hand_kg: 0.9, ..LIMITS }), None);
         assert_eq!(wear(HoldLimits { carry_kg: 1.9, ..LIMITS }), Some(ItemFail::TooHeavy));
+    }
+
+    /// REQ-SPACE-7: a real body refuses what is too heavy for its hands or its whole load, and a third thing in two hands.
+    #[test]
+    fn a_body_refuses_too_heavy_and_full_hands() {
+        let a = ActorId::Person(PersonId(1));
+        let cx = hold(&body(30.0));
+        let carry = cx.limits.carry_kg;
+        let take = ItemVerb::Take { claim: false };
+
+        let (mut r, mut ids, _, _) = reg();
+        let rock = drop_thing(&mut r, &mut ids, ItemKind::Misc, 1.01 * carry);
+        let o = r.act(a, rock, &take, &cx);
+        assert_eq!((o.ok, o.reason), (false, Some(ItemFail::CannotHold)));
+        assert!(o.moved.is_empty() && r.on(a).is_empty(), "a refusal moves nothing");
+
+        // the hands could take it, the back that already bears a pack could not
+        let pack = drop_thing(&mut r, &mut ids, ItemKind::Container, 0.9 * carry);
+        let sack = drop_thing(&mut r, &mut ids, ItemKind::Misc, 0.2 * carry);
+        assert!(r.act(a, pack, &ItemVerb::Wear, &cx).ok);
+        assert_eq!(r.act(a, sack, &take, &cx).reason, Some(ItemFail::TooHeavy));
+
+        let (mut r, mut ids, _, _) = reg();
+        let things: Vec<ItemId> = (0..3).map(|_| drop_thing(&mut r, &mut ids, ItemKind::Misc, 0.1)).collect();
+        assert!(r.act(a, things[0], &take, &cx).ok && r.act(a, things[1], &take, &cx).ok);
+        assert_eq!(r.act(a, things[2], &take, &cx).reason, Some(ItemFail::CannotHold), "both hands full");
+        assert!(r.act(a, things[0], &ItemVerb::Put { pos: None }, &cx).ok);
+        assert!(r.act(a, things[2], &take, &cx).ok, "a hand is free again");
+    }
+
+    /// REQ-SPACE-7: the state of the body counts: what a healthy adult takes, a hurt arm, a child, or a body
+    /// without usable arms does not.
+    #[test]
+    fn a_hurt_or_weak_body_is_refused_what_a_healthy_one_takes() {
+        let a = ActorId::Person(PersonId(1));
+        let sound = body(30.0);
+        let take = |b: &Body, kg: f64| {
+            let (mut r, mut ids, _, _) = reg();
+            let thing = drop_thing(&mut r, &mut ids, ItemKind::Misc, kg);
+            r.act(a, thing, &ItemVerb::Take { claim: false }, &hold(b)).reason
+        };
+        let heavy = 0.99 * hold(&sound).limits.carry_kg;
+        assert_eq!(take(&sound, heavy), None);
+        assert_eq!(take(&cut(&sound, &[BodyPart::RightArm], 3), heavy), Some(ItemFail::CannotHold), "a hurt arm");
+        assert_eq!(take(&body(8.0), heavy), Some(ItemFail::CannotHold), "a child");
+        assert_eq!(take(&cut(&sound, &[BodyPart::RightArm, BodyPart::LeftArm], 5), 0.1), Some(ItemFail::CannotHold), "both arms out");
+        assert_eq!(take(&cut(&sound, &[BodyPart::RightLeg], 3), heavy), None, "a leg does not hold");
+    }
+
+    /// REQ-SPACE-8: every verb from every slot. What a verb can do has seconds in the table of we-body, so a
+    /// new verb or slot cannot get a key the table does not know.
+    #[test]
+    fn every_cost_key_has_seconds_in_the_body_table() {
+        // the key of a verb that is done with a thing from this slot; no wildcard, so a new verb must be listed
+        let key_of = |v: &ItemVerb, from: Option<PersonSlot>| match v {
+            ItemVerb::Take { .. } => "take".to_string(),
+            ItemVerb::Put { .. } => "put".to_string(),
+            ItemVerb::Throw { .. } => "throw".to_string(),
+            ItemVerb::Give { .. } => "give".to_string(),
+            ItemVerb::Hide { in_bag: true, .. } => "hide:bag".to_string(),
+            ItemVerb::Hide { in_bag: false, .. } => "hide:place".to_string(),
+            ItemVerb::Wear => "wear".to_string(),
+            ItemVerb::TakeOff => "take_off".to_string(),
+            ItemVerb::Stow { slot } => format!("stow:{}", slot.key()),
+            ItemVerb::Draw => format!("draw:{}", from.map_or("none", PersonSlot::key)),
+        };
+        let p = BodyParams::default();
+        let sound = body(30.0);
+        let (cx, v) = (hold(&sound), timing(&sound));
+        let a = ActorId::Person(PersonId(1));
+        let mut verbs = vec![
+            ItemVerb::Take { claim: false },
+            ItemVerb::Put { pos: None },
+            ItemVerb::Throw { pos: None },
+            ItemVerb::Give { to: ActorId::Person(PersonId(2)) },
+            ItemVerb::Hide { in_bag: true, pos: None },
+            ItemVerb::Hide { in_bag: false, pos: None },
+            ItemVerb::Wear,
+            ItemVerb::TakeOff,
+            ItemVerb::Draw,
+        ];
+        verbs.extend(PersonSlot::ALL.iter().map(|slot| ItemVerb::Stow { slot: *slot }));
+        let starts: Vec<Option<PersonSlot>> = std::iter::once(None).chain(PersonSlot::ALL.iter().copied().map(Some)).collect();
+        let mut done = BTreeSet::new();
+        for verb in &verbs {
+            for from in &starts {
+                let mut r = ItemRegistry::new();
+                let mut ids = IdAlloc::default();
+                let bag = drop_thing(&mut r, &mut ids, ItemKind::Container, 0.5);
+                if let Some(slot) = from {
+                    r.get_mut(bag).unwrap().at = ItemAt::Person { slot: *slot, holder: a };
+                }
+                let o = r.act(a, bag, verb, &cx);
+                let s = o.seconds(&v, &p);
+                match o.reason {
+                    None => {
+                        assert_eq!(o.cost_key, key_of(verb, *from));
+                        done.insert(o.cost_key.clone());
+                        assert!(s.is_some_and(|s| s.is_finite() && s > 0.0), "{verb:?} from {from:?}: {s:?}");
+                    }
+                    // not an act of any body: a slot nothing is stowed in, a draw of what is not stowed
+                    Some(ItemFail::BadSlot | ItemFail::NotStowed) => assert_eq!(s, None, "{verb:?} from {from:?}"),
+                    Some(_) => assert!(s.is_some_and(|s| s.is_finite() && s > 0.0), "refused {verb:?} from {from:?}: {s:?}"),
+                }
+            }
+        }
+        // 8 plain keys, 4 slots to stow in and to draw from
+        assert_eq!(done.len(), 16, "{done:?}");
+        let mut r = ItemRegistry::new();
+        for target in [SearchTarget::Place(PlaceId(1)), SearchTarget::Person(a)] {
+            let (key, _) = r.search(a, target, &|_| true);
+            assert!(item_seconds(&key, &v, &p).is_some_and(|s| s > 0.0), "{key}");
+        }
+    }
+
+    /// REQ-SPACE-8: hurt arms make the same verb last longer.
+    #[test]
+    fn hurt_arms_are_slower() {
+        let p = BodyParams::default();
+        let sound = body(30.0);
+        let hurt = cut(&sound, &[BodyPart::LeftArm, BodyPart::RightArm], 3);
+        let secs = |b: &Body| {
+            let (mut r, _, knife, _) = reg();
+            let o = r.act(ActorId::Person(PersonId(1)), knife, &ItemVerb::Take { claim: false }, &hold(b));
+            assert!(o.ok, "{o:?}");
+            o.seconds(&timing(b), &p).unwrap()
+        };
+        assert!(secs(&hurt) > secs(&sound), "{} vs {}", secs(&hurt), secs(&sound));
     }
 
     /// REQ-SPACE-8 (DECISIONS 33): the seconds of a verb are those of the body table, for the body that does it.

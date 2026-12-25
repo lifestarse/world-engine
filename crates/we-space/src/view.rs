@@ -455,17 +455,23 @@ mod tests {
     }
 
     /// REQ-SPACE-4: without an arena the distance and the place of a percept are its own, and they decide
-    /// between near, far and outside.
+    /// between near, far and outside. A percept without them stays unknown: in the far list, last, no band.
     #[test]
     fn a_percept_carries_its_distance_and_place() {
         let (g, _, c, _) = two_link_graph();
         let room = g.places.iter().find(|x| x.id == c).unwrap().clone();
         let mk = |id: u64, dist_m: f64, place: PlaceId| Percept { src: PerceptSource::Actor(p(id)), level: PerceptLevel::Sight(SightLevel::Figure), bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags: vec![], strength: 1.0, dist_m: Some(dist_m), place: Some(place) };
-        let seen = [mk(2, 1.4, c), mk(3, 7.0, c), mk(4, 1.4, PlaceId(2))];
+        let unknown = Percept { dist_m: None, place: None, ..mk(5, 1.4, c) };
+        let e = SeenEntry::from_percept(&unknown);
+        assert_eq!((e.dist_m, e.place), (None, None));
+        let e = SeenEntry::from_percept(&mk(2, 1.4, c));
+        assert_eq!((e.dist_m, e.place), (Some(1.4), Some(c)));
+        let seen = [unknown, mk(2, 1.4, c), mk(3, 7.0, c), mk(4, 1.4, PlaceId(2))];
         let cx = ViewCtx { graph: &g, arena: None, observer: p(1), items_here: &[], things_seen: &[], daylight: Daylight::Day, lit: true };
         let v = place_view_percepts(&room, &seen, &cx);
-        assert_eq!((v.near.len(), v.far.len(), v.outside.len()), (1, 1, 1));
+        assert_eq!((v.near.len(), v.far.len(), v.outside.len()), (1, 2, 1));
         assert_eq!((v.near[0].band, v.far[0].band), (Some(DistBand::TwoSteps), Some(DistBand::TenSteps)));
+        assert_eq!(v.far[1].band, None, "an unknown distance gets no band");
         assert_eq!(v.outside[0].band, None);
     }
 }

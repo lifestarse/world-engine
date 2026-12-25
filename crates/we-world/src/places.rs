@@ -328,6 +328,8 @@ mod tests {
         assert!(g.graph.check().is_ok(), "{:?}", g.graph.check());
         for p in &g.graph.places {
             assert_eq!(g.keys.get(&p.key), Some(&p.id), "{}", p.key);
+            // The id is that of the key, so the key in the place cannot drift from the saved ids.
+            assert_eq!(p.id, place_id(st.seed, genesis::BARE_SITE, &p.key), "{}", p.key);
             assert_eq!(p.name, None);
         }
         assert_eq!(g.keys.len(), g.graph.places.len());
@@ -336,13 +338,20 @@ mod tests {
             assert_eq!(addr.is_none(), *pid == lost);
             let p = g.place(*home).unwrap();
             assert_eq!(p.address, addr);
-            if let Some(a) = addr {
-                assert_eq!(p.key, format!("home.{a}"));
-            }
+            let label = match addr {
+                Some(a) => a.to_string(),
+                None => format!("p{}", st.people.get(*pid).unwrap().core.natural),
+            };
+            assert_eq!(p.key, format!("home.{label}"));
         }
+        assert_eq!(g.place(g.street).unwrap().key, "street");
         assert_eq!(g.place(g.street).unwrap().address, None);
-        for work in g.work_of.values() {
-            assert!(g.place(*work).unwrap().key.starts_with("work."));
+        assert!(!g.work_of.is_empty());
+        for (pid, work) in &g.work_of {
+            let job = st.people.get(*pid).unwrap().econ.job.as_ref().unwrap();
+            let p = g.place(*work).unwrap();
+            assert_eq!(p.key, format!("work.{}", job.occupation));
+            assert_eq!(p.address, None);
         }
     }
 

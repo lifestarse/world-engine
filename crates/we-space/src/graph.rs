@@ -1418,6 +1418,39 @@ mod tests {
         }
     }
 
+    /// DECISIONS 32: the ids of places and doors come from the literal s09 key texts ("bld.s3.h7..."), not
+    /// from the text form of the address ("s3.h7..."), so the typed address moves no id. Every room of
+    /// every flat, added later or not, is under its own hall, and the halls are under the shared stairs.
+    #[test]
+    fn ids_come_from_the_literal_keys_and_flats_hang_on_the_stairs() {
+        let cfg = SpaceConfig::default();
+        let b = build(HousingClass::Flat, TechTier::Modern);
+        let mut m = build_places(WorldSeed(1), &hh(HousingClass::Flat, Some(9)), &site(5000, Some(TechTier::Modern)), None, &[], &b, &cfg);
+        add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg);
+        // the street number of a key is taken modulo 100 000
+        add_dwelling(&mut m, &Address { street: 100_004, house: 1, flat: None }, HousingClass::House, &[], &b, &cfg);
+        assert!(m.graph.check().is_ok(), "{:?}", m.graph.check());
+
+        let k = Keyer::new(WorldSeed(1), SiteId { cell: CellId(7), nth: 0 }, None);
+        for key in ["street.home", "pub.shop", "bld.s3.h7.stairs", "bld.s3.h7.f9.hall", "bld.s3.h7.f9.room0", "bld.s3.h7.f2.kitchen", "street.bld_s4_h1", "bld.s4.h1.hall", "bld.s4.h1.yard"] {
+            assert_eq!(m.get(key), Some(k.place(key)), "{key}");
+            assert_eq!(m.key_of(k.place(key)), Some(key));
+        }
+        assert!(m.graph.places.iter().all(|p| p.id == k.place(&p.key)));
+        for key in ["door.pub.shop", "door.bld.s3.h7.stairs.street", "door.bld.s3.h7.f9.hall.stairs", "door.bld.s3.h7.f9.room0.street", "door.bld.s3.h7.f2.hall.kitchen", "door.bld.s4.h1.yard.street"] {
+            assert!(m.graph.door(k.door(key)).is_ok(), "{key}");
+        }
+
+        for flat in ["bld.s3.h7.f9", "bld.s3.h7.f2"] {
+            let hall = m.get(&format!("{flat}.hall")).unwrap();
+            let rooms: Vec<&Place> = m.graph.places.iter().filter(|p| p.key.starts_with(&format!("{flat}.")) && p.id != hall).collect();
+            assert!(rooms.len() >= 2, "{flat}: a kitchen and a room");
+            assert!(rooms.iter().all(|p| p.parent == Some(hall)), "{flat}");
+            assert_eq!(m.place(hall).unwrap().parent, m.get("bld.s3.h7.stairs"), "{flat}");
+        }
+        assert_eq!(m.place(k.place("bld.s3.h7.stairs")).unwrap().parent, None);
+    }
+
     #[test]
     fn flat_entrance_is_hall_stairs() {
         let cfg = SpaceConfig::default();

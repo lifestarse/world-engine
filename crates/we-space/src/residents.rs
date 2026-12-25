@@ -130,6 +130,9 @@ mod tests {
         let addr = Address { street: 1, house: 2, flat: None };
         let rs = residents_of(&k, &addr, 5, Some(1), Some(1), &cfg);
         assert_eq!(rs.len(), 4);
+        // the literal key text, not the text form of the address: resident ids are derived from it
+        assert_eq!(rs[0].key, "res.bld.s1.h2.2.0");
+        assert_eq!(rs[0].id, resident_id(&k, "bld.s1.h2", 2, 0));
         let key3 = resident_key(&addr.building_key(), 3, 0);
         let nb = neighbors_of(Some(&rs), &key3, 1);
         assert_eq!(nb, vec![resident_key(&addr.building_key(), 2, 0), resident_key(&addr.building_key(), 4, 0)]);

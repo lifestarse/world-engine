@@ -2,6 +2,8 @@
 //! families take the body of a person as he is now, over the timing model of we-body (s06 3.23).
 
 use we_body::locomotion::MoveEnv;
+use we_body::params::BodyParams;
+use we_body::timing::{ActionKind, TimingView};
 use we_checks::body_ref::REF_REACTION_MS;
 use we_contracts::ports::{BodyTiming, TimedAct};
 use we_contracts::scales::PlaceMedium;
@@ -44,25 +46,65 @@ impl BodyTiming for WorldTiming<'_> {
     fn action_seconds(&self, who: ActorId, act: TimedAct) -> Option<f64> {
         let pid = who.person()?;
         let body = self.st.people.get(pid)?.body.as_ref()?;
-        if !body.vit.conscious() {
-            return None;
-        }
-        let (ctx, params) = (self.st.step_ctx(pid, self.at), &self.or.body);
+        // Only a walk reads the ground: the hands do not ask what is under the feet.
         let ground = match act {
             TimedAct::Step { .. } => self.ground(pid)?,
-            TimedAct::Take | TimedAct::HandOver | TimedAct::DoorOpen | TimedAct::DoorClose | TimedAct::Bolt | TimedAct::KeyInLock => {
-                if body.hold_limits(&ctx, params).hands == 0 {
-                    return None;
-                }
-                MoveEnv::default()
-            }
-            TimedAct::Round => MoveEnv::default(),
+            _ => MoveEnv::default(),
         };
         // No act of the port reads the reaction time; the view carries the body's own all the same.
-        let reaction_ms = REF_REACTION_MS / body.caps(&ctx, params).reaction.max(0.01);
-        // The gear is in the mover (`load_frac`), so it counts once.
-        let view = body.timing_view(we_sim::gear::gear_kg(self.st, pid), &ground, reaction_ms, &ctx, params);
-        we_body::timing::timed_seconds(act, &view, params)
+        let reaction_ms = REF_REACTION_MS / body.caps(&self.st.step_ctx(pid, self.at), &self.or.body).reaction.max(0.01);
+        PersonTiming::new(self.st, self.or, who, self.at, &ground, reaction_ms)?.action_seconds(who, act)
+    }
+}
+
+/// The timing of one person at one moment on a ground the caller knows: the view of the body is built once,
+/// with the carried gear.
+#[derive(Clone, Debug)]
+pub struct PersonTiming<'a> {
+    who: ActorId,
+    view: TimingView,
+    conscious: bool,
+    /// Hands that can grasp.
+    hands: u8,
+    params: &'a BodyParams,
+}
+
+impl<'a> PersonTiming<'a> {
+    /// `ground` is what is under his feet, without a load (`MoveEnv::load_kg` 0): the gear is in the mover
+    /// (`load_frac`), so it counts once. None = a creature, a person nobody knows, or one without a body.
+    pub fn new(st: &WorldState, or: &'a WorldOracles, who: ActorId, at: Instant, ground: &MoveEnv, reaction_ms: f64) -> Option<PersonTiming<'a>> {
+        let pid = who.person()?;
+        let body = st.people.get(pid)?.body.as_ref()?;
+        let (ctx, params) = (st.step_ctx(pid, at), &or.body);
+        Some(PersonTiming {
+            who,
+            view: body.timing_view(we_sim::gear::gear_kg(st, pid), ground, reaction_ms, &ctx, params),
+            conscious: body.vit.conscious(),
+            hands: body.hold_limits(&ctx, params).hands,
+            params,
+        })
+    }
+
+    /// Seconds of any timed action by the table of we-body, whether or not he can do it now: infinite where
+    /// he has no speed for it.
+    pub fn kind_seconds(&self, kind: &ActionKind) -> f64 {
+        we_body::timing::action_seconds(kind, &self.view, self.params)
+    }
+}
+
+impl BodyTiming for PersonTiming<'_> {
+    fn action_seconds(&self, who: ActorId, act: TimedAct) -> Option<f64> {
+        if who != self.who || !self.conscious {
+            return None;
+        }
+        let by_hand = match act {
+            TimedAct::Take | TimedAct::HandOver | TimedAct::DoorOpen | TimedAct::DoorClose | TimedAct::Bolt | TimedAct::KeyInLock => true,
+            TimedAct::Round | TimedAct::Step { .. } => false,
+        };
+        if by_hand && self.hands == 0 {
+            return None;
+        }
+        we_body::timing::timed_seconds(act, &self.view, self.params)
     }
 }
 
@@ -70,6 +112,7 @@ impl BodyTiming for WorldTiming<'_> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use we_body::locomotion::Ground;
     use we_body::types::{LocCause, Wound};
     use we_contracts::keys::{PlaceId, WoundId};
     use we_contracts::scales::{Light, PlaceKind, WoundKind};
@@ -195,5 +238,54 @@ mod tests {
         assert!(all().all(|act| secs(&st, &or, me, act).is_none()), "unconscious");
         st.people.get_mut(me).unwrap().body = None;
         assert!(all().all(|act| secs(&st, &or, me, act).is_none()), "no body");
+    }
+
+    /// REQ-SOC-6: the port and `kind_seconds` read one view: this body, its gear and the ground given.
+    #[test]
+    fn a_person_is_timed_by_the_view_of_his_body() {
+        let (mut st, or, me) = town();
+        let who = ActorId::Person(me);
+        st.people.get_mut(me).unwrap().ext.gear.insert("mail".into(), 1);
+        st.people.get_mut(me).unwrap().body.as_mut().unwrap().thermal.hand_exposure = 0.5;
+        let floor = MoveEnv::default().on_floor();
+        let snow = MoveEnv { ground: Ground::DeepSnow, ..MoveEnv::default() };
+        let view = st.people.get(me).unwrap().body.as_ref().unwrap().timing_view(we_sim::gear::gear_kg(&st, me), &snow, 240.0, &st.step_ctx(me, st.now), &or.body);
+        let t = PersonTiming::new(&st, &or, who, st.now, &snow, 240.0).expect("a body");
+        let pairs = [
+            (TimedAct::Take, ActionKind::Take),
+            (TimedAct::HandOver, ActionKind::HandOver),
+            (TimedAct::DoorOpen, ActionKind::DoorOpen),
+            (TimedAct::DoorClose, ActionKind::DoorClose),
+            (TimedAct::Bolt, ActionKind::Bolt),
+            (TimedAct::KeyInLock, ActionKind::KeyInLock),
+            (STEP, ActionKind::Step { n: 10 }),
+        ];
+        for (act, kind) in pairs {
+            let s = we_body::timing::action_seconds(&kind, &view, &or.body);
+            assert_eq!((t.action_seconds(who, act), t.kind_seconds(&kind)), (Some(s), s), "{act:?}");
+        }
+        let easy = PersonTiming::new(&st, &or, who, st.now, &floor, 240.0).expect("a body");
+        assert!(t.action_seconds(who, STEP).expect("he walks") > easy.action_seconds(who, STEP).expect("he walks"), "deep snow slows the step");
+        assert_eq!(t.action_seconds(who, TimedAct::DoorOpen), easy.action_seconds(who, TimedAct::DoorOpen), "and not the hands");
+    }
+
+    /// REQ-SOC-6: a view answers for its own person only, and a time that is not finite is no answer.
+    #[test]
+    fn a_person_is_not_timed_for_another_nor_for_ever() {
+        let (mut st, or, me) = town();
+        let (who, other) = (ActorId::Person(me), ActorId::Person(PersonId(me.0 ^ 1)));
+        let ground = MoveEnv::default();
+        assert!(PersonTiming::new(&st, &or, other, st.now, &ground, 240.0).is_none(), "nobody knows him");
+        assert!(PersonTiming::new(&st, &or, ActorId::Creature(CreatureId(me.0)), st.now, &ground, 240.0).is_none(), "a creature");
+        let now = st.now;
+        st.people.get_mut(me).unwrap().body.as_mut().unwrap().wounds.push(Wound::new(WoundId(1), BodyPart::LeftLeg, WoundKind::Cut, 5, 0.0, now));
+        let lame = PersonTiming::new(&st, &or, who, st.now, &ground, 240.0).expect("a body");
+        assert_eq!((lame.kind_seconds(&ActionKind::Step { n: 10 }), lame.action_seconds(who, STEP)), (f64::INFINITY, None));
+        assert!(lame.action_seconds(who, TimedAct::DoorOpen).is_some(), "the hands are whole");
+        for act in BY_HAND.into_iter().chain([TimedAct::Round, STEP]) {
+            assert_eq!(lame.action_seconds(other, act), None, "{act:?}");
+        }
+        st.people.get_mut(me).unwrap().body = None;
+        assert!(PersonTiming::new(&st, &or, who, st.now, &ground, 240.0).is_none(), "no body");
     }
 }

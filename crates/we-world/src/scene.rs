@@ -1744,19 +1744,23 @@ impl<S: EventStore> Engine<S> {
         let Some(b) = self.st.people.get(pid).and_then(|x| x.body.as_ref()) else {
             return 0.0;
         };
-        let pb = &self.or.body;
-        let ctx = self.st.step_ctx(pid, at);
         let ground = ground_in(&run.scene, b, outside);
-        let load_kg = we_sim::gear::gear_kg(&self.st, pid);
-        let view = b.timing_view(load_kg, &ground, self.reaction_of(a, at), &ctx, pb);
-        let mut s = timed.map_or(0.0, |k| we_body::timing::action_seconds(&k, &view, pb));
+        let reaction_ms = self.reaction_of(a, at);
+        let Some(t) = we_links::timing::PersonTiming::new(
+            &self.st,
+            &self.or,
+            a,
+            at,
+            &ground,
+            reaction_ms,
+        ) else {
+            return 0.0;
+        };
+        // Not the port method: an act he cannot do is resolved last, not first.
+        let mut s = timed.map_or(0.0, |k| t.kind_seconds(&k));
         if let Some((text, _, _)) = &p.say {
             let n = stage::syllables(&text.0);
-            s += we_body::timing::action_seconds(
-                &we_body::timing::ActionKind::Syllables { n },
-                &view,
-                pb,
-            );
+            s += t.kind_seconds(&we_body::timing::ActionKind::Syllables { n });
         }
         if s.is_finite() {
             s.max(0.0)

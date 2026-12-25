@@ -44,3 +44,6 @@ Code and tests are written; the branch had not been compiled or run when this wa
 - DONE: items 7, 8 - `Body::hold_limits` and `we_body::timing::item_seconds` (DECISIONS.md 33); `items::HoldCtx` holds
   the limits as data, `ITEM_SECONDS` is deleted.
 - OPEN, we-body: `HoldLimits` does not know a grip that needs both hands; the item registry counts the grips itself.
+- OPEN: `add_dwelling` falls back to `PlaceId(0)` when the stairs of a building open onto no street and there is no
+  "street.home". No graph of `build_places` is like that.
+- OPEN: `Hide { in_bag: true }` of a thing on the floor reports `TooHeavy` also when both hands are full (`CannotHold`).

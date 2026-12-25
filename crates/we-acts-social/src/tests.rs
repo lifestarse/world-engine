@@ -64,6 +64,8 @@ mod violence_t {
             };
             assert!((slow_hands - by_hands * sound).abs() < 0.02 && (slow_pace - by_pace * sound).abs() < 0.02, "{}: {sound} {slow_hands} {slow_pace}", c.key());
         }
+        // each unit asks the port for its own act
+        assert_eq!(Timing::of(&Hands(2.5), p(1)), Timing { manual_s: Some(2.5), close_door_s: Some(5.0), key_in_lock_s: Some(7.5), round_s: Some(we_contracts::fight::ROUND_S), step_s: Some(0.6) });
         let mut x = facts_with(VPatient::person(p(2), 0.5));
         x.timing = Timing::of(&Hands(1.0), p(2));
         assert_eq!(x.timing, Timing::default(), "the port does not know this body");
