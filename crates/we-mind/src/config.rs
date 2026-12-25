@@ -133,7 +133,9 @@ impl Default for TieConfig {
 pub struct AgencyConfig {
     /// [NEW] 8.4: personality multiplies talk, rest and work scores.
     pub personality: bool,
-    /// [NEW] 8.3: hygiene and social needs.
+    /// [NEW] 8.3: hygiene and social needs, and the rule of the night's sleep (DECISIONS.md 36): the night
+    /// window sends no rested person back to bed, and nobody goes to bed outside it before a normal waking
+    /// day is over.
     pub extra_needs: bool,
     /// [NEW] 8.2: needs-to-goals expansion (eat -> cook -> buy; housing -> pay rent).
     pub planner: bool,

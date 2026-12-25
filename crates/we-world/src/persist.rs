@@ -600,12 +600,19 @@ mod decision_replay_tests {
         .unwrap()
     }
 
-    /// Uncontrolled persons who are awake: in a scene a controller of theirs owes a decision.
+    /// Uncontrolled persons who are awake at the clock: in a scene a controller of theirs owes a
+    /// decision. Outside scenes a body stands at its last daily step, inside the night, so it is
+    /// read from a copy of the world brought to the clock, as a scene that opens brings its cast.
     fn awake(e: &Engine<MemStore>) -> Vec<PersonId> {
+        let mut st = e.st.clone();
         e.candidates(&BodyFilter::default())
             .into_iter()
             .map(|c| c.person)
-            .filter(|p| e.st.people.get(*p).unwrap().body.as_ref().is_some_and(|b| !b.asleep()))
+            .filter(|p| {
+                we_sim::daily::catch_up_person(&mut st, &e.or, *p, e.now());
+                let p = st.people.get(*p).unwrap();
+                p.core.alive && p.body.as_ref().is_some_and(|b| !b.asleep())
+            })
             .collect()
     }
 
