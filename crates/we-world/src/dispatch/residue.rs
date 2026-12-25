@@ -320,7 +320,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// A thing a family act made: `count` items of `kg` each at the place the family names,
-    /// else where the maker stands, with the food state the family gave it.
+    /// else where the maker stands, with the food state the family gave it. An item record has no
+    /// field for the numeric notes of a made thing (`lot`, `grain_kg`): each is a gap.
     fn make_thing(&mut self, actor: ActorId, m: &MadeThing, at: Instant) {
         let Ok(spec) = SpecKey::new(m.spec.as_str()) else {
             self.gap("world.acts.residue", format!("made: bad spec {}", m.spec));
@@ -345,6 +346,9 @@ impl<S: EventStore> Engine<S> {
         } else {
             we_sim::gear::spec(spec.as_str()).map_or(ItemKind::Misc, we_sim::gear::item_kind)
         };
+        for key in m.notes.keys() {
+            self.gap("world.acts.residue", format!("made: {} keeps no {key}", m.spec));
+        }
         let by = m.owner.unwrap_or(actor);
         for _ in 0..m.count.max(1) {
             let before: std::collections::BTreeSet<ItemId> = self.st.items.iter().map(|i| i.id).collect();
@@ -506,7 +510,8 @@ impl<S: EventStore> Engine<S> {
 
     /// After the attempt: the residue of a staged act goes to its owners, and the typed-only
     /// effects of the pipeline are routed. An act the scene turned into a process keeps its
-    /// residue until its work time has passed (attended: leaving the work drops it).
+    /// residue until its work time has passed (attended: leaving the work drops it, but for land work,
+    /// DECISIONS 35).
     pub(crate) fn settle_act(
         &mut self,
         reg: &super::FamilyRegistry,
@@ -838,7 +843,8 @@ mod tests {
         assert_eq!(serde_json::to_string(&ActsExt::default()).unwrap(), "{}");
     }
 
-    /// The calls of a long act run when it ends; one that cannot be done is a gap with its reason.
+    /// The calls of a long act run when it ends, at the place where the work was done; one that cannot
+    /// be done is a gap with its reason and changes nothing.
     #[test]
     fn a_deferred_kindle_lights_its_fire_at_its_end_and_a_failed_call_is_a_gap() {
         let (mut e, who) = bare(99);
@@ -858,12 +864,34 @@ mod tests {
         assert_eq!(fan.len(), 1);
         apply(&mut e, who, "elements.fan", fan);
         assert_eq!(details(&e, "world.acts.port"), ["el.fan:fire.fan:no_fire"]);
+        assert!(gaps(&e).is_empty(), "a served call that fails is one gap: {:?}", e.st.gaps);
+        assert!(e.acts_ext.is_empty());
+        assert_eq!(e.st.items.get(wood).map(|it| (it.mass_kg, it.state)), Some((2.0, ItemState::Whole)));
 
         apply(&mut e, who, "elements.kindle", vec![MatEffect::Process { left_s: 0.0, attend: true, then }]);
         assert!(e.acts_ext.elements.is_empty(), "still at it");
+        // He is somewhere else by the time it lands.
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, street) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+        let away = if place == home { street } else { home };
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), away));
         e.residue_due();
+        assert_eq!(e.acts_ext.elements.fires.keys().copied().collect::<Vec<_>>(), [place], "{:?}", e.st.gaps);
         assert!(e.acts_ext.elements.fires[&place].source.lit);
         assert!(e.st.items.get(wood).is_none());
+    }
+
+    /// A made thing keeps its mass; the numbers its record has no field for are gaps, one each.
+    #[test]
+    fn the_notes_of_a_made_thing_are_gaps() {
+        let (mut e, who) = bare(103);
+        let mut m = MadeThing::new("sheaves", 3.0);
+        m.notes = BTreeMap::from([("grain_kg".to_string(), 1.2), ("lot".to_string(), 4.0)]);
+        apply(&mut e, who, "land.reap", vec![MatEffect::Made(m)]);
+        let kg: Vec<f64> = e.st.items.iter().filter(|i| i.spec.as_str() == "sheaves").map(|i| i.mass_kg).collect();
+        assert_eq!(kg, [3.0], "{:?}", e.st.gaps);
+        let got: BTreeSet<String> = gaps(&e).into_iter().collect();
+        assert_eq!(got, BTreeSet::from(["made: sheaves keeps no grain_kg".to_string(), "made: sheaves keeps no lot".to_string()]));
     }
 
     /// What the ports change of things and bodies lands on the records of the world.

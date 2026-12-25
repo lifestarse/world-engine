@@ -460,9 +460,10 @@ impl MaterialFamily {
     }
 
     /// Resolve a staged act, act number 'n': family outcome, lowered effects to 'out' (time is already
-    /// charged by the pipeline), the rest kept as a residue. For LAND_ANIMALS the state, thing, move and owner
-    /// effects of the core outcome give way to those of the land engine. An act the family engine cannot resolve has no effects
-    /// and is kept as a 'StageError'. The staging is consumed.
+    /// charged by the pipeline), the rest kept as a residue. For LAND_ANIMALS and ELEMENTS the state, thing and
+    /// move effects of the core outcome give way to those of the land engine and of the element ports
+    /// (DECISIONS 31). An act the family engine cannot resolve has no effects and is kept as a 'StageError'.
+    /// The staging is consumed.
     fn staged_outcome(&self, plan: &Plan, degree: Degree, s: Staged, n: u64, out: &mut Vec<ActEffect>) {
         let me = s.typed.actor();
         let rolled = match self.typed_verdict(&s) {
@@ -482,15 +483,29 @@ impl MaterialFamily {
                 return;
             }
         };
-        if self.id.as_str() == LAND {
+        match self.id.as_str() {
             // What the primitives alone would do to the things is not what field work does to them: a
             // guided spade is not led, thrown seed is sown and not dropped, cut corn is made below.
-            out.retain(|e| {
+            LAND => out.retain(|e| {
                 !matches!(
                     e,
                     ActEffect::StateChange { .. } | ActEffect::Made { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } | ActEffect::Obligation { .. }
                 )
-            });
+            }),
+            // The ports own fire, water and works: lit wood is a fire of its place and no burning log, and
+            // laid fuel is used up. What the hands take and let go stays, and so does where a carried
+            // vessel ends up, which its port leaves to the bearer. The plan of 'el.dry' ends in 'wear', and the
+            // core takes a thing in the hand for that: a worn shirt dries on the body.
+            ELEMENTS => {
+                let (carried, dried) = (plan.frame.cls.as_str() == "el.carry_water", plan.frame.cls.as_str() == "el.dry");
+                out.retain(|e| match e {
+                    ActEffect::StateChange { .. } | ActEffect::Made { .. } => false,
+                    ActEffect::MoveEntity { .. } => carried,
+                    ActEffect::Hold { .. } => !dried,
+                    _ => true,
+                });
+            }
+            _ => {}
         }
         let l = lower_all(&effects, n, me);
         out.extend(l.act.into_iter().filter(|e| !matches!(e, ActEffect::Time { .. })));
@@ -708,9 +723,10 @@ impl ActFamily for MaterialFamily {
     }
     /// LAND_ANIMALS judges a staged act itself: its steps are written for a plot ("control the plough", "deform
     /// the ground"), and neither the plot nor a guided plough is a thing whose props the core primitives could
-    /// ask for. The land engine has judged tools, hands, light, ground and crop on typed facts.
+    /// ask for. The land engine has judged tools, hands, light, ground and crop on typed facts. ELEMENTS does
+    /// too: the water drawn and poured and the fire fanned or put out are no things of the facts either.
     fn judges_alone(&self, plan: &Plan, facts: &Facts) -> bool {
-        self.id.as_str() == LAND && self.find_staged(plan, facts).is_some()
+        matches!(self.id.as_str(), LAND | ELEMENTS) && self.find_staged(plan, facts).is_some()
     }
     fn cost_extra(&self, plan: &Plan, facts: &Facts, base_s: f64) -> f64 {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return base_s };

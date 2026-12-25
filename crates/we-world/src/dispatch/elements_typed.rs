@@ -1,0 +1,354 @@
+//! Typed facts of the elements acts from the world state (s12 3.5; REQ-ACTS-MAT-ELEM): fire, water, ground
+//! and shelter.
+//!
+//! What the world knows: the body of the actor and the things he holds or has at hand (with the water in his
+//! vessels, `ElementStore.water`), the fire an act lit at his place (`ElementStore.fires`), the weather, the
+//! light, the kind of the place and, with a planet model, the depth and flow of the water at a water place.
+//!
+//! What it does not know: whether the ground is frozen, what ice, snow, mud or puddles lie on it from before,
+//! the temperature of open water (the ports read it from the weather history, the facts do not), cover at a
+//! place that states none, the water supply of a building, and the fires a scene derives for a room
+//! (`NO_HEARTH`). Such a fact is never replaced by a default. The act is judged with the unknown facts at
+//! their best (`unknown`): if it could be done then, its outcome hangs on what nobody knows, and it is not
+//! staged; if it is refused even so, the refusal is certain and the act is staged to be refused.
+use super::typed::{fires_unknown, soil_of, usable_hands, NotStaged, Seen, NO_HEARTH};
+use crate::engine::Engine;
+use crate::surround;
+use we_acts::Facts;
+use we_acts_material::craft::CraftActor;
+use we_acts_material::elements::{self, ElClass, ElFacts, ElFire, ElFrame, ElItem, ElWater};
+use we_acts_material::typed::Typed;
+use we_contracts::actions::TargetRef;
+use we_contracts::acts::{ActFrame, RoleFill, SlotUse};
+use we_contracts::items::ItemAt;
+use we_contracts::scales::{ItemState, PersonSlot, Role, Surface};
+use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::record::EventStore;
+use we_links::fire::acts::FIRE_MIN_O2_BAR;
+
+/// Oxygen of a world without a planet model, bar: the air of the Earth, as in the scenes (`we_links::scene`).
+const BARE_O2_BAR: f64 = 0.2095;
+
+/// What a broken thing still is: stuff to burn, eat, heat or dry. It is no tool, no vessel and no cover.
+const BROKEN_KEEPS: [&str; 8] = ["fuel", "tinder", "food", "heatable", "fabric", "dryable", "water", "pourable"];
+
+/// The classes that take something, or the actor, to another place: their destination may be elsewhere.
+const GOES: [&str; 4] = ["carry_fire", "carry_water", "light", "shelter"];
+
+/// The kind of `ElFacts.water_near` that is a river, a lake or the sea.
+const OPEN_WATER: &str = "open";
+
+const NO_FROST: &str = "frozen ground is not modelled";
+const NO_LYING_SNOW: &str = "lying snow is not modelled";
+const NO_COVER: &str = "cover from wind and rain is not modelled";
+
+/// What the world does not know about the surroundings of an act.
+struct Gaps {
+    /// Fires a scene would derive for the place.
+    fires: bool,
+    /// Depth and flow of the open water here.
+    flow: bool,
+    /// The place itself is water.
+    in_water: bool,
+    cover: bool,
+}
+
+/// A world item as the elements family sees it. `water_kg`: the water in it. The plain `pot` of the item
+/// catalogue is the `small_pot` of the element tables.
+fn el_item(s: &Seen<'_>, water_kg: Option<f64>) -> ElItem {
+    let it = s.item;
+    let spec = it.spec.as_str();
+    let row = if spec == "pot" { "small_pot" } else { spec };
+    let mut x = ElItem::of(TargetRef::Item(it.id), row, Some(it.kind.key()), it.mass_kg);
+    x.spec = spec.to_string();
+    x.lit = it.state == ItemState::Lit;
+    x.wet = it.state == ItemState::Wet;
+    x.worn = matches!(it.at, ItemAt::Person { slot: PersonSlot::Worn, .. });
+    x.in_hand = s.facts.held;
+    if it.state == ItemState::Broken {
+        x.tags.retain(|t| BROKEN_KEEPS.contains(&t.as_str()));
+    } else {
+        // One litre of water is one kilogram.
+        x.cap_kg = we_space::items::capacity_l(spec);
+        x.fill_water_kg = water_kg;
+    }
+    x
+}
+
+/// The frame of the family from the act frame: entities by role key, the text roles as words and a number.
+fn el_frame(cls: &str, af: &ActFrame) -> Result<ElFrame, &'static str> {
+    let mut frame = ElFrame::new(cls);
+    for (role, fill) in &af.roles {
+        match fill {
+            RoleFill::Entity(e) => {
+                frame.roles.insert(role.key().to_string(), e.clone());
+            }
+            RoleFill::Text(t) => match role {
+                Role::Manner => frame.manner = Some(t.clone()),
+                Role::Topic => frame.topic = Some(t.clone()),
+                Role::Amount => {
+                    let n = t.trim().parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0);
+                    frame.amount = Some(n.ok_or("the amount is not a number")?);
+                }
+                _ => return Err("a role that takes a thing is given as text"),
+            },
+        }
+    }
+    frame.destination_person = matches!(frame.roles.get("destination"), Some(TargetRef::Actor(_)));
+    Ok(frame)
+}
+
+/// The role that names a place other than `here` where the act works only on what is here.
+fn elsewhere<'a>(key: &str, frame: &'a ElFrame, here: &TargetRef) -> Option<&'a str> {
+    if key == "flee_fire" {
+        return None;
+    }
+    frame
+        .roles
+        .iter()
+        .find(|(r, e)| matches!(e, TargetRef::Place(_)) && *e != here && !(r.as_str() == "destination" && GOES.contains(&key)))
+        .map(|(r, _)| r.as_str())
+}
+
+/// The shelter an act would build: the kind its manner names when it is feasible, else the first feasible.
+fn shelter_pick(frame: &ElFrame, f: &ElFacts) -> Option<String> {
+    let kinds = elements::shelter_kinds(f);
+    let named = frame.manner.as_deref().filter(|m| kinds.contains(m));
+    named.or(kinds.first().copied()).map(str::to_string)
+}
+
+/// The facts an act of class `c` hangs on that the world does not know, and the facts `f` with them as good
+/// for the act as they could be. `frame` is bound.
+fn unknown(c: &ElClass, frame: &ElFrame, f: &ElFacts, here: &TargetRef, g: &Gaps) -> (Vec<&'static str>, ElFacts) {
+    let key = c.key.strip_prefix("el.").unwrap_or(&c.key);
+    let fails = |need: &str| elements::need(need, c, frame, f).is_err();
+    let indoors = f.env.indoors;
+    let mut best = f.clone();
+    let mut miss = Vec::new();
+
+    let lacks_fire = match key {
+        "feed" | "warm_self" | "heat_thing" | "boil" | "melt_snow" | "dry" => !f.fires.iter().any(|x| x.lit),
+        "fan" | "carry_fire" => f.fires.is_empty(),
+        // A torch or a candle is named by itself, and its state is known.
+        "extinguish" => f.fires.is_empty() && !matches!(frame.roles.get("patient"), Some(TargetRef::Item(_))),
+        "kindle" | "set_fire" => elements::flame_method(f).is_none(),
+        _ => false,
+    };
+    if g.fires && lacks_fire {
+        miss.push(NO_HEARTH);
+        best.fires.push(ElFire { id: here.clone(), lit: true, smoulder: false, dist_m: Some(0.0) });
+    }
+
+    let reads_flow = matches!(key, "dam" | "draw_water" | "wallow") || (g.in_water && matches!(key, "kindle" | "set_fire"));
+    if g.flow && reads_flow {
+        miss.push("the depth and flow of the water here are not known");
+        best.env.water = ElWater { depth_m: 0.1, flow_ms: 0.1, wade: "ankle".into(), ..ElWater::default() };
+    }
+    if matches!(key, "dam" | "drain") && f.water_near.as_deref() == Some(OPEN_WATER) {
+        miss.push("the temperature of the water here is not known");
+    }
+    if indoors && ((key == "draw_water" && fails("water_source")) || (key == "boil" && fails("water_in_container"))) {
+        miss.push("the water supply of a building is not modelled");
+        best.water_near = Some("well".into());
+    }
+
+    // The ground outdoors as it was left by the weather before now.
+    match key {
+        _ if indoors => {}
+        "dig_ditch" | "dig_pit" => miss.push(NO_FROST),
+        "drain" => {
+            if fails("standing_water") {
+                miss.push("standing water is not modelled");
+                best.standing_water = true;
+            }
+            // Without a vessel he digs a channel.
+            if !f.held.iter().chain(&f.near).any(|i| i.has("bail") || i.has("container")) {
+                miss.push(NO_FROST);
+            }
+        }
+        "break_ice" => {
+            miss.push("ice and its thickness are not modelled");
+            best.ice = true;
+        }
+        "melt_snow" if fails("snow_or_ice_at_hand") => {
+            miss.push(NO_LYING_SNOW);
+            best.env.surface = Some("snow".into());
+        }
+        "wallow" if !g.flow && fails("wallow_medium") => {
+            miss.push("mud and snow left on the ground are not modelled");
+            best.env.surface = Some("mud".into());
+        }
+        "build_shelter" => {
+            best.materials.insert("snow".into());
+            if shelter_pick(frame, &best) != shelter_pick(frame, f) {
+                miss.push(NO_LYING_SNOW);
+            }
+        }
+        "shelter" if g.cover && !f.materials.contains("branches") && !f.materials.contains("stones") => {
+            miss.push(NO_COVER);
+            best.env.cover.push("cover".into());
+        }
+        "dry" if g.cover && fails("not_raining_open") => {
+            miss.push(NO_COVER);
+            best.env.cover.push("cover".into());
+        }
+        _ => {}
+    }
+    (miss, best)
+}
+
+impl<S: EventStore> Engine<S> {
+    /// Depth, flow and wading level of the open water of a site for this body (w3 3.16), without its
+    /// temperature. None without a planet model, or when no water is found near the site.
+    fn open_water(&self, person: PersonId, site: SiteId) -> Option<ElWater> {
+        let model = self.or.model.as_ref()?;
+        let s = self.st.sites.get(site)?;
+        let hydro = surround::hydro_of(&model.planet, s.lat, s.lon)?;
+        let body = self.st.people.get(person)?.body.as_ref();
+        let height_m = body.map(|b| b.profile.cm / 100.0).filter(|h| h.is_finite() && *h > 0.0).unwrap_or(crate::upkeep::DEFAULT_HEIGHT_M);
+        let w = surround::water_here(&hydro, None, height_m, &model.planet.channel_law())?;
+        Some(ElWater { depth_m: w.depth_m, flow_ms: w.flow_ms, wade: w.wade.key().to_string(), kind: Some(w.kind.as_str().to_string()), temp_c: None })
+    }
+
+    /// Typed facts of an elements act (s12 3.5.1): the actor from the body facts, the things he holds and has
+    /// at hand from the item records (a broken one is no tool or vessel, DECISIONS 30) and the water store,
+    /// the fire of the place from the store of act-made fires, the surroundings from the weather, the light
+    /// and the place graph. Err names the class and the fact the world lacks (see the module docs).
+    pub(crate) fn elements_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
+        let key = cls.strip_prefix("el.").unwrap_or(cls);
+        let err = |why: &str| format!("elements.{key}: {why}");
+        let frame = el_frame(cls, af).map_err(err)?;
+        let Some(c) = elements::data().classes.get(&frame.class) else {
+            return Err(err("not a class of the elements table"));
+        };
+        let me = ActorId::Person(person);
+        let row = self.st.people.get(person).ok_or_else(|| err("the actor is not a person of the world"))?;
+        let site = row.core.site;
+        let here = facts.place.id.ok_or_else(|| err("the actor is at no place"))?;
+        let graph = self.graphs.get(&site).ok_or_else(|| err("the site has no place graph"))?;
+        let pl = graph.place(here).ok_or_else(|| err("the place is not in the place graph"))?;
+        let at = TargetRef::Place(here);
+        if let Some(role) = elsewhere(key, &frame, &at) {
+            return Err(err(&format!("the place named as {role} is not where the actor is")));
+        }
+
+        let mut f = ElFacts::human(me);
+        f.at = Some(at.clone());
+        if let Some(s) = step_s {
+            f.step_s = s;
+        }
+        // The body.
+        let (b, sp) = (&facts.body, &facts.species);
+        f.able = row.core.alive && b.conscious && !b.asleep;
+        f.abilities.hands = sp.hands;
+        f.abilities.dig = sp.dig;
+        f.hands_free = usable_hands(af, facts);
+        let slots = facts.grasp_slots();
+        let mut hands = slots.iter().filter(|s| s.kind.is_hand()).peekable();
+        f.hands_bound = hands.peek().is_some() && hands.all(|s| s.state == SlotUse::Lost);
+        f.hand_factor = 1.0 / facts.manual_factor();
+        f.winded = b.tired >= 4;
+        // The things.
+        for s in self.seen_items(facts) {
+            if !s.facts.reach && !s.facts.held {
+                continue;
+            }
+            let x = el_item(&s, self.acts_ext.elements.water.get(&s.item.id).map(|w| w.kg));
+            if x.in_hand {
+                f.held.push(x);
+            } else {
+                f.near.push(x);
+            }
+        }
+        // The fire of the place. The place is the finest position the world keeps: who is there is at its
+        // fire. A torch or a candle to put out is itself the fire.
+        f.fires = match frame.roles.get("patient") {
+            Some(id @ TargetRef::Item(_)) if key == "extinguish" => {
+                let lit = f.held.iter().chain(&f.near).any(|i| i.id == *id && i.lit);
+                lit.then(|| ElFire { id: id.clone(), lit: true, smoulder: false, dist_m: Some(0.0) }).into_iter().collect()
+            }
+            _ => {
+                let fire = self.acts_ext.elements.fires.get(&here).filter(|x| x.burning());
+                fire.map(|x| ElFire { id: at.clone(), lit: x.source.lit, smoulder: x.smoulder, dist_m: Some(0.0) }).into_iter().collect()
+            }
+        };
+        // Weather, light and ground.
+        let indoors = facts.place.indoors;
+        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, self.st.now).ok_or_else(|| err("the weather is unknown"))?;
+        let (air_c, _) = self.act_air(person, indoors).map_err(|why| err(&why))?;
+        let lux = self.act_lux(person).ok_or_else(|| err("the light is unknown"))?;
+        let in_water = self.place_is_water(person, Some(here));
+        f.env.indoors = indoors;
+        f.env.air_c = air_c;
+        f.env.lux = Some(lux);
+        let surface = if indoors {
+            f.env.footing = Some("good".into());
+            Some("dry")
+        } else {
+            // The ground of a scene in this weather; the sun has no part in it.
+            let out = surround::outside_point(&surround::sample_hour(&w, 0.0), lux);
+            f.env.wind_ms = out.wind_ms;
+            f.env.rain_mm = out.rain_mm;
+            f.env.snow_mm = out.snow_mm;
+            f.env.snow_we_mm = out.ground.snow_we_mm;
+            f.env.footing = Some(out.ground.footing.key().to_string());
+            f.env.cover = pl.cover.filter(|share| *share > 0.0).map(|_| "cover".to_string()).into_iter().collect();
+            match out.ground.surface {
+                Surface::Snow => Some("snow"),
+                // Rain makes no mud of a pavement.
+                Surface::Mud if in_water || soil_of(pl.kind) != Some(false) => Some("mud"),
+                // Dry weather now says nothing about what lies on the ground.
+                _ => None,
+            }
+        };
+        f.env.surface = surface.map(str::to_string);
+        f.materials = ElFacts::place_materials(pl.kind.key(), surface, indoors);
+        // Water: the place graph says where a site has it.
+        let table = &elements::data().world.place_water;
+        let tagged = pl.tags.iter().find_map(|t| table.tags.get(t.as_str()));
+        f.water_near = tagged.or_else(|| table.kinds.get(pl.kind.key())).cloned().or_else(|| in_water.then(|| OPEN_WATER.to_string()));
+        let mut flow = f.water_near.as_deref() == Some(OPEN_WATER);
+        if in_water {
+            if let Some(water) = self.open_water(person, site) {
+                f.env.water = water;
+                flow = false;
+            }
+        }
+        // In a world without a planet model the air is that of the scenes.
+        f.o2_ok = self.or.model.as_ref().map_or(BARE_O2_BAR, |m| m.conditions.o2_bar) >= FIRE_MIN_O2_BAR;
+        // The home of other people.
+        f.place_owned_by_other = graph.home_of.get(&person) != Some(&here) && graph.home_of.values().any(|p| *p == here);
+
+        // What hangs on the things the engine will take.
+        let bound = elements::bind(&frame, &f);
+        let taken = |role: &str| bound.roles.get(role).and_then(|id| f.held.iter().chain(&f.near).find(|i| i.id == *id));
+        let fuel_wet = match key {
+            "kindle" => taken("material").is_some_and(|i| i.wet),
+            "set_fire" => taken("patient").is_some_and(|i| i.wet),
+            _ => false,
+        };
+        let load_ok = match taken("instrument").filter(|_| key == "carry_water") {
+            Some(vessel) => {
+                let caps = self.body_caps(person).ok_or_else(|| err("the actor has no body"))?;
+                // The lift of the reference adult scaled by the strength of the body, as in the craft facts.
+                let lift = b.lift_kg.unwrap_or(CraftActor::human(me).lift_kg * caps.strength.max(0.0));
+                vessel.kg + vessel.fill_water_kg.unwrap_or(0.0) <= lift
+            }
+            None => true,
+        };
+        f.fuel_wet = fuel_wet;
+        f.load_ok = load_ok;
+
+        let gaps = Gaps { fires: fires_unknown(facts), flow, in_water, cover: !indoors && pl.cover.is_none() };
+        let (missing, best) = unknown(c, &bound, &f, &at, &gaps);
+        if missing.is_empty() {
+            return Ok(Typed::Elements { frame, facts: f });
+        }
+        match elements::judge(&frame, &best) {
+            Ok(_) => Err(err(&missing.join("; "))),
+            // Refused whatever the unknown facts are. The act is staged with them at their best, so the
+            // reason given is one that is certain.
+            Err(_) => Ok(Typed::Elements { frame, facts: best }),
+        }
+    }
+}

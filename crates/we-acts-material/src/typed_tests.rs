@@ -549,3 +549,81 @@ fn a_staged_plow_passes_the_core_judge_and_an_unstaged_one_does_not() {
     assert_eq!(rep.ledger.refusal.map(|r| r.reason), Some(RefuseReason::BodyDown));
     fam.clear_stage();
 }
+
+/// A staged elements act is judged by its own engine (DECISIONS 31): the water drawn and poured and the fire
+/// put out are no things of the facts, so the core refuses these plans. What fire and water do is left to the
+/// ports: the core outcome sets no state beside them and lays no fuel anywhere. Only the vessel that was
+/// carried goes where it was brought, and a worn shirt that dries is not taken in the hand.
+#[test]
+fn a_staged_elements_act_passes_the_core_judge_and_leaves_the_states_to_the_ports() {
+    use we_acts::outcome::MoveTo;
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_contracts::acts::RoleFill;
+    use we_contracts::scales::Role;
+    let fam = MaterialFamily::elements().unwrap().with_root(Stream::root(WorldSeed(5)));
+    let cat = crate::family::catalog(std::slice::from_ref(&fam)).unwrap();
+    let mut reg = Families::new();
+    reg.register(&fam).unwrap();
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+    let (here, there) = (TargetRef::Place(PlaceId(3)), TargetRef::Place(PlaceId(8)));
+    let thing = |props: &[&str], held: bool| EntityFacts { held, ..we_acts::entity(EntityKind::Thing, props) };
+    let facts = gen_facts()
+        .with_entity(item(1), thing(&["grabbable", "container"], true))
+        .with_entity(item(2), thing(&["grabbable", "flammable"], true))
+        .with_entity(item(3), thing(&["grabbable", "fire_starter"], true))
+        .with_entity(item(4), thing(&["grabbable", "wearable", "worn", "wet"], false))
+        .with_entity(there.clone(), we_acts::entity(EntityKind::Place, &[]));
+
+    let mut base = elements::ElFacts::human(me());
+    base.at = Some(here.clone());
+    base.water_near = Some("well".into());
+    let mut pot = elements::ElItem::of(item(1), "small_pot", Some("container"), 0.8);
+    (pot.cap_kg, pot.fill_water_kg) = (Some(1.5), Some(1.0));
+    let mut with_pot = base.clone();
+    with_pot.held.push(pot);
+    let mut at_fire = with_pot.clone();
+    at_fire.fires.push(elements::ElFire { id: here, lit: true, smoulder: false, dist_m: Some(0.0) });
+    let mut wood = base.clone();
+    wood.held = vec![elements::ElItem::of(item(2), "firewood", None, 1.0), elements::ElItem::of(item(3), "flint_steel", None, 0.1)];
+    let mut shirt = elements::ElItem::of(item(4), "shirt", Some("clothing"), 0.3);
+    (shirt.wet, shirt.worn) = (true, true);
+    let mut in_shirt = at_fire.clone();
+    in_shirt.near.push(shirt);
+
+    let mut store = ActsStore::new();
+    let mut ids = we_core::id::IdAlloc::default();
+    for (class, typed, role, refused_unstaged) in [
+        ("el.pour", with_pot.clone(), Some((Role::Instrument, item(1))), true),
+        ("el.draw_water", with_pot.clone(), Some((Role::Destination, item(1))), true),
+        ("el.extinguish", at_fire, Some((Role::Instrument, item(1))), true),
+        ("el.kindle", wood, None, false),
+        ("el.carry_water", with_pot, Some((Role::Destination, there.clone())), false),
+        ("el.dry", in_shirt, None, false),
+    ] {
+        let roles = role.iter().map(|(r, id)| (*r, RoleFill::Entity(id.clone()))).collect();
+        let frame = ActFrame { cls: cls(class), lemma: None, roles, unbound: vec![], source: FrameSource::Free };
+        if refused_unstaged {
+            let rep = store.attempt(&ctx, &mut ids, me(), &facts, &frame);
+            assert!(!rep.ledger.ok, "{class}: without typed facts the core judge decides: {:?}", rep.ledger);
+        }
+        let mut own = elements::ElFrame::new(class);
+        own.roles.extend(role.iter().map(|(r, id)| (r.key().to_string(), id.clone())));
+        fam.stage(&cls(class), Typed::Elements { frame: own, facts: typed }).unwrap();
+        let filled = fam.prebind(&cat, &frame, me(), &facts);
+        let rep = store.attempt(&ctx, &mut ids, me(), &facts, &filled);
+        assert!(rep.ledger.ok, "{class}: {:?}", rep.ledger);
+        let ported = fam.drain_residue().iter().flat_map(|r| &r.effects).any(|e| matches!(e, MatEffect::Port(_)));
+        assert!(ported, "{class}: no port is called");
+        assert!(!rep.effects.iter().any(|e| matches!(e, ActEffect::StateChange { .. } | ActEffect::Made { .. })), "{class}: {:?}", rep.effects);
+        let moved: Vec<_> = rep.effects.iter().filter_map(|e| if let ActEffect::MoveEntity { entity, to } = e { Some((entity, to)) } else { None }).collect();
+        if class == "el.carry_water" {
+            assert_eq!(moved.last(), Some(&(&item(1), &MoveTo::At(there.clone()))), "{moved:?}");
+        } else {
+            assert!(moved.is_empty(), "{class}: {moved:?}");
+        }
+        if class == "el.dry" {
+            assert!(!rep.effects.iter().any(|e| matches!(e, ActEffect::Hold { .. })), "{:?}", rep.effects);
+        }
+    }
+}

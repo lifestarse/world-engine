@@ -7,13 +7,20 @@
 //!
 //! Families staged: food, craft, body care, trades and the field work of land/animals (its land
 //! store is the family state of `WorldState.acts`, saved with the world and ticked by the day
-//! upkeep, see `land_typed`). Elements (water, ice, ground, fires and air of a place) are not.
+//! upkeep, see `land_typed`) and elements (`super::elements_typed`).
+//!
+//! The fire an act lit at a place (`ElementStore.fires`) is a fire for every family: it cooks, it
+//! heats craft work, and the core steps that need a fire at the place find it. The hearths and
+//! lamps a scene derives for a room (`hearths::derive`) are not in the world state, and neither
+//! are ovens and forges: indoors an act that lacks a fire is not staged (`NO_HEARTH`). Outdoors
+//! there is no such fire, so there the act is staged and refused.
 //!
 //! Rule of this module: an act is staged only when the world holds every fact the typed engine
 //! reads for it, or when the engine reads a missing fact as unknown (body care and trades:
-//! "absent = unknown, never forbids"). A fact the world does not model (a hearth, a milk animal,
-//! lactation, a food the food table does not know) is never guessed: the act then takes the
+//! "absent = unknown, never forbids"). A fact the world does not model (a derived hearth, a milk
+//! animal, lactation, a food the food table does not know) is never guessed: the act then takes the
 //! generic path as before and the reason is recorded as a gap (`world.acts.typed`).
+use super::elements::ActFire;
 use super::residue::Staged;
 use crate::engine::Engine;
 use std::collections::BTreeMap;
@@ -31,6 +38,19 @@ use we_core::record::EventStore;
 
 /// Why an act was not staged (the detail of the `world.acts.typed` gap).
 pub(crate) type NotStaged = String;
+
+/// Why an act that lacks a fire is not staged indoors.
+pub(crate) const NO_HEARTH: &str =
+    "no fire that an act lit burns here, and the hearth and lamps a scene derives for a room (hearths::derive) and the ovens and forges of a building are not in the world state";
+
+/// The key of an act-made fire in the heat tables of the food and craft families.
+const ACT_FIRE: &str = "campfire";
+
+/// Whether the place may have a fire the world does not know: a building may, open ground has only
+/// what acts lit there. An actor on the way is at no place, and his camp is not known either.
+pub(crate) fn fires_unknown(facts: &Facts) -> bool {
+    facts.place.indoors || facts.place.id.is_none()
+}
 
 /// \[NEW\] \[unverified\] Outdoor light from which a dry place counts as sunlit for the food
 /// family (sun drying), lx: full daylight; an overcast day gives 1 000 to 2 000 lx.
@@ -175,7 +195,8 @@ impl<S: EventStore> Engine<S> {
     /// family adapter for the next attempt of the actor (`MaterialFamily::stage`,
     /// `SocialFamily::stage`); the roles a material engine binds are copied into the frame
     /// (`MaterialFamily::prebind`). An act the world cannot give typed
-    /// facts for is left to the generic path and the reason recorded as a gap.
+    /// facts for is left to the generic path and the reason recorded as a gap. `facts` are those of
+    /// `act_facts`, which burns the fires acts lit down to now.
     pub(crate) fn stage_act(
         &mut self,
         reg: &super::FamilyRegistry,
@@ -302,6 +323,11 @@ impl<S: EventStore> Engine<S> {
         self.lux_at(site, self.st.whereabouts.place_of(ActorId::Person(person)))
     }
 
+    /// The fire an act lit at a place, while it burns with a flame.
+    pub(crate) fn lit_fire_at(&self, place: Option<PlaceId>) -> Option<&ActFire> {
+        self.acts_ext.elements.fires.get(&place?).filter(|f| f.source.lit && f.burning())
+    }
+
     /// Is the place open water (the water place of a site)?
     pub(crate) fn place_is_water(&self, person: PersonId, place: Option<PlaceId>) -> bool {
         let Some(here) = place else { return false };
@@ -314,7 +340,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Typed facts of a food act (s12 3.1.1): the actor from the body facts, the things from
     /// the world items the act sees (food state, tool row, where, mass, owner), the place from
-    /// the weather, the light and the place graph.
+    /// the weather, the light and the place graph, the heat from the lit things and the fire an act
+    /// lit there.
     pub(crate) fn food_typed(
         &self,
         person: PersonId,
@@ -385,11 +412,15 @@ impl<S: EventStore> Engine<S> {
                 owner: it.owner,
             });
         }
-        if !c.need.heat.is_empty() && heat.is_empty() {
-            return Err(format!("food.{cls}: hearths and fires of a place are not modelled"));
-        }
         let indoors = facts.place.indoors;
         let here = facts.place.id;
+        if self.lit_fire_at(here).is_some() {
+            heat.push(food::HeatSrc { kind: ACT_FIRE.to_string(), lit: true });
+        }
+        let serves = |h: &food::HeatSrc| d.tools.heat_modes.get(&h.kind).is_some_and(|modes| modes.iter().any(|m| c.need.heat.contains(m)));
+        if !c.need.heat.is_empty() && !heat.iter().any(serves) && fires_unknown(facts) {
+            return Err(format!("food.{cls}: {NO_HEARTH}"));
+        }
         let (air_c, rh_pct) = self.act_air(person, indoors).map_err(|why| format!("food.{cls}: {why}"))?;
         let Some(lux) = self.act_lux(person) else {
             return Err(format!("food.{cls}: the light is unknown"));
@@ -460,7 +491,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Typed facts of a craft act (s12 3.3.1): the actor from the body (hand fitness and lifting
     /// strength scaled from the family's reference human by the body capacities), the things in
-    /// reach from the item records, the place from the light, the place graph and the lit things.
+    /// reach from the item records, the place from the light, the place graph, the lit things and the
+    /// fire an act lit there.
     pub(crate) fn craft_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts) -> Result<Typed, NotStaged> {
         use we_acts_material::craft::{self, CraftActor, CraftFacts, CraftFrame, CraftPlace, CraftThing};
         if !craft::data().actions.classes.contains_key(cls) {
@@ -490,7 +522,7 @@ impl<S: EventStore> Engine<S> {
         a.exhausted = b.tired.min(4);
         a.skill = facts.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
         let mut cf = CraftFacts::new(a);
-        let mut heat: Option<f64> = None;
+        let mut heat = self.lit_fire_at(facts.place.id).and_then(|_| CraftPlace::heat_of(ACT_FIRE));
         let mut bellows = false;
         for s in self.seen_items(facts) {
             if !s.facts.reach {
@@ -531,11 +563,11 @@ impl<S: EventStore> Engine<S> {
         frame.patient = role_entity(af, Role::Patient);
         frame.instrument = role_entity(af, Role::Instrument);
         frame.material = role_entity(af, Role::Material).into_iter().collect();
-        // Heat of a place (a hearth, a forge of a smithy) is not in the world: an act that needs
-        // more heat than the lit things in reach give is left to the generic path, not refused.
+        // The hearth or the forge of a building is not in the world: an act that needs more heat than
+        // the lit things in reach and the fire an act lit here give is left to the generic path there.
         if let Err(r) = craft::judge(&frame, &cf) {
-            if r.code == "place.no_heat" && heat.is_none() {
-                return Err(format!("craft.{cls}: hearths and forges of a place are not modelled"));
+            if matches!(r.code.as_str(), "place.no_heat" | "place.heat_low") && fires_unknown(facts) {
+                return Err(format!("craft.{cls}: {NO_HEARTH}"));
             }
         }
         Ok(Typed::Craft { frame, facts: cf })
@@ -726,9 +758,7 @@ impl<S: EventStore> Engine<S> {
             k::CRAFT => self.craft_typed(person, cls, af, facts),
             k::BODY_CARE => self.body_care_typed(person, cls, af, facts, step_s),
             k::TRADES => self.trades_typed(person, cls, af, facts, step_s),
-            // The element engine reads the water, ice, snow and ground of a place, its fires and
-            // its air supply, none of which the world models.
-            k::ELEMENTS => Err(format!("elements.{cls}: water, ice, ground, fires and air of a place are not modelled")),
+            k::ELEMENTS => self.elements_typed(person, cls, af, facts, step_s),
             k::LAND => self.land_typed(person, class_key(&af.cls, LAND_NS), af, facts, step_s),
             other => Err(format!("{other}: typed facts of this family are not built")),
         }

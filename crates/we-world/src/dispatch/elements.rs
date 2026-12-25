@@ -8,7 +8,8 @@
 //! holds it below pyrolysis.
 //!
 //! `WorldPorts` serves the port calls of the elements family over that store. The engine burns the store to
-//! the minute of the act (`ElementStore::burn_to`), builds a `PortView` of what each actor has around, routes
+//! the minute of the act (`ElementStore::burn_to`), builds a `PortView` of what each actor has around at each
+//! place he worked at, routes
 //! the calls, takes the store back and applies the `ElementChange`s to the things the world owns.
 //!
 //! What a call does follows from its grade; nothing is rolled here. A full grade does the whole work, a
@@ -210,9 +211,9 @@ impl ElementStore {
     }
 
     /// Burns every fire down to `minute`, one whole minute at a time, so the result does not depend on how
-    /// the time is split. `rain_mm_h(place, minute)` is the rain that falls on the fire of a place; None: no
-    /// open sky above it, or the weather is not known. Rain that puts out an open flame in a scene does so
-    /// here. A burnt-out fire is dropped; one that rain put out stays as a stack that can be lit again.
+    /// the time is split. `rain_mm_h(place, minute)` is the rain that falls on the fire of a place, 0 under a
+    /// roof; None: not known, and the fire burns on as in the dry (the caller records it). Rain that puts out
+    /// an open flame in a scene does so here. A burnt-out fire is dropped; one that rain put out stays as a stack that can be lit again.
     pub fn burn_to(&mut self, minute: i64, rain_mm_h: &mut dyn FnMut(PlaceId, i64) -> Option<f64>) {
         if !self.any_burning() {
             return;
@@ -346,9 +347,10 @@ pub enum ElementChange {
 pub struct WorldPorts {
     /// Burnt to `minute` by the engine.
     pub store: ElementStore,
-    /// One view per actor that may call; a call of anybody else fails with `no_env`. The ports keep the
-    /// views in step with their own changes, so the calls of one pass cannot use a thing twice.
-    pub views: BTreeMap<ActorId, PortView>,
+    /// One view per actor that may call and place of his calls (`view_key`); any other call fails with
+    /// `no_env`. The ports keep the views in step with their own changes, so the calls of one pass cannot
+    /// use a thing twice.
+    pub views: BTreeMap<ViewKey, PortView>,
     pub minute: i64,
     pub changes: Vec<ElementChange>,
 }
@@ -448,12 +450,21 @@ fn first(v: &PortView, fits: impl Fn(ItemId, &PortItem) -> bool) -> Option<(Item
     v.items.iter().map(|(i, it)| (*i, it)).find(|(i, it)| fits(*i, it))
 }
 
+/// An actor and the place his calls carry; None: they carry none.
+pub type ViewKey = (ActorId, Option<PlaceId>);
+
+/// The view a call is served from. The acts of one actor at two places can land in the same pass.
+fn view_key(c: &PortCall) -> ViewKey {
+    let place = match &c.place {
+        Some(TargetRef::Place(p)) => Some(*p),
+        _ => None,
+    };
+    (c.actor, place)
+}
+
 /// The place where the act was done.
 fn act_place(c: &PortCall, v: &PortView) -> Result<PlaceId, &'static str> {
-    match &c.place {
-        Some(TargetRef::Place(p)) => Ok(*p),
-        _ => v.place.ok_or(NO_PLACE),
-    }
+    view_key(c).1.or(v.place).ok_or(NO_PLACE)
 }
 
 /// The place a role names, else the one of the act.
@@ -504,9 +515,9 @@ fn quench_kg(f: &ActFire, water_c: f64, boil_c: f64) -> Result<f64, &'static str
 }
 
 impl WorldPorts {
-    /// The view of an actor; numbers that are not finite are facts nobody knows.
-    fn view(&self, a: ActorId) -> Result<PortView, &'static str> {
-        let v = self.views.get(&a).ok_or(NO_ENV)?;
+    /// The view of a call; numbers that are not finite are facts nobody knows.
+    fn view(&self, c: &PortCall) -> Result<PortView, &'static str> {
+        let v = self.views.get(&view_key(c)).ok_or(NO_ENV)?;
         let known = [v.air_c, v.humidity, v.rain_mm_h, v.boil_c].iter().all(|x| x.is_finite());
         if known {
             Ok(v.clone())
@@ -1124,7 +1135,7 @@ impl WorldPorts {
     }
 
     fn serve(&mut self, c: &PortCall) -> Done {
-        let v = &self.view(c.actor)?;
+        let v = &self.view(c)?;
         let g = grade(c)?;
         match c.port.as_str() {
             "fire.kindle" | "fire.set" => self.ignite(c, v, g),
@@ -1208,37 +1219,48 @@ const OTHER_STATE: &str = "the one state of the thing says something else";
 const HALF_DRY: &str = "the record holds no partial wetness";
 
 impl<S: EventStore> Engine<S> {
-    /// Burns the fires that acts lit down to `at`, under the rain of their places.
+    /// Burns the fires that acts lit down to `at`, under the rain of their places. A fire whose rain is
+    /// not known burns on, and its place is the gap `world.acts.weather`.
     pub(super) fn burn_elements(&mut self, at: Instant) {
         let mut store = std::mem::take(&mut self.acts_ext.elements);
-        store.burn_to(at.minute().0, &mut |place, minute| self.rain_on(place, minute));
+        let mut unknown = BTreeSet::new();
+        store.burn_to(at.minute().0, &mut |place, minute| {
+            let rain = self.rain_on(place, minute);
+            if rain.is_none() {
+                unknown.insert(place);
+            }
+            rain
+        });
         self.acts_ext.elements = store;
+        for place in unknown {
+            self.gap("world.acts.weather", format!("{place:?}: the rain on its fire is unknown, taken as none"));
+        }
     }
 
-    /// Rain on the ground of a place, mm/h; None indoors, in no site's graph or with the weather unknown.
+    /// Rain on the ground of a place, mm/h: none indoors; None in no site's graph or with the weather unknown.
     fn rain_on(&self, place: PlaceId, minute: i64) -> Option<f64> {
         let (site, g) = self.graphs.iter().find(|(_, g)| g.place(place).is_some())?;
         if g.indoors(place) {
-            return None;
+            return Some(0.0);
         }
         let s = self.st.sites.get(*site)?;
         Some(self.or.weather.as_ref()?.at(s.lat, s.lon, Instant::at_minute(minute))?.precip_mm_h)
     }
 
     /// The ports for the calls of one routing pass, over the store burnt down to `at`; the store goes back
-    /// with `settle_elements`. None: nothing is called. An actor whose surroundings are unknown has no
-    /// view: the reason is a gap and his calls fail with `no_env`.
+    /// with `settle_elements`. None: nothing is called. An actor whose surroundings at a place are unknown
+    /// has no view there: the reason is a gap and his calls from there fail with `no_env`.
     pub(super) fn element_ports(&mut self, calls: &[PortCall], at: Instant) -> Option<WorldPorts> {
         if calls.is_empty() {
             return None;
         }
         self.burn_elements(at);
         let mut views = BTreeMap::new();
-        for a in calls.iter().map(|c| c.actor).collect::<BTreeSet<ActorId>>() {
-            let own: Vec<&PortCall> = calls.iter().filter(|c| c.actor == a).collect();
-            match self.port_view(a, &own, at) {
+        for key in calls.iter().map(view_key).collect::<BTreeSet<ViewKey>>() {
+            let own: Vec<&PortCall> = calls.iter().filter(|c| view_key(c) == key).collect();
+            match self.port_view(key, &own, at) {
                 Ok(v) => {
-                    views.insert(a, v);
+                    views.insert(key, v);
                 }
                 Err(why) => self.gap("world.acts.port", why),
             }
@@ -1246,22 +1268,13 @@ impl<S: EventStore> Engine<S> {
         Some(WorldPorts { store: std::mem::take(&mut self.acts_ext.elements), views, minute: at.minute().0, changes: Vec::new() })
     }
 
-    /// What a person has around where the act was done: the air there, and the things on him or lying
-    /// there that a call names.
-    fn port_view(&mut self, a: ActorId, calls: &[&PortCall], at: Instant) -> Result<PortView, String> {
+    /// What a person has around where the act was done (where he is now, when the calls carry no place):
+    /// the air there, the things on him, and the things lying there that a call names. A vessel he carried
+    /// away is by now where he brought it.
+    fn port_view(&mut self, (a, done_at): ViewKey, calls: &[&PortCall], at: Instant) -> Result<PortView, String> {
         let person = a.person().ok_or("the actor is not a person")?;
         let site = self.st.people.get(person).ok_or("the actor is not a person of the world")?.core.site;
-        let mut places: BTreeSet<PlaceId> = calls
-            .iter()
-            .filter_map(|c| match &c.place {
-                Some(TargetRef::Place(p)) => Some(*p),
-                _ => None,
-            })
-            .collect();
-        if places.len() > 1 {
-            return Err("acts of one person at two places land together".into());
-        }
-        let place = places.pop_first().or_else(|| self.st.whereabouts.place_of(a));
+        let place = done_at.or_else(|| self.st.whereabouts.place_of(a));
         let indoors = place.is_some_and(|p| self.graphs.get(&site).is_some_and(|g| g.indoors(p)));
         let (air_c, rh_pct) = self.act_air(person, indoors)?;
         let (outside, _) = we_sim::sky::outside_env(&self.st, &self.or, site, at).ok_or("the weather is unknown")?;
@@ -1269,11 +1282,17 @@ impl<S: EventStore> Engine<S> {
         let water_c = if water_source { self.source_water_c(site, at) } else { None };
         let p_bar = self.or.model.as_ref().map_or(BARE_PRESSURE_BAR, |m| m.planet.atmosphere.pressure_bar);
         let mut items: BTreeMap<ItemId, PortItem> = self.st.items.on(a).into_iter().map(|it| (it.id, port_item(it))).collect();
-        for t in calls.iter().flat_map(|c| c.roles.values()) {
-            let TargetRef::Item(id) = t else { continue };
-            let lies_here = |it: &&Item| matches!(&it.at, ItemAt::Place { holder, .. } if Some(*holder) == place);
-            if let Some(it) = self.st.items.get(*id).filter(lies_here) {
-                items.insert(*id, port_item(it));
+        for c in calls {
+            let to = c.roles.get("destination").filter(|_| c.port == "water.carry");
+            let at_hand = |it: &&Item| match &it.at {
+                ItemAt::Place { holder, .. } => Some(*holder) == place || to == Some(&TargetRef::Place(*holder)),
+                ItemAt::Person { holder, .. } => to == Some(&TargetRef::Actor(*holder)),
+            };
+            for t in c.roles.values() {
+                let TargetRef::Item(id) = t else { continue };
+                if let Some(it) = self.st.items.get(*id).filter(at_hand) {
+                    items.insert(*id, port_item(it));
+                }
             }
         }
         Ok(PortView {
@@ -1290,12 +1309,14 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Takes the store back from the ports, applies what the calls did to the things and bodies of the
-    /// world, and records as gaps the calls that failed (`class:port:reason`) and what no store holds.
+    /// world, and records as gaps the calls that failed (`class:port:reason`) and what no store holds. A
+    /// change of a thing that is gone by now is the gap `world.acts.late`, as for every other row.
     pub(super) fn settle_elements(&mut self, ports: WorldPorts, replies: &[(PortCall, PortReply)], at: Instant) {
         self.acts_ext.elements = ports.store;
         for c in &ports.changes {
             if let Err((what, why)) = self.apply_element(c, at) {
-                self.gap("world.acts.element", format!("{what}: {why}"));
+                let code = if why == GONE { "world.acts.late" } else { "world.acts.element" };
+                self.gap(code, format!("{what}: {why}"));
             }
         }
         for (call, r) in replies {
@@ -1401,6 +1422,10 @@ mod tests {
         ActorId::Person(PersonId(1))
     }
 
+    fn at_home() -> ViewKey {
+        (me(), Some(HOME))
+    }
+
     fn thing(spec: &str, kg: f64) -> PortItem {
         PortItem { spec: spec.into(), kg, cap_kg: None, lit: false, wet_kg: 0.0, fuel: false }
     }
@@ -1422,7 +1447,7 @@ mod tests {
     }
 
     fn ports() -> WorldPorts {
-        WorldPorts { store: ElementStore::default(), views: [(me(), view())].into_iter().collect(), minute: 100, changes: Vec::new() }
+        WorldPorts { store: ElementStore::default(), views: [(at_home(), view())].into_iter().collect(), minute: 100, changes: Vec::new() }
     }
 
     /// The call of the key step of a class.
@@ -1487,13 +1512,30 @@ mod tests {
         assert_eq!((f.source.kind, f.source.fuel_kg), (SourceKind::Campfire, 2.0));
         assert_eq!(p.store.burnt_to, Some(100));
         assert_eq!(p.changes, [ElementChange::FuelUsed { item: WOOD, kg: 2.0 }]);
-        assert_eq!(p.views[&me()].items[&WOOD].kg, 4.0, "the next call sees what is left");
+        assert_eq!(p.views[&at_home()].items[&WOOD].kg, 4.0, "the next call sees what is left");
 
         let feed = call("fire.feed", "el.feed", &[("patient", TargetRef::Item(WOOD)), ("destination", TargetRef::Place(HOME))]);
         assert!(p.call(&feed).ok);
         assert_eq!(p.store.fires[&HOME].source.fuel_kg, 6.0);
-        assert!(!p.views[&me()].items.contains_key(&WOOD));
+        assert!(!p.views[&at_home()].items.contains_key(&WOOD));
         assert_eq!(reason(&p.call(&feed)), Some(NO_ITEM));
+    }
+
+    /// Acts of one person at two places that land in one pass: each call is served from the view of its own
+    /// place, and what one uses up is gone from the other.
+    #[test]
+    fn the_calls_of_one_actor_from_two_places_have_a_view_each() {
+        let yard = PlaceId(8);
+        let mut p = ports();
+        p.views.insert((me(), Some(yard)), PortView { place: Some(yard), ..view() });
+        assert!(p.call(&kindle(2.0)).ok);
+        let there = PortCall { place: Some(TargetRef::Place(yard)), ..kindle(6.0) };
+        assert!(p.call(&there).ok);
+        assert_eq!(p.store.fires[&HOME].source.fuel_kg, 2.0);
+        assert_eq!(p.store.fires[&yard].source.fuel_kg, 4.0, "what the first left");
+        assert_eq!(reason(&p.call(&kindle(1.0))), Some(NO_ITEM));
+        let nowhere = PortCall { place: Some(TargetRef::Place(PlaceId(9))), ..kindle(1.0) };
+        assert_eq!(reason(&p.call(&nowhere)), Some(NO_ENV));
     }
 
     #[test]
@@ -1524,7 +1566,7 @@ mod tests {
     #[test]
     fn fuel_that_cannot_burn_is_no_fuel() {
         let mut p = ports();
-        p.views.get_mut(&me()).unwrap().items.get_mut(&WOOD).unwrap().wet_kg = 48.0; // 800 % of the dry mass
+        p.views.get_mut(&at_home()).unwrap().items.get_mut(&WOOD).unwrap().wet_kg = 48.0; // 800 % of the dry mass
         assert_eq!(reason(&p.call(&kindle(2.0))), Some(NO_FUEL));
         assert_eq!(reason(&p.call(&call("fire.set", "el.set_fire", &[("patient", TargetRef::Item(SHIRT))]))), Some(NO_FUEL));
         assert_eq!(reason(&p.call(&call("fire.set", "el.set_fire", &[("patient", TargetRef::Place(HOME))]))), Some(NO_FUEL));
@@ -1602,7 +1644,7 @@ mod tests {
     fn a_cover_smothers_and_a_partial_quench_leaves_embers() {
         let quench = call("fire.quench", "el.extinguish", &[]);
         let mut p = lit(5.0);
-        p.views.get_mut(&me()).unwrap().items.insert(ItemId(9), thing("blanket", 1.5));
+        p.views.get_mut(&at_home()).unwrap().items.insert(ItemId(9), thing("blanket", 1.5));
         assert!(p.call(&PortCall { grade: Some(ElGrade::Partial), ..quench.clone() }).ok);
         assert!(p.store.fires[&HOME].smoulder && p.store.burnt_to == Some(100));
         assert!(p.call(&quench).ok);
@@ -1702,7 +1744,7 @@ mod tests {
         // the safe flux on the 0.6 m2 of a 0.3 kg thing
         let want = CONTINUOUS_SAFE_KW_M2 * 1000.0 * 0.6 * 120.0 / 2_257_000.0;
         assert!((kg - want).abs() < 1e-9, "{kg} {want}");
-        assert!((p.views[&me()].items[&SHIRT].wet_kg - (0.2 - kg)).abs() < 1e-12);
+        assert!((p.views[&at_home()].items[&SHIRT].wet_kg - (0.2 - kg)).abs() < 1e-12);
     }
 
     #[test]
@@ -1755,10 +1797,10 @@ mod tests {
         assert_eq!(reason(&p.call(&call("water.carry", "el.carry_water", &[]))), Some(NO_WATER));
         let mut dig = call("water.dig", "el.dig_pit", &[]);
         dig.place = None;
-        p.views.get_mut(&me()).unwrap().place = None;
+        p.views.insert((me(), None), PortView { place: None, ..view() });
         assert_eq!(reason(&p.call(&dig)), Some(NO_PLACE));
         // a source whose temperature nobody knows is not given one
-        p.views.get_mut(&me()).unwrap().water_c = None;
+        p.views.get_mut(&at_home()).unwrap().water_c = None;
         assert_eq!(reason(&p.call(&call("water.draw", "el.draw_water", &[]))), Some(NO_ENV));
         assert_eq!(reason(&p.call(&PortCall { actor: ActorId::Person(PersonId(2)), ..kindle(1.0) })), Some(NO_ENV));
         assert!(p.store.is_empty() && p.changes.is_empty());
