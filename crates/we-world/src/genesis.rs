@@ -19,8 +19,7 @@ use we_contracts::polity::{MapLore, PolityQuery, SocietyFault, SocietyWorld};
 use we_contracts::ports::Society;
 use we_contracts::scales::Sex;
 use we_contracts::validate::Record;
-use we_contracts::world::LifeConfig;
-use we_contracts::world::{Biosphere, CosmicYear, HomeSetup, PoliticalMap, SpeciesProfile};
+use we_contracts::world::{Biosphere, CosmicYear, HomeSetup, LifeConfig, PoliticalMap, SpeciesProfile};
 use we_core::id::{ActorId, PersonId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Epoch, Instant, Minute};
@@ -28,8 +27,8 @@ use we_cosmos::assembly::{assemble, PlanetModel};
 use we_cosmos::life::service::LifeService;
 use we_cosmos::life::species::{is_template, HUMAN_ID};
 use we_cosmos::service::{CosmosConfig, PlanetCosmosService};
-use we_names::NameService;
 use we_cosmos::CosmosError;
+use we_names::NameService;
 use we_perception::knowledge::{Learn, Value};
 use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
@@ -311,7 +310,7 @@ fn first_home(
                 };
             }
             // A broken star map is not a bad year: no other year can mend it.
-            Err(SocietyFault::Targets(e)) => return Err(GenesisError::Cosmos(e)),
+            Err(e @ SocietyFault::Targets(_)) => return Err(GenesisError::Cosmos(e.to_string())),
             // The gifts come from the config, the same for every year.
             Err(e @ SocietyFault::Gift(_)) => return Err(GenesisError::Config(e.to_string())),
             Err(e @ SocietyFault::SpeciesMissing) => {
@@ -339,15 +338,17 @@ impl WeatherOracle for ConstWeather {
     }
 }
 
-/// The polity oracle of a genesis world (w1 3.5.1, 3.22.1). Two we-society models together:
-/// * the political map by calendar year (the same genesis history read at another year): which
-///   countries exist, their ids (the ids sites and persons carry) and their population;
+/// The polity oracle of a genesis world (w1 3.5.1, 3.22.1). Two queries of the `Society` port
+/// together, both under the world's tech (`SocietyWorld.tech`):
+/// * the political map by calendar year (`Society::genesis_map`: the same genesis history read at
+///   another year): which countries exist, their ids (the ids sites and persons carry) and their
+///   population;
 /// * the polity simulator of the genesis world (`Society::genesis_polity`), started at
 ///   the home year with the genesis map's people and run only forward (asking for an earlier year
 ///   rebuilds it, w1 3.22.1): army, wars, allies, conscription, guard, law code and food stock.
 ///
 /// The simulator numbers its own states; a map country is the state that owns its capital's cell
-/// in that year (`PolityWorld::state_of`). A war or alliance is reported against every map country
+/// in that year (`PolityQuery::state_of`). A war or alliance is reported against every map country
 /// whose capital lies in the other state; a state that holds no map capital has no map id and so
 /// cannot appear in `wars` / `allies`. Years before the home year are unavailable (None: the
 /// simulator does not run backwards and the caller records a gap), as is a country whose capital
@@ -419,7 +420,7 @@ impl MapPolity {
 }
 
 impl MapPolity {
-    fn world<'a>(&'a self, bio: &'a we_contracts::world::Biosphere) -> SocietyWorld<'a> {
+    fn world<'a>(&'a self, bio: &'a Biosphere) -> SocietyWorld<'a> {
         SocietyWorld { planet: &*self.model.surface, conditions: &self.model.conditions, biosphere: bio, tech: &self.tech }
     }
 
@@ -607,8 +608,8 @@ pub fn region_population(
 
 /// The cataclysm schedule of a planet world (ARCHITECTURE.md C1): the plain-number planet input
 /// through the typed adapter of we-hazards (requests/we-world.md 8), its regions peopled from the
-/// genesis map (REQ-COSMOS-10), and the tech epochs of the society's timeline (stubs:S16). What
-/// cannot be filled is a gap.
+/// genesis map (REQ-COSMOS-10), and the tech epochs of the society's timeline under `world_tech`,
+/// the `WorldConfig.tech` (`Society::genesis_tech`, stubs:S16). What cannot be filled is a gap.
 fn cataclysm_world(
     seed: WorldSeed,
     spec: &GenesisSpec,
@@ -1720,7 +1721,7 @@ mod tests {
         let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let society = SocietyEngine::new(cfg.tech.clone(), world_names()).with_targets(Arc::new(BrokenSky(asked.clone())));
         match first_home(model, &life, society, &spec, &cfg) {
-            Err(GenesisError::Cosmos(e)) => assert!(e.contains("the star map is torn"), "{e}"),
+            Err(GenesisError::Cosmos(e)) => assert_eq!(e, "space targets: the star map is torn"),
             Err(e) => panic!("not a cosmos error: {e}"),
             Ok(_) => panic!("a home under a broken star map"),
         }
@@ -1741,6 +1742,67 @@ mod tests {
             Err(e) => panic!("not a cosmos error: {e}"),
             Ok(_) => panic!("a home on a planet the life model refuses"),
         }
+    }
+
+    /// The epochs come from `WorldConfig.tech`, not from the tech the society engine was built with.
+    #[test]
+    fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
+        use we_contracts::genesis::TechTier;
+        let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), small_cfg());
+        let mut d = derive(seed, &spec, &cfg).unwrap();
+        // The species of the home, named, so that no other tech can move the lead to another one.
+        let spec = GenesisSpec { species: d.species, ..spec };
+        let from = d.year.floor() as i64;
+        let step = from + TECH_HORIZON_YEARS / 4;
+        // The engine's own tech has another step at another year.
+        let own = TechConfig::Schedule { initial: spec.tech, changes: vec![(step + 100, TechTier::Industrial)] };
+        d.society = Some(Arc::new(SocietyEngine::new(own, d.names.clone())));
+        let epochs_under = |tech: TechConfig| {
+            let cfg = EngineConfig { tech, ..cfg.clone() };
+            let (or, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+            let gaps: Vec<String> = gaps.into_iter().filter(|g| g.starts_with("world.cataclysm.tech")).collect();
+            (or.cataclysm.expect("a cataclysm schedule").state().tech, gaps)
+        };
+        let (got, gaps) = epochs_under(TechConfig::Schedule { initial: spec.tech, changes: vec![(step, TechTier::Modern)] });
+        assert!(gaps.is_empty(), "{gaps:?}");
+        let want = tech_epochs(&Epoch::new(d.start()), spec.tech, &[(step, TechTier::Modern)], from + TECH_HORIZON_YEARS).unwrap();
+        assert_eq!(got, want);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].warheads == 0 && got[1].warheads > 0, "{got:?}");
+        // A tech that contradicts the genesis tier is a gap, not the timeline of the engine's own tech.
+        let (got, gaps) = epochs_under(TechConfig::Schedule { initial: TechTier::Modern, changes: Vec::new() });
+        let fault = SocietyFault::TechMismatch { want: spec.tech, have: TechTier::Modern };
+        assert_eq!(gaps, vec![format!("world.cataclysm.tech:{fault}")]);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// truth:T3: the kin of the genesis household have the occupation of their home record, and a
+    /// known person without one gets none.
+    #[test]
+    fn known_people_bring_their_occupation_into_the_world() {
+        use we_contracts::keys::PropKey;
+        use we_contracts::world::{KnownPerson, RelationKey};
+        let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), small_cfg());
+        let mut d = derive(seed, &spec, &cfg).unwrap();
+        let home = d.home.as_mut().unwrap();
+        let settlement_id = home.city_id;
+        let brother = |id: u64, occupation: Option<&str>| KnownPerson {
+            person_id: PersonId(id),
+            name: format!("Brother {id}"),
+            relation: RelationKey::new("brother").unwrap(),
+            settlement_id,
+            city: "home".into(),
+            sex: Some(Sex::Male),
+            occupation: occupation.map(|o| PropKey::new(o).unwrap()),
+        };
+        home.people = vec![brother(11, Some("weaver")), brother(12, None)];
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let occupation = |id: u64| {
+            let pid = we_sim::det::person_id(seed, &format!("genesis.kin.{id}"));
+            st.people.get(pid).expect("a known person is in the world").core.occupation.as_deref()
+        };
+        assert_eq!((occupation(11), occupation(12)), (Some("weaver"), None));
     }
 
     /// What was asked of a target provider, and what it answered.

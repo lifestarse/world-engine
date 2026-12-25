@@ -111,7 +111,8 @@ impl From<SocietyError> for SocietyFault {
             SocietyError::HistoryUnavailable(w) => SocietyFault::HistoryUnavailable(w.to_string()),
             SocietyError::Household(p) => SocietyFault::Household(p.to_string()),
             SocietyError::Planet(p) => SocietyFault::Planet(p),
-            SocietyError::Targets(t) => SocietyFault::Targets(t.to_string()),
+            // The bare reason: both error types put "space targets" in front of it.
+            SocietyError::Targets(t) => SocietyFault::Targets(t.0),
             SocietyError::NoTargetProvider => SocietyFault::NoTargetProvider,
         }
     }
@@ -159,6 +160,12 @@ fn tier_key(s: &str) -> TierKey {
 }
 fn prop(s: &str) -> PropKey {
     PropKey::new(s).unwrap_or_else(|_| unreachable!("static prop key"))
+}
+
+/// A key drawn from the built-in household pack (F.5) as a contract key. A key the contract refuses is a
+/// fault of the pack, never replaced or dropped.
+fn pack_key<K: TryFrom<String>>(key: &str) -> Result<K, crate::household::PackError> {
+    K::try_from(key.to_string()).map_err(|_| crate::household::PackError::BadKey { pack: crate::household::HouseholdPack::builtin().name.clone(), key: key.to_string() })
 }
 
 /// polity_seed: 48 bits of (seed, planet, path, epoch).
@@ -977,7 +984,7 @@ impl SocietyEngine {
                     let reasons = lore.site_reasons.get(&at.settlement_id).ok_or(SocietyError::UnknownSettlement)?;
                     let town = if p.away.is_some() { at.urban > at.rural } else { in_town };
                     let job = crate::household::person_job(seed, id, tier, tier_of(at.urban).rank(), town, reasons)?;
-                    Some(PropKey::new(job.as_str()).map_err(|_| crate::household::PackError::BadKey { pack: "builtin".into(), key: job.clone() })?)
+                    Some(pack_key(&job)?)
                 } else {
                     None
                 };
@@ -1001,15 +1008,15 @@ impl SocietyEngine {
             city_id: home.settlement_id,
             city_kind: tier_key(details.place_kind),
             housing: prop(details.housing),
-            occupation: PropKey::new(details.occupation.as_str()).unwrap_or_else(|_| prop("worker")),
-            workplace: PropKey::new(details.workplace.as_str()).unwrap_or_else(|_| prop("workplace")),
+            occupation: pack_key(&details.occupation)?,
+            workplace: pack_key(&details.workplace)?,
             address,
             currency: CurrencyKey::new(format!("currency.{}", home.country_id.map_or(0, |c| c.0))).unwrap_or_else(|_| unreachable!("dotted key")),
             monthly_income: Money(details.income),
             monthly_rent: Money(details.rent),
             savings: Money(details.savings),
             people,
-            belongings: details.belongings.iter().filter_map(|g| GoodId::new(g.as_str()).ok()).collect(),
+            belongings: details.belongings.iter().map(|g| pack_key::<GoodId>(g)).collect::<Result<Vec<_>, _>>()?,
             point,
         };
         Ok((map, setup, lore))
@@ -1257,6 +1264,17 @@ pub(crate) mod tests {
         assert!(matches!(world(&engine(cfg(true))), Err(SocietyError::NoTargetProvider)));
         assert!(matches!(engine(cfg(true)).try_political_map(&h, &c, &b, CosmicYear(Y), &[]), Err(SocietyError::NoTargetProvider)));
         assert!(matches!(world(&engine(cfg(true)).with_targets(Arc::new(Broken))), Err(SocietyError::Targets(e)) if e.0 == "no sky"));
+        // The port reports both, for the tech of the world that is asked about (the engine's own has no
+        // space branch).
+        let on = cfg(true);
+        let asked = port(&h, &c, &b, &on);
+        let spec = GenesisSpec::default();
+        let no_sky = SocietyFault::Targets("no sky".into());
+        for (e, want) in [(engine(TechConfig::default()), SocietyFault::NoTargetProvider), (engine(TechConfig::default()).with_targets(Arc::new(Broken)), no_sky.clone())] {
+            assert_eq!(e.political_map(&asked, CosmicYear(Y), &[]).unwrap_err(), want);
+            assert_eq!(e.genesis_home(&asked, &spec, CosmicYear(Y), None).unwrap_err(), want);
+        }
+        assert_eq!(no_sky.to_string(), "space targets: no sky");
         // The branch is off by default: no provider is asked.
         let counted = Arc::new(Counted::default());
         assert!(world(&engine(cfg(false)).with_targets(counted.clone())).is_ok());
@@ -1692,36 +1710,124 @@ pub(crate) mod tests {
         assert_eq!(e.coexistence(&port(&h, &c, &b, &bronze), CosmicYear(Y), &[]).unwrap_err(), SocietyFault::GenesisBiosphere);
     }
 
-    /// truth:T3: the working relatives of a genesis home carry an occupation of a job row open where
-    /// they live; children and grandparents carry none.
+    /// requests we-society 3: columns the planet gets wrong are refused through the port, not patched up,
+    /// and the refusal is not remembered for the planet.
     #[test]
-    fn known_people_of_a_home_have_occupations() {
+    fn the_port_refuses_a_planet_with_broken_columns() {
+        use we_contracts::world::{CellInfo, PlanetCard, PlanetColumns, RefineLevel, RefinedPatch, SurfaceSample};
+        /// The test planet with the given columns.
+        struct WithColumns<'a>(&'a SurfaceHandle, PlanetColumns);
+        impl PlanetHandle for WithColumns<'_> {
+            fn card(&self) -> PlanetCard {
+                PlanetHandle::card(self.0)
+            }
+            fn cell(&self, i: CellId) -> Option<CellInfo> {
+                PlanetHandle::cell(self.0, i)
+            }
+            fn nearest(&self, lat: f64, lon: f64) -> CellId {
+                PlanetHandle::nearest(self.0, lat, lon)
+            }
+            fn sample(&self, lat: f64, lon: f64) -> SurfaceSample {
+                PlanetHandle::sample(self.0, lat, lon)
+            }
+            fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch {
+                PlanetHandle::refine(self.0, lat, lon, level, n)
+            }
+            fn columns(&self) -> PlanetColumns {
+                self.1.clone()
+            }
+            fn fingerprint(&self) -> we_core::canon::Hash128 {
+                PlanetHandle::fingerprint(self.0)
+            }
+        }
         let h = handle();
         let c = conditions(&h);
         let b = biosphere(&c, false);
+        let tech = TechConfig::default();
+        let spec = GenesisSpec::default();
         let e = engine(TechConfig::default());
-        let pack = crate::household::HouseholdPack::builtin();
-        let mut working = 0;
-        for tier in [TechTier::Neolithic, TechTier::Medieval, TechTier::Modern] {
+        let whole = WithColumns(&h, PlanetHandle::columns(&h));
+        let mut short = WithColumns(&h, PlanetHandle::columns(&h));
+        short.1.iron.pop();
+        let w = SocietyWorld { planet: &short, conditions: &c, biosphere: &b, tech: &tech };
+        let faults = [
+            e.political_map(&w, CosmicYear(Y), &[]).err(),
+            e.genesis_home(&w, &spec, CosmicYear(Y), None).err(),
+            e.genesis_map(&w, &spec, CosmicYear(Y), CosmicYear(Y)).err(),
+            e.genesis_tech(&w, &spec, CosmicYear(Y), Y as i64 + 100).err(),
+            e.polity(&w, CosmicYear(Y), &[]).err(),
+            e.genesis_polity(&w, &spec, CosmicYear(Y)).err(),
+            e.coexistence(&w, CosmicYear(Y), &[]).err(),
+        ];
+        for (i, f) in faults.iter().enumerate() {
+            assert!(matches!(f, Some(SocietyFault::Planet(why)) if why.contains("one entry per cell in every column")), "query {i}: {f:?}");
+        }
+        assert_eq!(e.genesis_tech(&SocietyWorld { planet: &whole, ..w }, &spec, CosmicYear(Y), Y as i64 + 100), Ok((spec.tech, vec![])));
+    }
+
+    /// F.5: a key of the household pack that is no contract key is a fault of the pack for the head, the
+    /// relatives and the belongings alike. (The engine always draws from the built-in pack, whose keys are
+    /// valid, so the rule itself is tested.)
+    #[test]
+    fn a_bad_key_of_the_household_pack_is_refused() {
+        use crate::household::PackError;
+        assert_eq!(pack_key::<PropKey>("salt_boiler"), Ok(prop("salt_boiler")));
+        for bad in ["Smith", "salt boiler", ""] {
+            let fault = PackError::BadKey { pack: "builtin".into(), key: bad.into() };
+            assert_eq!(pack_key::<PropKey>(bad), Err(fault.clone()));
+            assert_eq!(pack_key::<GoodId>(bad), Err(fault.clone()));
+            assert_eq!(SocietyFault::from(SocietyError::from(fault.clone())), SocietyFault::Household(fault.to_string()));
+        }
+    }
+
+    /// truth:T3: the working relatives of a genesis home carry the job drawn for them from the rows open
+    /// where they live (the reasons of the lore, the rank of the urban population, the town flag);
+    /// children and grandparents carry none.
+    #[test]
+    fn known_people_of_a_home_have_occupations() {
+        use crate::household::{person_job, relative_works, HouseholdPack};
+        let h = handle();
+        let base = conditions(&h);
+        let e = engine(TechConfig::default());
+        let tiers = [TechTier::Neolithic, TechTier::Medieval, TechTier::Modern].map(|tier| (11, Y, tier));
+        // More homes, soon after the minds arrive (the shortest history), until each wrong argument below
+        // would have been noticed.
+        let more = (1..=24).map(|seed| (seed, 4.0e9 + 50.0, TechTier::Medieval));
+        let mut noticed = [0usize; 4];
+        for (n, (seed, year, tier)) in tiers.into_iter().chain(more).enumerate() {
+            if n >= tiers.len() && noticed.iter().all(|k| *k > 0) {
+                break;
+            }
+            let c = PlanetConditions { planet: PlanetRef { seed: WorldSeed(seed), ..base.planet.clone() }, ..base.clone() };
+            let b = biosphere(&c, false);
             let spec = GenesisSpec { tech: tier, ..Default::default() };
-            let (map, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+            let (map, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(year)).unwrap();
+            let place = |id: SiteId| {
+                let at = map.settlements.iter().find(|s| s.settlement_id == id).unwrap();
+                (at, tier_of(at.urban).rank(), lore.site_reasons[&id].as_slice())
+            };
+            let (_, home_rank, home_reasons) = place(home.city_id);
+            let job = |k: &KnownPerson, rank: usize, town: bool, reasons: &[Reason]| person_job(polity_seed(&c, &b), k.person_id, tier.index() as u8, rank, town, reasons).unwrap();
             for k in &home.people {
-                let works = crate::household::relative_works(k.relation.as_str());
-                assert_eq!(k.occupation.is_some(), works, "{tier:?} {}: {:?}", k.relation.as_str(), k.occupation);
-                if let Some(o) = &k.occupation {
-                    working += 1;
-                    let at = map.settlements.iter().find(|s| s.settlement_id == k.settlement_id).unwrap();
-                    // In the home settlement the household's own town flag decides, and the record does not
-                    // keep it; in a neighbour settlement the larger part of the people does.
-                    let towns = if k.settlement_id == home.city_id { vec![false, true] } else { vec![at.urban > at.rural] };
-                    let rows = |town: bool| pack.job_rows(tier.index() as u8, tier_of(at.urban).rank(), town, &lore.site_reasons[&k.settlement_id]);
-                    let open: Vec<&str> = towns.into_iter().flat_map(rows).map(|(j, _)| j.occupation.as_str()).collect();
-                    assert!(open.contains(&o.as_str()), "{tier:?}: {o:?} is not a job open in {} ({open:?})", at.name);
+                let relation = k.relation.as_str();
+                assert_eq!(k.occupation.is_some(), relative_works(relation), "{tier:?} {relation}: {:?}", k.occupation);
+                let Some(o) = &k.occupation else { continue };
+                let (at, rank, reasons) = place(k.settlement_id);
+                // At home the household's own flag, which the kind of the home place tells; elsewhere the
+                // larger part of the people.
+                let town = if k.settlement_id == home.city_id { !matches!(home.city_kind.as_str(), "suburb" | "countryside") } else { at.urban > at.rural };
+                let open: Vec<&str> = HouseholdPack::builtin().job_rows(tier.index() as u8, rank, town, reasons).into_iter().map(|(j, _)| j.occupation.as_str()).collect();
+                assert!(open.contains(&o.as_str()), "{tier:?} {relation}: {o:?} is not a job open in {} ({open:?})", at.name);
+                assert_eq!(o.as_str(), job(k, rank, town, reasons), "seed {seed} {tier:?} {relation} in {}", at.name);
+                let wrong = [job(k, 0, town, reasons), job(k, rank, town, &[]), job(k, rank, !town, reasons), job(k, home_rank, town, home_reasons)];
+                for (seen, w) in noticed.iter_mut().zip(&wrong) {
+                    *seen += usize::from(w.as_str() != o.as_str());
                 }
             }
-            assert_eq!(e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap().1, home, "deterministic");
+            if n < tiers.len() {
+                assert_eq!(e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(year)).unwrap().1, home, "deterministic");
+            }
         }
-        assert!(working > 0, "some relative works");
+        assert!(noticed.iter().all(|k| *k > 0), "people whose job tells a wrong rank, reasons, town flag, place: {noticed:?}");
     }
 }
-
