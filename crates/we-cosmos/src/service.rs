@@ -135,7 +135,7 @@ fn boundary_of(b: we_planet::Boundary) -> cw::PlateBoundary {
     }
 }
 
-/// The s04b B.2 columns of a planet (`PlanetHandle::columns`).
+/// The s04 B.2 columns of a planet (`PlanetHandle::columns`).
 pub fn columns_of(planet: &Planet) -> cw::PlanetColumns {
     let c = &planet.columns;
     let res = |r: we_planet::Resource| c.res[r as usize].as_slice().to_vec();

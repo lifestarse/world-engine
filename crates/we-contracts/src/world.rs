@@ -427,7 +427,8 @@ pub struct KnownPerson {
     /// s04b F.5 `person_sex`; None = not given by the source (older saves, stubs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sex: Option<crate::scales::Sex>,
-    /// s04b F.5 occupation of the person; None = none (a child, an elder) or not given by the source.
+    /// s04b F.5 occupation of the person; None = none (a child, an elder) or not given by the source
+    /// (older saves, stubs, people around the household who are not relatives).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupation: Option<PropKey>,
 }
@@ -662,7 +663,7 @@ scale!(
     /// Plate boundary kind of a cell (s03 plates; index order = the we-planet boundary codes 0..6).
     PlateBoundary { None => "none", Collision => "collision", Subduction => "subduction", IslandArc => "island_arc", Ridge => "ridge", Rift => "rift", Transform => "transform" });
 
-/// The per-cell planet columns the society reads (s04b B.2: resources, rivers, lakes, ice, volcanoes,
+/// The per-cell planet columns the society reads (s04 B.2: resources, rivers, lakes, ice, volcanoes,
 /// plate boundaries, cell area). Every vector has one entry per cell, indexed by `CellId`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

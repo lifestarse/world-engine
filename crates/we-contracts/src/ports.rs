@@ -7,7 +7,7 @@ use crate::actions::{ActionRequest, Outcome, Verdict};
 use crate::body::Wound;
 use crate::control::Observation;
 use crate::error::PortResult;
-use crate::genesis::{GenesisSpec, GiftKey};
+use crate::genesis::{GenesisSpec, GiftKey, TechTier};
 use crate::keys::*;
 use crate::polity::{Coexistence, MapLore, PolityQuery, SocietyFault, SocietyWorld};
 use crate::scales::*;
@@ -33,7 +33,7 @@ pub trait PlanetHandle {
     fn sample(&self, lat: f64, lon: f64) -> SurfaceSample;
     /// level City, n 33 by default.
     fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch;
-    /// The per-cell columns of s04b B.2 (resources, rivers, lakes, plate boundaries, cell areas).
+    /// The per-cell columns of s04 B.2 (resources, rivers, lakes, plate boundaries, cell areas).
     /// MUST pass `PlanetColumns::errors` and have `card().cells` entries.
     fn columns(&self) -> PlanetColumns;
     fn fingerprint(&self) -> Hash128;
@@ -108,6 +108,10 @@ pub trait Society {
     fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
     /// Same history as genesis_home at home_year.
     fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault>;
+    /// The tech timeline of the genesis world: the tier of the genesis species at `home_year` and its
+    /// steps (year, new tier) in (floor(home_year), to], ascending by year. The same tech source as the
+    /// maps (`SocietyWorld.tech`): the tier equals `genesis_map(.., home_year, home_year)`'s `tech`.
+    fn genesis_tech(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, to: i64) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault>;
     /// Nearest settlement + local density here.
     fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault>;
     fn trip(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip, NoLandRoute>;

@@ -124,8 +124,14 @@ Upstream API needs found while implementing we-society. Each has a local workaro
   (still `PolityWorld` inherent).
 - RESOLVED: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
   partner and cousin from the F.5 job rows open where they live (`household::person_job`, keyed
-  `("job", pid)`), none for children and grandparents ([NEW] [unverified] - needs a DECISIONS.md entry).
-- OPEN: items 4, 6, 10, 11; `try_genesis_tech` is still an inherent call from we-world (not a port method).
+  `("job", pid)`), none for children and grandparents ([NEW] [unverified], DECISIONS.md 26).
+- RESOLVED (2026-12-25): the tech timeline is the port method `genesis_tech`; the inherent `try_genesis_tech` and
+  `try_genesis_home_where` are gone (the port's `genesis_home` takes the test of the home's coordinates).
+- OPEN: the other inherent `try_*` queries and the tech of `SocietyEngine::new` have no caller outside the tests of
+  src/engine.rs. Request: move those tests to the port, then delete both.
+- OPEN: a colleague and a boss of a genesis home have no occupation, although they surely work. It needs a rule from the
+  head's workplace, not an independent draw (DECISIONS.md 26).
+- OPEN: items 4, 6, 10, 11 (items 4, 6 and 10 and the provider of 11: chunk r1-species-profile below).
 
 ## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
 
@@ -195,9 +201,7 @@ blessed. Decision and deviations: DECISIONS.md 25.
   `Heritage.diaspora` is never read, and the `Civ::overview` of s04b 4b does not exist. Request: a query on `SocietyEngine`
   (for example `try_civ_overview(h, c, b, year)` with the live colonies and their target paths) together with its we-world
   reader (god view, inspect or history facts).
-- OPEN: the infallible `Society` port (items 1, 2, 9 and 12) also hides the new `NoTargetProvider` and `Targets` errors:
-  `political_map`, `genesis_map` and `genesis_home` answer them with an empty map. Only the `try_*` methods report them.
-  Request: make the port methods return a `Result`, as was done for `PlanetCosmos` and `Life`.
-- Unchanged by this chunk, OPEN: items 1, 2, 3, 9 and 12.
+- RESOLVED by chunk r1-society-port-planet (DECISIONS.md 26): items 1, 2, 3, 9 and 12. The port also reports the new
+  `NoTargetProvider` and `Targets` errors (`SocietyFault`).
 - Unchanged by this chunk, but already met: item 10 - `hist::params_hash` uses `we_core::canon::blake2b64`, and a test in
   `hist.rs` expects the Python value `8c7c59cef594cb8e`. The "OPEN: items ... 9-12" lines above are out of date for it.

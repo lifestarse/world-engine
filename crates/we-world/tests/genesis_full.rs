@@ -109,17 +109,28 @@ fn polity_facts_come_from_the_polity_simulator() {
         assert!(!f.wars.contains(&home) && !f.allies.contains(&home));
         assert!(f.wars.is_disjoint(&f.allies));
     }
-    for y in y0..y0 + 300 { if let Some(f) = polity.facts(home, y) { if !f.wars.is_empty() || y % 50 == 0 { eprintln!("PROBE {} wars {:?} army {} pop {}", y - y0, f.wars, f.army, f.population); } } else { eprintln!("PROBE {} none", y - y0); } }
-    let map = g.oracles().polity.clone();
-    let _ = map;
-    eprintln!("PROBE countries {}", e.info().home_site.cell.0);
-    // Wars and allies name map countries: the enemy of a war reports the war back.
-    let (year, war) = (y0..y0 + 60)
-        .find_map(|y| polity.facts(home, y).filter(|f| !f.wars.is_empty()).map(|f| (y, f)))
-        .expect("the home country fights a war within 60 years (seed 1)");
+    // Wars name map countries: the enemy of a war reports the war back. Which country fights, and
+    // when, is a matter of the map (one without a neighbour never does), so every country of the
+    // genesis map is asked, year by year: going back would rebuild the simulator. A country whose
+    // capital no living state holds in a year has no facts then.
+    const WAR_YEARS: i64 = 300;
+    let d = we_world::genesis::derive(WorldSeed(1), &spec(3), &full_cfg()).expect("derive");
+    let map = d.map.expect("a genesis map");
+    let countries: Vec<_> = map.countries.iter().map(|c| c.country_id).collect();
+    assert!(countries.contains(&home), "{home:?} is not a country of the genesis map: {countries:?}");
+    let (year, country, war) = (y0..y0 + WAR_YEARS)
+        .find_map(|y| {
+            countries.iter().find_map(|c| {
+                let f = polity.facts(*c, y)?;
+                (!f.wars.is_empty()).then_some((y, *c, f))
+            })
+        })
+        .unwrap_or_else(|| panic!("no war between map countries within {WAR_YEARS} years (seed 1, countries {countries:?})"));
+    assert_eq!(war.polity, country);
+    assert!(!war.wars.contains(&country) && war.wars.is_disjoint(&war.allies), "{country:?} in {year}: {war:?}");
     for enemy in &war.wars {
         let theirs = polity.facts(*enemy, year).expect("the enemy is a map country");
-        assert!(theirs.wars.contains(&home), "{enemy:?} in {year}: {theirs:?}");
+        assert!(theirs.wars.contains(&country), "{enemy:?} against {country:?} in {year}: {theirs:?}");
     }
     // Asking for an earlier year again rebuilds the simulator: same answer as the first time.
     assert_eq!(polity.facts(home, y0), Some(f0));
@@ -129,10 +140,16 @@ fn polity_facts_come_from_the_polity_simulator() {
 /// (the head has the home's occupation; working relatives their own; children and grandparents none).
 #[test]
 fn known_people_of_the_home_keep_their_occupations() {
-    let (seed, spec, cfg) = (WorldSeed(1), spec(3), full_cfg());
-    let d = we_world::genesis::derive(seed, &spec, &cfg).expect("derive");
-    let home = d.home.clone().expect("a planet world has a home");
-    let e = full(1, 3);
+    use we_society::household::relative_works;
+    // A home may have no working relative (only a grandparent): take the first seed that has one.
+    let (seed, home) = (1..=3)
+        .find_map(|seed| {
+            let d = we_world::genesis::derive(WorldSeed(seed), &spec(3), &full_cfg()).expect("derive");
+            let home = d.home.expect("a planet world has a home");
+            home.people.iter().any(|k| relative_works(k.relation.as_str())).then_some((seed, home))
+        })
+        .expect("a home with a working relative among seeds 1..=3");
+    let e = full(seed, 3);
     let st = e.god().state();
     let mut working = 0;
     for k in &home.people {
@@ -141,7 +158,8 @@ fn known_people_of_the_home_keep_their_occupations() {
         assert_eq!(p.core.occupation.as_deref(), k.occupation.as_ref().map(|o| o.as_str()), "{natural} ({})", k.relation.as_str());
         working += usize::from(k.occupation.is_some());
     }
-    assert_eq!(working, home.people.iter().filter(|k| we_society::household::relative_works(k.relation.as_str())).count());
+    assert!(working > 0, "no known person of the home of seed {seed} has an occupation");
+    assert_eq!(working, home.people.iter().filter(|k| relative_works(k.relation.as_str())).count());
     let head = st.people.iter().find(|(_, p)| p.core.natural == "genesis.head").expect("head").1;
     assert_eq!(head.core.occupation.as_deref(), Some(home.occupation.as_str()));
 }

@@ -65,7 +65,6 @@ pub struct Stores {
     pub fertile: f64,
 }
 
-
 impl CivWorld {
     pub fn new(c: &PlanetConditions, b: &Biosphere, stores: Stores) -> CivWorld {
         let seed = c.planet.seed.0;
@@ -449,12 +448,13 @@ pub(crate) mod tests {
     fn bodies_come_from_the_species_profile() {
         use crate::engine::tests::{biosphere, conditions, handle};
         let c = conditions(&handle());
+        let stores = crate::surface::tests::earth_surface().stores();
         let mut b = biosphere(&c, true);
         // The second species' own grade and ceiling, not a draw from its id.
         for (grip, cap) in [(0.15, 0u8), (0.7, 13)] {
             b.species[1].manipulator = grip;
             b.species[1].tech_cap = cap;
-            let w = CivWorld::new(&c, &b, Stores::UNKNOWN);
+            let w = CivWorld::new(&c, &b, stores);
             assert_eq!(w.bodies[1], Body { grip, cap });
             assert_eq!(w.bodies[0], Body { grip: b.species[0].manipulator, cap: b.species[0].tech_cap });
         }
@@ -464,10 +464,41 @@ pub(crate) mod tests {
         let tags = |grip: f64| {
             let mut b = b.clone();
             b.species[0].manipulator = grip;
-            CivWorld::new(&c, &b, Stores::UNKNOWN).profile(0).tags
+            CivWorld::new(&c, &b, stores).profile(0).tags
         };
         assert_eq!(tags(0.15) & (Tag::Grip.bit() | Tag::Fine.bit()), 0);
         assert_eq!(tags(0.7) & (Tag::Grip.bit() | Tag::Fine.bit()), Tag::Grip.bit() | Tag::Fine.bit());
+    }
+
+    /// C.3.1 step 1 (requests we-society 3 / spec-society:SOC-6): metal, fuel and farmland of a
+    /// civilisation are the ones of its own planet, so the resource tags follow the planet's columns.
+    #[test]
+    fn stores_come_from_the_planet_columns() {
+        use crate::engine::tests::{biosphere, conditions, handle};
+        let c = conditions(&handle());
+        let b = biosphere(&c, false);
+        let earth = crate::surface::tests::earth_surface();
+        let with = |v: f64| {
+            let mut s = earth.clone();
+            for col in [&mut s.iron, &mut s.copper, &mut s.tin, &mut s.coal, &mut s.fertile] {
+                col.fill(v);
+            }
+            CivWorld::new(&c, &b, s.stores())
+        };
+        let got = |w: &CivWorld| (w.metal, w.fuel, w.fertile);
+        let gated = Tag::Metal.bit() | Tag::Fuel.bit() | Tag::Farm.bit();
+        // The same species and conditions over a barren and over a rich crust.
+        let (barren, rich) = (with(0.0), with(1.0));
+        assert_eq!(got(&barren), (0.0, 0.0, 0.0));
+        assert_eq!(got(&rich), (1.0, 1.0, 1.0));
+        assert_eq!(barren.profile(0).tags & gated, 0);
+        assert_eq!(rich.profile(0).tags & gated, gated);
+        // The test Earth keeps its own means.
+        let st = earth.stores();
+        assert_eq!(got(&CivWorld::new(&c, &b, st)), (st.metal, st.fuel, st.fertile));
+        // Each store goes to its own field, and out-of-range means are clamped.
+        assert_eq!(got(&CivWorld::new(&c, &b, Stores { metal: 0.1, fuel: 0.2, fertile: 0.3 })), (0.1, 0.2, 0.3));
+        assert_eq!(got(&CivWorld::new(&c, &b, Stores { metal: 1.7, fuel: -0.2, fertile: 2.0 })), (1.0, 0.0, 1.0));
     }
 
     #[test]

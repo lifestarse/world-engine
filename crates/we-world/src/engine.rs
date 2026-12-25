@@ -38,12 +38,17 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// `WorldState` has lost its own `format`, and a load derives the society again from species profiles
 /// that carry their own grip and tech ceiling, so a format-4 save is refused; the RNG domains
 /// `society.civ.body`, `society.address` and `society.civ.space` of we-society are gone.
+/// 6 (DECISIONS.md 26): the layout is that of 5, but a load derives the society from the real
+/// planet columns (deposits, rivers, lakes, plate boundaries, cell areas), which gives other sites,
+/// maps, homes and polities than under format 5, and `genesis_home` draws the occupations of the
+/// known people under the new key `("job", pid)` of the RNG domain `society.home`, so a format-5
+/// save is refused.
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
-/// we-core (ARCHITECTURE.md 10.2). This is the only number of the snapshot: it also covers the embedded `WorldState` and
-/// `LinkWorldData` with the tables of the lower crates in them. A branch that changes any of them
-/// takes the next free number when it merges.
-pub const SNAPSHOT_FORMAT: u32 = 5;
+/// we-core (ARCHITECTURE.md 10.2). This is the only number of the snapshot: it also covers the
+/// embedded `WorldState` and `LinkWorldData` with the tables of the lower crates in them. A branch
+/// that changes any of them takes the next free number when it merges.
+pub const SNAPSHOT_FORMAT: u32 = 6;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1176,7 +1181,7 @@ mod tests {
         assert_ne!(save, engine);
         e.close().expect("close writes a snapshot");
         match Engine::open(e.into_store(), None) {
-            Err(crate::error::LoadError::NamesGenerator { save: s, engine: g }) => {
+            Err(LoadError::NamesGenerator { save: s, engine: g }) => {
                 assert_eq!((s, g), (save, engine));
             }
             other => panic!("expected a names generator mismatch, got {:?}", other.map(|_| ())),
@@ -1204,7 +1209,7 @@ mod tests {
             .commit(Some(SnapshotWrite { bytes: old, keep: false }))
             .expect("the record takes any snapshot bytes");
         match Engine::open(e.into_store(), None) {
-            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+            Err(LoadError::VersionMismatch { save, engine }) => {
                 assert_eq!(save, format!("snapshot format {}", SNAPSHOT_FORMAT - 1));
                 assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
             }
@@ -1263,12 +1268,15 @@ mod tests {
     }
 
     /// Format 3 is the layout before `names_generator`, format 4 the main line's with it; both have
-    /// other refusal keys and other species ceilings behind their society (DECISIONS.md 25). The
-    /// manifest stamp of such a save is this build's, so the number inside the snapshot refuses it:
-    /// a version mismatch and not damage, whether or not its fields still decode as today's types.
+    /// other refusal keys and other species ceilings behind their society (DECISIONS.md 25). Format 5
+    /// has today's layout, but its society was not derived from the planet columns and its known
+    /// people have no drawn occupation (DECISIONS.md 26). The manifest stamp of such a save is this
+    /// build's, so the number inside the snapshot refuses it: a version mismatch and not damage,
+    /// whether or not its fields still decode as today's types.
     #[test]
-    fn snapshots_of_formats_3_and_4_are_refused_by_their_number() {
-        for (format, decodes) in [(3, true), (3, false), (4, true), (4, false)] {
+    fn snapshots_of_older_formats_are_refused_by_their_number() {
+        let cases = [3u32, 4, 5].into_iter().flat_map(|f| [(f, true), (f, false)]);
+        for (format, decodes) in cases {
             let mut e = bare(7, 4);
             let own = e.snapshot_bytes().expect("snapshot");
             e.load_snapshot(&own).expect("the engine's own format loads");

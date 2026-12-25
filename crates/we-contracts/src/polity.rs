@@ -388,3 +388,56 @@ impl Coexistence {
         (f64::from(touch) / f64::from(small)).clamp(0.0, 1.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn laws_keep_their_snake_case_form() {
+        for (law, text) in [(LandLaw::Communal, "\"communal\""), (LandLaw::Feudal, "\"feudal\""), (LandLaw::Private, "\"private\"")] {
+            assert_eq!(serde_json::to_string(&law).unwrap(), text);
+            assert_eq!(serde_json::from_str::<LandLaw>(text).unwrap(), law);
+        }
+        for (code, text) in [(LawCode::Custom, "\"custom\""), (LawCode::Written, "\"written\""), (LawCode::Codified, "\"codified\"")] {
+            assert_eq!(serde_json::to_string(&code).unwrap(), text);
+            assert_eq!(serde_json::from_str::<LawCode>(text).unwrap(), code);
+        }
+        assert_eq!((LandLaw::default(), LawCode::default()), (LandLaw::Communal, LawCode::Custom));
+    }
+
+    #[test]
+    fn a_polity_card_round_trips_through_json() {
+        let card = PolityCard {
+            id: 3,
+            name: "Realm".into(),
+            alive: false,
+            population: 1500,
+            urban: 400,
+            army: 12.5,
+            guard: 7,
+            tax: 0.125,
+            treasury: -30.25,
+            stability: 0.5,
+            legitimacy: 0.75,
+            food: 6.5,
+            conscription: LevyWay::Feudal,
+            law: LawCode::Written,
+            land: LandLaw::Feudal,
+            capital: 11,
+            founded: -40,
+            died: Some(210),
+            overlord: Some(1),
+            provinces: vec![4, 5],
+            vassals: vec![6],
+            wars: vec![2],
+            allies: vec![8, 9],
+            neighbours: vec![1, 2, 8],
+        };
+        let json = serde_json::to_value(&card).unwrap();
+        assert_eq!(json["law"], "written");
+        assert_eq!(json["land"], "feudal");
+        assert_eq!(json["conscription"], "feudal");
+        assert_eq!(serde_json::from_value::<PolityCard>(json).unwrap(), card);
+    }
+}

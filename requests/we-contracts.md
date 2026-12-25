@@ -120,7 +120,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
 - DONE: we-society 1/2/9/12 port change (new module `polity`, `Society` methods take `SocietyWorld` and
   return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`),
   truth:T3 (`KnownPerson.occupation`, serde default, skipped when None). Implemented in we-society, we-cosmos
-  and the port stubs; used by we-world genesis.
+  and the port stubs; used by we-world genesis. Decision and deviations: DECISIONS.md 26.
 
 ## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
 
@@ -146,8 +146,6 @@ Of the "Not done here" list in the v2 section:
 - DONE: the `PlanetCosmos` and `Life` part of "Port signatures" (we-cosmos 1/2/6) - every method except `cache_info` returns
   `PortResult` (`error::PortError`), and `Life::genesis_body` takes `&SpeciesProfile`. we-cosmos 6 is settled by the call order
   documented on `PlanetCosmos::genesis_world`, not by a signature. Test: `port_stubs::planet_and_cosmos_contracts`.
-- Not part of this chunk: the `Society` port (we-society 1/2/9/12), whose methods are still infallible except `trip`
-  (since this chunk that also hides `SocietyError::NoTargetProvider` and `SocietyError::Targets` as an empty map; use the
-  `SocietyEngine::try_*` methods until the port returns a `Result`);
+- Not part of this chunk: the `Society` port (we-society 1/2/9/12; done by chunk r1-society-port-planet, DECISIONS.md 26);
   `FightPorts` (we-fight 4/6); we-body 10; and the other entries of that list.
 - Remaining limit: `BodyDraft.sex` is still the two-valued `Sex`, although the profile names the species' own sex system.

@@ -13,8 +13,10 @@ use crate::error::GenesisError;
 use crate::targets::CosmosTargets;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use we_contracts::genesis::GenesisSpec;
+use we_contracts::genesis::{GenesisSpec, TechConfig};
 use we_contracts::keys::{FactId, PolityId, SpeciesId};
+use we_contracts::polity::{MapLore, PolityQuery, SocietyFault, SocietyWorld};
+use we_contracts::ports::Society;
 use we_contracts::scales::Sex;
 use we_contracts::validate::Record;
 use we_contracts::world::LifeConfig;
@@ -32,9 +34,6 @@ use we_perception::knowledge::{Learn, Value};
 use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
 use we_sim::{SimEvent, WeatherSample, WorldOracles, WorldState};
-use we_contracts::genesis::TechConfig;
-use we_contracts::polity::{MapLore, PolityQuery, SocietyFault, SocietyWorld};
-use we_contracts::ports::Society;
 use we_society::civ::space::TargetProvider;
 use we_society::engine::SocietyEngine;
 
@@ -613,6 +612,7 @@ pub fn region_population(
 fn cataclysm_world(
     seed: WorldSeed,
     spec: &GenesisSpec,
+    world_tech: &TechConfig,
     d: &Derived,
     model: &PlanetModel,
     epoch: &Epoch,
@@ -642,16 +642,10 @@ fn cataclysm_world(
         (Some(soc), Some(bio)) => {
             let from = d.year.floor() as i64;
             let end = from + TECH_HORIZON_YEARS;
-            soc.try_genesis_tech(
-                &*model.surface,
-                &model.conditions,
-                bio,
-                spec,
-                CosmicYear(d.year),
-                end,
-            )
-            .map_err(|e| e.to_string())
-            .and_then(|(at, steps)| tech_epochs(epoch, at, &steps, end))
+            let world = SocietyWorld { planet: &*model.surface, conditions: &model.conditions, biosphere: bio, tech: world_tech };
+            soc.genesis_tech(&world, spec, CosmicYear(d.year), end)
+                .map_err(|e| e.to_string())
+                .and_then(|(at, steps)| tech_epochs(epoch, at, &steps, end))
         }
         _ => Err("no society".to_string()),
     };
@@ -705,7 +699,7 @@ pub fn oracles(
         Some(model) => {
             or.model = Some(model.clone());
             or.weather = Some(Arc::new(we_sim::EngineWeather::from_model(model, epoch)));
-            if let Some(w) = cataclysm_world(seed, spec, d, model, &epoch, &mut gaps) {
+            if let Some(w) = cataclysm_world(seed, spec, &cfg.tech, d, model, &epoch, &mut gaps) {
                 or.cataclysm = Some(Arc::new(w));
             }
             if let Some(soc) = &d.society {

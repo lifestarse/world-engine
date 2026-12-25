@@ -132,6 +132,7 @@ struct World {
 
 /// The society engine. Construct once per world.
 pub struct SocietyEngine {
+    /// The tech of the inherent 'try_*' queries. The 'Society' port reads 'SocietyWorld.tech' instead.
     tech: TechConfig,
     /// The names generator of the world: every name on a map and in a genesis home comes from it.
     names: Arc<NameService>,
@@ -753,24 +754,6 @@ impl SocietyEngine {
         self.map_with(&w, year, home_year.0.floor() as Year, Some(sp))
     }
 
-    /// \[NEW\] (stubs:S16) The tech timeline of the genesis world: the tier of the genesis species at
-    /// 'home_year' and its steps in (floor(home_year), to], from the same tech_tier query as the maps
-    /// (Fixed: spec.tech, no steps). we-world turns it into the cataclysm tech epochs (p5 2.3).
-    pub fn try_genesis_tech(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        spec: &GenesisSpec,
-        home_year: CosmicYear,
-        to: Year,
-    ) -> Result<(TechTier, Vec<(Year, TechTier)>), SocietyError> {
-        let (w, sp) = self.genesis_world(&self.tech, h, c, b, spec, home_year)?;
-        let sp = w.species[sp].id;
-        let from = home_year.0.floor() as Year;
-        Ok((w.civ.tech_tier(sp, from), w.civ.tech_changes(sp, from, to)))
-    }
-
     // ------------------------------------------------------------------ places (F.3)
 
     fn settlement(m: &PoliticalMap, id: SiteId) -> Option<&Settlement> {
@@ -906,18 +889,14 @@ impl SocietyEngine {
     // ------------------------------------------------------------------ genesis home (F.4, F.5)
 
     pub fn try_genesis_home(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
-        self.try_genesis_home_where(h, c, b, spec, year, None)
+        self.genesis_home_in(&self.tech, h, c, b, spec, year, None)
     }
 
-    /// \[NEW\] `try_genesis_home` with a test of the home settlement's coordinates (lat, lon): only
-    /// a settlement that passes can become the home, and up to `HOME_TRIES_TESTED` settlements
-    /// are tried instead of `HOME_TRIES`. The society knows a cell by its annual mean only; the
-    /// caller knows the weather and the body (requests: a home where the body model kills
+    /// The home, and \[NEW\] the caller's test 'ok' of the home settlement's coordinates (lat, lon):
+    /// with it, only a settlement that passes can become the home, and up to `HOME_TRIES_TESTED`
+    /// settlements are tried instead of `HOME_TRIES`. The society knows a cell by its annual mean only;
+    /// the caller knows the weather and the body (requests: a home where the body model kills
     /// everybody in the first hot season).
-    pub fn try_genesis_home_where(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
-        self.genesis_home_in(&self.tech, h, c, b, spec, year, ok)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn genesis_home_in(&self, cfg: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
         let (w, sp) = self.genesis_world(cfg, h, c, b, spec, year)?;
@@ -1080,6 +1059,15 @@ impl Society for SocietyEngine {
 
     fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault> {
         Ok(self.genesis_map_in(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year, year)?)
+    }
+
+    /// \[NEW\] (stubs:S16) From the same tech_tier query as the maps (Fixed: spec.tech, no steps).
+    /// we-world turns it into the cataclysm tech epochs (p5 2.3).
+    fn genesis_tech(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, to: Year) -> Result<(TechTier, Vec<(Year, TechTier)>), SocietyFault> {
+        let (world, sp) = self.genesis_world(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year)?;
+        let sp = world.species[sp].id;
+        let from = home_year.0.floor() as Year;
+        Ok((world.civ.tech_tier(sp, from), world.civ.tech_changes(sp, from, to)))
     }
 
     fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault> {
@@ -1454,7 +1442,7 @@ pub(crate) mod tests {
             assert_eq!(home_setup_errors(&HomeSpec { species_id: SpeciesId(1), tech: TechTier::Medieval }, &home, &m), vec![], "{spec:?}");
             assert_eq!(population_errors(&m), vec![]);
             // The tech timeline and the map of a later year agree with the home map.
-            assert_eq!(e.try_genesis_tech(&h, &c, &b, &spec, year, Y as i64 + 100).unwrap(), (m.tech, vec![]));
+            assert_eq!(e.genesis_tech(&port(&h, &c, &b, &e.tech), &spec, year, Y as i64 + 100).unwrap(), (m.tech, vec![]));
             let (later, _) = e.try_genesis_map(&h, &c, &b, &spec, year, CosmicYear(Y + 25.0)).unwrap();
             assert_eq!(later.tech, m.tech);
             assert!(later.settlements.iter().any(|s| s.settlement_id == home.city_id && s.name == home.point.settlement_name));
@@ -1502,30 +1490,18 @@ pub(crate) mod tests {
         let (later, _) = sched.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y + 25.0)).unwrap();
         assert_eq!(later.tech, TechTier::Iron, "the scheduled change at Y+10 is followed");
         // The tech timeline of the same genesis world names the same step.
-        let (at, steps) = sched
-            .try_genesis_tech(&h, &c, &b, &spec, CosmicYear(Y), Y as i64 + 100)
-            .unwrap();
+        let to = Y as i64 + 100;
+        let timeline = (TechTier::Bronze, vec![(Y as i64 + 10, TechTier::Iron)]);
+        assert_eq!(sched.genesis_tech(&port(&h, &c, &b, &sched.tech), &spec, CosmicYear(Y), to).unwrap(), timeline);
+        // The timeline follows the tech of the world that is asked about, not the engine's own.
+        let fixed = engine(TechConfig::default());
+        assert_eq!(fixed.genesis_tech(&port(&h, &c, &b, &sched.tech), &spec, CosmicYear(Y), to).unwrap(), timeline);
+        let iron = GenesisSpec { tech: TechTier::Iron, ..Default::default() };
+        assert_eq!(fixed.genesis_tech(&port(&h, &c, &b, &fixed.tech), &iron, CosmicYear(Y), to).unwrap(), (TechTier::Iron, vec![]), "Fixed: spec.tech for the whole span");
         assert_eq!(
-            (at, steps),
-            (TechTier::Bronze, vec![(Y as i64 + 10, TechTier::Iron)])
-        );
-        let fixed = engine(TechConfig::default())
-            .try_genesis_tech(
-                &h,
-                &c,
-                &b,
-                &GenesisSpec {
-                    tech: TechTier::Iron,
-                    ..Default::default()
-                },
-                CosmicYear(Y),
-                Y as i64 + 100,
-            )
-            .unwrap();
-        assert_eq!(
-            fixed,
-            (TechTier::Iron, vec![]),
-            "Fixed: spec.tech for the whole span"
+            fixed.genesis_tech(&port(&h, &c, &b, &sched.tech), &iron, CosmicYear(Y), to).unwrap_err(),
+            SocietyFault::TechMismatch { want: TechTier::Iron, have: TechTier::Bronze },
+            "rule 6 holds for the timeline too"
         );
         assert_eq!(population_errors(&later), vec![]);
         // Rule 6 with the fire cap: a fire-less species cannot found a Medieval genesis world.
@@ -1728,15 +1704,19 @@ pub(crate) mod tests {
         let mut working = 0;
         for tier in [TechTier::Neolithic, TechTier::Medieval, TechTier::Modern] {
             let spec = GenesisSpec { tech: tier, ..Default::default() };
-            let (map, home, _) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+            let (map, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
             for k in &home.people {
                 let works = crate::household::relative_works(k.relation.as_str());
                 assert_eq!(k.occupation.is_some(), works, "{tier:?} {}: {:?}", k.relation.as_str(), k.occupation);
                 if let Some(o) = &k.occupation {
                     working += 1;
                     let at = map.settlements.iter().find(|s| s.settlement_id == k.settlement_id).unwrap();
-                    let open: Vec<&str> = pack.job_rows(tier.index() as u8, 0, true, &[]).iter().chain(pack.job_rows(tier.index() as u8, 9, at.urban > at.rural, &[crate::geo::Reason::Farmland]).iter()).map(|(j, _)| j.occupation.as_str()).collect();
-                    assert!(pack.jobs.iter().any(|j| j.occupation == o.as_str() && j.first_tier <= tier.index() as u8 && tier.index() as u8 <= j.last_tier), "{tier:?}: {o:?} is a job of the tier ({open:?})");
+                    // In the home settlement the household's own town flag decides, and the record does not
+                    // keep it; in a neighbour settlement the larger part of the people does.
+                    let towns = if k.settlement_id == home.city_id { vec![false, true] } else { vec![at.urban > at.rural] };
+                    let rows = |town: bool| pack.job_rows(tier.index() as u8, tier_of(at.urban).rank(), town, &lore.site_reasons[&k.settlement_id]);
+                    let open: Vec<&str> = towns.into_iter().flat_map(rows).map(|(j, _)| j.occupation.as_str()).collect();
+                    assert!(open.contains(&o.as_str()), "{tier:?}: {o:?} is not a job open in {} ({open:?})", at.name);
                 }
             }
             assert_eq!(e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap().1, home, "deterministic");

@@ -94,7 +94,7 @@ blessed. Decision and deviations: DECISIONS.md 25.
   `society_scene_with_refusals_round_trips`.
 - CONSEQUENCE: the new key changes the saved scene, so the we-world `SNAPSHOT_FORMAT` goes from 4 (`names_generator`, on
   main) to 5. The number is inside the snapshot and refuses an older save as a version mismatch (we-cli exit 3). Tests:
-  we-world `engine::tests::snapshots_of_formats_3_and_4_are_refused_by_their_number`,
+  we-world `engine::tests::snapshots_of_older_formats_are_refused_by_their_number`,
   `tests/persist.rs::a_save_with_the_old_refusal_counts_is_a_version_mismatch`. Goldens that store an engine fingerprint move.
 - Limits: the rejected grounds and the attitude shift that p6 returns are not kept.
 - PARTLY: item 8. The new `SpeciesProfile` fields hold a manipulator grade, not a hand count. One rule

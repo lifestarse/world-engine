@@ -141,7 +141,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
 | 12 | `we-fight` | 2 | Resolve one combat moment for all fighters at once (11 phases, 24 moves), behind `FightPorts` | s10 (2.8, 5, 6.3) | core, contracts, checks | 3 000 |
 | 13 | `we-acts` | 2 | Universal action pipeline: 65 primitives, decompose, judge, cost, outcome, processes, traces, notice, offer; `ActFamily` trait | s11 | core, contracts, checks | 3 200 |
-| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, planet, names | 7 500 |
+| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, names | 7 500 |
 | 15 | `we-mind` | 3 | Traits, skills, mood, stress, memory of events, morale; wallet, work, household, obligations, exchange, ties, languages, literacy; schedule windows and utility choice | s07 | core, contracts, checks, body, perception | 6 500 |
 | 16 | `we-space` | 3 | Place graph, doors, routing, trips, whereabouts, public places, transport, residents, arena geometry, formations, pursuit, crowds, zones, place view, item registry | s09 (2.1-2.6, 3.0, 3.1, 3.4-3.15, 3.18) | core, contracts, checks, body, environ | 8 000 |
 | 17 | `we-hazards` | 3 | `cataclysm`: lazy tiered schedule of rare disasters, causal chains, point hazard, signs, glacial baseline. `local`: daily settlement hazards, consequence engine, cues. Shared `physics` module | p5, s10 (2.1-2.6, 3, 6.1) | core, contracts, checks, planet, sky, environ | 6 300 |
@@ -206,7 +206,7 @@ we-perception    -> contracts, checks
 we-environ       -> contracts, checks, sky, planet
 we-fight         -> contracts, checks
 we-acts          -> contracts, checks
-we-society       -> contracts, planet, names
+we-society       -> contracts, names
 we-mind          -> contracts, checks, body, perception
 we-space         -> contracts, checks, body, environ
 we-hazards       -> contracts, checks, planet, sky, environ
@@ -224,7 +224,8 @@ we-cli           -> contracts, world
 Rules:
 
 1. **Acyclic and layered.** A crate may depend only on crates of a strictly lower layer that are listed above.
-   Adding an edge is an architecture change (edit this file first).
+   Adding an edge is an architecture change (edit this file first). The lists hold normal dependencies only: a
+   dev-dependency, used by tests alone (`we-society` on `we-planet` and `we-cosmos`), is not an edge.
 2. **Same-layer crates never see each other.** What one needs from the other arrives as a plain
    `we-contracts` value built by an upper layer (for example `BodyEnv` for the body is built in `we-sim` /
    `we-links` from weather, sky, fire and place; `ActorFacts` for an action family is built in `we-world`).
@@ -1613,7 +1614,9 @@ pub enum Effect {
 `{ refs, host: HostStar, system: StarSystem, planet: Arc<Planet>, sky: Arc<PlanetSystem>,
 weather: Arc<WeatherEngine>, conditions: PlanetConditions, biosphere }`. `we-sim` adds the society-dependent
 oracles (`PolityGeo`, `CataclysmWorld`) in `WorldOracles`. Systems receive `&WorldOracles`; nothing in it
-is serialized.
+is serialized. `we-society` does not see the `Planet`: it reads the resources, rivers, lakes, ice, volcanoes, plate
+boundaries and cell areas of s04 B.2 through the port method `PlanetHandle::columns` (`PlanetColumns` in
+`we-contracts`), which `we_cosmos::SurfaceHandle` fills from the generated planet.
 
 ---
 
@@ -1809,9 +1812,11 @@ myworld/
   Exception: the running polity simulator (`we_society::PolityWorld`) does not use this service. It makes the
   names in its cards (state, province, settlement, house, currency, figure) with its own generator,
   `we_society::polity::make_name` (s04 B.1; DECISIONS.md 24), so a country or settlement has another
-  name there than on the map. The hash does not cover these names and the save does not hold them:
-  `MapPolity` reads only numbers, ids and laws from a state card (`we_sim::society::facts_of`). Until `PolityWorld` takes the shared service (OPEN in
-  requests/we-society.md), no code may show or store a name from its cards.
+  name there than on the map. The hash does not cover these names and the save does not hold them.
+  `MapPolity` runs the simulator through the `Society` port (`Society::genesis_polity`, `PolityQuery`). The state
+  card of the port (`we_contracts::polity::PolityCard`) does carry the simulator's name of the state, but
+  `MapPolity` takes only numbers, ids and laws from it (`we_sim::society::facts_of`). Until `PolityWorld` takes
+  the shared service (OPEN in requests/we-society.md), no code may show or store a name from its cards.
 * Load = verify anchor and chain tail, compare manifest.json with the manifest row of the log
   (`Record::versions`; a difference is `LoadError::Store(StoreError::VersionMismatch { found })`, where `found`
   is what manifest.json says), check `Versions` against this build, load `snapshot.json` (its `format`
@@ -1849,9 +1854,13 @@ myworld/
   draws only reach what a load derives again from the seed or replays after the snapshot, and no load, replay or
   rollback gets there before the number in the snapshot is checked. So the three domains of we-society that
   DECISIONS.md 25 removes (`society.civ.body`, `society.address`, `society.civ.space`) are covered by
-  `SNAPSHOT_FORMAT` 5, and `FORMAT_VERSION` stays 1. `SNAPSHOT_FORMAT` covers everything the snapshot
-  embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
-  a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
+  `SNAPSHOT_FORMAT` 5, and `FORMAT_VERSION` stays 1. `SNAPSHOT_FORMAT` 6 (DECISIONS.md 26) keeps the layout of 5
+  but not its meaning: a load derives the society from the planet columns (`PlanetHandle::columns`, 8.4) where
+  format 5 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
+  draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
+  1 here too. `SNAPSHOT_FORMAT` covers everything the snapshot embeds, the we-sim `WorldState` and all its
+  tables included: a change in a lower crate bumps it too, and it is the only number a load checks for them. (A
+  `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is bumped by hand (10.1), so it refuses an old save after
   a table change only if the bump was made; the names generator hash covers the meaning list by content, no
   other embedded table. Version 1 offers no migration, only a clear refusal: `LoadError::VersionMismatch`

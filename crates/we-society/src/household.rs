@@ -309,14 +309,17 @@ impl Household {
 
 /// \[NEW\] \[unverified\] (truth:T3) Whether a known person of a genesis home has an occupation: the
 /// parents, siblings, partner and cousin do; children and grandparents do not (the home record knows
-/// no ages, and these are the relations most likely too young or too old to work).
+/// no ages, and these are the relations most likely too young or too old to work). The people around the
+/// household (colleague, boss, friend, neighbour, landlord) are not relatives: a colleague or a boss
+/// works where the head does, so the independent draw of [`person_job`] would be wrong for them.
 pub fn relative_works(relation: &str) -> bool {
     matches!(relation, "mother" | "father" | "brother" | "sister" | "husband" | "wife" | "partner" | "cousin")
 }
 
 /// \[NEW\] (truth:T3) The occupation of a known person of a genesis home: the F.5 weighted job draw
 /// over the built-in pack's rows open where the person lives, keyed by the person
-/// (`draw[home]("job", pid)`), so it never moves the household's own draws.
+/// (`draw[home]("job", pid)`), so it never moves the household's own draws: those are children of the
+/// "life" stream, and no other key of the domain starts with "job".
 pub fn person_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rank: usize, in_town: bool, reasons: &[Reason]) -> Result<String, PackError> {
     let pack = HouseholdPack::builtin();
     let rows = pack.job_rows(tier, rank, in_town, reasons);
@@ -325,7 +328,7 @@ pub fn person_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rank: usize, 
 }
 
 /// s04b F.5 person_sex: fixed for gendered relation terms, else draw\[home.sex\](pid) < 0.5 -> female.
-/// (s01 KnownPerson has no sex field yet; callers that build persons from a HomeSetup use this.)
+/// `genesis_home` stores it in `KnownPerson::sex`.
 pub fn person_sex(seed: u64, relation: &str, pid: we_core::id::PersonId) -> we_contracts::scales::Sex {
     use we_contracts::scales::Sex;
     match relation {
@@ -354,6 +357,89 @@ mod tests {
         let f = (0..400u64).filter(|i| person_sex(1, "friend", PersonId(*i)) == Sex::Female).count();
         assert!((150..250).contains(&f), "{f}");
         assert_eq!(person_sex(1, "friend", PersonId(9)), person_sex(1, "friend", PersonId(9)));
+    }
+
+    /// truth:T3: a known person only gets a job of a row open where they live.
+    #[test]
+    fn person_job_draws_only_open_rows() {
+        use std::collections::BTreeSet;
+        use we_core::id::PersonId;
+        const TOWN_ONLY: [&str; 10] = ["merchant", "scribe", "guard", "innkeeper", "baker", "clerk", "engineer", "accountant", "cook", "programmer"];
+        const HARBOUR: [&str; 2] = ["fisher", "docker"];
+        let pack = HouseholdPack::builtin();
+        let places: [&[Reason]; 3] = [&[], &[Reason::Harbor], &[Reason::River, Reason::Ore]];
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for t in TechTier::ALL {
+            let tier = t.index() as u8;
+            for rank in [0usize, 2, 5] {
+                for in_town in [false, true] {
+                    for reasons in places {
+                        let open: BTreeSet<&str> = pack.job_rows(tier, rank, in_town, reasons).iter().map(|(j, _)| j.occupation.as_str()).collect();
+                        for pid in 0..40u64 {
+                            let job = person_job(7, PersonId(pid), tier, rank, in_town, reasons).unwrap();
+                            let at = format!("{job} at tier {tier}, rank {rank}, in town {in_town}, {reasons:?}");
+                            assert!(open.contains(job.as_str()), "closed row: {at}");
+                            assert!(in_town || !TOWN_ONLY.contains(&job.as_str()), "town job in the countryside: {at}");
+                            assert!(reasons.contains(&Reason::Harbor) || !HARBOUR.contains(&job.as_str()), "harbour job without a harbour: {at}");
+                            seen.insert(job);
+                        }
+                    }
+                }
+            }
+        }
+        // Where those rows are open they are drawn, so the checks above are not empty.
+        for o in TOWN_ONLY.iter().chain(HARBOUR.iter()) {
+            assert!(seen.contains(*o), "{o} is never drawn");
+        }
+        // No row open: refused, not a made-up job.
+        assert_eq!(person_job(7, PersonId(1), 200, 0, false, &[]), Err(PackError::NoJob { pack: "builtin".into(), tier: 200 }));
+    }
+
+    /// truth:T3: the job is a fixed function of the person, spread over every open row, and its key is
+    /// not the key of the sex draw (with a shared key women and men would each get one half of the rows).
+    #[test]
+    fn person_job_is_deterministic_and_keyed_by_the_person() {
+        use std::collections::BTreeSet;
+        use we_contracts::scales::Sex;
+        use we_core::id::PersonId;
+        let tier = TechTier::Medieval.index() as u8;
+        let open: BTreeSet<String> = HouseholdPack::builtin().job_rows(tier, 0, false, &[]).iter().map(|(j, _)| j.occupation.clone()).collect();
+        assert!(open.len() > 1);
+        let (mut women, mut men) = (BTreeSet::new(), BTreeSet::new());
+        for pid in (0..400u64).map(PersonId) {
+            let job = person_job(7, pid, tier, 0, false, &[]).unwrap();
+            assert_eq!(person_job(7, pid, tier, 0, false, &[]).unwrap(), job);
+            match person_sex(7, "cousin", pid) {
+                Sex::Female => women.insert(job),
+                _ => men.insert(job),
+            };
+        }
+        assert_eq!(women, open);
+        assert_eq!(men, open);
+    }
+
+    /// truth:T3: every relation word the household draw produces, and whether that relative works. A new
+    /// word in the draw fails here until it is put on one side.
+    #[test]
+    fn relative_works_covers_every_drawn_relation() {
+        use std::collections::BTreeSet;
+        const WORKING: [&str; 7] = ["mother", "father", "brother", "sister", "husband", "partner", "cousin"];
+        const OTHERS: [&str; 9] = ["son", "daughter", "grandmother", "grandfather", "colleague", "boss", "friend", "neighbour", "landlord"];
+        // A cousin is drawn only for a person with no other family (about 2 homes in 1000).
+        let mut drawn: BTreeSet<&str> = BTreeSet::new();
+        for seed in 0..1000u64 {
+            let i = HomeInput { seed, tier: TechTier::Medieval, in_town: false, capital: false, rank: 0, reasons: &[], near: 0, country: 1, t_mean_c: 10.0 };
+            drawn.extend(Household::draw(&i).unwrap().people.iter().map(|p| p.relation));
+        }
+        assert_eq!(drawn, WORKING.iter().chain(OTHERS.iter()).copied().collect::<BTreeSet<&str>>());
+        for r in WORKING {
+            assert!(relative_works(r), "{r}");
+        }
+        // The draw says "husband" or "partner"; "wife" is the same relation.
+        assert!(relative_works("wife"));
+        for r in OTHERS {
+            assert!(!relative_works(r), "{r}");
+        }
     }
 
     #[test]

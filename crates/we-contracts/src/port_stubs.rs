@@ -10,11 +10,11 @@ use crate::genesis::{GenesisSpec, GiftKey, HomeSpec, TechTier};
 use crate::keys::*;
 use crate::polity::*;
 use crate::ports::*;
-use crate::world_acts::LevyWay;
 use crate::scales::*;
 use crate::simple::SimpleValue;
 use crate::validate::Record;
 use crate::world::*;
+use crate::world_acts::LevyWay;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -554,6 +554,9 @@ impl Society for ToySociety {
         let lore = Self::lore(&m);
         Ok((m, lore))
     }
+    fn genesis_tech(&self, _w: &SocietyWorld<'_>, spec: &GenesisSpec, _home_year: CosmicYear, _to: i64) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault> {
+        Ok((spec.tech, vec![]))
+    }
     fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, _lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault> {
         let s = m.settlements.iter().min_by(|a, b| (a.lon - lon).abs().total_cmp(&(b.lon - lon).abs()).then(a.settlement_id.cmp(&b.settlement_id))).ok_or(SocietyFault::NoSettlement)?;
         self.point_of(planet, m, &PlaceQuery { settlement_id: s.settlement_id, roll: 0.5 })
@@ -764,11 +767,22 @@ fn society_contracts() {
     assert!(m.check().is_ok());
     assert!(m.settlements.iter().all(|s| lore.site_reasons.contains_key(&s.settlement_id)), "lore covers every settlement");
     let spec = GenesisSpec::default();
-    let (gm, home, _) = ToySociety.genesis_home(&w, &spec, b.year, None).unwrap();
+    let (gm, home, home_lore) = ToySociety.genesis_home(&w, &spec, b.year, None).unwrap();
     let hs = HomeSpec { species_id: b.species[0].species_id, tech: spec.tech };
     assert_eq!(home_setup_errors(&hs, &home, &gm), vec![]);
     assert!(home.check().is_ok());
-    assert_eq!(ToySociety.genesis_map(&w, &spec, b.year, b.year).unwrap().0, gm, "same history as genesis_home");
+    let (gm2, map_lore) = ToySociety.genesis_map(&w, &spec, b.year, b.year).unwrap();
+    assert_eq!(gm2, gm, "same history as genesis_home");
+    assert_eq!(home_lore.species, Some(b.species[0].species_id), "the home names its genesis species");
+    assert_eq!(map_lore.species, None, "a map without a home has no genesis species");
+    // The tech timeline agrees with the genesis map, for a tier other than the default too.
+    for tech in [spec.tech, TechTier::Bronze] {
+        let asked = GenesisSpec { tech, ..spec.clone() };
+        let (map, _) = ToySociety.genesis_map(&w, &asked, b.year, b.year).unwrap();
+        let to = b.year.0.floor() as i64 + 100;
+        assert_eq!(ToySociety.genesis_tech(&w, &asked, b.year, to).unwrap(), (map.tech, vec![]), "{tech}");
+        assert_eq!(map.tech, tech);
+    }
     // A site test that refuses every settlement gives an error, not a degenerate home.
     let never = |_: f64, _: f64| false;
     assert_eq!(ToySociety.genesis_home(&w, &spec, b.year, Some(&never)).err(), Some(SocietyFault::NoHome));
@@ -808,9 +822,16 @@ fn planet_columns_catch_bad_rows() {
     let mut rich = good.clone();
     rich.coal[0] = 1.5;
     assert!(!rich.errors().is_empty(), "a resource outside 0..1 is refused");
-    let mut area = good;
+    let mut area = good.clone();
     area.area_frac[0] += 0.5;
     assert!(!area.errors().is_empty(), "cell areas must sum to 1");
+    let fields = |c: &PlanetColumns| c.errors().iter().map(|e| e.field()).collect::<Vec<_>>();
+    let mut next = good.clone();
+    next.next[0] = Some(CellId(good.cells() as u32));
+    assert_eq!(fields(&next), vec![Some("columns.next")], "a downstream cell outside the planet is refused");
+    let mut flow = good;
+    flow.flow_km3y[0] = -1.0;
+    assert_eq!(fields(&flow), vec![Some("columns.flow_km3y")], "a negative discharge is refused");
 }
 
 #[test]
