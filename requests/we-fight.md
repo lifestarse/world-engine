@@ -228,18 +228,13 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   we-world `a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows`.
 - CHANGED: `SNAPSHOT_FORMAT` 11 (crates/we-world/src/engine.rs, DECISIONS.md 42). Saves of format 10 and older are refused as a version mismatch (test
   `a_snapshot_from_before_the_attack_ledger_is_a_version_mismatch`).
-- GOLDENS, not blessed and not run here. Main's goldens were taken with `SNAPSHOT_FORMAT` 10. Expected to move:
-  - by the format number (10 -> 11): every fingerprint key, that is all keys of golden/matrix.json, `genesis` and `after_30h` of golden/genesis.json,
-    `controlled_seed9` and `fight_seed12` of golden/scenes.json. With only the constant put back to 10 every key of a world without a fight must have
-    main's value;
-  - by the fight changes: `fight_seed12` (the ledger is in the state, a free strike rolls under its own key) and `fight_scene_events` (only by the new
-    dice). Wounds from a fight have the fight's id in the world's body (`WoundSpec.id`) instead of the one of `we_sim::daily::next_wound_id`, and the
-    infection dice are keyed by the wound id, so every fingerprint of a run with fight wounds can move. To separate the two, on top of the constant:
-    let `Engine::keep_attacks` drop the records (an empty ledger is not written), then use the tag `strike` for a free strike too
-    (`we_fight::strike::strike`).
-  - no cause for `fight_seed12`: the aid rule (each fighter is alone on his side), the beast fields and the species card (both are persons, and the
-    empty fields are not written).
-  A key that still differs has another cause: find it, do not bless it as the format number.
+- RESOLVED: goldens re-derived, 23 keys, with a reason per key in BLESS_LOG.md. The causes were isolated by running d33b4b3 with temporary switches:
+  - `SNAPSHOT_FORMAT` 10 -> 11 is the only cause for all 18 keys of golden/matrix.json, `genesis` and `after_30h` of golden/genesis.json and
+    `controlled_seed9` of golden/scenes.json: with only the constant put back to 10 they have main's values.
+  - `fight_scene_events` (171 -> 170) moves only by the `free_strike` dice key.
+  - `fight_seed12` moves by the format number, the `free_strike` key, the records kept in `WorldState.attacks` and the wound ids of the fight
+    (`WoundSpec.id`). With all four undone it has main's value; with fewer undone it did not in any combination that was run. With the free strike
+    under the key `strike` again, the ports' ledger was emptied before every blow, because it refuses two different records under one id.
 - FIXED: the default helper chose a tourniquet for a chest wound, or an aid for a limb already under a tourniquet, and was refused every moment.
   He now asks `rescue::aid_target`, the rule of the aid port. Tests `the_default_helper_chooses_no_aid_without_a_wound_to_treat`, we-links
   `a_default_helper_chooses_only_an_aid_that_has_a_wound_to_treat`.
