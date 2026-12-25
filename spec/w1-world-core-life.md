@@ -1070,7 +1070,7 @@ household stock (3.18.3); then **wild places** by the biome of the settlement ce
 new ids and links touching them are added).
 [NEW] (DECISIONS 25) Rust: one graph per site with living materialised people, and neither "dropped" nor "never
 serialised" holds. The graphs in use are rebuilt from the state only by `Engine::refresh_places`: at genesis, at every
-standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start or
+standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start,
 right after its fold, at each standard midnight that is not folded, and at its end; a far skip only at its end).
 Nothing in between (a home lost, a birth, a death) changes them, and a load does not refresh them (it moves nobody).
 A snapshot therefore saves them in `Snapshot.places` when they differ from the graphs the state would give now;

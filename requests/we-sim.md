@@ -264,6 +264,12 @@ Still open (new):
     hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
     midnight of `law::step`, with a test like `polity` `a_discharged_soldier_brings_no_hunger_home`. Moves goldens
     of windows with a release.
+41. OPEN - we-sim (known limit of DECISIONS 26, folded days; found by reading, not run): `household::purse_head` decides
+    "same roof" by the raw `ext.home`, which names a lost home until the place graph is rebuilt, and nothing rebuilds it
+    inside a fold. Who loses a home there and moves in with the household head shares the purse only after the fold.
+    Needed: compare the present dwellings, as `hazards::home_on` does, with a test of a home lost inside a fold. We-world
+    `the_place_graphs_follow_the_homes_inside_a_long_skip` proves the refresh at each midnight by the shared purse, so
+    it then needs another witness.
 
 
 ## Integration v3, chunk r1-hazards-places: goldens (2026-12-24)

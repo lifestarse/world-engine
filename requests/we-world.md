@@ -188,6 +188,12 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     `genesis` keys too. By behaviour: `.y1` (off-screen talks by the choices of the queue, folded days, illness in a
     fold) and `.y1000` (yearly steps, missed days settled at the return, the new generation).
   - To time at the build: `MapPolity` reads one `try_genesis_counts` per year, 999 in that window.
+  - Also fixed in code, not built yet: replay skipped `Detached` rows with `died: true`, so a controller that left after
+    the death of its person came back when the save was reopened without a closing snapshot. Every `Detached` row is a
+    replayed input now (test `a_controlled_death_in_a_far_skip_is_reported_once_and_replayed`).
+  - Also fixed in code, not built yet: `Engine::long_skip` refreshes the place graphs before its fold (test
+    `a_fold_starts_with_the_homes_of_its_first_day`). A skip that folds can move if a home changed since the last
+    standard midnight; by reading, at most the `.y1` keys and the `.y1000` keys that start from them.
 - OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.
   Debug == release is covered by the `default` and `release-goldens` stages of `scripts/check.sh`, which compare
   against the same json (checked by hand before; release-goldens passed through

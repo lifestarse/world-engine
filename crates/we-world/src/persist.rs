@@ -199,11 +199,7 @@ impl<S: EventStore> Engine<S> {
                     return Err(format!("attach gave controller {c:?}, the log {controller:?}"));
                 }
             }
-            WorldEvent::Detached {
-                controller,
-                died: false,
-                ..
-            } => {
+            WorldEvent::Detached { controller, .. } => {
                 self.detach(*controller).map_err(|e| format!("detach: {e}"))?;
             }
             WorldEvent::IntentSubmitted {
@@ -436,7 +432,7 @@ impl WorldEvent {
         matches!(
             self,
             WorldEvent::Attached { .. }
-                | WorldEvent::Detached { died: false, .. }
+                | WorldEvent::Detached { .. }
                 | WorldEvent::IntentSubmitted { .. }
                 | WorldEvent::Deferred { .. }
                 | WorldEvent::Waited { .. }

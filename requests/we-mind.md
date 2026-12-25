@@ -49,3 +49,11 @@
    active path never reach `background_day`; request for we-sim daily.rs: once per person and local day, call
    `p.mind.decay_skills(&derived_sheet(seed, pid, occ, years)?, now, &or.mind)` (a no-op while the switch is off;
    the pass is lazy, so it catches up the unused span since the last pass or use).
+10. OPEN - we-mind (found by reading in chunk r1-far-skip-rollup, not run): **`TieBook::decay` stops the decay when it is
+    called often.** It stores the value rounded to an integer and moves its anchor to now. `DailySystem::TiesDecay` calls
+    it on the whole book once per site and local day, so with two sites at most about 16 h apart a grudge (half-life 30
+    days) sticks at about 32: the loss since the last call is under half a point and is rounded away. More sites make it
+    worse. Proposed: leave value and anchor alone (`scale_at` reads them lazily) and only remove a sparse scale whose
+    value at now is 0 with base 0. That departs from s07 ("rewrite every decaying scale to its value at now"), so it
+    needs a DECISIONS.md entry, and `sparse_scales` expects the moved anchor (10, 7 * 1440). Test wanted: calls every
+    few hours for 30 days give the same `value` as no call. Goldens with fear, respect or grudge may move.

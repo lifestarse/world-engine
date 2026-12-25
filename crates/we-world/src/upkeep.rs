@@ -934,8 +934,9 @@ mod tests {
     use crate::engine::StopReason;
     use crate::ControlMode;
     use we_contracts::genesis::GenesisSpec;
-    use we_core::id::WorldSeed;
+    use we_core::id::{EventSeq, WorldSeed};
     use we_core::record::MemStore;
+    use we_sim::SimEvent;
 
     fn bare(seed: u64, persons: u32, f: impl FnOnce(&mut EngineConfig)) -> Engine<MemStore> {
         let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
@@ -1441,6 +1442,7 @@ mod tests {
             c.skip_threshold_days = 1;
             c.far_threshold_years = 1;
         });
+        let from = e.st.now;
         e.advance(Span::hours(400 * 24)).unwrap();
         let evs = e.god().events_of::<WorldEvent>().unwrap();
         assert!(evs
@@ -1453,6 +1455,26 @@ mod tests {
                 ..
             }
         )));
+        // The site settles the timeline year that ends in the skip (ARCHITECTURE.md 7.2), and its rows
+        // carry the instant of that step: the last local midnight of the year.
+        let (mut rollups, mut rolled_up) = (Vec::new(), Vec::new());
+        for (_, ev) in e.god().events(EventSeq(1), EventSeq(u64::MAX)).unwrap() {
+            match ev.decode::<SimEvent>().unwrap() {
+                Some(SimEvent::Rollup { .. }) => rollups.push(ev.at),
+                Some(SimEvent::RolledUp { days, .. }) => {
+                    assert!(days > 0);
+                    rolled_up.push(ev.at);
+                }
+                _ => {}
+            }
+        }
+        assert!(!rollups.is_empty(), "nothing was rolled up");
+        assert_eq!(rollups, rolled_up);
+        for at in rollups {
+            assert!(from < at && at < e.st.now, "{at:?}");
+            assert_eq!(at.saturating_add(Span::std_days(1)).year(), at.year() + 1, "{at:?}");
+        }
+        assert!(e.st.people.values().any(|p| p.core.alive), "somebody lives at the end");
     }
 
     #[test]

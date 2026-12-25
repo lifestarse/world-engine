@@ -914,6 +914,147 @@ fn wb12_the_sampled_fold_charges_a_dependents_living_to_the_purse() {
     assert_eq!(child_cash, 0, "the dependent holds no cash; the head pays");
 }
 
+/// The storms of `Stormy`, wet on two days of five, so the weather class of a site keeps changing.
+struct WetSpells;
+impl WeatherOracle for WetSpells {
+    fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+        let wet = at.minute().0.div_euclid(1440).rem_euclid(5) < 2;
+        Stormy.at(lat, lon, at).map(|w| WeatherSample { precip_mm_h: if wet { 1.0 } else { 0.0 }, ..w })
+    }
+    fn hazard_hours(&self, lat: f64, lon: f64, start: Instant, hours: u32) -> Option<Vec<we_hazards::local::HazardHour>> {
+        Stormy.hazard_hours(lat, lon, start, hours)
+    }
+    fn month_climate(&self, lat: f64, lon: f64, at: Instant) -> Option<we_hazards::local::MonthClimate> {
+        Stormy.month_climate(lat, lon, at)
+    }
+}
+
+/// `stormy_world` under `WetSpells` with both sites off screen. Nobody dies of age and no trees fall on
+/// anybody (a fold steps only the bodies of the unwell, so a wound is not lived alike in both paths). The
+/// first resident of site A bears the second a grudge: close and trust have no decay, a grudge does.
+fn off_screen_storms(seed: u64, max_catchup_days: u32) -> (WorldState, WorldOracles) {
+    use we_contracts::scales::TieScale;
+    use we_core::sched::Lod;
+    use we_mind::person::ties::Tie;
+    let (mut st, mut or) = stormy_world(seed);
+    or.weather = Some(Arc::new(WetSpells));
+    or.cfg.max_catchup_days = max_catchup_days;
+    for site in [site_a(), site_b()] {
+        st.set_site_lod(site, Lod::Background).expect("lod");
+        st.sites.get_mut(site).and_then(|s| s.hazard_site.as_mut()).expect("hazard site").cover = 0.0;
+    }
+    for (_, p) in st.people.iter_mut() {
+        p.core.dies = Instant::MAX;
+    }
+    let ids = st.residents(site_a());
+    let m = st.now.minute().0;
+    let mut tie = Tie::new(0, 0, m);
+    tie.sparse.insert(TieScale::Grudge, (60, m));
+    st.ties.insert(ids[0], ids[1], tie);
+    (st, or)
+}
+
+/// Every local day in `days` of both sites has its thunder, stamped with the end of that day, and
+/// every weather row is stamped with the end of the day it names. Returns the days with a weather row.
+fn assert_rows_of_their_days(st: &WorldState, ev: &[(Instant, SimEvent)], days: std::ops::Range<i64>) -> Vec<(SiteId, i64)> {
+    for site in [site_a(), site_b()] {
+        for d in days.clone() {
+            let id = format!("thunder.d{d}.all");
+            let stamps: Vec<Instant> = ev.iter().filter(|(_, e)| matches!(e, SimEvent::Hazard { site: s, detail, .. } if *s == site && *detail == id)).map(|(t, _)| *t).collect();
+            assert_eq!(stamps, [day_end(st, site, d)], "{site:?}: the thunder of day {d}");
+        }
+    }
+    let mut out = Vec::new();
+    for (t, e) in ev {
+        if let SimEvent::Weather { site, day, .. } = e {
+            assert_eq!(*t, day_end(st, *site, day.0), "{e:?}");
+            out.push((*site, day.0));
+        }
+    }
+    out
+}
+
+/// life:WB-12: a month off screen is the same month whether every day runs the whole pipeline or all of
+/// them are one fold: the same weather and hazard rows on the same days, the same ties, the same cash.
+#[test]
+fn wb12_a_folded_month_is_the_month_lived_day_by_day() {
+    use we_core::time::Span;
+    const DAYS: i64 = 30;
+    let start = off_screen_storms(44, 400).0;
+    let run = |max_catchup_days: u32, steps: i64| {
+        let (mut st, or) = off_screen_storms(44, max_catchup_days);
+        let mut ev = Vec::new();
+        for _ in 0..steps {
+            let until = st.now.saturating_add(Span::std_days(DAYS / steps));
+            ev.extend(crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, until).expect("advance"));
+        }
+        (st, ev)
+    };
+    let (daily, ev_daily) = run(400, DAYS);
+    // With no day of catch-up the fold ends on the target: nothing is left for the pipeline.
+    let (folded, ev_folded) = run(0, 1);
+    assert_eq!(folded.now, daily.now);
+    let rolled = |ev: &[(Instant, SimEvent)]| -> Vec<u32> { ev.iter().filter_map(|(_, e)| if let SimEvent::RolledUp { days, .. } = e { Some(*days) } else { None }).collect() };
+    assert_eq!((rolled(&ev_daily), rolled(&ev_folded)), (vec![], vec![DAYS as u32; 2]), "one run is all days, the other one fold of each site");
+
+    for kind in ["sim.weather", "sim.hazard"] {
+        let rows = |ev: &[(Instant, SimEvent)]| -> Vec<(Instant, SimEvent)> { ev.iter().filter(|(_, e)| e.kind() == kind).cloned().collect() };
+        assert_eq!(rows(&ev_folded), rows(&ev_daily), "{kind}");
+    }
+    let weather = assert_rows_of_their_days(&start, &ev_folded, 0..DAYS);
+    for site in [site_a(), site_b()] {
+        assert!(weather.iter().filter(|(s, _)| *s == site).count() >= 10, "{site:?}: {weather:?}");
+    }
+
+    // values and anchors, also those of the fading grudge
+    assert_eq!(folded.ties, daily.ties);
+    for site in [site_a(), site_b()] {
+        for pid in start.residents(site) {
+            assert!(folded.ties.of(pid).any(|(_, t)| t.close > 0), "{pid:?} talked to somebody");
+        }
+    }
+
+    let cash = |st: &WorldState| -> Vec<(PersonId, i64)> { st.people.iter().map(|(id, p)| (id, p.econ.wallet.cash.0)).collect() };
+    assert_eq!(cash(&folded), cash(&daily));
+    assert_ne!(cash(&folded), cash(&start), "the month was paid and spent");
+}
+
+/// life:WB-12, the gap it names: the folded first 330 days of a two-year skip had no weather, hazard or
+/// tie at all. Each of these days has its rows now, stamped with the day and not with the end of the
+/// fold, in time order, also where the first simulated days follow the fold.
+#[test]
+fn wb12_the_folded_days_of_a_two_year_skip_have_weather_hazards_and_ties() {
+    use we_core::time::Span;
+    const FOLDED: i64 = 330;
+    let start = off_screen_storms(45, FOLDED as u32).0;
+    let (mut st, or) = off_screen_storms(45, FOLDED as u32);
+    // The fold ends on the grid of `max_catchup_days`: one block of the 730 days lies behind the horizon.
+    let end = start.now.saturating_add(Span::std_days(FOLDED));
+    let mut ev = crate::daily::fold_timed(&mut st, &or, start.now.saturating_add(Span::std_days(2 * 365)));
+    assert_eq!(st.now, end);
+    let rolled: Vec<u32> = ev.iter().filter_map(|(_, e)| if let SimEvent::RolledUp { days, .. } = e { Some(*days) } else { None }).collect();
+    assert_eq!(rolled, [FOLDED as u32; 2]);
+
+    let weather = assert_rows_of_their_days(&start, &ev, 0..FOLDED);
+    for site in [site_a(), site_b()] {
+        for month in 0..FOLDED / 30 {
+            let n = weather.iter().filter(|(s, d)| *s == site && d.div_euclid(30) == month).count();
+            assert!(n >= 10, "{site:?}: {n} weather rows in month {month}");
+        }
+        // The talks of a fold are not logged one by one: their result is the tie, with its last change.
+        for pid in start.residents(site) {
+            let talked = st.ties.of(pid).any(|(_, t)| t.close > 0 && t.last_m > start.now.minute().0 && t.last_m < end.minute().0);
+            assert!(talked, "{pid:?} talked to somebody in the fold");
+        }
+    }
+
+    // The skip goes on day by day from the end of the fold, without a hole and without a day twice.
+    let until = end.saturating_add(Span::std_days(3));
+    ev.extend(crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, until).expect("advance"));
+    assert_rows_of_their_days(&start, &ev, 0..FOLDED + 3);
+    assert!(ev.windows(2).all(|w| w[0].0 <= w[1].0), "the rows never go back in time");
+}
+
 /// life:WB-05: the lightning roof-strike roll of a big town with a handful of materialised
 /// residents is made for the disc of their plots (`sim_footprint_km`), not for the disc of the
 /// whole town (110 km2 for 330 000 people at `SETTLED_PER_KM2`): the chance of a strike in a
