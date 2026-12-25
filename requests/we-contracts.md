@@ -118,10 +118,12 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
 ## Integration v3 round 1 (chunk r1-society-port-planet)
 
 - DONE: we-society 1/2/9/12 port change (new module `polity`, `Society` methods take `SocietyWorld` and
-  return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`),
-  truth:T3 (`KnownPerson.occupation`, serde default, skipped when None). Implemented in we-society, we-cosmos
-  and the port stubs; used by we-world genesis. Decision and deviations: DECISIONS.md 26.
-  The port also has `genesis_tech` (the tech timeline), `MapLore.species` (the genesis species of a home),
+  return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`).
+  Implemented in we-society, we-cosmos and the port stubs; used by we-world genesis. Decision and deviations:
+  DECISIONS.md 26. `PolityQuery::events_for` is fallible: an unknown place is an error.
+- PARTLY: truth:T3 - the contract field is done (`KnownPerson.occupation`, serde default, skipped when None), but the
+  colleague and boss of a genesis home still have no occupation: the OPEN item on T3 in requests/we-society.md, same chunk.
+- DONE, also on the port: `genesis_tech` (the tech timeline), `MapLore.species` (the genesis species of a home),
   `SocietyFault::{Targets, NoTargetProvider}` (the space branch) and `PolityCard.land` (`LandLaw`).
   Tests: `port_stubs::{society_contracts, planet_columns_catch_bad_rows}`,
   `polity::tests::{laws_keep_their_snake_case_form, a_polity_card_round_trips_through_json}` and

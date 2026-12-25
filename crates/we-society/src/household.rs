@@ -307,13 +307,13 @@ impl Household {
     }
 }
 
-/// \[NEW\] \[unverified\] (truth:T3) Whether a known person of a genesis home has an occupation: the
-/// parents, siblings, partner and cousin do; children and grandparents do not (the home record knows
-/// no ages, and these are the relations most likely too young or too old to work). The people around the
-/// household (colleague, boss, friend, neighbour, landlord) are not relatives: a colleague or a boss
-/// works where the head does, so the independent draw of [`person_job`] would be wrong for them.
-pub fn relative_works(relation: &str) -> bool {
-    matches!(relation, "mother" | "father" | "brother" | "sister" | "husband" | "wife" | "partner" | "cousin")
+/// \[NEW\] \[unverified\] (truth:T3) Whether a known person of a genesis home has an occupation of their
+/// own, drawn by [`person_job`]: the parents, siblings, partner, cousin, friend, neighbour and landlord do.
+/// Children and grandparents do not (the home record knows no ages, and these are the relations most likely
+/// too young or too old to work). A colleague and a boss have none yet: they work where the head does, so
+/// they need a rule from the head's job row, not an independent draw.
+pub fn known_person_works(relation: &str) -> bool {
+    matches!(relation, "mother" | "father" | "brother" | "sister" | "husband" | "wife" | "partner" | "cousin" | "friend" | "neighbour" | "landlord")
 }
 
 /// \[NEW\] (truth:T3) The occupation of a known person of a genesis home: the F.5 weighted job draw
@@ -418,13 +418,13 @@ mod tests {
         assert_eq!(men, open);
     }
 
-    /// truth:T3: every relation word the household draw produces, and whether that relative works. A new
+    /// truth:T3: every relation word the household draw produces, and whether that person works. A new
     /// word in the draw fails here until it is put on one side.
     #[test]
-    fn relative_works_covers_every_drawn_relation() {
+    fn known_person_works_covers_every_drawn_relation() {
         use std::collections::BTreeSet;
-        const WORKING: [&str; 7] = ["mother", "father", "brother", "sister", "husband", "partner", "cousin"];
-        const OTHERS: [&str; 9] = ["son", "daughter", "grandmother", "grandfather", "colleague", "boss", "friend", "neighbour", "landlord"];
+        const WORKING: [&str; 10] = ["mother", "father", "brother", "sister", "husband", "partner", "cousin", "friend", "neighbour", "landlord"];
+        const OTHERS: [&str; 6] = ["son", "daughter", "grandmother", "grandfather", "colleague", "boss"];
         // A cousin is drawn only for a person with no other family (about 2 homes in 1000).
         let mut drawn: BTreeSet<&str> = BTreeSet::new();
         for seed in 0..1000u64 {
@@ -433,12 +433,12 @@ mod tests {
         }
         assert_eq!(drawn, WORKING.iter().chain(OTHERS.iter()).copied().collect::<BTreeSet<&str>>());
         for r in WORKING {
-            assert!(relative_works(r), "{r}");
+            assert!(known_person_works(r), "{r}");
         }
         // The draw says "husband" or "partner"; "wife" is the same relation.
-        assert!(relative_works("wife"));
+        assert!(known_person_works("wife"));
         for r in OTHERS {
-            assert!(!relative_works(r), "{r}");
+            assert!(!known_person_works(r), "{r}");
         }
     }
 

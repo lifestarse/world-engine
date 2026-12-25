@@ -428,7 +428,7 @@ pub struct KnownPerson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sex: Option<crate::scales::Sex>,
     /// s04b F.5 occupation of the person; None = none (a child, an elder) or not given by the source
-    /// (older saves, stubs, people around the household who are not relatives).
+    /// (older saves, stubs, a colleague or boss of the household).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupation: Option<PropKey>,
 }

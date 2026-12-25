@@ -69,7 +69,7 @@ pub enum SocietyFault {
     /// The space branch is on but the society was built without a target provider.
     #[error("the chronicle's space branch needs a target provider")]
     NoTargetProvider,
-    /// A polity query failed (time ran backwards, unknown state or settlement).
+    /// A polity query failed (time ran backwards, unknown state or province).
     #[error("polity: {0}")]
     Polity(String),
 }
@@ -326,8 +326,10 @@ pub trait PolityQuery: Send {
     /// State numbers, ascending.
     fn states(&self, alive_only: bool) -> Vec<u32>;
     fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault>;
-    /// Events of a place in \[t0, t1), never beyond now, sorted by (t, kind, state, place).
-    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Vec<PEvent>;
+    /// Events of a place in \[t0, t1), never beyond now, sorted by (t, kind, state, place). An empty list
+    /// means that nothing happened there: a place this world does not have is an error whatever the window,
+    /// UnknownSettlement for a settlement and Polity for a state or a province.
+    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Result<Vec<PEvent>, SocietyFault>;
     /// The yearly row of a finished year.
     fn ledger(&self, id: u32, year: Year) -> Option<LedgerRow>;
 }

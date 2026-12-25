@@ -31,6 +31,8 @@ pub enum PolityError {
     UnknownState(u32),
     #[error("unknown settlement {0}")]
     UnknownSettlement(u32),
+    #[error("unknown province {0}")]
+    UnknownProvince(u32),
     #[error("save belongs to another geography or model")]
     Mismatch,
     #[error("bad save: {0}")]
@@ -453,12 +455,30 @@ impl PolityWorld {
         c
     }
 
+    /// The place exists. A state first named by an event of the running year is in the simulator only from
+    /// the next year on: it is known as soon as that event has passed, and not before.
+    fn check_place(&self, place: PlaceRef) -> Result<(), PolityError> {
+        match place {
+            PlaceRef::World => Ok(()),
+            PlaceRef::Settlement(i) => self.geo().sites.get(i as usize).map(|_| ()).ok_or(PolityError::UnknownSettlement(i)),
+            PlaceRef::Province(p) => self.geo().provs.get(p as usize).map(|_| ()).ok_or(PolityError::UnknownProvince(p)),
+            PlaceRef::State(s) => {
+                let now = self.now();
+                let known = self.sim.state(s).is_some()
+                    || (self.now.rem_euclid(TICKS) > 0 && self.peek().log.events[self.sim.log.events.len()..].iter().any(|e| e.t() < now && self.touches(e, place)));
+                known.then_some(()).ok_or(PolityError::UnknownState(s))
+            }
+        }
+    }
+
     /// events_for(place, t0, t1): half-open \[t0, t1), never beyond now, sorted by (t, kind, state, place).
-    pub fn events_for(&self, place: PlaceRef, t0: f64, t1: f64) -> Vec<PEvent> {
+    /// An unknown place is an error whatever the window; an empty list means that nothing happened there.
+    pub fn events_for(&self, place: PlaceRef, t0: f64, t1: f64) -> Result<Vec<PEvent>, PolityError> {
+        self.check_place(place)?;
         let now = self.now();
         let t1 = t1.min(now);
         if !(t0 < t1) {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut out: Vec<PEvent> = self.sim.log.events.iter().filter(|e| e.t() >= t0 && e.t() < t1 && self.touches(e, place)).cloned().collect();
         if t1 > self.year() as f64 && self.now.rem_euclid(TICKS) > 0 {
@@ -467,7 +487,7 @@ impl PolityWorld {
             out.extend(p.log.events[n..].iter().filter(|e| e.t() >= t0 && e.t() < t1 && e.t() < now && self.touches(e, place)).cloned());
         }
         out.sort_by(|a, b| a.t().total_cmp(&b.t()).then(a.kind.cmp(&b.kind)).then(a.state.cmp(&b.state)).then(a.settlement.cmp(&b.settlement)).then(a.prov.cmp(&b.prov)).then(a.id.cmp(&b.id)));
-        out
+        Ok(out)
     }
 
     /// ledger(state, year): the yearly row of a finished year.
@@ -742,7 +762,7 @@ mod tests {
         assert_eq!(a.year(), 1001);
         let f = a.fingerprint();
         let _ = a.summary();
-        let _ = a.events_for(PlaceRef::World, 0.0, 1e9);
+        let _ = a.events_for(PlaceRef::World, 0.0, 1e9).unwrap();
         let _ = a.daily(0, 0, 30).unwrap();
         let _ = a.figures(a.states(true)[0]).unwrap();
         assert_eq!(f, a.fingerprint());
@@ -784,21 +804,73 @@ mod tests {
         let mut w = world();
         w.advance(0.5).unwrap();
         let now = w.now();
-        let all = w.events_for(PlaceRef::World, 0.0, 1e12);
+        let all = w.events_for(PlaceRef::World, 0.0, 1e12).unwrap();
         assert!(!all.is_empty());
         assert!(all.iter().all(|e| e.t() < now));
         assert!(all.windows(2).all(|p| p[0].t() <= p[1].t()));
         // a settlement sees its own events and the state events of its owner.
         let id = w.states(true)[0];
         let cap = w.state_card(id).unwrap().capital;
-        let here = w.events_for(PlaceRef::Settlement(cap), 0.0, 1e12);
-        let st = w.events_for(PlaceRef::State(id), 0.0, 1e12);
+        let here = w.events_for(PlaceRef::Settlement(cap), 0.0, 1e12).unwrap();
+        let st = w.events_for(PlaceRef::State(id), 0.0, 1e12).unwrap();
         assert!(here.len() <= all.len() && st.len() <= all.len());
         // events of the running half year are the peek's events.
-        let before = w.events_for(PlaceRef::World, w.year() as f64, now).len();
+        let before = w.events_for(PlaceRef::World, w.year() as f64, now).unwrap().len();
         w.advance(0.5).unwrap();
-        let after = w.events_for(PlaceRef::World, (w.year() - 1) as f64, w.year() as f64).len();
+        let after = w.events_for(PlaceRef::World, (w.year() - 1) as f64, w.year() as f64).unwrap().len();
         assert!(after >= before);
+    }
+
+    /// An unknown place is an error, not a panic and not the empty list of a quiet place.
+    #[test]
+    fn events_of_an_unknown_place_are_an_error() {
+        let w = world();
+        let (sites, provs, states) = (w.geo().sites.len() as u32, w.geo().provs.len() as u32, w.sim.st.states.len() as u32);
+        for (place, err) in [
+            (PlaceRef::Settlement(sites), PolityError::UnknownSettlement(sites)),
+            (PlaceRef::Settlement(9_999_999), PolityError::UnknownSettlement(9_999_999)),
+            (PlaceRef::Province(provs), PolityError::UnknownProvince(provs)),
+            (PlaceRef::Province(9_999_999), PolityError::UnknownProvince(9_999_999)),
+            (PlaceRef::State(states), PolityError::UnknownState(states)),
+            (PlaceRef::State(9_999_999), PolityError::UnknownState(9_999_999)),
+        ] {
+            assert_eq!(w.events_for(place, 0.0, 1e12).as_ref(), Err(&err), "{place:?}");
+            assert_eq!(w.events_for(place, 5.0, 5.0).as_ref(), Err(&err), "{place:?}, empty window");
+        }
+        for place in [PlaceRef::Settlement(sites - 1), PlaceRef::Province(provs - 1)] {
+            assert!(w.events_for(place, 0.0, 1e12).is_ok(), "{place:?}");
+        }
+        // Every state of the history is known, the fallen ones too.
+        for id in w.states(false) {
+            assert!(!w.events_for(PlaceRef::State(id), 0.0, 1e12).unwrap().is_empty(), "state {id} was founded");
+        }
+    }
+
+    /// A state founded in the running year is unknown before its founding and known after it.
+    #[test]
+    fn a_state_of_the_running_year_is_known_once_it_is_founded() {
+        let mut w = world();
+        let mut new = None;
+        for _ in 0..100 {
+            for s in &mut w.sim.st.states {
+                s.stability = 0.0;
+            }
+            let n = w.sim.st.states.len();
+            if w.peek().st.states.len() > n {
+                new = Some(n as u32);
+                break;
+            }
+            w.advance(1.0).unwrap();
+        }
+        let new = new.expect("a world without stability splits within a century");
+        let (y, place) = (w.year() as f64, PlaceRef::State(new));
+        assert_eq!(w.events_for(place, 0.0, 1e12), Err(PolityError::UnknownState(new)), "the future is not revealed");
+        w.advance(0.999).unwrap();
+        assert!(w.sim.state(new).is_none(), "the year is not finished");
+        let seen = w.events_for(place, 0.0, 1e12).unwrap();
+        assert!(seen.iter().any(|e| e.kind == PKind::StateFounded && e.state == Some(new)));
+        assert_eq!(w.events_for(place, 0.0, y), Ok(vec![]), "nothing happened to it before this year");
+        assert_eq!(w.events_for(PlaceRef::State(9_999_999), 0.0, 1e12), Err(PolityError::UnknownState(9_999_999)));
     }
 
     #[test]

@@ -978,7 +978,7 @@ impl SocietyEngine {
                 let at = p.away.and_then(|k| near.get(k).copied()).unwrap_or(home);
                 let id: PersonId = we_core::id::derive_id(st, ("person", i as u32, p.relation));
                 let sex = crate::household::person_sex(seed, p.relation, id);
-                let occupation = if crate::household::relative_works(p.relation) {
+                let occupation = if crate::household::known_person_works(p.relation) {
                     // The job rows open where the person lives (the home: the household's town flag;
                     // a neighbour settlement: town when urban outnumbers rural).
                     let reasons = lore.site_reasons.get(&at.settlement_id).ok_or(SocietyError::UnknownSettlement)?;
@@ -1043,8 +1043,12 @@ impl PolityQuery for crate::world::PolityWorld {
     fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault> {
         crate::world::PolityWorld::state_card(self, id).map(|c| PolityCard::from(&c)).map_err(|e| SocietyFault::Polity(e.to_string()))
     }
-    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Vec<PEvent> {
-        crate::world::PolityWorld::events_for(self, place, t0, t1)
+    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Result<Vec<PEvent>, SocietyFault> {
+        use crate::world::PolityError;
+        crate::world::PolityWorld::events_for(self, place, t0, t1).map_err(|e| match e {
+            PolityError::UnknownSettlement(_) => SocietyFault::UnknownSettlement,
+            e => SocietyFault::Polity(e.to_string()),
+        })
     }
     fn ledger(&self, id: u32, year: Year) -> Option<LedgerRow> {
         crate::world::PolityWorld::ledger(self, id, year)
@@ -1646,12 +1650,47 @@ pub(crate) mod tests {
         let h = handle();
         let c = conditions(&h);
         let b = biosphere(&c, false);
-        let e = engine(TechConfig::Fixed(TechTier::Bronze));
+        // A schedule, because the genesis queries read a Fixed tech of any tier as the tier of the spec.
+        let e = engine(TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![] });
         let medieval = TechConfig::Fixed(TechTier::Medieval);
-        let (m, lore) = e.political_map(&port(&h, &c, &b, &medieval), CosmicYear(Y), &[]).unwrap();
+        let own = engine(medieval.clone());
+        let w = port(&h, &c, &b, &medieval);
+        let (m, lore) = e.political_map(&w, CosmicYear(Y), &[]).unwrap();
         assert_eq!(m.tech, TechTier::Medieval);
-        assert_eq!(engine(medieval.clone()).try_political_map(&h, &c, &b, CosmicYear(Y), &[]).unwrap(), (m, lore));
+        assert_eq!(own.try_political_map(&h, &c, &b, CosmicYear(Y), &[]).unwrap(), (m, lore));
         assert_eq!(e.try_political_map(&h, &c, &b, CosmicYear(Y), &[]).unwrap().0.tech, TechTier::Bronze, "the inherent API keeps the engine's tech");
+        // The genesis map, read at another year than the home's; the engine's own tech has no such genesis.
+        let spec = GenesisSpec { tech: TechTier::Medieval, ..Default::default() };
+        let later = CosmicYear(Y + 25.0);
+        assert_eq!(e.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), later).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Medieval, have: TechTier::Bronze });
+        assert_eq!(e.genesis_map(&w, &spec, CosmicYear(Y), later).unwrap(), own.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), later).unwrap());
+        // The polity worlds: the year, the states and their cards.
+        let cards = |q: &dyn PolityQuery| q.states(false).into_iter().map(|s| q.state_card(s).unwrap()).collect::<Vec<_>>();
+        let genesis = e.genesis_polity(&w, &spec, CosmicYear(Y)).unwrap();
+        let polity = e.polity(&w, CosmicYear(Y), &[]).unwrap();
+        for (q, want) in [(genesis, own.try_genesis_polity(&h, &c, &b, &spec, CosmicYear(Y)).unwrap()), (polity, own.try_polity_world(&h, &c, &b, CosmicYear(Y), &[]).unwrap())] {
+            assert_eq!((q.year(), want.year()), (Y as Year, Y as Year));
+            assert!(!q.states(true).is_empty());
+            assert_eq!(cards(&*q), cards(&want));
+            assert_ne!(cards(&*q), cards(&e.try_polity_world(&h, &c, &b, CosmicYear(Y), &[]).unwrap()), "the engine's own tech gives other states");
+        }
+    }
+
+    /// requests we-society 9: `polity` refuses a genesis biosphere (that world has `genesis_polity`) and
+    /// reads the gifts of the call: a gift it cannot parse is an error, not a world without the gift.
+    #[test]
+    fn the_port_polity_refuses_a_genesis_biosphere_and_a_bad_gift() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let genesis = Biosphere { genesis: true, ..b.clone() };
+        let e = engine(TechConfig::default());
+        let tech = TechConfig::default();
+        assert_eq!(e.polity(&port(&h, &c, &genesis, &tech), CosmicYear(Y), &[]).err(), Some(SocietyFault::GenesisBiosphere));
+        let chronicle = TechConfig::Chronicle(Default::default());
+        let bad = GiftKey::new("no_such_gift").unwrap();
+        let fault = e.polity(&port(&h, &c, &b, &chronicle), CosmicYear(Y), &[bad]).err();
+        assert!(matches!(&fault, Some(SocietyFault::Gift(why)) if why.contains("no_such_gift")), "{fault:?}");
     }
 
     /// requests we-society 1: a genesis home that cannot be placed is an error through the port, not
@@ -1695,8 +1734,18 @@ pub(crate) mod tests {
         assert_eq!(q.year(), own.year());
         assert_eq!(q.states(true), own.states(true));
         let t0 = Y.floor();
-        assert_eq!(q.events_for(PolityPlace::World, t0, t0 + 30.0), own.events_for(PolityPlace::World, t0, t0 + 30.0));
-        assert!(!q.events_for(PolityPlace::World, t0, t0 + 30.0).is_empty(), "thirty years of a world have events");
+        let events = q.events_for(PolityPlace::World, t0, t0 + 30.0).unwrap();
+        assert_eq!(events, own.events_for(PolityPlace::World, t0, t0 + 30.0).unwrap());
+        assert!(!events.is_empty(), "thirty years of a world have events");
+        // A known place answers; an unknown one is an error, not a quiet place.
+        assert_eq!(q.events_for(PolityPlace::State(state), t0, t0 + 30.0).unwrap(), own.events_for(PolityPlace::State(state), t0, t0 + 30.0).unwrap());
+        for (place, fault) in [
+            (PolityPlace::Settlement(u32::MAX), SocietyFault::UnknownSettlement),
+            (PolityPlace::Province(u32::MAX), SocietyFault::Polity("unknown province 4294967295".into())),
+            (PolityPlace::State(u32::MAX), SocietyFault::Polity("unknown state 4294967295".into())),
+        ] {
+            assert_eq!(q.events_for(place, t0, t0 + 30.0), Err(fault), "{place:?}");
+        }
         let y = own.year() - 1;
         assert!(q.ledger(state, y).is_some() || !own.state_card(state).unwrap().alive);
         assert_eq!(q.ledger(state, y), own.ledger(state, y));
@@ -1780,12 +1829,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// truth:T3: the working relatives of a genesis home carry the job drawn for them from the rows open
-    /// where they live (the reasons of the lore, the rank of the urban population, the town flag);
-    /// children and grandparents carry none.
+    /// truth:T3: the working known people of a genesis home (relatives, friend, neighbour, landlord) carry
+    /// the job drawn for them from the rows open where they live (the reasons of the lore, the rank of the
+    /// urban population, the town flag); children, grandparents, the colleague and the boss carry none.
     #[test]
     fn known_people_of_a_home_have_occupations() {
-        use crate::household::{person_job, relative_works, HouseholdPack};
+        use crate::household::{known_person_works, person_job, HouseholdPack};
         let h = handle();
         let base = conditions(&h);
         let e = engine(TechConfig::default());
@@ -1808,9 +1857,13 @@ pub(crate) mod tests {
             };
             let (_, home_rank, home_reasons) = place(home.city_id);
             let job = |k: &KnownPerson, rank: usize, town: bool, reasons: &[Reason]| person_job(polity_seed(&c, &b), k.person_id, tier.index() as u8, rank, town, reasons).unwrap();
+            for r in ["friend", "neighbour"] {
+                assert!(home.people.iter().any(|k| k.relation.as_str() == r), "every home knows a {r}");
+            }
             for k in &home.people {
                 let relation = k.relation.as_str();
-                assert_eq!(k.occupation.is_some(), relative_works(relation), "{tier:?} {relation}: {:?}", k.occupation);
+                assert_eq!(k.occupation.is_some(), known_person_works(relation), "{tier:?} {relation}: {:?}", k.occupation);
+                assert!(k.occupation.is_some() || !matches!(relation, "friend" | "neighbour" | "landlord"), "{tier:?} {relation} has no job");
                 let Some(o) = &k.occupation else { continue };
                 let (at, rank, reasons) = place(k.settlement_id);
                 // At home the household's own flag, which the kind of the home place tells; elsewhere the

@@ -99,8 +99,8 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 - Each fix above was checked by mutation: reverting the implementation (old muster loop, old substring court, Fixed
   genesis mode, zero state guard) makes its new test fail.
 - OPEN (upstream, not fixable here): `PolityWorld::state_card_at` (needs recorded yearly state snapshots; we-sim's
-  PolityTimeline records them meanwhile). Item 3 / `Stores::UNKNOWN` and the missing occupation of known people,
-  listed here before, are resolved in chunk r1-society-port-planet below.
+  PolityTimeline records them meanwhile). Item 3 / `Stores::UNKNOWN`, listed here before, is resolved in chunk
+  r1-society-port-planet below; the missing occupation of known people, also listed here before, only partly.
 - OPEN: items 1-4, 6, 9-12.
 
 ## Integration v3 round 1 (chunk r1-society-port-planet, 2026-12-21, updated 2026-12-25)
@@ -131,28 +131,35 @@ blessed. RESOLVED below means done in the code of the branch. Decision and devia
   `engine::tests::the_port_refuses_a_planet_with_broken_columns`, we-contracts `port_stubs::planet_columns_catch_bad_rows`,
   we-cosmos `service::tests::columns_carry_the_planet_resources_and_rivers`.
 - RESOLVED: items 9 and 12 - port methods `polity`, `genesis_polity` (-> `Box<dyn PolityQuery>`: now, year,
-  advance, state_of, states, state_card -> `PolityCard`, events_for, ledger) and `coexistence`. `PEvent`,
+  advance, state_of, states, state_card -> `PolityCard`, events_for (an unknown place is an error), ledger) and `coexistence`. `PEvent`,
   `PKind`, `Scope`, `PCause`, `LedgerRow`, `LawCode`, `LandLaw`, `PlaceRef` (= `PolityPlace`) and the coexistence records
   moved to `we_contracts::polity` (same serde form). `PolityCard.land` is the land law of the state. Not on the port:
   monthly/daily rows, figures, LOD views (still `PolityWorld` inherent).
-  Tests: `engine::tests::the_port_polity_facade_and_coexistence_follow_the_engine`, we-contracts
+  Tests: `engine::tests::{the_port_polity_facade_and_coexistence_follow_the_engine,
+  the_port_polity_refuses_a_genesis_biosphere_and_a_bad_gift}`,
+  `world::tests::{events_of_an_unknown_place_are_an_error, a_state_of_the_running_year_is_known_once_it_is_founded}`, we-contracts
   `polity::tests::{laws_keep_their_snake_case_form, a_polity_card_round_trips_through_json}`, we-world
   `tests/genesis_full.rs` `polity_facts_come_from_the_polity_simulator`.
 - OPEN: `polity`, `coexistence`, `events_for` and `ledger` of the port have no caller outside tests yet; the running world
   reads only `genesis_polity` and its state cards.
-- RESOLVED: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
-  partner and cousin from the F.5 job rows open where they live (`household::person_job`, keyed
-  `("job", pid)`), none for children and grandparents, nor for a colleague, boss, friend, neighbour or landlord
-  ([NEW] [unverified], DECISIONS.md 26). we-world genesis copies it to the kin of the household.
+- PARTLY: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
+  partner, cousin, friend, neighbour and landlord from the F.5 job rows open where they live (`household::person_job`,
+  keyed `("job", pid)`), none for children and grandparents ([NEW] [unverified], DECISIONS.md 26). we-world genesis
+  copies it to the known people of the home. The colleague and boss of every home still have none: the OPEN line on T3
+  below.
   Tests: `household::tests::{person_job_draws_only_open_rows, person_job_is_deterministic_and_keyed_by_the_person,
-  relative_works_covers_every_drawn_relation}`, `engine::tests::known_people_of_a_home_have_occupations`, we-contracts
+  known_person_works_covers_every_drawn_relation}`, `engine::tests::known_people_of_a_home_have_occupations`, we-contracts
   `world::tests::known_person_occupation_is_optional_and_round_trips`, we-world
   `genesis::tests::known_people_bring_their_occupation_into_the_world` and `tests/genesis_full.rs`
   `known_people_of_the_home_keep_their_occupations`.
 - OPEN: the other inherent `try_*` queries and the tech of `SocietyEngine::new` have no caller outside the tests of
   src/engine.rs. Request: move those tests to the port, then delete both.
-- OPEN: a colleague and a boss of a genesis home have no occupation, although they surely work. It needs a rule from the
-  head's workplace, not an independent draw (DECISIONS.md 26).
+- OPEN (truth:T3): the colleague and boss of a genesis home have no occupation. They enter the world without a job and
+  with zero income (we-mind `start_econ`), and None does not tell them from a child who does not work. They work where
+  the head does, so an independent `person_job` draw would be wrong for them; they need a [NEW] rule from the job
+  row of the head (its workplace), which no spec gives yet (DECISIONS.md 26).
+  - Done when: the rule is in s04b F.5 and a test shows that both have an occupation of the head's workplace.
+  - Owner: we-society.
 - OPEN: item 11, the consumer only. Items 4 and 6 and the provider of item 11 are resolved and item 10 is met (chunk
   r1-species-profile below). The older "OPEN: items ..." lines above are out of date.
 

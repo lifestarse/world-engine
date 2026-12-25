@@ -507,8 +507,13 @@ impl PolityQuery for ToyPolity {
             neighbours: vec![],
         })
     }
-    fn events_for(&self, _place: PolityPlace, _t0: f64, _t1: f64) -> Vec<PEvent> {
-        Vec::new()
+    fn events_for(&self, place: PolityPlace, _t0: f64, _t1: f64) -> Result<Vec<PEvent>, SocietyFault> {
+        match place {
+            PolityPlace::Settlement(i) if i as usize >= self.cells.len() => Err(SocietyFault::UnknownSettlement),
+            PolityPlace::State(id) if id != 0 => Err(SocietyFault::Polity(format!("unknown state {id}"))),
+            PolityPlace::Province(id) if id != 0 => Err(SocietyFault::Polity(format!("unknown province {id}"))),
+            _ => Ok(Vec::new()),
+        }
     }
     fn ledger(&self, _id: u32, _year: i64) -> Option<LedgerRow> {
         None
@@ -804,6 +809,13 @@ fn society_contracts() {
     assert_eq!(pw.year(), y0 + 2);
     assert!(pw.advance(-1.0).is_err());
     assert!(pw.state_card(state).unwrap().alive);
+    // The events of a known place are a list; an unknown place is an error.
+    let (t0, t1) = (y0 as f64, y0 as f64 + 2.0);
+    assert!(pw.events_for(PolityPlace::State(state), t0, t1).is_ok());
+    assert_eq!(pw.events_for(PolityPlace::Settlement(u32::MAX), t0, t1), Err(SocietyFault::UnknownSettlement));
+    for (place, what) in [(PolityPlace::State(u32::MAX), "state"), (PolityPlace::Province(u32::MAX), "province")] {
+        assert_eq!(pw.events_for(place, t0, t1), Err(SocietyFault::Polity(format!("unknown {what} {}", u32::MAX))));
+    }
     let co = ToySociety.coexistence(&w, b.year, &[]).unwrap();
     assert_eq!(co.species.len(), b.species.len());
     // A broken map is caught.

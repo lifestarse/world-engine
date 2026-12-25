@@ -137,19 +137,15 @@ fn polity_facts_come_from_the_polity_simulator() {
 }
 
 /// truth:T3: the known people of the genesis home carry the society's occupation into the world
-/// (the head has the home's occupation; working relatives their own; children and grandparents none).
+/// (the head has the home's occupation; working relatives, friend, neighbour and landlord their own;
+/// children, grandparents, colleague and boss none).
 #[test]
 fn known_people_of_the_home_keep_their_occupations() {
-    use we_society::household::relative_works;
-    // A home may have no working relative (only a grandparent): take the first seed that has one.
-    let (seed, home) = (1..=3)
-        .find_map(|seed| {
-            let d = we_world::genesis::derive(WorldSeed(seed), &spec(3), &full_cfg()).expect("derive");
-            let home = d.home.expect("a planet world has a home");
-            home.people.iter().any(|k| relative_works(k.relation.as_str())).then_some((seed, home))
-        })
-        .expect("a home with a working relative among seeds 1..=3");
-    let e = full(seed, 3);
+    use we_society::household::known_person_works;
+    // Every home has a friend and a neighbour, who work.
+    let d = we_world::genesis::derive(WorldSeed(1), &spec(3), &full_cfg()).expect("derive");
+    let home = d.home.expect("a planet world has a home");
+    let e = full(1, 3);
     let st = e.god().state();
     let mut working = 0;
     for k in &home.people {
@@ -158,8 +154,8 @@ fn known_people_of_the_home_keep_their_occupations() {
         assert_eq!(p.core.occupation.as_deref(), k.occupation.as_ref().map(|o| o.as_str()), "{natural} ({})", k.relation.as_str());
         working += usize::from(k.occupation.is_some());
     }
-    assert!(working > 0, "no known person of the home of seed {seed} has an occupation");
-    assert_eq!(working, home.people.iter().filter(|k| relative_works(k.relation.as_str())).count());
+    assert!(working > 0, "no known person of the home has an occupation");
+    assert_eq!(working, home.people.iter().filter(|k| known_person_works(k.relation.as_str())).count());
     let head = st.people.iter().find(|(_, p)| p.core.natural == "genesis.head").expect("head").1;
     assert_eq!(head.core.occupation.as_deref(), Some(home.occupation.as_str()));
 }

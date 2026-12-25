@@ -298,7 +298,7 @@ pub struct KnownPerson {
     pub person_id: String, pub name: String, pub relation: String, pub settlement_id: i64, pub city: String,
     // [NEW] (DECISIONS.md 26) both optional, default None, omitted when None
     pub sex: Option<Sex>,                // None = not given by the source
-    pub occupation: Option<String>,      // s04b F.5; None = no occupation (a child, a grandparent) or not given by the source
+    pub occupation: Option<String>,      // s04b F.5; None = no occupation (a child, a grandparent) or not given by the source (also a colleague or boss)
 }
 /// Python: FirstHome (the heroine's starting household). Rust: generic starting household of ANY person.
 pub struct HomeSetup {
@@ -1526,7 +1526,7 @@ pub trait PolityQuery: Send {                     // [NEW] (DECISIONS.md 26) s04
     fn state_of(&self, cell: CellId) -> Option<u32>;                            // the simulator's own state number, not a map country id
     fn states(&self, alive_only: bool) -> Vec<u32>;
     fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault>;
-    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Vec<PEvent>;  // [t0, t1), never beyond now
+    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Result<Vec<PEvent>, SocietyFault>;  // [t0, t1), never beyond now; unknown place = error (UnknownSettlement, or Polity for a state or province), not an empty list
     fn ledger(&self, id: u32, year: i64) -> Option<LedgerRow>;                  // the B.5 yearly row, finished years only (not the 4.4 envelope)
 }
 pub trait SceneHandle {
