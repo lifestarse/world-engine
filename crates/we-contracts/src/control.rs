@@ -4,7 +4,7 @@
 //! unheard utterances; no names never learned.
 
 use crate::body::{OwnSign, VisibleSign};
-use crate::keys::{ClassId, ControllerId, GoodId, SpecKey, TopicKey, VerbKey};
+use crate::keys::{ClassId, ControllerId, GoodId, SpecKey, TopicKey, TraceKey, VerbKey};
 use crate::perception::SpeechText;
 use crate::scales::*;
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,20 @@ pub struct ExitView {
     pub to: Option<PlaceKind>,
 }
 
+/// \[NEW\] A trace the person perceives where they are ("lock_scratches", "pyre_ash"): what it is, never
+/// who left it or when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceView {
+    /// The exact trace key, not coarsened to a 'TraceKind'.
+    pub key: TraceKey,
+    /// How it is perceived: Sight, Smell or Touch (a draught).
+    pub channel: Channel,
+    /// How fresh it seems (s13 5.3.5): High = fresh (up to a quarter of its life), Mid = recent (up to
+    /// three quarters), Low = old.
+    pub fresh: Band3,
+}
+
 /// Where the person is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,6 +157,9 @@ pub struct WhereView {
     pub near: Vec<EntityRef>,
     /// Entities further away.
     pub far: Vec<EntityRef>,
+    /// \[NEW\] What lies, smells or is felt at the place, as the person perceives it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<TraceView>,
 }
 
 /// Someone or something seen.
@@ -677,8 +694,10 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
     (n, issues)
 }
 
-/// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>").
-pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w"];
+/// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>"): every entity id of we-core,
+/// this crate and we-perception ("ev"). Kinds (language "lg", species "sp", the named ids of
+/// we-checks) are no entities of the world and are not listed.
+pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w", "wd", "dr", "sd", "zn", "ex", "un", "od", "ob", "tr", "ev"];
 
 fn is_id_token(tok: &str) -> bool {
     if let Some((tag, rest)) = tok.split_once('_') {
@@ -863,6 +882,7 @@ pub(crate) mod tests {
                 exits: vec![ExitView { exit: EntityRef::Thing(h(9)), kind: LinkKind::Door, door: Some(DoorState::Closed), bearing: Some(BearingKey::Left), to: None }],
                 near: vec![EntityRef::Stranger(h(2))],
                 far: vec![],
+                traces: vec![],
             },
             seen: vec![SeenEntity { who: EntityRef::Stranger(h(2)), kind: EntityKind::Person, level: SightLevel::Face, bearing: Some(BearingKey::Ahead), distance: Some(DistBand::TwoSteps), signs: vec![VisibleSign::Blood], name: None, thing: None, what: None, side_sign: None }],
             heard: vec![HeardItem { from: Some(EntityRef::Stranger(h(2))), level: HearLevel::Words, act: Some(SpeechAct::Threat), text: Some(SpeechText("give it".into())), lang: Some(LangView::Spoken(0)), sound: None, bearing: Some(BearingKey::Ahead), volume: Some(Volume::Loud), to_me: true }],
@@ -907,6 +927,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn traces_reach_the_controller_by_exact_key() {
+        use crate::perception::LeakCode;
+        let mut o = sample_obs();
+        o.place.traces = vec![
+            TraceView { key: TraceKey::new("lock_scratches").unwrap(), channel: Channel::Sight, fresh: Band3::High },
+            TraceView { key: TraceKey::new("smoke_smell").unwrap(), channel: Channel::Smell, fresh: Band3::Low },
+        ];
+        let j = serde_json::to_string(&o).unwrap();
+        assert_eq!(serde_json::from_str::<Observation>(&j).unwrap(), o);
+        assert!(o.boundary_leaks(ObservationDetail::Coarse).is_empty());
+        // key, channel and a band: no engine number and no author
+        let v = serde_json::to_value(&o).unwrap();
+        assert_eq!(v["place"]["traces"][0], serde_json::json!({"key": "lock_scratches", "channel": "sight", "fresh": "high"}));
+        assert!(serde_json::from_str::<TraceView>(r#"{"key":"lock_scratches","channel":"sight","fresh":"high","by":{"person":7}}"#).is_err());
+        assert!(serde_json::from_str::<TraceView>(r#"{"key":"lock_scratches","channel":"sight","fresh":0.5}"#).is_err());
+        // a world id is a well-formed key, so the boundary scan has to catch it
+        let id = we_core::id::PersonId(9).to_string();
+        o.place.traces[1].key = TraceKey::new(id).unwrap();
+        assert_eq!(o.boundary_leaks(ObservationDetail::Coarse), vec![ObservationLeak { code: LeakCode::WorldId, path: "place.traces[1].key".into() }]);
+    }
+
+    #[test]
+    fn no_traces_leave_the_json_unchanged() {
+        let o = sample_obs();
+        assert!(o.place.traces.is_empty());
+        let v = serde_json::to_value(&o).unwrap();
+        assert!(v["place"].get("traces").is_none(), "{v}");
+        // JSON written before the field existed still reads
+        assert_eq!(serde_json::from_value::<Observation>(v).unwrap(), o);
+    }
+
+    #[test]
     fn no_world_ids_leak() {
         let o = sample_obs();
         let j = we_core::canon::to_canon_string(&o).unwrap();
@@ -924,6 +976,7 @@ pub(crate) mod tests {
         let p = PersonId(0xa1).to_string();
         assert!(has_id_text(&p) && has_id_text(&format!("see {p}, now")));
         assert!(has_id_text(&SiteId { cell: we_core::id::CellId(12), nth: 3 }.to_string()));
+        assert!(has_id_text(&format!("saw.lock_in.{}", crate::keys::DoorId(4))));
         let a = serde_json::to_string(&ActorId::Person(PersonId(7))).unwrap();
         assert!(has_id_text(&a), "{a}");
         assert!(has_id_text(r#"{"creature": 3}"#));
@@ -941,6 +994,42 @@ pub(crate) mod tests {
         assert_eq!(l.len(), 2, "{l:?}");
         assert!(l.iter().any(|x| x.path == "seen[0].name" && x.text == p));
         assert_eq!(bad.id_leaks(), l);
+    }
+
+    /// Every entity id kind that this crate can name is caught and redacted in its real text form, and
+    /// ID_TAGS holds exactly those tags plus "ev" (EvidenceId of we-perception, checked there).
+    #[test]
+    fn id_tags_cover_every_entity_id() {
+        use crate::keys::*;
+        let texts = [
+            PersonId(0xa1).to_string(),
+            CreatureId(0xa1).to_string(),
+            ItemId(0xa1).to_string(),
+            PlaceId(0xa1).to_string(),
+            SceneId(0xa1).to_string(),
+            ProcessId(0xa1).to_string(),
+            GroupId(0xa1).to_string(),
+            PlanetId(0xa1).to_string(),
+            WoundId(0xa1).to_string(),
+            DoorId(0xa1).to_string(),
+            SideId(0xa1).to_string(),
+            ZoneId(0xa1).to_string(),
+            ExitId(0xa1).to_string(),
+            UnitId(0xa1).to_string(),
+            OrderId(0xa1).to_string(),
+            ObligationId(0xa1).to_string(),
+            TraceId(0xa1).to_string(),
+        ];
+        for t in &texts {
+            assert!(has_id_text(t), "{t}");
+            assert_eq!(redact_ids(&format!("saw.{t}, then left")), "saw.?, then left", "{t}");
+        }
+        let mut want: Vec<&str> = texts.iter().map(|t| t.split_once('_').unwrap().0).collect();
+        want.push("ev");
+        want.sort_unstable();
+        let mut have = ID_TAGS.to_vec();
+        have.sort_unstable();
+        assert_eq!(have, want);
     }
 
     #[test]

@@ -1,15 +1,14 @@
 use crate::attend;
 use crate::creatures::{self, Reaction};
 use crate::fixtures::*;
-use crate::ids::{ActionId, PortId, Target};
+use crate::ids::{ActionId, LinkId, PortId, Target};
 use crate::registry::{LinkWorld, PortCall, Primitive};
-use crate::scene::{BeastInfo, Intent, MoveRec, Moves, OfferRow, Percepts, Scene, SceneEventKind};
+use crate::scene::{BeastInfo, Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use crate::social::{self, SideGuess};
 use crate::touch::{self, BreathSign};
 use std::collections::BTreeMap;
 use we_contracts::keys::{LangId, WoundId};
 use we_contracts::scales::{Breath, FearState, Feel, HearLevel, ItemKind, LangLevel, PerceptFlag, PersonSlot, Understand, Volume, WoundKind};
-use we_core::gap::Known;
 use we_core::id::ActorId;
 use we_core::scale::{BodyPart, SkillId};
 
@@ -484,8 +483,8 @@ fn new_wounds_and_near_misses_are_feared_once() {
     let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
     assert!(afraid > 25, "a mortal wound frightens nearly all: {afraid}/30");
     // the strength of the fear: everybody made the save of intensity 100, keyed by actor and moment
-    let saves = |s: &Scene, x: f64| -> Vec<Known<FearState>> { ids.iter().map(|a| crate::fear::save(s, &s.actors[a].sheet, x, ("fear", *a, u64::from(s.moment)))).collect() };
-    let felt: Vec<Known<FearState>> = ids.iter().map(|a| Known::Value(s.actors[a].fear)).collect();
+    let saves = |s: &Scene, x: f64| -> Vec<FearState> { ids.iter().map(|a| crate::fear::save(s, &s.actors[a].sheet, x, ("fear", *a, u64::from(s.moment))).expect("a sound sheet")).collect() };
+    let felt: Vec<FearState> = ids.iter().map(|a| s.actors[a].fear).collect();
     assert_eq!(felt, saves(&s, 100.0));
     assert_ne!(felt, saves(&s, 60.0), "these people tell a mortal wound from a grave one");
     assert_eq!(afraid, s.actors.values().filter(|a| a.fear != FearState::Steady).count());
@@ -578,8 +577,7 @@ fn creature_reactions_follow_the_rule_order() {
     let e2 = reg().resolve(&mut s, &Moves::new()).unwrap();
     let n = |e: &[crate::scene::SceneEvent]| e.iter().filter(|x| matches!(&x.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks")).count();
     assert_eq!((n(&e1), n(&e2)), (1, 0));
-    assert!(!s.diag.iter().any(|d| d.link == crate::ids::LinkId::Creatures), "a report is no gap: {:?}", s.diag);
-    let _ = OfferRow { action: ActionId::Touch, target: Target::None };
+    assert!(!s.diag.iter().any(|d| d.link == LinkId::Creatures), "an attack is an event, not a gap: {:?}", s.diag);
 }
 
 fn waist_water(s: &mut Scene, depth_m: f64) {

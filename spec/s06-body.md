@@ -1015,7 +1015,7 @@ advance(state, dt, env, action, dice) -> (state, events). Pure: input not mutate
       Drowning: !arrest && breathing_s >= 60;  BloodLoss: status not Unconscious/Dead;  Hypothermia: core >= 28;
       Heatstroke: core < 39;  Alcohol: bac < 3.5;  Shock (fight faint from the kernel's save_shock): unconscious_s >= 20 (SHOCK_WAKE_S
       [unverified]) and status not Unconscious/Dead;  Asphyxia: by step_asphyxia (debt 0), or by the fight's `woke` row through
-      wake_from_fight, which settles the debt to 0 (w3 3.15, DECISIONS 26).     -> Woke(cause)
+      wake_from_fight, which settles the debt to 0 (w3 3.15, DECISIONS 38).     -> Woke(cause)
       No rule wakes a body its blood loss keeps down: a faint whose own cause is over goes on as BloodLoss.
 7. A body that lost consciousness this step while Stand/Kneel/Sit on land -> LieDown.
 8. asleep: asleep_min += dt/60.  met_s += met*dt;  t_s += dt;  end-of-step hold release;  expire mods with until_s <= t_s;  sort events by at_s.

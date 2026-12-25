@@ -5,7 +5,7 @@ use crate::fire::acts::new_source;
 use crate::fire::{self, FireBody, FireLabel, PlaceFire};
 use crate::fixtures::*;
 use crate::ids::{ActionId, FireId, LinkId, PortId, Target};
-use crate::registry::{HandMove, Link, LinkWorld, PortCall};
+use crate::registry::{Link, LinkWorld, PortCall};
 use crate::scene::{Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use we_contracts::keys::{ItemId, SideId, WoundId, ZoneId};
 use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Volume, WoundKind};
@@ -276,17 +276,16 @@ fn a_held_candle_is_seen_as_a_candle() {
 #[test]
 fn no_air_temperature_no_ignition_and_a_gap() {
     let mut s = scene("no-air");
-    let a = add(&mut s, 1, 5.0, 5.0);
+    add(&mut s, 1, 5.0, 5.0);
     campfire(&mut s, 1, 5.0, 5.3, 20.0);
     let mut it = crate::scene::SceneItem::new(ItemId(7), "rag", ItemKind::Misc, 0.2);
     it.material = Some("cotton".into());
     it.at = Some(Xy::new(5.0, 5.35));
     s.items.insert(ItemId(7), it);
     s.env = None;
-    let _ = reg().resolve(&mut s, &Moves::new());
+    reg().resolve(&mut s, &Moves::new()).unwrap();
     assert!(!s.items.get(&ItemId(7)).is_some_and(|x| x.lit()), "nothing catches on a guessed temperature");
     assert!(s.has_gap("fire.items.air_c"));
-    let _ = a;
 }
 
 // ---------------------------------------------------------------- body
@@ -347,7 +346,7 @@ fn scene_start_keeps_what_the_host_set() {
 #[test]
 fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     let mut s = scene("zone");
-    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 1, 5.0, 5.0, 1);
     let b = add_side(&mut s, 2, 5.5, 5.0, 2);
     assert!(crate::fight::open_fight(&mut s));
     let z = ZoneId(1);
@@ -362,7 +361,6 @@ fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     assert!(ev.iter().any(|e| matches!(e.kind, SceneEventKind::ZoneTaken { side } if side == SideId(1))));
     assert_eq!(s.space.objective_done, Some(SideId(1)));
     assert!(s.space.contested.is_empty());
-    let _ = a;
 }
 
 #[test]
@@ -376,10 +374,52 @@ fn a_holder_does_not_flee() {
     crate::space::flee_step(&mut s, &m);
     assert_eq!(s.pos(a), Some(Xy::new(5.0, 5.0)));
     assert!(!crate::space::fleeing(&s, &m).contains(&a));
+    // the refused flight is an outcome of the scene, not a missing input
+    crate::society::SocietyLink.resolve(&mut s, &m).unwrap();
+    let mut fight = Moves::new();
+    fight.insert(a, MoveRec { fight: Some("flee".into()), ..Default::default() });
+    crate::society::SocietyLink.resolve(&mut s, &fight).unwrap();
+    assert!(s.diag.is_empty(), "{:?}", s.diag);
     // panic breaks the hold
     s.actors.get_mut(&a).unwrap().fear = we_contracts::scales::FearState::Panic;
     crate::space::flee_step(&mut s, &m);
     assert_ne!(s.pos(a), Some(Xy::new(5.0, 5.0)));
+}
+
+/// Review pass 4: the fight link reports the dropped flight of a holder after its own rows (the forced
+/// phase is read from their head); a holder in panic runs and has no such row.
+#[test]
+fn a_holder_who_chose_to_flee_a_fight_is_told_that_he_stood() {
+    use we_contracts::scales::FearState;
+    for panic in [false, true] {
+        let mut s = scene("hold_fight");
+        let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+        add_side(&mut s, 2, 7.0, 5.0, 2);
+        assert!(crate::fight::open_fight(&mut s));
+        s.society.holding.insert(a, true);
+        if panic {
+            s.actor_mut(a).unwrap().fear = FearState::Panic;
+        }
+        let mut m = Moves::new();
+        m.insert(a, MoveRec { fight: Some("flee".into()), ..Default::default() });
+        let ev = moment(&mut s, &m);
+        let rows: Vec<(&str, Option<ActorId>)> = ev
+            .iter()
+            .filter_map(|e| match &e.kind {
+                SceneEventKind::Fight { code, .. } => Some((code.as_str(), e.actor)),
+                _ => None,
+            })
+            .collect();
+        let stood = rows.iter().filter(|r| r.0 == crate::society::HOLDS_GROUND).count();
+        if panic {
+            assert_eq!(stood, 0, "{rows:?}");
+            continue;
+        }
+        assert_eq!(stood, 1, "{rows:?}");
+        assert_eq!(rows.last(), Some(&(crate::society::HOLDS_GROUND, Some(a))), "{rows:?}");
+        assert!(!rows.contains(&("chosen", Some(a))), "{rows:?}");
+        assert!(s.diag.iter().all(|d| d.link != LinkId::Society), "{:?}", s.diag);
+    }
 }
 
 // ---------------------------------------------------------------- touch and hands
@@ -412,7 +452,6 @@ fn a_draw_cut_off_by_the_scene_end_is_complete_in_the_next_scene() {
     assert!(s2.actors[&a].holds(ItemId(3)), "the draw is complete");
     // and it can be stowed again
     assert!(offered(&s2, a, ActionId::Stow).contains(&Target::Item(ItemId(3))));
-    let _ = HandMove { actor: a, draw: true, ready_s: None, from: None };
 }
 
 #[test]
@@ -554,7 +593,6 @@ fn same_seed_same_moments_with_the_new_wiring() {
         (serde_json::to_string(&out).unwrap(), s.actors[&b].asleep, s.body.wake_n)
     };
     assert_eq!(run(), run());
-    let _ = LinkId::Perception;
 }
 
 #[test]
@@ -621,7 +659,7 @@ fn a_body_port_death_in_the_fight_kills_the_scene_actor() {
     // the body state rides on the sheet into the fight: a core a hair under the heat death line
     s.actors.get_mut(&a).unwrap().sheet.body.core_c = Some(42.999);
     let ev = crate::fight::run_moment(&mut s, &Moves::new());
-    let told = |e: &crate::scene::SceneEvent| e.actor == Some(a) && matches!(&e.kind, SceneEventKind::Fight { code, cause: Some(c), .. } if code == "died" && c == "heat");
+    let told = |e: &crate::scene::SceneEvent| e.actor == Some(a) && matches!(&e.kind, SceneEventKind::Fight { code, cause: Some(c), .. } if code == "died" && c == "heatstroke");
     assert!(ev.iter().any(told), "the scene row keeps the cause of the death: {ev:?}");
     let f = s.fight.as_ref().unwrap();
     assert!(f.has_status(a, we_contracts::scales::FightStatus::Dead), "{:?}", f.status.get(&a));
@@ -668,7 +706,9 @@ fn a_refused_fear_save_is_a_gap_not_a_calm_fighter() {
     assert!(known.is_known(), "a finite shift is judged: {known:?}");
     ports.shift.insert(a, f64::NAN);
     let refused = ports.morale(&st, a, &[], rng);
-    assert_eq!(refused.gap(), Some(&we_core::gap::Gap::new("fight.morale.save").about(a)), "{refused:?}");
+    let gap = refused.gap().unwrap_or_else(|| panic!("no gap in {refused:?}"));
+    assert_eq!(gap.code.as_str(), "fight.morale.save");
+    assert!(gap.subject.as_ref().is_some_and(|s| s.starts_with(&format!("{a}:"))), "{gap:?}");
 }
 
 #[test]

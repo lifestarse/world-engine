@@ -11,11 +11,12 @@ pub const ASH_RHO_DRY: f64 = 1400.0;
 /// Wet tephra bulk density, kg/m3 (mid of 1500-2000, Spence et al. 2005).
 pub const ASH_RHO_WET: f64 = 1750.0;
 
-/// Roof classes of the ash fragility (Spence et al. 2005, NHESS 5:477).
+/// Roof classes of the ash fragility (Spence et al. 2005, NHESS 5:477). There is no default class: a
+/// person or place without a known building has no roof to resolve with.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoofClass {
-    /// Timber roof, (4.5, 0.9) kPa.
+    /// Timber roof, (4.5, 0.9) kPa (the roof the event's ash collapse share is computed for).
     Timber,
     /// Sheet on purlins, (2.5, 0.5) kPa.
     Sap,

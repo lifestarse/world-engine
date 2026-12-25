@@ -15,6 +15,7 @@ use crate::family::Residue;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::actions::{EntityId, TargetRef};
+use we_contracts::keys::ClassId;
 use we_core::id::ActorId;
 
 /// The store that owns an effect.
@@ -71,7 +72,8 @@ pub fn owner_of(e: &MatEffect) -> Owner {
 /// Where the world takes routed effects. Every method has a no-op default, so a world implements
 /// only the owners it has.
 pub trait ResidueSink {
-    fn apply(&mut self, _owner: Owner, _seq: u64, _actor: ActorId, _effect: &MatEffect) {}
+    /// One effect of act '_seq' of class '_class', at once or when its process came due.
+    fn apply(&mut self, _owner: Owner, _seq: u64, _actor: ActorId, _class: &ClassId, _effect: &MatEffect) {}
     /// The reply of a port call (after the port ran); its effects are (who, what, key, delta).
     fn port_reply(&mut self, _seq: u64, _call: &PortCall, _reply: &PortReply) {}
 }
@@ -84,7 +86,7 @@ pub struct Collect {
 }
 
 impl ResidueSink for Collect {
-    fn apply(&mut self, owner: Owner, seq: u64, _actor: ActorId, effect: &MatEffect) {
+    fn apply(&mut self, owner: Owner, seq: u64, _actor: ActorId, _class: &ClassId, effect: &MatEffect) {
         self.effects.push((owner, seq, effect.clone()));
     }
     fn port_reply(&mut self, seq: u64, _call: &PortCall, reply: &PortReply) {
@@ -101,6 +103,8 @@ pub struct Deferred {
     /// Position in the act's residue (keeps the order stable).
     pub k: u32,
     pub actor: ActorId,
+    /// The class of the act (the kind of the memories it leaves, s07 3.3).
+    pub class: ClassId,
     /// The actor must stay at the work; 'cancel' drops it.
     pub attend: bool,
     pub effects: Vec<MatEffect>,
@@ -135,13 +139,14 @@ impl ResidueRouter {
         self.queue.insert(i, d);
     }
 
-    fn send(&mut self, effects: &[MatEffect], seq: u64, actor: ActorId, now_s: f64, k0: &mut u32, ports: &mut Option<&mut dyn ElementPort>, sink: &mut dyn ResidueSink, rep: &mut RouteReport) {
+    #[allow(clippy::too_many_arguments)]
+    fn send(&mut self, effects: &[MatEffect], seq: u64, actor: ActorId, class: &ClassId, now_s: f64, k0: &mut u32, ports: &mut Option<&mut dyn ElementPort>, sink: &mut dyn ResidueSink, rep: &mut RouteReport) {
         for e in effects {
             let owner = owner_of(e);
             match e {
                 MatEffect::Process { left_s, attend, then } => {
                     let left = if left_s.is_finite() { left_s.max(0.0) } else { 0.0 };
-                    self.push(Deferred { due_s: now_s + left, seq, k: *k0, actor, attend: *attend, effects: then.clone() });
+                    self.push(Deferred { due_s: now_s + left, seq, k: *k0, actor, class: class.clone(), attend: *attend, effects: then.clone() });
                     *k0 += 1;
                     rep.queued += 1;
                 }
@@ -151,9 +156,9 @@ impl ResidueRouter {
                         sink.port_reply(seq, call, &reply);
                         rep.port_replies.push(reply);
                     }
-                    sink.apply(owner, seq, actor, e);
+                    sink.apply(owner, seq, actor, class, e);
                 }
-                _ => sink.apply(owner, seq, actor, e),
+                _ => sink.apply(owner, seq, actor, class, e),
             }
             *rep.routed.entry(owner).or_insert(0) += 1;
         }
@@ -164,7 +169,7 @@ impl ResidueRouter {
     pub fn route(&mut self, r: &Residue, now_s: f64, mut ports: Option<&mut dyn ElementPort>, sink: &mut dyn ResidueSink) -> RouteReport {
         let mut rep = RouteReport::default();
         let mut k = 0;
-        self.send(&r.effects, r.seq, r.actor, now_s, &mut k, &mut ports, sink, &mut rep);
+        self.send(&r.effects, r.seq, r.actor, &r.class, now_s, &mut k, &mut ports, sink, &mut rep);
         rep
     }
 
@@ -175,7 +180,7 @@ impl ResidueRouter {
         while self.queue.first().is_some_and(|d| d.due_s <= now_s) {
             let d = self.queue.remove(0);
             let mut k = d.k.saturating_mul(1000).saturating_add(1);
-            self.send(&d.effects, d.seq, d.actor, d.due_s, &mut k, &mut ports, sink, &mut rep);
+            self.send(&d.effects, d.seq, d.actor, &d.class, d.due_s, &mut k, &mut ports, sink, &mut rep);
         }
         rep
     }
@@ -208,7 +213,6 @@ pub fn next_act_n(store: &we_acts::ActsStore) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use we_contracts::keys::ClassId;
     use we_core::id::{CreatureId, ItemId, PersonId};
 
     fn me() -> ActorId {
@@ -248,6 +252,30 @@ mod tests {
         let ds: Vec<f64> = sink.effects.iter().filter_map(|(_, _, e)| if let MatEffect::Need { delta, .. } = e { Some(*delta) } else { None }).collect();
         assert_eq!(ds, vec![1.0, 9.0, 2.0, 3.0]);
         assert_eq!(r.pending(), 0);
+    }
+
+    /// The sink learns the class of the act for every effect: one at once, one of a process that came
+    /// due and one of a process inside it (the queue is a save's, so the class is kept with it).
+    #[test]
+    fn every_effect_reaches_the_sink_with_the_class_of_its_act() {
+        #[derive(Default)]
+        struct Classes(Vec<(ClassId, f64)>);
+        impl ResidueSink for Classes {
+            fn apply(&mut self, _owner: Owner, _seq: u64, _actor: ActorId, class: &ClassId, effect: &MatEffect) {
+                if let MatEffect::Need { delta, .. } = effect {
+                    self.0.push((class.clone(), *delta));
+                }
+            }
+        }
+        let need = |d: f64| MatEffect::Need { who: TargetRef::Actor(me()), need: NeedKind::Kcal, delta: d };
+        let after = |left_s: f64, then: Vec<MatEffect>| MatEffect::Process { left_s, attend: false, then };
+        let mut r = ResidueRouter::new();
+        let mut sink = Classes::default();
+        r.route(&residue(vec![need(1.0), after(600.0, vec![need(2.0), after(60.0, vec![need(3.0)])])], 7), 0.0, None, &mut sink);
+        let mut r: ResidueRouter = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        r.due(1000.0, None, &mut sink);
+        let eat = ClassId::new("food.eat").unwrap();
+        assert_eq!(sink.0, [(eat.clone(), 1.0), (eat.clone(), 2.0), (eat, 3.0)]);
     }
 
     #[test]

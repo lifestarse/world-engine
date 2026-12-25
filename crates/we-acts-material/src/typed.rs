@@ -9,7 +9,11 @@
 //! - `judge_typed` runs the family judge and its cost: a refusal, or the check, the seconds and
 //!   the MET of the act.
 //! - `outcome_typed` runs the family outcome for a rolled degree and returns the family effects
-//!   (`MatEffect`); the land family runs `land::run_step` against a `LandStore`.
+//!   (`MatEffect`); the land family runs `land::run_step` against a `LandStore`. Work the engine
+//!   does not do itself is never dropped: a chained step for another class and a delegated act each
+//!   leave a symbolic row (`REF_STEP`, `DELEGATED`) for the world. An engine that cannot resolve the
+//!   act returns its error: the caller must record it, an empty outcome would read as an act that did
+//!   nothing.
 //!
 //! Everything here is pure apart from the land store the caller passes in; randomness goes through
 //! the given `Dice` only.
@@ -26,10 +30,51 @@ use we_contracts::actions::EntityId;
 #[path = "typed_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+mod outcome_errors {
+    use super::*;
+    use we_core::id::{ItemId, PersonId};
+
+    const ME: ActorId = ActorId::Person(PersonId(1));
+
+    /// An error of the body-care engine reaches the caller; it is not an act without effects.
+    #[test]
+    fn a_body_care_engine_error_is_returned() {
+        let act = |tempo: f64| {
+            let mut facts = body_care::BcFacts::new(ME);
+            facts.tempo = tempo;
+            Typed::BodyCare { frame: body_care::BcFrame::new("wash_hands"), facts }
+        };
+        assert!(!outcome_typed(&act(1.0), None, &NoDice, None).unwrap().is_empty());
+        assert_eq!(outcome_typed(&act(0.0), None, &NoDice, None), Err("tempo must be > 0".to_string()));
+    }
+
+    /// An error of the elements engine reaches the caller: degree -4 is a refusal, not an outcome.
+    #[test]
+    fn an_elements_engine_error_is_returned() {
+        let mut facts = elements::ElFacts::human(ME);
+        facts.materials = elements::ElFacts::place_materials("yard", Some("dry"), false);
+        facts.held.push(elements::ElItem::of(EntityId::Item(ItemId(1)), "firewood", None, 1.0));
+        facts.held.push(elements::ElItem::of(EntityId::Item(ItemId(2)), "flint_steel", None, 1.0));
+        let t = Typed::Elements { frame: elements::ElFrame::new("kindle"), facts };
+        assert!(!outcome_typed(&t, Some(Degree::Success), &NoDice, None).unwrap().is_empty());
+        let e = outcome_typed(&t, Some(Degree::Impossible), &NoDice, None).unwrap_err();
+        assert!(e.contains("degree -4"), "{e}");
+    }
+}
+
 /// Default seconds of one land step when the class is billed by the hour (s12 7: "h" units).
 /// [NEW] one world step of an hour; the world passes its own step length through `Typed::Land`.
 pub const LAND_STEP_S: f64 = 3600.0;
 
+/// [NEW] 'what' of the symbolic row of a chained trades step the engine did not run: 'key' is the
+/// class that has to run it ("body_care:shave_other", "tr.take_payment"), 'delta' the trades class
+/// that owes it, 'who' the client, None when the act names none (s12 3.4.2 "caller runs the other
+/// family").
+pub const REF_STEP: &str = "ref";
+/// [NEW] 'what' of the symbolic row of an act the engine delegates (tr.shift); 'key' and 'delta' are
+/// the delegating class.
+pub const DELEGATED: &str = "delegate";
 /// The typed facts and frame of one family act.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Typed {
@@ -133,35 +178,54 @@ pub fn judge_typed(t: &Typed, store: Option<&land::LandStore>) -> Result<TypedVe
     }
 }
 
+/// The trades outcome: the class's own effects, then one row per step the engine leaves to another
+/// class ('refs' of the family result, which is the one place that reads the chain). An act that
+/// did not reach its goal owes no chained step. An engine error is returned.
+fn trades_outcome(frame: &trades::TradesFrame, facts: &trades::TradesFacts, degree: Option<Degree>) -> Result<Vec<MatEffect>, String> {
+    let class = frame.target.key();
+    let r = trades::resolve(frame, facts, degree)?;
+    let mut effects = r.effects;
+    if r.done == Some(false) {
+        return Ok(effects);
+    }
+    let client = trades::client_of(frame);
+    let row = |what: &str, key: String| MatEffect::Symbolic { who: client.clone(), role: "recipient".into(), what: what.into(), key, delta: class.clone() };
+    if r.reason.as_deref() == Some("delegate") {
+        effects.push(row(DELEGATED, class.clone()));
+        return Ok(effects);
+    }
+    effects.extend(r.refs.into_iter().map(|step| row(REF_STEP, step)));
+    Ok(effects)
+}
+
 /// Outcome of a typed act for a rolled degree (None = no roll). A refusal at outcome time (the
-/// world changed between judge and outcome) gives the refusal's attempt time only.
-pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: Option<&mut land::LandStore>) -> Vec<MatEffect> {
+/// world changed between judge and outcome) gives the refusal's attempt time only. An error of the
+/// family engine (a bad table row, a degree that is no outcome, a tempo of 0) is returned.
+pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: Option<&mut land::LandStore>) -> Result<Vec<MatEffect>, String> {
     let me = t.actor();
     let tried = |e: FamRefusal| if e.attempted && e.seconds > 0.0 { vec![MatEffect::Time { who: me, seconds: e.seconds }] } else { Vec::new() };
-    match t {
+    Ok(match t {
         Typed::Food { frame, facts } => match food::judge(frame, facts) {
             Ok(v) => food::outcome(&v, degree, facts, dice).effects,
             Err(e) => tried(e),
         },
-        Typed::BodyCare { frame, facts } => body_care::resolve(frame, facts, degree.or(body_care::check_spec(frame, facts).map(|_| Degree::Success))).map(|r| r.effects).unwrap_or_default(),
-        Typed::Trades { frame, facts } => trades::resolve(frame, facts, degree.or(trades::check_spec(frame, facts).map(|_| Degree::Success))).map(|r| r.effects).unwrap_or_default(),
+        Typed::BodyCare { frame, facts } => body_care::resolve(frame, facts, degree.or(body_care::check_spec(frame, facts).map(|_| Degree::Success)))?.effects,
+        Typed::Trades { frame, facts } => trades_outcome(frame, facts, degree.or(trades::check_spec(frame, facts).map(|_| Degree::Success)))?,
         Typed::Craft { frame, facts } => match craft::judge(frame, facts) {
             Ok(r) => craft::outcome(&r, degree.unwrap_or(Degree::Success), facts).1,
             Err(e) => tried(e),
         },
         Typed::Elements { frame, facts } => match elements::judge(frame, facts) {
-            Ok(r) => match elements::outcome(frame, &r, degree, facts) {
-                Ok(o) => {
-                    let mut v = o.effects;
-                    for c in o.port_calls {
-                        if !v.iter().any(|e| matches!(e, MatEffect::Port(p) if **p == c)) {
-                            v.push(MatEffect::Port(Box::new(c)));
-                        }
+            Ok(r) => {
+                let o = elements::outcome(frame, &r, degree, facts)?;
+                let mut v = o.effects;
+                for c in o.port_calls {
+                    if !v.iter().any(|e| matches!(e, MatEffect::Port(p) if **p == c)) {
+                        v.push(MatEffect::Port(Box::new(c)));
                     }
-                    v
                 }
-                Err(_) => Vec::new(),
-            },
+                v
+            }
             Err(e) => tried(e),
         },
         Typed::Land { frame, facts, seconds } => {
@@ -172,13 +236,13 @@ pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: 
             };
             let s = match judge_typed(t, Some(st)) {
                 Ok(v) => v.seconds.unwrap_or(seconds.unwrap_or(LAND_STEP_S)),
-                Err(e) => return tried(e),
+                Err(e) => return Ok(tried(e)),
             };
             let d = degree.unwrap_or(Degree::Success);
             let mut roll = |_: &CheckSpec, _: &str| d;
             land::run_step(frame, facts, st, land::StepEnv { seconds: s, dice, roll: &mut roll }).effects
         }
-    }
+    })
 }
 
 fn put(m: &mut BTreeMap<Role, EntityId>, r: Role, e: Option<&EntityId>) {
@@ -246,4 +310,110 @@ pub fn bound_roles(t: &Typed, store: Option<&land::LandStore>) -> BTreeMap<Role,
         }
     }
     m
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use crate::family::MaterialFamily;
+    use we_acts::{ActFamily, Facts, Plan};
+    use we_contracts::acts::ActFrame;
+    use we_contracts::keys::ClassId;
+    use we_contracts::scales::FrameSource;
+    use we_core::id::{ItemId, PersonId};
+
+    fn me() -> ActorId {
+        ActorId::Person(PersonId(1))
+    }
+    fn client() -> EntityId {
+        EntityId::Actor(ActorId::Person(PersonId(2)))
+    }
+    fn trade(key: &str) -> Typed {
+        let roles = BTreeMap::from([("recipient".to_string(), client()), ("patient".to_string(), client())]);
+        Typed::Trades { frame: trades::frame(key, roles, None).unwrap(), facts: trades::TradesFacts::new(me()) }
+    }
+    /// (what, key, delta) of the rows left to the world.
+    fn left(effects: &[MatEffect]) -> Vec<(&str, &str, &str)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                MatEffect::Symbolic { what, key, delta, .. } if [REF_STEP, DELEGATED].contains(&what.as_str()) => Some((what.as_str(), key.as_str(), delta.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_trades_chain_leaves_its_unrun_steps() {
+        let t = trade("tr.shave_client");
+        let e = outcome_typed(&t, Some(Degree::Success), &NoDice, None).unwrap();
+        assert_eq!(left(&e), vec![(REF_STEP, "body_care:shave_other", "tr.shave_client"), (REF_STEP, "tr.take_payment", "tr.shave_client")]);
+        assert!(e.iter().all(|x| !matches!(x, MatEffect::Symbolic { what, who, .. } if what == REF_STEP && *who != Some(client()))), "{e:?}");
+        // a botched shave owes nothing
+        assert!(left(&outcome_typed(&t, Some(Degree::Failure), &NoDice, None).unwrap()).is_empty());
+        // a related class in the 'refs' column is not a step of the chain
+        assert!(!trades::data().classes["tr.take_payment"].refs.is_empty());
+        assert!(left(&outcome_typed(&trade("tr.take_payment"), None, &NoDice, None).unwrap()).is_empty());
+    }
+
+    /// The family result and the rows left to the world name the same steps: the '@' steps of the
+    /// class's plan in order, and never a class of its 'refs' column (review: two readings of the chain).
+    #[test]
+    fn the_rows_are_the_refs_of_the_family_result() {
+        let cases: [(&str, &[&str]); 5] = [
+            ("tr.shave_client", &["body_care:shave_other", "tr.take_payment"]),
+            ("tr.ferry_fare", &["tr.take_payment"]),
+            ("tr.escort", &["motion:lead"]),
+            ("tr.take_payment", &[]),
+            ("craft:build", &["craft:build"]),
+        ];
+        for (key, want) in cases {
+            let t = trade(key);
+            let Typed::Trades { frame, facts } = &t else { panic!("{key}: not a trades act") };
+            assert_eq!(trades::resolve(frame, facts, Some(Degree::Success)).unwrap().refs, want, "{key}");
+            let e = outcome_typed(&t, Some(Degree::Success), &NoDice, None).unwrap();
+            assert_eq!(left(&e), want.iter().map(|s| (REF_STEP, *s, key)).collect::<Vec<_>>(), "{key}");
+        }
+    }
+
+    /// (role, who) of every chained step of a successful act with only a patient bound.
+    fn clients(key: &str, patient: EntityId) -> Vec<(String, Option<EntityId>)> {
+        let frame = trades::frame(key, BTreeMap::from([("patient".to_string(), patient)]), None).unwrap();
+        let t = Typed::Trades { frame, facts: trades::TradesFacts::new(me()) };
+        outcome_typed(&t, Some(Degree::Success), &NoDice, None).unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                MatEffect::Symbolic { who, role, what, .. } if what == REF_STEP => Some((role, who)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// With no recipient bound, a person patient is the client; a load or a thing for sale is not.
+    #[test]
+    fn a_chained_step_never_names_the_load_as_the_client() {
+        for key in ["tr.porter", "tr.make_for_sale"] {
+            assert_eq!(clients(key, EntityId::Item(ItemId(5))), vec![("recipient".to_string(), None::<EntityId>); 2], "{key}");
+        }
+        assert_eq!(clients("tr.shave_client", client()), vec![("recipient".to_string(), Some(client())); 2]);
+    }
+
+    #[test]
+    fn a_ref_target_and_a_delegated_shift_are_reported() {
+        assert_eq!(left(&outcome_typed(&trade("craft:build"), None, &NoDice, None).unwrap()), vec![(REF_STEP, "craft:build", "craft:build")]);
+        assert_eq!(left(&outcome_typed(&trade("tr.shift"), None, &NoDice, None).unwrap()), vec![(DELEGATED, "tr.shift", "tr.shift")]);
+    }
+
+    #[test]
+    fn a_staged_chain_reaches_the_residue() {
+        let fam = MaterialFamily::trades().unwrap();
+        let cls = ClassId::new("tr.shave_client").unwrap();
+        fam.stage(&cls, trade("tr.shave_client"), 4).unwrap();
+        let plan = Plan { frame: ActFrame { cls, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free }, steps: vec![] };
+        let mut out = Vec::new();
+        fam.outcome_extra(&plan, Degree::Success, &Facts::human(), &mut out);
+        let res = fam.drain_residue();
+        assert_eq!(res.len(), 1);
+        assert_eq!(left(&res[0].effects), vec![(REF_STEP, "body_care:shave_other", "tr.shave_client"), (REF_STEP, "tr.take_payment", "tr.shave_client")]);
+    }
 }

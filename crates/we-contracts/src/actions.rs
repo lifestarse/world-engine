@@ -47,6 +47,22 @@ impl TargetRef {
             _ => None,
         }
     }
+
+    /// \[NEW\] The word that names this target in a fact key ("saw.steal.<word>") or a fact value: the
+    /// text form of its id, which `control::has_id_text` finds and an observation turns into a handle.
+    /// A part is its actor and the part in lower case; a good has no id and keeps its key.
+    pub fn fact_word(&self) -> String {
+        match self {
+            TargetRef::Actor(a) => a.to_string(),
+            TargetRef::Item(i) => i.to_string(),
+            TargetRef::Place(p) => p.to_string(),
+            TargetRef::Door(d) => d.to_string(),
+            TargetRef::Zone(z) => z.to_string(),
+            TargetRef::Exit(x) => x.to_string(),
+            TargetRef::Part(a, part) => format!("{a}.{}", format!("{part:?}").to_ascii_lowercase()),
+            TargetRef::Good(g) => format!("g.{}", g.as_str()),
+        }
+    }
 }
 
 /// A request to act (s01 3.3). No place and no time: the world supplies them.
@@ -357,6 +373,30 @@ mod tests {
     }
     fn k(s: &str) -> CodeKey {
         CodeKey::new(s).unwrap()
+    }
+
+    #[test]
+    fn a_fact_word_fits_a_fact_key_and_shows_its_id() {
+        use we_core::id::{CreatureId, ItemId, PlaceId};
+        let ids = [
+            TargetRef::Actor(me()),
+            TargetRef::Actor(ActorId::Creature(CreatureId(0xa1))),
+            TargetRef::Item(ItemId(7)),
+            TargetRef::Place(PlaceId(8)),
+            TargetRef::Door(DoorId(9)),
+            TargetRef::Zone(ZoneId(10)),
+            TargetRef::Exit(ExitId(11)),
+            TargetRef::Part(me(), BodyPart::LeftArm),
+        ];
+        for t in &ids {
+            let w = t.fact_word();
+            assert!(FactId::new(format!("saw.steal.{w}")).is_ok(), "{w}");
+            assert!(crate::control::has_id_text(&w), "{w}");
+        }
+        assert_eq!(ids[7].fact_word(), format!("{}.leftarm", me()));
+        let good = TargetRef::Good(GoodId::new("grain.rye").unwrap()).fact_word();
+        assert_eq!(good, "g.grain.rye");
+        assert!(FactId::new(format!("acts.known.{good}")).is_ok());
     }
 
     #[test]

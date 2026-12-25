@@ -173,7 +173,7 @@ pub struct ActorSheet {
 /// The body-environment state of a fighter between two `env_advance` steps (requests/we-fight.md
 /// items 12, 13). The body port is the only writer, and the fight carries it on the sheet unchanged. For a
 /// fighter whose world body owns the breath in water the port keeps `breath_held_s` (outside a choke), `aspirated` and
-/// `sank_unconscious` at rest (w3 3.15, DECISIONS 26). None = the resting value (core 37 C, a full
+/// `sank_unconscious` at rest (w3 3.15, DECISIONS 38). None = the resting value (core 37 C, a full
 /// shivering reserve, out of water, breathing, hands warm).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]

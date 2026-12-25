@@ -219,4 +219,17 @@ mod tests {
         assert!(!day_at(&night, 0.0, false).unwrap());
         assert!(is_day(100.0).unwrap() && !is_day(99.9).unwrap());
     }
+
+    #[test]
+    fn light_never_falls_as_the_sun_climbs_and_cloud_and_fog_dim_it() {
+        let lux = |e: f64, cloud: f64, fog: bool| lux_outdoor(&sky_of_sun_elevation(e).unwrap(), cloud, fog).unwrap();
+        let mut last = 0.0;
+        for e in [-30.0, -18.0, -12.0, -6.0, -3.0, 0.0, 1.0, 10.0, 45.0, 90.0] {
+            let l = lux(e, 0.0, false);
+            assert!(l >= last, "{e}: {l} < {last}");
+            last = l;
+        }
+        assert!(lux(45.0, 1.0, false) < 0.3 * lux(45.0, 0.0, false));
+        assert_eq!(lux(45.0, 0.0, true), lux(45.0, 1.0, false), "fog counts as full cover");
+    }
 }

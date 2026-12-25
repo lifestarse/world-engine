@@ -200,7 +200,7 @@ pub fn materialize_items(st: &mut WorldState, pid: PersonId) -> (u32, u32) {
         ids.sort();
         while ids.len() > n {
             if let Some(id) = ids.pop() {
-                st.items.remove(id);
+                st.remove_item(id);
                 gone += 1;
             }
         }

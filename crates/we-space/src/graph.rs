@@ -999,6 +999,26 @@ pub fn link_between(g: &PlaceGraph, a: PlaceId, b: PlaceId) -> Option<&Link> {
         .min_by(|x, y| x.length_m.unwrap_or(0.0).total_cmp(&y.length_m.unwrap_or(0.0)))
 }
 
+/// f64 ordered by total_cmp (the order the tie-break uses).
+#[derive(Copy, Clone)]
+struct W(f64);
+impl PartialEq for W {
+    fn eq(&self, o: &Self) -> bool {
+        self.0.total_cmp(&o.0) == core::cmp::Ordering::Equal
+    }
+}
+impl Eq for W {}
+impl PartialOrd for W {
+    fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for W {
+    fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
 /// Shortest path as link indices. Tie-break (s09 3.5, defined): total weight, then hop count, then the
 /// lexicographic sequence of place ids. a == b -> []; no path -> None.
 ///
@@ -1018,26 +1038,6 @@ pub fn path(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<
     let (ai, bi) = (ix(a)?, ix(b)?);
     // Neighbours by index, in neighbour-id order: (place index, weight, link index).
     let nbrs: Vec<Vec<(usize, f64, usize)>> = adj.values().map(|m| m.iter().filter_map(|(q, (w, li))| Some((ix(*q)?, *w, *li))).collect()).collect();
-
-    /// f64 ordered by total_cmp (the order the tie-break uses).
-    #[derive(Copy, Clone)]
-    struct W(f64);
-    impl PartialEq for W {
-        fn eq(&self, o: &Self) -> bool {
-            self.0.total_cmp(&o.0) == Ordering::Equal
-        }
-    }
-    impl Eq for W {}
-    impl PartialOrd for W {
-        fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-            Some(self.cmp(o))
-        }
-    }
-    impl Ord for W {
-        fn cmp(&self, o: &Self) -> Ordering {
-            self.0.total_cmp(&o.0)
-        }
-    }
 
     #[derive(Copy, Clone)]
     struct Lab {
@@ -1140,6 +1140,42 @@ pub fn path(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<
             }
         }
     }
+}
+
+/// \[NEW\] The accepted place with the shortest way from `from` (which counts itself, at 0 m); of places
+/// equally far the lowest id. Weights as in `path`. None = `from` is no place of the graph, or no
+/// accepted place can be reached.
+pub fn nearest_where(g: &PlaceGraph, from: PlaceId, o: &PathOpts, accept: impl Fn(&Place) -> bool) -> Option<PlaceId> {
+    use core::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    g.place(from).ok()?;
+    let accepted: BTreeSet<PlaceId> = g.places.iter().filter(|p| accept(p)).map(|p| p.id).collect();
+    let adj = adjacency(g, o);
+    let mut dist: BTreeMap<PlaceId, W> = BTreeMap::from([(from, W(0.0))]);
+    let mut done: BTreeSet<PlaceId> = BTreeSet::new();
+    let mut heap: BinaryHeap<Reverse<(W, PlaceId)>> = BinaryHeap::from([Reverse((W(0.0), from))]);
+    let mut best: Option<(W, PlaceId)> = None;
+    while let Some(Reverse((w, p))) = heap.pop() {
+        // Places as far as the best one are still looked at: a link of 0 m can lead to a lower id.
+        if best.is_some_and(|(b, _)| w > b) {
+            break;
+        }
+        if !done.insert(p) {
+            continue; // an older, longer entry of a settled place
+        }
+        if accepted.contains(&p) && best.is_none_or(|(_, b)| p < b) {
+            best = Some((w, p));
+        }
+        for (q, (len, _)) in adj.get(&p).into_iter().flatten() {
+            let d = W(w.0 + len);
+            if !done.contains(q) && dist.get(q).is_none_or(|old| d < *old) {
+                dist.insert(*q, d);
+                heap.push(Reverse((d, *q)));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// The full-label reference search path() replaced (kept to prove the order is unchanged).
@@ -1301,6 +1337,23 @@ mod tests {
             })
             .collect();
         g
+    }
+
+    /// The whole way counts, not the first link; an unknown length is estimated, not free; of places
+    /// equally far the lowest id is taken, also behind a link of 0 m.
+    #[test]
+    fn nearest_where_is_by_the_whole_way() {
+        // 5 = start, 4 = a hall; 1, 2 and 3 are accepted
+        let near = |links: &[(u64, u64, u8, Option<f64>)]| nearest_where(&graph_of(5, links), PlaceId(5), &PathOpts::default(), |p| p.id.0 <= 3).map(|p| p.0);
+        assert_eq!(near(&[(5, 4, 1, Some(5.0)), (4, 3, 1, Some(5.0)), (5, 2, 1, Some(12.0))]), Some(3), "10 m through the hall, 12 m straight");
+        assert_eq!(near(&[(5, 4, 1, Some(5.0)), (4, 3, 1, Some(9.0)), (5, 2, 1, Some(12.0))]), Some(2), "14 m through the hall, 12 m straight");
+        assert_eq!(near(&[(5, 3, 1, Some(20.0)), (5, 2, 0, None)]), Some(3), "an unknown length is not 0 m");
+        assert_eq!(near(&[(5, 3, 1, Some(10.0)), (5, 2, 1, Some(10.0))]), Some(2), "equally far");
+        assert_eq!(near(&[(5, 3, 1, Some(10.0)), (5, 2, 1, Some(10.0)), (3, 1, 1, Some(0.0))]), Some(1), "equally far behind a link of 0 m");
+        assert_eq!(near(&[(5, 4, 1, Some(5.0))]), None, "no way to an accepted place");
+        let g = graph_of(2, &[(1, 2, 1, Some(1.0))]);
+        assert_eq!(nearest_where(&g, PlaceId(2), &PathOpts::default(), |_| true), Some(PlaceId(2)), "the start counts itself");
+        assert_eq!(nearest_where(&g, PlaceId(9), &PathOpts::default(), |_| true), None, "not a place of the graph");
     }
 
     /// SPEC5-06: the heap search returns exactly what the full-label search returns, on a uniform grid

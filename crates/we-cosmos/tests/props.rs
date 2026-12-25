@@ -6,8 +6,7 @@ use we_core::id::WorldSeed;
 use we_cosmos::address::{self, distance_ly, fanout, first_path, path_from_i64, path_to_i64, planet_id, position, validate};
 use we_cosmos::{CosmosConfig, PlanetCosmosService};
 
-fn system(seed: u64, a: u64, b: u64, c: u64, d: u64) -> [u64; 4] {
-    let _ = seed;
+fn system(a: u64, b: u64, c: u64, d: u64) -> [u64; 4] {
     [a % address::SUPERCLUSTERS, b % address::CLUSTERS, c % address::GALAXIES, d % address::STARS]
 }
 
@@ -17,7 +16,7 @@ proptest! {
     #[test]
     fn fanout_bounds_and_validation(seed in any::<u64>(), a in any::<u64>(), b in any::<u64>(), c in any::<u64>(), d in any::<u64>(), p in any::<u64>()) {
         let seed = WorldSeed(seed);
-        let sys = system(seed.0, a, b, c, d);
+        let sys = system(a, b, c, d);
         let n = fanout(seed, &sys);
         prop_assert!((address::PLANETS_RANGE.0..=address::PLANETS_RANGE.1).contains(&n));
         prop_assert_eq!(n, fanout(seed, &sys));
@@ -38,7 +37,7 @@ proptest! {
     #[test]
     fn planet_ids_are_pure_and_path_sensitive(seed in any::<u64>(), a in any::<u64>(), d in any::<u64>(), p in 0u64..12) {
         let seed = WorldSeed(seed);
-        let sys = system(seed.0, a, 3, 5, d);
+        let sys = system(a, 3, 5, d);
         let path = [sys[0], sys[1], sys[2], sys[3], p];
         let id = planet_id(seed, &path);
         prop_assert_eq!(id, planet_id(seed, &path));
@@ -52,9 +51,9 @@ proptest! {
     #[test]
     fn distances_are_a_metric(seed in any::<u64>(), a in any::<u64>(), d1 in any::<u64>(), d2 in any::<u64>(), d3 in any::<u64>()) {
         let seed = WorldSeed(seed);
-        let x = system(seed.0, a, 1, 2, d1);
-        let y = system(seed.0, a, 1, 2, d2);
-        let z = system(seed.0, a, 1, 2, d3);
+        let x = system(a, 1, 2, d1);
+        let y = system(a, 1, 2, d2);
+        let z = system(a, 1, 2, d3);
         prop_assert_eq!(distance_ly(seed, &x, &x), 0.0);
         let (xy, yx) = (distance_ly(seed, &x, &y), distance_ly(seed, &y, &x));
         prop_assert!((xy - yx).abs() <= 1e-9 * xy.max(1.0));
@@ -82,7 +81,7 @@ proptest! {
     fn life_windows_are_ordered(seed in 0u64..1_000_000, d in any::<u64>(), p in 0u64..12) {
         let s = PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 64, ..CosmosConfig::default() }).unwrap();
         let seed = WorldSeed(seed);
-        let sys = system(seed.0, d, d >> 7, d >> 13, d >> 3);
+        let sys = system(d, d >> 7, d >> 13, d >> 3);
         let n = fanout(seed, &sys);
         let r = s.try_planet_ref(seed, path_to_i64([sys[0], sys[1], sys[2], sys[3], p % n])).unwrap();
         let w = s.life_span(&r).unwrap();

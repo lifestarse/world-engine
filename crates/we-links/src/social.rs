@@ -183,7 +183,8 @@ fn offer_order(s: &Scene, a: ActorId) -> Vec<Target> {
 }
 
 /// Order (w2 3.9): needs speech; the addressee by id or all under command; heard as words and
-/// understood in full -> reached. Nobody hearing is a failure. 'amount' is how long the
+/// understood in full -> reached. An order nobody hears is refused (`PortFail::NoAir`): an outcome of
+/// distance and noise, not a missing input, so it is no gap (DECISIONS 29). 'amount' is how long the
 /// order stands, s (None = until the recipient's next move).
 fn apply_order(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let recipients: Vec<ActorId> = match &i.target {
@@ -446,5 +447,34 @@ pub fn address_form(s: &mut Scene, a: ActorId, b: ActorId) -> we_society::status
             s.gap(LinkId::Society, "society.no_status", a);
             AddressForm { polite: false, title: None }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{add_side, scene};
+
+    /// Review pass 2 (DECISIONS 29): an order drowned by the noise of a battle is refused and stands
+    /// for nobody; it is an outcome of the scene, so `Scene.diag` gets no row.
+    #[test]
+    fn an_unheard_order_is_refused_without_a_gap() {
+        let mut s = scene("order_unheard");
+        let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let man = add_side(&mut s, 2, 7.0, 5.0, 1);
+        {
+            let x = s.actor_mut(boss).unwrap();
+            x.rank = 3;
+            x.command_power = 1.0;
+        }
+        s.perception.battle_db = Some(110.0);
+        let order = Intent::new(ActionId::Order, Target::Actor(man));
+        let r = crate::registry::standard().apply(&mut s, boss, &order).unwrap();
+        assert!(!r.done);
+        // not `NoReach`: the man is under command, he only hears nothing
+        assert_eq!(r.reason, Some(PortFail::NoAir));
+        assert!(s.society.order_log.is_empty());
+        assert!(orders_for(&s, man).is_empty());
+        assert!(s.diag.is_empty(), "{:?}", s.diag);
     }
 }

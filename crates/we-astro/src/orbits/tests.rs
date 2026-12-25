@@ -1,7 +1,6 @@
 //! Cross-module tests of the orbits subsystem (p2 6).
 
 use super::consts::*;
-use super::encounter::body_shape;
 use super::gen::{default_host, generate_system, GenOptions};
 use super::kepler::{orbit_state, state_to_elements, Elements, OrbitShape};
 use super::small::{small_body, SmallBody, SmallKind, SmallType};
@@ -334,7 +333,6 @@ fn close_approach_finds_a_planted_impact() {
     let st = orbit_state(&Elements { a: b.a_au, e: b.e, inc: b.i_deg * DEG, node: b.node_deg * DEG, argp: b.argp_deg * DEG, mean_anomaly: 0.0, varpi: 0.0 }, MU_SUN);
     assert!(v3::norm(st.r) > 0.0);
     assert!(close_approaches(&sys, &b, "Earth", 0.0, 1.0, 0.0).is_err());
-    let _ = body_shape(&b);
 }
 
 #[test]
@@ -552,7 +550,13 @@ fn mean_motion_calibration_feeds_the_model() {
     assert!((dl - 1.5 * n0 * 2e-4 * 100.0).abs() < 1e-9, "{dl}");
     assert_eq!(StarSystem::from_json(&cal.to_json().unwrap()).unwrap(), cal);
     assert!(sys.with_mean_motion_calibration(&[("Vulcan".to_string(), 1.0)].into_iter().collect()).is_err());
-    assert!(sys.with_mean_motion_calibration(&[(name, f64::NAN)].into_iter().collect()).is_err());
+    // A scale must be finite and > 0, as in `NBodyOpts::a_scale`.
+    for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        match sys.with_mean_motion_calibration(&[(name.clone(), bad)].into_iter().collect()) {
+            Err(crate::error::AstroError::Invalid(e)) => assert_eq!(e.field, "a_scale", "{bad}"),
+            other => panic!("scale {bad}: {other:?}"),
+        }
+    }
 }
 
 #[test]

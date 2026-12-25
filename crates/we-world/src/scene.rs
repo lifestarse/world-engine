@@ -15,20 +15,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::{CodeKey, Cost, Outcome, Verdict};
 use we_contracts::control::{FeltItem, HeardItem, OutcomeView};
+use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{SceneKey, VerbKey};
 use we_contracts::perception::{Percept, SpeechText};
 use we_contracts::scales::{
-    CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, Light, PlaceMedium,
-    SceneKind, SoundKind, SpeechAct, Volume,
+    CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, ItemKind,
+    ItemState, Light, PersonSlot, PlaceMedium, Posture, SceneKind, SoundKind, SpeechAct, Volume,
 };
 use we_contracts::scene::{CastRole, Moment, MomentIntent, SceneEnd, SceneLog, SceneSpec};
 use we_contracts::simple::SimpleValue;
 use we_core::canon::{self, Hash128};
-use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SceneId, SiteId};
 use we_core::record::EventStore;
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
-use we_links::scene::{MoveRec, Moves, Scene, SceneActor};
+use we_links::scene::{MoveRec, Moves, Scene, SceneActor, SceneItem};
 use we_links::Target;
 use we_sim::state::SceneSlot;
 
@@ -40,9 +41,9 @@ pub const AUTO_PLACE_MAX: usize = 40;
 /// (\[NEW\] \[unverified\]: a fight in reach is a strong, not a maximal, threat).
 pub const FIGHT_THREAT: f64 = 60.0;
 
-/// Cause of a scene death that neither the world body nor the scene explains; always recorded
-/// together with the gap `world.scene.death_cause`.
-pub const UNKNOWN_DEATH: &str = "unknown";
+/// Cause in the log of a scene death that neither a link nor the body explains (\[NEW\]); the gap
+/// `world.scene.death_cause` goes with it.
+pub const DEATH_CAUSE_UNKNOWN: &str = "unknown";
 
 /// Something heard, before the speaker is turned into a handle of the listener.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -125,9 +126,11 @@ pub struct SceneRun {
     /// Visitors waiting at the closed door, with the moments waited (w3 8.8).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub at_door: BTreeMap<ActorId, u32>,
-    /// \[NEW\] Long acts still running (w3 3.12 step 4 "continuation if busy"): verb and seconds left.
+    /// \[NEW\] The verbs of the long acts still running (w3 3.12 step 4 "continuation if busy").
+    /// The time left is the act's own (`left_s` of its process in the acts store). An older build
+    /// saved `[verb, seconds]` here; that form does not decode (no migration, ARCHITECTURE.md 10.2).
     #[serde(default, with = "we_contracts::validate::pairs")]
-    pub busy: BTreeMap<ActorId, (String, f64)>,
+    pub busy: BTreeMap<ActorId, String>,
     /// Speech addressed to a cast member that he must answer (w3 3.11 "must speak"): who asked
     /// and the act.
     #[serde(default, with = "we_contracts::validate::pairs")]
@@ -147,6 +150,12 @@ pub struct SceneRun {
     /// \[NEW\] Consecutive moments in which no chaser perceived any quarry (chase scenes).
     #[serde(default)]
     pub quarry_unseen: u32,
+    /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already handed to the world: a scan
+    /// cursor only, so that a moment does not go through the old rows again. It is not saved. A
+    /// restored run goes through them once more, and `WorldState.gaps`, which is saved, keeps each
+    /// gap to one row of the event log.
+    #[serde(skip)]
+    pub diag_logged: usize,
 }
 
 /// The last ambient reading of a scene: rain heard, daylight (None = not read yet).
@@ -175,6 +184,31 @@ impl SceneRun {
     }
 }
 
+/// Whether the scene has a thing where its record has it: on the same one in the same slot, or lying
+/// at the place of the scene.
+fn copy_in_step(s: &Scene, it: &Item) -> bool {
+    s.items.get(&it.id).is_some_and(|x| match &it.at {
+        ItemAt::Person { slot, holder } => x.holder == Some(*holder) && x.slot == Some(*slot),
+        ItemAt::Place { holder, .. } => x.holder.is_none() && *holder == s.place,
+    })
+}
+
+/// The scene item of a thing `actor` has on him in `slot`, from its world record.
+fn scene_item(it: &Item, actor: ActorId, slot: PersonSlot) -> SceneItem {
+    let spec = it.spec.as_str();
+    let mut x = SceneItem::new(it.id, spec, it.kind, it.mass_kg);
+    x.holder = Some(actor);
+    x.slot = Some(slot);
+    x.state = it.state;
+    x.worn = slot == PersonSlot::Worn;
+    x.wet = it.state == ItemState::Wet;
+    if it.kind == ItemKind::Weapon {
+        x.weapon = we_contracts::keys::WeaponKey::new(spec).ok();
+    }
+    x.torch = spec == "torch";
+    x
+}
+
 /// Code of a scene event kind (its serde tag).
 pub(crate) fn kind_code<T: Serialize>(k: &T) -> String {
     match serde_json::to_value(k) {
@@ -184,8 +218,22 @@ pub(crate) fn kind_code<T: Serialize>(k: &T) -> String {
     }
 }
 
+/// Cause of a death a link reports, as the event log names it. A hazard death has the text of the
+/// daily hazard pass (`we_sim::hazards::death_code`), so the log says the same whether a scene was
+/// open or not.
+fn link_death_code(c: &we_links::scene::DeathCause) -> String {
+    if let we_links::scene::DeathCause::Other(text) = c {
+        return text.clone();
+    }
+    match we_links::hazards::hazard_cause(c) {
+        Some(h) => we_sim::hazards::death_code(h),
+        None => kind_code(c),
+    }
+}
+
 impl<S: EventStore> Engine<S> {
-    /// Opens a scene on request (w3 3.2). The cast must be alive, embodied, free and at one site.
+    /// Opens a scene on request (w3 3.2). The cast must be alive, embodied, free and at one site;
+    /// one whose body does not live to this minute dies, and the open is refused.
     pub fn open_scene(&mut self, spec: SceneSpec) -> Result<SceneId, SceneError> {
         self.refuse_if_degraded().map_err(SceneError::Commit)?;
         self.emit(WorldEvent::SceneRequested {
@@ -302,6 +350,19 @@ impl<S: EventStore> Engine<S> {
                 stage::frame_side(spec.cast.len())
             }
         };
+        // Whoever cannot be read is refused before any body is stepped.
+        let persons: Vec<PersonId> = spec.cast.iter().filter_map(|c| c.actor.person()).collect();
+        for pid in &persons {
+            self.load_actor(*pid, we_core::geo::Xy { x: 0.0, y: 0.0 }, spec.start)?;
+        }
+        for pid in &persons {
+            self.catch_up(*pid, now);
+        }
+        // A body can die on the way to this minute. That death stands (it is logged, and replay
+        // steps the same bodies), so the next open is planned without him; the dead are not cast.
+        if let Some(pid) = persons.iter().find(|p| !self.person_lives(**p)) {
+            return Err(SceneError::Spec(format!("{pid:?} died before the scene")));
+        }
         let id: SceneId = self.st.ids.alloc();
         let mut s = Scene::new(
             self.seed,
@@ -335,14 +396,7 @@ impl<S: EventStore> Engine<S> {
         let mut envc = crate::upkeep::EnvCache::default();
         let water = medium == PlaceMedium::Water;
         self.refresh_env(&mut s, site, water, &mut envc, now);
-        // The scene opens on bodies of now, not of the last day boundary (w3 3.2 `open_body`).
-        let who: Vec<PersonId> = spec.cast.iter().filter_map(|c| c.actor.person()).collect();
-        let wet = s.env.as_ref().filter(|_| water);
-        if let Some(pid) = self.catch_up_bodies(&who, now, wet).first() {
-            return Err(SceneError::Spec(format!("{pid:?} cannot act")));
-        }
         let placed = self.seat_cast(&spec, s.env.as_ref(), side_m);
-        let params = self.or.body.clone();
         for c in &spec.cast {
             let Some(pid) = c.actor.person() else {
                 continue;
@@ -354,39 +408,23 @@ impl<S: EventStore> Engine<S> {
                 },
                 0.0,
             ));
-            let mut a = SceneActor::person(c.actor, pos);
+            let mut a = self.load_actor(pid, pos, spec.start)?;
             a.facing = c.face_deg.unwrap_or(we_core::units::Compass::new(face));
             a.side = c.side;
             a.group = c.group;
-            if let Some(p) = self.st.people.get(pid) {
-                if let Some(b) = p.body.as_ref() {
-                    we_links::population::apply_profile(&mut a, &b.profile);
-                    let ctx = self.st.step_ctx(pid, now);
-                    a.posture = b.posture;
-                    a.asleep = b.asleep();
-                    a.pain = crate::observe::pain01(b.pain);
-                    let nv = b.needs_view(&ctx, &params);
-                    a.needs = Some(we_links::scene::NeedsSnap {
-                        hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0),
-                        thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0),
-                        sleep_debt_h: 0.0,
-                    });
-                }
-                a.job = p.core.occupation.clone();
-            }
-            self.load_actor(&mut a, pid, now);
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
         }
         self.load_ties(&mut s, now);
         we_links::society::load_kin(&mut s, &self.st);
+        we_links::population::load_sleep(&mut s, &self.st);
         let started = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
             self.links.scene_start(&mut s, &mut w)
         };
-        // A refused start drops the scene, so its gaps are told before the error.
-        self.scene_gaps(&s);
+        let mut diag_logged = 0;
+        self.log_link_gaps(&s, &mut diag_logged);
         started.map_err(|e| SceneError::Link(format!("{e:?}")))?;
         let fight_opened = spec.kind == SceneKind::Fight && we_links::fight::open_fight(&mut s);
         let cast: Vec<ActorId> = spec.cast.iter().map(|c| c.actor).collect();
@@ -465,6 +503,7 @@ impl<S: EventStore> Engine<S> {
                 called: BTreeSet::new(),
                 fight_hits: 0,
                 quarry_unseen: 0,
+                diag_logged,
                 amb: Ambient::default(),
             },
         );
@@ -472,22 +511,10 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Admits a person to an open scene (w3 8.8): through the door when the place has one, else
-    /// at the arena edge. The newcomer acts from the next moment.
-    ///
-    /// This is an input: it is logged as [`WorldEvent::AdmitRequested`] before the attempt, since a
-    /// refused one may have changed the world too (he lives up to now first, and may die on the way).
+    /// at the arena edge. The newcomer acts from the next moment. A refused admission changes
+    /// nothing: only an admission is logged, so replay could not repeat anything else.
     pub fn admit(&mut self, id: SceneId, who: PersonId) -> Result<(), SceneError> {
         self.refuse_if_degraded().map_err(SceneError::Commit)?;
-        self.emit(WorldEvent::AdmitRequested {
-            scene: id,
-            person: who,
-        });
-        self.admit_inner(id, who)
-    }
-
-    /// [`Engine::admit`] without the input row (the visitor upkeep and replay). `ActorAdmitted` is
-    /// the only world row it logs, and only when it succeeds.
-    pub(crate) fn admit_inner(&mut self, id: SceneId, who: PersonId) -> Result<(), SceneError> {
         let actor = ActorId::Person(who);
         let p = self
             .st
@@ -504,15 +531,6 @@ impl<S: EventStore> Engine<S> {
         if p.core.site != run.site {
             return Err(SceneError::Spec("the person is at another site".into()));
         }
-        // He comes in with the body of now, but never past the start of his first moment.
-        let to = run.next_time().min(self.st.now);
-        let wet = run.scene.env.clone().filter(|_| run.water);
-        if !self.catch_up_bodies(&[who], to, wet.as_ref()).is_empty() {
-            return Err(SceneError::Spec(format!("{who:?} cannot act")));
-        }
-        let body = self.st.people.get(who).and_then(|p| p.body.as_ref());
-        let profile = body.map(|b| (b.profile.clone(), b.posture));
-        let run = self.scenes.get_mut(&id).ok_or(SceneError::Unknown)?;
         let door = run.scene.door_xy.is_some();
         let side = run.scene.side_m;
         let door_at = run.scene.door_xy.unwrap_or(we_core::geo::Xy {
@@ -523,7 +541,14 @@ impl<S: EventStore> Engine<S> {
         let taken: Vec<we_core::geo::Xy> =
             run.scene.actors.values().filter_map(|x| x.pos).collect();
         let pos = stage::wall_spot(door_at, &taken, side);
-        let mut a = SceneActor::person(actor, pos);
+        let now = self.st.now;
+        let next = run.next_time();
+        let first = next.max(now);
+        // Refused before his body is stepped: a refused call is not logged.
+        self.load_actor(who, pos, first)?;
+        // He comes in with the body of now, but never past the start of the next moment.
+        self.catch_up_newcomer(who, now.min(next))?;
+        let mut a = self.load_actor(who, pos, first)?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
             we_core::geo::Xy {
@@ -531,12 +556,6 @@ impl<S: EventStore> Engine<S> {
                 y: side / 2.0,
             },
         ));
-        if let Some((prof, posture)) = profile {
-            we_links::population::apply_profile(&mut a, &prof);
-            a.posture = posture;
-        }
-        let now = self.st.now;
-        self.load_actor(&mut a, who, now);
         let Some(run) = self.scenes.get_mut(&id) else {
             return Err(SceneError::Unknown);
         };
@@ -548,8 +567,11 @@ impl<S: EventStore> Engine<S> {
         self.load_gear(&mut sc, actor);
         self.load_ties(&mut sc, now);
         we_links::society::load_kin(&mut sc, &self.st);
-        // The wounds he brings are old: they do not frighten him as new ones (w2 3.10 c).
-        we_links::body::note_wounds(&mut sc, actor);
+        we_links::population::load_sleep(&mut sc, &self.st);
+        // What the scene start notes of each cast member, by the same functions of the links: needs
+        // into pain, the wounds he brings, the bonds of a captive.
+        we_links::body::join(&mut sc, actor);
+        we_links::society::join(&mut sc, &self.link, actor);
         let Some(run) = self.scenes.get_mut(&id) else {
             return Err(SceneError::Unknown);
         };
@@ -570,140 +592,40 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
-    /// Tells the world the gaps the links noted in a scene (`Scene.diag`): each goes to the gap
-    /// ledger of the world state under its own code and subject, and to the log as `core.gap` the
-    /// first time. The ledger knows what it was told, so a scene may be read again at any point.
-    /// Every row counts: a link notes only gaps there (w2 5), never a refusal the rules ask for or a
-    /// mark of its own.
-    fn scene_gaps(&mut self, s: &Scene) {
-        let told = s.diag.iter();
-        let fresh = told.filter_map(|d| self.st.gap(d.code.clone(), &d.subject)).collect();
-        self.log_sim(fresh);
-    }
-
-    /// Brings the bodies of `who` (people of one site) that are behind `to` up to it, before anything
-    /// of a scene touches them: the world steps a body at the day boundary only, so a cursor can be
-    /// hours old. They live the time as the daily tick would have them live it: in and around a
-    /// dwelling, dressed for its air, at the logged mean MET. Only a body that is in the water already
-    /// spends it in `wet`, the environment of the water place it is at. Returns who died on the way
-    /// (nothing of the death is recorded here).
-    fn step_bodies_to(
-        &mut self,
-        who: &[PersonId],
-        to: Instant,
-        wet: Option<&we_contracts::env::EnvPoint>,
-    ) -> Vec<PersonId> {
-        let late: Vec<PersonId> = who.iter().copied().filter(|p| self.is_behind(*p, to)).collect();
-        let Some(site) = late
-            .first()
-            .and_then(|p| self.st.people.get(*p))
-            .map(|p| p.core.site)
-        else {
-            return Vec::new();
-        };
-        let room = match we_sim::sky::sheltered_env(&self.st, &self.or, site, to) {
-            Some(e) => e,
-            None => {
-                self.gap("sim.daily.no_weather", format!("{site:?}"));
-                we_contracts::body::BodyEnv::default()
-            }
-        };
-        // No slices only where there is no weather: the gap above.
-        let slices = self
-            .st
-            .sites
-            .get(site)
-            .zip(self.or.weather.as_ref())
-            .and_then(|(s, wx)| {
-                we_sim::sky::shelter_slices(wx.as_ref(), s.lat, s.lon, s.day_min, to)
-            })
-            .unwrap_or_default();
-        let mut dead = Vec::new();
-        for pid in late {
-            let ctx = self.st.step_ctx(pid, to);
-            let Some(p) = self.st.people.get_mut(pid) else {
-                continue;
-            };
-            let from = p.cursor;
-            let secs = to.since(from).as_seconds_f64();
-            let met = we_sim::daily::mean_met(
-                std::mem::take(&mut p.ext.met_min),
-                std::mem::take(&mut p.ext.met_cover_min),
-                secs / 60.0,
-            );
-            let Some(b) = p.body.as_mut() else { continue };
-            let params = &self.or.body;
-            // The body's own events of this time are not told, as those of the daily tick are not.
-            let mut untold = Vec::new();
-            if let Some(e) = wet.filter(|_| b.water.in_water) {
-                let env = e.body_env(Some(b.bsa_m2()));
-                let act = we_body::body::BodyAction {
-                    met,
-                    ..we_body::body::BodyAction::default()
-                };
-                b.step(secs, &env, &act, &ctx, params, &mut untold);
-            } else {
-                we_sim::daily::step_sheltered(
-                    b, &slices, &room, from, to, met, &ctx, params, &mut untold,
-                );
-            }
-            p.cursor = to;
-            if !b.vit.alive {
-                dead.push(pid);
-            }
-        }
-        dead
-    }
-
-    /// The person lives, and his body has not been simulated up to `to` yet.
-    fn is_behind(&self, p: PersonId, to: Instant) -> bool {
-        self.st
-            .people
-            .get(p)
-            .is_some_and(|x| x.core.alive && x.body.is_some() && x.cursor < to)
-    }
-
-    /// `step_bodies_to` for people who are not in a scene yet: who dies on the way is dead in the
-    /// world, by the cause of his body. Returns them.
-    fn catch_up_bodies(
-        &mut self,
-        who: &[PersonId],
-        to: Instant,
-        wet: Option<&we_contracts::env::EnvPoint>,
-    ) -> Vec<PersonId> {
-        let dead = self.step_bodies_to(who, to, wet);
-        let mut rows: Vec<(PersonId, String)> = Vec::new();
-        for pid in &dead {
-            let body = self.st.people.get(*pid).and_then(|p| p.body.as_ref());
-            let cause = match body.and_then(|b| b.vit.death_cause) {
-                Some(c) => kind_code(&c),
-                None => {
-                    self.gap("world.scene.death_cause", format!("{pid:?}"));
-                    UNKNOWN_DEATH.to_string()
-                }
-            };
-            rows.push((*pid, cause));
-        }
-        let ev = we_sim::life::apply_deaths(&mut self.st, &rows, to);
-        self.log_sim(ev);
-        dead
-    }
-
     /// The cast at the start of a due moment: bodies still behind it (the scene starts later than it
-    /// was opened, or somebody came in between two moments) are brought up to it, and the scene copies
-    /// follow. A death on the way is recorded by the moment itself, with the cause of the body.
+    /// was opened, or somebody came in between two moments) live up to it before the moment touches
+    /// them, and the scene copies follow. They live the time as the daily tick would have them live it
+    /// (`we_sim::daily::live_to`); only a body that is in the water of a water scene already spends it
+    /// there. A death on the way is recorded by the moment itself, with the cause of the body.
     fn cast_to_moment(&mut self, run: &mut SceneRun, at: Instant) {
-        let present = run.scene.present().into_iter();
-        let late: Vec<PersonId> = present
+        let late: Vec<PersonId> = run
+            .scene
+            .present()
+            .into_iter()
             .filter_map(|a| a.person())
-            .filter(|p| self.is_behind(*p, at))
+            .filter(|p| {
+                let x = self.st.people.get(*p);
+                x.is_some_and(|x| x.core.alive && x.body.is_some() && x.cursor < at)
+            })
             .collect();
         if late.is_empty() {
             return;
         }
-        let wet = run.scene.env.as_ref().filter(|_| run.water);
-        self.step_bodies_to(&late, at, wet);
+        let outside = we_sim::sky::outside_env(&self.st, &self.or, run.site, at).map(|x| x.1);
         for pid in late {
+            let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
+            if run.water && body.is_some_and(|b| b.water.in_water) {
+                let ctx = self.st.step_ctx(pid, at);
+                let env = self.body_env_in(run, pid, outside.as_ref());
+                if let Some(p) = self.st.people.get_mut(pid) {
+                    // The body's own events of this time are not told, as those of the daily tick
+                    // are not.
+                    catch_up_body(p, at, &env, &ctx, &self.or.body, &mut Vec::new());
+                }
+            } else {
+                let (evs, _) = we_sim::daily::live_to(&mut self.st, &self.or, pid, at);
+                self.log_sim(evs);
+            }
             let a = ActorId::Person(pid);
             let fights = run.scene.fight.as_ref().is_some_and(|f| f.sides.contains_key(&a));
             let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
@@ -711,6 +633,7 @@ impl<S: EventStore> Engine<S> {
                 follow_body(x, b, !fights || run.water);
             }
         }
+        we_links::population::load_sleep(&mut run.scene, &self.st);
         self.sync_fight_sheets(run, at);
     }
 
@@ -742,65 +665,72 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The rest of a scene actor from the world person (w3 3.2): the wounds, blood loss and
-    /// consciousness of the body, the skill sheet of the mind, the languages.
-    fn load_actor(&self, a: &mut SceneActor, pid: PersonId, now: Instant) {
-        let Some(p) = self.st.people.get(pid) else {
-            return;
-        };
-        a.world_body = p.body.is_some();
-        if let Some(b) = p.body.as_ref() {
-            a.alive = b.vit.alive;
-            a.unconscious = b.vit.loc_cause.is_some();
-            if b.blood.lost_l.is_finite() {
-                a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
-            }
-            // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
-            a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
+    /// Steps the body of a person of the cast of a scene that opens to `now`, where it otherwise stands
+    /// at its last daily step, with the sleep, needs and drink of that minute.
+    pub(crate) fn catch_up(&mut self, pid: PersonId, now: Instant) {
+        let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
+        self.log_sim(evs);
+    }
+
+    /// `catch_up` for a person to be admitted. One whose body does not live to `now` is refused and
+    /// left as he was, at his last daily step, with nothing logged (see `admit`): the world layer
+    /// goes on with him as with anybody outside a scene.
+    fn catch_up_newcomer(&mut self, pid: PersonId, now: Instant) -> Result<(), SceneError> {
+        let before = self
+            .st
+            .people
+            .get(pid)
+            .cloned()
+            .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
+        let gaps = self.st.gaps.clone();
+        let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
+        if self.person_lives(pid) {
+            self.log_sim(evs);
+            return Ok(());
         }
-        let years = p.econ.job.as_ref().and_then(|j| j.years);
-        if let Ok(sk) = we_mind::mind::skills::skill_sheet(
-            self.seed,
-            pid,
-            p.core.occupation.as_deref(),
-            years,
-            &p.mind.learned,
-        ) {
-            a.sheet.skills = we_mind::mind::skills::all_skills()
-                .filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l)))
-                .collect();
-        }
-        a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
-        a.native = p.langs.first().map(|l| l.lang);
-        a.home_lang = a.native;
-        let _ = now;
+        self.st.people.insert(pid, before);
+        self.st.gaps = gaps;
+        Err(SceneError::Spec(format!("{pid:?} does not live to this minute")))
+    }
+
+    fn person_lives(&self, pid: PersonId) -> bool {
+        self.st.people.get(pid).is_some_and(|p| p.core.alive)
+    }
+
+    /// A scene actor at `pos` read from the world person (w3 3.2, `population::actor_of`), for the cast
+    /// at the open and for a newcomer alike: the body as it stands now, the fear at `first`, his first
+    /// moment in the scene. Facing, side and group are the caller's.
+    /// A person without a body, or whose skills cannot be read, is refused.
+    fn load_actor(
+        &self,
+        pid: PersonId,
+        pos: we_core::geo::Xy,
+        first: Instant,
+    ) -> Result<SceneActor, SceneError> {
+        we_links::population::actor_of(&self.st, &self.or, pid, pos, first)
+            .map_err(SceneError::Actor)
     }
 
     /// The gear of a cast member from the world item registry (w3 3.13): every item he holds,
     /// wears or carries becomes a scene item with its holder and slot, and what is in his hands
-    /// fills his hands in order. Items already in the scene keep their scene state.
+    /// fills his hands in order. Items already in the scene keep their scene state. A thing dropped
+    /// by him or wrested from him in an open scene, this one or another, is not his to bring, though
+    /// the record still names him (`moved_copy`, DECISIONS.md 28).
     pub(crate) fn load_gear(&self, s: &mut Scene, actor: ActorId) {
-        let items: Vec<we_contracts::items::Item> =
-            self.st.items.on(actor).into_iter().cloned().collect();
-        for it in items {
-            let we_contracts::items::ItemAt::Person { slot, .. } = it.at else {
+        for it in self.st.items.on(actor) {
+            let ItemAt::Person { slot, .. } = it.at else {
                 continue;
             };
-            if let std::collections::btree_map::Entry::Vacant(slot_in) = s.items.entry(it.id) {
-                let spec = it.spec.as_str();
-                let mut x = we_links::scene::SceneItem::new(it.id, spec, it.kind, it.mass_kg);
-                x.holder = Some(actor);
-                x.slot = Some(slot);
-                x.state = it.state;
-                x.worn = slot == we_contracts::scales::PersonSlot::Worn;
-                x.wet = it.state == we_contracts::scales::ItemState::Wet;
-                if it.kind == we_contracts::scales::ItemKind::Weapon {
-                    x.weapon = we_contracts::keys::WeaponKey::new(spec).ok();
-                }
-                x.torch = spec == "torch";
-                slot_in.insert(x);
+            // `s` is out of `self.scenes` while it loads, so it is asked first.
+            if s.items.get(&it.id).is_some_and(|x| x.holder != Some(actor))
+                || self.moved_copy(it, None).is_some()
+            {
+                continue;
             }
-            if slot == we_contracts::scales::PersonSlot::Hand {
+            s.items
+                .entry(it.id)
+                .or_insert_with(|| scene_item(it, actor, slot));
+            if slot == PersonSlot::Hand {
                 if let Some(a) = s.actors.get_mut(&actor) {
                     if a.hands.contains(&Some(it.id)) {
                         continue;
@@ -808,6 +738,185 @@ impl<S: EventStore> Engine<S> {
                     if let Some(h) = a.hands.iter_mut().find(|h| h.is_none()) {
                         *h = Some(it.id);
                     }
+                }
+            }
+        }
+    }
+
+    /// Runs something that acts on the world records from inside a scene (a free act, a step or the
+    /// break-off of a long act) and brings the scene's own copy of the things it changed in step.
+    /// The links read that copy (`Scene.items`, `SceneActor.hands`), not the records. The other open
+    /// scenes are brought in step too (`with_open_gear`): one who left them with a thing can use it,
+    /// lay it down or hand it on here, and they still have a copy of it.
+    fn with_gear<R>(
+        &mut self,
+        run: &mut SceneRun,
+        act: impl FnOnce(&mut Self, &SceneRun) -> R,
+    ) -> R {
+        let before = self.gear_records(&run.scene);
+        let (r, moved) = self.moves_of(|e| e.with_open_gear(|e| act(e, run)));
+        self.refresh_gear(&mut run.scene, &before, &moved);
+        r
+    }
+
+    /// Runs something that acts on the world records and brings every open scene in step: the held
+    /// residue of a long act that lands between two moments, a free act outside the scenes, and the
+    /// acts and link effects of a scene that is out of `self.scenes` while it runs, for the others.
+    pub(crate) fn with_open_gear<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
+        let before: Vec<(SceneId, BTreeMap<ItemId, Item>)> = self
+            .scenes
+            .iter()
+            .map(|(id, run)| (*id, self.gear_records(&run.scene)))
+            .collect();
+        let (r, moved) = self.moves_of(act);
+        for (id, before) in before {
+            if let Some(mut run) = self.scenes.remove(&id) {
+                self.refresh_gear(&mut run.scene, &before, &moved);
+                self.scenes.insert(id, run);
+            }
+        }
+        r
+    }
+
+    /// Runs `act` and returns the things it moved (`note_moves`) with its result. An outer call
+    /// learns of them too.
+    fn moves_of<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> (R, BTreeSet<ItemId>) {
+        let outer = self.moves_seen.replace(BTreeSet::new());
+        let r = act(self);
+        let moved = std::mem::replace(&mut self.moves_seen, outer).unwrap_or_default();
+        if let Some(outer) = self.moves_seen.as_mut() {
+            outer.extend(&moved);
+        }
+        (r, moved)
+    }
+
+    /// Notes the things that applied effects moved, for the `moves_of` that is running. The records
+    /// alone do not tell: a thing dropped or wrested by the links and taken back by the one its record
+    /// still names moves to where the record already has it. `log_sim` calls this for all applied
+    /// effects, in a replay too.
+    pub(crate) fn note_moves(&mut self, evs: &[we_sim::events::SimEvent]) {
+        let Some(seen) = self.moves_seen.as_mut() else {
+            return;
+        };
+        for ev in evs {
+            if let we_sim::events::SimEvent::Applied { effect, .. } = ev {
+                if let we_contracts::effect::Effect::ItemMoved { item, .. } = effect.as_ref() {
+                    seen.insert(*item);
+                }
+            }
+        }
+    }
+
+    /// Applies the effects the links of a scene left (`Scene.effects`) to the world state. That scene
+    /// has them already; the other open ones take over what became of their things.
+    fn apply_link_effects(&mut self, fx: &[we_contracts::effect::Effect], at: Instant) {
+        if fx.is_empty() {
+            return;
+        }
+        self.with_open_gear(|e| match we_sim::apply_effects(&mut e.st, &e.or, fx, None, at) {
+            Ok(ev) => e.log_sim(ev),
+            Err(err) => e.gap("world.scene.effects", err.to_string()),
+        });
+    }
+
+    /// `interrupt_acts_of` for an actor of an open scene.
+    fn interrupt_in_scene(&mut self, a: ActorId, run: &mut SceneRun, at: Instant) {
+        if self.going_acts(a).is_empty() {
+            return;
+        }
+        self.with_gear(run, |e, run| e.interrupt_acts_of(a, Some(run), at));
+    }
+
+    /// The world records of the things of a scene: those it has a copy of and those its cast has
+    /// on them.
+    fn gear_records(&self, s: &Scene) -> BTreeMap<ItemId, Item> {
+        self.st
+            .items
+            .iter()
+            .filter(|it| {
+                s.items.contains_key(&it.id)
+                    || it.at.holder_actor().is_some_and(|a| s.actors.contains_key(&a))
+            })
+            .map(|it| (it.id, it.clone()))
+            .collect()
+    }
+
+    /// Carries what changed in the records since `before` into the scene: where a thing is (holder,
+    /// slot, worn, hands), its state and its mass. Only a changed field is written: the links keep
+    /// changes of their own in the scene copy (a thing drawn, lit or stowed there) that the record
+    /// does not know. Such a change of where a thing is ends when an act moves the thing (`moved`),
+    /// also to where its record had it all along. A thing whose record is gone, or that went to
+    /// somebody or somewhere outside the scene, leaves it; one that came to the cast enters it.
+    fn refresh_gear(
+        &self,
+        s: &mut Scene,
+        before: &BTreeMap<ItemId, Item>,
+        moved: &BTreeSet<ItemId>,
+    ) {
+        let after = self.gear_records(s);
+        let ids: BTreeSet<ItemId> = before.keys().chain(after.keys()).copied().collect();
+        let mut to_hand: Vec<(ActorId, ItemId)> = Vec::new();
+        for i in ids {
+            let was = before.get(&i);
+            let now = after.get(&i);
+            let taken_back = moved.contains(&i) && now.is_some_and(|it| !copy_in_step(s, it));
+            if taken_back || was.map(|it| &it.at) != now.map(|it| &it.at) {
+                // Out of whatever hand had it; a draw or stow under way is void.
+                for a in s.actors.values_mut() {
+                    for h in a.hands.iter_mut().filter(|h| **h == Some(i)) {
+                        *h = None;
+                    }
+                }
+                s.touch.hand.remove(&i);
+                s.touch.origin.remove(&i);
+                match now.map(|it| (it, &it.at)) {
+                    Some((it, ItemAt::Person { slot, holder })) if s.actors.contains_key(holder) => {
+                        let x = s
+                            .items
+                            .entry(i)
+                            .or_insert_with(|| scene_item(it, *holder, *slot));
+                        x.holder = Some(*holder);
+                        x.slot = Some(*slot);
+                        x.worn = *slot == PersonSlot::Worn;
+                        x.at = None;
+                        if *slot == PersonSlot::Hand {
+                            to_hand.push((*holder, i));
+                        }
+                    }
+                    Some((_, ItemAt::Place { holder, pos, .. })) if *holder == s.place => {
+                        // An act names the place, not the point: the thing lies where the one who
+                        // had it stands.
+                        let feet = s.items.get(&i).and_then(|x| x.holder).and_then(|h| s.pos(h));
+                        if let Some(x) = s.items.get_mut(&i) {
+                            x.holder = None;
+                            x.slot = None;
+                            x.worn = false;
+                            x.at = pos.or(feet).or(x.at);
+                        }
+                    }
+                    _ => {
+                        s.items.remove(&i);
+                    }
+                }
+            }
+            let (Some(was), Some(now), Some(x)) = (was, now, s.items.get_mut(&i)) else {
+                continue;
+            };
+            if was.state != now.state {
+                x.state = now.state;
+                x.wet = now.state == ItemState::Wet;
+                x.soak_kg = if x.wet { now.soak } else { None };
+            }
+            if was.mass_kg != now.mass_kg {
+                x.mass_kg = now.mass_kg;
+            }
+        }
+        // After every hand is emptied of what left it: a swap finds the hands free.
+        for (a, i) in to_hand {
+            let grips = s.items.get(&i).map_or(1, |x| usize::from(x.grips.max(1)));
+            if let Some(x) = s.actors.get_mut(&a) {
+                for h in x.hands.iter_mut().filter(|h| h.is_none()).take(grips) {
+                    *h = Some(i);
                 }
             }
         }
@@ -884,8 +993,11 @@ impl<S: EventStore> Engine<S> {
                 if run.next_time() > now {
                     break;
                 }
+                let mut made_ready = None;
                 if !run.ready {
                     let reg = self.links;
+                    let at = run.next_time();
+                    let logged = run.scene.events.len();
                     let mut percepts = BTreeMap::new();
                     // The perceive point runs only after a clean before_inputs (w2 3.1).
                     let r = reg
@@ -893,14 +1005,24 @@ impl<S: EventStore> Engine<S> {
                         .and_then(|()| reg.perceive(&mut run.scene, &mut percepts));
                     run.percepts = percepts;
                     run.ready = true;
+                    made_ready = Some(run.scene.moment);
                     progress = true;
+                    let new_events = run.scene.events.get(logged..).unwrap_or_default();
+                    let woken = woken(new_events, |a| waking_cause(run.percepts.get(&a)));
                     if let Err(e) = r {
                         // The moment never reaches its inputs: the scene fails (w2 3.1).
                         self.fail_scene(id, &e)?;
                         break;
                     }
+                    // Who woke decides in this moment, so his body is awake before he does.
+                    self.wake_before_inputs(id, &woken, at);
                 }
                 if !self.scene_decided(id) {
+                    // The moment waits: its ready pass has no other row, and replay must run it
+                    // before the inputs that follow.
+                    if let Some(i) = made_ready {
+                        self.emit(WorldEvent::MomentReady { scene: id, i });
+                    }
                     break;
                 }
                 self.resolve_moment(id)?;
@@ -991,7 +1113,7 @@ impl<S: EventStore> Engine<S> {
             if !able {
                 // An actor who can no longer act breaks off his long act.
                 run.busy.remove(&a);
-                self.interrupt_acts_of(a, Some(&run), at);
+                self.interrupt_in_scene(a, &mut run, at);
                 continue;
             }
             // A long act is a process of the acts store; one that ended elsewhere is no longer
@@ -1002,7 +1124,7 @@ impl<S: EventStore> Engine<S> {
             // A long act still running (w3 3.12 step 4): Continue or the same free act goes on
             // (its process advances in the long-act step of the moment); anything else breaks
             // it off.
-            if let Some((verb, _left)) = run.busy.get(&a).cloned() {
+            if let Some(verb) = run.busy.get(&a).cloned() {
                 let same = match pending.as_ref().map(|p| &p.kind) {
                     None | Some(MenuKind::Continue) => true,
                     Some(MenuKind::Free { frame }) => frame.class.as_str() == verb,
@@ -1042,7 +1164,7 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
                 run.busy.remove(&a);
-                self.interrupt_acts_of(a, Some(&run), at);
+                self.interrupt_in_scene(a, &mut run, at);
             }
             match (ctrl, pending) {
                 (Some(_), Some(p)) => {
@@ -1131,12 +1253,14 @@ impl<S: EventStore> Engine<S> {
                             // A free act (w3 3.12 step 4): the acts pipeline through the family
                             // dispatcher, bounded by the step; a longer act keeps running.
                             if let (Some(c), Some(pid)) = (ctrl, a.person()) {
-                                let r = self.dispatch_free_in(c, pid, frame, Some(&run));
+                                let r = self.with_gear(&mut run, |e, run| {
+                                    e.dispatch_free_in(c, pid, frame, Some(run))
+                                });
                                 // An act longer than the step (or durative) runs on as a
                                 // process of the acts store (s11 3.10).
                                 let going = r.going;
                                 if going {
-                                    run.busy.insert(a, (r.verb.clone(), r.seconds));
+                                    run.busy.insert(a, r.verb.clone());
                                 }
                                 if !r.done && !going {
                                     self.emit(WorldEvent::MoveFailed {
@@ -1321,15 +1445,9 @@ impl<S: EventStore> Engine<S> {
         }
         // Long acts (s11 3.10, 8.6): the processes of the present cast advance by the step;
         // the view of each actor shows whether his act is done, going on or broken off.
-        for rep in self.advance_acts(&run, at) {
+        for rep in self.with_gear(&mut run, |e, run| e.advance_acts(run, at)) {
             let feel = match rep.state {
-                we_acts::ProcState::Going => {
-                    let left = self.st.acts.processes.get(&rep.id).map(|p| p.left_s());
-                    if let (Some(b), Some(left)) = (run.busy.get_mut(&rep.actor), left) {
-                        b.1 = left;
-                    }
-                    Feel::Going
-                }
+                we_acts::ProcState::Going => Feel::Going,
                 we_acts::ProcState::Done => {
                     run.busy.remove(&rep.actor);
                     rep.feel
@@ -1386,6 +1504,7 @@ impl<S: EventStore> Engine<S> {
                 return self.fail_scene(id, &e);
             }
         };
+        self.log_link_gaps(&run.scene, &mut run.diag_logged);
         let outcomes = events.len() as u32;
         let rows: Vec<moment::FightRow> = events
             .iter()
@@ -1499,12 +1618,7 @@ impl<S: EventStore> Engine<S> {
         acted |= was_fight || !events.is_empty();
         // Wounds and other effects leave the scene as effects on the world state.
         let fx = std::mem::take(&mut run.scene.effects);
-        if !fx.is_empty() {
-            match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
-                Ok(ev) => self.log_sim(ev),
-                Err(e) => self.gap("world.scene.effects", e.to_string()),
-            }
-        }
+        self.apply_link_effects(&fx, at);
         // Tie shifts from perceived fight deeds (w3 3.12.5) and the salience of the moment.
         let present_now = run.scene.present();
         self.tie_shifts(id, &rows, &after, &present_now, at);
@@ -1518,6 +1632,9 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
+        // Sleepers woken in the resolution (a touch) wake in their bodies too.
+        let shaken = woken(&events, |_| we_body::types::Cause::Forced);
+        self.wake_bodies(&run, id, &shaken, at, &after, &mut inbox);
         // Body tick (w3 3.12.3 - 3.12.4), the body events as perceived (3.12.6).
         self.body_tick(
             &mut run,
@@ -1530,36 +1647,47 @@ impl<S: EventStore> Engine<S> {
             &after,
             &mut inbox,
         );
-        // The cause is the world body's own, else the one the scene told with the death (a choke or
-        // a shock death of the fight, a hazard); a death nobody gave a cause for is a gap.
-        let told = told_deaths(&events);
-        self.fight_deaths(&run, &told);
-        let gone: Vec<(PersonId, Option<String>)> = run
-            .scene
-            .actors
-            .iter()
-            .filter(|(_, x)| !x.alive)
-            .filter_map(|(a, _)| a.person())
-            .filter_map(|p| self.st.people.get(p).filter(|x| x.core.alive).map(|x| (p, x)))
-            .map(|(p, x)| {
-                let own = x.body.as_ref().and_then(|b| b.vit.death_cause);
-                let cause = own
-                    .map(|c| kind_code(&c))
-                    .or_else(|| told.get(&ActorId::Person(p)).cloned());
-                (p, cause)
-            })
-            .collect();
-        let mut dead: Vec<(PersonId, String)> = Vec::new();
-        for (p, cause) in gone {
-            if cause.is_none() {
-                self.gap("world.scene.death_cause", format!("{p:?}"));
+        // Deaths (w2 2.4). Who the fight killed dies in his world body too, and the log has the cause
+        // of that body (a shock death is one of its wounds). Any other link that killed somebody says of
+        // what in its `Death` event: that was before the body tick of the moment, so it goes before what
+        // the body says. A death that nothing explains is a gap.
+        let fought = fight_causes(&events);
+        self.fight_deaths(&run, &fought);
+        let mut link_causes: BTreeMap<ActorId, String> = BTreeMap::new();
+        for ev in &events {
+            if let (we_links::scene::SceneEventKind::Death { cause }, Some(a)) =
+                (&ev.kind, ev.actor)
+            {
+                link_causes
+                    .entry(a)
+                    .or_insert_with(|| link_death_code(cause));
             }
-            dead.push((p, cause.unwrap_or_else(|| UNKNOWN_DEATH.to_string())));
+        }
+        let mut dead: Vec<(PersonId, String)> = Vec::new();
+        for (a, _) in run.scene.actors.iter().filter(|(_, x)| !x.alive) {
+            let Some(p) = a.person() else { continue };
+            let Some(x) = self.st.people.get(p).filter(|x| x.core.alive) else {
+                continue;
+            };
+            let of_body = x.body.as_ref().and_then(|b| b.vit.death_cause);
+            let of_body = of_body.map(|c| kind_code(&c));
+            let cause = match fought.get(a) {
+                Some(c) => of_body.or_else(|| Some(c.clone())),
+                None => link_causes.remove(a).or(of_body),
+            };
+            let cause = match cause {
+                Some(c) => c,
+                None => {
+                    self.gap("world.scene.death_cause", format!("{p:?}"));
+                    DEATH_CAUSE_UNKNOWN.to_string()
+                }
+            };
+            dead.push((p, cause));
         }
         if !dead.is_empty() {
             for (p, _) in &dead {
                 run.busy.remove(&ActorId::Person(*p));
-                self.interrupt_acts_of(ActorId::Person(*p), Some(&run), at);
+                self.interrupt_in_scene(ActorId::Person(*p), &mut run, at);
             }
             let ev = we_sim::life::apply_deaths(&mut self.st, &dead, at);
             self.log_sim(ev);
@@ -1572,6 +1700,14 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
+        // Who was killed in the moment he chose to leave did not get out: the body stays here.
+        leaving.retain(|(a, _)| {
+            let alive = run.scene.actors.get(a).is_some_and(|x| x.alive);
+            if let (false, Some(v)) = (alive, views.get_mut(a)) {
+                v.feel = Feel::Stopped;
+            }
+            alive
+        });
         // Leaving (w3 3.14): an exit can be held by somebody in reach.
         if !leaving.is_empty() {
             let who: Vec<ActorId> = leaving.iter().map(|l| l.0).collect();
@@ -1591,8 +1727,7 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
                 // Who leaves chose to: his long act was broken off with the choice (above).
-                run.scene.actors.remove(a);
-                self.release(*a, *to, at);
+                self.leave_scene(&mut run.scene, *a, *to, at);
                 self.emit(WorldEvent::ActorLeft {
                     scene: id,
                     actor: *a,
@@ -1604,9 +1739,8 @@ impl<S: EventStore> Engine<S> {
         // Leave by schedule (w3 3.14): the outcome event is schedule:leave.
         for (a, to) in self.schedule_leavers(&run, at) {
             run.busy.remove(&a);
-            self.interrupt_acts_of(a, Some(&run), at);
-            run.scene.actors.remove(&a);
-            self.release(a, Some(to), at);
+            self.interrupt_in_scene(a, &mut run, at);
+            self.leave_scene(&mut run.scene, a, Some(to), at);
             if !run.codes.iter().any(|c| c == "schedule:leave") {
                 run.codes.push("schedule:leave".into());
             }
@@ -1681,7 +1815,6 @@ impl<S: EventStore> Engine<S> {
         // Ambient events of the world itself (w3 8.8 (a)) and the ambient beat (w3 3.17).
         self.ambient(&mut run, id, at, &mut inbox);
         self.maybe_beat(&mut run, id, at, &mut inbox);
-        self.scene_gaps(&run.scene);
         let fingerprint = moment_print(&run.scene)?;
         self.emit(WorldEvent::MomentResolved {
             scene: id,
@@ -1930,11 +2063,100 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// Wakes the bodies of those the perceive point of the moment at `at` woke (w2 3.10), before the
+    /// decisions are asked for: acts, menus and reaction times read the body. What the
+    /// controllers felt or heard of it joins the inbox of the decision they now owe.
+    fn wake_before_inputs(
+        &mut self,
+        id: SceneId,
+        woken: &[(ActorId, we_body::types::Cause)],
+        at: Instant,
+    ) {
+        if woken.is_empty() {
+            return;
+        }
+        let Some(run) = self.scenes.remove(&id) else {
+            return;
+        };
+        let mut inbox: BTreeMap<ActorId, Inbox> = BTreeMap::new();
+        self.wake_bodies(&run, id, woken, at, &run.percepts, &mut inbox);
+        self.scenes.insert(id, run);
+        for s in self.sessions.values_mut() {
+            if let Some(b) = inbox.remove(&ActorId::Person(s.person)) {
+                s.inbox.felt.extend(b.felt);
+                s.inbox.heard.extend(b.heard);
+            }
+        }
+    }
+
+    /// The links wake the scene copy of a sleeper; the sleep itself belongs to the body (w3 3.15),
+    /// and the body tick copies it back into the scene. So each body of `woken` is caught up to
+    /// `at` and woken there, with its sleep inertia and its Woke event. An unconscious body
+    /// does not wake from a sound or a touch. The end of the sleep that was broken off holds nobody
+    /// any longer: who is woken is free from that minute on, once the scene lets him go
+    /// (DECISIONS.md 35).
+    fn wake_bodies(
+        &mut self,
+        run: &SceneRun,
+        id: SceneId,
+        woken: &[(ActorId, we_body::types::Cause)],
+        at: Instant,
+        percepts: &BTreeMap<ActorId, Vec<Percept>>,
+        inbox: &mut BTreeMap<ActorId, Inbox>,
+    ) {
+        if woken.is_empty() {
+            return;
+        }
+        let outside = we_sim::sky::outside_env(&self.st, &self.or, run.site, at).map(|x| x.1);
+        let params = self.or.body.clone();
+        let mut cues: Vec<(ActorId, String, Option<String>)> = Vec::new();
+        for (a, cause) in woken {
+            let Some(pid) = a.person() else { continue };
+            let ctx = self.st.step_ctx(pid, at);
+            let env = self.body_env_in(run, pid, outside.as_ref());
+            let Some(p) = self.st.people.get_mut(pid).filter(|p| p.core.alive) else {
+                continue;
+            };
+            let mut evs = Vec::new();
+            catch_up_body(p, at, &env, &ctx, &params, &mut evs);
+            let mut held_until = None;
+            if let Some(b) = p.body.as_mut().filter(|b| b.vit.conscious() && b.asleep()) {
+                b.wake(*cause, &ctx, &params, &mut evs);
+                let minute = at.minute().0;
+                let old = p.plan.busy_until;
+                p.plan.busy_until = old.min(minute);
+                p.ext.woke = p.ext.woke.min(minute);
+                held_until = Some(old);
+            }
+            cues.extend(evs.iter().map(|e| body_cue_row(*a, e)));
+            if held_until.is_some() {
+                self.st.schedule_wake(pid, held_until);
+            }
+        }
+        self.tell_body_events(id, &run.scene.present(), cues, percepts, inbox);
+    }
+
+    /// The environment of a cast body: the scene's, else the weather outside.
+    fn body_env_in(
+        &self,
+        run: &SceneRun,
+        pid: PersonId,
+        outside: Option<&we_contracts::body::BodyEnv>,
+    ) -> we_contracts::body::BodyEnv {
+        match (
+            run.scene.env.as_ref(),
+            self.st.people.get(pid).and_then(|p| p.body.as_ref()),
+        ) {
+            (Some(e), Some(b)) => e.body_env(Some(b.bsa_m2())),
+            _ => outside.cloned().unwrap_or_default(),
+        }
+    }
+
     /// The body tick of a moment (w3 3.12.4): the world bodies of the present cast advance in
     /// place to the end of the moment (scenes run in place, w3 8.1, so there is nothing to fold
-    /// back on close). The bodies stand at the moment start already (`step_bodies_to` at the open, at
-    /// an admission and before the moment): what the moment did to them, a wound or a faint, runs for
-    /// this moment only. Holds in water, doze, the scene copy of the body.
+    /// back on close). The bodies stand at the moment start already (`catch_up` at the open and at an
+    /// admission, `cast_to_moment` before the moment): what the moment did to them, a wound or a
+    /// faint, runs for this moment only. Holds in water, doze, the scene copy of the body.
     fn body_tick(
         &mut self,
         run: &mut SceneRun,
@@ -2038,16 +2260,12 @@ impl<S: EventStore> Engine<S> {
         let mut cues: Vec<(ActorId, String, Option<String>)> = Vec::new();
         for a in &cast {
             let Some(pid) = a.person() else { continue };
+            let ctx0 = self.st.step_ctx(pid, at);
             let ctx = self.st.step_ctx(pid, t_end);
-            let env = match (
-                run.scene.env.as_ref(),
-                self.st.people.get(pid).and_then(|p| p.body.as_ref()),
-            ) {
-                (Some(e), Some(b)) => e.body_env(Some(b.bsa_m2())),
-                _ => outside.clone().unwrap_or_default(),
-            };
+            let env = self.body_env_in(run, pid, outside.as_ref());
             let verb = verb_of.get(a).map(String::as_str);
             let extra_heat = run.scene.actors.get(a).map_or(0.0, |x| x.extra_heat_w);
+            let bound = run.scene.actors.get(a).is_some_and(|x| x.bound);
             let fight_live = run.scene.fight_live();
             let head_under = self
                 .st
@@ -2064,12 +2282,10 @@ impl<S: EventStore> Engine<S> {
             if !p.core.alive {
                 continue;
             }
-            // The effort of the moment is that of its verb: the acts' own MET sum is not counted again.
-            p.ext.met_min = 0;
-            p.ext.met_cover_min = 0;
+            let mut evs = Vec::new();
+            catch_up_body(p, at, &env, &ctx0, &params, &mut evs);
             let dt = t_end.since(p.cursor.max(at)).as_seconds_f64();
             let Some(b) = p.body.as_mut() else { continue };
-            let mut evs = Vec::new();
             if dt > 0.0 {
                 let mut act = we_body::body::BodyAction {
                     met: verb.and_then(moment::met_of_verb),
@@ -2085,6 +2301,10 @@ impl<S: EventStore> Engine<S> {
                     if let Some(m) = verb.and_then(moment::swim_of_verb) {
                         act.swim = m;
                     }
+                } else if bound && act.posture.unwrap_or(b.posture) == Posture::Stand {
+                    // The bound do not stand (w2 2.9, `society::join`): the body sits as his scene
+                    // copy does, which follows it from here on.
+                    act.posture = Some(Posture::Sit);
                 }
                 b.step(dt, &env, &act, &ctx, &params, &mut evs);
                 // Doze (involuntary sleep): not dead, not asleep, not in water.
@@ -2113,21 +2333,32 @@ impl<S: EventStore> Engine<S> {
             if let Some(x) = run.scene.actors.get_mut(a) {
                 follow_body(x, b, !fighting.contains(a) || water);
             }
-            for e in evs {
-                let kind = body_kind_code(&e.kind);
-                let cause = e.cause.as_ref().map(kind_code);
-                cues.push((*a, kind, cause));
-            }
+            cues.extend(evs.iter().map(|e| body_cue_row(*a, e)));
         }
+        // Who fell asleep or woke in this step: his sleep phase follows the body too.
+        we_links::population::load_sleep(&mut run.scene, &self.st);
         // The fight sheets follow the bodies (w3 3.15 sync_fight_sheets).
         self.sync_fight_sheets(run, t_end);
         // 3. Body events as perceived (w3 3.12.6).
+        self.tell_body_events(id, &cast, cues, after, inbox);
+    }
+
+    /// Body events as perceived (w3 3.12.6): each is logged with who saw it; the subject and the
+    /// hearers get it in the inbox.
+    fn tell_body_events(
+        &mut self,
+        id: SceneId,
+        cast: &[ActorId],
+        cues: Vec<(ActorId, String, Option<String>)>,
+        percepts: &BTreeMap<ActorId, Vec<Percept>>,
+        inbox: &mut BTreeMap<ActorId, Inbox>,
+    ) {
         for (s, kind, cause) in cues {
             let mut seen_by = Vec::new();
             if let Some(cue) = moment::body_cue(&kind, cause.as_deref()) {
-                for v in &cast {
+                for v in cast {
                     let own = *v == s;
-                    let ps = after.get(v).map(Vec::as_slice).unwrap_or(&[]);
+                    let ps = percepts.get(v).map(Vec::as_slice).unwrap_or(&[]);
                     let seen = moment::cue_seen(
                         cue,
                         own,
@@ -2238,6 +2469,34 @@ impl<S: EventStore> Engine<S> {
         self.emit(WorldEvent::Beat { scene: id, key });
     }
 
+    /// People awake at `at` in the places linked to the scene place, not in the scene. Their bodies
+    /// stand at their last daily step, so their sleep is asked of the instant, not of the body's clock.
+    fn awake_next_door(&self, run: &SceneRun, at: Instant) -> u32 {
+        let at_min = at.total_ms() as f64 / 60_000.0;
+        self.graphs.get(&run.site).map_or(0, |g| {
+            g.neighbours(run.spec.place)
+                .into_iter()
+                .map(|(to, _)| {
+                    self.st
+                        .whereabouts
+                        .who_at(to)
+                        .into_iter()
+                        .filter(|w| !run.scene.actors.contains_key(w))
+                        .filter_map(|w| w.person())
+                        .filter(|p| {
+                            self.st.people.get(*p).is_some_and(|x| {
+                                x.core.alive
+                                    && x.body
+                                        .as_ref()
+                                        .is_some_and(|b| !b.needs.sleep.asleep_at(at_min))
+                            })
+                        })
+                        .count() as u32
+                })
+                .sum::<u32>()
+        })
+    }
+
     /// Ambient events generated by the world (w3 8.8 (a), \[NEW\]): rain starting or stopping
     /// and dusk or dawn (a change of the reading since the last moment), and the noise of awake
     /// neighbours in the places next door (a Poisson process of stage::NOISE_MEAN_S per person,
@@ -2265,28 +2524,7 @@ impl<S: EventStore> Engine<S> {
                 .collect();
         run.amb.rain = rain.or(run.amb.rain);
         run.amb.day = day.or(run.amb.day);
-        // Neighbours: awake people at the places linked to the scene place, not in the scene.
-        let place = run.spec.place;
-        let awake = self.graphs.get(&site).map_or(0, |g| {
-            g.neighbours(place)
-                .into_iter()
-                .map(|(to, _)| {
-                    self.st
-                        .whereabouts
-                        .who_at(to)
-                        .into_iter()
-                        .filter(|w| !run.scene.actors.contains_key(w))
-                        .filter_map(|w| w.person())
-                        .filter(|p| {
-                            self.st.people.get(*p).is_some_and(|x| {
-                                x.core.alive && x.body.as_ref().is_some_and(|b| !b.asleep())
-                            })
-                        })
-                        .count() as u32
-                })
-                .sum::<u32>()
-        });
-        let p = stage::neighbour_noise_p(awake, run.spec.step_seconds());
+        let p = stage::neighbour_noise_p(self.awake_next_door(run, at), run.spec.step_seconds());
         if p > 0.0
             && run
                 .scene
@@ -2471,6 +2709,44 @@ impl<S: EventStore> Engine<S> {
         self.st.schedule_wake(pid, old);
     }
 
+    /// Takes a person out of a scene that goes on (w3 3.14). The link folds back what the hazards of
+    /// the scene left on them now: the fear, while the scene still knows their state (at the end of
+    /// the scene it would have calmed), and the events already settled for them, which a midnight
+    /// before the end of the scene must not settle again. Their captivity goes to the world with them
+    /// (`society::leave`). The world acts for them from here on.
+    fn leave_scene(&mut self, s: &mut Scene, a: ActorId, to: Option<PlaceId>, at: Instant) {
+        {
+            let mut w =
+                we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            we_links::hazards::leave(s, &mut w, a);
+        }
+        we_links::society::leave(s, &mut self.link, a);
+        s.actors.remove(&a);
+        self.release(a, to, at);
+        self.act_on_fear(s, a.person(), at);
+    }
+
+    /// \[NEW\] (spec-mind-perc:F4) Logs the fear the hazards link stored since the last call, and
+    /// breaks off the action the `released` had before the scene if their fear calls for flight, as
+    /// the daily pass does: a panic calms below the flee threshold within minutes, so a plan that
+    /// ran on until the evening would hide it from every decision. The fear need not come from the
+    /// scene: a household fire of the daily pass frightens a held person too, but cannot interrupt
+    /// them while the scene holds them. So call it after `release`, with everybody released.
+    fn act_on_fear(
+        &mut self,
+        s: &mut Scene,
+        released: impl IntoIterator<Item = PersonId>,
+        at: Instant,
+    ) {
+        let raised = std::mem::take(&mut s.hazards.raised);
+        let mut who: BTreeSet<PersonId> = released.into_iter().collect();
+        // The scene end also stores the fear of people who are no longer in the scene.
+        who.extend(raised.iter().filter_map(|e| e.actor()));
+        let who: Vec<PersonId> = who.into_iter().collect();
+        self.log_sim(raised.into_iter().map(we_sim::SimEvent::Mind).collect());
+        we_sim::hazards::break_off(&mut self.st, &self.or, at, &who);
+    }
+
     /// A link error stopped scene `id` (w2 3.1: never swallowed, the scene fails loudly): the
     /// failure is logged (`SceneFailed`) and kept for the step report, and the scene closes at
     /// once with the end [`SCENE_FAILED`]. The moment in progress is not resolved.
@@ -2501,7 +2777,8 @@ impl<S: EventStore> Engine<S> {
     /// pursuit scene follows. The fold-back effects are still applied: they are what the links
     /// that ended cleanly (and the moments before) handed back, and links write part of their
     /// fold-back straight into the world, so dropping the queued rest would leave the world half
-    /// folded. The cast is released either way.
+    /// folded. The cast is released either way, and who is in panic then, from the scene or from the
+    /// daily pass, drops the old plan (`act_on_fear`).
     pub(crate) fn close_scene(
         &mut self,
         id: SceneId,
@@ -2523,8 +2800,7 @@ impl<S: EventStore> Engine<S> {
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
             self.links.scene_end(&mut run.scene, &mut w, log.as_ref())
         };
-        // The scene is dropped here: what it still has to tell (a failed moment, the end point).
-        self.scene_gaps(&run.scene);
+        self.log_link_gaps(&run.scene, &mut run.diag_logged);
         let (end, fight_reason, pursuit) = match ended {
             Ok(()) => (end, fight_reason, pursuit),
             Err(e) => {
@@ -2533,12 +2809,7 @@ impl<S: EventStore> Engine<S> {
             }
         };
         let fx = std::mem::take(&mut run.scene.effects);
-        if !fx.is_empty() {
-            match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
-                Ok(ev) => self.log_sim(ev),
-                Err(e) => self.gap("world.scene.effects", e.to_string()),
-            }
-        }
+        self.apply_link_effects(&fx, at);
         let cast: Vec<ActorId> = self
             .st
             .scenes
@@ -2550,21 +2821,27 @@ impl<S: EventStore> Engine<S> {
         // The long acts of the cast end with the scene: outside a scene no clock advances them.
         let mut busy: BTreeSet<ActorId> = run.busy.keys().copied().collect();
         busy.extend(run.scene.actors.keys().copied());
-        for a in busy {
-            self.interrupt_acts_of(a, Some(&run), at);
-        }
-        run.busy.clear();
-        for a in cast {
-            if let Some(p) = a.person() {
-                cast_persons.insert(p);
+        self.with_open_gear(|e| {
+            for a in busy {
+                e.interrupt_acts_of(a, Some(&run), at);
             }
-            if a.person()
-                .and_then(|p| self.st.people.get(p))
+        });
+        run.busy.clear();
+        let mut released: Vec<PersonId> = Vec::new();
+        for a in cast {
+            let Some(pid) = a.person() else { continue };
+            cast_persons.insert(pid);
+            if self
+                .st
+                .people
+                .get(pid)
                 .is_some_and(|p| p.scene_held == Some(id))
             {
                 self.release(a, None, at);
+                released.push(pid);
             }
         }
+        self.act_on_fear(&mut run.scene, released, at);
         self.st.scenes.remove(id);
         // Only the decisions of this scene's cast are void; controllers in other open scenes
         // keep the decision they already gave.
@@ -2727,11 +3004,7 @@ impl<S: EventStore> Engine<S> {
                 beats: Vec::new(),
             };
             if let Err(e) = self.open_scene_inner(spec, Some(trigger)) {
-                // Who died before the scene could open is a recorded death, not missing data.
-                let live = |p: &PersonId| self.st.people.get(*p).is_some_and(|x| x.core.alive);
-                if cast.iter().all(|(p, _)| live(p)) {
-                    self.gap("world.scene.auto", e.to_string());
-                }
+                self.gap("world.scene.auto", e.to_string());
             }
         }
     }
@@ -2744,7 +3017,7 @@ fn follow_body(x: &mut SceneActor, b: &we_body::body::Body, posture: bool) {
     x.asleep = b.asleep();
     x.unconscious = b.vit.loc_cause.is_some();
     if b.pain.is_finite() {
-        x.pain = crate::observe::pain01(b.pain);
+        x.pain = we_body::pain::pain01(b.pain);
     }
     if b.blood.lost_l.is_finite() {
         x.sheet.blood_lost_l = x.sheet.blood_lost_l.max(b.blood.lost_l);
@@ -2762,6 +3035,67 @@ pub(crate) fn felt_kind(code: &str) -> FeltKind {
         "pushed" => FeltKind::Push,
         _ => FeltKind::Touch,
     }
+}
+
+/// The actors woken in these scene events (w2 2.4 `Woke`), each with the cause for his body.
+fn woken(
+    events: &[we_links::scene::SceneEvent],
+    cause: impl Fn(ActorId) -> we_body::types::Cause,
+) -> Vec<(ActorId, we_body::types::Cause)> {
+    events
+        .iter()
+        .filter(|e| e.kind == we_links::scene::SceneEventKind::Woke)
+        .filter_map(|e| e.actor)
+        .map(|a| (a, cause(a)))
+        .collect()
+}
+
+/// What woke a sleeper at the perceive point: a sound he heard, else he was shaken awake (a
+/// vibration, w2 3.10).
+fn waking_cause(percepts: Option<&Vec<Percept>>) -> we_body::types::Cause {
+    let heard = percepts.is_some_and(|l| {
+        l.iter()
+            .any(|x| matches!(x.level, we_contracts::scales::PerceptLevel::Hearing(_)))
+    });
+    if heard {
+        we_body::types::Cause::Sound
+    } else {
+        we_body::types::Cause::Forced
+    }
+}
+
+/// Steps a body that is behind `at` up to it, at the mean MET logged since its last step (as the
+/// daily step would have done). The logged minutes are spent either way.
+fn catch_up_body(
+    p: &mut we_sim::Person,
+    at: Instant,
+    env: &we_contracts::body::BodyEnv,
+    ctx: &we_body::body::StepCtx,
+    params: &we_body::params::BodyParams,
+    evs: &mut Vec<we_body::types::BodyEvent>,
+) {
+    let (met_min, cover) = (
+        std::mem::take(&mut p.ext.met_min),
+        std::mem::take(&mut p.ext.met_cover_min),
+    );
+    let lag = at.since(p.cursor).as_seconds_f64();
+    let Some(b) = p.body.as_mut() else { return };
+    if lag > 0.0 {
+        let act = we_body::body::BodyAction {
+            met: we_sim::daily::mean_met(met_min, cover, lag / 60.0),
+            ..we_body::body::BodyAction::default()
+        };
+        b.step(lag, env, &act, ctx, params, evs);
+        p.cursor = at;
+    }
+}
+
+/// A body event as the row `tell_body_events` reads: whose, kind code, cause code.
+fn body_cue_row(
+    a: ActorId,
+    e: &we_body::types::BodyEvent,
+) -> (ActorId, String, Option<String>) {
+    (a, body_kind_code(&e.kind), e.cause.as_ref().map(kind_code))
 }
 
 /// Code of a body event kind (its internal "kind" tag).
@@ -2974,7 +3308,7 @@ fn body_death(cause: &str, wounded: bool) -> Option<we_body::types::DeathCause> 
     use we_body::types::DeathCause as D;
     match cause {
         "asphyxia" => Some(D::Asphyxia),
-        "heat" => Some(D::Heatstroke),
+        "heatstroke" => Some(D::Heatstroke),
         "hypothermia" => Some(D::Hypothermia),
         "shock" if wounded => Some(D::Wound),
         "shock" => Some(D::BloodLoss),
@@ -2982,11 +3316,11 @@ fn body_death(cause: &str, wounded: bool) -> Option<we_body::types::DeathCause> 
     }
 }
 
-/// The causes of death the events of a moment tell, by the one who died: the fight's `died` rows
-/// with the cause the fight gave, its `drowned` rows, and the deaths of the other links (hazards).
-/// The first cause told stands; a `died` row without a cause tells none.
-fn told_deaths(events: &[we_links::scene::SceneEvent]) -> BTreeMap<ActorId, String> {
-    use we_links::scene::{DeathCause, SceneEventKind};
+/// The causes of death the fight rows of a moment tell, by the one who died: the `died` rows with the
+/// cause the fight gave, and the `drowned` rows. The first cause told stands; a `died` row without a
+/// cause tells none. The deaths of the other links (hazards) are no fight's (`link_death_code`).
+fn fight_causes(events: &[we_links::scene::SceneEvent]) -> BTreeMap<ActorId, String> {
+    use we_links::scene::SceneEventKind;
     let mut out = BTreeMap::new();
     for ev in events {
         let cause = match &ev.kind {
@@ -2996,8 +3330,6 @@ fn told_deaths(events: &[we_links::scene::SceneEvent]) -> BTreeMap<ActorId, Stri
             SceneEventKind::Fight { code, .. } if code == we_fight::Code::Drowned.key() => {
                 Some(kind_code(&we_body::types::DeathCause::Drowning))
             }
-            SceneEventKind::Death { cause: DeathCause::Other(what) } => Some(what.clone()),
-            SceneEventKind::Death { cause } => Some(kind_code(cause)),
             _ => None,
         };
         if let (Some(a), Some(c)) = (ev.actor, cause) {
@@ -3019,6 +3351,1869 @@ fn fight_row_target(t: &Target) -> Option<ActorId> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::control::{ControlMode, HKey, Pending};
+    use we_contracts::control::{EntityRef, Frame, Handle};
+    use we_contracts::effect::Effect;
+    use we_contracts::keys::{ClassId, ControllerId, SpecKey};
+    use we_contracts::scales::{ItemSize, PlaceSlot, Role};
+    use we_core::geo::Xy;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    struct Stage {
+        e: Engine<MemStore>,
+        c: [ControllerId; 2],
+        a: [ActorId; 2],
+        id: SceneId,
+        cloak: ItemId,
+        loaf: ItemId,
+    }
+
+    impl Stage {
+        /// A daily scene of two controlled persons within arm's reach, with a step of `step_s`
+        /// seconds; the first has a cloak and a loaf in his hands, the second has empty hands.
+        fn new(step_s: i64) -> Stage {
+            let mut g: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+            g.persons = 4;
+            let mut e = Engine::genesis(
+                WorldSeed(63),
+                &g,
+                crate::config::EngineConfig::bare(),
+                MemStore::new(),
+            )
+            .unwrap();
+            let p: Vec<PersonId> = e
+                .st
+                .people
+                .iter()
+                .filter(|(_, x)| x.core.alive && x.body.is_some())
+                .map(|(p, _)| p)
+                .take(2)
+                .collect();
+            let a = [ActorId::Person(p[0]), ActorId::Person(p[1])];
+            let place = e.st.whereabouts.place_of(a[0]).unwrap();
+            crate::engine::put(&mut e.st, a[1], place);
+            // Free hands: whatever genesis put in them goes to the bag.
+            for holder in a {
+                let ids: Vec<ItemId> = e.st.items.on(holder).iter().map(|it| it.id).collect();
+                for i in ids {
+                    let it = e.st.items.get_mut(i).unwrap();
+                    if it.at.in_hand_of(holder) {
+                        it.at = ItemAt::Person { slot: PersonSlot::Bag, holder };
+                    }
+                }
+            }
+            let mut give = |kind, spec: &str, mass_kg| {
+                e.st.items.create(
+                    &mut e.st.ids,
+                    kind,
+                    SpecKey::new(spec).unwrap(),
+                    mass_kg,
+                    ItemSize::Small,
+                    ItemAt::Person { slot: PersonSlot::Hand, holder: a[0] },
+                    Some(a[0]),
+                )
+            };
+            let cloak = give(ItemKind::Clothing, "cloak", 1.5);
+            let loaf = give(ItemKind::Food, "bread", 0.5);
+            let c = [
+                e.attach(p[0], ControlMode::External).unwrap(),
+                e.attach(p[1], ControlMode::External).unwrap(),
+            ];
+            let role = |actor, x| CastRole {
+                actor,
+                tier: CastTier::Lead,
+                side: None,
+                group: None,
+                at_m: Some(Xy::new(x, 1.0)),
+                face_deg: None,
+            };
+            let spec = SceneSpec {
+                key: SceneKey::new("t.gear").unwrap(),
+                kind: SceneKind::Daily,
+                place,
+                start: e.st.now,
+                step: Span::seconds(step_s),
+                cast: vec![role(a[0], 1.0), role(a[1], 1.5)],
+                ends: vec![],
+                max_moments: 40,
+                beats: vec![],
+            };
+            let id = e.open_scene(spec).unwrap();
+            assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting.len(), 2);
+            let s = Stage { e, c, a, id, cloak, loaf };
+            assert!(s.holds(0, cloak) && s.holds(0, loaf));
+            s
+        }
+
+        fn scene(&self) -> &Scene {
+            &self.e.scenes[&self.id].scene
+        }
+
+        fn holds(&self, who: usize, i: ItemId) -> bool {
+            self.scene().actors[&self.a[who]].holds(i)
+        }
+
+        fn going(&self) -> bool {
+            !self.e.going_acts(self.a[0]).is_empty()
+        }
+
+        /// One moment: the first does `kind`, the second waits.
+        fn moment(&mut self, kind: MenuKind) {
+            for (c, kind) in [(self.c[0], kind), (self.c[1], MenuKind::Wait)] {
+                self.e.sessions.get_mut(&c).unwrap().pending =
+                    Some(Pending { kind, say: None, to: None });
+            }
+            self.e.settle().unwrap();
+            let waiting = self.e.run_until_decision(Span::minutes(5)).unwrap().waiting;
+            assert_eq!(waiting.len(), 2, "gaps {:?}", self.e.st.gaps);
+        }
+
+        fn handle(&mut self, k: HKey) -> Handle {
+            Handle(self.e.sessions.get_mut(&self.c[0]).unwrap().handle(k))
+        }
+
+        /// The free act `class` of the first on a thing.
+        fn act(&mut self, class: &str, on: ItemId, to: Option<ActorId>) -> MenuKind {
+            let mut roles = BTreeMap::new();
+            roles.insert(Role::Patient, EntityRef::Thing(self.handle(HKey::Item(on))));
+            if let Some(to) = to {
+                roles.insert(Role::Recipient, EntityRef::Stranger(self.handle(HKey::Actor(to))));
+            }
+            MenuKind::Free {
+                frame: Frame { class: ClassId::new(class).unwrap(), roles, amount: None },
+            }
+        }
+    }
+
+    /// The links read the scene's copy of a thing: what a free act does to the record is there in
+    /// the same moment, also when the act ends as a long act of a later one.
+    #[test]
+    fn a_cloak_put_on_in_a_scene_is_worn_there() {
+        for (step_s, long) in [(120, false), (5, true)] {
+            let mut s = Stage::new(step_s);
+            let (me, cloak) = (s.a[0], s.cloak);
+            let wear = s.act("wear", cloak, None);
+            s.moment(wear);
+            assert_eq!(s.going(), long, "step {step_s} s, gaps {:?}", s.e.st.gaps);
+            if long {
+                assert!(s.holds(0, cloak), "not on yet");
+            }
+            for _ in 0..30 {
+                if s.going() {
+                    s.moment(MenuKind::Continue);
+                }
+            }
+            let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, worn, "gaps {:?}", s.e.st.gaps);
+            let x = &s.scene().items[&cloak];
+            assert_eq!((x.holder, x.slot, x.worn), (Some(me), Some(PersonSlot::Worn), true));
+            assert!(!s.holds(0, cloak), "step {step_s} s");
+            assert!(s.holds(0, s.loaf), "the other hand keeps its thing");
+            assert_eq!(s.scene().actors[&me].free_hands(), 1);
+        }
+    }
+
+    /// A long `wear` puts the thing on the one who dressed, whoever has it when the act ends
+    /// (DECISIONS.md 28).
+    #[test]
+    fn a_cloak_taken_while_dressing_is_not_worn_by_the_taker() {
+        for taken in [true, false] {
+            let mut s = Stage::new(5);
+            let ([me, other], cloak) = (s.a, s.cloak);
+            let place = s.e.scenes[&s.id].spec.place;
+            let wear = s.act("wear", cloak, None);
+            s.moment(wear);
+            assert!(s.going(), "gaps {:?}", s.e.st.gaps);
+            let to = if taken {
+                ItemAt::Person { slot: PersonSlot::Hand, holder: other }
+            } else {
+                ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None }
+            };
+            let now = s.e.st.now;
+            let moved = [Effect::ItemMoved { item: cloak, to: to.clone() }];
+            s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, to);
+            for _ in 0..30 {
+                if s.going() {
+                    s.moment(MenuKind::Continue);
+                }
+                let at = &s.e.st.items.get(cloak).unwrap().at;
+                assert_ne!(*at, ItemAt::Person { slot: PersonSlot::Worn, holder: other });
+            }
+            assert!(!s.going());
+            let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, worn, "taken {taken}: gaps {:?}", s.e.st.gaps);
+            assert!(!s.holds(1, cloak));
+            let late = s.e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.acts.late");
+            assert!(!late, "{:?}", s.e.st.gaps);
+        }
+    }
+
+    /// Whoever takes the thing and leaves with it keeps it: the re-check of the next moment finds it out
+    /// of reach and breaks the dressing off, which leaves the condition of the thing as it was
+    /// (DECISIONS.md 28).
+    #[test]
+    fn a_cloak_carried_out_while_dressing_stays_with_the_taker() {
+        for open in [None, Some(we_contracts::keys::StateKey::new("cut").unwrap())] {
+            let mut s = Stage::new(5);
+            let ([me, other], cloak) = (s.a, s.cloak);
+            let thing = we_contracts::actions::EntityId::Item(cloak);
+            if let Some(key) = &open {
+                s.e.st.entity_states.insert(thing.clone(), key.clone());
+            }
+            let wear = s.act("wear", cloak, None);
+            s.moment(wear);
+            assert!(s.going(), "gaps {:?}", s.e.st.gaps);
+            let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: other };
+            let now = s.e.st.now;
+            let moved = [Effect::ItemMoved { item: cloak, to: theirs.clone() }];
+            s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
+            let away = {
+                let (g, here) = s.e.place_of(me.person().unwrap()).unwrap();
+                let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+                if l.a == here { l.b } else { l.a }
+            };
+            let decide = |s: &mut Stage, who: usize, kind: MenuKind| {
+                s.e.sessions.get_mut(&s.c[who]).unwrap().pending = Some(Pending { kind, say: None, to: None });
+            };
+            decide(&mut s, 0, MenuKind::Continue);
+            decide(&mut s, 1, MenuKind::Go { to: away });
+            s.e.settle().unwrap();
+            assert!(!s.scene().actors.contains_key(&other), "he left");
+            assert_eq!(s.e.st.whereabouts.place_of(other), Some(away));
+            assert!(s.going(), "still dressing when the other leaves");
+            // Outside the scene he has a decision of his own to make: he waits, and the scene goes on.
+            s.e.wait_inner(s.c[1], Span::hours(1));
+            for _ in 0..30 {
+                if !s.going() {
+                    break;
+                }
+                decide(&mut s, 0, MenuKind::Continue);
+                s.e.settle().unwrap();
+                s.e.run_until_decision(Span::minutes(5)).unwrap();
+                assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs, "gaps {:?}", s.e.st.gaps);
+            }
+            assert!(!s.going());
+            assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
+            assert_eq!(s.e.st.entity_states.get(&thing), open.as_ref(), "a broken-off dressing leaves the condition of the cloak alone");
+            assert!(s.e.scenes.contains_key(&s.id), "the re-check stopped the act, not the end of the scene");
+            let ends: Vec<String> = s
+                .e
+                .god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::LongAct { actor, end, .. } if actor == me => Some(end),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, ["stopped"]);
+        }
+    }
+
+    /// What a staged long act does to its things is held until its work time is over and lands
+    /// between two moments: the eaten loaf leaves the scene and the hand there, too.
+    #[test]
+    fn a_loaf_eaten_by_a_staged_long_act_leaves_the_scene() {
+        let mut s = Stage::new(5);
+        let (me, cloak, loaf) = (s.a[0], s.cloak, s.loaf);
+        // A crust: a minute of eating (the food table: 1200 s per kg), within the scene's moments.
+        s.e.st.items.get_mut(loaf).unwrap().mass_kg = 0.05;
+        let eat = s.act("food.eat", loaf, None);
+        s.moment(eat);
+        assert!(s.going(), "gaps {:?}", s.e.st.gaps);
+        assert_eq!(s.e.acts_ext.router.pending(), 1, "staged, its rows wait: {:?}", s.e.st.gaps);
+        assert!(s.e.st.items.get(loaf).is_some() && s.holds(0, loaf), "not eaten yet");
+        for _ in 0..30 {
+            if s.e.acts_ext.router.pending() > 0 {
+                s.moment(MenuKind::Continue);
+            }
+        }
+        assert!(s.e.st.items.get(loaf).is_none(), "gaps {:?}", s.e.st.gaps);
+        assert!(!s.scene().items.contains_key(&loaf));
+        assert!(!s.holds(0, loaf) && s.holds(0, cloak));
+        assert_eq!(s.scene().actors[&me].free_hands(), 1);
+    }
+
+    #[test]
+    fn a_thing_handed_over_in_a_scene_is_in_the_others_hand_there() {
+        let mut s = Stage::new(120);
+        let (other, loaf) = (s.a[1], s.loaf);
+        let give = s.act("transfer_possession", loaf, Some(other));
+        s.moment(give);
+        assert!(s.e.st.items.get(loaf).unwrap().at.in_hand_of(other), "gaps {:?}", s.e.st.gaps);
+        let x = &s.scene().items[&loaf];
+        assert_eq!((x.holder, x.slot), (Some(other), Some(PersonSlot::Hand)));
+        assert!(!s.holds(0, loaf) && s.holds(1, loaf));
+    }
+
+    /// The links drop and wrest a thing in the scene's copy only, so its record still names the one who
+    /// lost it. When he takes it back by a free act the record does not change, but the scene has the
+    /// thing in his hand again, and nobody else has it there.
+    #[test]
+    fn a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there() {
+        for wrested in [false, true] {
+            let mut s = Stage::new(120);
+            let ([me, other], loaf) = (s.a, s.loaf);
+            if wrested {
+                // What the fight link leaves of a wrest: the scene's copy and the hands there.
+                let scene = &mut s.e.scenes.get_mut(&s.id).unwrap().scene;
+                scene.items.get_mut(&loaf).unwrap().holder = Some(other);
+                for h in scene.actors.get_mut(&me).unwrap().hands.iter_mut() {
+                    if *h == Some(loaf) {
+                        *h = None;
+                    }
+                }
+                scene.actors.get_mut(&other).unwrap().hands[0] = Some(loaf);
+            } else {
+                let action = we_links::ActionId::Drop;
+                s.moment(MenuKind::Link { action, target: Target::Item(loaf) });
+            }
+            assert_eq!(s.scene().items[&loaf].holder, wrested.then_some(other));
+            assert!(!s.holds(0, loaf), "wrested {wrested}");
+            let recorded = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+            assert_eq!(s.e.st.items.get(loaf).unwrap().at, recorded, "the links leave the record alone");
+            let grasp = s.act("grasp", loaf, None);
+            s.moment(grasp);
+            assert_eq!(s.e.st.items.get(loaf).unwrap().at, recorded);
+            let x = &s.scene().items[&loaf];
+            let has = (x.holder, x.slot, x.at);
+            assert_eq!(has, (Some(me), Some(PersonSlot::Hand), None), "wrested {wrested}: gaps {:?}", s.e.st.gaps);
+            assert!(s.holds(0, loaf) && s.holds(0, s.cloak), "wrested {wrested}");
+            assert!(!s.holds(1, loaf), "wrested {wrested}");
+            let run = &s.e.scenes[&s.id];
+            assert!(s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), Some(run)).is_none(), "his again");
+        }
+    }
+
+    /// The same when he left the scene and picks the thing up from its floor in the daily mode: he has
+    /// it with him, so the scene has it no more.
+    #[test]
+    fn a_thing_dropped_in_a_scene_and_picked_up_from_outside_leaves_the_scene() {
+        let mut s = Stage::new(120);
+        let (me, loaf) = (s.a[0], s.loaf);
+        s.moment(MenuKind::Link { action: we_links::ActionId::Drop, target: Target::Item(loaf) });
+        assert_eq!(s.scene().items[&loaf].holder, None);
+        let p = me.person().unwrap();
+        s.e.scenes.get_mut(&s.id).unwrap().scene.actors.remove(&me).unwrap();
+        s.e.st.people.get_mut(p).unwrap().scene_held = None;
+        let MenuKind::Free { frame } = s.act("grasp", loaf, None) else { unreachable!() };
+        assert!(s.e.dispatch_free(s.c[0], p, &frame).0, "gaps {:?}", s.e.st.gaps);
+        assert!(s.e.st.items.get(loaf).unwrap().at.in_hand_of(me));
+        assert!(!s.scene().items.contains_key(&loaf));
+        assert!(s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), None).is_none(), "his again");
+    }
+
+    /// Only what the act changed is carried over: a thing the links moved in the scene alone stays
+    /// as they left it, a thing used up leaves the scene, one laid down lies where its holder stood.
+    #[test]
+    fn the_scene_takes_over_only_what_the_records_changed() {
+        let mut s = Stage::new(20);
+        let ([me, other], cloak, loaf) = (s.a, s.cloak, s.loaf);
+        let mut run = s.e.scenes.remove(&s.id).unwrap();
+        let (now, place) = (s.e.st.now, run.spec.place);
+        // Stowed by the hand link: the record still says in the hand.
+        run.scene.items.get_mut(&loaf).unwrap().slot = Some(PersonSlot::Bag);
+        for h in run.scene.actors.get_mut(&me).unwrap().hands.iter_mut() {
+            if *h == Some(loaf) {
+                *h = None;
+            }
+        }
+        let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None };
+        let fx = [
+            Effect::ItemState { item: cloak, from: None, to: ItemState::Wet },
+            Effect::ItemMoved { item: cloak, to: floor },
+        ];
+        s.e.with_gear(&mut run, |e, _| e.apply_act_contract(&fx, false, now, "t.contract"));
+        let x = &run.scene.items[&cloak];
+        assert_eq!((x.holder, x.slot, x.state, x.wet), (None, None, ItemState::Wet, true));
+        assert!(x.at.is_some() && x.at == run.scene.pos(me));
+        assert_eq!(run.scene.items[&loaf].slot, Some(PersonSlot::Bag));
+        assert_eq!(run.scene.actors[&me].free_hands(), 2);
+
+        let take = [Effect::ItemMoved {
+            item: cloak,
+            to: ItemAt::Person { slot: PersonSlot::Hand, holder: other },
+        }];
+        s.e.with_gear(&mut run, |e, _| {
+            e.apply_act_contract(&take, false, now, "t.contract");
+            e.st.remove_item(loaf);
+        });
+        let x = &run.scene.items[&cloak];
+        assert_eq!((x.holder, x.slot, x.at), (Some(other), Some(PersonSlot::Hand), None));
+        assert!(run.scene.actors[&other].holds(cloak));
+        assert!(!run.scene.items.contains_key(&loaf));
+        assert!(run.scene.consumed.is_empty(), "nothing left to break at the end of the scene");
+    }
+}
+
+/// Fear, deaths and gaps of the links in a scene.
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::{ControlMode, StopReason};
+    use we_contracts::control::Intent;
+    use we_contracts::scales::{FearState, MoveClass};
+    use we_core::event::GapReported;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_links::hazards::HazardFright;
+    use we_links::{Link, LinkId, LinkRegistry, LinkWorld, Point};
+    use we_mind::events::MindEvent;
+    use we_sim::SimEvent;
+
+    fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
+        let mut s: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = persons;
+        Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).unwrap()
+    }
+
+    fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
+        e.st.people
+            .iter()
+            .filter(|(_, p)| p.core.alive && p.body.is_some())
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// Brings the cast to `place` and describes a daily scene of 5 moments there.
+    fn daily(
+        e: &mut Engine<MemStore>,
+        place: PlaceId,
+        cast: &[(PersonId, CastTier)],
+        step_s: i64,
+    ) -> SceneSpec {
+        for (p, _) in cast {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(*p), place));
+        }
+        SceneSpec {
+            key: SceneKey::new("t.daily").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(step_s),
+            cast: cast
+                .iter()
+                .map(|(p, tier)| CastRole {
+                    actor: ActorId::Person(*p),
+                    tier: *tier,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 5,
+            beats: Vec::new(),
+        }
+    }
+
+    /// spec-mind-perc:F4: a person enters a scene in the fear state of the fear a hazard left in
+    /// their mind, so the scene and the daily view tell the same; who has none comes in steady.
+    #[test]
+    fn a_person_enters_a_scene_with_the_stored_fear() {
+        let mut e = bare(73, 4);
+        let who = people(&e);
+        let (scared, calm) = (who[0], who[1]);
+        let site = e.st.people.get(scared).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&scared];
+        let now = e.st.now.minute().0;
+        let mind = &mut e.st.people.get_mut(scared).unwrap().mind;
+        we_mind::effects::raise_fear(mind, scared, now, 90.0, &e.or.mind);
+        let c = e.attach(scared, ControlMode::External).unwrap();
+        let cast = [(scared, CastTier::Lead), (calm, CastTier::Second)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        let fear = |p: PersonId| e.scenes[&id].scene.actors[&ActorId::Person(p)].fear;
+        assert_eq!((fear(scared), fear(calm)), (FearState::Panic, FearState::Steady));
+        assert_eq!(e.observe(c).unwrap().me.fear, FearState::Panic);
+    }
+
+    /// spec-mind-perc:F4: a scene that starts in an hour takes the fear of its start, for the cast
+    /// and for who is admitted before it: a panic of now has calmed by then, and a scene never lowers
+    /// a fear state.
+    #[test]
+    fn a_scene_that_starts_later_takes_the_fear_of_its_start() {
+        let mut e = bare(73, 4);
+        let who = people(&e);
+        let (cast, admitted) = (who[0], who[1]);
+        let site = e.st.people.get(cast).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&cast];
+        let now = e.st.now;
+        for p in [cast, admitted] {
+            let mind = &mut e.st.people.get_mut(p).unwrap().mind;
+            we_mind::effects::raise_fear(mind, p, now.minute().0, 90.0, &e.or.mind);
+            let felt = we_links::population::felt_fear(e.st.people.get(p).unwrap(), &e.or, now);
+            assert_eq!(felt, FearState::Panic);
+        }
+        let mut spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
+        spec.start = now.saturating_add(Span::hours(1));
+        let id = e.open_scene(spec).unwrap();
+        // Who is admitted brings the state of the body and the job too, as the cast does.
+        let x = e.st.people.get_mut(admitted).unwrap();
+        x.core.occupation = Some("cook".to_string());
+        x.body.as_mut().unwrap().pain = 50.0;
+        e.admit(id, admitted).unwrap();
+        for p in [cast, admitted] {
+            let fear = e.scenes[&id].scene.actors[&ActorId::Person(p)].fear;
+            assert_eq!(fear, FearState::Steady, "{p:?}");
+        }
+        let a = &e.scenes[&id].scene.actors[&ActorId::Person(admitted)];
+        assert_eq!((a.pain, a.job.as_deref()), (0.5, Some("cook")));
+        assert!(a.needs.is_some());
+    }
+
+    /// Review pass 4: who is admitted with an old grave wound and no stored fear is not frightened by
+    /// it as by a new one.
+    #[test]
+    fn an_admitted_person_does_not_fear_old_wounds() {
+        use we_contracts::keys::WoundId;
+        use we_contracts::scales::WoundKind;
+        use we_core::scale::BodyPart;
+        let mut e = bare(73, 4);
+        let who = people(&e);
+        let (cast, admitted) = (who[0], who[1]);
+        let site = e.st.people.get(cast).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&cast];
+        let now = e.st.now;
+        let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
+        let id = e.open_scene(spec).unwrap();
+        let wound = we_body::types::Wound::new(WoundId(1), BodyPart::LeftLeg, WoundKind::Crush, 4, 0.0, now);
+        e.st.people.get_mut(admitted).unwrap().body.as_mut().unwrap().wounds = vec![wound];
+        e.admit(id, admitted).unwrap();
+        let a = ActorId::Person(admitted);
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        assert_eq!(s.actors[&a].sheet.wounds.len(), 1);
+        assert_eq!(s.body.seen.get(&a), Some(&1), "the old wound is known");
+        let ev = we_links::body::fear_step(s);
+        assert!(ev.iter().all(|x| x.actor != Some(a)), "{ev:?}");
+        assert_eq!(s.actors[&a].fear, FearState::Steady);
+    }
+
+    /// Review pass 4: a skill sheet the mind refuses is told with the person and the reason, for the
+    /// cast and for who is admitted: the scene is refused to them, they do not play as unskilled ones.
+    #[test]
+    fn a_refused_skill_sheet_is_told_for_the_cast_and_the_admitted() {
+        use we_core::scale::SkillId;
+        let mut e = bare(64, 5);
+        let p = people(&e);
+        let (cast, admitted) = (p[0], p[1]);
+        let place = e.st.whereabouts.place_of(ActorId::Person(cast)).unwrap();
+        let odd = SkillId(40);
+        for who in [cast, admitted] {
+            e.st.people.get_mut(who).unwrap().mind.learned.insert(odd, 5);
+        }
+        let refused = |r: Result<(), SceneError>, who: PersonId| {
+            let why = we_mind::MindError::UnknownSkill(odd);
+            let want = we_links::population::ActorError::Skills(who, why);
+            assert!(matches!(&r, Err(SceneError::Actor(got)) if *got == want), "{who:?}: {r:?}");
+        };
+        let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
+        refused(e.open_scene(spec).map(|_| ()), cast);
+        e.st.people.get_mut(cast).unwrap().mind.learned.remove(&odd);
+        let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
+        let id = e.open_scene(spec).unwrap();
+        refused(e.admit(id, admitted), admitted);
+    }
+
+    /// Review pass 4 (w3 3.12.1): a controlled holder who picks flee in a fight is told that he stood.
+    #[test]
+    fn a_holder_who_flees_is_told_that_the_move_failed() {
+        let mut told = 0;
+        for seed in 64..70 {
+            let mut e = bare(seed, 4);
+            e.cfg.scene.can_max = 64;
+            let p = people(&e);
+            let me = ActorId::Person(p[0]);
+            let place = e.st.whereabouts.place_of(me).unwrap();
+            let c = e.attach(p[0], ControlMode::External).unwrap();
+            let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+            let mut spec = daily(&mut e, place, &cast, 3);
+            spec.kind = SceneKind::Fight;
+            for (role, side) in spec.cast.iter_mut().zip([1, 2]) {
+                role.side = Some(we_contracts::keys::SideId(side));
+            }
+            let id = e.open_scene(spec).unwrap();
+            assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::NeedDecision);
+            e.scenes.get_mut(&id).unwrap().scene.society.holding.insert(me, true);
+            let menu = e.observe(c).unwrap().menu;
+            let flee = menu.iter().find(|x| x.verb.as_str() == "flee").expect("flee is offered").id;
+            assert!(e.submit(c, Intent::pick(flee)).unwrap().is_empty());
+            assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::NeedDecision);
+            let s = &e.scenes[&id].scene;
+            // The fight can frighten him into a panic, which breaks the hold.
+            if s.fight.as_ref().unwrap().has_status(me, we_contracts::scales::FightStatus::Panic) {
+                continue;
+            }
+            assert!(s.actors[&me].pos.is_some(), "seed {seed}: he stands");
+            let results = e.observe(c).unwrap().results;
+            assert!(results.iter().any(|r| r.verb.as_str() == "flee" && r.feel == Feel::Stopped), "seed {seed}: {results:?}");
+            let evs = e.god().events_of::<WorldEvent>().unwrap();
+            let failed = evs.iter().any(|w| matches!(w, WorldEvent::MoveFailed { actor, cause, .. } if *actor == me && cause == "holds_ground"));
+            assert!(failed, "seed {seed}: no MoveFailed");
+            told += 1;
+        }
+        assert!(told > 0, "somebody holds without a panic");
+    }
+
+    /// A deadly hazard of the current moment threatened `who`, as `harm_step` notes it.
+    fn threaten(e: &mut Engine<MemStore>, id: SceneId, who: PersonId) {
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let minute = s.minute;
+        s.hazards.frights.push(HazardFright {
+            person: who,
+            minute,
+            fear: 100.0,
+            panic: false,
+        });
+    }
+
+    fn fear_of(e: &Engine<MemStore>, who: PersonId, minute: i64) -> f64 {
+        let p = e.st.people.get(who).unwrap();
+        p.mind.fear.at(minute, &e.or.mind.morale)
+    }
+
+    fn busy_until(e: &Engine<MemStore>, who: PersonId) -> i64 {
+        e.st.people.get(who).unwrap().plan.busy_until
+    }
+
+    /// Minutes at which `who` fled.
+    fn flights(e: &Engine<MemStore>, who: PersonId) -> Vec<i64> {
+        let evs = e.god().events_of::<SimEvent>().unwrap();
+        evs.iter()
+            .filter_map(|ev| match ev {
+                SimEvent::Action { actor, verb, done: true, start, .. }
+                    if *actor == ActorId::Person(who) && verb.as_str() == we_sim::action::FLEE =>
+                {
+                    Some(start.minute().0)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Logged rises of the stored fear of `who`.
+    fn fear_rows(e: &Engine<MemStore>, who: PersonId) -> usize {
+        let evs = e.god().events_of::<SimEvent>().unwrap();
+        evs.iter()
+            .filter(|ev| matches!(ev, SimEvent::Mind(MindEvent::FearChanged(f)) if f.pid == who))
+            .count()
+    }
+
+    /// spec-mind-perc:F4: a person cast in the middle of a long action leaves the scene in panic.
+    /// The action does not go on until its end: the next turn is at the end of the scene, and it is
+    /// the flight home. Who was not threatened goes on with the old action.
+    #[test]
+    fn a_panic_of_a_scene_breaks_off_the_plan_and_the_person_flees() {
+        let mut e = bare(62, 5);
+        let p = people(&e);
+        let site = e.st.people.get(p[0]).unwrap().core.site;
+        let (street, home) = (e.graphs[&site].street, e.graphs[&site].home_of[&p[0]]);
+        assert_eq!(e.st.people.get(p[0]).unwrap().ext.home, Some(home));
+        let m = e.st.now.minute().0;
+        for q in [p[0], p[1]] {
+            e.busy(q, 480);
+        }
+        let spec = daily(&mut e, street, &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)], 6);
+        let id = e.open_scene(spec).unwrap();
+        threaten(&mut e, id, p[0]);
+        e.advance(Span::minutes(2)).unwrap();
+        assert!(!e.open_scenes().contains(&id), "5 moments of 6 s are over");
+        assert_eq!(flights(&e, p[0]), vec![m], "flees at the minute the scene ended");
+        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(p[0])), Some(home));
+        assert_eq!(fear_rows(&e, p[0]), 1, "the rise of the fear is logged once");
+        assert_eq!(flights(&e, p[1]), Vec::<i64>::new());
+        assert_eq!(busy_until(&e, p[1]), m + 480, "a calm person goes on");
+        assert_eq!(fear_rows(&e, p[1]), 0);
+    }
+
+    /// Gives `who` a job whose shift is on all day, every day: they leave a scene by schedule.
+    fn on_shift(e: &mut Engine<MemStore>, who: PersonId) {
+        let lt = e.st.clock_of(who).local(e.st.now);
+        let job: we_mind::person::work::Job = serde_json::from_value(serde_json::json!({
+            "person": who,
+            "occupation": "clerk",
+            "hirer": serde_json::to_value(we_contracts::effect::Party::World).unwrap(),
+            "shift": {"start": 0, "end": lt.day_minutes - 1},
+            "workdays": 127,
+            "wage": 0,
+            "period_days": 7,
+            "paid_to": 0,
+            "state": "employed"
+        }))
+        .unwrap();
+        e.st.people.get_mut(who).unwrap().econ.job = Some(job);
+    }
+
+    /// Stores a fear of 90 that no hazard of a scene raised, as the daily pass does.
+    fn panic_outside_the_scene(e: &mut Engine<MemStore>, who: PersonId) {
+        let now = e.st.now.minute().0;
+        let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+        we_mind::effects::raise_fear(mind, who, now, 90.0, &e.or.mind);
+    }
+
+    /// spec-mind-perc:F4: the household fires of the daily pass frighten a person a scene holds, but
+    /// cannot interrupt them. The scene's own hazards raised nothing, and still the old action is
+    /// broken off when the scene ends: the person gets out of the burnt house at that minute.
+    #[test]
+    fn a_household_fire_breaks_off_the_plan_when_the_scene_ends() {
+        let mut e = bare(62, 5);
+        let site = e.info.home_site;
+        let now = e.st.now;
+        let day = e.st.sites.get(site).unwrap().clock(e.st.epoch).local(now).day;
+        // The same fires on a copy of the world: the scene is that of a person who survives them.
+        let mut burnt = e.st.clone();
+        we_sim::wide::house_fires(&mut burnt, &e.or, site, day, now, 1.0);
+        let who = people(&e)
+            .into_iter()
+            .find(|p| burnt.people.get(*p).unwrap().core.alive)
+            .expect("a survivor");
+        let home = e.graphs[&site].home_of[&who];
+        let m = now.minute().0;
+        e.busy(who, 480);
+        let spec = daily(&mut e, home, &[(who, CastTier::Lead)], 6);
+        let id = e.open_scene(spec).unwrap();
+        let ev = we_sim::wide::house_fires(&mut e.st, &e.or, site, day, now, 1.0);
+        e.log_sim(ev);
+        assert!(e.st.people.get(who).unwrap().ext.displaced.is_some());
+        // Whatever the fear save gave: the person panics.
+        panic_outside_the_scene(&mut e, who);
+        we_sim::hazards::break_off(&mut e.st, &e.or, now, &[who]);
+        assert_eq!(busy_until(&e, who), m + 480, "the scene holds the person");
+        assert!(e.scenes[&id].scene.hazards.frights.is_empty(), "no hazard of the scene");
+        let out = we_sim::action::flee_target(&e.st, &e.or, who, now);
+        assert!(out.is_some_and(|p| p != home), "out of the burnt house");
+        e.advance(Span::minutes(2)).unwrap();
+        assert!(!e.open_scenes().contains(&id), "at most 5 moments of 6 s");
+        assert_eq!(flights(&e, who), vec![m], "flees at the minute the scene ended");
+    }
+
+    /// spec-mind-perc:F4: the same for who leaves a scene that goes on. Who stays is still held.
+    #[test]
+    fn a_fear_from_outside_the_scene_breaks_off_the_plan_of_who_leaves() {
+        let mut e = bare(61, 4);
+        let p = people(&e);
+        let (stays, leaves) = (p[0], p[1]);
+        let site = e.st.people.get(stays).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&stays];
+        let m = e.st.now.minute().0;
+        on_shift(&mut e, leaves);
+        for q in [stays, leaves] {
+            e.busy(q, 480);
+        }
+        let cast = [(stays, CastTier::Lead), (leaves, CastTier::Second)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        for q in [stays, leaves] {
+            panic_outside_the_scene(&mut e, q);
+        }
+        // Moment 0: the shift calls one of them away.
+        e.settle().unwrap();
+        let left: Vec<ActorId> = e.scenes[&id].scene.actors.keys().copied().collect();
+        assert_eq!(left, vec![ActorId::Person(stays)]);
+        assert_eq!(busy_until(&e, leaves), m, "the old action is broken off");
+        assert_eq!(busy_until(&e, stays), m + 480, "still in the scene");
+        e.advance(Span::minutes(1)).unwrap();
+        assert_eq!(flights(&e, leaves), vec![m]);
+        assert_eq!(flights(&e, stays), Vec::<i64>::new());
+    }
+
+    /// spec-mind-perc:F4: who walks out of the scene after the hazard takes the fear along at once,
+    /// by choice or by schedule, while the scene goes on for the others.
+    #[test]
+    fn who_leaves_the_scene_takes_the_fear_along() {
+        let mut e = bare(61, 4);
+        let p = people(&e);
+        let (stays, scheduled, chooses) = (p[0], p[1], p[2]);
+        let site = e.st.people.get(stays).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&stays];
+        let now = e.st.now;
+        let m = now.minute().0;
+        on_shift(&mut e, scheduled);
+        e.busy(scheduled, 480);
+        let c = e.attach(chooses, ControlMode::External).unwrap();
+        let cast = [
+            (stays, CastTier::Lead),
+            (scheduled, CastTier::Second),
+            (chooses, CastTier::Second),
+        ];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        // The scene perceives moment 0 and waits for the controller; the clock stands still.
+        let r = e.run_until_decision(Span::minutes(1)).unwrap();
+        assert_eq!((r.stopped, e.st.now), (StopReason::NeedDecision, now));
+        for q in [stays, scheduled, chooses] {
+            threaten(&mut e, id, q);
+        }
+        let leave = e
+            .observe(c)
+            .unwrap()
+            .menu
+            .iter()
+            .find(|x| x.class == MoveClass::Leave && x.target.is_some())
+            .expect("an exit")
+            .id;
+        let issues = e.submit(c, Intent::pick(leave)).unwrap();
+        assert!(issues.is_empty(), "the choice is taken: {issues:?}");
+        let run = e.scenes.get(&id).expect("the scene goes on for who stays");
+        let left: Vec<ActorId> = run.scene.actors.keys().copied().collect();
+        assert_eq!(left, vec![ActorId::Person(stays)]);
+        assert_eq!(fear_of(&e, scheduled, m), 100.0, "left by schedule");
+        assert_eq!(fear_of(&e, chooses, m), 100.0, "left by choice");
+        assert_eq!(fear_of(&e, stays, m), 0.0, "still in the scene: stored at its end");
+        assert_eq!(busy_until(&e, scheduled), m, "the old action is broken off");
+        e.detach(c).unwrap();
+        e.advance(Span::minutes(1)).unwrap();
+        assert_eq!(flights(&e, scheduled), vec![m]);
+        assert_eq!((fear_rows(&e, scheduled), fear_rows(&e, chooses)), (1, 1));
+    }
+
+    /// Mild days without any storm: the daily hazard pass brings no event of its own.
+    struct CalmDays;
+
+    impl we_sim::oracles::WeatherOracle for CalmDays {
+        fn at(&self, _: f64, _: f64, _: Instant) -> Option<we_sim::WeatherSample> {
+            None
+        }
+        fn hazard_hours(
+            &self,
+            _: f64,
+            _: f64,
+            _: Instant,
+            hours: u32,
+        ) -> Option<Vec<we_hazards::local::HazardHour>> {
+            let hour = we_hazards::local::HazardHour::calm(15.0, 60.0);
+            Some(vec![hour; hours as usize])
+        }
+        fn month_climate(
+            &self,
+            _: f64,
+            _: f64,
+            _: Instant,
+        ) -> Option<we_hazards::local::MonthClimate> {
+            Some(we_hazards::local::MonthClimate::default())
+        }
+    }
+
+    /// w2 3.6: a wave strikes the scene, one person leaves, and local midnight comes while the scene
+    /// is still open. The daily pass settles the wave for who was elsewhere, not a second time for
+    /// who left: their fright is not raised again hours later.
+    #[test]
+    fn who_left_the_scene_is_not_struck_again_at_midnight() {
+        use we_hazards::local::{HazardEvent, HazardKind, Site};
+        let mut e = bare(61, 4);
+        let p = people(&e);
+        let (stays, leaves, elsewhere) = (p[0], p[1], p[2]);
+        let site = e.st.people.get(stays).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&stays];
+        let (now, epoch) = (e.st.now, e.st.epoch);
+        let ss = e.st.sites.get_mut(site).unwrap();
+        ss.hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
+        let today = ss.clock(epoch).local(now).day;
+        let midnight = ss.clock(epoch).day_start(we_core::time::LocalDay(today.0 + 1));
+        let start = ss.ledger_minute(epoch, now);
+        let wave = "tsunami.test";
+        ss.hazards.events.push(HazardEvent {
+            id: wave.to_string(),
+            day: today.0,
+            minute: start - today.0 * i64::from(ss.day_min),
+            dur_min: 30,
+            near: true,
+            start,
+            // Hardly deadly: a threat to everybody that all of them survive and soon forget.
+            data: HazardKind::Tsunami {
+                wave_m: 0.1,
+                death: 0.0001,
+                mw: 7.0,
+            },
+        });
+        let cast = [(stays, CastTier::Lead), (leaves, CastTier::Second)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        let mut run = e.scenes.remove(&id).unwrap();
+        we_links::hazards::harm_step(&mut run.scene);
+        assert_eq!(run.scene.hazards.applied[wave].len(), 2, "struck in the scene");
+        e.leave_scene(&mut run.scene, ActorId::Person(leaves), None, now);
+        e.scenes.insert(id, run);
+        assert_eq!(
+            e.st.sites.get(site).unwrap().hazards.applied[wave],
+            BTreeSet::from([leaves]),
+            "who stays is recorded at the end"
+        );
+        assert!(fear_of(&e, leaves, now.minute().0) > 0.0, "took the fear along");
+        assert_eq!(fear_of(&e, leaves, midnight.minute().0), 0.0, "calm by midnight");
+
+        e.or.weather = Some(std::sync::Arc::new(CalmDays));
+        let evs = we_sim::hazards::local_day(&mut e.st, &e.or, site, today, midnight);
+        let scared: Vec<PersonId> = evs
+            .iter()
+            .filter_map(|ev| match ev {
+                SimEvent::Mind(MindEvent::FearChanged(f)) => Some(f.pid),
+                _ => None,
+            })
+            .collect();
+        assert!(scared.contains(&elsewhere), "the pass settles the wave: {evs:?}");
+        assert!(!scared.contains(&leaves), "settled in the scene already");
+        assert!(!scared.contains(&stays), "still held by the scene");
+    }
+
+    /// A link that notes a gap in every moment, and fails the scene at one point if asked to.
+    struct Notes {
+        fails: Option<Point>,
+    }
+
+    impl Link for Notes {
+        fn id(&self) -> LinkId {
+            LinkId::Perception
+        }
+        fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> Result<(), String> {
+            if self.fails == Some(Point::SceneStart) {
+                s.gap(self.id(), "test.start", "door");
+                return Err("no start".into());
+            }
+            Ok(())
+        }
+        fn resolve(
+            &self,
+            s: &mut Scene,
+            _m: &Moves,
+        ) -> Result<Vec<we_links::SceneEvent>, String> {
+            s.gap(self.id(), "test.resolve", "door");
+            Ok(Vec::new())
+        }
+        fn scene_end(
+            &self,
+            _s: &mut Scene,
+            _w: &mut LinkWorld<'_>,
+            _l: Option<&SceneLog>,
+        ) -> Result<(), String> {
+            if self.fails == Some(Point::SceneEnd) {
+                return Err("no end".into());
+            }
+            Ok(())
+        }
+    }
+
+    /// A world whose scenes run on the link `Notes` alone, and a two-person scene for it.
+    fn noting(fails: Option<Point>) -> (Engine<MemStore>, SceneSpec) {
+        let mut e = bare(61, 4);
+        let reg = LinkRegistry::build(vec![Box::new(Notes { fails })]).unwrap();
+        e.set_links(Box::leak(Box::new(reg)));
+        let p = people(&e);
+        let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+        let spec = daily(&mut e, place, &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)], 60);
+        (e, spec)
+    }
+
+    /// The gaps of the link `Notes` in the event log: code and subject (it leads with the link).
+    fn link_gaps(e: &Engine<MemStore>) -> Vec<(String, String)> {
+        e.god()
+            .events_of::<GapReported>()
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.code.starts_with("test.") || g.code == "scene_end")
+            .map(|g| (g.code, g.subject.unwrap()))
+            .collect()
+    }
+
+    fn gap_row(code: &str, subject: &str) -> (String, String) {
+        (code.to_string(), subject.to_string())
+    }
+
+    #[test]
+    fn a_gap_of_a_moment_is_logged_while_the_scene_is_open() {
+        let (mut e, spec) = noting(None);
+        let id = e.open_scene(spec).unwrap();
+        e.advance(Span::minutes(1)).unwrap();
+        assert!(e.open_scenes().contains(&id));
+        assert_eq!(link_gaps(&e), vec![gap_row("test.resolve", "Perception: door")]);
+    }
+
+    /// The cursor over the gaps of the links is not saved: a restored run goes through all of them
+    /// again, and the saved gap log of the world keeps the event log free of a second row.
+    #[test]
+    fn a_restored_scene_does_not_log_its_gaps_again() {
+        let (mut e, spec) = noting(None);
+        let id = e.open_scene(spec).unwrap();
+        e.advance(Span::minutes(1)).unwrap();
+        let run = e.scenes.remove(&id).expect("the scene is open");
+        let rows = run.scene.diag.len();
+        assert!(rows > 0 && run.diag_logged == rows, "all handed over");
+        let bytes = canon::to_canon_bytes(&run).unwrap();
+        let back: SceneRun = canon::from_json_bytes(&bytes).unwrap();
+        assert_eq!((back.diag_logged, back.scene.diag.len()), (0, rows));
+        e.scenes.insert(id, back);
+        e.advance(Span::minutes(1)).unwrap();
+        assert_eq!(link_gaps(&e), vec![gap_row("test.resolve", "Perception: door")]);
+    }
+
+    /// The deaths in the event log: who and of what.
+    fn deaths(e: &Engine<MemStore>) -> Vec<(PersonId, String)> {
+        let evs = e.god().events_of::<SimEvent>().unwrap();
+        evs.into_iter()
+            .filter_map(|ev| match ev {
+                SimEvent::PersonDied { who, cause, .. } => Some((who, cause)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Who died in a scene without a known cause, by the gap log.
+    fn unexplained(e: &Engine<MemStore>) -> Vec<String> {
+        e.god()
+            .events_of::<GapReported>()
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.code == "world.scene.death_cause")
+            .map(|g| g.subject.unwrap())
+            .collect()
+    }
+
+    /// A wave that kills everybody in the scene strikes in its next moment.
+    fn deadly_wave(e: &mut Engine<MemStore>, id: SceneId) {
+        use we_hazards::local::{HazardEvent, HazardKind};
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let start = we_links::hazards::window(s).0;
+        s.hazards.ledger.as_mut().unwrap().events.push(HazardEvent {
+            id: "tsunami.test".to_string(),
+            day: start.div_euclid(1440),
+            minute: start.rem_euclid(1440),
+            dur_min: 5,
+            near: true,
+            start,
+            data: HazardKind::Tsunami {
+                wave_m: 3.0,
+                death: 1.0,
+                mw: 8.5,
+            },
+        });
+    }
+
+    /// w2 2.4: a wave that kills the cast of an open scene is the cause of their deaths in the event
+    /// log, by the name the daily hazard pass gives it.
+    #[test]
+    fn a_hazard_death_in_a_scene_keeps_its_cause() {
+        use we_hazards::local::{DeathCause, Site};
+        let mut e = bare(62, 5);
+        let p = people(&e);
+        let site = e.st.people.get(p[0]).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&p[0]];
+        e.st.sites.get_mut(site).unwrap().hazard_site =
+            Some(Site::flat(we_planet::Biome::Grassland));
+        let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        deadly_wave(&mut e, id);
+        e.settle().unwrap();
+        e.commit(false, false).unwrap();
+        let by_day = we_sim::hazards::death_code(DeathCause::SweptByWave);
+        let mut want = vec![(p[0], by_day.clone()), (p[1], by_day)];
+        want.sort();
+        let mut got = deaths(&e);
+        got.sort();
+        assert_eq!(got, want);
+        assert_eq!(unexplained(&e), Vec::<String>::new());
+    }
+
+    /// w3 3.14: who is killed in the moment they chose to leave does not walk out: they left the
+    /// scene once, by dying, and the body is where they were killed.
+    #[test]
+    fn who_dies_in_the_moment_of_leaving_stays_there() {
+        use we_hazards::local::Site;
+        let mut e = bare(61, 4);
+        let p = people(&e);
+        let (other, chooses) = (p[0], p[1]);
+        let site = e.st.people.get(other).unwrap().core.site;
+        let place = e.graphs[&site].home_of[&other];
+        e.st.sites.get_mut(site).unwrap().hazard_site =
+            Some(Site::flat(we_planet::Biome::Grassland));
+        let c = e.attach(chooses, ControlMode::External).unwrap();
+        let cast = [(other, CastTier::Lead), (chooses, CastTier::Second)];
+        let spec = daily(&mut e, place, &cast, 60);
+        let id = e.open_scene(spec).unwrap();
+        let r = e.run_until_decision(Span::minutes(1)).unwrap();
+        assert_eq!(r.stopped, StopReason::NeedDecision);
+        deadly_wave(&mut e, id);
+        let leave = e
+            .observe(c)
+            .unwrap()
+            .menu
+            .iter()
+            .find(|x| x.class == MoveClass::Leave && x.target.is_some())
+            .expect("an exit")
+            .id;
+        let issues = e.submit(c, Intent::pick(leave)).unwrap();
+        assert!(issues.is_empty(), "the choice is taken: {issues:?}");
+        assert!(!e.st.people.get(chooses).unwrap().core.alive, "killed by the wave");
+        let me = ActorId::Person(chooses);
+        let left: Vec<(Option<PlaceId>, LeftReason)> = e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::ActorLeft { actor, to, reason, .. } if actor == me => {
+                    Some((to, reason))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left, vec![(None, LeftReason::Died)]);
+        assert_eq!(e.st.whereabouts.place_of(me), Some(place));
+    }
+
+    /// Who is choked to death in a fight died of that, though the body in the world had no such
+    /// injury: the fight link gives the cause.
+    #[test]
+    fn a_death_in_a_fight_keeps_the_cause_of_the_fight() {
+        use we_contracts::fight::{Grab, SheetCondition};
+        use we_contracts::keys::{ConditionKey, SideId};
+        use we_contracts::scales::GrabWhat;
+        use we_fight::{kernel::CHOKE_DEATH_S, ops::cond, MoveKind};
+        let mut e = bare(64, 4);
+        let p = people(&e);
+        let (holder, held) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
+        let place = e.st.whereabouts.place_of(holder).unwrap();
+        let c = e.attach(p[0], ControlMode::External).unwrap();
+        // One moment is longer than the choke needs to kill.
+        let step_s = CHOKE_DEATH_S as i64 + 60;
+        let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+        let mut spec = daily(&mut e, place, &cast, step_s);
+        spec.kind = SceneKind::Fight;
+        for (role, side) in spec.cast.iter_mut().zip([1, 2]) {
+            role.side = Some(SideId(side));
+        }
+        let id = e.open_scene(spec).unwrap();
+        // The held one lies fainted in the arms of the other, half a metre from him.
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let mid = s.side_m / 2.0;
+        for (a, x) in [(holder, mid), (held, mid + 0.5)] {
+            s.actors.get_mut(&a).unwrap().pos = Some(we_core::geo::Xy { x, y: mid });
+        }
+        let sheet = &mut s.actors.get_mut(&held).unwrap().sheet;
+        for k in [cond::GRABBED, cond::PRONE, cond::FAINTED] {
+            let on = SheetCondition { level: 1, until_s: None };
+            sheet.conditions.insert(ConditionKey::new(k).unwrap(), on);
+        }
+        let grab = Grab { target: held, what: GrabWhat::Body, item: None };
+        s.fight.as_mut().unwrap().grabbed.insert(holder, grab);
+        e.sessions.get_mut(&c).unwrap().pending = Some(crate::control::Pending {
+            kind: MenuKind::Fight {
+                key: MoveKind::Keep.move_key().as_str().to_string(),
+                target: Some(held),
+            },
+            say: None,
+            to: None,
+        });
+        e.settle().unwrap();
+        e.commit(false, false).unwrap();
+        assert_eq!(deaths(&e), vec![(p[1], "asphyxia".to_string())]);
+        assert_eq!(unexplained(&e), Vec::<String>::new());
+    }
+
+    /// A death that neither a link nor the body explains is logged as unknown, with a gap.
+    #[test]
+    fn a_scene_death_without_a_cause_is_a_gap() {
+        let (mut e, spec) = noting(None);
+        let id = e.open_scene(spec).unwrap();
+        let who = people(&e)[0];
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.actors.get_mut(&ActorId::Person(who)).unwrap().alive = false;
+        e.settle().unwrap();
+        e.commit(false, false).unwrap();
+        assert_eq!(deaths(&e), vec![(who, DEATH_CAUSE_UNKNOWN.to_string())]);
+        assert_eq!(unexplained(&e), vec![format!("{who:?}")]);
+    }
+
+    #[test]
+    fn a_gap_of_the_scene_end_is_logged() {
+        let (mut e, spec) = noting(Some(Point::SceneEnd));
+        let id = e.open_scene(spec).unwrap();
+        e.advance(Span::minutes(10)).unwrap();
+        assert!(!e.open_scenes().contains(&id));
+        let want = vec![
+            gap_row("test.resolve", "Perception: door"),
+            gap_row("scene_end", "Perception: no end"),
+        ];
+        assert_eq!(link_gaps(&e), want);
+    }
+
+    #[test]
+    fn a_gap_of_a_scene_that_did_not_start_is_logged() {
+        let (mut e, spec) = noting(Some(Point::SceneStart));
+        assert!(matches!(e.open_scene(spec), Err(SceneError::Link(_))));
+        e.advance(Span::minutes(1)).unwrap();
+        assert!(e.open_scenes().is_empty());
+        assert_eq!(link_gaps(&e), vec![gap_row("test.start", "Perception: door")]);
+    }
+}
+
+/// How a person enters a scene: his body, sleep, wounds, captivity and skills, and what of a long act
+/// is saved with it.
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::ControlMode;
+    use crate::engine::StopReason;
+    use we_contracts::control::{Choice, EntityRef, Frame, Intent};
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::keys::{ClassId, ControllerId};
+    use we_contracts::scales::Role;
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+    use we_core::scale::SkillId;
+    use we_links::population::ActorError;
+
+    /// A bare world of five and its living people; everybody is at the place of the first.
+    fn world() -> (Engine<MemStore>, Vec<PersonId>) {
+        world_of(61, 5)
+    }
+
+    fn world_of(seed: u64, persons: u32) -> (Engine<MemStore>, Vec<PersonId>) {
+        let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
+        s.persons = persons;
+        let mut e =
+            Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).unwrap();
+        let p: Vec<PersonId> = e
+            .st
+            .people
+            .iter()
+            .filter(|(_, x)| x.core.alive && x.body.is_some())
+            .map(|(p, _)| p)
+            .collect();
+        let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+        for x in &p {
+            crate::engine::put(&mut e.st, ActorId::Person(*x), place);
+        }
+        (e, p)
+    }
+
+    fn open(e: &mut Engine<MemStore>, cast: &[PersonId]) -> Result<SceneId, SceneError> {
+        let place = e.st.whereabouts.place_of(ActorId::Person(cast[0])).unwrap();
+        e.open_scene(SceneSpec {
+            key: SceneKey::new("t.load").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(60),
+            cast: cast
+                .iter()
+                .map(|p| CastRole {
+                    actor: ActorId::Person(*p),
+                    tier: CastTier::Lead,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        })
+    }
+
+    /// Asleep, in pain `pain` (0..100), short of water, with an occupation.
+    fn sleeper(e: &mut Engine<MemStore>, who: PersonId, pain: f64) {
+        let ctx = e.st.step_ctx(who, e.st.now);
+        let p = e.st.people.get_mut(who).unwrap();
+        p.core.occupation = Some("clerk".into());
+        let b = p.body.as_mut().unwrap();
+        b.fall_asleep(None, None, &ctx, &mut Vec::new());
+        assert!(b.asleep());
+        b.pain = pain;
+        let r = &mut b.needs.reserves;
+        r.water_def_ml = 0.5 * we_body::needs::LETHAL_TBW_FRAC * r.tbw0_l * 1000.0;
+    }
+
+    #[test]
+    fn a_newcomer_enters_as_the_body_is_and_as_the_cast_does() {
+        // Pain above and below what the thirst alone hurts.
+        for pain in [60.0, 0.0] {
+            let read = |admitted: bool| {
+                let (mut e, p) = world();
+                sleeper(&mut e, p[2], pain);
+                let id = if admitted {
+                    let id = open(&mut e, &p[..2]).unwrap();
+                    e.admit(id, p[2]).unwrap();
+                    id
+                } else {
+                    open(&mut e, &p[..3]).unwrap()
+                };
+                e.scenes[&id].scene.actors[&ActorId::Person(p[2])].clone()
+            };
+            let (new, cast) = (read(true), read(false));
+            assert!(new.asleep, "a sleeper is admitted asleep");
+            assert!(!new.able());
+            assert_eq!(new.job.as_deref(), Some("clerk"));
+            let needs = new.needs.as_ref().expect("the needs of the body");
+            assert!(needs.thirst > 0.0);
+            let noted = we_links::body::needs_pain(needs);
+            assert!(noted > 0.0);
+            assert_eq!(new.pain, (pain / 100.0).max(noted));
+            let view = |a: &SceneActor| {
+                serde_json::to_value((
+                    (a.asleep, a.pain, &a.needs, &a.job, a.posture),
+                    (a.alive, a.unconscious, &a.sheet, &a.langs),
+                ))
+                .unwrap()
+            };
+            assert_eq!(view(&new), view(&cast), "one loader for both ways in");
+        }
+    }
+
+    /// The sleep phase and the alcohol of a sleeper come from his body, for the cast and for a
+    /// newcomer alike: they decide what wakes him.
+    #[test]
+    fn a_sleeper_brings_his_sleep_phase_and_his_drink() {
+        for slept_min in [30.0, 180.0] {
+            for admitted in [false, true] {
+                let (mut e, p) = world();
+                sleeper(&mut e, p[2], 0.0);
+                let b = e.st.people.get_mut(p[2]).unwrap().body.as_mut().unwrap();
+                b.needs.sleep.since -= slept_min;
+                b.intox.bac_g_l = 1.5;
+                let id = if admitted {
+                    let id = open(&mut e, &p[..2]).unwrap();
+                    e.admit(id, p[2]).unwrap();
+                    id
+                } else {
+                    open(&mut e, &p[..3]).unwrap()
+                };
+                let s = &e.scenes[&id].scene;
+                let a = ActorId::Person(p[2]);
+                assert_eq!(s.actors[&a].bac_g_l, 1.5, "admitted {admitted}");
+                let got = s.body.asleep_min.get(&a).copied().expect("a sleep phase");
+                assert!((got - slept_min).abs() < 1e-6, "admitted {admitted}: {got}");
+                assert!(!s.body.asleep_min.contains_key(&ActorId::Person(p[0])), "awake: no phase");
+            }
+        }
+    }
+
+    /// Who falls asleep during the scene gets his phase from the body at the next body step.
+    #[test]
+    fn one_who_falls_asleep_in_the_scene_gets_a_sleep_phase() {
+        let (mut e, p) = world();
+        let id = open(&mut e, &p[..3]).unwrap();
+        let a = ActorId::Person(p[2]);
+        assert!(!e.scenes[&id].scene.body.asleep_min.contains_key(&a));
+        let ctx = e.st.step_ctx(p[2], e.st.now);
+        let b = e.st.people.get_mut(p[2]).unwrap().body.as_mut().unwrap();
+        b.fall_asleep(None, None, &ctx, &mut Vec::new());
+        e.run_until_decision(Span::seconds(30)).unwrap();
+        let s = &e.scenes[&id].scene;
+        assert_eq!(s.moment, 1);
+        assert!(s.actors[&a].asleep);
+        // He fell asleep at the very start of the scene.
+        let got = s.body.asleep_min.get(&a).copied().expect("a sleep phase");
+        assert!(got.abs() < 1e-6, "{got}");
+    }
+
+    #[test]
+    fn a_newcomers_old_wounds_are_not_fresh_ones() {
+        use we_links::scene::SceneEventKind::{FearPanic, FearShaken};
+        let (mut e, p) = world();
+        let (who, now) = (p[2], e.st.now);
+        let old = we_body::types::Wound::new(
+            we_core::id::WoundId(7),
+            we_core::scale::BodyPart::LeftLeg,
+            we_contracts::scales::WoundKind::Cut,
+            4,
+            0.0,
+            now,
+        );
+        let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+        b.wounds = vec![old];
+        let id = open(&mut e, &p[..2]).unwrap();
+        e.admit(id, who).unwrap();
+        let actor = ActorId::Person(who);
+        let s = &e.scenes[&id].scene;
+        assert_eq!(s.actors[&actor].sheet.wounds.len(), 1);
+        assert_eq!(s.body.seen.get(&actor), Some(&1), "the fear step knows the wound");
+        assert!(s.society.start_wounds[&actor].contains(&we_core::id::WoundId(7)));
+        e.run_until_decision(Span::seconds(30)).unwrap();
+        let s = &e.scenes[&id].scene;
+        assert_eq!(s.moment, 1);
+        assert_eq!(s.actors[&actor].fear, we_contracts::scales::FearState::Steady);
+        assert!(!s
+            .events
+            .iter()
+            .any(|x| x.actor == Some(actor) && matches!(x.kind, FearPanic | FearShaken)));
+    }
+
+    #[test]
+    fn a_bound_captive_is_admitted_bound_and_stays_a_captive() {
+        use we_contracts::scales::Posture;
+        let (mut e, p) = world();
+        let (captor, actor) = (ActorId::Person(p[0]), ActorId::Person(p[2]));
+        let held = we_links::society::Captive {
+            captor,
+            state: we_links::society::CaptiveState::Bound,
+            since_min: 0,
+            bound: true,
+            disarmed: false,
+            guarded_by: None,
+        };
+        e.link.captives.insert(actor, held.clone());
+        let b = e.st.people.get_mut(p[2]).unwrap().body.as_mut().unwrap();
+        b.posture = Posture::Stand;
+        let id = open(&mut e, &p[..2]).unwrap();
+        e.admit(id, p[2]).unwrap();
+        let x = &e.scenes[&id].scene.actors[&actor];
+        assert!(x.bound);
+        assert_eq!(x.posture, Posture::Sit);
+        // The body tick, whose posture the scene copy takes, does not put him on his feet.
+        e.run_until_decision(Span::seconds(30)).unwrap();
+        let s = &e.scenes[&id].scene;
+        assert_eq!(s.moment, 1);
+        assert!(s.actors[&actor].bound);
+        assert_eq!(s.actors[&actor].posture, Posture::Sit);
+        assert_eq!(e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().posture, Posture::Sit);
+        // The end of the scene does not take him for one released in it.
+        e.close_scene(id, "test", None).unwrap();
+        assert_eq!(e.link.captives.get(&actor), Some(&held));
+    }
+
+    /// `who` fell asleep `lag` ago and his body was not stepped since. He is slept out: once awake
+    /// he does not doze off again by himself.
+    fn slept_out(e: &mut Engine<MemStore>, who: PersonId, lag: Span) {
+        let from = e.st.now - lag;
+        let ctx = e.st.step_ctx(who, from);
+        let p = e.st.people.get_mut(who).unwrap();
+        p.cursor = from;
+        let b = p.body.as_mut().unwrap();
+        (b.epoch, b.t_s) = (from, 0.0);
+        b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.1);
+        b.fall_asleep(None, None, &ctx, &mut Vec::new());
+        assert!(b.asleep());
+    }
+
+    #[test]
+    fn a_sleeper_woken_in_the_scene_is_awake_in_his_body() {
+        type Rouse = fn(&mut Scene, ActorId, ActorId);
+        let words: Rouse = |s, by, _| {
+            s.perception.spoke.insert(by, Volume::Shout);
+        };
+        let hand: Rouse = |s, by, on| s.touch.touches.push((by, on));
+        let left: Rouse = |_, _, _| {};
+        for (rouse, cause) in [(words, Some("sound")), (hand, Some("forced")), (left, None)] {
+            let (mut e, p) = world();
+            slept_out(&mut e, p[2], Span::ZERO);
+            let id = open(&mut e, &p[..3]).unwrap();
+            let (by, on) = (ActorId::Person(p[0]), ActorId::Person(p[2]));
+            rouse(&mut e.scenes.get_mut(&id).unwrap().scene, by, on);
+            e.run_until_decision(Span::seconds(30)).unwrap();
+            let s = &e.scenes[&id].scene;
+            assert_eq!(s.moment, 1);
+            let b = e.st.people.get(p[2]).unwrap().body.as_ref().unwrap();
+            assert_eq!(b.asleep(), cause.is_none(), "{cause:?}: the body");
+            assert_eq!(s.actors[&on].asleep, cause.is_none(), "{cause:?}: the scene copy");
+            let woke: Vec<String> = e
+                .god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::BodyEvent { actor, kind, cause, .. }
+                        if actor == on && kind == "woke" =>
+                    {
+                        cause
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(woke, cause.map(String::from).into_iter().collect::<Vec<_>>());
+        }
+    }
+
+    /// The daily layer leaves a body at its last step: it is brought up to the opening once, and
+    /// woken at the moment.
+    #[test]
+    fn a_sleeper_whose_body_lags_is_caught_up_once_and_woken_at_the_moment() {
+        let (mut e, p) = world();
+        let at = e.st.now;
+        // Just into his second sleep cycle: as light a sleep as at its start.
+        let lag = Span::minutes(92);
+        slept_out(&mut e, p[2], lag);
+        let id = open(&mut e, &p[..3]).unwrap();
+        let body = |e: &Engine<MemStore>| e.st.people.get(p[2]).unwrap().body.clone().unwrap();
+        assert_eq!(body(&e).now(), at, "the open brings him up to its instant");
+        assert!(body(&e).asleep());
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+        e.run_until_decision(Span::seconds(30)).unwrap();
+        assert_eq!(e.scenes[&id].scene.moment, 1);
+        // The lag and the moment, each lived once.
+        let end = at + Span::seconds(60);
+        assert_eq!(e.st.people.get(p[2]).unwrap().cursor, end);
+        let b = body(&e);
+        assert_eq!(b.now(), end);
+        // Awake since the instant of the moment, not since the last step of his body.
+        assert!(!b.asleep());
+        let since = b.needs.sleep.since;
+        let want = at.total_ms() as f64 / 60_000.0;
+        assert!(!b.needs.sleep.asleep && (since - want).abs() < 1e-5, "{since} for {want}");
+    }
+
+    /// Outside scenes a body is stepped once a day. Who enters a scene enters as he is at that
+    /// minute, cast and newcomer alike: one whose sleep is over is awake, one who went to bed an
+    /// hour ago is an hour asleep, and what he drank is in his blood.
+    #[test]
+    fn a_body_behind_the_clock_enters_the_scene_as_it_is_now() {
+        use we_contracts::effect::Effect;
+        use we_contracts::scales::NeedKey;
+        let entered = |lag: i64, admitted: bool, fx: &dyn Fn(PersonId) -> Vec<Effect>| {
+            let (mut e, p) = world();
+            let (who, at) = (p[2], e.st.now);
+            let from = at - Span::minutes(lag);
+            let x = e.st.people.get_mut(who).unwrap();
+            x.cursor = from;
+            let b = x.body.as_mut().unwrap();
+            (b.epoch, b.t_s) = (from, 0.0);
+            b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.1);
+            we_sim::apply_effects(&mut e.st, &e.or, &fx(who), None, from).unwrap();
+            let id = if admitted {
+                let id = open(&mut e, &p[..2]).unwrap();
+                e.admit(id, who).unwrap();
+                id
+            } else {
+                open(&mut e, &p[..3]).unwrap()
+            };
+            assert_eq!(e.st.people.get(who).unwrap().cursor, at);
+            let s = &e.scenes[&id].scene;
+            let a = ActorId::Person(who);
+            (s.actors[&a].clone(), s.body.asleep_min.get(&a).copied())
+        };
+        let sleep = |m: i32| move |who| vec![Effect::Need { who, need: NeedKey::Sleep, delta: m }];
+        let drink = |who| vec![Effect::Intox { who: ActorId::Person(who), ethanol_g: 60.0 }];
+        for admitted in [false, true] {
+            // Asleep from 11:30 for nine hours, the scene at 21:00.
+            let (x, phase) = entered(570, admitted, &sleep(540));
+            assert!(!x.asleep && phase.is_none(), "admitted {admitted}: {phase:?}");
+            let (x, phase) = entered(60, admitted, &sleep(480));
+            let phase = phase.expect("a sleep phase");
+            assert!(x.asleep && (phase - 60.0).abs() < 1e-3, "admitted {admitted}: {phase}");
+            let (x, _) = entered(60, admitted, &drink);
+            assert!(x.bac_g_l > 0.0, "admitted {admitted}");
+        }
+    }
+
+    /// `who` was last stepped ten hours ago, awake and with a fresh wound that kills within them:
+    /// alive in the books, he does not live to this minute.
+    fn dying(e: &mut Engine<MemStore>, who: PersonId) {
+        let from = e.st.now - Span::hours(10);
+        let p = e.st.people.get_mut(who).unwrap();
+        p.cursor = from;
+        // He acted that day, so he is not fed as an off-screen person (w1 3.15 e).
+        p.ext.onscreen = Some(from);
+        let b = p.body.as_mut().unwrap();
+        (b.epoch, b.t_s) = (from, 0.0);
+        b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.1);
+        // Severity 5 does not clot: 30 l in ten hours.
+        b.wounds = vec![we_body::types::Wound::new(
+            we_core::id::WoundId(7),
+            we_core::scale::BodyPart::LeftLeg,
+            we_contracts::scales::WoundKind::Cut,
+            5,
+            50.0,
+            from,
+        )];
+        assert!(p.core.alive && b.vit.alive);
+    }
+
+    /// The body of a neighbour stands at its last daily step, inside his sleep: whether he is up is
+    /// asked of the instant of the moment.
+    #[test]
+    fn a_neighbour_is_awake_by_the_clock_of_the_moment() {
+        let (mut e, p) = world();
+        let id = open(&mut e, &p[..2]).unwrap();
+        let (site, place) = (e.scenes[&id].site, e.scenes[&id].spec.place);
+        assert_eq!(e.awake_next_door(&e.scenes[&id], e.st.now), 0, "all are at the scene place");
+        let next = e.graphs[&site].neighbours(place)[0].0;
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(p[2]), next));
+        let at = e.st.now;
+        let from = at - Span::hours(6);
+        for (left_min, up) in [(-30.0, true), (30.0, false)] {
+            let x = e.st.people.get_mut(p[2]).unwrap();
+            x.cursor = from;
+            let b = x.body.as_mut().unwrap();
+            (b.epoch, b.t_s) = (from, 0.0);
+            b.needs.sleep = we_body::needs::SleepAnchor {
+                asleep: true,
+                since: b.now_min() - 60.0,
+                s0: 0.5,
+                until: b.now_min() + 360.0 + left_min,
+                q: None,
+            };
+            assert!(b.asleep());
+            assert_eq!(e.awake_next_door(&e.scenes[&id], at) > 0, up, "{left_min} min of sleep left");
+        }
+    }
+
+    #[test]
+    fn one_who_dies_on_the_way_to_the_open_is_not_cast() {
+        use we_core::id::EventSeq;
+        let (mut e, p) = world();
+        let at = e.st.now;
+        dying(&mut e, p[2]);
+        // The dying body is in the snapshot; the request is replayed from the log.
+        e.close().unwrap();
+        let got = open(&mut e, &p[..3]);
+        assert!(matches!(got, Err(SceneError::Spec(_))), "{got:?}");
+        assert!(e.scenes.is_empty());
+        assert!(p.iter().all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
+        let core = &e.st.people.get(p[2]).unwrap().core;
+        assert!(!core.alive, "his death stands");
+        assert_eq!(core.dies, at);
+        e.commit(false, false).unwrap();
+        let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
+        assert_eq!(deaths, vec![p[2]]);
+        let print = e.fingerprint().unwrap();
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        assert!(!again.st.people.get(p[2]).unwrap().core.alive);
+        assert_eq!(again.fingerprint().unwrap(), print);
+        // The living get their scene.
+        open(&mut again, &p[..2]).unwrap();
+    }
+
+    /// The automatic opener finds a wounded man at risk by his body of the last daily step. One who
+    /// has bled to death since then leads no scene, and is not found again an hour later.
+    #[test]
+    fn no_scene_opens_for_one_who_has_bled_to_death() {
+        use we_core::id::EventSeq;
+        let (mut e, p) = world();
+        dying(&mut e, p[2]);
+        let site = e.st.people.get(p[2]).unwrap().core.site;
+        e.st.sites.get_mut(site).unwrap().lod = Lod::Active;
+        for _ in 0..2 {
+            e.auto_scenes();
+            assert!(e.scenes.is_empty());
+            assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
+            e.commit(false, false).unwrap();
+            let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
+            assert_eq!(deaths, vec![p[2]], "he dies once");
+        }
+        let refused = e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.scene.auto").count();
+        assert_eq!(refused, 1);
+    }
+
+    #[test]
+    fn one_who_dies_on_the_way_in_is_not_admitted_and_nothing_changes() {
+        // Without weather the step of his body also meets a gap, which must not stay either.
+        for weather in [true, false] {
+            let (mut e, p) = world();
+            let id = open(&mut e, &p[..2]).unwrap();
+            dying(&mut e, p[2]);
+            if !weather {
+                e.or.weather = None;
+            }
+            let (print, rows) = (e.fingerprint().unwrap(), e.events);
+            let got = e.admit(id, p[2]);
+            assert!(matches!(got, Err(SceneError::Spec(_))), "{got:?}");
+            assert_eq!(e.fingerprint().unwrap(), print, "weather {weather}");
+            assert_eq!(e.events, rows, "weather {weather}: nothing is logged");
+        }
+    }
+
+    #[test]
+    fn a_visitor_who_dies_on_the_way_in_does_not_enter() {
+        let (mut e, p) = world();
+        let id = open(&mut e, &p[..2]).unwrap();
+        dying(&mut e, p[2]);
+        let a = ActorId::Person(p[2]);
+        let run = e.scenes.get_mut(&id).unwrap();
+        run.scene.door_open = true;
+        // He comes to the place only now; the others there are known to the scene.
+        assert!(run.world_seen.remove(&a));
+        e.arrivals(id);
+        let run = &e.scenes[&id];
+        assert!(run.world_seen.contains(&a), "he was tried");
+        assert!(!run.scene.actors.contains_key(&a));
+        assert!(!run.visitors.contains(&a) && !run.greet.contains(&a));
+        assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
+        assert!(e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.scene.visitor"));
+        e.commit(false, false).unwrap();
+        let log = e.god().events_of::<WorldEvent>().unwrap();
+        assert!(!log.iter().any(|w| matches!(
+            w,
+            WorldEvent::ActorAdmitted { actor, .. } | WorldEvent::Visitor { actor, .. } if *actor == a
+        )));
+    }
+
+    /// Who wakes at the perceive point owes the decision of this very moment: his body is awake
+    /// before he is asked, and he feels that he woke.
+    #[test]
+    fn a_controlled_sleeper_is_awake_and_knows_it_when_he_is_asked() {
+        let (mut e, p) = world();
+        let c = e.attach(p[2], ControlMode::External).unwrap();
+        slept_out(&mut e, p[2], Span::ZERO);
+        let id = open(&mut e, &p[..3]).unwrap();
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+        let r = e.run_until_decision(Span::seconds(30)).unwrap();
+        assert_eq!((r.stopped, r.waiting), (StopReason::NeedDecision, vec![c]));
+        assert_eq!(e.scenes[&id].scene.moment, 0, "nothing is resolved yet");
+        assert!(!e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().asleep());
+        let woke = FeltItem {
+            kind: FeltKind::Other,
+            from: None,
+            part: None,
+            strength: None,
+            bearing: None,
+        };
+        assert_eq!(e.observe(c).unwrap().felt, vec![woke]);
+    }
+
+    /// Who sleeps from exhaustion is busy until that sleep ends. Woken in a scene he is not: he is asked
+    /// as soon as the scene lets him go.
+    #[test]
+    fn who_is_woken_from_his_exhaustion_is_asked_when_the_scene_lets_him_go() {
+        let (mut e, p) = world();
+        let c = e.attach(p[2], ControlMode::External).unwrap();
+        slept_out(&mut e, p[2], Span::ZERO);
+        let now = e.st.now.minute().0;
+        assert!(e.run_until_decision(Span::ZERO).unwrap().waiting.is_empty(), "asked asleep");
+        let busy = |e: &Engine<MemStore>| e.st.people.get(p[2]).unwrap().plan.busy_until;
+        assert!(busy(&e) > now + 60, "busy until {} at {now}", busy(&e));
+
+        let id = open(&mut e, &p[..3]).unwrap();
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+        assert_eq!(e.run_until_decision(Span::seconds(30)).unwrap().waiting, vec![c]);
+        e.close_scene(id, "test", None).unwrap();
+        assert!(!e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().asleep());
+        assert_eq!(busy(&e), now);
+        assert_eq!(e.waiting(), vec![c]);
+    }
+
+    /// Refused for the stored skills of `who`, not as a bad scene spec: the request is sound.
+    fn refused_for_skills<T: core::fmt::Debug>(r: Result<T, SceneError>, who: PersonId) {
+        match r {
+            Err(SceneError::Actor(ActorError::Skills(p, _))) => assert_eq!(p, who),
+            other => panic!("not refused for the skills: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_person_whose_skills_cannot_be_read_is_refused_not_unskilled() {
+        type Spoil = fn(&mut Engine<MemStore>, PersonId);
+        let bad_years: Spoil = |e, who| {
+            let job = serde_json::from_value(serde_json::json!({
+                "person": who,
+                "occupation": "clerk",
+                "hirer": we_contracts::effect::Party::World,
+                "wage": 0,
+                "period_days": 7,
+                "paid_to": 0,
+                "state": "employed",
+                "years": -1.0
+            }))
+            .unwrap();
+            e.st.people.get_mut(who).unwrap().econ.job = Some(job);
+        };
+        let unknown_skill: Spoil = |e, who| {
+            let learned = &mut e.st.people.get_mut(who).unwrap().mind.learned;
+            learned.insert(SkillId(u16::MAX), 50);
+        };
+        for spoil in [bad_years, unknown_skill] {
+            let (mut e, p) = world();
+            spoil(&mut e, p[2]);
+            // Cast at the open: no scene, nobody is held.
+            refused_for_skills(open(&mut e, &p[..3]), p[2]);
+            assert!(e.scenes.is_empty());
+            assert!(p.iter().all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
+            // Admitted later: the scene goes on without him.
+            let id = open(&mut e, &p[..2]).unwrap();
+            refused_for_skills(e.admit(id, p[2]), p[2]);
+            assert_eq!(e.scenes[&id].scene.actors.len(), 2);
+            assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
+        }
+    }
+
+    /// An open scene in which a controlled person has begun to sweep himself down: 90 s of work
+    /// in a 60 s step, so the act is still running (tests/long_acts.rs).
+    fn sweeping() -> (Engine<MemStore>, ControllerId, SceneId, ActorId) {
+        let (mut e, p) = world_of(63, 4);
+        let c = e.attach(p[0], ControlMode::External).unwrap();
+        let id = open(&mut e, &p[..2]).unwrap();
+        assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![c]);
+        let sweep = Frame {
+            class: ClassId::new("sweep").unwrap(),
+            roles: [(Role::Patient, EntityRef::Me)].into_iter().collect(),
+            amount: None,
+        };
+        e.submit(c, Intent { choice: Choice::Free(sweep), ..Intent::wait() }).unwrap();
+        let me = ActorId::Person(p[0]);
+        assert!(e.scenes[&id].busy.contains_key(&me), "the act runs on");
+        (e, c, id, me)
+    }
+
+    #[test]
+    fn a_long_act_survives_a_save_and_goes_on_to_its_end() {
+        let finish = |e: &mut Engine<MemStore>, c: ControllerId, id: SceneId| {
+            let mut moments = 0;
+            while !e.scenes[&id].busy.is_empty() {
+                assert!(moments < 8, "the long act never finished");
+                e.run_until_decision(Span::minutes(5)).unwrap();
+                e.submit(c, Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
+                moments += 1;
+            }
+            assert!(moments > 0);
+        };
+        let (mut e, c, id, me) = sweeping();
+        let busy = e.scenes[&id].busy.clone();
+        let print = e.fingerprint().unwrap();
+        e.close().unwrap();
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!(again.scenes[&id].busy, busy);
+        assert_eq!(again.fingerprint().unwrap(), print);
+        finish(&mut again, c, id);
+        let ends: Vec<String> = again
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .iter()
+            .filter_map(|w| match w {
+                WorldEvent::LongAct { actor, end, .. } if *actor == me => Some(end.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, vec!["done".to_string()]);
+        // The same world, never saved in between, ends the act the same way.
+        let (mut straight, c, id, _) = sweeping();
+        finish(&mut straight, c, id);
+        assert_eq!(again.fingerprint().unwrap(), straight.fingerprint().unwrap());
+    }
+
+    #[test]
+    fn a_running_act_in_the_old_saved_form_is_refused() {
+        let (e, _, id, _) = sweeping();
+        let run = &e.scenes[&id];
+        let read = |v: &serde_json::Value| {
+            canon::from_json_bytes::<SceneRun>(&canon::value_bytes(v).unwrap())
+        };
+        let mut saved = canon::to_value(run).unwrap();
+        assert_eq!(read(&saved).unwrap().busy, run.busy);
+        // Before, the value was the verb with the seconds left.
+        let verb = saved["busy"][0][1].take();
+        assert!(verb.is_string(), "{verb}");
+        saved["busy"][0][1] = serde_json::json!([verb, 30.0]);
+        let err = read(&saved).unwrap_err().to_string();
+        assert!(err.contains("expected a string"), "{err}");
+    }
+}
+
+/// The bodies of the cast in a scene: what a fight does to them, the time they live before a moment,
+/// their deaths and the gaps told with them.
+#[cfg(test)]
+mod fight_body_tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::control::Pending;
@@ -3358,37 +5553,6 @@ mod tests {
         assert!(new(&sc).is_some_and(|l| l > 0.0), "a wound taken in the scene is new");
     }
 
-    /// A refused admission is replayed too: who died in the hours he had to live first is dead in the
-    /// reopened world as well.
-    #[test]
-    fn a_refused_admission_that_ended_in_a_death_replays_from_the_log() {
-        let (mut e, id, a, b) = pair(SceneKind::Daily);
-        let now = e.st.now;
-        let who =
-            e.st.people
-                .iter()
-                .find(|(p, x)| ![a, b].contains(p) && x.core.alive && x.body.is_some())
-                .map(|(p, _)| p)
-                .unwrap();
-        let p = e.st.people.get_mut(who).unwrap();
-        p.cursor = now.saturating_add(Span::minutes(-720));
-        p.body.as_mut().unwrap().wounds.push(leg_cut(600.0, now));
-        // The snapshot the replay starts from: he is alive and hours behind.
-        e.close().unwrap();
-        let mark = e.record.last_snapshot_seq();
-        assert!(alive(&e, who));
-        assert!(matches!(e.admit(id, who), Err(SceneError::Spec(_))));
-        assert!(!alive(&e, who), "he did not live to the scene");
-        // Refused before anything is touched: replays as a refusal as well.
-        assert_eq!(e.admit(id, a), Err(SceneError::Held(ActorId::Person(a))));
-        assert_eq!(causes(&mut e, who), vec!["blood_loss".to_string()]);
-        assert_eq!(e.record.last_snapshot_seq(), mark, "the death is in the log only");
-        let print = e.fingerprint().unwrap();
-        let again = Engine::open(e.into_store(), None).unwrap();
-        assert!(!alive(&again, who), "the replay lost the death");
-        assert_eq!(again.fingerprint().unwrap(), print);
-    }
-
     /// The world steps a body at the day boundary only: a scene that opens hours later brings it up to
     /// its start first, so the wound and the faint of a moment run for that moment, not for the hours.
     #[test]
@@ -3428,9 +5592,10 @@ mod tests {
     fn the_time_before_a_water_scene_is_not_spent_in_its_water() {
         let (mut e, id, _, c) = pair(SceneKind::Daily);
         let now = e.st.now;
-        let mut env = e.scenes[&id].scene.env.clone().unwrap();
+        let mut run = e.scenes.remove(&id).unwrap();
+        run.water = true;
         // Shallow: he stands in it.
-        env.water = Some(we_contracts::env::WaterAt {
+        run.scene.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt {
             depth_m: 1.0,
             ..lake()
         });
@@ -3441,7 +5606,7 @@ mod tests {
             if wet {
                 b.water.enter(Some(28.0));
             }
-            assert_eq!(e.step_bodies_to(&[c], now, Some(&env)), Vec::<PersonId>::new());
+            e.cast_to_moment(&mut run, now);
             assert_eq!(body(&e, c).water.in_water, wet);
             assert_eq!(e.st.people.get(c).unwrap().cursor, now);
         }
@@ -3467,8 +5632,8 @@ mod tests {
         }
     }
 
-    /// Who does not live to the scene is dead in the world, with the cause of his body, and the scene
-    /// does not open on him.
+    /// Who does not live to the scene is dead in the world, with the cause of his body by the name the
+    /// daily tick gives it, and the scene does not open on him.
     #[test]
     fn a_body_that_dies_before_the_scene_is_a_recorded_death() {
         let (mut e, spec, _, c) = two(SceneKind::Daily);
@@ -3478,7 +5643,7 @@ mod tests {
         p.body.as_mut().unwrap().wounds.push(leg_cut(600.0, now));
         assert!(matches!(e.open_scene(spec), Err(SceneError::Spec(_))));
         assert!(!alive(&e, c) && e.scenes.is_empty());
-        assert_eq!(causes(&mut e, c), vec!["blood_loss".to_string()]);
+        assert_eq!(causes(&mut e, c), vec!["bloodloss".to_string()]);
         assert_eq!(cause_gaps(&e), 0);
     }
 
@@ -3511,7 +5676,7 @@ mod tests {
             assert_eq!(body_death("asphyxia", wounded), Some(D::Asphyxia));
             // The body's own to tell: a fight that tells it for a world body is a gap.
             assert_eq!(body_death("blood_loss", wounded), None);
-            assert_eq!(body_death("heat", wounded), Some(D::Heatstroke));
+            assert_eq!(body_death("heatstroke", wounded), Some(D::Heatstroke));
             assert_eq!(body_death("hypothermia", wounded), Some(D::Hypothermia));
             assert_eq!(body_death("lightning", wounded), None);
         }
@@ -3569,6 +5734,18 @@ mod tests {
     /// The gap of a fear save that cannot be made.
     const SAVE: &str = "fight.morale.save";
 
+    /// Whom the ledger names in the gaps of that save (`Fight: <actor>:<why>`), sorted.
+    fn unmade_saves(e: &Engine<MemStore>) -> Vec<String> {
+        let mut out: Vec<String> = gap_subjects(e, SAVE).iter().map(|s| saver(s)).collect();
+        out.sort();
+        out
+    }
+
+    fn saver(subject: &str) -> String {
+        let told = subject.strip_prefix("Fight: ").expect("the subject leads with the link");
+        told.split_once(':').expect("the actor, then the reason").0.to_string()
+    }
+
     /// Darkness calls for a fear save; a shift that is no number makes the save impossible.
     fn spoil_fear_saves(e: &mut Engine<MemStore>, id: SceneId, who: &[PersonId]) {
         let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
@@ -3599,7 +5776,7 @@ mod tests {
             let sc = &e.scenes[&id].scene;
             assert!(we_links::society::holds_ground(sc, ha), "the order stands");
             // The gaps of the same moment still arrive.
-            assert!(gap_subjects(&e, SAVE).contains(&ha.to_string()));
+            assert!(unmade_saves(&e).contains(&ha.to_string()));
             assert_eq!(gap_subjects(&e, "hold.no_flee"), Vec::<String>::new());
             sc.diag.clone()
         };
@@ -3625,10 +5802,10 @@ mod tests {
         want.sort();
         assert_eq!(gap_subjects(&e, SAVE), Vec::<String>::new());
         e.resolve_moment(id).unwrap();
-        assert_eq!(gap_subjects(&e, SAVE), want, "told in the moment it happened");
+        assert_eq!(unmade_saves(&e), want, "told in the moment it happened");
         e.close_scene(id, "skip", None).unwrap();
         assert!(e.scenes.is_empty());
-        assert_eq!(gap_subjects(&e, SAVE), want);
+        assert_eq!(unmade_saves(&e), want);
         // The log has each of them once, though the close read the scene again.
         e.commit(false, false).unwrap();
         let mut logged: Vec<String> = e
@@ -3638,6 +5815,7 @@ mod tests {
             .into_iter()
             .filter(|g| g.code == SAVE)
             .filter_map(|g| g.subject)
+            .map(|s| saver(&s))
             .collect();
         logged.sort();
         assert_eq!(logged, want);
@@ -3667,7 +5845,7 @@ mod tests {
         e.set_links(Box::leak(Box::new(reg)));
         assert!(matches!(e.open_scene(spec), Err(SceneError::Link(_))));
         assert!(e.scenes.is_empty());
-        assert_eq!(gap_subjects(&e, "t.start"), vec!["x".to_string()]);
+        assert_eq!(gap_subjects(&e, "t.start"), vec!["Perception: x".to_string()]);
         e.commit(false, false).unwrap();
         let logged = e.god().events_of::<GapReported>().unwrap();
         let logged: Vec<Option<String>> = logged
@@ -3675,7 +5853,7 @@ mod tests {
             .filter(|g| g.code == "t.start")
             .map(|g| g.subject)
             .collect();
-        assert_eq!(logged, vec![Some("x".to_string())]);
+        assert_eq!(logged, vec![Some("Perception: x".to_string())]);
     }
 
     #[test]
@@ -3684,7 +5862,7 @@ mod tests {
         let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
         sc.gap(we_links::LinkId::Fight, "t.late", "x");
         e.close_scene(id, "skip", None).unwrap();
-        assert_eq!(gap_subjects(&e, "t.late"), vec!["x".to_string()]);
+        assert_eq!(gap_subjects(&e, "t.late"), vec!["Fight: x".to_string()]);
     }
 
     #[test]
@@ -3722,12 +5900,12 @@ mod tests {
         sc.actors.get_mut(&ActorId::Person(c)).unwrap().alive = false;
         e.resolve_moment(id).unwrap();
         assert!(!alive(&e, c));
-        assert_eq!(causes(&mut e, c), vec![UNKNOWN_DEATH.to_string()]);
+        assert_eq!(causes(&mut e, c), vec![DEATH_CAUSE_UNKNOWN.to_string()]);
         assert_eq!(cause_gaps(&e), 1);
     }
 
     #[test]
-    fn the_events_of_a_moment_tell_the_causes_of_its_deaths() {
+    fn the_fight_rows_of_a_moment_tell_the_causes_of_its_deaths() {
         let a = |n: u64| ActorId::Person(PersonId(n));
         let row = |code: &str, cause: Option<&str>, who: u64| {
             let kind = SceneEventKind::Fight {
@@ -3742,20 +5920,66 @@ mod tests {
         let hazard = |cause: DeathCause, who: u64| {
             SceneEvent::new(SceneEventKind::Death { cause }, Some(a(who)), 0)
         };
-        let told = told_deaths(&[
+        let told = fight_causes(&[
             // A faint has a cause too, but it is not a death.
-            row("fainted", Some("heat"), 1),
+            row("fainted", Some("heatstroke"), 1),
             row("died", Some("shock"), 2),
             row("drowned", None, 3),
             row("died", None, 4),
+            // A hazard death is not the fight's: the `Death` event names it (`link_death_code`).
             hazard(DeathCause::Lightning, 5),
-            hazard(DeathCause::Other("fall".into()), 6),
-            // The first cause told stands.
             hazard(DeathCause::Rubble, 2),
+            // The first cause told stands.
+            row("died", Some("asphyxia"), 2),
         ]);
-        let want = [(2, "shock"), (3, "drowning"), (5, "lightning"), (6, "fall")];
+        let want = [(2, "shock"), (3, "drowning")];
         let want: BTreeMap<ActorId, String> =
             want.into_iter().map(|(n, c)| (a(n), c.to_string())).collect();
         assert_eq!(told, want);
+        assert_eq!(link_death_code(&DeathCause::Other("fall".into())), "fall");
+    }
+
+    /// A link that tells of a shock death in the fight, as the fight link does.
+    struct KillsByShock(ActorId);
+
+    impl we_links::Link for KillsByShock {
+        fn id(&self) -> we_links::LinkId {
+            we_links::LinkId::Perception
+        }
+        fn resolve(&self, s: &mut Scene, _m: &Moves) -> Result<Vec<SceneEvent>, String> {
+            let f = s.fight.as_mut().ok_or("no fight")?;
+            f.status.entry(self.0).or_default().insert(FightStatus::Dead);
+            s.actors.get_mut(&self.0).ok_or("nobody")?.alive = false;
+            let died = SceneEventKind::Fight {
+                code: we_fight::Code::Died.key().into(),
+                forced: true,
+                weapon: None,
+                part: None,
+                cause: Some("shock".into()),
+            };
+            let death = SceneEventKind::Death {
+                cause: DeathCause::Other("shock".into()),
+            };
+            Ok([died, death]
+                .into_iter()
+                .map(|k| SceneEvent::new(k, Some(self.0), s.moment))
+                .collect())
+        }
+    }
+
+    /// The log names what the body of the killed died of, not the word of the fight.
+    #[test]
+    fn a_shock_death_is_recorded_by_the_cause_of_the_body() {
+        let (mut e, id, _, c) = pair(SceneKind::Fight);
+        let kills = KillsByShock(ActorId::Person(c));
+        let reg = we_links::LinkRegistry::build(vec![Box::new(kills)]).unwrap();
+        e.set_links(Box::leak(Box::new(reg)));
+        // No wound on the body: the shock was one of its lost blood.
+        e.st.people.get_mut(c).unwrap().body.as_mut().unwrap().wounds.clear();
+        e.resolve_moment(id).unwrap();
+        let own = Some(we_body::types::DeathCause::BloodLoss);
+        assert_eq!(body(&e, c).vit.death_cause, own);
+        assert_eq!(causes(&mut e, c), vec!["blood_loss".to_string()]);
+        assert_eq!(cause_gaps(&e), 0);
     }
 }

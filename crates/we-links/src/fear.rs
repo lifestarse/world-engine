@@ -6,10 +6,9 @@ use crate::ids::LinkId;
 use crate::scene::{Scene, SceneEvent, SceneEventKind};
 use std::sync::OnceLock;
 use we_checks::dice::RollKey;
-use we_checks::Judge;
+use we_checks::{CheckError, Judge};
 use we_contracts::fight::ActorSheet;
 use we_contracts::scales::FearState;
-use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 use we_core::rng::KeyPart;
 
@@ -59,23 +58,18 @@ pub fn intensity(t: &Threat, height_m: f64) -> f64 {
     }
 }
 
-/// One fear save of a sheet at intensity 0..100 under a scene key. A refused sheet
-/// ('body.fear.sheet') or a refused save ('body.fear.save') is a gap: it says nothing about the
-/// actor's nerve, so it is unknown, not Steady.
-pub fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> Known<FearState> {
-    let gap = |code| Known::Gap(Gap::new(code).about(sheet.actor));
-    match composure_save(sheet, x.clamp(0.0, 100.0), s.rng, &RollKey::new(("fear", key))) {
-        Ok(r) => Known::Value(r),
-        Err(SaveRefused::Sheet) => gap("body.fear.sheet"),
-        Err(SaveRefused::Save) => gap("body.fear.save"),
-    }
+/// One fear save of a sheet at intensity 0..100 under a scene key. An error (a sheet that gives no
+/// body, a refused check) means that no save was made: it says nothing about the actor's nerve and is
+/// not a Steady result.
+pub(crate) fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> Result<FearState, CheckError> {
+    composure_save(sheet, x.clamp(0.0, 100.0), s.rng, &RollKey::new(("fear", key))).map_err(|(SaveRefused::Sheet(e) | SaveRefused::Save(e))| e)
 }
 
 /// Fear check of an actor against a threat; raises the actor's fear state (never lowers it in a
 /// scene) and returns the event when the result is Shaken or Panic. Who is out cold or dead, by the
-/// actor, the sheet or the fight (`fight::senseless`), fears nothing. An unknown save leaves the fear
-/// state as it was and is recorded as a gap of the body link (the owner of fear checks, w2 3.10),
-/// whichever link asked.
+/// actor, the sheet or the fight (`fight::senseless`), fears nothing. A save that cannot be made is
+/// the gap 'fear.save' of the body link, whichever link asked (the actor and the error), and leaves
+/// the fear state as it was.
 pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyPart) -> Option<SceneEvent> {
     let a = s.actors.get(&who)?;
     if !a.alive || a.unconscious || senseless(s, who) {
@@ -87,9 +81,9 @@ pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyP
     }
     let sheet = a.sheet.clone();
     let r = match save(s, &sheet, x, key) {
-        Known::Value(r) => r,
-        Known::Gap(g) => {
-            s.gap(LinkId::Body, g.code.as_str(), who);
+        Ok(r) => r,
+        Err(e) => {
+            s.gap(LinkId::Body, "fear.save", format!("{who}:{e}"));
             return None;
         }
     };
@@ -116,6 +110,11 @@ mod tests {
     use we_core::geo::Xy;
     use we_core::id::CreatureId;
 
+    /// Is there a gap of a fear save of this actor?
+    fn told(s: &Scene, who: ActorId) -> bool {
+        s.diag.iter().any(|d| d.link == LinkId::Body && d.code == "fear.save" && d.subject.starts_with(&format!("{who}:")))
+    }
+
     #[test]
     fn a_refused_sheet_is_a_gap_not_a_calm_actor() {
         let mut s = scene("fear_sheet");
@@ -125,12 +124,12 @@ mod tests {
         a.fear = FearState::Shaken;
         let t = Threat::Strike { lethality: 1.0 };
         assert_eq!(check(&mut s, bad, &t, 0.0, "k"), None);
-        assert!(s.has_gap_for("body.fear.sheet", bad), "{:?}", s.diag);
+        assert!(told(&s, bad), "{:?}", s.diag);
         assert_eq!(s.actors[&bad].fear, FearState::Shaken, "an unknown save leaves the fear as it was");
         // a valid sheet is judged: the same threat frightens in some of the rolls, with no gap
         let n = (0..100u64).filter(|i| check(&mut s, good, &t, 0.0, ("k", *i)).is_some()).count();
         assert!(n > 0);
-        assert!(!s.has_gap_for("body.fear.sheet", good) && !s.has_gap("body.fear.save"), "{:?}", s.diag);
+        assert!(!told(&s, good), "{:?}", s.diag);
     }
 
     #[test]
@@ -139,7 +138,7 @@ mod tests {
         let a = add(&mut s, 1, 5.0, 5.0);
         // a shift that is no number: the save refuses the intensity
         assert_eq!(check(&mut s, a, &Threat::Raw(60.0), f64::NAN, "k"), None);
-        assert!(s.has_gap_for("body.fear.save", a), "{:?}", s.diag);
+        assert!(told(&s, a), "{:?}", s.diag);
         assert_eq!(s.actors[&a].fear, FearState::Steady);
     }
 
@@ -168,6 +167,24 @@ mod tests {
             s.actors.get_mut(&a).unwrap().sheet.conditions.insert(k, SheetCondition { level: 1, until_s: None });
         });
         assert_eq!(by_sheet, 0);
+    }
+    /// Review pass 1 (DECISIONS 29): a fear save that cannot be made is a gap, never a silent Steady,
+    /// and the fear the actor already has stays.
+    #[test]
+    fn a_save_that_cannot_be_made_is_a_gap() {
+        for mass_kg in [0.0, f64::NAN] {
+            let mut s = scene("bad_sheet");
+            let (well, ill) = (add(&mut s, 1, 5.0, 5.0), add(&mut s, 2, 6.0, 5.0));
+            let a = s.actor_mut(ill).unwrap();
+            a.sheet.mass_kg = mass_kg;
+            a.fear = FearState::Shaken;
+            check(&mut s, well, &Threat::Raw(100.0), 0.0, ("t", well));
+            assert!(!s.has_gap("fear.save"), "{:?}", s.diag);
+            assert_eq!(check(&mut s, ill, &Threat::Raw(100.0), 0.0, ("t", ill)), None);
+            let rows: Vec<&str> = s.diag.iter().filter(|d| d.code == "fear.save").map(|d| d.subject.as_str()).collect();
+            assert!(rows.len() == 1 && rows[0].starts_with(&format!("{ill}:")), "{:?}", s.diag);
+            assert_eq!(s.actors[&ill].fear, FearState::Shaken);
+        }
     }
 
     #[test]

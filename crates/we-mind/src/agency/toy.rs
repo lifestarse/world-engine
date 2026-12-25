@@ -8,7 +8,7 @@ use crate::config::MindConfig;
 use crate::mind::mood::temper;
 use crate::mind::MindState;
 use crate::person::money::{good, goods, rent_owed, Accounts, Stock};
-use crate::person::verbs::{finish_verb, outcome_effects, precheck, vkey, NeedGain, OpenCtx, VerbArgs};
+use crate::person::verbs::{finish_verb, outcome_effects, precheck, NeedGain, OpenCtx, VerbArgs};
 use crate::person::work::{start_econ, StartEcon, WeekCalendar};
 use crate::person::{apply_batch, total_cash, Econ};
 use std::collections::BTreeMap;
@@ -244,5 +244,4 @@ fn external_controller_waits() {
     let r = step_people(&mut toy, &mut plans, 0, 10, &cfg);
     assert!(!r.events.iter().any(|e| matches!(e, AgencyEvent::Chosen { pid, .. } if *pid == PersonId(1))));
     assert_eq!(plans[&PersonId(1)].busy_until, 45);
-    let _ = vkey("eat");
 }

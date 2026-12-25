@@ -70,7 +70,7 @@ Upstream API changes we-fight would like. Each has a local workaround already in
 - The fight passes two transient sheet markers to `env_advance`: `head_under` (the actor is Under in water) and `airway_shut` (a holder keeps a body hold on a captive who is prone or held from behind, which is a [NEW] choke). The port removes both from the sheet it returns. A real contract field, such as `env_advance(.., airway: Airway{Open, Water, Compressed})`, would replace them.
 - A body-port `Death` (cold, heat, asphyxia) has no FightStatus. The fight records it as the sheet condition `dead` and sets `Out`. Asking for `FightStatus::Dead` (or for `vital_status` to read the port's own death) would remove this workaround.
 - The heat balance in KernelPorts is local to we-fight, a one-node Gagge-style model in `kernel::heat_balance`. we-checks has a cold model but no heat model. Asking we-checks for `heat_state(body, HeatExposure{air_c, rh, wind, radiant_w_m2, clo, met, hours, start_c})` to mirror `cold_state`.
-- New fight code `choked` (70 codes now). Body events now carry a `cause` (`heat` or `asphyxia`), which the `fainted` and `died` events pass on in `data.cause`.
+- New fight code `choked` (70 codes now). Body events now carry a `cause` (`asphyxia`, `heatstroke` or `hypothermia`, named as in `we_body::DeathCause`), which the `fainted` and `died` events pass on in `data.cause`. A `died` event whose body event has no cause carries none.
 
 ## Pass 5 (review fixes)
 
@@ -124,7 +124,7 @@ Checked against the tree (integration v2). Contract lines are crates/we-contract
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
 
-One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, resolver) and we-links in the same commit. See DECISIONS.md 25-26.
+One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, resolver) and we-links in the same commit. See DECISIONS.md 37-38.
 
 - RESOLVED: item 4 and the port and resolver half of SPEC5-03. `passive_attention(observer, &FightSignal{distance_m, size_m, occluded, source_db, ambient_db}, env)`;
   `FightEnv.blow_db` / `FightEnv.ambient_db`. strike.rs no longer returns early for a rear attacker: the rear is an occluded signal
@@ -155,32 +155,26 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
   counts the moment's fallen allies (test `kernel_morale_reads_the_moments_events_and_its_stream`); the w2 3.11 person rule lives in
   we-links `ScenePorts::morale` and draws on the given stream (test `scene_morale_draws_on_the_stream_the_fight_gives`). That the resolver passes
   the moment's events and a stream per actor and moment: `resolver_gives_morale_the_moments_events_and_a_stream_per_actor_and_moment`.
-- DECIDED: item 7. No op list on FightEvent; `MomentResult.ops` stays (DECISIONS.md 25).
+- DECIDED: item 7. No op list on FightEvent; `MomentResult.ops` stays (DECISIONS.md 37).
 - RESOLVED: items 12, 13 and 15 (markers and death). `ActorSheet.body: BodyState{core_c, shiver_reserve, immersed_s, breath_held_s,
   hands_numb_at_s, aspirated, choke_out_s, sank_unconscious}` replaces the memo conditions; `PlaceEnv.airway` replaces the `head_under` / `airway_shut` markers;
   the `dead` condition is gone (FightStatus::Dead only). we-links `run_moment` marks the scene actor dead (`alive = false`)
   for any fight death (`predicates::alive`: Dead, Drowned or a dead sheet); we-world applies the death from that flag, and kills the world body
   of a fighter with FightStatus::Dead by the cause of his `died` row (test `a_choke_death_is_recorded_with_its_cause`).
-- GOLDENS, not blessed and not run here. Three separate causes; keep them apart when reading a failure.
+- GOLDENS, not blessed and not run here. Separate causes; keep them apart when reading a failure.
   - The snapshot format number moves every fingerprint golden, even when the world is identical: `Engine::fingerprint` hashes the snapshot
-    bytes, and these contain `SNAPSHOT_FORMAT` (crates/we-world/src/engine.rs, 3 -> 5 here; 4 is main's `names_generator`).
-    The bump stays, because an older save must be refused (DECISIONS.md 26). Expected to fail for this reason alone, as long as the run opened no
+    bytes, and these contain `SNAPSHOT_FORMAT` (crates/we-world/src/engine.rs, 7 on main -> 8 here).
+    The bump stays, because an older save must be refused (DECISIONS.md 38). Expected to fail for this reason alone, as long as the run opened no
     scene of its own (`auto_scenes` is on in the bare and the planet configuration; see the next cause):
     - `golden_matrix` (tests/golden_matrix.rs): all 14 keys of golden/matrix.json, `bare_s3_p40.{genesis,d1,d30,y1}`,
       `planet_s1_p8.{genesis,d1,d30,y1,y1000}` and `planet_s2_p8.{genesis,d1,d30,y1,y1000}`;
     - `full_genesis_builds_a_home_in_a_country_and_is_deterministic` (tests/genesis_full.rs): `genesis` and `after_30h` of
       golden/genesis.json (`year`, `persons`, `seed` and `subdiv` must not move).
     The `genesis` keys cannot have a scene, so for them it is the only reason.
-  - The scene changes move the fingerprint of a world that opened a scene, also after that scene closed. `Engine::scene_gaps`
-    (crates/we-world/src/scene.rs) puts the gaps the links noted (`Scene.diag`) into `WorldState.gaps`, which is in the snapshot and is never
-    cleared. In a bare world every scene notes at least `hazards.no_site` and `hazards.no_weather` (`HazardsLink::scene_start`: no planet
-    model, and the constant weather has no hazard hours); in a planet world the fingerprint moves this way only if some link noted a gap. So:
-    - `controlled_seed9` of golden/scenes.json (`scene_goldens`, tests/stage_env.rs; a daily scene in a bare world, no fight) moves by the
-      format number and by these gaps. `fight_seed5` moves by both too, and by the fight changes below;
-    - a key of golden/matrix.json or `after_30h` moves this way if an automatic scene opened in its window or an earlier one of the same world.
-    Such a scene opens on the hour grid, when its bodies are behind the clock (`controlled_seed9` opens at genesis, where they are not). They
-    are now brought up to the start in the shelter of the daily tick (`step_bodies_to`), not in the environment of the scene as before, so
-    the bodies of its cast can differ as well. While a scene is open, its snapshot also has `world_body: true`; a fight in it ran on the new rules.
+  - The state of an open scene moved: its snapshot also has `world_body: true` and `ActorSheet.body`, and a fight in it ran on the new rules. The
+    gaps of the links in the world ledger (`Engine::log_link_gaps`) and the bodies brought up at the open (`Engine::catch_up`) are in main's
+    goldens already, so they are no cause here. `controlled_seed9` of golden/scenes.json (`scene_goldens`, tests/stage_env.rs; a daily scene in a
+    bare world, no fight) is expected to move by the format number only.
   - The fight changes move `fight_seed5` further, and possibly `fight_scene_events` (an event count, which the format number cannot move).
     Causes: a person's fear save now rolls on the fight's stream (`cx.key(("fear", moment, actor))`)
     instead of the scene's `("fight", "fear", moment, actor)` key, so its rolls differ; and we-world's sync now also sets
@@ -190,19 +184,12 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
     snapshot of an open fight; a hold out of reach releases the captive in the world; a current follows `flow_to`, and one of unknown direction (every river
     of a planet sample today) sweeps nobody and gives the gap `fight.water.flow_to`; a won shove in scene water gives into_water / under rows, and
     the footing check only where the head stays out; being swept or shoved into water
-    is feared; scene gaps are now in the world ledger and the log. The creature morale rule in KernelPorts is not a cause: both fighters are persons.
+    is feared. The creature morale rule in KernelPorts is not a cause: both fighters are persons.
   - Before any bless, separate the causes, with uncommitted changes only:
-    1. Put `SNAPSHOT_FORMAT` back at the number the goldens were taken with (3 on this branch) and run the three golden tests. The `genesis` keys
-       must match, and so must every matrix.json and genesis.json key of a world that opened no scene up to that point (no
-       `WorldEvent::SceneOpened` in its log). `controlled_seed9` still differs here, and that is expected.
-    2. Also make `Engine::scene_gaps` report nothing (one place; it is called at the scene start, after every moment and at the close). Now
-       `controlled_seed9` must match. A key with automatic scenes should match unless one of them opened with bodies behind the clock, is
-       still open, or was a fight: check these three for it.
-    A key that still differs without such a reason has another cause: find it, do not bless it as the format number or the gaps. Only then undo both
-    changes and re-derive the goldens in the reviewed bless step, with a reason per key.
-  - When this branch meets main: main already uses format 4 for `names_generator` and its goldens were blessed with it. This layout keeps
-    5 (the next free number as of main cc8cf86; take a later one if 5 is used by then), and the comparison above is against main's goldens
-    with the constant at 4.
+    1. Put `SNAPSHOT_FORMAT` back at 7, the number main's goldens were taken with, and run the three golden tests. The `genesis` keys and
+       `controlled_seed9` must match, and so must every matrix.json and genesis.json key of a world that has no open scene and had no fight.
+    A key that still differs without such a reason has another cause: find it, do not bless it as the format number. Only then undo the
+    change and re-derive the goldens in the reviewed bless step, with a reason per key.
   - The asserts before the golden compare (`retreat`, wounds on both sides, end
     `side_stopped`) may also fail, because they depend on who gets frightened. They must not be weakened: if one fails, find the cause,
     and change the seed or scenario only as a reviewed change.
@@ -213,4 +200,4 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
 - OPEN: items 2, 8, and the item 15 heat model (`heat_state` in we-checks).
 - OPEN: no production caller sets `FightEnv.blow_db` / `ambient_db`, so the loud-blow branch runs only in tests and in fights built outside a scene.
 - OPEN: in world scenes the world body's ColdShock, HandsNumb and ReleasedGrip events reach only `WorldEvent::BodyEvent`, not the fight (no lost
-  reaction, no released grip), and beasts have no heat or cold model there (DECISIONS.md 26).
+  reaction, no released grip), and beasts have no heat or cold model there (DECISIONS.md 38).

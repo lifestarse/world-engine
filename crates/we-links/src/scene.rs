@@ -679,11 +679,15 @@ impl Scene {
             self.diag.push(d);
         }
     }
-    pub fn has_gap_for(&self, code: &str, subject: impl std::fmt::Display) -> bool {
+    /// Test assertion only: the diagnostics are a log, rules never read them back.
+    #[cfg(test)]
+    pub(crate) fn has_gap_for(&self, code: &str, subject: impl std::fmt::Display) -> bool {
         let sub = subject.to_string();
         self.diag.iter().any(|d| d.code == code && d.subject == sub)
     }
-    pub fn has_gap(&self, code: &str) -> bool {
+    /// Test assertion only, see `has_gap_for`.
+    #[cfg(test)]
+    pub(crate) fn has_gap(&self, code: &str) -> bool {
         self.diag.iter().any(|d| d.code == code)
     }
 

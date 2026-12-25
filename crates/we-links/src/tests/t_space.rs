@@ -101,6 +101,21 @@ fn commit_moves_the_passed_out_and_carries_capacity_only_while_held() {
 }
 
 #[test]
+fn the_dead_do_not_leave_and_use_no_door() {
+    let (mut s, ids) = crowd("dead", 0.8);
+    let dead = ids[9];
+    s.actor_mut(dead).unwrap().alive = false;
+    let mut moves = Moves::new();
+    for a in &ids {
+        moves.insert(*a, MoveRec { verb: Some("leave".into()), ..Default::default() });
+    }
+    crate::registry::standard().resolve(&mut s, &moves).unwrap();
+    assert!(s.pos(dead).is_some(), "the body stays where it is");
+    assert!(!s.space.exited.contains(&dead));
+    assert!(!s.space.exit_plan.as_ref().unwrap().leaving.contains(&dead));
+}
+
+#[test]
 fn space_resolve_is_deterministic() {
     let run = || {
         let (mut s, ids) = crowd("det", 0.8);

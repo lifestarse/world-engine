@@ -213,7 +213,8 @@ world act is not re-run). Any other intent clears `busy`.
    body profile -> gap `body.<id>: no body profile` and no body. The person's body section gets `scene_held = true`
    so the daily life tick does not also progress wounds (no double counting).
    Rust: the world steps bodies at the day boundary only, so the engine first brings each cast body from its cursor to
-   the open as the daily tick would, and again to the first moment if the scene starts later (`Engine::step_bodies_to`).
+   the open as the daily tick would, and again to the first moment if the scene starts later (`Engine::catch_up`,
+   `Engine::cast_to_moment`).
 4. **Environment** (before the arena: seating needs the light): §3.6.
 5. **Arena**: `area = place.area_m2`; none -> gap `arena: place has no area`, no arena (perception falls back to
    "everyone perceives everything", fight is impossible: gap `fight: no arena`).
@@ -437,7 +438,7 @@ add_touch(percepts, contacts):
 An observer *notices* a source iff he has a percept on it via **Sight or Touch** with level != none. Hearing
 alone is not enough (steps and clang behind the back give neither defence nor tracking of a retreating enemy).
 The scene's perception pass looks all round, so a sight percept counts only inside the visual field (s08 3.9), judged
-from the facing; a beast sees all round. Code: `we_links::fight::notices` (DECISIONS 26).
+from the facing; a beast sees all round. Code: `we_links::fight::notices` (DECISIONS 38).
 (`stage_seen.fight_seen`, the older any-channel filter, is dead code kept for two tests — [DROP].)
 
 #### 3.6.7 Per-viewer merge and fallback (`stage_view.perceived / noticed`)
@@ -668,7 +669,10 @@ Percepts for this are recomputed *after* resolution.
 `hash(sorted({self} + {src | percept.level != none}))`; actors with equal keys perceive the same set.
 
 #### 3.12.1 Move failure attribution (`stage_move_fail`)
-`MOVE_FAIL_OWN = {out_of_reach, miss, target_bad, gap, no_option}`; `MOVE_FAIL_HELD = {push_held}`.
+`MOVE_FAIL_OWN = {out_of_reach, miss, target_bad, gap, no_option, holds_ground}`; `MOVE_FAIL_HELD = {push_held}`.
+`holds_ground` [NEW] is the row of a fighter who chose to flee while he holds his ground on a hold order (w2 3.9). The
+fight link adds it after the fight's own rows; the dropped move has no `chosen` row, so the fallback branch of
+`move_fail` finds it. OWN_RESULT includes it through MOVE_FAIL_OWN.
 ~~~
 held(a, e) = e.code == push_held and e.target == a and e.actor != a     // the one who stood firm is the actor
 move_fail(a, events, move):
@@ -837,7 +841,7 @@ Waking after the fight is the body's job (`SHOCK_WAKE_S`).
 Then status flags (sorted list per fighter):
 ~~~
 under   = body.in_water and body.head_under            (no body -> the fight's own Under is kept; its body port
-                                                        surfaces it, DECISIONS 26)
+                                                        surfaces it, DECISIONS 38)
 drowned = set (never cleared) if  (not alive and cause == drowning)
                                or (extra.final and in_water and cause in {None, drowning})
 fainted = cleared if conscious ; set if alive, unconscious and loc_cause == shock
@@ -856,7 +860,7 @@ asphyxia and ends by the fight's `woke` row or by the body itself; the `woke` ro
 (s06 3.11). A body whose blood loss alone keeps it unconscious is not woken by either: its faint goes on with the cause
 blood_loss, and no `Fainted{woke}` is logged (s06 test 28). The sheet and statuses of a fighter who left the scene are not
 synced: the fight keeps him as he was. A fighter the fight killed dies in his body with the
-cause of the `died` row (DECISIONS 26). All three go through the body: `faint_from_fight(cause)`, `wake_from_fight`,
+cause of the `died` row (DECISIONS 38). All three go through the body: `faint_from_fight(cause)`, `wake_from_fight`,
 `die_from_fight(cause)`.
 
 ### 3.16 Water of a water place (`stage_water`)
@@ -1014,8 +1018,6 @@ log = scene.close(world)
 `Utterance{speaker, volume, to, cut}`, `Heard{listener, level}`, `Introduced{listener, who}`, `FightEvent(..)`,
 `MoveFailed{actor, cause}`, `Felt{target, event}`, `BodyEvent{kind, cause}` (vomit, seizure, faint, woke, fell_asleep,
 hold_failed, death), `GearSideMove{actor, item, slot}`, `Witnessed{act, by}`, `TieDeed{kind, actor, perceivers}`, `Gap{name}`.
-An admission asked for from outside (`Engine::admit`) is logged first as the input `AdmitRequested{person}`, also when it is
-refused; `ActorAdmitted` is its outcome, as it is of a visitor's admission, and is not replayed.
 
 ---
 
