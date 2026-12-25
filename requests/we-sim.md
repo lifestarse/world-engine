@@ -153,8 +153,8 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   rolled back on a refused batch), F2 (sleep growth on the household path and the background
   day's gains reported), F3 (traits, partner_close), F4 (decayed fear; `flee` verb + Role::Flee),
   F12 (kin bases where a tie is created: talk and the router's mind batch), WSPEC-02
-  (`contest_after` through we-checks contests), WSPEC-06 (`agents::role_road_minutes`; that the queue runs the
-  request at pm + road is checked by `agents::tests::wspec06_*`),
+  (`contest_after` through we-checks contests), WSPEC-06 (`agents::role_road_minutes`; the queue test is FIXED IN CODE, NOT BUILT YET: see
+  "chunk r1-far-skip-rollup" below),
   WSPEC-08 (`polity::muster_gear`), WSPEC-10 (no place events -> not judged; the NPC fake arrival is removed).
 
 Behaviour changes other crates will see (goldens may move): fed only off screen, eat-to-satiety,
@@ -272,6 +272,44 @@ Still open (new):
     it then needs another witness.
 
 
+## Integration v3, chunk r1-far-skip-rollup (2026-12-25)
+
+All of this is FIXED IN CODE, NOT BUILT YET: written and checked by reading only. Nothing was compiled, no test was run
+and no golden was blessed. The rules are in DECISIONS 26.
+
+- goldens:G6 (far skip): see requests/we-world.md, "goldens v3".
+- life:WB-12: an off-screen day has the talks the NPC queue would choose (`contacts::off_screen_day`) before the decay of
+  ties, and a folded day also runs the weather and the hazards of its day (`daily::folded_day`). Tests:
+  `a_month_off_screen_brings_people_as_close_as_a_month_on_screen` (skip and live over 30 days, closeness of all pairs),
+  `wb12_a_folded_month_is_the_month_lived_day_by_day`, `wb12_the_folded_days_of_a_two_year_skip_have_weather_hazards_and_ties`,
+  `folded_days_have_the_ties_weather_and_hazards_of_simulated_ones`; through the engine, we-world tests/skip_live.rs
+  `a_skipped_month_talks_and_spends_like_a_lived_one` and `a_skipped_month_has_the_weather_and_hazards_of_a_lived_one` (30 days,
+  skip against live; no fold in them). Their bounds come from the rules, not from a run: both print their numbers.
+- spec-world:WSPEC-06: the queue runs the request at pm + road. Tests in `agents::tests`:
+  `wspec06_the_queue_runs_work_at_pm_plus_road`, `wspec06_who_leaves_in_time_starts_with_the_shift`,
+  `wspec06_only_a_role_done_elsewhere_waits_for_the_road`, `wspec06_the_chosen_minutes_include_the_road`. By reading, they
+  fail without the `road_minutes` override of `Daily`. For the build step: remove the override in a scratch copy once and
+  see them fail.
+
+Golden keys expected to move (by reading, not observed):
+
+- By the stored form: every fingerprint, the `genesis` keys too. `SNAPSHOT_FORMAT` is 6 and the snapshot has the new field
+  `roster`. The comparison without the stored form (next section) takes both out; the rest of this list is what should
+  still move there because of this chunk.
+- `planet_s1_p8.y1000`, `planet_s2_p8.y1000`: certain. The sites settle 999 years one by one (population, owner and wars of
+  the year, cataclysms and their dead), the home site settles its missed days at the return, and a new generation of
+  residents lives there, where the old end state had nobody alive.
+- `planet_s1_p8.y1`, `planet_s2_p8.y1`, `bare_s3_p40.y1`: the window is a long skip of 335 days with every site in Background.
+  Its days now have off-screen talks, so the ties of people who share a site differ. Folded days are not a reason here
+  unless the planet has a very short day: with `max_catchup_days` 400 a skip that ends 365 days after genesis folds only
+  if the longest local day of its sites is at most 657 minutes.
+- `after_30h` of `genesis.json`, `planet_s1_p8.d1`, `.d30`, `planet_s2_p8.d1`, `.d30`: only if off-screen contact reaches them,
+  that is, if at least two genesis relatives live together in one Background settlement. The home site is Active in
+  these windows and its talks are acts, as before.
+- `bare_s3_p40.d1`, `.d30`: should not move by behaviour of this chunk. The bare world has one site and it is Active.
+- `scenes.json`: no reason in this chunk apart from the stored form.
+
+
 ## Integration v3, chunk r1-hazards-places: goldens (2026-12-24)
 
 Read from the code only; nothing was built, run or blessed. For the build step:
@@ -342,7 +380,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   wildfire that lit a home there may no longer do so; a lightning roof strike does not depend on the class.
   Please check that the need still holds. If it does not, choose another seed or window that has a burning
   place; do not drop the need. Check `hazard:place_damaged` in `planet_s1_p8.d30` in the same run.
-- The `.y1` windows of matrix.json contain a long skip of up to 400 days. It now runs in slices of a standard day
+- The `.y1` windows of matrix.json contain a long skip of 335 days. It now runs in slices of a standard day
   with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
   run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts
   from the `.y1` state and can move with them. The people of a site out of focus also carry other clocks now:

@@ -788,6 +788,10 @@ All prices are fractions of the *reference monthly income* `base_income` = the h
   `appraisal.apply_perceived` to its ties (only what was perceived shifts a tie). Returns who moved.
 * **decay**: once per world day (3.15) `ties.decay(book, now, day_min)` with half-lives in world days
   (fear 7, respect 90, grudge 30; close/trust/debt do not decay).
+* [NEW] (DECISIONS 26) **off-screen talks**: on a local day nobody acted on (8.4) the talks come right before the decay.
+  When a person talks and to whom are the choices the NPC queue (3.14) would make over that day, with every need met
+  off screen; each talk applies the talk rule above to both sides, with the same time gap. Soldiers in a squad,
+  prisoners, controlled persons and the cast of a scene take no part.
 
 ### 3.14 NPC scheduler (life_agents)
 
@@ -1320,6 +1324,8 @@ else the neutral-word hash rule. No names service or no language -> None.
   not `1 / n`; the rest of the strikes fall on roofs that are not modelled. Collapse and ember ignition follow the
   building class of the home (collapse under ash: its roof class). Slides (landslide, mudflow, avalanche) keep the
   uniform draw of the places they hit.
+  [NEW] (DECISIONS 26) A folded day of a long skip runs the same daily step, with its rows, harm and fear. The years of a
+  Statistical site have no local hazards; their cataclysms are settled once per timeline year, without fear (8.4).
 * `gear(day)`: once per (place, day) of damage: items lying in a damaged place are **gone** (burning place, or house
   fire of level >= 4; also decrement the owner's counter [PY-BUG 7.15]), **broken** (level >= 4), or **wet** (flood,
   tsunami).
@@ -1763,7 +1769,16 @@ blake2b / repr mixes. Bit-compatibility with Python is *not* a goal.
 * **Scene** (metres, seconds) - scene subsystem.
 * **Active settlement(s)**: full scheduler for all materialised persons, place graph, whereabouts.
 * **Background**: persons elsewhere advance by closed-form daily summaries (fed, paid, aged; hazards catch-up as in
-  3.28) - the principled version of `offscreen_fed`.
+  3.28) - the principled version of `offscreen_fed`. They also talk (3.13).
+* **Folded days** (DECISIONS 26): the days of a long skip beyond the catch-up horizon. Each of the first
+  `ROLLUP_EXACT_DAYS` = 3660 runs, in the order of 8.6, bodies (only of people with an open wound or an illness), talks
+  and ties decay, hazards, economy and weather. Weather and hazard rows are logged on their own day; background days,
+  skill gains and tie changes are not. For the days beyond that the economy is sampled (7 days, scaled) and only the
+  cataclysms are settled.
+* **Statistical** (DECISIONS 26): every site in a skip over `far_threshold_years`. One step per timeline year, at the
+  last local midnight of the year, so it does not depend on how a skip is split: natural deaths, cataclysms, owner and
+  wars of the year (8.10), population growth, one `Rollup` and one `RolledUp` row. Nobody works, buys or talks. The days
+  since the last step are settled as off-screen days when the site is in focus again.
 A person keeps one state struct across tiers; tier changes are explicit events.
 
 ### 8.5 Persons as first-class, born and stored [NEW]
@@ -1772,6 +1787,10 @@ Add the obviously missing demographic mechanics: births in households (fertility
 marriage/household formation, moving out, natural death already exists, inheritance of the dwelling and cash.
 Residents of a building are materialised lazily with stable ids (3.16) and may be evicted from memory when
 unobserved and unchanged (re-derivable).
+[NEW] (DECISIONS 26) At the end of every far skip a new generation of the resident roster fills the home settlement up to
+the number of persons of the genesis spec, around the survivors: natural keys `gen.<g>.hh.<k>.*` (genesis:
+`genesis.hh.<k>.*`), ages drawn for the instant of the return. The snapshot keeps generation, instant and the number of
+residents already there (`Snapshot.roster`, `SNAPSHOT_FORMAT` 6), because the seed alone does not give them.
 
 ### 8.6 Daily pipeline as an explicit ordered system list
 `DailySystem` trait with `fn day(&mut World, LocalDay)`; fixed order: arrivals, bodies, knowledge upkeep, ties decay,
@@ -1799,6 +1818,8 @@ shops have stock (ties into trades/crafts specs).
 Demobilisation when a war leaves `state.wars` (squad dissolved, kit kept or returned by law), casualties from
 `war.army` losses applied to drafted persons proportionally (keyed roll), desertion as an action; sentences with
 durations; guard pursuit as a process; bail/fines from the law table.
+[NEW] (DECISIONS 26) A Statistical year rolls the casualties once per soldier, with p = 1 - (1 - `war_loss_per_day`)^days.
+When a settlement changes its country in such a year, the wars of the old country end for it and its soldiers come home.
 
 ### 8.11 Persistence
 `serde` snapshot with a canonical encoding (sorted maps), blake2b-128 fingerprint kept as the regression primitive;

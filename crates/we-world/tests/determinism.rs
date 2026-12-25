@@ -1,16 +1,18 @@
 //! Determinism and life signs of the whole engine (integration round 1): the same seed gives the
 //! same world, the same log and the same state hash after the same simulated time, another seed
 //! gives another world; and the world lives: people eat, drink, sleep, work and talk, the weather
-//! changes, people have birthdays, children are born and people die.
+//! changes, people have birthdays, children are born and people die. A far skip (goldens:G6) is as
+//! deterministic, and the rows of its years are in time order.
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
-use std::collections::BTreeMap;
-use we_core::id::WorldSeed;
+use std::collections::{BTreeMap, BTreeSet};
+use we_core::canon::Hash128;
+use we_core::id::{EventSeq, PolityId, SiteId, WorldSeed};
 use we_core::record::MemStore;
-use we_core::time::Span;
+use we_core::time::{Instant, Span};
 use we_sim::SimEvent;
-use we_world::{Engine, StopReason};
+use we_world::{Engine, StopReason, WorldEvent};
 
 fn full(seed: u64, persons: u32) -> Engine<MemStore> {
     Engine::genesis(WorldSeed(seed), &spec(persons), full_cfg(), MemStore::new()).expect("full genesis")
@@ -18,6 +20,17 @@ fn full(seed: u64, persons: u32) -> Engine<MemStore> {
 
 fn sim_events(e: &Engine<MemStore>) -> Vec<SimEvent> {
     e.god().events_of::<SimEvent>().unwrap()
+}
+
+/// The world-layer rows logged after `seq`, each with its instant, in log order.
+fn rows_after(e: &Engine<MemStore>, seq: EventSeq) -> Vec<(Instant, SimEvent)> {
+    let rows = e.god().events(EventSeq(seq.0 + 1), EventSeq(u64::MAX)).unwrap();
+    rows.iter().filter_map(|(_, ev)| Some((ev.at, ev.decode::<SimEvent>().unwrap()?))).collect()
+}
+
+/// Wars the home settlement knows of.
+fn wars_of(e: &Engine<MemStore>, site: SiteId) -> BTreeSet<PolityId> {
+    e.god().site(site).unwrap().polity_now.as_ref().map(|p| p.wars.clone()).unwrap_or_default()
 }
 
 fn alive(e: &Engine<MemStore>) -> usize {
@@ -65,6 +78,121 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
     assert!(rows.windows(2).all(|w| w[0].1.at <= w[1].1.at), "the log goes back in time");
     let days: std::collections::BTreeSet<i64> = rows.iter().map(|(_, e)| e.at.minute().0.div_euclid(1440)).collect();
     assert!(days.len() >= 40, "events of {} distinct days in 49", days.len());
+}
+
+/// goldens:G6: two runs of one seed through the same far skip end in the same world with the same log, the
+/// new generation of residents included, and go on the same way. Another seed gives another world.
+#[test]
+fn a_far_skip_of_the_same_world_ends_in_the_same_world() {
+    let (mut a, mut b, mut c) = (bare(95, 24), bare(95, 24), bare(96, 24));
+    let start = a.head();
+    for e in [&mut a, &mut b, &mut c] {
+        let r = e.advance(Span::years(300).unwrap()).unwrap();
+        assert_eq!(r.stopped, StopReason::BudgetSpent);
+        assert!(e.god().events_of::<WorldEvent>().unwrap().iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })));
+        assert_eq!(e.roster().epoch.generation, 1);
+        assert!(alive(e) > 0, "nobody lives after the skip");
+    }
+    assert_eq!(a.now(), b.now());
+    assert_eq!(a.roster(), b.roster());
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&b), "two far skips of one seed end in the same state");
+    assert_ne!(fingerprint_of(&a), fingerprint_of(&c));
+    assert!(rows_after(&a, start) == rows_after(&b, start), "the logs of two far skips of one seed differ");
+    let back = a.head();
+    for e in [&mut a, &mut b] {
+        e.advance(Span::std_days(2)).unwrap();
+    }
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&b), "the newcomers of two far skips live differently");
+    let lived = rows_after(&a, back);
+    assert!(lived.iter().any(|(_, e)| matches!(e, SimEvent::Action { done: true, .. })), "the newcomers do nothing");
+    assert!(lived == rows_after(&b, back), "the logs after two far skips of one seed differ");
+}
+
+/// Years of the far skip of `the_yearly_rows_of_a_far_skip_are_in_time_order`: the home country of planet
+/// seed 1 fights a war within 60 years (`polity_facts_come_from_the_polity_simulator`).
+const FAR_YEARS: i64 = 80;
+
+/// What a far skip of a planet world logged.
+struct FarRun {
+    home: SiteId,
+    from: Instant,
+    to: Instant,
+    /// Wars of the home before and after the skip.
+    wars: (BTreeSet<PolityId>, BTreeSet<PolityId>),
+    rows: Vec<(Instant, SimEvent)>,
+    fingerprint: Hash128,
+}
+
+fn far_run() -> FarRun {
+    let mut e = full(1, 3);
+    let (home, from, start) = (e.info().home_site, e.now(), e.head());
+    let before = wars_of(&e, home);
+    let r = e.advance(Span::years(FAR_YEARS).unwrap()).unwrap();
+    assert_eq!(r.stopped, StopReason::BudgetSpent);
+    FarRun { home, from, to: e.now(), wars: (before, wars_of(&e, home)), rows: rows_after(&e, start), fingerprint: fingerprint_of(&e) }
+}
+
+/// goldens:G6 (ARCHITECTURE.md 7.2): on a planet every Statistical site is settled year by year. The
+/// rollups, wars and cataclysms of all sites stand in the log in time order. The home has one Rollup and
+/// one RolledUp row per timeline year; a war begins and ends at the step of a year, never twice in a row,
+/// and the war rows add up to the wars the site knows of at the end.
+#[test]
+fn the_yearly_rows_of_a_far_skip_are_in_time_order() {
+    let (run, twin) = std::thread::scope(|s| {
+        let (a, b) = (s.spawn(far_run), s.spawn(far_run));
+        let done = |r: std::thread::Result<FarRun>| r.unwrap_or_else(|p| std::panic::resume_unwind(p));
+        (done(a.join()), done(b.join()))
+    });
+    assert_eq!(run.fingerprint, twin.fingerprint, "two far skips of one planet end in the same state");
+    assert!(run.rows == twin.rows, "the logs of two far skips of one planet differ");
+
+    let yearly: Vec<(Instant, &SimEvent)> = run
+        .rows
+        .iter()
+        .filter(|(_, e)| match e {
+            SimEvent::Rollup { .. } | SimEvent::RolledUp { .. } | SimEvent::WarDeclared { .. } | SimEvent::WarEnded { .. } => true,
+            SimEvent::Hazard { kind, .. } => kind.starts_with("cataclysm"),
+            _ => false,
+        })
+        .map(|(t, e)| (*t, e))
+        .collect();
+    for w in yearly.windows(2) {
+        assert!(w[0].0 <= w[1].0, "the log goes back in time: {w:?}");
+    }
+    assert!(yearly.iter().all(|(t, _)| run.from <= *t && *t <= run.to), "a row outside the skip");
+
+    // The days of the last, unfinished year are settled one by one after the yearly steps.
+    let home: Vec<(Instant, &SimEvent)> = yearly.into_iter().filter(|(_, e)| e.site() == Some(run.home)).collect();
+    let steps = home.iter().filter(|(t, _)| t.year() < run.to.year());
+    let years: Vec<i64> = steps.clone().filter(|(_, e)| matches!(e, SimEvent::Rollup { .. })).map(|(t, _)| t.year()).collect();
+    assert_eq!(years, (run.from.year()..run.to.year()).collect::<Vec<_>>(), "one step per timeline year");
+    assert_eq!(steps.clone().filter(|(_, e)| matches!(e, SimEvent::RolledUp { .. })).count(), years.len());
+    let onsets = steps.filter(|(_, e)| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")).count();
+    assert!(onsets > 0, "no cataclysm reaches the home in {FAR_YEARS} years");
+
+    let (mut open, after) = run.wars;
+    let mut declared = 0;
+    for (i, (t, e)) in home.iter().enumerate() {
+        match e {
+            SimEvent::Rollup { .. } => {
+                let next = home.get(i + 1);
+                assert!(next.is_some_and(|(u, x)| u == t && matches!(x, SimEvent::RolledUp { .. })), "{t:?}: {next:?}");
+                continue;
+            }
+            SimEvent::WarDeclared { enemy, .. } => {
+                declared += 1;
+                assert!(open.insert(*enemy), "{t:?}: the war with {enemy:?} is on already");
+            }
+            SimEvent::WarEnded { enemy, .. } => assert!(open.remove(enemy), "{t:?}: no war with {enemy:?} to end"),
+            _ => continue,
+        }
+        if t.year() < run.to.year() {
+            let step = home[i..].iter().find(|(_, x)| matches!(x, SimEvent::Rollup { .. })).map(|(u, _)| *u);
+            assert_eq!(step, Some(*t), "a war row stands at the step of its year");
+        }
+    }
+    assert!(declared > 0, "the home country fights no war in {FAR_YEARS} years");
+    assert_eq!(open, after, "the war rows add up to the wars of the site");
 }
 
 #[test]

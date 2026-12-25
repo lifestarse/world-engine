@@ -175,7 +175,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## Integration v3: goldens v3 (golden matrix, ARCHITECTURE 11.6)
 
-- FIXED IN CODE (chunk r1-far-skip-rollup, written without a build, nothing run yet): a far long skip (over
+- FIXED IN CODE, NOT BUILT YET (goldens:G6, chunk r1-far-skip-rollup; nothing compiled or run, so not verified): a far long skip (over
   `far_threshold_years`) used to run nothing of ARCHITECTURE 7.2 for its Statistical sites. They now settle one timeline
   year after the other (`we_sim::daily`, DECISIONS 26): polity and planetary tier, population, `Rollup` and
   `RolledUp` rows, which the +1000 y window of tests/golden_matrix.rs asks for.
@@ -184,16 +184,29 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     of the matrix asserts that somebody lives there. The save keeps the epoch: `SNAPSHOT_FORMAT` 5 -> 6.
   - OPEN: later generations take their jobs from the tech tier and size rank of the genesis year
     (`genesis::roster`). Needed: a tech tier of the site that follows the timeline.
-  - Goldens, none blessed: every fingerprint moves with the format number and the new snapshot field `roster`, the
-    `genesis` keys too. By behaviour: `.y1` (off-screen talks by the choices of the queue, folded days, illness in a
-    fold) and `.y1000` (yearly steps, missed days settled at the return, the new generation).
+  - The +1000 y window needs `sim.rollup`, `sim.rolled_up`, `sim.war_declared` and `hazard:cataclysm` events for both
+    planet seeds. Whether both seeds have a war in the window is only known after a run: a missing one is a finding to
+    explain, not a need to drop.
+  - Tests through the public API, not built yet: tests/residents.rs
+    (`a_far_skip_leaves_living_newcomers_in_the_window_and_the_dead_stay_dead`,
+    `the_window_after_a_far_skip_is_filled_around_the_survivors`,
+    `newcomers_of_an_unwatched_settlement_wait_for_an_observer`) and tests/determinism.rs
+    (`a_far_skip_of_the_same_world_ends_in_the_same_world`, `the_yearly_rows_of_a_far_skip_are_in_time_order`: it needs a war
+    and a cataclysm of the home within 80 years for planet seed 1, inferred from other tests and not observed).
+  - OPEN (order of the log only, no effect on the state): `Engine::retier` logs the `LodChanged` and `SiteLod` rows of a
+    promotion at the instant of the return and after them the rows of `settle_missed`, which carry the earlier instants
+    of the missed days. So the log after a far skip is in time order for the yearly rows, not as a whole. Logging the missed
+    days first would order a far skip; for `Engine::watch` on a Statistical site the log already stands at the present.
+  - Also fixed in code, not built yet: life:WB-12 and spec-world:WSPEC-06 (requests/we-sim.md, "Integration v3, chunk
+    r1-far-skip-rollup").
+  - Goldens: the keys expected to move, each with its reason, are in the same section of requests/we-sim.md. None blessed.
   - To time at the build: `MapPolity` reads one `try_genesis_counts` per year, 999 in that window.
   - Also fixed in code, not built yet: replay skipped `Detached` rows with `died: true`, so a controller that left after
     the death of its person came back when the save was reopened without a closing snapshot. Every `Detached` row is a
     replayed input now (test `a_controlled_death_in_a_far_skip_is_reported_once_and_replayed`).
   - Also fixed in code, not built yet: `Engine::long_skip` refreshes the place graphs before its fold (test
     `a_fold_starts_with_the_homes_of_its_first_day`). A skip that folds can move if a home changed since the last
-    standard midnight; by reading, at most the `.y1` keys and the `.y1000` keys that start from them.
+    standard midnight. The `.y1` windows fold only on a planet with a very short day (requests/we-sim.md, same section).
 - OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.
   Debug == release is covered by the `default` and `release-goldens` stages of `scripts/check.sh`, which compare
   against the same json (checked by hand before; release-goldens passed through

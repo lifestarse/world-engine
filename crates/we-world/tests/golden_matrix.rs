@@ -2,8 +2,8 @@
 //! (seed, genesis, script) the world fingerprint after genesis, +1 day, +30 days, +1 year and a
 //! +1000-year long skip. Every window must have done something before its fingerprint counts: each
 //! names the subsystem events it has to contain (people act, weather days, birthdays, hazards, the
-//! folded skip), and somebody has to live in the home settlement at its end, so a golden can never pin a
-//! world in which nothing happened. The scripted scenes
+//! folded skip, the rolled-up years with their wars and cataclysms), and somebody has to live in the home
+//! settlement at its end, so a golden can never pin a world in which nothing happened. The scripted scenes
 //! (a fought scene and a controller's daily scene) are the scene goldens of `stage_env.rs`.
 //! Blessing: see `check_golden` in tests/common (WE_BLESS=1, WE_BLESS_ONLY, WE_BLESS_REASON).
 #![allow(clippy::unwrap_used)]
@@ -43,8 +43,9 @@ struct Window {
 }
 
 /// Runs `e` through `windows`, records `<name>.genesis` and `<name>.<label>` fingerprints into
-/// `out`, and checks that every window grew each of its needed counts and left somebody alive at home. Same inputs twice give the
-/// same fingerprints (the second engine is built by `make` again).
+/// `out`, and checks that every window grew each of its needed counts and left at least one living
+/// resident in the home settlement. Same inputs twice give the same fingerprints (the second engine is
+/// built by `make` again).
 fn scenario(
     out: &mut serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -114,10 +115,14 @@ fn golden_matrix() {
     // damaged places within the first month; seed 2 has cataclysm onsets from the first day and a
     // burning place within the year.
     // In the y1000 window the sites settle one timeline year after the other (ARCHITECTURE 7.2,
-    // `we_sim::daily`): a Rollup and a RolledUp row each, and the cataclysms that reach the site.
+    // `we_sim::daily`): a Rollup and a RolledUp row each, the wars of its country (polity tier,
+    // `sim.war_declared`) and the cataclysms that reach it (planetary tier, `hazard:cataclysm`).
     // Everybody who lived at the start dies in it; at its end a new generation of the roster lives in the
-    // home settlement (DECISIONS 26).
-    let planet_windows = |extra_d30: &'static [&'static str], extra_y1: &'static [&'static str]| {
+    // home settlement (DECISIONS 26). A seed that lacks a tier event is a finding to explain first (a
+    // country without neighbours has no wars), not a need to drop.
+    let planet_windows = |needs_d30: &'static [&'static str],
+                          needs_y1: &'static [&'static str],
+                          needs_y1000: &'static [&'static str]| {
         [
             Window {
                 label: "d1",
@@ -127,23 +132,17 @@ fn golden_matrix() {
             Window {
                 label: "d30",
                 span: d29(),
-                needs: extra_d30,
+                needs: needs_d30,
             },
             Window {
                 label: "y1",
                 span: Span::std_days(365 - 30),
-                needs: extra_y1,
+                needs: needs_y1,
             },
             Window {
                 label: "y1000",
                 span: Span::years(999).expect("999 years"),
-                needs: &[
-                    "world.long_skip",
-                    "sim.person_died",
-                    "sim.rollup",
-                    "sim.rolled_up",
-                    "hazard:cataclysm",
-                ],
+                needs: needs_y1000,
             },
         ]
     };
@@ -166,6 +165,14 @@ fn golden_matrix() {
                 "sim.weather",
                 "hazard:cataclysm",
             ],
+            &[
+                "world.long_skip",
+                "sim.person_died",
+                "sim.rollup",
+                "sim.rolled_up",
+                "sim.war_declared",
+                "hazard:cataclysm",
+            ],
         ),
     );
     scenario(
@@ -186,6 +193,14 @@ fn golden_matrix() {
                 "sim.birthday",
                 "hazard:cataclysm",
                 "hazard:place_burning",
+            ],
+            &[
+                "world.long_skip",
+                "sim.person_died",
+                "sim.rollup",
+                "sim.rolled_up",
+                "sim.war_declared",
+                "hazard:cataclysm",
             ],
         ),
     );

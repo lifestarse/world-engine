@@ -1492,9 +1492,17 @@ Rules:
   demotes every site to Background, and over more than `far_threshold` (default 5 years) to Statistical:
   only the polity and planetary tiers run; persons that matter are kept through ledger identities and
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
-  `Rollup` rows written for what was not simulated in detail). A Statistical site takes one step per
-  timeline year, at its last local midnight of the year (DECISIONS.md 26). At the end of a far skip a new
-  generation of residents fills the home settlement around the survivors (`genesis::RosterEpoch`).
+  `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 26):
+  * A Statistical site takes one step per timeline year, at its last local midnight of the year: natural deaths,
+    cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row.
+  * A Background site runs the daily pipeline off screen, with talks in place of the acts. Days older than the
+    catch-up horizon (`sim.max_catchup_days`, default 400, on a fixed grid counted from the epoch) are folded: a
+    folded day runs bodies (only of the hurt and the ill), talks and ties decay, hazards, economy and weather, and
+    logs its weather and hazard rows. Beyond `ROLLUP_EXACT_DAYS` (3660) days of one fold the economy is sampled and
+    only cataclysms run.
+  * At the end of a far skip the sites in focus first settle the days since their last yearly step as missed
+    days; then a new generation of residents fills the home settlement around the survivors
+    (`genesis::RosterEpoch`, saved in the snapshot, 10.2).
 
 ### 7.3 Level of detail
 
@@ -1515,6 +1523,8 @@ Rules:
   identity exists". Unobserved, unchanged materialised persons may be evicted (they re-derive identically).
 * **Promotion and demotion are events** (`world.lod_changed`). Demotion folds unsimulated detail into a
   ledger `Rollup`; promotion runs the closed-form catch-up (needs, money, age) from the person's cursor.
+  A Statistical site that comes back into focus settles its missed local days as off-screen days before anybody
+  new is materialised (`we_sim::daily::settle_missed`).
 * **Scenes open automatically** (w3 8.10) when fine resolution matters: hostile stances within mutual
   detection range, a body entering water, a pursuit, a death-risk hazard event at an Active site, or a
   controller asking for one. They close by the end rules of w3 3.17. Several scenes run at once if their
@@ -1788,7 +1798,8 @@ myworld/
   log/000001.jsonl     one canonical-JSON row per line: { seq, at, body, hash }   (segments of 64 MiB)
   snapshot.json        canonical JSON of Snapshot { format, seed, names_generator, spec, cfg, info,
                        roster: RosterEpoch, state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
-                       ended, acts_ext }   (acts_ext is absent while empty; the agenda is part of state)
+                       ended, acts_ext, places }   (acts_ext is absent while empty, places while the place graphs
+                       in use are those of the state; the agenda is part of state)
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model
   LOCK
