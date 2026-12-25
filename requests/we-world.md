@@ -222,7 +222,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   and needs a reviewed bless.
 - RESOLVED (not built): at a decision point of the daily mode the bodies of the person and of those at his place stand
   at the clock (`Engine::bodies_to_clock`; control.rs tests `who_is_asked_after_a_night_finds_the_bodies_at_the_clock`,
-  `a_taken_body_is_awake_whenever_it_is_asked`).
+  `a_taken_body_is_awake_whenever_it_is_asked`, `two_of_one_house_taken_at_night_are_both_awake`; DECISIONS.md 30).
 - OPEN: an observation away from a decision point still reads bodies at their last daily step (own needs and signs,
   and who is seen asleep): looking steps nothing.
 - RESOLVED (not built): who leaves a scene takes his captivity with him at once (`we_links::society::leave`, test

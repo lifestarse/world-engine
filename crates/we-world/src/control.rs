@@ -393,8 +393,9 @@ impl<S: EventStore> Engine<S> {
 
     /// Outside scenes a body stands at its last daily step. Before a controller is asked in the daily
     /// mode, his body and those of the people at his place are brought to the clock, so that what he
-    /// feels, sees and may do is of this minute. An observation itself never steps a body. True when
-    /// a body moved.
+    /// feels, sees and may do is of this minute. An observation itself never steps a body. An off-screen
+    /// night a driven person still lies in is broken off here, also when his body already stands at the
+    /// clock (DECISIONS.md 30). True when a body moved.
     pub(crate) fn bodies_to_clock(&mut self) -> bool {
         let now = self.st.now;
         let mut behind: BTreeSet<PersonId> = BTreeSet::new();
@@ -420,7 +421,8 @@ impl<S: EventStore> Engine<S> {
             else {
                 continue;
             };
-            self.catch_up(pid, now);
+            let evs = we_sim::daily::bring_to_decision(&mut self.st, &self.or, pid, now);
+            self.log_sim(evs);
             // A body that cannot be stepped (dead, without a site) stays where it was.
             moved |= self.st.people.get(pid).is_some_and(|p| p.cursor != cursor);
         }
@@ -1088,6 +1090,56 @@ mod tests {
             assert_eq!(e.waiting(), vec![c]);
             assert!(!body(&e, head).asleep(), "asked asleep at {:?}", e.now());
         }
+        let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+        let again = Engine::open(e.into_store(), None).expect("the save opens");
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
+    }
+
+    /// Two of one place are taken one after the other in the night. The first look brings the second to
+    /// the clock as a bystander, asleep; taken at that same instant, he too is awake when he is asked.
+    #[test]
+    fn two_of_one_house_taken_at_night_are_both_awake() {
+        let mut spec: we_contracts::genesis::GenesisSpec =
+            serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 6;
+        let mut e = Engine::genesis(WorldSeed(85), &spec, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis");
+        let (head, home) = (e.info().head.expect("a head"), e.info().home_site);
+        // Unwatched, the site is Background: nobody acts there, and everybody sleeps the off-screen night.
+        e.watch(home, false).expect("unwatch");
+        let second = e
+            .candidates(&BodyFilter { site: Some(home), ..BodyFilter::default() })
+            .into_iter()
+            .map(|x| x.person)
+            .find(|p| *p != head)
+            .expect("a second person");
+        // Three in the morning, local time, of a later day.
+        let t = e.st.clock_of(head).local(e.now());
+        let day = i64::from(t.day_minutes);
+        let to_three = (180 - i64::from(t.minute)).rem_euclid(day) + day;
+        e.run_until_decision(Span::minutes(to_three)).expect("run");
+        assert_eq!(e.st.clock_of(head).local(e.now()).minute, 180);
+        // No input puts him there: the snapshot of `close` keeps it.
+        let place = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(second), place));
+        e.close().expect("snapshot");
+        for who in [head, second] {
+            assert!(e.st.people.get(who).expect("a person").cursor < e.now(), "{who:?}");
+        }
+
+        let c1 = e.attach(head, ControlMode::External).expect("attach");
+        assert!(!body(&e, head).asleep());
+        assert!(body(&e, second).asleep(), "nobody drives him yet");
+        assert_eq!(e.st.people.get(second).expect("the second").cursor, e.now());
+
+        let c2 = e.attach(second, ControlMode::External).expect("attach");
+        assert!(!body(&e, second).asleep());
+        assert_eq!(e.waiting(), vec![c1, c2]);
+        let obs = e.observe(c2).expect("observation");
+        assert!(obs.me.speech_syllables.is_some_and(|n| n > 0), "{:?}", obs.me);
+
+        // The run commits the rows since the snapshot.
+        e.run_until_decision(Span::ZERO).expect("run");
         let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
         let again = Engine::open(e.into_store(), None).expect("the save opens");
         assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));

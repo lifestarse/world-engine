@@ -537,9 +537,8 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
-    /// Steps the body of a person outside scenes to `now`, where it otherwise stands at its last daily
-    /// step, with the sleep, needs and drink of that minute: of one who enters a scene, and of one who
-    /// is asked in the daily mode and those he sees there (`bodies_to_clock`).
+    /// Steps the body of a person of the cast of a scene that opens to `now`, where it otherwise stands
+    /// at its last daily step, with the sleep, needs and drink of that minute.
     pub(crate) fn catch_up(&mut self, pid: PersonId, now: Instant) {
         let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
         self.log_sim(evs);
