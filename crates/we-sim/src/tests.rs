@@ -386,6 +386,28 @@ fn house_fire_displaces_the_household_once() {
     assert_eq!(ev, ev2);
 }
 
+/// A rumour nobody could learn is not lost in silence, and a kind without a fact key is not
+/// marked as told.
+#[test]
+fn a_rumour_that_is_not_learned_is_a_gap() {
+    let or = oracles(false);
+    let (mut st, _) = world(44, &or);
+    let (day, at) = (we_core::time::LocalDay(3), st.now);
+    let is_gap = |e: &SimEvent| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.wide.rumor:"));
+    let ev = crate::wide::rumor(&mut st, site_a(), "Not a key!", day, 0.6, at);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(ev.iter().all(is_gap), "{ev:?}");
+    assert!(st.site(site_a()).expect("a").wide.told.is_empty());
+    // An importance outside 0..1 is refused by every ledger.
+    let ev = crate::wide::rumor(&mut st, site_a(), "flood", day, 2.0, at);
+    assert!(!ev.is_empty());
+    assert_eq!(ev.len(), st.residents(site_a()).len(), "{ev:?}");
+    assert!(ev.iter().all(is_gap), "{ev:?}");
+    // A good one is told without a word, and once.
+    assert!(crate::wide::rumor(&mut st, site_a(), "storm", day, 0.6, at).is_empty());
+    assert_eq!(st.site(site_a()).expect("a").wide.told.len(), 2);
+}
+
 /// Weather with hourly detail for the local hazard stepper: dry hot afternoons with storms.
 pub(crate) struct Stormy;
 impl WeatherOracle for Stormy {

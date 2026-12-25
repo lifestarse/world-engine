@@ -307,7 +307,11 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
             c.ext.displaced = displaced;
         }
         if let Some(pl) = place {
-            let _ = st.whereabouts.place(ActorId::Person(who), pl, None, None);
+            // The id of a newborn is new, so a row it already has is a fault: the row stands and
+            // the refusal is a gap.
+            if let Err(e) = st.whereabouts.place(ActorId::Person(who), pl, None, None) {
+                out.extend(st.gap("sim.vital.place", format!("{who:?}:{e}")));
+            }
         }
         out.push(SimEvent::PersonBorn { who, mother, father: Some(father), site, sex, name });
         out.extend(name_gap);
@@ -403,7 +407,68 @@ mod tests {
     use super::*;
     use crate::tests::{oracles, site_a, world};
     use std::sync::Arc;
+    use we_core::id::PlaceId;
     use we_names::{Convention, LanguageId, MarriageRule, NameKey, NameKind, NameService, NamesSettings, ParentName, PartRole, PersonNameRequest, SurnameRule};
+
+    /// Runs a birth day of the couple of site a, the mother at place 1, and returns the state, the
+    /// child and the events. The site speaks the base language `lang`. With `taken` the child's id
+    /// already has a row at that place.
+    fn a_birth(or: &WorldOracles, lang: u32, taken: Option<PlaceId>) -> (WorldState, PersonId, Vec<SimEvent>) {
+        let (mut st, ids) = world(46, or);
+        st.sites.get_mut(site_a()).expect("a").name_lang = Some(lang);
+        let (father, mother) = (ids[0], ids[1]);
+        for (p, sex, rel, head) in [(father, Sex::Male, Relation::Head, None), (mother, Sex::Female, Relation::Wife, Some(father))] {
+            let c = &mut st.people.get_mut(p).expect("p").core;
+            (c.sex, c.relation, c.head) = (Some(sex), Some(rel), head);
+        }
+        st.whereabouts.place(ActorId::Person(mother), PlaceId(1), None, None).expect("mother placed");
+        let day_min = st.sites.get(site_a()).expect("a").day_min;
+        let p_day = BIRTHS_PER_WOMAN_YEAR * f64::from(day_min) / MINUTES_PER_YEAR as f64;
+        let day = (0..200_000i64).find(|d| stream(st.seed, D_VITAL).sub(mother).sub(*d).unit("birth") < p_day).expect("a birth day");
+        let child = crate::det::person_id(st.seed, &format!("born.{}.{day}", mother.0));
+        if let Some(pl) = taken {
+            st.whereabouts.place(ActorId::Person(child), pl, None, None).expect("row of the child's id");
+        }
+        let at = st.now;
+        let ev = births(&mut st, or, site_a(), LocalDay(day), at);
+        assert!(ev.iter().any(|e| matches!(e, SimEvent::PersonBorn { who, .. } if *who == child)), "{ev:?}");
+        (st, child, ev)
+    }
+
+    fn gaps(ev: &[SimEvent], code: &str, child: PersonId) -> usize {
+        let prefix = format!("{code}:{child:?}:");
+        ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if code.starts_with(&prefix))).count()
+    }
+
+    /// C6: a newborn is where its mother is; when the registry refuses the placement the refusal
+    /// is a gap that names the child (it used to vanish), and the row it already had stands.
+    #[test]
+    fn c6_a_refused_placement_of_a_newborn_is_a_gap() {
+        let (st, child, ev) = a_birth(&oracles(false), 0, None);
+        assert_eq!(st.whereabouts.place_of(ActorId::Person(child)), Some(PlaceId(1)));
+        assert_eq!(gaps(&ev, "sim.vital.place", child), 0, "{ev:?}");
+        let (st, child, ev) = a_birth(&oracles(false), 0, Some(PlaceId(2)));
+        assert_eq!(gaps(&ev, "sim.vital.place", child), 1, "{ev:?}");
+        assert_eq!(st.whereabouts.place_of(ActorId::Person(child)), Some(PlaceId(2)));
+    }
+
+    /// A newborn the names service refuses is born nameless, and a gap names the child and the
+    /// cause (the refusal used to vanish).
+    #[test]
+    fn a_refused_name_of_a_newborn_is_a_gap() {
+        let name_of = |ev: &[SimEvent], child: PersonId| ev.iter().find_map(|e| match e { SimEvent::PersonBorn { who, name, .. } if *who == child => Some(name.clone()), _ => None }).expect("born");
+        let named = |or: &WorldOracles, lang: u32| {
+            let (st, child, ev) = a_birth(or, lang, None);
+            let name = st.people.get(child).expect("child").core.name.clone();
+            assert_eq!(name_of(&ev, child), name, "{lang}");
+            assert_eq!(gaps(&ev, NAME_GAP, child), usize::from(name.is_none()), "{lang}: {ev:?}");
+            name.is_some()
+        };
+        assert!(named(&oracles(false), 0));
+        // One syllable of at most two phonemes in one attempt: most languages have no such name.
+        let tight = oracles_named(NamesSettings { max_syllables: 1, max_phonemes: 2, attempts: 1, ..NamesSettings::default() });
+        assert!(!(0..40).all(|lang| named(&tight, lang)));
+    }
 
     /// Oracles whose names service has these settings.
     fn oracles_named(settings: NamesSettings) -> WorldOracles {

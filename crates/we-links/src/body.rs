@@ -24,12 +24,13 @@ pub const FED_SHARE: f64 = 0.8;
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BodyScene {
     /// Wounds already seen per actor (new wounds raise fear once); the ones an actor comes in with
-    /// are noted by [`note_wounds`].
+    /// are noted by [`join`].
     #[serde(with = "we_contracts::validate::pairs")]
     pub seen: BTreeMap<ActorId, usize>,
     /// Body clock: world minute at scene start (w2 3.10 scene_start).
     pub clock_min: i64,
-    /// Minutes each sleeper had been asleep at scene start (sleep phase for waking).
+    /// Minutes each sleeper had been asleep at scene start (sleep phase for waking), read from the
+    /// body by `population::load_sleep`; negative for a person who fell asleep after the start.
     #[serde(with = "we_contracts::validate::pairs")]
     pub asleep_min: BTreeMap<ActorId, f64>,
     /// Counter of wake rolls (key "wake:{actor}:{seconds}:{counter}").
@@ -43,9 +44,12 @@ pub fn needs_pain(n: &crate::scene::NeedsSnap) -> f64 {
     0.3 * x * x
 }
 
-/// Sheet sleep level 0..3 from the sleep debt, h (one level per 8 h of debt) // [unverified]
+/// Sleep level 0..5 of s06 3.2 from the sleep debt: 16 h (a normal waking span) plus the debt, against
+/// the thresholds of we-body on a 24 h day (the debt is already in such hours). It holds for a sleeper
+/// too, who still owes the debt: s06 3.21 raises his wake threshold by it (DECISIONS.md 33).
 pub fn sleep_level(n: Option<&crate::scene::NeedsSnap>) -> u8 {
-    n.map_or(0, |n| (n.sleep_debt_h / 8.0).floor().clamp(0.0, 3.0) as u8)
+    use we_body::needs::{sleep_level_of, EARTH_DAY_MIN, NORM_WAKE};
+    n.map_or(0, |n| sleep_level_of(n.sleep_debt_h * 60.0 + NORM_WAKE, EARTH_DAY_MIN))
 }
 
 fn params() -> &'static we_body::params::BodyParams {
@@ -53,30 +57,23 @@ fn params() -> &'static we_body::params::BodyParams {
     P.get_or_init(we_body::params::BodyParams::default)
 }
 
-/// Scene start (w2 3.10): the body clock, and the needs from the world noted into pain. A body
-/// without needs is a gap (once per actor), never a default.
-pub fn note_needs(s: &mut Scene) {
-    s.body.clock_min = s.minute;
-    let ids: Vec<ActorId> = s.actors.keys().copied().collect();
-    for a in ids {
-        let Some(x) = s.actor_mut(a) else { continue };
-        if x.beast.is_some() {
-            continue;
-        }
-        match x.needs.clone() {
-            Some(n) => x.pain = x.pain.max(needs_pain(&n)),
-            None => s.gap(LinkId::Body, "body.no_needs", a),
-        }
+/// An actor joins the scene, at its start or later (w2 3.10): his needs are noted into pain, and the
+/// wounds he brings are known, so only a wound taken in the scene is feared as a new one
+/// ([`fear_step`]). A body without needs is a gap (once per actor), never a default; a beast has none.
+/// Scene start does it for the cast; a host that puts an actor into a running scene calls it right
+/// after the insertion.
+pub fn join(s: &mut Scene, a: ActorId) {
+    let Some(x) = s.actor_mut(a) else { return };
+    let wounds = x.sheet.wounds.len();
+    let floor = x.needs.as_ref().map(needs_pain);
+    let beast = x.beast.is_some();
+    if let (false, Some(f)) = (beast, floor) {
+        x.pain = x.pain.max(f);
     }
-}
-
-/// The wounds an actor brings into the scene are old: they are noted as seen, so only a wound taken
-/// in the scene is feared as a new one ([`fear_step`]). Scene start does it for the cast; a host that
-/// puts an actor into a running scene calls it right after the insertion.
-pub fn note_wounds(s: &mut Scene, a: ActorId) {
-    if let Some(n) = s.actor(a).map(|x| x.sheet.wounds.len()) {
-        s.body.seen.insert(a, n);
+    if !beast && floor.is_none() {
+        s.gap(LinkId::Body, "body.no_needs", a);
     }
+    s.body.seen.insert(a, wounds);
 }
 
 /// The wake function for perception (w2 3.10 wake_fn): a sound of 'level_db' at the sleeper against
@@ -305,10 +302,10 @@ impl Link for BodyLink {
     fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> LinkResult<()> {
         let asleep_min = std::mem::take(&mut s.body.asleep_min);
         s.body = BodyScene { asleep_min, ..Default::default() };
-        note_needs(s);
+        s.body.clock_min = s.minute;
         let ids: Vec<ActorId> = s.actors.keys().copied().collect();
         for a in ids {
-            note_wounds(s, a);
+            join(s, a);
         }
         Ok(())
     }
@@ -352,7 +349,7 @@ mod tests {
         let came: Vec<ActorId> = (0..30u64).map(|i| add(&mut s, i + 2, 1.0 + (i % 10) as f64, 2.0 + (i / 10) as f64)).collect();
         for a in &came {
             hurt(&mut s, *a, 1);
-            note_wounds(&mut s, *a);
+            join(&mut s, *a);
         }
         assert!(came.iter().all(|a| s.body.seen.get(a) == Some(&1)), "{:?}", s.body.seen);
         assert!(fear_step(&mut s).is_empty(), "no new wound, no fear");

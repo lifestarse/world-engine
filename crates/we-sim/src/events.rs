@@ -1,6 +1,6 @@
 //! Events returned by every mutator of we-sim (w1 4.2). The record is the audit trail.
 use serde::{Deserialize, Serialize};
-use we_contracts::actions::Cost;
+use we_contracts::actions::{Cost, TargetRef};
 use we_contracts::effect::Effect;
 use we_contracts::keys::{PolityId, VerbKey};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
@@ -12,8 +12,29 @@ use we_core::time::{Instant, LocalDay};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SimEvent {
-    /// One judged and executed action (w1 3.7.1 step 10). Refusals are never logged.
-    Action { n: u64, actor: ActorId, verb: VerbKey, key: String, done: bool, code: Option<String>, cost: Cost, degree: Option<Degree>, start: Instant, end: Instant, forced: bool },
+    /// One judged and executed action (w1 3.7.1 step 10). Refusals are never logged. `check` is the
+    /// record of its roll, the same value as `Outcome::check` (skill, degree, and for a contest
+    /// versus_degree and won); None for a verb without a check. `target` is the request's target.
+    /// `versus` is the opponent of a contest, whatever its outcome; None for any other verb.
+    Action {
+        n: u64,
+        actor: ActorId,
+        verb: VerbKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<TargetRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        versus: Option<ActorId>,
+        key: String,
+        done: bool,
+        code: Option<String>,
+        cost: Cost,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<we_contracts::simple::SimpleMap>,
+        degree: Option<Degree>,
+        start: Instant,
+        end: Instant,
+        forced: bool,
+    },
     /// A person died (w1 3.4).
     PersonDied { who: PersonId, at: Instant, cause: String },
     /// A person caught an illness from people in the same place at the daily tick (w1 3.15 d).
@@ -228,6 +249,46 @@ pub fn emit_all(sink: &mut dyn FnMut(we_core::event::Event), evs: &[SimEvent], a
                     sink(e);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::event::Scope;
+
+    fn action(verb: &str, target: Option<TargetRef>, versus: Option<ActorId>) -> SimEvent {
+        SimEvent::Action {
+            n: 1,
+            actor: ActorId::Person(PersonId(1)),
+            verb: VerbKey::new(verb).expect("verb"),
+            target,
+            versus,
+            key: String::new(),
+            done: false,
+            code: None,
+            cost: Cost::minutes(1),
+            check: None,
+            degree: None,
+            start: Instant::at_minute(5),
+            end: Instant::at_minute(6),
+            forced: false,
+        }
+    }
+
+    /// w1 3.7.1 step 10: the logged row names the target and the opponent. A row without them has
+    /// neither key and still decodes, as do rows written before the fields existed.
+    #[test]
+    fn an_action_row_names_its_target_and_opponent() {
+        let other = ActorId::Person(PersonId(2));
+        let at = Instant::at_minute(6);
+        for (ev, named) in [(action("wrestle", Some(TargetRef::Actor(other)), Some(other)), true), (action("sleep", None, None), false)] {
+            let e = to_event(&ev, at, None, Scope::World).expect("event");
+            let row = e.body.get("action").expect("action row");
+            assert_eq!(row.get("target").is_some(), named, "{row}");
+            assert_eq!(row.get("versus").is_some(), named, "{row}");
+            assert_eq!(e.decode::<SimEvent>().expect("decode"), Some(ev));
         }
     }
 }

@@ -1764,7 +1764,6 @@ mod tests {
 
     #[test]
     fn grow_to_ages_the_reserves_and_the_physical_body() {
-        let p = BodyParams::default();
         // a two-year-old one year on: taller, heavier, a higher BMR and water norm
         let mut kid = person(8, 2.0, Sex::Male, 1440.0);
         let r0 = kid.needs.reserves.clone();
@@ -1794,7 +1793,6 @@ mod tests {
         assert!((a0.bmr() - a.bmr() - 5.0).abs() < 1e-9);
         assert_eq!(man.phys.mass_kg, a.kg);
         assert_eq!(man.profile.kg, a.kg);
-        let _ = p;
     }
 
     #[test]

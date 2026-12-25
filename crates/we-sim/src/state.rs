@@ -33,8 +33,10 @@ use we_mind::{Econ, MindState, ObligationStore, TieBook};
 /// `WorldState::attached`, so a format-1 state with traces cannot be read and a format-1 reader would lose the open
 /// entity states and what is attached. 3: `SiteState.hazard_site` carries the required `Site.t_cold_c` and a displaced
 /// person the home place it lost (`Displaced.home`), so a format-2 state with a hazard site cannot be read
-/// (DECISIONS 29).
-pub const SAVE_FORMAT: u32 = 3;
+/// (DECISIONS 29). 4: `PlanExt` lost the counters `ate_kcal` and `drank_ml`, which an older save would drop in
+/// silence, and the checks and contests of acts roll under `we_checks::resolve::act_key`, so a world continued from
+/// an older save would get other dice than the build that wrote it.
+pub const SAVE_FORMAT: u32 = 4;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
 
@@ -179,17 +181,16 @@ pub struct PlanExt {
     pub last_meal: i64,
     pub last_drink: i64,
     pub woke: i64,
+    /// End, in minutes of the body's clock, of the last sleep the off-screen day gave this person
+    /// (`daily::live_until`). Only that sleep is broken off when a controller is asked (DECISIONS.md 35).
+    #[serde(default)]
+    pub night_until: Option<f64>,
     pub last_wash: i64,
     pub last_talk: i64,
     /// End of the last action this person performed (w1 3.15 `onscreen_m`).
     pub onscreen: Option<Instant>,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,
-    /// Energy (kcal) and water (ml) taken through actions since the last body step.
-    #[serde(default)]
-    pub ate_kcal: i64,
-    #[serde(default)]
-    pub drank_ml: i64,
     /// Minutes of the day covered by actions that reported MET-minutes (`met_min`), so the
     /// body step can fill the rest of the span with the resting baseline (1 MET) instead of
     /// counting the baseline twice.
@@ -706,6 +707,22 @@ mod save_format_tests {
     use we_contracts::effect::TraceKind;
     use we_contracts::keys::TraceKey;
     use we_contracts::scales::Channel;
+
+    /// A save of format 1 or 3 (`PlanExt` with the intake counters, act dice under the old key) still
+    /// decodes, so only its number can refuse it.
+    #[test]
+    fn an_older_save_is_refused_by_its_format() {
+        let st = WorldState::new(WorldSeed(7), Instant::at_minute(0));
+        let bytes = st.snapshot().expect("snapshot");
+        let back = WorldState::restore(&bytes).expect("this build's own format");
+        assert_eq!(back.snapshot().expect("snapshot"), bytes);
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        for format in [1, 3] {
+            old["format"] = format.into();
+            let old = serde_json::to_vec(&old).expect("bytes");
+            assert_eq!(WorldState::restore(&old).err(), Some(SimError::Snapshot(format!("format {format} is not {SAVE_FORMAT}"))));
+        }
+    }
 
     fn refusal(state: &serde_json::Value) -> String {
         match WorldState::restore(&serde_json::to_vec(state).expect("bytes")) {

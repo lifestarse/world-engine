@@ -1,8 +1,8 @@
 # Requests from we-perception (wave 2)
 
 1. **we-contracts: `FactValue::Blurred`** (or `FactValue::Unclear`). A ledger value can decay into
-   "something, I no longer recall what" (s08 3.3 distortion of strings). The port's KnowledgeView now
-   maps it to `FactValue::Text("")`, which can't be told apart from a real empty string.
+   "something, I no longer recall what" (s08 3.3 distortion of strings). DONE: `FactValue::Blurred`
+   exists in we-contracts control.rs, and `knowledge::port::fact_value` maps `Value::Blurred` to it.
 2. **we-contracts: `PerceptFlag::Stale`**. Attention carry-over (s08 3.14, fix B12) marks percepts
    of sources that are no longer present. we-perception keeps this in `senses::attention::Noticed.stale`
    because the flag scale has no such value. With the flag, renderers could read it straight off the Percept.

@@ -209,6 +209,9 @@ impl<S: EventStore> Engine<S> {
     /// Returns (done, minutes, verb). The act runs outside the scenes, but it can take a thing one of
     /// them has a copy of (off its floor, or carried out by one who left): every open scene is
     /// brought in step (`with_open_gear`), as `item_reach` trusts that copy.
+    ///
+    /// The act is judged by the body of this minute: at a decision point of the daily mode it has been
+    /// brought to the clock (`bodies_to_clock`).
     pub(crate) fn dispatch_free(
         &mut self,
         c: ControllerId,
@@ -249,7 +252,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(b) = self.st.people.get(person).and_then(|p| p.body.as_ref()) {
             let ctx = self.st.step_ctx(person, now);
             let nv = b.needs_view(&ctx, &self.or.body);
-            act.body.pain = crate::observe::pain01(b.pain);
+            act.body.pain = we_body::pain::pain01(b.pain);
             act.body.asleep = b.asleep();
             act.body.conscious = b.vit.alive && b.vit.conscious();
             act.body.posture = coarse_posture(b.posture, b.water.in_water);
@@ -296,10 +299,15 @@ impl<S: EventStore> Engine<S> {
                 act.place.wind = !act.place.indoors && w.wind_m_s >= WINDY_M_S;
             }
         }
-        if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
-            for (k, v) in &sheet.memory.skills {
-                act.skills.insert(*k, f64::from(*v));
+        match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
+            Ok(Some(sheet)) => {
+                for (k, v) in &sheet.memory.skills {
+                    act.skills.insert(*k, f64::from(*v));
+                }
             }
+            // Nobody, or a person without a body: no skills to read.
+            Ok(None) => {}
+            Err(e) => self.no_sheet(person, &e),
         }
         let mut bad = Vec::new();
         for it in self.st.items.on(actor) {
@@ -322,6 +330,13 @@ impl<S: EventStore> Engine<S> {
         facts
     }
 
+    /// A person whose stored data make no character sheet: a gap, once per person. His act is
+    /// judged without skills.
+    fn no_sheet(&mut self, person: PersonId, e: &we_sim::SimError) {
+        let ev = we_sim::action::sheet_gap(&mut self.st, person, e);
+        self.log_sim(ev.into_iter().collect());
+    }
+
     /// The free act of a person, inside a scene when `scene` is given (w3 3.12 step 4 "free
     /// act"): the step length bounds the act, the scene cast are its observers (with the levels
     /// at which each perceives the actor this moment) and an actor out of arm's reach is not in
@@ -340,7 +355,6 @@ impl<S: EventStore> Engine<S> {
             done: false,
             going: false,
             minutes: 1,
-            seconds: 0.0,
             verb,
         };
         // The registry of the engine (built once, ACTS-10); the Arc keeps it borrowable while
@@ -449,8 +463,12 @@ impl<S: EventStore> Engine<S> {
             scene.map(|r| r.spec.step_seconds()),
         );
         let mut sheets = BTreeMap::new();
-        if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
-            sheets.insert(actor, sheet);
+        match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
+            Ok(Some(sheet)) => {
+                sheets.insert(actor, sheet);
+            }
+            Ok(None) => {}
+            Err(e) => self.no_sheet(person, &e),
         }
         let roller = we_acts::system::SheetRoller {
             judge: &self.or.judge,
@@ -484,8 +502,9 @@ impl<S: EventStore> Engine<S> {
                 self.acts_ext.staged_procs.insert(pid);
             }
         }
+        let end = act_end(&report.contract, actor, now);
         let contract = typed::food_contract(&af.cls, residue_makes, &report.contract);
-        self.apply_act_contract(&contract, residue_makes, now, "world.dispatch.effects");
+        self.apply_act_contract(&contract, residue_makes, end, "world.dispatch.effects");
         self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
@@ -508,14 +527,19 @@ impl<S: EventStore> Engine<S> {
             done,
             going,
             minutes,
-            seconds: if seconds.is_finite() {
-                seconds.max(0.0)
-            } else {
-                0.0
-            },
             verb,
         }
     }
+}
+
+/// When what `contract` reports of `who` from `from` on is over: its Time effect says how long the act, or
+/// the reported tick of a long act, took. A long act that only starts, or is broken off, has none.
+fn act_end(contract: &[we_contracts::effect::Effect], who: ActorId, from: Instant) -> Instant {
+    let spent = contract.iter().rev().find_map(|e| match e {
+        we_contracts::effect::Effect::Time { who: w, spent } if *w == who => Some(*spent),
+        _ => None,
+    });
+    from.saturating_add(spent.unwrap_or(we_core::time::Span::ZERO))
 }
 
 /// The act facts of a thing from its item record (s11 3.8): the spec is its word, the props are the
@@ -700,7 +724,8 @@ impl<S: EventStore> Engine<S> {
     /// silently kept or dropped. The made records are taken out, so the store stays bounded.
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
     /// with their mass and food state; its `ItemMade` effects are not applied a second time, and
-    /// they still account for the made records.
+    /// they still account for the made records. `at` is the end of the act or of the reported tick
+    /// (`act_end`), as `we_sim::apply_effects` expects of a batch with a Time effect.
     ///
     /// `Effect::Trace` is left out for every caller: the acts store that lowered the contract has
     /// already committed the same traces (`ActsStore`: an act done at once, a finished and an
@@ -975,7 +1000,9 @@ impl<S: EventStore> Engine<S> {
             Some(p) => typed::food_contract(&p.plan.frame.cls, staged, &rep.contract),
             None => rep.contract.clone(),
         };
-        self.apply_late_contract(&contract, staged, at, code);
+        // The contract lands at the end of the reported tick (`act_end`), as that of an act at once.
+        let end = act_end(&contract, rep.actor, at);
+        self.apply_late_contract(&contract, staged, end, code);
         self.route_late(rep, staged, facts, at);
         self.emit_long_act(rep);
     }
@@ -1139,8 +1166,6 @@ pub(crate) struct FreeRun {
     pub going: bool,
     /// Whole minutes charged (at least 1).
     pub minutes: i64,
-    /// Seconds the act takes (0 when unknown).
-    pub seconds: f64,
     pub verb: String,
 }
 
@@ -1312,6 +1337,32 @@ mod tests {
         );
     }
 
+    /// A person whose stored data make no sheet acts without skills, and that is reported, once.
+    #[test]
+    fn a_free_act_without_a_sheet_is_a_gap() {
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let job = serde_json::from_value(serde_json::json!({
+            "person": who,
+            "occupation": "clerk",
+            "hirer": we_contracts::effect::Party::World,
+            "wage": 0,
+            "period_days": 7,
+            "paid_to": 0,
+            "state": "employed",
+            "years": -1.0
+        }))
+        .unwrap();
+        e.st.people.get_mut(who).unwrap().econ.job = Some(job);
+        let gaps = |e: &Engine<we_core::record::MemStore>| {
+            e.st.gaps.seen().filter(|(code, _)| code.as_str() == "sim.action.sheet").count()
+        };
+        assert_eq!(gaps(&e), 0);
+        use we_contracts::scales::Role;
+        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+        e.dispatch_free(c, who, &cut);
+        assert_eq!(gaps(&e), 1);
+    }
+
     #[test]
     fn a_carried_thing_keeps_its_owner_and_eating_it_is_theft() {
         // s11 3.5: grasping or eating a thing owned by another (not mine) is Stole with that owner
@@ -1369,6 +1420,57 @@ mod tests {
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
         let (done, _, _) = e.dispatch_free(c, who, &eat);
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
+
+    /// w1 3.10: a free act of the daily mode keeps him on screen until it ends, as every verb does.
+    #[test]
+    fn a_free_act_keeps_him_on_screen_until_it_ends() {
+        use we_contracts::scales::Role;
+        use we_core::time::Span;
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let now = e.st.now;
+        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+        let (done, _, _) = e.dispatch_free(c, who, &cut);
+        assert!(done, "cut bread with knife: gaps {:?}", e.st.gaps);
+        let seconds = e.st.acts.log.last().expect("the act is logged").seconds;
+        assert!(seconds > 0.0);
+        let spent = Span::from_seconds_f64(seconds).unwrap();
+        assert_eq!(e.st.people.get(who).unwrap().ext.onscreen, Some(now.saturating_add(spent)));
+    }
+
+    /// Who went to bed at ten in the evening acts at six in the morning. The daily step at midnight
+    /// left his body inside the sleep, and nothing steps it again before the next midnight: judged
+    /// by that body, every free act of the day was refused as one of a sleeper (BodyDown).
+    #[test]
+    fn a_free_act_after_a_night_of_sleep_is_not_refused_as_asleep() {
+        use we_contracts::actions::ActionRequest;
+        use we_contracts::keys::VerbKey;
+        use we_core::time::Span;
+        let (mut e, c, who, _, _, _) = bread_and_knife(78);
+        let clock = e.st.clock_of(who);
+        // He idles until two hours before his local midnight and goes to bed as the menu row does.
+        let t = clock.local(e.st.now);
+        let idle = (i64::from(t.day_minutes) - 120 - i64::from(t.minute)).rem_euclid(i64::from(t.day_minutes));
+        e.wait(c, Span::minutes(idle.max(1))).unwrap();
+        assert_eq!(e.run_until_decision(Span::std_days(2)).unwrap().waiting, vec![c]);
+        let bed = e.st.now;
+        let sleep = ActionRequest::new(ActorId::Person(who), VerbKey::new("sleep").unwrap());
+        let mut exec = we_sim::ports::LocalExecutor;
+        let (out, _) = we_sim::action::run(&mut e.st, &e.or, &mut exec, &sleep, Some(bed));
+        assert!(out.done, "{:?}", out.verdict);
+        e.busy(who, i64::from(out.cost.minutes));
+        assert_eq!(e.run_until_decision(Span::std_days(1)).unwrap().waiting, vec![c]);
+        let now = e.st.now;
+        assert_eq!(now, bed.saturating_add(Span::minutes(i64::from(out.cost.minutes))));
+        assert!(clock.local(now).day > clock.local(bed).day, "the night crossed midnight");
+
+        e.dispatch_free(c, who, &frame("play_art_faith.relax_muse", &[]));
+        let row = e.st.acts.log.last().expect("the act is logged");
+        assert_eq!(row.class.as_str(), "play_art_faith.relax_muse");
+        assert!(row.refusal.is_none(), "{row:?}");
+        let p = e.st.people.get(who).unwrap();
+        assert_eq!(p.cursor, now, "the body lived up to the act");
+        assert!(!p.body.as_ref().unwrap().asleep());
     }
 
     /// The acts store lays the traces of an act itself (s11 3.11): the contract of the same act
@@ -2170,6 +2272,17 @@ mod long_act_tests {
         e.submit(c[1], Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
     }
 
+    /// A tick of a long act ends with the moment it ran in, and he is on screen until then (w1 3.10).
+    #[test]
+    fn a_long_act_keeps_him_on_screen_to_the_end_of_the_moment() {
+        let (mut e, c, p, id) = scene(63);
+        let at = e.scenes[&id].next_time();
+        start(&mut e, c, p);
+        assert_eq!(e.scenes[&id].scene.moment, 1);
+        let end = at.saturating_add(Span::seconds(20));
+        assert_eq!(e.st.people.get(p[1]).unwrap().ext.onscreen, Some(end));
+    }
+
     #[test]
     fn an_actor_who_can_no_longer_act_breaks_off_his_long_act() {
         let (mut e, c, p, id) = scene(63);
@@ -2215,7 +2328,53 @@ mod long_act_tests {
     fn leaving_by_schedule_breaks_off_the_long_act() {
         let (mut e, c, p, id) = scene(63);
         start(&mut e, c, p);
-        // p1 is a second whose shift is due at the next moment, somewhere else.
+        shift_due(&mut e, p, id);
+        go_on(&mut e, c);
+        assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
+        assert_eq!(
+            ends(&e, p[1]),
+            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Schedule)]
+        );
+        assert!(e.st.acts.processes.is_empty());
+    }
+
+    /// Who leaves the scene takes his captivity as it stands with him at once: one taken in the
+    /// scene is a captive of the world, one set free in it is none, also after the scene's end.
+    #[test]
+    fn a_leaver_takes_his_captivity_as_it_stands_with_him() {
+        use we_links::society::{Captive, CaptiveState};
+        for taken in [true, false] {
+            let (mut e, c, p, id) = scene(63);
+            let me = ActorId::Person(p[1]);
+            let held = Captive {
+                captor: ActorId::Person(p[0]),
+                state: CaptiveState::Accepted,
+                since_min: 0,
+                bound: false,
+                disarmed: false,
+                guarded_by: None,
+            };
+            if taken {
+                let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+                s.society.captives.insert(me, held.clone());
+            } else {
+                // Brought in as a captive, released here: the scene no longer has him.
+                e.link.captives.insert(me, held.clone());
+            }
+            shift_due(&mut e, p, id);
+            for x in c {
+                e.submit(x, Intent::wait()).unwrap();
+            }
+            assert_eq!(ends(&e, p[1]), vec![format!("left:{:?}", LeftReason::Schedule)]);
+            let want = taken.then_some(&held);
+            assert_eq!(e.link.captives.get(&me), want, "taken {taken}: as he leaves");
+            e.close_scene(id, "test", None).unwrap();
+            assert_eq!(e.link.captives.get(&me), want, "taken {taken}: after the scene");
+        }
+    }
+
+    /// p1 is a second whose shift is due at the next moment, somewhere else.
+    fn shift_due(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId) {
         e.scenes.get_mut(&id).unwrap().spec.cast[1].tier = CastTier::Second;
         let at = e.scenes[&id].next_time();
         let lt = e.st.clock_of(p[1]).local(at);
@@ -2237,13 +2396,6 @@ mod long_act_tests {
             1,
             "the set-up: p1 leaves by schedule at the next moment"
         );
-        go_on(&mut e, c);
-        assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
-        assert_eq!(
-            ends(&e, p[1]),
-            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Schedule)]
-        );
-        assert!(e.st.acts.processes.is_empty());
     }
 
     /// What a family re-check of a long act leaves in the engine's cached adapters is state a
@@ -2541,7 +2693,7 @@ mod long_act_tests {
         // as late (a held row on the loaf that is gone would be such a gap).
         let fed = |e: &Engine<MemStore>| {
             let x = e.st.people.get(p[1]).unwrap();
-            (x.ext.ate_kcal, x.mind.events.len(), e.st.items.iter().count(), gaps(e, "world.acts.late"))
+            (x.body.as_ref().unwrap().needs.reserves.gut_kcal, x.mind.events.len(), e.st.items.iter().count(), gaps(e, "world.acts.late"))
         };
         let before = fed(&e);
         e.st.now = due_instant(due);

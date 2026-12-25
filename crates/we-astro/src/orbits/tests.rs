@@ -1,7 +1,6 @@
 //! Cross-module tests of the orbits subsystem (p2 6).
 
 use super::consts::*;
-use super::encounter::body_shape;
 use super::gen::{default_host, generate_system, GenOptions};
 use super::kepler::{orbit_state, state_to_elements, Elements, OrbitShape};
 use super::small::{small_body, SmallBody, SmallKind, SmallType};
@@ -334,7 +333,6 @@ fn close_approach_finds_a_planted_impact() {
     let st = orbit_state(&Elements { a: b.a_au, e: b.e, inc: b.i_deg * DEG, node: b.node_deg * DEG, argp: b.argp_deg * DEG, mean_anomaly: 0.0, varpi: 0.0 }, MU_SUN);
     assert!(v3::norm(st.r) > 0.0);
     assert!(close_approaches(&sys, &b, "Earth", 0.0, 1.0, 0.0).is_err());
-    let _ = body_shape(&b);
 }
 
 #[test]

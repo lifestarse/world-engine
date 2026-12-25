@@ -102,7 +102,7 @@ the pack). The `lang-ru` feature is not declared.
   `LoadError::VersionMismatch` (exit 3 of the CLI, like `NamesGenerator`).
   - Why a refusal: the state stores the generated display names already given to persons and sites
     (`PersonCore.name`, `SiteState.name`, and the copies of the latter in the knowledge ledger: the
-    `home.settlement` facts and the retold `about.<teller>.home.settlement` facts) as text (DECISIONS 24).
+    `home.city` facts and the retold `about.<teller>.home.city` facts) as text (DECISIONS 24).
     The names of people born or materialised later, with the parts taken from recorded parents and from the
     spouse, come from the generator, so another generator would
     give names that do not fit the stored ones. Some do not fit even under the same generator: see the
@@ -186,7 +186,7 @@ the pack). The `lang-ru` feature is not declared.
   which passes a language tree that is always empty. Person and site names are read from the text in
   `PersonCore.name` and `SiteState.name`, so an override written to the registry would show nowhere.
   - Needed: (a) one rename path that writes the override and, in the same step, every stored copy of the text
-    (`PersonCore.name`, `SiteState.name`, `home.settlement` and the retold `about.<teller>.home.settlement`:
+    (`PersonCore.name`, `SiteState.name`, `home.city` and the retold `about.<teller>.home.city`:
     DECISIONS 24), and emits the `NameEvent`;
     (b) `name_request` / `name_record` ask the registry for an override before they derive a name; (c) a
     secession in we-society (`PKind::Secession`, polity.rs; today it makes no new language) leads to a

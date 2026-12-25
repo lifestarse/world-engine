@@ -48,11 +48,14 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// person carries the home place it lost (`we_sim::wide::Displaced.home`), which an older save does not
 /// name. `LinkWorldData.hazards_applied` is gone: the people a scene settled an event for are kept only in
 /// the `applied` of the site ledger.
+/// 7: `SceneRun.busy` holds the verb only, and the checks and contests of acts roll under
+/// `we_checks::resolve::act_key`, so the rows after an older snapshot would be replayed with other
+/// dice. The embedded save format is 4 (`we_sim::state::SAVE_FORMAT`).
 ///
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 6;
+pub const SNAPSHOT_FORMAT: u32 = 7;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +79,8 @@ pub struct StepReport {
     /// Decisions this call deferred to the NPC policy (`advance` only).
     #[serde(default)]
     pub deferred: u64,
-    /// Scenes a link error stopped since the previous report (w2 3.1), in order; each also has a
+    /// Scenes a link error stopped since the previous report (w2 3.1), in order, without those
+    /// `Engine::take_failures` handed out in between; each also has a
     /// `WorldEvent::SceneFailed` row and was closed with the end `SCENE_FAILED`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<SceneFailure>,
@@ -229,7 +233,7 @@ pub struct Engine<S: EventStore> {
     pub(crate) read_only: bool,
     /// The link registry of the scene and daily points (never serialized: code, not state).
     pub(crate) links: &'static LinkRegistry,
-    /// Scene failures not yet handed out in a `StepReport` (never serialized).
+    /// Scene failures not yet handed out by `take_failures` or a `StepReport` (never serialized).
     pub(crate) failures: Vec<SceneFailure>,
     /// The last journal commit failed (its text): pending rows are not durable and inputs are
     /// refused until a commit succeeds (requests/_external-review.md B3). Never serialized.
@@ -553,15 +557,9 @@ impl<S: EventStore> Engine<S> {
         self.log_sim(ev.into_iter().collect());
     }
 
-    /// Logs a gap found by a reader of the state that cannot write the gap log itself.
-    pub(crate) fn report_gap(&mut self, gap: Option<we_core::gap::Gap>) {
-        let ev = gap.and_then(|g| self.st.report_gap(g));
-        self.log_sim(ev.into_iter().collect());
-    }
-
     /// Logs the gaps the links noted in a scene (`Scene.diag`) since the last call: `logged` counts
     /// the rows already taken over. It is only a scan cursor and is not saved: `WorldState.gaps`
-    /// (through `report_gap`) keeps each gap to one row of the log. The subject leads with the link
+    /// (through `WorldState::report_gap`) keeps each gap to one row of the log. The subject leads with the link
     /// that noted the gap (w2 3.1: `scene_end: <link>: <msg>`), so equal texts of two links stay two
     /// gaps, each with its source.
     pub(crate) fn log_link_gaps(&mut self, s: &we_links::Scene, logged: &mut usize) {
@@ -840,6 +838,8 @@ impl<S: EventStore> Engine<S> {
             self.emit(WorldEvent::Watch { site, on });
             self.reassign_lod();
             self.refresh_places();
+            // The residents it brought in may stand beside a controller who is asked next.
+            self.bodies_to_clock();
         }
         Ok(())
     }
@@ -886,16 +886,21 @@ impl<S: EventStore> Engine<S> {
         self.run_mode(target, many, false)
     }
 
-    /// Defers every waiting external controller; the number deferred.
+    /// Defers every waiting external controller, in id order; the number deferred. The world
+    /// settles after each, as the replay of each `Deferred` row does: the moments of two scenes
+    /// due at one instant are resolved in the same order in both.
     fn defer_waiting(&mut self) -> Result<u64, EngineError> {
-        let w = self.waiting();
-        for c in &w {
-            self.defer_inner(*c);
-        }
-        if !w.is_empty() {
+        let mut n = 0;
+        for c in self.waiting() {
+            // A moment resolved for an earlier one can have taken this decision away.
+            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
+                continue;
+            }
+            self.defer_inner(c);
             self.settle()?;
+            n += 1;
         }
-        Ok(w.len() as u64)
+        Ok(n)
     }
 
     /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is
@@ -977,8 +982,15 @@ impl<S: EventStore> Engine<S> {
             events: self.events - ev0,
             waiting: self.waiting(),
             deferred,
-            failed: std::mem::take(&mut self.failures),
+            failed: self.take_failures(),
         })
+    }
+
+    /// The scene failures nobody was told of yet, each handed out once. A `StepReport` takes them
+    /// itself; `defer`, `wait` and `submit` can stop a scene too and return no report, so their
+    /// caller asks here (or finds them in the next report).
+    pub fn take_failures(&mut self) -> Vec<SceneFailure> {
+        std::mem::take(&mut self.failures)
     }
 
     /// The next fixed instant after now, not beyond `target`.
@@ -1240,6 +1252,7 @@ impl WorldEvent {
             | WorldEvent::ActorSeated { scene, .. }
             | WorldEvent::ActorAdmitted { scene, .. }
             | WorldEvent::ActorLeft { scene, .. }
+            | WorldEvent::MomentReady { scene, .. }
             | WorldEvent::MomentResolved { scene, .. }
             | WorldEvent::Utterance { scene, .. }
             | WorldEvent::Introduced { scene, .. }
@@ -1262,6 +1275,10 @@ impl WorldEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{LoadError, RollbackError};
+    use we_contracts::keys::SceneKey;
+    use we_contracts::scales::{CastTier, SceneKind};
+    use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::record::MemStore;
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -1714,6 +1731,96 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// A save of format 3 or 6 (`busy` with the seconds left, act dice under other keys) is refused by
+    /// its format number on open and on rollback, whether or not its fields still decode.
+    #[test]
+    fn a_snapshot_of_the_old_act_state_is_refused_by_its_format() {
+        let mut e = bare(10, 4);
+        let cast: Vec<ActorId> = e
+            .st
+            .people
+            .iter()
+            .filter(|(_, p)| p.core.alive && p.body.is_some())
+            .map(|(id, _)| ActorId::Person(id))
+            .take(2)
+            .collect();
+        let place = e.st.whereabouts.place_of(cast[0]).expect("a placed person");
+        for a in &cast {
+            assert!(put(&mut e.st, *a, place));
+        }
+        e.open_scene(SceneSpec {
+            key: SceneKey::new("t.format").expect("key"),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(60),
+            cast: cast
+                .iter()
+                .map(|a| CastRole {
+                    actor: *a,
+                    tier: CastTier::Lead,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        })
+        .expect("scene");
+        let current: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        let with = |format: u32, busy: serde_json::Value| {
+            let mut v = current.clone();
+            v["format"] = format.into();
+            v["scenes"][0]["busy"] = serde_json::json!([[cast[0], busy]]);
+            serde_json::to_vec(&v).expect("bytes")
+        };
+        let (verb, timed) = (serde_json::json!("rest"), serde_json::json!(["rest", 90.0]));
+        assert_eq!(Snapshot::decode(&with(SNAPSHOT_FORMAT, verb.clone())).err(), None);
+        assert!(matches!(
+            Snapshot::decode(&with(SNAPSHOT_FORMAT, timed.clone())).err(),
+            Some(SnapshotError::Decode(_))
+        ));
+        let old = [
+            (3, with(3, verb.clone())),
+            (3, with(3, timed.clone())),
+            (6, with(6, verb)),
+            (6, with(6, timed)),
+        ];
+        for (format, bytes) in &old {
+            assert_eq!(Snapshot::decode(bytes).err(), Some(SnapshotError::Format(*format)));
+        }
+
+        let fp = e.fingerprint().expect("fingerprint");
+        for (format, bytes) in old {
+            let sp = e
+                .record
+                .commit(Some(SnapshotWrite { bytes, keep: true }))
+                .expect("the record takes any snapshot bytes")
+                .seq;
+            match e.rollback(sp) {
+                Err(RollbackError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, format!("snapshot format {format}"));
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a refused rollback, got {other:?}"),
+            }
+            assert_eq!(e.head(), sp, "a refused rollback writes no row");
+            assert_eq!(e.fingerprint().expect("fingerprint"), fp, "nor changes the world");
+        }
+        // The last of them is now the current snapshot of the store.
+        match Engine::open(e.into_store(), None).map(|_| ()) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 6");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
     }
 
     /// Format 4 has no trace keys and no `entity_states` or `attached`. A format-4 save without

@@ -463,7 +463,7 @@ impl<S: EventStore> Engine<S> {
         // Heat of a place (a hearth, a forge of a smithy) is not in the world: an act that needs
         // more heat than the lit things in reach give is left to the generic path, not refused.
         if let Err(r) = craft::judge(&frame, &cf) {
-            if r.code == "place.no_heat" && heat.is_none() {
+            if matches!(r.code.as_str(), "place.no_heat" | "place.heat_low") {
                 return Err(format!("craft.{cls}: hearths and forges of a place are not modelled"));
             }
         }

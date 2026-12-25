@@ -694,8 +694,10 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
     (n, issues)
 }
 
-/// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>").
-pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w"];
+/// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>"): every entity id of we-core,
+/// this crate and we-perception ("ev"). Kinds (language "lg", species "sp", the named ids of
+/// we-checks) are no entities of the world and are not listed.
+pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w", "wd", "dr", "sd", "zn", "ex", "un", "od", "ob", "tr", "ev"];
 
 fn is_id_token(tok: &str) -> bool {
     if let Some((tag, rest)) = tok.split_once('_') {
@@ -974,6 +976,7 @@ pub(crate) mod tests {
         let p = PersonId(0xa1).to_string();
         assert!(has_id_text(&p) && has_id_text(&format!("see {p}, now")));
         assert!(has_id_text(&SiteId { cell: we_core::id::CellId(12), nth: 3 }.to_string()));
+        assert!(has_id_text(&format!("saw.lock_in.{}", crate::keys::DoorId(4))));
         let a = serde_json::to_string(&ActorId::Person(PersonId(7))).unwrap();
         assert!(has_id_text(&a), "{a}");
         assert!(has_id_text(r#"{"creature": 3}"#));
@@ -991,6 +994,42 @@ pub(crate) mod tests {
         assert_eq!(l.len(), 2, "{l:?}");
         assert!(l.iter().any(|x| x.path == "seen[0].name" && x.text == p));
         assert_eq!(bad.id_leaks(), l);
+    }
+
+    /// Every entity id kind that this crate can name is caught and redacted in its real text form, and
+    /// ID_TAGS holds exactly those tags plus "ev" (EvidenceId of we-perception, checked there).
+    #[test]
+    fn id_tags_cover_every_entity_id() {
+        use crate::keys::*;
+        let texts = [
+            PersonId(0xa1).to_string(),
+            CreatureId(0xa1).to_string(),
+            ItemId(0xa1).to_string(),
+            PlaceId(0xa1).to_string(),
+            SceneId(0xa1).to_string(),
+            ProcessId(0xa1).to_string(),
+            GroupId(0xa1).to_string(),
+            PlanetId(0xa1).to_string(),
+            WoundId(0xa1).to_string(),
+            DoorId(0xa1).to_string(),
+            SideId(0xa1).to_string(),
+            ZoneId(0xa1).to_string(),
+            ExitId(0xa1).to_string(),
+            UnitId(0xa1).to_string(),
+            OrderId(0xa1).to_string(),
+            ObligationId(0xa1).to_string(),
+            TraceId(0xa1).to_string(),
+        ];
+        for t in &texts {
+            assert!(has_id_text(t), "{t}");
+            assert_eq!(redact_ids(&format!("saw.{t}, then left")), "saw.?, then left", "{t}");
+        }
+        let mut want: Vec<&str> = texts.iter().map(|t| t.split_once('_').unwrap().0).collect();
+        want.push("ev");
+        want.sort_unstable();
+        let mut have = ID_TAGS.to_vec();
+        have.sort_unstable();
+        assert_eq!(have, want);
     }
 
     #[test]

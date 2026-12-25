@@ -884,7 +884,7 @@ mod tests {
         assert_eq!(lower_act(&row("item:i5", Vals::new())), Some(ActEffect::Learn { who: p(1), about: KnowRef::Topic("item:i5".into()) }));
         // The fields of the mark, the hearing and the reckoning have no place in a 'Learn'.
         assert_eq!(lower_act(&row("mark:i5", vals(vec![("kind", Val::Text("notch".into()))]))), None);
-        assert_eq!(lower_act(&row("said.p2.oath", Vals::new())), None);
+        assert_eq!(lower_act(&row(&format!("said.{}.oath", p(2)), Vals::new())), None);
         assert_eq!(lower_act(&row("reckon:area", Vals::new())), None);
     }
 

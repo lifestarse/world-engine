@@ -85,10 +85,47 @@ Pass 5 (review fixes):
   with the facts' walk speed as an upper bound. The invented [NEW] depth formula is removed.
 - FIXED (s13 3.3.4 step 3): a delegated violence verdict carries no quals.
 - FIXED (s13 6.3.2 haggle): the automatic deal at the ask is removed, so three refusals now give trade.no_deal. Each round
-  passes a Benefit ground of weight 0.3 + 0.2 n through the new defaulted port method `Physics::persuade_with`, and
-  JudgePhysics forwards the grounds to we_checks `Judge::persuade`.
+  passes a Benefit ground of weight 0.3 + 0.2 n through the required port method `Physics::persuade_with`, and
+  JudgePhysics forwards the grounds to we_checks `Judge::persuade`. The method had a default body until chunk
+  r1-dead-won removed it (it dropped the grounds unseen): every port must now answer the grounds itself.
 - NOTE: the light mover view has no age (MActor carries none), so it uses a reference adult of 30. A body port that
   supplies the full MoverView (age, speed caps, effort) would make drag and wade exact for the young, the old and the injured.
+- FIXED (chunk r1-dead-won, not built): a haggle, an opposed play/art/faith act and a watched act with a missing sheet
+  are a `sheet` gap, not trade.no_deal or a plain check. So are the talk classes (`talk::roll`): a persuade or consent
+  class without the recipient's sheet is `Gap("sheet", ["persuasion"])`, not a refusal, and an opposed class without the
+  opponent's sheet is `Gap("sheet", ["skill"])`, not a plain check. Only an opposed act with no recipient at all is still
+  a plain check. `Physics::stealth_vs_attention` takes the hider's CheckSpec, so
+  a watched hide or appropriate keeps the '+1 dark' of s13 6.3.4 and a watched poisoning or ambush its VeryHard.
+- FIXED (chunk r1-dead-won, not built), things roles gate (s13 6.3.1): a patient of a kind the class does not take is
+  refused with the new reason `frame.wrong_patient` (`things::patient_kind_ok`; tying a person and breaking a door are
+  delegated before the gate). Putting in and packing must name a container item or the own bag, else
+  `frame.no_destination` or `frame.wrong_destination`. These are frame errors: no attempt and no time.
+- FIXED (chunk r1-dead-won, not built), things outcomes: Weigh gives one Estimate row per weighed patient, each with the
+  band of its own mass (it was one row, keyed by the first patient, with a joint mass). A Barter whose material is cash
+  moves one coin from the other side to the actor (it moved nothing). Unpack also empties the own bag, and what it takes
+  out is no longer hidden.
+- FIXED (chunk r1-dead-won, not built): knowledge.weigh of a thing with no known mass is `Gap("mass", ["mass_kg"])`, not
+  an estimate of 0 kg, and it is not offered.
+- FIXED (chunk r1-dead-won, not built): the `Known` keys and values name an entity by the text form of its id
+  (`TargetRef::fact_word`); `ent_key` stays for roll keys and state keys. An observation turns an id in a fact key into
+  a handle (we-world `handle_key`). An id in a text value does not become a handle: `redact_ids` shows it as "?".
+  No social `Known` row reaches the running world yet, see the next item.
+- OPEN: the content and source of social `Known` rows. `Engine::social_typed` (we-world dispatch/social.rs) stages only
+  play_art_faith, which emits no `Known`; things, talk, knowledge and violence do emit it and are not staged. Whoever
+  stages one of them must first fix the path of the row: `family::lower_act` keeps only the key and drops `vals`
+  (`hidden_by`, `found`, the content of `said.*`), and `route_typed` (dispatch/residue.rs) then stores the flag true with
+  source Seen for every row, so hearsay is remembered as seen. `known_value` and `known_source` have the right answer,
+  but only `contract::lower_one_in` uses them and nothing in we-world calls it. Fix: `lower_act` returns None for
+  `Known`, and `Engine::apply_soc` lowers the row through `lower_one_in`. That alone is not enough: `lower_one_in` sets
+  `KnowSource.from` to None, and the precheck of `we_sim::apply_effects` refuses a Heard fact without a teller
+  (`said.*`, `gift.*`) and every Inferred one (`reckon:*`). So the row must also carry its teller, and we-sim needs a
+  way to take the bases of an inference.
+- FIXED (chunk r1-dead-won, not built): a lost violence force contest records the wrestling degree of the actor himself:
+  `Physics::force_vs_force` returns who won and that degree. Breaking a hold stays 2 / -1.
+- FIXED (chunk r1-dead-won, not built): the text form of ids also in the `Estimate` keys of weighing (count, length, mass,
+  dir) and in `trace:<id>` (`TraceFact.id` is the text of a TraceId or a `fact_word`). A `Known` value that is not a
+  finite number keeps its row in `Lowered.kept`; `known_value` used to store it as true or null.
+- OPEN: haggle does not stop on cannot_communicate (s13 6.3.2), because the persuade port returns only a bool.
 - OPEN: items 1-3, 6, 11.
 
 ## Integration v3 round 1 status (branch fix/r1-effects-contract)

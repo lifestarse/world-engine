@@ -126,7 +126,7 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
             let fact = FactId::new(key.clone()).ok()?;
             let kind = known_source(key, vals);
             let from = (kind == MemorySource::Heard).then(|| known_teller(key, vals)).flatten();
-            vec![Effect::Learn { who: person(*who)?, fact: FactRef { fact, value: known_value(vals), topic: None }, source: KnowSource { kind, from } }]
+            vec![Effect::Learn { who: person(*who)?, fact: FactRef { fact, value: known_value(vals)?, topic: None }, source: KnowSource { kind, from } }]
         }
         _ => return None,
     })
@@ -210,30 +210,33 @@ pub struct LowerCtx<'a> {
     pub ids: &'a mut dyn IdSource,
 }
 
-fn val_json(v: &Val) -> serde_json::Value {
+/// None = the value has no JSON form (a non-finite number).
+fn val_json(v: &Val) -> Option<serde_json::Value> {
     use serde_json::Value as J;
-    match v {
+    Some(match v {
         Val::Bool(b) => J::Bool(*b),
         Val::Int(i) => J::from(*i),
-        Val::Num(x) => serde_json::Number::from_f64(*x).map_or(J::Null, J::Number),
+        Val::Num(x) => J::Number(serde_json::Number::from_f64(*x)?),
         Val::Text(s) => J::String(s.clone()),
-        Val::Ent(e) => J::String(crate::common::ent_key(e)),
-        Val::Ents(es) => J::Array(es.iter().map(|e| J::String(crate::common::ent_key(e))).collect()),
-    }
+        Val::Ent(e) => J::String(e.fact_word()),
+        Val::Ents(es) => J::Array(es.iter().map(|e| J::String(e.fact_word())).collect()),
+    })
 }
 
-/// Field of a 'Known' row whose key does not say that the fact was heard ("text:t5", known alike to the
+/// Field of a 'Known' row whose key does not say that the fact was heard ("text:<id>", known alike to the
 /// one who read it and to those he read it to): the actor who told it, a 'Val::Ent'. It is the source of
 /// the fact, not a part of its value.
 pub const TOLD_BY: &str = "told_by";
 
 /// Knowledge value of a 'Known' row: true when it carries no fields ('TOLD_BY' aside), else the field map.
-pub fn known_value(vs: &Vals) -> SimpleValue {
-    let m: serde_json::Map<String, serde_json::Value> = vs.iter().filter(|(k, _)| k.as_str() != TOLD_BY).map(|(k, v)| (k.clone(), val_json(v))).collect();
+/// None when a field is not simple data (a non-finite number): the row is then kept, never told as a bare
+/// "true".
+pub fn known_value(vs: &Vals) -> Option<SimpleValue> {
+    let m: serde_json::Map<String, serde_json::Value> = vs.iter().filter(|(k, _)| k.as_str() != TOLD_BY).map(|(k, v)| Some((k.clone(), val_json(v)?))).collect::<Option<_>>()?;
     if m.is_empty() {
-        return SimpleValue::flag(true);
+        return Some(SimpleValue::flag(true));
     }
-    SimpleValue::new(serde_json::Value::Object(m)).unwrap_or_else(|_| SimpleValue::flag(true))
+    SimpleValue::new(serde_json::Value::Object(m)).ok()
 }
 
 /// What follows the prefix of a heard key: "said.<actor>.<what>", "said:<actor>" (a translation, s13 5.3.6)
@@ -262,15 +265,14 @@ pub fn known_source(key: &str, vs: &Vals) -> MemorySource {
     }
 }
 
-/// Who told a heard fact: the actor in 'TOLD_BY', else the one its key names ('actor_key') in
-/// "said.p2.oath", "said:p2" or "gift.p2". None: the row names nobody.
+/// Who told a heard fact: the actor in 'TOLD_BY', else the one its key names by the id text ('fact_word') in
+/// "said.<actor>.oath", "said:<actor>" or "gift.<actor>". None: the row names nobody.
 pub fn known_teller(key: &str, vs: &Vals) -> Option<ActorId> {
     if let Some(v) = vs.get(TOLD_BY) {
         return if let Val::Ent(e) = v { e.actor() } else { None };
     }
     let who = heard_key(key)?.split('.').next()?;
-    let id = |tag: char| -> Option<u64> { who.strip_prefix(tag)?.parse().ok() };
-    id('p').map(|n| ActorId::Person(PersonId(n))).or_else(|| id('c').map(|n| ActorId::Creature(CreatureId(n))))
+    who.parse::<PersonId>().map(ActorId::Person).or_else(|_| who.parse::<CreatureId>().map(ActorId::Creature)).ok()
 }
 
 /// Item kind of a made spec ("text", "map", "letter" are texts; "figurine", "mark", "curio" misc).
@@ -430,15 +432,15 @@ mod tests {
             [Effect::Learn { source, .. }] => (source.kind, source.from),
             other => panic!("{other:?}"),
         };
-        assert_eq!(told(&format!("said.{}.oath", actor_key(p(2)))), (MemorySource::Heard, Some(p(2))));
-        assert_eq!(told(&format!("gift.{}", actor_key(p(3)))), (MemorySource::Heard, Some(p(3))));
+        assert_eq!(told(&format!("said.{}.oath", p(2))), (MemorySource::Heard, Some(p(2))));
+        assert_eq!(told(&format!("gift.{}", p(3))), (MemorySource::Heard, Some(p(3))));
         let beast = ActorId::Creature(CreatureId(4));
-        assert_eq!(known_teller(&format!("said.{}.howl", actor_key(beast)), &Vals::new()), Some(beast));
+        assert_eq!(known_teller(&format!("said.{beast}.howl"), &Vals::new()), Some(beast));
         assert_eq!(told("said.nobody"), (MemorySource::Heard, None));
-        assert_eq!(told("saw.steal.p2"), (MemorySource::Seen, None));
+        assert_eq!(told(&format!("saw.steal.{}", p(2))), (MemorySource::Seen, None));
     }
 
-    /// What the knowledge engine writes for the hearer of a spoken translation ("said:p1").
+    /// What the knowledge engine writes for the hearer of a spoken translation ("said:<actor>").
     #[test]
     fn a_translation_is_heard_from_the_translator() {
         use crate::knowledge::{run, KCls, KFacts, KFrame, KHearer, FAMILY};
@@ -449,7 +451,7 @@ mod tests {
         let f = KFrame::new(KCls::Translate, p(1)).topic("greeting");
         let (_, o) = run(&f, &x, &FixedPhysics::degree(Degree::Success), &RollCtx::new(FAMILY, "translate", p(1), None, 1000, 7), 1.0).unwrap();
         let learned: Vec<Effect> = lower_outcome(&o).effects.into_iter().filter(|e| matches!(e, Effect::Learn { .. })).collect();
-        let fact = FactRef { fact: FactId::new("said:p1").unwrap(), value: known_value(&vals(vec![("distorted", Val::Bool(false))])), topic: None };
+        let fact = FactRef { fact: FactId::new(format!("said:{}", p(1))).unwrap(), value: known_value(&vals(vec![("distorted", Val::Bool(false))])).unwrap(), topic: None };
         assert_eq!(learned, vec![Effect::Learn { who: PersonId(2), fact, source: KnowSource { kind: MemorySource::Heard, from: Some(p(1)) } }]);
     }
 
@@ -467,11 +469,11 @@ mod tests {
             vs
         };
         let me = || Val::Ent(Ent::Actor(p(1)));
-        assert_eq!(learn(grade()), (known_value(&grade()), MemorySource::Seen, None));
-        assert_eq!(learn(with_teller(grade(), me())), (known_value(&grade()), MemorySource::Heard, Some(p(1))));
+        assert_eq!(learn(grade()), (known_value(&grade()).unwrap(), MemorySource::Seen, None));
+        assert_eq!(learn(with_teller(grade(), me())), (known_value(&grade()).unwrap(), MemorySource::Heard, Some(p(1))));
         assert_eq!(learn(with_teller(Vals::new(), me())), (SimpleValue::flag(true), MemorySource::Heard, Some(p(1))));
         // A teller that is no actor stays unknown, for the knowledge store to refuse; the fact is not "seen".
-        assert_eq!(learn(with_teller(grade(), Val::Ent(Ent::Item(ItemId(3))))), (known_value(&grade()), MemorySource::Heard, None));
+        assert_eq!(learn(with_teller(grade(), Val::Ent(Ent::Item(ItemId(3))))), (known_value(&grade()).unwrap(), MemorySource::Heard, None));
     }
 
     /// What the knowledge engine writes for a text read aloud or translated: the hearer has it from the
@@ -492,7 +494,7 @@ mod tests {
             lower_outcome(&o).effects.into_iter().filter(|e| matches!(e, Effect::Learn { .. })).collect()
         };
         let learn = |who: u64, vs: Vals, kind: MemorySource, from: Option<ActorId>| {
-            let fact = FactRef { fact: FactId::new("text:t5").unwrap(), value: known_value(&vs), topic: None };
+            let fact = FactRef { fact: FactId::new(format!("text:{}", Ent::Item(ItemId(5)).fact_word())).unwrap(), value: known_value(&vs).unwrap(), topic: None };
             Effect::Learn { who: PersonId(who), fact, source: KnowSource { kind, from } }
         };
         let grade = || vals(vec![("grade", Val::Text("ok".into()))]);

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
-use we_contracts::control::Intent;
+use we_contracts::control::{Controller, Decision, Intent, Observation};
 use we_contracts::effect::TraceKind;
 use we_contracts::scales::MoveClass;
 use we_contracts::keys::{ControllerId, SceneKey, TraceKey};
@@ -420,6 +420,81 @@ fn at_the_first_exit(seed: u64) -> (Engine<MemStore>, ControllerId, we_contracts
         .map(|m| m.id)
         .expect("an exit");
     (e, c, go)
+}
+
+/// What an observation left in the session (handles, menu) is replayed when the controller then
+/// defers or waits. The state is compared before any later intent: the replay of an intent looks
+/// by itself and would hide a lost observation.
+#[test]
+fn an_observation_answered_with_defer_or_wait_is_replayed() {
+    for wait in [false, true] {
+        let (mut e, c, _) = at_the_first_exit(85);
+        if wait {
+            e.wait(c, Span::minutes(90)).unwrap();
+        } else {
+            e.defer(c).unwrap();
+        }
+        // Commits the answer and stops before the next decision.
+        assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::BudgetSpent);
+        let log = e.god().events_of::<WorldEvent>().unwrap();
+        assert!(
+            log.iter()
+                .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c)),
+            "wait: {wait}: the observation is not in the log"
+        );
+        let (fp, now) = (fingerprint_of(&e), e.now());
+        let mut e = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!((fingerprint_of(&e), e.now()), (fp, now), "wait: {wait}");
+
+        // The reopened world goes on to an intent and is replayed once more.
+        assert_eq!(e.run_until_decision(Span::hours(3)).unwrap().stopped, StopReason::NeedDecision);
+        let go = e
+            .observe(c)
+            .unwrap()
+            .menu
+            .iter()
+            .find(|m| m.verb.as_str() == "go" && m.target.is_some())
+            .map(|m| m.id)
+            .expect("an exit");
+        e.submit(c, Intent::pick(go)).unwrap();
+        assert_eq!(e.run_until_decision(Span::hours(3)).unwrap().stopped, StopReason::NeedDecision);
+        let (fp, now) = (fingerprint_of(&e), e.now());
+        // Taken after the fingerprint: the handles the live world gives next.
+        let next = e.observe(c).unwrap();
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!((fingerprint_of(&again), again.now()), (fp, now), "wait: {wait}");
+        assert_eq!(again.observe(c).unwrap(), next, "wait: {wait}");
+    }
+}
+
+/// The same for an in-process controller, whose answers are logged by another path.
+#[test]
+fn an_observation_of_a_scripted_controller_is_replayed() {
+    struct Always(Decision);
+    impl Controller for Always {
+        fn decide(&mut self, obs: &Observation) -> Decision {
+            assert!(!obs.menu.is_empty());
+            self.0.clone()
+        }
+    }
+    for decision in [Decision::Defer, Decision::Wait(Span::minutes(90))] {
+        let mut e = bare(85, 6);
+        let who = e.info().head.unwrap();
+        e.run_until_decision(Span::hours(8)).unwrap();
+        let c = e.attach(who, ControlMode::Scripted(Box::new(Always(decision.clone())))).unwrap();
+        e.run_until_decision(Span::hours(3)).unwrap();
+        assert!(e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .iter()
+            .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c)));
+        let (fp, now) = (fingerprint_of(&e), e.now());
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        // A reopened session has lost its in-process controller; that mark is part of the state.
+        again.reattach(c, Box::new(Always(decision.clone()))).unwrap();
+        assert_eq!((fingerprint_of(&again), again.now()), (fp, now), "{decision:?}");
+    }
 }
 
 #[test]

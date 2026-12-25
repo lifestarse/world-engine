@@ -6,7 +6,7 @@ use crate::error::LinkResult;
 use crate::geom;
 use crate::ids::{ActionId, LinkId, PortFail, Target};
 use crate::registry::{ActionDecl, Engagement, LawCase, Link, LinkWorld};
-use crate::scene::{ActionResult, Intent, Moves, Scene, SceneEvent, SceneEventKind};
+use crate::scene::{ActionResult, Intent, Moves, Scene, SceneActor, SceneEvent, SceneEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, OffenceKind};
@@ -110,7 +110,8 @@ pub struct SocietyScene {
     /// Who held position on an order (hold): until the order changes.
     #[serde(with = "we_contracts::validate::pairs")]
     pub holding: BTreeMap<ActorId, bool>,
-    /// Side of every actor at the start (for the tally of the fled).
+    /// Side of every actor when he first joined the scene, at its start or later (see `join`; for the
+    /// engagement tally).
     #[serde(with = "we_contracts::validate::pairs")]
     pub start_sides: BTreeMap<ActorId, we_contracts::keys::SideId>,
     /// Deeds of the fight in scene order (w2 3.9 law at scene end), recorded by the fight link.
@@ -119,9 +120,14 @@ pub struct SocietyScene {
     /// Median (reference) monthly income of the scene's settlement for the status rule.
     #[serde(default)]
     pub median_income: Option<f64>,
-    /// Wound ids of every actor at scene start (the tally counts only wounds gained since).
+    /// Wound ids every actor brought when he last joined the scene, at its start or later (see `join`;
+    /// the tally counts only wounds gained since).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub start_wounds: BTreeMap<ActorId, std::collections::BTreeSet<we_contracts::keys::WoundId>>,
+    /// Who left the scene with a wound gained in it (see `leave`). Kept as a fact, not as wound ids: the
+    /// body numbers a scene wound anew, so he comes back with other ids.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub left_wounded: std::collections::BTreeSet<ActorId>,
 }
 
 /// The kin term of b to a from the world's households (w2 3.9 address, \[NEW\] mapping): the
@@ -434,18 +440,23 @@ fn apply_release(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::Captive { state: "released".into() }), target: Target::Actor(b), ..Default::default() }
 }
 
+/// Gained a wound in this scene: a wound id not on the sheet when he joined it (at its start or later,
+/// see `join`), or he had left it wounded and came back.
+fn wounded_here(s: &Scene, x: &SceneActor) -> bool {
+    let old = s.society.start_wounds.get(&x.id);
+    s.society.left_wounded.contains(&x.id) || x.sheet.wounds.iter().any(|w| old.is_none_or(|o| !o.contains(&w.id)))
+}
+
 /// Engagement tally per side: dead, wounded, fled, captured. Wounded = a wound gained in this
-/// scene (wound ids not on the sheet at scene start); an old wound is no battle wound.
+/// scene (`wounded_here`); a wound he brought when he joined it is no battle wound.
 pub fn tally(s: &Scene) -> Engagement {
     let mut e = Engagement { scene: s.key.clone(), minute: s.minute, sides: BTreeMap::new() };
     for (a, side) in &s.society.start_sides {
         let row = e.sides.entry(*side).or_insert([0; 4]);
         let Some(x) = s.actor(*a) else { continue };
-        let old = s.society.start_wounds.get(a);
-        let fresh = x.sheet.wounds.iter().any(|w| old.is_none_or(|o| !o.contains(&w.id)));
         if !x.alive {
             row[0] += 1;
-        } else if fresh {
+        } else if wounded_here(s, x) {
             row[1] += 1;
         }
         if x.alive && x.pos.is_none() {
@@ -456,6 +467,61 @@ pub fn tally(s: &Scene) -> Engagement {
         }
     }
     e
+}
+
+/// An actor joins the scene, at its start or later: his side (the first one stays), the wounds he
+/// brings (the tally counts only wounds gained since) and, for a captive of the world, his captivity;
+/// one still bound is bound here. The world's record alone decides who is a captive, also for one who
+/// comes back: `leave` handed it over when he left, and another scene may have changed it since. The
+/// captive mark of a fight he was in follows it.
+pub fn join(s: &mut Scene, data: &crate::registry::LinkWorldData, a: ActorId) {
+    let Some(x) = s.actor(a) else { return };
+    let side = x.side;
+    let wounds = x.sheet.wounds.iter().map(|w| w.id).collect();
+    let back = s.society.start_wounds.insert(a, wounds).is_some();
+    if let Some(sd) = side {
+        s.society.start_sides.entry(a).or_insert(sd);
+    }
+    let held = data.captives.get(&a);
+    if back {
+        if let Some(f) = s.fight.as_mut().filter(|f| f.sides.contains_key(&a)) {
+            let marks = f.status.entry(a).or_default();
+            if held.is_some() {
+                marks.insert(FightStatus::Captive);
+            } else {
+                marks.remove(&FightStatus::Captive);
+            }
+        }
+    }
+    if let Some(c) = held {
+        s.society.captives.insert(a, c.clone());
+    } else {
+        s.society.captives.remove(&a);
+    }
+    if held.is_some_and(Captive::is_bound) {
+        if let Some(x) = s.actor_mut(a) {
+            x.bound = true;
+            if x.posture == Posture::Stand {
+                x.posture = Posture::Sit;
+            }
+        }
+    }
+}
+
+/// An actor leaves the scene before it ends; called while he is still among its actors. His
+/// captivity as it stands now (none when he was released here) goes to the world at once and out of
+/// the scene, so the scene end cannot overwrite what happens to him elsewhere. That he was wounded
+/// here is kept for the tally should he come back.
+pub fn leave(s: &mut Scene, data: &mut crate::registry::LinkWorldData, a: ActorId) {
+    let Some(x) = s.actor(a) else { return };
+    if wounded_here(s, x) {
+        s.society.left_wounded.insert(a);
+    }
+    if let Some(c) = s.society.captives.remove(&a) {
+        data.captives.insert(a, c);
+    } else {
+        data.captives.remove(&a);
+    }
 }
 
 /// The society link.
@@ -469,24 +535,9 @@ impl Link for SocietyLink {
         s.society = SocietyScene::default();
         load_kin(s, w.state);
         crate::social::start(s);
-        for a in s.actors.values() {
-            if let Some(sd) = a.side {
-                s.society.start_sides.insert(a.id, sd);
-            }
-            if let Some(c) = w.data.captives.get(&a.id) {
-                s.society.captives.insert(a.id, c.clone());
-            }
-            s.society.start_wounds.insert(a.id, a.sheet.wounds.iter().map(|w| w.id).collect());
-        }
-        // a captive still bound in the world is bound in this scene
-        let bound: Vec<ActorId> = s.society.captives.iter().filter(|(_, c)| c.is_bound()).map(|(a, _)| *a).collect();
-        for a in bound {
-            if let Some(x) = s.actor_mut(a) {
-                x.bound = true;
-                if x.posture == Posture::Stand {
-                    x.posture = Posture::Sit;
-                }
-            }
+        let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+        for a in ids {
+            join(s, w.data, a);
         }
         Ok(())
     }
@@ -534,6 +585,7 @@ impl Link for SocietyLink {
         if recorded {
             we_sim::law::take_new(w.state);
         }
+        // who left earlier was settled by `leave`; here only those still in the scene
         for (a, c) in &s.society.captives {
             w.data.captives.insert(*a, c.clone());
         }
@@ -559,10 +611,121 @@ impl Link for SocietyLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{add_side, scene};
+    use crate::fixtures::{add_side, begin, pid, scene, start, world};
+    use crate::registry::LinkWorldData;
     use crate::scene::MoveRec;
     use we_contracts::fight::FightEvent;
+    use we_contracts::keys::{SideId, WoundId};
     use we_contracts::simple::SimpleValue;
+
+    fn bound_by(captor: ActorId) -> Captive {
+        Captive { captor, state: CaptiveState::Bound, since_min: 0, bound: true, disarmed: false, guarded_by: None }
+    }
+    /// What the host does with a leaver: settle him, then take him out of the scene.
+    fn walk_out(s: &mut Scene, data: &mut LinkWorldData, a: ActorId) {
+        leave(s, data, a);
+        s.actors.remove(&a).expect("was in the scene");
+    }
+    /// What the host does with a returner: a fresh actor from the world with these wounds.
+    fn come_back(s: &mut Scene, data: &LinkWorldData, n: u64, wounds: &[u64]) {
+        let a = crate::fixtures::add(s, n, 5.6, 5.0);
+        for id in wounds {
+            hurt(s, a, *id);
+        }
+        join(s, data, a);
+    }
+    fn hurt(s: &mut Scene, a: ActorId, id: u64) {
+        let w = we_contracts::body::Wound::new(WoundId(id), Some(we_core::scale::BodyPart::Chest), we_contracts::scales::WoundKind::Cut, 2, start());
+        s.actor_mut(a).expect("in the scene").sheet.wounds.push(w);
+    }
+    fn close(s: &mut Scene, st: &mut we_sim::WorldState, data: &mut LinkWorldData) {
+        SocietyLink.scene_end(s, &mut LinkWorld::new(st, data), None).unwrap();
+    }
+
+    #[test]
+    fn a_captive_released_in_the_scene_who_walks_out_is_free_in_the_world() {
+        let (mut st, mut data) = world();
+        let mut s = scene("release-leave");
+        let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let foe = add_side(&mut s, 3, 5.6, 5.0, 2);
+        data.captives.insert(foe, bound_by(boss));
+        let reg = begin(&mut s, &mut st, &mut data);
+        assert!(s.actors[&foe].bound);
+        assert!(reg.apply(&mut s, boss, &Intent::new(ActionId::CaptiveRelease, Target::Actor(foe))).unwrap().done);
+        walk_out(&mut s, &mut data, foe);
+        assert!(!data.captives.contains_key(&foe), "free as soon as he is out");
+        come_back(&mut s, &data, 3, &[]);
+        assert!(!s.actors[&foe].bound, "not bound again");
+        assert!(!s.society.captives.contains_key(&foe));
+        walk_out(&mut s, &mut data, foe);
+        close(&mut s, &mut st, &mut data);
+        assert!(!data.captives.contains_key(&foe));
+    }
+
+    #[test]
+    fn one_captured_elsewhere_comes_back_a_captive() {
+        let (mut st, mut data) = world();
+        let mut s = scene("captured-elsewhere");
+        let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let foe = add_side(&mut s, 3, 5.6, 5.0, 2);
+        begin(&mut s, &mut st, &mut data);
+        assert!(crate::fight::open_fight(&mut s));
+        walk_out(&mut s, &mut data, foe);
+        let held = bound_by(pid(9));
+        data.captives.insert(foe, held.clone());
+        come_back(&mut s, &data, 3, &[]);
+        assert!(s.actors[&foe].bound);
+        assert!(s.fight.as_ref().unwrap().has_status(foe, FightStatus::Captive));
+        assert!(!s.fight.as_ref().unwrap().has_status(boss, FightStatus::Captive));
+        assert_eq!(s.society.start_sides[&foe], SideId(2), "the first side stays");
+        close(&mut s, &mut st, &mut data);
+        assert_eq!(data.captives.get(&foe), Some(&held), "the end of the scene keeps him a captive");
+    }
+
+    #[test]
+    fn one_released_elsewhere_comes_back_free() {
+        let (mut st, mut data) = world();
+        let mut s = scene("released-elsewhere");
+        let boss = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let foe = add_side(&mut s, 3, 5.6, 5.0, 2);
+        begin(&mut s, &mut st, &mut data);
+        assert!(crate::fight::open_fight(&mut s));
+        s.fight.as_mut().unwrap().status.entry(foe).or_default().insert(FightStatus::Surrendered);
+        let reg = crate::registry::standard();
+        for act in [ActionId::CaptiveAccept, ActionId::CaptiveBind] {
+            assert!(reg.apply(&mut s, boss, &Intent::new(act, Target::Actor(foe))).unwrap().done);
+        }
+        walk_out(&mut s, &mut data, foe);
+        assert!(data.captives[&foe].is_bound(), "his captivity goes with him");
+        data.captives.remove(&foe);
+        come_back(&mut s, &data, 3, &[]);
+        assert!(!s.actors[&foe].bound);
+        assert!(!s.fight.as_ref().unwrap().has_status(foe, FightStatus::Captive));
+        close(&mut s, &mut st, &mut data);
+        assert!(!data.captives.contains_key(&foe), "the scene does not write the old captivity back");
+    }
+
+    #[test]
+    fn a_returner_counts_as_wounded_only_for_wounds_of_this_scene() {
+        let (mut st, mut data) = world();
+        let mut s = scene("wounds-return");
+        add_side(&mut s, 1, 5.0, 5.0, 1);
+        let here = add_side(&mut s, 3, 5.6, 5.0, 2);
+        let there = add_side(&mut s, 4, 6.0, 5.0, 3);
+        begin(&mut s, &mut st, &mut data);
+        // wounded in the scene; the body gives the wound another id
+        hurt(&mut s, here, 9_001);
+        walk_out(&mut s, &mut data, here);
+        come_back(&mut s, &data, 3, &[1]);
+        // left whole and was wounded elsewhere
+        walk_out(&mut s, &mut data, there);
+        come_back(&mut s, &data, 4, &[1]);
+        let t = tally(&s);
+        assert_eq!(t.sides[&SideId(2)][1], 1, "wounded here");
+        assert_eq!(t.sides[&SideId(3)][1], 0, "wounded elsewhere");
+        hurt(&mut s, there, 9_002);
+        assert_eq!(tally(&s).sides[&SideId(3)][1], 1, "a wound gained after the return counts");
+    }
 
     fn forced(who: ActorId, verb: &str) -> FightEvent {
         FightEvent {

@@ -12,7 +12,7 @@
 //! 'TradesPack::from_dir' / 'from_pack', or 'TradesPack::embedded()' with feature "onet-embedded".
 //! 'TradesPack::tag' applies the DWA tagging rules (crate::rx) to any work title.
 
-use crate::body_care::{grade_key, minutes_of, steps, trace_hours, CareResult, TraceLife, WorkMin, FASTER};
+use crate::body_care::{grade_key, minutes_of, steps, trace_hours, CareResult, TraceLife, WorkMin};
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -757,6 +757,12 @@ fn recipient_of(f: &TradesFrame, c: &TradesClass) -> Option<EntityId> {
     f.roles.get("recipient").cloned().or_else(|| if c.patient == "person" { f.roles.get("patient").cloned() } else { None })
 }
 
+/// The client of a frame: its recipient, or the patient in a class that serves a person (never the
+/// load of a porter). None when the act names none.
+pub(crate) fn client_of(f: &TradesFrame) -> Option<EntityId> {
+    record(&f.target).and_then(|c| recipient_of(f, &c))
+}
+
 /// judge(frame, facts) -> refusal reason (s12 3.4.2).
 pub fn judge(f: &TradesFrame, facts: &TradesFacts) -> Option<String> {
     let Some(c) = record(&f.target) else { return Some("unknown".into()) };
@@ -876,7 +882,6 @@ pub fn cost(c: &TradesClass, facts: &TradesFacts) -> (f64, bool) {
     let instr = c.faster.iter().any(|x| x == "instrument") && facts.have.as_ref().is_some_and(|h| c.tool_opt.iter().chain(&c.tool).any(|t| h.contains(t)));
     let helpers = i32::from(facts.helpers) + i32::from(instr);
     let minutes = minutes_of(c.work_min, amount, facts.tempo.max(1e-6), helpers);
-    let _ = FASTER;
     (minutes, c.process_always || facts.step_min.is_some_and(|s| minutes > s))
 }
 
@@ -1036,10 +1041,10 @@ pub fn resolve(f: &TradesFrame, facts: &TradesFacts, degree: Option<Degree>) -> 
             }
         }
     }
-    let mut refs: Vec<String> = steps.iter().filter_map(|s| if let PlanStep::Ref { target, .. } = s { Some(target.key()) } else { None }).collect();
-    refs.extend(c.refs.iter().cloned());
-    let mut seen = BTreeSet::new();
-    refs.retain(|r| seen.insert(r.clone()));
+    // The '@' steps of the class's own plan, in order: 'effects' holds the rows of this class's table
+    // only, so a chained trades class ('@tr.x') has not taken effect either. The 'refs' column of the
+    // class only names related classes and owes nothing.
+    let refs: Vec<String> = c.plan.iter().filter_map(|st| st.first()?.strip_prefix('@')).map(str::to_string).collect();
     let mut signs: Vec<(Sense, String)> = ["see", "hear", "smell"].iter().filter_map(|s| c.sign.get(*s).map(|t| (Sense::of(s).unwrap_or(Sense::Sight), t.clone()))).collect();
     if signs.is_empty() {
         signs.push((Sense::Sight, f.target.key()));
@@ -1251,6 +1256,15 @@ mod tests {
         assert_eq!(r.reason.as_deref(), Some("delegate"));
         let r = resolve(&frame("craft:build", BTreeMap::new(), None).unwrap(), &f, None).unwrap();
         assert_eq!(r.refs, vec!["craft:build".to_string()]);
+        // A chain names its unrun steps, a chained trades class among them; the related classes of
+        // the 'refs' column are no steps.
+        let client = TargetRef::Actor(ActorId::Person(PersonId(2)));
+        let roles = BTreeMap::from([("patient".to_string(), client.clone()), ("recipient".to_string(), client)]);
+        let r = resolve(&frame("tr.shave_client", roles.clone(), None).unwrap(), &f, Some(Degree::Success)).unwrap();
+        assert_eq!(r.refs, vec!["body_care:shave_other".to_string(), "tr.take_payment".to_string()]);
+        assert!(!data().classes["tr.take_payment"].refs.is_empty());
+        let r = resolve(&frame("tr.take_payment", roles, None).unwrap(), &f, Some(Degree::Success)).unwrap();
+        assert!(r.refs.is_empty(), "{:?}", r.refs);
     }
 
     fn full() -> TradesPack {

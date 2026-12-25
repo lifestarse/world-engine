@@ -9,8 +9,9 @@
 //! item masses and removals on the item registry, food states in `ActsExt.food`. A row whose
 //! owner has no store in the world yet (food poisoning, creature records, element ports,
 //! symbolic body states) is not dropped silently: it is recorded as the gap
-//! `world.acts.residue`. A row on a thing that is no longer there (others may have used it up since
-//! the act was staged) is the gap `world.acts.late`, and so is all that act would have got out of
+//! `world.acts.residue`. So is the work a family engine left undone (a chained trades step, a delegated
+//! act); that gap names the class and what is missing. A row on a thing that is no longer there
+//! (others may have used it up since the act was staged) is the gap `world.acts.late`, and so is all that act would have got out of
 //! it (`Engine::rows_left`). A held food state was planned on the food as it was when the act started,
 //! so only what the act changes of it lands on the food of now (`Engine::land_food`). A staged act its
 //! family engine could not resolve is the gap `world.acts.unresolved` with the reason. The mood
@@ -35,6 +36,7 @@ use we_acts_material::common::{ent_key, MadeThing, MatEffect, NeedKind};
 use we_acts_material::food::{self, FoodLabel, FoodState, SpoilLevel};
 use we_acts_material::family::Residue;
 use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
+use we_acts_material::typed::{DELEGATED, REF_STEP};
 use we_acts_social::contract::effect_source;
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, FactRef, KnowSource, ThingSpec};
@@ -564,6 +566,10 @@ impl<S: EventStore> Engine<S> {
                         _ => {}
                     }
                 }
+                // Work the family engine left to the world, which has no runner for it yet.
+                MatEffect::Symbolic { what, key, delta, .. } if [REF_STEP, DELEGATED].contains(&what.as_str()) => {
+                    self.gap("world.acts.residue", format!("{delta}:{what}:{key}"));
+                }
                 // Owners the world has no store for yet (see the module doc), and moods
                 // `mood_of` has no effect for.
                 MatEffect::Intox { .. }
@@ -673,7 +679,7 @@ impl<S: EventStore> Engine<S> {
                 ActEffect::Learn { who: ActorId::Person(p), about } => {
                     let key = match about {
                         KnowRef::Topic(t) => fact_key(t),
-                        KnowRef::Entity(e) => fact_key(&format!("acts.known.{}", we_acts_material::common::ent_key(e))),
+                        KnowRef::Entity(e) => fact_key(&format!("acts.known.{}", e.fact_word())),
                     };
                     match key {
                         Some(fact) => {
@@ -872,7 +878,7 @@ mod tests {
             assert!(meal.iter().any(|x| matches!(x, MatEffect::Consumed { .. })), "{meal:?}");
             apply(&mut e, p, "food.eat", held(meal));
         }
-        let ate = |e: &Engine<MemStore>, p: PersonId| e.st.people.get(p).unwrap().ext.ate_kcal;
+        let ate = |e: &Engine<MemStore>, p: PersonId| e.st.people.get(p).unwrap().body.as_ref().unwrap().needs.reserves.gut_kcal;
         let (ate1, ate2) = (ate(&e, first), ate(&e, who));
         let (mood2, known2) = (mood(&e, who), memories(&e, who));
         e.residue_due();

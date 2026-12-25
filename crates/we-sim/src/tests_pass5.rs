@@ -129,10 +129,12 @@ fn a_failing_batch_applies_nothing() {
     let or = WorldOracles::bare();
     let (mut st, ids) = small_world(53, &or, 1, 500);
     let at = st.now;
+    let gut = |st: &WorldState| st.people.get(ids[0]).and_then(|p| p.body.as_ref()).map(|b| b.needs.reserves.gut_kcal).expect("body");
+    let gut0 = gut(&st);
     let before = st.fingerprint().expect("fp");
     let bad = [Effect::Need { who: ids[0], need: NeedKey::Hunger, delta: 500 }, Effect::Need { who: PersonId(987_654), need: NeedKey::Hunger, delta: 500 }];
     assert!(crate::effects::apply_effects(&mut st, &or, &bad, None, at).is_err());
-    assert_eq!(st.people.get(ids[0]).map(|p| p.ext.ate_kcal), Some(0));
+    assert_eq!(gut(&st), gut0, "the meal of the failed batch is not in the gut");
     assert_eq!(st.fingerprint().expect("fp"), before);
     // Money moved by the mind batch is not committed when a later effect fails.
     let pay = Effect::Money { from: we_contracts::effect::Party::World, to: we_contracts::effect::Party::Person(ids[0]), amount: we_core::units::Money(77) };
@@ -251,7 +253,6 @@ fn a_head_with_an_age_draws_the_first_person_span() {
     let span = crate::life::span_of_first(st.seed, pid, 40.0).max(41.0);
     let lived = p.core.dies.since(p.core.born).as_minutes_floor() as f64 / we_core::time::STD_YEAR_MIN as f64;
     assert!((lived - span).abs() < 0.01, "{lived} vs {span}");
-    let _ = Span::ZERO;
 }
 
 #[test]

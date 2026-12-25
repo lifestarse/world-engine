@@ -24,6 +24,7 @@ use we_cosmos::assembly::{assemble_world, PlanetModel};
 use we_cosmos::life::service::LifeService;
 use we_cosmos::service::{CosmosConfig, PlanetCosmosService};
 use we_names::NameService;
+use we_perception::knowledge::seed::SEED_CONF;
 use we_perception::knowledge::{Learn, Value};
 use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
@@ -998,12 +999,16 @@ fn name_people(st: &mut WorldState, or: &WorldOracles, ids: &BTreeSet<PersonId>,
     }
 }
 
-fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String, events: &mut Vec<SimEvent>) {
+/// A row of the autobiographical seeding (s08 3.21) for any genesis person: seen, with the
+/// confidence of the seeding table (`SEED_CONF`) and the importance `imp` of the row.
+fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String, imp: f64, events: &mut Vec<SimEvent>) {
     let Ok(fact) = FactId::new(key) else { return };
     let at = st.now;
     if let Err(e) = st.knowledge.learn(
         ActorId::Person(who),
-        Learn::new(fact, Value::Str(value), at),
+        Learn::new(fact, Value::Str(value), at)
+            .with_conf(SEED_CONF)
+            .with_imp(imp),
     ) {
         events.extend(st.gap("world.genesis.knowledge", format!("{who:?}:{e}")));
     }
@@ -1031,7 +1036,8 @@ fn origins_and_gear(st: &mut WorldState, ids: &BTreeSet<PersonId>, radius_km: f6
     }
 }
 
-/// What a person knows from the start: the home settlement, the address and the occupation.
+/// What a person knows from the start: the rows `home.city`, `home.address` and `work.occupation`
+/// of s08 3.21, under the keys and importances of `first_life_rows`.
 fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     for pid in ids {
         let Some(p) = st.people.get(*pid) else {
@@ -1041,13 +1047,13 @@ fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mu
         let occ = p.core.occupation.clone();
         let addr = p.ext.address.as_ref().map(|a| a.to_string());
         if let Some(v) = site_name {
-            learn(st, *pid, "home.settlement", v, events);
+            learn(st, *pid, "home.city", v, 0.95, events);
         }
         if let Some(v) = addr {
-            learn(st, *pid, "home.address", v, events);
+            learn(st, *pid, "home.address", v, 0.85, events);
         }
         if let Some(v) = occ {
-            learn(st, *pid, "work.occupation", v, events);
+            learn(st, *pid, "work.occupation", v, 0.85, events);
         }
     }
 }
@@ -1509,6 +1515,126 @@ mod tests {
             derive(seed, &spec, &cfg),
             Err(GenesisError::Spec(_))
         ));
+    }
+
+    /// The rows of s08 3.21 for a home with this city, address and occupation, as we-perception
+    /// seeds them.
+    fn seeding_rows(who: ActorId, city: &str, address: &str, occupation: &str, at: Instant) -> Vec<we_contracts::world::MemoryRow> {
+        use we_contracts::genesis::TechTier;
+        use we_contracts::keys::{BiomeKey, CurrencyKey, PropKey};
+        use we_contracts::world::{PlanetRef, ScenePoint, TierKey};
+        use we_core::id::{CellId, PlanetId, ProvinceId};
+        use we_core::units::Money;
+        let home = HomeSetup {
+            city_id: BARE_SITE,
+            city_kind: TierKey::new("town").unwrap(),
+            housing: PropKey::new("house").unwrap(),
+            occupation: PropKey::new(occupation).unwrap(),
+            workplace: PropKey::new("mill").unwrap(),
+            address: address.to_string(),
+            currency: CurrencyKey::new("crown").unwrap(),
+            monthly_income: Money(1200),
+            monthly_rent: Money(300),
+            savings: Money(50),
+            people: Vec::new(),
+            belongings: Vec::new(),
+            point: ScenePoint {
+                planet: PlanetRef {
+                    seed: WorldSeed(1),
+                    path: [0, 0, 0, 0, 1],
+                    planet_id: PlanetId(9),
+                },
+                year: CosmicYear(0.0),
+                lat: BARE_LAT,
+                lon: BARE_LON,
+                cell: CellId(1),
+                biome: BiomeKey::new("forest").unwrap(),
+                elev_m: 100.0,
+                t_mean_c: 10.0,
+                is_land: true,
+                settlement_id: BARE_SITE,
+                settlement_name: city.to_string(),
+                province_id: ProvinceId(2),
+                province_name: "Vale".into(),
+                country_id: None,
+                country_name: None,
+                local_people: 900,
+                tech: TechTier::DEFAULT,
+            },
+        };
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        we_perception::knowledge::seed::first_life_rows(&spec, &home, who, at)
+    }
+
+    /// The starting facts of a genesis person are rows of s08 3.21: same key, value, source,
+    /// confidence and importance as the seeding table of we-perception.
+    #[test]
+    fn starting_facts_are_rows_of_the_seeding_table() {
+        let cfg = EngineConfig::bare();
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        let seed = WorldSeed(5);
+        let d = derive(seed, &spec, &cfg).unwrap();
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (mut st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let head = info.head.unwrap();
+        // A bare site has no name and its head no given trade: give both, then seed anew.
+        st.sites.get_mut(BARE_SITE).unwrap().name = Some("Oakford".into());
+        let p = st.people.get_mut(head).unwrap();
+        p.core.occupation = Some("miller".into());
+        let address = p.ext.address.as_ref().expect("genesis houses the head").to_string();
+        st.knowledge = we_perception::knowledge::Ledger::new(seed);
+        let mut events = Vec::new();
+        starting_knowledge(&mut st, &BTreeSet::from([head]), &mut events);
+        assert!(events.is_empty(), "{events:?}");
+
+        let who = ActorId::Person(head);
+        let mem = st.knowledge.memory(who).unwrap();
+        let table = seeding_rows(who, "Oakford", &address, "miller", st.now);
+        let want = [
+            ("home.address", address.as_str(), 0.95, 0.85),
+            ("home.city", "Oakford", 0.95, 0.95),
+            ("work.occupation", "miller", 0.95, 0.85),
+        ];
+        let keys: Vec<&str> = mem.records.keys().map(|k| k.as_str()).collect();
+        assert_eq!(keys, want.map(|w| w.0));
+        for (key, value, conf, imp) in want {
+            let records = &mem.records[&FactId::new(key).unwrap()];
+            assert_eq!(records.len(), 1, "{key}");
+            let r = &records[0];
+            assert_eq!(r.value, Value::text(value), "{key}");
+            assert_eq!((r.conf, r.imp), (conf, imp), "{key}");
+            let row = table.iter().find(|x| x.fact_id.as_str() == key).expect(key);
+            assert_eq!(row.value.get(), &r.value.to_json(), "{key}");
+            assert_eq!((row.source, row.confidence, row.importance), (r.source, r.conf, r.imp), "{key}");
+        }
+    }
+
+    /// A name the generator refuses is a gap, and the person stays without one.
+    #[test]
+    fn a_genesis_name_the_generator_refuses_is_a_gap() {
+        let cfg = EngineConfig::bare();
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        let seed = WorldSeed(5);
+        let d = derive(seed, &spec, &cfg).unwrap();
+        let (mut or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let head = info.head.unwrap();
+        // Whether the head gets a name in the base language `lang` of the site.
+        let named = |or: &WorldOracles, lang: u32| {
+            let mut st = st.clone();
+            st.people.get_mut(head).unwrap().core.name = None;
+            st.sites.get_mut(BARE_SITE).unwrap().name_lang = Some(lang);
+            let mut events = Vec::new();
+            name_people(&mut st, or, &BTreeSet::from([head]), &mut events);
+            let some = st.people.get(head).unwrap().core.name.is_some();
+            let code = format!("{}:{head:?}:", we_sim::vital::NAME_GAP);
+            let gap = matches!(&events[..], [SimEvent::Gap { code: c }] if c.starts_with(&code));
+            assert_eq!((some, events.is_empty()), (!gap, !gap), "{lang}: {events:?}");
+            some
+        };
+        assert!((0..40).any(|lang| named(&or, lang)));
+        or.names = tight_names();
+        assert!(!(0..40).all(|lang| named(&or, lang)));
     }
 
     #[test]

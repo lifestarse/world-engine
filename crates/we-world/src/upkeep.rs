@@ -36,8 +36,8 @@ pub struct EnvCache {
 
 /// Default standing height when a body has none, m (\[NEW\] \[unverified\]).
 pub const DEFAULT_HEIGHT_M: f64 = 1.7;
-/// Sight of an observer for the seating range (\[NEW\] \[unverified\]: normal acuity, the
-/// observer's own senses are read by the perception pass, not at the open).
+/// Sight of an observer whose own acuity is unknown (no body, or the senses refuse the view) for
+/// the seating range (\[NEW\] \[unverified\]: normal acuity).
 pub const SEAT_SIGHT: f64 = 1.0;
 
 /// The sky over a point at an instant, in a world with a planet model (`Engine::outdoor_sky`).
@@ -247,6 +247,21 @@ impl<S: EventStore> Engine<S> {
             })
             .collect();
         let lux = env.map(|e| e.lux);
+        // A malformed wound is left out of the senses with a gap for each person (w3 3.6.3).
+        for pid in spec.cast.iter().filter_map(|c| c.actor.person()) {
+            let unfit = self
+                .st
+                .people
+                .get(pid)
+                .and_then(|p| p.body.as_ref())
+                .is_some_and(|b| !b.wounds.iter().all(|w| w.fits_schema()));
+            if unfit {
+                self.gap(
+                    "seat.wound",
+                    format!("{pid:?}: a malformed wound is left out of the senses"),
+                );
+            }
+        }
         // The observer's own sight (s08 3.9 senses_of over the body) and the sight path of the
         // place (a forest shortens it, w3 3.3).
         let sight: BTreeMap<ActorId, f64> = spec
@@ -582,27 +597,23 @@ impl<S: EventStore> Engine<S> {
 
     /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue, sleep,
     /// blood-loss shock, the head under water and the wounded eyes and ears (s06 3.12) of the body;
-    /// None without a body or when the senses refuse the view.
+    /// None without a body or when the senses refuse the view. The percepts of a running scene
+    /// (we-links `perception`) do not use them: they take normal acuity and the hearing loss of the
+    /// body profile (w3 3.6.3, OPEN in requests/we-world.md).
     pub(crate) fn person_senses(&self, pid: PersonId) -> Option<we_contracts::perception::Senses> {
         let p = self.st.people.get(pid)?;
         let b = p.body.as_ref()?;
         let ctx = self.st.step_ctx(pid, self.st.now);
         let nv = b.needs_view(&ctx, &self.or.body);
-        let pf = we_body::injury::part_functions(&b.wounds);
         let view = we_contracts::perception::SensesBodyView {
             bac_g_l: Some(b.intox.bac_g_l).filter(|x| x.is_finite()),
-            pain: Some(b.pain).filter(|x| x.is_finite()).map(crate::observe::pain01),
+            pain: Some(b.pain).filter(|x| x.is_finite()).map(we_body::pain::pain01),
             arousal: Some(0.0),
             asleep: Some(b.asleep()),
             age_years: Some(p.core.age_years(self.st.now)).filter(|x| x.is_finite()),
             fatigue: Some(f64::from(nv.exhausted.min(3)) / 3.0),
             // A wound has a part, not a side of the head: no eye is reported on its own.
-            part_functions: Some(we_contracts::perception::SensesPartFunctions {
-                eyes: Some(pf.eyes),
-                ears: Some(pf.ears),
-                head: Some(pf.head),
-                ..Default::default()
-            }),
+            part_functions: Some(sense_functions(&b.wounds)),
             submerged: Some(
                 b.water.in_water && b.water.head == we_body::types::HeadPos::Under,
             ),
@@ -982,6 +993,22 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
+/// The functions of eyes, ears and head left by the wounds (w3 3.6.3 `part_functions`); wounds
+/// that do not fit the schema are skipped.
+fn sense_functions(
+    wounds: &[we_body::types::Wound],
+) -> we_contracts::perception::SensesPartFunctions {
+    let fit: Vec<we_body::types::Wound> =
+        wounds.iter().filter(|w| w.fits_schema()).cloned().collect();
+    let f = we_body::injury::part_functions(&fit);
+    we_contracts::perception::SensesPartFunctions {
+        eyes: Some(f.eyes),
+        ears: Some(f.ears),
+        head: Some(f.head),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1263,6 +1290,89 @@ mod tests {
         assert!(e.patience(p[2], &[]) <= 2);
         let with = e.patience(p[2], &[p[0], p[1], p[3], p[4]]);
         assert!(with >= e.patience(p[2], &[]));
+    }
+
+    fn wound(
+        id: u64,
+        part: we_core::scale::BodyPart,
+        severity: u8,
+        at: Instant,
+    ) -> we_body::types::Wound {
+        let kind = we_contracts::scales::WoundKind::Blunt;
+        we_body::types::Wound::new(we_core::id::WoundId(id), part, kind, severity, 0.0, at)
+    }
+
+    #[test]
+    fn wounds_of_the_head_set_the_functions_of_the_senses() {
+        use we_core::scale::BodyPart;
+        let f = sense_functions(&[]);
+        assert_eq!((f.eyes, f.ears, f.head), (Some(1.0), Some(1.0), Some(1.0)));
+        let at = Instant::ZERO;
+        let f = sense_functions(&[wound(1, BodyPart::Head, 4, at)]);
+        assert_eq!((f.eyes, f.ears, f.head), (Some(0.2), Some(0.2), Some(0.2)));
+        // The neck carries the head but not the eyes and ears.
+        let f = sense_functions(&[wound(1, BodyPart::Neck, 4, at)]);
+        assert_eq!((f.eyes, f.ears, f.head), (Some(1.0), Some(1.0), Some(0.2)));
+    }
+
+    #[test]
+    fn a_head_wound_lowers_the_sight_for_the_seating() {
+        use we_core::scale::BodyPart;
+        let mut e = bare(7, 4, |_| {});
+        let p = people(&e);
+        let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+        let spec = e.scenes[&id].spec.clone();
+        let now = e.st.now;
+        let ctx = e.st.step_ctx(p[0], now);
+        let set = |e: &mut Engine<MemStore>, wounds: Vec<we_body::types::Wound>| {
+            let b = e.st.people.get_mut(p[0]).unwrap().body.as_mut().unwrap();
+            b.wake(
+                we_body::types::Cause::Sound,
+                &ctx,
+                &e.or.body,
+                &mut Vec::new(),
+            );
+            assert!(!b.asleep());
+            b.wounds = wounds;
+        };
+        let gaps = |e: &Engine<MemStore>| {
+            e.st.gaps
+                .seen()
+                .filter(|(c, _)| c.as_str() == "seat.wound")
+                .map(|(_, about)| about.unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        };
+        set(&mut e, Vec::new());
+        let healthy = e.seat_sight(p[0]).unwrap();
+        assert!(healthy > 0.0);
+        set(&mut e, vec![wound(1, BodyPart::Head, 4, now)]);
+        let hurt = e.seat_sight(p[0]).unwrap();
+        assert!(
+            (hurt - 0.2 * healthy).abs() < 1e-12,
+            "healthy {healthy}, hurt {hurt}"
+        );
+        e.seat_cast(&spec, None, 30.0);
+        assert!(gaps(&e).is_empty(), "a well-formed wound is no gap");
+        // A stored row outside the schema does not blind him; the seating reports it.
+        let mut bad = wound(2, BodyPart::Head, 1, now);
+        bad.severity = 9;
+        set(&mut e, vec![bad.clone()]);
+        assert_eq!(e.seat_sight(p[0]), Some(healthy));
+        e.seat_cast(&spec, None, 30.0);
+        let one = gaps(&e);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert!(one[0].contains(&format!("{:?}", p[0])), "{one:?}");
+        // A second person hurt the same way is reported too, by his own id; the first is not
+        // repeated.
+        let b = e.st.people.get_mut(p[1]).unwrap().body.as_mut().unwrap();
+        b.wounds = vec![bad];
+        e.seat_cast(&spec, None, 30.0);
+        let two = gaps(&e);
+        assert_eq!(two.len(), 2, "{two:?}");
+        for who in &p[..2] {
+            let id = format!("{who:?}");
+            assert!(two.iter().any(|g| g.contains(&id)), "{id}: {two:?}");
+        }
     }
 
     /// The seating takes its acuity from the same senses the observation uses: a drunk sees worse,

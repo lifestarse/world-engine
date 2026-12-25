@@ -34,8 +34,11 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
    literacy are not loaded, and the scene body state is not folded back into `we_body::Body` on close (only
    `Scene.effects` are applied). Wanted: `population::actor_of(st, data, or, pid, at) -> SceneActor` and a
    fold-back function.
-   Status 2026-12-25: the builder half is DONE as `we_links::population::actor_of(st, or, pid, pos, first)`, used by
-   `open_scene` and `admit` (gear and ties are loaded by we-world). OPEN: the fold-back of the scene body state at close.
+   Status 2026-12-25: the builder half is DONE, do not write a second one:
+   `we_links::population::actor_of(st, or, pid, pos, first) -> Result<SceneActor, ActorError>`, called by
+   `Engine::load_actor` for the cast and for a newcomer (gear and ties are loaded by we-world). Still OPEN:
+   `SceneActor.literate` and the fold-back of the scene body state at close (section "Review pass 1 of chunk
+   r1-dead-won").
 
 5. **we-sim / we-space: who owns the place graph of a site (see requests/we-sim.md 27, 28).** we-world derives a
    minimal graph per site in `places::site_graph` (street, market, optional water, one dwelling per address, one
@@ -94,7 +97,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 - we-sim: a sky for bare worlds is still absent by design (`sun_elevation` is None without a planet model). we-world now uses `EngineConfig.bare_lux` (constant overcast daylight, 10 000 lx in `EngineConfig::bare()`) for the scene environment and light. A `WorldOracles` light oracle (lux and sun elevation per site) would let bare worlds have a day and night.
 - we-body: a public `TimingView` builder from a Body (`Body::timing_view(ctx, params)`). we-world builds it itself for `action_seconds` in the resolve order (walk speed from `locomotion::speed_ms` on flat dry ground, `rise_seconds`, `arousal.fine_motor`, `exertion::max_force_n`).
-- we-body / we-perception: a `Body -> SensesBodyView` builder. we-world fills age, alcohol, pain, fatigue and sleep for the seating acuity and leaves the rest as gaps.
+- we-body / we-perception: a `Body -> SensesBodyView` builder. we-world fills age, alcohol, pain, fatigue, sleep and the wound functions of eyes, ears and head, for the seating acuity only, and leaves the rest as gaps.
 - we-links: `SceneItem::from_item(&we_contracts::items::Item, holder)` and a scene-end fold-back of scene items into the world item registry. we-world now loads the cast's gear (hands, worn, carried) into `Scene.items` and `SceneActor.hands` at scene start and admit; hand transfers (draw/stow ready_s) are still not modelled.
 - we-contracts: `Speech.to` for a visitor behind a closed door. we-world uses a Stranger handle of the visitor in `Observation.pending` (kind Request, what "open_door") so that a controller can address him.
 
@@ -126,12 +129,13 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - RESOLVED: we-cli life stage per species - `Embodiable.life_stage`, `we_world::life_stage(or, species, age)`, `GodView::life_stage(pid)`, from the species timing of the biosphere (template human 12 / 18 / 55 otherwise); test `candidates_carry_the_life_stage_of_their_own_species`.
 - RESOLVED (finding from the demo): a scene opened in a house struck by lightning up to 30 days before lit a fresh room fire (`hazard_fires` read `HazardLedger.burning`, kept for `ledger_days`), and the household died of heatstroke at 6-13 C air (extra heat 9 kW). `BurningPlace.until` (end of the fire event) and `BurningPlace::burning_at`; `we_links::fire::acts::hazard_fires` skips a burnt-out place.
 - NOT MET: item 10 (speed; was marked PARTLY here, corrected in integration v3, finding E1: the target misses by 2-3 orders of magnitude, numbers in the v3 section below). Done in this round: cataclysm queries: `candidate_chains` filters events by reference (no clone of every event of the 200-year lookback) and tests the latitude gap before the full distance; `CataclysmWorld::day_at` answers the daily step in one scan instead of four. Same results (fingerprints unchanged, test `a_day_query_finds_every_node_the_samples_find`). Release: 30 days of seed 42 (9 people) take about 6.8 s, of which about 2.9 s is the first cataclysm query of a process (building the chains of 200 years); a 40-person year with `run --live` takes about 65 s.
-- OPEN: items 3-7 (polity facts for genesis worlds, SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions.
+- OPEN: items 3-7 (polity facts for genesis worlds, SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions. Since then the builder half of item 4 is done, see the r1-dead-won section below.
 
 ## Integration v3: act registry cache (spec-acts ACTS-10)
 
 - RESOLVED: the act families, their merged catalogue and the free classes are built once per engine (`dispatch::ActsSetup`, held as an `Arc` on the `Engine`, built at genesis and on open; a failed build is `GenesisError::Acts`). Tests `a_free_act_reads_the_family_state_of_the_engine_registry`, `free_acts_leave_no_state_in_the_cached_adapters`.
 - OPEN (tracked here, owner: whoever wires family staging or the land store): the second half of ACTS-10. The cache is never serialized, so it is sound only while the adapters keep nothing past one act. Typed staging, residues and social outcomes are wired (dispatch/typed.rs, dispatch/residue.rs `drain_residue` and `drain_errors`, dispatch/social.rs `settle_social` with `take_outcome`): facts are staged right before an attempt and taken out right after it. Still open is only the land store: land acts are not staged (dispatch/typed.rs returns an error for the LAND family) and nothing calls `MaterialFamily::daily_to`. When that is wired, the `LandStore` must live in `WorldState` and the snapshot, with the adapter loaded from it (`set_land_store`) before an act and read back after it (requests/we-acts.md, Integration v2, requests 1 and 2). The dispatcher checks `ActsSetup::held_state` after every free act and after the long acts advance, and records the gap `world.dispatch.held_state` if an adapter keeps anything.
+  - Elements: the world has no `ElementPort` and passes none to the router, so a port effect ends as the gap `world.acts.residue`; element acts are not staged (requests/we-acts-material.md 11).
 - RESOLVED (requests/_external-review.md C1): `thing_facts` builds the props of things from the item record, and `Engine::advance_acts` advances the long acts through `ActsStore::advance_processes_of` (tests in tests/long_acts.rs). Persons and places named by roles get only the props of the state an act left on them (`role_entity`), none of their own.
 
 ## Integration v3 status (2026-12-21)
@@ -186,6 +190,89 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   against the same json (checked by hand before; release-goldens passed through
   the script on 99de8ab, 2026-12-25, in 194 s, compilation included).
   There is no CI service, so the script has to be started. No aarch64 machine was available for the other match.
+
+
+## Review pass 1 of chunk r1-dead-won (C6)
+
+- OPEN: the daily menu never offers hide, lie or wrestle. `Engine::build_observation` takes its rows from
+  `we_sim::action::menu`, which judges every verb without an opponent, so a contest verb is always refused with
+  `versus.none` and skipped. Wanted: one row per contest verb and present person,
+  judged and run with the same request: the person is both `target` and `versus` (without `versus` the judge
+  refuses, w1 3.7.3), tested through `build_observation` plus a submitted intent. `Engine::apply_intent` must then
+  set `versus` too, and show a contest that was held and lost (`Outcome.check` has `won` = false) as
+  `Feel::Partial`, not `Feel::Refused`. No code for this exists in we-world until the menu offers the rows. Sources
+  that are missing: a distance between persons at one place (`Signal.distance_m` is required and the daily mode has
+  none), the light at the place handed to `we_sim::action::contest_after` as `env` (it passes none;
+  `Engine::act_lux` computes it in we-world), and the plausibility and evidence of a claim; without them the
+  defaults of w1 3.7.1 step 5 hold. The NPC side does not reach a contest either: the we-mind request builders
+  (`agency/queue.rs` pick, `agency/choose.rs` `Chosen::request`) never set `versus`. Needs a choice first: up to 3 x `SEEN_MAX` rows compete for a menu of `can_max` rows,
+  and w3 3.10 does not list these verbs. It changes the menu order and so possibly the controlled-scene goldens.
+- OPEN: the marks a contest leaves have no reader. `Marks::held_by`, `holding`, `hidden_from`, `forced_of` and
+  `caught_lies` are called only by tests. Wanted: a held person cannot leave, a hidden one is neither shown nor a target.
+  The marks need an end first: there is no `release` verb, `Marks::sweep` keeps grabs and hidden, the close of a scene
+  clears nothing, `release_out_of_reach` drops the grab without an Effect, and moving away ends no concealment.
+- OPEN: `we_sky::events::events_between` has no consumer (p3 8). Wanted: a caller in the daily pass with the
+  Subscriptions and its errors as gaps; it needs a Calendar from the WorldOracles.
+- RESOLVED (not built): genesis stores the starting facts under the keys, confidence and importance of s08 3.21
+  (`home.city`, formerly `home.settlement`; `home.address`; `work.occupation`; test
+  `starting_facts_are_rows_of_the_seeding_table`), and the daily pass keeps them alive (`we_sim::daily` own_life).
+- RESOLVED (not built): `Engine::defer_waiting` settles after each deferral, as the replay of each `Deferred` row does
+  (test `deferrals_in_two_scenes_due_at_one_instant_are_replayed`).
+- RESOLVED (not built): a scene moment made ready before another controller's decision or deferral has its own row,
+  `WorldEvent::MomentReady`, and replay settles before the inputs that follow it (persist.rs tests
+  `a_moment_made_ready_before_a_scripted_walk_is_replayed_before_it`,
+  `moments_made_ready_before_a_deferral_are_replayed_before_it`). The golden `fight_scene_events` counts these rows
+  and needs a reviewed bless.
+- RESOLVED (not built): at a decision point of the daily mode the bodies of the person and of those at his place stand
+  at the clock (`Engine::bodies_to_clock`; control.rs tests `who_is_asked_after_a_night_finds_the_bodies_at_the_clock`,
+  `a_taken_body_is_awake_whenever_it_is_asked`, `two_of_one_house_taken_at_night_are_both_awake`); who sleeps from
+  exhaustion or by his own choice is not asked before that sleep ends (test
+  `who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk`; DECISIONS.md 35).
+- OPEN: an observation away from a decision point still reads bodies at their last daily step (own needs and signs,
+  and who is seen asleep): looking steps nothing.
+- RESOLVED (not built): who leaves a scene takes his captivity with him at once (`we_links::society::leave`, test
+  `a_leaver_takes_his_captivity_as_it_stands_with_him`), and the body tick leaves a bound captive sitting.
+- RESOLVED (not built): `SNAPSHOT_FORMAT` is 7 (main: 4 names, 5 trace keys, 6 places of a home just lost). Older saves are refused by their
+  format number on open (`LoadError::VersionMismatch`) and on rollback, with no migration, for two reasons:
+  `SceneRun.busy` holds only the verb now (the time left is the process's own), and act checks and contests roll
+  under `act_key`, so the rows after an older snapshot would be replayed with other dice. Tests
+  `a_snapshot_of_the_old_act_state_is_refused_by_its_format`, `a_running_act_in_the_old_saved_form_is_refused`. The fingerprint
+  goldens move with the format number and need a reasoned re-bless.
+- RESOLVED (not built): a sleeper woken in a scene (words, vibration, touch) wakes in his we-body Body too
+  (`Engine::wake_bodies`, test `a_sleeper_woken_in_the_scene_is_awake_in_his_body`), and the sleep phase of the
+  scene comes from the body (`population::load_sleep` at the open, at `admit` and after each body step; tests
+  `a_sleeper_brings_his_sleep_phase_and_his_drink`, `one_who_falls_asleep_in_the_scene_gets_a_sleep_phase`).
+- RESOLVED (not built): an observation at a decision point that was answered with defer, wait or autopilot was not
+  replayed, so later handles could name other entities after a reopen. It is an input row now,
+  `WorldEvent::Observed` (tests `an_observation_answered_with_defer_or_wait_is_replayed`,
+  `an_observation_of_a_scripted_controller_is_replayed`).
+- OPEN: a newcomer admitted to a scene gets no social profile (`SocietyScene.prof`) and no morale stress, and his
+  unfinished hand moves are not loaded. His sleep debt and blood alcohol, like those of the cast, are read once and
+  not refreshed during the scene.
+- OPEN, needs a decision: `Scene.diag` (every we-links `s.gap`, e.g. `hazards.no_site`, `hazards.no_weather`,
+  `water.pour_no_quench`, `body.no_needs`) is never forwarded to `Engine::gap`, so these faults appear neither in
+  `st.gaps` nor in the event log. The list also holds ordinary notes (`beast.wants_fight`, `hold.no_flee`,
+  `society.order_unheard`, `approach.walk`, `process.stop_refused`), so first decide which codes are faults. Forward
+  without emptying the list: `creatures.rs` reads it back through `has_gap_for`.
+- OPEN: work a trades act leaves to another class (chained step, delegated shift) is named in
+  the gap `world.acts.residue` ("class:ref:step"), and an engine error in the gap `world.acts.unresolved`; no runner executes those steps yet.
+- RESOLVED: the builder half of item 4 (listed as open in the round 3 status). `we_links::population::actor_of` is the
+  only loader: `Engine::load_actor` calls it for the cast at the open and for a newcomer (`admit`). It loads wounds and
+  languages too; gear and ties are added by `load_gear` and `load_ties`. Still OPEN in item 4: `SceneActor.literate` is
+  not filled, and there is no fold-back of the scene body state into `we_body::Body` on close (requests/we-links.md: a direct one
+  would apply wounds twice, since the wounds already go through `Scene.effects`).
+- PARTLY: the pass 4 `SensesBodyView` row. `Engine::seat_sight` now also passes the functions of eyes, ears and head
+  left by the wounds (`part_functions`; test `a_head_wound_lowers_the_sight_for_the_seating`). The view is still built
+  in we-world; a `Body -> SensesBodyView` builder is still wanted.
+- OPEN (w3 3.6.3): the senses of the body apply to the seating only. `Engine::seat_sight` keeps just
+  `Senses.sight`; from moment 0 on the percepts of we-links use the constant `perception::SIGHT = 1.0` and
+  `SceneActor.hearing_loss_db` of the body profile. A severity-4 head wound (eyes and ears 0.2) therefore seats a
+  person nearer, but in the scene he sees and hears as if unhurt; age, alcohol and fatigue do not lower his sight
+  there either. The gap `seat.wound` is also raised only for the cast at the open, not for an admitted person.
+  Wanted: a sight factor and the wound hearing loss (-20*log10(ears)) on `SceneActor`, filled for the cast and for
+  newcomers, refreshed when the body changes in the scene (body tick), read by `sight_of`, `sight_strength`, the
+  gestures, speech and the chase, with a test on in-scene percepts. The profile's `hearing_db` must not be added on
+  top of the age loss that `senses_of` already includes. Goldens will move.
 
 ## Full test run: gaps outside scripts/check.sh
 

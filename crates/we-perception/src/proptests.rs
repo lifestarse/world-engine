@@ -6,7 +6,7 @@ use crate::knowledge::ledger::{at_years, Learn, Ledger};
 use crate::knowledge::port::PortVerdict;
 use crate::knowledge::value::Value;
 use crate::senses::core::{candidates, perceive_all, perceive_one, NoWake, SenseCtx};
-use crate::senses::light::{self, combine_visibility, sight_level, visibility_contrast, Haze};
+use crate::senses::light::{combine_visibility, sight_level, visibility_contrast, Haze};
 use crate::senses::sound::{energy_sum, level_at};
 use proptest::prelude::*;
 use we_contracts::keys::FactId;
@@ -213,5 +213,4 @@ fn haze_grades() {
     let dense = strength(Some(Haze::DenseFog.visibility_m()));
     assert!(clear > thin && thin > dense, "{clear} {thin} {dense}");
     assert_eq!(dense, 0.0);
-    let _ = light::LUX_DAY;
 }

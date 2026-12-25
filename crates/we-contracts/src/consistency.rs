@@ -264,7 +264,6 @@ pub(crate) mod tests {
     use crate::genesis::TechTier;
     use crate::simple::SimpleValue;
     use crate::world::*;
-    use we_core::canon::Hash128;
     use we_core::id::WorldSeed;
     use we_core::time::Instant;
     use we_core::units::Money;
@@ -430,6 +429,5 @@ pub(crate) mod tests {
             .collect();
         assert!(memory_topic_errors(&rows).is_empty());
         assert_eq!(memory_topic_errors(&rows[1..]), vec![MemoryTopic::Myself]);
-        let _ = Hash128::ZERO;
     }
 }
