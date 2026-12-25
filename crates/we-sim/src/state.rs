@@ -172,17 +172,16 @@ pub struct PlanExt {
     pub last_meal: i64,
     pub last_drink: i64,
     pub woke: i64,
+    /// End, in minutes of the body's clock, of the last sleep the off-screen day gave this person
+    /// (`daily::live_until`). Only that sleep is broken off when a controller is asked (DECISIONS.md 35).
+    #[serde(default)]
+    pub night_until: Option<f64>,
     pub last_wash: i64,
     pub last_talk: i64,
     /// End of the last action this person performed (w1 3.15 `onscreen_m`).
     pub onscreen: Option<Instant>,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,
-    /// Energy (kcal) and water (ml) taken through actions since the last body step.
-    #[serde(default)]
-    pub ate_kcal: i64,
-    #[serde(default)]
-    pub drank_ml: i64,
     /// Minutes of the day covered by actions that reported MET-minutes (`met_min`), so the
     /// body step can fill the rest of the span with the resting baseline (1 MET) instead of
     /// counting the baseline twice.
@@ -357,6 +356,14 @@ impl SiteState {
     pub fn clock(&self, epoch: Epoch) -> DayClock {
         crate::time::site_clock(epoch.origin, self.day_min, self.lon)
     }
+    /// \[NEW\] (DECISIONS 29) The instant on the minute scale of the site's hazard ledger
+    /// (`HazardEvent.start`, `BurningPlace.until`): local day times the day length plus the minute of
+    /// that day, on the site's own clock, as the daily step stamps its events. Never the world
+    /// minute: the two differ by the epoch and by the longitude of the site.
+    pub fn ledger_minute(&self, epoch: Epoch, at: Instant) -> i64 {
+        let l = self.clock(epoch).local(at);
+        l.day.0 * i64::from(l.day_minutes) + i64::from(l.minute)
+    }
 }
 
 /// Action counter and idempotency keys (w1 3.7.1).
@@ -370,7 +377,7 @@ pub struct ActState {
 ///
 /// It has no format number of its own: any change of the layout or meaning of a table here, also of
 /// one that belongs to a lower crate, bumps `we_world::engine::SNAPSHOT_FORMAT`, the number of the
-/// snapshot that holds this state (ARCHITECTURE.md 10.2, DECISIONS.md 25).
+/// snapshot that holds this state (ARCHITECTURE.md 10.2, DECISIONS.md 41).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WorldState {
     pub seed: WorldSeed,
@@ -400,6 +407,15 @@ pub struct WorldState {
     /// Named states of places set by acts (`Effect::PlaceState`, e.g. "fire.lit") \[NEW\].
     #[serde(default)]
     pub place_states: BTreeMap<we_core::id::PlaceId, we_contracts::keys::StateKey>,
+    /// Open state keys of other entities set by acts (`Effect::EntityState`, e.g. a rope "tied")
+    /// \[NEW\] (requests REQ-ACTS-2). Written as pairs: an entity id is not a JSON map key.
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    pub entity_states: BTreeMap<we_contracts::actions::EntityId, we_contracts::keys::StateKey>,
+    /// Things an act attached to another (key "attached" of `Effect::EntityState`) until they are
+    /// detached or mended \[NEW\]. Kept apart from `entity_states`: it holds next to the condition of the
+    /// thing (cut, wet).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub attached: std::collections::BTreeSet<we_core::id::ItemId>,
     /// Scene-scale marks: doors, holds, concealment, lies, signals, texts, forced states and
     /// external processes (see `marks`) \[NEW\].
     #[serde(default)]
@@ -462,8 +478,17 @@ impl WorldState {
             lod: Table::new(),
             act: ActState::default(),
             place_states: BTreeMap::new(),
+            entity_states: BTreeMap::new(),
+            attached: Default::default(),
             marks: Default::default(),
         }
+    }
+
+    /// Takes an item out of the registry together with its open state key and its place in `attached`.
+    pub fn remove_item(&mut self, id: we_core::id::ItemId) -> Option<we_contracts::items::Item> {
+        self.entity_states.remove(&we_contracts::actions::EntityId::Item(id));
+        self.attached.remove(&id);
+        self.items.remove(id)
     }
 
     /// Canonical JSON bytes of the whole state: the snapshot (ARCHITECTURE.md 8.2).
@@ -481,17 +506,15 @@ impl WorldState {
         self.report_gap(Gap::new(code).about(about))
     }
 
-    /// Records a gap whose code was built at run time (the scene links) once; returns the event the
-    /// first time.
+    /// \[NEW\] Records a gap whose code is only known at run time (a missing input noted by a scene
+    /// link) once; returns the event the first time. Only for missing inputs (`we_core::gap`): the
+    /// log is saved with the world and drops repeats, so it is no record of what people did.
     pub fn report_gap(&mut self, gap: Gap) -> Option<SimEvent> {
-        if !self.gaps.report(gap.clone()) {
-            return None;
-        }
         let code = match &gap.subject {
             Some(about) => format!("{}:{about}", gap.code),
             None => gap.code.to_string(),
         };
-        Some(SimEvent::Gap { code })
+        self.gaps.report(gap).then_some(SimEvent::Gap { code })
     }
 
     /// Adds a site (idempotent by id: an existing site is kept).
@@ -656,6 +679,73 @@ impl WorldState {
     /// Alive persons living at a site, in id order.
     pub fn residents(&self, site: SiteId) -> Vec<PersonId> {
         self.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).map(|(id, _)| id).collect()
+    }
+}
+
+#[cfg(test)]
+mod snapshot_layout_tests {
+    use super::*;
+    use we_contracts::effect::TraceKind;
+    use we_contracts::keys::TraceKey;
+    use we_contracts::scales::Channel;
+
+    /// The state has no format number of its own (DECISIONS.md 41): the number of the engine snapshot
+    /// refuses an older layout, and a state that lacks a field of this layout does not decode either.
+    #[test]
+    fn a_state_with_traces_round_trips_and_a_trace_without_its_key_is_refused() {
+        let now = Instant::at_minute(0);
+        let mut st = WorldState::new(WorldSeed(1), now);
+        st.acts.traces.add(PlaceId(77), TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, ActorId::Person(PersonId(5)), now, we_acts::FamilyId::core(), Some(we_core::time::Span::std_days(3)), we_contracts::simple::SimpleValue::NULL);
+        let bytes = st.snapshot().expect("snapshot");
+        let back: WorldState = canon::from_json_bytes(&bytes).expect("this layout");
+        assert_eq!(back.acts, st.acts);
+        assert_eq!(back.snapshot().expect("snapshot"), bytes);
+        let mut keyless = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
+        assert!(keyless.get("format").is_none(), "one number for the whole snapshot");
+        let places = keyless["acts"]["traces"]["by_place"].as_object_mut().expect("places");
+        for trace in places.values_mut().flat_map(|l| l.as_array_mut().expect("traces")) {
+            assert!(trace.as_object_mut().expect("trace").remove("key").is_some());
+        }
+        let refused = canon::from_json_bytes::<WorldState>(&serde_json::to_vec(&keyless).expect("bytes")).err().expect("the state was accepted");
+        assert!(refused.to_string().contains("missing field `key`"), "{refused}");
+    }
+}
+
+#[cfg(test)]
+mod remove_item_tests {
+    use super::*;
+    use we_contracts::actions::EntityId;
+    use we_contracts::keys::StateKey;
+    use we_core::id::{CellId, ItemId};
+
+    /// The gear bridge drops extra items through `remove_item`: no open state outlives its item.
+    #[test]
+    fn dropped_extra_gear_leaves_no_open_state() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        let mut st = WorldState::new(WorldSeed(6), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        let mut init = PersonInit::new("p0", site);
+        init.age = Some(30.0);
+        let who = st.add_person(&or, init).expect("person").0;
+        let ropes = |st: &mut WorldState, n: u32| -> Vec<ItemId> {
+            st.people.get_mut(who).expect("person").ext.gear = BTreeMap::from([("rope".to_string(), n)]);
+            crate::gear::materialize_items(st, who);
+            st.items.on(ActorId::Person(who)).iter().map(|i| i.id).collect()
+        };
+        let two = ropes(&mut st, 2);
+        assert_eq!(two.len(), 2);
+        let tied = StateKey::new("tied").expect("key");
+        for id in &two {
+            st.entity_states.insert(EntityId::Item(*id), tied.clone());
+            st.attached.insert(*id);
+        }
+        let left = ropes(&mut st, 1);
+        assert_eq!(left.len(), 1);
+        // Only the rope still carried keeps its state and stays attached.
+        assert_eq!(st.entity_states, BTreeMap::from([(EntityId::Item(left[0]), tied)]));
+        assert_eq!(st.attached.into_iter().collect::<Vec<_>>(), left);
     }
 }
 

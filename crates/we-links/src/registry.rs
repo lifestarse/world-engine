@@ -162,8 +162,6 @@ pub struct LinkWorldData {
     pub engagements: Vec<Engagement>,
     /// Accumulated war score per side from engagements (w2 3.13).
     pub war_score: BTreeMap<we_contracts::keys::SideId, f64>,
-    /// Hazard events whose harm was applied in a scene, by event id (the daily step skips them).
-    pub hazards_applied: BTreeMap<String, Vec<ActorId>>,
     /// Per-family counters (never global: w2 6 "family counters").
     pub counters: BTreeMap<String, u64>,
     /// Days processed by the daily point (for tests and audits).
@@ -249,8 +247,6 @@ pub struct LinkRegistry {
     links: BTreeMap<LinkId, Box<dyn Link>>,
     actions: BTreeMap<ActionId, (LinkId, ActionDecl)>,
     ports: BTreeMap<PortId, (LinkId, PortFn)>,
-    /// Ports families request (missing_ports reports those without an executor).
-    requested: Vec<PortId>,
 }
 
 impl LinkRegistry {
@@ -281,7 +277,7 @@ impl LinkRegistry {
                 ports.insert(p, (*id, f));
             }
         }
-        Ok(LinkRegistry { links: map, actions, ports, requested: PortId::ALL.to_vec() })
+        Ok(LinkRegistry { links: map, actions, ports })
     }
 
     /// The standard registry with every link of this crate.
@@ -311,12 +307,6 @@ impl LinkRegistry {
             // The standard set is fixed at compile time; a duplicate is a programming error caught by tests.
             Err(e) => panic!("standard link registry: {e}"),
         }
-    }
-
-    /// Sets the ports families request (missing_ports checks against them).
-    pub fn with_requested(mut self, ports: Vec<PortId>) -> LinkRegistry {
-        self.requested = ports;
-        self
     }
 
     pub fn link_ids(&self) -> Vec<LinkId> {
@@ -360,7 +350,7 @@ impl LinkRegistry {
     }
 
     /// Scene start in order; on failure at link k, scene_end(None) runs on the links started before k
-    /// (their errors go to the diagnostics with the link in the subject), then the original error is returned.
+    /// (their errors go to the diagnostics), then the original error is returned.
     pub fn scene_start(&self, s: &mut Scene, w: &mut LinkWorld<'_>) -> Result<(), LinkError> {
         let mut started: Vec<LinkId> = Vec::new();
         for l in self.each(Phase::SceneStart) {
@@ -369,7 +359,7 @@ impl LinkRegistry {
                 for id in &started {
                     if let Some(prev) = self.links.get(id) {
                         if let Err(e) = prev.scene_end(s, w, None) {
-                            s.gap(*id, "scene_end", format!("{id:?}: {e}"));
+                            s.gap(*id, "scene_end", e);
                         }
                     }
                 }
@@ -425,7 +415,7 @@ impl LinkRegistry {
         let mut first: Option<LinkError> = None;
         for l in self.each(Phase::End) {
             if let Err(c) = l.scene_end(s, w, log) {
-                s.gap(l.id(), "scene_end", format!("{:?}: {c}", l.id()));
+                s.gap(l.id(), "scene_end", &c);
                 if first.is_none() {
                     first = Some(LinkError::new(l.id(), Point::SceneEnd, c));
                 }
@@ -456,10 +446,9 @@ impl LinkRegistry {
 
     /// Applies an action; an unknown action is an error.
     pub fn apply(&self, s: &mut Scene, a: ActorId, i: &Intent) -> Result<ActionResult, LinkError> {
-        let Some((link, d)) = self.actions.get(&i.action) else {
+        let Some((_, d)) = self.actions.get(&i.action) else {
             return Err(LinkError::new(LinkId::Acts, Point::Apply, format!("unknown action {:?}", i.action)));
         };
-        let _ = link;
         Ok((d.apply)(s, a, i))
     }
 
@@ -475,12 +464,11 @@ impl LinkRegistry {
         }
     }
 
-    /// Requested or declared ports without an executor (fight.move is served by the fight resolver).
+    /// Declared ports without an executor, in declaration order (fight.move is served by the fight
+    /// resolver). A family can only request a `PortId`, so the "requested but not declared" part of
+    /// w2 3.1 is empty by type.
     pub fn missing_ports(&self) -> Vec<PortId> {
-        let mut out: Vec<PortId> = self.requested.iter().chain(PortId::ALL.iter()).copied().filter(|p| *p != PortId::FightMove && !self.ports.contains_key(p)).collect();
-        out.sort();
-        out.dedup();
-        out
+        PortId::ALL.into_iter().filter(|p| *p != PortId::FightMove && !self.ports.contains_key(p)).collect()
     }
 
     /// Every action id the registry knows (hidden included).

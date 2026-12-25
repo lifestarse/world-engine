@@ -249,7 +249,8 @@ pub struct BodyEnv {
     pub wave_m: Option<f64>,
     /// Missing = still water.
     pub flow_ms: Option<f64>,
-    /// Where the water flows TO.
+    /// Where the water flows TO. Missing with a positive `flow_ms` = unknown, never assumed: who needs the
+    /// direction reports a gap.
     pub flow_to: Option<Compass>,
     /// Absorbed radiant heat per m2 of body surface.
     pub heat_w_m2: Option<f64>,

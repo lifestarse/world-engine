@@ -587,7 +587,7 @@ mod tests {
         }
     }
 
-    /// DECISIONS.md 25: (plate tectonics or volcanism >= High) and at least one sea cell. Every
+    /// DECISIONS.md 41: (plate tectonics or volcanism >= High) and at least one sea cell. Every
     /// planet is the Earth preset with the interior and the water set for its row.
     #[test]
     fn vents_need_a_driven_interior_and_a_sea() {

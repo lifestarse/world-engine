@@ -110,7 +110,7 @@ pub fn apply_action_effects<M: MindTable, E: EconTable>(effects: &[Effect], sour
     }
     let cause = source.map_or_else(|| "effect".to_string(), |s| s.verb.as_str().to_string());
     // Mood deltas summed per person (one change and one memory per person and action).
-    let mut mood: BTreeMap<PersonId, (i32, i32)> = BTreeMap::new();
+    let mut mood: BTreeMap<PersonId, (i32, i32, i32)> = BTreeMap::new();
     for e in effects {
         if e.owner() != StoreOwner::Mind {
             continue;
@@ -121,6 +121,7 @@ pub fn apply_action_effects<M: MindTable, E: EconTable>(effects: &[Effect], sour
                 match axis {
                     MoodAxis::Pleasure => m.0 += i32::from(*delta),
                     MoodAxis::Arousal => m.1 += i32::from(*delta),
+                    MoodAxis::Stress => m.2 += i32::from(*delta),
                 }
             }
             Effect::Skill { who, skill, mark } => {
@@ -140,13 +141,13 @@ pub fn apply_action_effects<M: MindTable, E: EconTable>(effects: &[Effect], sour
             _ => {}
         }
     }
-    for (who, (dp, da)) in mood {
+    for (who, (dp, da, ds)) in mood {
         if let Some(mind) = st.minds.mind_mut(who) {
             let (kind, other) = match source {
                 Some(s) => (s.verb.clone(), s.who_for(who)),
                 None => (crate::person::verbs::vkey("effect"), None),
             };
-            let (ch, ev) = mind.feel(temper(seed, who), now, kind, other, dp, da, 0, &cfg.mood);
+            let (ch, ev) = mind.feel(temper(seed, who), now, kind, other, dp, da, ds, &cfg.mood);
             out.push(MindEvent::MoodChanged(MoodChanged { pid: who, dp: ch.dp, da: ch.da, dstress: ch.dstress }));
             if let Some(ev) = ev {
                 out.push(MindEvent::Memory(Memory { pid: who, ev }));
@@ -232,6 +233,28 @@ mod tests {
         let mut m = MindState::fresh(seed, a, 0);
         let f = raise_fear(&mut m, a, 5, 40.0, &cfg);
         assert!(matches!(f, MindEvent::FearChanged(FearChanged { fear, .. }) if fear == 40.0));
+    }
+
+    #[test]
+    fn stress_effect_moves_stress_and_weights_memory() {
+        // w1 3.11: a mood effect keyed stress goes to mood.stress_add; s07 3.3 weights the memory by (dp, da, ds).
+        let cfg = MindConfig::default();
+        let seed = WorldSeed(1);
+        let a = PersonId(1);
+        let mut minds: BTreeMap<PersonId, MindState> = [(a, MindState::fresh(seed, a, 0))].into_iter().collect();
+        let mut econs: BTreeMap<PersonId, Econ> = BTreeMap::new();
+        let mut acc = Accounts::default();
+        let mut ties = TieBook::default();
+        let mut obl = ObligationStore::default();
+        let fx = vec![Effect::Mood { who: a, axis: MoodAxis::Stress, delta: 300 }, Effect::Mood { who: a, axis: MoodAxis::Stress, delta: 100 }];
+        let mut st = MindStores { minds: &mut minds, econs: &mut econs, accounts: &mut acc, ties: &mut ties, obligations: &mut obl };
+        let ev = apply_mind_effects(&fx, &mut st, 100, seed, &NoBases, 1440, &cfg).unwrap();
+        let want = crate::mind::mood::stress_at(&crate::mind::mood::stress_add(&crate::mind::mood::StressAnchor { m: 100, v: 0 }, 100, 400, &cfg.mood), 100, &cfg.mood);
+        assert!(want > 0);
+        assert_eq!(minds[&a].stress_at(100, &cfg.mood), want);
+        assert!(ev.iter().any(|e| matches!(e, MindEvent::MoodChanged(MoodChanged { dstress, .. }) if *dstress == i32::from(want))));
+        assert_eq!(minds[&a].events.len(), 1);
+        assert_eq!(minds[&a].events[0].weight, crate::mind::mood::weight(0, 0, 400, &cfg.mood));
     }
 
     #[test]

@@ -515,8 +515,7 @@ fn scene_gaps(e: &Engine<MemStore>) -> Vec<String> {
     logged_gaps(e, &["world.scene.", "scene_end"])
 }
 
-/// A link that misses an input in every moment and another one at the end of the scene, and notes
-/// something that is no missing input.
+/// A link that misses an input in every moment and another one at the end of the scene.
 struct Misses;
 
 impl we_links::Link for Misses {
@@ -529,7 +528,6 @@ impl we_links::Link for Misses {
         _m: &we_links::Moves,
     ) -> Result<Vec<we_links::SceneEvent>, String> {
         s.gap(self.id(), "test.moment", "x");
-        s.gap(self.id(), "beast.wants_fight", "x");
         Ok(Vec::new())
     }
     fn scene_end(
@@ -556,7 +554,7 @@ fn the_missing_inputs_of_a_scene_are_gaps_of_the_world() {
         let spec = spec_for(&e, "t.misses", SceneKind::Daily, cast, 60, 5);
         (e, spec, p)
     };
-    let logged = |e: &Engine<MemStore>| logged_gaps(e, &["test.", "beast."]);
+    let logged = |e: &Engine<MemStore>| logged_gaps(e, &["test."]);
     // One moment by hand: the scene is still open.
     let (mut e, spec, p) = world();
     let who = e.attach(p[0], ControlMode::External).unwrap();
@@ -565,13 +563,13 @@ fn the_missing_inputs_of_a_scene_are_gaps_of_the_world() {
     assert!(logged(&e).is_empty());
     e.submit(who, Intent::wait()).unwrap();
     assert!(e.god().scene(id).is_some_and(|r| r.scene.moment >= 1));
-    assert_eq!(logged(&e), ["test.moment:x"]);
+    assert_eq!(logged(&e), ["test.moment:Perception: x"]);
     // A whole scene: every moment misses the same input, the world says so once.
     let (mut e, spec, _) = world();
     e.open_scene(spec).unwrap();
     e.run_until_decision(Span::minutes(20)).unwrap();
     assert!(e.open_scenes().is_empty());
-    assert_eq!(logged(&e), ["test.moment:x", "test.end:x"]);
+    assert_eq!(logged(&e), ["test.moment:Perception: x", "test.end:Perception: x"]);
 }
 
 #[test]

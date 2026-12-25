@@ -20,6 +20,16 @@ pub const W_HEAT: f64 = 24.0;
 /// Stress analgesia maximum (Butler & Finn 2009).
 pub const STRESS_ANALGESIA_MAX: f64 = 0.5;
 
+/// \[NEW\] Pain 0..1 of the body's pain (`Body::pain` is on 0..100; the scene, the senses, the body
+/// signs and the observation bands work on 0..1). A number that is not finite is no pain.
+pub fn pain01(body_pain: f64) -> f64 {
+    if body_pain.is_finite() {
+        (body_pain / 100.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Kind factor of wound pain.
 pub fn kind_pain(k: WoundKind) -> f64 {
     match k {
@@ -110,6 +120,14 @@ mod tests {
     use super::*;
     use we_checks::ids::WoundId;
     use we_core::time::Instant;
+
+    #[test]
+    fn body_pain_on_the_unit_scale() {
+        assert_eq!(pain01(50.0), 0.5);
+        assert_eq!(pain01(250.0), 1.0);
+        assert_eq!(pain01(-5.0), 0.0);
+        assert_eq!(pain01(f64::NAN), 0.0);
+    }
 
     #[test]
     fn pain_numbers() {

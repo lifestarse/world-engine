@@ -357,6 +357,33 @@ fn refuted_theory_stays_down() {
     }
 }
 
+/// What was rehearsed for twenty years has a higher R than what replaced it a day ago, yet it does not
+/// come back while the new value is remembered (DECISIONS.md 34).
+#[test]
+fn a_replaced_value_does_not_come_back_while_its_successor_lives() {
+    let day = |n: i64| y(0.0).saturating_add(we_core::time::Span::std_days(n));
+    let (fact, old, new) = (f("home.address"), Value::text("s1.h1"), Value::text("s2.h2"));
+    let mut held = 0;
+    for seed in 0..30u64 {
+        let mut l = Ledger::new(WorldSeed(seed));
+        l.learn(a(1), Learn::new(fact.clone(), old.clone(), day(0)).with_imp(0.85)).unwrap();
+        let mut last = 0;
+        while last < 20 * 365 {
+            last += 30;
+            l.rehearse(a(1), &fact, day(last)).unwrap();
+        }
+        // Some forget the address, or remember it wrong, in spite of all.
+        let Some(b) = l.belief(a(1), &fact, day(last)).filter(|b| b.value == old) else { continue };
+        held += 1;
+        l.learn(a(1), Learn::new(fact.clone(), new.clone(), day(last + 1)).with_imp(0.85).with_supersedes(b.record.id)).unwrap();
+        for n in [1, 2, 20] {
+            let now = l.belief(a(1), &fact, day(last + 1 + n)).map(|b| b.value);
+            assert_eq!(now, Some(new.clone()), "seed {seed}, {n} days after the change");
+        }
+    }
+    assert!(held > 0, "no seed kept the former address");
+}
+
 #[test]
 fn evidence() {
     let mut l = led();
@@ -546,7 +573,6 @@ mod port_trait {
     use we_contracts::scales::Sex;
     use we_contracts::simple::SimpleValue;
     use we_contracts::world::*;
-    use we_core::canon::Hash128;
     use we_core::units::Money;
 
     fn home() -> HomeSetup {
@@ -607,7 +633,6 @@ mod port_trait {
         assert_eq!(l.check_alive(a(1), Instant::at_minute(30)), Err(KnowledgeError::Dead));
         k.body_gained(&mut l, a(1), Instant::at_minute(40));
         assert!(l.check_alive(a(1), Instant::at_minute(40)).is_ok());
-        let _ = Hash128::ZERO;
     }
 
     #[test]
@@ -819,4 +844,35 @@ fn scene_end_passes_rumor_along_the_words_graph() {
     let (o2, s2) = run();
     assert_eq!((o1.clone(), s1), (o2, s2), "same seed, same result");
     assert!(o1.len() <= 1 && o1.iter().all(|r| r.from == a(1) && r.to == a(2) && !r.facts.is_empty()));
+}
+
+#[test]
+fn a_blurred_value_is_not_an_empty_text() {
+    use super::port::fact_value;
+    use we_contracts::control::FactValue;
+    assert_eq!(fact_value(&Value::Blurred), FactValue::Blurred);
+    assert_eq!(fact_value(&Value::Str(String::new())), FactValue::Text(String::new()));
+}
+
+/// An evidence id is world-id text: the leak guard finds it and hides it.
+#[test]
+fn evidence_id_text_is_caught_by_the_leak_guard() {
+    use we_contracts::control::{has_id_text, redact_ids};
+    let e = EvidenceId(0xa1).to_string();
+    assert!(has_id_text(&e), "{e}");
+    assert_eq!(redact_ids(&format!("saw {e}, then left")), "saw ?, then left");
+}
+
+#[test]
+fn a_held_rehearsal_touches_only_the_record_the_belief_stands_on() {
+    let mut l = led();
+    let fact = f("home.address");
+    let old = l.learn(a(1), Learn::new(fact.clone(), Value::text("s1.h1"), y(0.0)).with_imp(0.85)).unwrap();
+    let new = l.learn(a(1), Learn::new(fact.clone(), Value::text("s2.h2"), y(0.01)).with_imp(0.85).with_supersedes(old.clone())).unwrap();
+    assert!(l.rehearse_held(a(1), &fact, y(0.011)).unwrap());
+    assert!(!l.rehearse_held(a(1), &fact, y(0.011)).unwrap(), "once for one instant");
+    let bucket = &l.memory(a(1)).unwrap().records[&fact];
+    let times = |id: &RecordId| bucket.iter().find(|r| r.id == *id).unwrap().rehearsals.clone();
+    assert_eq!((times(&old), times(&new)), (vec![], vec![y(0.011)]));
+    assert!(!l.rehearse_held(a(1), &f("home.city"), y(0.02)).unwrap(), "nothing known, nothing rehearsed");
 }

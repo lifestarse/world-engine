@@ -93,7 +93,7 @@ Years are `f64` only at subsystem boundaries (cosmos/society APIs); the clock it
 pub type Minute = i64;                 // absolute world minute; year = minute / 525_600
 pub const MINUTES_PER_YEAR: i64 = 525_600;          // sim/core/timebase.MINUTES (365 d * 1440)
 pub const UNIVERSE_AGE_Y: f64 = 1e13;               // end of the time scale (only used by the dropped journey)
-pub const SAVE_FORMAT: u32 = 9;                     // Python memory.SAVE_FORMAT. [NEW] (DECISIONS.md 25) Rust: we_world::engine::SNAPSHOT_FORMAT, on the enclosing snapshot; WorldState has none
+pub const SAVE_FORMAT: u32 = 9;                     // Python memory.SAVE_FORMAT. [NEW] (DECISIONS.md 41) Rust: we_world::engine::SNAPSHOT_FORMAT, on the enclosing snapshot; WorldState has none
 
 pub struct PersonId(pub SmolStr);      // Python: "hero", first-home kin ids ("mother","father","son",...,"neighbor",
                                        // "landlord"), met creatures "c"+16hex, guests "g"+16hex, residents
@@ -123,6 +123,7 @@ pub struct World {
     // caches (never serialised, always re-derivable from seed + state):
     // day length, place graph + whereabouts registry [PY-BUG: registry events are state, see 7.14], homes plan,
     // buildings, slope, daylight, provinces/origin, polity model, sky system, weather history rows, map overlays
+    // [NEW] (DECISIONS 29) Rust saves the place graphs in use while the state has moved on from them (3.21.1)
 }
 
 pub struct Focus {                         // where the fine-grained scene is, Python ScenePoint + scene glue
@@ -975,6 +976,11 @@ Inputs: genesis home record (address "ул. <street>, д. <house>[, кв. <flat>
   settlement whose home is not among the lost addresses, inheriting address/housing and becoming a key holder; else a
   rented dwelling on the same street with house/flat hashed from `(seed,"home",pid,"moved",day)` /
   `"moved_flat"`; record `moved = {day, cause, from}`.
+  [NEW] (DECISIONS 29) Nobody is hosted or rehoused at a lost address: the last home a displaced person lost, or any
+  address with damage level >= 3. When the hashed dwelling is lost, the search takes the next houses of the street, then
+  the following streets, then (for a flat) the next flat numbers, so a household can end up on another street. When
+  every address of the settlement is lost, the person has none (`ext.address` = None), and the gap
+  `sim.homes.no_address` is reported once per site.
 
 Derived helpers: `residence() = {pid: address}` (same address = one household), `household_of`, `address_of`,
 `is_urban` (multi-flat building by housing kind), `residents_of(address)`, `status_ctx = {laws, urban}`.
@@ -1062,6 +1068,15 @@ with a workplace, build = building of the head's dwelling)`; then dwellings of e
 household stock (3.18.3); then **wild places** by the biome of the settlement cell
 (`wild.wild_places(seed, sid, biome, biome word, canopy cover, front = "street.home" or home, tech)`; only places with
 new ids and links touching them are added).
+[NEW] (DECISIONS 29) Rust: one graph per site with living materialised people, and neither "dropped" nor "never
+serialised" holds. The graphs in use are rebuilt from the state only by `Engine::refresh_places`: at genesis, at every
+standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start or
+right after its fold, at each standard midnight that is not folded, and at its end; a far skip only at its end).
+Nothing in between (a home lost, a birth, a death) changes them, and a load does not refresh them (it moves nobody).
+A snapshot therefore saves them in `Snapshot.places` when they differ from the graphs the state would give now;
+absent = they are equal, and the load derives them from the state. This is state, not a cache: who flees, and where
+to, is read from the graphs in use, so without it a reopened world would run on differently from one that was never
+closed.
 
 #### 3.21.2 Labels and the registry
 `label_place(pid, label)`: Home -> the person's dwelling entry (head: `graph.home`); Work -> head: `graph.work`;
@@ -1295,6 +1310,16 @@ else the neutral-word hash rule. No names service or no language -> None.
   collapse/level from the hazards model); wounds and death for residents at home (not for house fires
   [PY-BUG 7.16]); damage level >= 3 -> `displaced[pid] = {day, cause, home}` and the place graph is dropped; deaths
   via `apply_deaths`.
+  [NEW] (DECISIONS 29) Rust does not drop the place graph at a loss: it and `ext.home` are brought up to date by the next
+  `Engine::refresh_places` (3.21.1). `ext.address` changes when the person is rehoused, but until that refresh
+  `ext.home` still names the lost place, and `Displaced.home` (the same place id) marks it as lost: it is no shelter
+  to flee to, and a child born in between inherits both from the mother.
+  [NEW] (DECISIONS 29) Rust has no separate rules for these settlements: every simulated site takes the daily step of
+  s10 3.10, which replaces the hit chance and the collapse above. Lightning fire follows its roof-strike rule: a given
+  modelled building is hit with `min(ROOF_COLLECT_KM2 / disc, 1 / buildings)` (disc = that of the simulated residents),
+  not `1 / n`; the rest of the strikes fall on roofs that are not modelled. Collapse and ember ignition follow the
+  building class of the home (collapse under ash: its roof class). Slides (landslide, mudflow, avalanche) keep the
+  uniform draw of the places they hit.
 * `gear(day)`: once per (place, day) of damage: items lying in a damaged place are **gone** (burning place, or house
   fire of level >= 4; also decrement the owner's counter [PY-BUG 7.15]), **broken** (level >= 4), or **wet** (flood,
   tsunami).
@@ -1363,7 +1388,7 @@ when non-default: `changes` (digest of the edit ledger), `act` (after the first 
 edits; a world that never acted has no `act` key.
 `fingerprint() = blake2b-16(canonical JSON: sorted keys, separators (",",":"), UTF-8)` hex.
 
-`restore(state, record?)`: format must equal SAVE_FORMAT (old formats refused; [NEW] (DECISIONS.md 25) in Rust the number is
+`restore(state, record?)`: format must equal SAVE_FORMAT (old formats refused; [NEW] (DECISIONS.md 41) in Rust the number is
 `we_world::engine::SNAPSHOT_FORMAT` of the enclosing snapshot, checked by `Snapshot::decode`, and `WorldState` has none); with a record: must be writable,
 versions must match (below), the hash chain must verify (unless empty); services must match the saved planet grid
 (`subdiv`), placement id, names id and home culture; rebuild the death heap from alive persons; load act/people/
@@ -1778,7 +1803,8 @@ durations; guard pursuit as a process; bail/fines from the law table.
 
 ### 8.11 Persistence
 `serde` snapshot with a canonical encoding (sorted maps), blake2b-128 fingerprint kept as the regression primitive;
-caches never serialised; `World: Clone` replaces scene copies; save points are snapshot ids in the event log;
+caches never serialised (the place graphs in use are state while they differ from those of the state: 3.21.1, [NEW]
+DECISIONS 29); `World: Clone` replaces scene copies; save points are snapshot ids in the event log;
 version stamp `{format, engine semver, data hash}`.
 
 ### 8.12 Diagnostics

@@ -230,6 +230,60 @@ fn sew_needs_thread_and_repair_by_material_group() {
 }
 
 #[test]
+fn a_broken_tool_gives_no_cap() {
+    /// The tool of the act, or the code of its refusal, when thing 'broken' (if any) is broken.
+    fn tool(frame: &CraftFrame, mut f: CraftFacts, broken: Option<u64>) -> Result<Option<EntityId>, String> {
+        for t in &mut f.things {
+            t.broken = broken.is_some_and(|n| t.id == id(n));
+        }
+        judge(frame, &f).map(|r| r.tool).map_err(|e| e.code)
+    }
+    let no = |code: &str| -> Result<Option<EntityId>, String> { Err(code.to_string()) };
+
+    let sewing = facts(vec![CraftThing::of(id(1), "patch", 0.05), CraftThing::of(id(2), "needle", 0.005), CraftThing::of(id(3), "thread", 0.05)]);
+    let sew = CraftFrame::class("sew").on(id(1));
+    assert_eq!(tool(&sew, sewing.clone(), None), Ok(Some(id(2))));
+    assert_eq!(tool(&sew, sewing, Some(2)), no("things.no_tool"));
+
+    let polishing = facts(vec![CraftThing::of(id(1), "stick", 1.0), CraftThing::of(id(2), "whetstone", 0.3)]);
+    let polish = CraftFrame::class("polish").on(id(1));
+    assert_eq!(tool(&polish, polishing.clone(), None), Ok(Some(id(2))));
+    assert_eq!(tool(&polish, polishing, Some(2)), no("things.no_tool"));
+
+    // The tools besides the main one.
+    let mut smithy = facts(vec![CraftThing::of(id(1), "hammer", 1.0).held(), CraftThing::of(id(2), "ingot", 1.0), CraftThing::of(id(3), "anvil", 50.0)]);
+    smithy.things[1].mat = "iron".into();
+    smithy.place.heat_c = CraftPlace::heat_of("smithy");
+    let nail = CraftFrame::make("nail");
+    assert_eq!(tool(&nail, smithy.clone(), None), Ok(Some(id(1))));
+    assert_eq!(tool(&nail, smithy.clone(), Some(3)), no("things.no_anvil"));
+    assert_eq!(tool(&nail, smithy, Some(1)), no("things.no_tool"));
+
+    // The vessel. The water stands by, the place itself has none.
+    let mut tanning = tan_kit(false);
+    tanning.things.push(CraftThing::of(id(5), "water", 3.0));
+    let tan = CraftFrame::class("tan");
+    assert_eq!(tool(&tan, tanning.clone(), None), Ok(Some(id(2))));
+    assert_eq!(tool(&tan, tanning, Some(4)), no("place.no_vessel"));
+}
+
+#[test]
+fn teeth_do_not_take_the_place_of_a_broken_knife_that_was_named() {
+    let cut = |broken: bool, named: bool| {
+        let mut knife = CraftThing::of(id(1), "knife", 0.15);
+        knife.broken = broken;
+        let f = facts(vec![knife, CraftThing::of(id(2), "rope", 1.0)]);
+        let frame = CraftFrame::class("cut").on(id(2));
+        judge(&if named { frame.with(id(1)) } else { frame }, &f).map(|r| r.tool).map_err(|e| e.code)
+    };
+    assert_eq!(cut(false, true), Ok(Some(id(1))));
+    assert_eq!(cut(true, true), Err("things.no_tool".to_string()));
+    // Nobody named the knife: whole it is found, broken it is passed over and the teeth do the work.
+    assert_eq!(cut(false, false), Ok(Some(id(1))));
+    assert_eq!(cut(true, false), Ok(None));
+}
+
+#[test]
 fn fire_clay_needs_raw_ware_and_heat() {
     let mut f = facts(vec![CraftThing::of(id(1), "raw_pot", 1.5).mark("raw").mark("dried")]);
     f.place.heat_c = Some(800.0);

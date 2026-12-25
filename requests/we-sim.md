@@ -100,6 +100,12 @@ we-space place graphs); daily illness exposure from people in the same place.
     `Body::step`; a `BodyEvent` for an invalid wound row would let we-sim record the gap the spec asks for.
 30. we-hazards / scene layer: s10 3.10 scene-time hazards (harm to scene actors at the start minute, cues) need the
     scene window; we-sim only skips scene-held persons in `local_day`. Open wild patches are not treated as scenes.
+    - OPEN: `DailySystem::Hazards` steps the local day that has just ended, so the events of the current day are
+      not in the ledger while a scene of that day runs; a scene meets only an event carried over midnight (a
+      tsunami arriving the next day, a long storm). Wanted: draw the events of a day at its start and apply
+      each consequence when the clock passes the start of the event.
+    - OPEN: the daily pass marks an event `done` at midnight, also for people an open scene still holds; who the
+      scene did not settle by then is never settled.
 
 ## Integration round 1 status (2026-12-20)
 
@@ -167,6 +173,40 @@ New requests:
     the constants, so that clothing can follow a comfort reference.
 32. we-links / we-world (F4): raise fear (`we_mind::effects::raise_fear`) from fight morale, scene
     threats and hazard harm; we-sim now reads the decayed fear and has a `flee` verb.
+    - Hazard harm, the fear: RESOLVED (merge 105d71a; spec-mind-perc:F4) in we-sim (`hazards::frighten`, called for local hazards, household
+      fires and cataclysms; DECISIONS 29, owner to confirm; `f4_*` tests in `src/tests_v2.rs`,
+      `cataclysm_survivors_are_frightened` in `src/tests_pass3.rs`).
+    - Hazard harm, the flight and the way back: DONE (merge 105d71a). `action::flee_target` leads out of a
+      lost home (to the hosts, else to the nearest outdoor place, `RoadOracle::nearest_outdoor`), and
+      `hazards::break_off` ends the current action and wakes the NPC at the minute of the fear
+      (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`). Flee scores above
+      every other role (we-mind `agency::choose`). `action::way_home` leads back under a roof for the household
+      verbs, from wherever the person stands.
+    - Hazard harm, the place: OPEN. `hazards::local_day` puts every resident at home (`PersonInfo.place =
+      hazards::home_on(..)`: their home on the settled day, never a ruin they left before it, also when the
+      place graph is not rebuilt yet) and `wide::house_fires` takes everyone with the address, whatever
+      `st.whereabouts` says, so harm and fear are judged at home also for who was elsewhere. Needs the place
+      graph of item 35.
+    - Hazards inside a scene: DONE (merge 105d71a). we-links stores the fear when a person leaves
+      (`hazards::leave`) or at scene end, burns in a place on fire by a hazard included; we-world logs it and breaks
+      off the old action after the release (`Engine::act_on_fear`). It checks everybody the scene releases, so fear
+      that the daily pass stored during the scene (household fires) breaks off the old action too.
+    - The other way round: DONE (merge 105d71a). A controlled person outside a scene is shown the state of
+      the stored fear (`we_links::population::felt_fear`), and everybody enters a scene in that state
+      (`we_links::population::actor_of`). Only the view is done. OPEN, owner: the fear of the daily pass does not
+      interrupt a controlled person who is busy, so they usually see it only after it has calmed (DECISIONS 29,
+      requests/we-world.md).
+    - DONE (merge 105d71a): a person who leaves a scene is written into the `applied` set of the site ledger at
+      once (`hazards::leave`), so a daily pass before the end of the scene does not settle the same event for them again
+      (we-world `who_left_the_scene_is_not_struck_again_at_midnight`).
+    - DONE (merge 105d71a): `homes::plan` and `homes::assign_new` avoid every lost address (`wide.damage`, level
+      `DISPLACE_LEVEL` or more; hazards write that row for the address a person loses, as household fires do).
+      A full street leads on to the next streets, then to the next flat numbers; a settlement with no free address
+      leaves people without one, with the gap `sim.homes.no_address` (once per site).
+    - OPEN: the damage rows (`HazardLedger.damage` of level 3 or more and `wide.damage`) are never cleared, because
+      nothing rebuilds a house, so a lost address stays out of use for good. `homes::plan` also gives no address to a
+      household whose head is itself placed later in the same plan.
+    - OPEN (we-links / we-world): fight morale and the non-hazard threats of scenes do not raise the stored fear.
 33. we-world (WSPEC-05): a trip port for `travel` (society `trip`: same-landmass check, rail by
     tech, minutes and mode) and a transit between sites; we-sim has no political map.
 34. we-links / we-body (REQ-LINKS-11): a population port (PopulationParams of a site and the
@@ -207,11 +247,105 @@ Still open (new):
 38. we-world / we-sim (life:WB-03 sinks): a tax rate in `PolityFacts` (we-society `StateCard.tax`) so
     a household can pay its polity; adding the field breaks the struct literals in we-world
     genesis.rs and we-links tests, and w1 has no person-level tax rule (owner decision).
+39. OPEN - we-mind / we-sim (requests/we-hazards.md 6): no purchase reads the grain price of a site.
+    `we_sim::hazards::grain_price_factor(st, site)` (the local drought shock times the cataclysm food shock) is called
+    only from tests, and `we_links::hazards::price_factor` has no caller. Food is priced by we-mind
+    `person::money::unit_price` / `meal_price` from the reference income alone (`person/verbs.rs`, `agency/planner.rs`,
+    `agency/background.rs`), so groceries cost the same in a famine, and `sim.hazards.grain_demand_elasticity` changes
+    only the number in the ledger and the `price_shock` log row. Needed: a food price factor in the verb, planner and
+    background contexts, filled by we-sim from `grain_price_factor` and applied to groceries, portions and eating out,
+    with a test that a purchase costs more in a drought and follows the configured elasticity. Owner decision first: the
+    share of the grain factor that reaches the price of a meal (at the default elasticity -0.3 a loss of half the
+    harvest gives a factor of 10.08, while food is about 13 % of income). Moves goldens.
+40. OPEN - we-sim (follows from DECISIONS 29, off-screen clocks; found by reading, not run): a prisoner on an Active
+    site is no actor of the NPC loop (`agents::actors`), so `plan.busy_until` stands still for the whole custody.
+    `law::free` does not move it, so after the release the NPC loop acts out the days in prison one by one, with their
+    hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
+    midnight of `law::step`, with a test like `polity` `a_discharged_soldier_brings_no_hunger_home`. Moves goldens
+    of windows with a release.
+
+
+## Integration v3, chunk r1-hazards-places: goldens (2026-12-24)
+
+Read from the code only; nothing was built, run or blessed. For the build step:
+- Every fingerprint moves: `SNAPSHOT_FORMAT` went 5 -> 6 (an open scene's hazard state carries its ledger
+  offset) and we-sim `SAVE_FORMAT` 2 -> 3 (`Site.t_cold_c`, `Displaced.home`), and both numbers are part of the hashed
+  snapshot. That is `genesis` and `after_30h` of `genesis.json`,
+  every key of `crates/we-world/tests/golden/matrix.json`, and `fight_seed12` and `controlled_seed9` of
+  `scenes.json`. The other keys are not fingerprints: `seed`, `persons`, `subdiv` and `year` of `genesis.json`
+  must not move, and `fight_scene_events` should not (below).
+- The format number and the DECISIONS entry of this chunk were renumbered when main was merged in (4 -> 6, 24 -> 29).
+  Every other branch that changes the saved layout must do the same. Two layouts under one number are not always a git
+  conflict (none when both sides changed the line to the same text), and a save of one would pass the format check of
+  the other. No list of the branches is kept here, because it goes out of date. Before a merge, list who claims which
+  number; this reads the worktrees, so it also shows numbers that are not committed yet (run it in any worktree):
+
+  ```sh
+  git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r d; do
+    grep -HE 'const SNAPSHOT_FORMAT' "$d/crates/we-world/src/engine.rs"
+    grep -HoE '^(2[4-9]|[3-9][0-9])\. .{0,80}' "$d/DECISIONS.md"
+  done
+  ```
+
+- Every planet fingerprint after the first local midnight also moves for certain, whatever happened in the world:
+  `after_30h`, and `.d1`, `.d30`, `.y1` and `.y1000` of `planet_s1_p8` and `planet_s2_p8`. The first daily pass of a
+  site stores `SiteState.hazard_site` (`we_sim::hazards::local_day`), and `we_hazards::local::site_of` now always
+  fills its new field `Site.t_cold_c`. The `.d1` windows contain a daily pass: they need `sim.weather`, which only
+  that pass reports. `after_30h` is the world of `planet_s1_p8` (same `genesis` hash) six hours after `.d1`.
+- To tell the wanted changes from others, compare in a scratch copy (never commit it, never bless from it) that
+  takes out the changes of the stored form. Run only the golden tests there:
+  - `SNAPSHOT_FORMAT` back to 5 and `SAVE_FORMAT` (we-sim state.rs) back to 2, the numbers the goldens were blessed with;
+  - `#[serde(default, skip_serializing)]` on `Site.t_cold_c` (we-hazards local/site.rs). The value stays in memory,
+    so the building classes are still those of the real climate; do not set it to another value instead (only for golden
+    runs that do not reload a snapshot: a reload would read 0.0 C);
+  - `places: None` in `Engine::snapshot_bytes`: `Snapshot.places` is new and is written when homes, births or
+    deaths have changed since the place graphs were last rebuilt;
+  - `#[serde(skip_serializing_if = "we_contracts::validate::is_default")]` on `SimConfig.hazards` (we-sim oracles.rs):
+    the stored engine config now writes `"hazards": {"grain_demand_elasticity": null}`, a key the old config did not
+    have, so without this step the `genesis` keys move too;
+  - an always empty `hazards_applied` map back in `LinkWorldData` (we-links registry.rs): the old layout wrote the key
+    in every snapshot, and this branch has removed the field.
+- What the scratch copy should show:
+  - The `genesis` keys (`genesis.json` and `*.genesis` of the matrix) do not move: no day has passed, no site has
+    its `hazard_site` yet and no scene is open. If one moves, it is not a change this chunk explains.
+  - `after_30h` and the later `planet_*` keys may still move, now only by behaviour: the stored hazard fear
+    (`mind.fear`), broken-off actions and flights, and the building and roof classes (quake, wind, ash and ember
+    outcomes, and what follows from them). Also by the new gap rows below, the ids of all wounds
+    added by an effect (`daily::wound_body` now derives them from the body, the instant and an index) and the infection,
+    clearing and sepsis dice keyed by them, NPCs who go home for household verbs from wherever they stand, the rank of
+    Flee, the stored field `Displaced.home`, the new `wide.damage` rows of homes lost to a hazard and the other addresses
+    that follow from them, and the new fields of a scene open at that instant (`HazardScene`),
+    and the cause of a death in a scene: it is logged as the link reports it, in the text of the daily pass (for example
+    `sweptbywave`), instead of "scene"; a death that neither a link nor the body explains is logged as `unknown` with the
+    gap `world.scene.death_cause`. Name the cause of each key from a diff of the snapshots before a bless; a key that
+    moved with none of these is a determinism break or an unwanted change.
+  - `scenes.json` and the later `bare_*` keys may move by the gap log: we-world now logs the gaps of the scene
+    links, and a bare world has no hazard site and no hourly hazard weather (`hazards.no_site`,
+    `hazards.no_weather`), so the rows are in `WorldState.gaps` once a scene has opened. The wound ids and
+    open-scene fields above apply here too, and so does the walk home for household verbs. `hold.no_flee`,
+    `beast.wants_fight` and `society.order_unheard` are no gaps any more (a holder's refused fight move `flee` is
+    now a private fight row `holds_ground`, which we-world logs as `MoveFailed` with the cause `holds_ground`), a fight now logs the gap events of its moments, and `LinkConfig` has lost a key that was always null. Hazards and
+    household fires do not run without a planet, so they frighten nobody in a bare world. `fight_scene_events` counts `WorldEvent` rows with a scene, not gaps, and
+    should stay.
+- The need for a `hazard:place_burning` event moved from `planet_s2_p8.y1` to the new scenario `planet_s4_p8`
+  (windows d1, d30, y1). Found in the runs of 2026-12-25 with the merged branch (this bullet is not from reading alone):
+  seed 2 has no burning place in its first year any more. Its resident now leaves the quake-ruined home on day 24
+  (DECISIONS 29), so the wildfire of day 184 finds no lived-in home there; the ember factor of the building class is
+  not the reason. In seed 4 the wildfires of d171 and d187 each light a home. `hazard:place_damaged` in
+  `planet_s1_p8.d30` still holds (3 events). A bless adds four new keys, which have no old value: `planet_s4_p8.genesis`,
+  `.d1`, `.d30` and `.y1`; until then `golden_matrix` fails on them.
+- The `.y1` windows of matrix.json contain a long skip of up to 400 days. It now runs in slices of a standard day
+  with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
+  run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts
+  from the `.y1` state and can move with them. The people of a site out of focus also carry other clocks now:
+  `plan.busy_until`, the anchors of their needs and the agenda go along with every advance, not only with a fold
+  (`daily::pass_off_screen`), so any key whose window has a Background or Statistical site with people moves, and so
+  does one in which a war ends and soldiers are discharged. After a skip the NPCs of the home site act from its end on instead of acting the skipped hours out again.
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
 - OPEN (new):
-39. we-sim / we-body / we-world (follows from we-cosmos item 3): the people of a running world must take body mass and
+41. we-sim / we-body / we-world (follows from we-cosmos item 3): the people of a running world must take body mass and
     sexes from the `SpeciesProfile` of the world's biosphere. Today `WorldState::add_person_at` only stores
     `PersonInit.species`; it builds the body with `we_body::profile::make_profile`, which takes no species, and draws a
     missing sex evenly between Female and Male. So `mass_kg` never reaches a person, and `sex_system` reaches only the head of
@@ -229,3 +363,7 @@ Still open (new):
     and must follow the same rule. Genesis reports the gap `world.genesis.species_body` for a native species until then.
     In the same change switch we-world `control::life_stage` from the human timing to that of the species (we-cosmos
     `timing_of`), and let speech, swimming, digging and the mouth of `dispatch::species_caps` follow the profile.
+- CHANGED: `SAVE_FORMAT`, `WorldState.format` and `WorldState::restore` are gone. The one format number of a save is the
+  `SNAPSHOT_FORMAT` of we-world (10 since this chunk; DECISIONS.md 41). Entries of other chunks that give a `SAVE_FORMAT`
+  tell the state before this.
+

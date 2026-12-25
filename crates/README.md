@@ -11,8 +11,8 @@ the same wave can be built in parallel.
 | 1 | `we-contracts` | Shared vocabulary: records, scales, port traits, WorldConfig, GenesisSpec, Effect, controller types (Observation, Intent) | s01-contracts | core |
 | 1 | `we-astro` | Stars (cosmology, stellar evolution, galaxy, transients) and orbits (system generator, secular theory, small bodies) | p1-stars, p2-orbits | core |
 | 1 | `we-sky` | Spin, moons, calendar, sun and moon positions, tides, sky light, weather | p3-clock-tides, p4-weather, p6-checks | core |
-| 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion | p6-checks | core |
-| 1 | `we-names` | Procedural languages and names, name registry | s05-names | core |
+| 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion, approximate quantities | p6-checks, s05-names (3.12 approximate quantities) | core |
+| 1 | `we-names` | Procedural languages and names, name registry | s05-names (all but the approximate quantities of 3.12) | core |
 | 1 | `we-planet` | Planet generation and surface queries | s03-planet-life | core |
 | 2 | `we-cosmos` | Address tree, planet service, life and species, assembly of one consistent PlanetModel | s02-core-laws-cosmos, s03-planet-life | core, contracts, astro, sky, planet |
 | 2 | `we-body` | Physiology of one organism | s06-body | core, contracts, checks |
@@ -54,6 +54,37 @@ the same wave can be built in parallel.
 * One `thiserror` error enum per crate; no panics on data paths.
 * No prose output, no LLM hooks, no file I/O below `we-world` (except the stores in `we-core`).
 * Do not edit another crate; request the change from its owner.
+* An `#[ignore]` needs a reason that names the `cargo test` command running the test.
 
 Allowed external crates: serde, serde_json, thiserror, blake2, libm, smallvec, indexmap, clap (we-cli only),
 proptest (dev only).
+
+## Full test run
+
+`cargo test --workspace` is the default suite. [../scripts/check.sh](../scripts/check.sh) is the full test run;
+the repository has no CI service, so run it before a release or a merge of a large change:
+
+| Stage | Runs |
+|---|---|
+| `default` | `cargo test --workspace` |
+| `nbody` | `we-astro` with `--features nbody` |
+| `ignored` | every `#[ignore]` test (the `nbody` one of `we-astro` included), in release: slow sweeps and wall-clock performance targets |
+| `release-goldens` | the golden tests of `we-world` in release, against the same json as the default stage |
+
+`scripts/check.sh` runs all stages, `scripts/check.sh <stage>...` some of them. It exits non-zero when any stage
+fails, refuses to start when `WE_BLESS` is set, and sets `CI=1` so that the golden harness refuses a bless too.
+`CARGO=/path/to/wrapper scripts/check.sh` runs it through a cargo wrapper; a relative `CARGO` or
+`CARGO_TARGET_DIR` is taken from the caller's directory.
+
+Two we-acts tests (`*_on_reference_corpora`) read corpora kept outside this repository
+(`../books/ryu-an/engine/sim/acts/data/sources`, next to the checkout) and pass without checking anything when
+a file is missing, as in a plain clone or a worktree elsewhere. The summary then has a `NOT CHECKED in full`
+line under `default`; the exit code does not change.
+
+The script runs tests only, so a green run says nothing about formatting or lints, and nothing else runs those
+checks. Run `cargo fmt --check` and `cargo clippy --workspace --features we-astro/nbody -- -D warnings`
+(ARCHITECTURE.md 11) by hand: the workspace clippy lints, such as the ban on `HashMap` and `f64::mul_add`, are set
+to `warn`, so only clippy with `-D warnings` fails on them. Without the feature named, clippy skips
+`crates/we-astro/src/orbits/nbody.rs`: only test builds turn `nbody` on by themselves. The command does not lint
+test code. `cargo fmt --check` fails on the current tree in all 23 crates, whatever your
+change is (open in `requests/we-world.md`).

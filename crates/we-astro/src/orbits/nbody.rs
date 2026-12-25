@@ -28,11 +28,13 @@ pub enum Integrator {
 #[serde(deny_unknown_fields, default)]
 pub struct NBodyOpts {
     pub integrator: Integrator,
-    /// None: period of a circular orbit at the innermost pericentre / 20 (p2 7.2 fixed).
+    /// None: period of a circular orbit at the innermost pericentre / 20 (p2 7.2 fixed). The
+    /// fixed-step integrator rejects a step below the resolution of f64 at the times of the run.
     pub dt_yr: Option<f64>,
-    /// Relative tolerance of the adaptive integrator.
+    /// Relative tolerance of the adaptive integrator (finite and > 0).
     pub tolerance: f64,
-    /// Scale of each planet's initial semi-major axis (calibration).
+    /// Scale of each planet's initial semi-major axis (calibration), finite and > 0. Every key
+    /// must name a planet of the system; a planet without a key is not scaled.
     pub a_scale: BTreeMap<String, f64>,
     /// Start time of the integration (years from J2000).
     pub t0_yr: f64,
@@ -169,6 +171,15 @@ impl Dh {
         }
         e
     }
+    /// [`Dh::energy`], or an error if the energy or any coordinate is not finite.
+    fn finite_energy(&self) -> AstroResult<f64> {
+        let e = self.energy();
+        if e.is_finite() && self.q.iter().chain(&self.v).flatten().all(|x| x.is_finite()) {
+            Ok(e)
+        } else {
+            Err(AstroError::BadParam("the N-body state is not finite"))
+        }
+    }
     fn helio(&self) -> Vec<StateVec> {
         let vs = self.sun_velocity();
         self.q.iter().zip(&self.v).map(|(q, v)| StateVec { r: *q, v: v3::sub(*v, vs) }).collect()
@@ -176,6 +187,10 @@ impl Dh {
 }
 
 fn initial_states(sys: &StarSystem, opts: &NBodyOpts) -> AstroResult<(Vec<String>, Vec<f64>, Vec<StateVec>)> {
+    for (name, &scale) in &opts.a_scale {
+        sys.planet(name)?;
+        crate::error::positive("a_scale", scale)?;
+    }
     let mut names = Vec::new();
     let mut gm = Vec::new();
     let mut states = Vec::new();
@@ -184,7 +199,10 @@ fn initial_states(sys: &StarSystem, opts: &NBodyOpts) -> AstroResult<(Vec<String
             continue;
         }
         let mut el = sys.planet_elements(&p.name, opts.t0_yr, Detail::Fine)?;
-        el.a *= opts.a_scale.get(&p.name).copied().unwrap_or(1.0);
+        if let Some(scale) = opts.a_scale.get(&p.name) {
+            // Checked again: the product can overflow or underflow.
+            el.a = crate::error::positive("a_scale", el.a * scale)?;
+        }
         let m = sys.mass_at(&p.name, opts.t0_yr)? / p.mass_kg * p.mass_msun;
         states.push(super::kepler::orbit_state(&el, MU_SUN * (sys.star.mass_msun + m)));
         names.push(p.name.clone());
@@ -196,14 +214,15 @@ fn initial_states(sys: &StarSystem, opts: &NBodyOpts) -> AstroResult<(Vec<String
     Ok((names, gm, states))
 }
 
-fn default_dt(sys: &StarSystem, states: &[StateVec]) -> f64 {
+/// An error if a planet has no elliptic orbit: the step would not resolve it.
+fn default_dt(sys: &StarSystem, states: &[StateVec]) -> AstroResult<f64> {
     let mu = MU_SUN * sys.star.mass_msun;
-    let q_min = states
-        .iter()
-        .filter_map(|s| state_to_elements(s, mu).ok())
-        .map(|e| e.a * (1.0 - e.e))
-        .fold(f64::INFINITY, f64::min);
-    TWO_PI * math::sqrt(q_min * q_min * q_min / mu) / 20.0
+    let mut q_min = f64::INFINITY;
+    for s in states {
+        let e = state_to_elements(s, mu)?;
+        q_min = q_min.min(e.a * (1.0 - e.e));
+    }
+    Ok(TWO_PI * math::sqrt(q_min * q_min * q_min / mu) / 20.0)
 }
 
 /// Heliocentric accelerations of all planets (direct N-body in heliocentric form).
@@ -227,8 +246,27 @@ fn helio_accel(gm_star: f64, gm: &[f64], r: &[V]) -> Vec<V> {
         .collect()
 }
 
-/// Generic adaptive Dormand-Prince 5(4) for y' = f(t, y) on [t0, t1].
-pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], t1: f64, tol: f64, h0: f64) -> (Vec<f64>, f64) {
+/// Trial steps (accepted or not) one [`dormand_prince`] call may take.
+const DP_MAX_STEPS: u64 = 10_000_000;
+const DP_STEP_LIMIT: AstroError = AstroError::BadParam("integration step limit reached before the end time");
+const DP_UNDERFLOW: AstroError = AstroError::BadParam("integration step underflow: singular or non-finite state, or tolerance too small");
+
+/// Generic adaptive Dormand-Prince 5(4) for y' = f(t, y) on [t0, t1]. Returns y(t1) and the
+/// next step size to try. It is an error if t1 cannot be reached: the step underflows (a
+/// singularity, a non-finite derivative or a tolerance below round-off) or the step limit runs out.
+pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], t1: f64, tol: f64, h0: f64) -> AstroResult<(Vec<f64>, f64)> {
+    dormand_prince_limited(f, t0, y0, t1, tol, h0, DP_MAX_STEPS)
+}
+
+fn dormand_prince_limited(
+    f: &dyn Fn(f64, &[f64]) -> Vec<f64>,
+    t0: f64,
+    y0: &[f64],
+    t1: f64,
+    tol: f64,
+    h0: f64,
+    max_steps: u64,
+) -> AstroResult<(Vec<f64>, f64)> {
     const C: [f64; 7] = [0.0, 0.2, 0.3, 0.8, 8.0 / 9.0, 1.0, 1.0];
     const A: [[f64; 6]; 7] = [
         [0.0; 6],
@@ -241,16 +279,27 @@ pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], 
     ];
     const B5: [f64; 7] = [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0, 0.0];
     const B4: [f64; 7] = [5179.0 / 57600.0, 0.0, 7571.0 / 16695.0, 393.0 / 640.0, -92097.0 / 339200.0, 187.0 / 2100.0, 1.0 / 40.0];
+    let t0 = crate::error::number("t0", t0)?;
+    let t1 = crate::error::number("t1", t1)?;
+    let tol = crate::error::positive("tolerance", tol)?;
+    let h0 = crate::error::number("h0", h0)?;
     let n = y0.len();
     let mut y = y0.to_vec();
     let mut t = t0;
     let dir = if t1 >= t0 { 1.0 } else { -1.0 };
-    let mut h = h0.abs().max(1e-12) * dir;
-    let mut guard = 0u64;
-    while (t1 - t) * dir > 0.0 && guard < 10_000_000 {
-        guard += 1;
+    // The first step must advance t; from then on only the error control can make h underflow.
+    let mut h = h0.abs().max(1e-12).max(4.0 * f64::EPSILON * t0.abs()) * dir;
+    let mut steps = 0u64;
+    while (t1 - t) * dir > 0.0 {
+        if steps >= max_steps {
+            return Err(DP_STEP_LIMIT);
+        }
+        steps += 1;
         if (t + h - t1) * dir > 0.0 {
             h = t1 - t;
+        }
+        if t + h == t {
+            return Err(DP_UNDERFLOW);
         }
         let mut k: Vec<Vec<f64>> = Vec::with_capacity(7);
         for s in 0..7 {
@@ -276,7 +325,9 @@ pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], 
             }
             y5[i] += h * d5;
             let scale = tol * (1.0 + y[i].abs().max(y5[i].abs()));
-            err = err.max((h * (d5 - d4)).abs() / scale);
+            let e = (h * (d5 - d4)).abs() / scale;
+            // A non-finite trial is rejected and retried with a smaller step (f64::max drops a NaN).
+            err = err.max(if e.is_nan() || !y5[i].is_finite() { f64::INFINITY } else { e });
         }
         if err <= 1.0 {
             t += h;
@@ -285,7 +336,7 @@ pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], 
         let factor = if err > 0.0 { (0.9 * math::powf(err, -0.2)).clamp(0.2, 5.0) } else { 5.0 };
         h *= factor;
     }
-    (y, h.abs())
+    Ok((y, h.abs()))
 }
 
 fn pack(states: &[StateVec]) -> Vec<f64> {
@@ -294,11 +345,6 @@ fn pack(states: &[StateVec]) -> Vec<f64> {
 
 fn unpack(y: &[f64]) -> Vec<StateVec> {
     y.chunks(6).map(|c| StateVec { r: [c[0], c[1], c[2]], v: [c[3], c[4], c[5]] }).collect()
-}
-
-fn dh_energy_of(gm_star: f64, gm: &[f64], states: &[StateVec]) -> f64 {
-    let dh = to_dh(gm_star, gm, states);
-    dh.energy()
 }
 
 fn to_dh(gm_star: f64, gm: &[f64], states: &[StateVec]) -> Dh {
@@ -312,22 +358,28 @@ fn to_dh(gm_star: f64, gm: &[f64], states: &[StateVec]) -> Dh {
 }
 
 /// Integrate the planets of a system and report heliocentric states at the requested times
-/// (sorted ascending, all >= t0).
+/// (sorted ascending, all >= t0). A state that stops being finite is an error, never a frame.
 pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> AstroResult<NBodyResult> {
     let (names, gm, states) = initial_states(sys, opts)?;
     let gm_star = MU_SUN * sys.star.mass_msun;
-    let dt = match opts.dt_yr {
-        Some(d) => crate::error::positive("dt_yr", d)?,
-        None => default_dt(sys, &states),
-    };
+    // The default step too: it underflows to 0 for an extremely small orbit.
+    let dt = crate::error::positive("dt_yr", match opts.dt_yr {
+        Some(d) => d,
+        None => default_dt(sys, &states)?,
+    })?;
+    let tolerance = crate::error::positive("tolerance", opts.tolerance)?;
     if times.windows(2).any(|w| w[1] < w[0]) || times.iter().any(|t| !t.is_finite() || *t < opts.t0_yr) {
         return Err(AstroError::BadParam("times must be finite, sorted and >= t0"));
     }
-    let e0 = dh_energy_of(gm_star, &gm, &states);
+    let e0 = to_dh(gm_star, &gm, &states).finite_energy()?;
     let mut frames = Vec::new();
     let mut e_last = e0;
     match opts.integrator {
         Integrator::WisdomHolman => {
+            // Every t of the run lies in [t0, last time]. EPSILON * |t| is at least the spacing of
+            // f64 at t, so a step dt > 0 of that size always advances t and the loop below ends.
+            let t_max = times.last().map_or(0.0, |t| t.abs()).max(opts.t0_yr.abs());
+            crate::error::in_range("dt_yr", dt, f64::EPSILON * t_max, f64::MAX)?;
             let mut dh = to_dh(gm_star, &gm, &states);
             let mut t = opts.t0_yr;
             for &target in times {
@@ -340,7 +392,7 @@ pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> Ast
                 if target > t {
                     out.step(target - t);
                 }
-                e_last = out.energy();
+                e_last = out.finite_energy()?;
                 frames.push(NBodyFrame { t_yr: target, states: out.helio() });
             }
         }
@@ -356,13 +408,13 @@ pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> Ast
             let mut h = dt / 4.0;
             for &target in times {
                 if target > t {
-                    let (ny, nh) = dormand_prince(&f, t, &y, target, opts.tolerance, h);
+                    let (ny, nh) = dormand_prince(&f, t, &y, target, tolerance, h)?;
                     y = ny;
                     h = nh;
                     t = target;
                 }
                 let st = unpack(&y);
-                e_last = dh_energy_of(gm_star, &gm, &st);
+                e_last = to_dh(gm_star, &gm, &st).finite_energy()?;
                 frames.push(NBodyFrame { t_yr: target, states: st });
             }
         }
@@ -374,6 +426,7 @@ pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> Ast
 #[serde(deny_unknown_fields, default)]
 pub struct CalibOpts {
     pub iterations: usize,
+    /// Integrated span, finite and > 0.
     pub span_yr: f64,
     pub frames: usize,
 }
@@ -386,9 +439,10 @@ impl Default for CalibOpts {
 
 /// \[NEW\] Least-squares rate of lambda(N-body) - lambda(model) per planet, rad/yr, from an
 /// integration started on the model's mean elements with the given a-scales (unwrapped over
-/// frames including (0, 0)).
+/// frames including (0, 0)). `c.span_yr` must be finite and > 0.
 pub fn mean_longitude_drift(sys: &StarSystem, c: &CalibOpts, a_scale: &BTreeMap<String, f64>) -> AstroResult<BTreeMap<String, f64>> {
-    let times: Vec<f64> = (1..=c.frames.max(2)).map(|i| c.span_yr * i as f64 / c.frames.max(2) as f64).collect();
+    let span_yr = crate::error::positive("span_yr", c.span_yr)?;
+    let times: Vec<f64> = (1..=c.frames.max(2)).map(|i| span_yr * i as f64 / c.frames.max(2) as f64).collect();
     let opts = NBodyOpts { a_scale: a_scale.clone(), ..NBodyOpts::default() };
     let res = integrate_nbody(sys, &times, &opts)?;
     let mut out = BTreeMap::new();
@@ -413,7 +467,8 @@ pub fn mean_longitude_drift(sys: &StarSystem, c: &CalibOpts, a_scale: &BTreeMap<
         let my = ys.iter().sum::<f64>() / n;
         let sxy: f64 = xs.iter().zip(&ys).map(|(x, y)| (x - mx) * (y - my)).sum();
         let sxx: f64 = xs.iter().map(|x| (x - mx) * (x - mx)).sum();
-        out.insert(name.clone(), if sxx > 0.0 { sxy / sxx } else { 0.0 });
+        // Not finite if the span is so short that the squares in sxx underflow.
+        out.insert(name.clone(), crate::error::number("span_yr", sxy / sxx)?);
     }
     Ok(out)
 }
@@ -449,8 +504,10 @@ pub struct StabilityReport {
     pub energy_error: f64,
 }
 
-/// Planet stability over a span (WH map), counting frames with orbit crossing.
+/// Planet stability over a span (WH map), counting frames with orbit crossing. `span_yr` must be
+/// finite and > 0.
 pub fn planet_stability(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroResult<StabilityReport> {
+    let span_yr = crate::error::positive("span_yr", span_yr)?;
     let times: Vec<f64> = (1..=frames.max(1)).map(|i| span_yr * i as f64 / frames.max(1) as f64).collect();
     let res = integrate_nbody(sys, &times, &NBodyOpts::default())?;
     let mu = MU_SUN * sys.star.mass_msun;
@@ -491,7 +548,8 @@ pub enum MoonStability {
 }
 
 /// Fate of a planet's moons over `orbits` periods of the innermost moon (planet-centred
-/// integration with the star's tide; adaptive integrator).
+/// integration with the star's tide; adaptive integrator). `orbits` must be finite and > 0, also
+/// for a planet without moons (which is stable).
 pub fn moon_stability(sys: &StarSystem, planet: &str, orbits: f64) -> AstroResult<MoonStability> {
     moon_stability_with(sys, planet, orbits, true)
 }
@@ -501,6 +559,7 @@ pub fn moon_stability(sys: &StarSystem, planet: &str, orbits: f64) -> AstroResul
 /// osculating planet-centric elements that swing by ~3 (a/R_H)^3 (about 20 %), so a "changed"
 /// fate there may be the osculating swing rather than a lost orbit.
 pub fn moon_stability_with(sys: &StarSystem, planet: &str, orbits: f64, with_star: bool) -> AstroResult<MoonStability> {
+    let orbits = crate::error::positive("orbits", orbits)?;
     let p = sys.planet(planet)?;
     let moons: Vec<_> = sys.moons.iter().filter(|m| m.parent == planet && m.born_yr.is_none()).collect();
     if moons.is_empty() {
@@ -551,7 +610,7 @@ pub fn moon_stability_with(sys: &StarSystem, planet: &str, orbits: f64, with_sta
     let total = orbits * p_inner;
     for c in 1..=checks {
         let t1 = total * c as f64 / checks as f64;
-        let (ny, nh) = dormand_prince(&f, t, &y, t1, 1e-10, h);
+        let (ny, nh) = dormand_prince(&f, t, &y, t1, 1e-10, h)?;
         y = ny;
         h = nh;
         t = t1;
@@ -594,6 +653,7 @@ pub struct MoonCensus {
 /// two moons, integrated for `orbits` periods of the inner moon (adaptive integrator; the Python
 /// tool used IAS15). Fates as in [`moon_stability`].
 pub fn verify_moons(seeds: core::ops::Range<u64>, orbits: f64) -> AstroResult<MoonCensus> {
+    let orbits = crate::error::positive("orbits", orbits)?;
     let mut census = MoonCensus { seeds: seeds.end.saturating_sub(seeds.start), systems: Vec::new(), unstable: Vec::new(), unstable_with_star: Vec::new() };
     for seed in seeds {
         let sys = super::gen::generate_world_system(we_core::id::WorldSeed(seed))?;
@@ -626,8 +686,9 @@ pub struct PlanetCheck {
 
 /// \[NEW\] Port of `verify_stability.check_planets`: the `top` systems of the seed range with
 /// the largest secular e bound, integrated by the Wisdom-Holman map for `span_yr` with
-/// `frames` checks of orbit crossing.
+/// `frames` checks of orbit crossing. `span_yr` as in [`planet_stability`].
 pub fn verify_planets(seeds: core::ops::Range<u64>, top: usize, span_yr: f64, frames: usize) -> AstroResult<Vec<PlanetCheck>> {
+    let span_yr = crate::error::positive("span_yr", span_yr)?;
     let mut rows = Vec::new();
     for seed in seeds {
         let sys = super::gen::generate_world_system(we_core::id::WorldSeed(seed))?;
@@ -690,9 +751,11 @@ pub struct SecularComparison {
 
 /// \[NEW\] Port of `compare_rebound`: N-body (Wisdom-Holman) against the analytic secular model
 /// over `span_yr` with `frames` samples: e ranges and the dominant secular frequency of each
-/// planet's e-vector by a Hann-windowed DFT peak (search band [-60, 60] "/yr).
+/// planet's e-vector by a Hann-windowed DFT peak (search band [-60, 60] "/yr). `span_yr` must be
+/// finite and > 0.
 pub fn compare_secular(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroResult<Vec<SecularComparison>> {
     use crate::util::Complex;
+    let span_yr = crate::error::positive("span_yr", span_yr)?;
     let frames = frames.max(16);
     let times: Vec<f64> = (0..frames).map(|i| span_yr * i as f64 / (frames - 1) as f64).collect();
     let res = integrate_nbody(sys, &times, &NBodyOpts::default())?;
@@ -720,16 +783,34 @@ pub fn compare_secular(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroRe
     Ok(out)
 }
 
+/// Steps between frames one [`NBodyEphemeris`] may have: about 400 MB of states for eight planets.
+const EPHEMERIS_MAX_STEPS: f64 = 1e6;
+const EPHEMERIS_STEP_LIMIT: AstroError = AstroError::BadParam("step_yr too small: over 1000000 ephemeris steps in the span");
+
 /// Integrated trajectory with cubic Hermite interpolation between frames.
 pub struct NBodyEphemeris {
     pub result: NBodyResult,
 }
 
 impl NBodyEphemeris {
+    /// Trajectory on [t0, t1] with frames at most `step_yr` apart; a single frame if t1 == t0. It
+    /// is an error if t1 < t0 or the span needs more than 1,000,000 steps.
     pub fn build(sys: &StarSystem, t0: f64, t1: f64, step_yr: f64) -> AstroResult<NBodyEphemeris> {
+        let t0 = crate::error::number("t0", t0)?;
+        let t1 = crate::error::in_range("t1", t1, t0, f64::MAX)?;
         let step = crate::error::positive("step_yr", step_yr)?;
-        let n = (f64::ceil((t1 - t0) / step) as usize).max(1);
-        let times: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        let steps = f64::ceil((t1 - t0) / step);
+        if steps > EPHEMERIS_MAX_STEPS {
+            return Err(EPHEMERIS_STEP_LIMIT);
+        }
+        let n = (steps as usize).max(1);
+        // The formula rounds: at i = n it can miss t1 by some ulps on either side, so t1 itself is
+        // the last time and no earlier one is past it.
+        let mut times: Vec<f64> = (0..n).map(|i| (t0 + (t1 - t0) * i as f64 / n as f64).min(t1)).collect();
+        times.push(t1);
+        // Equal times (t1 == t0, or a step below the resolution of f64 at t0) would leave an
+        // interval of length 0 to interpolate in.
+        times.dedup();
         let opts = NBodyOpts { t0_yr: t0, ..NBodyOpts::default() };
         Ok(NBodyEphemeris { result: integrate_nbody(sys, &times, &opts)? })
     }
@@ -738,6 +819,7 @@ impl NBodyEphemeris {
 impl Ephemeris for NBodyEphemeris {
     fn state(&self, body: &str, t: f64) -> AstroResult<StateVec> {
         let k = self.result.names.iter().position(|n| n == body).ok_or_else(|| AstroError::UnknownBody(body.to_string()))?;
+        let t = crate::error::number("t_yr", t)?;
         let fr = &self.result.frames;
         if fr.is_empty() || t < fr[0].t_yr || t > fr[fr.len() - 1].t_yr {
             return Err(AstroError::BadParam("time outside the integrated span"));
@@ -793,6 +875,167 @@ mod tests {
         let rep = planet_stability(&sys, 2000.0, 20).unwrap();
         assert_eq!(rep.crossing_frames, 0);
         assert_eq!(moon_stability(&sys, "Earth", 30.0).unwrap(), MoonStability::Stable);
+    }
+
+    #[test]
+    fn invalid_tolerance_and_times_are_errors() {
+        let sys = solar_system();
+        for integrator in [Integrator::DormandPrince, Integrator::WisdomHolman] {
+            for tolerance in [0.0, -1e-10, f64::NAN, f64::INFINITY] {
+                match integrate_nbody(&sys, &[50.0], &NBodyOpts { integrator, tolerance, ..NBodyOpts::default() }) {
+                    Err(AstroError::Invalid(e)) => assert_eq!(e.field, "tolerance"),
+                    other => panic!("{integrator:?}, tolerance {tolerance}: {other:?}"),
+                }
+            }
+        }
+        let f = |_: f64, y: &[f64]| vec![y[0]];
+        for tol in [0.0, -1e-10, f64::NAN] {
+            assert!(dormand_prince(&f, 0.0, &[1.0], 1.0, tol, 0.1).is_err(), "{tol}");
+        }
+        // A NaN t0 or t1 used to return the start state as the state at t1.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for (field, t0, t1, h0) in [("t0", bad, 1.0, 0.1), ("t1", 0.0, bad, 0.1), ("h0", 0.0, 1.0, bad)] {
+                match dormand_prince(&f, t0, &[1.0], t1, 1e-10, h0) {
+                    Err(AstroError::Invalid(e)) => assert_eq!(e.field, field, "{bad}"),
+                    other => panic!("{field} = {bad}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_a_scale_is_an_error() {
+        let sys = solar_system();
+        for integrator in [Integrator::DormandPrince, Integrator::WisdomHolman] {
+            // With an explicit step too: the default one also fails on a broken orbit.
+            for dt_yr in [None, Some(0.01)] {
+                let run = |name: &str, scale: f64| {
+                    let a_scale = BTreeMap::from([(name.to_string(), scale)]);
+                    integrate_nbody(&sys, &[0.01], &NBodyOpts { integrator, dt_yr, a_scale, ..NBodyOpts::default() })
+                };
+                // f64::MAX is a valid number, but Neptune's scaled axis overflows.
+                for (name, scale) in [("Earth", -1.0), ("Earth", 0.0), ("Earth", f64::NAN), ("Earth", f64::INFINITY), ("Neptune", f64::MAX)] {
+                    match run(name, scale) {
+                        Err(AstroError::Invalid(e)) => assert_eq!(e.field, "a_scale"),
+                        other => panic!("{integrator:?}, {dt_yr:?}, {name} x {scale}: {other:?}"),
+                    }
+                }
+                // Wrong case, and a moon: neither is a planet of the system.
+                for name in ["earth", "Moon"] {
+                    assert_eq!(run(name, 1.01), Err(AstroError::UnknownBody(name.to_string())), "{integrator:?}, {dt_yr:?}");
+                }
+                assert!(run("Earth", 1.01).is_ok(), "{integrator:?}, {dt_yr:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn non_finite_states_are_errors() {
+        // |r|^2 overflows at 1e200 AU: the start is finite, the first Kepler drift is not.
+        let far = |dt_yr| NBodyOpts { dt_yr, a_scale: BTreeMap::from([("Earth".to_string(), 1e200)]), ..NBodyOpts::default() };
+        let sys = solar_system();
+        assert_eq!(integrate_nbody(&sys, &[0.01], &far(Some(0.01))), Err(AstroError::BadParam("the N-body state is not finite")));
+        // |r|^2 underflows at 1e-200 AU: the energy is infinite from the start. At t = 0 no step is
+        // taken; at t = 0.01 Dormand-Prince would fail with a step underflow if the start passed.
+        for integrator in [Integrator::DormandPrince, Integrator::WisdomHolman] {
+            for t in [0.0, 0.01] {
+                let near = NBodyOpts { integrator, dt_yr: Some(0.01), a_scale: BTreeMap::from([("Earth".to_string(), 1e-200)]), ..NBodyOpts::default() };
+                assert_eq!(integrate_nbody(&sys, &[t], &near), Err(AstroError::BadParam("the N-body state is not finite")), "{integrator:?}, {t}");
+            }
+        }
+        // The default step used to skip a planet without an elliptic orbit.
+        assert_eq!(integrate_nbody(&sys, &[0.01], &far(None)), Err(AstroError::NotElliptic));
+        // Two planets at one point: finite coordinates, infinite energy.
+        let s = StateVec { r: [1.0, 0.0, 0.0], v: [0.0, TWO_PI, 0.0] };
+        assert!(to_dh(MU_SUN, &[1e-4], &[s]).finite_energy().is_ok());
+        assert!(to_dh(MU_SUN, &[1e-4, 1e-4], &[s, s]).finite_energy().is_err());
+    }
+
+    #[test]
+    fn a_step_below_the_resolution_of_time_is_an_error() {
+        // t + dt == t at 1e6 yr: the fixed-step loop used to run forever.
+        let sys = solar_system();
+        let run = |t0_yr: f64, dt: f64, t1: f64| integrate_nbody(&sys, &[t1], &NBodyOpts { t0_yr, dt_yr: Some(dt), ..NBodyOpts::default() });
+        for (t0, t1) in [(1e6, 1e6 + 1.0), (-1e6, -1e6 + 1.0), (0.0, 1e6)] {
+            match run(t0, 1e-11, t1) {
+                Err(AstroError::Invalid(e)) => assert_eq!(e.field, "dt_yr"),
+                other => panic!("{t0}..{t1}: {other:?}"),
+            }
+        }
+        assert!(run(1e6, 0.01, 1e6 + 1.0).is_ok());
+        // The default step underflows to 0, and with every time 0 the resolution bound is 0 too: the
+        // loop used to run forever.
+        let tiny = NBodyOpts { a_scale: BTreeMap::from([("Mercury".to_string(), 1e-110)]), ..NBodyOpts::default() };
+        match integrate_nbody(&sys, &[0.0], &tiny) {
+            Err(AstroError::Invalid(e)) => assert_eq!(e.field, "dt_yr"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn moon_stability_needs_a_positive_span() {
+        // Zero and NaN spans used to report the moons as stable with nothing integrated.
+        let sys = solar_system();
+        for orbits in [0.0, -30.0, f64::NAN, f64::INFINITY] {
+            // Venus has no moons.
+            for planet in ["Earth", "Venus"] {
+                match moon_stability(&sys, planet, orbits) {
+                    Err(AstroError::Invalid(e)) => assert_eq!(e.field, "orbits"),
+                    other => panic!("{planet}, {orbits}: {other:?}"),
+                }
+            }
+            assert!(verify_moons(0..0, orbits).is_err(), "{orbits}");
+        }
+        assert_eq!(moon_stability(&sys, "Venus", 30.0), Ok(MoonStability::Stable));
+    }
+
+    #[test]
+    fn planet_checks_need_a_positive_span() {
+        // A zero span used to pass: a stable report, a zero drift and a unit a-scale with nothing
+        // integrated.
+        fn rejected<T: core::fmt::Debug>(what: &str, span_yr: f64, res: AstroResult<T>) {
+            match res {
+                Err(AstroError::Invalid(e)) => assert_eq!(e.field, "span_yr", "{what}, {span_yr}"),
+                other => panic!("{what}, {span_yr}: {other:?}"),
+            }
+        }
+        let sys = solar_system();
+        for span_yr in [0.0, -100.0, f64::NAN, f64::INFINITY] {
+            let c = CalibOpts { iterations: 1, span_yr, frames: 2 };
+            rejected("planet_stability", span_yr, planet_stability(&sys, span_yr, 2));
+            rejected("verify_planets", span_yr, verify_planets(0..0, 1, span_yr, 2));
+            rejected("compare_secular", span_yr, compare_secular(&sys, span_yr, 16));
+            rejected("mean_longitude_drift", span_yr, mean_longitude_drift(&sys, &c, &BTreeMap::new()));
+            rejected("calibrate_mean_motions", span_yr, calibrate_mean_motions(&sys, &c));
+            rejected("calibrate_and_apply", span_yr, calibrate_and_apply(&sys, &c));
+        }
+        // Positive, but its square underflows to 0: the fit has no slope.
+        let tiny = CalibOpts { iterations: 1, span_yr: 1e-170, frames: 2 };
+        rejected("mean_longitude_drift", tiny.span_yr, mean_longitude_drift(&sys, &tiny, &BTreeMap::new()));
+    }
+
+    #[test]
+    fn dormand_prince_reaches_the_end_time_or_fails() {
+        let grow = |_: f64, y: &[f64]| vec![y[0]];
+        let (y, _) = dormand_prince(&grow, 0.0, &[1.0], 1.0, 1e-10, 1e-3).unwrap();
+        assert!((y[0] - math::exp(1.0)).abs() < 1e-8, "{}", y[0]);
+        // The step limit runs out before t1.
+        assert_eq!(dormand_prince_limited(&grow, 0.0, &[1.0], 1.0, 1e-10, 1e-3, 3), Err(DP_STEP_LIMIT));
+        // y = 1 / (1 - t) has no value at t = 2: the step underflows, long before the step limit.
+        assert_eq!(dormand_prince(&|_, y| vec![y[0] * y[0]], 0.0, &[1.0], 2.0, 1e-10, 1e-3), Err(DP_UNDERFLOW));
+        // No derivative after t = 0.5.
+        assert_eq!(dormand_prince(&|t, _| vec![if t > 0.5 { f64::NAN } else { 1.0 }], 0.0, &[0.0], 1.0, 1e-10, 0.1), Err(DP_UNDERFLOW));
+        // A first step below the resolution of t still advances.
+        let (y, _) = dormand_prince(&|_, _| vec![1.0], 1e9, &[0.0], 1e9 + 1.0, 1e-10, 1e-12).unwrap();
+        assert!((y[0] - 1.0).abs() < 1e-5, "{}", y[0]);
+    }
+
+    #[test]
+    fn dormand_prince_retries_a_non_finite_trial_step() {
+        // The first trial steps overshoot to y < 0, where the derivative is NaN.
+        let f = |_: f64, y: &[f64]| vec![if y[0] < 0.0 { f64::NAN } else { -50.0 * y[0] }];
+        let (y, _) = dormand_prince(&f, 0.0, &[1.0], 0.2, 1e-10, 1.0).unwrap();
+        assert!((y[0] - math::exp(-10.0)).abs() < 1e-8, "{}", y[0]);
     }
 
     #[test]
@@ -857,11 +1100,9 @@ mod tests {
     }
 
     /// Full-scale port of `verify_stability planets` (top 4 of 200 seeds, 200 kyr, 40 frames).
-    /// Slow (tens of millions of Wisdom-Holman steps, about 78 s in the optimized test profile).
-    /// Not part of the default run; schedule it in the pre-release/nightly pass:
-    /// `cargo test -p we-astro --features nbody -- --ignored`.
+    /// Tens of millions of Wisdom-Holman steps; not part of the default run, but of `scripts/check.sh`.
     #[test]
-    #[ignore]
+    #[ignore = "slow (over a minute); run with: cargo test --release -p we-astro --features nbody verify_planets_full_spec -- --ignored"]
     fn verify_planets_full_spec() {
         for r in verify_planets(0..200, 4, 200_000.0, 40).unwrap() {
             assert_eq!(r.report.crossing_frames, 0, "{r:?}");
@@ -898,5 +1139,42 @@ mod tests {
         let a = sys.state("Earth", 1.005).unwrap();
         assert!(v3::norm(v3::sub(s.r, a.r)) < 2e-3, "{:?} {:?}", s.r, a.r);
         assert!(eph.state("Earth", 3.0).is_err());
+        // A NaN time is not outside the span by comparison; it used to give a NaN state.
+        assert!(matches!(eph.state("Earth", f64::NAN), Err(AstroError::Invalid(e)) if e.field == "t_yr"));
+    }
+
+    #[test]
+    fn ephemeris_checks_its_span() {
+        let sys = solar_system();
+        for (field, t0, t1, step) in [
+            ("t0", f64::NAN, 1.0, 0.01),
+            ("t0", f64::NEG_INFINITY, 1.0, 0.01),
+            ("t1", 0.0, f64::NAN, 0.01),
+            // Used to panic with a capacity overflow.
+            ("t1", 0.0, f64::INFINITY, 0.01),
+            ("t1", 0.0, -1.0, 0.01),
+            ("step_yr", 0.0, 1.0, 0.0),
+        ] {
+            match NBodyEphemeris::build(&sys, t0, t1, step).map(|e| e.result) {
+                Err(AstroError::Invalid(e)) => assert_eq!(e.field, field, "{t0}..{t1} by {step}"),
+                other => panic!("{t0}..{t1} by {step}: {other:?}"),
+            }
+        }
+        // Too many frames, also when their number or the span overflows.
+        for (t0, t1, step) in [(0.0, 2.0, 1e-300), (0.0, 2.0, f64::MIN_POSITIVE), (-f64::MAX, f64::MAX, 0.01)] {
+            assert_eq!(NBodyEphemeris::build(&sys, t0, t1, step).map(|e| e.result), Err(EPHEMERIS_STEP_LIMIT), "{t0}..{t1} by {step}");
+        }
+        // An empty span is one frame, and steps below the resolution of t give no equal frames:
+        // both used to interpolate over an interval of length 0 and return NaN. On [0, 0.208] the
+        // last frame used to be an ulp before t1, so that the state at t1 was an error.
+        for (t0, t1, step) in [(0.0, 0.0, 0.01), (1e6, 1e6 + 1e-9, 1e-11), (0.0, 0.208, 0.01)] {
+            let eph = NBodyEphemeris::build(&sys, t0, t1, step).unwrap();
+            assert_eq!(eph.result.frames.last().map(|f| f.t_yr), Some(t1), "{t0}..{t1}");
+            assert!(eph.result.frames.windows(2).all(|w| w[0].t_yr < w[1].t_yr), "{t0}..{t1}");
+            let (s, a) = (eph.state("Earth", t1).unwrap(), sys.state("Earth", t1).unwrap());
+            assert!(s.r.iter().chain(&s.v).all(|x| x.is_finite()), "{s:?}");
+            assert!(v3::norm(v3::sub(s.r, a.r)) < 2e-3, "{:?} {:?}", s.r, a.r);
+        }
+        assert_eq!(NBodyEphemeris::build(&sys, 0.0, 0.0, 0.01).unwrap().result.frames.len(), 1);
     }
 }

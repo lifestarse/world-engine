@@ -219,7 +219,7 @@ pub struct PlanetConditions {            // summary of the ONE real planet model
     pub gravity_g: f64, pub pressure_bar: f64, pub o2_bar: f64,
     pub t_surface_k: f64,
     pub sea_fraction: f64, pub land_fraction: f64, pub ice_fraction: f64,   // 0..1
-    pub hydrothermal_vents: bool,        // [NEW] (DECISIONS.md 25) vents under a sea: (plate tectonics or volcanism >= High)
+    pub hydrothermal_vents: bool,        // [NEW] (DECISIONS.md 41) vents under a sea: (plate tectonics or volcanism >= High)
                                          // and the planet has a sea; caps the tech of aquatic species (s03 3.30, 8.10)
     pub solar_day_h: f64, pub year_days: f64,                               // year_days in Earth days
     pub has_life: bool, pub land_plants: bool,
@@ -244,7 +244,7 @@ pub struct SpeciesProfile {
     pub communication: Communication,    // speech | song | sign | chemical | radio
     pub lifespan_y: f64, pub maturity_y: f64,
     pub o2_min_bar: f64, pub t_min_c: f64, pub t_max_c: f64, pub p_min_bar: f64, pub p_max_bar: f64,
-    // [NEW] (DECISIONS.md 25) the body facts life and society need, copied from the species record (s03 3.30):
+    // [NEW] (DECISIONS.md 41) the body facts life and society need, copied from the species record (s03 3.30):
     pub mass_kg: f64,                    // typical adult body mass, finite and > 0
     pub sex_system: SexSystem,           // which body sexes the species has
     pub manipulator: f64,                // manipulator grade (grip, dexterity), 0..1   (s04b C.3.1 step 2)
@@ -252,7 +252,7 @@ pub struct SpeciesProfile {
 }
 // every field is required and unknown keys are rejected (3.1 rule 3); society copies the fields it needs by name, there is no second key list
 
-// [NEW] (DECISIONS.md 25) scale, wire keys = snake_case of the variant ("two", "hermaphrodite", ...). Sexes per system: s03 3.29.
+// [NEW] (DECISIONS.md 41) scale, wire keys = snake_case of the variant ("two", "hermaphrodite", ...). Sexes per system: s03 3.29.
 // BodyDraft.sex stays the two-valued Sex; the species' own sexes fold onto it by index parity (even = female, odd = male).
 pub enum SexSystem { Two, Hermaphrodite, Unisex, Three, Four, Sequential, Swarm, Colony }
 
@@ -472,8 +472,13 @@ pub struct StepAction {
 pub enum Posture { Stand, Kneel, Sit, LieDown, LieUp, Swim }
 pub enum HeadPos { Above, MouthIn, Under }
 pub enum SwimMode { Tread, Swim, HoldOther }
-pub enum BodyEnvEvent { Faint, Death, Drowned, Hypothermia, ReleasedGrip, Gasp, Woke, Aspirate, Heatstroke, ColdShock, HandsNumb, OutOfWater }
+pub enum BodyEnvEvent { Faint, Death, Drowned, Hypothermia, ReleasedGrip, Gasp, Woke, Aspirate, Heatstroke, ColdShock, HandsNumb, OutOfWater, Under, Surfaced }
 // every event carries {kind, cause, at_s}
+// Under / Surfaced come from the fight's body port (env_advance, 3.13; full rules s10 5.3 step 7; DECISIONS 38).
+// Under: an unconscious body sank face down (a dive or a shove under is the fight's own move, not reported here).
+// Surfaced: the head of a body with the status Under came up. The port MUST report it when such a body is out of the
+// water: the fight's body_env step does not clear Under on land by itself.
+pub enum Airway { Open /*default*/, Water /*status Under, in water*/, Compressed /*choked by a holder*/ }  // place_env.airway of env_advance (3.13; DECISIONS 38)
 ~~~
 
 **BodySceneState** (Python `BodyScene`, fields fixed by `BODY_SCENE_FIELDS`):
@@ -598,7 +603,7 @@ pub struct EnvPoint {             // engine-only numbers; agents receive words/k
     pub smoke: Option<SmokeAt>,
 }
 pub struct WaterAt {
-    pub depth_m: f64, pub flow_ms: f64, pub flow_dir_deg: Compass,
+    pub depth_m: f64, pub flow_ms: f64, pub flow_dir_deg: Option<Compass>,   // None with a flow = unknown, never assumed
     pub temp_c: Option<f64>, pub temp_gap: Option<String>,   // why temp_c is missing
     pub bottom: String, pub kind: String, pub wade: WadeLevel,
     pub lake_depth_m: Option<f64>,   // area-weighted mean lake depth > 0; None = unknown / not a lake (never guessed)
@@ -943,7 +948,7 @@ pub struct StrikeGear { pub weapon: String /*"fist" for bare hand*/, pub item: O
 
 pub struct FightState {          // typed version of the Python "Any" fields
     pub arena: FightArena,       // pos {id: [x,y]}, facing_deg {id: angle}, places {place: {pos, r_m, kind: ground|water|edge|door|gap|exit, beyond?, drop_m?, line?}}
-    pub bodies: BTreeMap<ActorId, ActorSheet>,     // physics check sheet: id, body, conditions, wounds, blood_lost_l, skills
+    pub bodies: BTreeMap<ActorId, ActorSheet>,     // physics check sheet: id, body, conditions, wounds, blood_lost_l, skills, body-environment state (DECISIONS 38)
     pub info: BTreeMap<ActorId, CombatantInfo>,   // kind person|beast, width_m?, species?, natural weapons?, buoyancy_n?
     pub sides: BTreeMap<ActorId, SideId>,
     pub gear: BTreeMap<ActorId, Gear>,            // hands [item|None..], worn [physics armour], carried [item..]
@@ -952,8 +957,8 @@ pub struct FightState {          // typed version of the Python "Any" fields
     pub covers: BTreeMap<ActorId, ActorId>,       // protected -> protector
     pub formations: BTreeMap<SideId, Formation>,
     pub zones: BTreeMap<ZoneId, ZoneHold>,        // {holder: side, places: [..]}
-    pub env: FightEnv,                            // lux, footing, situation + body_env inputs
-    pub status: BTreeMap<ActorId, BTreeSet<Status>>,  // Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned
+    pub env: FightEnv,                            // lux, footing, situation?, blow_db? (one melee blow at 1 m, dB; None = silent), ambient_db? (background, dB; None = the checks' quiet default) + body_env inputs, validated by FightState::check (DECISIONS 38)
+    pub status: BTreeMap<ActorId, BTreeSet<Status>>,  // Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Grabbed, Dead
     pub forced: BTreeMap<ActorId, ForcedMove>,
     pub turns: BTreeMap<ActorId, TurnBudget>,     // start_turn budget {action, reaction, move_m}
     pub rear: BTreeMap<ActorId, RearInfo>,        // {of: neighbours, facing: {neighbour: angle at breach}}
@@ -984,7 +989,7 @@ check(sheet, skill, source, key, difficulty=Average, tool, env, advantage, disad
 opposed(active, passive) -> {active_won, ..}; force_vs_force(a, b, source, key) -> {a_wins, force_a_n, force_b_n};
 save_shock(sheet, source, key) -> effect none|holds|faint|collapse|dead; subkey(parts..) -> key;
 capacities(sheet) -> {reaction, strength, ..}; vital_status(sheet) -> ok|wounded|shock|unconscious|dead;
-passive_attention(observer, signal, env) -> {possible, score}; effective_force_n(sheet) -> N;
+passive_attention(observer, signal{distance_m, size_m, occluded, source_db?, ambient_db?}, env) -> {possible, score}; effective_force_n(sheet) -> N;
 start_turn(sheet, round_s) -> {action, reaction, move_m}; spend(turn, what, amount=1); stand_up(sheet, turn, round_s)
 (costs half the movement budget); add_condition(sheet, name, until_s, level=1); remove_condition(sheet, name);
 WEAPONS table ("fist" gives arm reach); strike_wound(attacker, defender, weapon, source, key, defense, anticipated,
@@ -992,11 +997,12 @@ advantage, disadvantage, defense_disadvantage, armor, env, distance_m) -> {hit, 
 striker_wound (hand bruise), striker_sheet}; aid(helper, patient, bandage|tourniquet, source, key) -> {done, sheet, reason};
 fall_wound(sheet, height_m, surface, source, key); step_seconds(kind) (fight = physics round_s);
 duration_s(duration_key, sheet); drag_plan(carriers, load{mass_kg, buoyancy_n, medium}, env) -> {speed_m_s (0 = cannot), force_n, need_n};
-hold(sheet, what{kind, mass_kg}) -> {grip_n}; env_advance(sheet, place_env, seconds, source, key, effort) -> {sheet, events};
-water_at(env, pos) -> {depth_m, flow_m_s:[vx,vy]} | None (land); swim_speed_m_s(sheet, water) (still water, skill 0..100);
+hold(sheet, what{kind, mass_kg}) -> {grip_n}; env_advance(sheet, place_env{body_env, statuses, posture, airway}, seconds, source, key, effort) -> {sheet, events};
+water_at(env, pos) -> {depth_m (0 = dry), flow_m_s:[vx,vy], undirected_ms? (speed of a current of unknown direction)} | None (the map
+has no answer: depth and flow of env's body environment hold, land if that has no depth; s10 5.2); swim_speed_m_s(sheet, water) (still water, skill 0..100);
 head_under(sheet, water, posture); move_speed_m_s(sheet, walk|run|sprint) (0 if grabbed or incapable; step = m/s * step_s);
 rel_angle(arena, observer, other) -> RelRaw; distance(arena, a, b); push_chain(formation, actor) -> rank behind;
-morale(state, actor, events) -> {effect steady|shaken|panic, until_s?}; species_can(card, action, age) -> (bool, reason);
+morale(state, actor, events, source, key) -> {effect steady|shaken|panic, until_s?}; species_can(card, action, age) -> (bool, reason);
 natural_weapons(info, sheet) -> [weapon records with mass_kg, speed_m_s, reach_m, kind].
 
 ### 3.14 Sides, groups, orders, captivity (social.py)
@@ -1239,7 +1245,8 @@ thematic roles) -> Plan (primitive steps) -> judgement (species & body, things, 
 ~~~rust
 pub enum EntityKind { Thing, Person, Beast, Place, Substance, Part, Self_, Text }
 pub enum Role { Patient, Instrument, Material, Source, Destination, Recipient, Place, Manner, Amount, Topic }  // VerbNet-like; actor implicit
-pub struct Frame { pub cls: ActClass, pub lemma: Option<String>, pub roles: BTreeMap<Role, RoleFill>, pub unbound: Vec<String>, pub source: FrameSource }
+pub struct Frame { pub cls: ActClass, pub lemma: Option<String>, pub roles: BTreeMap<Role, RoleFill>, pub unbound: Vec<Unbound>, pub source: FrameSource }
+pub struct Unbound { pub role: Option<Role>, pub name: String }   // a name that resolves to nothing perceived; role None = it speaks for every role
 // RoleFill: entity id for Patient..Place (must be visible to the actor); free string for Manner, Amount, Topic
 pub enum RefuseReason {                 // the only reasons to refuse: physically impossible or not understood
     Unclear,                            // costs no time
@@ -1252,12 +1259,26 @@ pub enum RefuseReason {                 // the only reasons to refuse: physicall
 pub struct ActFacts {
     pub species: SpeciesCaps { hands: u8, grip: f64, fine: bool, speech: bool, swim: bool, dig: bool, mouth: bool },
     pub body: BodyCaps { conscious: bool, asleep: bool, posture: PostureRu, tired: u8 /*0..4*/, free_hands: u8,
-                         lift_kg: Option<f64>, tempo: f64 /*>0, 1 = reference adult*/, cold_hands: bool, pain: f64 /*0..1*/, hurt_hands: bool },
+                         lift_kg: Option<f64>, tempo: f64 /*>0, 1 = reference adult*/, cold_hands: bool, pain: f64 /*0..1*/, hurt_hands: bool,
+                         manual: f64 /*>0, manual-work time multiplier, 1 = reference adult*/, mouth_free: bool /*default true*/,
+                         slots: Option<Vec<GraspSlot>> /*None = derived from free_hands and mouth_free*/,
+                         speed_m_s: Option<f64> /*>0, walking speed now; None = unknown*/ },
     pub entities: BTreeMap<EntityId, EntityFacts { kind: EntityKind, words: Vec<String>, props: Vec<PropKey>, reach: bool,
-                         held: bool, mass_kg: Option<f64>, owner: Option<ActorId>, state: Option<StateKey>, mine: bool }>,
+                         held: bool, mass_kg: Option<f64>, owner: Option<ActorId>, state: Option<StateKey>, mine: bool,
+                         item_kind: Option<ItemKind> /*None = not an item*/ }>,
     pub place: PlaceFacts { id: Option<PlaceId>, props: Vec<PropKey>, lux_ok: bool, indoors: bool, rain: bool, wind: bool, private: bool },
     pub skills: BTreeMap<SkillKey, f64>,
     pub needs: Needs { hunger: f64, thirst: f64, sleep: f64, cold: f64 },   // 0..1, used to rank the menu
+    pub consent: BTreeSet<ActorId>,         // who asked for or permitted the act (s11 3.5)
+}
+/// Grasp slots (s11 8.4): at most one of each kind, no more hand slots than `species.hands`.
+pub struct GraspSlot { pub kind: SlotKind, pub state: SlotUse /*JSON key "use"*/ }
+pub enum SlotKind { LeftHand, RightHand, Mouth }
+pub enum SlotUse {
+    Free,                                   // empty and usable
+    Holds(EntityId),                        // holds a thing of `entities`; does not block a step that acts on that thing
+    Busy,                                   // taken by something the facts do not name
+    Lost,                                   // unusable (a lost or crippled limb)
 }
 pub trait ActWorld { fn facts(&self, actor: &ActorId) -> ActFacts; fn visible(&self, actor: &ActorId) -> Vec<VisibleEntity /*id, kind, words*/>; }
 ~~~
@@ -1436,7 +1457,7 @@ pub trait PlanetHandle {                         // the real planet surface mode
     fn refine(&self, lat: f64, lon: f64, level: RefineLevel /*City*/, n: u32 /*33*/) -> RefinedPatch;
     fn fingerprint(&self) -> String;
 }
-// [NEW] (DECISIONS.md 25) PlanetCosmos and Life are fallible. A port never folds bad input into another value and
+// [NEW] (DECISIONS.md 41) PlanetCosmos and Life are fallible. A port never folds bad input into another value and
 // never panics on it: the caller gets the cause and passes it on.
 pub enum PortError {
     BadAddress(String),                              // a path outside the address tree
@@ -1445,7 +1466,7 @@ pub enum PortError {
     Unavailable { what: &'static str, reason: String },   // the model behind the port could not build what was asked
 }
 pub type PortResult<T> = Result<T, PortError>;
-pub trait PlanetCosmos {                          // [NEW] PortResult returns (DECISIONS.md 25)
+pub trait PlanetCosmos {                          // [NEW] PortResult returns (DECISIONS.md 41)
     // Python first_world (planet_preset). Call it once per service and seed, before any query of the genesis star system, and
     // again after loading a save: a PlanetRef does not carry the preset.
     fn genesis_world(&self, seed: u64, spec: &GenesisSpec) -> PortResult<PlanetRef>;
@@ -1460,7 +1481,7 @@ pub trait PlanetCosmos {                          // [NEW] PortResult returns (D
     fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow { minds_from, life_until }>;   // without surface generation
 }
 pub trait Life {                                  // constructed as Life::new(LifeConfig, placement: Option<PlacementFn>)
-    // [NEW] PortResult returns (DECISIONS.md 25); every answer depends only on the config and the arguments, never on earlier calls
+    // [NEW] PortResult returns (DECISIONS.md 41); every answer depends only on the config and the arguments, never on earlier calls
     fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;     // Ok(false) GUARANTEES no is_human species
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;   // Ok(None) = no minds
     fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;

@@ -49,7 +49,7 @@ pub use policy::{NpcPolicy, PolicyWeights};
 pub use scene::SceneRun;
 
 /// RNG domains owned by this crate.
-pub const DOMAINS: &[we_core::rng::Domain] = &[places::DOMAIN_PLACES, genesis::DOMAIN_GENESIS];
+pub const DOMAINS: &[we_core::rng::Domain] = &[genesis::DOMAIN_GENESIS];
 /// Event kinds of the crate (re-export of `events::KIND_AUDIENCES`).
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = events::KIND_AUDIENCES;
 
