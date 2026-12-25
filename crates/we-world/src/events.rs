@@ -73,6 +73,13 @@ pub enum WorldEvent {
         to: Option<PlaceId>,
         reason: LeftReason,
     },
+    /// \[NEW\] A due moment was made ready (environment, arrivals, percepts) and waits for a controller
+    /// of the cast. Not an input: it tells replay that the run had settled before the inputs that
+    /// follow. A moment that resolves in the same pass has only its `MomentResolved` row.
+    MomentReady {
+        scene: SceneId,
+        i: u32,
+    },
     MomentResolved {
         scene: SceneId,
         i: u32,
@@ -194,6 +201,12 @@ pub enum WorldEvent {
     Deferred {
         controller: ControllerId,
         person: PersonId,
+    },
+    /// \[NEW\] An observation at a decision point changed the session: new handles, a new menu
+    /// (input: replay observes again, so that later handles get the same numbers). Not logged for
+    /// the observation behind an `IntentSubmitted`, which replay repeats by itself.
+    Observed {
+        controller: ControllerId,
     },
     /// Tier change of a site (ARCHITECTURE.md 7.3 `world.lod_changed`).
     SiteLod {

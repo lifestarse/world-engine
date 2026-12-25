@@ -138,24 +138,29 @@ pub trait SceneQueries {
 ```rust
 pub struct ActionDecl {
     pub id: ActionId,                          // enum, not a Russian string (see §8)
-    pub offer: Option<fn(&Scene, ActorId) -> Vec<OfferRow>>,   // None => offered to everyone with no target
+    pub offer: Option<fn(&Scene, ActorId) -> Vec<Target>>,   // one row per target; None => offered to everyone with no target
     pub apply: fn(&mut Scene, ActorId, &Intent) -> ActionResult,
     pub hidden: bool,                          // alias reachable from free intent only (e.g. BreathAsk, ShowPalm aliases)
 }
-pub struct OfferRow { pub target: TargetRef, pub kind: TargetKind }   // TargetKind: None|Person|Thing|Item|Process|Free
-pub struct Intent { pub action: ActionId, pub target: TargetRef, pub say: Option<Utterance>, pub to: Option<ActorId>, pub volume: Volume }
+pub struct OfferRow { pub action: ActionId, pub target: Target }   // Target: None|Myself|Actor|Item|Fire|House|Grass|Place|Zone|All
+pub struct Intent { pub action: ActionId, pub target: Target, pub volume: Option<Volume>, pub amount: Option<f64> }   // no words: the host keeps them
 pub struct ActionResult {
     pub done: bool,
-    pub target: Option<TargetRef>, pub target_kind: Option<TargetKind>,
-    pub public_event: Option<SceneEventKind>,  // replaces "line" (text for everyone)
-    pub private_feel: Option<FeelCode>,        // replaces "own" (text only to actor)
-    pub seconds: Option<f64>,                  // action duration (actor busy)
-    pub cost_minutes: Option<u32>,
-    pub delegate: Option<Delegate>,            // execute through another path (world catalog, fight move, go)
-    pub speech: Option<SpeechAct>,             // delegate of speech (say/to/volume/mode)
+    pub target: Target,
+    pub public: Option<SceneEventKind>,        // replaces "line" (text for everyone)
+    pub feel: Option<Feel>,                    // replaces "own" (text only to actor)
+    pub reason: Option<PortFail>,              // why it is not done
+    pub seconds: Option<f64>,                  // action duration
+    pub delegate: Option<Delegate>,            // execute through another path (fight move, go, speech)
 }
-pub enum Delegate { World{action: ActionId, target: TargetRef}, Fight{move_key: FightMoveKey, target: Option<ActorId>}, Go{place: PlaceId} }
+pub enum Delegate { Fight{move_key: String, target: Option<ActorId>}, Go{place: PlaceId}, Speech{volume: Volume} }
 ```
+[NEW] (DECISIONS.md 41) An action that is spoken (order, the group addresses and intimidate of §3.9) returns
+`Delegate::Speech { volume }`, and the host (we-world, through `Engine::apply_link`) utters the actor's own words at their
+own volume, else a fixed line at `volume`. The line and the speech act come from the we-world table `link_words`, so a new spoken
+action needs a row there too. Because of that row the host refuses a speaker without breath (`speech.no_breath`) before it calls
+`apply`, and passes the volume of the words in `Intent.volume`. There is no separate `speech` field and no `World` variant. No link
+returns `Fight` or `Go` today: the host has no path for them and records the gap `world.scene.link_delegate`.
 
 ### 2.4 Events
 
@@ -202,7 +207,8 @@ pub enum PortId {  // complete list of the Python PORTS tuple + acts_bind names
   WaterDraw, WaterCarry, WaterPour, WaterDam, WaterDig, WaterDrain, WaterBreakIce, WaterWallow, WaterDry,
   HazardAt, HazardShelter, CreatureReact, FightMove, ItemsAct, ItemsProps, ExchangeTransfer, LawQualify, ActsRoll, ActsTraces,
 }
-pub enum PortFail { NoFire, NoItem, NoContainer, NoWater, NoRain, NoEcon, NoAir, NoLight, NoBody, NoMedium, NoEnv, NoCreature, NoVerb, NoPort, Transfer(String) }
+pub enum PortFail { NoFire, NoItem, NoContainer, NoWater, NoRain, NoEcon, NoAir, NoLight, NoBody, NoMedium, NoEnv, NoCreature, NoVerb, NoPort,
+  NoReach, Wet, NoWords /* no words could pass: a mute speaker, or no listener could take them in */, Transfer(String) }
 ```
 
 ### 2.6 Fire scene store (link_fire + link_fire_acts)
@@ -248,10 +254,12 @@ pub struct HazardStore {
     pub done: Vec<EventId>,             // consequences applied
     pub applied: BTreeMap<EventId, Vec<ActorId>>,   // harmed in-scene (daily must skip them)
     pub damage: BTreeMap<PlaceId, Damage{level: u8 /*1..4*/, cause: HazardKind, day}>,
-    pub burning: BTreeMap<PlaceId, BurnRec{fuel, area_m2: Option<f64>, moisture_pct (1 dp), burning: bool, day}>,
+    pub burning: BTreeMap<PlaceId, BurnRec{fuel, area_m2: Option<f64>, moisture_pct (1 dp), day,
+        until: AbsMinute}>,             // [NEW] required; end of the fire, replaces the raw flag `burning: bool`: on fire at minute m iff
+                                        //   m ≤ until (`burning_at`)
     pub prices: BTreeMap<Good, PriceShift{factor (3 dp), since, cause}>,
     pub displaced: BTreeMap<PersonId, {day, cause, home}>,
-    pub fled: BTreeMap<PersonId, {day, cause, from}>,
+    pub fled: BTreeMap<PersonId, {day, cause, from: Option}>,   // [NEW] None = a person without a home
     pub told: Vec<..>, pub flood_m: f64,  // last flood depth (new victims only when water rises)
 }
 pub struct HazardEvent { id: EventId, kind: HazardKind, day: i64, minute: i64, dur_min: i64, near: bool,
@@ -291,6 +299,9 @@ pub struct SocietyScene { prof: BTreeMap<ActorId, SocialProfile{status, langs, n
     guess: BTreeMap<ActorId, BTreeMap<ActorId, SideGuess /*Own|Enemy|Unknown*/>>, seen: BTreeMap<ActorId, BTreeSet<ActorId>>,
     orders: Vec<OrderRec{order, reached: Vec<ActorId>, by, moment, done: BTreeSet<ActorId>, from: BTreeMap<ActorId, CommandRelation>}>,
     fear: BTreeMap<ActorId, f64>,       // fear shift points (0..100 scale)
+    refusals: BTreeMap<(ActorId /*speaker*/, ActorId /*hearer*/, AddressKind), u32>, // [NEW] refused addresses (3.9); no entry = 0
+    land_law: Option<LandLaw>,          // [NEW] (DECISIONS.md 41) of the settlement's state, for the status rule; no state = communal, None = unknown (gap)
+    urban: bool,                        // [NEW] (DECISIONS.md 41) the settlement is a town: the estate of an unlisted occupation under feudal law
     captives: BTreeMap<ActorId, Captive /*state Asked|Held|Released, bound, disarmed, guarded_by*/>,
     specs: SideSpecs, relations: SideRelations, groups: BTreeMap<GroupId, Group{leader, members}>, jobs: Vec<Job> }
 pub struct KnowledgeScene { pairs: BTreeSet<(ActorId /*speaker*/, ActorId /*listener*/)> }
@@ -432,8 +443,10 @@ equals the continuous-safe level), `d* ≥ r_fire + r_body`; move toward that po
 2. *Building for spread*: if place kind maps to a use (`fire_spread.KIND_USE`): room = scene place (area side², ceiling
    `ceiling_m(stature)`), plus sibling places (same parent) with known `area_m2` (unknown → gap, excluded); joins = graph
    links between them with `open = door.state == open`.
-3. *Hazard fires* if `fire_ok`: `link_hazards.place_fires(world)[place]`: place is a room of the building → `ignite_room`
-   (room fire); else → cells via `add_entries` (label burning grass if fuel = grass else room fire).
+3. *Hazard fires* if `fire_ok`: `hazards::place_fires(world, site, at)[place]` with `at` = the scene's start on the
+   minute scale of the site's ledger (we-sim `SiteState::ledger_minute`: local days since the epoch [NEW] (DECISIONS 29), not the world
+   minute), so only a fire still burning at scene start is lit (a burnt-out one is not lit again): place is a room of the building →
+   `ignite_room` (room fire); else → cells via `add_entries` (label burning grass if fuel = grass else room fire).
 
 **Resolve per moment** (order matters):
 1. `follow`: carried fires move to their person.
@@ -525,11 +538,14 @@ Constants: `CATCHUP_DAYS = 366`, `KEEP_DAYS = 30`, `COM_SHARE = 0.55` (centre of
 `BURIAL_DEATH = 0.7` (≈30 % survive burial after 35 min without organised rescue, Brugger et al. 2001 Resuscitation 51:7 —
 unverified), `COLLAPSE_LETHALITY = 0.1`, `INJURED_PER_DEATH = 3.0` (sim/hazards/ground), `STRIKE_DEATH = 0.1` (Holle; 70–90 %
 survive), surfaces indoor wood / outdoor soil, outdoor place kinds `{street, yard, market, field, pier, water}` or light outdoor.
-Config parameter `hazards.grain_demand_elasticity` (negative; no default).
+Config parameter `hazards.grain_demand_elasticity` (negative; no default here, but s10 3.10 gives -0.3, which the engine uses when it
+is unset: owner to settle, DECISIONS 29).
 
 **Site:** (planet, lat, lon) → `site_of(planet, lat, lon)`; frequency tables in Earth years scaled by
 `per_year = 365.25·(DAY_S/60)/day_min` (world days per Earth year); cache by (seed, settlement, lat, lon (5 dp), day_min), LRU 16.
-Settlement radius `= sqrt(Σ place area / π)/1000 km`, else `city_km/2`.
+Settlement radius `settle_km = sim_footprint_km(residents)` [NEW] (DECISIONS 29; replaces `sqrt(Σ place area / π)/1000 km`, else
+`city_km/2`): the disc of the plots of the materialised residents, `sqrt(max(1, residents)/3000 per km² / π)` km; daily step and
+scene use the same function.
 
 **daily(world, day):** `start = day` if never stepped else `last+1`; if `day−start+1 > 366` → gap and start = day−365.
 For each day d: hourly weather (`n_h = max(1, round(day_min/60))`, `t0 = d·day_min/60` h), month climate (cached per month),
@@ -544,22 +560,31 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
 * not near, wildfire, volcano_signs → nothing more.
 * flood: if `depth ≤ last flood depth` and not onset → no new victims; else update.
 * hit places: landslide/mudflow/avalanche/lightning_fire → `_hit_places` (n draws `i = floor(u01(e.id,"place",k)·N)`, dedupe;
-  lightning_fire indoor only); house_fire → its place.
-* For every place p: `collapsed` = (not outdoor) ∧ (slide kinds: p ∈ hit | quake/eruption: `u01(e,p,"col") < e.collapse` |
-  storm: `u < {3:0.5, 4:1.0}[level]` — EF median-damage rule: at the threshold half of houses collapse).
+  lightning_fire indoor only); house_fire → its place. [NEW] (DECISIONS 29) lightning_fire makes one draw `u01(e.id,"place",0)` over
+  the modelled buildings, each hit with `min(ROOF_COLLECT_KM2 / disc, 1/buildings)` (disc = `π·settle_km²`); the rest of the draw is a
+  roof that is not modelled (no place hit).
+* For every place p: `collapsed` = (not outdoor) ∧ (slide kinds: p ∈ hit | quake/eruption: `u01(e,p,"col") < share` |
+  storm: `u < share`). [NEW] (DECISIONS 29) `share` is that of the place's building class and roof (`collapse_share_of`):
+  quake: `e.collapse` for timber walls, another class `collapse_share(mmi + shift)`, but 0 for every class below MMI 6
+  (unshifted `mmi`; s10 3.10); eruption: `e.collapse` for a timber roof, another roof its own ash-load curve;
+  storm: the lognormal gust curve of the class (`WindFragility::Lognormal`, default), or
+  `{3:0.5, 4:1.0}[level]` for every class under `WindFragility::Legacy` (EF median-damage rule: at the threshold half of houses
+  collapse). Class and roof come from `we_sim::hazards::building_class`, for the daily step and for the scene place.
   Damage level: hit (≠lightning_fire) or collapsed → 4; quake/storm → `min(3, level)`; flood depth `0 | <0.5→1 | <2.0→2 | else 3`;
   tsunami → 4 if `wave_m > site.elev_m` else 0; eruption → 1 if `ash ≥ 0.01 m`. Keep max level per place.
 * lightning_fire / house_fire → hit places burning with fuel timber at the day-state timber moisture.
 * wildfire_reach → outdoor field/yard places burn (fuel e.fuel or grass, moisture e.moisture) with damage 2; indoor places burn
-  with `u01(e,p,"ember") < e.bldg_p` and damage 4.
+  with `u01(e,p,"ember") < e.bldg_p·ember_factor` and damage 4; `ember_factor` of the building class [NEW] (DECISIONS 29): timber 1,
+  earthen and masonry 0.5, concrete 0.2.
 * People (alive, in graph, not harmed in scene for this event, body exists and not `scene_held`): wildfire_reach at burning place
-  → fled record. **Harm** `_harm` with `u = u01(e.id, who, "harm")`:
+  → fled record, once per person and home (without a home: every fire) [NEW] (DECISIONS 29). **Harm** `_harm` with `u = u01(e.id, who, "harm")`:
+  - eruption with pyro → killed by pyroclastic cloud, whether or not the place collapsed [NEW] (DECISIONS 29).
   - collapsed: `u < 0.1` → death "under rubble"; `u < 0.1·(1+3) = 0.4` → crush wound; else fall wound (knock).
   - quake: `mmi ≥ 8` → fall wound.
   - storm & outdoor: `u < trees·cover` → crush.
   - flood: `u < drown_share(depth, fast)` → drowned. `drown_share = Φ((ln h − μ)/s)`, fast μ=1.46 s=0.28, slow μ=7.60 s=2.75
     (Jonkman 2008, Nat. Hazards 46:353; fast zone = rise ≥ 0.5 m/h and depth ≥ 2.1 m).
-  - tsunami: `u < e.death` → carried away. eruption with pyro → killed by pyroclastic cloud.
+  - tsunami: `u < e.death` → carried away.
   - slide kinds, place hit, outdoor: `u < 0.7` → buried (death) else crush.
   - thunder outdoor: `p = ng · strike_area_km2(h)`, `strike_area = π·(0.84·30^0.74·max(0.5,h)^0.6)²/1e6` km² (Eriksson 1987,
     I = 30 kA median); `u < p` → `u01(...,"strike") < 0.1` death, else burn wound severity 2 on a random part.
@@ -567,24 +592,46 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   - knock: `fall_wound(kg, 0.55·height, surface, dice, key, g_site)`.
   - no age → no body: deaths still decided, wounds skipped with ONE gap per call.
   Wounds appended to `body.wounds`; deaths → `apply_deaths`.
-* Displacement: anyone whose home place has damage level ≥ 3 from this day and not yet displaced → record and rebuild housing graph.
+* Displacement: anyone whose home place has damage level ≥ 3 from this day and not yet displaced from that home ([NEW]
+  DECISIONS 29: who was rehomed can lose the next home) → record. [NEW] (DECISIONS 29) Rust does not rebuild the housing graph at
+  the loss: `Engine::refresh_places` does it at the next standard midnight or listed input (w1 3.21.1). Until then `ext.home` still
+  names the lost place and `Displaced.home` marks it as lost; graphs the state has moved on from are saved in `Snapshot.places`.
 
-**Scene:** `scene_start` stores site + `fired:set`, thunder hour cache. Window `[minute, minute + ceil(step_s/60))`.
+**Scene:** `scene_start` stores site + `fired:set`, the hourly weather rows of the scene's local day (`HazardScene.weather`), and `building` = wall and roof class of the scene place
+(`we_sim::hazards::building_class`), and `homes` = the places of the daily step (`we_sim::hazards::home_places`): slides and roof
+strikes are drawn over `homes` plus the scene place [NEW] (DECISIONS 29). Window `[minute, minute + ceil(step_s/60))`, in
+ledger minutes [NEW] (DECISIONS 29): `minute` = scene minute + `HazardScene.ledger_off_min`, the offset of the site's local-day clock
+(`SiteState::ledger_minute`), fixed at scene start. A `site_of` that fails → gap `hazards.site`; no site facts at all → gap `hazards.no_site`, also
+when only thunder strikes.
 `events_between(m0,m1)` = events with `abs < m1 ∧ abs + dur ≥ m0`.
 **perceive** (adds percepts, sign table `HW.SIGN[sign] = (channel, level, bearing, what)`):
 quake now → vibration (threat) + rumble; tsunami/slide/eruption now → own sign (threat); eruption with ash ≥ 1 mm and outside
 view (outdoor/window) → ash; volcano_signs at moment 0 → tremor; storm → wind (threat if now) + trees if trees·cover>0; flood →
 water noise + (seen outside) flood (threat); wildfire_reach when the scene place itself is not burning → smoke smell (threat) +
-fire near (seen outside); thunder this hour (weather_at thunder flag) → thunder; outside view → far fires: smoke by day / glow by
+fire near (seen outside); thunder in an hour the moment touches (the thunder flag of that hour's row in `HazardScene.weather`, on the
+ledger clock) → thunder; outside view → far fires: smoke by day / glow by
 night, and smoke smell if any active far fire's plume (`fire_burn_kg_s(fuel, ros, front_m)`, downwind distance
 `dist·cos(wind_from − bearing)` > 0) reaches `≥ 35 µg/m³`; moment 0 and place damaged → damage sight (level figure).
 **resolve:** for each near event starting in the window, not fired, kind not in {thunder, drought, drought_end, wildfire,
 volcano_signs}: emit `Hazard(kind)` (public), compute collapse for scene place, then for each living actor: fear —
-flood → `threat_from(water, {depth, flow})`; else expected lethality `_expected` (collapsed → 0.1; tsunami → death;
+flood → `threat_from(water, {depth, flow})`; else expected lethality `_expected` (collapsed → 0.1, an eruption max(0.1, death); tsunami → death;
 eruption → death + 0.1·collapse; quake indoor → 0.1·collapse; storm outdoor → trees·cover; slides → 0.7 outdoor / 0.1 indoor)
+(`collapse` = the collapse share of the scene place's building class and roof, not the event's own figure; at least the home-fire
+death share 0.0076 where the event set the scene place burning [NEW] (DECISIONS 29))
 → `threat_from(strike, {lethality})`, key `"fear:{actor}:hazard:{eid}:{moment}"`; harm as above (scene profile); deaths → Death
-event; record actor in `applied[eid]` (daily won't harm them again).
-**Port hazard.at** → kinds now, burning, damage, outdoor.
+event; record actor in `applied[eid]` (daily won't harm them again). [NEW] (DECISIONS 29) Without `building` (a host that set the
+site but not the building) → gap `hazards.no_building`: `Hazard(kind)` is still emitted, fear and harm are skipped and nobody is
+recorded in `applied[eid]`; no default class is assumed. A person a wildfire drives out (`Fled`) is not recorded in `applied[eid]`: the
+daily step settles the loss of the home.
+**scene_end** [NEW] (DECISIONS 29): when a person leaves (`hazards::leave`) and at the end for the rest, their
+rows of `applied` go back into the ledger (a local midnight while the scene is still open must not settle the event again for who
+left), and the stored fear (`mind.fear`, s07 8.5) of the living the scene's hazards threatened, hurt or burnt is raised to 100 × expected
+lethality or the s06 3.18 threat level of the hazard wound received, whichever is higher (a burn: the intensity of its fear check), at least the panic floor (90) for who is in Panic, calmed for the minutes since the
+threat (from the start of the event, not of its moment). An event frightens a person once, when it is settled for them at its start; one that
+was already going on when the moment began frightens nobody anew. The scene has rolled its fear save already; there is no second roll. Each rise is a `FearChanged` in `HazardScene.raised`, which
+the host logs and acts on. A save that cannot be made → gap `fear.save`; no panic level in the body config → gap `hazards.fear_level`;
+a sheet that gives no body for the threat level of a wound → gap `hazards.wound_fear` (the fear of the threat is still stored).
+**Port hazard.at** → kinds now, burning (`burning_at` the window start), damage, outdoor.
 
 ### 3.7 Space (link_space)
 
@@ -656,18 +703,29 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **perceive:** for each observer and each perceived present source: best sight step, hearing level → `guess(side_obs, spec,
   sight, heard, specs, relations)` → Own|Enemy|Unknown. Percepts unchanged.
 * **Order** (offer iff someone present is under actor's command by group or job `command_power > 0`): needs speech; addressee by
-  name or all; `heard = hears(actor, present, volume)` (none → gap, fail); understood = heard ∧ language full (or unknown);
+  name or all; `heard = hears(actor, present, volume)` (none → fail [NEW] (DECISIONS 29): an order nobody hears is an outcome, not missing data, so no gap); understood = heard ∧ language full (or unknown);
   `command.reaches` → recorded with relation word per recipient. Orders fade by `until` and for a recipient after their next move.
 * **Address own (hearten/hold/charge/incite) / intimidate one enemy** (offer only in fight; intimidate one row per enemy):
   hearers = same side (or the single target), with `trust` from ties, heard = level words, understood; `weight =
   status.weight(speaker, hearers)`; `group_social.address_group(me, weight, hearers, kind, rng, key
   "society:{seconds}:{actor}:{kind}", persuade)` → per hearer fear delta (accumulated in `fear`, consumed by fight morale as
   `fear_shift`, clamp 0..100 after adding) and tie shifts.
+  [NEW] (DECISIONS.md 41) The Rust signature and the refusal rules are in s04b E.4: each hearer gets its standing count from
+  `refusals` for this (speaker, hearer, kind), and the count after the address is written back when it is > 0; a sleeping hearer is
+  not reached. A speaker who cannot speak is refused with `NoWords` (nothing is said, no public event). When no hearer gave an answer
+  (each was unreached or stopped by a speech barrier), the result still carries the public event and the speech, but the action is not
+  done and its reason is `NoWords`; no refusal is counted.
 * **Captives:** surrender move → Asked; verbs accept (→ Held, tie event "spared"), disarm, bind (`can_fight=false`), guard,
   release (tie "spared"). Persisted to world.
 * **scene_end:** captives to world; fight events from log: engagement tally (`OUT_OF_CODE: died/drowned→dead, wound→wounded,
   fled→fled`, captured = held) per side group; law: `LAW_OF_CODE: hit→struck, wound→wounded, died→killed`;
-  `self_defence = victim already struck the actor`; witnesses = observers who saw the actor; `law.consequences`.
+  `self_defence = the victim struck, wounded or choked the actor before the actor first did so to the victim` (an aggressor does not
+  gain it by being struck back); a choke is no law code of its own, but the first one counts as an attack, before the blows of its
+  moment. Killer: a death by asphyxia is a killing by the holder who choked the dead in that moment, any other death by the last one
+  who struck or wounded him; nobody → no case. A person who dies in his world body has no `died` row: at scene end his killing is the
+  last choke (asphyxia) or the last wound (blood loss, wound), with that act's time, witnesses and self-defence; any other cause →
+  no case (deviation from the Python rule "victim already struck the actor", DECISIONS 38). Witnesses = observers who saw the
+  actor; `law.consequences`.
 
 ### 3.10 Body glue (link_body)
 
@@ -676,7 +734,9 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **perceive:** asleep body with any percept flagged "woke" → wake (cause noise). **wake_fn** for perception: per call
   `wake(st, level_db, roll(key "wake:{actor}:{seconds}:{counter}"), noise_db)` (sleep phase, ambient masking).
 * **resolve:** (a) idle fight packet → forced events; (b) take & clear `fight_facts`; (c) new wound ids since last moment →
-  threat = max over new wounds of `threat_level(strike, {wound})` (100 × wound lethality) → `fear_check(threat, key
+  threat = max over new wounds of `threat_level(strike, {wound})` (100 × wound lethality, by the rule of
+  `self_wounded` in 3.11: physics first, the table as fallback and as the floor of a burn or a frostbite, lethality 0 = no check; the wounds an
+  actor brings in, at scene start or on a later admission, are not new) → `fear_check(threat, key
   "fear:{actor}:{moment}")` → Fear events; (d) raw-fact threats: strike codes `{hit, free_strike, miss, parried, dodged}` on a
   target not wounded this moment (miss/parry/dodge only if aware) → `weapon_aimed{p_hit, wounds_expected = expected_strike_wounds(
   weapon_phys, impact_speed, target_mass, body, armor)}`; water codes `{swept, into_water}` → `water{depth, flow}`; worst per
@@ -694,14 +754,22 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **scene ports** (scene_start, removed at scene_end): aid, drag_plan, hold grip, duration_s, swim speed, move speed (locomotion
   env: surface → TERRAIN key, slope = tan(slope_deg), indoors, lux; worn armour mass Σ ARMOR_MASS_KG), head_under, env_advance, morale.
 * **morale port:** requires info traits/stress/cohesion and dice. Events: `own_fell_near{count, of}` (allies with codes fell/died/
-  fainted/collapsed/drowned), `dark` if `skill_modifier(lux) < 0`, `water` if standing in water, `self_wounded{lethality}` (max of
+  fainted/collapsed/drowned, those who fell after the fear phase of the moment before, and those who fainted or died
+  outside the fight since its last moment, in the world body or by a hazard, or passed out from blood loss alone, between two
+  moments or inside the last one; each fall once, DECISIONS 38), `dark` if `skill_modifier(lux) < 0`, `water` if standing in water, `self_wounded{lethality}` (max of
   own wounds this moment: physics `wound_lethality`, else table `fight.self_wound_lethality = (0.0, 0.05, 0.15, 0.35, 0.6, 0.9)` by
-  severity 0..5), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
+  severity 0..5; for a burn or a frostbite, which never bleeds, the higher of the two; a wound of lethality 0, such as a closed bruise that does not bleed, raises no event, so on its own it
+  causes no fear check, DECISIONS 38), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
   clamp [0,100]; `save_fear(sheet, save_input(x), dice, dkey(fight, fear, moment, actor))`; effect ≠ none → returned.
-* **before_inputs:** fight env `setdefault` lux, surface, slope_deg from place ground.
-* **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach.
-* **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, eats, hungry = alive ∧
-  full_min ≤ minute, mass_kg, weapons}` and hide armour into `gear.worn`; beasts missing from arena are placed from creature metres
+  [NEW] (DECISIONS 29) A fear check that cannot be made is a gap (`fight.morale.intensity`, `fight.morale.sheet`, `fight.morale.save`;
+  subject `actor:error`); the fear already held in the scene stays in force, and a panic of the fight is not calmed by it. Every `gap`
+  event of a fight moment becomes a `Scene.diag` row of the Fight link.
+* **before_inputs:** fight env `setdefault` lux, surface, slope_deg from place ground. A fighter who left the scene is Fled; his
+  body takes no part in the fight's moments (DECISIONS 38).
+* **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach, by the fight's
+  release rule: the last body hold also ends the captive's Grabbed status and condition, and the world hears it.
+* **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, species_card, eats, hungry = alive ∧
+  full_min ≤ minute, mass_kg, weapons}` (eats = the fauna species of the diet, plus sapient for a man-eater; card: DECISIONS 42) and hide armour into `gear.worn`; beasts missing from arena are placed from creature metres
   (`from_scene`, clamped).
 * **link_creatures:** creature body = `anatomy.individual(fauna_of(seed, ANIMALS, g, t_mean, flyers)[sp], seed, id, age, human_mass)`;
   place temperature: open scene ground t_c else point t_mean. Human population params (heredity by country, nutrition by food_months,
@@ -785,7 +853,8 @@ impl LinkRegistry {
 }
 // queries other subsystems call
 fire::power_of(&Scene, FireId) -> f64; fire::flux_at(&Scene, ActorId) -> (f64, Option<FireId>); fire::sources(&Scene) -> Vec<PerceptSource>;
-hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World); hazards::price_factor(&World, Good) -> f64;
+hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World, site, at); hazards::price_factor(&World, Good) -> f64;
+    // m0, m1 and at are ledger minutes of the site: we-sim SiteState::ledger_minute(Epoch, Instant) [NEW] (DECISIONS 29)
 space::exit_held(&mut Scene, &[ActorId]) -> BTreeSet<ActorId>; space::push_fight_positions(&mut Scene, &[ActorId]);
 perception::door_width_m(&Scene); perception::understood(&Scene, spk, lst, &Utterance, HearLevel) -> Understanding; perception::crowd_policy(...)
 society::side_guess(&Scene, obs, other) -> SideGuess; society::orders_for(&Scene, pid); society::fear_shift(&Scene, pid);
@@ -823,7 +892,8 @@ Events emitted: see §2.4. Every event also goes to the world event log/ledger w
   event log.
 * **Config parameters** (Python "owner decisions"): `fire.crackle_db_1m` (dB @1 m, no default), `hazards.grain_demand_elasticity`
   (negative), `body.substances` (table), `perception.meets_by_relation = 10`, `fight.self_wound_lethality` table. Missing → feature off
-  + gap (never a silent default).
+  + gap (never a silent default). Exception: `hazards.grain_demand_elasticity` unset takes the s10 3.10 default -0.3, without a gap,
+  and is listed by `we config --pending` as `sim.hazards.grain_demand_elasticity` (owner to settle, DECISIONS 29; see 3.6).
 
 ---------------------------------------------------------------------------------------------------------------------
 

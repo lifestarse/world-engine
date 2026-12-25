@@ -10,25 +10,31 @@
 //! person can be embodied later.
 use crate::config::{EngineConfig, GenesisMode};
 use crate::error::GenesisError;
+use crate::targets::CosmosTargets;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use we_contracts::genesis::GenesisSpec;
-use we_contracts::keys::{FactId, PolityId};
+use we_contracts::keys::{FactId, PolityId, SpeciesId};
+use we_contracts::scales::Sex;
 use we_contracts::validate::Record;
 use we_contracts::world::LifeConfig;
-use we_contracts::world::{CosmicYear, HomeSetup, PoliticalMap};
+use we_contracts::world::{Biosphere, CosmicYear, HomeSetup, PoliticalMap, SpeciesProfile};
 use we_core::id::{ActorId, PersonId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Epoch, Instant, Minute};
-use we_cosmos::assembly::{assemble_world, PlanetModel};
+use we_cosmos::assembly::{assemble, PlanetModel};
 use we_cosmos::life::service::LifeService;
+use we_cosmos::life::species::{is_template, HUMAN_ID};
 use we_cosmos::service::{CosmosConfig, PlanetCosmosService};
+use we_cosmos::CosmosError;
 use we_names::NameService;
+use we_perception::knowledge::seed::SEED_CONF;
 use we_perception::knowledge::{Learn, Value};
 use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
 use we_sim::{SimEvent, WeatherSample, WorldOracles, WorldState};
-use we_society::engine::SocietyEngine;
+use we_society::civ::space::TargetProvider;
+use we_society::engine::{MapLore, SocietyEngine, SocietyError};
 
 /// The site of a `Bare` world: cell 1, 45 N 10 E (\[NEW\], arbitrary but fixed).
 pub const BARE_SITE: SiteId = SiteId {
@@ -59,6 +65,12 @@ pub struct Derived {
     /// \[NEW\] No settlement passed the livability test (`we_sim::daily::livable`); the home is
     /// the untested choice and the world says so with a gap.
     pub harsh_home: bool,
+    /// Species of the genesis persons: the one the society placed the home for
+    /// (`MapLore::species`). In a bare world (no biosphere) what the spec says.
+    pub species: Option<SpeciesId>,
+    /// Sex of the head of the genesis household, a sex its species has; None = the keyed draw of
+    /// the template human.
+    pub head_sex: Option<Sex>,
 }
 
 impl Derived {
@@ -87,11 +99,73 @@ pub fn first_year(snapshot: f64, block: i64, into: i64) -> f64 {
     base
 }
 
+/// A cosmos error of genesis. The only address a genesis takes is the planet path of the spec, and
+/// the only species it asks for is the requested one, so an address outside the tree and a species
+/// the planet does not have are a wrong spec; everything else is a failure of the model.
+fn cosmos_error(e: CosmosError) -> GenesisError {
+    match e {
+        CosmosError::PathTooLong(_)
+        | CosmosError::BadComponent { .. }
+        | CosmosError::NegativeComponent { .. }
+        | CosmosError::WrongDepth { .. }
+        | CosmosError::MissingSpecies(_) => GenesisError::Spec(e.to_string()),
+        CosmosError::ForgedRef
+        | CosmosError::Life(_)
+        | CosmosError::FounderUnfit
+        | CosmosError::NoSky(_)
+        | CosmosError::Drift { .. }
+        | CosmosError::BadArg(_)
+        | CosmosError::BadRecord(_)
+        | CosmosError::Planet(_)
+        | CosmosError::Astro(_)
+        | CosmosError::Sky(_) => GenesisError::Cosmos(e.to_string()),
+    }
+}
+
+/// The profile of the genesis species. The society engine alone chooses it (`MapLore::species`), so
+/// the home and the persons who live in it are always of one species.
+fn home_species<'a>(lore: &MapLore, bio: &'a Biosphere) -> Result<&'a SpeciesProfile, GenesisError> {
+    lore.species
+        .and_then(|id| bio.species(id))
+        .ok_or_else(|| GenesisError::Sim(format!("the species of the home ({:?}) is not in the biosphere", lore.species)))
+}
+
+/// The sex of the genesis head. A native species gives one of its own sexes (a requested sex it has
+/// no body for is a wrong spec); the template keeps the request, or the draw every person gets.
+fn genesis_sex(seed: WorldSeed, life: &LifeService, p: &SpeciesProfile, spec: &GenesisSpec) -> Result<Option<Sex>, GenesisError> {
+    if is_template(p) {
+        return Ok(spec.sex);
+    }
+    let rng = we_core::rng::Stream::root(seed).domain(DOMAIN_GENESIS).sub("head.body");
+    match life.genesis_body_of(p, spec, rng) {
+        Ok(body) => Ok(Some(body.sex)),
+        Err(e @ CosmosError::Life(_)) => Err(GenesisError::Spec(format!("species {:?}: {e}", p.species_id))),
+        // A profile that breaks its own contract is a failure of the model.
+        Err(e) => Err(cosmos_error(e)),
+    }
+}
+
+/// The colonisation targets of a derived world (s04b C.3.4): the star map of the very service its
+/// genesis planet is registered in.
+fn star_map(cosmos: Arc<PlanetCosmosService>) -> Arc<dyn TargetProvider> {
+    Arc::new(CosmosTargets::new(cosmos))
+}
+
 /// Derives the planet, the year, the map and the home (w1 3.2 steps 1-3).
 pub fn derive(
     seed: WorldSeed,
     spec: &GenesisSpec,
     cfg: &EngineConfig,
+) -> Result<Derived, GenesisError> {
+    derive_with(seed, spec, cfg, star_map)
+}
+
+/// `derive` with the maker of the space branch's target provider.
+fn derive_with(
+    seed: WorldSeed,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+    provider: impl FnOnce(Arc<PlanetCosmosService>) -> Arc<dyn TargetProvider>,
 ) -> Result<Derived, GenesisError> {
     let errs = cfg.errors();
     if let Some(e) = errs.first() {
@@ -112,12 +186,15 @@ pub fn derive(
             prov_lang: Vec::new(),
             home_reasons: Vec::new(),
             harsh_home: false,
+            species: spec.species,
+            head_sex: spec.sex,
         });
     }
     let cosmos = PlanetCosmosService::new(CosmosConfig {
         subdiv: cfg.cosmos_subdiv,
         ..CosmosConfig::default()
     })
+    .map(Arc::new)
     .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
     let life = LifeService::new(
         LifeConfig {
@@ -126,19 +203,65 @@ pub fn derive(
         None,
     )
     .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
-    let mut model = assemble_world(&cosmos, &life, seed, spec)
-        .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
-    let society = SocietyEngine::new(cfg.tech.clone(), names.clone());
+    // Without life: the year search asks for the biosphere of each candidate year.
+    let planet = cosmos.try_genesis_world(seed, spec).map_err(cosmos_error)?;
+    let model = assemble(&cosmos, &planet).map_err(cosmos_error)?;
+    let society = SocietyEngine::new(cfg.tech.clone(), names).with_targets(provider(cosmos.clone()));
+    first_home(model, &life, society, spec, cfg)
+}
+
+/// `first_home_with` under the biospheres the life service gives the planet.
+fn first_home(
+    model: PlanetModel,
+    life: &LifeService,
+    society: SocietyEngine,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+) -> Result<Derived, GenesisError> {
+    first_home_with(model, life, society, spec, cfg, |m, year| m.with_life(life, spec, year))
+}
+
+/// The first candidate year that gives a home with a country (w1 3.2 step 2). `populate_year` sets
+/// the biosphere of the planet in a candidate year. A year the society cannot use is followed by
+/// the next one; an error no other year can mend ends the search. The species of a planet
+/// change with its life epoch, so a requested species that one year lacks may live there in the
+/// next, and so may a lead species with the requested sex when the spec names no species. A spec
+/// that every candidate year refuses for one of the two is a wrong spec.
+fn first_home_with(
+    mut model: PlanetModel,
+    life: &LifeService,
+    society: SocietyEngine,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+    populate_year: impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
+) -> Result<Derived, GenesisError> {
     let snapshot = model.window.snapshot;
     let base = first_year(snapshot, cfg.block_years, cfg.first_block_year);
     let mut last = String::from("no attempt");
+    // Candidate years without the requested species, or whose lead species lacks the requested sex.
+    let mut absent = 0;
+    // The last biosphere whose lead species lacks the requested sex.
+    let mut sexless: Option<Biosphere> = None;
     for attempt in 0..cfg.first_tries {
         let year = base + f64::from(attempt) * cfg.block_years as f64;
-        model.with_life(&life, spec, year);
+        match populate_year(&mut model, year) {
+            Ok(()) => {}
+            Err(e @ CosmosError::MissingSpecies(_)) => {
+                absent += 1;
+                last = e.to_string();
+                continue;
+            }
+            Err(e) => return Err(cosmos_error(e)),
+        }
         let Some(bio) = model.biosphere.as_ref() else {
             last = "no biosphere".into();
             continue;
         };
+        // The same species with the same shares have the same lead: no home search can change it.
+        if sexless.as_ref().is_some_and(|b| b.species == bio.species && b.shares == bio.shares) {
+            absent += 1;
+            continue;
+        }
         // [NEW] The home must be a place where the body model lets people live: a housed, fed
         // adult and child live through a local year of its weather. If no tried settlement
         // passes, the untested choice stands and the world records a gap.
@@ -151,7 +274,7 @@ pub fn derive(
         let days = if year_days.is_finite() { year_days.clamp(1.0, f64::from(cfg.sim.max_catchup_days.max(1))) as u32 } else { cfg.sim.max_catchup_days.max(1) };
         let livable = |lat: f64, lon: f64| we_sim::daily::livable(&probe, lat, lon, day_min, start, days).unwrap_or(true);
         let tested = society.try_genesis_home_where(&*model.surface, &model.conditions, bio, spec, CosmicYear(year), Some(&livable));
-        let harsh_home = matches!(tested, Err(we_society::engine::SocietyError::NoHome));
+        let harsh_home = matches!(tested, Err(SocietyError::NoHome));
         let got = if harsh_home { society.try_genesis_home(&*model.surface, &model.conditions, bio, spec, CosmicYear(year)) } else { tested };
         match got {
             Ok((map, home, lore)) => {
@@ -163,8 +286,21 @@ pub fn derive(
                 let pop = we_contracts::consistency::population_errors(&map);
                 if in_country && pop.is_empty() && home.check().is_ok() {
                     let home_reasons = home_reasons(&lore, home.city_id)?;
+                    let profile = home_species(&lore, bio)?;
+                    let head_sex = match genesis_sex(model.refs.seed, life, profile, spec) {
+                        Ok(sex) => sex,
+                        // Only the lead species of this life epoch lacks the sex.
+                        Err(GenesisError::Spec(e)) if spec.wanted_species().is_none() => {
+                            absent += 1;
+                            last = e;
+                            sexless = Some(bio.clone());
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    let species = Some(profile.species_id);
                     return Ok(Derived {
-                        names,
+                        names: society.names().clone(),
                         model: Some(Arc::new(model)),
                         society: Some(Arc::new(society)),
                         map: Some(Arc::new(map)),
@@ -174,6 +310,8 @@ pub fn derive(
                         home_reasons,
                         prov_lang: lore.prov_lang,
                         harsh_home,
+                        species,
+                        head_sex,
                     });
                 }
                 last = if in_country {
@@ -182,8 +320,19 @@ pub fn derive(
                     "home without a country".into()
                 };
             }
+            // A broken star map is not a bad year: no other year can mend it.
+            Err(SocietyError::Targets(e)) => return Err(GenesisError::Cosmos(e.to_string())),
+            // The gifts come from the config, the same for every year.
+            Err(e @ SocietyError::Gift(_)) => return Err(GenesisError::Config(e.to_string())),
+            Err(e @ SocietyError::SpeciesMissing) => {
+                absent += 1;
+                last = e.to_string();
+            }
             Err(e) => last = e.to_string(),
         }
+    }
+    if absent == cfg.first_tries {
+        return Err(GenesisError::Spec(format!("none of {absent} candidate years has the requested species or sex: {last}")));
     }
     Err(GenesisError::NoSuitablePlace {
         tries: cfg.first_tries,
@@ -549,6 +698,15 @@ pub fn oracles(
     if d.harsh_home {
         gaps.push("world.genesis.harsh_home".to_string());
     }
+    if let Some(f) = d.model.as_ref().and_then(|m| m.forced.as_ref()) {
+        // No attempt of the charted search gave a usable planet: air and water were set by hand.
+        gaps.push(format!("world.genesis.forced_planet:{f}"));
+    }
+    if let Some(id) = d.species.filter(|s| *s != HUMAN_ID) {
+        // The person model (body, ages, spans, life stages, household shape) knows the template
+        // human only.
+        gaps.push(format!("world.genesis.species_body:{id:?} is given human bodies, ages, life stages and households"));
+    }
     let mut or = WorldOracles::bare();
     or.names = d.names.clone();
     or.cfg = cfg.sim.clone();
@@ -640,7 +798,7 @@ pub const HH_ELDER: f64 = 0.15;
 pub const HH_MAX_CHILDREN: u64 = 4;
 /// Site reasons of the home settlement in the map lore. The society engine records reasons for
 /// every settlement of the map, so a home missing there is a broken map, not a site without tags.
-pub fn home_reasons(lore: &we_society::engine::MapLore, home: SiteId) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
+pub fn home_reasons(lore: &MapLore, home: SiteId) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
     lore.site_reasons
         .get(&home)
         .cloned()
@@ -700,7 +858,7 @@ pub struct RosterHousehold {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Roster {
     pub site: SiteId,
-    pub species: Option<we_contracts::keys::SpeciesId>,
+    pub species: Option<SpeciesId>,
     /// The F.5 job rows open at the home settlement with their weights (occupation, weight).
     pub jobs: Vec<(String, f64)>,
     /// Tech tier of the home settlement.
@@ -714,7 +872,7 @@ impl Roster {
     pub fn plan(
         seed: WorldSeed,
         site: SiteId,
-        species: Option<we_contracts::keys::SpeciesId>,
+        species: Option<SpeciesId>,
         place: &JobPlace,
         base: u32,
         want: u32,
@@ -781,7 +939,6 @@ impl Roster {
     /// usually a partner, children and sometimes a parent of the head. Every draw is keyed by
     /// the household number, so the same seed gives the same people.
     fn draw(&self, k: u32, left: u32) -> Result<Vec<PersonInit>, GenesisError> {
-        use we_contracts::scales::Sex;
         let site = self.site;
         let species = self.species;
         // F.5 weighted pick over the job rows of the place (the same weights `Household::draw`
@@ -921,7 +1078,7 @@ pub fn home_place(spec: &GenesisSpec, d: &Derived) -> Result<(SiteId, JobPlace),
 pub fn roster(seed: WorldSeed, spec: &GenesisSpec, cfg: &EngineConfig, d: &Derived, st: &WorldState) -> Result<Roster, GenesisError> {
     let (site, place) = home_place(spec, d)?;
     let want = spec.persons.clamp(1, cfg.max_genesis_persons.max(1));
-    Roster::plan(seed, site, spec.species, &place, genesis_household(st), want)
+    Roster::plan(seed, site, d.species, &place, genesis_household(st), want)
 }
 
 /// \[NEW\] Materialises household `i` of the roster at `now` (idempotent: persons that exist are
@@ -979,7 +1136,7 @@ pub fn materialise_household(
 /// not name a person without a sex) are replaced too. A person the generator cannot name keeps what
 /// he has and is reported as a gap (`we_sim::vital::NAME_GAP`).
 fn name_people(st: &mut WorldState, or: &WorldOracles, ids: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
-    let todo: Vec<(PersonId, SiteId, we_contracts::scales::Sex)> = st
+    let todo: Vec<(PersonId, SiteId, Sex)> = st
         .people
         .iter()
         .filter(|(id, _)| ids.contains(id))
@@ -998,12 +1155,16 @@ fn name_people(st: &mut WorldState, or: &WorldOracles, ids: &BTreeSet<PersonId>,
     }
 }
 
-fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String, events: &mut Vec<SimEvent>) {
+/// A row of the autobiographical seeding (s08 3.21) for any genesis person: seen, with the
+/// confidence of the seeding table (`SEED_CONF`) and the importance `imp` of the row.
+fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String, imp: f64, events: &mut Vec<SimEvent>) {
     let Ok(fact) = FactId::new(key) else { return };
     let at = st.now;
     if let Err(e) = st.knowledge.learn(
         ActorId::Person(who),
-        Learn::new(fact, Value::Str(value), at),
+        Learn::new(fact, Value::Str(value), at)
+            .with_conf(SEED_CONF)
+            .with_imp(imp),
     ) {
         events.extend(st.gap("world.genesis.knowledge", format!("{who:?}:{e}")));
     }
@@ -1031,7 +1192,8 @@ fn origins_and_gear(st: &mut WorldState, ids: &BTreeSet<PersonId>, radius_km: f6
     }
 }
 
-/// What a person knows from the start: the home settlement, the address and the occupation.
+/// What a person knows from the start: the rows `home.city`, `home.address` and `work.occupation`
+/// of s08 3.21, under the keys and importances of `first_life_rows`.
 fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     for pid in ids {
         let Some(p) = st.people.get(*pid) else {
@@ -1041,13 +1203,13 @@ fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mu
         let occ = p.core.occupation.clone();
         let addr = p.ext.address.as_ref().map(|a| a.to_string());
         if let Some(v) = site_name {
-            learn(st, *pid, "home.settlement", v, events);
+            learn(st, *pid, "home.city", v, 0.95, events);
         }
         if let Some(v) = addr {
-            learn(st, *pid, "home.address", v, events);
+            learn(st, *pid, "home.address", v, 0.85, events);
         }
         if let Some(v) = occ {
-            learn(st, *pid, "work.occupation", v, events);
+            learn(st, *pid, "work.occupation", v, 0.85, events);
         }
     }
 }
@@ -1058,7 +1220,7 @@ fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mu
 pub fn settle_new(st: &mut WorldState, or: &WorldOracles, d: &Derived, new: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     let now = st.now;
     name_people(st, or, new, events);
-    we_sim::homes::assign_new(st, new);
+    events.extend(we_sim::homes::assign_new(st, new));
     origins_and_gear(st, new, radius_km(d));
     for pid in new {
         let Some(site) = st.people.get(*pid).map(|p| p.core.site) else {
@@ -1156,8 +1318,8 @@ pub fn populate(
             let mut init = PersonInit::new("genesis.head", home.city_id);
             init.relation = Some(Relation::Head);
             init.age = spec.age_years;
-            init.sex = spec.sex;
-            init.species = spec.species;
+            init.sex = d.head_sex;
+            init.species = d.species;
             init.name = spec.name.clone();
             init.occupation = Some(home.occupation.as_str().to_string());
             let head = add(&mut st, or, init, &mut events)?;
@@ -1178,7 +1340,7 @@ pub fn populate(
                 if k.sex.is_some() {
                     init.sex = k.sex;
                 }
-                init.species = spec.species;
+                init.species = d.species;
                 add(&mut st, or, init, &mut events)?;
             }
             (home.city_id, head)
@@ -1192,8 +1354,8 @@ pub fn populate(
             let mut init = PersonInit::new("genesis.head", BARE_SITE);
             init.relation = Some(Relation::Head);
             init.age = spec.age_years;
-            init.sex = spec.sex;
-            init.species = spec.species;
+            init.sex = d.head_sex;
+            init.species = d.species;
             init.name = spec.name.clone();
             let head = add(&mut st, or, init, &mut events)?;
             (BARE_SITE, head)
@@ -1208,7 +1370,7 @@ pub fn populate(
     }
     let ids: BTreeSet<PersonId> = st.people.keys().collect();
     name_people(&mut st, or, &ids, &mut events);
-    we_sim::homes::assign(&mut st);
+    events.extend(we_sim::homes::assign(&mut st));
     origins_and_gear(&mut st, &ids, radius_km(d));
     let sites: Vec<SiteId> = st.sites.keys().collect();
     for s in sites {
@@ -1230,6 +1392,7 @@ pub fn populate(
 mod tests {
     use super::*;
     use we_core::time::Span;
+    use we_society::civ::CivWorld;
 
     #[test]
     fn tech_epochs_follow_the_timeline_steps() {
@@ -1314,6 +1477,8 @@ mod tests {
             prov_lang: Vec::new(),
             home_reasons: Vec::new(),
             harsh_home: false,
+            species: None,
+            head_sex: None,
         };
         assert_eq!(d.start().minute().0, 788_400);
         let d = Derived {
@@ -1511,6 +1676,533 @@ mod tests {
         ));
     }
 
+    /// The rows of s08 3.21 for a home with this city, address and occupation, as we-perception
+    /// seeds them.
+    fn seeding_rows(who: ActorId, city: &str, address: &str, occupation: &str, at: Instant) -> Vec<we_contracts::world::MemoryRow> {
+        use we_contracts::genesis::TechTier;
+        use we_contracts::keys::{BiomeKey, CurrencyKey, PropKey};
+        use we_contracts::world::{PlanetRef, ScenePoint, TierKey};
+        use we_core::id::{CellId, PlanetId, ProvinceId};
+        use we_core::units::Money;
+        let home = HomeSetup {
+            city_id: BARE_SITE,
+            city_kind: TierKey::new("town").unwrap(),
+            housing: PropKey::new("house").unwrap(),
+            occupation: PropKey::new(occupation).unwrap(),
+            workplace: PropKey::new("mill").unwrap(),
+            address: address.to_string(),
+            currency: CurrencyKey::new("crown").unwrap(),
+            monthly_income: Money(1200),
+            monthly_rent: Money(300),
+            savings: Money(50),
+            people: Vec::new(),
+            belongings: Vec::new(),
+            point: ScenePoint {
+                planet: PlanetRef {
+                    seed: WorldSeed(1),
+                    path: [0, 0, 0, 0, 1],
+                    planet_id: PlanetId(9),
+                },
+                year: CosmicYear(0.0),
+                lat: BARE_LAT,
+                lon: BARE_LON,
+                cell: CellId(1),
+                biome: BiomeKey::new("forest").unwrap(),
+                elev_m: 100.0,
+                t_mean_c: 10.0,
+                is_land: true,
+                settlement_id: BARE_SITE,
+                settlement_name: city.to_string(),
+                province_id: ProvinceId(2),
+                province_name: "Vale".into(),
+                country_id: None,
+                country_name: None,
+                local_people: 900,
+                tech: TechTier::DEFAULT,
+            },
+        };
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        we_perception::knowledge::seed::first_life_rows(&spec, &home, who, at)
+    }
+
+    /// The starting facts of a genesis person are rows of s08 3.21: same key, value, source,
+    /// confidence and importance as the seeding table of we-perception.
+    #[test]
+    fn starting_facts_are_rows_of_the_seeding_table() {
+        let cfg = EngineConfig::bare();
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        let seed = WorldSeed(5);
+        let d = derive(seed, &spec, &cfg).unwrap();
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (mut st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let head = info.head.unwrap();
+        // A bare site has no name and its head no given trade: give both, then seed anew.
+        st.sites.get_mut(BARE_SITE).unwrap().name = Some("Oakford".into());
+        let p = st.people.get_mut(head).unwrap();
+        p.core.occupation = Some("miller".into());
+        let address = p.ext.address.as_ref().expect("genesis houses the head").to_string();
+        st.knowledge = we_perception::knowledge::Ledger::new(seed);
+        let mut events = Vec::new();
+        starting_knowledge(&mut st, &BTreeSet::from([head]), &mut events);
+        assert!(events.is_empty(), "{events:?}");
+
+        let who = ActorId::Person(head);
+        let mem = st.knowledge.memory(who).unwrap();
+        let table = seeding_rows(who, "Oakford", &address, "miller", st.now);
+        let want = [
+            ("home.address", address.as_str(), 0.95, 0.85),
+            ("home.city", "Oakford", 0.95, 0.95),
+            ("work.occupation", "miller", 0.95, 0.85),
+        ];
+        let keys: Vec<&str> = mem.records.keys().map(|k| k.as_str()).collect();
+        assert_eq!(keys, want.map(|w| w.0));
+        for (key, value, conf, imp) in want {
+            let records = &mem.records[&FactId::new(key).unwrap()];
+            assert_eq!(records.len(), 1, "{key}");
+            let r = &records[0];
+            assert_eq!(r.value, Value::text(value), "{key}");
+            assert_eq!((r.conf, r.imp), (conf, imp), "{key}");
+            let row = table.iter().find(|x| x.fact_id.as_str() == key).expect(key);
+            assert_eq!(row.value.get(), &r.value.to_json(), "{key}");
+            assert_eq!((row.source, row.confidence, row.importance), (r.source, r.conf, r.imp), "{key}");
+        }
+    }
+
+    /// A name the generator refuses is a gap, and the person stays without one.
+    #[test]
+    fn a_genesis_name_the_generator_refuses_is_a_gap() {
+        let cfg = EngineConfig::bare();
+        let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        let seed = WorldSeed(5);
+        let d = derive(seed, &spec, &cfg).unwrap();
+        let (mut or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let head = info.head.unwrap();
+        // Whether the head gets a name in the base language `lang` of the site.
+        let named = |or: &WorldOracles, lang: u32| {
+            let mut st = st.clone();
+            st.people.get_mut(head).unwrap().core.name = None;
+            st.sites.get_mut(BARE_SITE).unwrap().name_lang = Some(lang);
+            let mut events = Vec::new();
+            name_people(&mut st, or, &BTreeSet::from([head]), &mut events);
+            let some = st.people.get(head).unwrap().core.name.is_some();
+            let code = format!("{}:{head:?}:", we_sim::vital::NAME_GAP);
+            let gap = matches!(&events[..], [SimEvent::Gap { code: c }] if c.starts_with(&code));
+            assert_eq!((some, events.is_empty()), (!gap, !gap), "{lang}: {events:?}");
+            some
+        };
+        assert!((0..40).any(|lang| named(&or, lang)));
+        or.names = tight_names();
+        assert!(!(0..40).all(|lang| named(&or, lang)));
+    }
+
+    #[test]
+    fn a_planet_path_outside_the_tree_is_a_spec_error() {
+        use we_contracts::genesis::PlanetPreset;
+        // A star has at most 12 planets, so index 12 names none. The path comes from the user's spec:
+        // a wrong input, not a failure of the cosmos model.
+        let spec = GenesisSpec { planet_preset: PlanetPreset::Path([0, 0, 0, 0, 12]), ..GenesisSpec::default() };
+        assert!(spec.check().is_ok(), "only the cosmos knows the fan-out");
+        match derive(WorldSeed(1), &spec, &small_cfg()) {
+            Err(GenesisError::Spec(e)) => assert!(e.contains("component 4 = 12"), "{e}"),
+            Err(e) => panic!("not a spec error: {e}"),
+            Ok(d) => panic!("a world on {:?}", d.model.map(|m| m.refs.clone())),
+        }
+        // So are a negative index and a species the planet does not have.
+        assert!(matches!(cosmos_error(CosmosError::NegativeComponent { index: 0, value: -1 }), GenesisError::Spec(_)));
+        assert!(matches!(cosmos_error(CosmosError::MissingSpecies(SpeciesId(5))), GenesisError::Spec(_)));
+        // A failure of the model itself is not blamed on the spec.
+        assert!(matches!(cosmos_error(CosmosError::NoSky("no orbit".into())), GenesisError::Cosmos(_)));
+        assert!(matches!(cosmos_error(CosmosError::FounderUnfit), GenesisError::Cosmos(_)));
+    }
+
+    /// A full world on a coarse planet.
+    fn small_cfg() -> EngineConfig {
+        EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() }
+    }
+
+    /// The same with a chronicle that has the space branch.
+    fn space_cfg() -> EngineConfig {
+        use we_contracts::genesis::{ChronicleConfig, TechConfig};
+        let tech = TechConfig::Chronicle(ChronicleConfig { space: true, ..ChronicleConfig::default() });
+        EngineConfig { tech, ..small_cfg() }
+    }
+
+    /// The life service and the genesis planet of a seed, built as `derive` does, with the biosphere
+    /// of the snapshot year (`first_home` replaces it for each candidate year).
+    fn planet_of(seed: WorldSeed, spec: &GenesisSpec, cfg: &EngineConfig) -> Result<(LifeService, PlanetModel), CosmosError> {
+        let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: cfg.cosmos_subdiv, ..CosmosConfig::default() }).unwrap();
+        let life = LifeService::new(LifeConfig { human_share: cfg.human_share }, None).unwrap();
+        let planet = cosmos.try_genesis_world(seed, spec)?;
+        let mut model = assemble(&cosmos, &planet)?;
+        let year = model.window.snapshot;
+        model.with_life(&life, spec, year)?;
+        Ok((life, model))
+    }
+
+    /// A target provider whose star map cannot be read; counts how often it is asked.
+    #[derive(Debug)]
+    struct BrokenSky(Arc<std::sync::atomic::AtomicU32>);
+
+    impl TargetProvider for BrokenSky {
+        fn targets(&self, _: &CivWorld) -> Result<Vec<we_society::civ::chronicle::SpaceTarget>, we_society::civ::space::TargetError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(we_society::civ::space::TargetError("the star map is torn".into()))
+        }
+        fn minds(&self, _: &CivWorld, _: &we_society::civ::chronicle::SpaceTarget, _: f64) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_broken_star_map_ends_genesis_at_the_first_year() {
+        let cfg = space_cfg();
+        assert!(cfg.first_tries > 1);
+        let spec = GenesisSpec::default();
+        let (life, model) = planet_of(WorldSeed(1), &spec, &cfg).unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let society = SocietyEngine::new(cfg.tech.clone(), world_names()).with_targets(Arc::new(BrokenSky(asked.clone())));
+        match first_home(model, &life, society, &spec, &cfg) {
+            Err(GenesisError::Cosmos(e)) => assert!(e.contains("the star map is torn"), "{e}"),
+            Err(e) => panic!("not a cosmos error: {e}"),
+            Ok(_) => panic!("a home under a broken star map"),
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1, "another year was tried");
+    }
+
+    #[test]
+    fn conditions_the_life_model_refuses_end_genesis_with_its_error() {
+        let cfg = small_cfg();
+        assert!(cfg.first_tries > 1);
+        let spec = GenesisSpec::default();
+        let (life, mut model) = planet_of(WorldSeed(1), &spec, &cfg).unwrap();
+        model.conditions.star_age_gyr = f64::NAN;
+        // The conditions are the same in every year: neither a year without a biosphere nor a home
+        // under the biosphere the model already has.
+        match first_home(model, &life, SocietyEngine::new(cfg.tech.clone(), world_names()), &spec, &cfg) {
+            Err(GenesisError::Cosmos(e)) => assert!(e.contains("star_age_gyr"), "{e}"),
+            Err(e) => panic!("not a cosmos error: {e}"),
+            Ok(_) => panic!("a home on a planet the life model refuses"),
+        }
+    }
+
+    /// What was asked of a target provider, and what it answered.
+    type Asked = Arc<Mutex<Vec<(CivWorld, Vec<we_society::civ::chronicle::SpaceTarget>)>>>;
+
+    /// Another provider, with a note of every question.
+    #[derive(Debug)]
+    struct Recorded(Arc<dyn TargetProvider>, Asked);
+
+    impl TargetProvider for Recorded {
+        fn targets(&self, w: &CivWorld) -> Result<Vec<we_society::civ::chronicle::SpaceTarget>, we_society::civ::space::TargetError> {
+            let t = self.0.targets(w)?;
+            lock(&self.1).push((w.clone(), t.clone()));
+            Ok(t)
+        }
+        fn minds(&self, w: &CivWorld, t: &we_society::civ::chronicle::SpaceTarget, y: f64) -> bool {
+            self.0.minds(w, t, y)
+        }
+    }
+
+    #[test]
+    fn genesis_asks_the_real_star_map_for_the_targets_of_the_home_world() {
+        let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), space_cfg());
+        let asked = Asked::default();
+        let got = derive_with(seed, &spec, &cfg, |c| Arc::new(Recorded(star_map(c), asked.clone())));
+        // The chronicle decides the tier of the year, so the default tier may have no home; nothing
+        // else may fail.
+        match got {
+            Ok(_) | Err(GenesisError::NoSuitablePlace { .. }) => {}
+            Err(e) => panic!("{e}"),
+        }
+        // The home world was asked for, and the answer is the star map of a service with the same
+        // genesis planet.
+        let cosmos = Arc::new(PlanetCosmosService::new(CosmosConfig { subdiv: cfg.cosmos_subdiv, ..CosmosConfig::default() }).unwrap());
+        let home = cosmos.try_genesis_world(seed, &spec).unwrap();
+        let asked = lock(&asked);
+        let (w, t) = asked.first().expect("the provider is asked");
+        assert_eq!((w.path, w.planet), (home.path, home.planet_id.0));
+        assert!(!t.is_empty());
+        assert_eq!(*t, CosmosTargets::new(cosmos).targets(w).unwrap());
+    }
+
+    #[test]
+    fn a_planet_with_forced_conditions_is_a_gap() {
+        use we_cosmos::chain::ChartFailure;
+        let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), small_cfg());
+        let gaps_of = |forced: Option<ChartFailure>| {
+            let (_, mut model) = planet_of(seed, &spec, &cfg).unwrap();
+            model.forced = forced;
+            // A bare derivation with that planet: no society, so nothing else speaks up.
+            let mut d = derive(seed, &spec, &EngineConfig::bare()).unwrap();
+            d.model = Some(Arc::new(model));
+            let (_, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+            gaps.into_iter().filter(|g| g.starts_with("world.genesis.forced_planet")).collect::<Vec<_>>()
+        };
+        let met = ChartFailure { unsuited: 63, failed: 1, last_error: Some(CosmosError::NoSky("no orbit".into())), ..ChartFailure::default() };
+        let gaps = gaps_of(Some(met));
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].starts_with("world.genesis.forced_planet:63 unsuited") && gaps[0].contains("no orbit"), "{gaps:?}");
+        assert!(gaps_of(None).is_empty());
+    }
+
+    #[test]
+    fn a_year_with_the_wrong_tech_is_followed_by_the_next_year() {
+        use we_contracts::genesis::{TechConfig, TechTier};
+        let mut cfg = EngineConfig { first_tries: 2, ..small_cfg() };
+        // The template can use fire, so the schedule alone decides the tier.
+        let spec = GenesisSpec { species: Some(HUMAN_ID), ..GenesisSpec::default() };
+        let (life, model) = planet_of(WorldSeed(1), &spec, &cfg).unwrap();
+        // Bronze in the first candidate year, Neolithic in the second: the error names the second.
+        let second = first_year(model.window.snapshot, cfg.block_years, cfg.first_block_year) as i64 + cfg.block_years;
+        cfg.tech = TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![(second, TechTier::Neolithic)] };
+        let society = SocietyEngine::new(cfg.tech.clone(), world_names());
+        let want = SocietyError::TechMismatch { want: spec.tech, have: TechTier::Neolithic }.to_string();
+        match first_home(model, &life, society, &spec, &cfg) {
+            Err(GenesisError::NoSuitablePlace { tries, last }) => assert_eq!((tries, last), (2, want)),
+            Err(e) => panic!("the search stopped early: {e}"),
+            Ok(_) => panic!("a home at the wrong tech tier"),
+        }
+    }
+
+    #[test]
+    fn the_head_gets_a_sex_its_species_has() {
+        use we_contracts::scales::SexSystem;
+        let life = LifeService::new(LifeConfig { human_share: 0.0 }, None).unwrap();
+        let human = we_cosmos::life::species::human_profile();
+        let ask = |sex| GenesisSpec { sex, ..GenesisSpec::default() };
+        for sex_system in [SexSystem::Unisex, SexSystem::Hermaphrodite, SexSystem::Swarm, SexSystem::Colony] {
+            let p = SpeciesProfile { species_id: SpeciesId(77), is_human: false, sex_system, ..human.clone() };
+            for s in 0..8 {
+                // Never a Male drawn for a species with one kind of body, and never one on request.
+                assert_eq!(genesis_sex(WorldSeed(s), &life, &p, &ask(None)).unwrap(), Some(Sex::Female));
+                assert_eq!(genesis_sex(WorldSeed(s), &life, &p, &ask(Some(Sex::Female))).unwrap(), Some(Sex::Female));
+                let got = genesis_sex(WorldSeed(s), &life, &p, &ask(Some(Sex::Male)));
+                assert!(matches!(got, Err(GenesisError::Spec(_))), "{sex_system:?}: {got:?}");
+            }
+        }
+        let p = SpeciesProfile { species_id: SpeciesId(77), is_human: false, sex_system: SexSystem::Two, ..human.clone() };
+        assert_eq!(genesis_sex(WorldSeed(1), &life, &p, &ask(Some(Sex::Male))).unwrap(), Some(Sex::Male));
+        assert_eq!(genesis_sex(WorldSeed(1), &life, &human, &ask(Some(Sex::Male))).unwrap(), Some(Sex::Male));
+        assert_eq!(genesis_sex(WorldSeed(1), &life, &human, &ask(None)).unwrap(), None);
+        // A generated profile that breaks its own contract is not blamed on the spec.
+        let broken = SpeciesProfile { mass_kg: f64::NAN, ..p };
+        match genesis_sex(WorldSeed(1), &life, &broken, &ask(None)) {
+            Err(GenesisError::Cosmos(e)) => assert!(e.contains("mass_kg"), "{e}"),
+            got => panic!("not a cosmos error: {got:?}"),
+        }
+    }
+
+    #[test]
+    fn a_gift_that_does_not_parse_is_a_config_error() {
+        use we_contracts::genesis::{ChronicleConfig, GiftKey, TechConfig};
+        let gifts = vec![GiftKey::new("fire").unwrap()];
+        let cfg = EngineConfig { tech: TechConfig::Chronicle(ChronicleConfig { gifts, ..ChronicleConfig::default() }), ..small_cfg() };
+        assert!(cfg.errors().is_empty(), "only the society knows the form of a gift: {:?}", cfg.errors());
+        match derive(WorldSeed(1), &GenesisSpec::default(), &cfg) {
+            Err(GenesisError::Config(e)) => assert!(e.contains("gift") && e.contains("fire"), "{e}"),
+            Err(e) => panic!("not a config error: {e}"),
+            Ok(_) => panic!("a world with a gift nobody can read"),
+        }
+    }
+
+    #[test]
+    fn a_species_no_candidate_year_has_is_a_spec_error() {
+        let cfg = small_cfg();
+        let spec = GenesisSpec { species: Some(SpeciesId(5)), ..GenesisSpec::default() };
+        for seed in 1..=3 {
+            match derive(WorldSeed(seed), &spec, &cfg) {
+                Err(GenesisError::Spec(e)) => assert!(e.contains(&format!("none of {} candidate years", cfg.first_tries)), "{e}"),
+                Err(e) => panic!("not a spec error: {e}"),
+                Ok(d) => panic!("a world of {:?}", d.species),
+            }
+        }
+    }
+
+    #[test]
+    fn a_species_of_a_later_life_epoch_is_not_refused_at_the_first_year() {
+        use we_cosmos::life::species::BIO_EPOCH_YEARS;
+        // One candidate year per life epoch: the species of the second year are not there in the first.
+        let cfg = EngineConfig { first_tries: 2, block_years: BIO_EPOCH_YEARS as i64, ..small_cfg() };
+        let found = (1..=80).map(WorldSeed).find_map(|seed| {
+            let (life, model) = planet_of(seed, &neolithic(), &cfg).ok()?;
+            let first = first_year(model.window.snapshot, cfg.block_years, cfg.first_block_year);
+            let later = life.biosphere(&model.conditions, first + cfg.block_years as f64)?;
+            let id = later.species.iter().map(|s| s.species_id).find(|id| *id != HUMAN_ID)?;
+            Some((life, model, id))
+        });
+        let Some((life, model, id)) = found else { panic!("no seed with natives in the second epoch") };
+        let spec = GenesisSpec { species: Some(id), ..neolithic() };
+        match first_home(model, &life, SocietyEngine::new(cfg.tech.clone(), world_names()), &spec, &cfg) {
+            Ok(d) => assert_eq!((d.attempts, d.species), (2, Some(id))),
+            // The species is there in the second year, but it may have no home.
+            Err(GenesisError::NoSuitablePlace { tries, .. }) => assert_eq!(tries, 2),
+            Err(e) => panic!("the search blamed the spec: {e}"),
+        }
+    }
+
+    /// Epochs with a one-sex lead before a lead with two sexes, on a planet with a home in both, are
+    /// too rare to search for. So this is the default world of seed 1 (its home is pinned by
+    /// tests/genesis_full.rs), and each candidate year has the natural species with the sex system
+    /// the test gives that year, as if the years lay in different life epochs.
+    #[test]
+    fn a_sex_the_lead_of_a_later_life_epoch_has_is_not_refused_at_the_first_year() {
+        use we_contracts::scales::SexSystem;
+        let any_sex = GenesisSpec::default();
+        let male = GenesisSpec { sex: Some(Sex::Male), ..GenesisSpec::default() };
+        // The home search with one-sex species up to and including the year `last_one_sex`, and with
+        // two sexes after it.
+        let search = |spec: &GenesisSpec, cfg: &EngineConfig, last_one_sex: f64| {
+            let (life, model) = planet_of(WorldSeed(1), spec, cfg).unwrap();
+            let natives = |m: &mut PlanetModel, year: f64| -> Result<(), CosmosError> {
+                m.with_life(&life, spec, year)?;
+                let sex_system = if year <= last_one_sex { SexSystem::Unisex } else { SexSystem::Two };
+                for p in m.biosphere.iter_mut().flat_map(|b| b.species.iter_mut()) {
+                    p.sex_system = sex_system;
+                }
+                Ok(())
+            };
+            first_home_with(model, &life, SocietyEngine::new(cfg.tech.clone(), world_names()), spec, cfg, natives)
+        };
+        let any = search(&any_sex, &small_cfg(), f64::INFINITY).unwrap();
+        assert_eq!(any.head_sex, Some(Sex::Female));
+        // From here on the search starts at the year of that home, so its first year fails only for
+        // the sex.
+        let snapshot = any.model.as_ref().unwrap().window.snapshot;
+        let block = small_cfg().block_years;
+        let into = any.year - (snapshot / block as f64).floor() * block as f64;
+        let cfg = EngineConfig { first_block_year: into as i64, ..small_cfg() };
+        assert_eq!(first_year(snapshot, cfg.block_years, cfg.first_block_year), any.year);
+        let d = search(&male, &cfg, any.year).unwrap();
+        assert_eq!(d.head_sex, Some(Sex::Male));
+        assert!(d.attempts > 1 && d.year > any.year, "attempt {}, year {}", d.attempts, d.year);
+        // No candidate year has the sex: the spec is wrong.
+        let cfg = EngineConfig { first_tries: 3, ..cfg };
+        match search(&male, &cfg, f64::INFINITY) {
+            Err(GenesisError::Spec(e)) => assert!(e.contains("none of 3 candidate years") && e.contains("no body of the requested sex"), "{e}"),
+            Err(e) => panic!("not a spec error: {e}"),
+            Ok(d) => panic!("a male head: {:?}", d.head_sex),
+        }
+    }
+
+    #[test]
+    fn genesis_persons_of_the_earth_preset_are_human_also_under_a_native_lead() {
+        use we_contracts::genesis::PlanetPreset;
+        use we_cosmos::life::species::{epoch_of, minds};
+        let cfg = EngineConfig { human_share: 1.0, ..small_cfg() };
+        let spec = GenesisSpec { planet_preset: PlanetPreset::Earth, persons: 8, ..GenesisSpec::default() };
+        let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: cfg.cosmos_subdiv, ..CosmosConfig::default() }).unwrap();
+        let found = (1..=400).map(WorldSeed).find_map(|seed| {
+            // Cheap filter: only an epoch with two minds has a native beside the human.
+            let r = cosmos.try_genesis_world(seed, &spec).ok()?;
+            let year = first_year(cosmos.try_snapshot_year(&r).ok()?, cfg.block_years, cfg.first_block_year);
+            if minds(&r, epoch_of(year)) < 2 {
+                return None;
+            }
+            let d = derive(seed, &spec, &cfg).ok()?;
+            let bio = d.model.as_ref()?.biosphere.clone()?;
+            let human = bio.shares[bio.species.iter().position(|s| s.species_id == HUMAN_ID)?];
+            bio.shares.iter().any(|s| *s > human).then_some((seed, d))
+        });
+        let Some((seed, d)) = found else { panic!("no Earth with a home and a native that outweighs the human") };
+        assert_eq!(d.species, Some(HUMAN_ID));
+        // The map and the home are at the tier the spec asks for, not at that of the native lead.
+        assert_eq!(d.map.as_ref().unwrap().tech, spec.tech);
+        assert_eq!(d.home.as_ref().unwrap().point.tech, spec.tech);
+        let home = d.home.as_ref().unwrap().city_id;
+        let city = d.map.as_ref().unwrap().settlements.iter().find(|s| s.settlement_id == home).unwrap();
+        assert!(city.species.iter().any(|c| c.species_id == HUMAN_ID && c.people > 0), "{:?}", city.species);
+        let (or, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        assert!(!gaps.iter().any(|g| g.starts_with("world.genesis.species_body")), "{gaps:?}");
+        let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        assert!(st.people.iter().all(|(_, p)| p.core.species == Some(HUMAN_ID)));
+    }
+
+    #[test]
+    fn the_genesis_species_is_the_one_the_home_was_placed_for() {
+        let (_, model) = planet_of(WorldSeed(1), &GenesisSpec { species: Some(HUMAN_ID), ..GenesisSpec::default() }, &small_cfg()).unwrap();
+        let bio = model.biosphere.unwrap();
+        let lore = |species| MapLore { species, ..MapLore::default() };
+        assert_eq!(home_species(&lore(Some(HUMAN_ID)), &bio).unwrap().species_id, HUMAN_ID);
+        // No species, or one the biosphere does not have, is a broken map, not another species.
+        for bad in [None, Some(SpeciesId(5))] {
+            assert!(matches!(home_species(&lore(bad), &bio), Err(GenesisError::Sim(_))), "{bad:?}");
+        }
+    }
+
+    /// The ages of all persons come from the human person model, so their life stage does too: a
+    /// head of 30 is an adult whatever the timing of its species.
+    #[test]
+    fn a_working_head_of_a_native_species_is_an_adult() {
+        let id = SpeciesId(77);
+        for (maturity_y, lifespan_y) in [(60.0, 300.0), (5.0, 20.0)] {
+            let (_, mut model) = planet_of(WorldSeed(1), &GenesisSpec::default(), &small_cfg()).unwrap();
+            let bio = model.biosphere.as_mut().unwrap();
+            bio.species = vec![SpeciesProfile { species_id: id, is_human: false, maturity_y, lifespan_y, ..we_cosmos::life::species::human_profile() }];
+            bio.shares = vec![1.0];
+            let spec = GenesisSpec { species: Some(id), age_years: Some(30.0), ..GenesisSpec::default() };
+            let mut e = crate::Engine::genesis(WorldSeed(1), &spec, EngineConfig::bare(), we_core::record::MemStore::new()).unwrap();
+            // The bare world has no planet of its own; give it the one with this species.
+            e.or.model = Some(Arc::new(model));
+            let head = e.info().head.unwrap();
+            assert_eq!(e.god().person(head).unwrap().core.species, Some(id));
+            assert_eq!(e.god().life_stage(head), Some("adult"), "maturity {maturity_y}, lifespan {lifespan_y}");
+        }
+    }
+
+    /// A spec every species can meet (the Neolithic needs no fire).
+    fn neolithic() -> GenesisSpec {
+        GenesisSpec { persons: 8, tech: we_contracts::genesis::TechTier::Neolithic, ..GenesisSpec::default() }
+    }
+
+    #[test]
+    fn genesis_persons_are_of_the_lead_species_when_the_spec_names_none() {
+        // More persons than a genesis household holds, so that the roster has households too.
+        let (seed, cfg, spec) = (WorldSeed(35), small_cfg(), GenesisSpec { persons: 40, ..neolithic() });
+        let d = derive(seed, &spec, &cfg).unwrap();
+        assert_ne!(d.species, Some(HUMAN_ID), "seed 35 no longer has a native lead: pin another seed");
+        let bio = d.model.as_ref().unwrap().biosphere.clone().unwrap();
+        let id = d.species.unwrap();
+        let share = bio.shares[bio.species.iter().position(|s| s.species_id == id).unwrap()];
+        assert!(bio.shares.iter().all(|s| *s <= share), "{id:?} does not lead {:?}", bio.shares);
+        // The home was chosen among the settlements of this species.
+        let home = d.home.as_ref().unwrap().city_id;
+        let city = d.map.as_ref().unwrap().settlements.iter().find(|s| s.settlement_id == home).unwrap();
+        assert!(city.species.iter().any(|c| c.species_id == id && c.people > 0));
+        let (or, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        // The human stand-in body of a native species is recorded, not hidden.
+        assert!(gaps.iter().any(|g| g.starts_with("world.genesis.species_body:")), "{gaps:?}");
+        let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        assert!(st.people.iter().any(|(_, p)| p.core.natural.starts_with("genesis.hh.")));
+        for (_, p) in st.people.iter() {
+            assert_eq!(p.core.species, Some(id), "{}", p.core.natural);
+        }
+    }
+
+    #[test]
+    fn a_world_of_a_one_sex_species_refuses_a_male_head() {
+        let cfg = small_cfg();
+        // The seed is pinned: a search builds a world per seed and took minutes.
+        let seed = WorldSeed(44);
+        let (_, model) = planet_of(seed, &neolithic(), &cfg).unwrap();
+        let bio = model.biosphere.unwrap();
+        let found = bio.species.iter().filter(|p| we_cosmos::life::service::profile_sexes(p).len() == 1).find_map(|p| {
+            let spec = GenesisSpec { species: Some(p.species_id), ..neolithic() };
+            derive(seed, &spec, &cfg).ok().map(|d| (spec, d))
+        });
+        let Some((spec, d)) = found else { panic!("{seed:?} has no home for a one-sex species: pin a seed that has") };
+        assert_eq!((d.species, d.head_sex), (spec.species, Some(Sex::Female)));
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        assert_eq!(st.people.get(info.head.unwrap()).unwrap().core.sex, Some(Sex::Female));
+        let male = GenesisSpec { sex: Some(Sex::Male), ..spec };
+        match derive(seed, &male, &cfg) {
+            Err(GenesisError::Spec(e)) => assert!(e.contains("no body of the requested sex"), "{e}"),
+            Err(e) => panic!("not a spec error: {e}"),
+            Ok(d) => panic!("a male head: {:?}", d.head_sex),
+        }
+    }
+
     #[test]
     fn head_ages_fall_off_smoothly_from_the_youngest_to_the_oldest() {
         assert_eq!(head_age(0.0), HEAD_AGE_MIN);
@@ -1644,7 +2336,7 @@ mod tests {
 
     #[test]
     fn a_home_missing_from_the_map_lore_is_an_error() {
-        let lore = we_society::engine::MapLore::default();
+        let lore = MapLore::default();
         assert!(matches!(home_reasons(&lore, BARE_SITE), Err(GenesisError::Sim(_))));
         let mut lore = lore;
         lore.site_reasons.insert(BARE_SITE, vec![we_society::geo::Reason::Coast]);

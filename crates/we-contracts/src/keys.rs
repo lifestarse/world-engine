@@ -21,6 +21,8 @@ we_core::define_id!(
 we_core::define_id!(
     /// A species of a biosphere (life model).
     SpeciesId, "sp");
+/// The template human species. Ids derived for other species never collide with it.
+pub const HUMAN_SPECIES: SpeciesId = SpeciesId(1);
 /// RNG domain of the fauna species ids (`SpeciesId::of_fauna`).
 pub const FAUNA_SPECIES_DOMAIN: we_core::rng::Domain = we_core::rng::Domain("links.fauna.species_id");
 
@@ -30,7 +32,7 @@ impl SpeciesId {
     /// derived id at or below 1 is moved up by 2, as in `we_cosmos::life::species::species_id`.
     pub fn of_fauna(seed: we_core::id::WorldSeed, name: &str) -> SpeciesId {
         let id: SpeciesId = we_core::id::derive_id(we_core::rng::Stream::root(seed).domain(FAUNA_SPECIES_DOMAIN), name);
-        if id.0 <= 1 {
+        if id.0 <= HUMAN_SPECIES.0 {
             SpeciesId(id.0 + 2)
         } else {
             id

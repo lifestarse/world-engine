@@ -30,7 +30,7 @@ use we_acts_material::food::{self, FoodLabel, FoodState};
 use we_acts_material::land;
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
-use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
+use we_contracts::acts::{ActFrame, EntityFacts, RoleFill, SpeciesCaps};
 use we_contracts::effect::Effect;
 use we_contracts::items::Item;
 use we_contracts::keys::ClassId;
@@ -73,9 +73,9 @@ pub fn spoiled_from() -> f64 {
 /// The open state key the core rule "heat cookable" leaves on a thing (we-acts `rules.tsv`).
 const COOKED: &str = "cooked";
 
-/// The open state key the core rule "remove_substance sharp" (class `sharpen`) leaves on a whetted
-/// thing (we-acts `rules.tsv`).
-const SHARPENED: &str = "sharpened";
+/// The open state key of a whetted thing: the core rule "remove_substance sharp" (class `sharpen`,
+/// we-acts `rules.tsv`) and the mark `sharp` of `craft.sharpen` (residue.rs `whet`) both leave it.
+pub(super) const SHARPENED: &str = "sharpened";
 
 /// The food state of a food cooked through on the core path: no longer raw or underdone, doneness
 /// at least 1. It stays the same food with its other labels and its spoilage, since the core rule
@@ -213,6 +213,27 @@ fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
         Some(RoleFill::Entity(e)) => Some(e.clone()),
         _ => None,
     }
+}
+
+/// The abilities of a species under the keys the class tables of body care, trades and
+/// play/art/faith name in `species` (s12 3.2.1 and 3.4.1, s13 8.1), from its card. Those judges
+/// read missing abilities as a human's, so a known card is always passed on. Legs and
+/// lactation have no field in the card and are the human's, as the bodies of a running world are
+/// (gap `world.genesis.species_body`). The human card gives every ability these tables grant a human.
+pub(crate) fn abilities(sp: &SpeciesCaps) -> std::collections::BTreeSet<String> {
+    [
+        ("any", true),
+        ("legs", true),
+        ("lactation", true),
+        ("hands", sp.has_hands()),
+        ("mouth", sp.mouth),
+        ("speech", sp.speech),
+        ("voice", sp.speech),
+    ]
+    .into_iter()
+    .filter(|(_, has)| *has)
+    .map(|(k, _)| k.to_string())
+    .collect()
 }
 
 impl<S: EventStore> Engine<S> {
@@ -576,7 +597,7 @@ impl<S: EventStore> Engine<S> {
             t.wet = it.state == ItemState::Wet;
             t.owner = it.owner;
             t.grips = it.grips.max(1);
-            // Whetted (the core rule of `sharpen`): the craft engine lifts the caps of a sharp thing.
+            // Whetted (the core class `sharpen` or `craft.sharpen`): the craft engine lifts the caps of a sharp thing.
             if self.open_state(&t.id).is_some_and(|k| k.as_str() == SHARPENED) {
                 t.marks.insert("sharp".into());
             }
@@ -615,7 +636,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Typed facts of a body-care act (s12 3.2.1). The things the act needs are named in the
     /// body-care vocabulary ("cloth", "blade", "water"), which the item records do not carry:
-    /// `have` and the place props stay unknown (never forbidding), the rest comes from the body.
+    /// `have` and the place props stay unknown (never forbidding), the rest comes from the body
+    /// and the species card ([`abilities`]).
     pub(crate) fn body_care_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
         use we_acts_material::body_care::{self, BcFacts, BcFrame};
         let mut frame = BcFrame::new(cls);
@@ -623,6 +645,7 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("body_care.{cls}: not a class of the body-care table"));
         }
         let mut x = BcFacts::new(ActorId::Person(person));
+        x.caps = Some(abilities(&facts.species));
         x.flags = self.known_flags(person, facts);
         x.hands_free = Some(usable_hands(af, facts));
         x.visible = Some(Self::visible_of(facts));
@@ -637,9 +660,9 @@ impl<S: EventStore> Engine<S> {
         Ok(Typed::BodyCare { frame, facts: x })
     }
 
-    /// Typed facts of a trades act (s12 3.4.1): like body care, the body flags, the people at
-    /// the place and the roles; the trades vocabulary of tools, places and domains, rights and
-    /// consent stay unknown (never forbidding).
+    /// Typed facts of a trades act (s12 3.4.1): like body care, the abilities of the species, the
+    /// body flags, the people at the place and the roles; the trades vocabulary of tools, places
+    /// and domains, rights and consent stay unknown (never forbidding).
     pub(crate) fn trades_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
         use we_acts_material::trades::{self, TradesFacts};
         let mut roles = BTreeMap::new();
@@ -653,6 +676,7 @@ impl<S: EventStore> Engine<S> {
         };
         let me = ActorId::Person(person);
         let mut x = TradesFacts::new(me);
+        x.caps = Some(abilities(&facts.species));
         x.flags = self.known_flags(person, facts);
         x.hands_free = Some(usable_hands(af, facts));
         x.visible = Some(Self::visible_of(facts));
@@ -702,7 +726,7 @@ impl<S: EventStore> Engine<S> {
     /// upkeep). The world stages the field work it holds every fact for: plow, sow, plant,
     /// weed, reap and thresh. The actor from the body facts and capacities, his hands as the act can
     /// use them (`usable_hands`: a hand that holds the seed he names can sow it), the things held
-    /// and in reach from the item records (a broken one is no working tool, DECISIONS 30), the place
+    /// and in reach from the item records (a broken one is no working tool, DECISIONS 40), the place
     /// from the place graph (a field has soil, a room, a street or open water has none), the air
     /// (`act_air`), the rain and snow that fall on him there with the ground they make (snow, mud on
     /// soil; what lies there from before is not in the world) and the light. Threshing takes the
@@ -732,8 +756,8 @@ impl<S: EventStore> Engine<S> {
         a.asleep = b.asleep;
         a.hands = sp.hands;
         a.free_hands = usable_hands(af, facts);
-        // The grip of the reference adult (1.0, 40 kg) scaled by the body's strength.
-        a.grip = caps.strength.clamp(0.0, 1.0);
+        // The grip of the species (human 1.0) and the reference adult's 40 kg, scaled by the body's strength.
+        a.grip = (sp.grip * caps.strength).clamp(0.0, 1.0);
         a.grip_kg *= caps.strength.max(0.0);
         a.posture = b.posture.key().to_string();
         a.pain = b.pain.clamp(0.0, 1.0);
@@ -858,10 +882,14 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::control::{ControlMode, HKey};
+    use crate::dispatch::tests::native_model;
+    use std::sync::Arc;
+    use we_acts_material::{body_care, judge_typed, trades};
+    use we_acts_social::paf;
     use we_contracts::control::{EntityRef, Frame, Handle};
     use we_contracts::genesis::GenesisSpec;
     use we_contracts::items::ItemAt;
-    use we_contracts::keys::{ControllerId, SpecKey, StateKey};
+    use we_contracts::keys::{ControllerId, SpecKey, SpeciesId, StateKey};
     use we_contracts::scales::{ItemSize, PersonSlot};
     use we_core::id::{ItemId, WorldSeed};
     use we_core::record::MemStore;
@@ -1191,7 +1219,26 @@ mod tests {
         }
     }
 
-    /// DECISIONS 30 for the land family: a broken spade named as the tool does not plow, and the whole
+    /// The grip of the species reaches the land engine (s12 3.6.2 body gate, s11 3.4): plowing asks for a
+    /// grip of 0.5, so a species with a weaker one is refused, and one as strong as a human's is not.
+    #[test]
+    fn land_acts_are_judged_by_the_grip_of_the_species() {
+        use we_acts_material::land::{self, LandStore};
+        let (mut e, who, _, _) = on_field(85);
+        in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
+        let acts = Arc::clone(&e.acts);
+        let mut facts = e.act_facts(who, &acts.catalog);
+        assert_eq!(facts.species, we_acts::human_caps());
+        for (grip, want) in [(1.0, Ok(())), (0.4, Err("species_cannot".to_string()))] {
+            facts.species.grip = grip;
+            let Typed::Land { frame, facts: seen, .. } = e.land_typed(who, "plow", &act("land.plow", &[]), &facts, None).unwrap() else {
+                panic!("not a land act");
+            };
+            assert_eq!(land::judge(&frame, &seen, &LandStore::default()).map(|_| ()).map_err(|r| r.code), want, "grip {grip}");
+        }
+    }
+
+    /// DECISIONS 40 for the land family: a broken spade named as the tool does not plow, and the whole
     /// stick in the other hand does not take its place. Not named, it is passed over for the stick.
     #[test]
     fn a_named_broken_spade_does_not_plow() {
@@ -1582,6 +1629,68 @@ mod tests {
             let (ruling, blown) = staged(&mut e, cls);
             assert_eq!(ruling.unwrap_err().code, "things.no_tool", "{cls}");
             assert!(!blown, "{cls}");
+        }
+    }
+
+    /// Passing the human card on changes nothing for a human: every class of the three tables
+    /// has the species verdict it has with unknown abilities.
+    #[test]
+    fn the_human_card_has_every_ability_the_tables_grant_a_human() {
+        let human = abilities(&we_acts::human_caps());
+        for (k, c) in &body_care::data().classes {
+            assert_eq!(
+                body_care::species_ok(&c.species, Some(&human)),
+                body_care::species_ok(&c.species, None),
+                "body_care.{k}: {}",
+                c.species
+            );
+        }
+        for (k, c) in &trades::data().classes {
+            assert!(human.contains(&c.species), "trades.{k}: {}", c.species);
+        }
+        for c in paf::Caps::ALL {
+            assert!(human.contains(c.key()), "play_art_faith: {}", c.key());
+        }
+    }
+
+    /// The hands of a person's species reach the typed judges of body care and trades. Standing
+    /// guard is work for a species with hands (s12 3.4.1) that names no free hand in its needs, so only
+    /// the species card can refuse it: a body that cannot grip is refused, a human is not.
+    #[test]
+    fn body_care_and_trades_judge_a_native_by_its_own_hands() {
+        use we_contracts::scales::RefuseReason;
+        let model = native_model(&[(78, 0.4), (79, 0.12)]);
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        for (species, can) in [(None, true), (Some(SpeciesId(78)), true), (Some(SpeciesId(79)), false)] {
+            let mut e = Engine::genesis(WorldSeed(82), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+            e.or.model = Some(Arc::clone(&model));
+            let who = e.info().head.unwrap();
+            e.st.people.get_mut(who).unwrap().core.species = species;
+            // Washing the hands needs hands, sitting down needs none.
+            let acts = Arc::clone(&e.acts);
+            let facts = e.act_facts(who, &acts.catalog);
+            let refused = |cls: &str| {
+                let af = ActFrame {
+                    cls: ClassId::new(format!("body_care.{cls}").as_str()).unwrap(),
+                    lemma: None,
+                    roles: Default::default(),
+                    unbound: Vec::new(),
+                    source: we_contracts::scales::FrameSource::Free,
+                };
+                let typed = e.body_care_typed(who, cls, &af, &facts, None).unwrap();
+                judge_typed(&typed, None).err().map(|r| r.reason())
+            };
+            assert_eq!(refused("wash_hands") == Some(RefuseReason::SpeciesCannot), !can, "{species:?} washes the hands");
+            assert_eq!(refused("sit_down"), None, "{species:?} sits down");
+            // The same through the whole act pipeline.
+            let c = e.attach(who, ControlMode::External).unwrap();
+            let guard = Frame { class: ClassId::new("tr.stand_guard").unwrap(), roles: Default::default(), amount: None };
+            e.dispatch_free_in(c, who, &guard, None);
+            let row = e.st.acts.log.last().unwrap();
+            assert_eq!((row.class.as_str(), row.family.as_str()), ("tr.stand_guard", "trades"));
+            let want = (!can).then_some(RefuseReason::SpeciesCannot);
+            assert_eq!(row.refusal.as_ref().map(|r| r.reason), want, "{species:?} stands guard: gaps {:?}", e.st.gaps);
         }
     }
 }

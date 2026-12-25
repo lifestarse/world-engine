@@ -204,7 +204,7 @@ pub struct ElFacts {
     pub load_ok: bool,
     pub hand_factor: f64,
     pub fuel_wet: bool,
-    /// An unlit stack that can burn lies at the place: a kindle lights it without new fuel (DECISIONS 33).
+    /// An unlit stack that can burn lies at the place: a kindle lights it without new fuel (DECISIONS 45).
     pub laid_fuel: bool,
     pub winded: bool,
     pub step_s: f64,
@@ -589,7 +589,7 @@ fn taken<'a>(fr: &ElFrame, f: &'a ElFacts, role: &str) -> Option<&'a ElItem> {
 }
 
 /// Whether the things of the bound frame will do for the act; Err(reason) for one the port could not use. A
-/// named thing is never replaced by another ('bind'), so the act is refused (DECISIONS 33). The needs ask only
+/// named thing is never replaced by another ('bind'), so the act is refused (DECISIONS 45). The needs ask only
 /// whether there is such a thing at all.
 fn fit(c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Result<(), &'static str> {
     let ok = |b: bool, r: &'static str| if b { Ok(()) } else { Err(r) };

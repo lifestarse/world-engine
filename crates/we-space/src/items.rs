@@ -43,6 +43,11 @@ pub fn mass_of(spec: &str) -> Option<(f64, ItemSize)> {
     MASS_TABLE.iter().find(|(k, _, _)| *k == spec).map(|(_, m, s)| (*m, *s))
 }
 
+/// Mass a thing puts on the one who carries it, kg: its own plus the soaked water of a wet one.
+pub fn load_kg(i: &Item) -> f64 {
+    i.mass_kg + if i.state == ItemState::Wet { i.soak.unwrap_or(0.0) } else { 0.0 }
+}
+
 pub fn capacity_l(spec: &str) -> Option<f64> {
     CAPACITY_L.iter().find(|(k, _)| *k == spec).map(|(_, v)| *v)
 }
@@ -178,7 +183,7 @@ impl ItemRegistry {
     }
     /// Mass carried, kg: sum of masses plus soaked water of wet items.
     pub fn carried_kg(&self, a: ActorId) -> f64 {
-        self.on(a).iter().map(|i| i.mass_kg + if i.state == ItemState::Wet { i.soak.unwrap_or(0.0) } else { 0.0 }).sum()
+        self.on(a).into_iter().map(load_kg).sum()
     }
     /// Hands in use: sum of grips of items in hand.
     pub fn hands_used(&self, a: ActorId) -> u8 {

@@ -6,20 +6,23 @@
 //! their mass and food state, numeric patches, social qualifications, deferred processes). The
 //! world routes it through `we_acts_material::route::ResidueRouter` into a sink and applies
 //! every row to the store that owns it: contract effects through `we_sim::apply_effects`,
-//! item masses and removals on the item registry, food states in `ActsExt.food`. The element port
-//! calls (fire, water, earthworks, shelter) are served by `super::elements::WorldPorts` over
-//! `ActsExt.elements`; a call that fails is the gap `world.acts.port`. A row whose
-//! owner has no store in the world yet (food poisoning, creature records,
-//! symbolic body states, a port nobody serves) is not dropped silently: it is recorded as the gap
-//! `world.acts.residue`. A row on a thing that is no longer there (others may have used it up since
-//! the act was staged) is the gap `world.acts.late`, and so is all that act would have got out of
-//! it (`Engine::rows_left`). A negative need is what the act took out of a body (the effort of land
-//! work), not a meal or a drink: the world has no charge for it yet, so it is the gap
-//! `world.acts.residue` (`body:need:kcal:spent`). A staged act its family engine could not resolve is the gap
-//! `world.acts.unresolved` with the reason. The mood rows of one act go to the mind as one batch
-//! under the name of the act, so each person moved keeps one memory of it (s07 3.3), as in `super::social`. A
-//! symbolic mood row of the body-care table ("improve") takes the size `fx_mood` gives its step;
-//! one without a decided size ("calm", "improve_if_welcome") stays a gap.
+//! item masses and removals on the item registry, food states in `ActsExt.food`, the craft mark
+//! `sharp` in the open state of the thing (`SHARPENED`). The element port calls (fire, water,
+//! earthworks, shelter) are served by `super::elements::WorldPorts` over `ActsExt.elements`; a call
+//! that fails is the gap `world.acts.port`. A row whose owner has no store in the world yet (food
+//! poisoning, creature records, symbolic body states, the other craft marks, a port nobody serves) is
+//! not dropped silently: it is recorded as the gap `world.acts.residue`. So is the work a family engine
+//! left undone (a chained trades step, a delegated act); that gap names the class and what is missing.
+//! A row on a thing that is no longer there (others may have used it up since the act was staged) is
+//! the gap `world.acts.late`, and so is all that act would have got out of it (`Engine::rows_left`).
+//! A held food state was planned on the food as it was when the act started, so only what the act
+//! changes of it lands on the food of now (`Engine::land_food`). A negative need is what the act took
+//! out of a body (the effort of land work), not a meal or a drink: the world has no charge for it yet,
+//! so it is the gap `world.acts.residue` (`body:need:kcal:spent`). A staged act its family engine could
+//! not resolve is the gap `world.acts.unresolved` with the reason. The mood rows of one act go to the
+//! mind as one batch under the name of the act, so each person moved keeps one memory of it (s07 3.3),
+//! as in `super::social`. A symbolic mood row of the body-care table ("improve") takes the size
+//! `fx_mood` gives its step; one without a decided size ("calm", "improve_if_welcome") stays a gap.
 //!
 //! The typed-only effects of the pipeline itself (the variants of `AttemptReport.effects`, and of
 //! `ProcessReport.effects` of a long act, that the contract `Effect` has no lowering for) are routed
@@ -28,6 +31,7 @@
 //! through `Engine::settle_long_act` and `route_late`.
 use super::elements::{port_calls, ElementStore, WorldPorts};
 use super::social::fx_mood;
+use super::typed::SHARPENED;
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,19 +40,23 @@ use we_acts::prim::BodyNeed;
 use we_acts::ActEffect;
 use we_acts_material::common::{ent_key, MadeThing, MatEffect, NeedKind};
 use we_acts_material::elements::{ElementPort, PortCall, PortReply};
-use we_acts_material::food::{self, FoodState, SpoilLevel};
+use we_acts_material::food::{self, FoodLabel, FoodState, SpoilLevel};
 use we_acts_material::family::Residue;
 use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
+use we_acts_material::typed::{DELEGATED, REF_STEP};
 use we_acts_social::contract::effect_source;
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, FactRef, KnowSource, ThingSpec};
-use we_contracts::keys::{ClassId, FactId, SpecKey};
+use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey};
 use we_contracts::scales::{ItemKind, ItemSize, ItemState, MemorySource, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
 use we_core::record::EventStore;
 use we_core::time::Instant;
 use we_mind::EffectSource;
+
+/// The mark `craft.sharpen` leaves on a blade (s12 3.3.2), as the craft engine names it.
+const MARK_SHARP: &str = "mark:sharp";
 
 /// \[NEW\] World-side state of the act families that the contract records cannot carry
 /// (requests/we-acts-material.md 5: `Item` and `EntityFacts` have no food fields). Part of
@@ -62,6 +70,10 @@ pub struct ActsExt {
     /// waiting for their due second.
     #[serde(default, skip_serializing_if = "router_idle")]
     pub router: ResidueRouter,
+    /// The food states the held `FoodSet` rows of the router were planned from, by the number of the
+    /// act (`Residue.seq`) and the food: such a row changes the food by its difference from this one.
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    pub planned_from: BTreeMap<(u64, ItemId), FoodState>,
     /// The going long acts staged on a material family: their residue makes the things, so
     /// the contract of their end must not make them again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -77,7 +89,14 @@ fn router_idle(r: &ResidueRouter) -> bool {
 
 impl ActsExt {
     pub fn is_empty(&self) -> bool {
-        self.food.is_empty() && self.router.queue.is_empty() && self.staged_procs.is_empty() && self.elements.is_empty()
+        self.food.is_empty() && self.router.queue.is_empty() && self.planned_from.is_empty() && self.staged_procs.is_empty() && self.elements.is_empty()
+    }
+
+    /// Forgets the planned-from states of the acts that have nothing in the router any more (landed,
+    /// or cancelled with their work).
+    fn forget_landed(&mut self) {
+        let waiting: BTreeSet<u64> = self.router.queue.iter().map(|d| d.seq).collect();
+        self.planned_from.retain(|(seq, _), _| waiting.contains(seq));
     }
 }
 
@@ -110,19 +129,23 @@ pub(crate) struct Row {
     pub seq: u64,
     pub class: ClassId,
     pub actor: ActorId,
+    /// It waited in the router: planned when its act started, applied now.
+    pub held: bool,
     pub effect: MatEffect,
 }
 
 /// The sink of the residue router: rows and the replies of the served port calls, in routing order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WorldSink {
+    /// The rows come out of the router's queue (`Row.held`).
+    pub held: bool,
     pub rows: Vec<Row>,
     pub replies: Vec<(PortCall, PortReply)>,
 }
 
 impl ResidueSink for WorldSink {
     fn apply(&mut self, owner: Owner, seq: u64, actor: ActorId, class: &ClassId, effect: &MatEffect) {
-        self.rows.push(Row { owner, seq, class: class.clone(), actor, effect: effect.clone() });
+        self.rows.push(Row { owner, seq, class: class.clone(), actor, held: self.held, effect: effect.clone() });
     }
     fn port_reply(&mut self, _seq: u64, call: &PortCall, reply: &PortReply) {
         self.replies.push((call.clone(), reply.clone()));
@@ -141,6 +164,39 @@ fn item_of(e: &TargetRef) -> Option<ItemId> {
         TargetRef::Item(i) => Some(*i),
         _ => None,
     }
+}
+
+/// The foods whose state the held rows of an act set (the `FoodSet` rows inside its processes).
+fn held_foods(effects: &[MatEffect], held: bool, out: &mut BTreeSet<ItemId>) {
+    for e in effects {
+        match e {
+            MatEffect::Process { then, .. } => held_foods(then, true, out),
+            MatEffect::FoodSet { thing, .. } if held => out.extend(item_of(thing)),
+            _ => {}
+        }
+    }
+}
+
+/// The food state `now` after an act that was planned to turn `from` into `to`: the labels it
+/// adds and removes and what it adds to the shares. What others did to the food since it was planned
+/// stays: spoilage never goes back, and food cooked in between is neither raw nor underdone.
+fn rebased(now: &FoodState, from: &FoodState, to: &FoodState) -> FoodState {
+    // Drying and fermenting go up to a whole, so two such acts do not add up.
+    let share = |now: f64, from: f64, to: f64| if to > from { now.max(to) } else { now };
+    let mut s = now.clone();
+    s.labels.retain(|l| to.has(*l) || !from.has(*l));
+    s.labels.extend(to.labels.difference(&from.labels));
+    s.spoil += (to.spoil - from.spoil).max(0.0);
+    s.cook += (to.cook - from.cook).max(0.0);
+    s.dry = share(now.dry, from.dry, to.dry);
+    s.ferm = share(now.ferm, from.ferm, to.ferm);
+    let cooked_since = now.has(FoodLabel::Cooked) && !from.has(FoodLabel::Cooked);
+    if cooked_since || (s.has(FoodLabel::Under) && s.cook >= 1.0) {
+        s.labels.remove(&FoodLabel::Raw);
+        s.labels.remove(&FoodLabel::Under);
+        s.labels.insert(FoodLabel::Cooked);
+    }
+    s
 }
 
 /// The mood effect of a family row; None = no mood row, one of a being that is not a person, or
@@ -278,7 +334,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Keeps the item state in step with a food state: spoiled or rotten food is `Broken`, and food
     /// that is not (the bad part was cut off) is `Whole` again; `food_of` reads a broken food as
-    /// spoiled. False = there is no such item (any more), and nothing was set.
+    /// spoiled. Only an act done at once makes food whole again: a held one lands on the spoilage of
+    /// now (`land_food`). False = there is no such item (any more), and nothing was set.
     #[must_use]
     fn set_food_state(&mut self, id: ItemId, state: FoodState) -> bool {
         let Some(it) = self.st.items.get_mut(id) else { return false };
@@ -290,6 +347,51 @@ impl<S: EventStore> Engine<S> {
         }
         self.acts_ext.food.insert(id, state);
         true
+    }
+
+    /// Routes the residue of an act: its rows go to the sink, at once or when they are due. The food
+    /// state each held `FoodSet` row was planned from is kept until it lands: the one an earlier row
+    /// of the same act sets at once, else the one the food has now. `port` serves the element port calls
+    /// that run at once.
+    fn route_act(&mut self, r: &Residue, now_s: f64, port: Option<&mut dyn ElementPort>, sink: &mut WorldSink) {
+        let mut foods = BTreeSet::new();
+        held_foods(&r.effects, false, &mut foods);
+        for id in foods {
+            let set_now = r.effects.iter().rev().find_map(|e| match e {
+                MatEffect::FoodSet { thing, state } if item_of(thing) == Some(id) => Some(state.clone()),
+                _ => None,
+            });
+            let from = set_now.or_else(|| self.st.items.get(id).and_then(|it| self.food_of(it)));
+            if let Some(from) = from {
+                self.acts_ext.planned_from.insert((r.seq, id), from);
+            }
+        }
+        self.acts_ext.router.route(r, now_s, port, sink);
+    }
+
+    /// The food state a row leaves on a food. One of an act done at once is the state itself. A held
+    /// one was planned on the food as it was when the act started, and others may have cooked, cut or
+    /// spoiled it since: only what the act changes is applied to the food of now (`rebased`). The next
+    /// held row of the same act was planned on the state this one planned.
+    fn land_food(&mut self, row: &Row, id: ItemId, state: &FoodState) {
+        let Some(it) = self.st.items.get(id) else {
+            self.late(row);
+            return;
+        };
+        let landed = if row.held {
+            let now = self.food_of(it);
+            let from = self.acts_ext.planned_from.insert((row.seq, id), state.clone());
+            let (Some(now), Some(from)) = (now, from) else {
+                self.gap("world.acts.residue", format!("{}: no food state it was planned from", mat_kind(&row.effect)));
+                return;
+            };
+            rebased(&now, &from, state)
+        } else {
+            state.clone()
+        };
+        if !self.set_food_state(id, landed) {
+            self.late(row);
+        }
     }
 
     /// The mass left of an item; with less than `MASS_EPS_KG` left it is gone. False = there is
@@ -308,7 +410,10 @@ impl<S: EventStore> Engine<S> {
     /// A row with nothing left to act on, as the gap `world.acts.late`.
     fn late(&mut self, row: &Row) {
         let on = match &row.effect {
-            MatEffect::Consumed { thing, .. } | MatEffect::FoodSet { thing, .. } | MatEffect::Num { entity: thing, .. } => format!(":{}", ent_key(thing)),
+            MatEffect::Consumed { thing, .. }
+            | MatEffect::FoodSet { thing, .. }
+            | MatEffect::Num { entity: thing, .. }
+            | MatEffect::State { entity: thing, .. } => format!(":{}", ent_key(thing)),
             MatEffect::Made(m) => format!(":{}", m.spec),
             _ => String::new(),
         };
@@ -319,6 +424,23 @@ impl<S: EventStore> Engine<S> {
         self.st.remove_item(id);
         self.acts_ext.food.remove(&id);
         self.acts_ext.elements.water.remove(&id);
+    }
+
+    /// The mark `sharp` of a whetted thing, as the open state the craft engine reads back
+    /// (`SHARPENED`). The contract of the act came before its residue and left the state of its last
+    /// step there (`exert_force`: "moved"); a thing has one open state, and the whetting is what the
+    /// act was for.
+    fn whet(&mut self, row: &Row, id: ItemId, at: Instant) {
+        if self.st.items.get(id).is_none() {
+            self.late(row);
+            return;
+        }
+        match StateKey::new(SHARPENED) {
+            Ok(to) => {
+                self.apply_one(Effect::EntityState { entity: TargetRef::Item(id), from: None, to }, at);
+            }
+            Err(e) => self.gap("world.acts.residue", format!("{MARK_SHARP}: {e}")),
+        }
     }
 
     /// A thing a family act made: `count` items of `kg` each at the place the family names,
@@ -456,11 +578,7 @@ impl<S: EventStore> Engine<S> {
                 },
                 MatEffect::Made(m) => self.make_thing(row.actor, m, at),
                 MatEffect::FoodSet { thing, state } => match item_of(thing) {
-                    Some(id) => {
-                        if !self.set_food_state(id, state.clone()) {
-                            self.late(row);
-                        }
-                    }
+                    Some(id) => self.land_food(row, id, state),
                     None => self.gap("world.acts.residue", unrouted(&row.effect)),
                 },
                 MatEffect::Num { entity, key, value } => match (item_of(entity), key.as_str()) {
@@ -489,6 +607,10 @@ impl<S: EventStore> Engine<S> {
                     }
                     (_, k) => self.gap("world.acts.residue", format!("{}:{k}", unrouted(&row.effect))),
                 },
+                MatEffect::State { entity, key, .. } if key == MARK_SHARP => match item_of(entity) {
+                    Some(id) => self.whet(row, id, at),
+                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
+                },
                 MatEffect::Qual(q) => {
                     let victim = q.victim.as_ref().and_then(person_of);
                     match (q.offence, q.actor.person()) {
@@ -498,6 +620,10 @@ impl<S: EventStore> Engine<S> {
                         // A qualification with no law key is a label, not an offence.
                         _ => {}
                     }
+                }
+                // Work the family engine left to the world, which has no runner for it yet.
+                MatEffect::Symbolic { what, key, delta, .. } if [REF_STEP, DELEGATED].contains(&what.as_str()) => {
+                    self.gap("world.acts.residue", format!("{delta}:{what}:{key}"));
                 }
                 // Owners the world has no store for yet (see the module doc), moods `mood_of` has no
                 // effect for, and calls of a port nobody serves.
@@ -521,7 +647,7 @@ impl<S: EventStore> Engine<S> {
     /// After the attempt: the residue of a staged act goes to its owners, and the typed-only
     /// effects of the pipeline are routed. An act the scene turned into a process keeps its
     /// residue until its work time has passed (attended: leaving the work drops it, but for land work,
-    /// DECISIONS 35).
+    /// DECISIONS 47).
     pub(crate) fn settle_act(
         &mut self,
         reg: &super::FamilyRegistry,
@@ -571,7 +697,7 @@ impl<S: EventStore> Engine<S> {
         let mut sink = WorldSink::default();
         for r in residues {
             let port = ports.as_mut().map(|p| p as &mut dyn ElementPort);
-            self.acts_ext.router.route(r, clock_s(at), port, &mut sink);
+            self.route_act(r, clock_s(at), port, &mut sink);
         }
         self.land(ports, sink, at);
     }
@@ -598,19 +724,19 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn residue_due(&mut self) {
         let now = self.st.now;
         let now_s = clock_s(now);
-        if self.acts_ext.router.next_due().is_none_or(|d| d > now_s) {
-            return;
+        if self.acts_ext.router.next_due().is_some_and(|d| d <= now_s) {
+            let mut calls = Vec::new();
+            for d in self.acts_ext.router.queue.iter().filter(|d| d.due_s <= now_s) {
+                // A process inside a due one may be due as well.
+                port_calls(&d.effects, true, &mut calls);
+            }
+            let mut ports = self.element_ports(&calls, now);
+            let mut sink = WorldSink { held: true, ..WorldSink::default() };
+            let port = ports.as_mut().map(|p| p as &mut dyn ElementPort);
+            self.acts_ext.router.due(now_s, port, &mut sink);
+            self.with_open_gear(|e| e.land(ports, sink, now));
         }
-        let mut calls = Vec::new();
-        for d in self.acts_ext.router.queue.iter().filter(|d| d.due_s <= now_s) {
-            // A process inside a due one may be due as well.
-            port_calls(&d.effects, true, &mut calls);
-        }
-        let mut ports = self.element_ports(&calls, now);
-        let mut sink = WorldSink::default();
-        let port = ports.as_mut().map(|p| p as &mut dyn ElementPort);
-        self.acts_ext.router.due(now_s, port, &mut sink);
-        self.with_open_gear(|e| e.land(ports, sink, now));
+        self.acts_ext.forget_landed();
     }
 
     /// Routes the typed-only effects of an attempt (those `we_acts::lower` has no contract
@@ -633,7 +759,7 @@ impl<S: EventStore> Engine<S> {
                 ActEffect::Learn { who: ActorId::Person(p), about } => {
                     let key = match about {
                         KnowRef::Topic(t) => fact_key(t),
-                        KnowRef::Entity(e) => fact_key(&format!("acts.known.{}", we_acts_material::common::ent_key(e))),
+                        KnowRef::Entity(e) => fact_key(&format!("acts.known.{}", e.fact_word())),
                     };
                     match key {
                         Some(fact) => {
@@ -692,10 +818,9 @@ mod tests {
     use crate::config::EngineConfig;
     use we_acts_material::body_care;
     use we_acts_material::common::NoDice;
-    use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame, FoodLabel, FoodThing, Where};
+    use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
     use we_contracts::genesis::GenesisSpec;
     use we_contracts::items::ItemAt;
-    use we_contracts::keys::StateKey;
     use we_contracts::scales::{PersonSlot, Role};
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
@@ -725,7 +850,8 @@ mod tests {
     /// The rows the body-care table gives a full success of `class`.
     fn care_rows(class: &str, who: PersonId, patient: Option<PersonId>) -> Vec<MatEffect> {
         let roles: BTreeMap<String, TargetRef> = patient.map(|p| ("patient".to_string(), TargetRef::Actor(ActorId::Person(p)))).into_iter().collect();
-        body_care::effects_of(&body_care::data().classes[class].fx["full"], &roles, ActorId::Person(who))
+        let c = &body_care::data().classes[format!("body_care.{class}").as_str()];
+        body_care::effects_of(&c.fx["full"], &roles, ActorId::Person(who))
     }
 
     /// Pleasure and arousal now.
@@ -1043,7 +1169,7 @@ mod tests {
             assert!(meal.iter().any(|x| matches!(x, MatEffect::Consumed { .. })), "{meal:?}");
             apply(&mut e, p, "food.eat", held(meal));
         }
-        let ate = |e: &Engine<MemStore>, p: PersonId| e.st.people.get(p).unwrap().ext.ate_kcal;
+        let ate = |e: &Engine<MemStore>, p: PersonId| e.st.people.get(p).unwrap().body.as_ref().unwrap().needs.reserves.gut_kcal;
         let (ate1, ate2) = (ate(&e, first), ate(&e, who));
         let (mood2, known2) = (mood(&e, who), memories(&e, who));
         e.residue_due();
@@ -1132,6 +1258,240 @@ mod tests {
         let it = e.st.items.get(bread).unwrap();
         assert_eq!(it.state, ItemState::Whole);
         assert_eq!(e.food_of(it).map(|s| s.spoil), Some(0.5));
+    }
+
+    /// A tool in the hand of `who`.
+    fn tool(e: &mut Engine<MemStore>, who: PersonId, spec: &str, kg: f64) -> ItemId {
+        let me = ActorId::Person(who);
+        let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        e.st.items.create(&mut e.st.ids, ItemKind::Tool, SpecKey::new(spec).unwrap(), kg, ItemSize::Small, at, Some(me))
+    }
+
+    fn state_change(id: ItemId, key: &str) -> Effect {
+        Effect::EntityState { entity: TargetRef::Item(id), from: None, to: StateKey::new(key).unwrap() }
+    }
+
+    fn open_state(e: &Engine<MemStore>, id: ItemId) -> Option<&str> {
+        e.st.entity_states.get(&TargetRef::Item(id)).map(|k| k.as_str())
+    }
+
+    /// REQ-ACTS-MAT-5: a knife whetted with `craft.sharpen` has the edge of a sharp one in the craft
+    /// engine (s12 3.3.2: caps x1.15), whether it was plain or whetted before. The core plan of the act
+    /// ends with the state "moved", which must not be what is left of it.
+    #[test]
+    fn craft_sharpen_sharpens_a_plain_and_a_whetted_knife() {
+        use crate::control::{ControlMode, HKey};
+        use we_acts_material::Typed;
+        use we_contracts::acts::{ActFrame, RoleFill};
+        use we_contracts::control::{EntityRef, Frame, Handle};
+        use we_core::scale::SkillId;
+        for (seed, whetted) in [(105, false), (106, true)] {
+            let (mut e, who) = bare(seed);
+            let me = ActorId::Person(who);
+            let c = e.attach(who, ControlMode::External).unwrap();
+            let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+            for id in carried {
+                e.st.remove_item(id).unwrap();
+            }
+            // A practised hand; the roll may still fail.
+            e.st.people.get_mut(who).unwrap().mind.learned.insert(SkillId::CRAFT, 90);
+            let stone = tool(&mut e, who, "whetstone", 0.3);
+            // The core step `wet` needs water: at hand, in the bag.
+            let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("water").unwrap(), 1.0, ItemSize::Small, bag, Some(me));
+            let edge = |e: &mut Engine<MemStore>, knife: ItemId| {
+                let af = ActFrame {
+                    cls: ClassId::new("craft.sharpen").unwrap(),
+                    lemma: None,
+                    roles: [(Role::Patient, knife), (Role::Instrument, stone)].into_iter().map(|(r, id)| (r, RoleFill::Entity(TargetRef::Item(id)))).collect(),
+                    unbound: Vec::new(),
+                    source: we_contracts::scales::FrameSource::Free,
+                };
+                let acts = std::sync::Arc::clone(&e.acts);
+                let facts = e.act_facts(who, &acts.catalog);
+                let Typed::Craft { facts, .. } = e.craft_typed(who, "sharpen", &af, &facts).unwrap() else { panic!("not a craft act") };
+                facts.thing(&TargetRef::Item(knife)).unwrap().cap("edge").unwrap()
+            };
+            let mut tries = 0;
+            let knife = loop {
+                // A new knife for each try: a botched one breaks it.
+                let knife = tool(&mut e, who, "knife", 0.15);
+                if whetted {
+                    let now = e.st.now;
+                    assert!(e.apply_one(state_change(knife, SHARPENED), now), "{:?}", e.st.gaps);
+                }
+                let before = if whetted { 1.15 } else { 1.0 };
+                let cap = edge(&mut e, knife);
+                assert!((cap - before).abs() < 1e-9, "whetted {whetted}: cap {cap} before the act");
+                let s = e.sessions.get_mut(&c).unwrap();
+                let frame = Frame {
+                    class: ClassId::new("craft.sharpen").unwrap(),
+                    roles: [(Role::Patient, knife), (Role::Instrument, stone)].into_iter().map(|(r, id)| (r, EntityRef::Thing(Handle(s.handle(HKey::Item(id)))))).collect(),
+                    amount: None,
+                };
+                let r = e.dispatch_free_in(c, who, &frame, None);
+                let log = e.st.acts.log.last().unwrap();
+                assert!(log.ok && log.refusal.is_none(), "{log:?}");
+                if r.done {
+                    break knife;
+                }
+                e.st.remove_item(knife).unwrap();
+                tries += 1;
+                assert!(tries < 20, "no whetting succeeded: {:?}", e.st.acts.log.last());
+            };
+            let failed: Vec<&str> = e.st.gaps.seen().map(|(k, _)| k.as_str()).filter(|k| ["world.acts.typed", "world.dispatch.effects", "world.acts.residue.apply"].contains(k)).collect();
+            assert!(failed.is_empty(), "staged and applied: {:?}", e.st.gaps);
+            assert_eq!(open_state(&e, knife), Some(SHARPENED), "whetted {whetted}");
+            let cap = edge(&mut e, knife);
+            assert!((cap - 1.15).abs() < 1e-9, "whetted {whetted}: cap {cap} after the act");
+        }
+    }
+
+    /// The mark of a long whetting lands at its end on the state its contract left. A knife that is
+    /// gone by then is reported, and a mark the world has no store for changes nothing and is a gap.
+    #[test]
+    fn the_mark_of_a_long_whetting_lands_at_its_end() {
+        let (mut e, who) = bare(107);
+        let (knife, lost) = (tool(&mut e, who, "knife", 0.15), tool(&mut e, who, "knife", 0.15));
+        let mark = |id: ItemId, key: &str| MatEffect::State { entity: TargetRef::Item(id), key: key.into(), value: "plain".into() };
+        for id in [knife, lost] {
+            apply(&mut e, who, "craft.sharpen", held(vec![mark(id, MARK_SHARP)]));
+        }
+        let now = e.st.now;
+        assert!(e.apply_one(state_change(knife, "moved"), now), "{:?}", e.st.gaps);
+        e.remove_item(lost);
+        e.residue_due();
+        assert_eq!(open_state(&e, knife), Some(SHARPENED));
+        assert_eq!(open_state(&e, lost), None);
+        assert_eq!(late(&e), BTreeSet::from([format!("craft.sharpen:state:{}", ent_key(&TargetRef::Item(lost)))]));
+        assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+
+        apply(&mut e, who, "craft.polish", vec![mark(knife, "mark:polished")]);
+        assert_eq!(open_state(&e, knife), Some(SHARPENED));
+        assert!(matches!(gaps(&e).as_slice(), [g] if g.ends_with(":state")), "{:?}", e.st.gaps);
+    }
+
+    /// Raw meat in the hand of `who`.
+    fn meat(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
+        let me = ActorId::Person(who);
+        let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("meat").unwrap(), 0.5, ItemSize::Small, at, Some(me))
+    }
+
+    fn food_now(e: &Engine<MemStore>, id: ItemId) -> FoodState {
+        e.food_of(e.st.items.get(id).unwrap()).unwrap()
+    }
+
+    /// `who` puts the food in the cold: the rows are the food engine's own, and the chilled state
+    /// waits for the passive time.
+    fn chill(e: &mut Engine<MemStore>, who: PersonId, id: ItemId) {
+        let mut facts = FoodFacts::new(FoodActor::human(ActorId::Person(who)));
+        facts.place.cold = true;
+        facts.things.push(FoodThing::food(TargetRef::Item(id), food_now(e, id), Where::Hand, 0.5));
+        let v = food::judge(&FoodFrame::new("chill").with(Role::Patient, TargetRef::Item(id)), &facts).unwrap();
+        let before = food_now(e, id);
+        apply(e, who, "food.chill", food::outcome(&v, None, &facts, &NoDice).effects);
+        assert_eq!((e.acts_ext.router.pending(), food_now(e, id)), (1, before), "the chilling waits");
+    }
+
+    /// The passive time of every held row is over.
+    fn all_land(e: &mut Engine<MemStore>) {
+        while let Some(due) = e.acts_ext.router.next_due() {
+            e.st.now = due_instant(due);
+            e.residue_due();
+        }
+        assert!(e.acts_ext.planned_from.is_empty(), "{:?}", e.acts_ext.planned_from);
+        assert!(late(e).is_empty() && gaps(e).is_empty(), "{:?}", e.st.gaps);
+    }
+
+    /// Meat put in the cold and spoiled before it was chilled stays spoiled: chilling does not
+    /// make it fresh again, it is spoiled and chilled.
+    #[test]
+    fn food_spoiled_while_it_chills_stays_spoiled() {
+        let (mut e, who) = bare(103);
+        let id = meat(&mut e, who);
+        chill(&mut e, who, id);
+        let now = e.st.now;
+        assert!(e.apply_one(Effect::ItemState { item: id, from: None, to: ItemState::Broken }, now), "{:?}", e.st.gaps);
+        let mut want = food_now(&e, id);
+        assert!(food::food_level(&want) >= SpoilLevel::Spoiled, "{want:?}");
+        all_land(&mut e);
+        want.labels.insert(FoodLabel::Chilled);
+        assert_eq!(food_now(&e, id), want);
+        assert_eq!(e.st.items.get(id).unwrap().state, ItemState::Broken);
+    }
+
+    /// Meat put in the cold and cooked before it was chilled is cooked and chilled, not raw again.
+    #[test]
+    fn food_cooked_while_it_chills_stays_cooked() {
+        let (mut e, who) = bare(104);
+        let id = meat(&mut e, who);
+        chill(&mut e, who, id);
+        let now = e.st.now;
+        let cooked = Effect::EntityState { entity: TargetRef::Item(id), from: None, to: StateKey::new("cooked").unwrap() };
+        e.apply_act_contract(&[cooked], false, now, "t.contract");
+        let mut want = food_now(&e, id);
+        assert!(want.has(FoodLabel::Cooked) && !want.has(FoodLabel::Raw), "{want:?}");
+        all_land(&mut e);
+        want.labels.insert(FoodLabel::Chilled);
+        assert_eq!(food_now(&e, id), want);
+    }
+
+    /// An act that sets a food state at once and another later (fermenting, then fermented) plans the
+    /// second on the first: its label goes away again, and the cut made in between stays.
+    #[test]
+    fn a_later_food_state_of_an_act_follows_its_first() {
+        for long in [false, true] {
+            let (mut e, who) = bare(105);
+            let id = meat(&mut e, who);
+            let raw = food_now(&e, id);
+            let set = |state: &FoodState| MatEffect::FoodSet { thing: TargetRef::Item(id), state: state.clone() };
+            let mut first = raw.clone();
+            first.labels.insert(FoodLabel::Fermenting);
+            let mut last = raw.clone();
+            last.labels.insert(FoodLabel::Fermented);
+            last.ferm = 1.0;
+            let after = |left_s: f64, then: Vec<MatEffect>| MatEffect::Process { left_s, attend: false, then };
+            let mut rows = vec![set(&first), after(600.0, vec![set(&last)])];
+            if long {
+                // The work itself took time too: both rows are held, one inside the other.
+                rows = vec![after(60.0, rows)];
+            }
+            apply(&mut e, who, "food.ferment", rows);
+            if long {
+                assert_eq!(food_now(&e, id), raw);
+                e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
+                e.residue_due();
+            }
+            assert_eq!(food_now(&e, id), first, "long {long}");
+            let mut cut = first.clone();
+            cut.labels.insert(FoodLabel::Sliced);
+            assert!(e.set_food_state(id, cut));
+            all_land(&mut e);
+            last.labels.insert(FoodLabel::Sliced);
+            assert_eq!(food_now(&e, id), last, "long {long}");
+        }
+    }
+
+    /// Two part cookings planned on the same raw food add up to cooked food; spoilage only grows, and
+    /// a share an act does not change is the one of now.
+    #[test]
+    fn a_food_change_is_rebased_on_the_food_of_now() {
+        let raw = food::new_state("meat", &[], 0.0);
+        let half = food::cook_apply(&raw, food::CookMethod::Roast, 0.6).state;
+        let done = rebased(&half, &raw, &half);
+        assert!(done.has(FoodLabel::Cooked) && !done.has(FoodLabel::Under) && !done.has(FoodLabel::Raw), "{done:?}");
+        assert!((done.cook - 1.2).abs() < 1e-9);
+        assert_eq!(rebased(&raw, &raw, &half), half, "nothing happened in between");
+
+        let mut now = raw.clone();
+        (now.spoil, now.dry, now.ferm) = (0.7, 0.4, 0.3);
+        let mut dried = raw.clone();
+        (dried.spoil, dried.dry) = (0.2, 1.0);
+        let s = rebased(&now, &raw, &dried);
+        assert!((s.spoil - 0.9).abs() < 1e-9);
+        assert_eq!((s.dry, s.ferm), (1.0, 0.3));
+        assert_eq!(rebased(&now, &dried, &raw), now, "nothing is taken back");
     }
 
     /// A staged act its family engine cannot resolve is a gap with the reason, once.

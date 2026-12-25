@@ -20,7 +20,7 @@ the same wave can be built in parallel.
 | 2 | `we-environ` | Environment at a point, terrain patch, fire, materials and buildings | s09-space, s10-hazards-scene-fight | core, contracts, checks, sky, planet |
 | 2 | `we-fight` | One combat moment for all fighters at once | s10-hazards-scene-fight | core, contracts, checks |
 | 2 | `we-acts` | Universal action pipeline and the ActFamily trait | s11-acts-framework | core, contracts, checks |
-| 3 | `we-society` | Political map, history, kinship, groups, law, muster | s04-society, s01-contracts, w1-world-core-life | core, contracts, planet, cosmos, names |
+| 3 | `we-society` | Political map, history, kinship, groups, law, muster | s04-society, s01-contracts, w1-world-core-life | core, contracts, planet, names |
 | 3 | `we-mind` | Mind, person economy and ties, daily agency | s07-mind-person-agency | core, contracts, checks, body, perception |
 | 3 | `we-space` | Places, routes, whereabouts, arenas, crowds, items | s09-space | core, contracts, checks, body, environ |
 | 3 | `we-hazards` | Cataclysm schedule, local daily hazards, consequences | p5-cataclysms, s10-hazards-scene-fight | core, contracts, checks, planet, sky, environ |

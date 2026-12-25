@@ -23,11 +23,12 @@ use we_acts::{ActFamily, ActsCatalog, Families, FamilyId, ProcState, ProcessRepo
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
-use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, Unbound};
+use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, PropKey, StateKey};
 use we_contracts::scales::EntityKind;
 use we_contracts::simple::SimpleValue;
+use we_contracts::world::{SpeciesProfile, FINE_GRIP};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
 use we_core::record::EventStore;
@@ -247,22 +248,41 @@ pub fn priority(family: &str) -> usize {
 impl<S: EventStore> Engine<S> {
     /// Runs a free act of a controlled person through the act pipeline (w2 3.14): the frame is
     /// bound to what the person perceives, routed to the family of its class and attempted.
-    /// Returns (done, minutes, verb).
+    /// Returns (done, minutes, verb). The act runs outside the scenes, but it can take a thing one of
+    /// them has a copy of (off its floor, or carried out by one who left): every open scene is
+    /// brought in step (`with_open_gear`), as `item_reach` trusts that copy.
+    ///
+    /// The act is judged by the body of this minute: at a decision point of the daily mode it has been
+    /// brought to the clock (`bodies_to_clock`).
     pub(crate) fn dispatch_free(
         &mut self,
         c: ControllerId,
         person: PersonId,
         frame: &Frame,
     ) -> (bool, i64, String) {
-        let r = self.dispatch_free_in(c, person, frame, None);
+        let r = self.with_open_gear(|e| e.dispatch_free_in(c, person, frame, None));
         (r.done, r.minutes, r.verb)
     }
 
-    /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the reference
-    /// human adjusted by the body (consciousness, sleep, posture, fatigue, pain, cold and hurt
-    /// hands, the grasp slots, the manual-work factor and the walking speed), the needs, the
-    /// place (indoors, light, rain, wind, a fire), the skill levels of the sheet and the things the
-    /// person holds.
+    /// What the species of a person can do (s11 3.4 species card): from its profile in the world's
+    /// biosphere ([`species_caps`], found by the rule the scenes share,
+    /// `population::native_profile`); the template human, a person without a species and a bare
+    /// world (no biosphere to read) have the human card. A species the biosphere of the world does
+    /// not list is a gap.
+    fn species_caps_of(&mut self, person: PersonId) -> SpeciesCaps {
+        let card = we_links::population::native_profile(&self.st, &self.or, person)
+            .map(|p| p.map_or_else(we_acts::human_caps, species_caps));
+        card.unwrap_or_else(|g| {
+            self.report_gaps([g]);
+            we_acts::human_caps()
+        })
+    }
+
+    /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the abilities of
+    /// the species ([`species_caps`]), the reference human adjusted by the body (consciousness,
+    /// sleep, posture, fatigue, pain, cold and hurt hands, the grasp slots, the manual-work factor
+    /// and the walking speed), the needs, the place (indoors, light, rain, wind, a fire), the skill
+    /// levels of the sheet and the things the person holds.
     ///
     /// The fires acts lit are burnt down to now first. One that burns with a flame at the place gives it
     /// the prop `fire`, for a new act and for the re-check of a long one alike.
@@ -273,27 +293,36 @@ impl<S: EventStore> Engine<S> {
     ///
     /// The hand slots (s11 8.4) hold the things in the hands in id order, the right hand first; a
     /// thing takes as many hands as its grips, at least one (as in the scene), so a two-handed
-    /// thing is in both slots. A hand whose arm does not work is lost (`hand_lost`) and holds
+    /// thing is in both slots. A species has the slots of its own hands: a body that cannot grip has
+    /// only the mouth. A hand whose arm does not work is lost (`hand_lost`) and holds
     /// nothing; grips beyond the working hands get no slot. `free_hands` is the count of the free
     /// hand slots. The walking speed is under the whole carried mass with the water soaked into
-    /// wet things (`ItemRegistry::carried_kg`).
+    /// wet things (`we_space::items::load_kg`).
     ///
     /// `consent` stays empty: the world keeps no record of who asked for or permitted an act.
-    pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
+    ///
+    /// `gone`: the things the person no longer has, though their records still name him
+    /// (`own_facts`). They are not among his things, fill no hand and weigh nothing on him.
+    fn act_facts_without(&mut self, person: PersonId, cat: &ActsCatalog, gone: &BTreeSet<ItemId>) -> we_acts::Facts {
         let actor = ActorId::Person(person);
         let mut act: ActFacts = we_acts::human_facts();
+        act.species = self.species_caps_of(person);
         let now = self.st.now;
         self.burn_elements(now);
         // The things in the hands, in id order, each once per hand it takes (its grips,
         // s09 3.18 hands_used; at least one, as the scene counts them, w3 3.13).
         let mut in_hands: Vec<ItemId> = Vec::new();
+        let mut carried_kg = 0.0;
         for it in self.st.items.on(actor) {
+            if gone.contains(&it.id) {
+                continue;
+            }
+            carried_kg += we_space::items::load_kg(it);
             if it.at.in_hand_of(actor) {
                 in_hands.extend(std::iter::repeat_n(it.id, usize::from(it.grips.max(1))));
             }
         }
         in_hands.sort();
-        let carried_kg = self.st.items.carried_kg(actor);
         // The hands that do not work, right first.
         let hands = [SlotKind::RightHand, SlotKind::LeftHand];
         let mut lost = [false; 2];
@@ -313,7 +342,7 @@ impl<S: EventStore> Engine<S> {
                 p,
             ));
             let nv = b.needs_view(&ctx, &self.or.body);
-            act.body.pain = crate::observe::pain01(b.pain);
+            act.body.pain = we_body::pain::pain01(b.pain);
             act.body.asleep = b.asleep();
             act.body.conscious = b.vit.alive && b.vit.conscious();
             act.body.posture = coarse_posture(b.posture, b.water.in_water);
@@ -363,13 +392,21 @@ impl<S: EventStore> Engine<S> {
                 act.place.wind = !act.place.indoors && w.wind_m_s >= WINDY_M_S;
             }
         }
-        if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
-            for (k, v) in &sheet.memory.skills {
-                act.skills.insert(*k, f64::from(*v));
+        match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
+            Ok(Some(sheet)) => {
+                for (k, v) in &sheet.memory.skills {
+                    act.skills.insert(*k, f64::from(*v));
+                }
             }
+            // Nobody, or a person without a body: no skills to read.
+            Ok(None) => {}
+            Err(e) => self.no_sheet(person, &e),
         }
         let mut bad = Vec::new();
         for it in self.st.items.on(actor) {
+            if gone.contains(&it.id) {
+                continue;
+            }
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
                 // Carrying a thing does not make it his: owner and mine come from the item record.
                 let held = slot == we_contracts::scales::PersonSlot::Hand;
@@ -389,7 +426,7 @@ impl<S: EventStore> Engine<S> {
         let mut gripped = in_hands.into_iter().map(TargetRef::Item);
         let mut slots = Vec::with_capacity(3);
         act.body.free_hands = 0;
-        for (kind, lost) in hands.into_iter().zip(lost) {
+        for (kind, lost) in hands.into_iter().zip(lost).take(usize::from(act.species.hands)) {
             let state = if lost {
                 SlotUse::Lost
             } else {
@@ -409,10 +446,25 @@ impl<S: EventStore> Engine<S> {
         act
     }
 
+    /// The facts by the item records alone, with nothing `gone`, for the tests. An act is judged by
+    /// `own_facts`, which also knows what an open scene took from the person.
+    #[cfg(test)]
+    pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
+        self.act_facts_without(person, cat, &BTreeSet::new())
+    }
+
+    /// A person whose stored data make no character sheet: a gap, once per person. His act is
+    /// judged without skills.
+    fn no_sheet(&mut self, person: PersonId, e: &we_sim::SimError) {
+        let ev = we_sim::action::sheet_gap(&mut self.st, person, e);
+        self.log_sim(ev.into_iter().collect());
+    }
+
     /// The free act of a person, inside a scene when `scene` is given (w3 3.12 step 4 "free
     /// act"): the step length bounds the act, the scene cast are its observers (with the levels
     /// at which each perceives the actor this moment) and an actor out of arm's reach is not in
-    /// reach of the act.
+    /// reach of the act. A thing a role names is in reach only where it is (`item_reach`), from where
+    /// the act has led the actor by then (`reach_along`).
     pub(crate) fn dispatch_free_in(
         &mut self,
         c: ControllerId,
@@ -426,7 +478,6 @@ impl<S: EventStore> Engine<S> {
             done: false,
             going: false,
             minutes: 1,
-            seconds: 0.0,
             verb,
         };
         // The registry of the engine (built once, ACTS-10); the Arc keeps it borrowable while
@@ -440,7 +491,7 @@ impl<S: EventStore> Engine<S> {
                 return fail(verb);
             }
         };
-        let mut facts = self.act_facts(person, cat);
+        let mut facts = self.own_facts(person, cat, scene);
         if let Some(p) = self.st.people.get(person) {
             let site = p.core.site;
             if self.lux_of(site, self.st.now).is_none() {
@@ -485,7 +536,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 };
-                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, role_reach(actor, &id, scene)) {
+                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
                         facts.entities.insert(id.clone(), f);
                         roles.insert(*role, RoleFill::Entity(id));
@@ -510,6 +561,10 @@ impl<S: EventStore> Engine<S> {
             unbound,
             source: we_contracts::scales::FrameSource::Free,
         };
+        // A frame with no plan is refused by the attempt.
+        if let Ok(plan) = we_acts::decompose(cat, &af) {
+            self.reach_along(cat, actor, &plan, scene, &mut facts);
+        }
         let fam_id = reg.route(cat, &frame.class);
         let family = fam_id
             .as_ref()
@@ -531,8 +586,12 @@ impl<S: EventStore> Engine<S> {
             scene.map(|r| r.spec.step_seconds()),
         );
         let mut sheets = BTreeMap::new();
-        if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
-            sheets.insert(actor, sheet);
+        match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
+            Ok(Some(sheet)) => {
+                sheets.insert(actor, sheet);
+            }
+            Ok(None) => {}
+            Err(e) => self.no_sheet(person, &e),
         }
         let roller = we_acts::system::SheetRoller {
             judge: &self.or.judge,
@@ -566,8 +625,9 @@ impl<S: EventStore> Engine<S> {
                 self.acts_ext.staged_procs.insert(pid);
             }
         }
+        let end = act_end(&report.contract, actor, now);
         let contract = typed::food_contract(&af.cls, residue_makes, &report.contract);
-        self.apply_act_contract(&contract, residue_makes, now, "world.dispatch.effects");
+        self.apply_act_contract(&contract, residue_makes, end, "world.dispatch.effects");
         self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
@@ -587,19 +647,24 @@ impl<S: EventStore> Engine<S> {
             done,
             going,
             minutes,
-            seconds: if seconds.is_finite() {
-                seconds.max(0.0)
-            } else {
-                0.0
-            },
             verb,
         }
     }
 }
 
+/// When what `contract` reports of `who` from `from` on is over: its Time effect says how long the act, or
+/// the reported tick of a long act, took. A long act that only starts, or is broken off, has none.
+fn act_end(contract: &[we_contracts::effect::Effect], who: ActorId, from: Instant) -> Instant {
+    let spent = contract.iter().rev().find_map(|e| match e {
+        we_contracts::effect::Effect::Time { who: w, spent } if *w == who => Some(*spent),
+        _ => None,
+    });
+    from.saturating_add(spent.unwrap_or(we_core::time::Span::ZERO))
+}
+
 /// The act facts of a thing from its item record (s11 3.8): the spec is its word, the props are the
 /// catalogue union over its kind, word and states ("whole" adds none; a broken thing has no tool
-/// props from its kind and word, DECISIONS 30), the mass and the owner are the record's, and it is
+/// props from its kind and word, DECISIONS 40), the mass and the owner are the record's, and it is
 /// `mine` when `actor` owns it. `open`: the open state key acts gave it
 /// (`WorldState.entity_states`: cut, cooked...). It is newer than the state of the record (a change
 /// of the record clears it), so it is the `state` of the facts; the record's own state still holds
@@ -656,13 +721,119 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// The place an act of the actor starts at: that of his scene, else where he is.
+    fn act_place(&self, actor: ActorId, scene: Option<&crate::scene::SceneRun>) -> Option<PlaceId> {
+        scene.map_or_else(|| self.st.whereabouts.place_of(actor), |run| Some(run.scene.place))
+    }
+
+    /// Where a scene has a thing that its links moved: the place of the scene and who has the thing
+    /// there (None: it lies there). The links drop and wrest things in the scene's copy only, so the
+    /// record still names the old holder, also after he left (DECISIONS.md 28). What changes a record
+    /// brings the copies in step (`with_open_gear`), so a copy with another holder than the record is
+    /// the newer of the two. `scene`: the one that is running, out of `self.scenes` meanwhile; it goes
+    /// before the other open ones. None = no scene has moved it.
+    pub(crate) fn moved_copy(&self, it: &we_contracts::items::Item, scene: Option<&crate::scene::SceneRun>) -> Option<(PlaceId, Option<ActorId>)> {
+        scene
+            .into_iter()
+            .chain(self.scenes.values())
+            .filter_map(|run| Some((run.scene.place, run.scene.items.get(&it.id)?.holder)))
+            .find(|(_, holder)| *holder != it.at.holder_actor())
+    }
+
+    /// The facts of a person for an act (`act_facts_without`) without the things that were dropped or
+    /// wrested from him in an open scene (`moved_copy`): the record still has them on him, but he can
+    /// no longer act on them as his own, the hands that held them are free and he does not carry them.
+    fn own_facts(&mut self, person: PersonId, cat: &ActsCatalog, scene: Option<&crate::scene::SceneRun>) -> we_acts::Facts {
+        let on_him = self.st.items.on(ActorId::Person(person));
+        let gone: BTreeSet<ItemId> = on_him.into_iter().filter(|it| self.moved_copy(it, scene).is_some()).map(|it| it.id).collect();
+        self.act_facts_without(person, cat, &gone)
+    }
+
+    /// Whether a thing is in reach of the actor when he is at `here`: on him; on another within arm's
+    /// reach in the scene (one who left it is not), or at the same place outside scenes; or lying at
+    /// that place. Who has a thing in a scene is what the scene's copy of it says, for those outside
+    /// that scene too (`moved_copy`).
+    fn item_reach(
+        &self,
+        actor: ActorId,
+        it: &we_contracts::items::Item,
+        scene: Option<&crate::scene::SceneRun>,
+        here: Option<PlaceId>,
+    ) -> bool {
+        use we_contracts::items::ItemAt;
+        let own = scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&it.id)?.holder)));
+        let (holder, lies) = match (self.moved_copy(it, scene).or(own), &it.at) {
+            (Some((place, holder)), _) => (holder, Some(place)),
+            (None, ItemAt::Person { holder, .. }) => (Some(*holder), None),
+            (None, ItemAt::Place { holder, .. }) => (None, Some(*holder)),
+        };
+        match holder {
+            Some(h) if h == actor => true,
+            Some(h) => match scene.filter(|run| here == Some(run.scene.place)) {
+                Some(run) => run.scene.dist(actor, h).is_some_and(|d| d <= crate::stage::ARM_REACH_M),
+                None => here.is_some() && self.st.whereabouts.place_of(h) == here,
+            },
+            None => here.is_some() && lies == here,
+        }
+    }
+
+    /// The reach of the things of a plan that moves the actor itself (s11 3.2 `fetch`: move_self, then
+    /// grasp). The judge (s11 3.3) reads one `reach` per thing, so it is set here to the reach from
+    /// where the actor is at the steps that need it: the place an earlier `move_self` led to, not the
+    /// one the act starts at. After a `grasp` the thing goes with him.
+    fn reach_along(
+        &self,
+        cat: &ActsCatalog,
+        actor: ActorId,
+        plan: &we_acts::Plan,
+        scene: Option<&crate::scene::SceneRun>,
+        facts: &mut we_acts::Facts,
+    ) {
+        use we_acts::{Need, Prim};
+        use we_contracts::scales::Role;
+        let start = self.act_place(actor, scene);
+        let mut here = start;
+        let mut moved = false;
+        let mut taken: BTreeSet<&TargetRef> = BTreeSet::new();
+        let mut reach: BTreeMap<&TargetRef, bool> = BTreeMap::new();
+        for step in &plan.steps {
+            for need in &cat.prim(step.prim).needs {
+                let (Need::Reach(role) | Need::Held(role)) = need else { continue };
+                let Some(id) = step.entity(*role).filter(|id| !taken.contains(id)) else { continue };
+                let TargetRef::Item(i) = id else { continue };
+                let Some(it) = self.st.items.get(*i) else { continue };
+                let near = self.item_reach(actor, it, scene, here);
+                reach.entry(id).and_modify(|r| *r &= near).or_insert(near);
+            }
+            match step.prim {
+                Prim::Grasp => taken.extend(step.entity(Role::Patient)),
+                Prim::MoveSelf => {
+                    if let Some(TargetRef::Place(to)) = step.entity(Role::Destination) {
+                        here = Some(*to);
+                        moved |= here != start;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !moved {
+            return;
+        }
+        for (id, near) in reach {
+            if let Some(e) = facts.entities.get_mut(id) {
+                e.reach = near;
+            }
+        }
+    }
+
     /// Applies the contract effects of an act done at once to the world state, then settles what
     /// the act made: every made record of the acts store must have become an item
     /// (`Effect::ItemMade` of the same contract); one that did not is a recorded gap, never
     /// silently kept or dropped. The made records are taken out, so the store stays bounded.
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
     /// with their mass and food state; its `ItemMade` effects are not applied a second time, and
-    /// they still account for the made records.
+    /// they still account for the made records. `at` is the end of the act or of the reported tick
+    /// (`act_end`), as `we_sim::apply_effects` expects of a batch with a Time effect.
     ///
     /// `Effect::Trace` is left out for every caller: the acts store that lowered the contract has
     /// already committed the same traces (`ActsStore`: an act done at once, a finished and an
@@ -684,7 +855,8 @@ impl<S: EventStore> Engine<S> {
     /// planned when it started, and others may have changed or used up its things since. They are
     /// first resolved against the world as it is now (`we_sim::effects::settle_late`), so one
     /// vanished thing does not lose the time, the skill use and the products of the act. Each
-    /// effect with nothing left to act on is the gap `world.acts.late`.
+    /// effect with nothing left to act on, or on a thing that is not where the act could take it, is
+    /// the gap `world.acts.late`.
     fn apply_late_contract(
         &mut self,
         contract: &[we_contracts::effect::Effect],
@@ -769,7 +941,7 @@ impl<S: EventStore> Engine<S> {
         scene: Option<&crate::scene::SceneRun>,
     ) -> Option<we_acts::Facts> {
         let person = actor.person()?;
-        let mut facts = self.act_facts(person, cat);
+        let mut facts = self.own_facts(person, cat, scene);
         for fill in roles.values() {
             let RoleFill::Entity(id) = fill else { continue };
             if facts.entities.contains_key(id) {
@@ -777,7 +949,7 @@ impl<S: EventStore> Engine<S> {
             }
             if let TargetRef::Item(i) = id {
                 let Some(it) = self.st.items.get(*i) else { continue };
-                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, role_reach(actor, id, scene)) {
+                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
                         facts.entities.insert(id.clone(), f);
                     }
@@ -832,20 +1004,25 @@ impl<S: EventStore> Engine<S> {
         };
         let mut rows = BTreeMap::new();
         for a in &actors {
-            let roles: Vec<BTreeMap<we_contracts::scales::Role, RoleFill>> = self
+            let plans: Vec<we_acts::Plan> = self
                 .st
                 .acts
                 .procs_of(None, Some(*a), true)
                 .iter()
-                .map(|p| p.plan.frame.roles.clone())
+                .map(|p| p.plan.clone())
                 .collect();
             // One actor runs one long act at a time in a scene; the roles of all of them are
             // merged so that the re-check of each sees the entities it names.
             let mut merged = BTreeMap::new();
-            for r in roles {
-                merged.extend(r);
+            for plan in &plans {
+                merged.extend(plan.frame.roles.clone());
             }
-            let facts = self.process_facts(cat, *a, &merged, Some(run));
+            let mut facts = self.process_facts(cat, *a, &merged, Some(run));
+            if let Some(f) = &mut facts {
+                for plan in &plans {
+                    self.reach_along(cat, *a, plan, Some(run), f);
+                }
+            }
             rows.insert(*a, (facts, observers_of(run, *a)));
         }
         let world = ProcWorld { rows };
@@ -910,7 +1087,7 @@ impl<S: EventStore> Engine<S> {
     /// (`route_late`), then its end as an event. An act that stopped unfinished leaves its attended
     /// work with it, whoever stopped it: the residue held for its end (products, food states, needs,
     /// moods) is dropped. Not so the residue of an act that is done, whatever he does next, and that
-    /// of land work, whose step was done on the plot when it started (DECISIONS 35). Called before
+    /// of land work, whose step was done on the plot when it started (DECISIONS 47). Called before
     /// the processes are swept.
     /// `facts`: those of the re-check; None = an actor who is not a person.
     fn settle_long_act(
@@ -938,7 +1115,9 @@ impl<S: EventStore> Engine<S> {
             Some(p) => typed::food_contract(&p.plan.frame.cls, staged, &rep.contract),
             None => rep.contract.clone(),
         };
-        self.apply_late_contract(&contract, staged, at, code);
+        // The contract lands at the end of the reported tick (`act_end`), as that of an act at once.
+        let end = act_end(&contract, rep.actor, at);
+        self.apply_late_contract(&contract, staged, end, code);
         self.route_late(rep, staged, facts, at);
         self.emit_long_act(rep);
     }
@@ -1072,8 +1251,8 @@ impl<S: EventStore> Engine<S> {
 const OPEN_PLACES: [&str; 4] = ["street", "market", "water", "field"];
 
 /// The site an open-air place belongs to; None for a place under a roof or of no site. The answer
-/// comes from the saved state alone: `Engine.graphs` has only the sites somebody lives at and is
-/// built anew when a save is opened, so what is stored by place must not be looked up there.
+/// comes from the saved state alone: `Engine.graphs` has only the sites somebody lives at, so what is
+/// stored by place must not be looked up there.
 fn open_site(st: &we_sim::WorldState, place: PlaceId) -> Option<SiteId> {
     st.sites.keys().find(|s| OPEN_PLACES.iter().any(|k| crate::places::place_id(st.seed, *s, k) == place))
 }
@@ -1147,7 +1326,7 @@ fn contract_batch(
         .collect()
 }
 
-/// The facts of an entity a role of a free act names, when the actor does not hold it: its
+/// The facts of an actor or a place a role of an act names (a thing has `thing_facts`): its
 /// kind, the state acts left on it (`Engine::open_state`) with the props the catalogue gives that
 /// state (a wet person can be dried), and whether it is in reach (in a scene an actor beyond arm's
 /// reach is not).
@@ -1186,8 +1365,8 @@ fn ref_name(target: &EntityRef) -> String {
     }
 }
 
-/// Whether an entity a role names is in the actor's reach: in a scene an actor beyond arm's
-/// reach is not; everything else is.
+/// Whether an actor or a place a role names is in the actor's reach (`role_entity`): in a scene
+/// another actor beyond arm's reach is not; everything else is. A thing has `Engine::item_reach`.
 fn role_reach(actor: ActorId, id: &TargetRef, scene: Option<&crate::scene::SceneRun>) -> bool {
     match (id, scene) {
         (TargetRef::Actor(a), Some(run)) if *a != actor => run
@@ -1228,8 +1407,6 @@ pub(crate) struct FreeRun {
     pub going: bool,
     /// Whole minutes charged (at least 1).
     pub minutes: i64,
-    /// Seconds the act takes (0 when unknown).
-    pub seconds: f64,
     pub verb: String,
 }
 
@@ -1238,6 +1415,21 @@ pub const LUX_OK: f64 = 10.0;
 /// \[NEW\] [unverified] Wind from which the place counts as windy for acts, m/s (Beaufort 5,
 /// fresh breeze, 8.0-10.7 m/s).
 pub const WINDY_M_S: f64 = 8.0;
+
+/// The s11 3.4 species card of a native species, from its profile. The grip is the manipulator grade
+/// and the grade decides fine work (`FINE_GRIP`). The profile has no hand count
+/// (requests/we-links.md item 8), so the hands follow from the grip too (`population::hands_of`, the
+/// rule the scenes share). The rest is the human card: the people of a running world come from the human person model (gap
+/// `world.genesis.species_body`).
+pub(crate) fn species_caps(p: &SpeciesProfile) -> SpeciesCaps {
+    let human = we_acts::human_caps();
+    SpeciesCaps {
+        hands: we_links::population::hands_of(p),
+        grip: p.manipulator,
+        fine: p.manipulator >= FINE_GRIP,
+        ..human
+    }
+}
 
 /// Coarse posture of a body for the act pipeline.
 pub fn coarse_posture(
@@ -1302,8 +1494,36 @@ pub(crate) fn observers_of(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use we_cosmos::life::species::HUMAN_ID;
+
+    /// The genesis planet of seed 1 with a biosphere of native species: (species id, manipulator
+    /// grade).
+    pub(crate) fn native_model(natives: &[(u64, f64)]) -> Arc<we_cosmos::PlanetModel> {
+        use we_contracts::genesis::GenesisSpec;
+        use we_contracts::keys::SpeciesId;
+        use we_contracts::world::{Biosphere, CosmicYear};
+        use we_cosmos::{CosmosConfig, PlanetCosmosService};
+        let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap();
+        let planet = cosmos.try_genesis_world(we_core::id::WorldSeed(1), &GenesisSpec::default()).unwrap();
+        let mut model = we_cosmos::assemble(&cosmos, &planet).unwrap();
+        let species = natives.iter().map(|(id, manipulator)| SpeciesProfile {
+            species_id: SpeciesId(*id),
+            is_human: false,
+            manipulator: *manipulator,
+            ..we_cosmos::life::species::human_profile()
+        });
+        model.biosphere = Some(Biosphere {
+            planet: model.refs.clone(),
+            epoch: 0,
+            year: CosmicYear(0.0),
+            species: species.collect(),
+            shares: vec![1.0 / natives.len() as f64; natives.len()],
+            genesis: true,
+        });
+        Arc::new(model)
+    }
 
     /// A world with one person holding bread and a knife in the hands (s11 3.8: the things have
     /// the facts of their item records), the controller attached and the handles of both things.
@@ -1332,14 +1552,7 @@ mod tests {
         let who = e.info().head.unwrap();
         let me = ActorId::Person(who);
         // Free hands: whatever genesis put in them goes to the bag.
-        let ids: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
-        for id in ids {
-            if let Some(it) = e.st.items.get_mut(id) {
-                if matches!(it.at, ItemAt::Person { slot: PersonSlot::Hand, .. }) {
-                    it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
-                }
-            }
-        }
+        empty_hands(&mut e, who);
         let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
         let bread = e.st.items.create(
             &mut e.st.ids,
@@ -1564,6 +1777,32 @@ mod tests {
         assert!(wet < dry, "wet {wet} m/s, dry {dry} m/s");
     }
 
+    /// A person whose stored data make no sheet acts without skills, and that is reported, once.
+    #[test]
+    fn a_free_act_without_a_sheet_is_a_gap() {
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let job = serde_json::from_value(serde_json::json!({
+            "person": who,
+            "occupation": "clerk",
+            "hirer": we_contracts::effect::Party::World,
+            "wage": 0,
+            "period_days": 7,
+            "paid_to": 0,
+            "state": "employed",
+            "years": -1.0
+        }))
+        .unwrap();
+        e.st.people.get_mut(who).unwrap().econ.job = Some(job);
+        let gaps = |e: &Engine<we_core::record::MemStore>| {
+            e.st.gaps.seen().filter(|(code, _)| code.as_str() == "sim.action.sheet").count()
+        };
+        assert_eq!(gaps(&e), 0);
+        use we_contracts::scales::Role;
+        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+        e.dispatch_free(c, who, &cut);
+        assert_eq!(gaps(&e), 1);
+    }
+
     #[test]
     fn a_carried_thing_keeps_its_owner_and_eating_it_is_theft() {
         // s11 3.5: grasping or eating a thing owned by another (not mine) is Stole with that owner
@@ -1621,6 +1860,109 @@ mod tests {
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
         let (done, _, _) = e.dispatch_free(c, who, &eat);
         assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+    }
+
+    /// The manipulator grade of a person's own species decides what its hands can do (s11 3.4):
+    /// cutting is fine work, refused below `FINE_GRIP`; a body that cannot grip has no hands and
+    /// still eats with its mouth. With the human card for everybody all of them cut the bread.
+    #[test]
+    fn the_grip_of_the_species_gates_the_acts_of_its_people() {
+        use we_contracts::keys::SpeciesId;
+        use we_contracts::scales::{RefuseReason, Role};
+        // A planet whose biosphere has three native species, by grip: fine work, grip only, none.
+        let model = native_model(&[(77, FINE_GRIP), (78, 0.4), (79, 0.12)]);
+        // A person of the species with bread and a knife in the hands, in the world of that planet.
+        let world = |id| {
+            let mut w = bread_and_knife(70);
+            w.0.or.model = Some(Arc::clone(&model));
+            w.0.st.people.get_mut(w.2).unwrap().core.species = Some(SpeciesId(id));
+            w
+        };
+        let refused = |e: &Engine<we_core::record::MemStore>| e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        for (id, grip, hands, fine) in [(77, FINE_GRIP, 2, true), (78, 0.4, 2, false), (79, 0.12, 0, false)] {
+            let (mut e, c, who, _, bread, knife) = world(id);
+            let facts = e.act_facts(who, &cat);
+            let s = &facts.species;
+            assert_eq!((s.grip, s.hands, s.fine), (grip, hands, fine), "species {id}");
+            assert_eq!(facts.body.free_hands, 0, "both hands are full, or there are none");
+            e.dispatch_free(c, who, &frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]));
+            let want = (!fine).then_some(RefuseReason::SpeciesCannot);
+            assert_eq!(refused(&e), want, "species {id} cuts: gaps {:?}", e.st.gaps);
+            if hands == 0 {
+                e.dispatch_free(c, who, &frame("food.eat", &[(Role::Patient, bread)]));
+                assert_eq!(refused(&e), None, "species {id} eats: gaps {:?}", e.st.gaps);
+            }
+            // With nothing held the free hands are the hands of the species, not the human two.
+            let (mut e, _, who, _, _, _) = world(id);
+            empty_hands(&mut e, who);
+            assert_eq!(e.act_facts(who, &cat).body.free_hands, hands, "species {id}, empty hands");
+        }
+        let gaps = |e: &Engine<we_core::record::MemStore>| {
+            e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.dispatch.species").count()
+        };
+        // The template human needs no row in the biosphere; another missing species is a gap.
+        for (id, n) in [(HUMAN_ID.0, 0), (99, 1)] {
+            let (mut e, _, who, _, _, _) = world(id);
+            assert_eq!(e.act_facts(who, &cat).species, we_acts::human_caps());
+            assert_eq!(gaps(&e), n, "species {id}");
+        }
+        // A bare world has no biosphere to read.
+        let (mut e, _, who, _, _, _) = world(78);
+        e.or.model = None;
+        assert_eq!(e.act_facts(who, &cat).species, we_acts::human_caps());
+        assert_eq!(gaps(&e), 0);
+    }
+
+    /// w1 3.10: a free act of the daily mode keeps him on screen until it ends, as every verb does.
+    #[test]
+    fn a_free_act_keeps_him_on_screen_until_it_ends() {
+        use we_contracts::scales::Role;
+        use we_core::time::Span;
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let now = e.st.now;
+        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+        let (done, _, _) = e.dispatch_free(c, who, &cut);
+        assert!(done, "cut bread with knife: gaps {:?}", e.st.gaps);
+        let seconds = e.st.acts.log.last().expect("the act is logged").seconds;
+        assert!(seconds > 0.0);
+        let spent = Span::from_seconds_f64(seconds).unwrap();
+        assert_eq!(e.st.people.get(who).unwrap().ext.onscreen, Some(now.saturating_add(spent)));
+    }
+
+    /// Who went to bed at ten in the evening acts at six in the morning. The daily step at midnight
+    /// left his body inside the sleep, and nothing steps it again before the next midnight: judged
+    /// by that body, every free act of the day was refused as one of a sleeper (BodyDown).
+    #[test]
+    fn a_free_act_after_a_night_of_sleep_is_not_refused_as_asleep() {
+        use we_contracts::actions::ActionRequest;
+        use we_contracts::keys::VerbKey;
+        use we_core::time::Span;
+        let (mut e, c, who, _, _, _) = bread_and_knife(78);
+        let clock = e.st.clock_of(who);
+        // He idles until two hours before his local midnight and goes to bed as the menu row does.
+        let t = clock.local(e.st.now);
+        let idle = (i64::from(t.day_minutes) - 120 - i64::from(t.minute)).rem_euclid(i64::from(t.day_minutes));
+        e.wait(c, Span::minutes(idle.max(1))).unwrap();
+        assert_eq!(e.run_until_decision(Span::std_days(2)).unwrap().waiting, vec![c]);
+        let bed = e.st.now;
+        let sleep = ActionRequest::new(ActorId::Person(who), VerbKey::new("sleep").unwrap());
+        let mut exec = we_sim::ports::LocalExecutor;
+        let (out, _) = we_sim::action::run(&mut e.st, &e.or, &mut exec, &sleep, Some(bed));
+        assert!(out.done, "{:?}", out.verdict);
+        e.busy(who, i64::from(out.cost.minutes));
+        assert_eq!(e.run_until_decision(Span::std_days(1)).unwrap().waiting, vec![c]);
+        let now = e.st.now;
+        assert_eq!(now, bed.saturating_add(Span::minutes(i64::from(out.cost.minutes))));
+        assert!(clock.local(now).day > clock.local(bed).day, "the night crossed midnight");
+
+        e.dispatch_free(c, who, &frame("play_art_faith.relax_muse", &[]));
+        let row = e.st.acts.log.last().expect("the act is logged");
+        assert_eq!(row.class.as_str(), "play_art_faith.relax_muse");
+        assert!(row.refusal.is_none(), "{row:?}");
+        let p = e.st.people.get(who).unwrap();
+        assert_eq!(p.cursor, now, "the body lived up to the act");
+        assert!(!p.body.as_ref().unwrap().asleep());
     }
 
     /// The acts store lays the traces of an act itself (s11 3.11): the contract of the same act
@@ -1896,6 +2238,7 @@ mod tests {
         }
         let other = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
         let here = e.st.whereabouts.place_of(me).unwrap();
+        assert!(crate::engine::put(&mut e.st, other, here));
         for from in [
             ItemAt::Place { slot: PlaceSlot::Place, holder: here, pos: None },
             ItemAt::Person { slot: PersonSlot::Hand, holder: other },
@@ -1911,6 +2254,100 @@ mod tests {
             assert!(e.st.people.get(who).unwrap().ext.onscreen.is_some_and(|t| t > before), "{from:?}: no time charged");
             assert!(!e.st.gaps.seen().any(|(code, _)| code.as_str() == "world.dispatch.effects"), "{from:?}: {:?}", e.st.gaps);
         }
+    }
+
+    /// A thing is in reach where it is: on somebody at the same place or lying there, and not on one who
+    /// went away or lying elsewhere. An act on a thing out of reach is refused.
+    #[test]
+    fn a_thing_is_in_reach_only_at_the_actors_place() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, PlaceSlot, RefuseReason, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(80);
+        let me = ActorId::Person(who);
+        let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let other = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
+        let here = e.st.whereabouts.place_of(me).unwrap();
+        let away = {
+            let (g, at) = e.place_of(who).unwrap();
+            assert_eq!(at, here);
+            let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+            if l.a == here { l.b } else { l.a }
+        };
+        assert_ne!(away, here);
+        let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: other };
+        let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+        let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, theirs.clone(), Some(me));
+        let id = TargetRef::Item(cloak);
+        let roles = [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect();
+        let acts = Arc::clone(&e.acts);
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
+        let grasp = frame("grasp", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
+        for (other_at, at, reach) in [
+            (here, theirs.clone(), true),
+            (away, theirs, false),
+            (away, lying(here), true),
+            (here, lying(away), false),
+        ] {
+            assert!(crate::engine::put(&mut e.st, other, other_at));
+            e.st.items.get_mut(cloak).unwrap().at = at.clone();
+            let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
+            assert_eq!(facts.entities[&id].reach, reach, "{at:?}");
+            assert_eq!(e.dispatch_free(c, who, &grasp).0, reach, "{at:?}: gaps {:?}", e.st.gaps);
+            let taken = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+            assert_eq!(e.st.items.get(cloak).unwrap().at, if reach { taken } else { at });
+            let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+            assert_eq!(refused, (!reach).then_some(RefuseReason::ThingNoReach));
+        }
+    }
+
+    /// `fetch` goes to the source and takes the thing there (s11 3.2): the step that takes it is judged
+    /// from the place the step before it led to. An act that does not go there does not reach the thing.
+    #[test]
+    fn fetch_takes_the_thing_at_the_place_it_goes_to() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, PlaceSlot, RefuseReason, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(80);
+        let me = ActorId::Person(who);
+        let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let (away, here) = {
+            let (g, at) = e.place_of(who).unwrap();
+            let l = g.graph.links.iter().find(|l| l.a == at || l.b == at).unwrap();
+            (if l.a == at { l.b } else { l.a }, at)
+        };
+        assert_ne!(away, here);
+        let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
+        let loaf = put(&mut e, ItemKind::Food, "bread", 0.5, there.clone(), None);
+        let s = e.sessions.get_mut(&c).unwrap();
+        let patient = (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(loaf)))));
+        let from_here = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(here)))));
+        let from_there = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(away)))));
+        for act in [frame("grasp", &[patient.clone()]), frame("fetch", &[patient.clone(), from_here])] {
+            assert!(!e.dispatch_free(c, who, &act).0, "{act:?}");
+            let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+            assert_eq!(refused, Some(RefuseReason::ThingNoReach), "{act:?}");
+            assert_eq!(e.st.items.get(loaf).unwrap().at, there);
+            assert_eq!(e.st.whereabouts.place_of(me), Some(here));
+        }
+        // The going is rolled (athletics, routine): a failed try changes nothing and is made again.
+        let fetch = frame("fetch", &[patient, from_there]);
+        for _ in 0..40 {
+            let done = e.dispatch_free(c, who, &fetch).0;
+            let refusal = &e.st.acts.log.last().unwrap().refusal;
+            assert!(refusal.is_none(), "{refusal:?}");
+            if done {
+                break;
+            }
+        }
+        assert_eq!(e.st.whereabouts.place_of(me), Some(away), "gaps {:?}", e.st.gaps);
+        assert_eq!(e.st.items.get(loaf).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
     }
 
     /// An item the gear sync drops leaves the registry without an act; its food state goes at the next
@@ -2061,7 +2498,7 @@ mod tests {
         (e, field)
     }
 
-    /// DECISIONS 31: a step of field work leaves the tool in the hand, so the next step goes on with it.
+    /// DECISIONS 43: a step of field work leaves the tool in the hand, so the next step goes on with it.
     #[test]
     fn a_second_plow_step_goes_on_with_the_spade_in_the_hand() {
         use we_contracts::items::ItemAt;
@@ -2260,8 +2697,8 @@ mod tests {
         }
     }
 
-    /// The last residents of a site die during the day. The running world still has the place graph of the
-    /// site at midnight and a reopened one has not: the field ticks the same in both.
+    /// The last residents of a site die during the day. The place graph of the site is gone from midnight on, and
+    /// the field still ticks, the same in the running world and in a reopened one.
     #[test]
     fn a_field_whose_last_residents_died_ticks_the_same_after_a_reopen() {
         let emptied = || {
@@ -2276,9 +2713,10 @@ mod tests {
         let tilled = land_of(&kept).unwrap().plots[&plot].clone();
         other.close().unwrap();
         let mut reopened = Engine::open(other.into_store(), None).unwrap();
-        assert!(!kept.graphs.is_empty() && reopened.graphs.is_empty(), "only the running world has the graph");
+        assert!(!kept.graphs.is_empty() && reopened.graphs == kept.graphs, "both have the graph until midnight");
         for e in [&mut kept, &mut reopened] {
             e.advance(we_core::time::Span::std_days(1)).unwrap();
+            assert!(e.graphs.is_empty(), "nobody lives there any more");
             assert!(details(e, "world.acts.daily").is_empty(), "{:?}", e.st.gaps);
         }
         let after = land_of(&kept).unwrap();
@@ -2650,6 +3088,17 @@ mod long_act_tests {
         e.submit(c[1], Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
     }
 
+    /// A tick of a long act ends with the moment it ran in, and he is on screen until then (w1 3.10).
+    #[test]
+    fn a_long_act_keeps_him_on_screen_to_the_end_of_the_moment() {
+        let (mut e, c, p, id) = scene(63);
+        let at = e.scenes[&id].next_time();
+        start(&mut e, c, p);
+        assert_eq!(e.scenes[&id].scene.moment, 1);
+        let end = at.saturating_add(Span::seconds(20));
+        assert_eq!(e.st.people.get(p[1]).unwrap().ext.onscreen, Some(end));
+    }
+
     #[test]
     fn an_actor_who_can_no_longer_act_breaks_off_his_long_act() {
         let (mut e, c, p, id) = scene(63);
@@ -2695,7 +3144,53 @@ mod long_act_tests {
     fn leaving_by_schedule_breaks_off_the_long_act() {
         let (mut e, c, p, id) = scene(63);
         start(&mut e, c, p);
-        // p1 is a second whose shift is due at the next moment, somewhere else.
+        shift_due(&mut e, p, id);
+        go_on(&mut e, c);
+        assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
+        assert_eq!(
+            ends(&e, p[1]),
+            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Schedule)]
+        );
+        assert!(e.st.acts.processes.is_empty());
+    }
+
+    /// Who leaves the scene takes his captivity as it stands with him at once: one taken in the
+    /// scene is a captive of the world, one set free in it is none, also after the scene's end.
+    #[test]
+    fn a_leaver_takes_his_captivity_as_it_stands_with_him() {
+        use we_links::society::{Captive, CaptiveState};
+        for taken in [true, false] {
+            let (mut e, c, p, id) = scene(63);
+            let me = ActorId::Person(p[1]);
+            let held = Captive {
+                captor: ActorId::Person(p[0]),
+                state: CaptiveState::Accepted,
+                since_min: 0,
+                bound: false,
+                disarmed: false,
+                guarded_by: None,
+            };
+            if taken {
+                let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+                s.society.captives.insert(me, held.clone());
+            } else {
+                // Brought in as a captive, released here: the scene no longer has him.
+                e.link.captives.insert(me, held.clone());
+            }
+            shift_due(&mut e, p, id);
+            for x in c {
+                e.submit(x, Intent::wait()).unwrap();
+            }
+            assert_eq!(ends(&e, p[1]), vec![format!("left:{:?}", LeftReason::Schedule)]);
+            let want = taken.then_some(&held);
+            assert_eq!(e.link.captives.get(&me), want, "taken {taken}: as he leaves");
+            e.close_scene(id, "test", None).unwrap();
+            assert_eq!(e.link.captives.get(&me), want, "taken {taken}: after the scene");
+        }
+    }
+
+    /// p1 is a second whose shift is due at the next moment, somewhere else.
+    fn shift_due(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId) {
         e.scenes.get_mut(&id).unwrap().spec.cast[1].tier = CastTier::Second;
         let at = e.scenes[&id].next_time();
         let lt = e.st.clock_of(p[1]).local(at);
@@ -2717,13 +3212,6 @@ mod long_act_tests {
             1,
             "the set-up: p1 leaves by schedule at the next moment"
         );
-        go_on(&mut e, c);
-        assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
-        assert_eq!(
-            ends(&e, p[1]),
-            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Schedule)]
-        );
-        assert!(e.st.acts.processes.is_empty());
     }
 
     /// What a family re-check of a long act leaves in the engine's cached adapters is state a
@@ -2814,7 +3302,7 @@ mod long_act_tests {
         e.st.items.iter().filter(|it| it.spec.as_str() == "sheaves").map(|it| it.mass_kg).sum()
     }
 
-    /// DECISIONS 35: land work is done on the plot when its step starts, and what it took from the plot
+    /// DECISIONS 47: land work is done on the plot when its step starts, and what it took from the plot
     /// comes at the end of the step. Broken off, or done and followed by another act before that time,
     /// the reaped grain still becomes sheaves: the plot and the things of the world agree.
     #[test]
@@ -3145,7 +3633,7 @@ mod long_act_tests {
         // as late (a held row on the loaf that is gone would be such a gap).
         let fed = |e: &Engine<MemStore>| {
             let x = e.st.people.get(p[1]).unwrap();
-            (x.ext.ate_kcal, x.mind.events.len(), e.st.items.iter().count(), gaps(e, "world.acts.late"))
+            (x.body.as_ref().unwrap().needs.reserves.gut_kcal, x.mind.events.len(), e.st.items.iter().count(), gaps(e, "world.acts.late"))
         };
         let before = fed(&e);
         e.st.now = due_instant(due);
@@ -3237,6 +3725,425 @@ mod long_act_tests {
         // The staging is forgotten with the end of the act.
         e.settle_long_act(&rep, None, now, "t.contract");
         assert_eq!(effect_gaps(&e), ["need:food"]);
+    }
+
+    /// Free hands: whatever the two carry goes to the bag.
+    fn empty_hands(e: &mut Engine<MemStore>, p: [PersonId; 2]) {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PersonSlot;
+        for holder in p.map(ActorId::Person) {
+            let ids: Vec<_> = e.st.items.on(holder).iter().map(|it| it.id).collect();
+            for i in ids {
+                e.st.items.get_mut(i).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder };
+            }
+        }
+    }
+
+    /// The re-check of a long `fetch` (s11 8.6) looks for the thing where the act goes, not where the
+    /// actor still is: it goes on while the thing lies there and stops once it does not.
+    #[test]
+    fn a_long_fetch_is_re_checked_at_the_place_it_goes_to() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PlaceSlot};
+        for carried_off in [false, true] {
+            let (mut e, c, p, id) = scene_of(63, 1);
+            let me = ActorId::Person(p[1]);
+            empty_hands(&mut e, p);
+            let run = e.scenes.remove(&id).unwrap();
+            let here = run.scene.place;
+            let away = {
+                let (g, _) = e.place_of(p[1]).unwrap();
+                let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+                if l.a == here { l.b } else { l.a }
+            };
+            let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+            let bread = SpecKey::new("bread").unwrap();
+            let loaf = e.st.items.create(&mut e.st.ids, ItemKind::Food, bread, 0.5, ItemSize::Small, lying(away), None);
+            let s = e.sessions.get_mut(&c[1]).unwrap();
+            let roles = [
+                (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(loaf))))),
+                (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(away))))),
+            ];
+            let fetch = Frame { class: ClassId::new("fetch").unwrap(), roles: roles.into_iter().collect(), amount: None };
+            assert!(e.dispatch_free_in(c[1], p[1], &fetch, Some(&run)).going, "gaps {:?}", e.st.gaps);
+            if carried_off {
+                e.st.items.get_mut(loaf).unwrap().at = lying(here);
+            }
+            let now = e.st.now;
+            let mut last = None;
+            for _ in 0..10 {
+                last = e.advance_acts(&run, now).pop().or(last);
+            }
+            assert!(e.going_acts(me).is_empty());
+            let last = last.unwrap();
+            let end = if carried_off { ProcState::Stopped } else { ProcState::Done };
+            assert_eq!(last.state, end, "{:?}", last.refused);
+        }
+    }
+
+    /// The links drop and wrest things in the scene's copy only. A thing dropped there is in reach of
+    /// those who are there, wherever the one who dropped it stands or if he left; a wrested one is in
+    /// reach of the one who has it now.
+    #[test]
+    fn a_thing_is_in_reach_where_the_scene_has_it() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        use we_core::geo::Xy;
+        let (mut e, c, p, id) = scene(63);
+        let [a, b] = p.map(ActorId::Person);
+        empty_hands(&mut e, p);
+        let hand = |holder| ItemAt::Person { slot: PersonSlot::Hand, holder };
+        let spec = SpecKey::new("knife").unwrap();
+        let knife = e.st.items.create(&mut e.st.ids, ItemKind::Weapon, spec, 0.3, ItemSize::Small, hand(a), None);
+        let mut run = e.scenes.remove(&id).unwrap();
+        for (x, who) in [(6.0, a), (1.0, b)] {
+            let actor = run.scene.actors.get_mut(&who).unwrap();
+            actor.hands.fill(None);
+            actor.pos = Some(Xy::new(x, 1.0));
+        }
+        e.load_gear(&mut run.scene, a);
+        assert!(run.scene.actors[&a].holds(knife));
+        let reach = |e: &Engine<MemStore>, run: &crate::scene::SceneRun, who: ActorId| {
+            e.item_reach(who, e.st.items.get(knife).unwrap(), Some(run), Some(run.scene.place))
+        };
+        assert!(reach(&e, &run, a) && !reach(&e, &run, b), "in the hand of one who stands far off");
+        // The other has wrested it from him; the record still names him.
+        let wrested = run.scene.items.get_mut(&knife).unwrap();
+        wrested.holder = Some(b);
+        assert!(reach(&e, &run, b) && !reach(&e, &run, a));
+        run.scene.items.get_mut(&knife).unwrap().holder = Some(a);
+        e.scenes.insert(id, run);
+        let drop = MenuKind::Link { action: we_links::ActionId::Drop, target: we_links::Target::Item(knife) };
+        for (c, kind) in [(c[0], drop), (c[1], MenuKind::Wait)] {
+            e.sessions.get_mut(&c).unwrap().pending = Some(Pending { kind, say: None, to: None });
+        }
+        e.settle().unwrap();
+        let mut run = e.scenes.remove(&id).unwrap();
+        assert_eq!(run.scene.items[&knife].holder, None, "dropped");
+        run.scene.actors.get_mut(&a).unwrap().pos = Some(Xy::new(6.0, 1.0));
+        run.scene.actors.get_mut(&b).unwrap().pos = Some(Xy::new(1.0, 1.0));
+        let h = Handle(e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Item(knife)));
+        let roles = [(Role::Patient, EntityRef::Thing(h))].into_iter().collect();
+        let grasp = Frame { class: ClassId::new("grasp").unwrap(), roles, amount: None };
+        for left in [false, true] {
+            if left {
+                run.scene.actors.remove(&a);
+            }
+            // The record of a thing dropped by the link: still in his hand.
+            e.st.items.get_mut(knife).unwrap().at = hand(a);
+            assert!(e.dispatch_free_in(c[1], p[1], &grasp, Some(&run)).done, "left {left}: gaps {:?}", e.st.gaps);
+            assert_eq!(e.st.items.get(knife).unwrap().at, hand(b), "left {left}");
+        }
+    }
+
+    /// A scene of two with free hands but for a knife in the hand of `p[who]`, which the scene has a
+    /// copy of; the knife and a place next to that of the scene.
+    fn knife_scene(who: usize) -> (Engine<MemStore>, [ControllerId; 2], [PersonId; 2], SceneId, we_core::id::ItemId, PlaceId) {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        let (mut e, c, p, id) = scene(63);
+        empty_hands(&mut e, p);
+        let holder = ActorId::Person(p[who]);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder };
+        let spec = SpecKey::new("knife").unwrap();
+        let knife = e.st.items.create(&mut e.st.ids, ItemKind::Weapon, spec, 0.3, ItemSize::Small, hand, None);
+        let mut run = e.scenes.remove(&id).unwrap();
+        for a in p.map(ActorId::Person) {
+            run.scene.actors.get_mut(&a).unwrap().hands.fill(None);
+        }
+        e.load_gear(&mut run.scene, holder);
+        assert_eq!(run.scene.items[&knife].holder, Some(holder));
+        let here = run.scene.place;
+        e.scenes.insert(id, run);
+        let away = {
+            let (g, _) = e.place_of(p[0]).unwrap();
+            let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+            if l.a == here { l.b } else { l.a }
+        };
+        (e, c, p, id, knife, away)
+    }
+
+    /// A heavy thing in both hands that the scene has on the ground: the hand slots of the one who
+    /// dropped it are free and name it no more (s11 8.4), and he walks without its weight.
+    #[test]
+    fn a_two_handed_thing_dropped_in_a_scene_frees_both_hands() {
+        let (mut e, _, p, id, thing, _) = knife_scene(1);
+        let it = e.st.items.get_mut(thing).unwrap();
+        (it.grips, it.mass_kg) = (2, 30.0);
+        let acts = Arc::clone(&e.acts);
+        let hands = |f: &we_acts::Facts| -> Vec<SlotUse> {
+            f.grasp_slots().into_iter().filter(|s| s.kind.is_hand()).map(|s| s.state).collect()
+        };
+        let key = TargetRef::Item(thing);
+        let loaded = e.own_facts(p[1], &acts.catalog, None);
+        assert_eq!(hands(&loaded), vec![SlotUse::Holds(key.clone()); 2]);
+        assert_eq!(loaded.body.free_hands, 0);
+
+        e.scenes.get_mut(&id).unwrap().scene.items.get_mut(&thing).unwrap().holder = None;
+        let dropped = e.own_facts(p[1], &acts.catalog, None);
+        assert!(!dropped.entities.contains_key(&key));
+        assert_eq!(hands(&dropped), vec![SlotUse::Free; 2]);
+        assert_eq!(dropped.body.free_hands, 2);
+        let speeds = (loaded.speed().unwrap(), dropped.speed().unwrap());
+        assert!(speeds.1 > speeds.0, "{speeds:?}");
+    }
+
+    /// `p[1]` is out of the cast; the scene keeps its copies of the things, as when one leaves it.
+    fn out_of_cast(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId) {
+        let run = e.scenes.get_mut(&id).unwrap();
+        run.scene.actors.remove(&ActorId::Person(p[1])).unwrap();
+        e.st.people.get_mut(p[1]).unwrap().scene_held = None;
+    }
+
+    /// The free act `class` of the controller on a thing.
+    fn on_thing(e: &mut Engine<MemStore>, c: ControllerId, class: &str, item: we_core::id::ItemId) -> Frame {
+        let h = we_contracts::control::Handle(e.sessions.get_mut(&c).unwrap().handle(HKey::Item(item)));
+        let roles = [(Role::Patient, EntityRef::Thing(h))].into_iter().collect();
+        Frame { class: ClassId::new(class).unwrap(), roles, amount: None }
+    }
+
+    /// A `grasp` from inside the scene is refused for want of reach and leaves the thing where it is.
+    fn grasp_is_out_of_reach(e: &mut Engine<MemStore>, c: ControllerId, who: PersonId, id: SceneId, item: we_core::id::ItemId) {
+        let grasp = on_thing(e, c, "grasp", item);
+        let at = e.st.items.get(item).unwrap().at.clone();
+        let run = e.scenes.remove(&id).unwrap();
+        let done = e.dispatch_free_in(c, who, &grasp, Some(&run)).done;
+        e.scenes.insert(id, run);
+        assert!(!done, "taken from {at:?}");
+        let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+        assert_eq!(refused, Some(we_contracts::scales::RefuseReason::ThingNoReach));
+        assert_eq!(e.st.items.get(item).unwrap().at, at);
+    }
+
+    /// One who is not in the scene takes a thing off its floor in the daily mode and goes away: it is
+    /// gone from the scene, and nobody there reaches it any more.
+    #[test]
+    fn a_thing_an_outsider_carried_off_is_out_of_reach_of_the_scene() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{PersonSlot, PlaceSlot};
+        let (mut e, c, p, id, knife, away) = knife_scene(0);
+        let b = ActorId::Person(p[1]);
+        let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: e.scenes[&id].scene.place, pos: None };
+        let now = e.st.now;
+        let laid = [Effect::ItemMoved { item: knife, to: floor }];
+        e.with_open_gear(|e| e.apply_act_contract(&laid, false, now, "t.contract"));
+        assert_eq!(e.scenes[&id].scene.items[&knife].holder, None, "on the floor of the scene");
+        out_of_cast(&mut e, p, id);
+        let grasp = on_thing(&mut e, c[1], "grasp", knife);
+        assert!(e.dispatch_free(c[1], p[1], &grasp).0, "gaps {:?}", e.st.gaps);
+        let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: b };
+        assert_eq!(e.st.items.get(knife).unwrap().at, theirs);
+        assert!(!e.scenes[&id].scene.items.contains_key(&knife), "the scene has it no more");
+        assert!(crate::engine::put(&mut e.st, b, away));
+        grasp_is_out_of_reach(&mut e, c[0], p[0], id, knife);
+    }
+
+    /// One who left the scene with a thing, laid it down elsewhere in the daily mode and came back
+    /// does not have it in his hand again.
+    #[test]
+    fn a_thing_laid_down_elsewhere_does_not_come_back_with_its_bearer() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PlaceSlot;
+        let (mut e, c, p, id, knife, away) = knife_scene(1);
+        let b = ActorId::Person(p[1]);
+        out_of_cast(&mut e, p, id);
+        assert!(crate::engine::put(&mut e.st, b, away));
+        let release = on_thing(&mut e, c[1], "release", knife);
+        assert!(e.dispatch_free(c[1], p[1], &release).0, "gaps {:?}", e.st.gaps);
+        let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
+        assert_eq!(e.st.items.get(knife).unwrap().at, there);
+        e.admit(id, p[1]).unwrap();
+        assert!(!e.scenes[&id].scene.actors[&b].holds(knife));
+        grasp_is_out_of_reach(&mut e, c[1], p[1], id, knife);
+    }
+
+    /// One who left the scene `id` is alone in a second one at `place`, with what he has on him.
+    fn second_scene(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId, place: PlaceId) -> SceneId {
+        let b = ActorId::Person(p[1]);
+        out_of_cast(e, p, id);
+        assert!(crate::engine::put(&mut e.st, b, place));
+        let role = CastRole { actor: b, tier: CastTier::Lead, side: None, group: None, at_m: None, face_deg: None };
+        let spec = SceneSpec {
+            key: SceneKey::new("t.elsewhere").unwrap(),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(20),
+            cast: vec![role],
+            ends: vec![],
+            max_moments: 20,
+            beats: vec![],
+        };
+        e.open_scene(spec).unwrap()
+    }
+
+    /// The same when he laid it down in another scene, by a free act there or by an effect of its
+    /// links (put, throw), at a moment or at the end of that scene: the first scene is brought in step.
+    #[test]
+    fn a_thing_laid_down_in_another_scene_does_not_come_back_with_its_bearer() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PlaceSlot;
+        for way in ["free act", "link at a moment", "link at the end"] {
+            let (mut e, c, p, id, knife, away) = knife_scene(1);
+            let b = ActorId::Person(p[1]);
+            let other = second_scene(&mut e, p, id, away);
+            assert!(e.scenes[&other].scene.actors[&b].holds(knife));
+            assert_eq!(e.scenes[&id].scene.items[&knife].holder, Some(b), "the first scene keeps its copy");
+            let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
+            let kind = if way == "free act" {
+                MenuKind::Free { frame: on_thing(&mut e, c[1], "release", knife) }
+            } else {
+                let put = Effect::ItemMoved { item: knife, to: there.clone() };
+                e.scenes.get_mut(&other).unwrap().scene.effects.push(put);
+                MenuKind::Wait
+            };
+            if way != "link at the end" {
+                e.sessions.get_mut(&c[1]).unwrap().pending = Some(Pending { kind, say: None, to: None });
+                e.settle().unwrap();
+                assert_eq!(e.st.items.get(knife).unwrap().at, there, "{way}: gaps {:?}", e.st.gaps);
+                assert!(!e.scenes[&id].scene.items.contains_key(&knife), "{way}: the first scene has it no more");
+            }
+            e.close_scene(other, "t.end", None).unwrap();
+            assert_eq!(e.st.items.get(knife).unwrap().at, there, "{way}: gaps {:?}", e.st.gaps);
+            assert!(!e.scenes[&id].scene.items.contains_key(&knife), "{way}");
+            e.admit(id, p[1]).unwrap();
+            assert!(!e.scenes[&id].scene.actors[&b].holds(knife), "{way}");
+            grasp_is_out_of_reach(&mut e, c[1], p[1], id, knife);
+        }
+    }
+
+    /// A thing wrested from one or dropped by him in a scene is no longer his to act on, though the
+    /// record still names him: neither in that scene, nor elsewhere once he left it, in the daily mode
+    /// or in a second scene. It stays with the one who has it now, or on the floor.
+    #[test]
+    fn one_who_lost_a_thing_in_a_scene_cannot_lay_it_down() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PersonSlot;
+        use we_core::geo::Xy;
+        for (wrested, from) in [
+            (true, "the scene"),
+            (true, "the daily mode"),
+            (true, "a second scene"),
+            (false, "the daily mode"),
+            (false, "a second scene"),
+        ] {
+            let case = format!("wrested {wrested}, from {from}");
+            let (mut e, c, p, id, knife, away) = knife_scene(1);
+            let [a, b] = p.map(ActorId::Person);
+            let decide = |e: &mut Engine<MemStore>, c: ControllerId, kind: MenuKind| {
+                e.sessions.get_mut(&c).unwrap().pending = Some(Pending { kind, say: None, to: None });
+            };
+            if wrested {
+                // What the fight link leaves of a wrest: the scene's copy and the hands there.
+                let scene = &mut e.scenes.get_mut(&id).unwrap().scene;
+                scene.items.get_mut(&knife).unwrap().holder = Some(a);
+                for (who, x, has) in [(a, 6.0, Some(knife)), (b, 1.0, None)] {
+                    let actor = scene.actors.get_mut(&who).unwrap();
+                    actor.hands[0] = has;
+                    actor.hands[1] = None;
+                    actor.pos = Some(Xy::new(x, 1.0));
+                }
+            } else {
+                decide(&mut e, c[0], MenuKind::Wait);
+                decide(&mut e, c[1], MenuKind::Link { action: we_links::ActionId::Drop, target: we_links::Target::Item(knife) });
+                e.settle().unwrap();
+            }
+            let has = wrested.then_some(a);
+            assert_eq!(e.scenes[&id].scene.items[&knife].holder, has, "{case}");
+            let recorded = ItemAt::Person { slot: PersonSlot::Hand, holder: b };
+            assert_eq!(e.st.items.get(knife).unwrap().at, recorded, "{case}: the links leave the record alone");
+            let cat = Arc::clone(&e.acts);
+            let facts = e.own_facts(p[1], &cat.catalog, None);
+            assert!(!facts.entities.contains_key(&TargetRef::Item(knife)), "{case}");
+            assert_eq!(facts.body.free_hands, 2, "{case}");
+            let release = on_thing(&mut e, c[1], "release", knife);
+            match from {
+                "the scene" => {
+                    decide(&mut e, c[0], MenuKind::Wait);
+                    decide(&mut e, c[1], MenuKind::Free { frame: release });
+                    e.settle().unwrap();
+                }
+                "the daily mode" => {
+                    out_of_cast(&mut e, p, id);
+                    assert!(crate::engine::put(&mut e.st, b, away));
+                    assert!(!e.dispatch_free(c[1], p[1], &release).0, "{case}");
+                }
+                _ => {
+                    second_scene(&mut e, p, id, away);
+                    decide(&mut e, c[1], MenuKind::Free { frame: release });
+                    e.settle().unwrap();
+                }
+            }
+            let last = e.st.acts.log.last().unwrap();
+            assert_eq!(last.actor, b, "{case}");
+            let why = last.refusal.as_ref().map(|r| r.reason);
+            assert_eq!(why, Some(we_contracts::scales::RefuseReason::ThingNotHeld), "{case}");
+            assert_eq!(e.st.items.get(knife).unwrap().at, recorded, "{case}");
+            let scene = &e.scenes[&id].scene;
+            assert_eq!(scene.items.get(&knife).map(|x| x.holder), Some(has), "{case}: it stays where the scene has it");
+            assert_eq!(scene.actors[&a].holds(knife), wrested, "{case}");
+        }
+    }
+
+    /// One who left the scene where a thing was wrested from him or dropped by him does not bring it
+    /// along, though the record still names him: not into a second scene, and not back into the first,
+    /// where it stays with the one who has it, or on the floor.
+    #[test]
+    fn one_who_lost_a_thing_in_a_scene_does_not_bring_it_along() {
+        for wrested in [true, false] {
+            for back in [false, true] {
+                let case = format!("wrested {wrested}, back {back}");
+                let (mut e, _, p, id, knife, away) = knife_scene(1);
+                let [a, b] = p.map(ActorId::Person);
+                let has = wrested.then_some(a);
+                // What the links leave of a wrest or a drop: the scene's copy and the hands there.
+                let scene = &mut e.scenes.get_mut(&id).unwrap().scene;
+                scene.items.get_mut(&knife).unwrap().holder = has;
+                scene.actors.get_mut(&a).unwrap().hands[0] = has.map(|_| knife);
+                let now_in = if back {
+                    out_of_cast(&mut e, p, id);
+                    e.admit(id, p[1]).unwrap();
+                    id
+                } else {
+                    let other = second_scene(&mut e, p, id, away);
+                    assert!(!e.scenes[&other].scene.items.contains_key(&knife), "{case}");
+                    other
+                };
+                assert!(!e.scenes[&now_in].scene.actors[&b].holds(knife), "{case}");
+                assert_eq!(e.st.items.get(knife).unwrap().at.holder_actor(), Some(b), "{case}: the record");
+                let first = &e.scenes[&id].scene;
+                assert_eq!(first.items[&knife].holder, has, "{case}");
+                assert_eq!(first.actors[&a].holds(knife), wrested, "{case}");
+            }
+        }
+    }
+
+    /// A long act broken off by the end of its scene can still change a thing another open scene has a
+    /// copy of: the mishap of a failed one stands (s11 3.10), and that scene sees it.
+    #[test]
+    fn a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_scenes() {
+        use we_contracts::scales::{FrameSource, ItemState};
+        let (mut e, _, p, id, knife, away) = knife_scene(1);
+        let b = ActorId::Person(p[1]);
+        let other = second_scene(&mut e, p, id, away);
+        let frame = ActFrame { cls: ClassId::new("sweep").unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free };
+        let plan = we_acts::Plan { frame, steps: vec![] };
+        let breaks = we_acts::ActEffect::StateChange { entity: TargetRef::Item(knife), from: None, to: StateKey::new("apart").unwrap() };
+        let now = e.st.now;
+        let pid = e.st.acts.start_process(&mut e.st.ids, b, plan, 90.0, Some(away), vec![breaks], FamilyId::core(), we_contracts::simple::SimpleValue::NULL, now);
+        let run = e.st.acts.processes.get_mut(&pid).unwrap();
+        run.done_s = 1.0;
+        run.degree = Some(we_core::scale::Degree::Fumble);
+        assert_eq!(e.scenes[&id].scene.items[&knife].state, ItemState::Whole);
+        e.close_scene(other, "t.end", None).unwrap();
+        assert_eq!(going(&e, p[1]), 0);
+        assert_eq!(e.st.items.get(knife).unwrap().state, ItemState::Broken, "gaps {:?}", e.st.gaps);
+        assert_eq!(e.scenes[&id].scene.items[&knife].state, ItemState::Broken);
     }
 
     /// How many distinct gaps of a code the world state has seen.

@@ -8,11 +8,10 @@
 #![allow(clippy::unwrap_used)]
 
 use we_contracts::genesis::GenesisSpec;
-use we_contracts::world::LifeConfig;
 use we_core::id::WorldSeed;
-use we_cosmos::assembly::assemble_world;
+use we_cosmos::assembly::assemble;
 use we_core::canon::Fingerprint;
-use we_cosmos::{CosmosConfig, LifeService, PlanetCosmosService};
+use we_cosmos::{CosmosConfig, PlanetCosmosService};
 use we_sky::weather::engine::WeatherPoint;
 
 /// (seed, planet id, model fingerprint hex)
@@ -24,11 +23,11 @@ const GOLDEN: &[(u64, u64, &str)] = &[
 ];
 
 fn current() -> Vec<(u64, u64, String)> {
-    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
     (0..4u64)
         .map(|s| {
             let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 256, ..CosmosConfig::default() }).unwrap();
-            let m = assemble_world(&cosmos, &life, WorldSeed(s), &GenesisSpec::default()).unwrap();
+            let r = cosmos.try_genesis_world(WorldSeed(s), &GenesisSpec::default()).unwrap();
+            let m = assemble(&cosmos, &r).unwrap();
             (s, m.refs.planet_id.0, m.fingerprints.model.hex())
         })
         .collect()
@@ -58,11 +57,11 @@ const START_H: [i64; 3] = [6, 24 * 97 + 11, 24 * 251 + 17];
 static RAIN_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn weather_current() -> Vec<(u64, String)> {
-    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
     (0..4u64)
         .map(|s| {
             let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 256, ..CosmosConfig::default() }).unwrap();
-            let m = assemble_world(&cosmos, &life, WorldSeed(s), &GenesisSpec::default()).unwrap();
+            let r = cosmos.try_genesis_world(WorldSeed(s), &GenesisSpec::default()).unwrap();
+            let m = assemble(&cosmos, &r).unwrap();
             let mut sample = Vec::new();
             for (lat, lon) in POINTS {
                 for t0 in START_H {

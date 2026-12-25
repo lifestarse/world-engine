@@ -48,7 +48,8 @@ fn eat_takes_one_portion_through_the_food_engine() {
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     let loaf = give(&mut e, who, ItemKind::Food, "bread", 3.0, PersonSlot::Hand);
-    let kcal0 = e.st.people.get(who).unwrap().ext.ate_kcal;
+    let gut = |e: &Engine<MemStore>| e.st.people.get(who).unwrap().body.as_ref().unwrap().needs.reserves.gut_kcal;
+    let kcal0 = gut(&e);
     let n0 = e.st.acts.log.len();
     let r = e.dispatch_free_in(c, who, &frame("food.eat"), None);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
@@ -56,14 +57,14 @@ fn eat_takes_one_portion_through_the_food_engine() {
     assert!(entry.ok, "{entry:?}");
     let left = e.st.items.get(loaf).expect("the rest of the loaf is still there").mass_kg;
     assert!((left - 2.2).abs() < 1e-9, "left {left}");
-    let ate = e.st.people.get(who).unwrap().ext.ate_kcal - kcal0;
-    assert!(ate > 0, "the portion's energy reached the body");
+    let ate = gut(&e) - kcal0;
+    assert!(ate > 0.0, "the portion's energy reached the body");
     // The staged outcome's nutrition is the one eaten: no generic need without a unit.
     assert!(gaps(&e, "world.acts.effect").iter().all(|g| !g.contains("need:food")), "{:?}", e.st.gaps);
 }
 
 /// REQ-ACTS-MAT-5: a broken knife is no tool, neither in the typed food facts nor in the generic
-/// entity facts (DECISIONS 30: it loses the prop "sharp").
+/// entity facts (DECISIONS 40: it loses the prop "sharp").
 #[test]
 fn a_broken_knife_is_no_food_tool() {
     let mut e = bare(73, 3);
@@ -89,7 +90,7 @@ fn a_broken_knife_is_no_food_tool() {
     assert_eq!(props(&mut e), (false, true));
 }
 
-/// REQ-ACTS-MAT-5 on the generic path (DECISIONS 30): the core class `cut` is not staged and knows
+/// REQ-ACTS-MAT-5 on the generic path (DECISIONS 40): the core class `cut` is not staged and knows
 /// its tool only by the props of the facts. A broken knife named as its instrument is refused as no
 /// tool and the bread stays as it was; the same knife whole is a tool.
 #[test]
@@ -122,7 +123,7 @@ fn a_broken_knife_does_not_cut_on_the_generic_path() {
     assert!(log.ok && log.refusal.is_none(), "{log:?}");
 }
 
-/// spec-acts ACTS-2 (DECISIONS 29) down to the bodies: when the tool or the heat slips on a living
+/// spec-acts ACTS-2 (DECISIONS 39) down to the bodies: when the tool or the heat slips on a living
 /// patient, the wound lands on the chest of the patient, and the actor has none. The dice of the
 /// engine cannot be fixed, so the act starts from its outcome at a fumble; the facts, the lowering
 /// and the applying are the world's own.
@@ -276,6 +277,54 @@ fn cut_stick_with_knife_runs_the_craft_engine() {
     assert!((left - 0.49).abs() < 1e-9, "left {left}");
     let sticks = e.st.items.iter().filter(|it| it.spec.as_str() == "stick").count();
     assert_eq!(sticks, sticks0 + 1, "the cut-off part is a new stick: gaps {:?}", e.st.gaps);
+}
+
+/// Forging iron needs 900 C. The forge of a building is not modelled, so at home with no fire at all
+/// and with only a lit candle (300 C) in reach the act is not staged, for the same reason: a
+/// candle must not turn the missing fact into a refusal. A lit thing hot enough stages it.
+#[test]
+fn a_lit_candle_does_not_hide_the_unmodelled_forge() {
+    use we_acts_material::craft;
+    use we_contracts::scales::Role;
+    let mut e = bare(82, 3);
+    let who = e.info().head.unwrap();
+    let home = e.graphs[&e.st.people.get(who).unwrap().core.site].home_of[&who];
+    assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
+    let hammer = give(&mut e, who, ItemKind::Tool, "hammer", 1.5, PersonSlot::Hand);
+    give(&mut e, who, ItemKind::Tool, "anvil", 50.0, PersonSlot::Bag);
+    // Enough iron for every forge recipe, so that the anvil is never taken as material.
+    let iron = give(&mut e, who, ItemKind::Misc, "iron", 1.2, PersonSlot::Bag);
+    let af = ActFrame {
+        cls: ClassId::new("craft.forge").unwrap(),
+        lemma: None,
+        roles: [(Role::Patient, iron), (Role::Instrument, hammer)]
+            .into_iter()
+            .map(|(r, i)| (r, RoleFill::Entity(TargetRef::Item(i))))
+            .collect(),
+        unbound: Vec::new(),
+        source: we_contracts::scales::FrameSource::Free,
+    };
+    let staged = |e: &mut Engine<MemStore>| {
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        e.craft_typed(who, "forge", &af, &facts)
+    };
+    let why = format!("craft.forge: {}", super::typed::NO_HEARTH);
+    assert_eq!(staged(&mut e).unwrap_err(), why, "no fire in reach");
+
+    let candle = give(&mut e, who, ItemKind::Light, "candle", 0.1, PersonSlot::Belt);
+    e.st.items.get_mut(candle).unwrap().state = ItemState::Lit;
+    assert_eq!(staged(&mut e).unwrap_err(), why, "a lit candle in reach");
+
+    let forge = give(&mut e, who, ItemKind::Misc, "forge", 0.5, PersonSlot::Bag);
+    e.st.items.get_mut(forge).unwrap().state = ItemState::Lit;
+    match staged(&mut e).unwrap() {
+        we_acts_material::Typed::Craft { frame, facts } => {
+            assert_eq!(facts.place.heat_c, craft::CraftPlace::heat_of("forge"));
+            assert!(craft::judge(&frame, &facts).is_ok(), "{:?}", craft::judge(&frame, &facts));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A body-care act is staged with the body facts of the world and runs the body-care engine:
@@ -675,15 +724,88 @@ fn a_mended_thing_is_whole() {
 fn indoor_air_is_the_dwelling_air() {
     let mut e = bare(80, 3);
     let who = e.info().head.unwrap();
-    let out = e.act_air(who, false).expect("bare weather outside");
+    e.act_air(who, false).expect("bare weather outside");
     let inside = e.act_air(who, true).expect("the dwelling air of the bare weather");
     let site = e.st.people.get(who).unwrap().core.site;
     let room = we_sim::sky::sheltered_env(&e.st, &e.or, site, e.st.now).unwrap();
     assert_eq!(Some(inside.0), room.air_c);
     assert_eq!(Some(inside.1 / 100.0), room.rh.map(|h| h.clamp(0.0, 1.0)));
-    let _ = out;
     e.or.weather = None;
     assert!(e.act_air(who, true).is_err());
+}
+
+/// A chained trades act, dispatched on a client, leaves the steps the trades engine did not run as
+/// named gaps: through the staging, the attempt, `settle_act` and the residue router. A botched act
+/// owes no step.
+#[test]
+fn a_dispatched_trades_chain_names_its_unrun_steps_in_the_gap() {
+    use we_contracts::control::Handle;
+    use we_contracts::scales::Role;
+    let mut e = bare(85, 3);
+    let who = e.info().head.unwrap();
+    let client = e.st.people.keys().find(|p| *p != who).expect("a second person");
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let h = Handle(e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(ActorId::Person(client))));
+    let mut f = frame("tr.shave_client");
+    f.roles.insert(Role::Patient, EntityRef::Stranger(h));
+    f.roles.insert(Role::Recipient, EntityRef::Stranger(h));
+    // The craft roll may fail; the dice of each attempt differ.
+    let mut tries = 0;
+    loop {
+        let r = e.dispatch_free_in(c, who, &f, None);
+        assert!(e.st.acts.log.last().is_some_and(|row| row.ok), "refused: {:?}", e.st.acts.log.last());
+        for code in ["world.acts.typed", "world.acts.stage"] {
+            assert!(gaps(&e, code).is_empty(), "{:?}", e.st.gaps);
+        }
+        if r.done {
+            break;
+        }
+        assert!(gaps(&e, "world.acts.residue").iter().all(|g| !g.contains(":ref:")), "a botched shave owes no step: {:?}", e.st.gaps);
+        tries += 1;
+        assert!(tries < 40, "no shave succeeded: log {:?}", e.st.acts.log.last());
+    }
+    let seen = gaps(&e, "world.acts.residue");
+    for want in ["tr.shave_client:ref:body_care:shave_other", "tr.shave_client:ref:tr.take_payment"] {
+        assert!(seen.iter().any(|g| g == want), "{want}: {seen:?}");
+    }
+}
+
+/// A shift, which the trades engine delegates whole, is a named gap of the dispatched act.
+#[test]
+fn a_dispatched_shift_is_named_as_delegated_in_the_gap() {
+    let mut e = bare(86, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let r = e.dispatch_free_in(c, who, &frame("tr.shift"), None);
+    assert!(r.done, "{r:?} log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+    let seen = gaps(&e, "world.acts.residue");
+    assert!(seen.iter().any(|g| g == "tr.shift:delegate:tr.shift"), "{seen:?}");
+}
+
+/// Every kind of row a family engine leaves undone is a gap that names the class and the missing
+/// step. The rows are built by hand, one of each kind. (An engine error is `world.acts.unresolved`.)
+#[test]
+fn unrun_steps_of_an_act_are_named_in_the_gap() {
+    use we_acts_material::common::MatEffect;
+    use we_acts_material::typed::{DELEGATED, REF_STEP};
+    let mut e = bare(84, 3);
+    let who = ActorId::Person(e.info().head.unwrap());
+    let rows = [(REF_STEP, "body_care:shave_other", "tr.shave_client"), (DELEGATED, "tr.shift", "tr.shift"), ("set", "clean", "+1")]
+        .into_iter()
+        .map(|(what, key, delta)| residue::Row {
+            owner: we_acts_material::Owner::Body,
+            seq: 1,
+            class: we_contracts::keys::ClassId::new("tr.shave_client").unwrap(),
+            actor: who,
+            held: false,
+            effect: MatEffect::Symbolic { who: None, role: "actor".into(), what: what.into(), key: key.into(), delta: delta.into() },
+        })
+        .collect();
+    e.apply_residue(rows, e.st.now);
+    let seen = gaps(&e, "world.acts.residue");
+    for want in ["tr.shave_client:ref:body_care:shave_other", "tr.shift:delegate:tr.shift", "body:symbolic"] {
+        assert!(seen.iter().any(|g| g == want), "{want}: {seen:?}");
+    }
 }
 
 /// A trades act is staged with the world's body flags and the people at the place, and its

@@ -47,8 +47,16 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 
 ## Integration round 3 status (2026-12-20)
 
-- RESOLVED: life stage per species - `Embodiable.life_stage` and `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report it as `age_band` (human template: the old 12 / 18 / 55 bands).
+- OPEN (was RESOLVED; reopened by chunk r1-species-profile, DECISIONS.md 41): life stage per species. Blocked on requests/we-sim.md item 41. The fields exist (`Embodiable.life_stage`, `GodView::life_stage`; `candidates`, `inspect people` and `inspect person` report them as `age_band`), but they use the human 12 / 18 / 55 bands for every species, because the person model gives everybody human ages. The species' own timing comes with item 41.
 - NEW: `we run --live` advances in slices of `skip_threshold_days`, so a long run lives every day instead of folding into a long skip.
+
+## Changes inside we-cli's own manifest
+
+- `we-links` added to `[dev-dependencies]` of `crates/we-cli/Cargo.toml` (an existing workspace dependency), only for
+  the tests: the test fixture `observe::fixture` in `src/observe.rs` builds a `LinkRegistry` with a link that rejects a
+  scene; the tests of `src/commands.rs`, `src/observe.rs` and `src/serve.rs` use it to check that `run`, `observe` and
+  `serve` report the `SceneFailure`, and `src/error.rs` builds an `ActorError`. The shipped crate
+  still depends only on core, contracts and world (ARCHITECTURE.md 4).
 
 ## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
 

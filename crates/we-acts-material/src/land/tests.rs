@@ -609,7 +609,7 @@ fn work_marks_the_place_seen_and_store_roundtrips() {
     assert_eq!(back, store);
 }
 
-// ---- a broken thing is no working tool (DECISIONS 30) ----
+// ---- a broken thing is no working tool (DECISIONS 40) ----
 
 fn broken(n: u64, spec: &str, kg: f64) -> LaItem {
     LaItem { broken: true, ..item(n, spec, kg) }

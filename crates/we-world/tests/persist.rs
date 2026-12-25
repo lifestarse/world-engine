@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;
-use we_contracts::control::Intent;
+use we_contracts::control::{Controller, Decision, Intent, Observation};
 use we_contracts::effect::TraceKind;
 use we_contracts::scales::MoveClass;
 use we_contracts::keys::{ControllerId, SceneKey, TraceKey};
@@ -14,6 +14,7 @@ use we_core::event::{Audience, Event, Scope};
 use we_core::id::{ActorId, EventSeq};
 use we_core::record::{MemStore, Record, SnapshotWrite};
 use we_core::time::Span;
+use we_world::engine::SNAPSHOT_FORMAT;
 use we_world::{ControlMode, Engine, EngineConfig, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
 
 #[test]
@@ -220,10 +221,10 @@ fn a_format_3_save_is_refused_by_its_format() {
     }));
 }
 
-/// Format 6 is the layout before the land store, the element store and the doer and place of a
+/// Format 11 is the layout before the land store, the element store and the doer and place of a
 /// deferred port call. The number is written out, so the test stays about that layout when the format moves on.
 #[test]
-fn a_format_6_save_is_refused_by_its_format() {
+fn a_format_11_save_is_refused_by_its_format() {
     use we_acts_material::elements::{self, PortCall};
     use we_acts_material::route::{Deferred, ResidueRouter};
     use we_acts_material::MatEffect;
@@ -234,9 +235,9 @@ fn a_format_6_save_is_refused_by_its_format() {
     let place = e.god().state().whereabouts.place_of(me).unwrap();
     let (plain, now) = (e.fingerprint().unwrap(), e.now());
     let base = e.into_store();
-    // Nobody worked the land or lit a fire, so this save has no field that format 6 did not have:
+    // Nobody worked the land or lit a fire, so this save has no field that format 11 did not have:
     // only the number can say that its log was made under other effect rules.
-    refused_as_format(6, rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(6)));
+    refused_as_format(11, rewrite_snapshot(base.clone(), |v| v["format"] = serde_json::json!(11)));
 
     // The end of a long fanning, still held back.
     let call = PortCall {
@@ -276,7 +277,7 @@ fn a_format_6_save_is_refused_by_its_format() {
     let ours = rewrite_snapshot(base.clone(), |v| v["acts_ext"]["router"] = router.clone());
     let again = Engine::open(ours, None).unwrap();
     assert_ne!(again.fingerprint().unwrap(), plain, "the held call is part of the world");
-    // As format 6 wrote it, without its doer and place: the format is named, not the missing field.
+    // As format 11 wrote it, without its doer and place: the format is named, not the missing field.
     let mut old = router;
     let call = old
         .pointer_mut("/queue/0/effects/0/port")
@@ -288,8 +289,8 @@ fn a_format_6_save_is_refused_by_its_format() {
     let undecodable = rewrite_snapshot(base.clone(), |v| v["acts_ext"]["router"] = old.clone());
     let undecodable = Engine::open(undecodable, None).map(|_| ());
     assert!(matches!(undecodable, Err(LoadError::Snapshot(_))), "{undecodable:?}");
-    refused_as_format(6, rewrite_snapshot(base, |v| {
-        v["format"] = serde_json::json!(6);
+    refused_as_format(11, rewrite_snapshot(base, |v| {
+        v["format"] = serde_json::json!(11);
         v["acts_ext"]["router"] = old;
     }));
 }
@@ -500,6 +501,81 @@ fn at_the_first_exit(seed: u64) -> (Engine<MemStore>, ControllerId, we_contracts
     (e, c, go)
 }
 
+/// What an observation left in the session (handles, menu) is replayed when the controller then
+/// defers or waits. The state is compared before any later intent: the replay of an intent looks
+/// by itself and would hide a lost observation.
+#[test]
+fn an_observation_answered_with_defer_or_wait_is_replayed() {
+    for wait in [false, true] {
+        let (mut e, c, _) = at_the_first_exit(85);
+        if wait {
+            e.wait(c, Span::minutes(90)).unwrap();
+        } else {
+            e.defer(c).unwrap();
+        }
+        // Commits the answer and stops before the next decision.
+        assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::BudgetSpent);
+        let log = e.god().events_of::<WorldEvent>().unwrap();
+        assert!(
+            log.iter()
+                .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c)),
+            "wait: {wait}: the observation is not in the log"
+        );
+        let (fp, now) = (fingerprint_of(&e), e.now());
+        let mut e = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!((fingerprint_of(&e), e.now()), (fp, now), "wait: {wait}");
+
+        // The reopened world goes on to an intent and is replayed once more.
+        assert_eq!(e.run_until_decision(Span::hours(3)).unwrap().stopped, StopReason::NeedDecision);
+        let go = e
+            .observe(c)
+            .unwrap()
+            .menu
+            .iter()
+            .find(|m| m.verb.as_str() == "go" && m.target.is_some())
+            .map(|m| m.id)
+            .expect("an exit");
+        e.submit(c, Intent::pick(go)).unwrap();
+        assert_eq!(e.run_until_decision(Span::hours(3)).unwrap().stopped, StopReason::NeedDecision);
+        let (fp, now) = (fingerprint_of(&e), e.now());
+        // Taken after the fingerprint: the handles the live world gives next.
+        let next = e.observe(c).unwrap();
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!((fingerprint_of(&again), again.now()), (fp, now), "wait: {wait}");
+        assert_eq!(again.observe(c).unwrap(), next, "wait: {wait}");
+    }
+}
+
+/// The same for an in-process controller, whose answers are logged by another path.
+#[test]
+fn an_observation_of_a_scripted_controller_is_replayed() {
+    struct Always(Decision);
+    impl Controller for Always {
+        fn decide(&mut self, obs: &Observation) -> Decision {
+            assert!(!obs.menu.is_empty());
+            self.0.clone()
+        }
+    }
+    for decision in [Decision::Defer, Decision::Wait(Span::minutes(90))] {
+        let mut e = bare(85, 6);
+        let who = e.info().head.unwrap();
+        e.run_until_decision(Span::hours(8)).unwrap();
+        let c = e.attach(who, ControlMode::Scripted(Box::new(Always(decision.clone())))).unwrap();
+        e.run_until_decision(Span::hours(3)).unwrap();
+        assert!(e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .iter()
+            .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c)));
+        let (fp, now) = (fingerprint_of(&e), e.now());
+        let mut again = Engine::open(e.into_store(), None).unwrap();
+        // A reopened session has lost its in-process controller; that mark is part of the state.
+        again.reattach(c, Box::new(Always(decision.clone()))).unwrap();
+        assert_eq!((fingerprint_of(&again), again.now()), (fp, now), "{decision:?}");
+    }
+}
+
 #[test]
 fn a_save_in_which_the_visitor_upkeep_admitted_someone_reopens_identical() {
     let seed = 84;
@@ -557,6 +633,75 @@ fn scene_due_now(seed: u64) -> Engine<MemStore> {
     e.run_until_decision(Span::hours(1)).unwrap();
     e.open_scene(spec_at(&e, e.now())).unwrap();
     e
+}
+
+/// Up to format 9 the refusal counts of a scene were keyed by the hearer alone (DECISIONS.md 41). The
+/// manifest stamp does not hold the snapshot format, so the number inside the snapshot refuses such
+/// a save: another version (ARCHITECTURE.md 10.2, exit 3 of the CLI), not damage.
+#[test]
+fn a_save_with_the_old_refusal_counts_is_a_version_mismatch() {
+    let mut e = scene_due_now(85);
+    let who = ActorId::Person(e.info().head.unwrap());
+    e.close().unwrap();
+    let fp = fingerprint_of(&e);
+    let store = e.into_store();
+    // The rewriting itself breaks nothing: the same snapshot under a new mark opens.
+    let same = Engine::open(rewrite_snapshot(store.clone(), |_| {}), None).unwrap();
+    assert_eq!(fingerprint_of(&same), fp);
+    let old_counts = |v: &mut serde_json::Value| {
+        let refusals = &mut v["scenes"][0]["scene"]["society"]["refusals"];
+        assert!(refusals.is_array(), "no open scene in the snapshot: {refusals}");
+        *refusals = serde_json::json!([[who, 2]]);
+    };
+    // Under this build's format number the old counts are damage: they do not parse.
+    match Engine::open(rewrite_snapshot(store.clone(), old_counts), None) {
+        Err(LoadError::Snapshot(_)) => {}
+        other => panic!("expected a snapshot error, got {:?}", other.map(|_| ())),
+    }
+    let refused = |store: MemStore| match Engine::open(store, None) {
+        Err(LoadError::VersionMismatch { save, engine }) => {
+            assert_eq!(save, "snapshot format 9");
+            assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+        }
+        other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+    };
+    // A format-9 save that still parses must not go on under another society.
+    refused(rewrite_snapshot(store.clone(), |v| v["format"] = 9.into()));
+    // One with the old counts does not parse as today's scene: the error still names the format.
+    refused(rewrite_snapshot(store, |v| {
+        v["format"] = 9.into();
+        old_counts(v);
+    }));
+}
+
+/// Rollback checks the format of the save point as open checks that of the current snapshot, and
+/// before the world or the record is touched.
+#[test]
+fn a_save_point_of_another_snapshot_format_is_not_restored() {
+    let mut e = bare(86, 4);
+    e.run_until_decision(Span::hours(2)).unwrap();
+    e.close().unwrap();
+    let mut r = Record::open(e.into_store()).unwrap();
+    let good = r.load_snapshot().unwrap().expect("a closed world has a snapshot");
+    let mut v: serde_json::Value = serde_json::from_slice(&good).unwrap();
+    v["format"] = 4.into();
+    let old = we_core::canon::value_bytes(&v).unwrap();
+    // A save point of the old format, then the current snapshot of this build.
+    r.commit(Some(SnapshotWrite { bytes: old, keep: true })).unwrap();
+    r.commit(Some(SnapshotWrite { bytes: good, keep: false })).unwrap();
+    let mut e = Engine::open(r.into_store(), None).unwrap();
+    let points = e.save_points().unwrap();
+    assert_eq!(points.len(), 1, "{points:?}");
+    e.run_until_decision(Span::hours(1)).unwrap();
+    let (fp, now, head) = (fingerprint_of(&e), e.now(), e.head());
+    match e.rollback(points[0]) {
+        Err(RollbackError::VersionMismatch { save, engine }) => {
+            assert_eq!(save, "snapshot format 4");
+            assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+        }
+        other => panic!("expected a version mismatch, got {other:?}"),
+    }
+    assert_eq!((fingerprint_of(&e), e.now(), e.head()), (fp, now, head), "a refused rollback changes nothing");
 }
 
 #[test]

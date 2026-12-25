@@ -35,18 +35,56 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10). 5: a
 /// stored trace carries its exact key and the sense that finds it (`TraceRec.key`,
 /// `TraceRec.channel`), the state holds `WorldState::entity_states` and `WorldState::attached`, and a
-/// deferred residue effect keeps the class of its act (`ActsExt::router`). An older save with traces
-/// cannot be read, and one without traces would replay its log under other effect rules. 6: the
-/// deferred effects of a going act name the doer of a wound next to the wounded body
+/// deferred residue effect keeps the class of its act (`ActsExt::router`) and the food state it was
+/// planned from (`ActsExt::planned_from`). An older save with traces cannot be read, and one without
+/// traces would replay its log under other effect rules. 6: the hazard state of an open scene carries
+/// the offset of the site's ledger clock (`HazardScene.ledger_off_min`), its building, the homes of the
+/// settlement (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`); an
+/// older scene has no offset and would read the ledger on the wrong clock. It no longer has the flag
+/// `thunder`: the thunder sign is read from the hourly rows in `HazardScene.weather`. The place graphs in
+/// use are saved while the state has moved on from them (`Snapshot.places`). The world state changed too,
+/// with or without an open scene: `SiteState.hazard_site` carries the required `Site.t_cold_c`, so an
+/// older save of a planet world that has had its first daily hazard pass does not parse; and a displaced
+/// person carries the home place it lost (`we_sim::wide::Displaced.home`), which an older save does not
+/// name. `LinkWorldData.hazards_applied` is gone: the people a scene settled an event for are kept only in
+/// the `applied` of the site ledger.
+/// 7: `SceneRun.busy` holds the verb only, and the checks and contests of acts roll under
+/// `we_checks::resolve::act_key`, so the rows after an older snapshot would be replayed with other
+/// dice.
+/// 8 (DECISIONS.md 38): the body-environment state of a fighter in an open scene is `ActorSheet.body`,
+/// no longer sheet conditions (`core_c`, `breath_held`, ...), `SceneActor.world_body` names the
+/// fighters whose world body owns their breath in water, and the fight's morale save is keyed by its own
+/// `("fear", moment, actor)` stream. An older save would parse, but lose that state and replay its fights
+/// with other dice.
+/// 9: the deferred effects of a going act name the doer of a wound next to the wounded body
 /// (`ActEffect::Wound.by`), and the frame of the act keeps its unresolved names per role
-/// (`ActFrame.unbound`). 7: the state holds the land store (`ActsStore.family_state`), the snapshot
+/// (`ActFrame.unbound`).
+/// 10 (DECISIONS.md 41): `SocietyScene::refusals` is keyed by (speaker, hearer, kind), the site and
+/// the scene hold the land law of their state, `WorldState` has lost its own `format`, and a load
+/// derives the society again from species profiles that carry their own grip and tech ceiling; the RNG
+/// domains `society.civ.body`, `society.address` and `society.civ.space` of we-society are gone.
+/// 11 (DECISIONS.md 42): the attack records of the fights are kept in `WorldState.attacks` and, until
+/// the world takes them, in the open scene (`Scene.attacks`); an open scene also stores what a beast
+/// hunts and can do (`CombatantInfo.hungry`, `eats`, `species_card`; `BeastInfo.prey`, `card`); a free
+/// strike rolls under its own `free_strike` key and a bandage in a fight follows the body's aid rule. A
+/// stored `Effect::Aid` has the degree of the check (`degree`) instead of `ok`, so an older one does not
+/// parse. Any other format-10 save can, but it would start with an empty ledger although fights came
+/// before it, and replay its fights with other dice.
+/// 12 (DECISIONS.md 43 to 51): the state holds the land store (`ActsStore.family_state`), the snapshot
 /// holds the fires, water and works that acts left (`ActsExt::elements`), a deferred element port call
 /// names its doer and its place (`PortCall.actor`, `PortCall.place`), and a going act keeps whether its
 /// family judged it alone (`Process.alone`). An older save with a deferred port call cannot be read, and
 /// one without would replay its land and element acts under other effect rules.
-// Each number belongs to one saved layout. A branch that changes the layout takes the next free
-// number when it merges, even if it also says 7.
-pub const SNAPSHOT_FORMAT: u32 = 7;
+///
+/// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
+/// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
+/// we-core (ARCHITECTURE.md 10.2). This is the only number of the snapshot: it also covers the
+/// embedded `WorldState` and `LinkWorldData` with the tables of the lower crates in them.
+///
+/// The number is all that tells two layouts apart at a load, so one number never stands for two
+/// layouts: a merge that brings in another layout takes the next free number and says here what
+/// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
+pub const SNAPSHOT_FORMAT: u32 = 12;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +108,8 @@ pub struct StepReport {
     /// Decisions this call deferred to the NPC policy (`advance` only).
     #[serde(default)]
     pub deferred: u64,
-    /// Scenes a link error stopped since the previous report (w2 3.1), in order; each also has a
+    /// Scenes a link error stopped since the previous report (w2 3.1), in order, without those
+    /// `Engine::take_failures` handed out in between; each also has a
     /// `WorldEvent::SceneFailed` row and was closed with the end `SCENE_FAILED`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<SceneFailure>,
@@ -136,6 +175,11 @@ pub(crate) struct Snapshot {
     /// World-side state of the act families (absent while empty).
     #[serde(default)]
     pub acts_ext: crate::dispatch::ActsExt,
+    /// The place graphs in use, when they are not those of the state: they are rebuilt once per
+    /// standard day (`Engine::refresh_places`), so a home lost, a birth or a death since then is
+    /// not in them yet. Absent = the graphs of the state.
+    #[serde(default)]
+    pub places: Option<BTreeMap<SiteId, SiteGraph>>,
 }
 
 impl Snapshot {
@@ -179,6 +223,8 @@ struct SnapshotRef<'a> {
     ended: bool,
     #[serde(skip_serializing_if = "acts_ext_idle")]
     acts_ext: &'a crate::dispatch::ActsExt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    places: Option<&'a BTreeMap<SiteId, SiteGraph>>,
 }
 
 /// The engine facade.
@@ -199,7 +245,8 @@ pub struct Engine<S: EventStore> {
     pub(crate) next_controller: u64,
     pub(crate) reported_dead: BTreeSet<ControllerId>,
     pub(crate) ended: bool,
-    /// Derived: the place graph of every site with materialised people.
+    /// Derived: the place graph of every site with materialised people, as of the last
+    /// `refresh_places` (saved only while the state has moved on: `Snapshot.places`).
     pub(crate) graphs: BTreeMap<SiteId, SiteGraph>,
     /// Derived: the statistical resident roster of the home settlement (owner decision 10).
     pub(crate) roster: genesis::Roster,
@@ -215,7 +262,7 @@ pub struct Engine<S: EventStore> {
     pub(crate) read_only: bool,
     /// The link registry of the scene and daily points (never serialized: code, not state).
     pub(crate) links: &'static LinkRegistry,
-    /// Scene failures not yet handed out in a `StepReport` (never serialized).
+    /// Scene failures not yet handed out by `take_failures` or a `StepReport` (never serialized).
     pub(crate) failures: Vec<SceneFailure>,
     /// The last journal commit failed (its text): pending rows are not durable and inputs are
     /// refused until a commit succeeds (requests/_external-review.md B3). Never serialized.
@@ -223,6 +270,9 @@ pub struct Engine<S: EventStore> {
     /// Family state the contract records cannot carry: food states of items and the deferred
     /// family effects (`dispatch::ActsExt`; saved in the snapshot).
     pub(crate) acts_ext: crate::dispatch::ActsExt,
+    /// The things moved by the effects applied since the running `Engine::moves_of` began (scene.rs;
+    /// None: none is running). Never serialized.
+    pub(crate) moves_seen: Option<BTreeSet<we_core::id::ItemId>>,
 }
 
 /// The named files of `crates/` as embedded tables.
@@ -307,7 +357,7 @@ impl<S: EventStore> Engine<S> {
             return Err(GenesisError::NotEmpty);
         }
         if record.versions()?.is_none() {
-            record.stamp(Versions::current(data_hash()))?;
+            record.stamp(versions())?;
         }
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
@@ -341,6 +391,7 @@ impl<S: EventStore> Engine<S> {
             links: we_links::registry::standard(),
             failures: Vec::new(),
             acts_ext: Default::default(),
+            moves_seen: None,
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
@@ -452,6 +503,7 @@ impl<S: EventStore> Engine<S> {
             reported_dead: self.reported_dead.iter().copied().collect(),
             ended: self.ended,
             acts_ext: &self.acts_ext,
+            places: (self.graphs != self.graphs_of_state()).then_some(&self.graphs),
         };
         canon::to_canon_bytes(&snap).map_err(|e| EngineError::Snapshot(e.to_string()))
     }
@@ -495,8 +547,10 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Appends world-state events.
+    /// Appends world-state events. A replay appends none, but it still notes the things they moved, so
+    /// that it brings the open scenes in step the same way.
     pub(crate) fn log_sim(&mut self, evs: Vec<SimEvent>) {
+        self.note_moves(&evs);
         if self.replaying || evs.is_empty() {
             return;
         }
@@ -530,6 +584,32 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn gap(&mut self, code: &'static str, about: impl core::fmt::Display) {
         let ev = self.st.gap(code, about);
         self.log_sim(ev.into_iter().collect());
+    }
+
+    /// Logs the gaps the links noted in a scene (`Scene.diag`) since the last call: `logged` counts
+    /// the rows already taken over. It is only a scan cursor and is not saved: `WorldState.gaps`
+    /// (through `WorldState::report_gap`) keeps each gap to one row of the log. The subject leads with the link
+    /// that noted the gap (w2 3.1: `scene_end: <link>: <msg>`), so equal texts of two links stay two
+    /// gaps, each with its source.
+    pub(crate) fn log_link_gaps(&mut self, s: &we_links::Scene, logged: &mut usize) {
+        let evs: Vec<SimEvent> = s
+            .diag
+            .iter()
+            .skip(*logged)
+            .filter_map(|d| {
+                let about = format!("{:?}: {}", d.link, d.subject);
+                self.st
+                    .report_gap(we_core::gap::Gap::owned(d.code.clone()).about(about))
+            })
+            .collect();
+        *logged = s.diag.len();
+        self.log_sim(evs);
+    }
+
+    /// Records gaps in the world, each once, and logs the new ones.
+    pub(crate) fn report_gaps(&mut self, gaps: impl IntoIterator<Item = we_core::gap::Gap>) {
+        let evs: Vec<SimEvent> = gaps.into_iter().filter_map(|g| self.st.report_gap(g)).collect();
+        self.log_sim(evs);
     }
 
     /// Commits pending rows; with `snapshot` also the state (kept = a save point). A failure
@@ -603,9 +683,8 @@ impl<S: EventStore> Engine<S> {
 
     // ---- derived place graphs -----------------------------------------------------------------
 
-    /// Rebuilds the place graphs of the sites with materialised people, puts people without a
-    /// place at their home and hands the graphs to the road oracle (requests/we-sim.md item 28).
-    pub(crate) fn refresh_places(&mut self) {
+    /// The place graphs of the sites with materialised people, as the state has them now.
+    fn graphs_of_state(&self) -> BTreeMap<SiteId, SiteGraph> {
         let mut sites: BTreeSet<SiteId> = BTreeSet::new();
         for (_, p) in self.st.people.iter() {
             if p.core.alive {
@@ -622,6 +701,24 @@ impl<S: EventStore> Engine<S> {
             });
             graphs.insert(site, site_graph(&self.st, site, water));
         }
+        graphs
+    }
+
+    /// Takes `graphs` into use, also as the road oracle (requests/we-sim.md item 28).
+    fn use_graphs(&mut self, graphs: BTreeMap<SiteId, SiteGraph>) {
+        let roads = we_sim::oracles::GraphRoads {
+            graphs: graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect(),
+            opts: Default::default(),
+        };
+        self.or.roads = Some(Arc::new(roads));
+        self.graphs = graphs;
+    }
+
+    /// Rebuilds the place graphs from the state, takes them into use and puts people without a
+    /// place at their home. This moves people, so it runs at fixed instants and inputs only, never
+    /// at a load (`load_snapshot`).
+    pub(crate) fn refresh_places(&mut self) {
+        let graphs = self.graphs_of_state();
         let mut moves: Vec<(PersonId, PlaceId, Option<PlaceId>)> = Vec::new();
         for (pid, p) in self.st.people.iter() {
             if !p.core.alive {
@@ -658,12 +755,7 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
-        let roads = we_sim::oracles::GraphRoads {
-            graphs: graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect(),
-            opts: Default::default(),
-        };
-        self.or.roads = Some(Arc::new(roads));
-        self.graphs = graphs;
+        self.use_graphs(graphs);
     }
 
     /// The place of a person and the graph it belongs to.
@@ -781,6 +873,8 @@ impl<S: EventStore> Engine<S> {
             self.emit(WorldEvent::Watch { site, on });
             self.reassign_lod();
             self.refresh_places();
+            // The residents it brought in may stand beside a controller who is asked next.
+            self.bodies_to_clock();
         }
         Ok(())
     }
@@ -827,16 +921,21 @@ impl<S: EventStore> Engine<S> {
         self.run_mode(target, many, false)
     }
 
-    /// Defers every waiting external controller; the number deferred.
+    /// Defers every waiting external controller, in id order; the number deferred. The world
+    /// settles after each, as the replay of each `Deferred` row does: the moments of two scenes
+    /// due at one instant are resolved in the same order in both.
     fn defer_waiting(&mut self) -> Result<u64, EngineError> {
-        let w = self.waiting();
-        for c in &w {
-            self.defer_inner(*c);
-        }
-        if !w.is_empty() {
+        let mut n = 0;
+        for c in self.waiting() {
+            // A moment resolved for an earlier one can have taken this decision away.
+            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
+                continue;
+            }
+            self.defer_inner(c);
             self.settle()?;
+            n += 1;
         }
-        Ok(w.len() as u64)
+        Ok(n)
     }
 
     /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is
@@ -918,8 +1017,15 @@ impl<S: EventStore> Engine<S> {
             events: self.events - ev0,
             waiting: self.waiting(),
             deferred,
-            failed: std::mem::take(&mut self.failures),
+            failed: self.take_failures(),
         })
+    }
+
+    /// The scene failures nobody was told of yet, each handed out once. A `StepReport` takes them
+    /// itself; `defer`, `wait` and `submit` can stop a scene too and return no report, so their
+    /// caller asks here (or finds them in the next report).
+    pub fn take_failures(&mut self) -> Vec<SceneFailure> {
+        std::mem::take(&mut self.failures)
     }
 
     /// The next fixed instant after now, not beyond `target`.
@@ -930,10 +1036,7 @@ impl<S: EventStore> Engine<S> {
         } else {
             STD_DAY_MINUTES
         };
-        let m = now.minute().0;
-        let next_grid =
-            Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid));
-        let mut next = target.min(next_grid);
+        let mut next = target.min(next_on_grid(now, grid));
         // A deferred family effect lands at its own instant, not at the next grid point.
         if let Some(due) = self.acts_ext.router.next_due() {
             let t = crate::dispatch::due_instant(due);
@@ -980,7 +1083,13 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.advance.short", format!("{:?}", self.st.now));
             self.ended = true;
         }
-        // Deferred family effects whose time has come (the passive phase of an act).
+        self.clock_moved(before);
+    }
+
+    /// The facade work owed whenever the world layer has moved the clock: the deferred family effects
+    /// whose time has come (the passive phase of an act) and the links daily of the local days begun
+    /// since `before`, the `links_day` of the moment before the move.
+    fn clock_moved(&mut self, before: Option<we_core::time::LocalDay>) {
         self.residue_due();
         if self.ended {
             return;
@@ -1030,7 +1139,18 @@ impl<S: EventStore> Engine<S> {
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
     /// the focus is promoted again at the end; detail inside the skip is folded. The day upkeep of the
-    /// acts store is brought up to the last midnight of the skip.
+    /// acts store is brought up to the last midnight of the skip, once, at its end (DECISIONS 49).
+    ///
+    /// The days that are not folded run the daily pipeline, which reads the homes of the place
+    /// graphs (`ext.home`: who a hazard finds in which building). So the graphs are brought up to
+    /// date before the first of these days (at the start of the skip, or right after its fold: no
+    /// standard midnight in general), at every later standard midnight, as in the master loop, and
+    /// at the end of the skip: who lost a home before or in the skip is judged at the new one from
+    /// the next of these on (DECISIONS 29). The fold comes first and by itself, because its end depends on the end of the
+    /// skip and not on that of a slice. It moves the clock, with `max_catchup_days` 0 up to the target
+    /// itself, so the facade work it owes is done at its end (`clock_moved`) and does not wait for a
+    /// slice that may not come. A far skip has no daily pipeline (every site is Statistical), runs in
+    /// one piece and refreshes the graphs only at its end.
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
@@ -1062,7 +1182,20 @@ impl<S: EventStore> Engine<S> {
         for s in sites {
             self.set_lod(s, lod);
         }
-        self.advance_world(target);
+        if far {
+            self.advance_world(target);
+        } else {
+            let before = self.links_day();
+            let folded = we_sim::daily::fold_timed(&mut self.st, &self.or, target);
+            self.log_sim_at(folded);
+            if self.st.now > from {
+                self.clock_moved(before);
+            }
+            while !self.ended && self.st.now < target {
+                self.refresh_places();
+                self.advance_world(target.min(next_on_grid(self.st.now, STD_DAY_MINUTES)));
+            }
+        }
         // The day boundary of the acts store, as `grid_hooks` runs it at every midnight. Here it runs once, for
         // the last midnight passed: the families catch up the days before it, so what is done after the
         // skip finds the plots, fires and traces of its own day.
@@ -1096,7 +1229,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Loads a decoded snapshot (`Snapshot::decode` checks its format) into this engine
-    /// (state, sessions, scenes); in-process controllers are lost.
+    /// (state, sessions, scenes); in-process controllers are lost. The place graphs are those the saved
+    /// world was using, and nobody is moved: a refresh here would come earlier than in the world that ran
+    /// on, and change its state and decisions.
     pub(crate) fn load_snapshot(&mut self, snap: Snapshot) -> Result<(), String> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
@@ -1120,9 +1255,16 @@ impl<S: EventStore> Engine<S> {
         for s in self.sessions.values_mut() {
             s.scripted = false;
         }
-        self.refresh_places();
+        let graphs = snap.places.unwrap_or_else(|| self.graphs_of_state());
+        self.use_graphs(graphs);
         Ok(())
     }
+}
+
+/// The first instant after `now` on the grid of every `grid` standard minutes.
+fn next_on_grid(now: Instant, grid: i64) -> Instant {
+    let m = now.minute().0;
+    Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid))
 }
 
 /// Moves an actor to a place at once (the registry's `place` is for first placement only).
@@ -1153,6 +1295,7 @@ impl WorldEvent {
             | WorldEvent::ActorSeated { scene, .. }
             | WorldEvent::ActorAdmitted { scene, .. }
             | WorldEvent::ActorLeft { scene, .. }
+            | WorldEvent::MomentReady { scene, .. }
             | WorldEvent::MomentResolved { scene, .. }
             | WorldEvent::Utterance { scene, .. }
             | WorldEvent::Introduced { scene, .. }
@@ -1175,6 +1318,10 @@ impl WorldEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{LoadError, RollbackError};
+    use we_contracts::keys::SceneKey;
+    use we_contracts::scales::{CastTier, SceneKind};
+    use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::record::MemStore;
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -1226,6 +1373,432 @@ mod tests {
         }
     }
 
+    /// A save of another format is refused by its format, also when an open scene of it lacks a field
+    /// this format requires (an older scene has no `ledger_off_min`).
+    #[test]
+    fn a_snapshot_of_another_format_is_refused_by_its_format() {
+        let e = bare(7, 4);
+        let bytes = e.snapshot_bytes().expect("snapshot");
+        assert!(Snapshot::decode(&bytes).is_ok());
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        old["scenes"] = serde_json::json!([{ "id": 1 }]);
+        let unreadable = serde_json::to_vec(&old).expect("bytes");
+        let err = Snapshot::decode(&unreadable).err().expect("a scene without its fields");
+        assert!(matches!(err, SnapshotError::Decode(_)), "{err:?}");
+        old["format"] = serde_json::json!(3);
+        let old = serde_json::to_vec(&old).expect("bytes");
+        assert_eq!(Snapshot::decode(&old).err(), Some(SnapshotError::Format(3)));
+    }
+
+    /// The manifest versions of a save do not name the snapshot format, so an older snapshot is found
+    /// only when it is read: still a version mismatch, not a corrupt save.
+    #[test]
+    fn a_save_of_another_snapshot_format_is_a_version_mismatch() {
+        let mut e = bare(7, 4);
+        let bytes = e.snapshot_bytes().expect("snapshot");
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        old["format"] = serde_json::json!(3);
+        let bytes = serde_json::to_vec(&old).expect("bytes");
+        // A healthy store: the snapshot matches its mark.
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("commit");
+        match Engine::open(e.into_store(), None).map(|_| ()) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 3");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
+    }
+
+    /// A home lost at the site's local midnight stays in the place graphs until the next standard
+    /// midnight, and who flees reads them. A save in between keeps them: the reopened and the rolled
+    /// back world hold the same state, and the reopened one runs on as the one that never stopped.
+    #[test]
+    fn a_reopened_world_keeps_the_places_of_a_home_just_lost() {
+        use we_core::time::LocalDay;
+        let mut e = bare(74, 5);
+        assert!(e.graphs == e.graphs_of_state(), "fresh after genesis");
+        let site = e.info.home_site;
+        let clock = e.st.sites.get(site).expect("home site").clock(e.st.epoch);
+        let ended = clock.local(e.st.now).day;
+        let midnight = clock.day_start(LocalDay(ended.0 + 1));
+        e.advance(midnight.since(e.st.now)).expect("advance");
+        assert_eq!(e.st.now, midnight);
+        let into_day = midnight.minute().0.rem_euclid(STD_DAY_MINUTES);
+        let left = STD_DAY_MINUTES - into_day;
+        assert!(into_day != 0 && left < 60, "the site lies east of longitude 0: {into_day}");
+
+        // Every house burns in the daily pass of the day that ended, and the survivors panic.
+        let ev = we_sim::wide::house_fires(&mut e.st, &e.or, site, ended, midnight, 1.0);
+        e.log_sim(ev);
+        let now = midnight.minute().0;
+        let alive: Vec<PersonId> =
+            e.st.people
+                .iter()
+                .filter(|(_, p)| p.core.alive)
+                .map(|(id, _)| id)
+                .collect();
+        for pid in &alive {
+            let p = e.st.people.get_mut(*pid).expect("alive");
+            p.mind.fear = we_mind::mind::morale::FearAnchor { m: now, v: 90.0 };
+            let old = std::mem::replace(&mut p.plan.busy_until, now);
+            e.st.schedule_wake(*pid, Some(old));
+        }
+        assert!(e.graphs != e.graphs_of_state(), "the burnt homes are still in the graphs");
+        let targets = |e: &Engine<MemStore>| -> Vec<Option<PlaceId>> {
+            alive
+                .iter()
+                .map(|p| we_sim::action::flee_target(&e.st, &e.or, *p, e.st.now))
+                .collect()
+        };
+        let sims = |e: &Engine<MemStore>| e.god().events_of::<SimEvent>().expect("events");
+        let (saved, run_to) = (e.fingerprint().expect("fingerprint"), targets(&e));
+        assert!(run_to.iter().any(Option::is_some), "somebody has to get out");
+
+        let sp = e.save_point().expect("save point");
+        let mut again = Engine::open(e.record.store().clone(), None).expect("open");
+        assert_eq!(again.fingerprint().expect("fingerprint"), saved);
+        assert_eq!(again.graphs, e.graphs);
+        assert_eq!(targets(&again), run_to);
+
+        // The next hour, over the standard midnight that brings the graphs up to date.
+        let before = sims(&e).len();
+        e.advance(Span::minutes(60)).expect("advance");
+        again.advance(Span::minutes(60)).expect("advance");
+        assert_eq!(sims(&again), sims(&e));
+        assert_eq!(again.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
+        let fled = sims(&e)[before..]
+            .iter()
+            .any(|ev| matches!(ev, SimEvent::Action { verb, done: true, .. } if verb.as_str() == we_sim::action::FLEE));
+        assert!(fled, "nobody ran out of the burnt houses");
+
+        e.rollback(sp).expect("rollback");
+        assert_eq!(e.fingerprint().expect("fingerprint"), saved);
+        assert_eq!(targets(&e), run_to);
+    }
+
+    /// Mild days without any storm: the hazard stepper brings no event of its own.
+    struct CalmDays;
+
+    impl we_sim::oracles::WeatherOracle for CalmDays {
+        fn at(&self, _: f64, _: f64, _: Instant) -> Option<we_sim::WeatherSample> {
+            EngineConfig::bare().bare_weather
+        }
+        fn hazard_hours(
+            &self,
+            _: f64,
+            _: f64,
+            _: Instant,
+            hours: u32,
+        ) -> Option<Vec<we_hazards::local::HazardHour>> {
+            let hour = we_hazards::local::HazardHour::calm(15.0, 60.0);
+            Some(vec![hour; hours as usize])
+        }
+        fn month_climate(
+            &self,
+            _: f64,
+            _: f64,
+            _: Instant,
+        ) -> Option<we_hazards::local::MonthClimate> {
+            Some(we_hazards::local::MonthClimate::default())
+        }
+    }
+
+    /// Calm weather at the home site, and on each of the local days `after` days from today a quake
+    /// that brings down every house. Returns today.
+    fn quakes(e: &mut Engine<MemStore>, after: &[i64]) -> i64 {
+        use we_contracts::genesis::TechTier;
+        use we_hazards::local::{HazardEvent, HazardKind, Site};
+        e.or.weather = Some(Arc::new(CalmDays));
+        let (now, epoch) = (e.st.now, e.st.epoch);
+        let s = e.st.sites.get_mut(e.info.home_site).expect("home site");
+        s.hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
+        // Timber houses: the collapse share of the event is that of each of them.
+        s.tech = TechTier::Medieval;
+        let today = s.clock(epoch).local(now).day.0;
+        for day in after.iter().map(|d| today + d) {
+            s.hazards.events.push(HazardEvent {
+                id: format!("quake.d{day}.test"),
+                day,
+                minute: 600,
+                dur_min: 1,
+                near: true,
+                start: day * i64::from(s.day_min) + 600,
+                data: HazardKind::Quake {
+                    mw: 6.5,
+                    dist_km: 10.0,
+                    mmi: 7.0,
+                    collapse: 1.0,
+                    main: true,
+                    level: 2,
+                },
+            });
+        }
+        today
+    }
+
+    /// Two quakes inside one long skip bring down every house. Who was rehomed after the first one
+    /// is judged at the new home by the second and loses that too, as in a world that runs day by
+    /// day (DECISIONS 29). `we_sim::hazards::home_on` finds that home also without rebuilt place
+    /// graphs; that the graphs follow the homes in the skip is what the next test shows.
+    #[test]
+    fn who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it() {
+        let mut e = bare(74, 8);
+        let site = e.info.home_site;
+        let people: Vec<PersonId> = e.st.residents(site);
+        let first: BTreeSet<PlaceId> = people
+            .iter()
+            .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
+            .collect();
+        assert!(!first.is_empty(), "everybody starts in a home of the graph");
+        quakes(&mut e, &[5, 25]);
+        e.advance(Span::std_days(45)).expect("advance");
+
+        let skips = e.god().events_of::<WorldEvent>().expect("events");
+        assert!(
+            skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: false, .. })),
+            "the span runs as one long skip"
+        );
+        let evs = e.god().events_of::<SimEvent>().expect("events");
+        let mut survivors = 0;
+        for pid in people {
+            let p = e.st.people.get(pid).expect("known");
+            if !p.core.alive {
+                continue;
+            }
+            survivors += 1;
+            let lost = evs
+                .iter()
+                .filter(|ev| matches!(ev, SimEvent::Displaced { who, cause } if *who == pid && cause == "quake"))
+                .count();
+            assert_eq!(lost, 2, "{pid:?} loses the first home and the next one");
+            let last = p.ext.displaced.as_ref().and_then(|d| d.home).expect("a lost home");
+            assert!(!first.contains(&last), "{pid:?}: the second quake found the ruin");
+        }
+        assert!(survivors > 0, "somebody lives through both quakes");
+    }
+
+    /// A panic of the last night of a long skip is no reason to flee in the hours before it: the
+    /// personal clocks go along with the skip (`we_sim::daily::advance_timed`), so nobody acts them
+    /// out again. A near skip settles that night itself, a far one leaves it to the next advance.
+    #[test]
+    fn a_panic_inside_a_long_skip_is_not_fled_from_in_the_hours_before_it() {
+        for (days, far) in [(45, false), (2200, true)] {
+            let mut afraid = 0;
+            for seed in 74..80 {
+                let case = format!("seed {seed}, {days} days");
+                let mut e = bare(seed, 8);
+                let site = e.info.home_site;
+                let clock = e.st.sites.get(site).expect("home site").clock(e.st.epoch);
+                let end = e.st.now.saturating_add(Span::std_days(days));
+                // the last local day that ends inside the skip
+                let night = clock.local(end).day.0 - clock.local(e.st.now).day.0 - 1;
+                quakes(&mut e, &[night]);
+                e.advance(Span::std_days(days)).expect("skip");
+                let back = e.st.now;
+                assert_eq!(back, end, "{case}");
+                let skips = e.god().events_of::<WorldEvent>().expect("events");
+                assert!(skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: f, .. } if *f == far)), "{case}");
+                assert_eq!(e.st.sites.get(site).expect("home site").lod, Lod::Active, "{case}");
+                for pid in e.st.residents(site) {
+                    let busy = e.st.people.get(pid).expect("resident").plan.busy_until;
+                    assert!(busy >= back.minute().0, "{case}: {pid:?} would act again from {busy} on");
+                }
+
+                e.advance(Span::minutes(600)).expect("advance");
+                let mut acted = 0;
+                for ev in e.god().events_of::<SimEvent>().expect("events") {
+                    let SimEvent::Action { actor, verb, start, .. } = ev else {
+                        continue;
+                    };
+                    assert!(start >= back, "{case}: {actor:?} starts {verb:?} at {start:?}, before the return at {back:?}");
+                    acted += 1;
+                }
+                assert!(acted > 0, "{case}: life goes on");
+                // The stored anchor, read after the advance that settles the night of a far skip.
+                afraid += e
+                    .st
+                    .residents(site)
+                    .into_iter()
+                    .filter_map(|p| e.st.people.get(p))
+                    .filter(|p| p.mind.fear.v >= e.or.mind.morale.flee_threshold)
+                    .count();
+            }
+            assert!(afraid > 0, "{days} days: nobody panicked, the test shows nothing");
+        }
+    }
+
+    /// The place graphs follow the homes at every midnight of a long skip, not only at its start and
+    /// end. Penniless brothers of a rich head live in houses of their own and go hungry, until a quake
+    /// inside the skip brings every house down and the head takes them in. A purse is shared under one
+    /// roof (`ext.home`, which only a rebuilt graph moves off the ruins), so they eat from the day
+    /// after the quake on.
+    #[test]
+    fn the_place_graphs_follow_the_homes_inside_a_long_skip() {
+        use we_core::units::Money;
+        use we_sim::Relation;
+        let mut fed = 0;
+        for seed in 74..78 {
+            let mut e = bare(seed, 6);
+            let people: Vec<PersonId> = e.st.residents(e.info.home_site);
+            // The lowest id is rehoused first (`homes::plan`), so the others find the head at home.
+            let (head, kin) = people.split_first().expect("residents");
+            for pid in &people {
+                let p = e.st.people.get_mut(*pid).expect("resident");
+                p.econ = we_mind::Econ::default();
+                p.core.relation = Some(Relation::Brother);
+                p.core.head = Some(*head);
+            }
+            let h = e.st.people.get_mut(*head).expect("head");
+            h.econ.wallet.cash = Money(1_000_000_000);
+            h.core.relation = Some(Relation::Head);
+            h.core.head = None;
+            let gaps = we_sim::homes::assign(&mut e.st);
+            e.log_sim(gaps);
+            e.refresh_places();
+            let homes: BTreeSet<PlaceId> = people
+                .iter()
+                .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
+                .collect();
+            assert_eq!(homes.len(), people.len(), "seed {seed}: a house for each of them");
+
+            let quake = quakes(&mut e, &[5]) + 5;
+            e.advance(Span::std_days(45)).expect("advance");
+            let alive = |pid: PersonId| e.st.people.get(pid).is_some_and(|p| p.core.alive);
+            if !alive(*head) {
+                continue;
+            }
+            let evs = e.god().events_of::<SimEvent>().expect("events");
+            for pid in kin.iter().copied().filter(|p| alive(*p)) {
+                let days: Vec<(i64, u32)> = evs
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        SimEvent::Background { who, day, meals, .. } if *who == pid => Some((day.0, *meals)),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(days.iter().any(|(d, _)| *d <= quake) && days.iter().any(|(d, _)| *d > quake), "{days:?}");
+                for (day, meals) in days {
+                    assert_eq!(meals > 0, day > quake, "seed {seed}: {pid:?} on day {day}, quake on day {quake}");
+                }
+                fed += 1;
+            }
+        }
+        assert!(fed > 0, "a head and a brother live through one of the quakes");
+    }
+
+    /// With `max_catchup_days` 0 the fold of a long skip ends on the target and leaves no daily slice.
+    /// The links daily of the days it covered and the family effects that fell due in it are still done
+    /// by the end of the skip.
+    #[test]
+    fn a_long_skip_folded_to_its_end_runs_the_links_daily_and_the_due_effects() {
+        let mut e = bare(74, 4);
+        e.or.cfg.max_catchup_days = 0;
+        let target = e.st.now.saturating_add(Span::std_days(45));
+        let clock = e.st.sites.get(e.info.home_site).expect("home site").clock(e.st.epoch);
+        let due = e.st.now.saturating_add(Span::std_days(10));
+        e.acts_ext.router.queue.push(we_acts_material::route::Deferred {
+            due_s: crate::dispatch::clock_s(due),
+            seq: 1,
+            k: 0,
+            actor: ActorId::Person(e.info.head.expect("head")),
+            class: we_contracts::keys::ClassId::new("food.thaw").unwrap(),
+            attend: false,
+            effects: Vec::new(),
+        });
+        assert_eq!(e.link.last_daily, None);
+        e.advance(Span::std_days(45)).expect("advance");
+        assert_eq!(e.st.now, target);
+        assert_eq!(e.link.last_daily, Some(clock.local(target).day.0));
+        assert_eq!(e.acts_ext.router.pending(), 0, "the effect due in the skip has landed");
+    }
+
+    /// The daily slices of a long skip do not replace its fold: the days before the catch-up horizon
+    /// of the whole skip are rolled up once, and only the rest runs day by day.
+    #[test]
+    fn a_long_skip_over_the_catch_up_horizon_still_folds() {
+        let mut e = bare(74, 4);
+        e.or.cfg.max_catchup_days = 40;
+        let target = e.st.now.saturating_add(Span::std_days(100));
+        e.advance(Span::std_days(100)).expect("advance");
+        assert_eq!(e.st.now, target);
+        let folded: Vec<u32> = e
+            .god()
+            .events_of::<SimEvent>()
+            .expect("events")
+            .into_iter()
+            .filter_map(|ev| match ev {
+                SimEvent::RolledUp { days, .. } => Some(days),
+                _ => None,
+            })
+            .collect();
+        // The fold ends on a grid of blocks of 40 days, at least one block before the target.
+        assert_eq!(folded.len(), 1, "one site, folded once: {folded:?}");
+        assert!((19..=61).contains(&folded[0]), "{folded:?}");
+    }
+
+    /// Two links whose scene end fails with the same text leave two gaps, each naming its link.
+    #[test]
+    fn a_link_gap_names_its_link() {
+        use we_contracts::keys::SceneKey;
+        use we_contracts::scales::{CastTier, SceneKind};
+        use we_contracts::scene::{CastRole, SceneLog, SceneSpec};
+        struct FailsToEnd(LinkId);
+        impl we_links::Link for FailsToEnd {
+            fn id(&self) -> LinkId {
+                self.0
+            }
+            fn scene_end(
+                &self,
+                _s: &mut we_links::Scene,
+                _w: &mut we_links::LinkWorld<'_>,
+                _l: Option<&SceneLog>,
+            ) -> Result<(), String> {
+                Err("boom".to_string())
+            }
+        }
+        let links: Vec<Box<dyn we_links::Link>> = vec![
+            Box::new(FailsToEnd(LinkId::Body)),
+            Box::new(FailsToEnd(LinkId::Fire)),
+        ];
+        let mut e = bare(61, 4);
+        e.set_links(Box::leak(Box::new(LinkRegistry::build(links).expect("registry"))));
+        let head = ActorId::Person(e.info.head.expect("head"));
+        let spec = SceneSpec {
+            key: SceneKey::new("t.gaps").expect("key"),
+            kind: SceneKind::Daily,
+            place: e.st.whereabouts.place_of(head).expect("placed"),
+            start: e.st.now,
+            step: Span::seconds(6),
+            cast: vec![CastRole {
+                actor: head,
+                tier: CastTier::Lead,
+                side: None,
+                group: None,
+                at_m: None,
+                face_deg: None,
+            }],
+            ends: Vec::new(),
+            max_moments: 5,
+            beats: Vec::new(),
+        };
+        let id = e.open_scene(spec).expect("scene");
+        e.close_scene(id, "test", None).expect("close");
+        e.commit(false, false).expect("commit");
+        // The event log holds a gap as `core.gap`, not as a `SimEvent`.
+        let gaps: Vec<String> = e
+            .god()
+            .events_of::<we_core::event::GapReported>()
+            .expect("events")
+            .into_iter()
+            .filter(|g| g.code == "scene_end")
+            .filter_map(|g| g.subject)
+            .collect();
+        assert_eq!(gaps, ["Body: boom", "Fire: boom"]);
+    }
+
     /// A world whose snapshot canon refuses (a non-finite number) has no fingerprint and no save
     /// point: the snapshot error comes back, never the zero hash (external review B1).
     #[test]
@@ -1243,6 +1816,187 @@ mod tests {
         let events = e.events;
         assert!(matches!(e.save_point(), Err(EngineError::Snapshot(_))));
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
+    }
+
+    /// A closed save whose snapshot carries the format number given and is otherwise this build's.
+    fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
+        let mut e = bare(8, 4);
+        e.close().expect("closes");
+        let bytes = e.snapshot_bytes().expect("serializes");
+        let mut snap: Snapshot = canon::from_json_bytes(&bytes).expect("reads back");
+        snap.format = format;
+        let bytes = canon::to_canon_bytes(&snap).expect("serializes");
+        let mut r = Record::open(e.into_store()).expect("the record opens");
+        r.commit(Some(SnapshotWrite { bytes: bytes.clone(), keep: false })).expect("commits");
+        (r.into_store(), bytes)
+    }
+
+    /// A save of format 7 keeps the body state of its fighters in sheet conditions this build no
+    /// longer reads, and its fights rolled other morale dice (DECISIONS.md 38): it can parse, so
+    /// only the format number refuses it. The save is intact, so the error is a version mismatch.
+    #[test]
+    fn a_snapshot_from_before_the_body_state_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(7);
+        match Engine::open(store, None) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 7");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(7)));
+        // the same save under this build's number opens: the number alone was refused
+        let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
+        assert!(Engine::open(store, None).is_ok());
+        assert_eq!(Snapshot::decode(&bytes).err(), None);
+    }
+
+    /// Format 9 has other refusal keys and other species ceilings behind its society (DECISIONS.md 41).
+    /// It can parse, so only the number refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_species_profiles_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(9);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(9)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 9");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
+    /// A save of format 10 has no attack ledger, and its free strikes rolled other dice (DECISIONS.md 42).
+    /// It can parse, so only the number refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_attack_ledger_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(10);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(10)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 10");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
+    /// A snapshot of another format may lack fields of this one: the format number is the reason
+    /// told, not the first missing field. In this build's own format a missing field is damage.
+    #[test]
+    fn a_snapshot_of_another_format_that_does_not_decode_is_refused_by_its_format() {
+        let bytes = bare(10, 4).snapshot_bytes().expect("serializes");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v.as_object_mut().expect("object").remove("info").expect("a required field");
+        let same = serde_json::to_vec(&v).expect("bytes");
+        assert!(matches!(Snapshot::decode(&same).err(), Some(SnapshotError::Decode(_))));
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            v["format"] = format.into();
+            let other = serde_json::to_vec(&v).expect("bytes");
+            assert_eq!(Snapshot::decode(&other).err(), Some(SnapshotError::Format(format)));
+        }
+    }
+
+    /// A save of format 3 or 6 (`busy` with the seconds left, act dice under other keys) is refused by
+    /// its format number on open and on rollback, whether or not its fields still decode.
+    #[test]
+    fn a_snapshot_of_the_old_act_state_is_refused_by_its_format() {
+        let mut e = bare(10, 4);
+        let cast: Vec<ActorId> = e
+            .st
+            .people
+            .iter()
+            .filter(|(_, p)| p.core.alive && p.body.is_some())
+            .map(|(id, _)| ActorId::Person(id))
+            .take(2)
+            .collect();
+        let place = e.st.whereabouts.place_of(cast[0]).expect("a placed person");
+        for a in &cast {
+            assert!(put(&mut e.st, *a, place));
+        }
+        e.open_scene(SceneSpec {
+            key: SceneKey::new("t.format").expect("key"),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(60),
+            cast: cast
+                .iter()
+                .map(|a| CastRole {
+                    actor: *a,
+                    tier: CastTier::Lead,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        })
+        .expect("scene");
+        let current: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        let with = |format: u32, busy: serde_json::Value| {
+            let mut v = current.clone();
+            v["format"] = format.into();
+            v["scenes"][0]["busy"] = serde_json::json!([[cast[0], busy]]);
+            serde_json::to_vec(&v).expect("bytes")
+        };
+        let (verb, timed) = (serde_json::json!("rest"), serde_json::json!(["rest", 90.0]));
+        assert_eq!(Snapshot::decode(&with(SNAPSHOT_FORMAT, verb.clone())).err(), None);
+        assert!(matches!(
+            Snapshot::decode(&with(SNAPSHOT_FORMAT, timed.clone())).err(),
+            Some(SnapshotError::Decode(_))
+        ));
+        let old = [
+            (3, with(3, verb.clone())),
+            (3, with(3, timed.clone())),
+            (6, with(6, verb)),
+            (6, with(6, timed)),
+        ];
+        for (format, bytes) in &old {
+            assert_eq!(Snapshot::decode(bytes).err(), Some(SnapshotError::Format(*format)));
+        }
+
+        let fp = e.fingerprint().expect("fingerprint");
+        for (format, bytes) in old {
+            let sp = e
+                .record
+                .commit(Some(SnapshotWrite { bytes, keep: true }))
+                .expect("the record takes any snapshot bytes")
+                .seq;
+            match e.rollback(sp) {
+                Err(RollbackError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, format!("snapshot format {format}"));
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a refused rollback, got {other:?}"),
+            }
+            assert_eq!(e.head(), sp, "a refused rollback writes no row");
+            assert_eq!(e.fingerprint().expect("fingerprint"), fp, "nor changes the world");
+        }
+        // The last of them is now the current snapshot of the store.
+        match Engine::open(e.into_store(), None).map(|_| ()) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 6");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
     }
 
     /// Format 4 has no trace keys and no `entity_states` or `attached`. A format-4 save without

@@ -1,5 +1,5 @@
 //! Elements acts of a world outside its scenes: what they do reaches the store of act-made fires and water
-//! and the things of the world (REQ-ACTS-MAT-ELEM, DECISIONS 31, DECISIONS 34).
+//! and the things of the world (REQ-ACTS-MAT-ELEM, DECISIONS 43, DECISIONS 46).
 use super::elements::{ElementChange, WorldPorts};
 use super::tests_typed::{elements_refusal, empty_hands, frame, frame_on, gaps, give, put_fire, with_nothing_at};
 use super::*;
@@ -473,7 +473,7 @@ fn put_cold_stack(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId, moist
     fire.source.moisture_pct = moisture_pct;
 }
 
-/// DECISIONS 33: a torch named is lit itself, and the firewood at hand stays as it is. The act is done on a
+/// DECISIONS 45: a torch named is lit itself, and the firewood at hand stays as it is. The act is done on a
 /// success alone. A plain failure is a partial grade, which may light the torch in an act that is not done: the
 /// torch is put out again for the next try.
 #[test]
@@ -504,7 +504,7 @@ fn a_named_torch_is_lit_and_the_wood_is_kept() {
     }
 }
 
-/// DECISIONS 34: the water out of a flask is boiled in the pot the act names, not in the mug that comes first.
+/// DECISIONS 46: the water out of a flask is boiled in the pot the act names, not in the mug that comes first.
 #[test]
 fn water_is_boiled_in_the_pot_the_act_names() {
     let (mut e, c, who, street) = with_nothing_at(127, "street");
@@ -535,7 +535,7 @@ fn water_is_boiled_in_the_pot_the_act_names() {
     }
 }
 
-/// DECISIONS 31: when the fire is out the work over it stops at the next look at it, and the heat that waited
+/// DECISIONS 43: when the fire is out the work over it stops at the next look at it, and the heat that waited
 /// for its end never lands. A flint in the bag is no fire to boil on.
 #[test]
 fn a_boiling_stops_when_the_fire_goes_out() {
@@ -565,7 +565,7 @@ fn a_boiling_stops_when_the_fire_goes_out() {
     }
 }
 
-/// DECISIONS 33: the stack of a kindle that did not catch is lit without new wood, out of doors and at home. One
+/// DECISIONS 45: the stack of a kindle that did not catch is lit without new wood, out of doors and at home. One
 /// too wet to burn is no fuel.
 #[test]
 fn a_spoiled_kindle_is_lit_again_without_new_wood() {
@@ -594,7 +594,7 @@ fn a_spoiled_kindle_is_lit_again_without_new_wood() {
     }
 }
 
-/// DECISIONS 31, 33: a named thing that will not do, or none where the actor must choose, refuses the act before it
+/// DECISIONS 43, 45: a named thing that will not do, or none where the actor must choose, refuses the act before it
 /// starts. It takes no time and leaves no trace, no offence and no failed call, and no other thing is used.
 #[test]
 fn an_act_with_a_thing_that_will_not_do_leaves_the_world_as_it_was() {
@@ -631,7 +631,7 @@ fn cases(e: &Engine<MemStore>) -> Vec<(OffenceKind, Option<PersonId>)> {
     e.st.society.raw.iter().map(|r| (r.kind, r.victim)).collect()
 }
 
-/// DECISIONS 39: rain in the own mug and the own torch wrong nobody; who sets another's wood on fire has one
+/// DECISIONS 51: rain in the own mug and the own torch wrong nobody; who sets another's wood on fire has one
 /// arson and one damage to answer for.
 #[test]
 fn only_what_is_anothers_makes_a_case() {
@@ -671,7 +671,7 @@ fn only_what_is_anothers_makes_a_case() {
     assert_eq!(burnt, [(OffenceKind::Arson, Some(other)), (OffenceKind::Damaged, Some(other))]);
 }
 
-/// DECISIONS 39: shelter in the home of another is a trespass against who lives there, in the own home none.
+/// DECISIONS 51: shelter in the home of another is a trespass against who lives there, in the own home none.
 #[test]
 fn shelter_in_anothers_home_is_a_trespass() {
     let (mut e, c, who, _) = with_nothing_at(132, "home");

@@ -232,7 +232,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Typed facts of an elements act (s12 3.5.1): the actor from the body facts, the things he holds and has
-    /// at hand from the item records (a broken one is no tool or vessel, DECISIONS 30) and the water store,
+    /// at hand from the item records (a broken one is no tool or vessel, DECISIONS 40) and the water store,
     /// the fire of the place from the store of act-made fires, the surroundings from the weather, the light
     /// and the place graph. Err names the class and the fact the world lacks (see the module docs).
     pub(crate) fn elements_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
@@ -337,7 +337,7 @@ impl<S: EventStore> Engine<S> {
         f.o2_ok = self.or.model.as_ref().map_or(BARE_O2_BAR, |m| m.conditions.o2_bar) >= FIRE_MIN_O2_BAR;
         // The home of the people who live there: his own when he is one of them, else the first of them by id.
         // An offence and its victim are stored, so the residents come from the saved state: `Engine.graphs`
-        // still has those who died since it was built, and a reopened world has not. Water houses nobody.
+        // still has those who died since it was built. Water houses nobody.
         let homes = site_graph(&self.st, site, false).home_of;
         let owner_at = |place: PlaceId| {
             if homes.get(&person) == Some(&place) {
@@ -443,7 +443,7 @@ mod tests {
         e.st.society.raw.iter().map(|x| (x.kind, x.victim)).collect()
     }
 
-    /// DECISIONS 39: the trespass is against who lives where he takes shelter, not where he comes from.
+    /// DECISIONS 51: the trespass is against who lives where he takes shelter, not where he comes from.
     #[test]
     fn shelter_elsewhere_is_judged_by_the_place_it_is_taken_at() {
         let (mut e, c, who, street) = with_nothing_at(133, "street");
@@ -498,9 +498,9 @@ mod tests {
         assert_eq!(cap(&mut e, home), None);
     }
 
-    /// Two people share a home and the one with the lower id dies. Until midnight the running world still has
-    /// the dead one in its place graph and a reopened one has not: the victim is the living one in both. `who`
-    /// stays attached all the time, as `attach` builds the place graphs anew.
+    /// Two people share a home and the one with the lower id dies. Until midnight the place graph
+    /// still has the dead one, in the running world and in a reopened one: the victim is the living one in both.
+    /// `who` stays attached all the time, as `attach` builds the place graphs anew.
     #[test]
     fn the_victim_of_a_trespass_is_the_same_after_a_reopen() {
         let left = || {
@@ -523,7 +523,7 @@ mod tests {
         let mut reopened = Engine::open(other.into_store(), None).unwrap();
         let site = kept.st.people.get(who).unwrap().core.site;
         let knows_the_dead = |e: &Engine<MemStore>| e.graphs[&site].home_of.contains_key(&hosts[0]);
-        assert!(knows_the_dead(&kept) && !knows_the_dead(&reopened), "only the running world has him in the graph");
+        assert!(knows_the_dead(&kept) && reopened.graphs == kept.graphs, "both still have him in the graph");
         for e in [&mut kept, &mut reopened] {
             assert_eq!(shelter(e, c, who, None), [(OffenceKind::Trespassed, Some(hosts[1]))]);
             assert!(e.st.society.raw[0].victim_alive);

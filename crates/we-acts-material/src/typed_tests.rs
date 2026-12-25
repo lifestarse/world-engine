@@ -498,7 +498,7 @@ fn prebind_fills_the_knife_and_the_residue_has_the_act_number() {
 }
 
 /// A staged field act is judged by the land engine and not by the needs of the core primitives
-/// (DECISIONS 31): the steps of land.plow guide and force the spade, and the core knows no plot.
+/// (DECISIONS 43): the steps of land.plow guide and force the spade, and the core knows no plot.
 #[test]
 fn a_staged_plow_passes_the_core_judge_and_an_unstaged_one_does_not() {
     use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
@@ -602,7 +602,7 @@ fn a_staged_act_with_a_thing_that_will_not_do_is_refused_and_leaves_nothing() {
     }
 }
 
-/// A staged elements act is judged by its own engine (DECISIONS 31): the water drawn and poured and the fire
+/// A staged elements act is judged by its own engine (DECISIONS 43): the water drawn and poured and the fire
 /// put out are no things of the facts, so the core refuses these plans. What fire and water do is left to the
 /// ports: the core outcome sets no state beside them and lays no fuel anywhere. Only the vessel that was
 /// carried goes where it was brought, and a worn shirt that dries is not taken in the hand.

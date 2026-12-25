@@ -575,6 +575,9 @@ MOUTH_OK  = {Grasp, Release, Carry, Ingest, Groom, BodyContact, Strike, ExertFor
 ANIMAL_OK = {MoveSelf, Posture, Rest, Sleep, Expel, BreatheHold, Perceive, Search, EmitSound, Express, Gesture,
              Wait, KeepDoing, Stop, Recall}
 ```
+[NEW] (DECISIONS.md 41) Rust: for a person of a native species `grip = SpeciesProfile.manipulator`,
+`fine = manipulator >= 0.6` (s03 3.34), `hands = 2` when `manipulator >= 0.25`, else 0 (the profile has no hand count). The other
+abilities are the human default.
 Reference results: abilities {hands 0, grip 0, mouth true} -> available = [move_self, posture, grasp, release, carry,
 exert_force, strike, ingest, expel, breathe_hold, rest, sleep, groom, body_contact, perceive, search, recall, gesture,
 emit_sound, express, wait, keep_doing, stop]. {hands 0, grip 0, mouth false, dig true} -> [move_self, posture, dig, expel,
@@ -654,7 +657,7 @@ Props of a thing = union of props_of(key) over keys: `kind:<item kind or misc>`,
 (if multiword), `state:<state>` (if state not "whole"), plus extras. Place props = union over `place:<kind>`,
 `medium:<medium>`, `tag:<t>` for tags, `env:<flag>` for env flags. Multiple table rows with the same key union their
 props; offers concatenate preserving first-seen order.
-[NEW] A broken thing is no working tool (DECISIONS 30): in the state `broken` its kind and words no longer give any prop
+[NEW] A broken thing is no working tool (DECISIONS 40): in the state `broken` its kind and words no longer give any prop
 that a `tool:` need of the loaded catalogue asks for (core: sharp, container, writing, sharpener), so a broken knife does
 not cut. Its other props, those of the state row and the extras stay.
 
@@ -731,7 +734,7 @@ else (d <= -2): look only at the LAST step:
     if d <= -3 and last.prim.risk is Some:
         [Wound{kind: WOUND[risk], site: Hand if last.group in {Matter, Thing} else Body,
                severity: Minor if d == -3 else Moderate}]   who=actor, by=actor, key="acts:<n>"
-        // [NEW] DECISIONS 29: risk cut or burn, last.prim.group == Matter and P (the patient) is a Person or Beast other
+        // [NEW] DECISIONS 39: risk cut or burn, last.prim.group == Matter and P (the patient) is a Person or Beast other
         // than the actor and facts.entities[P] is in reach or held: who=P, by=actor, site: Body. The tool or the heat
         // slips into the body worked on.
     elif last has patient P, facts.entities[P].kind in {Thing, Substance}, and last.prim has any state: effect:
@@ -755,7 +758,7 @@ step_effects(step, k):
 feel = FEEL_OF[d]: 3,2 -> Done; 1 -> DoneSlow; -1 -> Partial; -2 -> Spoiled; -3,-4 -> Hurt
 if d == -2 and no State effect: feel = Partial
 if d <= -3 and no Wound effect with who=actor: feel = Spoiled if effects non-empty else Partial
-        // [NEW] DECISIONS 29: a wound of the patient is Spoiled, not Hurt
+        // [NEW] DECISIONS 39: a wound of the patient is Spoiled, not Hurt
 done = d >= 1
 ```
 Reference (cut of a cuttable thing b, place pl, n=7): d∈{None,3}: [State b cut from "", Trace pl shavings], Done;

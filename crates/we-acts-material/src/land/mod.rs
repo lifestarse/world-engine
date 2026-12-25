@@ -159,7 +159,7 @@ pub struct LaItem {
     /// Crop id of a seed item.
     pub crop: Option<String>,
     pub in_hand: bool,
-    /// A broken thing is no working tool (DECISIONS 30); as patient or material it stays what it is.
+    /// A broken thing is no working tool (DECISIONS 40); as patient or material it stays what it is.
     #[serde(default)]
     pub broken: bool,
 }
@@ -580,7 +580,7 @@ fn hand_tag(t: &str) -> bool {
     data().tools.hands.tags.iter().any(|x| x == t)
 }
 
-/// pick_tool (s12 3.6.2). A broken thing is no working tool (DECISIONS 30): named as the instrument
+/// pick_tool (s12 3.6.2). A broken thing is no working tool (DECISIONS 40): named as the instrument
 /// it refuses the act, unnamed it is passed over.
 pub fn pick_tool(c: &LaClass, f: &LaFacts, crop_kind: Option<&str>, named: Option<&EntityId>) -> Result<Option<PickedTool>, &'static str> {
     if c.tools.is_empty() {
@@ -688,7 +688,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
         if b.hands > 0 && (a.hands < 1 || a.grip < 0.25) {
             return Err(refuse("species_cannot"));
         }
-        if a.grip < b.grip || (b.fine && a.grip < 0.6) {
+        if a.grip < b.grip || (b.fine && a.grip < we_contracts::world::FINE_GRIP) {
             return Err(refuse("species_cannot"));
         }
         if a.hands < b.hands {

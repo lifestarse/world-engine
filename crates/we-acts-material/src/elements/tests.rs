@@ -604,7 +604,7 @@ fn refused(fr: &ElFrame, f: &ElFacts) -> String {
 }
 
 /// A thing named that the port could not use refuses the act; no other thing is taken in its place
-/// (DECISIONS 33).
+/// (DECISIONS 45).
 #[test]
 fn a_named_thing_that_will_not_do_refuses_the_act() {
     let filled = |n: u64, spec: &str| ElItem { fill_water_kg: Some(1.0), ..kit(n, spec, "container") };

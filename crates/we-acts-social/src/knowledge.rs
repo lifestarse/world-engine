@@ -442,6 +442,9 @@ pub enum ByKind {
 /// A trace at the place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceFact {
+    /// Text form of the id of the trace ("tr_<16 hex>"), or the `TargetRef::fact_word` of the entity
+    /// that is itself the trace. It goes into the fact key "trace:<id>", where an observation finds the
+    /// id text and shows it as a handle.
     pub id: String,
     pub kind: String,
     pub by: ActorId,
@@ -800,7 +803,8 @@ pub fn judge(f: &KFrame, x: &KFacts) -> KVerdict {
                     v.bind.insert(Role::Instrument, id.clone());
                     None
                 } else {
-                    pat.is_some_and(|(_, e)| e.mass_kg.unwrap_or(0.0) > x.body.lift_kg.unwrap_or(f64::INFINITY)).then_some((KReason::Weak, true))
+                    // An unknown mass says nothing about the strength needed: it is the gap of `data_gap`.
+                    pat.and_then(|(_, e)| e.mass_kg).is_some_and(|kg| kg > x.body.lift_kg.unwrap_or(f64::INFINITY)).then_some((KReason::Weak, true))
                 }
             }
             N::Measurable => {
@@ -896,7 +900,7 @@ fn mark_pair(f: &KFrame, x: &KFacts, v: &mut KVerdict) -> Option<(KReason, bool)
 }
 
 fn traces_here<'a>(f: &KFrame, x: &'a KFacts) -> Vec<&'a TraceFact> {
-    let mut t: Vec<&TraceFact> = x.traces.iter().filter(|t| f.patient.is_none() || t.on.as_ref() == f.patient.as_ref() || f.patient.as_ref().is_some_and(|p| ent_key(p) == t.id)).collect();
+    let mut t: Vec<&TraceFact> = x.traces.iter().filter(|t| f.patient.is_none() || t.on.as_ref() == f.patient.as_ref() || f.patient.as_ref().is_some_and(|p| p.fact_word() == t.id)).collect();
     t.sort_by(|a, b| a.age_min.total_cmp(&b.age_min).then_with(|| a.id.cmp(&b.id)));
     t
 }
@@ -1163,7 +1167,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
         }
         KCls::ReadAloud => {
             if g != KGrade::Fumble {
-                let key = pat.map_or("text".to_string(), |(id, _)| format!("text:{}", ent_key(id)));
+                let key = pat.map_or("text".to_string(), |(id, _)| format!("text:{}", id.fact_word()));
                 let sure = vals(vec![("grade", Val::Text(if g == KGrade::Ok { "ok".into() } else { "rough".into() }))]);
                 // The hearers have it from the reader.
                 let mut told = sure.clone();
@@ -1220,7 +1224,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                     if exact {
                         es.exact = Some(n);
                     }
-                    eff.push(SocEffect::Estimate { who: me, about: format!("count:{}", ent_key(id)), est: es });
+                    eff.push(SocEffect::Estimate { who: me, about: format!("count:{}", id.fact_word()), est: es });
                 }
             }
         }
@@ -1234,15 +1238,16 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                 if let Some((id, e)) = pat {
                     let fine = v.bind.contains_key(&Role::Instrument);
                     let m = e.size_m.or(e.dist_m).unwrap_or(0.0);
-                    eff.push(SocEffect::Estimate { who: me, about: format!("length:{}", ent_key(id)), est: est(if fine { Scale::LengthFine } else { Scale::Length }, m, MemorySource::Seen) });
+                    eff.push(SocEffect::Estimate { who: me, about: format!("length:{}", id.fact_word()), est: est(if fine { Scale::LengthFine } else { Scale::Length }, m, MemorySource::Seen) });
                 }
             }
         }
         KCls::Weigh => {
             if okish {
-                if let Some((id, e)) = pat {
+                // Without a mass there is nothing to estimate: `run` answers the gap before the roll.
+                if let Some((id, kg)) = pat.and_then(|(id, e)| e.mass_kg.map(|kg| (id, kg))) {
                     let fine = v.bind.contains_key(&Role::Instrument);
-                    eff.push(SocEffect::Estimate { who: me, about: format!("mass:{}", ent_key(id)), est: est(if fine { Scale::MassFine } else { Scale::Mass }, e.mass_kg.unwrap_or(0.0), MemorySource::Seen) });
+                    eff.push(SocEffect::Estimate { who: me, about: format!("mass:{}", id.fact_word()), est: est(if fine { Scale::MassFine } else { Scale::Mass }, kg, MemorySource::Seen) });
                 }
             }
         }
@@ -1283,7 +1288,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                         if let Some(s) = &e.state {
                             vs.insert("state".into(), Val::Text(s.clone()));
                         }
-                        eff.push(known(format!("props:{}", ent_key(id)), vs));
+                        eff.push(known(format!("props:{}", id.fact_word()), vs));
                     }
                 }
             }
@@ -1312,7 +1317,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                             vs.insert("count".into(), Val::Int(i64::from(cn)));
                         }
                     }
-                    eff.push(known(format!("props:{}", ent_key(id)), vs));
+                    eff.push(known(format!("props:{}", id.fact_word()), vs));
                     for m in &e.marks {
                         let mut mv = vals(vec![("kind", Val::Text(m.kind.clone()))]);
                         if let Some(me_) = &m.meaning {
@@ -1321,7 +1326,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
                         if !m.places.is_empty() {
                             mv.insert("places".into(), Val::Ents(m.places.iter().map(|p| Ent::Place(*p)).collect()));
                         }
-                        eff.push(known(format!("mark:{}", ent_key(id)), mv));
+                        eff.push(known(format!("mark:{}", id.fact_word()), mv));
                     }
                 }
             }
@@ -1382,7 +1387,7 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
         }
         KCls::Translate => {
             if okish {
-                let about = pat.map_or(format!("said:{}", actor_key(me)), |(id, _)| format!("text:{}", ent_key(id)));
+                let about = pat.map_or(format!("said:{me}"), |(id, _)| format!("text:{}", id.fact_word()));
                 for h in x.recipient.iter().chain(x.audience.iter()) {
                     eff.push(SocEffect::Known { who: h.id, key: about.clone(), vals: vals(vec![("distorted", Val::Bool(g == KGrade::Wrong)), (TOLD_BY, Val::Ent(Ent::Actor(me)))]) });
                 }
@@ -1391,9 +1396,9 @@ pub fn outcome(f: &KFrame, x: &KFacts, v: &KVerdict, degree: Option<i8>, fractio
         KCls::Orient => {
             if okish {
                 eff.push(known("orient".into(), vals(vec![("grade", Val::Text(g.key().into()))])));
-                if f.destination.is_some() {
+                if let Some(to) = &f.destination {
                     if let Some(dd) = x.truth.dest_dir {
-                        eff.push(SocEffect::Estimate { who: me, about: format!("dir:{}", f.destination.as_ref().map(ent_key).unwrap_or_default()), est: est(Scale::Compass, f64::from(dd), MemorySource::Inferred) });
+                        eff.push(SocEffect::Estimate { who: me, about: format!("dir:{}", to.fact_word()), est: est(Scale::Compass, f64::from(dd), MemorySource::Inferred) });
                     }
                 }
             }
@@ -1425,6 +1430,18 @@ pub fn trend_of(b: u8) -> Trend {
     Trend::ALL[usize::from(b) % Trend::ALL.len()]
 }
 
+/// The physical value a judged frame needs and its facts do not carry (s13 1 invariant 7). Measure has
+/// a refusal of its own (`KNeed::Measurable`).
+fn data_gap(f: &KFrame, x: &KFacts) -> Option<Gap> {
+    let e = f.patient.as_ref().and_then(|p| x.entities.get(p))?;
+    (f.cls == KCls::Weigh && e.mass_kg.is_none()).then(|| Gap::new("mass", &["mass_kg"]))
+}
+
+/// The act did nothing, because a value is missing.
+fn gapped(g: Gap) -> Outcome {
+    Outcome { result: "gap".into(), gaps: vec![g], ..Outcome::default() }
+}
+
 /// Full pipeline: judge, roll through physics, outcome.
 pub fn run(f: &KFrame, x: &KFacts, phys: &dyn Physics, roll: &RollCtx, fraction: f64) -> Result<(KVerdict, Outcome), Refusal<KReason>> {
     let v = judge(f, x);
@@ -1434,12 +1451,15 @@ pub fn run(f: &KFrame, x: &KFacts, phys: &dyn Physics, roll: &RollCtx, fraction:
     if v.delegate.is_some() {
         return Ok((v, Outcome { result: "delegate".into(), ..Outcome::default() }));
     }
+    if let Some(g) = data_gap(f, x) {
+        return Ok((v, gapped(g)));
+    }
     let degree = match check_spec(f, x, &v) {
         None => None,
         // s13 invariant 7: a missing skill sheet is a Gap, never a guessed roll.
         Some(s) => match phys.check(f.actor, &s, &roll.key("check")) {
             Some(d) => Some(d.value()),
-            None => return Ok((v, Outcome { result: "gap".into(), gaps: vec![Gap::new("sheet", &["skill"])], ..Outcome::default() })),
+            None => return Ok((v, gapped(Gap::new("sheet", &["skill"])))),
         },
     };
     let shift = shift_of(grade(degree, fraction), phys, roll);
@@ -1452,7 +1472,7 @@ pub fn offer(x: &KFacts) -> Vec<OfferRow> {
     let mut rows = Vec::new();
     let me = x.actor;
     let mut try_row = |cls: KCls, f: KFrame, target: Option<Ent>, score: i32| {
-        if judge(&f, x).ok() {
+        if judge(&f, x).ok() && data_gap(&f, x).is_none() {
             rows.push(OfferRow { cls: format!("{FAMILY}.{}", cls.key()), target, score });
         }
     };
@@ -1505,4 +1525,130 @@ pub fn offer(x: &KFacts) -> Vec<OfferRow> {
     }
     sort_offers(&mut rows);
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::control::has_id_text;
+    use we_contracts::keys::TraceId;
+    use we_core::id::{ItemId, PersonId};
+    use we_core::scale::Degree;
+
+    const ME: ActorId = ActorId::Person(PersonId(1));
+
+    fn it(n: u64) -> Ent {
+        Ent::Item(ItemId(n))
+    }
+    fn rc(cls: KCls) -> RollCtx {
+        RollCtx::new(FAMILY, cls.key(), ME, None, 1000, 7)
+    }
+    /// Run a frame with a full success.
+    fn done(f: &KFrame, x: &KFacts) -> Outcome {
+        run(f, x, &FixedPhysics::degree(Degree::Success), &rc(f.cls), 1.0).expect("not refused").1
+    }
+    fn estimates(o: &Outcome) -> Vec<(&str, u8)> {
+        o.effects.iter().filter_map(|e| if let SocEffect::Estimate { about, est, .. } = e { Some((about.as_str(), est.bucket)) } else { None }).collect()
+    }
+    fn paw(id: String, age_min: f64) -> TraceFact {
+        TraceFact { id, kind: "paw".into(), by: ActorId::Person(PersonId(5)), by_kind: ByKind::Beast, age_min, fade_min: 600.0, meaning: None, places: Vec::new(), on: None }
+    }
+
+    #[test]
+    fn weighing_a_thing_of_unknown_mass_is_a_gap_without_an_estimate() {
+        let f = KFrame::new(KCls::Weigh, ME).patient(it(7));
+        let mut boulder = KEnt::thing();
+        boulder.held = true;
+        let offered = |x: &KFacts| offer(x).iter().any(|r| r.cls == "knowledge.weigh" && r.target == Some(it(7)));
+        let bare = KFacts::human(ME).with(it(7), boulder.clone());
+        let scales = bare.clone().with(it(8), KEnt::thing().prop(KProp::Scales));
+        for x in [&bare, &scales] {
+            let o = done(&f, x);
+            assert_eq!(o.result, "gap");
+            assert_eq!(o.gaps, vec![Gap::new("mass", &["mass_kg"])]);
+            assert!(o.effects.is_empty(), "the act did nothing: {o:?}");
+            assert!(!offered(x), "an act that can only be a gap is not offered");
+        }
+        // The missing mass is told before the roll, so a missing sheet does not hide it.
+        let (_, o) = run(&f, &bare, &FixedPhysics::default(), &rc(KCls::Weigh), 1.0).expect("not refused");
+        assert_eq!(o.gaps, vec![Gap::new("mass", &["mass_kg"])]);
+        // A known mass gets the band of that mass.
+        boulder.mass_kg = Some(20.0);
+        let x = bare.with(it(7), boulder);
+        let o = done(&f, &x);
+        assert!(o.gaps.is_empty(), "{o:?}");
+        assert_eq!(estimates(&o), [(format!("mass:{}", it(7).fact_word()).as_str(), bucket(Scale::Mass, 20.0, 0))]);
+        assert!(offered(&x));
+    }
+
+    /// Every estimate key about an entity carries its id text, which an observation turns into a handle;
+    /// the raw short word ("t7") would reach the controller as it is.
+    #[test]
+    fn estimate_keys_about_an_entity_carry_its_id_text() {
+        let mut e = KEnt::thing();
+        e.count = Some(5);
+        e.size_m = Some(0.8);
+        e.mass_kg = Some(3.0);
+        let mut x = KFacts::human(ME).with(it(7), e);
+        x.truth.dest_dir = Some(2);
+        let mut to = KFrame::new(KCls::Orient, ME);
+        to.destination = Some(it(7));
+        let word = it(7).fact_word();
+        for (f, head) in [
+            (KFrame::new(KCls::Count, ME).patient(it(7)), "count"),
+            (KFrame::new(KCls::Measure, ME).patient(it(7)), "length"),
+            (KFrame::new(KCls::Weigh, ME).patient(it(7)), "mass"),
+            (to, "dir"),
+        ] {
+            let o = done(&f, &x);
+            let about: Vec<&str> = estimates(&o).into_iter().map(|(a, _)| a).collect();
+            assert_eq!(about, [format!("{head}:{word}")]);
+            assert!(has_id_text(about[0]), "{about:?}");
+        }
+    }
+
+    /// The same for the keys of the facts that reading aloud, examining and translating leave.
+    #[test]
+    fn fact_keys_about_an_entity_carry_its_id_text() {
+        let hearer = |n: u64| KHearer { id: ActorId::Person(PersonId(n)), present: true, seen: true, hears: None, native: "l0".into(), langs: Vec::new(), skills: BTreeMap::new() };
+        let mut e = KEnt::thing().prop(KProp::Text);
+        e.marks = vec![Mark { kind: "sign".into(), meaning: None, places: Vec::new() }];
+        let mut x = KFacts::human(ME).with(it(7), e);
+        x.recipient = Some(hearer(2));
+        x.audience = vec![hearer(3)];
+        let (to, by) = (ActorId::Person(PersonId(2)), ActorId::Person(PersonId(3)));
+        let about = |cls: KCls| KFrame::new(cls, ME).patient(it(7));
+        let word = it(7).fact_word();
+        let (text, props, mark, said) = (format!("text:{word}"), format!("props:{word}"), format!("mark:{word}"), format!("said:{ME}"));
+        for (f, want) in [
+            (about(KCls::ReadAloud), vec![(to, &text), (by, &text), (ME, &text)]),
+            (about(KCls::Observe), vec![(ME, &props)]),
+            (about(KCls::StudyThing), vec![(ME, &props), (ME, &mark)]),
+            (about(KCls::Verify), vec![(ME, &props), (ME, &mark)]),
+            (about(KCls::Translate), vec![(to, &text), (by, &text)]),
+            // Spoken words have no entity: the fact is named by the speaker.
+            (KFrame::new(KCls::Translate, ME).topic("hello"), vec![(to, &said), (by, &said)]),
+        ] {
+            let o = done(&f, &x);
+            let known: Vec<(ActorId, &String)> = o.effects.iter().filter_map(|e| if let SocEffect::Known { who, key, .. } = e { Some((*who, key)) } else { None }).collect();
+            assert_eq!(known, want, "{}", f.cls.key());
+            assert!(known.iter().all(|(_, k)| has_id_text(k)), "{known:?}");
+        }
+    }
+
+    #[test]
+    fn a_studied_trace_is_named_by_id_text_and_found_by_its_entity() {
+        let mut x = KFacts::human(ME).with(it(7), KEnt::thing());
+        // A fresher trace elsewhere: only the match by entity picks the older one.
+        x.traces = vec![paw(TraceId(3).to_string(), 1.0), paw(it(7).fact_word(), 10.0)];
+        let key = |f: &KFrame| {
+            let o = done(f, &x);
+            o.effects.iter().find_map(|e| if let SocEffect::Known { key, .. } = e { key.starts_with("trace:").then(|| key.clone()) } else { None }).expect("a trace fact")
+        };
+        let on_item = key(&KFrame::new(KCls::StudyTrace, ME).patient(it(7)));
+        assert_eq!(on_item, format!("trace:{}", it(7).fact_word()));
+        let newest = key(&KFrame::new(KCls::StudyTrace, ME));
+        assert_eq!(newest, format!("trace:{}", TraceId(3)));
+        assert!(has_id_text(&on_item) && has_id_text(&newest));
+    }
 }

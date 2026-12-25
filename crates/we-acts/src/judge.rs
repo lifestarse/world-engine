@@ -326,7 +326,7 @@ impl NeedCtx<'_> {
         Ok(())
     }
 
-    /// The part of a step the core judges for a plan its family judges itself (DECISIONS 31): the species and
+    /// The part of a step the core judges for a plan its family judges itself (DECISIONS 43): the species and
     /// body gate, hands that work when the act needs 'hands' at all, and the fire that heats.
     fn family_step(&self, step: &Step, hands: bool) -> Result<(), StepNo> {
         self.gate(step)?;
@@ -442,7 +442,7 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
 }
 
 /// \[NEW\] The core part of the judgement of a plan that its family judges itself
-/// ('ActFamily::judges_alone', DECISIONS 31), at the start and in every re-check of a long act: the species
+/// ('ActFamily::judges_alone', DECISIONS 43), at the start and in every re-check of a long act: the species
 /// and body gate of every step, the hands it needs (not lost, not hurt), the fire of the place for a step that
 /// heats, and every thing the frame names is perceived and in reach. The other needs of the primitives are
 /// left to the family. Offences are tagged as in 'judge_with'.
@@ -691,7 +691,7 @@ mod tests {
         Some(vec![GraspSlot::new(SlotKind::RightHand, right), GraspSlot::new(SlotKind::LeftHand, left), GraspSlot::new(SlotKind::Mouth, SlotUse::Free)])
     }
 
-    /// DECISIONS 31: hurt and lost hands refuse the act of a family that judges alone as they refuse any other
+    /// DECISIONS 43: hurt and lost hands refuse the act of a family that judges alone as they refuse any other
     /// (s11 3.3, 8.4), at its start and while it runs. What the hands hold does not.
     #[test]
     fn a_family_that_judges_alone_needs_hands_that_work() {

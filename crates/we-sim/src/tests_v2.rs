@@ -288,6 +288,137 @@ fn wspec02_a_lie_seen_through_is_not_done() {
     assert!(st.marks.lies.iter().any(|l| !l.believed), "the seen-through lie is recorded");
 }
 
+/// The check record, the degrees and the consequence (effects, failure reason) of one contest action,
+/// next to the contest recomputed from the same sheets and the same dice key.
+fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str, me: PersonId, other: PersonId, key: String) -> (Option<we_core::scale::Degree>, bool) {
+    use we_checks::resolve::{act_key, Role};
+    use we_checks::{DiceScope, DiceSource};
+    // Non-zero and unequal: a lie that drops or swaps them is not the contest recomputed below.
+    let (plausibility, evidence) = (15.0, 30.0);
+    // Only a lie has arguments; those of another verb would be refused.
+    let args = if verb == "lie" { serde_json::json!({"plausibility": plausibility, "evidence": evidence}) } else { serde_json::json!({}) };
+    let mut r = with_args(req(me, verb), args);
+    r.versus = Some(ActorId::Person(other));
+    r.key = key;
+    let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
+    let mine = action::sheet_of(st, or, me, start).expect("my sheet").expect("a body");
+    let theirs = action::sheet_of(st, or, other, start).expect("their sheet").expect("a body");
+    let (out, ev) = action::run(st, or, &mut NoExecutor, &r, None);
+    assert!(out.n > 0, "{verb}: {:?}", out.verdict);
+    let dice = DiceSource::new(st.seed, DiceScope::Act);
+    let roll = act_key(out.n, Role::Actor).expect("a numbered action");
+    let (own, versus, won) = match verb {
+        "hide" => {
+            let c = or.judge.stealth_vs_attention(&mine, &theirs, &dice, &roll, None, false, None, None).expect("hide");
+            assert!(c.seek.is_none(), "passive attention does not roll");
+            (Some(c.hide.degree()), None, !c.detected)
+        }
+        "lie" => {
+            let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &roll, plausibility, evidence).expect("lie");
+            assert!(c.barrier.is_none(), "{:?}", c.barrier);
+            (c.lie.map(|x| x.degree()), c.probe.map(|x| x.degree()), c.believed)
+        }
+        "wrestle" => {
+            let c = or.judge.force_vs_force(&mine, &theirs, &dice, &roll).expect("wrestle");
+            assert_eq!(c.auto, c.a_check.is_none());
+            (c.a_check.map(|x| x.degree()), c.b_check.map(|x| x.degree()), c.a_wins)
+        }
+        _ => panic!("not a contest verb: {verb}"),
+    };
+    let check = out.check.as_ref().expect("check record");
+    let recorded = |k: &str| check.get(k).and_then(|v| v.get().as_i64());
+    let n = out.n;
+    assert_eq!(check.get("won").and_then(|v| v.get().as_bool()), Some(won), "{verb} {n}: won");
+    assert_eq!(out.done, won, "{verb} {n}: {:?}", out.verdict);
+    // What the contest did: the effects and the reason of a loss. A lost hide ends the hidden mark and
+    // a listener knows it was lied to; a lost wrestle leaves no effect.
+    let (me, other) = (ActorId::Person(me), ActorId::Person(other));
+    let (effect, lost_reason) = match verb {
+        "hide" => (Some(Effect::Hidden { who: me, from: Some(other), hidden: won }), "detected"),
+        "lie" => (Some(Effect::Lie { speaker: me, listener: other, believed: won }), "seen_through"),
+        "wrestle" => (won.then_some(Effect::Grab { who: me, target: other, on: true }), "overpowered"),
+        _ => panic!("not a contest verb: {verb}"),
+    };
+    // The pipeline adds one Time effect to every action.
+    let did: Vec<&Effect> = out.effects.iter().filter(|e| !matches!(e, Effect::Time { .. })).collect();
+    assert_eq!(did, effect.iter().collect::<Vec<_>>(), "{verb} {n}: effects, won {won}");
+    assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), (!won).then_some(lost_reason), "{verb} {n}: reason");
+    assert_eq!(out.degree, own, "{verb} {n}: degree");
+    assert_eq!(recorded("degree"), own.map(|d| i64::from(d.value())), "{verb} {n}: recorded degree");
+    assert_eq!(check.contains_key("degree"), own.is_some());
+    assert_eq!(recorded("versus_degree"), versus.map(|d| i64::from(d.value())), "{verb} {n}: versus degree");
+    assert_eq!(check.contains_key("versus_degree"), versus.is_some());
+    let logged = ev.iter().find_map(|e| match e {
+        SimEvent::Action { n: k, degree, check, versus, .. } if *k == n => Some((*degree, check.clone(), *versus)),
+        _ => None,
+    });
+    assert_eq!(logged, Some((own, out.check.clone(), Some(other))), "{verb} {n}: logged degree, record and opponent");
+    (own, won)
+}
+
+/// C6 / stubs:S19: the record of a contest verb (won, both degrees) is the contest that decided it
+/// (w1 3.7.1 step 5), not a second, independent opposed roll, and its effects and failure reason
+/// follow from that contest.
+#[test]
+fn c6_a_contest_verb_records_the_contest_that_decided_it() {
+    use we_core::scale::SkillId;
+    let or = oracles(false);
+    let (mut st, ids) = world(27, &or);
+    let (me, other) = (ids[2], ids[1]);
+    st.people.get_mut(me).expect("me").mind.learned.extend([(SkillId::STEALTH, 60), (SkillId::DECEPTION, 60), (SkillId::WRESTLING, 50)]);
+    st.people.get_mut(other).expect("other").mind.learned.extend([(SkillId::ATTENTION, 40), (SkillId::INSIGHT, 40), (SkillId::WRESTLING, 50)]);
+    for verb in ["lie", "wrestle", "hide"] {
+        let mut wins = 0;
+        for i in 0..60 {
+            let (own, won) = contest_matches_its_record(&mut st, &or, verb, me, other, format!("{verb}{i}"));
+            assert!(own.is_some(), "{verb}: two adults roll");
+            wins += usize::from(won);
+        }
+        assert!(wins > 0 && wins < 60, "{verb}: both outcomes occur: {wins} of 60 won");
+    }
+}
+
+/// C6: a force contest decided by physics (p6 3.13, ratio of 8 or more) has no degrees to record.
+#[test]
+fn c6_a_force_contest_without_dice_records_no_degree() {
+    let or = oracles(false);
+    let (mut st, ids) = world(28, &or);
+    let mut init = crate::state::PersonInit::new("baby", site_a());
+    init.age = Some(0.5);
+    let (baby, _) = st.add_person(&or, init).expect("baby");
+    let (own, won) = contest_matches_its_record(&mut st, &or, "wrestle", ids[2], baby, "grab_baby".to_string());
+    assert_eq!(own, None, "no dice were rolled");
+    assert!(won, "an adult holds a baby");
+}
+
+/// C6: a lie to a listener who cannot understand it is no contest (p6 3.13 speech barrier): the action
+/// fails, and its record names the skill but neither a degree nor a winner.
+#[test]
+fn c6_a_lie_that_is_not_understood_records_no_contest() {
+    use we_checks::contests::{speech_barrier, Barrier};
+    let or = oracles(false);
+    let (mut st, ids) = world(29, &or);
+    let me = ids[2];
+    let mut init = crate::state::PersonInit::new("baby", site_a());
+    init.age = Some(0.5);
+    let (baby, _) = st.add_person(&or, init).expect("baby");
+    let mine = action::sheet_of(&st, &or, me, st.now).expect("my sheet").expect("a body");
+    let theirs = action::sheet_of(&st, &or, baby, st.now).expect("the baby's sheet").expect("a body");
+    assert_eq!(speech_barrier(&mine, &theirs), Some(Barrier::ListenerCannotUnderstand));
+    let mut r = with_args(req(me, "lie"), serde_json::json!({"plausibility": 40, "evidence": 0}));
+    r.versus = Some(ActorId::Person(baby));
+    let (out, ev) = action::run(&mut st, &or, &mut NoExecutor, &r, None);
+    assert!(out.n > 0, "the lie was told: {:?}", out.verdict);
+    assert!(!out.done);
+    assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some("not_understood"));
+    assert_eq!(out.degree, None, "no dice were rolled");
+    let check = out.check.as_ref().expect("check record");
+    assert_eq!(check.keys().map(String::as_str).collect::<Vec<_>>(), ["skill"], "no degree and no winner");
+    assert!(out.effects.is_empty(), "{:?}", out.effects);
+    assert!(st.marks.lies.is_empty(), "a lie that was not understood is not remembered");
+    assert!(ev.iter().any(|e| matches!(e, SimEvent::Action { n, done: false, degree: None, .. } if *n == out.n)), "{ev:?}");
+}
+
 /// life:WB-02 (a): an on-screen NPC with no food and no money is not fed for free.
 #[test]
 fn wb02_an_onscreen_npc_without_food_or_money_goes_hungry() {
@@ -356,12 +487,12 @@ fn wspec06_roles_pay_their_road() {
     st.people.get_mut(me).expect("me").ext.home = Some(home);
     st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job").place = Some(work);
     place(&mut st, &or, me, home);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work), 18);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep), 0, "already home");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work, st.now), 18);
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep, st.now), 0, "already home");
     place(&mut st, &or, me, work);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work), 0, "already at work");
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep), 18);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Drink), 0, "drinks where it stands");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work, st.now), 0, "already at work");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep, st.now), 18);
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Drink, st.now), 0, "drinks where it stands");
 }
 
 /// spec-mind-perc:F3 + F4: the NPC view has personality, decayed fear and partner closeness.
@@ -527,10 +658,9 @@ fn s13_turn_knock_ring_look_out_are_not_silent_successes() {
         if verb != "turn" {
             r.target = Some(we_contracts::actions::TargetRef::Door(we_contracts::keys::DoorId(5)));
         }
-        let (out, ev) = action::run(&mut st, &or, &mut ex, &r, None);
+        let (out, _) = action::run(&mut st, &or, &mut ex, &r, None);
         assert!(!out.done, "{verb} succeeded with no consequence");
         assert!(out.effects.is_empty(), "{verb}");
-        let _ = ev;
     }
     // A door verb with a local consequence still works.
     let mut r = req(me, "open");
@@ -912,4 +1042,602 @@ fn wb12_the_sampled_fold_charges_a_dependents_living_to_the_purse() {
     assert!(alone > 0, "a jobless head lives the sampled days too: it buys its food ({alone})");
     assert!(with_child > alone, "the dependent's sampled living is paid from the purse: {with_child} vs head alone {alone}");
     assert_eq!(child_cash, 0, "the dependent holds no cash; the head pays");
+}
+
+/// life:WB-05: the lightning roof-strike roll of a big town with a handful of materialised
+/// residents is made for the disc of their plots (`sim_footprint_km`), not for the disc of the
+/// whole town (110 km2 for 330 000 people at `SETTLED_PER_KM2`): the chance of a strike in a
+/// thunder hour is 1 - exp(-flashes per km2 x disc area x 0.2), about 70 % for the whole-town disc
+/// and about 2e-5 for the footprint of five plots. The whole-town disc is stepped beside the
+/// site over the same days, weather and dice as the positive control: it does roll strikes.
+#[test]
+fn wb05_roof_strikes_are_rolled_for_the_simulated_footprint() {
+    use we_hazards::local as hz;
+    let mut or = WorldOracles::bare();
+    or.weather = Some(Arc::new(SomeThunder));
+    let (mut st, _) = world(42, &or);
+    {
+        let s = st.sites.get_mut(site_a()).expect("site");
+        s.population = 330_000;
+        s.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+    }
+    for (i, pid) in st.residents(site_a()).into_iter().enumerate() {
+        st.people.get_mut(pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+    }
+    let d0 = first_day(&st, site_a());
+    // Positive control: the day stepper with the whole-town radius on the same kind of site.
+    let hsite = hz::Site::flat(we_planet::Biome::Grassland);
+    let (lat, lon, day_min) = st.sites.get(site_a()).map(|s| (s.lat, s.lon, s.day_min)).expect("site");
+    let clock = st.sites.get(site_a()).expect("site").clock(st.epoch);
+    let tables = hz::tables_for(&hsite, f64::from(day_min));
+    let dice = crate::hazards::site_dice(st.seed, site_a());
+    let params = hz::HazardParams::default();
+    let town_km = (330_000.0 / crate::hazards::SETTLED_PER_KM2 / core::f64::consts::PI).sqrt();
+    let mut town = hz::new_state();
+    let mut town_strikes = 0usize;
+    let mut strikes = 0usize;
+    let mut thunder_days = 0usize;
+    for d in d0..d0 + 365 {
+        let at = day_end(&st, site_a(), d);
+        if st.sites.get(site_a()).expect("site").clock(st.epoch).day_start(LocalDay(d)).minute().0.div_euclid(1440) % 6 == 0 {
+            thunder_days += 1;
+        }
+        for e in crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d), at) {
+            if matches!(&e, SimEvent::Hazard { kind, detail, .. } if kind == "event" && detail.starts_with("lightning_fire")) {
+                strikes += 1;
+            }
+        }
+        let start = clock.day_start(LocalDay(d));
+        let rows = SomeThunder.hazard_hours(lat, lon, start, day_min.div_ceil(60)).expect("hourly rows");
+        let month = SomeThunder.month_climate(lat, lon, start).expect("month");
+        let evs = hz::step_day(&mut town, &hsite, &tables, &rows, &month, d, i64::from(day_min), town_km, &dice, &params);
+        town_strikes += evs.iter().filter(|e| matches!(e.data, hz::HazardKind::LightningFire { .. })).count();
+    }
+    let residents = st.residents(site_a()).len();
+    assert!(thunder_days > 50, "{thunder_days} thunder days");
+    // pi r^2 of the footprint is residents / SETTLED_PER_KM2 km2.
+    let r = crate::hazards::sim_footprint_km(residents);
+    let area = core::f64::consts::PI * r * r;
+    assert!((area - residents as f64 / crate::hazards::SETTLED_PER_KM2).abs() < 1e-12);
+    assert!(strikes * 10 < thunder_days, "{strikes} roof strikes rolled on {thunder_days} thunder days for {residents} residents");
+    // The same roll over the whole town breaks that limit by far (about 0.7 x the dry thunder days),
+    // so few strikes above mean a small disc, not wet roofs or a roll that never fires.
+    assert!(town_strikes * 3 > thunder_days, "the whole-town disc rolls only {town_strikes} roof strikes on {thunder_days} thunder days");
+}
+
+/// spec-body-env:SPEC5-05: the daily hazard graph gives each home the building class of its
+/// housing at the site's tech level, so the same storm brings down the wattle houses of a
+/// stone-age village and leaves the concrete flats of a modern town standing.
+#[test]
+fn spec5_05_homes_get_their_building_class() {
+    use we_hazards::local::{BuildingClass, HazardEvent, HazardKind};
+    use we_hazards::physics::volcano::RoofClass;
+    let grass = we_hazards::local::Site::flat(we_planet::Biome::Grassland);
+    assert_eq!(crate::hazards::building_class(we_contracts::genesis::TechTier::Modern, &grass, true), (BuildingClass::Concrete, RoofClass::RcOld));
+    assert_eq!(crate::hazards::building_class(we_contracts::genesis::TechTier::Industrial, &grass, false), (BuildingClass::Masonry, RoofClass::Sap));
+    let collapsed = |tech: we_contracts::genesis::TechTier, urban: bool| {
+        let (mut st, or) = stormy_world(33);
+        // town housing: flats at addresses with a flat number (w1 3.18.1)
+        st.sites.get_mut(site_a()).expect("site").urban = urban;
+        crate::homes::assign(&mut st);
+        for (i, pid) in st.residents(site_a()).into_iter().enumerate() {
+            st.people.get_mut(pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+        }
+        let d0 = first_day(&st, site_a());
+        let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
+        let storm = HazardEvent { id: "storm.test".into(), day: d0, minute: 600, dur_min: 60, near: true, start: d0 * day_min + 600, data: HazardKind::Storm { gust_ms: 70.0, level: 4, trees: 0.0, cover: 0.0 } };
+        {
+            let s = st.sites.get_mut(site_a()).expect("site");
+            s.tech = tech;
+            s.hazards.events.push(storm);
+        }
+        let at = day_end(&st, site_a(), d0);
+        crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d0), at)
+            .iter()
+            .filter(|e| matches!(e, SimEvent::Hazard { kind, detail, .. } if kind == "place_damaged" && detail.starts_with("storm.test:") && detail.ends_with(":4")))
+            .count()
+    };
+    let (old, modern) = (collapsed(we_contracts::genesis::TechTier::Neolithic, false), collapsed(we_contracts::genesis::TechTier::Modern, true));
+    assert!(old >= 3 && modern == 0, "70 m/s gust: {old} stone-age houses down, {modern} modern flats down");
+}
+
+/// spec-body-env:SPEC5-05 (DECISIONS 29): flat or house comes from the address of the living
+/// residents, not from the `urban` flag of the site, which only decides for a place nobody lives in.
+/// A modern town and a modern village hold the same flats and houses here: the class of a home
+/// (`home_places`) follows the address in both, and the daily pass ruins exactly the same homes in both,
+/// the brick houses by their own wind curve (about 0.62 at 70 m/s) and next to no concrete flat.
+#[test]
+fn spec5_05_the_address_decides_flat_or_house_not_the_urban_flag() {
+    use we_contracts::genesis::TechTier;
+    use we_hazards::local::{BuildingClass, HazardEvent, HazardKind};
+    // The flats and the houses of the site, and those of them the storm brought down.
+    let storm = |seed: u64, urban: bool| -> (Vec<PlaceId>, Vec<PlaceId>, Vec<PlaceId>) {
+        let (mut st, or) = stormy_world(seed);
+        {
+            let s = st.sites.get_mut(site_a()).expect("site");
+            s.urban = urban;
+            s.tech = TechTier::Modern;
+        }
+        let (mut flats, mut houses) = (Vec::new(), Vec::new());
+        for (i, pid) in st.residents(site_a()).into_iter().enumerate() {
+            let home = PlaceId(900 + i as u64);
+            let flat = (i % 2 == 0).then_some(1 + i as u16);
+            let p = st.people.get_mut(pid).expect("p");
+            p.ext.home = Some(home);
+            p.ext.address = Some(crate::homes::Address { street: 0, house: 1 + i as u16, flat });
+            if flat.is_some() {
+                flats.push(home);
+            } else {
+                houses.push(home);
+            }
+        }
+        let hsite = st.sites.get(site_a()).and_then(|s| s.hazard_site.clone()).expect("hazard site");
+        let places = crate::hazards::home_places(&st, site_a(), TechTier::Modern, &hsite);
+        for (homes, class) in [(&flats, BuildingClass::Concrete), (&houses, BuildingClass::Masonry)] {
+            for h in homes {
+                assert_eq!(places.iter().find(|p| p.id == *h).map(|p| p.class), Some(class), "urban={urban} {h:?}");
+            }
+        }
+        let d0 = first_day(&st, site_a());
+        let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
+        st.sites.get_mut(site_a()).expect("site").hazards.events.push(HazardEvent { id: "storm.test".into(), day: d0, minute: 600, dur_min: 60, near: true, start: d0 * day_min + 600, data: HazardKind::Storm { gust_ms: 70.0, level: 4, trees: 0.0, cover: 0.0 } });
+        let at = day_end(&st, site_a(), d0);
+        let ev = crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d0), at);
+        let fell = |h: &PlaceId| {
+            let want = format!("storm.test:{h:?}:4");
+            ev.iter().any(|e| matches!(e, SimEvent::Hazard { kind, detail, .. } if kind == "place_damaged" && *detail == want))
+        };
+        let down = flats.iter().chain(&houses).copied().filter(fell).collect();
+        (flats, houses, down)
+    };
+    let (mut flats, mut houses, mut flats_down, mut houses_down) = (0, 0, 0, 0);
+    for seed in 60..80 {
+        let (f, h, down) = storm(seed, false);
+        assert_eq!(storm(seed, true).2, down, "seed {seed}: the urban flag changes nothing for lived-in homes");
+        flats += f.len();
+        houses += h.len();
+        flats_down += down.iter().filter(|p| f.contains(p)).count();
+        houses_down += down.iter().filter(|p| h.contains(p)).count();
+    }
+    assert!(flats_down * 20 <= flats, "{flats_down} of {flats} concrete flats down");
+    assert!(houses_down * 3 > houses && houses_down < houses, "{houses_down} of {houses} brick houses down");
+}
+
+/// spec-mind-perc:F4: hazard harm runs in the daily pass, and a person it catches is frightened:
+/// a quake that brings the houses down and a house fire raise the stored fear of everyone caught
+/// who survives.
+#[test]
+fn f4_a_person_caught_by_a_hazard_is_frightened() {
+    use we_hazards::local::{HazardEvent, HazardKind};
+    let (mut st, or) = stormy_world(34);
+    let residents = st.residents(site_a());
+    for (i, pid) in residents.iter().enumerate() {
+        st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+    }
+    let d0 = first_day(&st, site_a());
+    let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
+    let ev = |id: &str, minute: i64, dur: i64, data: HazardKind| HazardEvent { id: id.into(), day: d0, minute, dur_min: dur, near: true, start: d0 * day_min + minute, data };
+    st.sites.get_mut(site_a()).expect("site").hazards.events.extend([
+        ev("quake.test", 600, 1, HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi: 10.0, collapse: 1.0, main: true, level: 4 }),
+        ev("house_fire.test", 700, 60, HazardKind::HouseFire { place: PlaceId(900) }),
+    ]);
+    let at = day_end(&st, site_a(), d0);
+    let now = at.minute().0;
+    let out = crate::hazards::local_day(&mut st, &or, site_a(), LocalDay(d0), at);
+    let mut frightened = 0;
+    for pid in &residents {
+        let p = st.people.get(*pid).expect("p");
+        if !p.core.alive {
+            continue;
+        }
+        let fear = p.mind.fear.at(now, &or.mind.morale);
+        assert!(fear >= 100.0 * we_hazards::physics::quake::COLLAPSE_LETHALITY, "{pid:?} caught in a collapse: fear {fear}");
+        assert!(out.iter().any(|e| matches!(e, SimEvent::Mind(we_mind::events::MindEvent::FearChanged(f)) if f.pid == *pid)), "{pid:?}");
+        frightened += 1;
+    }
+    assert!(frightened > 0, "someone survived the quake");
+    // A house fire alone frightens its residents too.
+    let (mut st2, or2) = stormy_world(35);
+    let res2 = st2.residents(site_a());
+    for (i, pid) in res2.iter().enumerate() {
+        st2.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+    }
+    st2.sites.get_mut(site_a()).expect("site").hazards.events.push(ev("house_fire.test", 700, 60, HazardKind::HouseFire { place: PlaceId(900) }));
+    crate::hazards::local_day(&mut st2, &or2, site_a(), LocalDay(d0), at);
+    let fear_of = |st: &WorldState, p: PersonId| st.people.get(p).expect("p").mind.fear.at(now, &or2.mind.morale);
+    assert!(fear_of(&st2, res2[0]) > 0.0, "the resident of the burning house is frightened");
+    assert_eq!(fear_of(&st2, res2[1]), 0.0, "the neighbour is not");
+}
+
+/// spec-mind-perc:F4: the whole chain from the event to the flight, driven by the world clock alone.
+/// People who are busy until after midnight (most of them asleep until morning) are out in the street
+/// a minute before it, put there because the evening's household verbs lead everybody home. Then
+/// the daily pass at local midnight applies a quake that brings down half of the houses. The
+/// survivors meet the s06 fear save. Who is frightened past the flee threshold and still has a home
+/// breaks off the current action, also a sleep, and runs there at that same minute, before the night's
+/// sleep and before the thirst of the hours since supper (`f4_a_panic_comes_before_every_need`). The
+/// bodies have ended their sleep on their own clock by then: `f4_a_panic_wakes_a_sleeping_body` covers
+/// the body that has not. Who lost the home does not run into its ruins, and the rest keep the fear
+/// of the threat itself (5 in a standing house, 10 in a collapsed one) and do not run. Nothing
+/// touches the plans or the needs by hand after the hazard.
+#[test]
+fn f4_a_person_caught_in_a_quake_flees_home() {
+    use we_hazards::local::{burning_at, HazardEvent, HazardKind};
+    let (mut fled, mut kept_calm, mut broke_sleep, mut homeless) = (0, 0, 0, 0);
+    for seed in 40..100 {
+        let (mut st, or) = stormy_world(seed);
+        let residents = st.residents(site_a());
+        let street = PlaceId(80);
+        for (i, pid) in residents.iter().enumerate() {
+            st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(900 + i as u64));
+            place(&mut st, &or, *pid, PlaceId(900 + i as u64));
+        }
+        let d0 = first_day(&st, site_a());
+        let day_min = i64::from(st.sites.get(site_a()).expect("site").day_min);
+        {
+            let s = st.sites.get_mut(site_a()).expect("site");
+            // wattle houses: the class that takes the collapse share of the event itself
+            s.tech = we_contracts::genesis::TechTier::Neolithic;
+            s.hazards.events.push(HazardEvent { id: "quake.test".into(), day: d0, minute: 600, dur_min: 1, near: true, start: d0 * day_min + 600, data: HazardKind::Quake { mw: 7.0, dist_km: 10.0, mmi: 7.5, collapse: 0.5, main: true, level: 2 } });
+        }
+        let at = day_end(&st, site_a(), d0);
+        let pm = at.minute().0;
+        let minute = |n: i64| at.saturating_add(we_core::time::Span::minutes(n));
+        let mut ev = crate::daily::advance(&mut st, &or, &mut NoExecutor, minute(-1)).expect("advance");
+        // who would decide again by the end of the test anyway is left out
+        let busy: Vec<PersonId> = residents.into_iter().filter(|pid| st.people.get(*pid).is_some_and(|p| p.core.alive && p.plan.busy_until > pm + 1)).collect();
+        for pid in &busy {
+            place(&mut st, &or, *pid, street);
+        }
+        ev.extend(crate::daily::advance(&mut st, &or, &mut NoExecutor, minute(1)).expect("advance"));
+        let limit = or.mind.morale.flee_threshold;
+        let flights = |me: PersonId| -> Vec<Instant> {
+            ev.iter()
+                .filter_map(|e| match e {
+                    SimEvent::Action { actor, verb, done: true, start, .. } if *actor == ActorId::Person(me) && verb.as_str() == "flee" => Some(*start),
+                    _ => None,
+                })
+                .collect()
+        };
+        // asleep at midnight: the sleep began before it and was to end after it
+        let slept = |me: PersonId| ev.iter().any(|e| matches!(e, SimEvent::Action { actor, verb, done: true, start, end, .. } if *actor == ActorId::Person(me) && verb.as_str() == "sleep" && *start < at && *end > at));
+        for me in busy {
+            let p = st.people.get(me).expect("p");
+            if !p.core.alive {
+                continue;
+            }
+            let here = st.whereabouts.place_of(ActorId::Person(me));
+            let ledger = &st.sites.get(site_a()).expect("site").hazards;
+            let home = p.ext.home.expect("home");
+            let standing = p.ext.displaced.is_none() && !burning_at(ledger, home, (d0 + 1) * day_min) && ledger.damage.get(&home).is_none_or(|d| d.level < we_hazards::local::DISPLACE_LEVEL);
+            let scared = p.mind.fear.at(pm, &or.mind.morale) >= limit;
+            if scared && standing {
+                assert_eq!(flights(me), vec![at], "seed {seed} {me:?} flees at the minute of the fear: {ev:?}");
+                assert_eq!(here, Some(home), "seed {seed} {me:?}");
+                fled += 1;
+                broke_sleep += usize::from(slept(me));
+            } else if scared {
+                assert_ne!(here, Some(home), "seed {seed} {me:?} ran into a lost home");
+                homeless += 1;
+            } else {
+                assert_eq!(flights(me), Vec::<Instant>::new(), "seed {seed} {me:?} ran without panic");
+                assert_eq!(here, Some(street), "seed {seed} {me:?}");
+                kept_calm += 1;
+            }
+        }
+    }
+    assert!(fled > 0 && kept_calm > fled, "{fled} fled, {kept_calm} kept calm");
+    assert!(broke_sleep > 0, "the panic broke off somebody's sleep action ({fled} fled)");
+    assert!(homeless > 0, "somebody panicked in a house that fell");
+}
+
+/// spec-mind-perc:F4 (s07 8.5): a panic wakes the body too, not only the plan. Two people sleep in
+/// the street on their body's own clock when the fear comes: the one the NPC loop drives wakes, the
+/// player's person sleeps on, and so do both when fear has no role in the agency.
+#[test]
+fn f4_a_panic_wakes_a_sleeping_body() {
+    for fear_role in [true, false] {
+        let mut or = oracles(false);
+        or.mind.agency.fear_role = fear_role;
+        let (mut st, ids) = world(69, &or);
+        let (npc, player) = (ids[0], ids[2]);
+        st.set_control(player, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("control");
+        let at = st.now;
+        for (pid, home) in [(npc, PlaceId(900)), (player, PlaceId(901))] {
+            place(&mut st, &or, pid, PlaceId(80));
+            let ctx = st.step_ctx(pid, at);
+            let p = st.people.get_mut(pid).expect("p");
+            p.ext.home = Some(home);
+            p.plan.busy_until = at.minute().0 + 600;
+            let b = p.body.as_mut().expect("body");
+            b.fall_asleep(Some(600.0), None, &ctx, &mut Vec::new());
+            assert!(b.asleep(), "{pid:?} sleeps before the fear");
+        }
+        crate::hazards::frighten(&mut st, &or, at, "test", [(npc, 100.0), (player, 100.0)]);
+        for pid in [npc, player] {
+            assert!(st.people.get(pid).expect("p").mind.fear.at(at.minute().0, &or.mind.morale) >= or.mind.morale.flee_threshold, "{pid:?} panics");
+            assert!(action::flee_target(&st, &or, pid, at).is_some(), "{pid:?} has a home to run to");
+        }
+        let asleep = |pid: PersonId| st.people.get(pid).expect("p").body.as_ref().expect("body").asleep();
+        assert_eq!(asleep(npc), !fear_role, "fear_role={fear_role}: the NPC");
+        assert!(asleep(player), "fear_role={fear_role}: the player's person sleeps on");
+    }
+}
+
+/// spec-mind-perc:F4 (s07 8.5): flight comes before every need. People stand in the street with no
+/// drink, food, sleep, wash or talk for a day, so each of these needs is at its cap. Fear at the flee
+/// threshold or at the panic floor (90) sends each of them home at that minute; just under the
+/// threshold nobody runs and the needs decide.
+#[test]
+fn f4_a_panic_comes_before_every_need() {
+    use we_mind::agency::choose::{urgency, LIMIT_DRINK, LIMIT_EAT, LIMIT_SLEEP};
+    let or = oracles(false);
+    let limit = or.mind.morale.flee_threshold;
+    for (fear, runs) in [(limit - 1.0, false), (limit, true), (90.0, true)] {
+        for seed in 40..50 {
+            let (mut st, _) = world(seed, &or);
+            let now = st.now;
+            let m = now.minute().0;
+            let residents = st.residents(site_a());
+            let home = |i: usize| PlaceId(900 + i as u64);
+            for (i, pid) in residents.iter().enumerate() {
+                place(&mut st, &or, *pid, PlaceId(80));
+                let p = st.people.get_mut(*pid).expect("p");
+                p.ext.home = Some(home(i));
+                let long_ago = m - 1440;
+                (p.ext.last_drink, p.ext.last_meal, p.ext.woke, p.ext.last_wash, p.ext.last_talk) = (long_ago, long_ago, long_ago, long_ago, long_ago);
+                we_mind::effects::raise_fear(&mut p.mind, *pid, m, fear, &or.mind);
+                let old = std::mem::replace(&mut p.plan.busy_until, m);
+                st.schedule_wake(*pid, Some(old));
+            }
+            for pid in &residents {
+                let v = crate::agents::agent_view(&st, &or, &residents, *pid, m);
+                assert_eq!((urgency(v.drink_min, LIMIT_DRINK), urgency(v.food_min, LIMIT_EAT), urgency(v.awake_min, LIMIT_SLEEP)), (1000, 1000, 1000), "seed {seed} {pid:?}");
+            }
+            let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 1).expect("advance");
+            for (i, me) in residents.iter().enumerate() {
+                let ran: Vec<Instant> = ev
+                    .iter()
+                    .filter_map(|e| match e {
+                        SimEvent::Action { actor, verb, done: true, start, .. } if *actor == ActorId::Person(*me) && verb.as_str() == "flee" => Some(*start),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(ran, if runs { vec![now] } else { Vec::new() }, "fear {fear} seed {seed} {me:?}: {ev:?}");
+                if runs {
+                    assert_eq!(st.whereabouts.place_of(ActorId::Person(*me)), Some(home(i)), "fear {fear} seed {seed} {me:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The place graph of a one-street settlement for the road oracle, as the world facade derives it:
+/// every place of `indoors` hangs on the outdoor `street` by a door.
+fn one_street(st: &WorldState, site: SiteId, street: PlaceId, indoors: &[PlaceId]) -> crate::oracles::GraphRoads {
+    use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
+    use we_contracts::space::{Link, Place, PlaceGraph};
+    let plain = |id: PlaceId, kind: PlaceKind, light: Light| Place { id, kind, name: format!("{id:?}"), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None };
+    let mut places = vec![plain(street, PlaceKind::Street, Light::Outdoor)];
+    places.extend(indoors.iter().map(|p| plain(*p, PlaceKind::Room, Light::Indoor)));
+    let links = indoors.iter().map(|p| Link { a: street, b: *p, kind: LinkKind::Door, length_m: Some(10.0), door_id: None }).collect();
+    let graph = PlaceGraph { seed: st.seed, settlement: site, places, links, doors: Vec::new(), home: None, work: None };
+    crate::oracles::GraphRoads { graphs: [(site, graph)].into_iter().collect(), opts: Default::default() }
+}
+
+/// spec-mind-perc:F4: the people a hazard catches are at home, most of them asleep, and the home
+/// itself is the danger. A quake ruins every home in the daily pass (damage kept by place), or a
+/// household fire burns them (`wide`, damage kept by address). Who panics runs out into the street
+/// at that same minute, also from the shop next door and never into the lost home; who does not
+/// panic stays. Only the household fire is started by hand, right after the daily pass (its
+/// daily chance needs a planet model); the clock, the plans and the needs are the world loop's own.
+#[test]
+fn f4_a_panic_in_a_lost_home_runs_into_the_street() {
+    use we_hazards::local::{HazardEvent, HazardKind};
+    for fire in [false, true] {
+        let (mut fled_asleep, mut fled_shop, mut kept_calm) = (0, 0, 0);
+        for seed in 40..100 {
+            let (mut st, mut or) = stormy_world(seed);
+            let residents = st.residents(site_a());
+            let (street, shop) = (PlaceId(80), PlaceId(81));
+            let homes: Vec<PlaceId> = (0..residents.len() as u64).map(|i| PlaceId(900 + i)).collect();
+            for (pid, home) in residents.iter().zip(&homes) {
+                st.people.get_mut(*pid).expect("p").ext.home = Some(*home);
+                place(&mut st, &or, *pid, *home);
+            }
+            let indoors: Vec<PlaceId> = homes.iter().copied().chain([shop]).collect();
+            or.roads = Some(Arc::new(one_street(&st, site_a(), street, &indoors)));
+            let d0 = first_day(&st, site_a());
+            let at = day_end(&st, site_a(), d0);
+            if !fire {
+                let s = st.sites.get_mut(site_a()).expect("site");
+                let start = d0 * i64::from(s.day_min) + 600;
+                s.hazards.events.push(HazardEvent { id: "quake.test".into(), day: d0, minute: 600, dur_min: 1, near: true, start, data: HazardKind::Quake { mw: 7.5, dist_km: 5.0, mmi: 10.0, collapse: 1.0, main: true, level: 4 } });
+            }
+            // the evening's household verbs lead home, so the visit to the shop is of the last minute
+            let mut evening = crate::daily::advance(&mut st, &or, &mut NoExecutor, at.saturating_add(we_core::time::Span::minutes(-1))).expect("advance");
+            place(&mut st, &or, residents[0], shop);
+            evening.extend(crate::daily::advance(&mut st, &or, &mut NoExecutor, at).expect("advance"));
+            if fire {
+                crate::wide::house_fires(&mut st, &or, site_a(), LocalDay(d0), at, 1.0);
+            }
+            let scared: Vec<PersonId> = residents.iter().copied().filter(|p| st.people.get(*p).is_some_and(|p| p.core.alive && p.mind.fear.at(at.minute().0, &or.mind.morale) >= or.mind.morale.flee_threshold)).collect();
+            let night = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 1).expect("advance");
+            for (i, me) in residents.iter().enumerate().filter(|(_, p)| st.people.get(**p).is_some_and(|p| p.core.alive)) {
+                let ran: Vec<Instant> = night
+                    .iter()
+                    .filter_map(|e| match e {
+                        SimEvent::Action { actor, verb, done: true, start, .. } if *actor == ActorId::Person(*me) && verb.as_str() == "flee" => Some(*start),
+                        _ => None,
+                    })
+                    .collect();
+                if !scared.contains(me) {
+                    assert_eq!(ran, Vec::<Instant>::new(), "fire={fire} seed {seed} {me:?} ran without panic");
+                    kept_calm += 1;
+                    continue;
+                }
+                assert_eq!(ran, vec![at], "fire={fire} seed {seed} {me:?} runs at the minute of the fear: {night:?}");
+                assert_eq!(st.whereabouts.place_of(ActorId::Person(*me)), Some(street), "fire={fire} seed {seed} {me:?}");
+                let slept = evening.iter().any(|e| matches!(e, SimEvent::Action { actor, verb, done: true, end, .. } if *actor == ActorId::Person(*me) && verb.as_str() == "sleep" && *end > at));
+                if i == 0 {
+                    fled_shop += 1;
+                } else {
+                    fled_asleep += usize::from(slept);
+                }
+            }
+        }
+        assert!(fled_asleep > 0 && fled_shop > 0 && kept_calm > 0, "fire={fire}: {fled_asleep} ran from their sleep at home, {fled_shop} from the shop, {kept_calm} kept calm");
+    }
+}
+
+/// spec-mind-perc:F4: a wound frightens by itself, without any `Threat` of the event: the stored
+/// fear is the s06 3.18 threat level of the body row this wound became (not of an older, graver
+/// one), or the panic floor (90) of a failed fear save. A severity-0 wound makes no row and no fear.
+#[test]
+fn f4_a_wound_alone_frightens_by_its_threat_level() {
+    use we_body::arousal::{threat_level, ThreatKind};
+    use we_contracts::effect::WoundSpec;
+    use we_contracts::scales::WoundKind;
+    use we_core::scale::BodyPart;
+    use we_hazards::local::WorldEffect;
+    use we_mind::events::MindEvent;
+    let or = oracles(false);
+    // Everybody at the site already has an old wound that bleeds far more, then gets `new`.
+    let hurt = |new: WoundSpec| -> (WorldState, Vec<PersonId>, Vec<SimEvent>) {
+        let (mut st, _) = world(45, &or);
+        let (at, day) = (st.now, LocalDay(first_day(&st, site_a())));
+        let ids = st.residents(site_a());
+        let old = WoundSpec { id: None, part: Some(BodyPart::RightLeg), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 300.0, dirty_water: false };
+        for pid in &ids {
+            assert!(crate::daily::wound_body(st.people.get_mut(*pid).expect("p").body.as_mut().expect("body"), &old));
+        }
+        let fx: Vec<WorldEffect> = ids.iter().map(|pid| WorldEffect::Wound { event: "slide.test".into(), person: *pid, wound: new.clone(), fresh: true }).collect();
+        let ev = crate::hazards::apply_world_effects(&mut st, &or, site_a(), day, at, &fx);
+        assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { .. })), "{ev:?}");
+        (st, ids, ev)
+    };
+    let told = |ev: &[SimEvent], who: PersonId| ev.iter().filter(|e| matches!(e, SimEvent::Mind(MindEvent::FearChanged(f)) if f.pid == who)).count();
+    let crush = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min: 10.0, dirty_water: false };
+
+    let (st, ids, ev) = hurt(crush.clone());
+    let mut by_threat = 0;
+    for pid in &ids {
+        let p = st.people.get(*pid).expect("p");
+        let b = p.body.as_ref().expect("body");
+        assert_eq!(b.wounds.len(), 2, "{pid:?}");
+        let level = |i: usize| we_mind::mind::morale::round3(threat_level(&ThreatKind::Strike(&b.wounds[i]), &b.phys, b.blood_volume_l(), &or.body));
+        let (graver, want) = (level(0), level(1));
+        assert!(0.0 < want && want < 90.0 && want < graver, "{pid:?}: the new wound {want}, the old one {graver}");
+        let fear = p.mind.fear.at(st.now.minute().0, &or.mind.morale);
+        assert!(fear == want || fear == 90.0, "{pid:?}: fear {fear}, want {want} or a panic");
+        assert_eq!(told(&ev, *pid), 1, "{pid:?}");
+        by_threat += usize::from(fear == want);
+    }
+    assert!(by_threat > 0, "somebody keeps their head and the fear of the wound itself");
+
+    let (st, ids, ev) = hurt(WoundSpec { severity: 0, bleed_ml_min: 0.0, ..crush });
+    for pid in &ids {
+        let p = st.people.get(*pid).expect("p");
+        assert_eq!(p.body.as_ref().expect("body").wounds.len(), 1, "{pid:?}: no row for a severity-0 wound");
+        assert_eq!(p.mind.fear.at(st.now.minute().0, &or.mind.morale), 0.0, "{pid:?}");
+        assert_eq!(told(&ev, *pid), 0, "{pid:?}");
+    }
+}
+
+/// spec-mind-perc:F4: the threat level of a wound is what it bleeds. One that does not bleed makes
+/// its row in the body but no fear, no save and no fear event.
+#[test]
+fn f4_a_wound_that_does_not_bleed_brings_no_fear() {
+    use we_contracts::effect::WoundSpec;
+    use we_contracts::scales::WoundKind;
+    use we_core::scale::BodyPart;
+    use we_hazards::local::WorldEffect;
+    use we_mind::events::MindEvent;
+    let or = oracles(false);
+    let (mut st, _) = world(45, &or);
+    let (at, day) = (st.now, LocalDay(first_day(&st, site_a())));
+    let ids = st.residents(site_a());
+    let bruise = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
+    let fx: Vec<WorldEffect> = ids.iter().map(|pid| WorldEffect::Wound { event: "quake.test".into(), person: *pid, wound: bruise.clone(), fresh: true }).collect();
+    let ev = crate::hazards::apply_world_effects(&mut st, &or, site_a(), day, at, &fx);
+    assert!(!ids.is_empty());
+    for pid in &ids {
+        let p = st.people.get(*pid).expect("p");
+        assert_eq!(p.body.as_ref().expect("body").wounds.len(), 1, "{pid:?}");
+        assert_eq!(p.mind.fear.at(at.minute().0, &or.mind.morale), 0.0, "{pid:?}");
+    }
+    assert!(!ev.iter().any(|e| matches!(e, SimEvent::Mind(MindEvent::FearChanged(_)))), "{ev:?}");
+}
+
+/// spec-mind-perc:F4: who runs from a lost home runs to the nearest dry place in the open: not into
+/// the water next door, not on from the open, and nowhere from a place without a way out.
+#[test]
+fn f4_the_nearest_outdoor_place_is_dry_and_in_the_open() {
+    use crate::oracles::RoadOracle;
+    use we_contracts::scales::{LinkKind, PlaceMedium};
+    use we_contracts::space::{Link, Place};
+    let (st, ids) = world(45, &oracles(false));
+    let (street, home, pond, field, cellar) = (PlaceId(80), PlaceId(900), PlaceId(81), PlaceId(82), PlaceId(901));
+    let mut roads = one_street(&st, site_a(), street, &[home]);
+    let g = roads.graphs.get_mut(&site_a()).expect("graph");
+    let open = g.places[0].clone();
+    let room = g.places[1].clone();
+    g.places.push(Place { id: pond, medium: PlaceMedium::Water, ..open.clone() });
+    g.places.push(Place { id: field, ..open });
+    g.places.push(Place { id: cellar, ..room });
+    let link = |a: PlaceId, b: PlaceId, m: f64| Link { a, b, kind: LinkKind::Door, length_m: Some(m), door_id: None };
+    g.links.push(link(home, pond, 1.0));
+    g.links.push(link(home, field, 200.0));
+    let to = |from: PlaceId| roads.nearest_outdoor(ids[0], site_a(), from);
+    assert_eq!(to(home), Some(street), "10 m to the street, 200 m to the field, 1 m into the pond");
+    assert_eq!(to(street), None, "in the open already");
+    assert_eq!(to(pond), None, "outdoors, if wet");
+    assert_eq!(to(cellar), None, "no way out");
+    assert_eq!(to(PlaceId(7)), None, "not a place of the site");
+    assert_eq!(roads.nearest_outdoor(ids[0], site_b(), home), None, "no graph of the site");
+}
+
+/// spec-mind-perc:F4: a risk under the d100 resolution (`MIN_ROLLED_RISK`) is stored as it is and
+/// never becomes a panic; at the limit the fear save is rolled and some people do panic.
+#[test]
+fn f4_a_risk_under_the_d100_resolution_is_stored_but_not_rolled() {
+    let or = oracles(false);
+    let (mut st, ids) = world(44, &or);
+    let at = st.now;
+    let now = at.minute().0;
+    // the same 200 save keys for every person at both intensities
+    let mut fears = |x: f64| -> Vec<f64> {
+        let mut v = Vec::new();
+        for k in 0..200 {
+            for who in &ids {
+                st.people.get_mut(*who).expect("p").mind.fear = we_mind::mind::morale::FearAnchor { m: now, v: 0.0 };
+            }
+            crate::hazards::frighten(&mut st, &or, at, &format!("risk{k}"), ids.iter().map(|who| (*who, x)));
+            v.extend(ids.iter().map(|who| st.people.get(*who).expect("p").mind.fear.at(now, &or.mind.morale)));
+        }
+        v
+    };
+    let limit = 100.0 * we_checks::saves::MIN_ROLLED_RISK;
+    let under = limit - 0.001;
+    let calm = fears(under);
+    assert!(calm.iter().all(|f| (f - under).abs() < 1e-9), "{calm:?}");
+    let rolled = fears(limit);
+    assert!(rolled.iter().all(|f| (f - limit).abs() < 1e-9 || *f == 90.0), "{rolled:?}");
+    assert!(rolled.contains(&90.0) && rolled.iter().any(|f| *f < 90.0), "some panic, some do not");
+}
+
+/// spec-mind-perc:F4: the household fires of the daily pass (`wide::house_fires`, the only house
+/// fires of the world: the stepper gets no hearths) frighten the residents who get out: the death
+/// risk of the fire, or the panic floor for one who fails the fear save badly.
+#[test]
+fn f4_a_household_fire_frightens_its_survivors() {
+    let or = oracles(false);
+    let (mut st, _) = world(43, &or);
+    let at = st.now;
+    let day = LocalDay(first_day(&st, site_a()));
+    crate::wide::house_fires(&mut st, &or, site_a(), day, at, 1.0);
+    let fear = |s: SiteId| -> Vec<f64> { st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == s).map(|(_, p)| p.mind.fear.at(at.minute().0, &or.mind.morale)).collect() };
+    let burnt = fear(site_a());
+    assert!(!burnt.is_empty() && burnt.iter().all(|f| *f == 100.0 * crate::wide::FIRE_DEATH_P || *f == 90.0), "{burnt:?}");
+    assert!(fear(site_b()).iter().all(|f| *f == 0.0), "the other town did not burn");
 }

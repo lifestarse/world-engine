@@ -318,9 +318,9 @@ pub struct PortItem {
     pub soak_share: f64,
     /// It may be burnt.
     pub fuel: bool,
-    /// On the body of somebody: it covers no fire (DECISIONS 33).
+    /// On the body of somebody: it covers no fire (DECISIONS 45).
     pub worn: bool,
-    /// A broken thing is no vessel and no cover (DECISIONS 30).
+    /// A broken thing is no vessel and no cover (DECISIONS 40).
     pub broken: bool,
 }
 
@@ -783,7 +783,7 @@ impl WorldPorts {
     /// fire.quench: a light in the hand and a small flame go out at once; a fire needs water enough
     /// (`quench_kg`) or, \[NEW\], a cover over its whole bed (a blanket, a spade of earth). The cover is the
     /// thing the call names (`cover`, the instrument of the frame) or, when that is the vessel with too little
-    /// water, any cover at hand; one that is worn or broken is none (DECISIONS 33, 34). A partial grade leaves embers, a spoiled one wastes the water.
+    /// water, any cover at hand; one that is worn or broken is none (DECISIONS 45, 46). A partial grade leaves embers, a spoiled one wastes the water.
     fn quench(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         if let Some((id, it)) = named(c, v, &["patient"])? {
             if !it.lit {
@@ -1904,8 +1904,8 @@ mod tests {
         }
     }
 
-    /// Everybody dies on the day a fire was lit. The running world still has the place graph of the site at
-    /// midnight and a reopened one has not: the fire burns down the same in both.
+    /// Everybody dies on the day a fire was lit. The place graph of the site is gone from midnight on, and the
+    /// fire still burns down, the same in the running world and in a reopened one.
     #[test]
     fn a_fire_whose_people_died_burns_the_same_after_a_reopen() {
         for key in ["home", "street"] {
@@ -1923,9 +1923,10 @@ mod tests {
             assert!(kept.acts_ext.elements.burnt_to.is_some());
             other.close().unwrap();
             let mut reopened = Engine::open(other.into_store(), None).unwrap();
-            assert!(!kept.graphs.is_empty() && reopened.graphs.is_empty(), "only the running world has the graph");
+            assert!(!kept.graphs.is_empty() && reopened.graphs == kept.graphs, "both have the graph until midnight");
             for e in [&mut kept, &mut reopened] {
                 e.advance(we_core::time::Span::std_days(2)).unwrap();
+                assert!(e.graphs.is_empty(), "nobody lives there any more");
                 assert!(gaps(e, "world.acts.weather").is_empty(), "{key}: {:?}", e.st.gaps);
                 assert!(e.acts_ext.elements.is_empty(), "{key}: {:?}", e.acts_ext.elements);
             }
@@ -2024,7 +2025,7 @@ mod tests {
         calls.iter().filter_map(|c| p.call(c).reason).collect()
     }
 
-    /// DECISIONS 33: a role the frame names is never replaced. The kettle named has a higher id than the pot
+    /// DECISIONS 45: a role the frame names is never replaced. The kettle named has a higher id than the pot
     /// and the mug, and the mug has water of its own.
     #[test]
     fn water_is_boiled_in_the_vessel_the_act_names() {
@@ -2078,7 +2079,7 @@ mod tests {
         assert_eq!(reason(&p.call(&call("fire.heat", "el.melt_snow", &[]))), Some(NO_CONTAINER), "no vessel is named");
     }
 
-    /// DECISIONS 33 and 30: the cloak on the back is not taken for it, and a broken spade throws no
+    /// DECISIONS 45 and 40: the cloak on the back is not taken for it, and a broken spade throws no
     /// earth. A blanket in the hand is taken.
     #[test]
     fn a_worn_cloak_and_a_broken_spade_put_no_fire_out() {

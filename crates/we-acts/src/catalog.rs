@@ -347,7 +347,7 @@ pub struct ActsCatalog {
     met: BTreeMap<MetKey, f64>,
     families: BTreeSet<FamilyId>,
     /// \[NEW\] Every prop some 'Need::Tool' of a primitive or class asks for: what a broken thing loses
-    /// (DECISIONS 30).
+    /// (DECISIONS 40).
     tool_props: BTreeSet<PropKey>,
 }
 
@@ -507,7 +507,7 @@ impl ActsCatalog {
 
     /// Props of a thing: union over kind, labels (and the last word of a multiword label), state (unless
     /// whole) and extras, first-seen order.
-    /// \[NEW\] DECISIONS 30: a broken thing is no working tool, so its kind and labels no longer give the
+    /// \[NEW\] DECISIONS 40: a broken thing is no working tool, so its kind and labels no longer give the
     /// props a tool need of this catalogue asks for (a broken knife is not sharp). Its other props, those
     /// of the state row and the extras stay.
     pub fn thing_props(&self, kind: Option<ItemKind>, words: &[String], state: Option<&StateKey>, extra: &[PropKey]) -> Vec<PropKey> {

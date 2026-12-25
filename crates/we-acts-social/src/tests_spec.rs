@@ -91,6 +91,31 @@ mod violence_spec {
         assert_eq!(r.quals.first().and_then(|q| q.victim.clone()), Some(Ent::Actor(p(2))));
     }
 
+    /// s13 3.3: a seeing witness makes the hidden act very hard, and the contest rolls that spec.
+    #[test]
+    fn a_watched_poisoning_or_ambush_rolls_the_spec_of_its_class() {
+        use we_core::id::WorldSeed;
+        use we_core::scale::{Difficulty, SkillId};
+        let phys = JudgePhysics::new(WorldSeed(3)).with_sheet(p(1), 30.0, &[(SkillId::STEALTH, 60)]).with_sheet(p(3), 30.0, &[(SkillId::ATTENTION, 30)]);
+        for cls in [VCls::Poison, VCls::Ambush] {
+            let mut x = facts_with(VPatient::person(p(2), 3.0));
+            let mut tox = Thing::new(Ent::Item(ItemId(5))).with(ThingProp::Toxic);
+            tox.substance = Some("hemlock".into());
+            x.actor.held.push(tox);
+            x.witnesses.push(Witness { id: p(3), sees: true, hears: false, guarding: false });
+            let mut lower = 0;
+            for n in 0..200 {
+                let roll = RollCtx::new("violence", cls.key(), p(1), None, 1000, n);
+                let at = |d: Difficulty| phys.stealth_vs_attention(p(1), p(3), false, &CheckSpec::plain(SkillId::STEALTH, d), &roll.key(&format!("hide.{}", actor_key(p(3))))).unwrap().0;
+                let kit = VKit { phys: &phys, body: &SimpleBlows { dice: None }, roll: roll.clone() };
+                let raw = execute(&fr(cls), &x, &kit).unwrap();
+                assert_eq!(raw.degree, Some(at(Difficulty::VeryHard).value()), "{cls:?} {n}");
+                lower += usize::from(at(Difficulty::VeryHard) < at(Difficulty::Average));
+            }
+            assert!(lower > 0, "{cls:?}: the spec changed no roll");
+        }
+    }
+
     fn door_place(x: &mut VFacts) {
         x.place.door = Some(VDoor { id: Ent::Door(DoorId(3)), state: DoorState::Open, lockable: true, key_ok: Some(true), strength_n: None, strength_missing: Vec::new(), space: None });
     }
@@ -542,7 +567,7 @@ mod knowledge_spec {
         let x = { let mut b = beast(); b.entities = desk().entities; b };
         assert_eq!(judge(&copy(), &x).refusal.map(|r| r.reason), Some(KReason::SpeciesCannot));
         let mut y = beast();
-        y.traces.push(TraceFact { id: "tr1".into(), kind: "paw".into(), by: p(5), by_kind: ByKind::Beast, age_min: 10.0, fade_min: 600.0, meaning: None, places: Vec::new(), on: None });
+        y.traces.push(TraceFact { id: we_contracts::keys::TraceId(1).to_string(), kind: "paw".into(), by: p(5), by_kind: ByKind::Beast, age_min: 10.0, fade_min: 600.0, meaning: None, places: Vec::new(), on: None });
         let v = judge(&KFrame::new(KCls::StudyTrace, p(1)), &y);
         assert!(v.ok(), "{v:?}");
     }
@@ -807,7 +832,7 @@ mod contract_spec {
         use we_contracts::scales::{ItemState, MemorySource, NeedKey};
         let o = Outcome {
             effects: vec![
-                SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() },
+                SocEffect::Known { who: p(1), key: format!("said.{}.oath", p(2)), vals: Vals::new() },
                 SocEffect::Known { who: p(1), key: "reckon:sheep".into(), vals: vals(vec![("grade", Val::Text("close".into()))]) },
                 SocEffect::Need { who: p(1), key: "hunger".into(), delta: 12.4 },
                 SocEffect::Need { who: p(1), key: "no_such_need".into(), delta: 1.0 },
@@ -844,6 +869,20 @@ mod contract_spec {
         // Without a place the figurine is kept.
         let low2 = ctx_lower(&o, &mut SeqIds::default(), None);
         assert_eq!(low2.kept.len(), 3);
+    }
+
+    #[test]
+    fn known_value_names_entities_by_their_id_text_and_refuses_what_is_no_number() {
+        use we_contracts::control::has_id_text;
+        let (a, i) = (Ent::Actor(p(2)), Ent::Item(ItemId(3)));
+        let v = known_value(&vals(vec![("by", Val::Ent(a.clone())), ("things", Val::Ents(vec![i.clone(), a.clone()]))])).expect("simple data");
+        assert_eq!(v.get(), &serde_json::json!({"by": a.fact_word(), "things": [i.fact_word(), a.fact_word()]}));
+        assert!(has_id_text(&a.fact_word()) && has_id_text(&i.fact_word()));
+        assert_eq!(known_value(&Vals::new()).expect("no fields").get(), &serde_json::json!(true));
+        // A non-finite number is no knowledge: the row is kept, not lowered to a bare "true" or a null.
+        let bad = SocEffect::Known { who: p(1), key: "reckon:sheep".into(), vals: vals(vec![("n", Val::Num(f64::NAN))]) };
+        let low = ctx_lower(&Outcome { effects: vec![bad], ..Outcome::default() }, &mut SeqIds::default(), None);
+        assert!(low.effects.is_empty() && low.kept.len() == 1, "{low:?}");
     }
 
     #[test]
@@ -1083,9 +1122,9 @@ mod staging_spec {
     #[test]
     fn lower_act_maps_expressible_rows() {
         use we_acts::ActEffect;
-        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "item:t2".into(), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
+        assert!(matches!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: format!("item:{}", Ent::Item(ItemId(2)).fact_word()), vals: Vals::new() }), Some(ActEffect::Learn { .. })));
         // A heard fact has a teller, which 'Learn' cannot name: it stays in the typed outcome.
-        assert!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: "said.p2.oath".into(), vals: Vals::new() }).is_none());
+        assert!(crate::family::lower_act(&SocEffect::Known { who: p(1), key: format!("said.{}.oath", p(2)), vals: Vals::new() }).is_none());
         assert!(matches!(crate::family::lower_act(&SocEffect::State { who: Ent::Item(ItemId(2)), key: "broken".into(), on: true, vals: Vals::new() }), Some(ActEffect::StateChange { .. })));
         assert!(crate::family::lower_act(&SocEffect::Time { who: p(1), seconds: 3.0 }).is_none());
     }
@@ -1145,7 +1184,7 @@ mod review_fixes {
         x.present = vec![p(1), p(2)];
         x.prices.insert("soap".into(), 0);
         x.things.insert(p(2), std::collections::BTreeMap::from([("soap".to_string(), 4)]));
-        let f = XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(2)));
+        let f = XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted(we_contracts::keys::GoodId::new("soap").expect("valid key"))).src(XEnt::Person(p(2)));
         let mut phys = FixedPhysics::degree(Degree::Success);
         phys.agreed = Some(false);
         let r = run(&f, &x, &phys, &rc("things", "haggle"));
@@ -1344,7 +1383,7 @@ mod round5_fixes {
     }
     fn haggle_frame() -> crate::things::XFrame {
         use crate::things::*;
-        XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(2))).to(p(2))
+        XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted(we_contracts::keys::GoodId::new("soap").expect("valid key"))).src(XEnt::Person(p(2))).to(p(2))
     }
 
     #[test]
@@ -1371,14 +1410,14 @@ mod round5_fixes {
         fn opposed(&self, a: ActorId, o: ActorId, s: &CheckSpec, k: &RollKey) -> Option<(Degree, Degree, bool)> {
             self.inner.opposed(a, o, s, k)
         }
-        fn force_vs_force(&self, a: ActorId, b: ActorId, k: &RollKey) -> Option<bool> {
+        fn force_vs_force(&self, a: ActorId, b: ActorId, k: &RollKey) -> Option<(bool, Option<Degree>)> {
             self.inner.force_vs_force(a, b, k)
         }
         fn effective_force_n(&self, a: ActorId) -> Option<f64> {
             self.inner.effective_force_n(a)
         }
-        fn stealth_vs_attention(&self, h: ActorId, o: ActorId, act: bool, k: &RollKey) -> Option<(Degree, bool)> {
-            self.inner.stealth_vs_attention(h, o, act, k)
+        fn stealth_vs_attention(&self, h: ActorId, o: ActorId, act: bool, s: &CheckSpec, k: &RollKey) -> Option<(Degree, bool)> {
+            self.inner.stealth_vs_attention(h, o, act, s, k)
         }
         fn persuade(&self, _a: ActorId, _t: ActorId, _tr: i32, _topic: &str, _c: f64, _k: &RollKey) -> Option<bool> {
             self.seen.borrow_mut().push(Vec::new());

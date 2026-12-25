@@ -1440,7 +1440,8 @@ fn obliquity_above_ninety_mirrors_below() {
 }
 
 /// Random override sets drawn over the whole accepted ranges always generate in a debug build
-/// (s03 8.12 debug check) and only ever violate plausibility rules.
+/// (s03 8.12 debug check) and only ever violate plausibility rules. Some of them must violate one:
+/// otherwise the draws never leave the plausible region and the second claim checks nothing.
 #[test]
 fn random_overrides_over_accepted_ranges_generate() {
     let mut r = crate::rng::stream(2024, 0, "override-fuzz");
@@ -1481,7 +1482,7 @@ fn random_overrides_over_accepted_ranges_generate() {
         assert!(bad.iter().all(crate::validate::Violation::is_plausibility), "planet {k} {ov:?}: {bad:?}");
         flagged += usize::from(!bad.is_empty());
     }
-    let _ = flagged;
+    assert!(flagged > 0, "no random override set left the density window: the plausibility check is vacuous");
 }
 
 /// s03 8.4: biomes and resources read the embedded tables (same numbers as the s03 text).
