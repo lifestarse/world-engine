@@ -260,6 +260,10 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   (`Engine::moved_copy`, `Engine::own_facts`, `Engine::load_gear`; DECISIONS 28): the one the record still names cannot use it or lay
   it down, and does not bring it into a second scene or back into the first. Tests:
   `one_who_lost_a_thing_in_a_scene_cannot_lay_it_down`, `one_who_lost_a_thing_in_a_scene_does_not_bring_it_along`.
+- DONE: a thing dropped or wrested in a scene and taken back by the one its record still names is his again in the scene
+  (`Engine::moves_of`, `Engine::note_moves`, `Engine::refresh_gear`; DECISIONS 28). Tests:
+  `a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there`,
+  `a_thing_dropped_in_a_scene_and_picked_up_from_outside_leaves_the_scene`.
 - OPEN: the record itself is not updated. we-links `apply_drop` (touch.rs) and `mirror_gear` (fight.rs) move things only in the scene
   copy and give no `Effect::ItemMoved`, so `settle_late`, the held list of the observation (observe.rs) and everything after the scene
   closes still place a dropped or wrested thing with its old holder. The same gap exists in `port_act` pick_up and give (items.rs) and

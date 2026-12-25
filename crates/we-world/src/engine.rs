@@ -217,6 +217,9 @@ pub struct Engine<S: EventStore> {
     /// Family state the contract records cannot carry: food states of items and the deferred
     /// family effects (`dispatch::ActsExt`; saved in the snapshot).
     pub(crate) acts_ext: crate::dispatch::ActsExt,
+    /// The things moved by the effects applied since the running `Engine::moves_of` began (scene.rs;
+    /// None: none is running). Never serialized.
+    pub(crate) moves_seen: Option<BTreeSet<we_core::id::ItemId>>,
 }
 
 /// The named files of `crates/` as embedded tables.
@@ -335,6 +338,7 @@ impl<S: EventStore> Engine<S> {
             links: we_links::registry::standard(),
             failures: Vec::new(),
             acts_ext: Default::default(),
+            moves_seen: None,
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
@@ -489,8 +493,10 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Appends world-state events.
+    /// Appends world-state events. A replay appends none, but it still notes the things they moved, so
+    /// that it brings the open scenes in step the same way.
     pub(crate) fn log_sim(&mut self, evs: Vec<SimEvent>) {
+        self.note_moves(&evs);
         if self.replaying || evs.is_empty() {
             return;
         }

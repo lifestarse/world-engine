@@ -172,6 +172,15 @@ impl SceneRun {
     }
 }
 
+/// Whether the scene has a thing where its record has it: on the same one in the same slot, or lying
+/// at the place of the scene.
+fn copy_in_step(s: &Scene, it: &Item) -> bool {
+    s.items.get(&it.id).is_some_and(|x| match &it.at {
+        ItemAt::Person { slot, holder } => x.holder == Some(*holder) && x.slot == Some(*slot),
+        ItemAt::Place { holder, .. } => x.holder.is_none() && *holder == s.place,
+    })
+}
+
 /// The scene item of a thing `actor` has on him in `slot`, from its world record.
 fn scene_item(it: &Item, actor: ActorId, slot: PersonSlot) -> SceneItem {
     let spec = it.spec.as_str();
@@ -628,8 +637,8 @@ impl<S: EventStore> Engine<S> {
         act: impl FnOnce(&mut Self, &SceneRun) -> R,
     ) -> R {
         let before = self.gear_records(&run.scene);
-        let r = self.with_open_gear(|e| act(e, run));
-        self.refresh_gear(&mut run.scene, &before);
+        let (r, moved) = self.moves_of(|e| e.with_open_gear(|e| act(e, run)));
+        self.refresh_gear(&mut run.scene, &before, &moved);
         r
     }
 
@@ -642,14 +651,55 @@ impl<S: EventStore> Engine<S> {
             .iter()
             .map(|(id, run)| (*id, self.gear_records(&run.scene)))
             .collect();
-        let r = act(self);
+        let (r, moved) = self.moves_of(act);
         for (id, before) in before {
             if let Some(mut run) = self.scenes.remove(&id) {
-                self.refresh_gear(&mut run.scene, &before);
+                self.refresh_gear(&mut run.scene, &before, &moved);
                 self.scenes.insert(id, run);
             }
         }
         r
+    }
+
+    /// Runs `act` and returns the things it moved (`note_moves`) with its result. An outer call
+    /// learns of them too.
+    fn moves_of<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> (R, BTreeSet<ItemId>) {
+        let outer = self.moves_seen.replace(BTreeSet::new());
+        let r = act(self);
+        let moved = std::mem::replace(&mut self.moves_seen, outer).unwrap_or_default();
+        if let Some(outer) = self.moves_seen.as_mut() {
+            outer.extend(&moved);
+        }
+        (r, moved)
+    }
+
+    /// Notes the things that applied effects moved, for the `moves_of` that is running. The records
+    /// alone do not tell: a thing dropped or wrested by the links and taken back by the one its record
+    /// still names moves to where the record already has it. `log_sim` calls this for all applied
+    /// effects, in a replay too.
+    pub(crate) fn note_moves(&mut self, evs: &[we_sim::events::SimEvent]) {
+        let Some(seen) = self.moves_seen.as_mut() else {
+            return;
+        };
+        for ev in evs {
+            if let we_sim::events::SimEvent::Applied { effect, .. } = ev {
+                if let we_contracts::effect::Effect::ItemMoved { item, .. } = effect.as_ref() {
+                    seen.insert(*item);
+                }
+            }
+        }
+    }
+
+    /// Applies the effects the links of a scene left (`Scene.effects`) to the world state. That scene
+    /// has them already; the other open ones take over what became of their things.
+    fn apply_link_effects(&mut self, fx: &[we_contracts::effect::Effect], at: Instant) {
+        if fx.is_empty() {
+            return;
+        }
+        self.with_open_gear(|e| match we_sim::apply_effects(&mut e.st, &e.or, fx, None, at) {
+            Ok(ev) => e.log_sim(ev),
+            Err(err) => e.gap("world.scene.effects", err.to_string()),
+        });
     }
 
     /// `interrupt_acts_of` for an actor of an open scene.
@@ -677,16 +727,23 @@ impl<S: EventStore> Engine<S> {
     /// Carries what changed in the records since `before` into the scene: where a thing is (holder,
     /// slot, worn, hands), its state and its mass. Only a changed field is written: the links keep
     /// changes of their own in the scene copy (a thing drawn, lit or stowed there) that the record
-    /// does not know. A thing whose record is gone, or that went to somebody or somewhere outside
-    /// the scene, leaves it; one that came to the cast enters it.
-    fn refresh_gear(&self, s: &mut Scene, before: &BTreeMap<ItemId, Item>) {
+    /// does not know. Such a change of where a thing is ends when an act moves the thing (`moved`),
+    /// also to where its record had it all along. A thing whose record is gone, or that went to
+    /// somebody or somewhere outside the scene, leaves it; one that came to the cast enters it.
+    fn refresh_gear(
+        &self,
+        s: &mut Scene,
+        before: &BTreeMap<ItemId, Item>,
+        moved: &BTreeSet<ItemId>,
+    ) {
         let after = self.gear_records(s);
         let ids: BTreeSet<ItemId> = before.keys().chain(after.keys()).copied().collect();
         let mut to_hand: Vec<(ActorId, ItemId)> = Vec::new();
         for i in ids {
             let was = before.get(&i);
             let now = after.get(&i);
-            if was.map(|it| &it.at) != now.map(|it| &it.at) {
+            let taken_back = moved.contains(&i) && now.is_some_and(|it| !copy_in_step(s, it));
+            if taken_back || was.map(|it| &it.at) != now.map(|it| &it.at) {
                 // Out of whatever hand had it; a draw or stow under way is void.
                 for a in s.actors.values_mut() {
                     for h in a.hands.iter_mut().filter(|h| **h == Some(i)) {
@@ -1433,15 +1490,9 @@ impl<S: EventStore> Engine<S> {
             }
         }
         acted |= was_fight || !events.is_empty();
-        // Wounds and other effects leave the scene as effects on the world state. This scene has them
-        // already; the other open ones take over what became of their things.
+        // Wounds and other effects leave the scene as effects on the world state.
         let fx = std::mem::take(&mut run.scene.effects);
-        if !fx.is_empty() {
-            match self.with_open_gear(|e| we_sim::apply_effects(&mut e.st, &e.or, &fx, None, at)) {
-                Ok(ev) => self.log_sim(ev),
-                Err(e) => self.gap("world.scene.effects", e.to_string()),
-            }
-        }
+        self.apply_link_effects(&fx, at);
         // Tie shifts from perceived fight deeds (w3 3.12.5) and the salience of the moment.
         let present_now = run.scene.present();
         self.tie_shifts(id, &rows, &after, &present_now, at);
@@ -2481,12 +2532,7 @@ impl<S: EventStore> Engine<S> {
             }
         };
         let fx = std::mem::take(&mut run.scene.effects);
-        if !fx.is_empty() {
-            match self.with_open_gear(|e| we_sim::apply_effects(&mut e.st, &e.or, &fx, None, at)) {
-                Ok(ev) => self.log_sim(ev),
-                Err(e) => self.gap("world.scene.effects", e.to_string()),
-            }
-        }
+        self.apply_link_effects(&fx, at);
         let cast: Vec<ActorId> = self
             .st
             .scenes
@@ -3205,6 +3251,63 @@ mod tests {
         let x = &s.scene().items[&loaf];
         assert_eq!((x.holder, x.slot), (Some(other), Some(PersonSlot::Hand)));
         assert!(!s.holds(0, loaf) && s.holds(1, loaf));
+    }
+
+    /// The links drop and wrest a thing in the scene's copy only, so its record still names the one who
+    /// lost it. When he takes it back by a free act the record does not change, but the scene has the
+    /// thing in his hand again, and nobody else has it there.
+    #[test]
+    fn a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there() {
+        for wrested in [false, true] {
+            let mut s = Stage::new(120);
+            let ([me, other], loaf) = (s.a, s.loaf);
+            if wrested {
+                // What the fight link leaves of a wrest: the scene's copy and the hands there.
+                let scene = &mut s.e.scenes.get_mut(&s.id).unwrap().scene;
+                scene.items.get_mut(&loaf).unwrap().holder = Some(other);
+                for h in scene.actors.get_mut(&me).unwrap().hands.iter_mut() {
+                    if *h == Some(loaf) {
+                        *h = None;
+                    }
+                }
+                scene.actors.get_mut(&other).unwrap().hands[0] = Some(loaf);
+            } else {
+                let action = we_links::ActionId::Drop;
+                s.moment(MenuKind::Link { action, target: Target::Item(loaf) });
+            }
+            assert_eq!(s.scene().items[&loaf].holder, wrested.then_some(other));
+            assert!(!s.holds(0, loaf), "wrested {wrested}");
+            let recorded = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+            assert_eq!(s.e.st.items.get(loaf).unwrap().at, recorded, "the links leave the record alone");
+            let grasp = s.act("grasp", loaf, None);
+            s.moment(grasp);
+            assert_eq!(s.e.st.items.get(loaf).unwrap().at, recorded);
+            let x = &s.scene().items[&loaf];
+            let has = (x.holder, x.slot, x.at);
+            assert_eq!(has, (Some(me), Some(PersonSlot::Hand), None), "wrested {wrested}: gaps {:?}", s.e.st.gaps);
+            assert!(s.holds(0, loaf) && s.holds(0, s.cloak), "wrested {wrested}");
+            assert!(!s.holds(1, loaf), "wrested {wrested}");
+            let run = &s.e.scenes[&s.id];
+            assert!(s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), Some(run)).is_none(), "his again");
+        }
+    }
+
+    /// The same when he left the scene and picks the thing up from its floor in the daily mode: he has
+    /// it with him, so the scene has it no more.
+    #[test]
+    fn a_thing_dropped_in_a_scene_and_picked_up_from_outside_leaves_the_scene() {
+        let mut s = Stage::new(120);
+        let (me, loaf) = (s.a[0], s.loaf);
+        s.moment(MenuKind::Link { action: we_links::ActionId::Drop, target: Target::Item(loaf) });
+        assert_eq!(s.scene().items[&loaf].holder, None);
+        let p = me.person().unwrap();
+        s.e.scenes.get_mut(&s.id).unwrap().scene.actors.remove(&me).unwrap();
+        s.e.st.people.get_mut(p).unwrap().scene_held = None;
+        let MenuKind::Free { frame } = s.act("grasp", loaf, None) else { unreachable!() };
+        assert!(s.e.dispatch_free(s.c[0], p, &frame).0, "gaps {:?}", s.e.st.gaps);
+        assert!(s.e.st.items.get(loaf).unwrap().at.in_hand_of(me));
+        assert!(!s.scene().items.contains_key(&loaf));
+        assert!(s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), None).is_none(), "his again");
     }
 
     /// Only what the act changed is carried over: a thing the links moved in the scene alone stays

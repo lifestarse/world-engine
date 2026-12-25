@@ -111,6 +111,7 @@ impl<S: EventStore> Engine<S> {
             failures: Vec::new(),
             degraded: None,
             acts_ext: Default::default(),
+            moves_seen: None,
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(snap).map_err(LoadError::Snapshot)?;
