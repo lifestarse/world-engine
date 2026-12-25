@@ -243,10 +243,12 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   (`BodyEnv.rh`; every scene body stood in saturated air), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
   (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Scene goldens may move; none was blessed.
   w3 3.6.1 now reads `rh: env.humidity?` with a note that the Python value was in percent; this is a unit note, not a
-  DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 5: 4 is main's layout with
+  DECISIONS.md deviation. `SNAPSHOT_FORMAT` was 5 on that branch: 4 is main's layout with
   `NameService::generator_hash` (r1-names), and saves of formats 3 and 4 both hold percent (test
-  `a_save_with_humidity_in_percent_is_refused`). Keep 5 when main is merged; if main has taken 5 by then, take the next
-  free number.
+  `a_save_with_humidity_in_percent_is_refused`). 5 is this humidity share;
+  r1-space-place-graph raises the number to 6 (the snapshot stores the place graphs, `Percept.dist_m` and
+  `Percept.place` in open scenes, the hazard step on the site place graph; test
+  `a_save_without_place_graphs_is_refused`). A number main has already taken at the merge means the next free one.
 - FIXED, not yet built: `outside_point` takes the footing of `we_sim::sky::OutsideGround` (the s09 3.16 `ground_at`
   verdict, so any lying snow is Poor; the 1 mm threshold `SNOW_POOR_MM` is gone) and makes it poor on a slope a walker
   slips on (test `the_footing_of_a_point_is_the_one_of_ground_at`). Scene goldens may move.

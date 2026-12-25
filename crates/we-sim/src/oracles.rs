@@ -277,8 +277,11 @@ impl WorldOracles {
     }
 
     /// \[NEW\] The place graph of a site (requests/we-world.md 5): the graph is owned by we-world, which
-    /// derives it and hands it over with the roads. It is the graph of the last hand-over: a dwelling
-    /// assigned since may be missing in it. None = nobody gave one for that site.
+    /// derives it and hands it over with the roads. It is the graph of the last hand-over (at a standard
+    /// midnight, a change of the watch, an attach, the end of a long skip): a dwelling assigned since may be
+    /// missing in it, and the house of somebody who died since is still there. we-world saves this graph in
+    /// its snapshot, so a reopened or rolled-back world reads the same one as the world that ran on.
+    /// None = nobody gave one for that site.
     pub fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
         self.roads.as_ref()?.place_graph(site)
     }

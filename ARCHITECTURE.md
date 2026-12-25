@@ -1785,8 +1785,9 @@ myworld/
   head.anchor          { seq, hash }                       written tmp + fsync + rename after every commit
   log/000001.jsonl     one canonical-JSON row per line: { seq, at, body, hash }   (segments of 64 MiB)
   snapshot.json        canonical JSON of Snapshot { format, seed, names_generator, spec, cfg, info,
-                       state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
-                       ended, acts_ext }   (acts_ext is absent while empty; the agenda is part of state)
+                       state: WorldState, link, places, scenes, sessions, watch, next_controller,
+                       reported_dead, ended, acts_ext }   (places = the place graphs in use, one per site,
+                       DECISIONS.md 34; acts_ext is absent while empty; the agenda is part of state)
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model
   LOCK

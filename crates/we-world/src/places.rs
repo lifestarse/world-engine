@@ -2,10 +2,13 @@
 //!
 //! `WorldState` holds no `PlaceGraph` (requests/we-sim.md item 27), so the facade derives one per
 //! site from what the state stores: the addresses of the residents (`we_sim::homes`), their
-//! occupations and the site record. Place ids are derived from `(site, natural key)`, so the graph
-//! is identical after a reload and grows deterministically when residents materialise. A place
-//! carries its natural key in `Place.key` and no display name (DECISIONS 32); a dwelling carries the
-//! typed address of its residents. we-sim reads the graph through `WorldOracles::place_graph`.
+//! occupations and the site record. Place ids are derived from `(site, natural key)`, so a place keeps
+//! its id from graph to graph, and the graph grows deterministically when residents materialise.
+//! The engine derives the graphs anew at each `Engine::refresh_places` (a standard midnight, a change of
+//! the watch, an attach, the end of a long skip) and uses them until the next one. The people may
+//! change in between, so the snapshot stores the graphs in use (`Snapshot::places`): a reload takes
+//! those and derives none. A place carries its natural key in `Place.key` and no display name
+//! (DECISIONS 32); a dwelling carries the typed address of its residents. we-sim reads the graph through `WorldOracles::place_graph`.
 //!
 //! Layout: one street; one dwelling per address behind a door; one workplace per occupation; a
 //! market; a water place when the site record says there is open water. Areas are per-capita
@@ -34,8 +37,9 @@ pub const MARKET_M2: f64 = 400.0;
 /// Water place (bank and shallows), m2 \[unverified\].
 pub const WATER_M2: f64 = 400.0;
 
-/// The derived graph of one site with its key index.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+/// The graph of one site with its key index, as `site_graph` derived it at the last
+/// `Engine::refresh_places`. It is saved in the snapshot.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SiteGraph {
     pub graph: PlaceGraph,
     pub keys: BTreeMap<String, PlaceId>,

@@ -787,7 +787,7 @@ mod tests {
             (ItemVerb::Take { claim: false }, "take", 1.0),
             (ItemVerb::Stow { slot: PersonSlot::Sheath }, "stow:sheath", 2.25),
             (ItemVerb::Draw, "draw:sheath", 1.5),
-            (ItemVerb::Put { pos: None }, "put", 1.5),
+            (ItemVerb::Put { pos: None }, "put", 1.0),
         ] {
             let o = r.act(a, knife, &verb, &cx);
             assert!(o.ok, "{o:?}");

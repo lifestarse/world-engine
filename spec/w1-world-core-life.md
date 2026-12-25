@@ -1327,11 +1327,14 @@ else the neutral-word hash rule. No names service or no language -> None.
   fire of level >= 4; also decrement the owner's counter [PY-BUG 7.15]), **broken** (level >= 4), or **wet** (flood,
   tsunami).
 * [Rust, DECISIONS.md 34: `we_sim::hazards::local_day` steps every site alike over all places of its graph, indoor and
-  outdoor, plus the homes the graph lacks. A resident is where the whereabouts registry has him at the day boundary, not
-  always at home; on the road he is under the open sky. No row, or a place the site does not have = in no place, gap
-  `sim.hazards.no_place`; no graph = only the homes are places, gap `sim.hazards.no_place_graph`. A home is lost by its
+  outdoor, plus the homes the graph lacks. On an Active or Scene site, and when a scene holds him, a resident is where the
+  whereabouts registry has him at the day boundary, not always at home; on the road he is under the open sky. On a
+  Background site he is at his home. No row, a place the site does not have, or no home on a Background site = in no place,
+  gap `sim.hazards.no_place`; no graph = only the homes are places, gap `sim.hazards.no_place_graph`. A home is lost by its
   own damage or fire, wherever its owner is; a flight from another place is the event `fled` and costs no home.
-  `cataclysm_day` gives `HOME_SHELTER` to who stands in an indoor place of the site at that moment.]
+  `cataclysm_day` gives `HOME_SHELTER` to who stands in an indoor place of the site at that moment, by the same
+  rule. A house fire (`we_sim::wide::house_fires`) may kill only residents who are in an indoor place of their burning
+  home and not held by a scene; everybody who lives at the address loses the home and the goods in it.]
 * `rumor(event)`: eyewitness knowledge for everybody in the settlement: fact `hazard.<kind>.d<day>` (volcano signs:
   day + days_left), source seen, confidence 0.9, importance 0.9 for quake, tsunami, eruption, flood, wildfire reach,
   avalanche, mudflow, else 0.6; each fact told once (last 512 remembered).

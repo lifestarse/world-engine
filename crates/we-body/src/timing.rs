@@ -22,16 +22,17 @@ pub const KEY_IN_LOCK_S: f64 = TMU_S * (53.4 + 2.0 * 5.4 + 2.0) + 1.0;
 /// Ring = R30B + APA.
 pub const RING_S: f64 = TMU_S * (12.9 + 10.6);
 
-// Item work without a body action of its own (s09 3.18 cost keys), seconds of a healthy adult. [NEW]
-// [unverified]: plausible handling times; the Python left them to its caller.
+// Item work without a body action of its own (s09 3.18 cost keys), seconds of a healthy adult. Putting,
+// hiding and searching take the seconds of the exchange classes (s13 6.2, 6.3.6); throwing and dressing
+// are in no table: [NEW] [unverified] plausible handling times.
 /// Put a held thing down.
-pub const PUT_S: f64 = 1.5;
+pub const PUT_S: f64 = 1.0;
 /// Throw a held thing.
 pub const THROW_S: f64 = 1.0;
 /// Hide a thing somewhere in the place.
-pub const HIDE_PLACE_S: f64 = 8.0;
+pub const HIDE_PLACE_S: f64 = 4.0;
 /// Hide a thing in the own bag.
-pub const HIDE_BAG_S: f64 = 5.0;
+pub const HIDE_BAG_S: f64 = 2.0;
 /// Put on a piece of clothing (a coat).
 pub const WEAR_S: f64 = 30.0;
 /// Take off a piece of clothing.
@@ -304,7 +305,9 @@ mod tests {
         assert_eq!((secs("take"), secs("pick_up"), secs("give")), (p.cfg.action_s.take, p.cfg.action_s.take, p.cfg.action_s.hand_over));
         assert_eq!((secs("draw:belt"), secs("draw:sheath"), secs("draw:back"), secs("draw:bag")), (1.0, 1.5, 3.0, 8.0));
         assert_eq!(secs("stow:bag"), 12.0);
-        assert_eq!(secs("search:place"), SEARCH_PLACE_S);
+        // the exchange classes give the same acts these seconds (s13 6.2, 6.3.6)
+        assert_eq!((secs("put"), secs("hide:place"), secs("hide:bag")), (1.0, 4.0, 2.0));
+        assert_eq!((secs("search:place"), secs("search:person")), (60.0, 20.0));
         for key in ["", "none", "drop", "draw", "stow", "draw:", "draw:hand", "draw:worn", "stow:worn", "stow:pocket", "hide:back", "search:bag", "search", "take:bag", "draw:bag:x"] {
             assert_eq!(item_seconds(key, &v, &p), None, "{key:?}");
         }

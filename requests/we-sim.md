@@ -285,7 +285,8 @@ before this branch (commit messages of e2419f1 and 8b28c41).
 Causes:
 1. Every fingerprint, the `genesis` ones included: `SNAPSHOT_FORMAT` 4 -> 5 (we-world engine.rs, humidity as a share).
    Format 4 is main's `names_generator` (REQ-NAMES-1-2), whose goldens main has already blessed (BLESS_LOG.md of main,
-   2026-12-24). If another branch takes 5 first, this change takes the next free number at the merge. The number is the
+   2026-12-24). If another branch takes 5 first, this change takes the next free number at the merge. r1-space-place-graph takes the
+   number on to 6 (below). The number is the
    `format` field of the snapshot, and the fingerprint is the hash of the snapshot. The new serialized field
    `SimConfig.mud_rain_mm` (inside `EngineConfig`) does the same.
 2. `d1`, `d30`, `y1`, `y1000` and `after_30h`: life:WB-07. `daily::age_body` runs at every local-day boundary and
@@ -336,11 +337,20 @@ Bless later, in the dedicated step and not on this branch: one test per run, `WE
 
 - RESOLVED, not built: item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
-  whereabouts registry, outdoor places included (DECISIONS.md 34). The graph is not stored in `WorldState`: it is derived.
+  whereabouts registry, outdoor places included (DECISIONS.md 34); on a Background site, whose people nobody steps, who is not
+  held by a scene is at his home. The graph is not stored in `WorldState`: we-world derives it at each `refresh_places` and
+  saves the graphs in use in its snapshot (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
 - OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
-- RESOLVED, not built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home; a person in
-  no known place is the gap `sim.hazards.no_place` in both hazard passes.
+- RESOLVED, not built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
+  rule for a Background site; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and in the
+  house fires.
+- RESOLVED, not built: `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
+  the gap `sim.hazards.no_place`.
+- OPEN: a guest in a burning home is not harmed by the fire.
+- OPEN: days caught up after a site leaves the Statistical tier, and squad members on Active sites, still use a registry place
+  that nobody updates.
+- OPEN: other unmerged branches also use `SNAPSHOT_FORMAT` 6; the later merge takes the next free number.
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
 
 ### Goldens this chunk may move (from reading the code, nothing was run; none was blessed)
@@ -349,15 +359,25 @@ They come on top of "Goldens this branch moves" above, which covers r1-body-wiri
 
 | golden | keys | why |
 |---|---|---|
-| matrix.json | `d1`, `d30`, `y1`, `y1000` of `planet_s1_p8` and `planet_s2_p8` | the hazard step, below |
-| genesis.json | `after_30h` | the same |
-| scenes.json | `fight_seed5`, `controlled_seed9` | only if a timed hand act is in them: it now takes `caps.fine` |
+| matrix.json | all 14, the `genesis` keys and `bare_s3_p40` included | the snapshot, below |
+| genesis.json | `genesis`, `after_30h` | the same |
+| scenes.json | `fight_seed5`, `controlled_seed9` | the same |
+| matrix.json | `d1`, `d30`, `y1`, `y1000` of `planet_s1_p8` and `planet_s2_p8` | also the hazard step, below |
+| genesis.json | `after_30h` | also the hazard step |
+| scenes.json | `fight_seed5`, `controlled_seed9` | also if a timed hand act is in them: it now takes `caps.fine` |
 
+- `SNAPSHOT_FORMAT` goes 5 -> 6 (we-world engine.rs), and the snapshot stores the place graphs (`places`). Both are part of the
+  snapshot bytes, so every snapshot fingerprint moves.
 - The hazard step reads every place of the site graph, no longer only the homes: the street, the market, the water and the
-  workplaces take damage, are drawn by slides, and the workplaces also by lightning. People are harmed and sheltered where they stand.
+  workplaces take damage, are drawn by slides, and the workplaces also by lightning. On Active sites people are harmed and sheltered where
+  they stand, in long skips at home.
   A person in no known place adds the gap `sim.hazards.no_place`. `planet_s1_p8.d30` and `y1` are the likeliest to move: that
   world has hazard events and damaged places in its first month. `y1000` starts from the state of `y1`.
-- No cause was found for the `genesis` keys and `bare_s3_p40`. The place ids still come from the same key texts, a saved
+- House fires no longer kill residents who are not inside the burning home, and may add the gap `sim.hazards.no_place`. This
+  moves a key only if a house fire falls in its run. The chance of a fire needs the sun of a planet model
+  (`wide::fire_p_day`), so the bare world has no house fires.
+- On this chunk's side the snapshot (format and `places`) is the only known cause for the `genesis` keys and `bare_s3_p40`.
+  The place ids still come from the same key texts, a saved
   address keeps its JSON form, and the bare world has no planet model, so its hazard step stops at a gap as before. If one of
   these moves for a reason outside the list of r1-body-wiring, it is a regression.
-- `Percept.dist_m` and `Percept.place` are saved only inside an open scene.
+- `Percept.dist_m` and `Percept.place` are saved inside an open scene. They are the other reason for format 6.

@@ -4,8 +4,9 @@
 //! through the world's single writers (wounds via `apply_effects`, deaths via `life`, displacement
 //! and rumour via `wide`). Household fires stay with `wide` (one roll per address), so the stepper
 //! is given no hearths. Places come from the place graph of the site (`WorldOracles::place_graph`),
-//! people stand where the whereabouts registry has them (DECISIONS 34). Missing planet, weather or
-//! place data is a gap, never a substituted site or sky.
+//! people stand where the whereabouts registry has them, and at home on a site whose people are not
+//! stepped (`stand_of`, DECISIONS 34). Missing planet, weather or place data is a gap, never a substituted site or
+//! sky.
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::life::apply_deaths;
@@ -16,6 +17,7 @@ use we_checks::{DiceScope, DiceSource};
 use we_contracts::effect::Effect;
 use we_contracts::space::{Place, PlaceGraph};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_core::sched::Lod;
 use we_core::time::{DayClock, Instant, LocalDay};
 use we_hazards::local::{self as hz, HazardHour, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect};
 
@@ -80,7 +82,8 @@ impl hz::WeatherSource for OracleDays<'_> {
 /// Gap: nobody gave the place graph of the site, so only the homes of its people are known places.
 pub const NO_GRAPH_GAP: &str = "sim.hazards.no_place_graph";
 /// Gap: living residents of the site have no whereabouts row, or stand in a place that is not a place
-/// of the site. The pass puts them in no place (no roof is assumed), never at home.
+/// of the site, or have no home on a site whose people are not stepped (`stand_of`). The pass puts them
+/// in no place (no roof is assumed).
 pub const NO_PLACE_GAP: &str = "sim.hazards.no_place";
 
 /// The home a place belongs to: the nearest of the place itself and its parents that is a home of
@@ -111,33 +114,42 @@ pub fn places_of(graph: Option<&PlaceGraph>, homes: &BTreeSet<PlaceId>) -> Vec<P
 }
 
 /// The places of a site now (`places_of`): its graph and the homes of its living residents.
-fn site_places(st: &WorldState, or: &WorldOracles, site: SiteId) -> Vec<PlaceInfo> {
+pub(crate) fn site_places(st: &WorldState, or: &WorldOracles, site: SiteId) -> Vec<PlaceInfo> {
     let homes: BTreeSet<PlaceId> = st.residents(site).into_iter().filter_map(|pid| st.people.get(pid)?.ext.home).collect();
     places_of(or.place_graph(site), &homes)
 }
 
 /// Where a person stands when a hazard pass runs.
-enum Stand<'a> {
+pub(crate) enum Stand<'a> {
     /// In a place of the site.
     In(&'a PlaceInfo),
     /// On the road: in no place, under the open sky.
     Road,
-    /// No whereabouts row, or a place the site does not have (`NO_PLACE_GAP`).
+    /// No known place, or one the site does not have (`NO_PLACE_GAP`).
     Unknown,
 }
 
-/// Where the whereabouts registry has a person, among the `places` of the site (sorted by id).
-fn stand_of<'a>(st: &WorldState, places: &'a [PlaceInfo], pid: PersonId) -> Stand<'a> {
-    match st.whereabouts.where_is(ActorId::Person(pid)) {
-        None => Stand::Unknown,
-        Some(w) if w.transit.is_some() => Stand::Road,
-        Some(w) => places.binary_search_by_key(&w.place, |p| p.id).map_or(Stand::Unknown, |i| Stand::In(&places[i])),
-    }
+/// Where a person of the site stands, among its `places` (sorted by id): where the whereabouts registry
+/// has him while the people of the site are stepped (Active or Scene) or a scene holds him. Nobody moves
+/// the others: their rows stay as the site left the focus, and `daily::bodies` lives their days in a
+/// dwelling, so they are at home.
+pub(crate) fn stand_of<'a>(st: &WorldState, places: &'a [PlaceInfo], pid: PersonId) -> Stand<'a> {
+    let Some(p) = st.people.get(pid) else { return Stand::Unknown };
+    let stepped = st.sites.get(p.core.site).is_some_and(|s| matches!(s.lod, Lod::Active | Lod::Scene));
+    let here = if stepped || p.scene_held.is_some() {
+        match st.whereabouts.where_is(ActorId::Person(pid)) {
+            Some(w) if w.transit.is_some() => return Stand::Road,
+            w => w.map(|w| w.place),
+        }
+    } else {
+        p.ext.home
+    };
+    here.and_then(|h| places.binary_search_by_key(&h, |p| p.id).ok()).map_or(Stand::Unknown, |i| Stand::In(&places[i]))
 }
 
 /// Steps the local hazards of `site` over the local day `day` (the day that just ended at `at`).
 /// Limit: the pass runs at the day boundary and the registry saves no history, so every event of the
-/// day meets people where they stand at `at`, not where they stood at its own hour.
+/// day meets people where they stand at `at` (`stand_of`), not where they stood at its own hour.
 pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(s) = st.sites.get(site) else { return out };
@@ -177,7 +189,7 @@ pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
         return out;
     }
     let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, month, missing: core::cell::RefCell::new(Vec::new()) };
-    // Residents where the registry has them. A home counts as lost wherever its owner stands.
+    // Residents where they stand (`stand_of`). A home counts as lost wherever its owner stands.
     let residents = st.residents(site);
     let places = site_places(st, or, site);
     let mut people: Vec<PersonInfo> = Vec::new();
@@ -408,6 +420,87 @@ pub fn grain_price_factor(st: &WorldState, site: SiteId) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oracles::{GraphRoads, WeatherSample};
+    use crate::tests::{site_a, spot, world, Mild};
+    use std::sync::Arc;
+    use we_contracts::scales::{Light, PlaceKind};
+
+    const HOUSE: PlaceId = PlaceId(301);
+    const FIELD: PlaceId = PlaceId(304);
+
+    /// Calm dry days with hourly rows: nothing happens but the event a test puts into the ledger.
+    struct Calm;
+    impl WeatherOracle for Calm {
+        fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+            Mild.at(lat, lon, at)
+        }
+        fn hazard_hours(&self, _lat: f64, _lon: f64, _start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
+            Some(vec![HazardHour::calm(15.0, 60.0); hours as usize])
+        }
+        fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
+            Some(MonthClimate { precip_mm: 60.0, norm_precip_mm: 60.0, spi3: 0.0 })
+        }
+    }
+
+    /// Site A at the tier `lod`: a house where its people live and a field where all of them stand.
+    fn in_the_field(lod: Lod) -> (WorldState, WorldOracles, Vec<PersonId>) {
+        let places = vec![spot(HOUSE, PlaceKind::Hall, Light::Indoor), spot(FIELD, PlaceKind::Field, Light::Outdoor)];
+        let graph = PlaceGraph { seed: we_core::id::WorldSeed(1), settlement: site_a(), places, links: Vec::new(), doors: Vec::new(), home: None, work: None };
+        let mut or = WorldOracles::bare();
+        or.weather = Some(Arc::new(Calm));
+        or.roads = Some(Arc::new(GraphRoads { graphs: [(site_a(), graph)].into_iter().collect(), opts: Default::default() }));
+        let (mut st, _) = world(71, &or);
+        let ids = st.residents(site_a());
+        for pid in &ids {
+            st.people.get_mut(*pid).expect("p").ext.home = Some(HOUSE);
+            st.whereabouts.place(ActorId::Person(*pid), FIELD, None, None).expect("placed");
+        }
+        st.set_site_lod(site_a(), lod).expect("lod");
+        (st, or, ids)
+    }
+
+    /// stubs:S12: who stood in the field when his site left the focus is at home on the days nobody steps
+    /// him: a storm that fells a tree on everybody in the open some days later hurts nobody there.
+    #[test]
+    fn s12_people_of_a_site_out_of_focus_are_at_home() {
+        let hurt = |lod: Lod| {
+            let (mut st, or, ids) = in_the_field(lod);
+            let (now, epoch) = (st.now, st.epoch);
+            let s = st.sites.get_mut(site_a()).expect("site");
+            let clock = s.clock(epoch);
+            let d = clock.local(now).day.0 + 3;
+            s.hazard_site = Some(hz::Site::flat(we_planet::Biome::Grassland));
+            s.hazards.state.day = Some(d - 1);
+            let data = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+            s.hazards.events.push(hz::HazardEvent { id: "only.x".to_string(), day: d, minute: 600, dur_min: 60, near: true, start: d * i64::from(s.day_min) + 600, data });
+            let ev = local_day(&mut st, &or, site_a(), LocalDay(d), clock.day_start(LocalDay(d + 1)));
+            assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.hazards"))), "{ev:?}");
+            ids.iter().map(|pid| {
+                let p = st.person(*pid).expect("p");
+                !p.core.alive || !p.body.as_ref().expect("body").wounds.is_empty()
+            }).collect::<Vec<bool>>()
+        };
+        assert_eq!(hurt(Lod::Active), [true; 5], "stepped people are where they stand");
+        assert_eq!(hurt(Lod::Background), [false; 5], "the others are at home");
+    }
+
+    /// Off the focus a scene still knows where its people are, and who has no home is in no known place.
+    #[test]
+    fn s12_who_is_not_stepped_stands_at_home_unless_a_scene_holds_him() {
+        let (mut st, or, ids) = in_the_field(Lod::Background);
+        st.people.get_mut(ids[1]).expect("held").scene_held = Some(we_core::id::SceneId(1));
+        st.people.get_mut(ids[2]).expect("homeless").ext.home = None;
+        let stands = |st: &WorldState| -> Vec<Option<PlaceId>> {
+            let places = site_places(st, &or, site_a());
+            ids[..3].iter().map(|pid| match stand_of(st, &places, *pid) {
+                Stand::In(p) => Some(p.id),
+                Stand::Road | Stand::Unknown => None,
+            }).collect()
+        };
+        assert_eq!(stands(&st), [Some(HOUSE), Some(FIELD), None]);
+        st.set_site_lod(site_a(), Lod::Active).expect("lod");
+        assert_eq!(stands(&st), [Some(FIELD); 3]);
+    }
 
     #[test]
     fn settlement_disc_grows_with_population() {

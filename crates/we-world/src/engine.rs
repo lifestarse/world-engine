@@ -34,13 +34,17 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10).
 /// 5: `EnvPoint.humidity` of an open scene (`Scene.env`, `Scene.outside`) is a share 0..1; format 4
 /// and older stored percent, and the scene would read 60 % as the share 60.0 until the next world
-/// minute, so such a save is refused.
+/// minute, so such a save is refused. 6: the snapshot stores the place graphs (`Snapshot::places`),
+/// and the percepts of an open scene carry `dist_m` and `place`; a format-5 save has no graphs, and
+/// the ones in use when it was written cannot be derived from it. The hazard step reads these graphs
+/// (DECISIONS.md 34), so the log after a format-5 snapshot would also be replayed under other rules.
 ///
 /// A save of another format is intact, only not readable by this build: opening it is a
 /// `LoadError::VersionMismatch` (ARCHITECTURE.md 10.2), never a damaged snapshot.
-// 4 is taken by `names_generator` (r1-names), 5 by the humidity share (r1-body-wiring). A branch
-// that changes the saved layout takes the next free number when it merges, even if it also says 5.
-pub const SNAPSHOT_FORMAT: u32 = 5; // humidity share
+// 4 is taken by `names_generator` (r1-names), 5 by the humidity share (r1-body-wiring), 6 by the
+// place graphs and percepts (r1-space-place-graph). A branch that changes the saved layout takes the
+// next free number when it merges, even if it also says 6.
+pub const SNAPSHOT_FORMAT: u32 = 6; // place graphs, percept distance and place
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +123,11 @@ pub(crate) struct Snapshot {
     /// The world state (the whereabouts registry included; its transient movement log is not saved).
     pub state: WorldState,
     pub link: LinkWorldData,
+    /// The place graphs in use (`Engine::graphs`), in site order. They are those of the last
+    /// `refresh_places`, which the people of `state` may have outrun since (a death, a new job), so
+    /// they are saved and not derived again: roads and the hazard day read them, and a restored
+    /// world has to go on as the one that was saved.
+    pub places: Vec<SiteGraph>,
     pub scenes: Vec<SceneRun>,
     pub sessions: Vec<Session>,
     pub watch: Vec<SiteId>,
@@ -163,6 +172,7 @@ struct SnapshotRef<'a> {
     info: &'a GenesisInfo,
     state: &'a WorldState,
     link: &'a LinkWorldData,
+    places: Vec<&'a SiteGraph>,
     scenes: Vec<&'a SceneRun>,
     sessions: Vec<&'a Session>,
     watch: Vec<SiteId>,
@@ -191,7 +201,8 @@ pub struct Engine<S: EventStore> {
     pub(crate) next_controller: u64,
     pub(crate) reported_dead: BTreeSet<ControllerId>,
     pub(crate) ended: bool,
-    /// Derived: the place graph of every site with materialised people.
+    /// The place graph of every site with materialised people, as of the last `refresh_places`
+    /// (saved in the snapshot).
     pub(crate) graphs: BTreeMap<SiteId, SiteGraph>,
     /// Derived: the statistical resident roster of the home settlement (owner decision 10).
     pub(crate) roster: genesis::Roster,
@@ -376,6 +387,7 @@ impl<S: EventStore> Engine<S> {
             info: &self.info,
             state: &self.st,
             link: &self.link,
+            places: self.graphs.values().collect(),
             scenes: self.scenes.values().collect(),
             sessions: self.sessions.values().collect(),
             watch: self.watch.iter().copied().collect(),
@@ -532,10 +544,14 @@ impl<S: EventStore> Engine<S> {
         self.degraded.as_deref()
     }
 
-    // ---- derived place graphs -----------------------------------------------------------------
+    // ---- place graphs -------------------------------------------------------------------------
 
     /// Rebuilds the place graphs of the sites with materialised people, puts people without a
     /// place at their home and hands the graphs to the road oracle (requests/we-sim.md item 28).
+    /// It runs only at instants that do not depend on how a caller cuts the time: standard midnights
+    /// (`grid_hooks`), a change of the watch, an attach and the end of a long skip. A rebuild at the
+    /// start of each slice of `advance_world` would make the places of a hazard day depend on the cut;
+    /// a restored world needs none, because it gets the graphs of its snapshot (`load_snapshot`).
     pub(crate) fn refresh_places(&mut self) {
         let mut sites: BTreeSet<SiteId> = BTreeSet::new();
         for (_, p) in self.st.people.iter() {
@@ -589,6 +605,11 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
+        self.use_graphs(graphs);
+    }
+
+    /// Makes `graphs` the place graphs of the engine and of the road oracle.
+    fn use_graphs(&mut self, graphs: BTreeMap<SiteId, SiteGraph>) {
         let roads = we_sim::oracles::GraphRoads {
             graphs: graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect(),
             opts: Default::default(),
@@ -1018,7 +1039,9 @@ impl<S: EventStore> Engine<S> {
         self.record.save_points()
     }
 
-    /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
+    /// Loads snapshot bytes into this engine (state, place graphs, sessions, scenes); in-process
+    /// controllers are lost. The graphs are the saved ones: a rebuild here would give the restored
+    /// world other places than the one that ran on has until its next `refresh_places`.
     pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
         let snap = Snapshot::decode(bytes).map_err(|e| e.to_string())?;
         if snap.seed != self.seed || snap.spec != self.spec {
@@ -1043,7 +1066,7 @@ impl<S: EventStore> Engine<S> {
         for s in self.sessions.values_mut() {
             s.scripted = false;
         }
-        self.refresh_places();
+        self.use_graphs(snap.places.into_iter().map(|g| (g.graph.settlement, g)).collect());
         Ok(())
     }
 }
@@ -1100,6 +1123,110 @@ mod tests {
     use super::*;
     use crate::error::{LoadError, RollbackError};
     use we_core::record::MemStore;
+    use we_hazards::local as hz;
+    use we_sim::oracles::WeatherOracle;
+
+    /// Mild weather with calm hourly rows, so the hazard day of a bare world runs.
+    struct CalmDays;
+
+    impl WeatherOracle for CalmDays {
+        fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<we_sim::oracles::WeatherSample> {
+            EngineConfig::bare().bare_weather
+        }
+        fn hazard_hours(&self, _lat: f64, _lon: f64, _start: Instant, hours: u32) -> Option<Vec<hz::HazardHour>> {
+            Some(vec![hz::HazardHour::calm(15.0, 60.0); hours as usize])
+        }
+        fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<hz::MonthClimate> {
+            Some(hz::MonthClimate { precip_mm: 60.0, norm_precip_mm: 60.0, spi3: 0.0 })
+        }
+    }
+
+    /// The id of the one event of `with_hazard`.
+    const EVENT: &str = "only.x";
+
+    /// A bare world at a standard midnight on calm flat ground, where `data` strikes at 10:00 of the
+    /// home site's local day `after` days from today.
+    fn with_hazard(seed: u64, after: i64, data: hz::HazardKind) -> Engine<MemStore> {
+        let mut e = bare(seed, 4);
+        let into_day = e.st.now.minute().0.rem_euclid(STD_DAY_MINUTES);
+        e.advance(Span::minutes(STD_DAY_MINUTES - into_day)).expect("advance");
+        e.or.weather = Some(Arc::new(CalmDays));
+        let (now, epoch) = (e.st.now, e.st.epoch);
+        let s = e.st.sites.get_mut(e.info.home_site).expect("home site");
+        let today = s.clock(epoch).local(now).day.0;
+        let day = today + after;
+        s.hazard_site = Some(hz::Site::flat(we_planet::Biome::Grassland));
+        s.hazards.state.day = Some(today - 1);
+        s.hazards.events.push(hz::HazardEvent {
+            id: EVENT.into(),
+            day,
+            minute: 600,
+            dur_min: 60,
+            near: true,
+            start: day * i64::from(s.day_min) + 600,
+            data,
+        });
+        e
+    }
+
+    /// DECISIONS 34: the hazard day reads the place graph of the last hand-over, so the graph is part
+    /// of a save. Somebody who lives alone dies before a save point: the world that runs on and the one
+    /// that returns to the save point must flood the same places, his house included. So for the next
+    /// day and for the last day of a long skip, which refreshes the graphs only at its end.
+    #[test]
+    fn a_restored_world_meets_a_hazard_in_the_same_places() {
+        same_places_after_a_rollback(1);
+        same_places_after_a_rollback(EngineConfig::bare().skip_threshold_days + 1);
+    }
+
+    /// The flood comes on the last of `days` days after the save point.
+    fn same_places_after_a_rollback(days: i64) {
+        let flood = hz::HazardKind::Flood { depth_m: 0.3, rise_m_h: 0.1, fast: false, onset: true, flow_ms: 0.0 };
+        let mut e = with_hazard(52, days - 1, flood);
+        let (home_site, head) = (e.info.home_site, e.info.head.expect("head"));
+        let loner = e.st.people.iter().map(|(id, _)| id).find(|p| *p != head).expect("somebody else");
+        // Without an address he has a dwelling of his own.
+        e.st.people.get_mut(loner).expect("loner").ext.address = None;
+        e.refresh_places();
+        let house = e.graphs[&home_site].home_of[&loner];
+        assert_eq!(e.graphs[&home_site].home_of.values().filter(|h| **h == house).count(), 1);
+        let now = e.st.now;
+        we_sim::life::apply_deaths(&mut e.st, &[(loner, "fall".into())], now);
+        let sp = e.save_point().expect("save point");
+        let graphs = e.graphs.clone();
+        // The days after the save point: the damaged places and the fingerprint at their end.
+        let run = |e: &mut Engine<MemStore>| {
+            e.advance(Span::minutes(days * STD_DAY_MINUTES)).expect("advance");
+            let hit: Vec<PlaceId> = e.st.sites.get(home_site).expect("home site").hazards.damage.keys().copied().collect();
+            (hit, e.fingerprint().expect("fingerprint"))
+        };
+        let ran_on = run(&mut e);
+        assert!(ran_on.0.contains(&house), "{days} days: the flood reached the house: {:?}", ran_on.0);
+        e.rollback(sp).expect("rollback");
+        assert_eq!(e.graphs, graphs, "the graphs of the save point are back");
+        assert_eq!(e.or.place_graph(home_site), Some(&graphs[&home_site].graph));
+        assert_eq!(run(&mut e), ran_on, "{days} days");
+    }
+
+    /// DECISIONS 34: nobody is stepped during a long skip, so who was on the street when it began meets
+    /// the hazards of its days at home: a storm that fells a tree on everybody outdoors spares him.
+    #[test]
+    fn a_storm_of_a_long_skip_spares_who_was_on_the_street_when_it_began() {
+        let skip = EngineConfig::bare().skip_threshold_days + 1;
+        let trees = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+        let mut e = with_hazard(53, skip - 1, trees);
+        let (site, who) = (e.info.home_site, e.info.head.expect("head"));
+        let street = e.graphs[&site].street;
+        assert!(put(&mut e.st, ActorId::Person(who), street));
+        e.advance(Span::minutes(skip * STD_DAY_MINUTES)).expect("advance");
+        let skipped = e.god().events_of::<WorldEvent>().expect("events");
+        assert!(skipped.iter().any(|w| matches!(w, WorldEvent::LongSkip { .. })));
+        let met = &e.st.sites.get(site).expect("home site").hazards.applied;
+        assert!(met.get(EVENT).is_some_and(|p| p.contains(&who)), "the storm came: {met:?}");
+        let p = e.st.people.get(who).expect("head");
+        assert!(p.core.alive);
+        assert!(p.body.as_ref().expect("body").wounds.is_empty(), "a tree fell on him");
+    }
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
         let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
@@ -1285,6 +1412,21 @@ mod tests {
         let mut old: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
         old["format"] = 4.into();
         assert_format_refused(e, &old, 4);
+    }
+
+    /// A save of format 5 has no place graphs, and its open scenes know percepts without a distance
+    /// and a place. It is refused as another format, not as a damaged snapshot.
+    #[test]
+    fn a_save_without_place_graphs_is_refused() {
+        let e = bare(12, 4);
+        let bytes = e.snapshot_bytes().expect("a fresh world serializes");
+        let mut old: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
+        old["format"] = 5.into();
+        old.as_object_mut()
+            .expect("a snapshot is an object")
+            .remove("places")
+            .expect("the graphs are saved");
+        assert_format_refused(e, &old, 5);
     }
 
     /// The state layout of an older format may not decode as this build's `Snapshot`. That is

@@ -93,4 +93,5 @@ Pass 5 (review fixes):
   (over `we_links::timing::PersonTiming`: one person on a known ground, with `kind_seconds` for any `ActionKind`),
   and `things::timing(port, who)` / `violence::Timing::of(port, who)` instead of the reference constants (DECISIONS.md 35).
 - OPEN, we-world: nothing in production stages `Staged::Things` or `Staged::Violence` yet. Who builds these facts must fill
-  `timing` from `WorldTiming`; without it every body-timed act is a `timing` gap.
+  `timing` from `WorldTiming`; without it every body-timed act is a `timing` gap: the pipeline refuses it without an attempt
+  (`Staged::refusal`), and we-world reports `Staged::gap` when it takes the act back (`settle_social`).
