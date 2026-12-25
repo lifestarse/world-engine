@@ -94,34 +94,6 @@ pub enum ActEffect {
     Time { who: ActorId, seconds: f64 },
 }
 
-
-impl ActEffect {
-    /// \[NEW\] The actor this effect names as its doer. Every effect of a core outcome is the acting
-    /// actor's own (the core builds them from 'OutcomeCtx.actor'), so a family hook, which is not told
-    /// the actor (requests/we-acts-material.md 10), can read it from the core effects. A wound names its victim in 'who', which may be the patient
-    /// (DECISIONS 29), so its doer is 'by'. None for the
-    /// effects that name only an entity.
-    pub fn doer(&self) -> Option<ActorId> {
-        match self {
-            ActEffect::Time { who, .. }
-            | ActEffect::Wait { who, .. }
-            | ActEffect::Hold { who, .. }
-            | ActEffect::Drop { who, .. }
-            | ActEffect::MoveSelf { who, .. }
-            | ActEffect::Posture { who, .. }
-            | ActEffect::Need { who, .. }
-            | ActEffect::Learn { who, .. }
-            | ActEffect::Practice { who, .. }
-            | ActEffect::Found { who, .. }
-            | ActEffect::ProcessControl { who, .. }
-            | ActEffect::SkillUsed { who, .. } => Some(*who),
-            ActEffect::Signal { from, .. } | ActEffect::Obligation { from, .. } => Some(*from),
-            ActEffect::Made { by, .. } | ActEffect::Trace { by, .. } | ActEffect::Wound { by, .. } => Some(*by),
-            ActEffect::StateChange { .. } | ActEffect::MoveEntity { .. } | ActEffect::OwnerChange { .. } => None,
-        }
-    }
-}
-
 /// Result of an act.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActResult {

@@ -1228,7 +1228,8 @@ thematic roles) -> Plan (primitive steps) -> judgement (species & body, things, 
 ~~~rust
 pub enum EntityKind { Thing, Person, Beast, Place, Substance, Part, Self_, Text }
 pub enum Role { Patient, Instrument, Material, Source, Destination, Recipient, Place, Manner, Amount, Topic }  // VerbNet-like; actor implicit
-pub struct Frame { pub cls: ActClass, pub lemma: Option<String>, pub roles: BTreeMap<Role, RoleFill>, pub unbound: Vec<String>, pub source: FrameSource }
+pub struct Frame { pub cls: ActClass, pub lemma: Option<String>, pub roles: BTreeMap<Role, RoleFill>, pub unbound: Vec<Unbound>, pub source: FrameSource }
+pub struct Unbound { pub role: Option<Role>, pub name: String }   // a name that resolves to nothing perceived; role None = it speaks for every role
 // RoleFill: entity id for Patient..Place (must be visible to the actor); free string for Manner, Amount, Topic
 pub enum RefuseReason {                 // the only reasons to refuse: physically impossible or not understood
     Unclear,                            // costs no time
@@ -1241,12 +1242,26 @@ pub enum RefuseReason {                 // the only reasons to refuse: physicall
 pub struct ActFacts {
     pub species: SpeciesCaps { hands: u8, grip: f64, fine: bool, speech: bool, swim: bool, dig: bool, mouth: bool },
     pub body: BodyCaps { conscious: bool, asleep: bool, posture: PostureRu, tired: u8 /*0..4*/, free_hands: u8,
-                         lift_kg: Option<f64>, tempo: f64 /*>0, 1 = reference adult*/, cold_hands: bool, pain: f64 /*0..1*/, hurt_hands: bool },
+                         lift_kg: Option<f64>, tempo: f64 /*>0, 1 = reference adult*/, cold_hands: bool, pain: f64 /*0..1*/, hurt_hands: bool,
+                         manual: f64 /*>0, manual-work time multiplier, 1 = reference adult*/, mouth_free: bool /*default true*/,
+                         slots: Option<Vec<GraspSlot>> /*None = derived from free_hands and mouth_free*/,
+                         speed_m_s: Option<f64> /*>0, walking speed now; None = unknown*/ },
     pub entities: BTreeMap<EntityId, EntityFacts { kind: EntityKind, words: Vec<String>, props: Vec<PropKey>, reach: bool,
-                         held: bool, mass_kg: Option<f64>, owner: Option<ActorId>, state: Option<StateKey>, mine: bool }>,
+                         held: bool, mass_kg: Option<f64>, owner: Option<ActorId>, state: Option<StateKey>, mine: bool,
+                         item_kind: Option<ItemKind> /*None = not an item*/ }>,
     pub place: PlaceFacts { id: Option<PlaceId>, props: Vec<PropKey>, lux_ok: bool, indoors: bool, rain: bool, wind: bool, private: bool },
     pub skills: BTreeMap<SkillKey, f64>,
     pub needs: Needs { hunger: f64, thirst: f64, sleep: f64, cold: f64 },   // 0..1, used to rank the menu
+    pub consent: BTreeSet<ActorId>,         // who asked for or permitted the act (s11 3.5)
+}
+/// Grasp slots (s11 8.4): at most one of each kind, no more hand slots than `species.hands`.
+pub struct GraspSlot { pub kind: SlotKind, pub state: SlotUse /*JSON key "use"*/ }
+pub enum SlotKind { LeftHand, RightHand, Mouth }
+pub enum SlotUse {
+    Free,                                   // empty and usable
+    Holds(EntityId),                        // holds a thing of `entities`; does not block a step that acts on that thing
+    Busy,                                   // taken by something the facts do not name
+    Lost,                                   // unusable (a lost or crippled limb)
 }
 pub trait ActWorld { fn facts(&self, actor: &ActorId) -> ActFacts; fn visible(&self, actor: &ActorId) -> Vec<VisibleEntity /*id, kind, words*/>; }
 ~~~

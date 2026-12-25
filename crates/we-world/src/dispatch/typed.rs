@@ -3,7 +3,7 @@
 //! The act pipeline hands a family only the generic `we_acts::Facts`. The full family engines
 //! (food spoilage and nutrition, craft recipes, body care, trades, ...) read typed facts, which
 //! the world builds here from its own stores and stages on the family adapter right before the
-//! attempt (`MaterialFamily::stage_next`; the social families in `super::social`).
+//! attempt (`MaterialFamily::stage`; the social families in `super::social`).
 //!
 //! Families staged: food, craft, body care and trades. Elements (water, ice, ground, fires and
 //! air of a place) and land/animals (plots, herds and trees of the land store, which the world
@@ -108,7 +108,7 @@ fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
 
 impl<S: EventStore> Engine<S> {
     /// Builds the typed facts of the act's family from the world and stages them on the
-    /// family adapter for the next attempt of the actor (`MaterialFamily::stage_next`,
+    /// family adapter for the next attempt of the actor (`MaterialFamily::stage`,
     /// `SocialFamily::stage`); the roles a material engine binds are copied into the frame
     /// (`MaterialFamily::prebind`). An act the world cannot give typed
     /// facts for is left to the generic path and the reason recorded as a gap.
@@ -137,7 +137,7 @@ impl<S: EventStore> Engine<S> {
                 return Staged::No;
             }
         };
-        if let Err(e) = fam.stage_next(&self.st.acts, &af.cls, typed) {
+        if let Err(e) = fam.stage(&af.cls, typed) {
             self.gap("world.acts.stage", e);
             return Staged::No;
         }

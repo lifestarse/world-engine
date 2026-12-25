@@ -14,7 +14,9 @@ are. Each item is worked around locally; the workaround is named so it can be re
 | `BodyCaps` | walking speed, m/s (s11 8.10 walking MET by speed) | `we_acts::Facts.speed_m_s` |
 | `ActFrame.unbound` | per-role unresolved names (PY-BUG-10) | entries written `"<role>:<name>"` are read per role; bare names count for every role |
 
-`we_acts::Facts` wraps `ActFacts` and carries these; when they move into the contract, `Facts` becomes a plain alias.
+RESOLVED (integration v3 round 1, chunk r1-act-facts-fields): all six rows are in `we_contracts::acts` and the workarounds are gone.
+`we_acts::Facts` is a plain alias of `ActFacts`, and `ActFrame.unbound` is `Vec<Unbound>`. we-world leaves `consent` empty,
+because the world keeps no record of who permitted an act. Details in the status section at the end.
 
 ## 2. we-contracts: effect variants with no counterpart yet (s11 8.1)
 
@@ -139,5 +141,7 @@ Requests (REQ-ACTS-MAT-3, REQ-ACTS-WIRE-3):
 
 ## Integration v3 round 1 (chunk r1-act-facts-fields)
 
-- RESOLVED: item 1. `BodyCaps` has `manual`, `mouth_free`, `slots: Option<Vec<GraspSlot>>` and `speed_m_s`; `ActFacts` has `consent`; `EntityFacts` has `item_kind`; `ActFrame.unbound` is `Vec<Unbound { role: Option<Role>, name }>` (a name with no role speaks for every role). `GraspSlot`, `SlotKind`, `SlotUse`, `SpeciesCaps::has_hands` and the slot / manual / tempo / speed helpers live in we-contracts; `we_acts::Facts` is `pub type Facts = ActFacts` and `we_acts::human_facts()` replaces `Facts::human()`. we-world `act_facts` fills the slots (right hand first, a hand whose thing has no facts is busy), the manual factor (1 / fine hands, s06 3.23), the walking speed (we-body `speed_ms` with what the person carries), `item_kind` from the item record and per-role unbound names. `consent` stays empty: the world records no permission.
+- RESOLVED: item 1. `BodyCaps` has `manual`, `mouth_free`, `slots: Option<Vec<GraspSlot>>` and `speed_m_s`; `ActFacts` has `consent`; `EntityFacts` has `item_kind`; `ActFrame.unbound` is `Vec<Unbound { role: Option<Role>, name }>` (a name with no role speaks for every role). `GraspSlot`, `SlotKind`, `SlotUse`, `SpeciesCaps::has_hands` and the slot / manual / tempo / speed helpers live in we-contracts; `we_acts::Facts` is `pub type Facts = ActFacts` and `we_acts::human_facts()` replaces `Facts::human()`. we-world `act_facts` fills the slots (right hand first, a hand whose thing has no facts is busy; a thing takes max(1, grips) hands, so a two-handed thing is `Holds` in both; a hand whose arm is under a tourniquet or whose limb is lost, `limb_told` 2, is `Lost`), `free_hands` as the count of the Free hand slots, the manual factor (1 / fine hands, s06 3.23), the walking speed (we-body `speed_ms` with what the person carries, the water soaked into wet things included: `ItemRegistry::carried_kg`), `item_kind` from the item record and per-role unbound names. `consent` stays empty: the world records no permission.
 - Item 2, "Wound side": the core mishap wound now names its victim (`ActEffect::Wound { who, by, .. }`, DECISIONS 29).
+- `ActFamily::outcome_extra` is told the actor and the act number (`actor: ActorId, n: u64`, requests/we-acts-material.md 8 and 10). `ActEffect::doer`, by which the families guessed the actor, is removed.
+- `ActsCatalog::thing_props` takes the tool props from a broken thing (DECISIONS 30).

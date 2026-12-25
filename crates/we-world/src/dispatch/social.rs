@@ -165,9 +165,9 @@ impl<S: EventStore> Engine<S> {
         let family = fid.as_str();
         let cls = class_key(&af.cls, family);
         let typed = self.social_typed(family, cls, person, af, facts, step_s);
-        // The social hooks know the actor from the facts' Myself entity
-        // (`we_acts_social::family::actor_of`): they find his staging by it, and on the class-table
-        // path whose traces to lay and who the buyer is. A frame that does not name him has none.
+        // The social judge, cost and MET hooks know the actor only from the facts' Myself entity: they
+        // find his staging by it, and on the class-table path who the buyer is. A frame that does not
+        // name him has none.
         let actor = ActorId::Person(person);
         let me = TargetRef::Actor(actor);
         let state = self.open_state(&me).cloned();

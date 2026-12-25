@@ -147,8 +147,9 @@ Pass 5 (review fixes):
   next act that names him or it (we-world test `the_state_of_a_person_and_of_a_place_is_read_by_the_next_act`).
 - FIXED (C5): `family::actor_of` no longer falls back to `PersonId(0)`. It returns the Myself entity, else the doer of the core
   outcome's own effects, else None. With None the hooks find no staged act and lay no trace (tests
-  `generic_traces_name_the_actor_or_nobody`, `hooks_without_an_actor_find_no_staging`). Telling the hook its actor and the
-  roll number n is still requested (requests/we-acts-material.md 10).
+  `generic_traces_name_the_actor`, `hooks_without_an_actor_find_no_staging`). RESOLVED since (chunk r1-act-facts-fields): the outcome
+  hook is told the actor and the act number, so `actor_of` is removed and the trace names the actor also with no Myself entity (test
+  `generic_traces_name_the_actor`). The judge, cost and MET hooks still find the staging by the Myself entity.
 - NEW, item 12 - **we-acts: typed rows of an act that becomes a long process.** The staged engine runs when the act starts. A process
   keeps only its `ActEffect` rows until the work is done, so nothing holds the family's moods and ties (and the other rows with no
   `ActEffect`) until then. They are not applied at the start: each is the gap `world.acts.social` (`<class>:going:<row>`, test

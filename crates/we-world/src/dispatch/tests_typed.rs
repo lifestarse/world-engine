@@ -62,8 +62,8 @@ fn eat_takes_one_portion_through_the_food_engine() {
     assert!(gaps(&e, "world.acts.effect").iter().all(|g| !g.contains("need:food")), "{:?}", e.st.gaps);
 }
 
-/// REQ-ACTS-MAT-5: the typed food facts tell a working knife from a broken one; the generic
-/// entity facts carry the "sharp" prop for both.
+/// REQ-ACTS-MAT-5: a broken knife is no tool, neither in the typed food facts nor in the generic
+/// entity facts (DECISIONS 30: it loses the prop "sharp").
 #[test]
 fn a_broken_knife_is_no_food_tool() {
     let mut e = bare(73, 3);
@@ -77,9 +77,16 @@ fn a_broken_knife_is_no_food_tool() {
         let Ok(we_acts_material::typed::Typed::Food { facts: ff, .. }) = e.food_typed(who, "eat", &af, &facts, None) else { panic!("food.eat not staged: {:?}", e.st.gaps) };
         ff.things.iter().find(|t| t.id == TargetRef::Item(knife)).map(|t| t.tool.clone()).expect("the knife is seen")
     };
+    let props = |e: &mut Engine<MemStore>| {
+        let facts = e.act_facts(who, &acts.catalog);
+        let has = |p: &str| facts.entities[&TargetRef::Item(knife)].props.iter().any(|x| x.as_str() == p);
+        (has("sharp"), has("grabbable"))
+    };
     assert_eq!(tool_of(&mut e), Some("knife".to_string()));
+    assert_eq!(props(&mut e), (true, true));
     e.st.items.get_mut(knife).unwrap().state = ItemState::Broken;
     assert_eq!(tool_of(&mut e), None);
+    assert_eq!(props(&mut e), (false, true));
 }
 
 /// Sniffing spoiled food tells the actor how far it has gone (a perceived tag, lowered to a

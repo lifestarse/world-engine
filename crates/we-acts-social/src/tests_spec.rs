@@ -1007,7 +1007,7 @@ mod staging_spec {
         let r = fam.judge_extra(&pl, &fx, &ActRuling::allow()).unwrap();
         assert!(r.ok);
         let mut out = Vec::new();
-        fam.outcome_extra(&pl, Degree::Success, &fx, &mut out);
+        fam.outcome_extra(&pl, Degree::Success, &fx, p(1), 1, &mut out);
         let run = fam.take_outcome(p(1), &c).expect("typed run kept");
         let o = run.outcome.expect("outcome");
         assert!(o.effects.iter().any(|e| matches!(e, SocEffect::Tie { axis: TieAxis::Grudge, .. })), "{o:?}");
@@ -1044,9 +1044,9 @@ mod staging_spec {
     }
 
     #[test]
-    fn generic_traces_name_the_actor_or_nobody() {
-        // C5: with no Myself entity and no core effect naming the actor, no trace is laid (it used to
-        // name person 0). REQ-TRACEKEY: the class's exact key survives.
+    fn generic_traces_name_the_actor() {
+        // C5, ACTS-2: the hook is told the actor, so with no Myself entity and no core effect the trace
+        // still names him (it used to name person 0). REQ-TRACEKEY: the class's exact key survives.
         use we_acts::ActEffect;
         let fam = SocialFamily::talk().unwrap();
         let pl = plan("talk_society.hug");
@@ -1054,13 +1054,10 @@ mod staging_spec {
         assert_eq!(keys, vec!["scent_transfer"]);
         let bare = we_acts::human_facts();
         let mut out = Vec::new();
-        fam.outcome_extra(&pl, Degree::Success, &bare, &mut out);
-        assert!(out.is_empty(), "{out:?}");
-        let mut out = vec![ActEffect::Wait { who: p(7), seconds: 1.0 }];
-        fam.outcome_extra(&pl, Degree::Success, &bare, &mut out);
-        assert!(out.iter().any(|e| matches!(e, ActEffect::Trace { by, key, .. } if *by == p(7) && key.as_str() == "scent_transfer")), "{out:?}");
+        fam.outcome_extra(&pl, Degree::Success, &bare, p(7), 1, &mut out);
+        assert!(matches!(out.as_slice(), [ActEffect::Trace { by, key, .. }] if *by == p(7) && key.as_str() == "scent_transfer"), "{out:?}");
         let mut out = Vec::new();
-        fam.outcome_extra(&pl, Degree::Success, &facts(p(3)), &mut out);
+        fam.outcome_extra(&pl, Degree::Success, &facts(p(3)), p(3), 1, &mut out);
         assert!(out.iter().any(|e| matches!(e, ActEffect::Trace { by, .. } if *by == p(3))), "{out:?}");
         assert!(!out.iter().any(|e| matches!(e, ActEffect::Trace { by, .. } if *by == p(0))), "{out:?}");
     }

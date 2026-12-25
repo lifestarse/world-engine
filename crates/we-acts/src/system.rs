@@ -58,8 +58,11 @@ pub trait ActFamily: Send + Sync {
     fn difficulty_shift(&self, _plan: &Plan, _facts: &Facts) -> i8 {
         0
     }
-    /// Add, change or remove effects of the core outcome.
-    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _out: &mut Vec<ActEffect>) {}
+    /// Add, change or remove effects of the core outcome. \[NEW\] 'actor' is the acting actor and 'n' the
+    /// act sequence number of the store, the same 'n' as in 'MadeKey', in the wounds of the core outcome
+    /// and in 'ActLogEntry' (DECISIONS 29): a family's own things and wounds are named with them, also
+    /// when the core outcome is empty and the facts carry no 'Myself' entity.
+    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _actor: ActorId, _n: u64, _out: &mut Vec<ActEffect>) {}
     /// Opaque payload stored on a process this family's class starts.
     fn process_data(&self, _plan: &Plan, _facts: &Facts) -> SimpleValue {
         SimpleValue::NULL
@@ -576,7 +579,7 @@ impl ActsStore {
         let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place.id, n };
         let mut result = outcome(&octx, &plan, degree, seconds);
         if let Some(f) = fam {
-            f.outcome_extra(&plan, result.degree, facts, &mut result.effects);
+            f.outcome_extra(&plan, result.degree, facts, actor, n, &mut result.effects);
         }
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
             result.effects.push(ActEffect::SkillUsed { who: actor, skill });

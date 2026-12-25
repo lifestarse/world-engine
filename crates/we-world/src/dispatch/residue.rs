@@ -883,7 +883,7 @@ mod tests {
         let class = ClassId::new("body_care.wash_hands").unwrap();
         let mut facts = BcFacts::new(me);
         facts.tempo = 0.0;
-        fam.stage(&class, Typed::BodyCare { frame: BcFrame::new("wash_hands"), facts }, 1).unwrap();
+        fam.stage(&class, Typed::BodyCare { frame: BcFrame::new("wash_hands"), facts }).unwrap();
         let frame = we_contracts::acts::ActFrame {
             cls: class,
             lemma: None,
@@ -891,7 +891,7 @@ mod tests {
             unbound: Vec::new(),
             source: we_contracts::scales::FrameSource::Free,
         };
-        fam.outcome_extra(&Plan { frame, steps: Vec::new() }, we_core::scale::Degree::Success, &we_acts::human_facts(), &mut Vec::new());
+        fam.outcome_extra(&Plan { frame, steps: Vec::new() }, we_core::scale::Degree::Success, &we_acts::human_facts(), me, 1, &mut Vec::new());
         e.report_unresolved(&fam);
         let seen = |e: &Engine<MemStore>| -> Vec<String> {
             e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.unresolved").map(|(_, s)| s.unwrap_or("").to_string()).collect()

@@ -1085,10 +1085,10 @@ impl ActFamily for Smithy {
     fn difficulty_shift(&self, _: &Plan, _: &Facts) -> i8 {
         2
     }
-    fn outcome_extra(&self, _: &Plan, degree: Degree, facts: &Facts, out: &mut Vec<ActEffect>) {
+    fn outcome_extra(&self, _: &Plan, degree: Degree, facts: &Facts, actor: ActorId, _: u64, out: &mut Vec<ActEffect>) {
         if degree.is_success() {
-            out.push(ActEffect::Practice { who: person(1), topic: Some("smithing".into()), seconds: 1.0 });
-            out.push(ActEffect::Trace { place: facts.place.id, kind: TraceKind::Debris, key: TraceKey::new("lock_scratches").unwrap(), channel: Channel::Sight, by: person(1), life: Some(Span::seconds(3600)) });
+            out.push(ActEffect::Practice { who: actor, topic: Some("smithing".into()), seconds: 1.0 });
+            out.push(ActEffect::Trace { place: facts.place.id, kind: TraceKind::Debris, key: TraceKey::new("lock_scratches").unwrap(), channel: Channel::Sight, by: actor, life: Some(Span::seconds(3600)) });
         }
     }
 }
@@ -1131,6 +1131,69 @@ fn family_hooks() {
     assert!(rep.contract.iter().any(|e| matches!(e, Effect::Trace { kind, key, .. } if exact(*kind, key))), "{:?}", rep.contract);
     assert!(store.traces.present(PlaceId(9), a.now).iter().any(|t| exact(t.kind, &t.key)));
     assert_eq!(ActsStore::price(&a, &f, &frame("forge", &[(Role::Patient, item(4)), (Role::Instrument, item(2))])), Some(120.0));
+}
+
+/// A family whose failed act also bruises the actor: the wound is named only by what the hook is told.
+struct Clumsy(Vec<ClassDef>);
+impl ActFamily for Clumsy {
+    fn id(&self) -> FamilyId {
+        FamilyId::new("clumsy").unwrap()
+    }
+    fn classes(&self) -> &[ClassDef] {
+        &self.0
+    }
+    fn outcome_extra(&self, _: &Plan, degree: Degree, _: &Facts, actor: ActorId, n: u64, out: &mut Vec<ActEffect>) {
+        if !degree.is_success() {
+            out.push(ActEffect::Wound { who: actor, by: actor, n, kind: ActWound::Bruise, site: WoundSite::Body, severity: Severity::Minor });
+        }
+    }
+}
+
+#[test]
+fn a_family_hook_is_told_the_actor_and_the_act_number() {
+    // spec-acts ACTS-2: a family wound names the acting actor and carries the number of its act.
+    let clumsy = Clumsy(vec![ClassDef::new("whittle", &FamilyId::new("clumsy").unwrap(), "cut(patient,instrument)", 1.0).unwrap()]);
+    let mut fams = Families::new();
+    fams.register(&clumsy).unwrap();
+    let c = fams.catalog().unwrap();
+    let f = kitchen();
+    assert_eq!(f.myself(), None, "nothing in the facts names the actor");
+    let mut store = ActsStore::new();
+    let mut ids = IdAlloc::default();
+    let whittle = frame("whittle", &[(Role::Patient, item(1))]);
+    let family_wound = |actor: ActorId, n: u64| ActEffect::Wound { who: actor, by: actor, n, kind: ActWound::Bruise, site: WoundSite::Body, severity: Severity::Minor };
+    // A plain failure has no core effect the hook could read the actor or the number from.
+    let fail = FixedRoller(Rolled::Degree(Degree::Failure));
+    let rep = store.attempt(&ctx(&c, &fams, &fail, None, &[]), &mut ids, person(1), &f, &whittle);
+    assert_eq!(rep.ledger.n, 1);
+    assert_eq!(rep.effects[0], family_wound(person(1), rep.ledger.n));
+    // The next act, by another actor: a fumble. The core wound and the family wound agree.
+    let fumble = FixedRoller(Rolled::Degree(Degree::Fumble));
+    let rep = store.attempt(&ctx(&c, &fams, &fumble, None, &[]), &mut ids, person(5), &f, &whittle);
+    assert_eq!(rep.ledger.n, 2);
+    assert_eq!(rep.effects[0], ActEffect::Wound { who: person(5), by: person(5), n: rep.ledger.n, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor });
+    assert_eq!(rep.effects[1], family_wound(person(5), rep.ledger.n));
+    assert_eq!(rep.events.iter().filter(|e| matches!(e, ActEvent::WoundInflicted { actor, victim, .. } if *actor == person(5) && *victim == person(5))).count(), 2, "{:?}", rep.events);
+}
+
+#[test]
+fn an_attempt_that_burns_a_living_patient_wounds_the_patient() {
+    // spec-acts ACTS-2 through the whole pipeline: effects, event and contract name the patient's body.
+    let c = cat();
+    let fams = Families::new();
+    let roller = FixedRoller(Rolled::Degree(Degree::Fumble));
+    let (me, other) = (person(1), person(2));
+    let mut f = kitchen().with_entity(EntityId::Actor(other), entity(EntityKind::Person, &["alive"]));
+    f.place.props = vec![pk("fire")];
+    let mut store = ActsStore::new();
+    let rep = store.attempt(&ctx(&c, &fams, &roller, None, &[]), &mut IdAlloc::default(), me, &f, &frame("heat", &[(Role::Patient, EntityId::Actor(other))]));
+    assert_eq!((rep.observation.refused.as_ref(), rep.ledger.degree), (None, Some(Degree::Fumble)));
+    let wounds: Vec<&ActEffect> = rep.effects.iter().filter(|e| matches!(e, ActEffect::Wound { .. })).collect();
+    assert_eq!(wounds, vec![&ActEffect::Wound { who: other, by: me, n: rep.ledger.n, kind: ActWound::Burn, site: WoundSite::Body, severity: Severity::Minor }]);
+    let told: Vec<(ActorId, ActorId)> = rep.events.iter().filter_map(|e| if let ActEvent::WoundInflicted { actor, victim, .. } = e { Some((*actor, *victim)) } else { None }).collect();
+    assert_eq!(told, vec![(me, other)]);
+    let hurt: Vec<(ActorId, WoundKind)> = rep.contract.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { Some((*who, wound.kind)) } else { None }).collect();
+    assert_eq!(hurt, vec![(other, WoundKind::Burn)], "the patient is wounded and the actor is not");
 }
 
 #[test]
@@ -1847,7 +1910,7 @@ impl ActFamily for Garden {
     fn classes(&self) -> &[ClassDef] {
         &self.0
     }
-    fn outcome_extra(&self, _: &Plan, _: Degree, _: &Facts, _: &mut Vec<ActEffect>) {
+    fn outcome_extra(&self, _: &Plan, _: Degree, _: &Facts, _: ActorId, _: u64, _: &mut Vec<ActEffect>) {
         self.1.lock().unwrap().plots += 1;
     }
     fn state(&self) -> Option<SimpleValue> {
