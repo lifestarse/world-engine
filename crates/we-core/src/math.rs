@@ -178,6 +178,32 @@ pub fn div_floor(a: i64, b: i64) -> i64 {
     }
 }
 
+/// `n / d` rounded to the nearest integer, ties to even, exact over the whole u64 range.
+/// Panics if `d` is 0, like `/`: the caller checks a divisor that comes from input.
+pub fn div_half_even(n: u64, d: u64) -> u64 {
+    let q = n / d;
+    let r = n % d;
+    // Widened: the doubled remainder does not fit a u64 for a large d.
+    let up = match (u128::from(r) * 2).cmp(&u128::from(d)) {
+        core::cmp::Ordering::Greater => true,
+        core::cmp::Ordering::Less => false,
+        core::cmp::Ordering::Equal => q % 2 == 1,
+    };
+    q + u64::from(up)
+}
+
+/// [`div_half_even`] for a signed numerator: the rule is symmetric around 0. Panics if `den` is 0.
+pub fn div_half_even_signed(num: i64, den: u64) -> i64 {
+    let m = div_half_even(num.unsigned_abs(), den);
+    if num < 0 {
+        // m <= 2^63, so 0 - m always fits (2^63 only for i64::MIN / 1).
+        0i64.wrapping_sub_unsigned(m)
+    } else {
+        // m <= num <= i64::MAX.
+        m as i64
+    }
+}
+
 /// Python `a % b` (sign of b). Total: b == 0 gives 0; `i64::MIN % -1` is 0. Never panics.
 pub fn mod_floor(a: i64, b: i64) -> i64 {
     if b == 0 {
@@ -547,6 +573,23 @@ mod tests {
         assert!((norm_inv(0.975) - 1.959_963_984_540_054).abs() < 1e-12);
         assert_eq!(norm_inv(0.0), f64::NEG_INFINITY);
         assert_eq!(norm_inv(1.0), f64::INFINITY);
+    }
+
+    #[test]
+    fn integer_division_rounds_half_even() {
+        for (n, d, want) in [(5, 2, 2), (7, 2, 4), (50, 20, 2), (70, 20, 4), (0, 3, 0), (1, 3, 0), (2, 3, 1)] {
+            assert_eq!(div_half_even(n, d), want, "{n}/{d}");
+        }
+        assert_eq!(div_half_even(u64::MAX, 1), u64::MAX);
+        // The doubled remainder overflows a u64 here.
+        assert_eq!(div_half_even(u64::MAX - 1, u64::MAX), 1);
+        assert_eq!(div_half_even_signed(5, 2), 2);
+        assert_eq!(div_half_even_signed(7, 2), 4);
+        assert_eq!(div_half_even_signed(-5, 2), -2);
+        assert_eq!(div_half_even_signed(-7, 2), -4);
+        assert_eq!(div_half_even_signed(-2, 3), -1);
+        assert_eq!(div_half_even_signed(i64::MIN, 1), i64::MIN);
+        assert_eq!(div_half_even_signed(i64::MAX, 1), i64::MAX);
     }
 
     #[test]

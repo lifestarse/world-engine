@@ -1915,7 +1915,9 @@ fn weighted(w: &[f64], u: f64) -> usize {
 
 /// The language-neutral name generator of s04 B.1 (make_name): per language seed 9 of 22 onsets, 4 of 10
 /// vowels, 5 of 13 codas; 2, 2 or 3 syllables; codas after every syllable but the first, after the first
-/// with p 0.3; capitalised. Used where the names service is not at hand.
+/// with p 0.3; capitalised. Used only by `PolityWorld` for the names in its cards. They differ from the names
+/// of the political map (`NameService`) and are not covered by `NameService::generator_hash`, so they must not
+/// be stored or shown (ARCHITECTURE.md 10.2; OPEN in requests/we-society.md).
 pub fn make_name(seed: u64, lang: u32, part: &str, id: u64) -> String {
     const ONSETS: [&str; 22] = ["b", "d", "g", "k", "l", "m", "n", "r", "s", "t", "v", "z", "h", "sh", "kh", "th", "br", "dr", "kr", "tr", "ly", "ny"];
     const VOWELS: [&str; 10] = ["a", "e", "i", "o", "u", "ai", "ei", "ia", "ou", "ae"];

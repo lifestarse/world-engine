@@ -187,6 +187,15 @@ fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Result<Value, InspectE
         })
         .collect();
     let alive = st.people.values().filter(|p| p.core.alive).count();
+    let save_points: Vec<u64> = e
+        .save_points()
+        .map_err(|err| InspectError {
+            code: "store",
+            detail: err.to_string(),
+        })?
+        .iter()
+        .map(|s| s.0)
+        .collect();
     Ok(json!({
         "now": val(&now),
         "year": now.year(),
@@ -208,7 +217,7 @@ fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Result<Value, InspectE
         "open_scenes": g.open_scenes().iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         "watched": g.watched().into_iter().map(site_text).collect::<Vec<_>>(),
         "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
-        "save_points": e.save_points().map(|v| v.iter().map(|s| s.0).collect::<Vec<_>>()).unwrap_or_default(),
+        "save_points": save_points,
         "pending_config": e.config().pending(),
     }))
 }
@@ -504,6 +513,35 @@ mod tests {
             json!({"select": "weather", "at": "1,2", "extra": 1})
         )
         .is_err());
+    }
+
+    #[test]
+    fn unreadable_save_points_are_a_store_error_not_an_empty_list() {
+        let spec = we_contracts::genesis::GenesisSpec {
+            persons: 2,
+            ..Default::default()
+        };
+        let mut e = Engine::genesis(
+            we_core::id::WorldSeed(9),
+            &spec,
+            we_world::EngineConfig::bare(),
+            crate::unreadable::Unreadable::default(),
+        )
+        .unwrap();
+        let sp = e.save_point().unwrap();
+        let v = inspect(&e, &Selector::World).unwrap();
+        assert_eq!(v["save_points"], json!([sp.0]));
+        e.record().store().broken.set(true);
+        let err = inspect(&e, &Selector::World).unwrap_err();
+        assert_eq!(err.code, "store", "{}", err.detail);
+        // On the command line that is a runtime failure, not a mistake of the user.
+        let err = crate::error::CliError::from(err);
+        assert_eq!(err.exit, crate::error::EXIT_RUNTIME, "{err}");
+        let err = crate::error::CliError::from(not_found("site", "s_1_0"));
+        assert_eq!(
+            (err.exit, err.code),
+            (crate::error::EXIT_USAGE, "not_found")
+        );
     }
 
     #[test]

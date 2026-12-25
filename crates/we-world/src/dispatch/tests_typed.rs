@@ -112,7 +112,7 @@ fn chilled_food_lands_when_its_process_is_due() {
     let ext = e.acts_ext.clone();
     let bytes = e.snapshot_bytes().unwrap();
     e.acts_ext = ActsExt::default();
-    e.load_snapshot(crate::persist::decode_snapshot(&bytes).unwrap()).unwrap();
+    e.load_snapshot(crate::engine::Snapshot::decode(&bytes).unwrap()).unwrap();
     assert_eq!(e.acts_ext, ext);
     e.detach(c).unwrap();
     let wait_s = due - clock_s(e.st.now) + 120.0;
